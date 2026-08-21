@@ -21,7 +21,16 @@ pub struct Parser {
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
     enums: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    // Current parse_bp recursion depth. Recursive-descent parsing without a
+    // bound lets a pathological source file (e.g. 200k open parens) overflow
+    // the native stack and abort the process with no diagnostic. The guard
+    // turns that into an ordinary parse error (ROB-1).
+    depth: usize,
 }
+
+// Deep enough for any hand-written or machine-generated expression
+// (1000 levels of nesting), shallow enough to stay far from stack limits.
+const PARSE_DEPTH_LIMIT: usize = 1000;
 
 type PResult<T> = Result<T, String>;
 
@@ -35,6 +44,7 @@ impl Parser {
             mprelude: Vec::new(),
             mtemp: 0,
             enums: std::collections::HashMap::new(),
+            depth: 0,
         }
     }
 
@@ -48,6 +58,7 @@ impl Parser {
             mprelude: Vec::new(),
             mtemp: 0,
             enums: std::collections::HashMap::new(),
+            depth: 0,
         }
     }
 
@@ -1032,6 +1043,18 @@ impl Parser {
     }
 
     fn parse_bp(&mut self, min_bp: u8) -> PResult<Expr> {
+        // Every recursive expression path (prefix, infix rhs, grouped primaries)
+        // funnels through here, so one guard bounds the whole descent.
+        if self.depth >= PARSE_DEPTH_LIMIT {
+            return Err(format!("line {}: expression too deeply nested", self.line()));
+        }
+        self.depth += 1;
+        let r = self.parse_bp_inner(min_bp);
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_bp_inner(&mut self, min_bp: u8) -> PResult<Expr> {
         let mut lhs = if let Some(bp) = Self::prefix_bp(self.peek()) {
             let op = self.advance();
             let rhs = self.parse_bp(bp)?;

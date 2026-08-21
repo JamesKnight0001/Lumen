@@ -143,13 +143,36 @@ fn main() {
             Err(e) => fatal_pretty("compile", &e, &src),
         },
         "run" => {
-            let mut interp = interp::Interp::new();
-            if let Err(e) = interp.run(&prog) {
-                let line = interp.current_line();
-                if line != 0 {
-                    fatal_pretty("runtime", &format!("{e} (line {line})"), &src);
+            // The Windows main thread reserves only ~1MB of stack, which deep
+            // (non-tail) recursion exhausts before the interpreter's catchable
+            // depth limit fires. Run the interpreter on a dedicated thread with
+            // a large stack so the ROB-2 limit triggers first, as a normal
+            // catchable error instead of a process abort. The AST contains
+            // Rc<String> (not Send), so compilation re-runs inside the thread.
+            let run_src = src.clone();
+            let run_base = base_dir.clone();
+            let result = std::thread::Builder::new()
+                .stack_size(512 * 1024 * 1024)
+                .spawn(move || match lumenc::compile(&run_src, &run_base, optimize) {
+                    Err(e) => Err(e),
+                    Ok(prog) => {
+                        let mut it = interp::Interp::new();
+                        let r = it.run(&prog);
+                        Ok((r, it.current_line()))
+                    }
+                })
+                .expect("spawn interp thread")
+                .join()
+                .expect("interp thread panicked");
+            match result {
+                Err(e) => fatal_compile(e, &src),
+                Ok((Err(e), line)) => {
+                    if line != 0 {
+                        fatal_pretty("runtime", &format!("{e} (line {line})"), &src);
+                    }
+                    fatal_pretty("runtime", &e, &src);
                 }
-                fatal_pretty("runtime", &e, &src);
+                Ok(_) => {}
             }
         }
         "emit" => match codegen::Codegen::new().generate(&prog) {

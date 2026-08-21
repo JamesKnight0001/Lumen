@@ -259,7 +259,15 @@ pub struct Interp {
     // to that same function can be recognized as a self tail-call. None outside any
     // self-recursive frame, e.g. inside methods where we do not trampoline.
     tail_fn: Option<(String, usize)>,
+
+    // Active invoke/invoke_cap frames. Bounds non-tail recursion so runaway
+    // recursion is a catchable error, not a process abort (ROB-2).
+    call_depth: usize,
 }
+
+// Matches CPython's default recursion limit. Non-tail recursion deeper than
+// this raises a catchable "recursion too deep" error in the interpreter.
+const INTERP_CALL_DEPTH_LIMIT: usize = 1000;
 
 enum Flow {
     Normal,
@@ -289,6 +297,7 @@ impl Interp {
             globals: HashMap::new(),
             current_line: 0,
             tail_fn: None,
+            call_depth: 0,
         }
     }
 
@@ -1539,6 +1548,23 @@ impl Interp {
                 args.len()
             ));
         }
+        // Bound non-tail recursion so runaway recursion surfaces as a normal
+        // catchable error instead of aborting the process with a stack
+        // overflow (ROB-2). Self tail-calls trampoline below and do NOT grow
+        // this counter, so legitimate deep tail recursion is unaffected.
+        if self.call_depth >= INTERP_CALL_DEPTH_LIMIT {
+            return Err(format!(
+                "recursion too deep (limit {})",
+                INTERP_CALL_DEPTH_LIMIT
+            ));
+        }
+        self.call_depth += 1;
+        let r = self.invoke_inner(f, args);
+        self.call_depth -= 1;
+        r
+    }
+
+    fn invoke_inner(&mut self, f: &FnDef, args: Vec<Value>) -> Result<Value, String> {
         let mut local: HashMap<String, Value> = HashMap::new();
         for (p, a) in f.params.iter().zip(args) {
             local.insert(p.name.clone(), a);
@@ -1586,6 +1612,25 @@ impl Interp {
                 full_arity
             ));
         }
+        // Same recursion bound as invoke (ROB-2); closures never trampoline.
+        if self.call_depth >= INTERP_CALL_DEPTH_LIMIT {
+            return Err(format!(
+                "recursion too deep (limit {})",
+                INTERP_CALL_DEPTH_LIMIT
+            ));
+        }
+        self.call_depth += 1;
+        let r = self.invoke_cap_inner(f, args, captured);
+        self.call_depth -= 1;
+        r
+    }
+
+    fn invoke_cap_inner(
+        &mut self,
+        f: &FnDef,
+        args: Vec<Value>,
+        captured: &Rc<Vec<Value>>,
+    ) -> Result<Value, String> {
         let mut local: HashMap<String, Value> = HashMap::new();
         // Captured values come first, then the call args, matching the order they
         // were collected in the Closure case above and how native lays out the frame.

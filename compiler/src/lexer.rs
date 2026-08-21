@@ -244,6 +244,12 @@ impl<'a> Lexer<'a> {
             let c = self.peek();
             if c == b' ' || c == b'\t' || c == b'\r' {
                 self.bump();
+            } else if c == b'\n' && self.paren_depth > 0 {
+                // Newlines inside brackets are insignificant. Eat them here in
+                // the skip loop instead of recursing: a file with hundreds of
+                // thousands of newlines inside one bracket expression must not
+                // overflow the stack (ROB-1).
+                self.bump();
             } else if c == b'#' {
                 if self.peek2() == b'[' {
                     self.skip_block()?;
@@ -269,13 +275,11 @@ impl<'a> Lexer<'a> {
         }
 
         if c == b'\n' {
+            // Only reachable with paren_depth == 0 now; bracketed newlines were
+            // already consumed by the skip loop above.
             self.bump();
-            if self.paren_depth == 0 {
-                self.at_line_start = true;
-                return Ok(self.mk(Tok::Newline));
-            } else {
-                return self.next_token();
-            }
+            self.at_line_start = true;
+            return Ok(self.mk(Tok::Newline));
         }
 
         // f"..." / f'...' starts an f-string, not the identifier "f"; this
