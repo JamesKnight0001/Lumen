@@ -924,7 +924,11 @@ fn lit_eq(a: &Expr, b: &Expr) -> Option<bool> {
         (Bool(x), Bool(y)) => Some(x == y),
         (Nil, Nil) => Some(true),
 
-        (Int(_), Float(_)) | (Float(_), Int(_)) => Some(false),
+        // Mixed int/float equality must COERCE, matching the interpreter
+        // (values_eq) and the runtime (lumen_rt.c vals_eq): 1 == 1.0 is true.
+        // Folding it to false changed program semantics (see plan/ISSUES.md OPT-1).
+        (Int(x), Float(y)) => Some(wrap48(*x) as f64 == *y),
+        (Float(x), Int(y)) => Some(*x == wrap48(*y) as f64),
         (
             Int(_) | Float(_) | Str(_) | Bool(_) | Nil,
             Int(_) | Float(_) | Str(_) | Bool(_) | Nil,
@@ -1641,6 +1645,53 @@ mod tests {
                 expr: Box::new(Expr::Int(1i64 << 47)),
             }),
             Some(Expr::Int(n)) if n == -(1i64 << 47)
+        ));
+    }
+
+    #[test]
+    fn mixed_int_float_equality_folds_with_coercion() {
+        // OPT-1 regression: 1 == 1.0 must fold to true. The interpreter
+        // (values_eq) and the runtime (lumen_rt.c vals_eq) both coerce, so the
+        // old `Some(false)` fold changed program semantics under optimization.
+        let fold_eq = |lhs: Expr, rhs: Expr| {
+            try_fold(&Expr::Binary {
+                op: BinOp::Eq,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            })
+        };
+        let fold_ne = |lhs: Expr, rhs: Expr| {
+            try_fold(&Expr::Binary {
+                op: BinOp::Ne,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            })
+        };
+        assert!(matches!(
+            fold_eq(Expr::Int(1), Expr::Float(1.0)),
+            Some(Expr::Bool(true))
+        ));
+        assert!(matches!(
+            fold_eq(Expr::Float(1.0), Expr::Int(1)),
+            Some(Expr::Bool(true))
+        ));
+        assert!(matches!(
+            fold_eq(Expr::Int(1), Expr::Float(1.5)),
+            Some(Expr::Bool(false))
+        ));
+        assert!(matches!(
+            fold_eq(Expr::Float(2.5), Expr::Int(3)),
+            Some(Expr::Bool(false))
+        ));
+        assert!(matches!(
+            fold_ne(Expr::Int(1), Expr::Float(1.0)),
+            Some(Expr::Bool(false))
+        ));
+        // wrap48 applies before coercion, matching runtime lumen_to_int reads.
+        let edge = 1i64 << 48; // out of 48-bit range: wraps to 0 at runtime
+        assert!(matches!(
+            fold_eq(Expr::Int(edge), Expr::Float(0.0)),
+            Some(Expr::Bool(true))
         ));
     }
 }
