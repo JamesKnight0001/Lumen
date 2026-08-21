@@ -878,11 +878,23 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         "sort" => {
-                            items.borrow_mut().sort_by(|a, b| {
-                                num_of(a)
-                                    .partial_cmp(&num_of(b))
-                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            // Compare like the compiled backends' num_cmp:
+                            // numbers numerically, strings lexicographically,
+                            // anything else an error (not a silent 0.0
+                            // coercion that scrambles order) (LANG-2).
+                            let mut sort_err: Option<String> = None;
+                            items.borrow_mut().sort_by(|a, b| match cmp_values(a, b) {
+                                Ok(o) => o,
+                                Err(e) => {
+                                    if sort_err.is_none() {
+                                        sort_err = Some(e);
+                                    }
+                                    std::cmp::Ordering::Equal
+                                }
                             });
+                            if let Some(e) = sort_err {
+                                return Err(e);
+                            }
                             return Ok(Value::Nil);
                         }
                         "pop" => {
@@ -1768,6 +1780,11 @@ fn values_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Int(x), Int(y)) => x == y,
         (Float(x), Float(y)) => x == y,
+        // Int/float coercion matches scalar == and map-key unification AND the
+        // compiled backends' vals_eq (lumen_rt.c), so [1].contains(1.0) is true
+        // everywhere (LANG-3).
+        (Int(x), Float(y)) => *x as f64 == *y,
+        (Float(x), Int(y)) => *x == *y as f64,
         (Str(x), Str(y)) => x == y,
         (Bool(x), Bool(y)) => x == y,
         (Nil, Nil) => true,
@@ -1780,6 +1797,20 @@ fn num_of(v: &Value) -> f64 {
         Value::Int(n) => *n as f64,
         Value::Float(x) => *x,
         _ => 0.0,
+    }
+}
+
+// Total order for sort(): numbers (int/float mixed) numerically, strings
+// lexicographically, anything else an error.
+fn cmp_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
+    use Value::*;
+    match (a, b) {
+        (Int(x), Int(y)) => Ok(x.cmp(y)),
+        (Str(x), Str(y)) => Ok(x.cmp(y)),
+        (Int(_) | Float(_), Int(_) | Float(_)) => {
+            Ok(num_of(a).partial_cmp(&num_of(b)).unwrap_or(std::cmp::Ordering::Equal))
+        }
+        _ => Err("sort requires all numbers or all strings".into()),
     }
 }
 
