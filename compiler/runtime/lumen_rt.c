@@ -456,6 +456,10 @@ static int gc_enabled = 0;
 
 static uint32_t gc_pause_depth = 0;
 
+// Allocation budget between collections. Scales with live heap size so large
+// heaps don't pay a near-full trace every 512 allocations (PERF-4/O4).
+static size_t gc_threshold = 512;
+
 #define LUMEN_CB_POOL 16
 static LumenVal lumen_cb_fns[LUMEN_CB_POOL];
 static uint8_t lumen_cb_used[LUMEN_CB_POOL];
@@ -752,8 +756,11 @@ void lumen_gc_collect(void) {
     if (!gc_enabled || !gc_stack_bottom) return;
     if (gc_pause_depth > 0) return;
 
-    // Amortize: only collect once enough has been allocated since the last run.
-    if (lumen_allocs_since_gc < 512) return;
+    // Amortize: only collect once enough has been allocated since the last
+    // run. The budget starts at 512 and grows with the surviving heap, so a
+    // 100k-object program collects roughly every 50k+ allocations instead of
+    // constantly re-tracing (heap-proportional amortization).
+    if ((size_t)lumen_allocs_since_gc < gc_threshold) return;
     lumen_allocs_since_gc = 0;
 
     // Roots are found by conservatively scanning the live C stack. At -O1+ a
@@ -790,9 +797,11 @@ void lumen_gc_collect(void) {
         gc_count = w;
         gc_old = w;
         gc_minor_runs = 0;
+        gcset_rebuild();
     } else {
         // Minor: only sweep from gc_old onward, leaving the old generation
         // untouched. Old objects keep whatever mark they have without being freed.
+        size_t before = gc_count;
         size_t w = gc_old;
         for (size_t i = gc_old; i < gc_count; i++) {
             LumenObj *o = (LumenObj *)gc_objects[i];
@@ -801,9 +810,14 @@ void lumen_gc_collect(void) {
         }
         gc_count = w;
         gc_old = w;
+        // The mirror set only changes when the registry changed; skipping the
+        // O(heap) rebuild when a minor freed nothing makes no-op minors cheap.
+        if (w != before) gcset_rebuild();
     }
 
-    gcset_rebuild();
+    // Next collection waits until roughly half the surviving heap has been
+    // allocated again (floor 512 keeps tiny heaps responsive).
+    gc_threshold = 512 + gc_count / 2;
 }
 
 void lumen_gc_report(void) {
