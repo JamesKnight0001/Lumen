@@ -37,7 +37,6 @@ fn safe_method(name: &str) -> bool {
             | "clear"
             | "len"
             | "contains"
-            | "insert"
             | "sort"
             | "reverse"
             | "index"
@@ -242,10 +241,9 @@ impl Escapes<'_> {
             return;
         }
         match target {
-            Expr::Index { obj, .. } | Expr::Field { obj, .. } => {
-                if !matches!(&**obj, Expr::Ident(n) if n == self.name) {
-                    self.escaped = true;
-                }
+            Expr::Index { obj, .. } | Expr::Field { obj, .. } if !matches!(&**obj, Expr::Ident(n) if n == self.name) =>
+            {
+                self.escaped = true;
             }
             _ => {}
         }
@@ -431,5 +429,21 @@ impl Escapes<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze;
+    use crate::{lexer, parser};
+
+    #[test]
+    fn list_insert_disables_arena_allocation() {
+        let toks =
+            lexer::Lexer::new("fn f():\n    let xs = [1]\n    xs.insert(0, 2)\n    return nil\n")
+                .tokenize()
+                .expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        assert!(!analyze(&prog).contains(&("f".into(), "xs".into())));
     }
 }

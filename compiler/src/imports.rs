@@ -7,22 +7,66 @@ use crate::ast::{Expr, FStrPart, Item, Program, Stmt};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-fn mod_path(base_dir: &Path, root: &Path, module: &str, level: u8) -> (PathBuf, String) {
+fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileError> {
+    std::fs::canonicalize(path).map_err(|e| {
+        crate::CompileError::Import(format!(
+            "cannot canonicalize {label} '{}': {e}",
+            path.display()
+        ))
+    })
+}
+
+fn relative_root(base_dir: &Path, root: &Path) -> Result<PathBuf, crate::CompileError> {
+    let root = canonical_dir(root, "import root")?;
+    if base_dir.starts_with(&root) {
+        return Ok(root);
+    }
+
+    // Installed packages may live outside the project root. Keep their
+    // relative imports inside the package directory rather than rejecting all
+    // valid venv/package workflows.
+    for search in search_roots() {
+        let Ok(search) = std::fs::canonicalize(search) else {
+            continue;
+        };
+        let Ok(rest) = base_dir.strip_prefix(&search) else {
+            continue;
+        };
+        let mut components = rest.components();
+        if let Some(std::path::Component::Normal(package)) = components.next() {
+            return Ok(search.join(package));
+        }
+    }
+    Ok(base_dir.to_path_buf())
+}
+
+fn mod_path(
+    base_dir: &Path,
+    root: &Path,
+    module: &str,
+    level: u8,
+) -> Result<(PathBuf, String), crate::CompileError> {
     let segs: Vec<&str> = module.split('.').filter(|s| !s.is_empty()).collect();
     let access = segs.last().copied().unwrap_or(module).to_string();
 
     // Relative import (`.mod`, `..mod`): anchor to the importing file's dir and
     // walk up (level-1) parents. No package-root fallback - relative is explicit.
     if level > 0 {
-        let mut dir = base_dir.to_path_buf();
+        let mut dir = canonical_dir(base_dir, "importing directory")?;
+        let boundary = relative_root(&dir, root)?;
         for _ in 1..level {
-            dir.pop();
+            if !dir.pop() || !dir.starts_with(&boundary) {
+                return Err(crate::CompileError::Import(format!(
+                    "relative import '{module}' escapes allowed root '{}'",
+                    boundary.display()
+                )));
+            }
         }
         for s in &segs {
             dir.push(s);
         }
         dir.set_extension("lm");
-        return (dir, access);
+        return Ok((dir, access));
     }
 
     // Absolute import. Try the importing file's own dir first (sibling rule, so
@@ -40,11 +84,11 @@ fn mod_path(base_dir: &Path, root: &Path, module: &str, level: u8) -> (PathBuf, 
     };
     let sib = candidate(base_dir);
     if sib.exists() {
-        return (sib, access);
+        return Ok((sib, access));
     }
     let from_root = candidate(root);
     if from_root.exists() {
-        return (from_root, access);
+        return Ok((from_root, access));
     }
 
     // Else search package dirs (installed via `lumen install`): the active venv
@@ -53,13 +97,13 @@ fn mod_path(base_dir: &Path, root: &Path, module: &str, level: u8) -> (PathBuf, 
     for r in search_roots() {
         let p = candidate(&r);
         if p.exists() {
-            return (p, access);
+            return Ok((p, access));
         }
     }
 
     // Nothing matched: return the sibling path so the existing "cannot read
     // module" error points at the most expected location.
-    (sib, access)
+    Ok((sib, access))
 }
 
 // Package search roots, highest precedence first: active venv, then a
@@ -91,18 +135,12 @@ pub fn collect(
         if imp.level == 0 && is_builtin(module) {
             continue;
         }
-        let (path, access) = mod_path(base_dir, root, module, imp.level);
+        let (path, access) = mod_path(base_dir, root, module, imp.level)?;
 
         let access_name = imp.alias.clone().unwrap_or(access);
         aliases.insert(access_name, module.clone());
 
-        let key = path.to_string_lossy().to_string();
-        // Dedup by resolved path so a diamond of imports loads each module once
-        // and recursive/cyclic imports terminate.
-        if !visited.insert(key) {
-            continue;
-        }
-        let src = std::fs::read_to_string(&path).map_err(|e| {
+        let canonical_path = std::fs::canonicalize(&path).map_err(|e| {
             crate::CompileError::Import(format!(
                 "cannot read module '{}' ({}): {}",
                 module,
@@ -110,9 +148,34 @@ pub fn collect(
                 e
             ))
         })?;
+        if imp.level > 0 {
+            let canonical_base = canonical_dir(base_dir, "importing directory")?;
+            let boundary = relative_root(&canonical_base, root)?;
+            if !canonical_path.starts_with(&boundary) {
+                return Err(crate::CompileError::Import(format!(
+                    "relative import '{module}' escapes allowed root '{}'",
+                    boundary.display()
+                )));
+            }
+        }
+
+        let key = canonical_path.to_string_lossy().to_string();
+        // Dedup by resolved path so a diamond of imports loads each module once
+        // and recursive/cyclic imports terminate.
+        if !visited.insert(key) {
+            continue;
+        }
+        let src = std::fs::read_to_string(&canonical_path).map_err(|e| {
+            crate::CompileError::Import(format!(
+                "cannot read module '{}' ({}): {}",
+                module,
+                canonical_path.display(),
+                e
+            ))
+        })?;
         let sub = crate::parse_program(&src)?;
 
-        let sub_dir = path.parent().unwrap_or(base_dir).to_path_buf();
+        let sub_dir = canonical_path.parent().unwrap_or(base_dir).to_path_buf();
         let mut sub_aliases = HashMap::new();
         collect(
             &sub,
@@ -331,5 +394,55 @@ fn rewrite_expr(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("lumen-import-{label}-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn relative_import_cannot_escape_project_root() {
+        let root = temp_root("escape");
+        let result = crate::compile("import ..outside\nfn main():\n    print(1)\n", &root, false);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let message = match result {
+            Err(crate::CompileError::Import(message)) => message,
+            other => panic!("expected relative traversal to fail: {other:?}"),
+        };
+        assert!(message.contains("escapes allowed root"));
+    }
+
+    #[test]
+    fn valid_relative_import_stays_inside_root() {
+        let root = temp_root("relative");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("common.lm"), "fn common():\n    return 1\n").unwrap();
+        std::fs::write(
+            sub.join("mod.lm"),
+            "import ..common\nfn value():\n    return common()\n",
+        )
+        .unwrap();
+
+        let result = crate::compile(
+            "import sub.mod\nfn main():\n    print(value())\n",
+            &root,
+            false,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_ok(), "valid relative import failed: {result:?}");
     }
 }

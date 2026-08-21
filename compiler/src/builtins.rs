@@ -720,7 +720,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 x = y;
                 y = t;
             }
-            Ok(Value::Int(x))
+            Ok(Value::Int(crate::ast::wrap48(x)))
         },
     },
     ModuleFn {
@@ -740,7 +740,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 g = h;
                 h = t;
             }
-            Ok(Value::Int((x / g).wrapping_mul(y)))
+            Ok(Value::Int(crate::ast::wrap48((x / g).wrapping_mul(y))))
         },
     },
     ModuleFn {
@@ -755,9 +755,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             }
             let mut r: i64 = 1;
             for i in 2..=k {
-                r = r.wrapping_mul(i);
+                r = crate::ast::wrap48(r.wrapping_mul(i));
             }
-            Ok(Value::Int(r))
+            Ok(Value::Int(crate::ast::wrap48(r)))
         },
     },
     ModuleFn {

@@ -3,6 +3,7 @@
 //! calling convention: a float arg can arrive in either a GP register or an XMM
 //! register depending on the callee's signature, which we can't know here, so we
 //! load every argument into BOTH and let the callee read whichever it expects.
+//! f32 values still need their single-precision bit pattern in the low 32 bits.
 //! The COM trampoline additionally threads `this` and indexes a vtable.
 #![cfg(windows)]
 
@@ -16,6 +17,7 @@ use std::os::raw::{c_char, c_void};
 extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn FreeLibrary(module: *mut c_void) -> i32;
 }
 
 global_asm!(
@@ -141,18 +143,38 @@ extern "system" {
     ) -> i64;
 }
 
+fn float_width(t: &Type) -> Option<u8> {
+    match t {
+        Type::Named(n) if n == "f32" => Some(32),
+        Type::Named(n) if n == "f64" => Some(64),
+        _ => None,
+    }
+}
+
+fn decode_float_return(bits: i64, width: u8) -> f64 {
+    if width == 32 {
+        f32::from_bits(bits as u32) as f64
+    } else {
+        f64::from_bits(bits as u64)
+    }
+}
+
 // Marshal one Lumen Value into a raw 64-bit word. Floats are passed as their
 // IEEE bit pattern (the trampoline copies it into XMM too). Strings are pinned
 // as CStrings in `pin` so their pointers stay valid until after the call.
-fn val_word(v: &Value, want_float: bool, pin: &mut Vec<CString>) -> Result<i64, String> {
-    if want_float {
+fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64, String> {
+    if let Some(width) = width {
         let d = match v {
             Value::Float(x) => *x,
             Value::Int(n) => *n as f64,
             Value::Bool(b) => (*b as i64) as f64,
             _ => return Err("FFI: float parameter needs a number".into()),
         };
-        return Ok(d.to_bits() as i64);
+        return Ok(if width == 32 {
+            (d as f32).to_bits() as i64
+        } else {
+            d.to_bits() as i64
+        });
     }
     Ok(match v {
         Value::Int(n) => *n,
@@ -171,10 +193,6 @@ fn val_word(v: &Value, want_float: bool, pin: &mut Vec<CString>) -> Result<i64, 
     })
 }
 
-fn is_fty(t: &Type) -> bool {
-    matches!(t, Type::Named(n) if n == "f64" || n == "f32")
-}
-
 pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, String> {
     let (lib, ef) = spec;
     if args.len() > 4 {
@@ -184,37 +202,66 @@ pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, Stri
             args.len()
         ));
     }
+    let lib_c = CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
+    let fn_c = CString::new(ef.name.as_str()).map_err(|_| "FFI: function name has interior NUL")?;
     unsafe {
-        let lib_c = CString::new(lib.as_str()).unwrap();
         let module = LoadLibraryA(lib_c.as_ptr());
         if module.is_null() {
             return Err(format!("FFI: could not load library '{lib}'"));
         }
-        let fn_c = CString::new(ef.name.as_str()).unwrap();
         let proc = GetProcAddress(module, fn_c.as_ptr());
         if proc.is_null() {
+            FreeLibrary(module);
             return Err(format!("FFI: symbol '{}' not found in '{}'", ef.name, lib));
         }
 
-        let mut pin: Vec<CString> = Vec::new();
-        let mut words = [0i64; 4];
-        for (i, v) in args.iter().enumerate() {
-            let want_float = ef.params.get(i).map(|p| is_fty(&p.ty)).unwrap_or(false);
-            words[i] = val_word(v, want_float, &mut pin)?;
-        }
-
-        let mut out_xmm: i64 = 0;
-        // The trampoline returns the integer result in rax and copies xmm0 into
-        // out_xmm, so we can pick the right one based on the declared return type.
-        let rax = lumen_ffi_trampoline(proc, words.as_ptr(), args.len() as i64, &mut out_xmm);
-        drop(pin);
-
-        Ok(match &ef.ret {
-            Type::Nil => Value::Nil,
-            Type::Named(n) if n == "f64" || n == "f32" => {
-                Value::Float(f64::from_bits(out_xmm as u64))
+        let result = (|| -> Result<Value, String> {
+            let mut pin: Vec<CString> = Vec::new();
+            let mut words = [0i64; 4];
+            for (i, v) in args.iter().enumerate() {
+                let width = ef.params.get(i).and_then(|p| float_width(&p.ty));
+                words[i] = val_word(v, width, &mut pin)?;
             }
-            _ => Value::Int(rax),
-        })
+
+            let mut out_xmm: i64 = 0;
+            // The trampoline returns the integer result in rax and copies xmm0
+            // into out_xmm, so select the declared return representation.
+            let rax = lumen_ffi_trampoline(proc, words.as_ptr(), args.len() as i64, &mut out_xmm);
+            Ok(match &ef.ret {
+                Type::Nil => Value::Nil,
+                Type::Named(n) if n == "f32" => Value::Float(decode_float_return(out_xmm, 32)),
+                Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
+                _ => Value::Int(crate::ast::wrap48(rax)),
+            })
+        })();
+        FreeLibrary(module);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f32_argument_uses_single_precision_bits() {
+        let ty = Type::Named("f32".into());
+        let mut pin = Vec::new();
+        let word = val_word(&Value::Float(1.5), float_width(&ty), &mut pin).unwrap();
+        assert_eq!(word as u32, 1.5f32.to_bits());
+        assert_eq!((word as u64) >> 32, 0);
+    }
+
+    #[test]
+    fn f64_argument_keeps_double_precision_bits() {
+        let ty = Type::Named("f64".into());
+        let mut pin = Vec::new();
+        let word = val_word(&Value::Float(1.5), float_width(&ty), &mut pin).unwrap();
+        assert_eq!(word as u64, 1.5f64.to_bits());
+    }
+
+    #[test]
+    fn f32_return_reads_low_word_from_xmm() {
+        assert_eq!(decode_float_return(1.5f32.to_bits() as i64, 32), 1.5);
     }
 }

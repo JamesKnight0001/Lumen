@@ -30,7 +30,8 @@ pub struct Codegen {
 struct FnCtx {
     locals: HashMap<String, i32>,
     stack_size: i32,
-    loop_stack: Vec<(String, String)>,
+    loop_stack: Vec<(String, String, usize)>,
+    try_depth: usize,
     struct_hint: Option<String>,
     func_name: String,
 
@@ -98,6 +99,16 @@ impl Codegen {
             format!("{msg} (line {})", self.cur_line)
         } else {
             msg.to_string()
+        }
+    }
+
+    fn check_arity(&self, name: &str, got: usize, want: usize) -> Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(self.err(format!(
+                "function '{name}' expects {want} argument(s), got {got}"
+            )))
         }
     }
 
@@ -169,7 +180,7 @@ impl Codegen {
     pub fn generate(&mut self, prog: &Program) -> Result<String, String> {
         self.int_info = crate::types::analyze(prog);
 
-        self.mir_sigs = crate::mir::SigMap::from_program(prog);
+        self.mir_sigs = crate::mir::SigMap::from_program_with_info(prog, &self.int_info);
 
         let mut top_stmts: Vec<Stmt> = Vec::new();
         for item in prog {
@@ -555,6 +566,7 @@ impl Codegen {
                     None => false,
                 },
                 Expr::Int(v) => {
+                    let v = crate::ast::wrap48(*v);
                     let _ = writeln!(out, "    mov rax, {v}");
                     true
                 }
@@ -573,7 +585,14 @@ impl Codegen {
         };
 
         let rhs_str = match rhs {
-            Expr::Int(v) if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 => format!("{v}"),
+            Expr::Int(v) => {
+                let v = crate::ast::wrap48(*v);
+                if v >= i32::MIN as i64 && v <= i32::MAX as i64 {
+                    format!("{v}")
+                } else {
+                    return None;
+                }
+            }
             Expr::Ident(n) => param_reg(n)?.to_string(),
             _ => return None,
         };
@@ -702,7 +721,10 @@ impl Codegen {
         // while proven byte-identical against the AST path.
         let mir_on = std::env::var("LUMEN_MIR").as_deref() == Ok("1");
         let mut mir_body: Option<String> = None;
-        if mir_on && raw_abi && crate::mir::mir_eligible(f, &self.int_info) {
+        if mir_on
+            && raw_abi
+            && crate::mir::mir_eligible_with_sigs(f, &self.int_info, &self.mir_sigs)
+        {
             if let Ok(mir) = crate::mir::lower_fn(f, &self.mir_sigs) {
                 if Self::mir_allint(&mir) {
                     let ra = crate::mir::regalloc(&mir);
@@ -711,6 +733,7 @@ impl Codegen {
                         locals: HashMap::new(),
                         stack_size: 0,
                         loop_stack: Vec::new(),
+                        try_depth: 0,
                         struct_hint: None,
                         func_name: f.name.clone(),
                         raw_int: self
@@ -782,6 +805,7 @@ impl Codegen {
             locals: HashMap::new(),
             stack_size: 0,
             loop_stack: Vec::new(),
+            try_depth: 0,
             struct_hint,
             func_name: f.name.clone(),
 
@@ -1050,6 +1074,9 @@ impl Codegen {
                             }
 
                             self.emit_poll(out);
+                            for _ in 0..ctx.try_depth {
+                                out.push_str("    call lumen_try_pop\n");
+                            }
                             let _ = writeln!(out, "    jmp {lbl}");
                             return Ok(());
                         }
@@ -1065,6 +1092,9 @@ impl Codegen {
                     out.push_str("    xor eax, eax\n");
                 } else {
                     out.push_str("    call lumen_nil\n");
+                }
+                for _ in 0..ctx.try_depth {
+                    out.push_str("    call lumen_try_pop\n");
                 }
                 out.push_str("    mov rsp, rbp\n    pop rbp\n    ret\n");
             }
@@ -1140,7 +1170,8 @@ impl Codegen {
                 let _ = writeln!(out, "{top}:");
                 self.cond_false(cond, ctx, out, &end)?;
                 self.poll_cond(body, out);
-                ctx.loop_stack.push((top.clone(), end.clone()));
+                ctx.loop_stack
+                    .push((top.clone(), end.clone(), ctx.try_depth));
                 for st in body {
                     self.gen_stmt(st, ctx, out)?;
                 }
@@ -1157,16 +1188,22 @@ impl Codegen {
                 _ => self.gen_forlist(var, iter, body, ctx, out)?,
             },
             Stmt::Break => {
-                let end = ctx.loop_stack.last().ok_or("break outside loop")?.1.clone();
+                let (_, end, target_try_depth) =
+                    ctx.loop_stack.last().cloned().ok_or("break outside loop")?;
+                for _ in target_try_depth..ctx.try_depth {
+                    out.push_str("    call lumen_try_pop\n");
+                }
                 let _ = writeln!(out, "    jmp {end}");
             }
             Stmt::Continue => {
-                let cont = ctx
+                let (cont, _, target_try_depth) = ctx
                     .loop_stack
                     .last()
-                    .ok_or("continue outside loop")?
-                    .0
-                    .clone();
+                    .cloned()
+                    .ok_or("continue outside loop")?;
+                for _ in target_try_depth..ctx.try_depth {
+                    out.push_str("    call lumen_try_pop\n");
+                }
                 let _ = writeln!(out, "    jmp {cont}");
             }
             Stmt::Raise(e) => {
@@ -1188,14 +1225,18 @@ impl Codegen {
                 out.push_str("    test eax, eax\n");
                 let _ = writeln!(out, "    jnz {catch_lbl}");
 
+                let outer_try_depth = ctx.try_depth;
+                ctx.try_depth += 1;
                 for st in body {
                     self.gen_stmt(st, ctx, out)?;
                 }
+                ctx.try_depth = outer_try_depth;
 
                 out.push_str("    call lumen_try_pop\n");
                 let _ = writeln!(out, "    jmp {end_lbl}");
 
                 let _ = writeln!(out, "{catch_lbl}:");
+                out.push_str("    call lumen_try_unwind_arena\n");
                 let off = self.slot(ctx, catch_var);
                 out.push_str("    call lumen_caught_msg\n");
                 let _ = writeln!(out, "    mov [rbp{off}], rax");
@@ -1342,7 +1383,8 @@ impl Codegen {
             let _ = writeln!(out, "    mov [rbp{ioff}], rax");
         }
         self.poll_cond(body, out);
-        ctx.loop_stack.push((cont.clone(), end.clone()));
+        ctx.loop_stack
+            .push((cont.clone(), end.clone(), ctx.try_depth));
         for st in body {
             self.gen_stmt(st, ctx, out)?;
         }
@@ -1354,9 +1396,13 @@ impl Codegen {
 
         if use_regs {
             let _ = writeln!(out, "    add {counter}, 1");
+            let _ = writeln!(out, "    mov rax, {counter}");
+            Self::emit_unbox(out);
+            let _ = writeln!(out, "    mov {counter}, rax");
         } else {
             let _ = writeln!(out, "    mov rax, {counter}");
             out.push_str("    add rax, 1\n");
+            Self::emit_unbox(out);
             let _ = writeln!(out, "    mov {counter}, rax");
         }
         let _ = writeln!(out, "    jmp {top}\n{end}:");
@@ -1408,7 +1454,8 @@ impl Codegen {
         let voff = *ctx.locals.get(var).unwrap();
         let _ = writeln!(out, "    mov [rbp{voff}], rax");
         self.emit_poll(out);
-        ctx.loop_stack.push((cont.clone(), end.clone()));
+        ctx.loop_stack
+            .push((cont.clone(), end.clone(), ctx.try_depth));
         for st in body {
             self.gen_stmt(st, ctx, out)?;
         }
@@ -1753,10 +1800,9 @@ impl Codegen {
             "    mov rax, [rbp{ioff}]\n    mov rcx, [rbp{hoff}]\n    cmp rax, rcx\n    jge {end}"
         );
         let _ = writeln!(out, "    mov rcx, [rbp{ioff}]\n    call lumen_from_int\n    mov rdx, rax\n    mov rcx, [rbp{loff}]\n    call lumen_list_push");
-        let _ = writeln!(
-            out,
-            "    mov rax, [rbp{ioff}]\n    add rax, 1\n    mov [rbp{ioff}], rax\n    jmp {top}"
-        );
+        let _ = writeln!(out, "    mov rax, [rbp{ioff}]\n    add rax, 1");
+        Self::emit_unbox(out);
+        let _ = writeln!(out, "    mov [rbp{ioff}], rax\n    jmp {top}");
         let _ = writeln!(out, "{end}:");
         let _ = writeln!(out, "    mov rax, [rbp{loff}]");
         Ok(())
@@ -1788,8 +1834,6 @@ impl Codegen {
         if op == BinOp::And || op == BinOp::Or {
             let lbl = self.new_label("sc");
             self.gen_expr(lhs, ctx, out)?;
-            let lt = self.temp(ctx);
-            let _ = writeln!(out, "    mov [rbp{lt}], rax");
             out.push_str("    mov rcx, rax\n    call lumen_truthy\n    cmp rax, 0\n");
             if op == BinOp::And {
                 let _ = writeln!(out, "    je {lbl}");
@@ -1797,8 +1841,15 @@ impl Codegen {
                 let _ = writeln!(out, "    jne {lbl}");
             }
             self.gen_expr(rhs, ctx, out)?;
+            out.push_str(
+                "    mov rcx, rax\n    call lumen_truthy\n    mov rcx, rax\n    call lumen_bool\n",
+            );
             let _ = writeln!(out, "    jmp {lbl}_end");
-            let _ = writeln!(out, "{lbl}:\n    mov rax, [rbp{lt}]\n{lbl}_end:");
+            let short = if op == BinOp::And { 0 } else { 1 };
+            let _ = writeln!(
+                out,
+                "{lbl}:\n    mov rcx, {short}\n    call lumen_bool\n{lbl}_end:"
+            );
             return Ok(());
         }
 
@@ -1949,7 +2000,7 @@ impl Codegen {
 
     fn simple_rop(&self, e: &Expr, ctx: &FnCtx) -> Option<String> {
         match e {
-            Expr::Int(n) => Some(format!("{n}")),
+            Expr::Int(n) => Some(format!("{}", crate::ast::wrap48(*n))),
             Expr::Ident(n) if ctx.is_raw(n) => {
                 if let Some(reg) = ctx.int_loc.get(n) {
                     return Some(reg.clone());
@@ -2042,7 +2093,8 @@ impl Codegen {
     fn eval_raw(&mut self, e: &Expr, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
         match e {
             Expr::Int(n) => {
-                let _ = writeln!(out, "    mov rax, {}", *n);
+                let n = crate::ast::wrap48(*n);
+                let _ = writeln!(out, "    mov rax, {n}");
             }
 
             Expr::Ident(n) if ctx.is_raw(n) => {
@@ -2059,6 +2111,7 @@ impl Codegen {
             } if self.is_kint(expr, ctx) => {
                 self.eval_raw(expr, ctx, out)?;
                 out.push_str("    neg rax\n");
+                Self::emit_unbox(out);
             }
 
             Expr::Binary { op, lhs, rhs }
@@ -2070,7 +2123,7 @@ impl Codegen {
             {
                 if matches!(op, BinOp::Div | BinOp::Mod) {
                     if let Expr::Int(d) = &**rhs {
-                        let d = *d;
+                        let d = crate::ast::wrap48(*d);
                         if d != 0 {
                             self.eval_raw(lhs, ctx, out)?;
                             if matches!(op, BinOp::Mod) {
@@ -2088,6 +2141,7 @@ impl Codegen {
                                     out.push_str("    add rax, rcx\n");
                                     let _ = writeln!(out, "    and rax, {mask}");
                                     out.push_str("    sub rax, rcx\n");
+                                    Self::emit_unbox(out);
                                     return Ok(());
                                 }
                                 let nt = self.temp(ctx);
@@ -2099,8 +2153,10 @@ impl Codegen {
                                 out.push_str("    mov rcx, rax\n");
                                 let _ = writeln!(out, "    mov rax, [rbp{nt}]");
                                 out.push_str("    sub rax, rcx\n");
+                                Self::emit_unbox(out);
                             } else {
                                 self.const_div(d, out);
+                                Self::emit_unbox(out);
                             }
                             return Ok(());
                         }
@@ -2112,7 +2168,10 @@ impl Codegen {
                         self.eval_raw(lhs, ctx, out)?;
 
                         let imm32 = match &**rhs {
-                            Expr::Int(n) if i32::try_from(*n).is_ok() => Some(*n),
+                            Expr::Int(n) => {
+                                let n = crate::ast::wrap48(*n);
+                                i32::try_from(n).ok()
+                            }
                             _ => None,
                         };
                         match (op, imm32) {
@@ -2135,6 +2194,7 @@ impl Codegen {
                                 }
                             }
                         }
+                        Self::emit_unbox(out);
                         return Ok(());
                     }
 
@@ -2156,6 +2216,7 @@ impl Codegen {
                             }
                             _ => unreachable!(),
                         }
+                        Self::emit_unbox(out);
                         return Ok(());
                     }
                 }
@@ -2206,6 +2267,7 @@ impl Codegen {
                             out.push_str("    mov rax, rdx\n");
                         }
                         let _ = writeln!(out, "{done}:");
+                        Self::emit_unbox(out);
                     }
                     _ => unreachable!(),
                 }
@@ -2232,6 +2294,7 @@ impl Codegen {
                     for _ in 1..exp {
                         let _ = writeln!(out, "    mov rcx, [rbp{bt}]");
                         out.push_str("    imul rax, rcx\n");
+                        Self::emit_unbox(out);
                     }
                 }
             }
@@ -2294,6 +2357,7 @@ impl Codegen {
                             .is_some_and(|f| f.params.len() == args.len())
                     {
                         self.raw_call(n, args, ctx, out)?;
+                        Self::emit_unbox(out);
                         return Ok(());
                     }
                 }
@@ -2584,6 +2648,7 @@ impl Codegen {
             if crate::builtins::is_module(m) {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
+                self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
 
                 if bf.arity == 1 {
                     self.gen_expr(&args[0], ctx, out)?;
@@ -2633,6 +2698,9 @@ impl Codegen {
             );
             return Ok(());
         }
+        if name == "len" {
+            return Err(self.err("method 'len' expects 0 argument(s)"));
+        }
         if name == "push" {
             self.gen_expr(obj, ctx, out)?;
             let o = self.temp(ctx);
@@ -2649,6 +2717,7 @@ impl Codegen {
         }
 
         if name == "reverse" || name == "sort" {
+            self.check_arity(name, args.len(), 0)?;
             let rt = if name == "reverse" {
                 "lumen_list_reverse"
             } else {
@@ -2676,13 +2745,20 @@ impl Codegen {
             _ => None,
         };
         if let Some(rt) = arg1_method {
+            self.check_arity(name, args.len(), 0)?;
             self.gen_expr(obj, ctx, out)?;
             out.push_str("    mov rcx, rax\n");
             let _ = writeln!(out, "    call {rt}");
             return Ok(());
         }
 
-        if name == "get" && !args.is_empty() {
+        if name == "get" {
+            if !(1..=2).contains(&args.len()) {
+                return Err(self.err(format!(
+                    "method 'get' expects 1 or 2 argument(s), got {}",
+                    args.len()
+                )));
+            }
             self.gen_expr(obj, ctx, out)?;
             let r = self.temp(ctx);
             let _ = writeln!(out, "    mov [rbp{r}], rax");
@@ -2770,6 +2846,11 @@ impl Codegen {
 
         let sname = self.resolve_method(obj, name, ctx);
         if let Some(sn) = sname {
+            let method = self
+                .methods
+                .get(&(sn.clone(), name.to_string()))
+                .ok_or_else(|| self.err(format!("unknown method '{name}'")))?;
+            self.check_arity(name, args.len() + 1, method.params.len())?;
             let sym = Self::methodsym(&sn, name);
             self.gen_expr(obj, ctx, out)?;
             let recv = self.temp(ctx);
@@ -2819,7 +2900,10 @@ impl Codegen {
             other => return self.gen_icall(other, args, ctx, out),
         };
 
-        if ctx.locals.contains_key(&name) && !self.fns.contains_key(&name) {
+        if ctx.locals.contains_key(&name)
+            && !self.fns.contains_key(&name)
+            && !self.structs.contains_key(&name)
+        {
             return self.gen_icall(callee, args, ctx, out);
         }
 
@@ -2848,21 +2932,25 @@ impl Codegen {
                 return Ok(());
             }
             "len" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_len\n    mov rcx, rax\n    call lumen_from_int\n");
                 return Ok(());
             }
             "str" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_to_str\n");
                 return Ok(());
             }
             "int" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_to_int_val\n");
                 return Ok(());
             }
             "float" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_to_float_val\n");
                 return Ok(());
@@ -2870,6 +2958,7 @@ impl Codegen {
 
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
             | "is_alpha" | "is_space" => {
+                self.check_arity(&name, args.len(), 1)?;
                 let rt = match name.as_str() {
                     "sum" => "lumen_sum",
                     "min" => "lumen_min",
@@ -2891,6 +2980,9 @@ impl Codegen {
             }
 
             "input" => {
+                if args.len() > 1 {
+                    return Err(self.err("function 'input' expects 0 or 1 argument(s)"));
+                }
                 if let Some(a) = args.first() {
                     self.gen_expr(a, ctx, out)?;
                     out.push_str("    mov rcx, rax\n");
@@ -2901,12 +2993,14 @@ impl Codegen {
                 return Ok(());
             }
             "assert" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_assert\n    call lumen_nil\n");
                 return Ok(());
             }
 
             "drop" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_release\n    call lumen_nil\n");
                 return Ok(());
@@ -2932,6 +3026,8 @@ impl Codegen {
         }
 
         if self.fns.contains_key(&name) {
+            let f = self.fns.get(&name).expect("function checked above");
+            self.check_arity(&name, args.len(), f.params.len())?;
             if args.len() == 1 {
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n");
@@ -2960,8 +3056,8 @@ impl Codegen {
         ctx: &mut FnCtx,
         out: &mut String,
     ) -> Result<(), String> {
-        if args.len() > 3 {
-            return Err("native: indirect call supports up to 3 args".into());
+        if args.len() > 4 {
+            return Err("native: indirect call supports up to 4 args".into());
         }
 
         self.gen_expr(callee, ctx, out)?;
@@ -2975,12 +3071,26 @@ impl Codegen {
             slots.push(t);
         }
 
-        let regs = ["rdx", "r8", "r9"];
         let _ = writeln!(out, "    mov rcx, [rbp{fslot}]");
-        for (i, s) in slots.iter().enumerate() {
-            let _ = writeln!(out, "    mov {}, [rbp{}]", regs[i], s);
+        if slots.len() < 4 {
+            let regs = ["rdx", "r8", "r9"];
+            for (i, s) in slots.iter().enumerate() {
+                let _ = writeln!(out, "    mov {}, [rbp{}]", regs[i], s);
+            }
+        } else {
+            // lumen_call4 receives the closure in rcx, three values in rdx/r8/r9,
+            // and its fourth value in the first stack argument slot.
+            out.push_str("    sub rsp, 48\n");
+            let _ = writeln!(out, "    mov rdx, [rbp{}]", slots[0]);
+            let _ = writeln!(out, "    mov r8, [rbp{}]", slots[1]);
+            let _ = writeln!(out, "    mov r9, [rbp{}]", slots[2]);
+            let _ = writeln!(out, "    mov rax, [rbp{}]", slots[3]);
+            out.push_str("    mov [rsp+32], rax\n");
         }
         let _ = writeln!(out, "    call lumen_call{}", slots.len());
+        if slots.len() == 4 {
+            out.push_str("    add rsp, 48\n");
+        }
         Ok(())
     }
 
@@ -3088,6 +3198,13 @@ impl Codegen {
                             return false;
                         }
                     }
+                    crate::mir::Inst::Phi { srcs, .. }
+                        if srcs
+                            .iter()
+                            .any(|(_, v)| matches!(v, crate::mir::Val::FloatConst(_))) =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 }
             }
@@ -3179,6 +3296,15 @@ impl Codegen {
                     Inst::Call {
                         dst, callee, args, ..
                     } => {
+                        let callee_fn = self.fns.get(callee).ok_or_else(|| {
+                            format!("mir: callee '{callee}' has no raw-callable definition")
+                        })?;
+                        if !self.raw_fns.contains(callee) || callee_fn.params.len() != args.len() {
+                            return Err(format!(
+                                "mir: callee '{callee}' is not raw-callable for {} argument(s)",
+                                args.len()
+                            ));
+                        }
                         let regs = ["rcx", "rdx", "r8", "r9"];
                         let mut argslots = Vec::with_capacity(args.len());
                         for a in args {
@@ -3397,6 +3523,7 @@ impl Codegen {
             DivConst(d) => {
                 self.load_val(a, "rax", ra, vslot, pslot, ctx, out);
                 self.const_div(d, out);
+                Self::emit_unbox(out);
                 store(out, vslot, ctx);
             }
             ModConst(d) => {
@@ -3409,6 +3536,7 @@ impl Codegen {
                 out.push_str("    mov rcx, rax\n");
                 let _ = writeln!(out, "    mov rax, [rbp{nt}]");
                 out.push_str("    sub rax, rcx\n");
+                Self::emit_unbox(out);
                 store(out, vslot, ctx);
             }
             IDiv | IMod => {
@@ -3446,6 +3574,7 @@ impl Codegen {
                     out.push_str("    mov rax, rdx\n");
                 }
                 let _ = writeln!(out, "{done}:");
+                Self::emit_unbox(out);
                 store(out, vslot, ctx);
             }
             IEq | INe | ILt | ILe | IGt | IGe => {
@@ -3488,6 +3617,22 @@ impl Codegen {
         };
         if !self.structs.contains_key(&name) {
             return Err(self.err(format!("no struct type named '{name}'")));
+        }
+        let sd = self.structs.get(&name).cloned().unwrap();
+        if args.len() > sd.fields.len() {
+            return Err(self.err(format!(
+                "too many arguments for struct '{name}': it has {} field(s) but {} were given",
+                sd.fields.len(),
+                args.len()
+            )));
+        }
+        for (field, _) in args {
+            if !sd.fields.iter().any(|declared| declared.name == *field) {
+                return Err(self.err(format!("no field '{field}' on struct '{name}'")));
+            }
+            if args.iter().filter(|(f, _)| f == field).count() > 1 {
+                return Err(self.err(format!("duplicate field '{field}' on struct '{name}'")));
+            }
         }
         self.gen_struct(&name, args, ctx, out)
     }
@@ -3548,23 +3693,30 @@ impl Codegen {
         ctx: &mut FnCtx,
         out: &mut String,
     ) -> Result<(), String> {
+        self.check_arity(&ef.name, args.len(), ef.params.len())?;
         if args.len() > 16 {
             return Err(self.err("FFI: at most 16 arguments are supported"));
         }
 
-        let is_float: Vec<bool> = (0..args.len())
+        let float_width: Vec<u8> = (0..args.len())
             .map(|i| {
                 ef.params
                     .get(i)
-                    .map(|p| matches!(&p.ty, Type::Named(n) if n == "f64" || n == "f32"))
-                    .unwrap_or(false)
+                    .map(|p| match &p.ty {
+                        Type::Named(n) if n == "f32" => 32,
+                        Type::Named(n) if n == "f64" => 64,
+                        _ => 0,
+                    })
+                    .unwrap_or(0)
             })
             .collect();
 
         let mut slots = Vec::new();
         for (i, a) in args.iter().enumerate() {
             self.gen_expr(a, ctx, out)?;
-            if is_float[i] {
+            if float_width[i] == 32 {
+                out.push_str("    mov rcx, rax\n    call lumen_ffi_argf32\n");
+            } else if float_width[i] == 64 {
                 out.push_str("    mov rcx, rax\n    call lumen_ffi_argdouble\n");
             } else {
                 out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
@@ -3587,7 +3739,7 @@ impl Codegen {
                 let _ = writeln!(out, "    mov [rsp+{off}], rax");
             }
             for (i, sl) in slots.iter().enumerate().take(4) {
-                if is_float[i] {
+                if float_width[i] != 0 {
                     let _ = writeln!(out, "    movq {}, [rbp{}]", xmm[i], sl);
                 } else {
                     let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
@@ -3597,7 +3749,7 @@ impl Codegen {
             let _ = writeln!(out, "    add rsp, {bytes}");
         } else {
             for (i, sl) in slots.iter().enumerate() {
-                if is_float[i] {
+                if float_width[i] != 0 {
                     let _ = writeln!(out, "    movq {}, [rbp{}]", xmm[i], sl);
                 } else {
                     let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
@@ -3609,7 +3761,10 @@ impl Codegen {
 
         match &ef.ret {
             Type::Nil => out.push_str("    call lumen_nil\n"),
-            Type::Named(n) if n == "f64" || n == "f32" => {
+            Type::Named(n) if n == "f32" => {
+                out.push_str("    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n");
+            }
+            Type::Named(n) if n == "f64" => {
                 out.push_str("    call lumen_from_double\n");
             }
             _ => out.push_str("    mov rcx, rax\n    call lumen_from_int\n"),
@@ -3963,5 +4118,124 @@ mod magic_div_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod backend_regression_tests {
+    use super::Codegen;
+    use crate::{lexer, parser};
+
+    fn generate(src: &str) -> Result<String, String> {
+        let toks = lexer::Lexer::new(src).tokenize().expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        Codegen::new().generate(&prog)
+    }
+
+    #[test]
+    fn logical_ops_return_boxed_bool() {
+        let asm =
+            generate("fn logic(a: bool, b: bool) -> bool:\n    return a and b\n").expect("codegen");
+        assert!(asm.contains("call lumen_bool"));
+    }
+
+    #[test]
+    fn raw_integer_arithmetic_wraps_to_48_bits() {
+        let asm = generate("fn add1(x: i64) -> i64:\n    return x + 1\n").expect("codegen");
+        let raw = asm
+            .split_once("lm_add1.raw:")
+            .map(|(_, body)| body)
+            .expect("raw entry point");
+        assert!(raw.contains("shl rax, 16"));
+        assert!(raw.contains("sar rax, 16"));
+    }
+
+    #[test]
+    fn missing_function_argument_is_backend_error() {
+        let err = generate("fn f(a: i64) -> i64:\n    return a\nfn main():\n    f()\n")
+            .expect_err("missing argument must fail codegen");
+        assert!(err.contains("argument"));
+    }
+
+    #[test]
+    fn extra_function_argument_is_backend_error() {
+        let err = generate("fn f(a: i64) -> i64:\n    return a\nfn main():\n    f(1, 2)\n")
+            .expect_err("extra argument must fail codegen");
+        assert!(err.contains("argument"));
+    }
+
+    #[test]
+    fn ffi_preserves_f32_argument_and_return_width() {
+        let asm = generate(concat!(
+            "extern \"system\" from \"msvcrt\":\n",
+            "    fn f32_fn(x: f32) -> f32\n",
+            "    fn f64_fn(x: f64) -> f64\n",
+            "fn main():\n",
+            "    f32_fn(1.5)\n",
+            "    f64_fn(1.5)\n",
+        ))
+        .expect("FFI codegen");
+        assert!(asm.contains("call lumen_ffi_argf32"));
+        assert!(asm.contains("cvtss2sd xmm0, xmm0"));
+    }
+
+    #[test]
+    fn indirect_calls_use_runtime_supported_four_argument_abi() {
+        let asm = generate(concat!(
+            "fn f(a, b, c, d):\n",
+            "    return a\n",
+            "fn main():\n",
+            "    let g = f\n",
+            "    g(1, 2, 3, 4)\n",
+        ))
+        .expect("four-argument indirect call");
+        assert!(asm.contains("call lumen_call4"));
+        // 32 shadow + 8 arg + 8 pad keeps rsp 16-aligned at the call
+        assert!(asm.contains("sub rsp, 48"));
+        assert!(asm.contains("add rsp, 48"));
+    }
+
+    #[test]
+    fn named_struct_constructors_validate_fields_before_codegen() {
+        let bad_field = generate(concat!(
+            "struct P:\n",
+            "    x: i64\n",
+            "    y: i64\n",
+            "fn main():\n",
+            "    P(x: 1, z: 2)\n",
+        ))
+        .expect_err("unknown field must fail codegen");
+        assert!(bad_field.contains("no field 'z'"));
+        let duplicate = generate(concat!(
+            "struct P:\n",
+            "    x: i64\n",
+            "    y: i64\n",
+            "fn main():\n",
+            "    P(x: 1, x: 2)\n",
+        ))
+        .expect_err("duplicate field must fail codegen");
+        assert!(duplicate.contains("duplicate field 'x'"));
+        let too_many = generate(concat!(
+            "struct P:\n",
+            "    x: i64\n",
+            "    y: i64\n",
+            "fn main():\n",
+            "    P(x: 1, y: 2, z: 3)\n",
+        ))
+        .expect_err("too many fields must fail codegen");
+        assert!(too_many.contains("too many arguments"));
+    }
+
+    #[test]
+    fn try_catch_unwinds_arena_on_catch_entry() {
+        let asm = generate(concat!(
+            "fn main():\n",
+            "    try:\n",
+            "        raise \"boom\"\n",
+            "    catch err:\n",
+            "        print(err)\n",
+        ))
+        .expect("try/catch codegen");
+        assert!(asm.contains("call lumen_try_unwind_arena"));
     }
 }

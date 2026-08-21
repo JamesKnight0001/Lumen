@@ -246,7 +246,7 @@ impl<'a> Lexer<'a> {
                 self.bump();
             } else if c == b'#' {
                 if self.peek2() == b'[' {
-                    self.skip_block();
+                    self.skip_block()?;
                 } else {
                     while self.pos < self.src.len() && self.peek() != b'\n' {
                         self.bump();
@@ -429,17 +429,19 @@ impl<'a> Lexer<'a> {
 
     // Skip a `#[ ... ]#` block comment, delimiters included, across any number
     // of lines. Cursor must be on the opening `#`; unterminated runs to EOF.
-    fn skip_block(&mut self) {
+    fn skip_block(&mut self) -> Result<(), String> {
+        let start_line = self.line;
         self.bump(); // #
         self.bump(); // [
         while self.pos < self.src.len() {
             if self.peek() == b']' && self.peek2() == b'#' {
                 self.bump();
                 self.bump();
-                break;
+                return Ok(());
             }
             self.bump();
         }
+        Err(format!("line {start_line}: unterminated block comment"))
     }
 
     // At line start: measure indent width, skip blank/comment-only lines, else
@@ -464,7 +466,7 @@ impl<'a> Lexer<'a> {
         // A block comment can span lines, so `#[` consumes through its `]#` even
         // across newlines, unlike a `#` line comment.
         if c == b'#' && self.peek2() == b'[' {
-            self.skip_block();
+            self.skip_block()?;
             // Skip trailing space; if the line is now empty it carries no layout,
             // otherwise emit indent and let the caller tokenize the rest.
             while self.peek() == b' ' || self.peek() == b'\t' || self.peek() == b'\r' {
@@ -570,7 +572,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_string(&mut self, fstring: bool) -> Result<Token, String> {
         let quote = self.bump();
-        let mut s = String::new();
+        let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
             if c == 0 {
@@ -584,24 +586,26 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 let e = self.bump();
                 match e {
-                    b'n' => s.push('\n'),
-                    b't' => s.push('\t'),
-                    b'r' => s.push('\r'),
-                    b'\\' => s.push('\\'),
-                    b'"' => s.push('"'),
-                    b'\'' => s.push('\''),
-                    b'0' => s.push('\0'),
-                    b'{' => s.push('{'),
-                    b'}' => s.push('}'),
+                    b'n' => bytes.push(b'\n'),
+                    b't' => bytes.push(b'\t'),
+                    b'r' => bytes.push(b'\r'),
+                    b'\\' => bytes.push(b'\\'),
+                    b'"' => bytes.push(b'"'),
+                    b'\'' => bytes.push(b'\''),
+                    b'0' => bytes.push(b'\0'),
+                    b'{' => bytes.push(b'{'),
+                    b'}' => bytes.push(b'}'),
                     other => {
-                        s.push('\\');
-                        s.push(other as char);
+                        bytes.push(b'\\');
+                        bytes.push(other);
                     }
                 }
             } else {
-                s.push(self.bump() as char);
+                bytes.push(self.bump());
             }
         }
+        let s = String::from_utf8(bytes)
+            .map_err(|_| format!("line {}: invalid UTF-8 in string literal", self.line))?;
         Ok(self.mk(if fstring { Tok::FStr(s) } else { Tok::Str(s) }))
     }
 }
@@ -652,5 +656,11 @@ mod tests {
     fn line_ok() {
         let t = toks("# just a line\nlet y = 2\n");
         assert!(matches!(t[0], Tok::Let));
+    }
+
+    #[test]
+    fn unterminated_block_comment_is_error() {
+        assert!(Lexer::new("#[ never closes").tokenize().is_err());
+        assert!(Lexer::new("let x = 1 #[ never closes").tokenize().is_err());
     }
 }

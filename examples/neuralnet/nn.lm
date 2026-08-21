@@ -1,0 +1,175 @@
+import math
+import rand
+
+## NERDY stuff #
+fn act_sigmoid(x):
+    return 1.0 / (1.0 + math.exp(-x)) # s(x) = 1 / (1 + e^-x)  -> (0, 1)
+
+fn dact_sigmoid(a):
+    return a * (1.0 - a) # s'(x) = s(x) * (1 - s(x)),  a = s(x)
+
+fn act_relu(x):
+    return x if x > 0.0 else 0.0 # relu(x) = max(0, x)
+
+fn dact_relu(a):
+    return 1.0 if a > 0.0 else 0.0 # relu'(x) = 1 if x > 0 else 0
+
+fn act_tanh(x):
+    return math.tanh(x) # tanh(x) -> (-1, 1)
+
+fn dact_tanh(a):
+    return 1.0 - a * a # tanh'(x) = 1 - tanh(x)^2,  a = tanh(x)
+
+## to make life easier
+fn apply_act(name, x):
+    match name:
+        case "sigmoid":
+            return act_sigmoid(x)
+        case "relu":
+            return act_relu(x)
+        case "tanh":
+            return act_tanh(x)
+        case _:
+            raise "unknown activation: " + name
+
+fn apply_dact(name, a):
+    match name:
+        case "sigmoid":
+            return dact_sigmoid(a)
+        case "relu":
+            return dact_relu(a)
+        case "tanh":
+            return dact_tanh(a)
+        case _:
+            raise "unknown activation: " + name
+            
+## structure
+struct Layer:
+    n_in: i64
+    n_out: i64
+    act: str
+    w: list # w[i][j] = weight from input j to output i
+    b: list # b[i]    = bias of output i
+    last_in: list # x, cached by forward() for the weight gradient
+    last_out: list # a, cached by forward() for the activation derivative
+
+fn new_layer(n_in, n_out, act):
+    let limit = 1.0 / math.sqrt(float(n_in)) # w ~ U(-1/sqrt(n_in), +1/sqrt(n_in))
+    let w = [] # keeps z small so sigmoid/tanh
+    for i in 0..n_out: # stay off their flat tails
+        let row = []
+        for j in 0..n_in:
+            row.push((rand.float() * 2.0 - 1.0) * limit)
+        w.push(row)
+    let b = [0.0 for i in 0..n_out] # biases start at 0
+    return Layer(n_in: n_in, n_out: n_out, act: act, w: w, b: b,
+                 last_in: [], last_out: [])
+
+impl Layer:
+    fn forward(self, x):
+        let out = []
+        for i in 0..self.n_out:
+            let row = self.w[i]
+            let z = self.b[i] # z_i  = b_i
+            for j in 0..self.n_in:
+                z = z + row[j] * x[j] # z_i += w_ij * x_j
+            out.push(apply_act(self.act, z)) # a_i  = act(z_i)
+        self.last_in = x
+        self.last_out = out
+        return out
+
+    # grad_out[i] = dL/da_i, handed down from the layer above.
+    fn backward(self, grad_out, lr):
+        let grad_in = [0.0 for j in 0..self.n_in]# will hold dL/dx_j
+        for i in 0..self.n_out:
+            let delta = grad_out[i] * apply_dact(self.act, self.last_out[i])
+                                                    # delta_i = dL/dz_i = dL/da_i * act'(a_i)
+            let row = self.w[i]                     # aliases the live row, not a copy
+            for j in 0..self.n_in:
+                grad_in[j] = grad_in[j] + row[j] * delta
+                                                    # dL/dx_j += w_ij * delta_i  (old w_ij)
+                row[j] = row[j] - lr * delta * self.last_in[j]
+                                                    # w_ij -= lr * dL/dw_ij,  dL/dw_ij = delta_i * x_j
+            self.b[i] = self.b[i] - lr * delta      # b_i  -= lr * dL/db_i,   dL/db_i  = delta_i
+        return grad_in                              # becomes grad_out for the layer below
+
+struct Net:
+    layers: list
+    lr: f64
+
+fn new_net(sizes, acts, lr):
+    if sizes.len() < 2:
+        raise "a net needs at least an input and an output size"
+    if acts.len() != sizes.len() - 1:
+        raise f"expected {sizes.len() - 1} activations, got {acts.len()}"
+    let layers = []
+    for i in 0..acts.len():
+        layers.push(new_layer(sizes[i], sizes[i + 1], acts[i]))
+    return Net(layers: layers, lr: lr)
+
+impl Net:
+    fn predict(self, x):
+        let a = x
+        for layer in self.layers:
+            a = layer.forward(a) # a = act_n(W_n ... act_1(W_1 x + b_1) ... + b_n)
+        return a
+
+    fn loss(self, pred, target):
+        let total = 0.0
+        for i in 0..pred.len():
+            let d = pred[i] - target[i]
+            total = total + d * d # sum (pred_i - target_i)^2
+        return total / float(pred.len()) * 0.5 # L = (1 / 2n) * sum(...),  the 1/2
+                                            # cancels the 2 from d/dpred of the square
+
+    fn train_step(self, x, target):
+        let pred = self.predict(x)
+        let l = self.loss(pred, target)
+        let grad = []
+        for i in 0..pred.len():
+            grad.push((pred[i] - target[i]) / float(pred.len()))
+            # dL/dpred_i = (pred_i - target_i) / n
+        let i = self.layers.len() - 1
+        while i >= 0: # walk the gradient back to front
+            grad = self.layers[i].backward(grad, self.lr)
+            i = i - 1
+        return l # loss measured before the update
+
+    fn train_epoch(self, xs, ys):
+        let total = 0.0
+        for i in 0..xs.len():
+            total = total + self.train_step(xs[i], ys[i])
+        return total / float(xs.len()) # mean loss over the dataset
+
+    fn fit(self, xs, ys, epochs, report_every):
+        let history = []
+        for e in 0..epochs:
+            let l = self.train_epoch(xs, ys)
+            if report_every > 0 and e % report_every == 0:
+                history.push([e, l])
+        return history
+
+    fn accuracy(self, xs, ys):
+        let hits = 0
+        for i in 0..xs.len():
+            let pred = self.predict(xs[i])
+            let ok = true
+            for j in 0..pred.len():
+                let bit = 1.0 if pred[j] >= 0.5 else 0.0 # threshold at 0.5
+                if bit != ys[i][j]:
+                    ok = false
+            if ok:
+                hits = hits + 1
+        return float(hits) / float(xs.len())
+
+    fn shape(self):
+        let parts = [str(self.layers[0].n_in)]
+        for layer in self.layers:
+            parts.push(str(layer.n_out))
+        return parts.join(" -> ")
+
+    fn param_count(self):
+        let n = 0
+        for layer in self.layers:
+            n = n + layer.n_in * layer.n_out + layer.n_out  # weights + biases
+        return n

@@ -32,7 +32,8 @@ pub struct LlvmGen {
 struct Ctx {
     locals: HashMap<String, String>, // lumen name -> llvm slot reg (%v.N)
     func: String,
-    loops: Vec<(String, String)>, // (continue label, break label)
+    loops: Vec<(String, String, usize)>, // (continue label, break label, try depth)
+    try_depth: usize,
     self_slot: Option<String>,
     has_try: bool, // fn contains a try -> disable unboxing (setjmp hazard)
     // When generating a `let x = <list/map literal>` whose x is arena-eligible,
@@ -86,6 +87,16 @@ impl LlvmGen {
     fn label(&mut self, base: &str) -> String {
         self.lbl += 1;
         format!("{base}{}", self.lbl)
+    }
+
+    fn check_arity(&self, name: &str, got: usize, want: usize) -> Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!(
+                "function '{name}' expects {want} argument(s), got {got}"
+            ))
+        }
     }
 
     // Record a `declare` once. sig is the full text after `declare `.
@@ -276,6 +287,7 @@ impl LlvmGen {
             locals: HashMap::new(),
             func: f.name.clone(),
             loops: Vec::new(),
+            try_depth: 0,
             self_slot: None,
             has_try: has_trybody(&f.body),
             arena_now: false,
@@ -481,6 +493,12 @@ impl LlvmGen {
                         n
                     }
                 };
+                if ctx.try_depth > 0 {
+                    self.need("lumen_try_pop", "void @lumen_try_pop()");
+                    for _ in 0..ctx.try_depth {
+                        let _ = writeln!(out, "  call void @lumen_try_pop()");
+                    }
+                }
                 // free this frame's arena objects before returning. Safe: escape
                 // analysis guarantees no arena local is the returned value.
                 if ctx.has_arena {
@@ -508,7 +526,10 @@ impl LlvmGen {
                 let c = self.gen_truthy(cond, ctx, out)?;
                 let _ = writeln!(out, "  br i1 {c}, label %{bodyl}, label %{end}");
                 let _ = writeln!(out, "{bodyl}:");
-                ctx.loops.push((top.clone(), end.clone()));
+                if self.stmts_alloc(body, ctx) || std::env::var("LUMEN_NO_POLLSKIP").is_ok() {
+                    self.gc_poll(out);
+                }
+                ctx.loops.push((top.clone(), end.clone(), ctx.try_depth));
                 let mut t = false;
                 for st in body {
                     self.gen_stmt(st, ctx, out, &mut t)?;
@@ -530,7 +551,11 @@ impl LlvmGen {
                 }
             }
             Stmt::Break => {
-                if let Some((_, end)) = ctx.loops.last() {
+                if let Some((_, end, target_try_depth)) = ctx.loops.last().cloned() {
+                    self.need("lumen_try_pop", "void @lumen_try_pop()");
+                    for _ in target_try_depth..ctx.try_depth {
+                        let _ = writeln!(out, "  call void @lumen_try_pop()");
+                    }
                     let _ = writeln!(out, "  br label %{end}");
                     *term = true;
                 } else {
@@ -538,7 +563,11 @@ impl LlvmGen {
                 }
             }
             Stmt::Continue => {
-                if let Some((cont, _)) = ctx.loops.last() {
+                if let Some((cont, _, target_try_depth)) = ctx.loops.last().cloned() {
+                    self.need("lumen_try_pop", "void @lumen_try_pop()");
+                    for _ in target_try_depth..ctx.try_depth {
+                        let _ = writeln!(out, "  call void @lumen_try_pop()");
+                    }
                     let _ = writeln!(out, "  br label %{cont}");
                     *term = true;
                 } else {
@@ -568,6 +597,7 @@ impl LlvmGen {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn gen_if(
         &mut self,
         cond: &Expr,
@@ -618,8 +648,6 @@ impl LlvmGen {
                 if !t {
                     let _ = writeln!(out, "  br label %{end}");
                     all_term = false;
-                } else {
-                    all_term = all_term && true;
                 }
             }
             None => {
@@ -700,7 +728,7 @@ impl LlvmGen {
         if self.stmts_alloc(body, ctx) || std::env::var("LUMEN_NO_POLLSKIP").is_ok() {
             self.gc_poll(out);
         }
-        ctx.loops.push((cont.clone(), end.clone()));
+        ctx.loops.push((cont.clone(), end.clone(), ctx.try_depth));
         let mut t = false;
         for st in body {
             self.gen_stmt(st, ctx, out, &mut t)?;
@@ -786,7 +814,7 @@ impl LlvmGen {
         if self.stmts_alloc(body, ctx) || std::env::var("LUMEN_NO_POLLSKIP").is_ok() {
             self.gc_poll(out);
         }
-        ctx.loops.push((cont.clone(), end.clone()));
+        ctx.loops.push((cont.clone(), end.clone(), ctx.try_depth));
         let mut t = false;
         for st in body {
             self.gen_stmt(st, ctx, out, &mut t)?;
@@ -839,6 +867,8 @@ impl LlvmGen {
         let _ = writeln!(out, "  br i1 {nz}, label %{catchl}, label %{bodyl}");
         // body path
         let _ = writeln!(out, "{bodyl}:");
+        let outer_try_depth = ctx.try_depth;
+        ctx.try_depth += 1;
         let mut t = false;
         for st in body {
             self.gen_stmt(st, ctx, out, &mut t)?;
@@ -846,12 +876,15 @@ impl LlvmGen {
                 break;
             }
         }
+        ctx.try_depth = outer_try_depth;
         if !t {
             let _ = writeln!(out, "  call void @lumen_try_pop()");
             let _ = writeln!(out, "  br label %{end}");
         }
         // catch path: bind msg, run catch body
         let _ = writeln!(out, "{catchl}:");
+        self.need("lumen_try_unwind_arena", "void @lumen_try_unwind_arena()");
+        let _ = writeln!(out, "  call void @lumen_try_unwind_arena()");
         let msg = self.vreg();
         let _ = writeln!(out, "  {msg} = call i64 @lumen_caught_msg()");
         let slot = match ctx.locals.get(catch_var) {
@@ -1342,29 +1375,41 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<String, String> {
-        // short-circuit and/or, result is one of the operands (Lumen semantics)
+        // Short-circuit and/or returns a boxed boolean, matching interpreter
+        // strict-truthiness semantics rather than returning either operand.
         if op == BinOp::And || op == BinOp::Or {
             let slot = self.vreg();
             let _ = writeln!(out, "  {slot} = alloca i64");
             let l = self.gen_expr(lhs, ctx, out)?;
-            let _ = writeln!(out, "  store i64 {l}, ptr {slot}");
             self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
+            self.need("lumen_bool", "i64 @lumen_bool(i32)");
             let t = self.vreg();
             let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {l})");
             let c = self.vreg();
             let _ = writeln!(out, "  {c} = icmp ne i32 {t}, 0");
             let rhsl = self.label("sc_rhs");
+            let shortl = self.label("sc_short");
             let end = self.label("sc_end");
             if op == BinOp::And {
-                // if l truthy -> eval rhs; else keep l
-                let _ = writeln!(out, "  br i1 {c}, label %{rhsl}, label %{end}");
+                // if l truthy -> eval rhs; else return false
+                let _ = writeln!(out, "  br i1 {c}, label %{rhsl}, label %{shortl}");
             } else {
-                // or: if l truthy -> keep l; else eval rhs
-                let _ = writeln!(out, "  br i1 {c}, label %{end}, label %{rhsl}");
+                // or: if l truthy -> return true; else eval rhs
+                let _ = writeln!(out, "  br i1 {c}, label %{shortl}, label %{rhsl}");
             }
             let _ = writeln!(out, "{rhsl}:");
             let rv = self.gen_expr(rhs, ctx, out)?;
-            let _ = writeln!(out, "  store i64 {rv}, ptr {slot}");
+            let rt = self.vreg();
+            let _ = writeln!(out, "  {rt} = call i32 @lumen_truthy(i64 {rv})");
+            let rb = self.vreg();
+            let _ = writeln!(out, "  {rb} = call i64 @lumen_bool(i32 {rt})");
+            let _ = writeln!(out, "  store i64 {rb}, ptr {slot}");
+            let _ = writeln!(out, "  br label %{end}");
+            let _ = writeln!(out, "{shortl}:");
+            let short = if op == BinOp::And { 0 } else { 1 };
+            let sb = self.vreg();
+            let _ = writeln!(out, "  {sb} = call i64 @lumen_bool(i32 {short})");
+            let _ = writeln!(out, "  store i64 {sb}, ptr {slot}");
             let _ = writeln!(out, "  br label %{end}");
             let _ = writeln!(out, "{end}:");
             let r = self.vreg();
@@ -1430,7 +1475,7 @@ impl LlvmGen {
     // shift; arithmetic stays raw with wrap48 after add/sub/mul.
     fn eval_int(&mut self, e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
         match e {
-            Expr::Int(n) => Ok(format!("{n}")),
+            Expr::Int(n) => Ok(format!("{}", crate::ast::wrap48(*n))),
             // raw-int slot: the alloca already holds a plain i64, load it directly
             Expr::Ident(n) if ctx.raw_slots.contains(n) && ctx.locals.contains_key(n) => {
                 let slot = ctx.locals.get(n).unwrap().clone();
@@ -1788,7 +1833,10 @@ impl LlvmGen {
             other => return self.gen_indirect(other, args, ctx, out),
         };
         // local var holding a callable -> indirect
-        if ctx.locals.contains_key(&name) && !self.fns.contains_key(&name) {
+        if ctx.locals.contains_key(&name)
+            && !self.fns.contains_key(&name)
+            && !self.structs.contains_key(&name)
+        {
             return self.gen_indirect(callee, args, ctx, out);
         }
 
@@ -1829,6 +1877,7 @@ impl LlvmGen {
                 return Ok(r);
             }
             "len" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.need("lumen_len", "i64 @lumen_len(i64)");
                 self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
                 let v = self.gen_expr(&args[0], ctx, out)?;
@@ -1839,6 +1888,7 @@ impl LlvmGen {
                 return Ok(r);
             }
             "str" | "int" | "float" => {
+                self.check_arity(&name, args.len(), 1)?;
                 let sym = match name.as_str() {
                     "str" => "lumen_to_str",
                     "int" => "lumen_to_int_val",
@@ -1860,6 +1910,7 @@ impl LlvmGen {
             }
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
             | "is_alpha" | "is_space" => {
+                self.check_arity(&name, args.len(), 1)?;
                 let sym = match name.as_str() {
                     "sum" => "lumen_sum",
                     "min" => "lumen_min",
@@ -1880,6 +1931,9 @@ impl LlvmGen {
                 return Ok(r);
             }
             "input" => {
+                if args.len() > 1 {
+                    return Err("function 'input' expects 0 or 1 argument(s)".into());
+                }
                 self.need_call("lumen_input", 1);
                 self.need("lumen_nil", "i64 @lumen_nil()");
                 let v = match args.first() {
@@ -1895,6 +1949,7 @@ impl LlvmGen {
                 return Ok(r);
             }
             "assert" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.need("lumen_assert", "void @lumen_assert(i64)");
                 self.need("lumen_nil", "i64 @lumen_nil()");
                 let v = self.gen_expr(&args[0], ctx, out)?;
@@ -1904,6 +1959,7 @@ impl LlvmGen {
                 return Ok(r);
             }
             "drop" => {
+                self.check_arity(&name, args.len(), 1)?;
                 self.need("lumen_release", "void @lumen_release(i64)");
                 self.need("lumen_nil", "i64 @lumen_nil()");
                 let v = self.gen_expr(&args[0], ctx, out)?;
@@ -1925,6 +1981,8 @@ impl LlvmGen {
         }
         // user function (direct)
         if self.fns.contains_key(&name) {
+            let f = self.fns.get(&name).expect("function checked above");
+            self.check_arity(&name, args.len(), f.params.len())?;
             let sym = Self::sym(&name);
             let mut argvals = Vec::new();
             for a in args {
@@ -1985,6 +2043,7 @@ impl LlvmGen {
             if crate::builtins::is_module(m) {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
+                self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
                 let mut argvals = Vec::new();
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
@@ -2011,13 +2070,18 @@ impl LlvmGen {
         // Receiver value is passed as self. We pick the method by name; if
         // multiple structs define it, this MVP uses the first - documented limit.
         let mut found: Option<String> = None;
-        for ((sname, mname), _f) in &self.methods {
+        for (sname, mname) in self.methods.keys() {
             if mname == name {
                 found = Some(sname.clone());
                 break;
             }
         }
         if let Some(sname) = found {
+            let method = self
+                .methods
+                .get(&(sname.clone(), name.to_string()))
+                .ok_or_else(|| format!("unknown method '{name}'"))?;
+            self.check_arity(name, args.len() + 1, method.params.len())?;
             let recv = self.gen_expr(obj, ctx, out)?;
             let mut argvals = vec![recv];
             for a in args {
@@ -2038,6 +2102,12 @@ impl LlvmGen {
 
         // `get`: 1-arg -> lumen_map_get(map,key); 2-arg -> lumen_map_get_or(map,key,dflt).
         if name == "get" {
+            if !(1..=2).contains(&args.len()) {
+                return Err(format!(
+                    "method 'get' expects 1 or 2 argument(s), got {}",
+                    args.len()
+                ));
+            }
             let recv = self.gen_expr(obj, ctx, out)?;
             let mut argvals = vec![recv];
             for a in args {
@@ -2069,6 +2139,73 @@ impl LlvmGen {
             let _ = writeln!(out, "  {n} = call i64 @lumen_len(i64 {recv})");
             let r = self.vreg();
             let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {n})");
+            return Ok(r);
+        }
+        if name == "len" {
+            return Err(format!(
+                "method 'len' expects 0 argument(s), got {}",
+                args.len()
+            ));
+        }
+
+        // List mutators return void in the runtime ABI. Lower push one element
+        // at a time because the language accepts its variadic form.
+        if name == "push" {
+            self.need("lumen_list_push", "void @lumen_list_push(i64, i64)");
+            let recv = self.gen_expr(obj, ctx, out)?;
+            let recvslot = self.vreg();
+            let _ = writeln!(out, "  {recvslot} = alloca i64");
+            let _ = writeln!(out, "  store i64 {recv}, ptr {recvslot}");
+            for a in args {
+                let v = self.gen_expr(a, ctx, out)?;
+                let current = self.vreg();
+                let _ = writeln!(out, "  {current} = load i64, ptr {recvslot}");
+                let _ = writeln!(out, "  call void @lumen_list_push(i64 {current}, i64 {v})");
+            }
+            self.need("lumen_nil", "i64 @lumen_nil()");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+            return Ok(r);
+        }
+        if name == "reverse" || name == "sort" {
+            self.check_arity(name, args.len(), 0)?;
+            let sym = if name == "reverse" {
+                "lumen_list_reverse"
+            } else {
+                "lumen_list_sort"
+            };
+            self.need(sym, &format!("void @{sym}(i64)"));
+            let recv = self.gen_expr(obj, ctx, out)?;
+            let _ = writeln!(out, "  call void @{sym}(i64 {recv})");
+            self.need("lumen_nil", "i64 @lumen_nil()");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+            return Ok(r);
+        }
+        if name == "insert" {
+            self.check_arity(name, args.len(), 2)?;
+            self.need(
+                "lumen_list_insert",
+                "void @lumen_list_insert(i64, i64, i64)",
+            );
+            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            let recv = self.gen_expr(obj, ctx, out)?;
+            let recvslot = self.vreg();
+            let _ = writeln!(out, "  {recvslot} = alloca i64");
+            let _ = writeln!(out, "  store i64 {recv}, ptr {recvslot}");
+            let idx_boxed = self.gen_expr(&args[0], ctx, out)?;
+            let idx = self.vreg();
+            let _ = writeln!(out, "  {idx} = call i64 @lumen_to_int(i64 {idx_boxed})");
+            let value = self.gen_expr(&args[1], ctx, out)?;
+            let current = self.vreg();
+            let _ = writeln!(out, "  {current} = load i64, ptr {recvslot}");
+            let _ = writeln!(
+                out,
+                "  call void @lumen_list_insert(i64 {current}, i64 {idx}, i64 {value})"
+            );
+            self.need("lumen_nil", "i64 @lumen_nil()");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
             return Ok(r);
         }
         let recv = self.gen_expr(obj, ctx, out)?;
@@ -2110,6 +2247,14 @@ impl LlvmGen {
             .get(&name)
             .cloned()
             .ok_or(format!("no struct type named '{name}'"))?;
+        for (field, _) in args {
+            if !sdef.fields.iter().any(|declared| declared.name == *field) {
+                return Err(format!("no field '{}' on struct '{}'", field, name));
+            }
+            if args.iter().filter(|(f, _)| f == field).count() > 1 {
+                return Err(format!("duplicate field '{}' on struct '{}'", field, name));
+            }
+        }
         // map each field to its supplied value (by name), in field order
         let mut ordered: Vec<Expr> = Vec::with_capacity(sdef.fields.len());
         for fld in &sdef.fields {
@@ -2117,7 +2262,7 @@ impl LlvmGen {
                 .iter()
                 .find(|(n, _)| n == &fld.name)
                 .map(|(_, e)| e.clone())
-                .ok_or(format!("missing field '{}' for struct '{name}'", fld.name))?;
+                .unwrap_or(Expr::Nil);
             ordered.push(val);
         }
         self.gen_struct(&name, &ordered, ctx, out)
@@ -2131,6 +2276,13 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<String, String> {
         let sdef = self.structs.get(name).cloned().ok_or("unknown struct")?;
+        if args.len() > sdef.fields.len() {
+            return Err(format!(
+                "too many arguments for struct '{name}': it has {} field(s) but {} were given",
+                sdef.fields.len(),
+                args.len()
+            ));
+        }
         // arena-allocate when this ctor initializes a non-escaping local. Clear
         // arena_now first so field-value sub-expressions stay on the heap.
         let arena = ctx.arena_now;
@@ -2313,44 +2465,45 @@ fn runtime_op(op: BinOp) -> &'static str {
 
 // list/str/map instance methods -> (runtime symbol, total arg count incl recv)
 fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
-    let sym = match name {
-        "push" => "lumen_list_push",
-        "pop" => "lumen_list_pop",
-        "insert" => "lumen_list_insert",
-        "reverse" => "lumen_list_reverse",
-        "sort" => "lumen_list_sort",
-        "index" => "lumen_list_index",
-        "count" => "lumen_list_count",
-        "contains" => "lumen_contains",
-        "keys" => "lumen_map_keys",
-        "values" => "lumen_map_values",
-        "items" => "lumen_map_items",
-        "has" => "lumen_map_has",
-        "get" => "lumen_map_get",
-        "remove" => "lumen_map_remove",
-        "upper" => "lumen_str_upper",
-        "lower" => "lumen_str_lower",
-        "capitalize" => "lumen_str_capitalize",
-        "swapcase" => "lumen_str_swapcase",
-        "rfind" => "lumen_str_rfind",
-        "ljust" => "lumen_str_ljust",
-        "rjust" => "lumen_str_rjust",
-        "center" => "lumen_str_center",
-        "zfill" => "lumen_str_zfill",
-        "strip" | "trim" => "lumen_str_trim",
-        "lstrip" => "lumen_str_lstrip",
-        "rstrip" => "lumen_str_rstrip",
-        "split" => "lumen_str_split",
-        "find" => "lumen_str_find",
-        "replace" => "lumen_str_replace",
-        "starts_with" => "lumen_str_starts_with",
-        "ends_with" => "lumen_str_ends_with",
-        "repeat" => "lumen_str_repeat",
-        "title" => "lumen_str_title",
-        "join" => "lumen_join",
+    let (sym, want) = match name {
+        "pop" => ("lumen_list_pop", 0),
+        "index" | "count" | "contains" | "has" | "remove" => {
+            let sym = match name {
+                "index" => "lumen_list_index",
+                "count" => "lumen_list_count",
+                "contains" => "lumen_contains",
+                "has" => "lumen_map_has",
+                _ => "lumen_map_remove",
+            };
+            (sym, 1)
+        }
+        "keys" => ("lumen_map_keys", 0),
+        "values" => ("lumen_map_values", 0),
+        "items" => ("lumen_map_items", 0),
+        "get" => ("lumen_map_get", 1),
+        "upper" => ("lumen_str_upper", 0),
+        "lower" => ("lumen_str_lower", 0),
+        "capitalize" => ("lumen_str_capitalize", 0),
+        "swapcase" => ("lumen_str_swapcase", 0),
+        "strip" | "trim" => ("lumen_str_trim", 0),
+        "lstrip" => ("lumen_str_lstrip", 0),
+        "rstrip" => ("lumen_str_rstrip", 0),
+        "title" => ("lumen_str_title", 0),
+        "rfind" => ("lumen_str_rfind", 1),
+        "ljust" => ("lumen_str_ljust", 1),
+        "rjust" => ("lumen_str_rjust", 1),
+        "center" => ("lumen_str_center", 1),
+        "zfill" => ("lumen_str_zfill", 1),
+        "split" => ("lumen_str_split", 1),
+        "find" => ("lumen_str_find", 1),
+        "replace" => ("lumen_str_replace", 2),
+        "starts_with" => ("lumen_str_starts_with", 1),
+        "ends_with" => ("lumen_str_ends_with", 1),
+        "repeat" => ("lumen_str_repeat", 1),
+        "join" => ("lumen_join", 1),
         _ => return None,
     };
-    Some((sym, nargs + 1))
+    (nargs == want).then_some((sym, nargs + 1))
 }
 
 // Encode a Rust string into an LLVM c"..." byte literal (with trailing NUL).
@@ -2383,15 +2536,13 @@ fn encode_cstr(s: &str) -> (String, usize) {
     (out, n)
 }
 
-// sanitize a Lumen identifier for use inside an LLVM local name.
+// Encode every source byte so distinct Lumen identifiers cannot collapse to the
+// same LLVM local or global name. Replacing punctuation with a plain underscore
+// is not injective (`#cse_0` and `_cse_0` would collide).
 fn sanitize(name: &str) -> String {
-    let mut s = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-            s.push(c);
-        } else {
-            s.push('_');
-        }
+    let mut s = String::from("n");
+    for byte in name.bytes() {
+        let _ = write!(s, "{byte:02X}");
     }
     s
 }
@@ -2399,7 +2550,7 @@ fn sanitize(name: &str) -> String {
 // True if e is an int literal that isn't zero. Used to allow the unboxed
 // div/mod fast path only when the divisor can't trap (matches the runtime).
 fn nonzero_lit(e: &Expr) -> bool {
-    matches!(e, Expr::Int(n) if *n != 0)
+    matches!(e, Expr::Int(n) if crate::ast::wrap48(*n) != 0)
 }
 
 // Debug escape hatch: LUMEN_NO_UNBOX=1 disables the unboxed int/float fast
@@ -2446,4 +2597,105 @@ fn fcmp_cc(op: BinOp) -> &'static str {
 // backend's .quad bits approach -> byte-identical float behavior).
 fn fmt_double(f: f64) -> String {
     format!("0x{:016X}", f.to_bits())
+}
+
+#[cfg(test)]
+mod backend_regression_tests {
+    use super::LlvmGen;
+    use crate::{lexer, parser};
+
+    fn generate(src: &str) -> Result<String, String> {
+        let toks = lexer::Lexer::new(src).tokenize().expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        LlvmGen::new().generate(&prog)
+    }
+
+    #[test]
+    fn logical_ops_return_boxed_bool() {
+        let ir =
+            generate("fn logic(a: bool, b: bool) -> bool:\n    return a and b\n").expect("codegen");
+        assert!(ir.contains("call i64 @lumen_bool"));
+    }
+
+    #[test]
+    fn list_mutators_use_void_runtime_abi() {
+        let ir = generate(
+            "fn main():\n    let xs = [1]\n    xs.push(2)\n    xs.insert(0, 3)\n    xs.reverse()\n    xs.sort()\n",
+        )
+        .expect("codegen");
+        for sym in [
+            "lumen_list_push",
+            "lumen_list_insert",
+            "lumen_list_reverse",
+            "lumen_list_sort",
+        ] {
+            assert!(
+                ir.contains(&format!("declare void @{sym}")),
+                "{sym} declaration"
+            );
+            assert!(ir.contains(&format!("call void @{sym}")), "{sym} call");
+            assert!(
+                !ir.contains(&format!("call i64 @{sym}")),
+                "{sym} must not return i64"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_function_argument_is_backend_error() {
+        let err = generate("fn f(a: i64) -> i64:\n    return a\nfn main():\n    f()\n")
+            .expect_err("missing argument must fail codegen");
+        assert!(err.contains("argument"));
+    }
+
+    #[test]
+    fn source_names_cannot_collide_with_optimizer_bindings() {
+        let prog = crate::compile(
+            "fn f(x):\n    let _cse_0 = 99\n    return (x + 1) + (x + 1) + _cse_0\n",
+            std::path::Path::new("."),
+            true,
+        )
+        .expect("optimized program");
+        let ir = LlvmGen::new().generate(&prog).expect("LLVM codegen");
+        let body = ir
+            .split_once("define i64 @lm_f")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map(|(body, _)| body)
+            .expect("f body");
+        let slots: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().split_once(" = alloca "))
+            .map(|(name, _)| name)
+            .collect();
+        let unique: std::collections::HashSet<&str> = slots.iter().copied().collect();
+        assert!(!slots.is_empty());
+        assert_eq!(
+            slots.len(),
+            unique.len(),
+            "LLVM alloca names must be unique"
+        );
+    }
+
+    #[test]
+    fn indirect_calls_reject_more_than_four_arguments() {
+        let err = generate(concat!(
+            "fn apply(g, a, b, c, d, e):\n",
+            "    return g(1, 2, 3, 4, 5)\n",
+        ))
+        .expect_err("five-argument indirect call must fail");
+        assert!(err.contains("up to 4"));
+    }
+
+    #[test]
+    fn try_catch_unwinds_arena_on_catch_entry() {
+        let ir = generate(concat!(
+            "fn main():\n",
+            "    try:\n",
+            "        raise \"boom\"\n",
+            "    catch err:\n",
+            "        print(err)\n",
+        ))
+        .expect("try/catch codegen");
+        assert!(ir.contains("call void @lumen_try_unwind_arena()"));
+    }
 }

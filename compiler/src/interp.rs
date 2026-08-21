@@ -192,8 +192,45 @@ impl fmt::Display for Value {
 
 impl Value {
     fn repr(&self) -> String {
+        // Cap recursion at this depth for any nested collection rendering.
+        // A self-referential list/map/struct (e.g. xs.push(xs)) would otherwise
+        // recurse until the stack overflows. Beyond the depth, render `...` —
+        // matching Python's behavior on recursive container output.
+        self.repr_depth(0)
+    }
+
+    // Depth-aware rendering: container elements are rendered with depth+1; at or
+    // past the limit `[...]`/`{...}`/`Struct(...)` collapse to `...`.
+    const REPR_DEPTH_LIMIT: u32 = 64;
+
+    fn repr_depth(&self, depth: u32) -> String {
+        if depth >= Self::REPR_DEPTH_LIMIT {
+            return "...".to_string();
+        }
         match self {
             Value::Str(s) => format!("\"{}\"", s),
+            Value::List(items) => {
+                let items = items.borrow();
+                let parts: Vec<String> = items.iter().map(|v| v.repr_depth(depth + 1)).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            Value::Map(entries) => {
+                let entries = entries.borrow();
+                let parts: Vec<String> = entries
+                    .pairs()
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", k.repr_depth(depth + 1), v.repr_depth(depth + 1)))
+                    .collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+            Value::Struct { name, fields } => {
+                let fields = fields.borrow();
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", k, v.repr_depth(depth + 1)))
+                    .collect();
+                format!("{}({})", name, parts.join(", "))
+            }
             other => format!("{}", other),
         }
     }
@@ -306,7 +343,13 @@ impl Interp {
                     }
                 }
             }
-            self.exec_stmt(s, &mut env)?;
+            match self.exec_stmt(s, &mut env)? {
+                Flow::Normal => {}
+                Flow::Return(_) => return Err("return outside function".into()),
+                Flow::Break => return Err("break outside loop".into()),
+                Flow::Continue => return Err("continue outside loop".into()),
+                Flow::TailCall(_) => return Err("tail call outside function".into()),
+            }
         }
 
         if !called_main && self.funcs.contains_key("main") {
@@ -404,7 +447,7 @@ impl Interp {
                             if let Some(slot) = fs.iter_mut().find(|(k, _)| k == name) {
                                 slot.1 = v;
                             } else {
-                                fs.push((name.clone(), v));
+                                return Err(format!("no field '{}'", name));
                             }
                         } else {
                             return Err("field assignment on non-struct".into());
@@ -712,15 +755,29 @@ impl Interp {
                             .cloned()
                             .ok_or_else(|| "index out of range".into())
                     }
-                    (Value::Str(s), Value::Int(idx)) => s
-                        .chars()
-                        .nth(idx as usize)
-                        .map(|c| Value::Str(Rc::new(c.to_string())))
-                        .ok_or_else(|| "index out of range".into()),
+                    (Value::Str(s), Value::Int(idx)) => {
+                        let b = s.as_bytes();
+                        let i = idx as usize;
+                        // Byte semantics (matches asm/llvm runtime). Slicing
+                        // a multibyte UTF-8 string mid-sequence yields an
+                        // invalid-UTF-8 fragment; we store it raw so print
+                        // emits the exact byte the runtime emits. Safe in
+                        // practice: the only ops that touch UTF-8 validity
+                        // are equality + concatenation, both byte-faithful.
+                        b.get(i)
+                            .map(|&byte| {
+                                Value::Str(Rc::new(unsafe {
+                                    String::from_utf8_unchecked(vec![byte])
+                                }))
+                            })
+                            .ok_or_else(|| "index out of range".into())
+                    }
                     (Value::Map(entries), key) => entries
                         .borrow()
                         .get(&key)
-                        .ok_or_else(|| format!("key not found: {}", key.repr())),
+                        .ok_or_else(|| "key not found".into()),
+                    (Value::List(_), _) => Err("list index must be int".into()),
+                    (Value::Str(_), _) => Err("string index must be int".into()),
                     _ => Err("bad index operation".into()),
                 }
             }
@@ -779,13 +836,25 @@ impl Interp {
                             a.push(self.eval(arg, env)?);
                         }
                         return match crate::builtins::lookup(modname, name) {
-                            Some(f) => (f.eval)(&a),
+                            Some(f) => {
+                                if a.len() != f.arity as usize {
+                                    return Err(format!(
+                                        "{}.{}: arity mismatch: expected {}, got {}",
+                                        modname,
+                                        name,
+                                        f.arity,
+                                        a.len()
+                                    ));
+                                }
+                                (f.eval)(&a)
+                            }
                             None => Err(format!("{}: no function '{}'", modname, name)),
                         };
                     }
                 }
                 let recv = self.eval(obj, env)?;
                 if let Value::List(ref items) = recv {
+                    check_method_arity("list", name, args.len())?;
                     match name.as_str() {
                         "len" => return Ok(Value::Int(items.borrow().len() as i64)),
                         "push" => {
@@ -863,6 +932,7 @@ impl Interp {
                     }
                 }
                 if let Value::Map(ref entries) = recv {
+                    check_method_arity("map", name, args.len())?;
                     match name.as_str() {
                         "len" => return Ok(Value::Int(entries.borrow().len() as i64)),
                         "keys" => {
@@ -915,8 +985,9 @@ impl Interp {
                     }
                 }
                 if let Value::Str(ref s) = recv {
+                    check_method_arity("string", name, args.len())?;
                     match name.as_str() {
-                        "len" => return Ok(Value::Int(s.chars().count() as i64)),
+                        "len" => return Ok(Value::Int(s.len() as i64)),
                         "upper" => return Ok(Value::Str(Rc::new(s.to_uppercase()))),
                         "lower" => return Ok(Value::Str(Rc::new(s.to_lowercase()))),
                         "trim" => {
@@ -1167,7 +1238,7 @@ impl Interp {
                             return Ok(Value::Int(entries.borrow().len() as i64));
                         }
                         if let Some(Value::Str(s)) = argvals.first() {
-                            return Ok(Value::Int(s.chars().count() as i64));
+                            return Ok(Value::Int(s.len() as i64));
                         }
                     }
                     "str" => {
@@ -1177,7 +1248,22 @@ impl Interp {
                         ))));
                     }
                     "int" => match argvals.first() {
-                        Some(Value::Float(x)) => return Ok(Value::Int(*x as i64)),
+                        // Saturate into Lumen's 48-bit int domain so we agree
+                        // with the runtime's lumen_double_to_i64_sat. Without
+                        // this, interp stored i64::MAX (out of Lumen int range)
+                        // while asm/llvm stored wrap48(i64::MAX)=-1.
+                        Some(Value::Float(x)) => {
+                            let r = if x.is_nan() {
+                                0
+                            } else if *x >= ((1i64 << 47) - 1) as f64 {
+                                (1i64 << 47) - 1
+                            } else if *x <= -(1i64 << 47) as f64 {
+                                -(1i64 << 47)
+                            } else {
+                                *x as i64
+                            };
+                            return Ok(Value::Int(r));
+                        }
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Int(
@@ -1259,13 +1345,28 @@ impl Interp {
                         return Ok(Value::Str(Rc::new(trimmed)));
                     }
                     "abs" => match argvals.first() {
-                        Some(Value::Int(n)) => return Ok(Value::Int(n.abs())),
+                        Some(Value::Int(n)) => return Ok(Value::Int(wrap48(n.wrapping_abs()))),
                         Some(Value::Float(x)) => return Ok(Value::Float(x.abs())),
                         _ => {}
                     },
                     "round" => match argvals.first() {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
-                        Some(Value::Float(x)) => return Ok(Value::Int(wrap48(x.round() as i64))),
+                        Some(Value::Float(x)) => {
+                            // Saturate into Lumen's 48-bit int domain (matches
+                            // the runtime). +inf->2^47-1, -inf->-2^47, NaN->0.
+                            // (was wrap48(x.round() as i64), which folded inf's
+                            // wrap to -1 — a latent UB.)
+                            let r = if x.is_nan() {
+                                0
+                            } else if *x >= ((1i64 << 47) - 1) as f64 {
+                                (1i64 << 47) - 1
+                            } else if *x <= -(1i64 << 47) as f64 {
+                                -(1i64 << 47)
+                            } else {
+                                x.round() as i64
+                            };
+                            return Ok(Value::Int(r));
+                        }
                         _ => {}
                     },
                     "type" => {
@@ -1303,10 +1404,10 @@ impl Interp {
                             if name == "sum" {
                                 let all_int = items.iter().all(|v| matches!(v, Value::Int(_)));
                                 if all_int {
-                                    let s: i64 = items
-                                        .iter()
-                                        .map(|v| if let Value::Int(n) = v { *n } else { 0 })
-                                        .sum();
+                                    let s = items.iter().fold(0i64, |sum, v| {
+                                        let n = if let Value::Int(n) = v { *n } else { 0 };
+                                        wrap48(sum.wrapping_add(n))
+                                    });
                                     return Ok(Value::Int(s));
                                 }
                                 let s: f64 = items.iter().map(num_of).sum();
@@ -1342,6 +1443,14 @@ impl Interp {
                 }
 
                 if let Some(sd) = self.structs.get(&name).cloned() {
+                    if argvals.len() > sd.fields.len() {
+                        return Err(format!(
+                            "too many arguments for struct '{}': it has {} field(s) but {} were given",
+                            name,
+                            sd.fields.len(),
+                            argvals.len()
+                        ));
+                    }
                     let mut fields_vec: Vec<(String, Value)> = Vec::new();
                     for (i, f) in sd.fields.iter().enumerate() {
                         fields_vec.push((
@@ -1356,6 +1465,16 @@ impl Interp {
                 }
 
                 if self.externs.contains_key(&name) {
+                    if let Some((_, ef)) = self.externs.get(&name) {
+                        if argvals.len() != ef.params.len() {
+                            return Err(format!(
+                                "{}: arity mismatch: expected {}, got {}",
+                                name,
+                                ef.params.len(),
+                                argvals.len()
+                            ));
+                        }
+                    }
                     return self.call_extern(&name, &argvals);
                 }
 
@@ -1384,6 +1503,12 @@ impl Interp {
                     .ok_or_else(|| format!("no struct named '{}'", name))?;
                 let mut provided: Vec<(String, Value)> = Vec::new();
                 for (fname, fexpr) in args {
+                    if !sd.fields.iter().any(|field| field.name == *fname) {
+                        return Err(format!("no field '{}' on struct '{}'", fname, name));
+                    }
+                    if provided.iter().any(|(k, _)| k == fname) {
+                        return Err(format!("duplicate field '{}' on struct '{}'", fname, name));
+                    }
                     let v = self.eval(fexpr, env)?;
                     provided.push((fname.clone(), v));
                 }
@@ -1406,6 +1531,14 @@ impl Interp {
     }
 
     fn invoke(&mut self, f: &FnDef, args: Vec<Value>) -> Result<Value, String> {
+        if args.len() != f.params.len() {
+            return Err(format!(
+                "{}: arity mismatch: expected {}, got {}",
+                f.name,
+                f.params.len(),
+                args.len()
+            ));
+        }
         let mut local: HashMap<String, Value> = HashMap::new();
         for (p, a) in f.params.iter().zip(args) {
             local.insert(p.name.clone(), a);
@@ -1444,6 +1577,15 @@ impl Interp {
         args: Vec<Value>,
         captured: &Rc<Vec<Value>>,
     ) -> Result<Value, String> {
+        let full_arity = captured.len() + args.len();
+        if full_arity != f.params.len() {
+            return Err(format!(
+                "{}: arity mismatch: expected {}, got {}",
+                f.name,
+                f.params.len(),
+                full_arity
+            ));
+        }
         let mut local: HashMap<String, Value> = HashMap::new();
         // Captured values come first, then the call args, matching the order they
         // were collected in the Closure case above and how native lays out the frame.
@@ -1593,5 +1735,161 @@ fn num_of(v: &Value) -> f64 {
         Value::Int(n) => *n as f64,
         Value::Float(x) => *x,
         _ => 0.0,
+    }
+}
+
+enum MethodArity {
+    Exact(usize),
+    Between(usize, usize),
+    AtLeast(usize),
+}
+
+fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {
+    let expected = match receiver {
+        "list" => match name {
+            "len" | "reverse" | "sort" | "pop" => Some(MethodArity::Exact(0)),
+            "push" => Some(MethodArity::AtLeast(0)),
+            "insert" => Some(MethodArity::Exact(2)),
+            "contains" | "index" | "count" | "join" => Some(MethodArity::Exact(1)),
+            _ => None,
+        },
+        "map" => match name {
+            "len" | "keys" | "values" | "items" => Some(MethodArity::Exact(0)),
+            "has" | "contains" | "remove" => Some(MethodArity::Exact(1)),
+            "get" => Some(MethodArity::Between(1, 2)),
+            _ => None,
+        },
+        "string" => match name {
+            "len" | "upper" | "lower" | "trim" | "lstrip" | "rstrip" | "capitalize"
+            | "swapcase" | "title" => Some(MethodArity::Exact(0)),
+            "starts_with" | "ends_with" | "contains" | "split" | "find" | "count" | "rfind"
+            | "ljust" | "rjust" | "center" | "zfill" | "join" | "repeat" => {
+                Some(MethodArity::Exact(1))
+            }
+            "replace" => Some(MethodArity::Exact(2)),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    let valid = match expected {
+        None => true,
+        Some(MethodArity::Exact(n)) => got == n,
+        Some(MethodArity::Between(lo, hi)) => (lo..=hi).contains(&got),
+        Some(MethodArity::AtLeast(n)) => got >= n,
+    };
+    if valid {
+        return Ok(());
+    }
+
+    let expected = match expected {
+        Some(MethodArity::Exact(n)) => format!("{n}"),
+        Some(MethodArity::Between(lo, hi)) => format!("{lo} or {hi}"),
+        Some(MethodArity::AtLeast(n)) => format!("at least {n}"),
+        None => unreachable!("invalid method arity was already accepted"),
+    };
+    Err(format!(
+        "method '{name}' on {receiver} expects {expected} argument(s), got {got}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_operators_return_bool_and_short_circuit() {
+        let mut interp = Interp::new();
+        let mut env = HashMap::new();
+        let and = Expr::Binary {
+            op: BinOp::And,
+            lhs: Box::new(Expr::Bool(true)),
+            rhs: Box::new(Expr::Bool(false)),
+        };
+        let or = Expr::Binary {
+            op: BinOp::Or,
+            lhs: Box::new(Expr::Bool(false)),
+            rhs: Box::new(Expr::Bool(true)),
+        };
+        assert!(matches!(
+            interp.eval(&and, &mut env).unwrap(),
+            Value::Bool(false)
+        ));
+        assert!(matches!(
+            interp.eval(&or, &mut env).unwrap(),
+            Value::Bool(true)
+        ));
+
+        let short = Expr::Binary {
+            op: BinOp::And,
+            lhs: Box::new(Expr::Bool(false)),
+            rhs: Box::new(Expr::Ident("undefined".into())),
+        };
+        assert!(matches!(
+            interp.eval(&short, &mut env).unwrap(),
+            Value::Bool(false)
+        ));
+    }
+
+    #[test]
+    fn function_and_closure_calls_validate_arity() {
+        let direct = crate::compile(
+            "fn f(x):\n    return x\nfn main():\n    f(1, 2)\n",
+            std::path::Path::new("."),
+            false,
+        )
+        .unwrap();
+        let err = Interp::new().run(&direct).unwrap_err();
+        assert!(err.contains("arity"), "unexpected error: {err}");
+
+        let closure = crate::compile(
+            "fn main():\n    let f = fn(x): x\n    f(1, 2)\n",
+            std::path::Path::new("."),
+            false,
+        )
+        .unwrap();
+        let err = Interp::new().run(&closure).unwrap_err();
+        assert!(err.contains("arity"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn indirect_captured_closure_calls_validate_language_arity() {
+        let program = crate::compile(
+            "fn make(x):\n    return fn(y): x + y\nfn main():\n    let f = make(1)\n    f()\n",
+            std::path::Path::new("."),
+            false,
+        )
+        .unwrap();
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Interp::new().run(&program)));
+        assert!(result.is_ok(), "closure arity failure must not panic");
+        let err = result.unwrap().unwrap_err();
+        assert!(err.contains("arity"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn receiver_methods_reject_invalid_arity_without_panicking() {
+        let cases = [
+            "fn main():\n    let xs = []\n    xs.insert()\n",
+            "fn main():\n    let xs = []\n    xs.contains()\n",
+            "fn main():\n    let xs = []\n    xs.len(1)\n",
+            "fn main():\n    let m = {}\n    m.get()\n",
+            "fn main():\n    let m = {}\n    m.get(1, 2, 3)\n",
+            "fn main():\n    let s = \"\"\n    s.starts_with()\n",
+            "fn main():\n    let s = \"\"\n    s.replace(\"\")\n",
+            "fn main():\n    let s = \"\"\n    s.replace(\"\", \"\", \"\")\n",
+            "fn main():\n    let s = \"\"\n    s.ljust()\n",
+        ];
+        for src in cases {
+            let program = crate::compile(src, std::path::Path::new("."), false).unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Interp::new().run(&program)
+            }));
+            assert!(result.is_ok(), "invalid method arity must not panic: {src}");
+            assert!(
+                result.unwrap().is_err(),
+                "invalid method arity must fail: {src}"
+            );
+        }
     }
 }

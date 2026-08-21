@@ -1,15 +1,22 @@
 //! Package manager + venv + self-update CLI (the `lumen install/venv/update`
-//! subcommands). Packages are single .lm files fetched over HTTP into a
+//! subcommands). Packages are single .lm files fetched over HTTPS into a
 //! `lumen_modules/` dir that the import resolver searches (see imports.rs).
 //! Pure tooling: no codegen, interpreter-independent. Windows-only (uses the
 //! WinHTTP-backed http::fetch).
 
 use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DEF_REGISTRY: &str = "https://raw.githubusercontent.com/lumen-lang/packages/main";
 const MANIFEST: &str = "lumen.pkg";
 const VENV_MARK: &str = "lumen-venv.cfg";
+const MAX_DEPENDENCY_DEPTH: usize = 64;
+const MAX_DEPENDENCY_COUNT: usize = 256;
+
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 // Where packages install / are resolved from. Active venv (LUMEN_VENV) wins,
 // else a project-local lumen_modules/ in the cwd.
@@ -23,24 +30,109 @@ pub fn modules_dir() -> PathBuf {
 }
 
 // Registry base for bare-name installs; override with LUMEN_REGISTRY.
-fn registry() -> String {
-    std::env::var("LUMEN_REGISTRY").unwrap_or_else(|_| DEF_REGISTRY.to_string())
+fn registry() -> Result<String, String> {
+    let base = std::env::var("LUMEN_REGISTRY").unwrap_or_else(|_| DEF_REGISTRY.to_string());
+    let base = base.trim_end_matches('/');
+    crate::http::validate_https_url(base)?;
+    Ok(base.to_string())
 }
 
-fn is_url(s: &str) -> bool {
-    s.starts_with("http://") || s.starts_with("https://")
+fn validate_package_name(name: &str) -> Result<(), String> {
+    use std::path::Component;
+
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(format!(
+            "invalid package name '{name}': expected one path segment"
+        ));
+    }
+    if name.len() > 255
+        || name.chars().any(|c| {
+            c.is_ascii_control()
+                || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+    {
+        return Err(format!(
+            "invalid package name '{name}': expected one safe path segment"
+        ));
+    }
+    let path = Path::new(name);
+    if path.is_absolute()
+        || path.components().count() != 1
+        || !matches!(path.components().next(), Some(Component::Normal(_)))
+        || name.ends_with('.')
+        || name.ends_with(' ')
+    {
+        return Err(format!(
+            "invalid package name '{name}': expected one safe path segment"
+        ));
+    }
+
+    let device = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if matches!(
+        device.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(format!(
+            "invalid package name '{name}': reserved device name"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_source(source: &str) -> Result<(), String> {
+    if source.contains("://") {
+        crate::http::validate_https_url(source)
+    } else {
+        validate_package_name(source)
+    }
 }
 
 // A dep "source" is either a URL or a bare name resolved against the registry
 // as <registry>/<name>/<name>.lm. Returns (name, url).
-fn resolve(src: &str) -> (String, String) {
-    if is_url(src) {
-        let base = src.rsplit('/').next().unwrap_or(src);
-        let name = base.strip_suffix(".lm").unwrap_or(base).to_string();
-        (name, src.to_string())
+fn resolve(src: &str) -> Result<(String, String), String> {
+    if src.is_empty() || src != src.trim() {
+        return Err(format!("invalid package source '{src}'"));
+    }
+    if src.contains("://") {
+        crate::http::validate_https_url(src)?;
+        let path = src
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split(['?', '#']).next())
+            .and_then(|rest| rest.rsplit('/').next())
+            .unwrap_or_default();
+        let name = path.strip_suffix(".lm").unwrap_or(path).to_string();
+        validate_package_name(&name)?;
+        Ok((name, src.to_string()))
     } else {
-        let url = format!("{}/{}/{}.lm", registry(), src, src);
-        (src.to_string(), url)
+        validate_package_name(src)?;
+        let base = registry()?;
+        let url = format!("{base}/{src}/{src}.lm");
+        Ok((src.to_string(), url))
     }
 }
 
@@ -50,25 +142,27 @@ pub fn install(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
 
     let specs: Vec<(String, String)> = if args.is_empty() {
-        let deps = read_manifest();
+        let deps = read_manifest()?;
         if deps.is_empty() {
             return Err(format!(
                 "nothing to install: pass a package/URL, or add deps to {MANIFEST}"
             ));
         }
-        deps.iter().map(|(_, s)| resolve(s)).collect()
+        deps.iter()
+            .map(|(_, s)| resolve(s))
+            .collect::<Result<_, _>>()?
     } else {
-        args.iter().map(|s| resolve(s)).collect()
+        args.iter().map(|s| resolve(s)).collect::<Result<_, _>>()?
     };
 
     let mut seen = HashSet::new();
     for (name, url) in &specs {
-        install_one(name, url, &root, &mut seen)?;
+        install_one(name, url, &root, &mut seen, 0)?;
         // Record top-level deps so `lumen install` (no args) is reproducible.
         if args.is_empty() {
             // installing FROM the manifest; don't rewrite it
         } else {
-            add_dep(name, url);
+            add_dep(name, url)?;
         }
     }
     println!("done ({} package(s) in {})", seen.len(), root.display());
@@ -82,23 +176,114 @@ fn install_one(
     url: &str,
     root: &Path,
     seen: &mut HashSet<String>,
+    depth: usize,
 ) -> Result<(), String> {
-    if !seen.insert(name.to_string()) {
+    validate_package_name(name)?;
+    if seen.contains(name) {
         return Ok(()); // already handled this run
     }
+    if depth > MAX_DEPENDENCY_DEPTH {
+        return Err(format!(
+            "dependency depth exceeds limit of {MAX_DEPENDENCY_DEPTH} while installing {name}"
+        ));
+    }
+    if seen.len() >= MAX_DEPENDENCY_COUNT {
+        return Err(format!(
+            "dependency count exceeds limit of {MAX_DEPENDENCY_COUNT}"
+        ));
+    }
+    seen.insert(name.to_string());
     println!("installing {name}  <- {url}");
-    let bytes = crate::http::fetch(url)?;
-    let src = String::from_utf8_lossy(&bytes).into_owned();
+    let bytes = crate::http::fetch_limited(url, crate::http::MAX_PACKAGE_BYTES)?;
+    let src = String::from_utf8(bytes)
+        .map_err(|_| format!("package '{name}' is not valid UTF-8 Lumen source"))?;
     let dest = root.join(format!("{name}.lm"));
-    std::fs::write(&dest, &src).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+    install_bytes(&dest, src.as_bytes())?;
 
     for (dn, ds) in scan_deps(&src) {
-        let (rn, ru) = resolve(&ds);
-        let _ = dn; // the directive name is informational; resolve owns the real name
-        install_one(&rn, &ru, root, seen)?;
+        validate_package_name(&dn)?;
+        let (rn, ru) = resolve(&ds)?;
+        install_one(&rn, &ru, root, seen, depth + 1)?;
     }
-    println!("  ok {name} ({} bytes)", bytes.len());
+    println!("  ok {name} ({} bytes)", src.len());
     Ok(())
+}
+
+fn temp_path(dest: &Path, label: &str) -> PathBuf {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("lumen"));
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(
+        ".{name}.{label}.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ))
+}
+
+fn stage_bytes(dest: &Path, bytes: &[u8], label: &str) -> Result<PathBuf, String> {
+    for _ in 0..16 {
+        let tmp = temp_path(dest, label);
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", tmp.display())),
+        };
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot write {}: {e}", tmp.display()));
+        }
+        return Ok(tmp);
+    }
+    Err(format!(
+        "cannot create a unique temporary file beside {}",
+        dest.display()
+    ))
+}
+
+fn install_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = stage_bytes(dest, bytes, "package")?;
+    if let Err(e) = atomic_replace(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot install {}: {e}", dest.display()));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn atomic_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let mut from_w: Vec<u16> = from.as_os_str().encode_wide().collect();
+    let mut to_w: Vec<u16> = to.as_os_str().encode_wide().collect();
+    from_w.push(0);
+    to_w.push(0);
+    if unsafe {
+        MoveFileExW(
+            from_w.as_ptr(),
+            to_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
 }
 
 // Embedded dependency directives: a line `#!dep <name> <source>` near the top
@@ -119,10 +304,16 @@ fn scan_deps(src: &str) -> Vec<(String, String)> {
 }
 
 // ---- manifest (lumen.pkg): line-based, [deps] section of `name = source` ----
-fn read_manifest() -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(MANIFEST) else {
-        return Vec::new();
+fn read_manifest() -> Result<Vec<(String, String)>, String> {
+    let text = match fs::read_to_string(MANIFEST) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {MANIFEST}: {e}")),
     };
+    parse_manifest(&text)
+}
+
+fn parse_manifest(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut deps = Vec::new();
     let mut in_deps = false;
     for line in text.lines() {
@@ -136,22 +327,40 @@ fn read_manifest() -> Vec<(String, String)> {
         }
         if in_deps {
             if let Some((k, v)) = t.split_once('=') {
-                deps.push((k.trim().to_string(), v.trim().to_string()));
+                let name = k.trim();
+                let source = v.trim();
+                validate_package_name(name)?;
+                if source.is_empty() {
+                    return Err(format!("manifest dependency '{name}' has an empty source"));
+                }
+                validate_source(source)?;
+                deps.push((name.to_string(), source.to_string()));
             }
         }
     }
-    deps
+    Ok(deps)
 }
 
 // Add/update one dep line in the manifest's [deps] section, creating the file
 // (and the section) if absent. Idempotent on name.
-fn add_dep(name: &str, source: &str) {
-    let mut text = std::fs::read_to_string(MANIFEST).unwrap_or_default();
+fn add_dep(name: &str, source: &str) -> Result<(), String> {
+    validate_package_name(name)?;
+    let text = match fs::read_to_string(MANIFEST) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {MANIFEST}: {e}")),
+    };
+    let updated = add_dep_to_text(&text, name, source)?;
+    fs::write(MANIFEST, updated).map_err(|e| format!("cannot write {MANIFEST}: {e}"))
+}
+
+fn add_dep_to_text(text: &str, name: &str, source: &str) -> Result<String, String> {
+    validate_package_name(name)?;
+    validate_source(source)?;
     if text.is_empty() {
-        text = format!("# Lumen package manifest\nname = app\nversion = 0.1.0\n\n[deps]\n");
-    }
-    if !text.contains("[deps]") {
-        text.push_str("\n[deps]\n");
+        return Ok(format!(
+            "# Lumen package manifest\nname = app\nversion = 0.1.0\n\n[deps]\n{name} = {source}\n"
+        ));
     }
     let line = format!("{name} = {source}");
     // Replace an existing entry for this name, else append under [deps].
@@ -167,10 +376,18 @@ fn add_dep(name: &str, source: &str) {
         }
     }
     if !replaced {
-        let pos = lines.iter().position(|l| l.trim() == "[deps]").unwrap();
+        let pos = if let Some(pos) = lines.iter().position(|l| l.trim() == "[deps]") {
+            pos
+        } else {
+            if lines.last().map(|l| !l.trim().is_empty()).unwrap_or(false) {
+                lines.push(String::new());
+            }
+            lines.push("[deps]".to_string());
+            lines.len() - 1
+        };
         lines.insert(pos + 1, line);
     }
-    let _ = std::fs::write(MANIFEST, lines.join("\n") + "\n");
+    Ok(lines.join("\n") + "\n")
 }
 
 // ---- venv ----
@@ -202,16 +419,28 @@ pub fn venv(dir: &str) -> Result<(), String> {
 // follows the HTTPS->HTTPS redirect for us, so no API/JSON is needed.
 fn update_url(spec: &str) -> Result<String, String> {
     let s = spec.trim().trim_end_matches('/');
-    if s.ends_with(".exe") {
+    if s.to_ascii_lowercase().ends_with(".exe") {
+        crate::http::validate_https_url(s)?;
         return Ok(s.to_string()); // direct binary URL
     }
-    let repo = s
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("github.com/")
-        .trim_end_matches(".git");
+    if s.contains("://") {
+        crate::http::validate_https_url(s)?;
+    }
+    let lower = s.to_ascii_lowercase();
+    let repo = if lower.starts_with("https://github.com/") {
+        &s["https://github.com/".len()..]
+    } else if lower.starts_with("github.com/") {
+        &s["github.com/".len()..]
+    } else {
+        s
+    }
+    .trim_end_matches(".git");
     let parts: Vec<&str> = repo.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.len() != 2 {
+    if parts.len() != 2
+        || parts
+            .iter()
+            .any(|part| validate_package_name(part).is_err())
+    {
         return Err(format!(
             "LUMEN_UPDATE_URL must be a GitHub repo (owner/repo or \
              https://github.com/owner/repo) or a direct .exe URL; got: {spec}"
@@ -221,6 +450,26 @@ fn update_url(spec: &str) -> Result<String, String> {
         "https://github.com/{}/{}/releases/latest/download/lumen.exe",
         parts[0], parts[1]
     ))
+}
+
+fn validate_compiler_image(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return Err("downloaded update is not a PE executable".into());
+    }
+    let pe_offset =
+        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    if pe_offset.checked_add(26).is_none()
+        || pe_offset + 26 > bytes.len()
+        || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0"
+    {
+        return Err("downloaded update has an invalid PE header".into());
+    }
+    let machine = u16::from_le_bytes([bytes[pe_offset + 4], bytes[pe_offset + 5]]);
+    let optional_magic = u16::from_le_bytes([bytes[pe_offset + 24], bytes[pe_offset + 25]]);
+    if machine != 0x8664 || optional_magic != 0x20b {
+        return Err("downloaded update is not an x86-64 Windows executable".into());
+    }
+    Ok(())
 }
 
 // `lumen update`: download a fresh compiler and swap it in. On Windows a running
@@ -239,14 +488,62 @@ pub fn update() -> Result<(), String> {
     }
     let url = update_url(&spec)?;
     println!("downloading compiler  <- {url}");
-    let bytes = crate::http::fetch(&url)?;
+    let bytes = crate::http::fetch_limited(&url, crate::http::MAX_UPDATE_BYTES)?;
+    validate_compiler_image(&bytes)?;
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current exe: {e}"))?;
     let old = exe.with_extension("old.exe");
-    let _ = std::fs::remove_file(&old); // clear a stale backup
-    std::fs::rename(&exe, &old).map_err(|e| format!("cannot move current exe aside: {e}"))?;
-    if let Err(e) = std::fs::write(&exe, &bytes) {
-        let _ = std::fs::rename(&old, &exe); // roll back
-        return Err(format!("cannot write new exe: {e}"));
+    let staged = stage_bytes(&exe, &bytes, "update")?;
+    // Smoke-test the staged binary before swapping anything: it must run and
+    // report a Lumen version, otherwise keep the current compiler untouched.
+    let probe = std::process::Command::new(&staged)
+        .arg("--version")
+        .output();
+    match probe {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if !text.trim().starts_with("Lumen ") {
+                let _ = fs::remove_file(&staged);
+                return Err(format!(
+                    "staged update did not identify itself as a Lumen compiler (output: {text:?})"
+                ));
+            }
+        }
+        Ok(out) => {
+            let _ = fs::remove_file(&staged);
+            return Err(format!(
+                "staged update failed its smoke test (exit {}); keeping current compiler",
+                out.status
+            ));
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&staged);
+            return Err(format!(
+                "could not run staged update: {e}; keeping current compiler"
+            ));
+        }
+    }
+    if let Err(e) = remove_if_exists(&old) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!(
+            "cannot clear previous backup {}: {e}",
+            old.display()
+        ));
+    }
+    if let Err(e) = fs::rename(&exe, &old) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("cannot move current exe aside: {e}"));
+    }
+    if let Err(e) = atomic_replace(&staged, &exe) {
+        let _ = fs::remove_file(&staged);
+        let restore = atomic_replace(&old, &exe)
+            .or_else(|_| atomic_replace(&old, &exe))
+            .or_else(|_| fs::copy(&old, &exe).map(|_| ()));
+        return match restore {
+            Ok(()) => Err(format!("cannot install new exe: {e}")),
+            Err(restore_err) => Err(format!(
+                "cannot install new exe: {e}; rollback also failed: {restore_err}"
+            )),
+        };
     }
     println!(
         "updated {} ({} bytes). previous binary kept at {}",
@@ -255,6 +552,14 @@ pub fn update() -> Result<(), String> {
         old.display()
     );
     Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -270,7 +575,6 @@ mod tests {
             "o/r/",
             "https://github.com/o/r",
             "https://github.com/o/r/",
-            "http://github.com/o/r",
             "github.com/o/r",
             "https://github.com/o/r.git",
             "  o/r  ",
@@ -287,8 +591,76 @@ mod tests {
 
     #[test]
     fn resolve_bad() {
-        for spec in ["", "   ", "owner", "a/b/c", "https://github.com/owner"] {
+        for spec in [
+            "",
+            "   ",
+            "owner",
+            "a/b/c",
+            "https://github.com/owner",
+            "http://github.com/o/r",
+            "ftp://example.com/lumen.exe",
+        ] {
             assert!(update_url(spec).is_err(), "should reject: {spec:?}");
         }
+    }
+
+    #[test]
+    fn resolve_rejects_unsafe_package_names() {
+        for source in [
+            "../evil", "..\\evil", "/evil", "C:\\evil", ".", "..", "foo/bar", "foo\\bar", "foo?bar",
+        ] {
+            assert!(super::resolve(source).is_err(), "should reject: {source:?}");
+        }
+        assert!(super::validate_package_name("safe-package").is_ok());
+    }
+
+    #[test]
+    fn resolve_rejects_non_https_package_urls() {
+        for source in [
+            "http://example.com/pkg.lm",
+            "ftp://example.com/pkg.lm",
+            "example.com/pkg.lm",
+        ] {
+            assert!(super::resolve(source).is_err(), "should reject: {source:?}");
+        }
+    }
+
+    #[test]
+    fn manifest_update_handles_missing_or_malformed_deps_section() {
+        let created = super::add_dep_to_text("", "rng", "https://example.com/rng.lm").unwrap();
+        assert!(created.contains("[deps]\nrng = https://example.com/rng.lm"));
+
+        let repaired = super::add_dep_to_text(
+            "name = app\n[deps]not-a-section\n",
+            "rng",
+            "https://example.com/rng.lm",
+        )
+        .unwrap();
+        assert!(repaired.contains("[deps]\nrng = https://example.com/rng.lm"));
+        assert_eq!(
+            super::parse_manifest(&repaired).unwrap(),
+            vec![("rng".to_string(), "https://example.com/rng.lm".to_string())]
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_unsafe_dependency_name() {
+        assert!(super::parse_manifest("[deps]\n../escape = https://example.com/p.lm\n").is_err());
+        assert!(super::parse_manifest("[deps]\nrng = http://example.com/p.lm\n").is_err());
+        assert!(
+            super::add_dep_to_text("[deps]\n", "../escape", "https://example.com/p.lm").is_err()
+        );
+    }
+
+    #[test]
+    fn compiler_update_requires_x64_pe_image() {
+        assert!(super::validate_compiler_image(b"not-an-exe").is_err());
+        let mut image = vec![0u8; 0x40 + 26];
+        image[0..2].copy_from_slice(b"MZ");
+        image[0x3c..0x40].copy_from_slice(&(0x40u32).to_le_bytes());
+        image[0x40..0x44].copy_from_slice(b"PE\0\0");
+        image[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
+        image[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
+        assert!(super::validate_compiler_image(&image).is_ok());
     }
 }

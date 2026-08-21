@@ -142,6 +142,7 @@ fn desugar_expr(e: &mut Expr, n: &mut usize) {
                 desugar_expr(c, n);
             }
         }
+        Expr::Lambda { body, .. } => desugar_block(body, n),
         Expr::FStr(parts) => {
             for p in parts.iter_mut() {
                 if let FStrPart::Expr(pe) = p {

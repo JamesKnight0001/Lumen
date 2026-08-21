@@ -663,17 +663,23 @@ fn idx_intish(
     iret: &HashSet<String>,
     fns: &HashSet<String>,
 ) -> bool {
-    // The index value itself can be any int-shaped expression; the element type
-    // is what matters and that is enforced where the list is built, not here.
-    let _ = (func, ivars, iret, fns);
-    matches!(
-        e,
-        Expr::Int(_)
-            | Expr::Ident(_)
-            | Expr::Binary { .. }
-            | Expr::Unary { .. }
-            | Expr::Call { .. }
-    )
+    matches!(e, Expr::Int(_))
+        || match e {
+            Expr::Ident(n) => ivars.get(func).is_some_and(|s| s.contains(n)),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr,
+            } => idx_intish(expr, func, ivars, iret, fns),
+            Expr::Binary { op, lhs, rhs } => {
+                int_arith(*op)
+                    && idx_intish(lhs, func, ivars, iret, fns)
+                    && idx_intish(rhs, func, ivars, iret, fns)
+            }
+            Expr::Call { callee, .. } => {
+                matches!(&**callee, Expr::Ident(n) if fns.contains(n) && iret.contains(n))
+            }
+            _ => false,
+        }
 }
 
 fn float_arith(op: BinOp) -> bool {
@@ -1809,6 +1815,17 @@ mod tests {
         assert!(
             !i.is_ivar("helper", "x"),
             "helper is reached only from a method body -> param must not be int"
+        );
+    }
+
+    #[test]
+    fn non_integer_index_not_proven_int() {
+        let i = info(
+            "fn main():\n    let xs = [1, 2]\n    let idx = 1.5\n    let value = xs[idx]\n    print(value)\n",
+        );
+        assert!(
+            !i.is_ivar("main", "value"),
+            "float index must not produce a proven raw integer"
         );
     }
 }

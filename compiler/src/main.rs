@@ -187,7 +187,8 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     // the LLVM toolchain isn't installed we fall back to the asm+gcc backend.
     // Override either way: LUMEN_BACKEND=llvm|asm (or gcc), or --backend <x>.
     let pick = backend_choice(args);
-    let use_llvm = match pick.as_deref() {
+    let explicit_llvm = matches!(pick.as_deref(), Some("llvm"));
+    let mut use_llvm = match pick.as_deref() {
         Some("llvm") => true,
         Some("asm") | Some("gcc") => false,
         // default: LLVM when clang+lld are present, else fall back to gcc
@@ -199,6 +200,16 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
             ok
         }
     };
+    // LLVM FFI lowering is not implemented yet. Keep the default build command
+    // functional for FFI programs by selecting the complete asm backend, while
+    // preserving an explicit `--backend llvm` error from llvmgen.
+    let has_ffi = prog
+        .iter()
+        .any(|item| matches!(item, ast::Item::ExternBlock(_)));
+    if use_llvm && has_ffi && !explicit_llvm {
+        eprintln!("note: LLVM FFI lowering is unavailable, using the asm backend");
+        use_llvm = false;
+    }
     if use_llvm {
         return build_llvm(prog, file, src, args);
     }

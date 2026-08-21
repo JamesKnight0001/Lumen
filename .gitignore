@@ -9,3 +9,6 @@ bench/
 tests/
 CHANGELOG.md
 plan/
+
+# graphify tool output
+compiler/src/graphify-out/

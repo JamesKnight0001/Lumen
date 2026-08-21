@@ -47,13 +47,13 @@ Curious how much your program churned through? Run a compiled binary with
 LUMEN_GC=1 ./myapp.exe
 ```
 
-## `drop`, an optional nudge you never have to use
+## `drop`, a compatibility no-op
 
-There's a `drop(x)` builtin that says "I'm done with this big value, reclaim it
-now." It's purely an optimization, for the rare moment when you're holding
-something large and want it gone before the GC would. In the interpreter it does
-nothing. Forgetting it can't leak or corrupt anything; worst case, the GC
-reclaims on its own schedule instead of yours.
+There's a `drop(x)` builtin retained for source compatibility. It currently does
+nothing in both execution modes. The native runtime uses tracing GC, while a
+partial reference-counting release would be unsafe for aliases and containers.
+Forgetting `drop` cannot corrupt a live alias; the GC reclaims unreachable values
+on its own schedule.
 
 ## The short version
 

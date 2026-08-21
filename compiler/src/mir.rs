@@ -6,68 +6,261 @@
 //! write_var with on-demand, trivially-removable phis), and regalloc assigns
 //! x86-64 registers so the interp and native backends produce byte-identical results.
 
-use crate::ast::{Expr, FnDef, Stmt, Type};
+use crate::ast::{BinOp, Expr, FnDef, Stmt, Type, UnOp};
 use crate::types::IntInfo;
+use std::collections::HashMap;
 
 // Gate deciding whether a function may take the MIR fast path. Anything not
 // provably numeric-scalar here falls back to the interpreter, so this must only
 // admit shapes the lowerer can actually handle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScalarKind {
+    Int,
+    Float,
+    Bool,
+}
+
+fn scalar_type(t: &Type) -> Option<ScalarKind> {
+    match t {
+        Type::Named(n) if n == "i64" => Some(ScalarKind::Int),
+        Type::Named(n) if n == "f64" => Some(ScalarKind::Float),
+        Type::Named(n) if n == "bool" => Some(ScalarKind::Bool),
+        _ => None,
+    }
+}
+
+fn numeric(kind: ScalarKind) -> bool {
+    matches!(kind, ScalarKind::Int | ScalarKind::Float)
+}
+
 fn all_numsig(f: &FnDef) -> bool {
-    let is_num = |t: &Type| matches!(t, Type::Named(n) if n == "i64" || n == "f64");
-    !f.is_method && f.params.iter().all(|p| is_num(&p.ty)) && is_num(&f.ret)
+    !f.is_method
+        && f.params
+            .iter()
+            .all(|p| scalar_type(&p.ty).is_some_and(numeric))
+        && scalar_type(&f.ret).is_some_and(numeric)
 }
 
 pub fn mir_eligible(f: &FnDef, info: &IntInfo) -> bool {
     let _ = info;
-    if !all_numsig(f) {
-        return false;
-    }
-    f.body.iter().all(stmt_ok)
+    all_numsig(f) && body_ok(f, None)
 }
 
-fn stmt_ok(s: &Stmt) -> bool {
+fn body_ok(f: &FnDef, sigs: Option<&SigMap>) -> bool {
+    let ret = match scalar_type(&f.ret) {
+        Some(kind) if numeric(kind) => kind,
+        _ => return false,
+    };
+    let params: HashMap<String, ScalarKind> = f
+        .params
+        .iter()
+        .filter_map(|p| scalar_type(&p.ty).map(|kind| (p.name.clone(), kind)))
+        .collect();
+    let mut vars = params.clone();
+    stmt_block_ok(&f.body, &mut vars, sigs, &f.name, ret, &params, false)
+}
+
+fn stmt_block_ok(
+    body: &[Stmt],
+    vars: &mut HashMap<String, ScalarKind>,
+    sigs: Option<&SigMap>,
+    current_fn: &str,
+    ret: ScalarKind,
+    params: &HashMap<String, ScalarKind>,
+    in_loop: bool,
+) -> bool {
+    body.iter()
+        .all(|s| stmt_ok_with_env(s, vars, sigs, current_fn, ret, params, in_loop))
+}
+
+fn stmt_ok_with_env(
+    s: &Stmt,
+    vars: &mut HashMap<String, ScalarKind>,
+    sigs: Option<&SigMap>,
+    current_fn: &str,
+    ret: ScalarKind,
+    params: &HashMap<String, ScalarKind>,
+    in_loop: bool,
+) -> bool {
     match s {
-        Stmt::Let { value, .. } => expr_ok(value),
-        Stmt::Assign { target, value } => matches!(target, Expr::Ident(_)) && expr_ok(value),
-        Stmt::ExprStmt(e) => expr_ok(e),
-        Stmt::Return(opt) => opt.as_ref().map(expr_ok).unwrap_or(true),
+        Stmt::Let {
+            name, ty, value, ..
+        } => {
+            let Some(kind) = expr_kind(value, vars, sigs, current_fn, ret, params) else {
+                return false;
+            };
+            if !matches!(ty, Type::Unknown) && scalar_type(ty) != Some(kind) {
+                return false;
+            }
+            vars.insert(name.clone(), kind);
+            true
+        }
+        Stmt::Assign { target, value } => {
+            let Expr::Ident(name) = target else {
+                return false;
+            };
+            let Some(old_kind) = vars.get(name).copied() else {
+                return false;
+            };
+            expr_kind(value, vars, sigs, current_fn, ret, params) == Some(old_kind)
+        }
+        Stmt::ExprStmt(e) => expr_kind(e, vars, sigs, current_fn, ret, params).is_some_and(numeric),
+        Stmt::Return(Some(e)) => expr_kind(e, vars, sigs, current_fn, ret, params) == Some(ret),
+        Stmt::Return(None) => false,
         Stmt::If {
             cond,
             then,
             elifs,
             els,
         } => {
-            expr_ok(cond)
-                && then.iter().all(stmt_ok)
-                && elifs
-                    .iter()
-                    .all(|(c, b)| expr_ok(c) && b.iter().all(stmt_ok))
-                && els.as_ref().map(|b| b.iter().all(stmt_ok)).unwrap_or(true)
+            if expr_kind(cond, vars, sigs, current_fn, ret, params) != Some(ScalarKind::Bool) {
+                return false;
+            }
+            let mut branch = vars.clone();
+            if !stmt_block_ok(then, &mut branch, sigs, current_fn, ret, params, in_loop) {
+                return false;
+            }
+            for (c, b) in elifs {
+                if expr_kind(c, vars, sigs, current_fn, ret, params) != Some(ScalarKind::Bool)
+                    || !stmt_block_ok(b, &mut vars.clone(), sigs, current_fn, ret, params, in_loop)
+                {
+                    return false;
+                }
+            }
+            if let Some(body) = els {
+                if !stmt_block_ok(
+                    body,
+                    &mut vars.clone(),
+                    sigs,
+                    current_fn,
+                    ret,
+                    params,
+                    in_loop,
+                ) {
+                    return false;
+                }
+            }
+            true
         }
-        Stmt::While { cond, body } => expr_ok(cond) && body.iter().all(stmt_ok),
+        Stmt::While { cond, body } => {
+            expr_kind(cond, vars, sigs, current_fn, ret, params) == Some(ScalarKind::Bool)
+                && stmt_block_ok(body, &mut vars.clone(), sigs, current_fn, ret, params, true)
+        }
 
-        Stmt::For { iter, body, .. } => {
-            matches!(iter, Expr::Range { .. }) && body.iter().all(stmt_ok)
+        Stmt::For { var, iter, body } => {
+            let Expr::Range { lo, hi } = iter else {
+                return false;
+            };
+            if expr_kind(lo, vars, sigs, current_fn, ret, params) != Some(ScalarKind::Int)
+                || expr_kind(hi, vars, sigs, current_fn, ret, params) != Some(ScalarKind::Int)
+            {
+                return false;
+            }
+            let mut loop_vars = vars.clone();
+            loop_vars.insert(var.clone(), ScalarKind::Int);
+            stmt_block_ok(body, &mut loop_vars, sigs, current_fn, ret, params, true)
         }
 
         Stmt::Try { .. } | Stmt::Raise(_) => false,
-        Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
+        Stmt::Break | Stmt::Continue => in_loop,
+        Stmt::SrcLine(_) => true,
     }
 }
 
-fn expr_ok(e: &Expr) -> bool {
+fn expr_kind(
+    e: &Expr,
+    vars: &HashMap<String, ScalarKind>,
+    sigs: Option<&SigMap>,
+    current_fn: &str,
+    ret: ScalarKind,
+    params: &HashMap<String, ScalarKind>,
+) -> Option<ScalarKind> {
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Ident(_) => true,
-        Expr::Unary { expr, .. } => expr_ok(expr),
-        Expr::Binary { lhs, rhs, .. } => expr_ok(lhs) && expr_ok(rhs),
+        Expr::Int(_) => Some(ScalarKind::Int),
+        Expr::Float(_) => Some(ScalarKind::Float),
+        Expr::Bool(_) => Some(ScalarKind::Bool),
+        Expr::Ident(name) => vars.get(name).copied(),
+        Expr::Unary { op, expr } => match op {
+            UnOp::Not => (expr_kind(expr, vars, sigs, current_fn, ret, params)
+                == Some(ScalarKind::Bool))
+            .then_some(ScalarKind::Bool),
+            UnOp::Neg => {
+                expr_kind(expr, vars, sigs, current_fn, ret, params).filter(|kind| numeric(*kind))
+            }
+        },
+        Expr::Binary { op, lhs, rhs } => {
+            let lhs = expr_kind(lhs, vars, sigs, current_fn, ret, params)?;
+            let rhs = expr_kind(rhs, vars, sigs, current_fn, ret, params)?;
+            match op {
+                BinOp::And | BinOp::Or if lhs == ScalarKind::Bool && rhs == ScalarKind::Bool => {
+                    Some(ScalarKind::Bool)
+                }
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    if numeric(lhs) && numeric(rhs) =>
+                {
+                    Some(ScalarKind::Bool)
+                }
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+                    if numeric(lhs) && numeric(rhs) =>
+                {
+                    Some(if lhs == ScalarKind::Float || rhs == ScalarKind::Float {
+                        ScalarKind::Float
+                    } else {
+                        ScalarKind::Int
+                    })
+                }
+                BinOp::Mod if lhs == ScalarKind::Int && rhs == ScalarKind::Int => {
+                    Some(ScalarKind::Int)
+                }
+                _ => None,
+            }
+        }
 
         Expr::Call { callee, args } => {
-            matches!(&**callee, Expr::Ident(_)) && args.iter().all(expr_ok)
+            let Expr::Ident(name) = &**callee else {
+                return None;
+            };
+            if let Some(sigs) = sigs {
+                if !sigs.raw_compatible(name, args.len())
+                    || !args.iter().all(|a| {
+                        expr_kind(a, vars, Some(sigs), current_fn, ret, params)
+                            == Some(ScalarKind::Int)
+                    })
+                {
+                    return None;
+                }
+                Some(ScalarKind::Int)
+            } else {
+                if name != current_fn
+                    || args.len() != params.len()
+                    || !args.iter().zip(params.values()).all(|(a, expected)| {
+                        expr_kind(a, vars, sigs, current_fn, ret, params) == Some(*expected)
+                    })
+                {
+                    return None;
+                }
+                Some(ret)
+            }
         }
-        Expr::Range { lo, hi } => expr_ok(lo) && expr_ok(hi),
-        Expr::IfElse { cond, then, els } => expr_ok(cond) && expr_ok(then) && expr_ok(els),
+        Expr::IfElse { cond, then, els } => {
+            if expr_kind(cond, vars, sigs, current_fn, ret, params) != Some(ScalarKind::Bool) {
+                return None;
+            }
+            let then = expr_kind(then, vars, sigs, current_fn, ret, params)?;
+            let els = expr_kind(els, vars, sigs, current_fn, ret, params)?;
+            if then == els {
+                Some(then)
+            } else if numeric(then) && numeric(els) {
+                // Mixed int/float branches would join raw bits in the phi and
+                // reinterpret an int as a double; only the generic (value-based)
+                // backends handle the mix correctly, so refuse MIR eligibility.
+                None
+            } else {
+                None
+            }
+        }
 
-        _ => false,
+        _ => None,
     }
 }
 
@@ -351,9 +544,6 @@ impl MirFn {
     }
 }
 
-use crate::ast::{BinOp, UnOp};
-use std::collections::HashMap;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dom {
     Int,
@@ -369,14 +559,25 @@ impl Dom {
 #[derive(Default)]
 pub struct SigMap {
     pub ret_float: HashMap<String, bool>,
+    pub arity: HashMap<String, usize>,
+    pub raw_int: std::collections::HashSet<String>,
 }
 
 impl SigMap {
     pub fn from_program(prog: &crate::ast::Program) -> SigMap {
+        Self::build(prog, None)
+    }
+
+    pub fn from_program_with_info(prog: &crate::ast::Program, info: &IntInfo) -> SigMap {
+        Self::build(prog, Some(info))
+    }
+
+    fn build(prog: &crate::ast::Program, info: Option<&IntInfo>) -> SigMap {
         let mut m = SigMap::default();
         for it in prog {
             if let crate::ast::Item::Fn(f) = it {
                 if !f.is_method {
+                    m.arity.insert(f.name.clone(), f.params.len());
                     if let crate::ast::Type::Named(n) = &f.ret {
                         if n == "f64" {
                             m.ret_float.insert(f.name.clone(), true);
@@ -384,11 +585,36 @@ impl SigMap {
                             m.ret_float.insert(f.name.clone(), false);
                         }
                     }
+                    let declared_raw = !f.params.is_empty()
+                        && matches!(&f.ret, crate::ast::Type::Named(n) if n == "i64")
+                        && f.params
+                            .iter()
+                            .all(|p| matches!(&p.ty, crate::ast::Type::Named(n) if n == "i64"));
+                    let raw = match info {
+                        Some(info) => {
+                            !f.params.is_empty()
+                                && info.int_ret.contains(&f.name)
+                                && f.params.iter().all(|p| info.is_ivar(&f.name, &p.name))
+                        }
+                        None => declared_raw,
+                    };
+                    if raw {
+                        m.raw_int.insert(f.name.clone());
+                    }
                 }
             }
         }
         m
     }
+
+    pub fn raw_compatible(&self, name: &str, nargs: usize) -> bool {
+        self.raw_int.contains(name) && self.arity.get(name) == Some(&nargs)
+    }
+}
+
+pub fn mir_eligible_with_sigs(f: &FnDef, info: &IntInfo, sigs: &SigMap) -> bool {
+    let _ = info;
+    all_numsig(f) && body_ok(f, Some(sigs))
 }
 
 struct Lowerer<'a> {
@@ -1483,6 +1709,42 @@ mod tests {
     }
 
     #[test]
+    fn raw_call_gate_rejects_nonraw_callee_and_bad_arity() {
+        let toks = lexer::Lexer::new(
+            "fn helper(x: i64) -> i64:\n    return x\n\
+             fn caller(x: i64) -> i64:\n    return helper()\n",
+        )
+        .tokenize()
+        .expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        let info = crate::types::analyze(&prog);
+        let sigs = SigMap::from_program_with_info(&prog, &info);
+        let caller = prog
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "caller" => Some(f),
+                _ => None,
+            })
+            .expect("caller");
+        assert!(!mir_eligible_with_sigs(caller, &info, &sigs));
+
+        let toks = lexer::Lexer::new("fn caller(x: i64) -> i64:\n    print(x)\n    return x\n")
+            .tokenize()
+            .expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        let info = crate::types::analyze(&prog);
+        let sigs = SigMap::from_program_with_info(&prog, &info);
+        let caller = prog
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) => Some(f),
+                _ => None,
+            })
+            .expect("caller");
+        assert!(!mir_eligible_with_sigs(caller, &info, &sigs));
+    }
+
+    #[test]
     fn rangesum_ok() {
         let f = parse_fn(
             "fn s(n: i64) -> i64:\n    let t = 0\n    for i in 0..n:\n        t = t + i\n    return t\n",
@@ -1500,6 +1762,48 @@ mod tests {
     fn inelig_nonnum() {
         let f = parse_fn("fn f(s: str) -> i64:\n    return 1\n");
         assert!(!mir_eligible(&f, &IntInfo::default()));
+    }
+
+    #[test]
+    fn inelig_unresolved_identifier() {
+        let f = parse_fn("fn f(x: i64) -> i64:\n    return missing\n");
+        assert!(!mir_eligible(&f, &IntInfo::default()));
+    }
+
+    #[test]
+    fn inelig_bool_value_in_numeric_function() {
+        let f = parse_fn("fn f(x: i64) -> i64:\n    return true\n");
+        assert!(!mir_eligible(&f, &IntInfo::default()));
+    }
+
+    #[test]
+    fn numeric_corpus_remains_mir_eligible() {
+        let sources = [
+            include_str!("../../tests/mir_corpus/01_fib.lm"),
+            include_str!("../../tests/mir_corpus/02_arith.lm"),
+            include_str!("../../tests/mir_corpus/03_control.lm"),
+            include_str!("../../tests/mir_corpus/04_float.lm"),
+            include_str!("../../tests/mir_corpus/05_regpressure.lm"),
+            include_str!("../../tests/mir_corpus/06_recur_loop.lm"),
+            include_str!("../../tests/mir_corpus/07_fib_heavy.lm"),
+            include_str!("../../tests/mir_corpus/08_loop_heavy.lm"),
+        ];
+        for src in sources {
+            let prog = crate::parse_program(src).expect("parse corpus");
+            let info = crate::types::analyze(&prog);
+            let sigs = SigMap::from_program_with_info(&prog, &info);
+            for item in &prog {
+                if let Item::Fn(f) = item {
+                    if all_numsig(f) {
+                        assert!(
+                            mir_eligible_with_sigs(f, &info, &sigs),
+                            "numeric corpus function rejected: {}",
+                            f.name
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

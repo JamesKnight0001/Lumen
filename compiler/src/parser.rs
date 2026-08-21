@@ -148,6 +148,16 @@ impl Parser {
             }
             let line = self.line() as u32;
             let item = self.parse_item()?;
+            match &item {
+                Item::Fn(f) => validate_control_block(&f.body, true, false)?,
+                Item::Struct(s) => {
+                    for m in &s.methods {
+                        validate_control_block(&m.body, true, false)?;
+                    }
+                }
+                Item::Stmt(s) => validate_control_stmt(s, false, false)?,
+                Item::ExternBlock(_) | Item::Import(_) => {}
+            }
 
             if let Item::Stmt(_) = &item {
                 items.push(Item::Stmt(Stmt::SrcLine(line)));
@@ -814,9 +824,9 @@ impl Parser {
             Expr::Ident(t)
         };
 
-        // Collect arms as (Option<cond>, body). cond=None marks the default
-        // (`_` or a binding pattern), which can appear only as the last arm.
-        let mut arms: Vec<(Option<Expr>, Vec<Stmt>)> = Vec::new();
+        // Keep binding and guard metadata until lowering. A guarded binding needs
+        // a small nested fallback chain so its binding executes before its guard.
+        let mut arms: Vec<MatchArm> = Vec::new();
         let mut seen_default = false;
         loop {
             self.skip_newlines();
@@ -833,8 +843,12 @@ impl Parser {
             let mut alts: Vec<Expr> = Vec::new();
             if let Tok::Ident(name) = self.peek().clone() {
                 // bare ident, NOT followed by a member/call/index, is a binding
-                let next = &self.toks[self.pos + 1].tok;
-                if matches!(next, Tok::Colon | Tok::If | Tok::Comma) {
+                let is_binding = self.pos + 1 < self.toks.len()
+                    && matches!(
+                        &self.toks[self.pos + 1].tok,
+                        Tok::Colon | Tok::If | Tok::Comma
+                    );
+                if is_binding {
                     bind = Some(name);
                     self.advance();
                 } else {
@@ -848,7 +862,7 @@ impl Parser {
                 alts.push(self.parse_bp(0)?);
             }
             // optional guard
-            let guard = if self.eat(&Tok::If) {
+            let mut guard = if self.eat(&Tok::If) {
                 Some(self.parse_bp(0)?)
             } else {
                 None
@@ -859,28 +873,44 @@ impl Parser {
             // Build this arm's condition.
             let is_wild = bind.as_deref() == Some("_");
             if let Some(name) = &bind {
-                // binding/wildcard: irrefutable default. A non-`_` name binds SUBJ.
-                if !is_wild {
-                    body.insert(
-                        0,
-                        Stmt::Let {
-                            name: name.clone(),
-                            mutable: false,
-                            ty: Type::Unknown,
-                            value: subref.clone(),
-                        },
-                    );
-                }
-                match guard {
-                    // guarded default stays refutable (cond = guard)
-                    Some(g) => arms.push((Some(g), body)),
-                    None => {
+                // Binding/wildcard without a guard is an irrefutable default. A
+                // guarded binding remains refutable and is lowered separately.
+                let binding = if is_wild { None } else { Some(name.clone()) };
+                if binding.is_none() {
+                    if guard.is_none() {
                         seen_default = true;
-                        arms.push((None, body));
                     }
+                    arms.push(MatchArm {
+                        cond: guard.take(),
+                        binding,
+                        guard: None,
+                        body,
+                    });
+                } else {
+                    if guard.is_none() {
+                        if let Some(name) = &binding {
+                            body.insert(
+                                0,
+                                Stmt::Let {
+                                    name: name.clone(),
+                                    mutable: false,
+                                    ty: Type::Unknown,
+                                    value: subref.clone(),
+                                },
+                            );
+                        }
+                        seen_default = true;
+                    }
+                    arms.push(MatchArm {
+                        cond: None,
+                        binding,
+                        guard,
+                        body,
+                    });
                 }
             } else {
-                // value pattern(s): SUBJ == a [or SUBJ == b ...]
+                // Value pattern(s): SUBJ == a [or SUBJ == b ...]. A value guard
+                // can remain part of the condition because it needs no binding.
                 let mut cond = eq_chain(&subref, &alts);
                 if let Some(g) = guard {
                     cond = Expr::Binary {
@@ -889,34 +919,63 @@ impl Parser {
                         rhs: Box::new(g),
                     };
                 }
-                arms.push((Some(cond), body));
+                arms.push(MatchArm {
+                    cond: Some(cond),
+                    binding: None,
+                    guard: None,
+                    body,
+                });
             }
         }
         self.expect(&Tok::Dedent)?;
 
-        // Fold arms into an If chain. Leading guarded/value arms -> cond/elifs,
-        // a trailing default (cond=None) -> els.
-        let mut els: Option<Vec<Stmt>> = None;
-        if matches!(arms.last(), Some((None, _))) {
-            els = Some(arms.pop().unwrap().1);
-        }
-        let stmt = if arms.is_empty() {
-            // only a default (or nothing): run it unconditionally (or no-op)
+        let has_binding_guard = arms
+            .iter()
+            .any(|arm| arm.binding.is_some() && arm.guard.is_some());
+        let stmt = if has_binding_guard {
+            // Existing matches keep their compact if/elif/else shape. Only the
+            // binding-guard form needs nested ifs to bind before evaluating guard.
+            let chain = lower_match_chain(&arms, 0, &subref);
             Stmt::If {
                 cond: Expr::Bool(true),
-                then: els.unwrap_or_default(),
+                then: chain,
                 elifs: Vec::new(),
                 els: None,
             }
         } else {
-            let (c0, b0) = arms.remove(0);
-            let elifs: Vec<(Expr, Vec<Stmt>)> =
-                arms.into_iter().map(|(c, b)| (c.unwrap(), b)).collect();
-            Stmt::If {
-                cond: c0.unwrap(),
-                then: b0,
-                elifs,
-                els,
+            // Fold arms into an If chain. Leading guarded/value arms -> cond/elifs,
+            // a trailing default (cond=None) -> els.
+            let mut els: Option<Vec<Stmt>> = None;
+            if matches!(
+                arms.last(),
+                Some(MatchArm {
+                    cond: None,
+                    guard: None,
+                    ..
+                })
+            ) {
+                els = Some(arms.pop().unwrap().body);
+            }
+            if arms.is_empty() {
+                // only a default (or nothing): run it unconditionally (or no-op)
+                Stmt::If {
+                    cond: Expr::Bool(true),
+                    then: els.unwrap_or_default(),
+                    elifs: Vec::new(),
+                    els: None,
+                }
+            } else {
+                let first = arms.remove(0);
+                let elifs: Vec<(Expr, Vec<Stmt>)> = arms
+                    .into_iter()
+                    .map(|arm| (arm.cond.expect("non-default match arm"), arm.body))
+                    .collect();
+                Stmt::If {
+                    cond: first.cond.expect("non-default match arm"),
+                    then: first.body,
+                    elifs,
+                    els,
+                }
             }
         };
         // Now that all case bodies are parsed (and have drained their own
@@ -1149,7 +1208,8 @@ impl Parser {
     // Distinguish `f(x: 1)` (named/struct-literal args) from a positional call by
     // peeking for `Ident :` right after the open paren.
     fn is_nargs(&self) -> bool {
-        matches!(&self.toks[self.pos].tok, Tok::Ident(_))
+        self.pos + 1 < self.toks.len()
+            && matches!(&self.toks[self.pos].tok, Tok::Ident(_))
             && matches!(&self.toks[self.pos + 1].tok, Tok::Colon)
     }
 
@@ -1200,6 +1260,7 @@ impl Parser {
                     let ex = self.parse_expr()?;
                     vec![Stmt::Return(Some(ex))]
                 };
+                validate_control_block(&body, true, false)?;
                 Ok(Expr::Lambda { params, body })
             }
             Tok::LParen => {
@@ -1289,6 +1350,51 @@ impl Parser {
         let idx = self.pos;
         let s = self.ident()?;
         Ok((s, idx))
+    }
+}
+
+struct MatchArm {
+    cond: Option<Expr>,
+    binding: Option<String>,
+    guard: Option<Expr>,
+    body: Vec<Stmt>,
+}
+
+fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt> {
+    if index >= arms.len() {
+        return Vec::new();
+    }
+    let arm = &arms[index];
+    let rest = lower_match_chain(arms, index + 1, subref);
+    let els = (!rest.is_empty()).then_some(rest);
+
+    match (&arm.cond, &arm.guard) {
+        (Some(cond), None) => vec![Stmt::If {
+            cond: cond.clone(),
+            then: arm.body.clone(),
+            elifs: Vec::new(),
+            els,
+        }],
+        (None, Some(guard)) => {
+            let mut out = Vec::new();
+            if let Some(name) = &arm.binding {
+                out.push(Stmt::Let {
+                    name: name.clone(),
+                    mutable: false,
+                    ty: Type::Unknown,
+                    value: subref.clone(),
+                });
+            }
+            out.push(Stmt::If {
+                cond: guard.clone(),
+                then: arm.body.clone(),
+                elifs: Vec::new(),
+                els,
+            });
+            out
+        }
+        (None, None) => arm.body.clone(),
+        _ => unreachable!("match arm guard must be normalized"),
     }
 }
 
@@ -1540,8 +1646,46 @@ impl Parser {
     }
 }
 
+fn validate_control_block(body: &[Stmt], in_fn: bool, in_loop: bool) -> PResult<()> {
+    for stmt in body {
+        validate_control_stmt(stmt, in_fn, in_loop)?;
+    }
+    Ok(())
+}
+
+fn validate_control_stmt(stmt: &Stmt, in_fn: bool, in_loop: bool) -> PResult<()> {
+    match stmt {
+        Stmt::Return(_) if !in_fn => Err("return outside function".into()),
+        Stmt::Break if !in_loop => Err("break outside loop".into()),
+        Stmt::Continue if !in_loop => Err("continue outside loop".into()),
+        Stmt::If {
+            then, elifs, els, ..
+        } => {
+            validate_control_block(then, in_fn, in_loop)?;
+            for (_, body) in elifs {
+                validate_control_block(body, in_fn, in_loop)?;
+            }
+            if let Some(body) = els {
+                validate_control_block(body, in_fn, in_loop)?;
+            }
+            Ok(())
+        }
+        Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            validate_control_block(body, in_fn, true)
+        }
+        Stmt::Try {
+            body, catch_body, ..
+        } => {
+            validate_control_block(body, in_fn, in_loop)?;
+            validate_control_block(catch_body, in_fn, in_loop)
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::Parser;
     use crate::ast::DeclKind;
     use crate::parse_spanned;
 
@@ -1600,6 +1744,52 @@ mod tests {
                 "should reject trailing junk: {src:?}"
             );
         }
+    }
+
+    #[test]
+    fn incomplete_call_is_parse_error_not_panic() {
+        let result = std::panic::catch_unwind(|| crate::parse_program("fn main():\n    f(\n"));
+        assert!(result.is_ok(), "incomplete call must not panic");
+        assert!(result.unwrap().is_err(), "incomplete call must be rejected");
+
+        // Parser is public and must also remain panic-free for an incomplete
+        // caller-provided token stream without a trailing Eof token.
+        let toks = vec![
+            crate::lexer::Token {
+                tok: crate::lexer::Tok::Ident("f".into()),
+                line: 1,
+                col: 1,
+            },
+            crate::lexer::Token {
+                tok: crate::lexer::Tok::LParen,
+                line: 1,
+                col: 2,
+            },
+            crate::lexer::Token {
+                tok: crate::lexer::Tok::Ident("x".into()),
+                line: 1,
+                col: 3,
+            },
+        ];
+        let result = std::panic::catch_unwind(|| Parser::new(toks).parse_program());
+        assert!(result.is_ok(), "truncated token stream must not panic");
+        assert!(result.unwrap().is_err(), "truncated call must be rejected");
+    }
+
+    #[test]
+    fn reject_control_flow_outside_function_or_loop() {
+        for src in [
+            "return 1\n",
+            "break\n",
+            "continue\n",
+            "if true:\n    return 1\n",
+        ] {
+            assert!(
+                crate::parse_program(src).is_err(),
+                "top-level control flow should be rejected: {src:?}"
+            );
+        }
+        assert!(crate::parse_program("while true:\n    break\n").is_ok());
     }
 
     // `;` is a statement separator (lexes to Newline), so these stay valid.
@@ -1686,6 +1876,20 @@ mod tests {
             has_if,
             "match should lower to an if/elif/else: {:?}",
             f.body
+        );
+    }
+
+    #[test]
+    fn unguarded_wildcard_rejects_following_case_without_panicking() {
+        let result = std::panic::catch_unwind(|| {
+            crate::parse_program(
+                "fn f(n):\n    match n:\n        case _:\n            return 0\n        case 1:\n            return 1\n",
+            )
+        });
+        assert!(result.is_ok(), "wildcard followed by case must not panic");
+        assert!(
+            result.unwrap().is_err(),
+            "case after wildcard must be rejected"
         );
     }
 

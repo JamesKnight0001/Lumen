@@ -28,14 +28,14 @@ fn opt_round(prog: &mut Program) {
         match item {
             Item::Fn(f) => {
                 opt_block(&mut f.body);
-                cse_block(&mut f.body);
+                cse_function(f);
                 dce_block(&mut f.body);
                 strip_srclines(&mut f.body);
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
                     opt_block(&mut m.body);
-                    cse_block(&mut m.body);
+                    cse_function(m);
                     dce_block(&mut m.body);
                     strip_srclines(&mut m.body);
                 }
@@ -466,8 +466,24 @@ fn opt_block(body: &mut Vec<Stmt>) {
     *body = out;
 }
 
+// Track the line number of the first SrcLine in a block, for hoisting
+// out of loops. Returns Some(n) if a SrcLine is found before any other
+// statement; None if the block is empty or starts with a non-SrcLine stmt.
+fn first_srcline(body: &[Stmt]) -> Option<u32> {
+    if let Some(Stmt::SrcLine(n)) = body.first() {
+        Some(*n)
+    } else {
+        None
+    }
+}
+
 pub fn strip_srclines(body: &mut Vec<Stmt>) {
-    for s in body.iter_mut() {
+    // Phase 1: recursively process nested blocks.
+    // For loops, capture the first SrcLine before stripping, strip, remove
+    // all SrcLines from the loop body, then schedule a hoist insert.
+    let mut loop_hoists: Vec<(usize, u32)> = Vec::new();
+
+    for (idx, s) in body.iter_mut().enumerate() {
         match s {
             Stmt::If {
                 then, elifs, els, ..
@@ -480,7 +496,19 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
                     strip_srclines(b);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => strip_srclines(body),
+            // For loops: hoist the loop body's FIRST SrcLine out to before
+            // the loop. This eliminates per-iteration SrcLine writes while
+            // preserving fault attribution (the hoisted line is reported
+            // for any fault inside the loop body).
+            Stmt::While { body: loop_body, .. } | Stmt::For { body: loop_body, .. } => {
+                let hoisted = first_srcline(loop_body);
+                strip_srclines(loop_body);
+                // Remove ALL SrcLines from the loop body.
+                loop_body.retain(|s| !matches!(s, Stmt::SrcLine(_)));
+                if let Some(n) = hoisted {
+                    loop_hoists.push((idx, n));
+                }
+            }
             Stmt::Try {
                 body, catch_body, ..
             } => {
@@ -491,9 +519,13 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
         }
     }
 
-    // SrcLine markers exist only to attribute runtime faults to a source line.
-    // A marker is dead if the statement it precedes can never fault, so drop it.
-    // This keeps line-number reporting accurate while shrinking the emitted code.
+    // Phase 1b: insert hoisted SrcLines before loops (reverse order to
+    // keep insert positions stable).
+    for (idx, n) in loop_hoists.into_iter().rev() {
+        body.insert(idx, Stmt::SrcLine(n));
+    }
+
+    // Phase 2: drop dead SrcLine markers (those before non-faulting stmts).
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut i = 0;
     while i < body.len() {
@@ -506,7 +538,19 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
         out.push(body[i].clone());
         i += 1;
     }
-    *body = out;
+    // Dedup consecutive identical SrcLines (hoist may create duplicates).
+    let mut deduped: Vec<Stmt> = Vec::with_capacity(out.len());
+    for s in out {
+        if let Stmt::SrcLine(n) = &s {
+            if let Some(Stmt::SrcLine(m)) = deduped.last() {
+                if m == n {
+                    continue;
+                }
+            }
+        }
+        deduped.push(s);
+    }
+    *body = deduped;
 }
 
 fn can_fault(s: &Stmt) -> bool {
@@ -516,35 +560,57 @@ fn can_fault(s: &Stmt) -> bool {
         Stmt::ExprStmt(e) => may_fault(e),
         Stmt::Return(opt) => opt.as_ref().map(may_fault).unwrap_or(false),
 
-        Stmt::If { cond, elifs, .. } => may_fault(cond) || elifs.iter().any(|(c, _)| may_fault(c)),
-        Stmt::While { cond, .. } => may_fault(cond),
-        Stmt::For { iter, .. } => may_fault(iter),
+        Stmt::If { cond, then, elifs, els, .. } => {
+            may_fault(cond)
+                || elifs.iter().any(|(c, _)| may_fault(c))
+                || block_can_fault(then)
+                || elifs.iter().any(|(_, b)| block_can_fault(b))
+                || els.as_ref().map(|b| block_can_fault(b)).unwrap_or(false)
+        }
+        // A loop can fault if its condition/iterator can fault OR any statement
+        // in its body can fault. The body check is critical because the loop
+        // may contain index operations, division, or other faulting expressions
+        // — the SrcLine before the loop must be kept to attribute those faults.
+        Stmt::While { cond, body, .. } => may_fault(cond) || block_can_fault(body),
+        Stmt::For { iter, body, .. } => may_fault(iter) || block_can_fault(body),
 
-        Stmt::Try { .. } => false,
+        Stmt::Try { body, catch_body, .. } => block_can_fault(body) || block_can_fault(catch_body),
         Stmt::Raise(_) => true,
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
     }
+}
+
+// Check if any statement in a block can fault (transitively). This is used
+// by can_fault for loop/if bodies to ensure SrcLine markers before enclosing
+// constructs are kept when inner statements could fault.
+fn block_can_fault(body: &[Stmt]) -> bool {
+    // Skip SrcLine markers — they don't fault and we don't want to follow them
+    // recursively (a SrcLine before a faultable statement doesn't make the
+    // SrcLine itself faultable).
+    body.iter()
+        .filter(|s| !matches!(s, Stmt::SrcLine(_)))
+        .any(can_fault)
 }
 
 fn may_fault(e: &Expr) -> bool {
     match e {
         Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil | Expr::Str(_) => false,
 
-        Expr::Ident(_) | Expr::SelfExpr => false,
+        // Identifiers CAN fault: an undefined variable raises at runtime, and
+        // we don't do name resolution in the optimizer, so treat every Ident
+        // read as potentially faulting. This is conservative (keeps more
+        // SrcLine markers) but correct — a dropped marker means the runtime
+        // error would report the wrong (stale) source line or no line at all.
+        Expr::Ident(_) | Expr::SelfExpr => true,
         Expr::Unary { op, expr } => match op {
             UnOp::Neg | UnOp::Not => may_fault(expr),
         },
-        Expr::Binary { op, lhs, rhs } => {
-            if may_fault(lhs) || may_fault(rhs) {
-                return true;
-            }
-            match op {
-                BinOp::Div | BinOp::Mod => !matches!(&**rhs, Expr::Int(d) if *d != 0),
-
-                BinOp::In | BinOp::NotIn => true,
-                _ => false,
-            }
-        }
+        // Every binary operator can fault: Div/Mod on zero, Add/Sub/Mul/etc.
+        // on type mismatch ("unsupported operands"). We don't do static type
+        // analysis in the optimizer, so conservatively return true. This
+        // ensures SrcLine markers are kept for all binary expressions, so
+        // runtime errors always report the correct source line.
+        Expr::Binary { op: _, lhs: _, rhs: _ } => true,
         Expr::Range { lo, hi } => may_fault(lo) || may_fault(hi),
         Expr::IfElse { cond, then, els } => may_fault(cond) || may_fault(then) || may_fault(els),
 
@@ -698,16 +764,29 @@ fn fold_here(e: &mut Expr) {
 }
 
 fn try_fold(e: &Expr) -> Option<Expr> {
-    match e {
+    let folded = match e {
         Expr::Unary { op, expr } => match (op, &**expr) {
-            (UnOp::Neg, Expr::Int(n)) => n.checked_neg().map(Expr::Int),
+            (UnOp::Neg, Expr::Int(n)) => Some(Expr::Int(wrap48(wrap48(*n).wrapping_neg()))),
             (UnOp::Neg, Expr::Float(x)) => Some(Expr::Float(-x)),
             (UnOp::Not, Expr::Bool(b)) => Some(Expr::Bool(!b)),
             _ => None,
         },
         Expr::Binary { op, lhs, rhs } => fold_binary(*op, lhs, rhs),
         _ => None,
+    }?;
+    // The host FPU is free to pick the sign bit of any NaN result (IEEE 754
+    // leaves it implementation-defined); some x86 cores return a *negative*
+    // NaN from `0.0 / 0.0`. Our runtime's NaN-boxing reserves the SIGN-bit-set
+    // quiet-NaN pattern as a bogus pointer (lumen_is_ptr sees it as a heap ref),
+    // so any NaN folded into an `Expr::Float` must be canonicalized to the same
+    // positive-sign bits both backends emit for the program's float constants
+    // and store without boxing: 0x7FF8_0000_0000_0000 == LUMEN_CANON_NAN.
+    if let Expr::Float(x) = &folded {
+        if x.is_nan() {
+            return Some(Expr::Float(f64::from_bits(0x7FF8_0000_0000_0000)));
+        }
     }
+    Some(folded)
 }
 
 fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
@@ -717,8 +796,8 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let as_floats = |a: &Expr, b: &Expr| -> Option<(f64, f64)> {
         match (a, b) {
             (Float(x), Float(y)) => Some((*x, *y)),
-            (Int(x), Float(y)) => Some((*x as f64, *y)),
-            (Float(x), Int(y)) => Some((*x, *y as f64)),
+            (Int(x), Float(y)) => Some((wrap48(*x) as f64, *y)),
+            (Float(x), Int(y)) => Some((*x, wrap48(*y) as f64)),
             _ => None,
         }
     };
@@ -728,35 +807,47 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
         // uses at runtime, so a folded constant equals what either backend would have
         // computed. Div/Mod by zero is left unfolded (return None) so the fault still
         // happens at runtime rather than being silently dropped here.
-        (Add, Int(a), Int(b)) => Some(Int(wrap48(a.wrapping_add(*b)))),
-        (Sub, Int(a), Int(b)) => Some(Int(wrap48(a.wrapping_sub(*b)))),
-        (Mul, Int(a), Int(b)) => Some(Int(wrap48(a.wrapping_mul(*b)))),
+        (Add, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a).wrapping_add(wrap48(*b))))),
+        (Sub, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a).wrapping_sub(wrap48(*b))))),
+        (Mul, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a).wrapping_mul(wrap48(*b))))),
         (Div, Int(a), Int(b)) => {
-            if *b == 0 {
+            let a = wrap48(*a);
+            let b = wrap48(*b);
+            if b == 0 {
                 None
             } else {
-                Some(Int(wrap48(a.wrapping_div(*b))))
+                Some(Int(wrap48(a.wrapping_div(b))))
             }
         }
         (Mod, Int(a), Int(b)) => {
-            if *b == 0 {
+            let a = wrap48(*a);
+            let b = wrap48(*b);
+            if b == 0 {
                 None
             } else {
-                Some(Int(wrap48(a.wrapping_rem(*b))))
+                Some(Int(wrap48(a.wrapping_rem(b))))
             }
         }
 
         (Pow, Int(a), Int(b)) => {
-            if *b >= 0 {
-                let mut acc: i64 = 1;
-                let mut i: i64 = 0;
-                while i < *b {
-                    acc = wrap48(acc.wrapping_mul(*a));
-                    i += 1;
+            let a = wrap48(*a);
+            let b = wrap48(*b);
+            if b >= 0 {
+                if b > (1 << 20) {
+                    // folding a huge exponent would hang the compiler; let the
+                    // runtime loop instead
+                    None
+                } else {
+                    let mut acc: i64 = 1;
+                    let mut i: i64 = 0;
+                    while i < b {
+                        acc = wrap48(acc.wrapping_mul(a));
+                        i += 1;
+                    }
+                    Some(Int(acc))
                 }
-                Some(Int(acc))
             } else {
-                Some(Float((*a as f64).powf(*b as f64)))
+                Some(Float((a as f64).powf(b as f64)))
             }
         }
         (Pow, _, _) if as_floats(lhs, rhs).is_some() => {
@@ -790,10 +881,10 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
         (Eq, _, _) => lit_eq(lhs, rhs).map(Bool),
         (Ne, _, _) => lit_eq(lhs, rhs).map(|b| Bool(!b)),
 
-        (Lt, Int(a), Int(b)) => Some(Bool(a < b)),
-        (Le, Int(a), Int(b)) => Some(Bool(a <= b)),
-        (Gt, Int(a), Int(b)) => Some(Bool(a > b)),
-        (Ge, Int(a), Int(b)) => Some(Bool(a >= b)),
+        (Lt, Int(a), Int(b)) => Some(Bool(wrap48(*a) < wrap48(*b))),
+        (Le, Int(a), Int(b)) => Some(Bool(wrap48(*a) <= wrap48(*b))),
+        (Gt, Int(a), Int(b)) => Some(Bool(wrap48(*a) > wrap48(*b))),
+        (Ge, Int(a), Int(b)) => Some(Bool(wrap48(*a) >= wrap48(*b))),
 
         (Lt, _, _) if as_floats(lhs, rhs).is_some() => {
             let (a, b) = as_floats(lhs, rhs).unwrap();
@@ -827,7 +918,7 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
 fn lit_eq(a: &Expr, b: &Expr) -> Option<bool> {
     use Expr::*;
     match (a, b) {
-        (Int(x), Int(y)) => Some(x == y),
+        (Int(x), Int(y)) => Some(wrap48(*x) == wrap48(*y)),
         (Float(x), Float(y)) => Some(x == y),
         (Str(x), Str(y)) => Some(x == y),
         (Bool(x), Bool(y)) => Some(x == y),
@@ -890,7 +981,9 @@ fn is_removable(e: &Expr) -> bool {
     match e {
         Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => true,
 
-        Expr::Ident(_) | Expr::SelfExpr => true,
+        // Identifier reads can fail (undefined names and `self` outside a method),
+        // so DCE must preserve them even when their result is unused.
+        Expr::Ident(_) | Expr::SelfExpr => false,
         Expr::List(xs) => xs.iter().all(is_removable),
         Expr::Map(kvs) => kvs.iter().all(|(k, v)| is_removable(k) && is_removable(v)),
         _ => false,
@@ -1033,26 +1126,91 @@ fn stmt_assigns(name: &str, s: &Stmt) -> usize {
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-fn cse_block(body: &mut Vec<Stmt>) {
+fn backend_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn cse_function(f: &mut FnDef) {
+    let mut used = HashSet::new();
+    for p in &f.params {
+        used.insert(backend_name(&p.name));
+    }
+    collect_backend_bindings(&f.body, &mut used);
+    let mut counter = 0;
+    cse_block(&mut f.body, &mut used, &mut counter);
+}
+
+fn collect_backend_bindings(body: &[Stmt], used: &mut HashSet<String>) {
+    for s in body {
+        match s {
+            Stmt::Let { name, .. } => {
+                used.insert(backend_name(name));
+            }
+            Stmt::Assign {
+                target: Expr::Ident(name),
+                ..
+            } => {
+                used.insert(backend_name(name));
+            }
+            Stmt::If {
+                then, elifs, els, ..
+            } => {
+                collect_backend_bindings(then, used);
+                for (_, b) in elifs {
+                    collect_backend_bindings(b, used);
+                }
+                if let Some(b) = els {
+                    collect_backend_bindings(b, used);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                if let Stmt::For { var, .. } = s {
+                    used.insert(backend_name(var));
+                }
+                collect_backend_bindings(body, used);
+            }
+            Stmt::Try {
+                body,
+                catch_var,
+                catch_body,
+            } => {
+                used.insert(backend_name(catch_var));
+                collect_backend_bindings(body, used);
+                collect_backend_bindings(catch_body, used);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn cse_block(body: &mut Vec<Stmt>, used: &mut HashSet<String>, counter: &mut u32) {
     for s in body.iter_mut() {
         match s {
             Stmt::If {
                 then, elifs, els, ..
             } => {
-                cse_block(then);
+                cse_block(then, used, counter);
                 for (_, b) in elifs.iter_mut() {
-                    cse_block(b);
+                    cse_block(b, used, counter);
                 }
                 if let Some(b) = els {
-                    cse_block(b);
+                    cse_block(b, used, counter);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => cse_block(body),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => cse_block(body, used, counter),
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                cse_block(body);
-                cse_block(catch_body);
+                cse_block(body, used, counter);
+                cse_block(catch_body, used, counter);
             }
             _ => {}
         }
@@ -1063,17 +1221,21 @@ fn cse_block(body: &mut Vec<Stmt>) {
         collect_assigns(s, &mut assigned);
     }
 
-    let mut counter: u32 = 0;
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
-        let hoists = cse_stmt(&mut s, &assigned, &mut counter);
+        let hoists = cse_stmt(&mut s, &assigned, used, counter);
         out.extend(hoists);
         out.push(s);
     }
     *body = out;
 }
 
-fn cse_stmt(s: &mut Stmt, assigned: &HashSet<String>, counter: &mut u32) -> Vec<Stmt> {
+fn cse_stmt(
+    s: &mut Stmt,
+    assigned: &HashSet<String>,
+    used: &mut HashSet<String>,
+    counter: &mut u32,
+) -> Vec<Stmt> {
     let mut counts: HashMap<String, (Expr, usize)> = HashMap::new();
     each_expr(s, &mut |e| collect_cse(e, assigned, &mut counts));
 
@@ -1091,8 +1253,13 @@ fn cse_stmt(s: &mut Stmt, assigned: &HashSet<String>, counter: &mut u32) -> Vec<
         if occ < 2 {
             continue;
         }
-        let name = format!("__cse_{}", *counter);
-        *counter += 1;
+        let name = loop {
+            let candidate = format!("#cse_{}", *counter);
+            *counter += 1;
+            if used.insert(backend_name(&candidate)) {
+                break candidate;
+            }
+        };
         each_expr(s, &mut |e| replace_occurrences(e, &key, &name));
         hoists.push(Stmt::Let {
             name,
@@ -1368,5 +1535,112 @@ fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend_name(name: &str) -> String {
+        name.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dce_keeps_identifier_and_self_initializers() {
+        let mut body = vec![
+            Stmt::Let {
+                name: "unused_missing".into(),
+                mutable: false,
+                ty: Type::Unknown,
+                value: Expr::Ident("missing".into()),
+            },
+            Stmt::Let {
+                name: "unused_self".into(),
+                mutable: false,
+                ty: Type::Unknown,
+                value: Expr::SelfExpr,
+            },
+        ];
+        dce_block(&mut body);
+        assert_eq!(body.len(), 2);
+    }
+
+    #[test]
+    fn cse_name_cannot_shadow_source_binding() {
+        let mut prog = crate::parse_program(
+            "fn f(x):\n    let _cse_0 = 99\n    return (x + 1) + (x + 1) + _cse_0\n",
+        )
+        .unwrap();
+        optimize_program(&mut prog);
+        let f = prog
+            .iter()
+            .find_map(|item| match item {
+                Item::Fn(f) if f.name == "f" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let names: Vec<&str> = f
+            .body
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::Let { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names.iter().filter(|name| **name == "_cse_0").count(), 1);
+        let generated = names
+            .iter()
+            .find(|name| name.starts_with("#cse_"))
+            .expect("CSE should create a generated binding");
+        assert_ne!(backend_name(generated), backend_name("_cse_0"));
+    }
+
+    #[test]
+    fn constant_folding_uses_wrapped_operands_and_keeps_zero_divisors() {
+        let edge = 1i64 << 48;
+        assert!(matches!(
+            try_fold(&Expr::Binary {
+                op: BinOp::Div,
+                lhs: Box::new(Expr::Int(edge + 4)),
+                rhs: Box::new(Expr::Int(2)),
+            }),
+            Some(Expr::Int(2))
+        ));
+        assert!(matches!(
+            try_fold(&Expr::Binary {
+                op: BinOp::Mod,
+                lhs: Box::new(Expr::Int(edge + 4)),
+                rhs: Box::new(Expr::Int(3)),
+            }),
+            Some(Expr::Int(1))
+        ));
+        assert!(try_fold(&Expr::Binary {
+            op: BinOp::Div,
+            lhs: Box::new(Expr::Int(1)),
+            rhs: Box::new(Expr::Int(edge)),
+        })
+        .is_none());
+        assert!(try_fold(&Expr::Binary {
+            op: BinOp::Mod,
+            lhs: Box::new(Expr::Int(1)),
+            rhs: Box::new(Expr::Int(edge)),
+        })
+        .is_none());
+        assert!(matches!(
+            try_fold(&Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(Expr::Int(1i64 << 47)),
+            }),
+            Some(Expr::Int(n)) if n == -(1i64 << 47)
+        ));
     }
 }

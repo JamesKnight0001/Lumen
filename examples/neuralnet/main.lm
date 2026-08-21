@@ -1,0 +1,218 @@
+import nn
+import rand
+
+fn fixed(x, places):
+    let neg = x < 0.0
+    let v = -x if neg else x
+    let scale = 1
+    for i in 0..places:
+        scale = scale * 10 # scale = 10^places
+    let scaled = int(v * float(scale) + 0.5) # +0.5 then truncate = round half up
+    let whole = scaled / scale # integer division
+    let frac = scaled % scale
+    let fs = str(frac)
+    while fs.len() < places:
+        fs = "0" + fs # 7 -> "07" for places = 2
+    let out = str(whole)
+    if places > 0:
+        out = out + "." + fs
+    return "-" + out if neg else out
+
+fn pad_left(s, w):
+    let out = s
+    while out.len() < w:
+        out = " " + out
+    return out
+
+fn pad_right(s, w):
+    let out = s
+    while out.len() < w:
+        out = out + " "
+    return out
+
+fn rule(n):
+    return "-".repeat(n)
+
+fn banner(title):
+    print("")
+    print("=".repeat(58))
+    print("  " + title)
+    print("=".repeat(58))
+
+fn plot_loss(history, width):
+    let worst = 0.0
+    for e, l in history:
+        if l > worst:
+            worst = l # worst = max loss, the bar's full scale
+    print(pad_left("epoch", 7) + pad_left("loss", 12) + "   curve")
+    print(rule(58))
+    for e, l in history:
+        let n = 0
+        if worst > 0.0:
+            n = int(l / worst * float(width) + 0.5)# bar length = width * l / worst
+        print(pad_left(str(e), 7) + pad_left(fixed(l, 6), 12) + "   " + "#".repeat(n))
+
+fn xor_inputs():
+    return [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+
+fn xor_targets():
+    return [[0.0], [1.0], [1.0], [0.0]] # 1 when the inputs differ
+
+fn demo_xor():
+    banner("DEMO 1  --  learning XOR")
+
+    let xs = xor_inputs()
+    let ys = xor_targets()
+    let model = new_net([2, 4, 1], ["tanh", "sigmoid"], 0.5)
+    # XOR is not linearly separable, so one
+    # layer cannot draw the boundary; the
+    # 4-unit hidden layer is what makes it work
+    print("  shape      " + model.shape())
+    print("  params     " + str(model.param_count()))
+    print("")
+    print("  before training:")
+    show_xor_table(model, xs, ys)
+
+    let history = model.fit(xs, ys, 4000, 250)
+    print("")
+    plot_loss(history, 34)
+
+    print("")
+    print("  after training:")
+    show_xor_table(model, xs, ys)
+    print("")
+    print("  accuracy   " + fixed(model.accuracy(xs, ys) * 100.0, 1) + "%")
+
+fn show_xor_table(model, xs, ys):
+    print("    " + pad_right("a", 4) + pad_right("b", 4)
+          + pad_right("target", 9) + pad_right("output", 10) + "verdict")
+    print("    " + rule(40))
+    for i in 0..xs.len():
+        let out = model.predict(xs[i])
+        let want = ys[i][0]
+        let got = out[0]
+        let bit = 1.0 if got >= 0.5 else 0.0        # threshold the sigmoid at 0.5
+        let mark = "ok" if bit == want else "WRONG"
+        print("    " + pad_right(fixed(xs[i][0], 0), 4)
+              + pad_right(fixed(xs[i][1], 0), 4)
+              + pad_right(fixed(want, 0), 9)
+              + pad_right(fixed(got, 4), 10) + mark)
+
+#[
+IM TOO LAZY TO ADD ALL OF THEM
+]#
+fn digit_glyphs():
+    return {
+        "0": [
+            ".###.",
+            "#...#",
+            "#...#",
+            "#...#",
+            ".###.",
+        ],
+        "1": [
+            "..#..",
+            ".##..",
+            "..#..",
+            "..#..",
+            ".###.",
+        ],
+        "7": [
+            "#####",
+            "....#",
+            "...#.",
+            "..#..",
+            "..#..",
+        ],
+    }
+
+fn glyph_to_vector(rows):
+    let v = []
+    for row in rows:
+        for ch in row:
+            v.push(1.0 if ch == "#" else 0.0) # 5x5 glyph -> 25 inputs, row by row
+    return v
+
+fn one_hot(i, n):
+    return [1.0 if j == i else 0.0 for j in 0..n] # class i -> [0,..,1,..,0]
+
+fn add_noise(v, k):
+    let out = [x for x in v]
+    for i in 0..k:
+        let idx = rand.int(0, out.len() - 1)
+        out[idx] = 1.0 - out[idx] # flip the pixel: 0 <-> 1
+    return out
+
+fn render_vector(v, width):
+    let lines = []
+    let r = 0
+    while r * width < v.len():
+        let line = ""
+        for c in 0..width:
+            line = line + ("#" if v[r * width + c] >= 0.5 else ".")
+            # flat index = r * width + c
+        lines.push(line)
+        r = r + 1
+    return lines
+
+fn argmax(xs):
+    let best = 0
+    for i in 0..xs.len():
+        if xs[i] > xs[best]:
+            best = i # index of the largest output = predicted class
+    return best
+
+fn demo_digits():
+    banner("DEMO 2  --  classifying 5x5 digits")
+
+    let glyphs = digit_glyphs()
+    let labels = glyphs.keys()
+    let xs = []
+    let ys = []
+    for i in 0..labels.len():
+        xs.push(glyph_to_vector(glyphs[labels[i]]))
+        ys.push(one_hot(i, labels.len()))
+
+    let model = new_net([25, 8, labels.len()], ["relu", "sigmoid"], 0.25)
+                                            # 25 pixels in, one output per class
+    print("  shape      " + model.shape())
+    print("  params     " + str(model.param_count()))
+    print("  classes    " + labels.join(", "))
+
+    let history = model.fit(xs, ys, 1200, 150)
+    print("")
+    plot_loss(history, 34)
+
+    print("")
+    print("  clean patterns:")
+    for i in 0..xs.len():
+        report_digit(model, labels, xs[i], labels[i])
+
+    print("  same patterns with 2 pixels flipped:")
+    let correct = 0
+    for i in 0..xs.len():
+        let noisy = add_noise(xs[i], 2)     # never trained on: tests the learned shape
+        if report_digit(model, labels, noisy, labels[i]):
+            correct = correct + 1
+    print("  noisy accuracy   " + str(correct) + "/" + str(xs.len()))
+
+fn report_digit(model, labels, v, want):
+    let out = model.predict(v)
+    let pick = argmax(out)
+    let got = labels[pick]
+    let art = render_vector(v, 5)
+    let mark = "ok" if got == want else "WRONG"
+    for r in 0..art.len():
+        let tag = ""
+        if r == 1:
+            tag = "  saw '" + want + "'  ->  said '" + got + "'"
+        if r == 2:
+            tag = "  confidence " + fixed(out[pick] * 100.0, 1) + "%   " + mark
+        print("    " + art[r] + tag)
+    print("")
+    return got == want
+
+fn main():
+    rand.seed(20260601) # fixed seed
+    demo_xor()
+    demo_digits()

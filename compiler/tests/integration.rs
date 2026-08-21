@@ -69,6 +69,20 @@ fn inline_lambda() {
 }
 
 #[test]
+fn nested_lambda_desugars_map() {
+    assert!(run_ok(
+        "fn make(x):\n    return fn(y):\n        return [1, 2].map(fn(z): z + x + y)\nfn main():\n    let f = make(3)\n    print(f(4))\n"
+    ));
+}
+
+#[test]
+fn match_binding_guard_binds_before_guard() {
+    assert!(run_ok(
+        "fn main():\n    match 1:\n        case x if x == 1:\n            print(x)\n        case _:\n            print(0)\n"
+    ));
+}
+
+#[test]
 fn struct_and_methods() {
     let src = "\
 struct P:
@@ -193,4 +207,158 @@ fn value_display() {
     assert_eq!(format!("{}", Value::Int(42)), "42");
     assert_eq!(format!("{}", Value::Bool(true)), "true");
     assert_eq!(format!("{}", Value::Nil), "nil");
+}
+
+#[test]
+fn native_logical_results_are_booleans() {
+    let prog = parse_program("fn logic(a: bool, b: bool) -> bool:\n    return a and b\n").unwrap();
+    let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
+    let llvm = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(asm.contains("call lumen_bool"));
+    assert!(llvm.contains("call i64 @lumen_bool"));
+}
+
+#[test]
+fn llvm_list_mutators_use_void_abi() {
+    let prog = parse_program(
+        "fn main():\n    let xs = [1]\n    xs.push(2)\n    xs.insert(0, 3)\n    xs.reverse()\n    xs.sort()\n",
+    )
+    .unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    for sym in [
+        "lumen_list_push",
+        "lumen_list_insert",
+        "lumen_list_reverse",
+        "lumen_list_sort",
+    ] {
+        assert!(ir.contains(&format!("declare void @{sym}")));
+        assert!(ir.contains(&format!("call void @{sym}")));
+        assert!(!ir.contains(&format!("call i64 @{sym}")));
+    }
+}
+
+#[test]
+fn native_raw_integer_results_wrap_at_48_bits() {
+    let prog = parse_program("fn add1(x: i64) -> i64:\n    return x + 1\n").unwrap();
+    let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
+    let raw = asm.split_once("lm_add1.raw:").unwrap().1;
+    assert!(raw.contains("shl rax, 16"));
+    assert!(raw.contains("sar rax, 16"));
+}
+
+#[test]
+fn arena_analysis_rejects_list_insert() {
+    let prog =
+        parse_program("fn f():\n    let xs = [1]\n    xs.insert(0, 2)\n    return nil\n").unwrap();
+    assert!(!lumenc::escape::analyze(&prog).contains(&("f".into(), "xs".into())));
+}
+
+#[test]
+fn native_backends_reject_wrong_function_arity() {
+    let prog = parse_program("fn f(a: i64) -> i64:\n    return a\nfn main():\n    f()\n").unwrap();
+    assert!(lumenc::codegen::Codegen::new()
+        .generate(&prog)
+        .unwrap_err()
+        .contains("argument"));
+    assert!(lumenc::llvmgen::LlvmGen::new()
+        .generate(&prog)
+        .unwrap_err()
+        .contains("argument"));
+}
+
+#[test]
+fn mir_raw_calls_require_raw_callee_signature() {
+    let prog = parse_program(
+        "fn helper(x: i64) -> i64:\n    return x\n\
+         fn caller(x: i64) -> i64:\n    return helper()\n",
+    )
+    .unwrap();
+    let info = lumenc::types::analyze(&prog);
+    let sigs = lumenc::mir::SigMap::from_program_with_info(&prog, &info);
+    let caller = prog
+        .iter()
+        .find_map(|item| match item {
+            lumenc::ast::Item::Fn(f) if f.name == "caller" => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!lumenc::mir::mir_eligible_with_sigs(caller, &info, &sigs));
+}
+
+#[test]
+fn native_ffi_preserves_f32_width() {
+    let prog = parse_program(concat!(
+        "extern \"system\" from \"msvcrt\":\n",
+        "    fn f32_fn(x: f32) -> f32\n",
+        "    fn f64_fn(x: f64) -> f64\n",
+        "fn main():\n",
+        "    f32_fn(1.5)\n",
+        "    f64_fn(1.5)\n",
+    ))
+    .unwrap();
+    let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
+    assert!(asm.contains("call lumen_ffi_argf32"));
+    assert!(asm.contains("cvtss2sd xmm0, xmm0"));
+}
+
+#[test]
+fn llvm_slots_do_not_collide_after_sanitizing() {
+    let prog = compile(
+        concat!(
+            "fn f(x):\n",
+            "    let _cse_0 = 99\n",
+            "    return (x + 1) + (x + 1) + _cse_0\n",
+        ),
+        Path::new("."),
+        true,
+    )
+    .unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    let body = ir
+        .split_once("define i64 @lm_f")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .unwrap();
+    let slots: Vec<&str> = body
+        .lines()
+        .filter_map(|line| line.trim().split_once(" = alloca "))
+        .map(|(name, _)| name)
+        .collect();
+    let unique: std::collections::HashSet<&str> = slots.iter().copied().collect();
+    assert!(!slots.is_empty());
+    assert_eq!(
+        slots.len(),
+        unique.len(),
+        "LLVM alloca names must be unique"
+    );
+}
+
+#[test]
+fn native_indirect_call_handles_four_arguments_safely() {
+    let prog = parse_program(concat!(
+        "fn f(a, b, c, d):\n",
+        "    return a\n",
+        "fn main():\n",
+        "    let g = f\n",
+        "    g(1, 2, 3, 4)\n",
+    ))
+    .unwrap();
+    let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
+    assert!(asm.contains("call lumen_call4"));
+}
+
+#[test]
+fn backends_unwind_arena_at_try_catch_entry() {
+    let prog = parse_program(concat!(
+        "fn main():\n",
+        "    try:\n",
+        "        raise \"boom\"\n",
+        "    catch err:\n",
+        "        print(err)\n",
+    ))
+    .unwrap();
+    let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(asm.contains("call lumen_try_unwind_arena"));
+    assert!(ir.contains("call void @lumen_try_unwind_arena()"));
 }
