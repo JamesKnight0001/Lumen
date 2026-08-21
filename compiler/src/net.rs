@@ -323,7 +323,10 @@ pub fn send(a: &[Value]) -> Result<Value, String> {
 pub fn recv(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let max = ival(arg(a, 1)).max(0) as usize;
+    // Clamp like the compiled backends' net_recv_max: negative -> 0, huge ->
+    // INT_MAX. Without the upper clamp `vec![0u8; max]` would attempt a
+    // terabyte-scale allocation and abort the process (SEC-2).
+    let max = ival(arg(a, 1)).clamp(0, i32::MAX as i64) as usize;
     let mut buf = vec![0u8; max];
     unsafe {
         let n = c_recv(s, buf.as_mut_ptr() as *mut _, max as i32, 0);
