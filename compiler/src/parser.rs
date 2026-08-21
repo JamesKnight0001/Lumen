@@ -1258,7 +1258,7 @@ impl Parser {
             Tok::Int(n) => Ok(Expr::Int(n)),
             Tok::Float(f) => Ok(Expr::Float(f)),
             Tok::Str(s) => Ok(Expr::Str(std::rc::Rc::new(s))),
-            Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s))),
+            Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.line())?)),
             Tok::True => Ok(Expr::Bool(true)),
             Tok::False => Ok(Expr::Bool(false)),
             Tok::Nil => Ok(Expr::Nil),
@@ -1605,7 +1605,7 @@ fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
     }
 }
 
-fn parse_fstring(s: &str) -> Vec<FStrPart> {
+fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
     let mut parts = Vec::new();
     let mut lit = String::new();
     let bytes: Vec<char> = s.chars().collect();
@@ -1646,7 +1646,13 @@ fn parse_fstring(s: &str) -> Vec<FStrPart> {
                 .and_then(|t| Parser::new(t).parse_top())
             {
                 Ok(e) => parts.push(FStrPart::Expr(e)),
-                Err(_) => parts.push(FStrPart::Lit(format!("{{{}}}", expr_src))),
+                // An invalid interpolation is a parse error, not literal text:
+                // silently printing "{1 +}" hides typos (COR-2).
+                Err(reason) => {
+                    return Err(format!(
+                        "line {line}: invalid expression in f-string {{{expr_src}}}: {reason}"
+                    ))
+                }
             }
         } else if c == '}' && i + 1 < bytes.len() && bytes[i + 1] == '}' {
             lit.push('}');
@@ -1659,7 +1665,7 @@ fn parse_fstring(s: &str) -> Vec<FStrPart> {
     if !lit.is_empty() {
         parts.push(FStrPart::Lit(lit));
     }
-    parts
+    Ok(parts)
 }
 
 impl Parser {
