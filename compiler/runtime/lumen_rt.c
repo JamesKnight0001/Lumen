@@ -73,6 +73,10 @@ typedef struct {
     int gc_mark;
     size_t len;
     char *data;
+    /* Memoized FNV-1a hash for map keys (O2). 0 = not yet computed; a real
+       hash can never be 0 because the final multiply mixes in a nonzero
+       constant and the empty string hashes to that constant itself. */
+    uint64_t hash;
 } LumenStr;
 
 typedef struct {
@@ -1076,6 +1080,11 @@ int lumen_truthy(LumenVal v) {
 }
 
 static int vals_eq(LumenVal a, LumenVal b) {
+    /* Pointer-identity fast path (O2): the SAME heap object is always equal to
+       itself (interned/repeated string keys hit this constantly). Pointers
+       only - raw double bit-patterns must fall through so NaN stays unequal
+       to itself, matching the interpreter. */
+    if (lumen_is_ptr(a) && a == b) return 1;
     if (is_int(a) && is_int(b)) return lumen_to_int(a) == lumen_to_int(b);
     if (is_double(a) || is_double(b)) {
         if ((is_double(a) || is_int(a)) && (is_double(b) || is_int(b)))
@@ -1116,11 +1125,15 @@ static size_t val_hash(LumenVal v) {
     } else if (lumen_is_ptr(v) && ((LumenObj *)unbox_ptr(v))->kind == OBJ_STR) {
 
         LumenStr *s = (LumenStr *)unbox_ptr(v);
-        h = 1469598103934665603ull;
-        for (size_t i = 0; i < s->len; i++) {
-            h ^= (unsigned char)s->data[i];
-            h *= 1099511628211ull;
+        if (s->hash == 0) {
+            uint64_t f = 1469598103934665603ull;
+            for (size_t i = 0; i < s->len; i++) {
+                f ^= (unsigned char)s->data[i];
+                f *= 1099511628211ull;
+            }
+            s->hash = f;   /* memoized; never 0 (see LumenStr comment) */
         }
+        h = s->hash;
     } else {
 
         h = (uint64_t)v;
