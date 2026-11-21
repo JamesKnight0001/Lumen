@@ -126,16 +126,19 @@ impl Parser {
         }
     }
     fn skip_newlines(&mut self) {
-        while matches!(self.peek(), Tok::Newline) {
+        while matches!(self.peek(), Tok::Newline | Tok::Semi) {
             self.advance();
         }
     }
 
-    // A statement must end at a line boundary: Newline (also produced by `;`),
+    // A statement must end at a line boundary: Newline, Semi (`;`),
     // Dedent, or Eof. Anything else means trailing junk on the line (e.g.
     // `return x  999`), which we reject instead of silently starting a new stmt.
     fn end_stmt(&mut self) -> PResult<()> {
-        if matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof) {
+        if matches!(
+            self.peek(),
+            Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof
+        ) {
             Ok(())
         } else {
             Err(format!(
@@ -167,7 +170,7 @@ impl Parser {
                     }
                 }
                 Item::Stmt(s) => validate_control_stmt(s, false, false)?,
-                Item::ExternBlock(_) | Item::Import(_) => {}
+                Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
             }
 
             if let Item::Stmt(_) = &item {
@@ -196,16 +199,84 @@ impl Parser {
 
     fn parse_item(&mut self) -> PResult<Item> {
         match self.peek() {
-            Tok::Export => {
+            Tok::Const => {
                 self.advance();
+                let name_idx = self.pos;
+                let name = self.ident()?;
+                self.rec(&name, DeclKind::Const, name_idx, None);
+                let ty = if self.eat(&Tok::Colon) {
+                    self.parse_type()?
+                } else {
+                    Type::Unknown
+                };
+                self.expect(&Tok::Assign)?;
+                let value = self.parse_expr()?;
+                self.end_stmt()?;
+                Ok(Item::Const { name, ty, value })
+            }
+            Tok::Unsafe
+                if matches!(
+                    self.toks.get(self.pos + 1).map(|t| &t.tok),
+                    Some(Tok::Colon)
+                ) =>
+            {
+                Ok(Item::Stmt(self.parse_stmt()?))
+            }
+            Tok::Export | Tok::Unsafe => {
+                // `export [unsafe] [fallible] fn` / `unsafe [export] fn`.
+                let mut exported = false;
+                let mut is_unsafe = false;
+                let mut fallible = false;
+                loop {
+                    match self.peek() {
+                        Tok::Export => {
+                            self.advance();
+                            exported = true;
+                        }
+                        Tok::Unsafe => {
+                            self.advance();
+                            is_unsafe = true;
+                        }
+                        Tok::Ident(s) if s == "fallible" && exported => {
+                            self.advance();
+                            fallible = true;
+                        }
+                        _ => break,
+                    }
+                }
                 self.expect(&Tok::Fn)?;
-                Ok(Item::Fn(self.parse_fn(true, false)?))
+                Ok(Item::Fn(self.parse_fn(exported, false, is_unsafe, fallible)?))
             }
             Tok::Fn => {
                 self.advance();
-                Ok(Item::Fn(self.parse_fn(false, false)?))
+                Ok(Item::Fn(self.parse_fn(false, false, false, false)?))
             }
-            Tok::Struct => Ok(Item::Struct(self.parse_struct()?)),
+            Tok::Repr => {
+                self.advance();
+                self.expect(&Tok::LParen)?;
+                let tag = self.ident()?;
+                if tag != "C" {
+                    return Err(format!(
+                        "line {}: unsupported repr '{tag}' (only repr(C) and repr(C, packed) are defined)",
+                        self.line()
+                    ));
+                }
+                let packed = if self.eat(&Tok::Comma) {
+                    let modifier = self.ident()?;
+                    if modifier != "packed" {
+                        return Err(format!(
+                            "line {}: unsupported repr(C, {modifier}) (expected `packed`)",
+                            self.line()
+                        ));
+                    }
+                    true
+                } else {
+                    false
+                };
+                self.expect(&Tok::RParen)?;
+                Ok(Item::Struct(self.parse_struct(true, packed)?))
+            }
+            Tok::Struct => Ok(Item::Struct(self.parse_struct(false, false)?)),
             Tok::Extern => Ok(Item::ExternBlock(self.parse_extern()?)),
             Tok::Import | Tok::From => Ok(Item::Import(self.parse_import()?)),
             Tok::Impl => self.parse_impl(),
@@ -216,6 +287,39 @@ impl Parser {
     fn parse_type(&mut self) -> PResult<Type> {
         match self.advance() {
             Tok::Ident(s) => Ok(Type::Named(s)),
+            Tok::Star => {
+                let inner = self.parse_type()?;
+                Ok(Type::Ptr(Box::new(inner)))
+            }
+            Tok::StarStar => {
+                let inner = self.parse_type()?;
+                Ok(Type::Ptr(Box::new(Type::Ptr(Box::new(inner)))))
+            }
+            Tok::LBracket => {
+                let elem = self.parse_type()?;
+                self.expect(&Tok::Semi)?;
+                let len = match self.advance() {
+                    Tok::Int(n) => {
+                        if n < 0 {
+                            return Err(format!(
+                                "line {}: array length must be >= 0",
+                                self.line()
+                            ));
+                        }
+                        crate::ast::ArrayLen::Lit(n as usize)
+                    }
+                    Tok::Ident(c) => crate::ast::ArrayLen::Const(c),
+                    other => {
+                        return Err(format!(
+                            "line {}: expected integer or const identifier for array length, found {:?}",
+                            self.line(),
+                            other
+                        ));
+                    }
+                };
+                self.expect(&Tok::RBracket)?;
+                Ok(Type::Array(Box::new(elem), len))
+            }
             Tok::Dynamic => Ok(Type::Dynamic),
             Tok::Nil => Ok(Type::Nil),
             Tok::SelfKw => Ok(Type::Named("Self".into())),
@@ -268,7 +372,13 @@ impl Parser {
         Ok((params, is_method))
     }
 
-    fn parse_fn(&mut self, exported: bool, in_impl: bool) -> PResult<FnDef> {
+    fn parse_fn(
+        &mut self,
+        exported: bool,
+        in_impl: bool,
+        is_unsafe: bool,
+        fallible: bool,
+    ) -> PResult<FnDef> {
         let (name, nidx) = self.ident_idx()?;
         let kind = if in_impl {
             DeclKind::Method
@@ -310,10 +420,12 @@ impl Parser {
             body,
             exported,
             is_method,
+            is_unsafe,
+            fallible,
         })
     }
 
-    fn parse_struct(&mut self) -> PResult<StructDef> {
+    fn parse_struct(&mut self, repr_c: bool, packed: bool) -> PResult<StructDef> {
         self.expect(&Tok::Struct)?;
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
@@ -322,11 +434,29 @@ impl Parser {
         self.expect(&Tok::Indent)?;
         let mut fields = Vec::new();
         while !self.check(&Tok::Dedent) {
+            // `volatile field: T` is a field qualifier, not a field name. It is
+            // only meaningful (and only accepted) on repr(C) structs, where it
+            // marks MMIO-style memory that must not be cached or coalesced.
+            let is_volatile = matches!(&self.peek(), Tok::Ident(s) if s == "volatile")
+                && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
+            if is_volatile {
+                if !repr_c {
+                    return Err(format!(
+                        "line {}: `volatile` fields require a repr(C) struct",
+                        self.line()
+                    ));
+                }
+                self.advance();
+            }
             let (fname, fidx) = self.ident_idx()?;
             self.rec(&fname, DeclKind::Field, fidx, Some(name.clone()));
             self.expect(&Tok::Colon)?;
             let ty = self.parse_type()?;
-            fields.push(Field { name: fname, ty });
+            fields.push(Field {
+                name: fname,
+                ty,
+                is_volatile,
+            });
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
@@ -334,6 +464,8 @@ impl Parser {
             name,
             fields,
             methods: Vec::new(),
+            repr_c,
+            packed,
         })
     }
 
@@ -389,7 +521,7 @@ impl Parser {
                 break;
             }
             self.expect(&Tok::Fn)?;
-            methods.push(self.parse_fn(false, true)?);
+            methods.push(self.parse_fn(false, true, false, false)?);
             self.skip_newlines();
         }
         self.cur_parent = prev;
@@ -399,6 +531,8 @@ impl Parser {
             name: target,
             fields: Vec::new(),
             methods,
+            repr_c: false,
+            packed: false,
         }))
     }
 
@@ -629,6 +763,12 @@ impl Parser {
                 let body = self.parse_block()?;
                 return Ok(Stmt::For { var, iter, body });
             }
+            Tok::Unsafe => {
+                self.advance();
+                self.expect(&Tok::Colon)?;
+                let body = self.parse_block()?;
+                return Ok(Stmt::Unsafe(body));
+            }
             Tok::Try => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
@@ -677,7 +817,10 @@ impl Parser {
             }
             Tok::Return => {
                 self.advance();
-                if matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof) {
+                if matches!(
+                    self.peek(),
+                    Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof
+                ) {
                     Stmt::Return(None)
                 } else {
                     Stmt::Return(Some(self.parse_expr()?))
@@ -700,15 +843,36 @@ impl Parser {
                 let e = self.parse_expr()?;
                 if self.eat(&Tok::Assign) {
                     let value = self.parse_expr()?;
-                    Stmt::Assign { target: e, value }
+                    match e {
+                        Expr::Deref(inner) => Stmt::DerefAssign {
+                            ptr: *inner,
+                            value,
+                        },
+                        target => Stmt::Assign { target, value },
+                    }
                 } else if let Some(op) = self.compound_op() {
                     let rhs = self.parse_expr()?;
-                    let value = Expr::Binary {
-                        op,
-                        lhs: Box::new(e.clone()),
-                        rhs: Box::new(rhs),
-                    };
-                    Stmt::Assign { target: e, value }
+                    match e {
+                        Expr::Deref(inner) => {
+                            let read_expr = Expr::Deref(inner.clone());
+                            Stmt::DerefAssign {
+                                ptr: *inner,
+                                value: Expr::Binary {
+                                    op,
+                                    lhs: Box::new(read_expr),
+                                    rhs: Box::new(rhs),
+                                },
+                            }
+                        }
+                        target => {
+                            let value = Expr::Binary {
+                                op,
+                                lhs: Box::new(target.clone()),
+                                rhs: Box::new(rhs),
+                            };
+                            Stmt::Assign { target, value }
+                        }
+                    }
                 } else {
                     Stmt::ExprStmt(e)
                 }
@@ -725,6 +889,12 @@ impl Parser {
             Tok::MinusEq => BinOp::Sub,
             Tok::StarEq => BinOp::Mul,
             Tok::SlashEq => BinOp::Div,
+            Tok::PercentEq => BinOp::Mod,
+            Tok::AmpEq => BinOp::BitAnd,
+            Tok::PipeEq => BinOp::BitOr,
+            Tok::CaretEq => BinOp::BitXor,
+            Tok::ShlEq => BinOp::Shl,
+            Tok::ShrEq => BinOp::Shr,
             _ => return None,
         };
         self.advance();
@@ -1016,13 +1186,15 @@ impl Parser {
 
     fn prefix_bp(op: &Tok) -> Option<u8> {
         match op {
-            Tok::Minus | Tok::Not => Some(13),
+            Tok::Minus | Tok::Not => Some(21),
+            Tok::Tilde => Some(23),
+            Tok::Star | Tok::StarStar => Some(25),
             _ => None,
         }
     }
 
     // Binding powers for infix operators as (left_bp, right_bp). Higher binds
-    // tighter; left < right means left-associative. StarStar uses (16, 15) so it
+    // tighter; left < right means left-associative. StarStar uses (24, 23) so it
     // is right-associative (2 ** 3 ** 2 groups as 2 ** (3 ** 2)).
     fn infix_bp(op: &Tok) -> Option<(u8, u8)> {
         Some(match op {
@@ -1034,10 +1206,14 @@ impl Parser {
             Tok::In => (7, 8),
             Tok::Not => (7, 8),
             Tok::DotDot => (9, 10),
-            Tok::Plus | Tok::Minus => (11, 12),
-            Tok::Star | Tok::Slash | Tok::Percent => (13, 14),
+            Tok::Pipe => (11, 12),
+            Tok::Caret => (13, 14),
+            Tok::Amp => (15, 16),
+            Tok::Shl | Tok::Shr => (17, 18),
+            Tok::Plus | Tok::Minus => (19, 20),
+            Tok::Star | Tok::Slash | Tok::Percent => (21, 22),
 
-            Tok::StarStar => (16, 15),
+            Tok::StarStar => (24, 23),
             _ => return None,
         })
     }
@@ -1058,14 +1234,22 @@ impl Parser {
         let mut lhs = if let Some(bp) = Self::prefix_bp(self.peek()) {
             let op = self.advance();
             let rhs = self.parse_bp(bp)?;
-            let uop = if matches!(op, Tok::Minus) {
-                UnOp::Neg
-            } else {
-                UnOp::Not
-            };
-            Expr::Unary {
-                op: uop,
-                expr: Box::new(rhs),
+            match op {
+                Tok::Minus => Expr::Unary {
+                    op: UnOp::Neg,
+                    expr: Box::new(rhs),
+                },
+                Tok::Not => Expr::Unary {
+                    op: UnOp::Not,
+                    expr: Box::new(rhs),
+                },
+                Tok::Tilde => Expr::Unary {
+                    op: UnOp::BitNot,
+                    expr: Box::new(rhs),
+                },
+                Tok::Star => Expr::Deref(Box::new(rhs)),
+                Tok::StarStar => Expr::Deref(Box::new(Expr::Deref(Box::new(rhs)))),
+                _ => unreachable!(),
             }
         } else {
             self.parse_postfix()?
@@ -1107,6 +1291,11 @@ impl Parser {
                 Tok::StarStar => BinOp::Pow,
                 Tok::Slash => BinOp::Div,
                 Tok::Percent => BinOp::Mod,
+                Tok::Pipe => BinOp::BitOr,
+                Tok::Caret => BinOp::BitXor,
+                Tok::Amp => BinOp::BitAnd,
+                Tok::Shl => BinOp::Shl,
+                Tok::Shr => BinOp::Shr,
                 Tok::EqEq => BinOp::Eq,
                 Tok::NotEq => BinOp::Ne,
                 Tok::Lt => BinOp::Lt,
@@ -1263,6 +1452,26 @@ impl Parser {
             Tok::False => Ok(Expr::Bool(false)),
             Tok::Nil => Ok(Expr::Nil),
             Tok::SelfKw => Ok(Expr::SelfExpr),
+            Tok::Ident(s) if s == "sizeof" && self.check(&Tok::LParen) => {
+                self.advance();
+                let ty = self.parse_type()?;
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::SizeOf(ty))
+            }
+            Tok::Ident(s) if s == "alignof" && self.check(&Tok::LParen) => {
+                self.advance();
+                let ty = self.parse_type()?;
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::AlignOf(ty))
+            }
+            Tok::Ident(s) if s == "offsetof" && self.check(&Tok::LParen) => {
+                self.advance();
+                let ty = self.ident()?;
+                self.expect(&Tok::Comma)?;
+                let field = self.ident()?;
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::OffsetOf { ty, field })
+            }
             Tok::Ident(s) => Ok(Expr::Ident(s)),
             Tok::Fn => {
                 self.expect(&Tok::LParen)?;
@@ -1278,7 +1487,34 @@ impl Parser {
                 self.expect(&Tok::RParen)?;
                 self.expect(&Tok::Colon)?;
                 let body = if self.check(&Tok::Newline) {
-                    self.parse_block()?
+                    let body = self.parse_block()?;
+                    // parse_block consumes the Newline that ended its last
+                    // statement and the block's Dedent, so the enclosing
+                    // statement would otherwise see the next statement's first
+                    // token and fail `end_stmt` (P3-05). Re-create the boundary
+                    // as a synthetic Newline.
+                    if !matches!(
+                        self.peek(),
+                        Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof
+                    ) {
+                        self.toks.insert(
+                            self.pos,
+                            Token {
+                                tok: Tok::Newline,
+                                line: self.line(),
+                                col: 0,
+                            },
+                        );
+                    }
+                    body
+                } else if self.check(&Tok::Return) {
+                    // Inside parentheses the lexer suppresses Newline/Indent, so
+                    // there is no block to parse. Point at the real fix instead
+                    // of reporting `unexpected Return in expression`.
+                    return Err(format!(
+                        "line {}: a block-bodied closure cannot appear inside parentheses; bind it to a variable first",
+                        self.line()
+                    ));
                 } else {
                     let ex = self.parse_expr()?;
                     vec![Stmt::Return(Some(ex))]
@@ -1453,6 +1689,7 @@ fn rewrite_enum_item(item: &mut Item, enums: &EnumMap, err: &mut Option<String>)
                 rewrite_enum_block(&mut m.body, enums, err);
             }
         }
+        Item::Const { value, .. } => rewrite_enum_expr(value, enums, err),
         Item::Stmt(s) => rewrite_enum_stmt(s, enums, err),
         Item::ExternBlock(_) | Item::Import(_) => {}
     }
@@ -1469,6 +1706,10 @@ fn rewrite_enum_stmt(s: &mut Stmt, enums: &EnumMap, err: &mut Option<String>) {
         Stmt::Let { value, .. } => rewrite_enum_expr(value, enums, err),
         Stmt::Assign { target, value } => {
             rewrite_enum_expr(target, enums, err);
+            rewrite_enum_expr(value, enums, err);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            rewrite_enum_expr(ptr, enums, err);
             rewrite_enum_expr(value, enums, err);
         }
         Stmt::ExprStmt(e) => rewrite_enum_expr(e, enums, err),
@@ -1504,6 +1745,7 @@ fn rewrite_enum_stmt(s: &mut Stmt, enums: &EnumMap, err: &mut Option<String>) {
             rewrite_enum_block(body, enums, err);
             rewrite_enum_block(catch_body, enums, err);
         }
+        Stmt::Unsafe(body) => rewrite_enum_block(body, enums, err),
         Stmt::Raise(e) => rewrite_enum_expr(e, enums, err),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }
@@ -1527,7 +1769,7 @@ fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
         }
     }
     match e {
-        Expr::Unary { expr, .. } => rewrite_enum_expr(expr, enums, err),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => rewrite_enum_expr(expr, enums, err),
         Expr::Binary { lhs, rhs, .. } => {
             rewrite_enum_expr(lhs, enums, err);
             rewrite_enum_expr(rhs, enums, err);
@@ -1623,25 +1865,21 @@ fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
                 parts.push(FStrPart::Lit(std::mem::take(&mut lit)));
             }
 
-            let mut depth = 1;
-            let mut expr_src = String::new();
-            i += 1;
-            while i < bytes.len() && depth > 0 {
-                let d = bytes[i];
-                if d == '{' {
-                    depth += 1;
-                } else if d == '}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        i += 1;
-                        break;
-                    }
-                }
-                expr_src.push(d);
-                i += 1;
+            // Find the matching `}` while skipping nested string literals
+            // (including nested f-strings) and their escapes. A `}` inside
+            // `f"{ "}" }"` is text, not the end of the interpolation (LB-13).
+            let start = i + 1;
+            let end = find_fstring_expr_end(&bytes, start).ok_or_else(|| {
+                format!("line {line}: unterminated '{{' in f-string")
+            })?;
+            let expr_src: String = bytes[start..end].iter().collect();
+            let expr_src = expr_src.trim();
+            if expr_src.is_empty() {
+                return Err(format!("line {line}: empty expression in f-string"));
             }
+            i = end + 1;
 
-            match crate::lexer::Lexer::new(&expr_src)
+            match crate::lexer::Lexer::new(expr_src)
                 .tokenize()
                 .and_then(|t| Parser::new(t).parse_top())
             {
@@ -1666,6 +1904,65 @@ fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
         parts.push(FStrPart::Lit(lit));
     }
     Ok(parts)
+}
+
+/// Return the index of the `}` that closes an interpolation whose `{` is at
+/// `start - 1`. Strings and nested f-strings are skipped so their braces and
+/// quotes do not affect the depth (LB-13).
+fn find_fstring_expr_end(chars: &[char], mut i: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            i = skip_fstring_string(chars, i);
+            continue;
+        }
+        if c == '{' {
+            depth += 1;
+        } else if c == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Skip a quoted string inside an f-string expression. If the string is itself
+/// an f-string, its `{...}` interpolations are skipped recursively.
+fn skip_fstring_string(chars: &[char], i: usize) -> usize {
+    let quote = chars[i];
+    let fstring = i > 0
+        && (chars[i - 1] == 'f' || chars[i - 1] == 'F')
+        && (i < 2 || !(chars[i - 2].is_alphanumeric() || chars[i - 2] == '_'));
+    let mut j = i + 1;
+    while j < chars.len() {
+        let c = chars[j];
+        if c == '\\' {
+            j += 2;
+            continue;
+        }
+        if c == quote {
+            return j + 1;
+        }
+        if fstring && c == '{' {
+            if j + 1 < chars.len() && chars[j + 1] == '{' {
+                j += 2;
+                continue;
+            }
+            match find_fstring_expr_end(chars, j + 1) {
+                Some(end) => {
+                    j = end + 1;
+                    continue;
+                }
+                None => return chars.len(),
+            }
+        }
+        j += 1;
+    }
+    chars.len()
 }
 
 impl Parser {
@@ -1702,6 +1999,7 @@ fn validate_control_stmt(stmt: &Stmt, in_fn: bool, in_loop: bool) -> PResult<()>
         Stmt::While { body, .. } | Stmt::For { body, .. } => {
             validate_control_block(body, in_fn, true)
         }
+        Stmt::Unsafe(body) => validate_control_block(body, in_fn, in_loop),
         Stmt::Try {
             body, catch_body, ..
         } => {
@@ -1742,6 +2040,22 @@ mod tests {
         assert!(decls
             .iter()
             .any(|d| d.kind == DeclKind::Import && d.name == "sqrt"));
+    }
+
+    // LB-13: braces/quotes inside interpolation string literals must not end
+    // the interpolation or the outer f-string. Includes nested f-strings.
+    #[test]
+    fn fstring_nested_braces_and_strings() {
+        let src = r#"fn main():
+    let x = 5
+    print(f"{f"{x}"}")
+    print(f"{ "}" }")
+    print(f"{ "a\"b" }")
+    print(f"{ {"a": 1}.get("a") }")
+    print(f"{ {"v": "x"}[\"v\"] }")
+    print(f"{{x}} {x}")
+"#;
+        crate::parse_program(src).expect("f-string with nested strings should parse");
     }
 
     // The normal (spanless) parse path must yield no decls.
@@ -2029,5 +2343,120 @@ mod tests {
     fn enum_unknown_variant_errors() {
         let r = crate::parse_program("enum C:\n    Red\nfn f():\n    return C.Blue\n");
         assert!(r.is_err(), "unknown variant should error");
+    }
+
+    #[test]
+    fn bitwise_precedence_and_compound_ops() {
+        use crate::ast::{BinOp, Expr, Item, Stmt, UnOp};
+        let prog = crate::parse_program(
+            "fn f(x):\n    let a = x & 1 == 0\n    let b = ~1 & 0xFF\n    let c = 1 << 2 + 1\n    mut y = x\n    y &= 3; y |= 4; y ^= 1; y <<= 2; y >>= 1; y %= 5\n    return a\n",
+        )
+        .unwrap();
+        let f = prog
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let find_let = |name: &str| {
+            f.body
+                .iter()
+                .find_map(|s| match s {
+                    Stmt::Let { name: n, value, .. } if n == name => Some(value),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(matches!(
+            find_let("a"),
+            Expr::Binary {
+                op: BinOp::Eq,
+                lhs,
+                ..
+            } if matches!(lhs.as_ref(), Expr::Binary { op: BinOp::BitAnd, .. })
+        ));
+        assert!(matches!(
+            find_let("b"),
+            Expr::Binary {
+                op: BinOp::BitAnd,
+                lhs,
+                ..
+            } if matches!(lhs.as_ref(), Expr::Unary { op: UnOp::BitNot, .. })
+        ));
+        assert!(matches!(
+            find_let("c"),
+            Expr::Binary {
+                op: BinOp::Shl,
+                rhs,
+                ..
+            } if matches!(rhs.as_ref(), Expr::Binary { op: BinOp::Add, .. })
+        ));
+    }
+
+    #[test]
+    fn const_and_unsafe_block_parse_and_spans() {
+        use crate::ast::{Item, Stmt};
+        let src = "const FLAGS: int = 0x10 | 0x01\nunsafe:\n    let p = 1\nfn f():\n    unsafe:\n        return FLAGS\n";
+        let (prog, decls) = parse_spanned(src).unwrap();
+        assert!(prog.iter().any(|it| matches!(it, Item::Const { name, .. } if name == "FLAGS")));
+        assert!(prog
+            .iter()
+            .any(|it| matches!(it, Item::Stmt(Stmt::Unsafe(_)))));
+        assert!(decls
+            .iter()
+            .any(|d| d.kind == DeclKind::Const && d.name == "FLAGS"));
+    }
+
+    #[test]
+    fn array_types_packed_deref_and_layout_intrinsics() {
+        use crate::ast::{ArrayLen, Expr, Item, Stmt, Type};
+        let src = "\
+repr(C, packed) struct Hdr:
+    magic: u16
+    vals: [u32; 4]
+    buf: [u8; CAP]
+fn f(p: *u32) -> int:
+    unsafe:
+        *p = 7
+        *p += 1
+        return sizeof(Hdr) + alignof([u16; 3]) + offsetof(Hdr, vals) + *p
+";
+        let prog = crate::parse_program(src).unwrap();
+        let st = prog
+            .iter()
+            .find_map(|it| match it {
+                Item::Struct(s) if s.name == "Hdr" => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        assert!(st.repr_c && st.packed);
+        assert!(matches!(
+            &st.fields[1].ty,
+            Type::Array(inner, ArrayLen::Lit(4)) if matches!(inner.as_ref(), Type::Named(n) if n == "u32")
+        ));
+        assert!(matches!(
+            &st.fields[2].ty,
+            Type::Array(_, ArrayLen::Const(c)) if c == "CAP"
+        ));
+        let f = prog
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "f" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let dbg = format!("{:?}", f.body);
+        assert!(dbg.contains("DerefAssign"));
+        assert!(dbg.contains("SizeOf"));
+        assert!(dbg.contains("AlignOf"));
+        assert!(dbg.contains("OffsetOf"));
+        assert!(matches!(f.body.iter().find_map(|s| match s {
+            Stmt::Unsafe(b) => b.iter().find_map(|bs| match bs {
+                Stmt::Return(Some(e)) => Some(e),
+                _ => None,
+            }),
+            _ => None,
+        }), Some(Expr::Binary { .. })));
     }
 }

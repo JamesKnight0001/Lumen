@@ -4,6 +4,7 @@
 //! Pure tooling: no codegen, interpreter-independent. Windows-only (uses the
 //! WinHTTP-backed http::fetch).
 
+use crate::sha256;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -141,7 +142,7 @@ pub fn install(args: &[String]) -> Result<(), String> {
     let root = modules_dir();
     std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
 
-    let specs: Vec<(String, String)> = if args.is_empty() {
+    let specs: Vec<(String, String, Option<String>)> = if args.is_empty() {
         let deps = read_manifest()?;
         if deps.is_empty() {
             return Err(format!(
@@ -149,15 +150,23 @@ pub fn install(args: &[String]) -> Result<(), String> {
             ));
         }
         deps.iter()
-            .map(|(_, s)| resolve(s))
+            .map(|(_n, s, pin)| {
+                let (name, url) = resolve(s)?;
+                Ok::<_, String>((name, url, pin.clone()))
+            })
             .collect::<Result<_, _>>()?
     } else {
-        args.iter().map(|s| resolve(s)).collect::<Result<_, _>>()?
+        args.iter()
+            .map(|s| {
+                let (name, url) = resolve(s)?;
+                Ok::<_, String>((name, url, None))
+            })
+            .collect::<Result<_, _>>()?
     };
 
     let mut seen = HashSet::new();
-    for (name, url) in &specs {
-        install_one(name, url, &root, &mut seen, 0)?;
+    for (name, url, pin) in &specs {
+        install_one(name, url, pin.as_deref(), &root, &mut seen, 0)?;
         // Record top-level deps so `lumen install` (no args) is reproducible.
         if args.is_empty() {
             // installing FROM the manifest; don't rewrite it
@@ -174,6 +183,7 @@ pub fn install(args: &[String]) -> Result<(), String> {
 fn install_one(
     name: &str,
     url: &str,
+    expected: Option<&str>,
     root: &Path,
     seen: &mut HashSet<String>,
     depth: usize,
@@ -195,15 +205,23 @@ fn install_one(
     seen.insert(name.to_string());
     println!("installing {name}  <- {url}");
     let bytes = crate::http::fetch_limited(url, crate::http::MAX_PACKAGE_BYTES)?;
+    // Verify the pinned digest BEFORE the package is written anywhere (RK-02):
+    // HTTPS proves the transport, not the bytes.
+    if let Some(pin) = expected {
+        if let Err(e) = sha256::check_with(&bytes, pin) {
+            return Err(format!("package '{name}' rejected: {e}"));
+        }
+        println!("  sha256 ok");
+    }
     let src = String::from_utf8(bytes)
         .map_err(|_| format!("package '{name}' is not valid UTF-8 Lumen source"))?;
     let dest = root.join(format!("{name}.lm"));
     install_bytes(&dest, src.as_bytes())?;
 
-    for (dn, ds) in scan_deps(&src) {
+    for (dn, ds, dpin) in scan_deps(&src)? {
         validate_package_name(&dn)?;
         let (rn, ru) = resolve(&ds)?;
-        install_one(&rn, &ru, root, seen, depth + 1)?;
+        install_one(&rn, &ru, dpin.as_deref(), root, seen, depth + 1)?;
     }
     println!("  ok {name} ({} bytes)", src.len());
     Ok(())
@@ -288,23 +306,63 @@ fn atomic_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 // Embedded dependency directives: a line `#!dep <name> <source>` near the top
 // of a package declares a transitive dep. Cheap, needs no sidecar file.
-fn scan_deps(src: &str) -> Vec<(String, String)> {
+// An optional third `sha256=<hex>` token pins the dep (RK-02). Malformed pins
+// are errors so a corrupt dep line can never be silently ignored.
+fn scan_deps(src: &str) -> Result<Vec<(String, String, Option<String>)>, String> {
     let mut out = Vec::new();
     for line in src.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("#!dep ") {
             let mut it = rest.split_whitespace();
-            if let Some(n) = it.next() {
-                let s = it.next().unwrap_or(n);
-                out.push((n.to_string(), s.to_string()));
-            }
+            let Some(n) = it.next() else { continue };
+            let s = it.next().unwrap_or(n);
+            let pin = match it.next() {
+                None => None,
+                Some(tok) => match tok.strip_prefix("sha256=") {
+                    Some(p) => {
+                        let p = sha256::parse_expected(p)
+                            .map_err(|e| format!("bad #!dep pin for '{n}': {e}"))?;
+                        Some(sha256::to_hex(&p))
+                    }
+                    None => {
+                        return Err(format!(
+                            "bad #!dep token '{tok}' for '{n}' (expected sha256=<hex>)"
+                        ));
+                    }
+                },
+            };
+            out.push((n.to_string(), s.to_string(), pin));
         }
     }
-    out
+    Ok(out)
 }
 
 // ---- manifest (lumen.pkg): line-based, [deps] section of `name = source` ----
-fn read_manifest() -> Result<Vec<(String, String)>, String> {
+// A dep value may pin integrity with a trailing `sha256=<hex>` token (RK-02):
+//   rng = https://example.com/rng/rng.lm sha256=00ff...
+// The pin is carried through install and every transitive `#!dep`.
+fn split_pin(value: &str) -> Result<(String, Option<String>), String> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    match parts.len() {
+        1 => Ok((parts[0].to_string(), None)),
+        2 => {
+            let pin = match parts[1].strip_prefix("sha256=") {
+                Some(p) => p,
+                None => {
+                    return Err(format!(
+                        "invalid extra token '{}' (expected sha256=<hex>)",
+                        parts[1]
+                    ));
+                }
+            };
+            sha256::parse_expected(pin)?;
+            Ok((parts[0].to_string(), Some(pin.to_ascii_lowercase())))
+        }
+        _ => Err(format!("invalid package source '{value}'")),
+    }
+}
+
+fn read_manifest() -> Result<Vec<(String, String, Option<String>)>, String> {
     let text = match fs::read_to_string(MANIFEST) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -313,7 +371,7 @@ fn read_manifest() -> Result<Vec<(String, String)>, String> {
     parse_manifest(&text)
 }
 
-fn parse_manifest(text: &str) -> Result<Vec<(String, String)>, String> {
+fn parse_manifest(text: &str) -> Result<Vec<(String, String, Option<String>)>, String> {
     let mut deps = Vec::new();
     let mut in_deps = false;
     for line in text.lines() {
@@ -328,13 +386,17 @@ fn parse_manifest(text: &str) -> Result<Vec<(String, String)>, String> {
         if in_deps {
             if let Some((k, v)) = t.split_once('=') {
                 let name = k.trim();
-                let source = v.trim();
+                if v.trim().is_empty() {
+                    return Err(format!("manifest dependency '{name}' has an empty source"));
+                }
+                let (source, pin) = split_pin(v.trim())
+                    .map_err(|e| format!("manifest dependency '{name}': {e}"))?;
                 validate_package_name(name)?;
                 if source.is_empty() {
                     return Err(format!("manifest dependency '{name}' has an empty source"));
                 }
-                validate_source(source)?;
-                deps.push((name.to_string(), source.to_string()));
+                validate_source(&source)?;
+                deps.push((name.to_string(), source, pin));
             }
         }
     }
@@ -475,6 +537,13 @@ fn validate_compiler_image(bytes: &[u8]) -> Result<(), String> {
 // `lumen update`: download a fresh compiler and swap it in. On Windows a running
 // .exe can be renamed but not overwritten, so move self aside then drop the new
 // binary in place. URL is configurable; no silent magic.
+//
+// Integrity (RK-01): HTTPS alone is not integrity. If LUMEN_UPDATE_SHA256 is
+// set (64 hex chars), the download is verified against that pin BEFORE the
+// staged binary is ever executed; a mismatch aborts. The old behavior of
+// running `--version` on the staged binary is now opt-in via
+// LUMEN_UPDATE_SMOKE=1 - verifying a pin or the minimum PE check happens
+// without executing, so a hostile/corrupt download never gets to run.
 pub fn update() -> Result<(), String> {
     let spec = std::env::var("LUMEN_UPDATE_URL").unwrap_or_default();
     if spec.trim().is_empty() {
@@ -490,37 +559,58 @@ pub fn update() -> Result<(), String> {
     println!("downloading compiler  <- {url}");
     let bytes = crate::http::fetch_limited(&url, crate::http::MAX_UPDATE_BYTES)?;
     validate_compiler_image(&bytes)?;
+    let pin = std::env::var("LUMEN_UPDATE_SHA256").unwrap_or_default();
+    if !pin.trim().is_empty() {
+        if let Err(e) = sha256::check_with(&bytes, pin.trim()) {
+            return Err(format!("staged update rejected: {e}"));
+        }
+        println!("sha256 ok (pinned)");
+    } else {
+        println!(
+            "note: no integrity pin set; verify with LUMEN_UPDATE_SHA256=<hex> \
+             (HTTPS alone is not integrity)"
+        );
+    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current exe: {e}"))?;
     let old = exe.with_extension("old.exe");
     let staged = stage_bytes(&exe, &bytes, "update")?;
-    // Smoke-test the staged binary before swapping anything: it must run and
-    // report a Lumen version, otherwise keep the current compiler untouched.
-    let probe = std::process::Command::new(&staged)
-        .arg("--version")
-        .output();
-    match probe {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if !text.trim().starts_with("Lumen ") {
+    // Behavioral smoke test is opt-in (RK-01): the default path never executes
+    // the download. Pin verification above covers the cryptographic angle;
+    // callers who want a run-it-first check can set LUMEN_UPDATE_SMOKE=1.
+    if std::env::var("LUMEN_UPDATE_SMOKE").map(|v| v.trim() == "1").unwrap_or(false) {
+        let probe = std::process::Command::new(&staged)
+            .arg("--version")
+            .output();
+        match probe {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if !text.trim().starts_with("Lumen ") {
+                    let _ = fs::remove_file(&staged);
+                    return Err(format!(
+                        "staged update did not identify itself as a Lumen compiler (output: {text:?})"
+                    ));
+                }
+            }
+            Ok(out) => {
                 let _ = fs::remove_file(&staged);
                 return Err(format!(
-                    "staged update did not identify itself as a Lumen compiler (output: {text:?})"
+                    "staged update failed its smoke test (exit {}); keeping current compiler",
+                    out.status
+                ));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&staged);
+                return Err(format!(
+                    "could not run staged update: {e}; keeping current compiler"
                 ));
             }
         }
-        Ok(out) => {
-            let _ = fs::remove_file(&staged);
-            return Err(format!(
-                "staged update failed its smoke test (exit {}); keeping current compiler",
-                out.status
-            ));
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&staged);
-            return Err(format!(
-                "could not run staged update: {e}; keeping current compiler"
-            ));
-        }
+    } else {
+        println!(
+            "smoke test skipped (set LUMEN_UPDATE_SMOKE=1 to --version-check the \
+             staged binary before swap; the current exe is kept as {old_name:?})",
+            old_name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "lumen.exe".into())
+        );
     }
     if let Err(e) = remove_if_exists(&old) {
         let _ = fs::remove_file(&staged);
@@ -639,8 +729,50 @@ mod tests {
         assert!(repaired.contains("[deps]\nrng = https://example.com/rng.lm"));
         assert_eq!(
             super::parse_manifest(&repaired).unwrap(),
-            vec![("rng".to_string(), "https://example.com/rng.lm".to_string())]
+            vec![(
+                "rng".to_string(),
+                "https://example.com/rng.lm".to_string(),
+                None
+            )]
         );
+    }
+
+    #[test]
+    fn manifest_parses_sha256_pins() {
+        let hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(
+            super::parse_manifest(&format!("[deps]\nrng = https://example.com/rng.lm sha256={hex}\n"))
+                .unwrap(),
+            vec![(
+                "rng".to_string(),
+                "https://example.com/rng.lm".to_string(),
+                Some(hex.to_string())
+            )]
+        );
+        // Uppercase pins normalize to lowercase.
+        let upper = hex.to_ascii_uppercase();
+        assert_eq!(
+            super::parse_manifest(&format!("[deps]\nrng = rng sha256={upper}\n")).unwrap(),
+            vec![("rng".to_string(), "rng".to_string(), Some(hex.to_string()))]
+        );
+        // Bad pins fail loudly.
+        assert!(super::parse_manifest("[deps]\nrng = rng sha256=nothex\n").is_err());
+        assert!(super::parse_manifest("[deps]\nrng = https://e.com/p.lm extra\n").is_err());
+    }
+
+    #[test]
+    fn scan_deps_parses_and_validates_pins() {
+        let hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let src = "fn main():\n    pass\n#!dep util https://example.com/util.lm\n\
+                   #!dep crypto https://example.com/crypto.lm sha256=SPACESARESTRIPPEDOK\n";
+        let src2 = format!("x\n#!dep util util.lm sha256={hex}\n");
+        assert_eq!(
+            super::scan_deps(&src2).unwrap(),
+            vec![("util".to_string(), "util.lm".to_string(), Some(hex.to_string()))]
+        );
+        assert!(super::scan_deps("#!dep util util.lm sha256=zz\n").is_err());
+        assert!(super::scan_deps("#!dep util util.lm junktoken\n").is_err());
+        let _ = src;
     }
 
     #[test]

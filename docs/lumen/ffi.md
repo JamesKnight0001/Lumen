@@ -8,6 +8,9 @@ it reaches **COM and DirectX**.
 A conceptual tour. For exact `cffi` calls, see
 [the stdlib reference](../syntax/stdlib.md#the-cffi-module).
 
+This page is about **calling out** to C. To expose Lumen functions **to** C in a
+Windows DLL, see [Building and calling a Windows DLL](dlls.md).
+
 ## The simplest case: a flat function
 
 Declare it in an `extern` block, then call it like any Lumen function:

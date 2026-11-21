@@ -4,7 +4,7 @@
 //! REMOVES them, so a conservative "no" is safe but a wrong "yes" is not. A bogus
 //! float-list verdict is worst: a backend would read boxed values as raw f64 bits.
 
-use crate::ast::{BinOp, Expr, FStrPart, Item, Program, Stmt, UnOp};
+use crate::ast::{BinOp, Expr, FStrPart, Item, Program, Stmt, Type, UnOp};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -44,13 +44,173 @@ impl IntInfo {
 struct FnView<'a> {
     name: String,
     params: Vec<String>,
+    param_tys: Vec<Type>,
+    ret: Type,
     body: &'a [Stmt],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeclNum {
+    Int,
+    Float,
+    Other,
+    Any,
+}
+
+fn decl_num(ty: &Type) -> DeclNum {
+    match ty {
+        Type::Named(t) if t == "i64" || t == "int" => DeclNum::Int,
+        Type::Named(t) if t == "f64" || t == "float" => DeclNum::Float,
+        Type::Unknown | Type::Dynamic => DeclNum::Any,
+        // str/bool/struct/nil and any other named type are not numeric. Do not
+        // let an optimistic proof put them in a raw numeric slot.
+        _ => DeclNum::Other,
+    }
+}
+
+fn note_decl(map: &mut HashMap<String, DeclNum>, name: &str, n: DeclNum) {
+    match map.get(name).copied() {
+        None => {
+            map.insert(name.to_string(), n);
+        }
+        Some(old) if old == n => {}
+        Some(DeclNum::Any) => {
+            map.insert(name.to_string(), n);
+        }
+        Some(_) if n == DeclNum::Any => {}
+        // Conflicting declarations in different blocks: stay conservative and
+        // let the normal fixpoint decide, but never seed a raw numeric slot.
+        Some(_) => {
+            map.insert(name.to_string(), DeclNum::Other);
+        }
+    }
+}
+
+fn collect_decl_types(body: &[Stmt], out: &mut HashMap<String, DeclNum>) {
+    for st in body {
+        match st {
+            Stmt::Let { name, ty, .. } => note_decl(out, name, decl_num(ty)),
+            Stmt::If {
+                then, elifs, els, ..
+            } => {
+                collect_decl_types(then, out);
+                for (_, b) in elifs {
+                    collect_decl_types(b, out);
+                }
+                if let Some(b) = els {
+                    collect_decl_types(b, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_decl_types(body, out),
+            Stmt::For { body, .. } => collect_decl_types(body, out),
+            Stmt::Try {
+                body, catch_body, ..
+            } => {
+                collect_decl_types(body, out);
+                collect_decl_types(catch_body, out);
+            }
+            Stmt::Unsafe(body) => collect_decl_types(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn seed_numeric(f: &FnView, mode: DeclNum) -> HashSet<String> {
+    let mut vars = HashSet::new();
+    let mut decls: HashMap<String, DeclNum> = HashMap::new();
+    for (name, ty) in f.params.iter().zip(f.param_tys.iter()) {
+        let n = decl_num(ty);
+        note_decl(&mut decls, name, n);
+        if n == DeclNum::Any || n == mode {
+            vars.insert(name.clone());
+        }
+    }
+    seed_vars(f.body, &mut vars);
+    collect_decl_types(f.body, &mut decls);
+    vars.retain(|v| match decls.get(v).copied().unwrap_or(DeclNum::Any) {
+        DeclNum::Any => true,
+        n => n == mode,
+    });
+    vars
+}
+
+fn ret_allows(ty: &Type, mode: DeclNum) -> bool {
+    match decl_num(ty) {
+        DeclNum::Any => true,
+        n => n == mode,
+    }
 }
 
 struct CallSite<'a> {
     callee: String,
     caller: String,
     args: Vec<&'a Expr>,
+}
+
+struct TypeEnv<'a> {
+    fns: &'a HashSet<String>,
+    cabi: Option<&'a crate::cabi::CLayout>,
+    ptr_vars: &'a HashMap<String, HashMap<String, Type>>,
+}
+
+fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
+    let mut map: HashMap<String, Option<Type>> = HashMap::new();
+    let mut note = |name: &str, ty: &Type| {
+        let want = if matches!(ty, Type::Ptr(_)) {
+            Some(ty.clone())
+        } else {
+            None
+        };
+        match map.get(name) {
+            None => {
+                map.insert(name.to_string(), want);
+            }
+            Some(Some(prev)) if want.as_ref() == Some(prev) => {}
+            _ => {
+                map.insert(name.to_string(), None);
+            }
+        }
+    };
+    for (name, ty) in f.params.iter().zip(f.param_tys.iter()) {
+        note(name, ty);
+    }
+    fn walk(body: &[Stmt], note: &mut dyn FnMut(&str, &Type)) {
+        for st in body {
+            match st {
+                Stmt::Let { name, ty, .. } => note(name, ty),
+                Stmt::If {
+                    then, elifs, els, ..
+                } => {
+                    walk(then, note);
+                    for (_, b) in elifs {
+                        walk(b, note);
+                    }
+                    if let Some(b) = els {
+                        walk(b, note);
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::Unsafe(body) => walk(body, note),
+                Stmt::For { var, body, .. } => {
+                    note(var, &Type::Unknown);
+                    walk(body, note);
+                }
+                Stmt::Try {
+                    catch_var,
+                    body,
+                    catch_body,
+                } => {
+                    note(catch_var, &Type::Unknown);
+                    walk(body, note);
+                    walk(catch_body, note);
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(f.body, &mut note);
+    map.into_iter()
+        .filter_map(|(k, v)| v.map(|t| (k, t)))
+        .collect()
 }
 
 pub fn analyze(prog: &Program) -> IntInfo {
@@ -60,19 +220,29 @@ pub fn analyze(prog: &Program) -> IntInfo {
             fns.push(FnView {
                 name: f.name.clone(),
                 params: f.params.iter().map(|p| p.name.clone()).collect(),
+                param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: f.ret.clone(),
                 body: &f.body,
             });
         }
     }
     let fn_names: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
+    let cabi = crate::cabi::CLayout::from_program(prog).ok();
+    let mut fn_var_types: HashMap<String, HashMap<String, Type>> = HashMap::new();
+    for f in &fns {
+        fn_var_types.insert(f.name.clone(), collect_ptr_vars(f));
+    }
+    let env = TypeEnv {
+        fns: &fn_names,
+        cabi: cabi.as_ref(),
+        ptr_vars: &fn_var_types,
+    };
 
     // Seed optimistically: assume every param and assigned var is int, then let
     // the fixpoint below remove any that can be disproven.
     let mut int_vars: HashMap<String, HashSet<String>> = HashMap::new();
     for f in &fns {
-        let mut vars: HashSet<String> = f.params.iter().cloned().collect();
-        seed_vars(f.body, &mut vars);
-        int_vars.insert(f.name.clone(), vars);
+        int_vars.insert(f.name.clone(), seed_numeric(f, DeclNum::Int));
     }
 
     // Functions reached via a struct method: method dispatch can pass any boxed
@@ -86,7 +256,11 @@ pub fn analyze(prog: &Program) -> IntInfo {
         }
     }
 
-    let mut int_ret: HashSet<String> = fn_names.clone();
+    let mut int_ret: HashSet<String> = fns
+        .iter()
+        .filter(|f| ret_allows(&f.ret, DeclNum::Int))
+        .map(|f| f.name.clone())
+        .collect();
 
     // Same hazard for escaped functions (used as values/closures): an unseen
     // caller may pass non-int args, so their params lose the int guarantee.
@@ -114,9 +288,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
     // soundly. Seeded here so the first round can see them.
     let mut ilvars: HashMap<String, HashSet<String>> = HashMap::new();
     for f in &fns {
-        let mut vars: HashSet<String> = f.params.iter().cloned().collect();
-        seed_vars(f.body, &mut vars);
-        ilvars.insert(f.name.clone(), vars);
+        ilvars.insert(f.name.clone(), seed_numeric(f, DeclNum::Int));
     }
     for fname in escaped.iter().chain(method_reached.iter()) {
         if let Some(set) = ilvars.get_mut(fname) {
@@ -127,7 +299,11 @@ pub fn analyze(prog: &Program) -> IntInfo {
             }
         }
     }
-    let mut ilret: HashSet<String> = fn_names.clone();
+    let mut ilret: HashSet<String> = fns
+        .iter()
+        .filter(|f| ret_allows(&f.ret, DeclNum::Int))
+        .map(|f| f.name.clone())
+        .collect();
     // Shared per-function use facts (bad_use / pushes / index_stores). Element-type
     // agnostic, so int-list and float-list both read them.
     let mut ilist_facts: HashMap<String, FlistFacts> = HashMap::new();
@@ -154,7 +330,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     !assigns
                         .iter()
                         .filter(|(name, _)| &name == v)
-                        .all(|(_, src)| val_int(src, &f.name, &vsnap, &rsnap, &fn_names, &ilsnap))
+                        .all(|(_, src)| val_int(src, &f.name, &vsnap, &rsnap, &ilsnap, &env))
                 })
                 .cloned()
                 .collect();
@@ -181,7 +357,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                 let arg_ok = cs
                     .args
                     .get(k)
-                    .map(|a| is_iexpr(a, &cs.caller, &vsnap, &rsnap, &fn_names, &ilsnap))
+                    .map(|a| is_iexpr(a, &cs.caller, &vsnap, &rsnap, &ilsnap, &env))
                     .unwrap_or(false);
                 if !arg_ok {
                     int_vars.get_mut(&cs.callee).unwrap().remove(pname);
@@ -209,7 +385,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     .iter()
                     .filter(|(name, _)| name == v)
                     .all(|(_, src)| match src {
-                        ValSrc::Expr(e) => ilist_ok(e, &f.name, &vsnap, &rsnap, &fn_names, &ilsnap),
+                        ValSrc::Expr(e) => ilist_ok(e, &f.name, &vsnap, &rsnap, &ilsnap, &env),
                         // A `for x in lo..hi` loop var is an int scalar, not a
                         // list: IntRange builds the loop variable, never the list.
                         ValSrc::IntRange | ValSrc::NonInt => false,
@@ -222,7 +398,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     .pushes
                     .iter()
                     .filter(|(name, _)| name == v)
-                    .all(|(_, arg)| is_iexpr(arg, &f.name, &vsnap, &rsnap, &fn_names, &ilsnap));
+                    .all(|(_, arg)| is_iexpr(arg, &f.name, &vsnap, &rsnap, &ilsnap, &env));
                 if !pushes_ok {
                     to_drop.push(v.clone());
                     continue;
@@ -231,7 +407,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     .index_stores
                     .iter()
                     .filter(|(name, _)| name == v)
-                    .all(|(_, val)| is_iexpr(val, &f.name, &vsnap, &rsnap, &fn_names, &ilsnap));
+                    .all(|(_, val)| is_iexpr(val, &f.name, &vsnap, &rsnap, &ilsnap, &env));
                 if !stores_ok {
                     to_drop.push(v.clone());
                     continue;
@@ -281,7 +457,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
 
         for f in &fns {
             if int_ret.contains(&f.name)
-                && !all_iret(f.body, &f.name, &vsnap, &rsnap, &fn_names, &ilsnap)
+                && !all_iret(f.body, &f.name, &vsnap, &rsnap, &ilsnap, &env)
             {
                 int_ret.remove(&f.name);
                 changed = true;
@@ -297,8 +473,11 @@ pub fn analyze(prog: &Program) -> IntInfo {
     // float, so exclude the int set from the float seed to keep the domains disjoint.
     let mut float_vars: HashMap<String, HashSet<String>> = HashMap::new();
     for f in &fns {
-        let mut vars: HashSet<String> = f.params.iter().cloned().collect();
-        seed_vars(f.body, &mut vars);
+        // Declared types separate the domains, but an *inferred* int (an untyped
+        // local used only in int contexts) can still appear in the optimistic
+        // float seed. Keep the domains disjoint: a backend must never see one
+        // name as both raw i64 and raw f64.
+        let mut vars = seed_numeric(f, DeclNum::Float);
         if let Some(iv) = int_vars.get(&f.name) {
             vars.retain(|v| !iv.contains(v));
         }
@@ -313,13 +492,15 @@ pub fn analyze(prog: &Program) -> IntInfo {
             }
         }
     }
-    let mut float_ret: HashSet<String> = fn_names.clone();
+    let mut float_ret: HashSet<String> = fns
+        .iter()
+        .filter(|f| ret_allows(&f.ret, DeclNum::Float))
+        .map(|f| f.name.clone())
+        .collect();
 
     let mut flvars: HashMap<String, HashSet<String>> = HashMap::new();
     for f in &fns {
-        let mut vars: HashSet<String> = f.params.iter().cloned().collect();
-        seed_vars(f.body, &mut vars);
-        flvars.insert(f.name.clone(), vars);
+        flvars.insert(f.name.clone(), seed_numeric(f, DeclNum::Float));
     }
 
     for fname in escaped.iter().chain(method_reached.iter()) {
@@ -331,7 +512,11 @@ pub fn analyze(prog: &Program) -> IntInfo {
             }
         }
     }
-    let mut flret: HashSet<String> = fn_names.clone();
+    let mut flret: HashSet<String> = fns
+        .iter()
+        .filter(|f| ret_allows(&f.ret, DeclNum::Float))
+        .map(|f| f.name.clone())
+        .collect();
 
     // Per-function float-list facts (any unsafe use, every push arg, every
     // indexed-store value). Drives the float-list verdict below.
@@ -356,7 +541,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     !assigns
                         .iter()
                         .filter(|(name, _)| &name == v)
-                        .all(|(_, src)| val_float(src, &f.name, &vsnap, &rsnap, &fn_names, &lsnap))
+                        .all(|(_, src)| val_float(src, &f.name, &vsnap, &rsnap, &lsnap, &env))
                 })
                 .cloned()
                 .collect();
@@ -381,7 +566,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                 let arg_ok = cs
                     .args
                     .get(k)
-                    .map(|a| is_fexpr(a, &cs.caller, &vsnap, &rsnap, &fn_names, &lsnap))
+                    .map(|a| is_fexpr(a, &cs.caller, &vsnap, &rsnap, &lsnap, &env))
                     .unwrap_or(false);
                 if !arg_ok {
                     float_vars.get_mut(&cs.callee).unwrap().remove(pname);
@@ -392,7 +577,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
 
         for f in &fns {
             if float_ret.contains(&f.name)
-                && !all_fret(f.body, &f.name, &vsnap, &rsnap, &fn_names, &lsnap)
+                && !all_fret(f.body, &f.name, &vsnap, &rsnap, &lsnap, &env)
             {
                 float_ret.remove(&f.name);
                 changed = true;
@@ -420,7 +605,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     .iter()
                     .filter(|(name, _)| name == v)
                     .all(|(_, src)| match src {
-                        ValSrc::Expr(e) => flist_ok(e, &f.name, &vsnap, &rsnap, &fn_names, &lsnap),
+                        ValSrc::Expr(e) => flist_ok(e, &f.name, &vsnap, &rsnap, &lsnap, &env),
 
                         ValSrc::IntRange | ValSrc::NonInt => false,
                     });
@@ -433,7 +618,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     .pushes
                     .iter()
                     .filter(|(name, _)| name == v)
-                    .all(|(_, arg)| is_fexpr(arg, &f.name, &vsnap, &rsnap, &fn_names, &lsnap));
+                    .all(|(_, arg)| is_fexpr(arg, &f.name, &vsnap, &rsnap, &lsnap, &env));
                 if !pushes_ok {
                     to_drop.push(v.clone());
                     continue;
@@ -443,7 +628,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                     .index_stores
                     .iter()
                     .filter(|(name, _)| name == v)
-                    .all(|(_, val)| is_fexpr(val, &f.name, &vsnap, &rsnap, &fn_names, &lsnap));
+                    .all(|(_, val)| is_fexpr(val, &f.name, &vsnap, &rsnap, &lsnap, &env));
                 if !stores_ok {
                     to_drop.push(v.clone());
                     continue;
@@ -528,18 +713,46 @@ enum ValSrc<'a> {
     NonInt,
 }
 
+fn resolve_caccess_ty(e: &Expr, func: &str, env: &TypeEnv) -> Option<crate::cabi::CType> {
+    let cabi = env.cabi?;
+    let vts = env.ptr_vars.get(func)?;
+    if vts.is_empty() {
+        return None;
+    }
+    crate::cabi::resolve_access(e, cabi, vts)
+        .ok()
+        .flatten()
+        .map(|acc| acc.ty)
+}
+
+fn ctype_is_int(ty: &crate::cabi::CType) -> bool {
+    use crate::cabi::CType;
+    matches!(
+        ty,
+        CType::I8
+            | CType::I16
+            | CType::I32
+            | CType::I64
+            | CType::U8
+            | CType::U16
+            | CType::U32
+            | CType::U64
+            | CType::Ptr(_)
+    )
+}
+
 fn val_int(
     src: &ValSrc,
     func: &str,
     vars: &HashMap<String, HashSet<String>>,
     ret: &HashSet<String>,
-    fns: &HashSet<String>,
     ilist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     match src {
         ValSrc::IntRange => true,
         ValSrc::NonInt => false,
-        ValSrc::Expr(e) => is_iexpr(e, func, vars, ret, fns, ilist),
+        ValSrc::Expr(e) => is_iexpr(e, func, vars, ret, ilist, env),
     }
 }
 
@@ -551,27 +764,31 @@ fn is_iexpr(
     func: &str,
     vars: &HashMap<String, HashSet<String>>,
     ret: &HashSet<String>,
-    fns: &HashSet<String>,
     ilist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     match e {
-        Expr::Int(_) => true,
+        Expr::Int(_) | Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => true,
         Expr::Ident(n) => vars.get(func).is_some_and(|s| s.contains(n)),
         Expr::Unary {
-            op: UnOp::Neg,
+            op: UnOp::Neg | UnOp::BitNot,
             expr,
-        } => is_iexpr(expr, func, vars, ret, fns, ilist),
+        } => is_iexpr(expr, func, vars, ret, ilist, env),
         Expr::Binary { op, lhs, rhs } => {
             int_arith(*op)
-                && is_iexpr(lhs, func, vars, ret, fns, ilist)
-                && is_iexpr(rhs, func, vars, ret, fns, ilist)
+                && is_iexpr(lhs, func, vars, ret, ilist, env)
+                && is_iexpr(rhs, func, vars, ret, ilist, env)
         }
         Expr::Call { callee, .. } => {
-            matches!(&**callee, Expr::Ident(n) if fns.contains(n) && ret.contains(n))
+            matches!(&**callee, Expr::Ident(n) if env.fns.contains(n) && ret.contains(n))
+        }
+        Expr::Field { .. } | Expr::Deref(_) => {
+            resolve_caccess_ty(e, func, env).is_some_and(|t| ctype_is_int(&t))
         }
         Expr::Index { obj, index } => {
-            matches!(&**obj, Expr::Ident(n) if ilist.get(func).is_some_and(|s| s.contains(n)))
-                && idx_intish(index, func, vars, ret, fns)
+            resolve_caccess_ty(e, func, env).is_some_and(|t| ctype_is_int(&t))
+                || (matches!(&**obj, Expr::Ident(n) if ilist.get(func).is_some_and(|s| s.contains(n)))
+                    && idx_intish(index, func, vars, ret, env.fns))
         }
         _ => false,
     }
@@ -580,7 +797,16 @@ fn is_iexpr(
 fn int_arith(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+        BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr
     )
 }
 
@@ -589,8 +815,8 @@ fn all_iret(
     func: &str,
     vars: &HashMap<String, HashSet<String>>,
     ret: &HashSet<String>,
-    fns: &HashSet<String>,
     ilist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     let mut any = false;
     let mut ok = true;
@@ -598,7 +824,7 @@ fn all_iret(
         any = true;
         match e {
             Some(val) => {
-                if !is_iexpr(val, func, vars, ret, fns, ilist) {
+                if !is_iexpr(val, func, vars, ret, ilist, env) {
                     ok = false;
                 }
             }
@@ -615,12 +841,12 @@ fn val_float(
     func: &str,
     vars: &HashMap<String, HashSet<String>>,
     ret: &HashSet<String>,
-    fns: &HashSet<String>,
     flist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     match src {
         ValSrc::IntRange | ValSrc::NonInt => false,
-        ValSrc::Expr(e) => is_fexpr(e, func, vars, ret, fns, flist),
+        ValSrc::Expr(e) => is_fexpr(e, func, vars, ret, flist, env),
     }
 }
 
@@ -629,8 +855,8 @@ fn is_fexpr(
     func: &str,
     vars: &HashMap<String, HashSet<String>>,
     ret: &HashSet<String>,
-    fns: &HashSet<String>,
     flist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     match e {
         Expr::Float(_) => true,
@@ -638,19 +864,26 @@ fn is_fexpr(
         Expr::Unary {
             op: UnOp::Neg,
             expr,
-        } => is_fexpr(expr, func, vars, ret, fns, flist),
+        } => is_fexpr(expr, func, vars, ret, flist, env),
         Expr::Binary { op, lhs, rhs } => {
             float_arith(*op)
-                && is_fexpr(lhs, func, vars, ret, fns, flist)
-                && is_fexpr(rhs, func, vars, ret, fns, flist)
+                && is_fexpr(lhs, func, vars, ret, flist, env)
+                && is_fexpr(rhs, func, vars, ret, flist, env)
         }
         Expr::Call { callee, .. } => {
-            matches!(&**callee, Expr::Ident(n) if fns.contains(n) && ret.contains(n))
+            matches!(&**callee, Expr::Ident(n) if env.fns.contains(n) && ret.contains(n))
         }
+        Expr::Field { .. } | Expr::Deref(_) => matches!(
+            resolve_caccess_ty(e, func, env),
+            Some(crate::cabi::CType::F32 | crate::cabi::CType::F64)
+        ),
 
-        Expr::Index { obj, index } => {
-            matches!(&**obj, Expr::Ident(n) if flist.get(func).is_some_and(|s| s.contains(n)))
-                && idx_intish(index, func, vars, ret, fns)
+        // An element read from a proven float-list or float C-access yields a float.
+        Expr::Index { obj, .. } => {
+            matches!(
+                resolve_caccess_ty(e, func, env),
+                Some(crate::cabi::CType::F32 | crate::cabi::CType::F64)
+            ) || matches!(&**obj, Expr::Ident(n) if flist.get(func).is_some_and(|s| s.contains(n)))
         }
         _ => false,
     }
@@ -667,7 +900,7 @@ fn idx_intish(
         || match e {
             Expr::Ident(n) => ivars.get(func).is_some_and(|s| s.contains(n)),
             Expr::Unary {
-                op: UnOp::Neg,
+                op: UnOp::Neg | UnOp::BitNot,
                 expr,
             } => idx_intish(expr, func, ivars, iret, fns),
             Expr::Binary { op, lhs, rhs } => {
@@ -711,7 +944,7 @@ fn flist_bad(e: &Expr, facts: &mut FlistFacts) {
         Expr::Ident(n) => {
             facts.bad_use.insert(n.clone());
         }
-        Expr::Unary { expr, .. } => flist_bad(expr, facts),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => flist_bad(expr, facts),
         Expr::Binary { lhs, rhs, .. } => {
             flist_bad(lhs, facts);
             flist_bad(rhs, facts);
@@ -836,7 +1069,7 @@ fn flist_visit(e: &Expr, facts: &mut FlistFacts) {
             facts.bad_use.insert(n.clone());
         }
 
-        Expr::Unary { expr, .. } => flist_visit(expr, facts),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => flist_visit(expr, facts),
         Expr::Binary { lhs, rhs, .. } => {
             flist_visit(lhs, facts);
             flist_visit(rhs, facts);
@@ -930,6 +1163,10 @@ fn flist_stmt(st: &Stmt, facts: &mut FlistFacts) {
                 flist_visit(value, facts);
             }
         },
+        Stmt::DerefAssign { ptr, value } => {
+            flist_bad(ptr, facts);
+            flist_bad(value, facts);
+        }
         Stmt::ExprStmt(e) => flist_visit(e, facts),
         Stmt::Return(Some(e)) => {
             // Returning a value lets it escape this function under an unknown
@@ -980,6 +1217,11 @@ fn flist_stmt(st: &Stmt, facts: &mut FlistFacts) {
                 flist_stmt(s, facts);
             }
         }
+        Stmt::Unsafe(body) => {
+            for s in body {
+                flist_stmt(s, facts);
+            }
+        }
         Stmt::Raise(e) => flist_visit(e, facts),
         _ => {}
     }
@@ -990,20 +1232,20 @@ fn flist_ok(
     func: &str,
     fvars: &HashMap<String, HashSet<String>>,
     fret: &HashSet<String>,
-    fns: &HashSet<String>,
     flist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     match e {
         Expr::List(elems) => elems
             .iter()
-            .all(|el| is_fexpr(el, func, fvars, fret, fns, flist)),
+            .all(|el| is_fexpr(el, func, fvars, fret, flist, env)),
         Expr::ListComp { elem, var, .. } => {
             let _ = var;
-            is_fexpr(elem, func, fvars, fret, fns, flist)
+            is_fexpr(elem, func, fvars, fret, flist, env)
         }
         Expr::Ident(n) => flist.get(func).is_some_and(|s| s.contains(n)),
         Expr::Call { callee, .. } => {
-            matches!(&**callee, Expr::Ident(n) if fns.contains(n) && fret.contains(n))
+            matches!(&**callee, Expr::Ident(n) if env.fns.contains(n) && fret.contains(n))
         }
         _ => false,
     }
@@ -1015,20 +1257,20 @@ fn ilist_ok(
     func: &str,
     ivars: &HashMap<String, HashSet<String>>,
     iret: &HashSet<String>,
-    fns: &HashSet<String>,
     ilist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     match e {
         Expr::List(elems) => elems
             .iter()
-            .all(|el| is_iexpr(el, func, ivars, iret, fns, ilist)),
+            .all(|el| is_iexpr(el, func, ivars, iret, ilist, env)),
         Expr::ListComp { elem, var, .. } => {
             let _ = var;
-            is_iexpr(elem, func, ivars, iret, fns, ilist)
+            is_iexpr(elem, func, ivars, iret, ilist, env)
         }
         Expr::Ident(n) => ilist.get(func).is_some_and(|s| s.contains(n)),
         Expr::Call { callee, .. } => {
-            matches!(&**callee, Expr::Ident(n) if fns.contains(n) && iret.contains(n))
+            matches!(&**callee, Expr::Ident(n) if env.fns.contains(n) && iret.contains(n))
         }
         // A bare integer range `lo..hi` builds an int list.
         Expr::Range { .. } => true,
@@ -1121,8 +1363,8 @@ fn all_fret(
     func: &str,
     vars: &HashMap<String, HashSet<String>>,
     ret: &HashSet<String>,
-    fns: &HashSet<String>,
     flist: &HashMap<String, HashSet<String>>,
+    env: &TypeEnv,
 ) -> bool {
     let mut any = false;
     let mut ok = true;
@@ -1130,7 +1372,7 @@ fn all_fret(
         any = true;
         match e {
             Some(val) => {
-                if !is_fexpr(val, func, vars, ret, fns, flist) {
+                if !is_fexpr(val, func, vars, ret, flist, env) {
                     ok = false;
                 }
             }
@@ -1155,7 +1397,9 @@ fn walk_returns(body: &[Stmt], f: &mut dyn FnMut(&Option<Expr>)) {
                     walk_returns(b, f);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => walk_returns(body, f),
+            Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Unsafe(body) => {
+                walk_returns(body, f)
+            }
             Stmt::Try {
                 body, catch_body, ..
             } => {
@@ -1190,7 +1434,7 @@ fn seed_vars(body: &[Stmt], out: &mut HashSet<String>) {
                     seed_vars(b, out);
                 }
             }
-            Stmt::While { body, .. } => seed_vars(body, out),
+            Stmt::While { body, .. } | Stmt::Unsafe(body) => seed_vars(body, out),
             Stmt::For { var, body, .. } => {
                 out.insert(var.clone());
                 seed_vars(body, out);
@@ -1228,7 +1472,7 @@ fn assignments<'a>(body: &'a [Stmt], out: &mut Vec<(String, ValSrc<'a>)>) {
                     assignments(b, out);
                 }
             }
-            Stmt::While { body, .. } => assignments(body, out),
+            Stmt::While { body, .. } | Stmt::Unsafe(body) => assignments(body, out),
             Stmt::For { var, iter, body } => {
                 let int_elems = matches!(iter, Expr::Range { .. })
                     || matches!(iter, Expr::Call { callee, .. }
@@ -1289,7 +1533,7 @@ fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
                 ve(lhs, fn_names, out);
                 ve(rhs, fn_names, out);
             }
-            Expr::Unary { expr, .. } => ve(expr, fn_names, out),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => ve(expr, fn_names, out),
             Expr::IfElse { cond, then, els } => {
                 ve(cond, fn_names, out);
                 ve(then, fn_names, out);
@@ -1364,6 +1608,10 @@ fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
                 ve(target, fn_names, out);
                 ve(value, fn_names, out);
             }
+            Stmt::DerefAssign { ptr, value } => {
+                ve(ptr, fn_names, out);
+                ve(value, fn_names, out);
+            }
             Stmt::If {
                 cond,
                 then,
@@ -1405,6 +1653,11 @@ fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
                     vs(s, fn_names, out);
                 }
                 for s in catch_body {
+                    vs(s, fn_names, out);
+                }
+            }
+            Stmt::Unsafe(body) => {
+                for s in body {
                     vs(s, fn_names, out);
                 }
             }
@@ -1446,7 +1699,7 @@ fn fn_refs(body: &[Stmt], fn_names: &HashSet<String>, out: &mut HashSet<String>)
                 ve(lhs, fn_names, out);
                 ve(rhs, fn_names, out);
             }
-            Expr::Unary { expr, .. } => ve(expr, fn_names, out),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => ve(expr, fn_names, out),
             Expr::IfElse { cond, then, els } => {
                 ve(cond, fn_names, out);
                 ve(then, fn_names, out);
@@ -1521,6 +1774,10 @@ fn fn_refs(body: &[Stmt], fn_names: &HashSet<String>, out: &mut HashSet<String>)
                 ve(target, fn_names, out);
                 ve(value, fn_names, out);
             }
+            Stmt::DerefAssign { ptr, value } => {
+                ve(ptr, fn_names, out);
+                ve(value, fn_names, out);
+            }
             Stmt::If {
                 cond,
                 then,
@@ -1565,6 +1822,11 @@ fn fn_refs(body: &[Stmt], fn_names: &HashSet<String>, out: &mut HashSet<String>)
                     vs(s, fn_names, out);
                 }
             }
+            Stmt::Unsafe(body) => {
+                for s in body {
+                    vs(s, fn_names, out);
+                }
+            }
             Stmt::Raise(e) => ve(e, fn_names, out),
             _ => {}
         }
@@ -1594,7 +1856,7 @@ fn collect_calls<'a>(body: &'a [Stmt], caller: &str, out: &mut Vec<CallSite<'a>>
                 ve(lhs, caller, out);
                 ve(rhs, caller, out);
             }
-            Expr::Unary { expr, .. } => ve(expr, caller, out),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => ve(expr, caller, out),
             Expr::IfElse { cond, then, els } => {
                 ve(cond, caller, out);
                 ve(then, caller, out);
@@ -1666,6 +1928,10 @@ fn collect_calls<'a>(body: &'a [Stmt], caller: &str, out: &mut Vec<CallSite<'a>>
                 ve(value, caller, out)
             }
             Stmt::Assign { value, .. } => ve(value, caller, out),
+            Stmt::DerefAssign { ptr, value } => {
+                ve(ptr, caller, out);
+                ve(value, caller, out);
+            }
             Stmt::If {
                 cond,
                 then,
@@ -1710,6 +1976,11 @@ fn collect_calls<'a>(body: &'a [Stmt], caller: &str, out: &mut Vec<CallSite<'a>>
                     vs(s, caller, out);
                 }
             }
+            Stmt::Unsafe(body) => {
+                for s in body {
+                    vs(s, caller, out);
+                }
+            }
             Stmt::Raise(e) => ve(e, caller, out),
             _ => {}
         }
@@ -1751,6 +2022,30 @@ mod tests {
     }
 
     #[test]
+    fn numeric_domains_are_disjoint() {
+        let i = info("fn main():\n    let x = 1\n    print(x)\n");
+        assert!(i.is_ivar("main", "x"));
+        assert!(
+            !i.is_fvar("main", "x"),
+            "an inferred-int local must not also be a raw float"
+        );
+    }
+
+    #[test]
+    fn declared_float_is_not_raw_int() {
+        let i = info(
+            "fn scale(x: f64) -> f64:\n    return x * 2.0\nfn main():\n    print(scale(2.0))\n",
+        );
+        assert!(i.is_fvar("scale", "x"), "declared f64 param should be float");
+        assert!(
+            !i.is_ivar("scale", "x"),
+            "declared f64 param must never be a raw int"
+        );
+        assert!(i.float_ret.contains("scale"));
+        assert!(!i.int_ret.contains("scale"));
+    }
+
+    #[test]
     fn reasn_notint() {
         let src = "fn main():\n    let v = 10\n    v = 2.5\n    print(v)\n";
         let i = info(src);
@@ -1786,7 +2081,11 @@ mod tests {
 
     #[test]
     fn esc_notint() {
-        let src = "fn inc(x):\n    return x + 1\nfn apply(f, v):\n    return f(v)\nfn main():\n    print(apply(inc, 5))\n";
+        // Keep `inc` escaping as a value through a container: with a direct
+        // `apply(inc, 5)`, the (now working) inliner would remove the escape
+        // and proving `x: int` would be correct. The analysis property under
+        // test still needs a genuine function-value escape.
+        let src = "fn inc(x):\n    return x + 1\nfn apply(f, v):\n    return f(v)\nfn main():\n    let fs = [inc]\n    print(apply(fs[0], 5))\n";
         let i = info_lifted(src);
         assert!(
             !i.is_ivar("inc", "x"),

@@ -14,7 +14,7 @@ to a name you never `let` is an error, not a silently created global.
 
 ## Compound assignment
 
-The usual shorthands are all here, and they mean what they look like:
+The arithmetic and bitwise compound shorthands are all available:
 
 ```lumen
 let total = 0
@@ -22,9 +22,24 @@ total += 5        # total = total + 5
 total -= 2        # total = total - 2
 total *= 3        # total = total * 3
 total /= 2        # total = total / 2
+total %= 3        # total = total % 3
+total |= 0x10     # total = total | 0x10
+total &= 0xFF     # total = total & 0xFF
+total ^= 0x01     # total = total ^ 0x01
+total <<= 2       # total = total << 2
+total >>= 1       # total = total >> 1
 ```
 
-`x OP= e` is just sugar for `x = x OP e`.
+`x OP= e` is sugar for `x = x OP e`.
+
+## Compile-time constants (`const`)
+
+Top-level `const` bindings are evaluated at compile time and can be used in expressions and fixed-size array types (`[T; N]`):
+
+```lumen
+const PAGE_SIZE: i64 = 0x1000
+const MASK: i64 = PAGE_SIZE - 1
+```
 
 ## Destructuring
 
@@ -36,7 +51,7 @@ fn minmax(xs):
     return [xs[0], xs[-1]]
 
 let lo, hi = minmax([3, 9])   # lo = 3, hi = 9
-mut a, b = [1, 2]             # mut makes both reassignable
+let a, b = [1, 2]             # a = 1, b = 2
 ```
 
 `for` destructures each item the same way, which makes pair iteration clean:

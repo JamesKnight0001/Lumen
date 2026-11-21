@@ -3,7 +3,7 @@
 //! `mymod.foo(x)` are rewritten to bare `foo(x)`. Note the limitation: all
 //! imported items land in one shared global namespace, so names from different
 //! modules can collide. Built-in modules (math, os, ...) are left alone here.
-use crate::ast::{Expr, FStrPart, Item, Program, Stmt};
+use crate::ast::{Expr, FStrPart, ImportDef, Item, Program, Stmt};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -135,6 +135,61 @@ pub fn collect(
         if imp.level == 0 && is_builtin(module) {
             continue;
         }
+
+        // `from . import helper` names sibling modules, not members of a
+        // package initializer. Resolve each name as `.name` (LB-14). This is
+        // deliberately implemented by synthesizing one normal import per name
+        // so path checks, aliases, dedup, and nested imports stay identical.
+        if imp.level > 0 && module.is_empty() {
+            for name in &imp.names {
+                let synthetic = vec![Item::Import(ImportDef {
+                    module: name.clone(),
+                    alias: Some(name.clone()),
+                    names: Vec::new(),
+                    level: imp.level,
+                })];
+                collect(
+                    &synthetic,
+                    base_dir,
+                    root,
+                    visited,
+                    out,
+                    aliases,
+                    is_builtin,
+                )?;
+            }
+            continue;
+        }
+
+        // `from pkg import sub` where there is no `pkg.lm` is package-shaped:
+        // load `pkg/sub.lm` and bind it as `sub` (LB-22). If `pkg.lm` exists it
+        // keeps the older "load the module, names stay flat" behavior; that
+        // rule is documented in docs/imports.md.
+        if !module.is_empty() && !imp.names.is_empty() {
+            let (parent_path, _) = mod_path(base_dir, root, module, imp.level)?;
+            if !parent_path.exists() {
+                for name in &imp.names {
+                    let submodule = format!("{module}.{name}");
+                    let synthetic = vec![Item::Import(ImportDef {
+                        module: submodule,
+                        alias: Some(name.clone()),
+                        names: Vec::new(),
+                        level: imp.level,
+                    })];
+                    collect(
+                        &synthetic,
+                        base_dir,
+                        root,
+                        visited,
+                        out,
+                        aliases,
+                        is_builtin,
+                    )?;
+                }
+                continue;
+            }
+        }
+
         let (path, access) = mod_path(base_dir, root, module, imp.level)?;
 
         let access_name = imp.alias.clone().unwrap_or(access);
@@ -189,7 +244,9 @@ pub fn collect(
         let start = out.len();
         for it in &sub {
             match it {
-                Item::Fn(_) | Item::Struct(_) | Item::ExternBlock(_) => out.push(it.clone()),
+                Item::Fn(_) | Item::Struct(_) | Item::Const { .. } | Item::ExternBlock(_) => {
+                    out.push(it.clone())
+                }
                 Item::Import(_) | Item::Stmt(_) => {}
             }
         }
@@ -211,6 +268,7 @@ pub fn rewrite_program(
                     rewrite_block(aliases, is_builtin, &mut m.body);
                 }
             }
+            Item::Const { value, .. } => rewrite_expr(aliases, is_builtin, value),
             Item::Stmt(s) => rewrite_stmt(aliases, is_builtin, s),
             Item::Import(_) | Item::ExternBlock(_) => {}
         }
@@ -236,6 +294,10 @@ fn rewrite_stmt(
         Stmt::Let { value, .. } => rewrite_expr(aliases, is_builtin, value),
         Stmt::Assign { target, value } => {
             rewrite_expr(aliases, is_builtin, target);
+            rewrite_expr(aliases, is_builtin, value);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            rewrite_expr(aliases, is_builtin, ptr);
             rewrite_expr(aliases, is_builtin, value);
         }
         Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => rewrite_expr(aliases, is_builtin, e),
@@ -270,6 +332,7 @@ fn rewrite_stmt(
             rewrite_block(aliases, is_builtin, body);
             rewrite_block(aliases, is_builtin, catch_body);
         }
+        Stmt::Unsafe(body) => rewrite_block(aliases, is_builtin, body),
         Stmt::Raise(e) => rewrite_expr(aliases, is_builtin, e),
     }
 }
@@ -342,7 +405,7 @@ fn rewrite_expr(
     }
 
     match e {
-        Expr::Unary { expr, .. } => rewrite_expr(aliases, is_builtin, expr),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => rewrite_expr(aliases, is_builtin, expr),
         Expr::Binary { lhs, rhs, .. } => {
             rewrite_expr(aliases, is_builtin, lhs);
             rewrite_expr(aliases, is_builtin, rhs);
@@ -423,6 +486,43 @@ mod tests {
             other => panic!("expected relative traversal to fail: {other:?}"),
         };
         assert!(message.contains("escapes allowed root"));
+    }
+
+    #[test]
+    fn from_package_import_loads_submodule() {
+        let root = temp_root("pkgsub");
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(
+            root.join("pkg").join("sub.lm"),
+            "fn value():\n    return 9\n",
+        )
+        .unwrap();
+
+        let result = crate::compile(
+            "from pkg import sub\nfn main():\n    print(sub.value())\n",
+            &root,
+            false,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_ok(), "`from pkg import sub` failed: {result:?}");
+    }
+
+    #[test]
+    fn from_dot_import_loads_sibling_module() {
+        let root = temp_root("fromdot");
+        std::fs::write(
+            root.join("helper.lm"),
+            "fn value():\n    return 7\n",
+        )
+        .unwrap();
+
+        let result = crate::compile(
+            "from . import helper\nfn main():\n    print(helper.value())\n",
+            &root,
+            false,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_ok(), "`from . import helper` failed: {result:?}");
     }
 
     #[test]

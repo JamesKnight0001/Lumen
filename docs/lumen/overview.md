@@ -1,70 +1,41 @@
 # What Lumen is
 
-Lumen is a small, fast language. If you've written Python, you can read it on
-sight: significant indentation, `fn` instead of `def`, no semicolons, no curly
-braces. Underneath, it's a systems language. `lumen build` turns your program
-into a native `.exe` of machine code, not bytecode for a virtual machine to run
-later.
+Lumen is a small, fast language that bridges Python-clean high-level ergonomics and C/Rust-class low-level systems power. If you've written Python, you can read it on sight: significant indentation, `fn` instead of `def`, no mandatory semicolons, no curly braces. Underneath, `lumen build` turns your program into standalone native x86-64 machine code - or a C-ABI `.dll`/`.a` library, a bare-metal x86 Multiboot kernel (`.elf`), or a native Windows kernel driver (`.sys`).
 
-The design follows one idea: a tiny core that does a few things well and fast,
-not a big language that does everything. Python's feel, Lua's size, a compiler's
-output.
-
-## The thirty-second tour
+## The Thirty-Second Tour
 
 ```lumen
+const MASK: i64 = 0xFF
+
 fn main():
     let total = 0
     for i in 1..101:
-        total += i
+        total += (i & MASK)
     print(f"1 + 2 + ... + 100 = {total}")
 ```
 
-```
+```sh
 $ lumen run sum.lm
 1 + 2 + ... + 100 = 5050
 ```
 
-That's the shape of it: `let` names things, indentation marks blocks, `for i in
-1..101` is a half-open range, f-strings interpolate, and `main()` runs on its own
-(you define it; you never call it).
+## What's in the Box
 
-## What's in the box
+- **High-level values**: integers (`0x`/`0b`/`0o`/decimal), floats, booleans, strings, f-strings, lists, comprehensions, maps, structs, `enum` types, closures, and `nil`.
+- **Clean control flow**: `if` / `elif` / `else`, `while`, `for`, `break`, `continue`, `match` / `case` pattern matching, ternary `x if cond else y`, and `try` / `catch` / `raise`.
+- **Systems & raw memory**: `const` compile-time constants, bitwise & shift operators (`& | ^ ~ << >>`), `unsafe:` blocks, `repr(C)` and `repr(C, packed)` structs, `volatile` MMIO fields, `[T; N]` inline fixed arrays, typed raw pointers `*T` / `**T`, layout intrinsics (`sizeof`, `alignof`, `offsetof`), and the 42-function `mem` module.
+- **Native FFI & C ABI v2**: call C functions in any DLL via `extern "C"` / `extern "system"` (supported in **both** the LLVM and asm backends), invoke COM/DirectX vtables (`cffi.vcall`), register OS callbacks (`cffi.callback`), or export Lumen functions as a Windows `.dll` or `.a` static library.
+- **Freestanding Kernels & Drivers**: compile no-CRT, no-GC bare-metal x86 kernels (`--kind freestanding --target i686-unknown-none`) with `io.*` port I/O and `cpu.*` instructions, or native 64-bit Windows `.sys` kernel drivers (`--kind freestanding --target x86_64-pc-windows-msvc`).
 
-- **The values you expect**: integers, floats, booleans, strings, lists, maps,
-  structs, `enum` types, and `nil`. Dynamically typed: you don't annotate your
-  own variables (though FFI declarations name C types).
-- **The control flow you expect**: `if` / `elif` / `else`, `while`, `for`,
-  `break`, `continue`, `match` / `case` pattern matching, a ternary
-  `x if cond else y`, and list comprehensions.
-- **Destructuring**: unpack lists and pairs in one step, e.g. `let a, b = pair`
-  or `for k, v in m.items()`.
-- **Functions as real values**: pass them around, store them in lists and maps,
-  return them. Closures capture their surroundings (by value, or by reference
-  when mutated), so stateful counters just work.
-- **Errors** with `try` / `catch` / `raise`.
-- **A practical standard library**: `math`, `os` (files + environment), `rand`,
-  `time`, `json`, and `cffi` (for calling into C/DLLs).
-- **A real FFI**: call C functions in any DLL, pass structs, invoke COM methods
-  (how Lumen reaches DirectX), and hand the OS a Lumen function as a callback.
+## The Byte-Identical Contract
 
-## What makes it unusual
+Lumen has **three execution paths required to agree to the byte**:
 
-Lumen has **two execution engines contractually required to agree**:
+1. `lumen run`: tree-walking reference interpreter
+2. `lumen build`: LLVM IR backend (`clang` + `ld.lld` / `lld-link`, default)
+3. `lumen build --backend asm`: hand-written x86-64 assembly backend (`gcc`)
 
-- `lumen run` walks your program with a tree-walking interpreter.
-- `lumen build` compiles it to native x86-64 and links a real executable.
-
-Both must produce *byte-for-byte identical* output for every program. That's not
-a nice-to-have; it's the project's correctness rule, checked by the test suite on
-every change. The interpreter is the easy-to-trust reference; the compiler is the
-fast path; switching never changes what your program does. The
-[two-backends](two-backends.md) page has the full story.
-
-## Where to go next
-
-- New here? Keep reading: [running a program](running.md), then
-  [the two backends](two-backends.md).
-- Want the syntax? Jump to [`../syntax/`](../syntax/).
-- Curious how it's fast, or how memory works? See
-  [performance](performance.md) and [memory](memory.md).
+Every change is gated by:
+- `cargo test` (171 unit + 32 integration tests)
+- `cargo clippy --all-targets -- -D warnings` (zero-warning policy)
+- `python tests/run_tests.py` (72-test 3-way differential conformance suite)

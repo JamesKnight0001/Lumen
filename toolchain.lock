@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "release": "0.79.0",
+  "target": "x86_64-pc-windows-gnu",
+  "policy": "exact versions for reproducible release artifacts; a different toolchain may still build, but is not covered by the reproducibility claim",
+  "tools": {
+    "lumen": "0.79.0",
+    "rustc": "1.96.0",
+    "gcc": "16.1.0",
+    "clang": "22.1.7",
+    "lld": "22.1.7",
+    "qemu": "11.0.1",
+    "python": "3.11.0"
+  }
+}

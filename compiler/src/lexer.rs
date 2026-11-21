@@ -32,8 +32,11 @@ pub enum Tok {
     Import,
     From,
     As,
+    Const,
     Export,
     Extern,
+    Repr,
+    Unsafe,
     TypeKw,
     Dynamic,
     Weak,
@@ -82,6 +85,19 @@ pub enum Tok {
     LBrace,
     RBrace,
     DotDot,
+    Semi,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
+    PercentEq,
 
     Newline,
     Indent,
@@ -136,8 +152,11 @@ fn keyword(s: &str) -> Option<Tok> {
         "import" => Tok::Import,
         "from" => Tok::From,
         "as" => Tok::As,
+        "const" => Tok::Const,
         "export" => Tok::Export,
         "extern" => Tok::Extern,
+        "repr" => Tok::Repr,
+        "unsafe" => Tok::Unsafe,
         "dynamic" => Tok::Dynamic,
         "weak" => Tok::Weak,
         "and" => Tok::And,
@@ -161,9 +180,17 @@ fn keyword(s: &str) -> Option<Tok> {
 
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a str) -> Self {
+        let bytes = src.as_bytes();
+        // A UTF-8 BOM is a file-format marker, not source text. Windows editors
+        // add it routinely; accepting it costs nothing and avoids a lex error.
+        let pos = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            3
+        } else {
+            0
+        };
         Lexer {
-            src: src.as_bytes(),
-            pos: 0,
+            src: bytes,
+            pos,
             line: 1,
             col: 1,
             indents: vec![0],
@@ -350,7 +377,39 @@ impl<'a> Lexer<'a> {
                     Tok::Slash
                 }
             }
-            b'%' => Tok::Percent,
+            b'%' => {
+                if self.peek() == b'=' {
+                    self.bump();
+                    Tok::PercentEq
+                } else {
+                    Tok::Percent
+                }
+            }
+            b'&' => {
+                if self.peek() == b'=' {
+                    self.bump();
+                    Tok::AmpEq
+                } else {
+                    Tok::Amp
+                }
+            }
+            b'|' => {
+                if self.peek() == b'=' {
+                    self.bump();
+                    Tok::PipeEq
+                } else {
+                    Tok::Pipe
+                }
+            }
+            b'^' => {
+                if self.peek() == b'=' {
+                    self.bump();
+                    Tok::CaretEq
+                } else {
+                    Tok::Caret
+                }
+            }
+            b'~' => Tok::Tilde,
             b'(' => {
                 self.paren_depth += 1;
                 Tok::LParen
@@ -408,6 +467,14 @@ impl<'a> Lexer<'a> {
                 if self.peek() == b'=' {
                     self.bump();
                     Tok::LtEq
+                } else if self.peek() == b'<' {
+                    self.bump();
+                    if self.peek() == b'=' {
+                        self.bump();
+                        Tok::ShlEq
+                    } else {
+                        Tok::Shl
+                    }
                 } else {
                     Tok::Lt
                 }
@@ -416,11 +483,19 @@ impl<'a> Lexer<'a> {
                 if self.peek() == b'=' {
                     self.bump();
                     Tok::GtEq
+                } else if self.peek() == b'>' {
+                    self.bump();
+                    if self.peek() == b'=' {
+                        self.bump();
+                        Tok::ShrEq
+                    } else {
+                        Tok::Shr
+                    }
                 } else {
                     Tok::Gt
                 }
             }
-            b';' => Tok::Newline,
+            b';' => Tok::Semi,
             _ => {
                 return Err(format!(
                     "line {}: unexpected character {:?}",
@@ -536,6 +611,30 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_number(&mut self) -> Result<Token, String> {
+        if self.peek() == b'0' && matches!(self.peek2(), b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+            let (radix, label) = match self.peek2() {
+                b'x' | b'X' => (16, "hex"),
+                b'b' | b'B' => (2, "binary"),
+                _ => (8, "octal"),
+            };
+            self.bump();
+            self.bump();
+            let dstart = self.pos;
+            while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
+                self.bump();
+            }
+            let digits: String = std::str::from_utf8(&self.src[dstart..self.pos])
+                .unwrap()
+                .chars()
+                .filter(|&c| c != '_')
+                .collect();
+            if digits.is_empty() {
+                return Err(format!("line {}: empty {} literal", self.line, label));
+            }
+            return u64::from_str_radix(&digits, radix)
+                .map(|u| self.mk(Tok::Int(u as i64)))
+                .map_err(|e| format!("line {}: bad {} literal: {}", self.line, label, e));
+        }
         let start = self.pos;
         while self.peek().is_ascii_digit() || self.peek() == b'_' {
             self.bump();
@@ -604,13 +703,119 @@ impl<'a> Lexer<'a> {
                         bytes.push(other);
                     }
                 }
-            } else {
-                bytes.push(self.bump());
+                continue;
             }
+            if fstring {
+                // `{{` / `}}` are literal braces; keep both bytes so the
+                // f-string parser can recognize the escape. A single `{`
+                // opens an interpolation whose contents are scanned as
+                // expression source, not as literal string text.
+                if (c == b'{' || c == b'}') && self.peek2() == c {
+                    bytes.push(c);
+                    bytes.push(c);
+                    self.bump();
+                    self.bump();
+                    continue;
+                }
+                if c == b'{' {
+                    bytes.push(b'{');
+                    self.bump();
+                    self.scan_fstring_expr(&mut bytes)?;
+                    continue;
+                }
+            }
+            bytes.push(c);
+            self.bump();
         }
         let s = String::from_utf8(bytes)
             .map_err(|_| format!("line {}: invalid UTF-8 in string literal", self.line))?;
         Ok(self.mk(if fstring { Tok::FStr(s) } else { Tok::Str(s) }))
+    }
+
+    /// Scan one `{ ... }` interpolation after the opening `{` was consumed.
+    /// Bytes are copied verbatim so the parser can re-lex the expression.
+    /// Track nested braces and skip nested string literals (including nested
+    /// f-strings), so a `}` or `"` inside a string literal cannot terminate
+    /// the interpolation early (LB-13).
+    fn scan_fstring_expr(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
+        let mut depth = 1usize;
+        while depth > 0 {
+            let c = self.peek();
+            if c == 0 {
+                return Err(format!("line {}: unterminated f-string interpolation", self.line));
+            }
+            if c == b'\\' {
+                self.bump();
+                let n = self.bump();
+                // A backslash before a quote escapes that quote for the outer
+                // f-string. The interpolation is re-lexed as ordinary Lumen
+                // source, so drop only that escape and let the quote delimit a
+                // normal nested string (`f"{m[\"k\"]}"` -> `m["k"]`). Other
+                // escapes are copied through for the nested expression lexer.
+                if n == b'"' || n == b'\'' {
+                    out.push(n);
+                } else {
+                    out.push(c);
+                    out.push(n);
+                }
+                continue;
+            }
+            if c == b'"' || c == b'\'' {
+                self.scan_nested_string(out, c, false)?;
+                continue;
+            }
+            if (c == b'f' || c == b'F') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+                out.push(c);
+                self.bump();
+                let q = self.peek();
+                self.scan_nested_string(out, q, true)?;
+                continue;
+            }
+            if c == b'{' {
+                depth += 1;
+            } else if c == b'}' {
+                depth -= 1;
+            }
+            out.push(c);
+            self.bump();
+        }
+        Ok(())
+    }
+
+    /// Copy a quoted string literal into an f-string expression verbatim.
+    /// `fstring` enables nested `{...}` interpolation handling.
+    fn scan_nested_string(
+        &mut self,
+        out: &mut Vec<u8>,
+        quote: u8,
+        fstring: bool,
+    ) -> Result<(), String> {
+        out.push(self.bump()); // opening quote
+        loop {
+            let c = self.peek();
+            if c == 0 {
+                return Err(format!("line {}: unterminated string in f-string", self.line));
+            }
+            if c == quote {
+                out.push(c);
+                self.bump();
+                return Ok(());
+            }
+            if c == b'\\' {
+                out.push(c);
+                self.bump();
+                out.push(self.bump());
+                continue;
+            }
+            if fstring && c == b'{' && self.peek2() != b'{' {
+                out.push(c);
+                self.bump();
+                self.scan_fstring_expr(out)?;
+                continue;
+            }
+            out.push(c);
+            self.bump();
+        }
     }
 }
 
@@ -666,5 +871,45 @@ mod tests {
     fn unterminated_block_comment_is_error() {
         assert!(Lexer::new("#[ never closes").tokenize().is_err());
         assert!(Lexer::new("let x = 1 #[ never closes").tokenize().is_err());
+    }
+
+    #[test]
+    fn radix_literals_and_errors() {
+        let t = toks("0xFF 0x1a_2B 0b1010_0101 0o755 0X10 0B11 0O70\n");
+        assert!(matches!(t[0], Tok::Int(255)));
+        assert!(matches!(t[1], Tok::Int(0x1a2b)));
+        assert!(matches!(t[2], Tok::Int(0b1010_0101)));
+        assert!(matches!(t[3], Tok::Int(0o755)));
+        assert!(matches!(t[4], Tok::Int(16)));
+        assert!(matches!(t[5], Tok::Int(3)));
+        assert!(matches!(t[6], Tok::Int(0o70)));
+
+        let max_hex = toks("0xFFFF_FFFF_FFFF_FFFF\n");
+        assert!(matches!(max_hex[0], Tok::Int(-1)));
+
+        assert!(Lexer::new("0x\n").tokenize().is_err());
+        assert!(Lexer::new("0x_\n").tokenize().is_err());
+        assert!(Lexer::new("0b102\n").tokenize().is_err());
+        assert!(Lexer::new("0o89\n").tokenize().is_err());
+        assert!(Lexer::new("0x1G\n").tokenize().is_err());
+    }
+
+    #[test]
+    fn bitwise_const_and_semi_tokens() {
+        let t = toks("const MASK = ~0 & 1 | 2 ^ 3 << 4 >> 1; &= |= ^= <<= >>= %=\n");
+        assert!(matches!(t[0], Tok::Const));
+        assert!(t.iter().any(|x| matches!(x, Tok::Tilde)));
+        assert!(t.iter().any(|x| matches!(x, Tok::Amp)));
+        assert!(t.iter().any(|x| matches!(x, Tok::Pipe)));
+        assert!(t.iter().any(|x| matches!(x, Tok::Caret)));
+        assert!(t.iter().any(|x| matches!(x, Tok::Shl)));
+        assert!(t.iter().any(|x| matches!(x, Tok::Shr)));
+        assert!(t.iter().any(|x| matches!(x, Tok::Semi)));
+        assert!(t.iter().any(|x| matches!(x, Tok::AmpEq)));
+        assert!(t.iter().any(|x| matches!(x, Tok::PipeEq)));
+        assert!(t.iter().any(|x| matches!(x, Tok::CaretEq)));
+        assert!(t.iter().any(|x| matches!(x, Tok::ShlEq)));
+        assert!(t.iter().any(|x| matches!(x, Tok::ShrEq)));
+        assert!(t.iter().any(|x| matches!(x, Tok::PercentEq)));
     }
 }

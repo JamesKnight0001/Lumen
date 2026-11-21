@@ -74,14 +74,24 @@ pub fn analyze(prog: &Program) -> ArenaSet {
     out
 }
 
+/// What a candidate was initialized with. A list/map value can only ever
+/// dispatch to collection builtins; a struct value dispatches to user methods,
+/// which may retain `self` no matter what they are called (P3-01).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AllocKind {
+    Collection,
+    Struct,
+}
+
 fn analyze_fn(fname: &str, body: &[Stmt], structs: &HashSet<String>, out: &mut ArenaSet) {
-    let mut candidates: Vec<String> = Vec::new();
-    collect_candidates(body, structs, &mut candidates);
+    let mut candidates: Vec<(String, AllocKind)> = Vec::new();
+    collect_candidates(body, structs, &mut candidates, false);
 
     // A candidate qualifies only if no use escapes and it's bound exactly once.
-    for name in &candidates {
+    for (name, kind) in &candidates {
         let mut esc = Escapes {
             name,
+            kind: *kind,
             escaped: false,
             assigns: 0,
         };
@@ -94,44 +104,57 @@ fn analyze_fn(fname: &str, body: &[Stmt], structs: &HashSet<String>, out: &mut A
 
 /// A list/map literal, comprehension, or struct ctor `Name(...)`: a fresh heap
 /// object we could arena-place.
-fn fresh_alloc(e: &Expr, structs: &HashSet<String>) -> bool {
+fn fresh_alloc(e: &Expr, structs: &HashSet<String>) -> Option<AllocKind> {
     match e {
-        Expr::List(_) | Expr::Map(_) | Expr::ListComp { .. } => true,
+        Expr::List(_) | Expr::Map(_) | Expr::ListComp { .. } => Some(AllocKind::Collection),
         Expr::Call { callee, .. } | Expr::NamedCall { callee, .. } => {
             matches!(&**callee, Expr::Ident(n) if structs.contains(n))
+                .then_some(AllocKind::Struct)
         }
-        _ => false,
+        _ => None,
     }
 }
 
-fn collect_candidates(body: &[Stmt], structs: &HashSet<String>, out: &mut Vec<String>) {
+fn collect_candidates(
+    body: &[Stmt],
+    structs: &HashSet<String>,
+    out: &mut Vec<(String, AllocKind)>,
+    in_loop: bool,
+) {
     for s in body {
         match s {
             Stmt::Let { name, value, .. } => {
-                if fresh_alloc(value, structs) {
-                    out.push(name.clone());
+                // Safety gate (LB-06): the arena frame is reset only on function
+                // return, so a per-iteration allocation would accumulate for the
+                // whole loop. Loop-local candidates stay on the GC heap until
+                // per-iteration frames land.
+                if !in_loop {
+                    if let Some(kind) = fresh_alloc(value, structs) {
+                        out.push((name.clone(), kind));
+                    }
                 }
             }
             Stmt::If {
                 then, elifs, els, ..
             } => {
-                collect_candidates(then, structs, out);
+                collect_candidates(then, structs, out, in_loop);
                 for (_, b) in elifs {
-                    collect_candidates(b, structs, out);
+                    collect_candidates(b, structs, out, in_loop);
                 }
                 if let Some(b) = els {
-                    collect_candidates(b, structs, out);
+                    collect_candidates(b, structs, out, in_loop);
                 }
             }
             Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                collect_candidates(body, structs, out)
+                collect_candidates(body, structs, out, true)
             }
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                collect_candidates(body, structs, out);
-                collect_candidates(catch_body, structs, out);
+                collect_candidates(body, structs, out, in_loop);
+                collect_candidates(catch_body, structs, out, in_loop);
             }
+            Stmt::Unsafe(body) => collect_candidates(body, structs, out, in_loop),
             _ => {}
         }
     }
@@ -139,6 +162,7 @@ fn collect_candidates(body: &[Stmt], structs: &HashSet<String>, out: &mut Vec<St
 
 struct Escapes<'a> {
     name: &'a str,
+    kind: AllocKind,
     escaped: bool,
     assigns: usize,
 }
@@ -183,6 +207,13 @@ impl Escapes<'_> {
                 self.walk_target(target);
                 self.walk_expr(value);
             }
+            Stmt::DerefAssign { ptr, value } => {
+                if self.mentions(ptr) || self.mentions(value) {
+                    self.escaped = true;
+                }
+                self.walk_expr(ptr);
+                self.walk_expr(value);
+            }
             Stmt::ExprStmt(e) => self.walk_expr(e),
             Stmt::Return(Some(e)) => {
                 if self.mentions(e) {
@@ -224,6 +255,7 @@ impl Escapes<'_> {
                 self.walk_block(body);
                 self.walk_block(catch_body);
             }
+            Stmt::Unsafe(body) => self.walk_block(body),
             Stmt::Raise(e) => {
                 if self.mentions(e) {
                     self.escaped = true;
@@ -271,7 +303,7 @@ impl Escapes<'_> {
     fn mentions(&self, e: &Expr) -> bool {
         match e {
             Expr::Ident(n) => n == self.name,
-            Expr::Unary { expr, .. } => self.mentions(expr),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.mentions(expr),
             Expr::Binary { lhs, rhs, .. } => self.mentions(lhs) || self.mentions(rhs),
             Expr::Index { obj, index } => self.mentions(obj) || self.mentions(index),
             Expr::Slice { obj, lo, hi } => {
@@ -308,7 +340,7 @@ impl Escapes<'_> {
             | Expr::Nil
             | Expr::SelfExpr => {}
 
-            Expr::Unary { expr, .. } => self.walk_expr(expr),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.walk_expr(expr),
             Expr::Binary { lhs, rhs, .. } => {
                 self.walk_expr(lhs);
                 self.walk_expr(rhs);
@@ -335,11 +367,13 @@ impl Escapes<'_> {
                 }
                 self.walk_expr(callee);
             }
-            // x.method(args): receiver is safe only for non-retaining methods;
-            // args always escape.
+            // x.method(args): receiver is safe only for non-retaining builtins.
+            // A struct receiver may call a *user* method that retains `self`
+            // under any name, including a builtin name, so every method call on
+            // a struct candidate disqualifies it (P3-01). Args always escape.
             Expr::Method { obj, name, args } => {
                 let recv_x = matches!(&**obj, Expr::Ident(n) if n == self.name);
-                if recv_x && !safe_method(name) {
+                if recv_x && (self.kind == AllocKind::Struct || !safe_method(name)) {
                     self.escaped = true;
                 }
                 if !recv_x {
@@ -428,6 +462,7 @@ impl Escapes<'_> {
                     self.escaped = true;
                 }
             }
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {}
         }
     }
 }
@@ -445,5 +480,18 @@ mod tests {
                 .expect("lex");
         let prog = parser::Parser::new(toks).parse_program().expect("parse");
         assert!(!analyze(&prog).contains(&("f".into(), "xs".into())));
+    }
+
+    #[test]
+    fn user_method_on_struct_receiver_disables_arena_allocation() {
+        // P3-01: `len` is a whitelisted builtin name, but `Holder.len` is a user
+        // method that can retain `self`; the struct candidate must stay on the
+        // GC heap. A list candidate with the same call is still eligible.
+        let src = "struct H:\n    v: int\nimpl H:\n    fn len(self):\n        return self.v\nfn f():\n    let h = H(1)\n    h.len()\n    let xs = [1]\n    xs.len()\n    return nil\n";
+        let toks = lexer::Lexer::new(src).tokenize().expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        let set = analyze(&prog);
+        assert!(!set.contains(&("f".into(), "h".into())));
+        assert!(set.contains(&("f".into(), "xs".into())));
     }
 }

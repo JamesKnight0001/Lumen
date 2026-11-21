@@ -38,6 +38,48 @@ think about either one:
 Either way: once a heap object is unreachable, it's gone, and you didn't lift a
 finger.
 
+Each engine holds one invariant that makes "unreachable means free" safe:
+
+- **Interp:** an `Rc` count of zero is exact - every alias is counted, so dropping
+  to zero really does mean unreachable.
+- **Native:** every heap object enters the collector's registry at creation and is
+  only freed after a mark phase proves it unreachable from the live native stack,
+  arena referents, and callback roots. Values live either on the native stack (or
+  spilled), never *only* in a caller-saved register across a collection.
+
+### Stress mode
+
+The invariants are mechanical, so they're tested rather than trusted:
+
+```
+LUMEN_GC_STRESS=1 ./myapp.exe
+```
+
+makes **every** GC safepoint a whole-heap major collection instead of the
+amortized every-50k-allocations schedule. Ungodly slow for normal programs, but
+it converts a conservative-scan miss (a live value the collector cannot see)
+into an immediate, reproducible crash instead of a 1-in-a-million garbage read.
+The env changes binary timing only, never program output - the test suite's
+goldens are unaffected either way.
+
+### Deep values
+
+Marking uses an explicit gray worklist rather than C recursion, so the maximum
+nesting depth is bounded by the heap, not by the native stack. Rendering matches
+the interpreter: containers nested more than 64 levels print `...` beyond that
+point. `json.stringify` reports a clean `json: value nesting too deep` error past
+512 levels instead of overflowing the stack.
+
+### Arena eligibility is receiver-kind aware
+
+Arena placement is only sound when a value provably cannot outlive its function.
+Method calls are checked against the candidate's *kind*, not just the method
+name: a struct constructed locally is disqualified by any method call because a
+user-defined method (whatever it is called, including `len` or `get`) can retain
+`self`. List/map candidates keep the builtin-method fast path. Escape analysis
+disqualifies anything it does not fully understand; a false negative costs a heap
+allocation, a false positive would be a use-after-free.
+
 ## Seeing what the GC did
 
 Curious how much your program churned through? Run a compiled binary with
@@ -46,6 +88,17 @@ Curious how much your program churned through? Run a compiled binary with
 ```
 LUMEN_GC=1 ./myapp.exe
 ```
+
+For collection timing, `LUMEN_GC_STATS=1` adds a pause summary and histogram:
+
+```
+LUMEN_GC_STATS=1 ./myapp.exe
+[lumen gc] collections: 7079 (major 884, minor 6195), total 73.56 ms, max 0.38 ms
+[lumen gc] pauses (ms): <0.05=7078 0.05-0.1=0 ... 0.25-0.5=1 ...
+```
+
+The timer is only read when the switch is set; output and behavior are
+unchanged otherwise.
 
 ## `drop`, a compatibility no-op
 

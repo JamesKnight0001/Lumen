@@ -3,9 +3,19 @@
 //! both backends need the exact same 48-bit integer wrapping.
 #![allow(dead_code)]
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArrayLen {
+    Lit(usize),
+    Const(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Named(String),
+    /// Typed pointer used at the C boundary (`*Vec2`). Also supports `*i32`,
+    /// `*u8`, `*f32`, `*bool`, `*[T; N]`, etc.; raw address inside Lumen.
+    Ptr(Box<Type>),
+    Array(Box<Type>, ArrayLen),
     Dynamic,
     Nil,
     Unknown,
@@ -23,12 +33,20 @@ pub struct Param {
 pub struct Field {
     pub name: String,
     pub ty: Type,
+    /// `volatile name: T` in a `repr(C)` struct: every read/write from Lumen
+    /// is a volatile access (MMIO). Layout is unchanged.
+    pub is_volatile: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum Item {
     Fn(FnDef),
     Struct(StructDef),
+    Const {
+        name: String,
+        ty: Type,
+        value: Expr,
+    },
     ExternBlock(ExternBlock),
     Import(ImportDef),
     Stmt(Stmt),
@@ -42,6 +60,11 @@ pub struct FnDef {
     pub body: Vec<Stmt>,
     pub exported: bool,
     pub is_method: bool,
+    /// `unsafe fn`: required for exports that take/return raw pointers.
+    pub is_unsafe: bool,
+    /// `export fallible fn`: the C signature becomes a status code plus an
+    /// out-parameter for the Lumen return value.
+    pub fallible: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +72,10 @@ pub struct StructDef {
     pub name: String,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDef>,
+    /// `repr(C)` struct: C memory layout, reachable through `*T`, never boxed.
+    pub repr_c: bool,
+    /// `repr(C, packed)` struct: alignment 1, zero padding.
+    pub packed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +114,10 @@ pub enum Stmt {
         target: Expr,
         value: Expr,
     },
+    DerefAssign {
+        ptr: Expr,
+        value: Expr,
+    },
     ExprStmt(Expr),
     Return(Option<Expr>),
     If {
@@ -113,6 +144,7 @@ pub enum Stmt {
         catch_body: Vec<Stmt>,
     },
 
+    Unsafe(Vec<Stmt>),
     Raise(Expr),
 
     SrcLine(u32),
@@ -131,6 +163,13 @@ pub enum Expr {
     Unary {
         op: UnOp,
         expr: Box<Expr>,
+    },
+    Deref(Box<Expr>),
+    SizeOf(Type),
+    AlignOf(Type),
+    OffsetOf {
+        ty: String,
+        field: String,
     },
     Binary {
         op: BinOp,
@@ -205,6 +244,7 @@ pub enum FStrPart {
 pub enum UnOp {
     Neg,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -215,6 +255,11 @@ pub enum BinOp {
     Pow,
     Div,
     Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Eq,
     Ne,
     Lt,
@@ -235,6 +280,7 @@ pub enum DeclKind {
     Fn,
     Method,
     Struct,
+    Const,
     Field,
     Param,
     Import,

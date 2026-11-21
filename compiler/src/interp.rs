@@ -9,6 +9,23 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
+// Value-position `range()` materializes a list. Keep the same safety cap as
+// the native runtime (LB-26); `for` over a range is lazy and is not capped.
+const MAX_RANGE_LEN: i64 = 16_777_216;
+
+fn check_range_size(lo: i64, hi: i64) -> Result<(), String> {
+    if hi <= lo {
+        return Ok(());
+    }
+    let len = hi.checked_sub(lo).unwrap_or(i64::MAX);
+    if len > MAX_RANGE_LEN {
+        return Err(format!(
+            "range too large ({len} elements; limit {MAX_RANGE_LEN}); use `for i in 0..n` for lazy iteration"
+        ));
+    }
+    Ok(())
+}
+
 // A hashable projection of a scalar key. Mirrors the native runtime's val_hash
 // (lumen_rt.c): a whole-valued finite float folds to its int form, so 1 and 1.0
 // are the SAME key - matching `==` (which coerces int/float) and the native
@@ -194,7 +211,7 @@ impl Value {
     fn repr(&self) -> String {
         // Cap recursion at this depth for any nested collection rendering.
         // A self-referential list/map/struct (e.g. xs.push(xs)) would otherwise
-        // recurse until the stack overflows. Beyond the depth, render `...` —
+        // recurse until the stack overflows. Beyond the depth, render `...` -
         // matching Python's behavior on recursive container output.
         self.repr_depth(0)
     }
@@ -254,6 +271,8 @@ pub struct Interp {
     globals: HashMap<String, Value>,
 
     current_line: u32,
+    cabi: crate::cabi::CLayout,
+    cur_types: HashMap<String, crate::ast::Type>,
 
     // Names the function we are currently inside (and its arity) so a `return f(...)`
     // to that same function can be recognized as a self tail-call. None outside any
@@ -263,6 +282,14 @@ pub struct Interp {
     // Active invoke/invoke_cap frames. Bounds non-tail recursion so runaway
     // recursion is a catchable error, not a process abort (ROB-2).
     call_depth: usize,
+
+    // Function names of the active frames, oldest first. Used only to render a
+    // runtime-error stack trace; tail calls reuse their frame.
+    call_stack: Vec<String>,
+    // Innermost-first frames captured when an error first crosses a call
+    // boundary. Frames are popped during unwinding, so this must be recorded
+    // at the point of failure, not after `run` returns.
+    error_trace: Vec<String>,
 }
 
 // Matches CPython's default recursion limit. Non-tail recursion deeper than
@@ -287,6 +314,17 @@ impl Default for Interp {
     }
 }
 
+// O10: assignments re-run every loop iteration, so re-inserting the name's
+// String re-allocated the key each time. Update in place when the name exists;
+// only the first store pays for the key.
+fn store_var(map: &mut HashMap<String, Value>, name: &str, v: Value) {
+    if let Some(slot) = map.get_mut(name) {
+        *slot = v;
+    } else {
+        map.insert(name.to_string(), v);
+    }
+}
+
 impl Interp {
     pub fn new() -> Self {
         Interp {
@@ -296,8 +334,12 @@ impl Interp {
             externs: HashMap::new(),
             globals: HashMap::new(),
             current_line: 0,
+            cabi: crate::cabi::CLayout::default(),
+            cur_types: HashMap::new(),
             tail_fn: None,
             call_depth: 0,
+            call_stack: Vec::new(),
+            error_trace: Vec::new(),
         }
     }
 
@@ -305,7 +347,19 @@ impl Interp {
         self.current_line
     }
 
+    /// Active call frames, innermost first, for diagnostics. The interpreter
+    /// has no native return addresses, so names are the useful signal.
+    pub fn trace(&self) -> Vec<String> {
+        if !self.error_trace.is_empty() {
+            return self.error_trace.clone();
+        }
+        self.call_stack.iter().rev().cloned().collect()
+    }
+
     pub fn run(&mut self, prog: &Program) -> Result<(), String> {
+        self.error_trace.clear();
+        self.cabi = crate::cabi::CLayout::from_program(prog)?;
+        self.cur_types.clear();
         let mut top_stmts: Vec<Stmt> = Vec::new();
 
         for item in prog {
@@ -319,12 +373,15 @@ impl Interp {
                             name: s.name.clone(),
                             fields: Vec::new(),
                             methods: Vec::new(),
+                            repr_c: s.repr_c,
+                            packed: s.packed,
                         })
                     });
                     let mut merged = (**entry).clone();
                     if !s.fields.is_empty() {
                         merged.fields = s.fields.clone();
                     }
+                    merged.repr_c = merged.repr_c || s.repr_c;
                     for m in &s.methods {
                         self.methods
                             .insert((s.name.clone(), m.name.clone()), Rc::new(m.clone()));
@@ -337,21 +394,17 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) => {}
+                Item::Import(_) | Item::Const { .. } => {}
                 Item::Stmt(s) => top_stmts.push(s.clone()),
             }
         }
 
+        // Top-level code may reference `main` in any expression position
+        // (`print(main())`, `let f = main`, nested blocks), not only as the
+        // exact statement `main()`. Suppress the automatic call if it does.
+        let called_main = crate::refs::program_references_main(prog);
         let mut env: HashMap<String, Value> = HashMap::new();
-        let mut called_main = false;
         for s in &top_stmts {
-            if let Stmt::ExprStmt(Expr::Call { callee, .. }) = s {
-                if let Expr::Ident(n) = &**callee {
-                    if n == "main" {
-                        called_main = true;
-                    }
-                }
-            }
             match self.exec_stmt(s, &mut env)? {
                 Flow::Normal => {}
                 Flow::Return(_) => return Err("return outside function".into()),
@@ -380,12 +433,15 @@ impl Interp {
                             name: s.name.clone(),
                             fields: Vec::new(),
                             methods: Vec::new(),
+                            repr_c: s.repr_c,
+                            packed: s.packed,
                         })
                     });
                     let mut merged = (**entry).clone();
                     if !s.fields.is_empty() {
                         merged.fields = s.fields.clone();
                     }
+                    merged.repr_c = merged.repr_c || s.repr_c;
                     for m in &s.methods {
                         self.methods
                             .insert((s.name.clone(), m.name.clone()), Rc::new(m.clone()));
@@ -398,7 +454,7 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) => {}
+                Item::Import(_) | Item::Const { .. } => {}
                 Item::Stmt(s) => stmts.push(s.clone()),
             }
         }
@@ -434,17 +490,42 @@ impl Interp {
 
     fn exec_stmt(&mut self, s: &Stmt, env: &mut HashMap<String, Value>) -> Result<Flow, String> {
         match s {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let { name, ty, value, .. } => {
                 let v = self.eval(value, env)?;
-                env.insert(name.clone(), v);
+                if !matches!(ty, crate::ast::Type::Unknown) {
+                    self.cur_types.insert(name.clone(), ty.clone());
+                } else {
+                    self.cur_types.remove(name);
+                }
+                store_var(env, name, v);
                 Ok(Flow::Normal)
+            }
+            Stmt::DerefAssign { ptr, value } => {
+                let v = self.eval(value, env)?;
+                let deref_expr = Expr::Deref(Box::new(ptr.clone()));
+                if let Some(acc) = crate::cabi::resolve_access(&deref_expr, &self.cabi, &self.cur_types)? {
+                    self.interp_write_caccess(&acc, v, env)?;
+                    return Ok(Flow::Normal);
+                }
+                Err(
+                    "dereference '*' requires a typed pointer (*T); use mem.write_* for untyped ptr"
+                        .into(),
+                )
             }
             Stmt::Assign { target, value } => {
                 let v = self.eval(value, env)?;
+                if matches!(target, Expr::Field { .. } | Expr::Index { .. }) {
+                    if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &self.cur_types)? {
+                        self.interp_write_caccess(&acc, v, env)?;
+                        return Ok(Flow::Normal);
+                    }
+                }
                 match target {
                     Expr::Ident(n) => {
-                        if env.contains_key(n) {
-                            env.insert(n.clone(), v);
+                        if let Some(slot) = env.get_mut(n) {
+                            *slot = v;
+                        } else if let Some(slot) = self.globals.get_mut(n) {
+                            *slot = v;
                         } else {
                             self.globals.insert(n.clone(), v);
                         }
@@ -521,40 +602,94 @@ impl Interp {
                 elifs,
                 els,
             } => {
-                if self.eval(cond, env)?.truthy()? {
-                    return self.exec_block(then, env);
-                }
-                for (c, body) in elifs {
-                    if self.eval(c, env)?.truthy()? {
+                let before_types = self.cur_types.clone();
+                let res = (|| -> Result<Flow, String> {
+                    if self.eval(cond, env)?.truthy()? {
+                        return self.exec_block(then, env);
+                    }
+                    for (c, body) in elifs {
+                        if self.eval(c, env)?.truthy()? {
+                            return self.exec_block(body, env);
+                        }
+                    }
+                    if let Some(body) = els {
                         return self.exec_block(body, env);
                     }
-                }
-                if let Some(body) = els {
-                    return self.exec_block(body, env);
-                }
-                Ok(Flow::Normal)
+                    Ok(Flow::Normal)
+                })();
+                self.cur_types
+                    .retain(|k, v| before_types.get(k) == Some(&*v));
+                res
             }
             Stmt::While { cond, body } => {
-                while self.eval(cond, env)?.truthy()? {
-                    match self.exec_block(body, env)? {
-                        Flow::Break => break,
-                        Flow::Continue | Flow::Normal => {}
-                        ret @ (Flow::Return(_) | Flow::TailCall(_)) => return Ok(ret),
+                let before_types = self.cur_types.clone();
+                let res = (|| -> Result<Flow, String> {
+                    while self.eval(cond, env)?.truthy()? {
+                        match self.exec_block(body, env)? {
+                            Flow::Break => break,
+                            Flow::Continue | Flow::Normal => {}
+                            ret @ (Flow::Return(_) | Flow::TailCall(_)) => return Ok(ret),
+                        }
                     }
-                }
-                Ok(Flow::Normal)
+                    Ok(Flow::Normal)
+                })();
+                self.cur_types
+                    .retain(|k, v| before_types.get(k) == Some(&*v));
+                res
             }
             Stmt::For { var, iter, body } => {
-                let items = self.eval_iter(iter, env)?;
-                for item in items {
-                    env.insert(var.clone(), item);
-                    match self.exec_block(body, env)? {
-                        Flow::Break => break,
-                        Flow::Continue | Flow::Normal => {}
-                        ret @ (Flow::Return(_) | Flow::TailCall(_)) => return Ok(ret),
+                let before_types = self.cur_types.clone();
+                let res = (|| -> Result<Flow, String> {
+                    // Range iteration is lazy here: `for i in 0..n` and
+                    // `for i in range(n)` must not build an n-element Vec before
+                    // the first iteration (LB-07 step 5, LB-26). Value-position
+                    // range() still materializes and is capped in eval_iter.
+                    let items: Box<dyn Iterator<Item = Value>> = match iter {
+                        Expr::Range { lo, hi } => {
+                            let lo = self.eval(lo, env)?;
+                            let hi = self.eval(hi, env)?;
+                            match (lo, hi) {
+                                (Value::Int(a), Value::Int(b)) => {
+                                    Box::new((a..b).map(Value::Int))
+                                }
+                                _ => return Err("range bounds must be ints".into()),
+                            }
+                        }
+                        Expr::Call { callee, args }
+                            if matches!(&**callee, Expr::Ident(n) if n == "range")
+                                && (args.len() == 1 || args.len() == 2) =>
+                        {
+                            let first = self.eval(&args[0], env)?;
+                            let (lo, hi) = if args.len() == 1 {
+                                match first {
+                                    Value::Int(n) => (0i64, n),
+                                    _ => return Err("range() takes 1 or 2 ints".into()),
+                                }
+                            } else {
+                                let second = self.eval(&args[1], env)?;
+                                match (first, second) {
+                                    (Value::Int(a), Value::Int(b)) => (a, b),
+                                    _ => return Err("range() takes 1 or 2 ints".into()),
+                                }
+                            };
+                            Box::new((lo..hi).map(Value::Int))
+                        }
+                        _ => Box::new(self.eval_iter(iter, env)?.into_iter()),
+                    };
+                    for item in items {
+                        self.cur_types.remove(var);
+                        store_var(env, var, item);
+                        match self.exec_block(body, env)? {
+                            Flow::Break => break,
+                            Flow::Continue | Flow::Normal => {}
+                            ret @ (Flow::Return(_) | Flow::TailCall(_)) => return Ok(ret),
+                        }
                     }
-                }
-                Ok(Flow::Normal)
+                    Ok(Flow::Normal)
+                })();
+                self.cur_types
+                    .retain(|k, v| before_types.get(k) == Some(&*v));
+                res
             }
             Stmt::Break => Ok(Flow::Break),
             Stmt::Continue => Ok(Flow::Continue),
@@ -566,13 +701,22 @@ impl Interp {
                 body,
                 catch_var,
                 catch_body,
-            } => match self.exec_block(body, env) {
-                Ok(flow) => Ok(flow),
-                Err(msg) => {
-                    env.insert(catch_var.clone(), Value::Str(Rc::new(msg)));
-                    self.exec_block(catch_body, env)
-                }
-            },
+            } => {
+                let before_types = self.cur_types.clone();
+                let res = match self.exec_block(body, env) {
+                    Ok(flow) => Ok(flow),
+                    Err(msg) => {
+                        self.cur_types = before_types.clone();
+                        self.cur_types.remove(catch_var);
+                        store_var(env, catch_var, Value::Str(Rc::new(msg)));
+                        self.exec_block(catch_body, env)
+                    }
+                };
+                self.cur_types
+                    .retain(|k, v| before_types.get(k) == Some(&*v));
+                res
+            }
+            Stmt::Unsafe(body) => self.exec_block(body, env),
             Stmt::SrcLine(n) => {
                 self.current_line = *n;
                 Ok(Flow::Normal)
@@ -590,6 +734,7 @@ impl Interp {
                 let lo = self.eval(lo, env)?;
                 let hi = self.eval(hi, env)?;
                 if let (Value::Int(a), Value::Int(b)) = (lo, hi) {
+                    check_range_size(a, b)?;
                     Ok((a..b).map(Value::Int).collect())
                 } else {
                     Err("range bounds must be ints".into())
@@ -702,7 +847,7 @@ impl Interp {
                 let mut out = Vec::new();
                 let saved = env.get(var).cloned();
                 for item in items {
-                    env.insert(var.clone(), item);
+                    store_var(env, var, item);
                     let keep = match cond {
                         Some(c) => self.eval(c, env)?.truthy()?,
                         None => true,
@@ -714,7 +859,7 @@ impl Interp {
 
                 match saved {
                     Some(v) => {
-                        env.insert(var.clone(), v);
+                        store_var(env, var, v);
                     }
                     None => {
                         env.remove(var);
@@ -722,12 +867,27 @@ impl Interp {
                 }
                 Ok(Value::List(Rc::new(RefCell::new(out))))
             }
+            Expr::Deref(_) => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &self.cur_types)? {
+                    return self.interp_read_caccess(&acc, env);
+                }
+                Err(
+                    "dereference '*' requires a typed pointer (*T); use mem.read_* for untyped ptr"
+                        .into(),
+                )
+            }
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
+                let v = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())?
+                    .ok_or_else(|| "unresolved layout intrinsic".to_string())?;
+                Ok(Value::Int(v))
+            }
             Expr::Unary { op, expr } => {
                 let v = self.eval(expr, env)?;
                 match (op, v) {
                     (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(wrap48(n.wrapping_neg()))),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+                    (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(wrap48(!n))),
                     _ => Err("bad operand to unary operator".into()),
                 }
             }
@@ -754,6 +914,9 @@ impl Interp {
                 self.binop(*op, l, r)
             }
             Expr::Index { obj, index } => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &self.cur_types)? {
+                    return self.interp_read_caccess(&acc, env);
+                }
                 let o = self.eval(obj, env)?;
                 let i = self.eval(index, env)?;
                 match (o, i) {
@@ -826,6 +989,9 @@ impl Interp {
                 }
             }
             Expr::Field { obj, name } => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &self.cur_types)? {
+                    return self.interp_read_caccess(&acc, env);
+                }
                 let o = self.eval(obj, env)?;
                 match o {
                     Value::Struct { fields, .. } => fields
@@ -949,6 +1115,32 @@ impl Interp {
                                 items.borrow().iter().map(|v| format!("{}", v)).collect();
                             return Ok(Value::Str(Rc::new(parts.join(&sep))));
                         }
+                        // Real list methods, not syntax-only rewrites: `.map` and
+                        // `.filter` must work on any list value (parameter, field,
+                        // return) and not just a syntactically list-like receiver
+                        // (P3-03). Iterate a snapshot so a callback that mutates
+                        // the receiver sees the same sequence `for` does.
+                        "map" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            let mut out = Vec::with_capacity(snapshot.len());
+                            for v in snapshot {
+                                out.push(self.call_value(f.clone(), vec![v])?);
+                            }
+                            return Ok(Value::List(Rc::new(RefCell::new(out))));
+                        }
+                        "filter" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            let mut out = Vec::new();
+                            for v in snapshot {
+                                let keep = self.call_value(f.clone(), vec![v.clone()])?;
+                                if keep.truthy()? {
+                                    out.push(v);
+                                }
+                            }
+                            return Ok(Value::List(Rc::new(RefCell::new(out))));
+                        }
                         _ => {}
                     }
                 }
@@ -1009,8 +1201,11 @@ impl Interp {
                     check_method_arity("string", name, args.len())?;
                     match name.as_str() {
                         "len" => return Ok(Value::Int(s.len() as i64)),
-                        "upper" => return Ok(Value::Str(Rc::new(s.to_uppercase()))),
-                        "lower" => return Ok(Value::Str(Rc::new(s.to_lowercase()))),
+                        // Bytes-everywhere string model: casing is ASCII-only,
+                        // matching lumen_str_upper/lower in the C runtime
+                        // (LB-12). Non-ASCII bytes pass through unchanged.
+                        "upper" => return Ok(Value::Str(Rc::new(s.to_ascii_uppercase()))),
+                        "lower" => return Ok(Value::Str(Rc::new(s.to_ascii_lowercase()))),
                         "trim" => {
                             let t =
                                 s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n' || c == '\r');
@@ -1220,6 +1415,15 @@ impl Interp {
                         for a in args {
                             argvals.push(self.eval(a, env)?);
                         }
+                        // Method defaults are padded after dispatch because the
+                        // defaults pass cannot know the receiver type. Defaults
+                        // are evaluated at the call site, matching free calls.
+                        for p in m.params.iter().skip(argvals.len()) {
+                            match &p.default {
+                                Some(d) => argvals.push(self.eval(d, env)?),
+                                None => break,
+                            }
+                        }
                         return self.invoke(&m, argvals);
                     }
                 }
@@ -1376,7 +1580,7 @@ impl Interp {
                             // Saturate into Lumen's 48-bit int domain (matches
                             // the runtime). +inf->2^47-1, -inf->-2^47, NaN->0.
                             // (was wrap48(x.round() as i64), which folded inf's
-                            // wrap to -1 — a latent UB.)
+                            // wrap to -1 - a latent UB.)
                             let r = if x.is_nan() {
                                 0
                             } else if *x >= ((1i64 << 47) - 1) as f64 {
@@ -1457,6 +1661,7 @@ impl Interp {
                             (Some(Value::Int(a)), Some(Value::Int(b))) => (*a, *b),
                             _ => return Err("range() takes 1 or 2 ints".into()),
                         };
+                        check_range_size(lo, hi)?;
                         let v: Vec<Value> = (lo..hi).map(Value::Int).collect();
                         return Ok(Value::List(Rc::new(RefCell::new(v))));
                     }
@@ -1571,7 +1776,12 @@ impl Interp {
             ));
         }
         self.call_depth += 1;
+        self.call_stack.push(f.name.clone());
         let r = self.invoke_inner(f, args);
+        if r.is_err() && self.error_trace.is_empty() {
+            self.error_trace = self.call_stack.iter().rev().cloned().collect();
+        }
+        self.call_stack.pop();
         self.call_depth -= 1;
         r
     }
@@ -1581,6 +1791,13 @@ impl Interp {
         for (p, a) in f.params.iter().zip(args) {
             local.insert(p.name.clone(), a);
         }
+        let mut frame_types = HashMap::new();
+        for p in &f.params {
+            if !matches!(p.ty, crate::ast::Type::Unknown) {
+                frame_types.insert(p.name.clone(), p.ty.clone());
+            }
+        }
+        let saved_types = std::mem::replace(&mut self.cur_types, frame_types);
 
         // Arm self tail-calls for plain functions only. Methods are excluded
         // (take() clears tail_fn) because dispatch there is not a simple self-jump.
@@ -1599,6 +1816,12 @@ impl Interp {
                     for (p, a) in f.params.iter().zip(vals) {
                         local.insert(p.name.clone(), a);
                     }
+                    self.cur_types.clear();
+                    for p in &f.params {
+                        if !matches!(p.ty, crate::ast::Type::Unknown) {
+                            self.cur_types.insert(p.name.clone(), p.ty.clone());
+                        }
+                    }
                 }
                 Ok(Flow::Return(v)) => break Ok(v),
                 Ok(_) => break Ok(Value::Nil),
@@ -1606,6 +1829,7 @@ impl Interp {
             }
         };
         self.tail_fn = saved;
+        self.cur_types = saved_types;
         result
     }
 
@@ -1632,7 +1856,12 @@ impl Interp {
             ));
         }
         self.call_depth += 1;
+        self.call_stack.push(f.name.clone());
         let r = self.invoke_cap_inner(f, args, captured);
+        if r.is_err() && self.error_trace.is_empty() {
+            self.error_trace = self.call_stack.iter().rev().cloned().collect();
+        }
+        self.call_stack.pop();
         self.call_depth -= 1;
         r
     }
@@ -1650,15 +1879,153 @@ impl Interp {
         for (p, a) in f.params.iter().zip(full) {
             local.insert(p.name.clone(), a);
         }
+        let mut frame_types = HashMap::new();
+        for p in &f.params {
+            if !matches!(p.ty, crate::ast::Type::Unknown) {
+                frame_types.insert(p.name.clone(), p.ty.clone());
+            }
+        }
+        let saved_types = std::mem::replace(&mut self.cur_types, frame_types);
 
         // No trampoline here: closures do not self tail-call, so clear tail_fn
         // for the duration so an inner `return f(...)` is not misread as one.
         let saved = self.tail_fn.take();
         let r = self.exec_block(&f.body, &mut local);
         self.tail_fn = saved;
+        self.cur_types = saved_types;
         match r? {
             Flow::Return(v) => Ok(v),
             _ => Ok(Value::Nil),
+        }
+    }
+
+    fn caccess_addr(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        env: &mut HashMap<String, Value>,
+    ) -> Result<usize, String> {
+        let bval = self.eval(&acc.base, env)?;
+        let mut addr = match bval {
+            Value::Int(n) => ((n as u64) & 0x0000_FFFF_FFFF_FFFF) as usize,
+            _ => return Err("typed pointer must hold an integer address".into()),
+        };
+        if addr == 0 {
+            return Err("null pointer dereference".into());
+        }
+        let mut total_off: isize = acc.const_offset as isize;
+        for (idx_e, stride) in &acc.dyn_terms {
+            let idx = match self.eval(idx_e, env)? {
+                Value::Int(n) => n as isize,
+                _ => return Err("pointer/array index must be int".into()),
+            };
+            total_off = total_off.wrapping_add(idx.wrapping_mul(*stride as isize));
+        }
+        addr = ((addr as isize).wrapping_add(total_off)) as usize;
+        Ok(addr)
+    }
+
+    fn interp_read_caccess(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        env: &mut HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        use crate::cabi::CType;
+        let addr = self.caccess_addr(acc, env)?;
+        unsafe {
+            macro_rules! rd {
+                ($t:ty) => {
+                    if acc.is_volatile {
+                        std::ptr::read_volatile(addr as *const $t)
+                    } else {
+                        std::ptr::read_unaligned(addr as *const $t)
+                    }
+                };
+            }
+            Ok(match &acc.ty {
+                CType::I8 => Value::Int(rd!(i8) as i64),
+                CType::I16 => Value::Int(rd!(i16) as i64),
+                CType::I32 => Value::Int(rd!(i32) as i64),
+                CType::I64 => Value::Int(wrap48(rd!(i64))),
+                CType::U8 => Value::Int(rd!(u8) as i64),
+                CType::U16 => Value::Int(rd!(u16) as i64),
+                CType::U32 => Value::Int(rd!(u32) as i64),
+                CType::U64 => Value::Int(wrap48(rd!(u64) as i64)),
+                CType::F32 => Value::Float(rd!(f32) as f64),
+                CType::F64 => Value::Float(rd!(f64)),
+                CType::Bool => Value::Bool(rd!(u8) != 0),
+                CType::Ptr(_) => {
+                    let p = rd!(usize) as u64;
+                    Value::Int(wrap48((p & 0x0000_FFFF_FFFF_FFFF) as i64))
+                }
+                CType::Struct(_) | CType::Array(_, _) => {
+                    return Err("cannot read C aggregate as scalar".into())
+                }
+            })
+        }
+    }
+
+    fn interp_write_caccess(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        val: Value,
+        env: &mut HashMap<String, Value>,
+    ) -> Result<(), String> {
+        use crate::cabi::CType;
+        let addr = self.caccess_addr(acc, env)?;
+        unsafe {
+            macro_rules! wr {
+                ($t:ty, $v:expr) => {
+                    if acc.is_volatile {
+                        std::ptr::write_volatile(addr as *mut $t, $v);
+                    } else {
+                        std::ptr::write_unaligned(addr as *mut $t, $v);
+                    }
+                };
+            }
+            let int_v = || match &val {
+                Value::Int(n) => Ok(*n),
+                _ => Err("expected int for C field/pointer store".to_string()),
+            };
+            let float_v = || match &val {
+                Value::Float(f) => Ok(*f),
+                Value::Int(n) => Ok(*n as f64),
+                _ => Err("expected number for C float store".to_string()),
+            };
+            match &acc.ty {
+                CType::I8 => wr!(i8, int_v()? as i8),
+                CType::I16 => wr!(i16, int_v()? as i16),
+                CType::I32 => wr!(i32, int_v()? as i32),
+                CType::I64 => wr!(i64, int_v()?),
+                CType::U8 => wr!(u8, int_v()? as u8),
+                CType::U16 => wr!(u16, int_v()? as u16),
+                CType::U32 => wr!(u32, int_v()? as u32),
+                CType::U64 => wr!(u64, int_v()? as u64),
+                CType::F32 => wr!(f32, float_v()? as f32),
+                CType::F64 => wr!(f64, float_v()?),
+                CType::Bool => wr!(u8, if val.truthy()? { 1 } else { 0 }),
+                CType::Ptr(_) => {
+                    let p = ((int_v()? as u64) & 0x0000_FFFF_FFFF_FFFF) as usize;
+                    wr!(usize, p);
+                }
+                CType::Struct(_) | CType::Array(_, _) => {
+                    return Err("cannot write C aggregate as scalar".into())
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Call a first-class function value (named fn, lifted lambda, or closure).
+    fn call_value(&mut self, f: Value, args: Vec<Value>) -> Result<Value, String> {
+        match f {
+            Value::Func(def, captured) => {
+                if captured.is_empty() {
+                    self.invoke(&def, args)
+                } else {
+                    self.invoke_cap(&def, args, &captured)
+                }
+            }
+            _ => Err("expected a function value".into()),
         }
     }
 
@@ -1695,11 +2062,19 @@ impl Interp {
 
             (BinOp::Pow, Int(a), Int(b)) => {
                 if b >= 0 {
+                    // Exponentiation by squaring, matching lumen_pow exactly:
+                    // O(log b) multiplies, wrap48 after each one.
                     let mut acc: i64 = 1;
-                    let mut i: i64 = 0;
-                    while i < b {
-                        acc = wrap48(acc.wrapping_mul(a));
-                        i += 1;
+                    let mut base = a;
+                    let mut e = b;
+                    while e > 0 {
+                        if e & 1 == 1 {
+                            acc = wrap48(acc.wrapping_mul(base));
+                        }
+                        e >>= 1;
+                        if e > 0 {
+                            base = wrap48(base.wrapping_mul(base));
+                        }
                     }
                     Int(acc)
                 } else {
@@ -1746,6 +2121,29 @@ impl Interp {
             (BinOp::Le, Str(a), Str(b)) => Bool(a <= b),
             (BinOp::Gt, Str(a), Str(b)) => Bool(a > b),
             (BinOp::Ge, Str(a), Str(b)) => Bool(a >= b),
+            (BinOp::BitAnd, Int(a), Int(b)) => Int(wrap48(a & b)),
+            (BinOp::BitOr, Int(a), Int(b)) => Int(wrap48(a | b)),
+            (BinOp::BitXor, Int(a), Int(b)) => Int(wrap48(a ^ b)),
+            (BinOp::Shl, Int(a), Int(b)) => {
+                if b < 0 {
+                    return Err("negative shift count".into());
+                }
+                if b >= crate::ast::LUMEN_INT_BITS as i64 {
+                    Int(0)
+                } else {
+                    Int(wrap48(((a as u64) << (b as u32)) as i64))
+                }
+            }
+            (BinOp::Shr, Int(a), Int(b)) => {
+                if b < 0 {
+                    return Err("negative shift count".into());
+                }
+                if b >= crate::ast::LUMEN_INT_BITS as i64 {
+                    Int(if a < 0 { -1 } else { 0 })
+                } else {
+                    Int(wrap48(a >> (b as u32)))
+                }
+            }
             (op, _, _) => return Err(format!("unsupported operands for {:?}", op)),
         })
     }
@@ -1826,7 +2224,9 @@ fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), Stri
             "len" | "reverse" | "sort" | "pop" => Some(MethodArity::Exact(0)),
             "push" => Some(MethodArity::AtLeast(0)),
             "insert" => Some(MethodArity::Exact(2)),
-            "contains" | "index" | "count" | "join" => Some(MethodArity::Exact(1)),
+            "contains" | "index" | "count" | "join" | "map" | "filter" => {
+                Some(MethodArity::Exact(1))
+            }
             _ => None,
         },
         "map" => match name {

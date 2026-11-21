@@ -49,7 +49,13 @@ for key in {"a": 1, "b": 2}:
 ```
 
 `range(n)` is the same as `0..n`, and `range(lo, hi)` the same as `lo..hi`. Both
-forms also produce a real list you can store and reuse.
+forms also produce a real list you can store and reuse (up to 16,777,216
+elements; larger ranges are rejected to avoid an unbounded allocation). In a
+`for` header they are lowered to a counter loop and never materialize a list.
+
+A `for` loop iterates a snapshot of its target. Appending, popping, or otherwise
+mutating the list/map inside the body does not change the current traversal;
+the mutation is visible after the loop finishes. This is intentional (LB-21).
 
 ## `match` / `case`
 

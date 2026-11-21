@@ -357,7 +357,9 @@ pub fn sendto(a: &[Value]) -> Result<Value, String> {
 pub fn recvfrom(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let max = ival(arg(a, 1)).max(0) as usize;
+    // Same clamp as recv()/net_recv_max: negative -> 0, huge -> INT_MAX.
+    // Without it, `vec![0u8; max]` and the `max as i32` cast could wrap.
+    let max = ival(arg(a, 1)).clamp(0, i32::MAX as i64) as usize;
     let mut buf = vec![0u8; max];
     unsafe {
         let mut from: SockAddrIn = std::mem::zeroed();

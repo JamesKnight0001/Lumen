@@ -55,6 +55,15 @@ fn print_multi_arg() {
 }
 
 #[test]
+fn fstring_escaped_quotes_in_interpolation() {
+    // The escaped quotes protect the interpolation from the outer f-string
+    // delimiter and must be unescaped before the expression is re-lexed.
+    assert!(run_ok(
+        "fn main():\n    let m = {\"v\": \"x\"}\n    print(f\"token: {m[\\\"v\\\"]}\")\n"
+    ));
+}
+
+#[test]
 fn inline_lambda() {
     // Regression: inline lambda to .map/.filter must be lifted (lift.rs ListComp).
     assert!(run_ok(
@@ -215,7 +224,7 @@ fn native_logical_results_are_booleans() {
     let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
     let llvm = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
     assert!(asm.contains("call lumen_bool"));
-    assert!(llvm.contains("call i64 @lumen_bool"));
+    assert!(llvm.contains("9221683186994511873") && llvm.contains("select i1"));
 }
 
 #[test]
@@ -361,4 +370,33 @@ fn backends_unwind_arena_at_try_catch_entry() {
     let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
     assert!(asm.contains("call lumen_try_unwind_arena"));
     assert!(ir.contains("call void @lumen_try_unwind_arena()"));
+}
+
+#[test]
+fn llvm_ffi_lowers_extern_c_and_system() {
+    let prog = parse_program(concat!(
+        "extern \"C\" from \"msvcrt.dll\":\n",
+        "    fn strlen(s: str) -> i64\n",
+        "    fn fabs(x: f64) -> f64\n",
+        "    fn malloc(sz: i64) -> ptr\n",
+        "    fn free(p: ptr)\n",
+        "extern \"system\" from \"kernel32.dll\":\n",
+        "    fn f32_mix(a: f32, b: i32) -> f32\n",
+        "fn main():\n",
+        "    let p = malloc(16)\n",
+        "    free(p)\n",
+        "    let n = strlen(\"abc\")\n",
+        "    let d = fabs(-2.5)\n",
+        "    let f = f32_mix(1.5, n)\n",
+    ))
+    .unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(ir.contains("declare ptr @malloc(i64)"));
+    assert!(ir.contains("declare void @free(ptr)"));
+    assert!(ir.contains("declare i64 @strlen(ptr)"));
+    assert!(ir.contains("declare double @fabs(double)"));
+    assert!(ir.contains("declare float @f32_mix(float, i32)"));
+    assert!(ir.contains("call i64 @lumen_ffi_argf32"));
+    assert!(ir.contains("call i64 @lumen_ffi_argdouble"));
+    assert!(ir.contains("fpext float"));
 }

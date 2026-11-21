@@ -7,6 +7,8 @@
 //! slots stay raw across a loop, and non-escaping collections are arena-placed.
 
 use crate::ast::*;
+use crate::dispatch::DynPlan;
+use crate::exports::{AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -17,6 +19,7 @@ pub struct LlvmGen {
 
     declared: std::collections::HashSet<String>,
     str_count: usize,
+    str_cache: HashMap<String, String>,
     tmp: usize, // SSA value counter, per fn (reset in gen_fn)
     lbl: usize, // label counter, per fn
 
@@ -26,10 +29,31 @@ pub struct LlvmGen {
     externs: HashMap<String, ExternFn>,
     info: crate::types::IntInfo, // proven int/float verdicts for unboxing
     arena: crate::escape::ArenaSet, // (fn, local) pairs safe to arena-allocate
+    // Functions with an emitted `lmraw_<name>` raw-int specialization (O1):
+    // every param proven int, function proven int-returning, no try body.
+    raw_syms: std::collections::HashSet<String>,
+    // Per-call-site dynamic dispatch tables (P3-02 Stage B).
+    dyn_count: usize,
+    // repr(C) layouts for typed pointer field access.
+    cabi: crate::cabi::CLayout,
+}
+
+// Statically known receiver kind used to disambiguate method dispatch. This is
+// deliberately conservative: only literals, constructors, self, annotated
+// fields/params, and locals copied from those are treated as known. Anything
+// else is Unknown and must resolve without guessing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecvKind {
+    Struct(String),
+    List,
+    Map,
+    Str,
 }
 
 // A local variable lives in an alloca; we load/store its i64 by name.
 struct Ctx {
+    local_kinds: HashMap<String, RecvKind>,
+    var_types: HashMap<String, Type>,
     locals: HashMap<String, String>, // lumen name -> llvm slot reg (%v.N)
     func: String,
     loops: Vec<(String, String, usize)>, // (continue label, break label, try depth)
@@ -46,6 +70,14 @@ struct Ctx {
     // stores take the raw value. Mirrors the asm backend's raw_int set. Empty
     // for try-functions (setjmp hazard) and when LUMEN_NO_RAWSLOT is set.
     raw_slots: std::collections::HashSet<String>,
+    // Proven-float locals whose alloca holds a RAW unboxed double.
+    raw_fslots: std::collections::HashSet<String>,
+    // This fn is the raw-int variant (`lmraw_<name>`): params arrive raw i64,
+    // returns hand back a raw i64. Only for fns that passed raw_pair_eligible.
+    raw_var: bool,
+    // True inside raw_var when the body cannot raise runtime errors, allowing
+    // SrcLine stores to @lumen_current_line to be elided.
+    infallible: bool,
 }
 
 impl Default for LlvmGen {
@@ -62,6 +94,7 @@ impl LlvmGen {
             body: String::new(),
             declared: std::collections::HashSet::new(),
             str_count: 0,
+            str_cache: HashMap::new(),
             tmp: 0,
             lbl: 0,
             fns: HashMap::new(),
@@ -70,6 +103,9 @@ impl LlvmGen {
             externs: HashMap::new(),
             info: crate::types::IntInfo::default(),
             arena: crate::escape::ArenaSet::new(),
+            raw_syms: std::collections::HashSet::new(),
+            dyn_count: 0,
+            cabi: crate::cabi::CLayout::default(),
         }
     }
 
@@ -131,8 +167,11 @@ impl LlvmGen {
         self.need(sym, &format!("i64 @{sym}({args})"));
     }
 
-    // Add a NUL-terminated string constant, return its ptr getelementptr expr.
+    // Add a NUL-terminated string constant, return its ptr getelementptr expr (deduped).
     fn add_str(&mut self, s: &str) -> String {
+        if let Some(cached) = self.str_cache.get(s) {
+            return cached.clone();
+        }
         let (enc, n) = encode_cstr(s);
         let g = format!("@.str{}", self.str_count);
         self.str_count += 1;
@@ -140,10 +179,207 @@ impl LlvmGen {
             self.globals,
             "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\""
         );
-        format!("getelementptr inbounds [{n} x i8], ptr {g}, i64 0, i64 0")
+        let gep = format!("getelementptr inbounds [{n} x i8], ptr {g}, i64 0, i64 0");
+        self.str_cache.insert(s.to_string(), gep.clone());
+        gep
     }
 
+    // Raw-int pair eligibility (FINAL_PLAN 7.1 O1 step 2). Sound because the
+    // types fixpoint already guarantees each ingredient:
+    //  - `int_ret.contains(f)`: every return value is a proven int AND the
+    //    body ends in a Return (all_iret in types.rs), so the variant may
+    //    return a raw i64 and never fall through to an implicit nil.
+    //  - `is_ivar(f, p)` for every param: arguments at every reachable call
+    //    site are proven ints, so raw i64 params keep interprocedural
+    //    agreement; the same facts already gate the raw-slot prologue.
+    //  - no try body: unboxing/const-ABI paths are disabled there (setjmp
+    //    hazard) and raw slots are off in those frames.
+    // Methods (`self` param) and escaped fns are excluded by the same facts.
+    fn raw_pair_eligible(&self, f: &FnDef) -> bool {
+        if std::env::var("LUMEN_NO_RAWSLOT").is_ok() {
+            return false; // debugging override owns the raw-slot paths
+        }
+        if std::env::var("LUMEN_NO_RAWCALL").is_ok() {
+            return false; // A/B switch: disable the specialized pair calls only
+        }
+        if has_trybody(&f.body) || f.params.is_empty() {
+            return false;
+        }
+        if f.is_method || f.params.iter().any(|p| p.name == "self") {
+            return false;
+        }
+        if !self.info.int_ret.contains(&f.name) {
+            return false;
+        }
+        f.params
+            .iter()
+            .all(|p| self.info.is_ivar(&f.name, &p.name))
+    }
+
+    fn emit_raw_call_i48(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        let sym_r = format!("lmraw_{name}");
+        let mut argvals = Vec::with_capacity(args.len());
+        for a in args {
+            argvals.push(self.eval_i48(a, ctx, out)?);
+        }
+        let sig = argvals
+            .iter()
+            .map(|v| format!("i48 {v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let r48 = self.vreg();
+        let _ = writeln!(out, "  {r48} = call fastcc i48 @{sym_r}({sig})");
+        Ok(r48)
+    }
+
+    // Evaluate a proven-int expr directly in native i48 arithmetic so LLVM's
+    // TailRecursionElimination recognizes direct accumulator patterns across
+    // 48-bit two's-complement wraparound (e.g. `fib(n-1) + fib(n-2)`).
+    fn eval_i48(&mut self, e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
+        match e {
+            Expr::Int(n) => Ok(format!("{}", crate::ast::wrap48(*n))),
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
+                let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())?
+                    .ok_or_else(|| "internal: failed to evaluate layout intrinsic".to_string())?;
+                Ok(format!("{}", crate::ast::wrap48(n)))
+            }
+            Expr::Ident(n) if ctx.raw_slots.contains(n) && ctx.locals.contains_key(n) => {
+                let slot = ctx.locals[n].clone();
+                let v64 = self.vreg();
+                let _ = writeln!(out, "  {v64} = load i64, ptr {slot}");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = trunc i64 {v64} to i48");
+                Ok(r)
+            }
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr,
+            } if self.known_int(expr, ctx) => {
+                let a = self.eval_i48(expr, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = sub i48 0, {a}");
+                Ok(r)
+            }
+            Expr::Unary {
+                op: UnOp::BitNot,
+                expr,
+            } if self.known_int(expr, ctx) => {
+                let a = self.eval_i48(expr, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = xor i48 {a}, -1");
+                Ok(r)
+            }
+            Expr::Binary { op, lhs, rhs }
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                ) && self.known_int(lhs, ctx)
+                    && self.known_int(rhs, ctx) =>
+            {
+                let a = self.eval_i48(lhs, ctx, out)?;
+                let b = self.eval_i48(rhs, ctx, out)?;
+                let inst = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "or",
+                    BinOp::BitXor => "xor",
+                    _ => unreachable!(),
+                };
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = {inst} i48 {a}, {b}");
+                Ok(r)
+            }
+            Expr::Call { callee, args }
+                if matches!(&**callee, Expr::Ident(n) if self.raw_syms.contains(n))
+                    && args.iter().all(|a| self.known_int(a, ctx)) =>
+            {
+                let Expr::Ident(n) = &**callee else {
+                    unreachable!()
+                };
+                if self.fns.get(n).is_some_and(|f| f.params.len() == args.len()) {
+                    return self.emit_raw_call_i48(n, args, ctx, out);
+                }
+                let v64 = self.eval_int(e, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = trunc i64 {v64} to i48");
+                Ok(r)
+            }
+            _ => {
+                let v64 = self.eval_int(e, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = trunc i64 {v64} to i48");
+                Ok(r)
+            }
+        }
+    }
+
+    // Call the raw variant of `name` with every argument evaluated as a RAW
+    // i48 (eval_i48). Callers must have checked raw_pair existence first.
+    // Returns the sign-extended raw i64 result register.
+    fn gen_raw_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        let r48 = self.emit_raw_call_i48(name, args, ctx, out)?;
+        let r = self.vreg();
+        let _ = writeln!(out, "  {r} = sext i48 {r48} to i64");
+        Ok(r)
+    }
+
+    // Inline boolean boxing using `select i1` (zero call to @lumen_bool).
+    // TAG_BOOL = 2 -> false = 0x7FFA_0000_0000_0000, true = 0x7FFA_0000_0000_0001.
+    fn box_bool(&mut self, cond_i1: &str, out: &mut String) -> String {
+        let r = self.vreg();
+        let _ = writeln!(
+            out,
+            "  {r} = select i1 {cond_i1}, i64 9221683186994511873, i64 9221683186994511872"
+        );
+        r
+    }
+
+    // Box a raw i64 for the boxed ABI (NaN-boxed int word).
+    // (canonical helper lives next to int_binop below)
+
     pub fn generate(&mut self, prog: &Program) -> Result<String, String> {
+        self.generate_impl(prog, None)
+    }
+
+    /// Emit a DLL image: no C `main`, a one-time library initializer from
+    /// top-level statements, and a C-ABI wrapper for every validated export.
+    pub fn generate_cdylib(
+        &mut self,
+        prog: &Program,
+        exports: &ExportPlan,
+    ) -> Result<String, String> {
+        if exports.is_empty() {
+            return Err("cdylib requires at least one `export fn`".to_string());
+        }
+        self.generate_impl(prog, Some(exports))
+    }
+
+    fn generate_impl(
+        &mut self,
+        prog: &Program,
+        exports: Option<&ExportPlan>,
+    ) -> Result<String, String> {
+        let is_lib = exports.is_some();
+        self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.info = crate::types::analyze(prog);
         self.arena = crate::escape::analyze(prog);
         // collect decls (source order kept for determinism)
@@ -160,6 +396,8 @@ impl LlvmGen {
                             name: s.name.clone(),
                             fields: Vec::new(),
                             methods: Vec::new(),
+                            repr_c: s.repr_c,
+                            packed: s.packed,
                         });
                     if !s.fields.is_empty() {
                         e.fields = s.fields.clone();
@@ -203,12 +441,21 @@ impl LlvmGen {
         {
             self.declared.insert(Self::msym(&sname, &f.name));
         }
-        self.declared.insert("lumen_user_main".into());
-        let main_called = top.iter().any(|s| {
-            matches!(s, Stmt::ExprStmt(Expr::Call { callee, .. })
-                if matches!(&**callee, Expr::Ident(n) if n == "main"))
-        });
-        if !main_called && self.fns.contains_key("main") {
+        let entry_sym = if is_lib {
+            "lumen_library_init"
+        } else {
+            "lumen_user_main"
+        };
+        self.declared.insert(entry_sym.into());
+        if let Some(plan) = exports {
+            for f in &plan.fns {
+                self.declared.insert(f.symbol.clone());
+            }
+        }
+        let main_called = crate::refs::program_references_main(prog);
+        // A DLL initializes top-level statements once, on first export call. It
+        // does not auto-invoke `main` and has no executable entry point.
+        if !is_lib && !main_called && self.fns.contains_key("main") {
             top.push(Stmt::ExprStmt(Expr::Call {
                 callee: Box::new(Expr::Ident("main".into())),
                 args: Vec::new(),
@@ -223,9 +470,31 @@ impl LlvmGen {
                 _ => None,
             })
             .collect();
+        // Raw-int pair specialization (FINAL_PLAN 7.1 O1 step 2): every fn whose
+        // params are all proven ints and which is proven to return ints gets a
+        // second `lmraw_<name>` copy with a raw i64 in/out ABI. Direct call
+        // sites where every argument is provably int call the variant: the
+        // callee prologue stores args without the box->raw unbox and the return
+        // needs no raw->box. Recursive calls route through the variant too, so
+        // num-heavy recursion (fib etc.) sheds the per-call boxing entirely.
+        // The normal boxed-ABI copy stays the only thing interop sees, so one
+        // entry ABI is preserved.
+        self.raw_syms = fns
+            .iter()
+            .filter(|f| self.raw_pair_eligible(f))
+            .map(|f| f.name.clone())
+            .collect();
+        for name in &self.raw_syms {
+            // a raw variant is a definition we emit, never a declare target
+            self.declared.insert(format!("lmraw_{name}"));
+        }
         for f in &fns {
-            let def = self.gen_fn(&Self::sym(&f.name), f, None)?;
+            let def = self.gen_fn(&Self::sym(&f.name), f, None, false)?;
             self.body.push_str(&def);
+            if self.raw_syms.contains(&f.name) {
+                let def = self.gen_fn(&format!("lmraw_{}", f.name), f, None, true)?;
+                self.body.push_str(&def);
+            }
         }
         let methods: Vec<((String, String), FnDef)> = self
             .methods
@@ -233,7 +502,7 @@ impl LlvmGen {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for ((sname, _), f) in &methods {
-            let def = self.gen_fn(&Self::msym(sname, &f.name), f, Some(sname.clone()))?;
+            let def = self.gen_fn(&Self::msym(sname, &f.name), f, Some(sname.clone()), false)?;
             self.body.push_str(&def);
         }
 
@@ -245,28 +514,38 @@ impl LlvmGen {
             body: top,
             exported: false,
             is_method: false,
+            is_unsafe: false,
+            fallible: false,
         };
-        let edef = self.gen_fn("lumen_user_main", &entry, None)?;
+        let edef = self.gen_fn(entry_sym, &entry, None, false)?;
         self.body.push_str(&edef);
 
-        // real C main: set args, init gc with stack base, run, exit 0
-        self.need("lumen_set_args", "void @lumen_set_args(i32, ptr)");
-        self.need("lumen_gc_init", "void @lumen_gc_init(ptr)");
-        self.need("lumen_user_main", "i64 @lumen_user_main()");
-        self.need("llvm.frameaddress.p0", "ptr @llvm.frameaddress.p0(i32)");
-        let mut m = String::new();
-        m.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
-        m.push_str("  call void @lumen_set_args(i32 %argc, ptr %argv)\n");
-        m.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");
-        m.push_str("  call void @lumen_gc_init(ptr %fb)\n");
-        m.push_str("  %_r = call i64 @lumen_user_main()\n");
-        m.push_str("  ret i32 0\n}\n");
-        self.body.push_str(&m);
+        if let Some(plan) = exports {
+            for f in &plan.fns {
+                let wrapper = self.gen_export_wrapper(f);
+                self.body.push_str(&wrapper);
+            }
+        } else {
+            // real C main: set args, init gc with stack base, run, exit 0
+            self.need("lumen_set_args", "void @lumen_set_args(i32, ptr)");
+            self.need("lumen_gc_init", "void @lumen_gc_init(ptr)");
+            self.need("lumen_user_main", "i64 @lumen_user_main()");
+            self.need("llvm.frameaddress.p0", "ptr @llvm.frameaddress.p0(i32)");
+            let mut m = String::new();
+            m.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+            m.push_str("  call void @lumen_set_args(i32 %argc, ptr %argv)\n");
+            m.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");
+            m.push_str("  call void @lumen_gc_init(ptr %fb)\n");
+            m.push_str("  %_r = call i64 @lumen_user_main()\n");
+            m.push_str("  ret i32 0\n}\n");
+            self.body.push_str(&m);
+        }
 
         // assemble module
         let mut out = String::new();
         out.push_str("; Lumen LLVM backend output\n");
-        out.push_str("target triple = \"x86_64-w64-windows-gnu\"\n\n");
+        out.push_str("target triple = \"x86_64-w64-windows-gnu\"\n");
+        out.push_str("%LumenDynTable = type { i32, ptr, ptr, ptr, ptr, ptr }\n\n");
         out.push_str(&self.decls);
         out.push('\n');
         out.push_str(&self.globals);
@@ -275,15 +554,524 @@ impl LlvmGen {
         Ok(out)
     }
 
+    /// Emit a C-ABI wrapper over the boxed `lm_<name>` function. LLVM owns the
+    /// Win64 ABI details; we only translate values and perform the same lazy
+    /// initialization as the assembly backend. Fallible exports get a per-call
+    /// `setjmp` guard, so a Lumen error becomes a status code rather than an
+    /// unwind into C.
+    fn gen_export_wrapper(&mut self, f: &ExportFn) -> String {
+        self.need("llvm.frameaddress.p0", "ptr @llvm.frameaddress.p0(i32)");
+        self.need("lumen_dll_begin", "i32 @lumen_dll_begin(ptr)");
+        self.need("lumen_library_init", "i64 @lumen_library_init()");
+        self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+        self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+        self.need("lumen_export_i64", "i64 @lumen_export_i64(i64)");
+        self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+
+        let params: Vec<String> = f
+            .c_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!("{} %p{i}", p.llvm_type))
+            .collect();
+        let ret_ty = if f.fallible {
+            "i32".to_string()
+        } else {
+            match &f.ret {
+                AbiRet::Void => "void".to_string(),
+                AbiRet::Scalar(s) => s.llvm_name().to_string(),
+                AbiRet::Str => "ptr".to_string(),
+                AbiRet::Ptr(_) => "ptr".to_string(),
+                AbiRet::Handle => "i64".to_string(),
+            }
+        };
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "define {} @{}({}) {{",
+            ret_ty,
+            f.symbol,
+            params.join(", ")
+        );
+        s.push_str("entry:\n");
+        if f.fallible {
+            self.need("lumen_try_push", "ptr @lumen_try_push()");
+            self.need("lumen_setjmp", "i32 @lumen_setjmp(ptr) returns_twice");
+            self.need("lumen_caught_msg", "i64 @lumen_caught_msg()");
+            self.need("lumen_clear_last_error", "void @lumen_clear_last_error()");
+            self.need(
+                "lumen_store_last_error",
+                "void @lumen_store_last_error(i64)",
+            );
+            self.need("lumen_try_pop", "void @lumen_try_pop()");
+            s.push_str("  %guard = alloca [256 x i8], align 16\n");
+            s.push_str("  %gbuf = call ptr @lumen_try_push()\n");
+            s.push_str("  %gjmp = call i32 @lumen_setjmp(ptr %gbuf)\n");
+            s.push_str("  %gfailed = icmp ne i32 %gjmp, 0\n");
+            s.push_str("  br i1 %gfailed, label %caught, label %guarded\n");
+            s.push_str("guarded:\n");
+        }
+        s.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");
+        s.push_str("  %first = call i32 @lumen_dll_begin(ptr %fb)\n");
+        s.push_str("  %needs_init = icmp ne i32 %first, 0\n");
+        s.push_str("  br i1 %needs_init, label %init, label %ready\n");
+        s.push_str("init:\n");
+        s.push_str("  %_libinit = call i64 @lumen_library_init()\n");
+        s.push_str("  br label %ready\n");
+        s.push_str("ready:\n");
+
+        let mut args = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let start = f.slots[i].0;
+            let b = format!("%b{i}");
+            match &p.kind {
+                AbiParamKind::Scalar(sc) => match sc {
+                    AbiScalar::F64 => {
+                        let _ = writeln!(
+                            s,
+                            "  {b} = call i64 @lumen_from_double(double %p{start})"
+                        );
+                    }
+                    AbiScalar::I64 | AbiScalar::U64 => {
+                        let _ = writeln!(
+                            s,
+                            "  {b} = call i64 @lumen_from_int(i64 %p{start})"
+                        );
+                    }
+                    other => {
+                        let ty = other.llvm_name();
+                        let x = format!("%x{i}");
+                        let op = if other.is_signed() { "sext" } else { "zext" };
+                        let _ = writeln!(s, "  {x} = {op} {ty} %p{start} to i64");
+                        let _ = writeln!(s, "  {b} = call i64 @lumen_from_int(i64 {x})");
+                    }
+                },
+                AbiParamKind::Str => {
+                    self.need("lumen_str_new_len", "i64 @lumen_str_new_len(ptr, i64)");
+                    let _ = writeln!(
+                        s,
+                        "  {b} = call i64 @lumen_str_new_len(ptr %p{start}, i64 %p{})",
+                        start + 1
+                    );
+                }
+                AbiParamKind::Ptr(_) => {
+                    let _ = writeln!(s, "  %q{i} = ptrtoint ptr %p{start} to i64");
+                    let _ = writeln!(s, "  {b} = call i64 @lumen_from_int(i64 %q{i})");
+                }
+                AbiParamKind::Handle => {
+                    let _ = writeln!(
+                        s,
+                        "  {b} = call i64 @lumen_from_int(i64 %p{start})"
+                    );
+                }
+            }
+            args.push(format!("i64 {b}"));
+        }
+
+        let _ = writeln!(
+            s,
+            "  %r = call i64 @lm_{}({})",
+            f.name,
+            args.join(", ")
+        );
+
+        if f.fallible {
+            let converted = self.gen_export_value(&f.ret, &mut s);
+            if let (Some((val, ty)), Some(oi)) = (converted, f.out_index) {
+                let _ = writeln!(s, "  store {ty} {val}, ptr %p{oi}");
+            }
+            s.push_str("  call void @lumen_try_pop()\n  call void @lumen_clear_last_error()\n  ret i32 0\n");
+            s.push_str("caught:\n");
+            s.push_str("  %emsg = call i64 @lumen_caught_msg()\n");
+            s.push_str("  call void @lumen_store_last_error(i64 %emsg)\n");
+            s.push_str("  ret i32 1\n");
+        } else {
+            match self.gen_export_value(&f.ret, &mut s) {
+                Some((val, ty)) => {
+                    let _ = writeln!(s, "  ret {ty} {val}");
+                }
+                None => s.push_str("  ret void\n"),
+            }
+        }
+        s.push_str("}\n");
+        // Static-library consumers link the public name directly. The DLL uses
+        // the .def mapping (public -> lumen_export_<name>) instead, so the alias
+        // is inert there.
+        let alias_sig = format!(
+            "{} ({})",
+            ret_ty,
+            f.c_params
+                .iter()
+                .map(|p| p.llvm_type.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let _ = writeln!(s, "@{0} = alias {1}, ptr @{2}", f.name, alias_sig, f.symbol);
+        s
+    }
+
+    /// Convert the boxed `%r` result into the declared C return type, emitting
+    /// the validating runtime call. Returns (value, LLVM type).
+    fn gen_export_value(&mut self, ret: &AbiRet, s: &mut String) -> Option<(String, String)> {
+        match ret {
+            AbiRet::Void => None,
+            AbiRet::Scalar(AbiScalar::F64) => {
+                s.push_str("  %out = call double @lumen_export_f64(i64 %r)\n");
+                Some(("%out".into(), "double".into()))
+            }
+            AbiRet::Scalar(sc) => {
+                s.push_str("  %out = call i64 @lumen_export_i64(i64 %r)\n");
+                if sc.int_bytes() == 8 {
+                    Some(("%out".into(), "i64".into()))
+                } else {
+                    let ty = sc.llvm_name();
+                    let _ = writeln!(s, "  %outi = trunc i64 %out to {ty}");
+                    Some(("%outi".into(), ty.into()))
+                }
+            }
+            AbiRet::Str => {
+                self.need("lumen_export_str", "ptr @lumen_export_str(i64)");
+                s.push_str("  %out = call ptr @lumen_export_str(i64 %r)\n");
+                Some(("%out".into(), "ptr".into()))
+            }
+            AbiRet::Ptr(_) => {
+                self.need("lumen_export_ptr", "i64 @lumen_export_ptr(i64)");
+                s.push_str("  %outp = call i64 @lumen_export_ptr(i64 %r)\n");
+                s.push_str("  %out = inttoptr i64 %outp to ptr\n");
+                Some(("%out".into(), "ptr".into()))
+            }
+            AbiRet::Handle => {
+                self.need("lumen_export_handle", "i64 @lumen_export_handle(i64)");
+                s.push_str("  %out = call i64 @lumen_export_handle(i64 %r)\n");
+                Some(("%out".into(), "i64".into()))
+            }
+        }
+    }
+
+    /// Compute the effective byte address of a resolved C pointer/struct/array
+    /// access: unsigned 48-bit base + dynamic scaled indices + constant offset.
+    fn gen_caccess_addr(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        let b = self.gen_expr(&acc.base, ctx, out)?;
+        let addr_i = self.vreg();
+        let _ = writeln!(out, "  {addr_i} = and i64 {b}, 281474976710655");
+        let mut p = self.vreg();
+        let _ = writeln!(out, "  {p} = inttoptr i64 {addr_i} to ptr");
+        for (idx_expr, stride) in &acc.dyn_terms {
+            let idx = if self.known_int(idx_expr, ctx) {
+                self.eval_int(idx_expr, ctx, out)?
+            } else {
+                let iv = self.gen_expr(idx_expr, ctx, out)?;
+                self.unbox_int(&iv, out)
+            };
+            let step = if *stride == 1 {
+                idx
+            } else {
+                let st = self.vreg();
+                let _ = writeln!(out, "  {st} = mul i64 {idx}, {}", *stride as i64);
+                st
+            };
+            let next = self.vreg();
+            let _ = writeln!(out, "  {next} = getelementptr i8, ptr {p}, i64 {step}");
+            p = next;
+        }
+        if acc.const_offset != 0 {
+            let next = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {next} = getelementptr i8, ptr {p}, i64 {}",
+                acc.const_offset
+            );
+            p = next;
+        }
+        Ok(p)
+    }
+
+    fn resolve_caccess_ty(&self, e: &Expr, ctx: &Ctx) -> Option<crate::cabi::CType> {
+        crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
+            .ok()
+            .flatten()
+            .map(|acc| acc.ty)
+    }
+
+    fn ctype_is_int_scalar(ty: &crate::cabi::CType) -> bool {
+        use crate::cabi::CType;
+        matches!(
+            ty,
+            CType::I8
+                | CType::I16
+                | CType::I32
+                | CType::I64
+                | CType::U8
+                | CType::U16
+                | CType::U32
+                | CType::U64
+                | CType::Ptr(_)
+        )
+    }
+
+    fn gen_caccess_load(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        use crate::cabi::CType;
+        if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
+            return Err("cannot read C aggregate as scalar".into());
+        }
+        let a = self.gen_caccess_addr(acc, ctx, out)?;
+        let vol = if acc.is_volatile { " volatile" } else { "" };
+        let align = if acc.is_volatile { "" } else { ", align 1" };
+        match &acc.ty {
+            CType::I8 => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i8, ptr {a}{align}");
+                let x = self.vreg();
+                let _ = writeln!(out, "  {x} = sext i8 {v} to i64");
+                Ok(self.box_int(&x, out))
+            }
+            CType::I16 => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i16, ptr {a}{align}");
+                let x = self.vreg();
+                let _ = writeln!(out, "  {x} = sext i16 {v} to i64");
+                Ok(self.box_int(&x, out))
+            }
+            CType::I32 => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i32, ptr {a}{align}");
+                let x = self.vreg();
+                let _ = writeln!(out, "  {x} = sext i32 {v} to i64");
+                Ok(self.box_int(&x, out))
+            }
+            CType::U8 => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i8, ptr {a}{align}");
+                let x = self.vreg();
+                let _ = writeln!(out, "  {x} = zext i8 {v} to i64");
+                Ok(self.box_int(&x, out))
+            }
+            CType::U16 => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i16, ptr {a}{align}");
+                let x = self.vreg();
+                let _ = writeln!(out, "  {x} = zext i16 {v} to i64");
+                Ok(self.box_int(&x, out))
+            }
+            CType::U32 => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i32, ptr {a}{align}");
+                let x = self.vreg();
+                let _ = writeln!(out, "  {x} = zext i32 {v} to i64");
+                Ok(self.box_int(&x, out))
+            }
+            CType::I64 | CType::U64 | CType::Ptr(_) => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i64, ptr {a}{align}");
+                Ok(self.box_int(&v, out))
+            }
+            CType::F32 => {
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} float, ptr {a}{align}");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = fpext float {v} to double");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {d})");
+                Ok(r)
+            }
+            CType::F64 => {
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} double, ptr {a}{align}");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {v})");
+                Ok(r)
+            }
+            CType::Bool => {
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} i8, ptr {a}{align}");
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i8 {v}, 0");
+                Ok(self.box_bool(&c, out))
+            }
+            CType::Struct(_) | CType::Array(_, _) => unreachable!(),
+        }
+    }
+
+    fn gen_caccess_store(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        v: &str,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        use crate::cabi::CType;
+        if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
+            return Err("cannot write C aggregate as scalar".into());
+        }
+        let a = self.gen_caccess_addr(acc, ctx, out)?;
+        let vol = if acc.is_volatile { " volatile" } else { "" };
+        let align = if acc.is_volatile { "" } else { ", align 1" };
+        match &acc.ty {
+            CType::F32 => {
+                self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                let f = self.vreg();
+                let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                let _ = writeln!(out, "  store{vol} float {f}, ptr {a}{align}");
+            }
+            CType::F64 => {
+                self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                let _ = writeln!(out, "  store{vol} double {d}, ptr {a}{align}");
+            }
+            CType::Bool => {
+                self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
+                let t = self.vreg();
+                let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {v})");
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i32 {t}, 0");
+                let b = self.vreg();
+                let _ = writeln!(out, "  {b} = zext i1 {c} to i8");
+                let _ = writeln!(out, "  store{vol} i8 {b}, ptr {a}{align}");
+            }
+            CType::I8 | CType::I16 | CType::I32 | CType::U8 | CType::U16 | CType::U32 => {
+                self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                let n = self.vreg();
+                let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {v})");
+                let llty = match &acc.ty {
+                    CType::I8 | CType::U8 => "i8",
+                    CType::I16 | CType::U16 => "i16",
+                    _ => "i32",
+                };
+                let t = self.vreg();
+                let _ = writeln!(out, "  {t} = trunc i64 {n} to {llty}");
+                let _ = writeln!(out, "  store{vol} {llty} {t}, ptr {a}{align}");
+            }
+            CType::I64 | CType::U64 => {
+                self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                let n = self.vreg();
+                let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {v})");
+                let _ = writeln!(out, "  store{vol} i64 {n}, ptr {a}{align}");
+            }
+            CType::Ptr(_) => {
+                self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                let n = self.vreg();
+                let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {v})");
+                let m = self.vreg();
+                let _ = writeln!(out, "  {m} = and i64 {n}, 281474976710655");
+                let _ = writeln!(out, "  store{vol} i64 {m}, ptr {a}{align}");
+            }
+            CType::Struct(_) | CType::Array(_, _) => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn gen_caccess_store_expr(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        value: &Expr,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        use crate::cabi::CType;
+        if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
+            return Err("cannot write C aggregate as scalar".into());
+        }
+        let vol = if acc.is_volatile { " volatile" } else { "" };
+        let align = if acc.is_volatile { "" } else { ", align 1" };
+        match &acc.ty {
+            CType::F32 | CType::F64 if self.known_float(value, ctx) => {
+                let d = self.eval_float(value, ctx, out)?;
+                let a = self.gen_caccess_addr(acc, ctx, out)?;
+                if matches!(acc.ty, CType::F32) {
+                    let f = self.vreg();
+                    let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                    let _ = writeln!(out, "  store{vol} float {f}, ptr {a}{align}");
+                } else {
+                    let _ = writeln!(out, "  store{vol} double {d}, ptr {a}{align}");
+                }
+                Ok(())
+            }
+            ty if Self::ctype_is_int_scalar(ty) && self.known_int(value, ctx) => {
+                let n = self.eval_int(value, ctx, out)?;
+                let a = self.gen_caccess_addr(acc, ctx, out)?;
+                match ty {
+                    CType::I8 | CType::U8 => {
+                        let t = self.vreg();
+                        let _ = writeln!(out, "  {t} = trunc i64 {n} to i8");
+                        let _ = writeln!(out, "  store{vol} i8 {t}, ptr {a}{align}");
+                    }
+                    CType::I16 | CType::U16 => {
+                        let t = self.vreg();
+                        let _ = writeln!(out, "  {t} = trunc i64 {n} to i16");
+                        let _ = writeln!(out, "  store{vol} i16 {t}, ptr {a}{align}");
+                    }
+                    CType::I32 | CType::U32 => {
+                        let t = self.vreg();
+                        let _ = writeln!(out, "  {t} = trunc i64 {n} to i32");
+                        let _ = writeln!(out, "  store{vol} i32 {t}, ptr {a}{align}");
+                    }
+                    CType::I64 | CType::U64 => {
+                        let _ = writeln!(out, "  store{vol} i64 {n}, ptr {a}{align}");
+                    }
+                    CType::Ptr(_) => {
+                        let m = self.vreg();
+                        let _ = writeln!(out, "  {m} = and i64 {n}, 281474976710655");
+                        let _ = writeln!(out, "  store{vol} i64 {m}, ptr {a}{align}");
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            }
+            _ => {
+                let v = self.gen_expr(value, ctx, out)?;
+                self.gen_caccess_store(acc, &v, ctx, out)
+            }
+        }
+    }
+
     fn gen_fn(
         &mut self,
         sym: &str,
         f: &FnDef,
         struct_hint: Option<String>,
+        raw_var: bool,
     ) -> Result<String, String> {
         self.tmp = 0;
         self.lbl = 0;
+        let no_raw = has_trybody(&f.body) || std::env::var("LUMEN_NO_RAWSLOT").is_ok();
+        let raw_slots: std::collections::HashSet<String> = if no_raw {
+            std::collections::HashSet::new()
+        } else {
+            self.info.int_vars.get(&f.name).cloned().unwrap_or_default()
+        };
+        let raw_fslots: std::collections::HashSet<String> = if no_raw {
+            std::collections::HashSet::new()
+        } else {
+            self.info
+                .float_vars
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| !raw_slots.contains(n) && n != "self")
+                .collect()
+        };
+        let infallible = raw_var
+            && !has_trybody(&f.body)
+            && stmts_infallible(&f.body, &f.name, &raw_slots, &raw_fslots);
         let mut ctx = Ctx {
+            local_kinds: HashMap::new(),
+            var_types: HashMap::new(),
             locals: HashMap::new(),
             func: f.name.clone(),
             loops: Vec::new(),
@@ -297,11 +1085,10 @@ impl LlvmGen {
                 && self.arena.iter().any(|(fname, _)| fname == &f.name),
             // Raw-int slots: proven-int locals held unboxed. Off for try-functions
             // (setjmp/volatile-slot hazard) and when LUMEN_NO_RAWSLOT is set.
-            raw_slots: if has_trybody(&f.body) || std::env::var("LUMEN_NO_RAWSLOT").is_ok() {
-                std::collections::HashSet::new()
-            } else {
-                self.info.int_vars.get(&f.name).cloned().unwrap_or_default()
-            },
+            raw_slots,
+            raw_fslots,
+            raw_var,
+            infallible,
         };
 
         // signature: i64 (i64 %a0, ...). `self` is already a regular param named
@@ -309,31 +1096,60 @@ impl LlvmGen {
         // add an extra one - just lower every param uniformly.
         let mut params: Vec<String> = Vec::new();
         let mut prologue = String::new();
-        let _ = struct_hint;
         for (i, p) in f.params.iter().enumerate() {
-            params.push(format!("i64 %a{i}"));
             let slot = format!("%p{i}.slot");
-            let _ = writeln!(prologue, "  {slot} = alloca i64");
-            // A raw-int param arrives NaN-boxed on the boxed entry ABI: unbox once
-            // here (wrap48) so the slot holds a plain i64 like other raw slots.
-            if ctx.raw_slots.contains(&p.name) && p.name != "self" {
-                let sh = self.vreg();
-                let sa = self.vreg();
-                let _ = writeln!(prologue, "  {sh} = shl i64 %a{i}, 16");
-                let _ = writeln!(prologue, "  {sa} = ashr i64 {sh}, 16");
-                let _ = writeln!(prologue, "  store i64 {sa}, ptr {slot}");
+            if ctx.raw_var {
+                params.push(format!("i48 %a{i}"));
+                let _ = writeln!(prologue, "  {slot} = alloca i64");
+                let ext = self.vreg();
+                let _ = writeln!(prologue, "  {ext} = sext i48 %a{i} to i64");
+                let _ = writeln!(prologue, "  store i64 {ext}, ptr {slot}");
             } else {
-                let _ = writeln!(prologue, "  store i64 %a{i}, ptr {slot}");
+                params.push(format!("i64 %a{i}"));
+                if ctx.raw_fslots.contains(&p.name) {
+                    let _ = writeln!(prologue, "  {slot} = alloca double");
+                    let fp = self.vreg();
+                    let _ = writeln!(prologue, "  {fp} = bitcast i64 %a{i} to double");
+                    let _ = writeln!(prologue, "  store double {fp}, ptr {slot}");
+                } else {
+                    let _ = writeln!(prologue, "  {slot} = alloca i64");
+                    // A raw-int param arrives NaN-boxed on the boxed entry ABI: unbox once
+                    // here (wrap48) so the slot holds a plain i64 like other raw slots.
+                    if ctx.raw_slots.contains(&p.name) && p.name != "self" {
+                        let sh = self.vreg();
+                        let sa = self.vreg();
+                        let _ = writeln!(prologue, "  {sh} = shl i64 %a{i}, 16");
+                        let _ = writeln!(prologue, "  {sa} = ashr i64 {sh}, 16");
+                        let _ = writeln!(prologue, "  store i64 {sa}, ptr {slot}");
+                    } else {
+                        let _ = writeln!(prologue, "  store i64 %a{i}, ptr {slot}");
+                    }
+                }
             }
             ctx.locals.insert(p.name.clone(), slot.clone());
+            if let Some(kind) = self.type_recv_kind(&p.ty) {
+                ctx.local_kinds.insert(p.name.clone(), kind);
+            }
+            if !matches!(p.ty, Type::Unknown) {
+                ctx.var_types.insert(p.name.clone(), p.ty.clone());
+            }
             if p.name == "self" {
                 ctx.self_slot = Some(slot);
             }
         }
+        // `self` is always an instance of the enclosing struct, regardless of
+        // the declared parameter type.
+        if let Some(hint) = struct_hint {
+            ctx.local_kinds.insert("self".into(), RecvKind::Struct(hint));
+        }
 
         let sig = params.join(", ");
         let mut b = String::new();
-        let _ = writeln!(b, "define i64 @{sym}({sig}) {{");
+        if ctx.raw_var {
+            let _ = writeln!(b, "define internal fastcc i48 @{sym}({sig}) {{");
+        } else {
+            let _ = writeln!(b, "define i64 @{sym}({sig}) {{");
+        }
         b.push_str("entry:\n");
         b.push_str(&prologue);
         // Arena frame: mark on entry, reset before every ret. The token lives in
@@ -383,15 +1199,18 @@ impl LlvmGen {
         b.push_str(&hoisted);
         b.push_str(&rest);
         if !terminated {
-            // implicit `return nil`
-            self.need("lumen_nil", "i64 @lumen_nil()");
-            let n = self.vreg();
-            let _ = writeln!(b, "  {n} = call i64 @lumen_nil()");
-            if ctx.has_arena {
-                b.push_str("  %arena.r0 = load i64, ptr %arena.tok\n");
-                b.push_str("  call void @lumen_arena_reset(i64 %arena.r0)\n");
+            if ctx.raw_var {
+                // unreachable: raw variants are only emitted for functions the
+                // types fixpoint proved end in a Return. Keep the IR valid.
+                b.push_str("  ret i48 0\n");
+            } else {
+                // implicit `return nil`
+                if ctx.has_arena {
+                    b.push_str("  %arena.r0 = load i64, ptr %arena.tok\n");
+                    b.push_str("  call void @lumen_arena_reset(i64 %arena.r0)\n");
+                }
+                b.push_str("  ret i64 9221964661971222528\n");
             }
-            let _ = writeln!(b, "  ret i64 {n}");
         }
         b.push_str("}\n\n");
         Ok(b)
@@ -407,6 +1226,9 @@ impl LlvmGen {
     ) -> Result<(), String> {
         match s {
             Stmt::SrcLine(n) => {
+                if ctx.infallible {
+                    return Ok(());
+                }
                 // store directly to the runtime's line global instead of calling
                 // lumen_set_line - a call is an optimization barrier on every
                 // statement. Matches the asm backend (mov [rip+lumen_current_line]).
@@ -424,11 +1246,15 @@ impl LlvmGen {
                     let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line");
                 }
             }
-            Stmt::Let { name, value, .. } => {
-                // Raw-int slot: store the unboxed value (eval_int), skipping the
-                // box-on-store / unbox-on-read round trip. Falls back to boxed.
+            Stmt::Let { name, ty, value, .. } => {
+                // Evaluate RHS before updating var_types so `let p = p.x` sees the old type.
                 if ctx.raw_slots.contains(name) {
                     let rv = self.eval_int(value, ctx, out)?;
+                    if !matches!(ty, Type::Unknown) {
+                        ctx.var_types.insert(name.clone(), ty.clone());
+                    } else {
+                        ctx.var_types.remove(name);
+                    }
                     let slot = match ctx.locals.get(name) {
                         Some(s) => s.clone(),
                         None => {
@@ -441,6 +1267,25 @@ impl LlvmGen {
                     let _ = writeln!(out, "  store i64 {rv}, ptr {slot}");
                     return Ok(());
                 }
+                if ctx.raw_fslots.contains(name) {
+                    let fv = self.eval_float(value, ctx, out)?;
+                    if !matches!(ty, Type::Unknown) {
+                        ctx.var_types.insert(name.clone(), ty.clone());
+                    } else {
+                        ctx.var_types.remove(name);
+                    }
+                    let slot = match ctx.locals.get(name) {
+                        Some(s) => s.clone(),
+                        None => {
+                            let s = format!("%l.{}", sanitize(name));
+                            let _ = writeln!(out, "  {s} = alloca double");
+                            ctx.locals.insert(name.clone(), s.clone());
+                            s
+                        }
+                    };
+                    let _ = writeln!(out, "  store double {fv}, ptr {slot}");
+                    return Ok(());
+                }
                 // If this local is arena-eligible, flag the upcoming literal so it
                 // emits the _arena constructor. Reset right after the initializer.
                 let was = ctx.arena_now;
@@ -448,6 +1293,19 @@ impl LlvmGen {
                     ctx.has_arena && self.arena.contains(&(ctx.func.clone(), name.clone()));
                 let v = self.gen_expr(value, ctx, out)?;
                 ctx.arena_now = was;
+                if !matches!(ty, Type::Unknown) {
+                    ctx.var_types.insert(name.clone(), ty.clone());
+                } else {
+                    ctx.var_types.remove(name);
+                }
+                match self.infer_recv_kind(value, ctx) {
+                    Some(kind) => {
+                        ctx.local_kinds.insert(name.clone(), kind);
+                    }
+                    None => {
+                        ctx.local_kinds.remove(name);
+                    }
+                }
                 let slot = match ctx.locals.get(name) {
                     Some(s) => s.clone(),
                     None => {
@@ -459,8 +1317,19 @@ impl LlvmGen {
                 };
                 let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
             }
+            Stmt::DerefAssign { ptr, value } => {
+                let deref = Expr::Deref(Box::new(ptr.clone()));
+                match crate::cabi::resolve_access(&deref, &self.cabi, &ctx.var_types)? {
+                    Some(acc) => self.gen_caccess_store_expr(&acc, value, ctx, out)?,
+                    None => {
+                        return Err(
+                            "dereference assignment requires a typed pointer (*T)".into(),
+                        );
+                    }
+                }
+            }
             Stmt::Assign { target, value } => {
-                // Raw-int slot target: store the unboxed value directly.
+                // Raw-int or raw-float slot target: store the unboxed value directly.
                 if let Expr::Ident(n) = target {
                     if ctx.raw_slots.contains(n) {
                         let rv = self.eval_int(value, ctx, out)?;
@@ -476,8 +1345,40 @@ impl LlvmGen {
                         let _ = writeln!(out, "  store i64 {rv}, ptr {slot}");
                         return Ok(());
                     }
+                    if ctx.raw_fslots.contains(n) {
+                        let fv = self.eval_float(value, ctx, out)?;
+                        let slot = match ctx.locals.get(n) {
+                            Some(s) => s.clone(),
+                            None => {
+                                let s = format!("%l.{}", sanitize(n));
+                                let _ = writeln!(out, "  {s} = alloca double");
+                                ctx.locals.insert(n.clone(), s.clone());
+                                s
+                            }
+                        };
+                        let _ = writeln!(out, "  store double {fv}, ptr {slot}");
+                        return Ok(());
+                    }
+                }
+                if matches!(target, Expr::Index { .. } | Expr::Field { .. }) {
+                    if let Some(acc) =
+                        crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)?
+                    {
+                        self.gen_caccess_store_expr(&acc, value, ctx, out)?;
+                        return Ok(());
+                    }
                 }
                 let v = self.gen_expr(value, ctx, out)?;
+                if let Expr::Ident(n) = target {
+                    match self.infer_recv_kind(value, ctx) {
+                        Some(kind) => {
+                            ctx.local_kinds.insert(n.clone(), kind);
+                        }
+                        None => {
+                            ctx.local_kinds.remove(n);
+                        }
+                    }
+                }
                 self.gen_assign(target, &v, ctx, out)?;
             }
             Stmt::ExprStmt(e) => {
@@ -485,7 +1386,12 @@ impl LlvmGen {
             }
             Stmt::Return(opt) => {
                 let v = match opt {
+                    Some(e) if ctx.raw_var => {
+                        // raw variant: compute directly in i48 and return i48.
+                        self.eval_i48(e, ctx, out)?
+                    }
                     Some(e) => self.gen_expr(e, ctx, out)?,
+                    None if ctx.raw_var => "0".to_string(),
                     None => {
                         self.need("lumen_nil", "i64 @lumen_nil()");
                         let n = self.vreg();
@@ -506,7 +1412,11 @@ impl LlvmGen {
                     let _ = writeln!(out, "  {t} = load i64, ptr %arena.tok");
                     let _ = writeln!(out, "  call void @lumen_arena_reset(i64 {t})");
                 }
-                let _ = writeln!(out, "  ret i64 {v}");
+                if ctx.raw_var {
+                    let _ = writeln!(out, "  ret i48 {v}");
+                } else {
+                    let _ = writeln!(out, "  ret i64 {v}");
+                }
                 *term = true;
             }
             Stmt::If {
@@ -515,9 +1425,15 @@ impl LlvmGen {
                 elifs,
                 els,
             } => {
-                self.gen_if(cond, then, elifs, els, ctx, out, term)?;
+                let before = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
+                let res = self.gen_if(cond, then, elifs, els, ctx, out, term);
+                Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
+                res?;
             }
             Stmt::While { cond, body } => {
+                let before = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
                 let top = self.label("wtop");
                 let bodyl = self.label("wbody");
                 let end = self.label("wend");
@@ -542,13 +1458,34 @@ impl LlvmGen {
                     let _ = writeln!(out, "  br label %{top}");
                 }
                 let _ = writeln!(out, "{end}:");
+                Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
             }
             Stmt::For { var, iter, body } => {
-                if let Expr::Range { lo, hi } = iter {
-                    self.gen_range(var, lo, hi, body, ctx, out)?;
+                let before = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
+                // `for i in range(n)` and `for i in range(lo, hi)` have the same
+                // iteration semantics as `lo..hi`. Lower them to the counter loop
+                // instead of materializing a boxed list and then copying it
+                // (LB-07 step 1). `range(...)` used as a value still allocates.
+                let bounds = match iter {
+                    Expr::Range { lo, hi } => Some((Some(lo.as_ref()), hi.as_ref())),
+                    Expr::Call { callee, args } => match &**callee {
+                        Expr::Ident(n) if n == "range" => match args.as_slice() {
+                            [hi] => Some((None, hi)),
+                            [lo, hi] => Some((Some(lo), hi)),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((lo, hi)) = bounds {
+                    let zero = Expr::Int(0);
+                    self.gen_range(var, lo.unwrap_or(&zero), hi, body, ctx, out)?;
                 } else {
                     self.gen_forlist(var, iter, body, ctx, out)?;
                 }
+                Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
             }
             Stmt::Break => {
                 if let Some((_, end, target_try_depth)) = ctx.loops.last().cloned() {
@@ -591,7 +1528,19 @@ impl LlvmGen {
                 catch_var,
                 catch_body,
             } => {
-                self.gen_try(body, catch_var, catch_body, ctx, out, term)?;
+                let before = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
+                let res = self.gen_try(body, catch_var, catch_body, ctx, out, term);
+                Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
+                res?;
+            }
+            Stmt::Unsafe(body) => {
+                for st in body {
+                    if *term {
+                        break;
+                    }
+                    self.gen_stmt(st, ctx, out, term)?;
+                }
             }
         }
         Ok(())
@@ -608,14 +1557,24 @@ impl LlvmGen {
         out: &mut String,
         term: &mut bool,
     ) -> Result<(), String> {
-        // Build a chain: cond -> then; elif... ; else
+        // Build a chain: cond -> then; elif... ; else. Branch-local bindings are
+        // not visible in sibling arms, so each arm starts from the pre-if kind
+        // environment; sharing one evolving map let a `let x = [...]` in a dead
+        // `then` make an `elif`'s struct receiver look like a list (the backend
+        // counterpart of P3-06, visible only with the optimizer off).
         let end = self.label("ifend");
+        let base = ctx.local_kinds.clone();
+        let base_types = ctx.var_types.clone();
         let mut branches: Vec<(&Expr, &[Stmt])> = vec![(cond, then)];
         for (c, b) in elifs {
             branches.push((c, b));
         }
         let mut all_term = true;
         for (i, (c, b)) in branches.iter().enumerate() {
+            if i > 0 {
+                ctx.local_kinds = base.clone();
+                ctx.var_types = base_types.clone();
+            }
             let thenl = self.label("then");
             let nextl = self.label("next");
             let cv = self.gen_truthy(c, ctx, out)?;
@@ -636,6 +1595,8 @@ impl LlvmGen {
             let _ = i;
         }
         // else
+        ctx.local_kinds = base.clone();
+        ctx.var_types = base_types.clone();
         match els {
             Some(b) => {
                 let mut t = false;
@@ -656,6 +1617,8 @@ impl LlvmGen {
             }
         }
         let _ = writeln!(out, "{end}:");
+        ctx.local_kinds = base;
+        ctx.var_types = base_types;
         // only mark terminated if every branch + else terminated AND there is no
         // fallthrough end use - we keep `end:` labeled so emit a no-op landing.
         // Conservatively never mark terminated (end: is reachable label).
@@ -674,16 +1637,26 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<(), String> {
         // i = lo; while i < hi: var = box(i); body; i += 1
-        // values stay boxed; we unbox via lumen_to_int for the counter.
-        self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-        self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
-        let lov = self.gen_expr(lo, ctx, out)?;
-        let hiv = self.gen_expr(hi, ctx, out)?;
-        let ci = self.vreg();
-        let _ = writeln!(out, "  {ci} = call i64 @lumen_to_int(i64 {lov})");
-        let hiu = self.vreg();
-        let _ = writeln!(out, "  {hiu} = call i64 @lumen_to_int(i64 {hiv})");
+        let ci = if self.known_int(lo, ctx) {
+            self.eval_int(lo, ctx, out)?
+        } else {
+            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            let lov = self.gen_expr(lo, ctx, out)?;
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {lov})");
+            r
+        };
+        let hiu = if self.known_int(hi, ctx) {
+            self.eval_int(hi, ctx, out)?
+        } else {
+            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            let hiv = self.gen_expr(hi, ctx, out)?;
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {hiv})");
+            r
+        };
         // counter + limit in allocas (simple, correct; LLVM promotes to regs)
+        ctx.var_types.remove(var);
         let cslot = self.vreg();
         let _ = writeln!(out, "  {cslot} = alloca i64");
         let _ = writeln!(out, "  store i64 {ci}, ptr {cslot}");
@@ -720,8 +1693,7 @@ impl LlvmGen {
         if ctx.raw_slots.contains(var) {
             let _ = writeln!(out, "  store i64 {curi}, ptr {vslot}");
         } else {
-            let boxed = self.vreg();
-            let _ = writeln!(out, "  {boxed} = call i64 @lumen_from_int(i64 {curi})");
+            let boxed = self.box_int(&curi, out);
             let _ = writeln!(out, "  store i64 {boxed}, ptr {vslot}");
         }
         // skip the GC poll when the body provably can't allocate (tight numeric loop)
@@ -776,6 +1748,7 @@ impl LlvmGen {
         let islot = self.vreg();
         let _ = writeln!(out, "  {islot} = alloca i64");
         let _ = writeln!(out, "  store i64 0, ptr {islot}");
+        ctx.var_types.remove(var);
         let vslot = match ctx.locals.get(var) {
             Some(s) => s.clone(),
             None => {
@@ -868,6 +1841,7 @@ impl LlvmGen {
         // body path
         let _ = writeln!(out, "{bodyl}:");
         let outer_try_depth = ctx.try_depth;
+        let pre_try_types = ctx.var_types.clone();
         ctx.try_depth += 1;
         let mut t = false;
         for st in body {
@@ -882,6 +1856,8 @@ impl LlvmGen {
             let _ = writeln!(out, "  br label %{end}");
         }
         // catch path: bind msg, run catch body
+        ctx.var_types = pre_try_types;
+        ctx.var_types.remove(catch_var);
         let _ = writeln!(out, "{catchl}:");
         self.need("lumen_try_unwind_arena", "void @lumen_try_unwind_arena()");
         let _ = writeln!(out, "  call void @lumen_try_unwind_arena()");
@@ -933,6 +1909,61 @@ impl LlvmGen {
                 let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
             }
             Expr::Index { obj, index } => {
+                if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)? {
+                    self.gen_caccess_store(&acc, v, ctx, out)?;
+                    return Ok(());
+                }
+                if !ctx.has_try
+                    && std::env::var("LUMEN_NO_LISTFAST").is_err()
+                    && matches!(&**obj, Expr::Ident(n) if self.info.is_ilist(&ctx.func, n) || self.info.is_flist(&ctx.func, n))
+                    && self.known_int(index, ctx)
+                {
+                    let o = self.gen_expr(obj, ctx, out)?;
+                    let i = self.eval_int(index, ctx, out)?;
+                    let p = self.vreg();
+                    let _ = writeln!(out, "  {p} = and i64 {o}, 281474976710655");
+                    let lp0 = self.vreg();
+                    let _ = writeln!(out, "  {lp0} = inttoptr i64 {p} to ptr");
+                    let lp = self.vreg();
+                    let _ = writeln!(out, "  {lp} = getelementptr i8, ptr {lp0}, i64 16");
+                    let len = self.vreg();
+                    let _ = writeln!(out, "  {len} = load i64, ptr {lp}");
+                    let oob = self.vreg();
+                    let _ = writeln!(out, "  {oob} = icmp uge i64 {i}, {len}");
+                    let slow = self.label("lset_slow");
+                    let fast = self.label("lset_fast");
+                    let end = self.label("lset_end");
+                    let _ = writeln!(out, "  br i1 {oob}, label %{slow}, label %{fast}");
+                    let _ = writeln!(out, "{fast}:");
+                    let ip = self.vreg();
+                    let _ = writeln!(out, "  {ip} = getelementptr i8, ptr {lp0}, i64 32");
+                    let items = self.vreg();
+                    let _ = writeln!(out, "  {items} = load ptr, ptr {ip}");
+                    let ep = self.vreg();
+                    let _ = writeln!(out, "  {ep} = getelementptr i64, ptr {items}, i64 {i}");
+                    let _ = writeln!(out, "  store i64 {v}, ptr {ep}");
+                    let _ = writeln!(out, "  br label %{end}");
+                    let _ = writeln!(out, "{slow}:");
+                    self.need("lumen_index_set", "void @lumen_index_set(i64, i64, i64)");
+                    let ib = self.box_int(&i, out);
+                    let _ = writeln!(
+                        out,
+                        "  call void @lumen_index_set(i64 {o}, i64 {ib}, i64 {v})"
+                    );
+                    let _ = writeln!(out, "  br label %{end}");
+                    let _ = writeln!(out, "{end}:");
+                    return Ok(());
+                }
+                if self.infer_recv_kind(obj, ctx) == Some(RecvKind::Map) {
+                    self.need("lumen_map_set", "void @lumen_map_set(i64, i64, i64)");
+                    let o = self.gen_expr(obj, ctx, out)?;
+                    let k = self.gen_expr(index, ctx, out)?;
+                    let _ = writeln!(
+                        out,
+                        "  call void @lumen_map_set(i64 {o}, i64 {k}, i64 {v})"
+                    );
+                    return Ok(());
+                }
                 self.need("lumen_index_set", "void @lumen_index_set(i64, i64, i64)");
                 let o = self.gen_expr(obj, ctx, out)?;
                 let k = self.gen_expr(index, ctx, out)?;
@@ -942,6 +1973,10 @@ impl LlvmGen {
                 );
             }
             Expr::Field { obj, name } => {
+                if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)? {
+                    self.gen_caccess_store(&acc, v, ctx, out)?;
+                    return Ok(());
+                }
                 self.need("lumen_struct_set", "void @lumen_struct_set(i64, ptr, i64)");
                 let o = self.gen_expr(obj, ctx, out)?;
                 let nm = self.add_str(name);
@@ -974,6 +2009,9 @@ impl LlvmGen {
             Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue => false,
             Stmt::Let { value, .. } => self.expr_allocs(value, ctx),
             Stmt::Assign { value, .. } => self.expr_allocs(value, ctx),
+            Stmt::DerefAssign { ptr, value } => {
+                self.expr_allocs(ptr, ctx) || self.expr_allocs(value, ctx)
+            }
             Stmt::ExprStmt(e) => self.expr_allocs(e, ctx),
             Stmt::Return(Some(e)) => self.expr_allocs(e, ctx),
             Stmt::Return(None) => false,
@@ -991,6 +2029,7 @@ impl LlvmGen {
                     || els.as_ref().is_some_and(|b| self.stmts_alloc(b, ctx))
             }
             // nested loops/try: assume they may allocate (keep their own polls)
+            Stmt::Unsafe(body) => self.stmts_alloc(body, ctx),
             _ => true,
         }
     }
@@ -1001,8 +2040,16 @@ impl LlvmGen {
             | Expr::Bool(_)
             | Expr::Nil
             | Expr::Ident(_)
-            | Expr::SelfExpr => false,
-            Expr::Unary { expr, .. } => self.expr_allocs(expr, ctx),
+            | Expr::SelfExpr
+            | Expr::SizeOf(_)
+            | Expr::AlignOf(_)
+            | Expr::OffsetOf { .. } => false,
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.expr_allocs(expr, ctx),
+            Expr::Method { obj, args, .. }
+                if matches!(&**obj, Expr::Ident(m) if m == "mem") =>
+            {
+                args.iter().any(|a| self.expr_allocs(a, ctx))
+            }
             Expr::Binary { lhs, rhs, .. } => {
                 // proven-numeric binops compute unboxed (no alloc); otherwise the
                 // boxed path could be a string concat etc. -> assume it allocates.
@@ -1042,50 +2089,52 @@ impl LlvmGen {
     fn gen_expr(&mut self, e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
         match e {
             Expr::Int(n) => {
-                self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {n})");
-                Ok(r)
+                let bits = ((crate::ast::wrap48(*n) as u64) & 0x0000_FFFF_FFFF_FFFF)
+                    | 0x7FF9_0000_0000_0000;
+                Ok(bits.to_string())
             }
             Expr::Float(f) => {
-                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
-                let r = self.vreg();
-                let _ = writeln!(
-                    out,
-                    "  {r} = call i64 @lumen_from_double(double {})",
-                    fmt_double(*f)
-                );
-                Ok(r)
+                if f.is_nan() {
+                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                    let r = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {r} = call i64 @lumen_from_double(double {})",
+                        fmt_double(*f)
+                    );
+                    Ok(r)
+                } else {
+                    Ok(f.to_bits().to_string())
+                }
             }
-            Expr::Bool(b) => {
-                self.need("lumen_bool", "i64 @lumen_bool(i32)");
-                let r = self.vreg();
-                let _ = writeln!(
-                    out,
-                    "  {r} = call i64 @lumen_bool(i32 {})",
-                    if *b { 1 } else { 0 }
-                );
-                Ok(r)
-            }
-            Expr::Nil => {
-                self.need("lumen_nil", "i64 @lumen_nil()");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
-                Ok(r)
-            }
+            Expr::Bool(b) => Ok(if *b {
+                "9221683186994511873".into()
+            } else {
+                "9221683186994511872".into()
+            }),
+            Expr::Nil => Ok("9221964661971222528".into()),
             Expr::Str(s) => {
-                self.need("lumen_str_new", "i64 @lumen_str_new(ptr)");
+                self.need("lumen_str_new_len", "i64 @lumen_str_new_len(ptr, i64)");
                 let g = self.add_str(s);
                 let p = self.vreg();
                 let _ = writeln!(out, "  {p} = {g}");
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_str_new(ptr {p})");
+                let _ = writeln!(
+                    out,
+                    "  {r} = call i64 @lumen_str_new_len(ptr {p}, i64 {})",
+                    s.len()
+                );
                 Ok(r)
             }
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out),
             Expr::Ident(n) => {
                 if let Some(slot) = ctx.locals.get(n) {
                     let slot = slot.clone();
+                    if ctx.raw_fslots.contains(n) {
+                        let rv = self.vreg();
+                        let _ = writeln!(out, "  {rv} = load double, ptr {slot}");
+                        return Ok(self.box_float(&rv, out));
+                    }
                     let r = self.vreg();
                     let _ = writeln!(out, "  {r} = load i64, ptr {slot}");
                     // raw-int slot holds a plain i64; a boxed-context read must
@@ -1109,6 +2158,17 @@ impl LlvmGen {
                 Ok(r)
             }
             Expr::Unary { op, expr } => {
+                if matches!(op, UnOp::BitNot)
+                    && !ctx.has_try
+                    && !unbox_off()
+                    && self.known_int(expr, ctx)
+                {
+                    let a = self.eval_int(expr, ctx, out)?;
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = xor i64 {a}, -1");
+                    let w = self.wrap48(&r, out);
+                    return Ok(self.box_int(&w, out));
+                }
                 let v = self.gen_expr(expr, ctx, out)?;
                 match op {
                     UnOp::Neg => {
@@ -1117,18 +2177,19 @@ impl LlvmGen {
                         let _ = writeln!(out, "  {r} = call i64 @lumen_neg(i64 {v})");
                         Ok(r)
                     }
+                    UnOp::BitNot => {
+                        self.need("lumen_bitnot", "i64 @lumen_bitnot(i64)");
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = call i64 @lumen_bitnot(i64 {v})");
+                        Ok(r)
+                    }
                     UnOp::Not => {
                         self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
-                        self.need("lumen_bool", "i64 @lumen_bool(i32)");
                         let t = self.vreg();
                         let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {v})");
                         let z = self.vreg();
                         let _ = writeln!(out, "  {z} = icmp eq i32 {t}, 0");
-                        let zi = self.vreg();
-                        let _ = writeln!(out, "  {zi} = zext i1 {z} to i32");
-                        let r = self.vreg();
-                        let _ = writeln!(out, "  {r} = call i64 @lumen_bool(i32 {zi})");
-                        Ok(r)
+                        Ok(self.box_bool(&z, out))
                     }
                 }
             }
@@ -1213,6 +2274,23 @@ impl LlvmGen {
                 Ok(r)
             }
             Expr::Index { obj, index } => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
+                    return self.gen_caccess_load(&acc, ctx, out);
+                }
+                if self.infer_recv_kind(obj, ctx) == Some(RecvKind::Map) {
+                    self.need(
+                        "lumen_map_index_get",
+                        "i64 @lumen_map_index_get(i64, i64)",
+                    );
+                    let o = self.gen_expr(obj, ctx, out)?;
+                    let k = self.gen_expr(index, ctx, out)?;
+                    let r = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {r} = call i64 @lumen_map_index_get(i64 {o}, i64 {k})"
+                    );
+                    return Ok(r);
+                }
                 self.need("lumen_index_get", "i64 @lumen_index_get(i64, i64)");
                 let o = self.gen_expr(obj, ctx, out)?;
                 let k = self.gen_expr(index, ctx, out)?;
@@ -1252,6 +2330,9 @@ impl LlvmGen {
                 self.gen_rangelist(lo, hi, ctx, out)
             }
             Expr::Field { obj, name } => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
+                    return self.gen_caccess_load(&acc, ctx, out);
+                }
                 self.need("lumen_struct_get", "i64 @lumen_struct_get(i64, ptr)");
                 let o = self.gen_expr(obj, ctx, out)?;
                 let nm = self.add_str(name);
@@ -1260,6 +2341,17 @@ impl LlvmGen {
                 let r = self.vreg();
                 let _ = writeln!(out, "  {r} = call i64 @lumen_struct_get(i64 {o}, ptr {p})");
                 Ok(r)
+            }
+            Expr::Deref(_) => match crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
+                Some(acc) => self.gen_caccess_load(&acc, ctx, out),
+                None => Err("dereference '*' requires a typed pointer (*T)".into()),
+            },
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
+                let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())?
+                    .ok_or_else(|| "internal: failed to evaluate layout intrinsic".to_string())?;
+                let bits = ((crate::ast::wrap48(n) as u64) & 0x0000_FFFF_FFFF_FFFF)
+                    | 0x7FF9_0000_0000_0000;
+                Ok(bits.to_string())
             }
             Expr::Call { callee, args } => self.gen_call(callee, args, ctx, out),
             Expr::Method { obj, name, args } => self.gen_method(obj, name, args, ctx, out),
@@ -1382,7 +2474,6 @@ impl LlvmGen {
             let _ = writeln!(out, "  {slot} = alloca i64");
             let l = self.gen_expr(lhs, ctx, out)?;
             self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
-            self.need("lumen_bool", "i64 @lumen_bool(i32)");
             let t = self.vreg();
             let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {l})");
             let c = self.vreg();
@@ -1401,15 +2492,18 @@ impl LlvmGen {
             let rv = self.gen_expr(rhs, ctx, out)?;
             let rt = self.vreg();
             let _ = writeln!(out, "  {rt} = call i32 @lumen_truthy(i64 {rv})");
-            let rb = self.vreg();
-            let _ = writeln!(out, "  {rb} = call i64 @lumen_bool(i32 {rt})");
+            let rc = self.vreg();
+            let _ = writeln!(out, "  {rc} = icmp ne i32 {rt}, 0");
+            let rb = self.box_bool(&rc, out);
             let _ = writeln!(out, "  store i64 {rb}, ptr {slot}");
             let _ = writeln!(out, "  br label %{end}");
             let _ = writeln!(out, "{shortl}:");
-            let short = if op == BinOp::And { 0 } else { 1 };
-            let sb = self.vreg();
-            let _ = writeln!(out, "  {sb} = call i64 @lumen_bool(i32 {short})");
-            let _ = writeln!(out, "  store i64 {sb}, ptr {slot}");
+            let short: u64 = if op == BinOp::And {
+                9221683186994511872
+            } else {
+                9221683186994511873
+            };
+            let _ = writeln!(out, "  store i64 {short}, ptr {slot}");
             let _ = writeln!(out, "  br label %{end}");
             let _ = writeln!(out, "{end}:");
             let r = self.vreg();
@@ -1450,22 +2544,59 @@ impl LlvmGen {
     // over int operands. Anything else -> false (stay boxed).
     fn known_int(&self, e: &Expr, ctx: &Ctx) -> bool {
         match e {
-            Expr::Int(_) => true,
+            Expr::Int(_) | Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => true,
             Expr::Ident(n) => self.info.is_ivar(&ctx.func, n),
             Expr::Unary {
-                op: UnOp::Neg,
+                op: UnOp::Neg | UnOp::BitNot,
                 expr,
             } => self.known_int(expr, ctx),
             Expr::Binary { op, lhs, rhs } => {
                 // Div/Mod only when the divisor is a nonzero int literal: then
                 // the runtime's zero-check is moot and C-truncating srem/sdiv
                 // matches lumen_div/lumen_mod exactly. Otherwise stay boxed.
-                let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
+                let arith = matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                );
                 let divmod = matches!(op, BinOp::Div | BinOp::Mod) && nonzero_lit(rhs);
-                (arith || divmod) && self.known_int(lhs, ctx) && self.known_int(rhs, ctx)
+                let shift = matches!(op, BinOp::Shl | BinOp::Shr)
+                    && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0);
+                (arith || divmod || shift)
+                    && self.known_int(lhs, ctx)
+                    && self.known_int(rhs, ctx)
             }
             Expr::Call { callee, .. } => {
                 matches!(&**callee, Expr::Ident(n) if self.info.int_ret.contains(n))
+            }
+            Expr::Field { .. } | Expr::Deref(_)
+                if self
+                    .resolve_caccess_ty(e, ctx)
+                    .is_some_and(|t| Self::ctype_is_int_scalar(&t)) =>
+            {
+                true
+            }
+            // Reading a proven C access or int-list at an index yields an int.
+            Expr::Index { obj, index } => {
+                if self
+                    .resolve_caccess_ty(e, ctx)
+                    .is_some_and(|t| Self::ctype_is_int_scalar(&t))
+                {
+                    return true;
+                }
+                matches!(&**obj, Expr::Ident(n) if self.info.is_ilist(&ctx.func, n))
+                    && self.known_int(index, ctx)
+            }
+            // `.len()` on a proven list is the list length field: an int with no
+            // runtime call or boxing. Removes lumen_len/lumen_from_int from loop
+            // conditions like `while i < xs.len()` (O3).
+            Expr::Method { obj, name, args } if name == "len" && args.is_empty() => {
+                matches!(&**obj, Expr::Ident(n)
+                    if self.info.is_ilist(&ctx.func, n) || self.info.is_flist(&ctx.func, n))
             }
             _ => false,
         }
@@ -1476,6 +2607,11 @@ impl LlvmGen {
     fn eval_int(&mut self, e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
         match e {
             Expr::Int(n) => Ok(format!("{}", crate::ast::wrap48(*n))),
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
+                let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())?
+                    .ok_or_else(|| "internal: failed to evaluate layout intrinsic".to_string())?;
+                Ok(format!("{}", crate::ast::wrap48(n)))
+            }
             // raw-int slot: the alloca already holds a plain i64, load it directly
             Expr::Ident(n) if ctx.raw_slots.contains(n) && ctx.locals.contains_key(n) => {
                 let slot = ctx.locals.get(n).unwrap().clone();
@@ -1492,9 +2628,25 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = sub i64 0, {a}");
                 Ok(self.wrap48(&r, out))
             }
+            Expr::Unary {
+                op: UnOp::BitNot,
+                expr,
+            } if self.known_int(expr, ctx) => {
+                let a = self.eval_int(expr, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = xor i64 {a}, -1");
+                Ok(self.wrap48(&r, out))
+            }
             Expr::Binary { op, lhs, rhs }
-                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                    && self.known_int(lhs, ctx)
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                ) && self.known_int(lhs, ctx)
                     && self.known_int(rhs, ctx) =>
             {
                 let a = self.eval_int(lhs, ctx, out)?;
@@ -1504,10 +2656,38 @@ impl LlvmGen {
                     BinOp::Add => "add",
                     BinOp::Sub => "sub",
                     BinOp::Mul => "mul",
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "or",
+                    BinOp::BitXor => "xor",
                     _ => unreachable!(),
                 };
                 let _ = writeln!(out, "  {r} = {inst} i64 {a}, {b}");
                 Ok(self.wrap48(&r, out))
+            }
+            Expr::Binary { op, lhs, rhs }
+                if matches!(op, BinOp::Shl | BinOp::Shr)
+                    && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0)
+                    && self.known_int(lhs, ctx) =>
+            {
+                let a = self.eval_int(lhs, ctx, out)?;
+                let Expr::Int(k) = &**rhs else {
+                    unreachable!()
+                };
+                let sh = crate::ast::wrap48(*k);
+                if sh >= crate::ast::LUMEN_INT_BITS as i64 {
+                    if *op == BinOp::Shl {
+                        Ok("0".to_string())
+                    } else {
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = ashr i64 {a}, 63");
+                        Ok(r)
+                    }
+                } else {
+                    let r = self.vreg();
+                    let inst = if *op == BinOp::Shl { "shl" } else { "ashr" };
+                    let _ = writeln!(out, "  {r} = {inst} i64 {a}, {sh}");
+                    Ok(self.wrap48(&r, out))
+                }
             }
             // div/mod by a nonzero int literal: C-truncating sdiv/srem matches
             // the runtime exactly; result stays in range so no wrap48 needed.
@@ -1522,6 +2702,159 @@ impl LlvmGen {
                 let inst = if *op == BinOp::Div { "sdiv" } else { "srem" };
                 let _ = writeln!(out, "  {r} = {inst} i64 {a}, {b}");
                 Ok(r)
+            }
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_)
+                if self
+                    .resolve_caccess_ty(e, ctx)
+                    .is_some_and(|t| Self::ctype_is_int_scalar(&t)) =>
+            {
+                use crate::cabi::CType;
+                let acc = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)?
+                    .ok_or_else(|| "internal: caccess resolution vanished".to_string())?;
+                let a = self.gen_caccess_addr(&acc, ctx, out)?;
+                let vol = if acc.is_volatile { " volatile" } else { "" };
+                let align = if acc.is_volatile { "" } else { ", align 1" };
+                match &acc.ty {
+                    CType::I8 => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i8, ptr {a}{align}");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = sext i8 {v} to i64");
+                        Ok(x)
+                    }
+                    CType::I16 => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i16, ptr {a}{align}");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = sext i16 {v} to i64");
+                        Ok(x)
+                    }
+                    CType::I32 => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i32, ptr {a}{align}");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = sext i32 {v} to i64");
+                        Ok(x)
+                    }
+                    CType::U8 => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i8, ptr {a}{align}");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = zext i8 {v} to i64");
+                        Ok(x)
+                    }
+                    CType::U16 => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i16, ptr {a}{align}");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = zext i16 {v} to i64");
+                        Ok(x)
+                    }
+                    CType::U32 => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i32, ptr {a}{align}");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = zext i32 {v} to i64");
+                        Ok(x)
+                    }
+                    CType::I64 | CType::U64 | CType::Ptr(_) => {
+                        let v = self.vreg();
+                        let _ = writeln!(out, "  {v} = load{vol} i64, ptr {a}{align}");
+                        Ok(self.wrap48(&v, out))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            // O3: proven int-list read. The fast path loads the boxed element
+            // inline with a bounds check; negative/out-of-range falls back to
+            // lumen_index_get so the error text and location match every other
+            // engine. Mirrors the asm backend's ilidx fast path.
+            Expr::Index { obj, index }
+                if matches!(&**obj, Expr::Ident(n) if self.info.is_ilist(&ctx.func, n))
+                    && self.known_int(index, ctx)
+                    && std::env::var("LUMEN_NO_LISTFAST").is_err() =>
+            {
+                let o = self.gen_expr(obj, ctx, out)?;
+                let i = self.eval_int(index, ctx, out)?;
+                let p = self.vreg();
+                let _ = writeln!(out, "  {p} = and i64 {o}, 281474976710655");
+                let lp0 = self.vreg();
+                let _ = writeln!(out, "  {lp0} = inttoptr i64 {p} to ptr");
+                let lp = self.vreg();
+                let _ = writeln!(out, "  {lp} = getelementptr i8, ptr {lp0}, i64 16");
+                let len = self.vreg();
+                let _ = writeln!(out, "  {len} = load i64, ptr {lp}");
+                // unsigned compare also rejects negative indices (they wrap)
+                let oob = self.vreg();
+                let _ = writeln!(out, "  {oob} = icmp uge i64 {i}, {len}");
+                let slow = self.label("ilidx_slow");
+                let fast = self.label("ilidx_fast");
+                let end = self.label("ilidx_end");
+                let _ = writeln!(out, "  br i1 {oob}, label %{slow}, label %{fast}");
+                let _ = writeln!(out, "{fast}:");
+                let ip = self.vreg();
+                let _ = writeln!(out, "  {ip} = getelementptr i8, ptr {lp0}, i64 32");
+                let items = self.vreg();
+                let _ = writeln!(out, "  {items} = load ptr, ptr {ip}");
+                let ep = self.vreg();
+                let _ = writeln!(out, "  {ep} = getelementptr i64, ptr {items}, i64 {i}");
+                let ev = self.vreg();
+                let _ = writeln!(out, "  {ev} = load i64, ptr {ep}");
+                let fv = self.unbox_int(&ev, out);
+                let _ = writeln!(out, "  br label %{end}");
+                let _ = writeln!(out, "{slow}:");
+                self.need("lumen_index_get", "i64 @lumen_index_get(i64, i64)");
+                let ib = self.box_int(&i, out);
+                let bv = self.vreg();
+                let _ = writeln!(out, "  {bv} = call i64 @lumen_index_get(i64 {o}, i64 {ib})");
+                let sv = self.unbox_int(&bv, out);
+                let _ = writeln!(out, "  br label %{end}");
+                let _ = writeln!(out, "{end}:");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = phi i64 [ {fv}, %{fast} ], [ {sv}, %{slow} ]");
+                Ok(r)
+            }
+            // O3: `.len()` on a proven list reads the length field directly.
+            // Guarded by the same ilist/flist proofs as the index fast paths, so
+            // the receiver is known to be a LumenList (layout: len at +16).
+            Expr::Method { obj, name, args }
+                if name == "len"
+                    && args.is_empty()
+                    && matches!(&**obj, Expr::Ident(n)
+                        if self.info.is_ilist(&ctx.func, n) || self.info.is_flist(&ctx.func, n))
+                    && std::env::var("LUMEN_NO_LISTFAST").is_err() =>
+            {
+                let o = self.gen_expr(obj, ctx, out)?;
+                let p = self.vreg();
+                let _ = writeln!(out, "  {p} = and i64 {o}, 281474976710655");
+                let pp = self.vreg();
+                let _ = writeln!(out, "  {pp} = inttoptr i64 {p} to ptr");
+                let lp = self.vreg();
+                let _ = writeln!(out, "  {lp} = getelementptr i8, ptr {pp}, i64 16");
+                let len = self.vreg();
+                let _ = writeln!(out, "  {len} = load i64, ptr {lp}");
+                Ok(len)
+            }
+            // Raw variant call: the result is already a raw i64, so calling it
+            // directly avoids a box-then-unbox round trip. Requires every arg
+            // to be provably int (the variant's ABI); otherwise take the boxed
+            // call below and unbox normally.
+            Expr::Call { callee, args }
+                if matches!(&**callee, Expr::Ident(n) if self.raw_syms.contains(n)) =>
+            {
+                let Expr::Ident(n) = &**callee else {
+                    unreachable!()
+                };
+                if args.iter().all(|a| self.known_int(a, ctx))
+                    && self
+                        .fns
+                        .get(n)
+                        .is_some_and(|f| f.params.len() == args.len())
+                {
+                    return self.gen_raw_call(n, args, ctx, out);
+                }
+                let v = self.gen_expr(e, ctx, out)?;
+                Ok(self.unbox_int(&v, out))
             }
             // any other proven-int expr (ident, call): eval boxed then unbox
             _ => {
@@ -1568,7 +2901,14 @@ impl LlvmGen {
         // arithmetic -> raw result, box it. Div/Mod included only when known_int
         // already proved the divisor is a nonzero literal (eval_int emits sdiv/srem).
         let divmod_ok = matches!(op, BinOp::Div | BinOp::Mod) && nonzero_lit(rhs);
-        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) || divmod_ok {
+        let shift_ok = matches!(op, BinOp::Shl | BinOp::Shr)
+            && matches!(rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0);
+        if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+        ) || divmod_ok
+            || shift_ok
+        {
             let raw = self.eval_int(
                 &Expr::Binary {
                     op,
@@ -1594,12 +2934,7 @@ impl LlvmGen {
         let b = self.eval_int(rhs, ctx, out)?;
         let c = self.vreg();
         let _ = writeln!(out, "  {c} = icmp {cc} i64 {a}, {b}");
-        let z = self.vreg();
-        let _ = writeln!(out, "  {z} = zext i1 {c} to i32");
-        self.need("lumen_bool", "i64 @lumen_bool(i32)");
-        let r = self.vreg();
-        let _ = writeln!(out, "  {r} = call i64 @lumen_bool(i32 {z})");
-        Ok(Some(r))
+        Ok(Some(self.box_bool(&c, out)))
     }
 
     // Is e provably an f64? Float literals, proven-float idents/params,
@@ -1620,6 +2955,24 @@ impl LlvmGen {
             Expr::Call { callee, .. } => {
                 matches!(&**callee, Expr::Ident(n) if self.info.float_ret.contains(n))
             }
+            Expr::Field { .. } | Expr::Deref(_)
+                if self
+                    .resolve_caccess_ty(e, ctx)
+                    .is_some_and(|t| matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)) =>
+            {
+                true
+            }
+            // Reading a proven C float access or float-list at an index yields a float.
+            Expr::Index { obj, index } => {
+                if self
+                    .resolve_caccess_ty(e, ctx)
+                    .is_some_and(|t| matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64))
+                {
+                    return true;
+                }
+                matches!(&**obj, Expr::Ident(n) if self.info.is_flist(&ctx.func, n))
+                    && self.known_int(index, ctx)
+            }
             _ => false,
         }
     }
@@ -1629,6 +2982,12 @@ impl LlvmGen {
     fn eval_float(&mut self, e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
         match e {
             Expr::Float(f) => Ok(fmt_double(*f)),
+            Expr::Ident(n) if ctx.raw_fslots.contains(n) && ctx.locals.contains_key(n) => {
+                let slot = ctx.locals[n].clone();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = load double, ptr {slot}");
+                Ok(r)
+            }
             Expr::Unary {
                 op: UnOp::Neg,
                 expr,
@@ -1654,6 +3013,77 @@ impl LlvmGen {
                 };
                 let r = self.vreg();
                 let _ = writeln!(out, "  {r} = {inst} double {a}, {b}");
+                Ok(r)
+            }
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_)
+                if self
+                    .resolve_caccess_ty(e, ctx)
+                    .is_some_and(|t| matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)) =>
+            {
+                use crate::cabi::CType;
+                let acc = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)?
+                    .ok_or_else(|| "internal: caccess resolution vanished".to_string())?;
+                let a = self.gen_caccess_addr(&acc, ctx, out)?;
+                let vol = if acc.is_volatile { " volatile" } else { "" };
+                let align = if acc.is_volatile { "" } else { ", align 1" };
+                if matches!(acc.ty, CType::F32) {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} float, ptr {a}{align}");
+                    let d = self.vreg();
+                    let _ = writeln!(out, "  {d} = fpext float {v} to double");
+                    Ok(d)
+                } else {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} double, ptr {a}{align}");
+                    Ok(v)
+                }
+            }
+            // O3: proven float-list read (mirror of the int-list fast path; a
+            // Lumen float IS its own f64 bits, so the loaded word bitcasts).
+            Expr::Index { obj, index }
+                if matches!(&**obj, Expr::Ident(n) if self.info.is_flist(&ctx.func, n))
+                    && self.known_int(index, ctx)
+                    && std::env::var("LUMEN_NO_LISTFAST").is_err() =>
+            {
+                let o = self.gen_expr(obj, ctx, out)?;
+                let i = self.eval_int(index, ctx, out)?;
+                let p = self.vreg();
+                let _ = writeln!(out, "  {p} = and i64 {o}, 281474976710655");
+                let lp0 = self.vreg();
+                let _ = writeln!(out, "  {lp0} = inttoptr i64 {p} to ptr");
+                let lp = self.vreg();
+                let _ = writeln!(out, "  {lp} = getelementptr i8, ptr {lp0}, i64 16");
+                let len = self.vreg();
+                let _ = writeln!(out, "  {len} = load i64, ptr {lp}");
+                let oob = self.vreg();
+                let _ = writeln!(out, "  {oob} = icmp uge i64 {i}, {len}");
+                let slow = self.label("flidx_slow");
+                let fast = self.label("flidx_fast");
+                let end = self.label("flidx_end");
+                let _ = writeln!(out, "  br i1 {oob}, label %{slow}, label %{fast}");
+                let _ = writeln!(out, "{fast}:");
+                let ip = self.vreg();
+                let _ = writeln!(out, "  {ip} = getelementptr i8, ptr {lp0}, i64 32");
+                let items = self.vreg();
+                let _ = writeln!(out, "  {items} = load ptr, ptr {ip}");
+                let ep = self.vreg();
+                let _ = writeln!(out, "  {ep} = getelementptr i64, ptr {items}, i64 {i}");
+                let ev = self.vreg();
+                let _ = writeln!(out, "  {ev} = load i64, ptr {ep}");
+                let fv = self.vreg();
+                let _ = writeln!(out, "  {fv} = bitcast i64 {ev} to double");
+                let _ = writeln!(out, "  br label %{end}");
+                let _ = writeln!(out, "{slow}:");
+                self.need("lumen_index_get", "i64 @lumen_index_get(i64, i64)");
+                let ib = self.box_int(&i, out);
+                let bv = self.vreg();
+                let _ = writeln!(out, "  {bv} = call i64 @lumen_index_get(i64 {o}, i64 {ib})");
+                let sv = self.vreg();
+                let _ = writeln!(out, "  {sv} = bitcast i64 {bv} to double");
+                let _ = writeln!(out, "  br label %{end}");
+                let _ = writeln!(out, "{end}:");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = phi double [ {fv}, %{fast} ], [ {sv}, %{slow} ]");
                 Ok(r)
             }
             // ident / call: eval boxed then bitcast i64 -> double
@@ -1709,12 +3139,7 @@ impl LlvmGen {
         let b = self.eval_float(rhs, ctx, out)?;
         let c = self.vreg();
         let _ = writeln!(out, "  {c} = fcmp {cc} double {a}, {b}");
-        let z = self.vreg();
-        let _ = writeln!(out, "  {z} = zext i1 {c} to i32");
-        self.need("lumen_bool", "i64 @lumen_bool(i32)");
-        let r = self.vreg();
-        let _ = writeln!(out, "  {r} = call i64 @lumen_bool(i32 {z})");
-        Ok(Some(r))
+        Ok(Some(self.box_bool(&c, out)))
     }
 
     fn gen_fstring(
@@ -1724,24 +3149,35 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<String, String> {
         self.need("lumen_str_new", "i64 @lumen_str_new(ptr)");
-        self.need("lumen_str_concat", "i64 @lumen_str_concat(i64, i64)");
+        self.need("lumen_str_concat_n", "i64 @lumen_str_concat_n(ptr, i64)");
         self.need("lumen_to_str", "i64 @lumen_to_str(i64)");
-        let empty = self.add_str("");
-        let ep = self.vreg();
-        let _ = writeln!(out, "  {ep} = {empty}");
-        let acc0 = self.vreg();
-        let _ = writeln!(out, "  {acc0} = call i64 @lumen_str_new(ptr {ep})");
-        let accslot = self.vreg();
-        let _ = writeln!(out, "  {accslot} = alloca i64");
-        let _ = writeln!(out, "  store i64 {acc0}, ptr {accslot}");
-        for p in parts {
+        if parts.is_empty() {
+            let empty = self.add_str("");
+            let ep = self.vreg();
+            let _ = writeln!(out, "  {ep} = {empty}");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_str_new_len(ptr {ep}, i64 0)");
+            return Ok(r);
+        }
+        // Each piece lives in a stack slot until the runtime call, so the
+        // conservative GC can see it while later pieces allocate. One runtime
+        // call allocates exactly one result string (LB-15); the old chain of
+        // binary concats copied the whole prefix on every part (O(n^2)).
+        let arr = self.vreg();
+        let _ = writeln!(out, "  {arr} = alloca i64, i64 {}", parts.len());
+        for (i, p) in parts.iter().enumerate() {
             let piece = match p {
                 FStrPart::Lit(l) => {
+                    self.need("lumen_str_new_len", "i64 @lumen_str_new_len(ptr, i64)");
                     let g = self.add_str(l);
                     let pp = self.vreg();
                     let _ = writeln!(out, "  {pp} = {g}");
                     let s = self.vreg();
-                    let _ = writeln!(out, "  {s} = call i64 @lumen_str_new(ptr {pp})");
+                    let _ = writeln!(
+                        out,
+                        "  {s} = call i64 @lumen_str_new_len(ptr {pp}, i64 {})",
+                        l.len()
+                    );
                     s
                 }
                 FStrPart::Expr(e) => {
@@ -1751,17 +3187,19 @@ impl LlvmGen {
                     s
                 }
             };
-            let acc = self.vreg();
-            let _ = writeln!(out, "  {acc} = load i64, ptr {accslot}");
-            let cat = self.vreg();
+            let slot = self.vreg();
             let _ = writeln!(
                 out,
-                "  {cat} = call i64 @lumen_str_concat(i64 {acc}, i64 {piece})"
+                "  {slot} = getelementptr i64, ptr {arr}, i64 {i}"
             );
-            let _ = writeln!(out, "  store i64 {cat}, ptr {accslot}");
+            let _ = writeln!(out, "  store i64 {piece}, ptr {slot}");
         }
         let r = self.vreg();
-        let _ = writeln!(out, "  {r} = load i64, ptr {accslot}");
+        let _ = writeln!(
+            out,
+            "  {r} = call i64 @lumen_str_concat_n(ptr {arr}, i64 {})",
+            parts.len()
+        );
         Ok(r)
     }
 
@@ -1774,6 +3212,7 @@ impl LlvmGen {
     ) -> Result<String, String> {
         self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
         self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+        self.need("lumen_range_check", "void @lumen_range_check(i64, i64)");
         self.need("lumen_list_new", "i64 @lumen_list_new(i64)");
         self.need("lumen_list_push", "void @lumen_list_push(i64, i64)");
         let lov = self.gen_expr(lo, ctx, out)?;
@@ -1782,6 +3221,10 @@ impl LlvmGen {
         let _ = writeln!(out, "  {lo_i} = call i64 @lumen_to_int(i64 {lov})");
         let hi_i = self.vreg();
         let _ = writeln!(out, "  {hi_i} = call i64 @lumen_to_int(i64 {hiv})");
+        let _ = writeln!(
+            out,
+            "  call void @lumen_range_check(i64 {lo_i}, i64 {hi_i})"
+        );
         let lst = self.vreg();
         let _ = writeln!(out, "  {lst} = call i64 @lumen_list_new(i64 0)");
         let lslot = self.vreg();
@@ -1958,6 +3401,28 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
                 return Ok(r);
             }
+            "handle_get" => {
+                self.check_arity(&name, args.len(), 1)?;
+                self.need("lumen_handle_get", "i64 @lumen_handle_get(i64)");
+                let v = self.gen_expr(&args[0], ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_handle_get(i64 {v})");
+                return Ok(r);
+            }
+            "handle_release" => {
+                self.check_arity(&name, args.len(), 1)?;
+                self.need(
+                    "lumen_handle_release_val",
+                    "i64 @lumen_handle_release_val(i64)",
+                );
+                let v = self.gen_expr(&args[0], ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {r} = call i64 @lumen_handle_release_val(i64 {v})"
+                );
+                return Ok(r);
+            }
             "drop" => {
                 self.check_arity(&name, args.len(), 1)?;
                 self.need("lumen_release", "void @lumen_release(i64)");
@@ -2030,6 +3495,538 @@ impl LlvmGen {
         Ok(r)
     }
 
+    fn type_recv_kind(&self, ty: &Type) -> Option<RecvKind> {
+        match ty {
+            Type::Named(n) if self.structs.contains_key(n) => Some(RecvKind::Struct(n.clone())),
+            Type::Named(n) if n == "list" => Some(RecvKind::List),
+            Type::Named(n) if n == "map" => Some(RecvKind::Map),
+            Type::Named(n) if n == "str" || n == "string" => Some(RecvKind::Str),
+            _ => None,
+        }
+    }
+
+    /// Conservative static receiver-kind inference. Returning None means "not
+    /// proven"; callers must not guess in that case.
+    fn infer_recv_kind(&self, e: &Expr, ctx: &Ctx) -> Option<RecvKind> {
+        match e {
+            Expr::SelfExpr => ctx.local_kinds.get("self").cloned(),
+            Expr::Ident(n) => ctx.local_kinds.get(n).cloned(),
+            Expr::List(_) | Expr::ListComp { .. } => Some(RecvKind::List),
+            Expr::Map(_) => Some(RecvKind::Map),
+            Expr::Str(_) | Expr::FStr(_) => Some(RecvKind::Str),
+            Expr::Call { callee, .. } | Expr::NamedCall { callee, .. } => match &**callee {
+                Expr::Ident(n) if self.structs.contains_key(n) => Some(RecvKind::Struct(n.clone())),
+                // A declared return type is a contract; reuse it for calls to
+                // ordinary functions. If the return is unannotated, stay
+                // unknown rather than guessing.
+                Expr::Ident(n) => self
+                    .fns
+                    .get(n)
+                    .and_then(|f| self.type_recv_kind(&f.ret)),
+                _ => None,
+            },
+            Expr::Field { obj, name } => {
+                if let Some(RecvKind::Struct(sname)) = self.infer_recv_kind(obj, ctx) {
+                    if let Some(sdef) = self.structs.get(&sname) {
+                        if let Some(f) = sdef.fields.iter().find(|f| f.name == *name) {
+                            return self.type_recv_kind(&f.ty);
+                        }
+                    }
+                }
+                None
+            }
+            Expr::Method { obj, name, .. } => {
+                if let Some(RecvKind::Struct(sname)) = self.infer_recv_kind(obj, ctx) {
+                    if let Some(m) = self.methods.get(&(sname, name.clone())) {
+                        return self.type_recv_kind(&m.ret);
+                    }
+                }
+                None
+            }
+            Expr::IfElse { then, els, .. } => {
+                let a = self.infer_recv_kind(then, ctx);
+                let b = self.infer_recv_kind(els, ctx);
+                (a == b).then_some(a).flatten()
+            }
+            _ => None,
+        }
+    }
+
+    fn user_method_candidates(&self, name: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .methods
+            .keys()
+            .filter(|(_, m)| m == name)
+            .map(|(s, _)| s.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn keep_only_stable_local_kinds(
+        before: &HashMap<String, RecvKind>,
+        before_types: &HashMap<String, Type>,
+        ctx: &mut Ctx,
+    ) {
+        // A variable that may have been reassigned or newly declared inside a
+        // branch/loop no longer has a compile-time-proven kind/type.
+        ctx.local_kinds
+            .retain(|name, kind| before.get(name) == Some(kind));
+        ctx.var_types
+            .retain(|name, ty| before_types.get(name) == Some(&*ty));
+    }
+
+    fn dyn_plans(&self, name: &str, nargs: usize, candidates: &[String]) -> Vec<DynPlan> {
+        candidates
+            .iter()
+            .map(|s| {
+                self.methods
+                    .get(&(s.clone(), name.to_string()))
+                    .and_then(|m| crate::dispatch::plan_method_call(m, nargs))
+                    .unwrap_or(DynPlan::ArityError)
+            })
+            .collect()
+    }
+
+    fn dyn_eligible(&self, name: &str, nargs: usize, candidates: &[String]) -> bool {
+        crate::dispatch::dyn_candidates_eligible(
+            &self.methods,
+            name,
+            nargs,
+            candidates,
+        )
+    }
+
+    fn dyn_str(&mut self, s: &str) -> String {
+        let (enc, n) = encode_cstr(s);
+        let g = format!("@.dynstr{}", self.str_count);
+        self.str_count += 1;
+        let _ = writeln!(
+            self.globals,
+            "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\""
+        );
+        g
+    }
+
+    /// Emit the constant LumenDynTable for one call site. `names`, `arities`,
+    /// `user_argcs` and `fns` are parallel arrays consumed by the C helper.
+    fn dyn_table(&mut self, name: &str, candidates: &[String], nargs: usize) -> String {
+        let idx = self.dyn_count;
+        self.dyn_count += 1;
+        let mstr = self.dyn_str(name);
+        let mut names = Vec::new();
+        let mut arities = Vec::new();
+        let mut argcs = Vec::new();
+        let mut fns = Vec::new();
+        for s in candidates {
+            names.push(self.dyn_str(s));
+            let method = self.methods.get(&(s.clone(), name.to_string()));
+            let arity = method
+                .map(|m| m.params.len().saturating_sub(1))
+                .unwrap_or(0);
+            arities.push(format!("i32 {arity}"));
+            let argc = match method.and_then(|m| crate::dispatch::plan_method_call(m, nargs)) {
+                Some(DynPlan::Defaults(pad)) => (nargs + pad.len()) as i32,
+                Some(DynPlan::Exact) => nargs as i32,
+                _ => -1,
+            };
+            argcs.push(format!("i32 {argc}"));
+            let sym = Self::msym(s, name);
+            let dsig = vec!["i64"; arity + 1].join(", ");
+            self.need(&sym, &format!("i64 @{sym}({dsig})"));
+            fns.push(format!("ptr @{sym}"));
+        }
+        let n = candidates.len();
+        let _ = writeln!(
+            self.globals,
+            "@.dyn.names{idx} = private unnamed_addr constant [{n} x ptr] [{}]",
+            names.iter().map(|s| format!("ptr {s}")).collect::<Vec<_>>().join(", ")
+        );
+        let _ = writeln!(
+            self.globals,
+            "@.dyn.arities{idx} = private unnamed_addr constant [{n} x i32] [{}]",
+            arities.join(", ")
+        );
+        let _ = writeln!(
+            self.globals,
+            "@.dyn.argcs{idx} = private unnamed_addr constant [{n} x i32] [{}]",
+            argcs.join(", ")
+        );
+        let _ = writeln!(
+            self.globals,
+            "@.dyn.fns{idx} = private unnamed_addr constant [{n} x ptr] [{}]",
+            fns.join(", ")
+        );
+        let _ = writeln!(
+            self.globals,
+            "@.dyn.tbl{idx} = private unnamed_addr constant %LumenDynTable {{ i32 {n}, ptr {mstr}, ptr @.dyn.names{idx}, ptr @.dyn.arities{idx}, ptr @.dyn.argcs{idx}, ptr @.dyn.fns{idx} }}"
+        );
+        format!("@.dyn.tbl{idx}")
+    }
+
+    fn gen_dyn_method(
+        &mut self,
+        obj: &Expr,
+        name: &str,
+        args: &[Expr],
+        candidates: &[String],
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        // Receiver first, then arguments: the interpreter evaluates in that
+        // order and each expression may have side effects.
+        let recv = self.gen_expr(obj, ctx, out)?;
+        let mut argv = Vec::new();
+        for a in args {
+            argv.push(self.gen_expr(a, ctx, out)?);
+        }
+        let n = argv.len();
+        let plans = self.dyn_plans(name, n, candidates);
+        let table = self.dyn_table(name, candidates, n);
+        let fallback = match crate::dispatch::dyn_builtin(name, n) {
+            Some(sym) => {
+                let sig = vec!["i64"; n + 1].join(", ");
+                self.need(sym, &format!("i64 @{sym}({sig})"));
+                format!("ptr @{sym}")
+            }
+            None => "ptr null".to_string(),
+        };
+        let r = self.vreg();
+
+        // Fixed-arity helpers are cheaper for the common 0-3 argument call.
+        if n <= 3 && plans.iter().all(|p| matches!(p, DynPlan::Exact)) {
+            let decl = match n {
+                0 => "i64 @lumen_dyn0(i64, ptr, ptr)",
+                1 => "i64 @lumen_dyn1(i64, ptr, ptr, i64)",
+                2 => "i64 @lumen_dyn2(i64, ptr, ptr, i64, i64)",
+                _ => "i64 @lumen_dyn3(i64, ptr, ptr, i64, i64, i64)",
+            };
+            self.need(&format!("lumen_dyn{n}"), decl);
+            let mut callargs = vec![format!("i64 {recv}"), format!("ptr {table}"), fallback];
+            for v in &argv {
+                callargs.push(format!("i64 {v}"));
+            }
+            let _ = writeln!(
+                out,
+                "  {r} = call i64 @lumen_dyn{n}({})",
+                callargs.join(", ")
+            );
+            return Ok(r);
+        }
+
+        // Vector ABI: also used when a candidate needs literal default padding.
+        let bi = if n == 0 {
+            "ptr null".to_string()
+        } else {
+            let slot = self.vreg();
+            let _ = writeln!(out, "  {slot} = alloca [{n} x i64]");
+            for (i, v) in argv.iter().enumerate() {
+                let ep = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {ep} = getelementptr [{n} x i64], ptr {slot}, i64 0, i64 {i}"
+                );
+                let _ = writeln!(out, "  store i64 {v}, ptr {ep}");
+            }
+            format!("ptr {slot}")
+        };
+
+        let mut user_ptrs = Vec::new();
+        for plan in &plans {
+            match plan {
+                DynPlan::Exact => user_ptrs.push(bi.clone()),
+                DynPlan::ArityError => user_ptrs.push("ptr null".to_string()),
+                DynPlan::Defaults(pad) => {
+                    let need = n + pad.len();
+                    let slot = self.vreg();
+                    let _ = writeln!(out, "  {slot} = alloca [{need} x i64]");
+                    for (j, v) in argv.iter().enumerate() {
+                        let ep = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {ep} = getelementptr [{need} x i64], ptr {slot}, i64 0, i64 {j}"
+                        );
+                        let _ = writeln!(out, "  store i64 {v}, ptr {ep}");
+                    }
+                    for (k, d) in pad.iter().enumerate() {
+                        let dv = self.gen_expr(d, ctx, out)?;
+                        let j = n + k;
+                        let ep = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {ep} = getelementptr [{need} x i64], ptr {slot}, i64 0, i64 {j}"
+                        );
+                        let _ = writeln!(out, "  store i64 {dv}, ptr {ep}");
+                    }
+                    user_ptrs.push(format!("ptr {slot}"));
+                }
+            }
+        }
+
+        let k = candidates.len();
+        let ups = self.vreg();
+        let _ = writeln!(out, "  {ups} = alloca [{k} x ptr]");
+        for (i, p) in user_ptrs.iter().enumerate() {
+            let ep = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {ep} = getelementptr [{k} x ptr], ptr {ups}, i64 0, i64 {i}"
+            );
+            let _ = writeln!(out, "  store {p}, ptr {ep}");
+        }
+
+        self.need(
+            "lumen_dynv",
+            "i64 @lumen_dynv(i64, ptr, ptr, i32, ptr, ptr)",
+        );
+        let _ = writeln!(
+            out,
+            "  {r} = call i64 @lumen_dynv(i64 {recv}, ptr {table}, {fallback}, i32 {n}, {bi}, ptr {ups})"
+        );
+        Ok(r)
+    }
+
+    fn gen_mem_ptr(&mut self, addr: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
+        let av = self.gen_expr(addr, ctx, out)?;
+        let masked = self.vreg();
+        let _ = writeln!(out, "  {masked} = and i64 {av}, 281474976710655");
+        let p = self.vreg();
+        let _ = writeln!(out, "  {p} = inttoptr i64 {masked} to ptr");
+        Ok(p)
+    }
+
+    fn gen_mem_int_arg(
+        &mut self,
+        e: &Expr,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        if self.known_int(e, ctx) {
+            self.eval_int(e, ctx, out)
+        } else {
+            let v = self.gen_expr(e, ctx, out)?;
+            Ok(self.unbox_int(&v, out))
+        }
+    }
+
+    fn gen_mem_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        match name {
+            "alloc" | "realloc" | "free" | "cmp" => {
+                let mut argvals = Vec::with_capacity(args.len());
+                for a in args {
+                    argvals.push(self.gen_expr(a, ctx, out)?);
+                }
+                let sym = format!("lumen_mem_{name}");
+                self.need_call(&sym, argvals.len());
+                let sig = argvals
+                    .iter()
+                    .map(|v| format!("i64 {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @{sym}({sig})");
+                return Ok(r);
+            }
+            "null" => return Ok("9221401712017801216".to_string()),
+            "fence" => {
+                out.push_str("  fence seq_cst\n");
+                self.need("lumen_nil", "i64 @lumen_nil()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+                return Ok(r);
+            }
+            "copy" => {
+                let dp = self.gen_mem_ptr(&args[0], ctx, out)?;
+                let sp = self.gen_mem_ptr(&args[1], ctx, out)?;
+                let n = self.gen_mem_int_arg(&args[2], ctx, out)?;
+                let pos = self.vreg();
+                let _ = writeln!(out, "  {pos} = icmp sgt i64 {n}, 0");
+                let sz = self.vreg();
+                let _ = writeln!(out, "  {sz} = select i1 {pos}, i64 {n}, i64 0");
+                self.need(
+                    "llvm.memmove.p0.p0.i64",
+                    "void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
+                );
+                let _ = writeln!(
+                    out,
+                    "  call void @llvm.memmove.p0.p0.i64(ptr {dp}, ptr {sp}, i64 {sz}, i1 false)"
+                );
+                self.need("lumen_nil", "i64 @lumen_nil()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+                return Ok(r);
+            }
+            "set" => {
+                let dp = self.gen_mem_ptr(&args[0], ctx, out)?;
+                let b = self.gen_mem_int_arg(&args[1], ctx, out)?;
+                let n = self.gen_mem_int_arg(&args[2], ctx, out)?;
+                let b8 = self.vreg();
+                let _ = writeln!(out, "  {b8} = trunc i64 {b} to i8");
+                let pos = self.vreg();
+                let _ = writeln!(out, "  {pos} = icmp sgt i64 {n}, 0");
+                let sz = self.vreg();
+                let _ = writeln!(out, "  {sz} = select i1 {pos}, i64 {n}, i64 0");
+                self.need(
+                    "llvm.memset.p0.i64",
+                    "void @llvm.memset.p0.i64(ptr, i8, i64, i1)",
+                );
+                let _ = writeln!(
+                    out,
+                    "  call void @llvm.memset.p0.i64(ptr {dp}, i8 {b8}, i64 {sz}, i1 false)"
+                );
+                self.need("lumen_nil", "i64 @lumen_nil()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+                return Ok(r);
+            }
+            _ => {}
+        }
+
+        if let Some(ty) = name
+            .strip_prefix("vread_")
+            .or_else(|| name.strip_prefix("read_"))
+        {
+            let volatile = name.starts_with("vread_");
+            let vol = if volatile { " volatile" } else { "" };
+            let align = if volatile { "" } else { ", align 1" };
+            let p = self.gen_mem_ptr(&args[0], ctx, out)?;
+            self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+            let r = self.vreg();
+            match ty {
+                "i8" | "u8" => {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} i8, ptr {p}{align}");
+                    let x = self.vreg();
+                    let op = if ty == "i8" { "sext" } else { "zext" };
+                    let _ = writeln!(out, "  {x} = {op} i8 {v} to i64");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {x})");
+                }
+                "i16" | "u16" => {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} i16, ptr {p}{align}");
+                    let x = self.vreg();
+                    let op = if ty == "i16" { "sext" } else { "zext" };
+                    let _ = writeln!(out, "  {x} = {op} i16 {v} to i64");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {x})");
+                }
+                "i32" | "u32" => {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} i32, ptr {p}{align}");
+                    let x = self.vreg();
+                    let op = if ty == "i32" { "sext" } else { "zext" };
+                    let _ = writeln!(out, "  {x} = {op} i32 {v} to i64");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {x})");
+                }
+                "i64" | "u64" => {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} i64, ptr {p}{align}");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {v})");
+                }
+                "ptr" => {
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} i64, ptr {p}{align}");
+                    let m = self.vreg();
+                    let _ = writeln!(out, "  {m} = and i64 {v}, 281474976710655");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {m})");
+                }
+                "f32" => {
+                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} float, ptr {p}{align}");
+                    let d = self.vreg();
+                    let _ = writeln!(out, "  {d} = fpext float {v} to double");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {d})");
+                }
+                "f64" => {
+                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                    let v = self.vreg();
+                    let _ = writeln!(out, "  {v} = load{vol} double, ptr {p}{align}");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {v})");
+                }
+                _ => return Err(format!("native mem: no fn '{name}'")),
+            }
+            return Ok(r);
+        }
+
+        if let Some(ty) = name
+            .strip_prefix("vwrite_")
+            .or_else(|| name.strip_prefix("write_"))
+        {
+            let volatile = name.starts_with("vwrite_");
+            let vol = if volatile { " volatile" } else { "" };
+            let align = if volatile { "" } else { ", align 1" };
+            let p = self.gen_mem_ptr(&args[0], ctx, out)?;
+            let val = self.gen_expr(&args[1], ctx, out)?;
+            match ty {
+                "i8" | "u8" => {
+                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                    let n = self.vreg();
+                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let t = self.vreg();
+                    let _ = writeln!(out, "  {t} = trunc i64 {n} to i8");
+                    let _ = writeln!(out, "  store{vol} i8 {t}, ptr {p}{align}");
+                }
+                "i16" | "u16" => {
+                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                    let n = self.vreg();
+                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let t = self.vreg();
+                    let _ = writeln!(out, "  {t} = trunc i64 {n} to i16");
+                    let _ = writeln!(out, "  store{vol} i16 {t}, ptr {p}{align}");
+                }
+                "i32" | "u32" => {
+                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                    let n = self.vreg();
+                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let t = self.vreg();
+                    let _ = writeln!(out, "  {t} = trunc i64 {n} to i32");
+                    let _ = writeln!(out, "  store{vol} i32 {t}, ptr {p}{align}");
+                }
+                "i64" | "u64" => {
+                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                    let n = self.vreg();
+                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let _ = writeln!(out, "  store{vol} i64 {n}, ptr {p}{align}");
+                }
+                "ptr" => {
+                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                    let n = self.vreg();
+                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let m = self.vreg();
+                    let _ = writeln!(out, "  {m} = and i64 {n}, 281474976710655");
+                    let _ = writeln!(out, "  store{vol} i64 {m}, ptr {p}{align}");
+                }
+                "f32" => {
+                    self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                    let d = self.vreg();
+                    let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {val})");
+                    let f = self.vreg();
+                    let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                    let _ = writeln!(out, "  store{vol} float {f}, ptr {p}{align}");
+                }
+                "f64" => {
+                    self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                    let d = self.vreg();
+                    let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {val})");
+                    let _ = writeln!(out, "  store{vol} double {d}, ptr {p}{align}");
+                }
+                _ => return Err(format!("native mem: no fn '{name}'")),
+            }
+            self.need("lumen_nil", "i64 @lumen_nil()");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+            return Ok(r);
+        }
+
+        Err(format!("native mem: no fn '{name}'"))
+    }
+
     fn gen_method(
         &mut self,
         obj: &Expr,
@@ -2044,6 +4041,9 @@ impl LlvmGen {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
                 self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
+                if m == "mem" {
+                    return self.gen_mem_call(name, args, ctx, out);
+                }
                 let mut argvals = Vec::new();
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
@@ -2066,25 +4066,46 @@ impl LlvmGen {
             // dynamic receivers we fall through to builtin obj-methods.
         }
 
-        // user-defined struct method: try every struct that defines `name`.
-        // Receiver value is passed as self. We pick the method by name; if
-        // multiple structs define it, this MVP uses the first - documented limit.
-        let mut found: Option<String> = None;
-        for (sname, mname) in self.methods.keys() {
-            if mname == name {
-                found = Some(sname.clone());
-                break;
-            }
+        // Resolve user methods only for struct receivers (or a single provable
+        // candidate when the receiver kind is unknown). Builtin methods belong
+        // to list/map/string receivers; a user method with the same name must
+        // not hijack them. Ambiguity is a compile error, never HashMap order.
+        let recv_kind = self.infer_recv_kind(obj, ctx);
+        let candidates = self.user_method_candidates(name);
+        // P3-02 Stage B: an unproven receiver with user candidates dispatches on
+        // the runtime value's type tag (struct name vs builtin). The static path
+        // below stays untouched for proven receivers.
+        if recv_kind.is_none()
+            && !candidates.is_empty()
+            && args.len() <= crate::dispatch::DYN_MAX_ARGS
+            && self.dyn_eligible(name, args.len(), &candidates)
+        {
+            return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
         }
-        if let Some(sname) = found {
+        let user_sname = match &recv_kind {
+            Some(RecvKind::Struct(sname)) => {
+                if self
+                    .methods
+                    .contains_key(&(sname.clone(), name.to_string()))
+                {
+                    Some(sname.clone())
+                } else {
+                    return Err(format!("struct '{sname}' has no method '{name}'"));
+                }
+            }
+            Some(RecvKind::List | RecvKind::Map | RecvKind::Str) => None,
+            None => crate::dispatch::resolve_unknown(name, args.len(), &candidates)?,
+        };
+        if let Some(sname) = user_sname {
             let method = self
                 .methods
                 .get(&(sname.clone(), name.to_string()))
                 .ok_or_else(|| format!("unknown method '{name}'"))?;
-            self.check_arity(name, args.len() + 1, method.params.len())?;
+            let call_args = crate::dispatch::pad_method_args(method, args)?;
+            self.check_arity(name, call_args.len() + 1, method.params.len())?;
             let recv = self.gen_expr(obj, ctx, out)?;
             let mut argvals = vec![recv];
-            for a in args {
+            for a in &call_args {
                 argvals.push(self.gen_expr(a, ctx, out)?);
             }
             let sym = Self::msym(&sname, name);
@@ -2410,14 +4431,167 @@ impl LlvmGen {
     fn gen_ffi(
         &mut self,
         _name: &str,
-        _ef: &ExternFn,
-        _args: &[Expr],
-        _ctx: &mut Ctx,
-        _out: &mut String,
+        ef: &ExternFn,
+        args: &[Expr],
+        ctx: &mut Ctx,
+        out: &mut String,
     ) -> Result<String, String> {
-        // FFI lowering is deferred (plan doc 04). For now produce a clear error
-        // so `lumen build --backend llvm` fails loudly rather than miscompiling.
-        Err("LLVM backend: extern/FFI not yet supported (use --backend asm)".into())
+        self.check_arity(&ef.name, args.len(), ef.params.len())?;
+        let mut param_lltys: Vec<&'static str> = Vec::with_capacity(args.len());
+        let mut call_args: Vec<String> = Vec::with_capacity(args.len());
+        for (a, p) in args.iter().zip(ef.params.iter()) {
+            let av = self.gen_expr(a, ctx, out)?;
+            let (llty, reg) = match &p.ty {
+                Type::Named(n) if n == "f32" => {
+                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                    let bits = self.vreg();
+                    let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
+                    let f = self.vreg();
+                    let _ = writeln!(out, "  {f} = bitcast i32 {bits} to float");
+                    ("float", f)
+                }
+                Type::Named(n) if n == "f64" => {
+                    self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argdouble(i64 {av})");
+                    let d = self.vreg();
+                    let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
+                    ("double", d)
+                }
+                Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => {
+                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                    let x = self.vreg();
+                    let _ = writeln!(out, "  {x} = trunc i64 {raw} to i8");
+                    ("i8", x)
+                }
+                Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => {
+                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                    let x = self.vreg();
+                    let _ = writeln!(out, "  {x} = trunc i64 {raw} to i16");
+                    ("i16", x)
+                }
+                Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => {
+                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                    let x = self.vreg();
+                    let _ = writeln!(out, "  {x} = trunc i64 {raw} to i32");
+                    ("i32", x)
+                }
+                Type::Ptr(_) => {
+                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                    let ptr_r = self.vreg();
+                    let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
+                    ("ptr", ptr_r)
+                }
+                Type::Named(n) if matches!(n.as_str(), "ptr" | "str") => {
+                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                    let ptr_r = self.vreg();
+                    let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
+                    ("ptr", ptr_r)
+                }
+                _ => {
+                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                    let raw = self.vreg();
+                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                    ("i64", raw)
+                }
+            };
+            param_lltys.push(llty);
+            call_args.push(format!("{llty} {reg}"));
+        }
+
+        let ret_llty = match &ef.ret {
+            Type::Nil => "void",
+            Type::Named(n) if n == "f32" => "float",
+            Type::Named(n) if n == "f64" => "double",
+            Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => "i8",
+            Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => "i16",
+            Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => "i32",
+            Type::Ptr(_) => "ptr",
+            Type::Named(n) if n == "ptr" => "ptr",
+            _ => "i64",
+        };
+        self.need(
+            &ef.name,
+            &format!("{ret_llty} @{}({})", ef.name, param_lltys.join(", ")),
+        );
+
+        let args_str = call_args.join(", ");
+        if ret_llty == "void" {
+            let _ = writeln!(out, "  call void @{}({args_str})", ef.name);
+            self.need("lumen_nil", "i64 @lumen_nil()");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
+            return Ok(r);
+        }
+
+        let raw_ret = self.vreg();
+        let _ = writeln!(out, "  {raw_ret} = call {ret_llty} @{}({args_str})", ef.name);
+        let r = self.vreg();
+        match &ef.ret {
+            Type::Named(n) if n == "f32" => {
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = fpext float {raw_ret} to double");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {d})");
+            }
+            Type::Named(n) if n == "f64" => {
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {raw_ret})");
+            }
+            Type::Named(n) if matches!(n.as_str(), "i8" | "i16" | "i32") => {
+                self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+                let ext = self.vreg();
+                let _ = writeln!(out, "  {ext} = sext {ret_llty} {raw_ret} to i64");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {ext})");
+            }
+            Type::Named(n) if matches!(n.as_str(), "u8" | "u16" | "u32") => {
+                self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+                let ext = self.vreg();
+                let _ = writeln!(out, "  {ext} = zext {ret_llty} {raw_ret} to i64");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {ext})");
+            }
+            Type::Named(n) if n == "bool" => {
+                self.need("lumen_bool", "i64 @lumen_bool(i32)");
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i8 {raw_ret}, 0");
+                let z = self.vreg();
+                let _ = writeln!(out, "  {z} = zext i1 {c} to i32");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_bool(i32 {z})");
+            }
+            Type::Ptr(_) => {
+                self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+                let pi = self.vreg();
+                let _ = writeln!(out, "  {pi} = ptrtoint ptr {raw_ret} to i64");
+                let m = self.vreg();
+                let _ = writeln!(out, "  {m} = and i64 {pi}, 281474976710655");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {m})");
+            }
+            Type::Named(n) if n == "ptr" => {
+                self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+                let pi = self.vreg();
+                let _ = writeln!(out, "  {pi} = ptrtoint ptr {raw_ret} to i64");
+                let m = self.vreg();
+                let _ = writeln!(out, "  {m} = and i64 {pi}, 281474976710655");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {m})");
+            }
+            _ => {
+                self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_int(i64 {raw_ret})");
+            }
+        }
+        Ok(r)
     }
 }
 
@@ -2438,7 +4612,7 @@ fn stmt_try(s: &Stmt) -> bool {
                 || elifs.iter().any(|(_, b)| has_trybody(b))
                 || els.as_ref().is_some_and(|b| has_trybody(b))
         }
-        Stmt::While { body, .. } | Stmt::For { body, .. } => has_trybody(body),
+        Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Unsafe(body) => has_trybody(body),
         _ => false,
     }
 }
@@ -2451,6 +4625,11 @@ fn runtime_op(op: BinOp) -> &'static str {
         BinOp::Pow => "lumen_pow",
         BinOp::Div => "lumen_div",
         BinOp::Mod => "lumen_mod",
+        BinOp::BitAnd => "lumen_bitand",
+        BinOp::BitOr => "lumen_bitor",
+        BinOp::BitXor => "lumen_bitxor",
+        BinOp::Shl => "lumen_shl",
+        BinOp::Shr => "lumen_shr",
         BinOp::Eq => "lumen_eq",
         BinOp::Ne => "lumen_ne",
         BinOp::Lt => "lumen_lt",
@@ -2463,10 +4642,24 @@ fn runtime_op(op: BinOp) -> &'static str {
     }
 }
 
+// Shared method-table predicate: used by the dispatcher without exposing the
+// runtime symbol mapping (which only the LLVM backend needs).
+pub(crate) fn builtin_method_is_public(name: &str, nargs: usize) -> bool {
+    builtin_method(name, nargs).is_some()
+}
+
+/// Runtime symbol for a value-returning builtin method, if the shared table has
+/// one. Used by the dynamic-dispatch fallback (dispatch.rs).
+pub(crate) fn builtin_method_symbol(name: &str, nargs: usize) -> Option<&'static str> {
+    builtin_method(name, nargs).map(|(sym, _)| sym)
+}
+
 // list/str/map instance methods -> (runtime symbol, total arg count incl recv)
 fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
     let (sym, want) = match name {
         "pop" => ("lumen_list_pop", 0),
+        "map" => ("lumen_list_map", 1),
+        "filter" => ("lumen_list_filter", 1),
         "index" | "count" | "contains" | "has" | "remove" => {
             let sym = match name {
                 "index" => "lumen_list_index",
@@ -2553,6 +4746,106 @@ fn nonzero_lit(e: &Expr) -> bool {
     matches!(e, Expr::Int(n) if crate::ast::wrap48(*n) != 0)
 }
 
+fn stmts_infallible(
+    stmts: &[Stmt],
+    fname: &str,
+    raw_slots: &std::collections::HashSet<String>,
+    raw_fslots: &std::collections::HashSet<String>,
+) -> bool {
+    stmts
+        .iter()
+        .all(|s| stmt_infallible(s, fname, raw_slots, raw_fslots))
+}
+
+fn stmt_infallible(
+    stmt: &Stmt,
+    fname: &str,
+    raw_slots: &std::collections::HashSet<String>,
+    raw_fslots: &std::collections::HashSet<String>,
+) -> bool {
+    match stmt {
+        Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue => true,
+        Stmt::Let { value, .. } => expr_infallible(value, fname, raw_slots, raw_fslots),
+        Stmt::Assign { target, value } => {
+            matches!(target, Expr::Ident(_))
+                && expr_infallible(value, fname, raw_slots, raw_fslots)
+        }
+        Stmt::ExprStmt(e) => expr_infallible(e, fname, raw_slots, raw_fslots),
+        Stmt::Return(opt) => match opt {
+            None => true,
+            Some(e) => expr_infallible(e, fname, raw_slots, raw_fslots),
+        },
+        Stmt::If {
+            cond,
+            then,
+            elifs,
+            els,
+        } => {
+            expr_infallible(cond, fname, raw_slots, raw_fslots)
+                && stmts_infallible(then, fname, raw_slots, raw_fslots)
+                && elifs.iter().all(|(c, b)| {
+                    expr_infallible(c, fname, raw_slots, raw_fslots)
+                        && stmts_infallible(b, fname, raw_slots, raw_fslots)
+                })
+                && match els {
+                    None => true,
+                    Some(b) => stmts_infallible(b, fname, raw_slots, raw_fslots),
+                }
+        }
+        Stmt::While { cond, body } => {
+            expr_infallible(cond, fname, raw_slots, raw_fslots)
+                && stmts_infallible(body, fname, raw_slots, raw_fslots)
+        }
+        Stmt::For { iter, body, .. } => {
+            matches!(
+                iter,
+                Expr::Range { lo, hi }
+                    if expr_infallible(lo, fname, raw_slots, raw_fslots)
+                        && expr_infallible(hi, fname, raw_slots, raw_fslots)
+            ) && stmts_infallible(body, fname, raw_slots, raw_fslots)
+        }
+        Stmt::Unsafe(body) => stmts_infallible(body, fname, raw_slots, raw_fslots),
+        Stmt::DerefAssign { .. } | Stmt::Try { .. } | Stmt::Raise(_) => false,
+    }
+}
+
+fn expr_infallible(
+    expr: &Expr,
+    fname: &str,
+    raw_slots: &std::collections::HashSet<String>,
+    raw_fslots: &std::collections::HashSet<String>,
+) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Float(_) => true,
+        Expr::Ident(n) => raw_slots.contains(n) || raw_fslots.contains(n),
+        Expr::Unary { expr: inner, .. } => expr_infallible(inner, fname, raw_slots, raw_fslots),
+        Expr::Binary { op, lhs, rhs } => {
+            let safe_op = match op {
+                BinOp::Div | BinOp::Mod => {
+                    nonzero_lit(rhs) || matches!(rhs.as_ref(), Expr::Float(f) if *f != 0.0)
+                }
+                BinOp::Pow | BinOp::In | BinOp::NotIn => false,
+                _ => true,
+            };
+            safe_op
+                && expr_infallible(lhs, fname, raw_slots, raw_fslots)
+                && expr_infallible(rhs, fname, raw_slots, raw_fslots)
+        }
+        Expr::IfElse { cond, then, els } => {
+            expr_infallible(cond, fname, raw_slots, raw_fslots)
+                && expr_infallible(then, fname, raw_slots, raw_fslots)
+                && expr_infallible(els, fname, raw_slots, raw_fslots)
+        }
+        Expr::Call { callee, args } => {
+            matches!(callee.as_ref(), Expr::Ident(n) if n == fname)
+                && args
+                    .iter()
+                    .all(|a| expr_infallible(a, fname, raw_slots, raw_fslots))
+        }
+        _ => false,
+    }
+}
+
 // Debug escape hatch: LUMEN_NO_UNBOX=1 disables the unboxed int/float fast
 // paths (forces the boxed runtime calls). Used to bisect optimization bugs.
 fn unbox_off() -> bool {
@@ -2614,7 +4907,7 @@ mod backend_regression_tests {
     fn logical_ops_return_boxed_bool() {
         let ir =
             generate("fn logic(a: bool, b: bool) -> bool:\n    return a and b\n").expect("codegen");
-        assert!(ir.contains("call i64 @lumen_bool"));
+        assert!(ir.contains("9221683186994511873") && ir.contains("select i1"));
     }
 
     #[test]
@@ -2697,5 +4990,32 @@ mod backend_regression_tests {
         ))
         .expect("try/catch codegen");
         assert!(ir.contains("call void @lumen_try_unwind_arena()"));
+    }
+
+    #[test]
+    fn repr_c_float_loop_has_no_runtime_calls() {
+        let ir = generate(concat!(
+            "repr(C) struct Particle:\n",
+            "    x: f32\n",
+            "    vx: f32\n",
+            "fn step(p: *Particle, n: i64, dt: f64):\n",
+            "    unsafe:\n",
+            "        for i in 0..n:\n",
+            "            p[i].x = p[i].x + p[i].vx * dt\n",
+            "fn main():\n",
+            "    unsafe:\n",
+            "        step(mem.null(), 10, 0.016)\n",
+        ))
+        .expect("repr(C) particle loop codegen");
+        let step_ir = ir
+            .split_once("define i64 @lm_step")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map(|(body, _)| body)
+            .expect("@lm_step definition");
+        assert!(step_ir.contains("load float"), "{step_ir}");
+        assert!(step_ir.contains("fptrunc double"), "{step_ir}");
+        assert!(step_ir.contains("store float"), "{step_ir}");
+        assert!(!step_ir.contains("call i64 @lumen_"), "{step_ir}");
+        assert!(!step_ir.contains("call double @lumen_"), "{step_ir}");
     }
 }

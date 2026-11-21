@@ -5,6 +5,8 @@
 //! conservatively, so anything kept alive across a call must live in a frame slot.
 
 use crate::ast::*;
+use crate::dispatch::{DynPlan, RecvKind};
+use crate::exports::{AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan};
 use crate::types::IntInfo;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -18,6 +20,9 @@ pub struct Codegen {
     structs: HashMap<String, StructDef>,
     methods: HashMap<(String, String), FnDef>,
     field_tables: String,
+    // Per-call-site dynamic dispatch tables (P3-02 Stage B).
+    dyn_tables: String,
+    dyn_count: usize,
     int_info: IntInfo,
 
     raw_fns: std::collections::HashSet<String>,
@@ -25,10 +30,14 @@ pub struct Codegen {
     mir_sigs: crate::mir::SigMap,
 
     cur_line: u32,
+
+    cabi: crate::cabi::CLayout,
 }
 
 struct FnCtx {
     locals: HashMap<String, i32>,
+    local_kinds: HashMap<String, RecvKind>,
+    var_types: HashMap<String, Type>,
     stack_size: i32,
     loop_stack: Vec<(String, String, usize)>,
     try_depth: usize,
@@ -87,10 +96,13 @@ impl Codegen {
             structs: HashMap::new(),
             methods: HashMap::new(),
             field_tables: String::new(),
+            dyn_tables: String::new(),
+            dyn_count: 0,
             int_info: IntInfo::default(),
             raw_fns: std::collections::HashSet::new(),
             mir_sigs: crate::mir::SigMap::default(),
             cur_line: 0,
+            cabi: crate::cabi::CLayout::default(),
         }
     }
 
@@ -178,6 +190,29 @@ impl Codegen {
     }
 
     pub fn generate(&mut self, prog: &Program) -> Result<String, String> {
+        self.generate_impl(prog, None)
+    }
+
+    /// Emit a DLL image: no `main`, a one-time library initializer built from
+    /// top-level statements, and a C-ABI wrapper for every validated export.
+    pub fn generate_cdylib(
+        &mut self,
+        prog: &Program,
+        exports: &ExportPlan,
+    ) -> Result<String, String> {
+        if exports.is_empty() {
+            return Err("cdylib requires at least one `export fn`".to_string());
+        }
+        self.generate_impl(prog, Some(exports))
+    }
+
+    fn generate_impl(
+        &mut self,
+        prog: &Program,
+        exports: Option<&ExportPlan>,
+    ) -> Result<String, String> {
+        let is_lib = exports.is_some();
+        self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.int_info = crate::types::analyze(prog);
 
         self.mir_sigs = crate::mir::SigMap::from_program_with_info(prog, &self.int_info);
@@ -201,6 +236,8 @@ impl Codegen {
                             name: s.name.clone(),
                             fields: Vec::new(),
                             methods: Vec::new(),
+                            repr_c: s.repr_c,
+                            packed: s.packed,
                         });
                     if !s.fields.is_empty() {
                         entry.fields = s.fields.clone();
@@ -215,13 +252,12 @@ impl Codegen {
             }
         }
 
-        let main_called = top_stmts.iter().any(|s| {
-            matches!(s,
-                Stmt::ExprStmt(Expr::Call { callee, .. })
-                    if matches!(&**callee, Expr::Ident(n) if n == "main"))
-        });
+        let main_called = crate::refs::program_references_main(prog);
         let mut entry_body = top_stmts;
-        if !main_called && self.fns.contains_key("main") {
+        // A DLL has no program entry point. Top-level statements are an explicit
+        // library initializer, run once by the first export call. `main` is not
+        // auto-invoked even if it exists.
+        if !is_lib && !main_called && self.fns.contains_key("main") {
             entry_body.push(Stmt::ExprStmt(Expr::Call {
                 callee: Box::new(Expr::Ident("main".to_string())),
                 args: Vec::new(),
@@ -234,10 +270,16 @@ impl Codegen {
             body: entry_body,
             exported: false,
             is_method: false,
+            is_unsafe: false,
+            fallible: false,
         };
 
         let mut out = String::new();
-        out.push_str("    .intel_syntax noprefix\n    .text\n    .globl main\n\n");
+        out.push_str("    .intel_syntax noprefix\n    .text\n");
+        if !is_lib {
+            out.push_str("    .globl main\n");
+        }
+        out.push('\n');
 
         // Emit in source order: iterating self.fns (a HashMap) would randomize
         // fn order per build and break reproducible output.
@@ -276,7 +318,12 @@ impl Codegen {
             }
         }
 
-        let entry_asm = self.gen_fn("lumen_user_main", &entry_fn, None)?;
+        let entry_sym = if is_lib {
+            "lumen_library_init"
+        } else {
+            "lumen_user_main"
+        };
+        let entry_asm = self.gen_fn(entry_sym, &entry_fn, None)?;
         out.push_str(&entry_asm);
         out.push('\n');
         let methods: Vec<((String, String), FnDef)> = self
@@ -291,19 +338,27 @@ impl Codegen {
             out.push('\n');
         }
 
-        out.push_str("main:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n");
+        if let Some(plan) = exports {
+            for f in &plan.fns {
+                out.push_str(&self.gen_export_wrapper(f)?);
+                out.push('\n');
+            }
+        } else {
+            out.push_str("main:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n");
 
-        out.push_str("    call lumen_set_args\n");
+            out.push_str("    call lumen_set_args\n");
 
-        // Hand the GC the base of the native stack (rbp here) so its conservative
-        // scan knows where to start walking for live, possibly-pointer words.
-        out.push_str("    mov rcx, rbp\n    call lumen_gc_init\n");
-        out.push_str("    call lumen_user_main\n    xor eax, eax\n");
-        out.push_str("    add rsp, 32\n    pop rbp\n    ret\n\n");
+            // Hand the GC the base of the native stack (rbp here) so its conservative
+            // scan knows where to start walking for live, possibly-pointer words.
+            out.push_str("    mov rcx, rbp\n    call lumen_gc_init\n");
+            out.push_str("    call lumen_user_main\n    xor eax, eax\n");
+            out.push_str("    add rsp, 32\n    pop rbp\n    ret\n\n");
+        }
 
         out.push_str("\n    .section .rodata\n");
         out.push_str(&self.field_tables);
         out.push_str(&self.rodata);
+        out.push_str(&self.dyn_tables);
         Ok(peephole(&out))
     }
 
@@ -344,6 +399,7 @@ impl Codegen {
             Stmt::For { var, body, .. } => {
                 var == name || body.iter().any(|s| Self::is_assigned(name, s))
             }
+            Stmt::Unsafe(body) => body.iter().any(|s| Self::is_assigned(name, s)),
             _ => false,
         }
     }
@@ -353,6 +409,9 @@ impl Codegen {
             Stmt::Let { value, .. } => Self::used_expr(name, value),
             Stmt::Assign { target, value } => {
                 Self::used_expr(name, target) || Self::used_expr(name, value)
+            }
+            Stmt::DerefAssign { ptr, value } => {
+                Self::used_expr(name, ptr) || Self::used_expr(name, value)
             }
             Stmt::ExprStmt(e) => Self::used_expr(name, e),
             Stmt::Return(opt) => opt.as_ref().is_some_and(|e| Self::used_expr(name, e)),
@@ -383,6 +442,7 @@ impl Codegen {
                 body.iter().any(|s| Self::used_stmt(name, s))
                     || catch_body.iter().any(|s| Self::used_stmt(name, s))
             }
+            Stmt::Unsafe(body) => body.iter().any(|s| Self::used_stmt(name, s)),
             Stmt::Raise(e) => Self::used_expr(name, e),
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
         }
@@ -397,7 +457,8 @@ impl Codegen {
             | Expr::Bool(_)
             | Expr::Nil
             | Expr::SelfExpr => false,
-            Expr::Unary { expr, .. } => Self::used_expr(name, expr),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => Self::used_expr(name, expr),
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => false,
             Expr::Binary { lhs, rhs, .. } => {
                 Self::used_expr(name, lhs) || Self::used_expr(name, rhs)
             }
@@ -639,6 +700,9 @@ impl Codegen {
             Stmt::Assign { target, value } => {
                 Self::expr_noalloc(target) && Self::expr_noalloc(value)
             }
+            Stmt::DerefAssign { ptr, value } => {
+                Self::expr_noalloc(ptr) && Self::expr_noalloc(value)
+            }
             Stmt::ExprStmt(e) => Self::expr_noalloc(e),
             Stmt::Return(opt) => opt.as_ref().map(Self::expr_noalloc).unwrap_or(true),
             Stmt::If {
@@ -666,6 +730,7 @@ impl Codegen {
             Stmt::Try {
                 body, catch_body, ..
             } => body.iter().all(Self::stmt_noalloc) && catch_body.iter().all(Self::stmt_noalloc),
+            Stmt::Unsafe(body) => body.iter().all(Self::stmt_noalloc),
 
             Stmt::Raise(_) => false,
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
@@ -674,8 +739,15 @@ impl Codegen {
 
     fn expr_noalloc(e: &Expr) -> bool {
         match e {
-            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(_) => true,
-            Expr::Unary { expr, .. } => Self::expr_noalloc(expr),
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Ident(_)
+            | Expr::SizeOf(_)
+            | Expr::AlignOf(_)
+            | Expr::OffsetOf { .. } => true,
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => Self::expr_noalloc(expr),
             Expr::Binary { lhs, rhs, .. } => Self::expr_noalloc(lhs) && Self::expr_noalloc(rhs),
             Expr::Range { lo, hi } => Self::expr_noalloc(lo) && Self::expr_noalloc(hi),
             Expr::IfElse { cond, then, els } => {
@@ -702,12 +774,416 @@ impl Codegen {
                         .as_ref()
                         .is_some_and(|b| b.iter().any(|s| Self::stmt_tailcall(s, fname)))
             }
+            Stmt::Unsafe(body) => body.iter().any(|s| Self::stmt_tailcall(s, fname)),
             _ => false,
         }
     }
 
     fn gen_raw(&mut self, sym: &str, f: &FnDef) -> Result<String, String> {
         self.gen_impl(sym, f, None, true)
+    }
+
+    fn gen_caccess_addr(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<i32, String> {
+        self.gen_expr(&acc.base, ctx, out)?;
+        out.push_str("    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n");
+        let addr_slot = self.temp(ctx);
+        let _ = writeln!(out, "    mov [rbp{addr_slot}], rax");
+        for (idx_expr, stride) in &acc.dyn_terms {
+            if self.is_kint(idx_expr, ctx) {
+                self.eval_raw(idx_expr, ctx, out)?;
+            } else {
+                self.gen_expr(idx_expr, ctx, out)?;
+                out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
+            }
+            if *stride != 1 {
+                let _ = writeln!(out, "    mov rcx, {}", *stride as i64);
+                out.push_str("    imul rax, rcx\n");
+            }
+            let _ = writeln!(out, "    add [rbp{addr_slot}], rax");
+        }
+        if acc.const_offset != 0 {
+            let _ = writeln!(out, "    mov rax, {}", acc.const_offset);
+            let _ = writeln!(out, "    add [rbp{addr_slot}], rax");
+        }
+        Ok(addr_slot)
+    }
+
+    fn gen_caccess_load(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        use crate::cabi::CType;
+        if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
+            return Err(self.err("cannot read C aggregate as scalar"));
+        }
+        let addr_slot = self.gen_caccess_addr(acc, ctx, out)?;
+        let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+        if acc.is_volatile {
+            out.push_str("    # volatile MMIO load (this backend emits no reordering passes)\n");
+        }
+        match &acc.ty {
+            CType::I8 => {
+                out.push_str(
+                    "    movsx rax, byte ptr [rdx]\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::I16 => {
+                out.push_str(
+                    "    movsx rax, word ptr [rdx]\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::I32 => {
+                out.push_str(
+                    "    movsxd rax, dword ptr [rdx]\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::U8 => {
+                out.push_str(
+                    "    movzx eax, byte ptr [rdx]\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::U16 => {
+                out.push_str(
+                    "    movzx eax, word ptr [rdx]\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::U32 => {
+                out.push_str(
+                    "    mov eax, dword ptr [rdx]\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::I64 | CType::U64 => {
+                out.push_str("    mov rax, [rdx]\n    mov rcx, rax\n    call lumen_from_int\n");
+            }
+            CType::Ptr(_) => {
+                out.push_str(
+                    "    mov rax, [rdx]\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::F32 => {
+                out.push_str(
+                    "    movss xmm0, dword ptr [rdx]\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                );
+            }
+            CType::F64 => {
+                out.push_str("    movsd xmm0, qword ptr [rdx]\n    call lumen_from_double\n");
+            }
+            CType::Bool => {
+                out.push_str(
+                    "    movzx eax, byte ptr [rdx]\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",
+                );
+            }
+            CType::Struct(_) | CType::Array(_, _) => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn gen_caccess_store(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        value: &Expr,
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        use crate::cabi::CType;
+        if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
+            return Err(self.err("cannot write C aggregate as scalar"));
+        }
+        self.gen_expr(value, ctx, out)?;
+        let v_slot = self.temp(ctx);
+        let _ = writeln!(out, "    mov [rbp{v_slot}], rax");
+        let addr_slot = self.gen_caccess_addr(acc, ctx, out)?;
+        if acc.is_volatile {
+            out.push_str("    # volatile MMIO store (this backend emits no reordering passes)\n");
+        }
+        // Reload rdx after every conversion helper call (rdx is caller-saved).
+        match &acc.ty {
+            CType::F32 => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_export_f64\n");
+                out.push_str("    cvtsd2ss xmm0, xmm0\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                out.push_str("    movss dword ptr [rdx], xmm0\n");
+            }
+            CType::F64 => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_export_f64\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                out.push_str("    movsd qword ptr [rdx], xmm0\n");
+            }
+            CType::Bool => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_truthy\n");
+                out.push_str("    test eax, eax\n    setne al\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                out.push_str("    mov byte ptr [rdx], al\n");
+            }
+            CType::I8 | CType::I16 | CType::I32 | CType::I64 | CType::U8 | CType::U16 | CType::U32
+            | CType::U64 => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_to_int\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                match acc.ty.int_bytes() {
+                    1 => out.push_str("    mov [rdx], al\n"),
+                    2 => out.push_str("    mov [rdx], ax\n"),
+                    4 => out.push_str("    mov [rdx], eax\n"),
+                    _ => out.push_str("    mov [rdx], rax\n"),
+                }
+            }
+            CType::Ptr(_) => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_to_int\n");
+                out.push_str("    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                out.push_str("    mov [rdx], rax\n");
+            }
+            CType::Struct(_) | CType::Array(_, _) => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Emit a C-ABI wrapper over the boxed internal function. The flattened C
+    /// signature comes from `ExportPlan` (strings occupy two slots; fallible
+    /// exports append an out pointer). Fallible calls install a per-call guard,
+    /// so no Lumen error longjmps into C.
+    fn gen_export_wrapper(&mut self, f: &ExportFn) -> Result<String, String> {
+        const IREGS: [&str; 4] = ["rcx", "rdx", "r8", "r9"];
+        const XREGS: [&str; 4] = ["xmm0", "xmm1", "xmm2", "xmm3"];
+
+        let ncomp = f.c_params.len();
+        let n = f.params.len();
+        let out_stack = n.saturating_sub(4);
+        let frame = (32 + 8 * ncomp + 8 * out_stack).div_ceil(16) * 16;
+
+        let mut out = String::new();
+        let _ = writeln!(out, "    .globl {}", f.symbol);
+        let _ = writeln!(out, "{}:", f.symbol);
+        out.push_str("    push rbp\n    mov rbp, rsp\n");
+        let _ = writeln!(out, "    sub rsp, {frame}");
+
+        // Save every incoming C component before any call clobbers a register.
+        // Win64 assigns GP and XMM registers by argument position, so each
+        // component's index selects both its register class and its stack slot.
+        for (i, p) in f.params.iter().enumerate() {
+            let start = f.slots[i].0;
+            let is_float = matches!(p.kind, AbiParamKind::Scalar(s) if s.is_float());
+            for k in 0..f.slots[i].1 {
+                let comp = start + k;
+                let slot = -8 * (comp as i32 + 1);
+                if comp < 4 {
+                    if is_float && k == 0 {
+                        let _ = writeln!(out, "    movsd [rbp{slot}], {}", XREGS[comp]);
+                    } else {
+                        let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[comp]);
+                    }
+                } else {
+                    let off = 48 + (comp as i32 - 4) * 8;
+                    let _ = writeln!(out, "    mov rax, [rbp+{off}]");
+                    let _ = writeln!(out, "    mov [rbp{slot}], rax");
+                }
+            }
+        }
+        // The fallible out-parameter is appended after the logical parameters;
+        // save it too, or the success path writes through a stale slot.
+        if let Some(oi) = f.out_index {
+            let slot = -8 * (oi as i32 + 1);
+            if oi < 4 {
+                let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[oi]);
+            } else {
+                let off = 48 + (oi as i32 - 4) * 8;
+                let _ = writeln!(out, "    mov rax, [rbp+{off}]");
+                let _ = writeln!(out, "    mov [rbp{slot}], rax");
+            }
+        }
+
+        // Fallible: install the guard before initialization so a top-level
+        // initializer error is also reported as a status.
+        if f.fallible {
+            out.push_str("    call lumen_try_push\n    mov rcx, rax\n    call lumen_setjmp\n");
+            out.push_str("    test eax, eax\n");
+            let _ = writeln!(out, "    jne {}", Self::exp_err(f));
+        }
+
+        // Lazy initialization: first call initializes the collector and runs
+        // top-level library statements exactly once. Never DllMain.
+        out.push_str("    mov rcx, rbp\n    call lumen_dll_begin\n    test eax, eax\n");
+        let ready = format!(".Lexp_{}_ready", f.name);
+        let _ = writeln!(out, "    je {ready}");
+        out.push_str("    call lumen_library_init\n");
+        let _ = writeln!(out, "{ready}:");
+
+        // Box each logical parameter for the internal ABI.
+        for (i, p) in f.params.iter().enumerate() {
+            let start = f.slots[i].0;
+            let slot = -8 * (start as i32 + 1);
+            match &p.kind {
+                AbiParamKind::Scalar(s) => match s {
+                    AbiScalar::F64 => {
+                        let _ = writeln!(out, "    movsd xmm0, [rbp{slot}]");
+                        out.push_str("    call lumen_from_double\n");
+                    }
+                    AbiScalar::I8 => {
+                        let _ = writeln!(out, "    movsx rax, byte ptr [rbp{slot}]");
+                        out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+                    }
+                    AbiScalar::I16 => {
+                        let _ = writeln!(out, "    movsx rax, word ptr [rbp{slot}]");
+                        out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+                    }
+                    AbiScalar::I32 => {
+                        let _ = writeln!(out, "    movsxd rax, dword ptr [rbp{slot}]");
+                        out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+                    }
+                    AbiScalar::I64 | AbiScalar::U64 => {
+                        let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
+                        out.push_str("    call lumen_from_int\n");
+                    }
+                    AbiScalar::U8 => {
+                        let _ = writeln!(out, "    movzx eax, byte ptr [rbp{slot}]");
+                        out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+                    }
+                    AbiScalar::U16 => {
+                        let _ = writeln!(out, "    movzx eax, word ptr [rbp{slot}]");
+                        out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+                    }
+                    AbiScalar::U32 => {
+                        let _ = writeln!(out, "    mov eax, dword ptr [rbp{slot}]");
+                        out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+                    }
+                },
+                AbiParamKind::Str => {
+                    let len_slot = -8 * (start as i32 + 2);
+                    let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
+                    let _ = writeln!(out, "    mov rdx, [rbp{len_slot}]");
+                    out.push_str("    call lumen_str_new_len\n");
+                }
+                AbiParamKind::Ptr(_) | AbiParamKind::Handle => {
+                    let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
+                    out.push_str("    call lumen_from_int\n");
+                }
+            }
+            let _ = writeln!(out, "    mov [rbp{slot}], rax");
+        }
+
+        // Internal call: boxed values in normal Win64 argument positions.
+        for i in 0..n {
+            let start = f.slots[i].0;
+            let slot = -8 * (start as i32 + 1);
+            if let Some(reg) = IREGS.get(i) {
+                let _ = writeln!(out, "    mov {reg}, [rbp{slot}]");
+            } else {
+                let off = 32 + (i - 4) * 8;
+                let _ = writeln!(out, "    mov rax, [rbp{slot}]");
+                let _ = writeln!(out, "    mov [rsp+{off}], rax");
+            }
+        }
+        let _ = writeln!(out, "    call {}", Self::fnsym(&f.name));
+
+        if f.fallible {
+            // Validate/convert while the guard is still active: a dynamic
+            // return mismatch is an error status, not a host crash.
+            self.emit_export_convert(&mut out, &f.ret);
+            if let Some(oi) = f.out_index {
+                let oslot = -8 * (oi as i32 + 1);
+                match &f.ret {
+                    AbiRet::Scalar(AbiScalar::F64) => {
+                        let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
+                        out.push_str("    movsd [rdx], xmm0\n");
+                    }
+                    AbiRet::Scalar(s) => {
+                        let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
+                        match s.int_bytes() {
+                            1 => out.push_str("    mov [rdx], al\n"),
+                            2 => out.push_str("    mov [rdx], ax\n"),
+                            4 => out.push_str("    mov [rdx], eax\n"),
+                            _ => out.push_str("    mov [rdx], rax\n"),
+                        }
+                    }
+                    AbiRet::Str | AbiRet::Ptr(_) | AbiRet::Handle => {
+                        let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
+                        out.push_str("    mov [rdx], rax\n");
+                    }
+                    AbiRet::Void => {}
+                }
+            }
+            out.push_str("    call lumen_try_pop\n    call lumen_clear_last_error\n    xor eax, eax\n");
+            let _ = writeln!(out, "    jmp {}", Self::exp_done(f));
+            let _ = writeln!(out, "{}:", Self::exp_err(f));
+            out.push_str("    call lumen_caught_msg\n    mov rcx, rax\n    call lumen_store_last_error\n");
+            out.push_str("    mov eax, 1\n");
+            let _ = writeln!(out, "    jmp {}", Self::exp_done(f));
+        } else {
+            self.emit_export_convert(&mut out, &f.ret);
+        }
+
+        let _ = writeln!(out, "{}:", Self::exp_done(f));
+        out.push_str("    mov rsp, rbp\n    pop rbp\n    ret\n");
+        // Static-library consumers link the public name directly; a DLL uses
+        // the .def mapping instead, so this alias is inert there.
+        let _ = writeln!(out, "    .globl {}", f.name);
+        let _ = writeln!(out, "    .set {}, {}", f.name, f.symbol);
+        Ok(out)
+    }
+
+    fn exp_done(f: &ExportFn) -> String {
+        format!(".Lexp_{}_done", f.name)
+    }
+
+    fn exp_err(f: &ExportFn) -> String {
+        format!(".Lexp_{}_err", f.name)
+    }
+
+    /// Convert the boxed result in rax/xmm0 to the declared C return value.
+    fn emit_export_convert(&self, out: &mut String, ret: &AbiRet) {
+        match ret {
+            AbiRet::Void => {}
+            AbiRet::Scalar(AbiScalar::F64) => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_f64\n");
+            }
+            AbiRet::Scalar(start) => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_i64\n");
+                match start.int_bytes() {
+                    1 => {
+                        if start.is_signed() {
+                            out.push_str("    movsx rax, al\n");
+                        } else {
+                            out.push_str("    movzx eax, al\n");
+                        }
+                    }
+                    2 => {
+                        if start.is_signed() {
+                            out.push_str("    movsx rax, ax\n");
+                        } else {
+                            out.push_str("    movzx eax, ax\n");
+                        }
+                    }
+                    4 => {
+                        if start.is_signed() {
+                            out.push_str("    movsxd rax, eax\n");
+                        } else {
+                            out.push_str("    mov eax, eax\n");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            AbiRet::Str => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_str\n");
+            }
+            AbiRet::Ptr(_) => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_ptr\n");
+            }
+            AbiRet::Handle => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_handle\n");
+            }
+        }
     }
 
     fn gen_impl(
@@ -731,6 +1207,8 @@ impl Codegen {
 
                     let mut mctx = FnCtx {
                         locals: HashMap::new(),
+                        local_kinds: HashMap::new(),
+                        var_types: HashMap::new(),
                         stack_size: 0,
                         loop_stack: Vec::new(),
                         try_depth: 0,
@@ -803,6 +1281,8 @@ impl Codegen {
         }
         let mut ctx = FnCtx {
             locals: HashMap::new(),
+            local_kinds: HashMap::new(),
+            var_types: HashMap::new(),
             stack_size: 0,
             loop_stack: Vec::new(),
             try_depth: 0,
@@ -840,6 +1320,18 @@ impl Codegen {
             ctx.stack_size += 8;
             let off = -ctx.stack_size;
             ctx.locals.insert(p.name.clone(), off);
+            let kind = if p.name == "self" {
+                ctx.struct_hint.clone().map(RecvKind::Struct)
+            } else {
+                crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)
+                    .type_kind(&p.ty)
+            };
+            if let Some(kind) = kind {
+                ctx.local_kinds.insert(p.name.clone(), kind);
+            }
+            if !matches!(p.ty, Type::Unknown) {
+                ctx.var_types.insert(p.name.clone(), p.ty.clone());
+            }
 
             let raw = ctx.raw_int.contains(&p.name);
             if i < 4 {
@@ -958,6 +1450,13 @@ impl Codegen {
         -ctx.stack_size
     }
 
+    /// Reserve `n` contiguous 8-byte slots and return the lowest address. Used
+    /// for argument vectors passed to runtime dispatch.
+    fn temp_array(&self, ctx: &mut FnCtx, n: usize) -> i32 {
+        ctx.stack_size += 8 * n as i32;
+        -ctx.stack_size
+    }
+
     fn take_callee(&self, ctx: &mut FnCtx) -> Option<&'static str> {
         if ctx.next_callee >= CALLEE_POOL.len() {
             return None;
@@ -972,7 +1471,9 @@ impl Codegen {
 
     fn gen_stmt(&mut self, s: &Stmt, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
         match s {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let { name, ty, value, .. } => {
+                let kind = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)
+                    .infer(value, &ctx.local_kinds);
                 let off = self.slot(ctx, name);
                 if ctx.is_raw(name) {
                     self.eval_raw(value, ctx, out)?;
@@ -989,9 +1490,45 @@ impl Codegen {
                     self.gen_expr(value, ctx, out)?;
                     let _ = writeln!(out, "    mov [rbp{off}], rax");
                 }
+                match kind {
+                    Some(kind) => {
+                        ctx.local_kinds.insert(name.clone(), kind);
+                    }
+                    None => {
+                        ctx.local_kinds.remove(name);
+                    }
+                }
+                if !matches!(ty, Type::Unknown) {
+                    ctx.var_types.insert(name.clone(), ty.clone());
+                } else {
+                    ctx.var_types.remove(name);
+                }
+            }
+            Stmt::DerefAssign { ptr, value } => {
+                let deref = Expr::Deref(Box::new(ptr.clone()));
+                match crate::cabi::resolve_access(&deref, &self.cabi, &ctx.var_types)
+                    .map_err(|e| self.err(e))?
+                {
+                    Some(acc) => self.gen_caccess_store(&acc, value, ctx, out)?,
+                    None => {
+                        return Err(
+                            self.err("dereference assignment requires a typed pointer (*T)")
+                        );
+                    }
+                }
             }
             Stmt::Assign { target, value } => match target {
                 Expr::Ident(n) => {
+                    let kind = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)
+                        .infer(value, &ctx.local_kinds);
+                    match kind {
+                        Some(kind) => {
+                            ctx.local_kinds.insert(n.clone(), kind);
+                        }
+                        None => {
+                            ctx.local_kinds.remove(n);
+                        }
+                    }
                     let off = self.slot(ctx, n);
                     if ctx.is_raw(n) {
                         self.eval_raw(value, ctx, out)?;
@@ -1014,6 +1551,13 @@ impl Codegen {
                     }
                 }
                 Expr::Field { obj, name } => {
+                    if let Some(acc) =
+                        crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)
+                            .map_err(|e| self.err(e))?
+                    {
+                        self.gen_caccess_store(&acc, value, ctx, out)?;
+                        return Ok(());
+                    }
                     self.gen_expr(obj, ctx, out)?;
                     let o = self.temp(ctx);
                     let _ = writeln!(out, "    mov [rbp{o}], rax");
@@ -1027,6 +1571,13 @@ impl Codegen {
                     out.push_str("    call lumen_struct_set\n");
                 }
                 Expr::Index { obj, index } => {
+                    if let Some(acc) =
+                        crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)
+                            .map_err(|e| self.err(e))?
+                    {
+                        self.gen_caccess_store(&acc, value, ctx, out)?;
+                        return Ok(());
+                    }
                     self.gen_expr(obj, ctx, out)?;
                     let o = self.temp(ctx);
                     let _ = writeln!(out, "    mov [rbp{o}], rax");
@@ -1104,6 +1655,8 @@ impl Codegen {
                 elifs,
                 els,
             } => {
+                let before_kinds = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
                 let end = self.new_label("ifend");
                 let next = self.new_label("ifnext");
                 self.cond_false(cond, ctx, out, &next)?;
@@ -1112,6 +1665,11 @@ impl Codegen {
                 }
                 let _ = writeln!(out, "    jmp {end}\n{next}:");
                 for (c, body) in elifs {
+                    // Sibling arms do not see each other's locals (P3-06 in the
+                    // backend kind map; the optimizer used to hide this by
+                    // deleting `if false` arms).
+                    ctx.local_kinds = before_kinds.clone();
+                    ctx.var_types = before_types.clone();
                     let n2 = self.new_label("ifnext");
                     self.cond_false(c, ctx, out, &n2)?;
                     for st in body {
@@ -1120,13 +1678,19 @@ impl Codegen {
                     let _ = writeln!(out, "    jmp {end}\n{n2}:");
                 }
                 if let Some(body) = els {
+                    ctx.local_kinds = before_kinds.clone();
+                    ctx.var_types = before_types.clone();
                     for st in body {
                         self.gen_stmt(st, ctx, out)?;
                     }
                 }
                 let _ = writeln!(out, "{end}:");
+                ctx.local_kinds = before_kinds;
+                ctx.var_types = before_types;
             }
             Stmt::While { cond, body } => {
+                let before_kinds = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
                 // Hoist raw-float accumulators into callee-saved xmm regs for the
                 // loop so the hot body avoids movsd spills. Only safe when the var
                 // isn't read before its first write each iteration and isn't aliased;
@@ -1182,11 +1746,40 @@ impl Codegen {
                     let _ = writeln!(out, "    movsd qword ptr [rbp{off}], {reg}");
                     ctx.float_loc.remove(v);
                 }
+                ctx.local_kinds
+                    .retain(|name, kind| before_kinds.get(name) == Some(kind));
+                ctx.var_types
+                    .retain(|name, ty| before_types.get(name) == Some(&*ty));
             }
-            Stmt::For { var, iter, body } => match iter {
-                Expr::Range { lo, hi } => self.gen_range(var, lo, hi, body, ctx, out)?,
-                _ => self.gen_forlist(var, iter, body, ctx, out)?,
-            },
+            Stmt::For { var, iter, body } => {
+                let before_kinds = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
+                // `range(n)` / `range(lo, hi)` are the same counter loop as
+                // `lo..hi` (LB-07 step 1); only value-position range() needs a
+                // materialized list.
+                let bounds = match iter {
+                    Expr::Range { lo, hi } => Some((Some(lo.as_ref()), hi.as_ref())),
+                    Expr::Call { callee, args } => match &**callee {
+                        Expr::Ident(n) if n == "range" => match args.as_slice() {
+                            [hi] => Some((None, hi)),
+                            [lo, hi] => Some((Some(lo), hi)),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((lo, hi)) = bounds {
+                    let zero = Expr::Int(0);
+                    self.gen_range(var, lo.unwrap_or(&zero), hi, body, ctx, out)?;
+                } else {
+                    self.gen_forlist(var, iter, body, ctx, out)?;
+                }
+                ctx.local_kinds
+                    .retain(|name, kind| before_kinds.get(name) == Some(kind));
+                ctx.var_types
+                    .retain(|name, ty| before_types.get(name) == Some(&*ty));
+            }
             Stmt::Break => {
                 let (_, end, target_try_depth) =
                     ctx.loop_stack.last().cloned().ok_or("break outside loop")?;
@@ -1216,6 +1809,8 @@ impl Codegen {
                 catch_var,
                 catch_body,
             } => {
+                let before_kinds = ctx.local_kinds.clone();
+                let before_types = ctx.var_types.clone();
                 let catch_lbl = self.new_label("catch");
                 let end_lbl = self.new_label("tryend");
                 out.push_str("    call lumen_try_push\n");
@@ -1237,6 +1832,8 @@ impl Codegen {
 
                 let _ = writeln!(out, "{catch_lbl}:");
                 out.push_str("    call lumen_try_unwind_arena\n");
+                ctx.var_types = before_types.clone();
+                ctx.var_types.remove(catch_var);
                 let off = self.slot(ctx, catch_var);
                 out.push_str("    call lumen_caught_msg\n");
                 let _ = writeln!(out, "    mov [rbp{off}], rax");
@@ -1244,6 +1841,15 @@ impl Codegen {
                     self.gen_stmt(st, ctx, out)?;
                 }
                 let _ = writeln!(out, "{end_lbl}:");
+                ctx.local_kinds
+                    .retain(|name, kind| before_kinds.get(name) == Some(kind));
+                ctx.var_types
+                    .retain(|name, ty| before_types.get(name) == Some(&*ty));
+            }
+            Stmt::Unsafe(body) => {
+                for st in body {
+                    self.gen_stmt(st, ctx, out)?;
+                }
             }
             Stmt::SrcLine(n) => {
                 self.cur_line = *n;
@@ -1282,6 +1888,7 @@ impl Codegen {
         let _ = writeln!(out, "    mov {limit}, rax");
         let ioff = self.slot(ctx, var);
         let var_raw = ctx.is_raw(var);
+        ctx.var_types.remove(var);
 
         let mut promoted: Vec<String> = Vec::new();
         {
@@ -1438,6 +2045,7 @@ impl Codegen {
         let idxoff = self.temp(ctx);
         let _ = writeln!(out, "    mov qword ptr [rbp{idxoff}], 0");
         let _ = self.slot(ctx, var);
+        ctx.var_types.remove(var);
 
         let top = self.new_label("ltop");
         let end = self.new_label("lend");
@@ -1597,11 +2205,14 @@ impl Codegen {
             Expr::Str(s) => {
                 let lbl = self.add_string(s);
                 let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
-                out.push_str("    call lumen_str_new\n");
+                let _ = writeln!(out, "    mov rdx, {}", s.len());
+                out.push_str("    call lumen_str_new_len\n");
             }
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out)?,
             Expr::Ident(n) => {
-                if let Some(reg) = ctx.int_loc.get(n) {
+                if let Some(reg) = ctx.float_loc.get(n) {
+                    let _ = writeln!(out, "    movq rax, {reg}");
+                } else if let Some(reg) = ctx.int_loc.get(n) {
                     let _ = writeln!(out, "    mov rax, {reg}");
                     Self::emit_box(out);
                 } else if let Some(&off) = ctx.locals.get(n) {
@@ -1711,6 +2322,12 @@ impl Codegen {
                 let _ = writeln!(out, "{end_lbl}:");
             }
             Expr::Index { obj, index } => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
+                    .map_err(|err| self.err(err))?
+                {
+                    self.gen_caccess_load(&acc, ctx, out)?;
+                    return Ok(());
+                }
                 self.gen_expr(obj, ctx, out)?;
                 let o = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{o}], rax");
@@ -1743,11 +2360,32 @@ impl Codegen {
                 out.push_str("    call lumen_slice\n");
             }
             Expr::Field { obj, name } => {
+                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
+                    .map_err(|err| self.err(err))?
+                {
+                    self.gen_caccess_load(&acc, ctx, out)?;
+                    return Ok(());
+                }
                 self.gen_expr(obj, ctx, out)?;
                 let lbl = self.add_string(name);
                 out.push_str("    mov rcx, rax\n");
                 let _ = writeln!(out, "    lea rdx, [rip + {lbl}]");
                 out.push_str("    call lumen_struct_get\n");
+            }
+            Expr::Deref(_) => {
+                match crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
+                    .map_err(|err| self.err(err))?
+                {
+                    Some(acc) => self.gen_caccess_load(&acc, ctx, out)?,
+                    None => return Err(self.err("dereference '*' requires a typed pointer (*T)")),
+                }
+            }
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
+                let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())
+                    .map_err(|err| self.err(err))?
+                    .ok_or_else(|| self.err("internal: failed to evaluate layout intrinsic"))?;
+                let _ = writeln!(out, "    mov rcx, {}", crate::ast::wrap48(n));
+                out.push_str("    call lumen_from_int\n");
             }
             Expr::Unary { op, expr } => {
                 if matches!(op, UnOp::Neg) && self.is_kfloat(expr, ctx) {
@@ -1755,9 +2393,17 @@ impl Codegen {
                     out.push_str("    movq rax, xmm0\n");
                     return Ok(());
                 }
+                if matches!(op, UnOp::BitNot) && self.is_kint(expr, ctx) {
+                    self.eval_raw(expr, ctx, out)?;
+                    out.push_str("    not rax\n");
+                    Self::emit_unbox(out);
+                    Self::emit_box(out);
+                    return Ok(());
+                }
                 self.gen_expr(expr, ctx, out)?;
                 match op {
                     UnOp::Neg => out.push_str("    mov rcx, rax\n    call lumen_neg\n"),
+                    UnOp::BitNot => out.push_str("    mov rcx, rax\n    call lumen_bitnot\n"),
                     UnOp::Not => {
                         out.push_str("    mov rcx, rax\n    call lumen_truthy\n");
                         out.push_str(
@@ -1781,9 +2427,6 @@ impl Codegen {
         ctx: &mut FnCtx,
         out: &mut String,
     ) -> Result<(), String> {
-        out.push_str("    mov rcx, 0\n    call lumen_list_new\n");
-        let loff = self.temp(ctx);
-        let _ = writeln!(out, "    mov [rbp{loff}], rax");
         self.gen_expr(lo, ctx, out)?;
         out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
         let ioff = self.temp(ctx);
@@ -1792,6 +2435,14 @@ impl Codegen {
         out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
         let hoff = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{hoff}], rax");
+        // Reject an absurd materialized range before allocating the list
+        // (LB-26). Counter-loop lowering never reaches this path.
+        let _ = writeln!(out, "    mov rcx, [rbp{ioff}]");
+        let _ = writeln!(out, "    mov rdx, [rbp{hoff}]");
+        out.push_str("    call lumen_range_check\n");
+        out.push_str("    mov rcx, 0\n    call lumen_list_new\n");
+        let loff = self.temp(ctx);
+        let _ = writeln!(out, "    mov [rbp{loff}], rax");
         let top = self.new_label("rtop");
         let end = self.new_label("rend");
         let _ = writeln!(out, "{top}:");
@@ -1853,10 +2504,29 @@ impl Codegen {
             return Ok(());
         }
 
+        if matches!(op, BinOp::Shl | BinOp::Shr)
+            && matches!(rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0)
+            && self.is_kint(lhs, ctx)
+        {
+            self.eval_raw(
+                &Expr::Binary {
+                    op,
+                    lhs: Box::new(lhs.clone()),
+                    rhs: Box::new(rhs.clone()),
+                },
+                ctx,
+                out,
+            )?;
+            Self::emit_box(out);
+            return Ok(());
+        }
         let fast_kind: Option<&str> = match op {
             BinOp::Add => Some("add"),
             BinOp::Sub => Some("sub"),
             BinOp::Mul => Some("imul"),
+            BinOp::BitAnd => Some("and"),
+            BinOp::BitOr => Some("or"),
+            BinOp::BitXor => Some("xor"),
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne => Some("cmp"),
             _ => None,
         };
@@ -1922,6 +2592,9 @@ impl Codegen {
             BinOp::Add => Some("add"),
             BinOp::Sub => Some("sub"),
             BinOp::Mul => Some("imul"),
+            BinOp::BitAnd => Some("and"),
+            BinOp::BitOr => Some("or"),
+            BinOp::BitXor => Some("xor"),
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne => Some("cmp"),
             _ => None,
         };
@@ -1973,18 +2646,27 @@ impl Codegen {
 
     fn is_kint(&self, e: &Expr, ctx: &FnCtx) -> bool {
         match e {
-            Expr::Int(_) => true,
+            Expr::Int(_) | Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => true,
             Expr::Ident(n) => self.int_info.is_ivar(&ctx.func_name, n),
             Expr::Unary {
-                op: UnOp::Neg,
+                op: UnOp::Neg | UnOp::BitNot,
                 expr,
             } => self.is_kint(expr, ctx),
             Expr::Binary { op, lhs, rhs } => {
-                matches!(
+                let basic = matches!(
                     op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-                ) && self.is_kint(lhs, ctx)
-                    && self.is_kint(rhs, ctx)
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Mod
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                );
+                let shift = matches!(op, BinOp::Shl | BinOp::Shr)
+                    && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0);
+                (basic || shift) && self.is_kint(lhs, ctx) && self.is_kint(rhs, ctx)
             }
             Expr::Call { callee, .. } => {
                 matches!(&**callee, Expr::Ident(n) if self.int_info.int_ret.contains(n))
@@ -2096,6 +2778,12 @@ impl Codegen {
                 let n = crate::ast::wrap48(*n);
                 let _ = writeln!(out, "    mov rax, {n}");
             }
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
+                let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())
+                    .map_err(|err| self.err(err))?
+                    .ok_or_else(|| self.err("internal: failed to evaluate layout intrinsic"))?;
+                let _ = writeln!(out, "    mov rax, {}", crate::ast::wrap48(n));
+            }
 
             Expr::Ident(n) if ctx.is_raw(n) => {
                 if let Some(reg) = ctx.int_loc.get(n) {
@@ -2112,6 +2800,54 @@ impl Codegen {
                 self.eval_raw(expr, ctx, out)?;
                 out.push_str("    neg rax\n");
                 Self::emit_unbox(out);
+            }
+            Expr::Unary {
+                op: UnOp::BitNot,
+                expr,
+            } if self.is_kint(expr, ctx) => {
+                self.eval_raw(expr, ctx, out)?;
+                out.push_str("    not rax\n");
+                Self::emit_unbox(out);
+            }
+            Expr::Binary { op, lhs, rhs }
+                if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+                    && self.is_kint(lhs, ctx)
+                    && self.is_kint(rhs, ctx) =>
+            {
+                self.eval_raw(lhs, ctx, out)?;
+                let lt = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{lt}], rax");
+                self.eval_raw(rhs, ctx, out)?;
+                let _ = writeln!(out, "    mov rcx, [rbp{lt}]");
+                match op {
+                    BinOp::BitAnd => out.push_str("    and rax, rcx\n"),
+                    BinOp::BitOr => out.push_str("    or rax, rcx\n"),
+                    BinOp::BitXor => out.push_str("    xor rax, rcx\n"),
+                    _ => unreachable!(),
+                }
+                Self::emit_unbox(out);
+            }
+            Expr::Binary { op, lhs, rhs }
+                if matches!(op, BinOp::Shl | BinOp::Shr)
+                    && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0)
+                    && self.is_kint(lhs, ctx) =>
+            {
+                self.eval_raw(lhs, ctx, out)?;
+                let Expr::Int(k) = &**rhs else {
+                    unreachable!()
+                };
+                let sh = crate::ast::wrap48(*k);
+                if sh >= crate::ast::LUMEN_INT_BITS as i64 {
+                    if *op == BinOp::Shl {
+                        out.push_str("    xor eax, eax\n");
+                    } else {
+                        out.push_str("    sar rax, 63\n");
+                    }
+                } else if sh > 0 {
+                    let inst = if *op == BinOp::Shl { "shl" } else { "sar" };
+                    let _ = writeln!(out, "    {inst} rax, {sh}");
+                    Self::emit_unbox(out);
+                }
             }
 
             Expr::Binary { op, lhs, rhs }
@@ -2403,12 +3139,19 @@ impl Codegen {
 
     fn idx_intish(&self, e: &Expr, ctx: &FnCtx) -> bool {
         match e {
-            Expr::Int(_) => true,
+            Expr::Int(_) | Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => true,
             Expr::Ident(n) => self.int_info.is_ivar(&ctx.func_name, n) || ctx.is_raw(n),
             Expr::Binary { op, lhs, rhs } => {
                 matches!(
                     op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Mod
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
                 ) && self.idx_intish(lhs, ctx)
                     && self.idx_intish(rhs, ctx)
             }
@@ -2587,6 +3330,11 @@ impl Codegen {
             BinOp::Pow => "lumen_pow",
             BinOp::Div => "lumen_div",
             BinOp::Mod => "lumen_mod",
+            BinOp::BitAnd => "lumen_bitand",
+            BinOp::BitOr => "lumen_bitor",
+            BinOp::BitXor => "lumen_bitxor",
+            BinOp::Shl => "lumen_shl",
+            BinOp::Shr => "lumen_shr",
             BinOp::Eq => "lumen_eq",
             BinOp::Ne => "lumen_ne",
             BinOp::Lt => "lumen_lt",
@@ -2605,28 +3353,38 @@ impl Codegen {
         ctx: &mut FnCtx,
         out: &mut String,
     ) -> Result<(), String> {
-        out.push_str("    lea rcx, [rip + .empty_str]\n    call lumen_str_new\n");
-        self.want_empty();
-        let acc = self.temp(ctx);
-        let _ = writeln!(out, "    mov [rbp{acc}], rax");
-        for p in parts {
+        if parts.is_empty() {
+            out.push_str(
+                "    lea rcx, [rip + .empty_str]\n    mov rdx, 0\n    call lumen_str_new_len\n",
+            );
+            self.want_empty();
+            return Ok(());
+        }
+        // Reserve one contiguous stack array for all pieces. Slots are GC-
+        // visible and live until the single concat call; this replaces the
+        // O(n^2) chain of binary concatenations (LB-15).
+        let n = parts.len();
+        ctx.stack_size += 8 * n as i32;
+        let base = -ctx.stack_size;
+        for (i, p) in parts.iter().enumerate() {
             match p {
                 FStrPart::Lit(l) => {
                     let lbl = self.add_string(l);
                     let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
-                    out.push_str("    call lumen_str_new\n");
+                    let _ = writeln!(out, "    mov rdx, {}", l.len());
+                    out.push_str("    call lumen_str_new_len\n");
                 }
                 FStrPart::Expr(e) => {
                     self.gen_expr(e, ctx, out)?;
                     out.push_str("    mov rcx, rax\n    call lumen_to_str\n");
                 }
             }
-            out.push_str("    mov rdx, rax\n");
-            let _ = writeln!(out, "    mov rcx, [rbp{acc}]");
-            out.push_str("    call lumen_str_concat\n");
-            let _ = writeln!(out, "    mov [rbp{acc}], rax");
+            let slot = base + 8 * i as i32;
+            let _ = writeln!(out, "    mov [rbp{slot}], rax");
         }
-        let _ = writeln!(out, "    mov rax, [rbp{acc}]");
+        let _ = writeln!(out, "    lea rcx, [rbp{base}]");
+        let _ = writeln!(out, "    mov rdx, {n}");
+        out.push_str("    call lumen_str_concat_n\n");
         Ok(())
     }
 
@@ -2634,6 +3392,193 @@ impl Codegen {
         if !self.field_tables.contains(".empty_str:") {
             self.field_tables.push_str(".empty_str: .asciz \"\"\n");
         }
+    }
+
+    fn dyn_plans(&self, name: &str, nargs: usize, candidates: &[String]) -> Vec<DynPlan> {
+        candidates
+            .iter()
+            .map(|s| {
+                self.methods
+                    .get(&(s.clone(), name.to_string()))
+                    .and_then(|m| crate::dispatch::plan_method_call(m, nargs))
+                    .unwrap_or(DynPlan::ArityError)
+            })
+            .collect()
+    }
+
+    fn dyn_eligible(&self, name: &str, nargs: usize, candidates: &[String]) -> bool {
+        crate::dispatch::dyn_candidates_eligible(
+            &self.methods,
+            name,
+            nargs,
+            candidates,
+        )
+    }
+
+    /// Emit a constant LumenDynTable in `.rdata`. Layout must match the C struct
+    /// in lumen_rt.c: int n; const char *method; names; arities; argcs; fns.
+    fn dyn_table(&mut self, name: &str, candidates: &[String], nargs: usize) -> String {
+        let idx = self.dyn_count;
+        self.dyn_count += 1;
+        let mstr = self.add_string(name);
+        let mut names = Vec::new();
+        let mut arities = Vec::new();
+        let mut argcs = Vec::new();
+        let mut fns = Vec::new();
+        for s in candidates {
+            names.push(self.add_string(s));
+            let method = self.methods.get(&(s.clone(), name.to_string()));
+            let arity = method
+                .map(|m| m.params.len().saturating_sub(1))
+                .unwrap_or(0);
+            arities.push(arity);
+            let argc = match method.and_then(|m| crate::dispatch::plan_method_call(m, nargs)) {
+                Some(DynPlan::Defaults(pad)) => (nargs + pad.len()) as i32,
+                Some(DynPlan::Exact) => nargs as i32,
+                _ => -1,
+            };
+            argcs.push(argc);
+            fns.push(Self::methodsym(s, name));
+        }
+        let n = candidates.len();
+        let _ = writeln!(self.dyn_tables, "\n    .section .rdata\n    .align 8");
+        let _ = writeln!(self.dyn_tables, ".dyn.names{idx}:");
+        for s in &names {
+            let _ = writeln!(self.dyn_tables, "    .quad {s}");
+        }
+        let _ = writeln!(self.dyn_tables, "    .align 4\n.dyn.arities{idx}:");
+        for a in &arities {
+            let _ = writeln!(self.dyn_tables, "    .long {a}");
+        }
+        let _ = writeln!(self.dyn_tables, "    .align 4\n.dyn.argcs{idx}:");
+        for a in &argcs {
+            let _ = writeln!(self.dyn_tables, "    .long {a}");
+        }
+        let _ = writeln!(self.dyn_tables, "    .align 8\n.dyn.fns{idx}:");
+        for f in &fns {
+            let _ = writeln!(self.dyn_tables, "    .quad {f}");
+        }
+        let _ = writeln!(self.dyn_tables, "    .align 8\n.dyn.tbl{idx}:");
+        let _ = writeln!(self.dyn_tables, "    .long {n}\n    .long 0");
+        let _ = writeln!(self.dyn_tables, "    .quad {mstr}");
+        let _ = writeln!(self.dyn_tables, "    .quad .dyn.names{idx}");
+        let _ = writeln!(self.dyn_tables, "    .quad .dyn.arities{idx}");
+        let _ = writeln!(self.dyn_tables, "    .quad .dyn.argcs{idx}");
+        let _ = writeln!(self.dyn_tables, "    .quad .dyn.fns{idx}");
+        format!(".dyn.tbl{idx}")
+    }
+
+    fn gen_dyn_method(
+        &mut self,
+        obj: &Expr,
+        name: &str,
+        args: &[Expr],
+        candidates: &[String],
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        // Receiver first, then arguments (interpreter evaluation order).
+        self.gen_expr(obj, ctx, out)?;
+        let recv = self.temp(ctx);
+        let _ = writeln!(out, "    mov [rbp{recv}], rax");
+        let mut argslots = Vec::new();
+        for a in args {
+            self.gen_expr(a, ctx, out)?;
+            let t = self.temp(ctx);
+            let _ = writeln!(out, "    mov [rbp{t}], rax");
+            argslots.push(t);
+        }
+        let n = args.len();
+        let plans = self.dyn_plans(name, n, candidates);
+        let table = self.dyn_table(name, candidates, n);
+        let tslot = self.temp(ctx);
+        let _ = writeln!(out, "    lea rax, [rip + {table}]");
+        let _ = writeln!(out, "    mov [rbp{tslot}], rax");
+        let fslot = self.temp(ctx);
+        match crate::dispatch::dyn_builtin(name, n) {
+            Some(sym) => {
+                let _ = writeln!(out, "    lea rax, [rip + {sym}]");
+            }
+            None => out.push_str("    xor eax, eax\n"),
+        }
+        let _ = writeln!(out, "    mov [rbp{fslot}], rax");
+
+        // Fixed-arity helpers are cheaper for the common 0-3 argument call.
+        if n <= 3 && plans.iter().all(|p| matches!(p, DynPlan::Exact)) {
+            let mut slots = vec![recv, tslot, fslot];
+            slots.extend(argslots);
+            let sym = format!("lumen_dyn{n}");
+            self.win64_call(&sym, &slots, out);
+            return Ok(());
+        }
+
+        // Vector ABI: also used when a candidate needs literal default padding.
+        let bi_base = if n == 0 {
+            None
+        } else {
+            let base = self.temp_array(ctx, n);
+            for (i, sl) in argslots.iter().enumerate() {
+                let off = base + 8 * i as i32;
+                let _ = writeln!(out, "    mov rax, [rbp{sl}]");
+                let _ = writeln!(out, "    mov [rbp{off}], rax");
+            }
+            Some(base)
+        };
+
+        let mut user_bases = Vec::new();
+        for plan in &plans {
+            match plan {
+                DynPlan::Exact => user_bases.push(bi_base),
+                DynPlan::ArityError => user_bases.push(None),
+                DynPlan::Defaults(pad) => {
+                    let need = n + pad.len();
+                    let base = self.temp_array(ctx, need);
+                    for (i, sl) in argslots.iter().enumerate() {
+                        let off = base + 8 * i as i32;
+                        let _ = writeln!(out, "    mov rax, [rbp{sl}]");
+                        let _ = writeln!(out, "    mov [rbp{off}], rax");
+                    }
+                    for (k, d) in pad.iter().enumerate() {
+                        self.gen_expr(d, ctx, out)?;
+                        let off = base + 8 * (n + k) as i32;
+                        let _ = writeln!(out, "    mov [rbp{off}], rax");
+                    }
+                    user_bases.push(Some(base));
+                }
+            }
+        }
+
+        let ups = self.temp_array(ctx, candidates.len());
+        for (i, base) in user_bases.iter().enumerate() {
+            match base {
+                Some(off) => {
+                    let _ = writeln!(out, "    lea rax, [rbp{off}]");
+                }
+                None => out.push_str("    xor eax, eax\n"),
+            }
+            let _ = writeln!(out, "    mov [rbp{}], rax", ups + 8 * i as i32);
+        }
+
+        let bislot = self.temp(ctx);
+        match bi_base {
+            Some(off) => {
+                let _ = writeln!(out, "    lea rax, [rbp{off}]");
+            }
+            None => out.push_str("    xor eax, eax\n"),
+        }
+        let _ = writeln!(out, "    mov [rbp{bislot}], rax");
+        let upslot = self.temp(ctx);
+        let _ = writeln!(out, "    lea rax, [rbp{ups}]");
+        let _ = writeln!(out, "    mov [rbp{upslot}], rax");
+        let nslot = self.temp(ctx);
+        let _ = writeln!(out, "    mov rax, {n}");
+        let _ = writeln!(out, "    mov [rbp{nslot}], rax");
+        self.win64_call(
+            "lumen_dynv",
+            &[recv, tslot, fslot, nslot, bislot, upslot],
+            out,
+        );
+        Ok(())
     }
 
     fn gen_method(
@@ -2690,6 +3635,62 @@ impl Codegen {
                 let _ = writeln!(out, "    call {}", bf.symbol);
                 return Ok(());
             }
+        }
+        // Resolve user methods before builtins, using the same receiver-kind
+        // rules as the interpreter and LLVM backend. A struct's `len`/`get`/
+        // `push` must not be hijacked by a builtin (LB-03). If the receiver is
+        // unproven but user candidates exist, dispatch on the runtime tag
+        // (P3-02 Stage B) instead of choosing statically.
+        let (recv_kind, candidates) = {
+            let r = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns);
+            (r.infer(obj, &ctx.local_kinds), r.user_candidates(name))
+        };
+        if recv_kind.is_none()
+            && !candidates.is_empty()
+            && args.len() <= crate::dispatch::DYN_MAX_ARGS
+            && self.dyn_eligible(name, args.len(), &candidates)
+        {
+            return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
+        }
+        let user_sname = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)
+            .resolve(obj, name, args.len(), &ctx.local_kinds)?;
+        if let Some(sn) = user_sname {
+            let method = self
+                .methods
+                .get(&(sn.clone(), name.to_string()))
+                .ok_or_else(|| self.err(format!("unknown method '{name}'")))?;
+            let call_args = crate::dispatch::pad_method_args(method, args)?;
+            self.check_arity(name, call_args.len() + 1, method.params.len())?;
+            let sym = Self::methodsym(&sn, name);
+            self.gen_expr(obj, ctx, out)?;
+            let recv = self.temp(ctx);
+            let _ = writeln!(out, "    mov [rbp{recv}], rax");
+            let mut slots = vec![recv];
+            for a in &call_args {
+                self.gen_expr(a, ctx, out)?;
+                let t = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{t}], rax");
+                slots.push(t);
+            }
+            self.win64_call(&sym, &slots, out);
+            return Ok(());
+        }
+        // Runtime list methods (P3-03): legal on any list value, not only a
+        // syntactically list-like receiver.
+        if (name == "map" || name == "filter") && args.len() == 1 {
+            self.gen_expr(obj, ctx, out)?;
+            let r = self.temp(ctx);
+            let _ = writeln!(out, "    mov [rbp{r}], rax");
+            self.gen_expr(&args[0], ctx, out)?;
+            out.push_str("    mov rdx, rax\n");
+            let rt = if name == "map" {
+                "lumen_list_map"
+            } else {
+                "lumen_list_filter"
+            };
+            let _ = writeln!(out, "    mov rcx, [rbp{r}]");
+            let _ = writeln!(out, "    call {rt}");
+            return Ok(());
         }
         if name == "len" && args.is_empty() {
             self.gen_expr(obj, ctx, out)?;
@@ -2844,47 +3845,9 @@ impl Codegen {
             return Ok(());
         }
 
-        let sname = self.resolve_method(obj, name, ctx);
-        if let Some(sn) = sname {
-            let method = self
-                .methods
-                .get(&(sn.clone(), name.to_string()))
-                .ok_or_else(|| self.err(format!("unknown method '{name}'")))?;
-            self.check_arity(name, args.len() + 1, method.params.len())?;
-            let sym = Self::methodsym(&sn, name);
-            self.gen_expr(obj, ctx, out)?;
-            let recv = self.temp(ctx);
-            let _ = writeln!(out, "    mov [rbp{recv}], rax");
-            let mut slots = vec![recv];
-            for a in args {
-                self.gen_expr(a, ctx, out)?;
-                let t = self.temp(ctx);
-                let _ = writeln!(out, "    mov [rbp{t}], rax");
-                slots.push(t);
-            }
-            self.win64_call(&sym, &slots, out);
-            return Ok(());
-        }
         Err(self.err(format!(
             "cannot resolve method '{name}' - no method or builtin with that name applies here"
         )))
-    }
-
-    fn resolve_method(&self, obj: &Expr, name: &str, ctx: &FnCtx) -> Option<String> {
-        if matches!(obj, Expr::SelfExpr) {
-            if let Some(h) = &ctx.struct_hint {
-                if self.methods.contains_key(&(h.clone(), name.to_string())) {
-                    return Some(h.clone());
-                }
-            }
-        }
-
-        let matches: Vec<&(String, String)> =
-            self.methods.keys().filter(|(_, m)| m == name).collect();
-        if matches.len() == 1 {
-            return Some(matches[0].0.clone());
-        }
-        None
     }
 
     fn gen_call(
@@ -2996,6 +3959,18 @@ impl Codegen {
                 self.check_arity(&name, args.len(), 1)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 out.push_str("    mov rcx, rax\n    call lumen_assert\n    call lumen_nil\n");
+                return Ok(());
+            }
+            "handle_get" => {
+                self.check_arity(&name, args.len(), 1)?;
+                self.gen_expr(&args[0], ctx, out)?;
+                out.push_str("    mov rcx, rax\n    call lumen_handle_get\n");
+                return Ok(());
+            }
+            "handle_release" => {
+                self.check_arity(&name, args.len(), 1)?;
+                self.gen_expr(&args[0], ctx, out)?;
+                out.push_str("    mov rcx, rax\n    call lumen_handle_release_val\n");
                 return Ok(());
             }
 

@@ -5,6 +5,7 @@
 //! arithmetic (48-bit wrap) and CSE only hoists provably side-effect-free atoms.
 
 use crate::ast::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn optimize_program(prog: &mut Program) {
     // Run the pass pipeline to a fixpoint: folds expose new inlines, inlines
@@ -12,13 +13,18 @@ pub fn optimize_program(prog: &mut Program) {
     // pathological input can't loop forever; in practice it converges in 2-3.
     // Convergence is detected by a structural fingerprint (Debug) of the program;
     // each pass is already semantics-preserving, so iterating can't change meaning.
+    // Carry the post-round fingerprint into the next round instead of formatting
+    // the program twice per round (P3-11; the Debug fingerprint is still the
+    // fallback until passes report change counts).
     const MAX_ROUNDS: usize = 5;
+    let mut before = format!("{prog:?}");
     for _ in 0..MAX_ROUNDS {
-        let before = format!("{prog:?}");
         opt_round(prog);
-        if format!("{prog:?}") == before {
+        let after = format!("{prog:?}");
+        if after == before {
             break;
         }
+        before = after;
     }
 }
 
@@ -41,7 +47,7 @@ fn opt_round(prog: &mut Program) {
                 }
             }
             Item::Stmt(s) => opt_stmt(s),
-            Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
         }
     }
 
@@ -58,14 +64,23 @@ fn opt_round(prog: &mut Program) {
     if top.len() > 1 {
         dce_block(&mut top);
 
+        // Rebuild the program instead of writing survivors back into the old
+        // statement slots. The old loop left the slot count unchanged, so when
+        // DCE removed a statement it duplicated the last survivor into every
+        // trailing slot (LB-01: `let unused=42; print("A"); print("B")` -> A B B).
         let mut survivors = top.into_iter();
-        for it in prog.iter_mut() {
-            if let Item::Stmt(s) = it {
-                if let Some(ns) = survivors.next() {
-                    *s = ns;
+        let mut rebuilt = Vec::with_capacity(prog.len());
+        for it in prog.drain(..) {
+            match it {
+                Item::Stmt(_) => {
+                    if let Some(s) = survivors.next() {
+                        rebuilt.push(Item::Stmt(s));
+                    }
                 }
+                other => rebuilt.push(other),
             }
         }
+        *prog = rebuilt;
     }
 }
 
@@ -74,6 +89,11 @@ struct Inlinable {
     body: Expr,
 }
 
+// Growth guard: inlining can duplicate argument expressions, and repeated
+// rounds can compound that. A per-round cap keeps pathological mutual
+// recursion from expanding the AST without bound.
+static INLINE_BUDGET: AtomicUsize = AtomicUsize::new(0);
+
 fn inline_program(prog: &mut Program) {
     let mut cands: HashMap<String, Inlinable> = HashMap::new();
     for item in prog.iter() {
@@ -81,7 +101,15 @@ fn inline_program(prog: &mut Program) {
             if f.is_method {
                 continue;
             }
-            if let [Stmt::Return(Some(e))] = f.body.as_slice() {
+            // Function bodies carry `SrcLine` markers before faulting statements.
+            // They are diagnostics, not code, so a one-expression function is one
+            // non-marker statement (P3-08).
+            let code: Vec<&Stmt> = f
+                .body
+                .iter()
+                .filter(|s| !matches!(s, Stmt::SrcLine(_)))
+                .collect();
+            if let [Stmt::Return(Some(e))] = code.as_slice() {
                 let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
 
                 // Only single-expression `return e` functions inline, and never a
@@ -104,6 +132,7 @@ fn inline_program(prog: &mut Program) {
         return;
     }
 
+    INLINE_BUDGET.store(512, Ordering::Relaxed);
     for _ in 0..5 {
         let mut changed = false;
         for item in prog.iter_mut() {
@@ -158,6 +187,10 @@ fn inline_stmt(s: &mut Stmt, cands: &HashMap<String, Inlinable>, changed: &mut b
             inline_expr(target, cands, changed);
             inline_expr(value, cands, changed);
         }
+        Stmt::DerefAssign { ptr, value } => {
+            inline_expr(ptr, cands, changed);
+            inline_expr(value, cands, changed);
+        }
         Stmt::If {
             cond,
             then,
@@ -192,13 +225,21 @@ fn inline_stmt(s: &mut Stmt, cands: &HashMap<String, Inlinable>, changed: &mut b
                 inline_stmt(st, cands, changed);
             }
         }
+        Stmt::Unsafe(body) => {
+            for st in body.iter_mut() {
+                inline_stmt(st, cands, changed);
+            }
+        }
         _ => {}
     }
 }
 
 fn inline_expr(e: &mut Expr, cands: &HashMap<String, Inlinable>, changed: &mut bool) {
+    if INLINE_BUDGET.load(Ordering::Relaxed) == 0 {
+        return;
+    }
     match e {
-        Expr::Unary { expr, .. } => inline_expr(expr, cands, changed),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => inline_expr(expr, cands, changed),
         Expr::Binary { lhs, rhs, .. } => {
             inline_expr(lhs, cands, changed);
             inline_expr(rhs, cands, changed);
@@ -262,6 +303,15 @@ fn inline_expr(e: &mut Expr, cands: &HashMap<String, Inlinable>, changed: &mut b
                 }
             }
         }
+        Expr::ListComp {
+            elem, iter, cond, ..
+        } => {
+            inline_expr(elem, cands, changed);
+            inline_expr(iter, cands, changed);
+            if let Some(c) = cond {
+                inline_expr(c, cands, changed);
+            }
+        }
         _ => {}
     }
 
@@ -279,9 +329,114 @@ fn inline_expr(e: &mut Expr, cands: &HashMap<String, Inlinable>, changed: &mut b
                     subst_params(&mut inlined, &map);
                     *e = inlined;
                     *changed = true;
+                    INLINE_BUDGET.fetch_sub(1, Ordering::Relaxed);
                 }
             }
         }
+    }
+}
+
+static INLINE_ALPHA: AtomicUsize = AtomicUsize::new(0);
+
+fn mentions_ident(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| {
+        if matches!(x, Expr::Ident(n) if n == name) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Rename occurrences of a comprehension binder inside its element/condition,
+/// stopping at a nested comprehension that rebinds the same name.
+fn rename_binder(e: &mut Expr, from: &str, to: &str) {
+    match e {
+        Expr::Ident(n) => {
+            if n == from {
+                *n = to.to_string();
+            }
+        }
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => rename_binder(expr, from, to),
+        Expr::Binary { lhs, rhs, .. } => {
+            rename_binder(lhs, from, to);
+            rename_binder(rhs, from, to);
+        }
+        Expr::Call { callee, args } => {
+            rename_binder(callee, from, to);
+            for a in args {
+                rename_binder(a, from, to);
+            }
+        }
+        Expr::NamedCall { callee, args } => {
+            rename_binder(callee, from, to);
+            for (_, a) in args {
+                rename_binder(a, from, to);
+            }
+        }
+        Expr::Method { obj, args, .. } => {
+            rename_binder(obj, from, to);
+            for a in args {
+                rename_binder(a, from, to);
+            }
+        }
+        Expr::Field { obj, .. } => rename_binder(obj, from, to),
+        Expr::Index { obj, index } => {
+            rename_binder(obj, from, to);
+            rename_binder(index, from, to);
+        }
+        Expr::Slice { obj, lo, hi } => {
+            rename_binder(obj, from, to);
+            if let Some(x) = lo {
+                rename_binder(x, from, to);
+            }
+            if let Some(x) = hi {
+                rename_binder(x, from, to);
+            }
+        }
+        Expr::IfElse { cond, then, els } => {
+            rename_binder(cond, from, to);
+            rename_binder(then, from, to);
+            rename_binder(els, from, to);
+        }
+        Expr::List(xs) => {
+            for x in xs {
+                rename_binder(x, from, to);
+            }
+        }
+        Expr::Map(kvs) => {
+            for (k, v) in kvs {
+                rename_binder(k, from, to);
+                rename_binder(v, from, to);
+            }
+        }
+        Expr::Range { lo, hi } => {
+            rename_binder(lo, from, to);
+            rename_binder(hi, from, to);
+        }
+        Expr::FStr(parts) => {
+            for p in parts {
+                if let FStrPart::Expr(pe) = p {
+                    rename_binder(pe, from, to);
+                }
+            }
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            cond,
+        } => {
+            rename_binder(iter, from, to);
+            // A nested binder of the same name shadows `from` in elem/cond.
+            if var != from {
+                rename_binder(elem, from, to);
+                if let Some(c) = cond {
+                    rename_binder(c, from, to);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -292,7 +447,7 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
                 *e = (*replacement).clone();
             }
         }
-        Expr::Unary { expr, .. } => subst_params(expr, map),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => subst_params(expr, map),
         Expr::Binary { lhs, rhs, .. } => {
             subst_params(lhs, map);
             subst_params(rhs, map);
@@ -356,6 +511,44 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
                 }
             }
         }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            cond,
+        } => {
+            // The iterable is outside the binder's scope.
+            subst_params(iter, map);
+            // A replacement atom whose name equals the binder would be captured
+            // by the comprehension. Alpha-rename the binder first (the fresh
+            // name starts with '#' so it is unspellable in source).
+            let mut binder = var.clone();
+            if map
+                .values()
+                .any(|repl| mentions_ident(repl, binder.as_str()))
+            {
+                let n = INLINE_ALPHA.fetch_add(1, Ordering::Relaxed);
+                let fresh = format!("#inl{n}");
+                rename_binder(elem, binder.as_str(), &fresh);
+                if let Some(c) = cond {
+                    rename_binder(c, binder.as_str(), &fresh);
+                }
+                *var = fresh.clone();
+                binder = fresh;
+            }
+            let mut sub = map.clone();
+            sub.remove(binder.as_str());
+            subst_params(elem, &sub);
+            if let Some(c) = cond {
+                subst_params(c, &sub);
+            }
+        }
+        // Lambdas are removed by lift before opt; Closure captures are atoms.
+        Expr::Closure { captures, .. } => {
+            for c in captures.iter_mut() {
+                subst_params(c, map);
+            }
+        }
         _ => {}
     }
 }
@@ -363,7 +556,7 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
 fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     match e {
-        Expr::Unary { expr, .. } => walk_expr(expr, f),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => walk_expr(expr, f),
         Expr::Binary { lhs, rhs, .. } => {
             walk_expr(lhs, f);
             walk_expr(rhs, f);
@@ -515,6 +708,7 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
                 strip_srclines(body);
                 strip_srclines(catch_body);
             }
+            Stmt::Unsafe(body) => strip_srclines(body),
             _ => {}
         }
     }
@@ -557,6 +751,7 @@ fn can_fault(s: &Stmt) -> bool {
     match s {
         Stmt::Let { value, .. } => may_fault(value),
         Stmt::Assign { target, value } => may_fault(target) || may_fault(value),
+        Stmt::DerefAssign { .. } => true,
         Stmt::ExprStmt(e) => may_fault(e),
         Stmt::Return(opt) => opt.as_ref().map(may_fault).unwrap_or(false),
 
@@ -570,11 +765,12 @@ fn can_fault(s: &Stmt) -> bool {
         // A loop can fault if its condition/iterator can fault OR any statement
         // in its body can fault. The body check is critical because the loop
         // may contain index operations, division, or other faulting expressions
-        // — the SrcLine before the loop must be kept to attribute those faults.
+        // - the SrcLine before the loop must be kept to attribute those faults.
         Stmt::While { cond, body, .. } => may_fault(cond) || block_can_fault(body),
         Stmt::For { iter, body, .. } => may_fault(iter) || block_can_fault(body),
 
         Stmt::Try { body, catch_body, .. } => block_can_fault(body) || block_can_fault(catch_body),
+        Stmt::Unsafe(body) => block_can_fault(body),
         Stmt::Raise(_) => true,
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
     }
@@ -584,7 +780,7 @@ fn can_fault(s: &Stmt) -> bool {
 // by can_fault for loop/if bodies to ensure SrcLine markers before enclosing
 // constructs are kept when inner statements could fault.
 fn block_can_fault(body: &[Stmt]) -> bool {
-    // Skip SrcLine markers — they don't fault and we don't want to follow them
+    // Skip SrcLine markers - they don't fault and we don't want to follow them
     // recursively (a SrcLine before a faultable statement doesn't make the
     // SrcLine itself faultable).
     body.iter()
@@ -599,12 +795,14 @@ fn may_fault(e: &Expr) -> bool {
         // Identifiers CAN fault: an undefined variable raises at runtime, and
         // we don't do name resolution in the optimizer, so treat every Ident
         // read as potentially faulting. This is conservative (keeps more
-        // SrcLine markers) but correct — a dropped marker means the runtime
+        // SrcLine markers) but correct - a dropped marker means the runtime
         // error would report the wrong (stale) source line or no line at all.
         Expr::Ident(_) | Expr::SelfExpr => true,
         Expr::Unary { op, expr } => match op {
             UnOp::Neg | UnOp::Not => may_fault(expr),
+            UnOp::BitNot => true,
         },
+        Expr::Deref(_) => true,
         // Every binary operator can fault: Div/Mod on zero, Add/Sub/Mul/etc.
         // on type mismatch ("unsupported operands"). We don't do static type
         // analysis in the optimizer, so conservatively return true. This
@@ -664,6 +862,10 @@ fn opt_stmt(s: &mut Stmt) {
             fold_here(target);
             fold_here(value);
         }
+        Stmt::DerefAssign { ptr, value } => {
+            fold_here(ptr);
+            fold_here(value);
+        }
         Stmt::ExprStmt(e) => fold_here(e),
         Stmt::Return(Some(e)) => fold_here(e),
         Stmt::Return(None) => {}
@@ -697,6 +899,7 @@ fn opt_stmt(s: &mut Stmt) {
             opt_block(body);
             opt_block(catch_body);
         }
+        Stmt::Unsafe(body) => opt_block(body),
         Stmt::Raise(e) => fold_here(e),
         Stmt::Break | Stmt::Continue => {}
         Stmt::SrcLine(_) => {}
@@ -705,7 +908,7 @@ fn opt_stmt(s: &mut Stmt) {
 
 fn fold_here(e: &mut Expr) {
     match e {
-        Expr::Unary { expr, .. } => fold_here(expr),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => fold_here(expr),
         Expr::Binary { lhs, rhs, .. } => {
             fold_here(lhs);
             fold_here(rhs);
@@ -769,6 +972,7 @@ fn try_fold(e: &Expr) -> Option<Expr> {
             (UnOp::Neg, Expr::Int(n)) => Some(Expr::Int(wrap48(wrap48(*n).wrapping_neg()))),
             (UnOp::Neg, Expr::Float(x)) => Some(Expr::Float(-x)),
             (UnOp::Not, Expr::Bool(b)) => Some(Expr::Bool(!b)),
+            (UnOp::BitNot, Expr::Int(n)) => Some(Expr::Int(wrap48(!wrap48(*n)))),
             _ => None,
         },
         Expr::Binary { op, lhs, rhs } => fold_binary(*op, lhs, rhs),
@@ -826,6 +1030,31 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
                 None
             } else {
                 Some(Int(wrap48(a.wrapping_rem(b))))
+            }
+        }
+        (BitAnd, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a) & wrap48(*b)))),
+        (BitOr, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a) | wrap48(*b)))),
+        (BitXor, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a) ^ wrap48(*b)))),
+        (Shl, Int(a), Int(b)) => {
+            let a = wrap48(*a);
+            let b = wrap48(*b);
+            if b < 0 {
+                None
+            } else if b >= crate::ast::LUMEN_INT_BITS as i64 {
+                Some(Int(0))
+            } else {
+                Some(Int(wrap48(((a as u64) << (b as u32)) as i64)))
+            }
+        }
+        (Shr, Int(a), Int(b)) => {
+            let a = wrap48(*a);
+            let b = wrap48(*b);
+            if b < 0 {
+                None
+            } else if b >= crate::ast::LUMEN_INT_BITS as i64 {
+                Some(Int(if a < 0 { -1 } else { 0 }))
+            } else {
+                Some(Int(wrap48(a >> (b as u32))))
             }
         }
 
@@ -958,6 +1187,7 @@ fn dce_block(body: &mut Vec<Stmt>) {
                 dce_block(body);
                 dce_block(catch_body);
             }
+            Stmt::Unsafe(body) => dce_block(body),
             _ => {}
         }
     }
@@ -1008,6 +1238,7 @@ fn reads_stmt(name: &str, s: &Stmt) -> usize {
             };
             t + reads_expr(name, value)
         }
+        Stmt::DerefAssign { ptr, value } => reads_expr(name, ptr) + reads_expr(name, value),
         Stmt::ExprStmt(e) => reads_expr(name, e),
         Stmt::Return(Some(e)) => reads_expr(name, e),
         Stmt::Return(None) => 0,
@@ -1034,6 +1265,7 @@ fn reads_stmt(name: &str, s: &Stmt) -> usize {
         Stmt::Try {
             body, catch_body, ..
         } => count_reads(name, body) + count_reads(name, catch_body),
+        Stmt::Unsafe(body) => count_reads(name, body),
         Stmt::Raise(e) => reads_expr(name, e),
         Stmt::Break | Stmt::Continue => 0,
         Stmt::SrcLine(_) => 0,
@@ -1049,7 +1281,7 @@ fn reads_expr(name: &str, e: &Expr) -> usize {
         | Expr::Bool(_)
         | Expr::Nil
         | Expr::SelfExpr => 0,
-        Expr::Unary { expr, .. } => reads_expr(name, expr),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => reads_expr(name, expr),
         Expr::Binary { lhs, rhs, .. } => reads_expr(name, lhs) + reads_expr(name, rhs),
         Expr::Call { callee, args } => {
             reads_expr(name, callee) + args.iter().map(|a| reads_expr(name, a)).sum::<usize>()
@@ -1084,7 +1316,10 @@ fn reads_expr(name: &str, e: &Expr) -> usize {
                 + hi.as_ref().map_or(0, |e| reads_expr(name, e))
         }
 
-        Expr::Lambda { .. } => 0,
+        Expr::Lambda { .. }
+        | Expr::SizeOf(_)
+        | Expr::AlignOf(_)
+        | Expr::OffsetOf { .. } => 0,
 
         Expr::Closure { captures, .. } => captures.iter().map(|c| reads_expr(name, c)).sum(),
         Expr::FStr(parts) => parts
@@ -1123,6 +1358,7 @@ fn stmt_assigns(name: &str, s: &Stmt) -> usize {
         Stmt::Try {
             body, catch_body, ..
         } => count_assigns(name, body) + count_assigns(name, catch_body),
+        Stmt::Unsafe(body) => count_assigns(name, body),
         _ => 0,
     }
 }
@@ -1190,6 +1426,7 @@ fn collect_backend_bindings(body: &[Stmt], used: &mut HashSet<String>) {
                 collect_backend_bindings(body, used);
                 collect_backend_bindings(catch_body, used);
             }
+            Stmt::Unsafe(body) => collect_backend_bindings(body, used),
             _ => {}
         }
     }
@@ -1216,6 +1453,7 @@ fn cse_block(body: &mut Vec<Stmt>, used: &mut HashSet<String>, counter: &mut u32
                 cse_block(body, used, counter);
                 cse_block(catch_body, used, counter);
             }
+            Stmt::Unsafe(body) => cse_block(body, used, counter),
             _ => {}
         }
     }
@@ -1357,7 +1595,7 @@ fn structural_key(e: &Expr) -> Option<String> {
 
 fn walk_kids(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match e {
-        Expr::Unary { expr, .. } => f(expr),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => f(expr),
         Expr::Binary { op, lhs, rhs } => {
             f(lhs);
             if !matches!(op, BinOp::And | BinOp::Or) {
@@ -1420,7 +1658,7 @@ fn walk_kids(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 fn walk_kidsm(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match e {
-        Expr::Unary { expr, .. } => f(expr),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => f(expr),
         Expr::Binary { op, lhs, rhs } => {
             let short = matches!(op, BinOp::And | BinOp::Or);
             f(lhs);
@@ -1489,6 +1727,10 @@ fn each_expr(s: &mut Stmt, f: &mut dyn FnMut(&mut Expr)) {
             f(target);
             f(value);
         }
+        Stmt::DerefAssign { ptr, value } => {
+            f(ptr);
+            f(value);
+        }
         Stmt::ExprStmt(e) => f(e),
         Stmt::Return(Some(e)) => f(e),
         Stmt::If { cond, .. } => f(cond),
@@ -1535,6 +1777,11 @@ fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
                 collect_assigns(s, out);
             }
             for s in catch_body {
+                collect_assigns(s, out);
+            }
+        }
+        Stmt::Unsafe(body) => {
+            for s in body {
                 collect_assigns(s, out);
             }
         }

@@ -7,12 +7,17 @@
 
 pub mod ast;
 pub mod builtins;
+pub mod cabi;
 pub mod codegen;
+pub mod consts;
 pub mod defaults;
 pub mod desugar;
+pub mod dispatch;
 pub mod escape;
+pub mod exports;
 #[cfg(windows)]
 pub mod ffi;
+pub mod freestanding;
 pub mod http;
 pub mod imports;
 pub mod interp;
@@ -25,6 +30,8 @@ pub mod net;
 pub mod opt;
 pub mod parser;
 pub mod pkg;
+pub mod refs;
+pub mod sha256;
 pub mod toolchain;
 pub mod types;
 
@@ -72,6 +79,15 @@ pub fn parse_spanned(src: &str) -> Result<(ast::Program, Vec<ast::DeclSpan>), Co
 }
 
 pub fn compile(src: &str, base_dir: &Path, optimize: bool) -> Result<ast::Program, CompileError> {
+    compile_with_ptr_size(src, base_dir, optimize, 8)
+}
+
+pub fn compile_with_ptr_size(
+    src: &str,
+    base_dir: &Path,
+    optimize: bool,
+    ptr_size: usize,
+) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
 
     let mut visited = std::collections::HashSet::new();
@@ -92,6 +108,9 @@ pub fn compile(src: &str, base_dir: &Path, optimize: bool) -> Result<ast::Progra
         program = imported;
     }
     dedupe_fns(&mut program);
+    consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
+    cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
+        .map_err(CompileError::Parse)?;
 
     defaults::expand_program(&mut program)?;
     desugar::desugar_program(&mut program);
@@ -112,9 +131,18 @@ fn dedupe_fns(program: &mut ast::Program) {
     use std::collections::HashMap;
     // index of the last Item::Fn for each name
     let mut last: HashMap<String, usize> = HashMap::new();
+    let mut first: HashMap<String, usize> = HashMap::new();
     for (i, item) in program.iter().enumerate() {
         if let ast::Item::Fn(f) = item {
             last.insert(f.name.clone(), i);
+            first.entry(f.name.clone()).or_insert(i);
+        }
+    }
+    for (name, lo) in &first {
+        if last[name] != *lo {
+            eprintln!(
+                "warning: duplicate function '{name}' (last definition wins; LB-25)"
+            );
         }
     }
     let mut i = 0;

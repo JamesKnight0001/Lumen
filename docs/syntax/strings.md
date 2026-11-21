@@ -22,6 +22,14 @@ print(f"Hello, {name}!")        # Hello, World!
 print(f"{a} + {b} = {a + b}")   # 3 + 4 = 7
 ```
 
+An interpolation is ordinary Lumen source, including nested strings. If the
+inner string uses the same quote as the outer f-string, escape it:
+
+```lumen
+let m = {"v": "x"}
+print(f"value: {m[\"v\"]}")     # value: x
+```
+
 ## Building and combining
 
 ```lumen
@@ -89,6 +97,20 @@ lowercase:
 print("apple" < "banana")   # true
 print("Dog" < "dog")        # true
 ```
+
+## Embedded NUL bytes
+
+`\0` is a real data byte. `len`, indexing, slicing, search, split, replace,
+compare, and `print` all see the full byte string:
+
+```lumen
+let s = "a\x00b"
+print(len(s))        # 3
+print(s.find("b"))   # 2
+print(s == "a\x00b") # true ("ab" is a different, 2-byte string)
+```
+
+FFI and path/text boundaries (C strings) truncate at an embedded NUL by design.
 
 ## Reading input
 

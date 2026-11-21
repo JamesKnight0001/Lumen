@@ -1,61 +1,26 @@
-# The two backends (and the byte-identical contract)
+# The Two Native Backends (and the Byte-Identical Contract)
 
-If you understand one thing about how Lumen works, make it this.
+Every hosted Lumen program can run through three execution engines:
 
-Every Lumen program can run two ways:
+1. **The interpreter** (`lumen run`): walks the AST directly for instant feedback.
+2. **The LLVM backend** (`lumen build`, default): lowers the AST to textual LLVM IR (`.ll`) with unboxed `i64`/`i48`/`double` fast paths, zero-call `repr(C)` GEP pointer accesses, and `gc "lumen"`, compiled and linked via `clang` + `ld.lld` / `lld-link`.
+3. **The x86-64 assembly backend** (`lumen build --backend asm`): emits hand-written Intel-syntax x86-64 assembly, assembled and linked via MinGW `gcc`.
 
-1. **The interpreter** (`lumen run`) is a tree-walker. It reads your program into
-   a syntax tree and walks it. Simple and easy to trust. Slow-ish, but never
-   wrong.
-2. **The native compiler** (`lumen build`) emits real x86-64 assembly, which GCC
-   turns into a `.exe`. Fast, standalone, no interpreter anywhere at
-   runtime.
+All three engines follow one ironclad rule:
 
-Two separate implementations of the same language. So what stops them from
-drifting? One rule, and the whole project is built around it:
+> **For any deterministic program, `lumen run`, `lumen build` (LLVM), and `lumen build --backend asm` must print byte-for-byte identical output.**
 
-> **For any program, the interpreter and the compiled binary must print
-> byte-for-byte identical output.**
+## Support Matrix (v0.79.0)
 
-## Why this matters
+| Feature | Interpreter (`lumen run`) | LLVM Backend (Default) | x86-64 ASM Backend (`--backend asm`) |
+|---|---|---|---|
+| Full core language (`fn`, closures, structs, enums, `match`, `try`/`catch`) | Yes | Yes | Yes |
+| Systems & memory (`const`, bitwise, `repr(C, packed)`, `[T; N]`, `*T`, `sizeof`/`alignof`/`offsetof`, `mem.*`) | Yes | Yes (zero-call GEP + inline load/store) | Yes |
+| Volatile MMIO fields (`volatile field: T`, `mem.vread_*`/`vwrite_*`) | Yes | Yes (`load/store volatile`) | Yes (uncached direct load/store) |
+| C FFI (`extern "C"` / `extern "system"`, `cffi.*`) | Yes (up to 4 args; no OS callbacks) | **Yes** (native LLVM `declare`/`call`, up to 16 args + callbacks) | **Yes** (up to 16 args + callbacks) |
+| DLL / Staticlib / Object exports (`--kind cdylib\|staticlib\|obj`, C ABI v2) | - | **Yes** | **Yes** |
+| Freestanding x86 Multiboot ELF Kernel (`--kind freestanding --target i686-unknown-none`, `io.*`, `cpu.*`) | - | **Yes** (`clang` + `ld.lld`) | - |
+| Freestanding Windows Native Kernel Driver (`--kind freestanding --target x86_64-pc-windows-msvc`, `.sys`) | - | **Yes** (`clang` + `lld-link /DRIVER /SUBSYSTEM:NATIVE`) | - |
+| Windows icon resource (`--icon`) | - | Yes | Yes |
 
-Most languages with two execution paths eventually drift. The fast path picks up
-a subtle quirk the reference path doesn't have, and your program does one thing
-under the debugger and another in production. A miserable bug to chase: the thing
-you're testing isn't the thing that's running.
-
-Lumen refuses to allow it. Any disagreement is a compiler bug, full stop. The
-interpreter is the source of truth for what a program *means*; the compiler's
-only job is to mean the same thing, faster. The test suite runs every example
-through both backends and diffs the output. One byte off and the build is red.
-
-In practice that buys a nice workflow: iterate with `lumen run` (instant,
-friendly errors with a caret under the offending token), ship with `lumen build`
-(native speed), and never wonder whether switching changed your program's
-behavior. It didn't. It can't.
-
-## What counts as identical (and what doesn't)
-
-The contract covers **stdout**, what your program prints. A few things sit
-outside it, because no honest contract could include them:
-
-- **Error styling on stderr** differs. The interpreter has your source, so it
-  draws a caret under the bad line; the compiled `.exe` doesn't, so it says
-  `--> line N`. The message and line number match. The decoration doesn't, and
-  that's fine.
-- **Genuinely non-deterministic things**: wall-clock time (`time.now()`,
-  `os.clock()`), the process id, the working directory, whatever an external
-  command prints (`os.system` / `os.exec`), and anything driven by OS events like
-  windows or callbacks. These vary by nature, so they stay out of the conformance
-  suite. The exception worth remembering: `rand.seed(n)` gives the same sequence
-  on both backends, so seeded programs stay checkable to the byte.
-
-Everything else is identical on purpose: arithmetic (down to how integer overflow
-wraps), string formatting, map iteration order, the way floats print.
-
-## A consequence worth knowing
-
-Both backends compile the *same* merged program, so multi-file programs, diamond
-imports, and import cycles all behave the same under each. The merge happens once,
-at parse time. There's no "the interpreter saw a different program than the
-compiler" class of bug.
+Both native backends now support `extern "C"` / `extern "system"` FFI directly; `lumen build` never needs to fall back to `asm` for FFI programs when `clang` + `lld` are installed.

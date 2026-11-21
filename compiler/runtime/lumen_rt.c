@@ -26,6 +26,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #define popen _popen
 #define pclose _pclose
 #else
@@ -107,15 +109,24 @@ typedef struct {
 } LumenStruct;
 
 typedef struct {
+    uint32_t slot; // 0 = empty, slot k+1 -> entry at keys[k]/vals[k]
+    uint32_t frag; // upper/folded hash fragment for fast rejection
+} LumenMapBucket;
+
+typedef struct {
+    LumenVal key;
+    LumenVal val;
+} LumenMapEntry;
+
+typedef struct {
     int kind;
     int rc;
     int gc_mark;
     size_t len;
     size_t cap;
-    LumenVal *keys;
-    LumenVal *vals;
+    LumenMapEntry *entries;
 
-    size_t *idx;
+    LumenMapBucket *buckets;
     size_t idx_cap;
 } LumenMap;
 
@@ -228,8 +239,9 @@ static char lumen_err_buf[512];
 
 static void lumen_die(const char *msg);
 
-LumenVal lumen_str_new(const char *cstr);
-const char *lumen_cstr(LumenVal v);
+LumenVal lumen_str_new(const char *cstr);           /* NUL-terminated (FFI) */
+LumenVal lumen_str_new_len(const char *p, size_t n); /* exact bytes, NUL-safe */
+const char *lumen_cstr(LumenVal v);                  /* FFI boundary: NUL-terminated */
 int64_t lumen_ffi_argint(LumenVal v);
 int64_t lumen_ffi_argdouble(LumenVal v);
 int64_t lumen_ffi_argf32(LumenVal v);
@@ -343,6 +355,50 @@ void lumen_try_unwind_arena(void) {
 
 LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
 
+// Best-effort native stack trace for an uncaught runtime error. Addresses are
+// resolved to module+offset with kernel32 only (no dbghelp dependency); PDB
+// symbolization is a debugger concern. Set LUMEN_NO_STACKTRACE=1 to suppress.
+#ifdef _WIN32
+typedef USHORT(WINAPI *LumenCaptureStackBackTrace)(ULONG, ULONG, PVOID *, PULONG);
+
+static void lumen_print_stack_trace(void) {
+    const char *off = getenv("LUMEN_NO_STACKTRACE");
+    if (off && off[0] == '1') return;
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return;
+    LumenCaptureStackBackTrace capture =
+        (LumenCaptureStackBackTrace)(void *)GetProcAddress(k32, "RtlCaptureStackBackTrace");
+    if (!capture) return;
+
+    void *frames[32];
+    USHORT n = capture(0, 32, frames, NULL);
+    if (n == 0) return;
+    fprintf(stderr, "stack trace:\n");
+    for (USHORT i = 0; i < n && i < 24; i++) {
+        HMODULE mod = NULL;
+        char path[MAX_PATH];
+        path[0] = '\0';
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)(uintptr_t)frames[i], &mod) &&
+            mod) {
+            DWORD len = GetModuleFileNameA(mod, path, (DWORD)sizeof path);
+            if (len >= sizeof path) path[sizeof path - 1] = '\0';
+            const char *base = strrchr(path, '\\');
+            base = base ? base + 1 : path;
+            unsigned long long rel =
+                (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)mod);
+            fprintf(stderr, "  #%u %p  %s+0x%llx\n", (unsigned)i, frames[i],
+                    base[0] ? base : "?", rel);
+        } else {
+            fprintf(stderr, "  #%u %p\n", (unsigned)i, frames[i]);
+        }
+    }
+}
+#else
+static void lumen_print_stack_trace(void) {}
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noreturn))
 #endif
@@ -360,6 +416,7 @@ static void lumen_die(const char *msg) {
         fprintf(stderr, "error: %s\n  --> line %u\n", msg, lumen_current_line);
     else
         fprintf(stderr, "error: %s\n", msg);
+    lumen_print_stack_trace();
     exit(1);
 }
 
@@ -371,6 +428,28 @@ LumenVal lumen_raise(LumenVal msg) {
 static size_t lumen_size_add(size_t a, size_t b, const char *what) {
     if (b > SIZE_MAX - a) lumen_die(what);
     return a + b;
+}
+
+/* Length-aware byte-substring search over a Lumen string (LB-09). Returns the
+   offset of the first occurrence at or after `from`, or (size_t)-1 if absent.
+   Callers handle the empty-needle case themselves (Python semantics). */
+static size_t sfind(const char *h, size_t hn, size_t from, const char *n, size_t nn) {
+    if (nn == 0 || nn > hn || from > hn - nn) return (size_t)-1;
+    for (size_t i = from; i + nn <= hn; i++) {
+        if (memcmp(h + i, n, nn) == 0) return i;
+    }
+    return (size_t)-1;
+}
+
+/* Raw bytes of a Lumen string value live near as_str() below. */
+static const char *str_bytes(LumenVal v, size_t *len_out);
+
+/* Length-aware string compare (LB-09/LB-27): byte compare, then length. */
+static int str_cmp(const LumenStr *a, const LumenStr *b) {
+    size_t n = a->len < b->len ? a->len : b->len;
+    int r = n ? memcmp(a->data, b->data, n) : 0;
+    if (r != 0) return r < 0 ? -1 : 1;
+    return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
 }
 
 static size_t lumen_size_mul(size_t a, size_t b, const char *what) {
@@ -418,8 +497,35 @@ static int64_t lumen_total_allocs = 0;
 
 int64_t lumen_allocs_since_gc = 0;
 
+/* Optional allocator injection (ABI v2). A C host may install this before the
+   first export call; every runtime allocation then goes through it. `alloc`
+   must return zero-filled memory (the runtime assumes calloc semantics),
+   `realloc` must preserve bytes, and `free` must accept NULL. The vtable and
+   its context must outlive the library. */
+typedef struct LumenAllocator {
+    void *ctx;
+    void *(*alloc)(void *ctx, size_t size);
+    void *(*realloc)(void *ctx, void *ptr, size_t size);
+    void (*free)(void *ctx, void *ptr);
+} LumenAllocator;
+
+static LumenAllocator lumen_allocator;
+static int lumen_allocator_set = 0;
+
+int32_t lumen_set_allocator(const LumenAllocator *a) {
+    if (!a || !a->alloc || !a->realloc || !a->free) return -1;
+    /* Switching after the runtime has allocated would hand old blocks to a
+       different free(). Reject it instead of corrupting the heap. */
+    if (lumen_total_allocs != 0 || lumen_live_allocs != 0) return -2;
+    lumen_allocator = *a;
+    lumen_allocator_set = 1;
+    return 0;
+}
+
 static void *xalloc(size_t n) {
-    void *p = calloc(1, n);
+    void *p = lumen_allocator_set
+                  ? lumen_allocator.alloc(lumen_allocator.ctx, n)
+                  : calloc(1, n);
     if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
     lumen_live_allocs++;
     lumen_total_allocs++;
@@ -432,14 +538,17 @@ static void *xrealloc(void *p, size_t n) {
        callers (l->items, b->p, ...) with a dangling NULL. Pin a 1-byte
        placeholder so the never-NULL contract holds. */
     if (n == 0) n = 1;
-    void *q = realloc(p, n);
+    void *q = lumen_allocator_set
+                  ? lumen_allocator.realloc(lumen_allocator.ctx, p, n)
+                  : realloc(p, n);
     if (!q) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
     return q;
 }
 
 static void xfree(void *p) {
     if (p) {
-        free(p);
+        if (lumen_allocator_set) lumen_allocator.free(lumen_allocator.ctx, p);
+        else free(p);
         lumen_live_allocs--;
     }
 }
@@ -457,12 +566,40 @@ static uint64_t gc_minor_runs = 0;
 static size_t gc_cap = 0;
 static void *gc_stack_bottom = NULL;
 static int gc_enabled = 0;
+// LUMEN_GC_STRESS=1: every cooperative safepoint becomes a full collection.
+// Useful for chasing conservative-scan misses; ~3-30x slower but correct.
+static int gc_stress = 0;
 
 static uint32_t gc_pause_depth = 0;
 
 // Allocation budget between collections. Scales with live heap size so large
 // heaps don't pay a near-full trace every 512 allocations (PERF-4/O4).
 static size_t gc_threshold = 512;
+
+// LUMEN_GC_STATS=1: at exit, report collection count, total/max pause, and a
+// pause histogram (O4). Diagnostic only; the timer is not read unless enabled.
+static int gc_stats_enabled = 0;
+static int64_t gc_stat_collections = 0;
+static int64_t gc_stat_major = 0;
+static double gc_stat_total_ms = 0.0;
+static double gc_stat_max_ms = 0.0;
+static size_t gc_stat_hist[8] = {0};
+static const double gc_stat_edges[7] = {0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0};
+
+static double gc_now_ms(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq;
+    static int have_freq = 0;
+    if (!have_freq) { QueryPerformanceFrequency(&freq); have_freq = 1; }
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+#endif
+}
 
 #define LUMEN_CB_POOL 16
 static LumenVal lumen_cb_fns[LUMEN_CB_POOL];
@@ -643,7 +780,7 @@ static void arena_roots(void) {
                 for (size_t k = 0; k < l->len; k++) gc_markval(l->items[k]);
                 break; }
             case OBJ_MAP: { LumenMap *m = (LumenMap *)o;
-                for (size_t k = 0; k < m->len; k++) { gc_markval(m->keys[k]); gc_markval(m->vals[k]); }
+                for (size_t k = 0; k < m->len; k++) { gc_markval(m->entries[k].key); gc_markval(m->entries[k].val); }
                 break; }
             case OBJ_STRUCT: { LumenStruct *s = (LumenStruct *)o;
                 for (size_t k = 0; k < s->nfields; k++) gc_markval(s->field_vals[k]);
@@ -666,34 +803,68 @@ static int gc_isobj(void *p) {
 
 static void gc_markval(LumenVal v);
 
+// Explicit gray worklist for the mark phase. Recursive marking used one C
+// stack frame per nesting level, so a deeply nested (but perfectly valid)
+// value overflowed the native stack at ~30k levels (P3-07). The worklist is
+// reused across collections and bounded by the live heap, not by stack size.
+static void **gc_gray = NULL;
+static size_t gc_gray_len = 0, gc_gray_cap = 0;
+
+static void gc_gray_push(LumenObj *o) {
+    if (gc_gray_len == gc_gray_cap) {
+        gc_gray_cap = gc_gray_cap ? lumen_size_mul(gc_gray_cap, 2, "gc worklist too large") : 256;
+        size_t bytes = lumen_size_mul(gc_gray_cap, sizeof(void *), "gc worklist too large");
+        gc_gray = xrealloc(gc_gray, bytes);
+        if (!gc_gray) { fprintf(stderr, "lumen: gc oom\n"); exit(1); }
+    }
+    gc_gray[gc_gray_len++] = o;
+}
+
+static void gc_visit(LumenVal v) {
+    if (!lumen_is_ptr(v)) return;
+    void *p = unbox_ptr(v);
+    if (!gc_isobj(p)) return;
+    LumenObj *o = (LumenObj *)p;
+    if (o->gc_mark) return;
+    o->gc_mark = 1;
+    gc_gray_push(o);
+}
+
+static void gc_drain(void) {
+    while (gc_gray_len) {
+        LumenObj *o = (LumenObj *)gc_gray[--gc_gray_len];
+        switch (o->kind) {
+            case OBJ_LIST: {
+                LumenList *l = (LumenList *)o;
+                for (size_t i = 0; i < l->len; i++) gc_visit(l->items[i]);
+                break;
+            }
+            case OBJ_MAP: {
+                LumenMap *m = (LumenMap *)o;
+                for (size_t i = 0; i < m->len; i++) { gc_visit(m->entries[i].key); gc_visit(m->entries[i].val); }
+                break;
+            }
+            case OBJ_STRUCT: {
+                LumenStruct *s = (LumenStruct *)o;
+                for (size_t i = 0; i < s->nfields; i++) gc_visit(s->field_vals[i]);
+                break;
+            }
+            case OBJ_FUNC: {
+                LumenFunc *f = (LumenFunc *)o;
+                for (int i = 0; i < f->ncap; i++) gc_visit(f->caps[i]);
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
 static void gc_markobj(void *p) {
     LumenObj *o = (LumenObj *)p;
     if (o->gc_mark) return;
     o->gc_mark = 1;
-    switch (o->kind) {
-        case OBJ_LIST: {
-            LumenList *l = (LumenList *)o;
-            for (size_t i = 0; i < l->len; i++) gc_markval(l->items[i]);
-            break;
-        }
-        case OBJ_MAP: {
-            LumenMap *m = (LumenMap *)o;
-            for (size_t i = 0; i < m->len; i++) { gc_markval(m->keys[i]); gc_markval(m->vals[i]); }
-            break;
-        }
-        case OBJ_STRUCT: {
-            LumenStruct *s = (LumenStruct *)o;
-            for (size_t i = 0; i < s->nfields; i++) gc_markval(s->field_vals[i]);
-            break;
-        }
-        case OBJ_FUNC: {
-
-            LumenFunc *f = (LumenFunc *)o;
-            for (int i = 0; i < f->ncap; i++) gc_markval(f->caps[i]);
-            break;
-        }
-        default: break;
-    }
+    gc_gray_push(o);
+    gc_drain();
 }
 
 static void gc_markval(LumenVal v) {
@@ -706,6 +877,43 @@ static void gc_markval(LumenVal v) {
 static void gc_mark_callback_roots(void) {
     for (uint32_t i = 0; i < LUMEN_CB_POOL; i++)
         if (lumen_cb_used[i]) gc_markval(lumen_cb_fns[i]);
+}
+
+// ---- Opaque handles -------------------------------------------------------
+// A handle is a 48-bit token (fits Lumen's integer payload exactly) naming a
+// managed value the library keeps alive. Tokens are index | generation<<20 so
+// a released handle can never alias a later object. The table is a GC root:
+// a value reachable only through a handle survives collection.
+#define LUMEN_HANDLE_IDX_BITS 20
+#define LUMEN_HANDLE_IDX_MASK ((1u << LUMEN_HANDLE_IDX_BITS) - 1u)
+#define LUMEN_HANDLE_GEN_MASK ((1u << (47 - LUMEN_HANDLE_IDX_BITS)) - 1u)
+
+typedef struct {
+    LumenVal val;
+    uint32_t gen;
+    uint8_t used;
+} LumenHandle;
+
+static LumenHandle *lumen_handles = NULL;
+static size_t lumen_handles_len = 0, lumen_handles_cap = 0;
+
+static void gc_mark_handle_roots(void) {
+    for (size_t i = 0; i < lumen_handles_len; i++)
+        if (lumen_handles[i].used) gc_markval(lumen_handles[i].val);
+}
+
+static uint64_t lumen_handle_token(size_t idx, uint32_t gen) {
+    return ((uint64_t)(gen + 1) << LUMEN_HANDLE_IDX_BITS) | (uint64_t)idx;
+}
+
+static LumenHandle *lumen_handle_lookup(uint64_t token) {
+    size_t idx = (size_t)(token & LUMEN_HANDLE_IDX_MASK);
+    uint32_t tgen = (uint32_t)((token >> LUMEN_HANDLE_IDX_BITS) & LUMEN_HANDLE_GEN_MASK);
+    if (idx >= lumen_handles_len || !lumen_handles[idx].used) return NULL;
+    // The token stores gen+1 so handle 0 is never a valid token; compare the
+    // adjusted generation rather than the raw slot value.
+    if (((lumen_handles[idx].gen + 1) & LUMEN_HANDLE_GEN_MASK) != tgen) return NULL;
+    return &lumen_handles[idx];
 }
 
 static void gc_scan(uintptr_t a, uintptr_t b) {
@@ -739,7 +947,7 @@ static void gc_free(LumenObj *o) {
     switch (o->kind) {
         case OBJ_STR:    xfree(((LumenStr *)o)->data); break;
         case OBJ_LIST:   xfree(((LumenList *)o)->items); break;
-        case OBJ_MAP:    xfree(((LumenMap *)o)->keys); xfree(((LumenMap *)o)->vals); xfree(((LumenMap *)o)->idx); break;
+        case OBJ_MAP:    xfree(((LumenMap *)o)->entries); xfree(((LumenMap *)o)->buckets); break;
         case OBJ_STRUCT: xfree(((LumenStruct *)o)->field_vals); break;
         case OBJ_FUNC:   xfree(((LumenFunc *)o)->caps); break;
         case OBJ_CBUF:   xfree(((LumenCBuf *)o)->data); break;
@@ -763,9 +971,11 @@ void lumen_gc_collect(void) {
     // Amortize: only collect once enough has been allocated since the last
     // run. The budget starts at 512 and grows with the surviving heap, so a
     // 100k-object program collects roughly every 50k+ allocations instead of
-    // constantly re-tracing (heap-proportional amortization).
-    if ((size_t)lumen_allocs_since_gc < gc_threshold) return;
+    // constantly re-tracing (heap-proportional amortization). Stress mode
+    // (LUMEN_GC_STRESS=1) skips the budget so every safepoint collects.
+    if (!gc_stress && (size_t)lumen_allocs_since_gc < gc_threshold) return;
     lumen_allocs_since_gc = 0;
+    double stat_t0 = gc_stats_enabled ? gc_now_ms() : 0.0;
 
     // Roots are found by conservatively scanning the live C stack. At -O1+ a
     // live LumenVal can sit in a callee-saved register instead of a stack slot,
@@ -781,13 +991,17 @@ void lumen_gc_collect(void) {
 
     // Every 8th collection is a major (whole heap); the rest are minor (nursery
     // only). Roots are found by scanning the live C stack conservatively.
-    int major = (++gc_minor_runs >= 8);
+    // Stress mode runs a full major every time: maximizes the chance a missing
+    // root turns into a visible crash instead of hiding in old-gen silence.
+    int major = gc_stress ? 1 : (++gc_minor_runs >= 8);
 
     for (size_t i = 0; i < gc_count; i++) ((LumenObj *)gc_objects[i])->gc_mark = 0;
+    gc_gray_len = 0;
 
     gc_scan(lo, hi);
     arena_roots(); // keep heap objects that only an arena object references
     gc_mark_callback_roots();
+    gc_mark_handle_roots();
 
     if (major) {
         // Sweep the entire object array, compacting survivors down. Everything
@@ -822,20 +1036,107 @@ void lumen_gc_collect(void) {
     // Next collection waits until roughly half the surviving heap has been
     // allocated again (floor 512 keeps tiny heaps responsive).
     gc_threshold = 512 + gc_count / 2;
+
+    if (gc_stats_enabled) {
+        double dt = gc_now_ms() - stat_t0;
+        gc_stat_collections++;
+        if (major) gc_stat_major++;
+        gc_stat_total_ms += dt;
+        if (dt > gc_stat_max_ms) gc_stat_max_ms = dt;
+        size_t b = 0;
+        while (b < 7 && dt >= gc_stat_edges[b]) b++;
+        gc_stat_hist[b]++;
+    }
 }
 
 void lumen_gc_report(void) {
+    /* Per-kind breakdown turns "N objects still live at exit" into an
+       actionable leak lead (MEM-6): a program that exits with 3 strings left
+       from main() is fine; one that exits with 2M lists in a loop has a bug
+       (or needs its data structure scoped). */
+    size_t by_kind[8] = {0};
+    size_t bytes_by_kind[8] = {0};
+    for (size_t i = 0; i < gc_count; i++) {
+        LumenObj *o = (LumenObj *)gc_objects[i];
+        if (o->kind < 8) {
+            by_kind[o->kind]++;
+            switch (o->kind) {
+                case OBJ_STR:    bytes_by_kind[o->kind] += sizeof(LumenStr) + ((LumenStr *)o)->len + 1; break;
+                case OBJ_LIST:   bytes_by_kind[o->kind] += sizeof(LumenList) + ((LumenList *)o)->cap * sizeof(LumenVal); break;
+                case OBJ_MAP: { LumenMap *m = (LumenMap *)o;
+                    bytes_by_kind[o->kind] += sizeof(LumenMap) + m->cap * sizeof(LumenMapEntry) + m->idx_cap * sizeof(LumenMapBucket); break; }
+                case OBJ_STRUCT: bytes_by_kind[o->kind] += sizeof(LumenStruct) + ((LumenStruct *)o)->nfields * sizeof(LumenVal); break;
+                default:         bytes_by_kind[o->kind] += sizeof(LumenObj); break;
+            }
+        }
+    }
     fprintf(stderr,
             "[lumen gc] total allocations: %" PRId64 ", still live at exit: %" PRId64 "\n",
             lumen_total_allocs, lumen_live_allocs);
+    static const char *names[8] = {"?", "str", "list", "struct", "map", "func", "cbuf", "?"};
+    for (int k = 1; k < 7; k++) {
+        if (by_kind[k])
+            fprintf(stderr, "[lumen gc]   %-6s %zu live (~%zu KB)\n",
+                    names[k], by_kind[k], bytes_by_kind[k] / 1024);
+    }
+    if (gc_stats_enabled) {
+        fprintf(stderr,
+                "[lumen gc] collections: %" PRId64 " (major %" PRId64 ", minor %" PRId64
+                "), total %.2f ms, max %.2f ms\n",
+                gc_stat_collections, gc_stat_major,
+                gc_stat_collections - gc_stat_major,
+                gc_stat_total_ms, gc_stat_max_ms);
+        fprintf(stderr,
+                "[lumen gc] pauses (ms): <0.05=%zu 0.05-0.1=%zu 0.1-0.25=%zu "
+                "0.25-0.5=%zu 0.5-1=%zu 1-2=%zu 2-5=%zu >=5=%zu\n",
+                gc_stat_hist[0], gc_stat_hist[1], gc_stat_hist[2],
+                gc_stat_hist[3], gc_stat_hist[4], gc_stat_hist[5],
+                gc_stat_hist[6], gc_stat_hist[7]);
+    }
 }
-void lumen_gc_init(void *stack_bottom) {
+// Shared runtime initialization. `standalone` means the runtime owns the
+// process (an .exe): it may put stdout in binary mode and register its exit
+// reporter. A DLL must not mutate its host's stdout mode or install host-wide
+// exit hooks, so it passes 0 and skips both.
+static void lumen_runtime_init(void *stack_bottom, int standalone) {
     gc_stack_bottom = stack_bottom;
     gc_enabled = 1;
+    if (standalone) {
+#ifdef _WIN32
+        // Emit LF, not the CRT's text-mode CRLF, so compiled output is byte-identical
+        // to `lumen run` and to every other platform (P3-12).
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    }
     const char *e = getenv("LUMEN_GC");
-    if (e && e[0] == '1') atexit(lumen_gc_report);
+    const char *stats = getenv("LUMEN_GC_STATS");
+    if (standalone && ((e && e[0] == '1') || (stats && stats[0] == '1')))
+        atexit(lumen_gc_report);
     if (e && e[0] == '0') gc_enabled = 0; // LUMEN_GC=0 disables collection (diag)
+    if (stats && stats[0] == '1') gc_stats_enabled = 1;
+    const char *s = getenv("LUMEN_GC_STRESS");
+    if (s && s[0] == '1') {
+        gc_stress = 1;
+        gc_threshold = 1; // every safepoint collects (see lumen_gc_collect)
+    }
     if (getenv("LUMEN_NO_ARENA")) arena_enabled = 0; // force all allocs to the heap (diag)
+}
+
+void lumen_gc_init(void *stack_bottom) {
+    lumen_runtime_init(stack_bottom, 1);
+}
+
+// Lazy DLL entry. Called by every generated export wrapper with that wrapper's
+// frame address, which becomes the conservatively scanned stack bottom. Returns
+// 1 exactly once, so the wrapper knows to run the program's top-level library
+// initializer. Deliberately not DllMain: the loader lock is the wrong place for
+// arbitrary initialization (Microsoft DLL best practices).
+static int lumen_dll_initialized = 0;
+int lumen_dll_begin(void *stack_bottom) {
+    if (lumen_dll_initialized) return 0;
+    lumen_dll_initialized = 1;
+    lumen_runtime_init(stack_bottom, 0);
+    return 1;
 }
 
 void lumen_release(LumenVal v);
@@ -857,16 +1158,23 @@ void lumen_release(LumenVal v) {
     (void)v;
 }
 
-LumenVal lumen_str_new(const char *cstr) {
+LumenVal lumen_str_new_len(const char *p, size_t n) {
     LumenStr *s = xalloc(sizeof(LumenStr));
     gc_register(s);
     s->kind = OBJ_STR;
     s->rc = 1;
-    s->len = strlen(cstr);
-    size_t bytes = lumen_size_add(s->len, 1, "string too large");
-    s->data = xalloc(bytes);
-    memcpy(s->data, cstr, bytes);
+    s->hash = 0;
+    s->len = n;
+    s->data = xalloc(lumen_size_add(n, 1, "string too large"));
+    if (n) memcpy(s->data, p, n);
+    s->data[n] = '\0';
     return box_ptr(s);
+}
+
+LumenVal lumen_str_new(const char *cstr) {
+    /* C-string boundary (FFI/domain names/paths): embedded NUL truncates here
+       by design; Lumen-internal strings use lumen_str_new_len instead. */
+    return lumen_str_new_len(cstr, strlen(cstr));
 }
 
 LumenVal lumen_str_concat(LumenVal a, LumenVal b) {
@@ -881,6 +1189,34 @@ LumenVal lumen_str_concat(LumenVal a, LumenVal b) {
     r->data = xalloc(bytes);
     memcpy(r->data, sa->data, sa->len);
     memcpy(r->data + sa->len, sb->data, lumen_size_add(sb->len, 1, "string too large"));
+    return box_ptr(r);
+}
+
+/* Concatenate n already-string values in one allocation. Used by f-strings:
+ * the old lowering did n-1 binary concats, each copying the whole prefix,
+ * which is O(total^2) for a long message (LB-15). `parts` points at n
+ * conservative-GC-visible stack slots, so the inputs stay live across the
+ * call. */
+LumenVal lumen_str_concat_n(LumenVal *parts, int64_t n) {
+    if (n <= 0) return lumen_str_new("");
+    size_t total = 0;
+    for (int64_t i = 0; i < n; i++) {
+        LumenStr *s = unbox_ptr(parts[i]);
+        total = lumen_size_add(total, s->len, "string too large");
+    }
+    LumenStr *r = xalloc(sizeof(LumenStr));
+    gc_register(r);
+    r->kind = OBJ_STR;
+    r->rc = 1;
+    r->len = total;
+    r->data = xalloc(lumen_size_add(total, 1, "string too large"));
+    size_t off = 0;
+    for (int64_t i = 0; i < n; i++) {
+        LumenStr *s = unbox_ptr(parts[i]);
+        memcpy(r->data + off, s->data, s->len);
+        off += s->len;
+    }
+    r->data[total] = '\0';
     return box_ptr(r);
 }
 
@@ -909,20 +1245,27 @@ LumenVal lumen_list_new_arena(int64_t n) {
     l->items = arena_alloc(lumen_size_mul(l->cap, sizeof(LumenVal), "list too large"));
     return box_ptr(l);
 }
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static void lumen_list_grow(LumenList *l, size_t next_len) {
+    size_t ncap = lumen_size_capacity(l->cap, next_len);
+    size_t bytes = lumen_size_mul(ncap, sizeof(LumenVal), "list too large");
+    if (l->rc == ARENA_RC) {
+        LumenVal *ni = arena_alloc(bytes);
+        memcpy(ni, l->items, lumen_size_mul(l->len, sizeof(LumenVal), "list too large"));
+        l->items = ni;
+    } else {
+        l->items = xrealloc(l->items, bytes);
+    }
+    l->cap = ncap;
+}
+
 void lumen_list_push(LumenVal lst, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     size_t next_len = lumen_size_add(l->len, 1, "list too large");
     if (l->len == l->cap) {
-        size_t ncap = lumen_size_capacity(l->cap, next_len);
-        size_t bytes = lumen_size_mul(ncap, sizeof(LumenVal), "list too large");
-        if (l->rc == ARENA_RC) {
-            LumenVal *ni = arena_alloc(bytes);
-            memcpy(ni, l->items, lumen_size_mul(l->len, sizeof(LumenVal), "list too large"));
-            l->items = ni;
-        } else {
-            l->items = xrealloc(l->items, bytes);
-        }
-        l->cap = ncap;
+        lumen_list_grow(l, next_len);
     }
     l->items[l->len] = v;
     l->len = next_len;
@@ -981,6 +1324,8 @@ LumenVal lumen_struct_new_arena(const char *name, int64_t nfields, const char **
 }
 static int field_index(LumenStruct *s, const char *fname) {
     for (size_t i = 0; i < s->nfields; i++)
+        if (s->field_names[i] == fname) return (int)i;
+    for (size_t i = 0; i < s->nfields; i++)
         if (strcmp(s->field_names[i], fname) == 0) return (int)i;
     return -1;
 }
@@ -1027,8 +1372,16 @@ LumenVal lumen_pow(LumenVal a, LumenVal b) {
         int64_t base = lumen_to_int(a);
         int64_t exp = lumen_to_int(b);
         if (exp >= 0) {
+            // Exponentiation by squaring: O(log exp) instead of O(exp), with
+            // the same 48-bit wrapping at every multiply.
             int64_t acc = 1;
-            for (int64_t i = 0; i < exp; i++) acc = lumen_wrap48_mul(acc, base);
+            int64_t b = base;
+            int64_t e = exp;
+            while (e > 0) {
+                if (e & 1) acc = lumen_wrap48_mul(acc, b);
+                e >>= 1;
+                if (e) b = lumen_wrap48_mul(b, b);
+            }
             return lumen_from_int(acc);
         }
         return lumen_from_double(pow((double)base, (double)exp));
@@ -1056,14 +1409,47 @@ LumenVal lumen_neg(LumenVal a) {
     if (is_int(a)) return lumen_from_int(lumen_wrap48_neg(lumen_to_int(a)));
     return lumen_from_double(-as_num(a));
 }
+LumenVal lumen_bitnot(LumenVal a) {
+    int64_t ia = lumen_require_int(a, "bitwise '~' expects int");
+    return lumen_from_int(~ia);
+}
+LumenVal lumen_bitand(LumenVal a, LumenVal b) {
+    if (!both_int(a, b)) lumen_die("bitwise '&' expects int");
+    return lumen_from_int(lumen_to_int(a) & lumen_to_int(b));
+}
+LumenVal lumen_bitor(LumenVal a, LumenVal b) {
+    if (!both_int(a, b)) lumen_die("bitwise '|' expects int");
+    return lumen_from_int(lumen_to_int(a) | lumen_to_int(b));
+}
+LumenVal lumen_bitxor(LumenVal a, LumenVal b) {
+    if (!both_int(a, b)) lumen_die("bitwise '^' expects int");
+    return lumen_from_int(lumen_to_int(a) ^ lumen_to_int(b));
+}
+LumenVal lumen_shl(LumenVal a, LumenVal b) {
+    if (!both_int(a, b)) lumen_die("bitwise '<<' expects int");
+    int64_t ia = lumen_to_int(a);
+    int64_t ib = lumen_to_int(b);
+    if (ib < 0) lumen_die("negative shift count");
+    if (ib >= 48) return lumen_from_int(0);
+    return lumen_from_int((int64_t)((uint64_t)ia << (unsigned)ib));
+}
+LumenVal lumen_shr(LumenVal a, LumenVal b) {
+    if (!both_int(a, b)) lumen_die("bitwise '>>' expects int");
+    int64_t ia = lumen_to_int(a);
+    int64_t ib = lumen_to_int(b);
+    if (ib < 0) lumen_die("negative shift count");
+    if (ib >= 48) return lumen_from_int(ia < 0 ? -1 : 0);
+    return lumen_from_int(ia >> (unsigned)ib);
+}
 
 static int num_cmp(LumenVal a, LumenVal b) {
 
     if (lumen_is_ptr(a) && lumen_is_ptr(b)
         && ((LumenObj *)unbox_ptr(a))->kind == OBJ_STR
         && ((LumenObj *)unbox_ptr(b))->kind == OBJ_STR) {
-        int r = strcmp(((LumenStr *)unbox_ptr(a))->data, ((LumenStr *)unbox_ptr(b))->data);
-        return r < 0 ? -1 : (r > 0 ? 1 : 0);
+        /* Length-aware compare: embedded NULs must not truncate (LB-09/LB-27). */
+        int r = str_cmp((LumenStr *)unbox_ptr(a), (LumenStr *)unbox_ptr(b));
+        return r;
     }
     double x = as_num(a), y = as_num(b);
     return x < y ? -1 : (x > y ? 1 : 0);
@@ -1085,7 +1471,7 @@ static int vals_eq(LumenVal a, LumenVal b) {
        only - raw double bit-patterns must fall through so NaN stays unequal
        to itself, matching the interpreter. */
     if (lumen_is_ptr(a) && a == b) return 1;
-    if (is_int(a) && is_int(b)) return lumen_to_int(a) == lumen_to_int(b);
+    if (is_int(a) && is_int(b)) return a == b;
     if (is_double(a) || is_double(b)) {
         if ((is_double(a) || is_int(a)) && (is_double(b) || is_int(b)))
             return as_num(a) == as_num(b);
@@ -1095,7 +1481,7 @@ static int vals_eq(LumenVal a, LumenVal b) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b)) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
-            return strcmp(((LumenStr*)oa)->data, ((LumenStr*)ob)->data) == 0;
+            return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
         // Lists, maps, structs, functions, and buffers do not have value
         // equality in the interpreter. Pointer identity must not leak into
         // native equality or map/list membership.
@@ -1110,10 +1496,11 @@ static size_t val_hash(LumenVal v) {
     uint64_t h;
     // Hash canonicalization: an int and a float with the same numeric value must
     // hash (and compare) equal, so a whole-valued double is folded to its int64
-    // form before hashing. Only non-integral or out-of-range floats hash by bits.
-    if (is_int(v) || is_double(v)) {
-
-        double d = as_num(v);
+    // form before hashing. Integer keys fast-path directly without floating-point ops.
+    if (is_int(v)) {
+        h = (uint64_t)lumen_to_int(v);
+    } else if (is_double(v)) {
+        double d = lumen_to_double(v);
         if (isfinite(d) && floor(d) == d && d >= -0x1p63 && d < 0x1p63) {
             int64_t iv = lumen_double_to_i64(d, "hash number out of range");
             h = (uint64_t)iv;
@@ -1179,11 +1566,17 @@ static void fmt_double(double d, char *out, size_t cap) {
     }
 }
 
-static void print_val(LumenVal v, int top);
+// Matches the interpreter's Value::REPR_DEPTH_LIMIT: deeper containers render
+// as `...` instead of recursing, so printing a deeply nested value cannot
+// overflow the native stack and both engines produce the same text.
+#define LUMEN_REPR_DEPTH_LIMIT 64
 
-static void print_inner(LumenVal v) { print_val(v, 0); }
+static void print_val(LumenVal v, int top, int depth);
 
-static void print_val(LumenVal v, int top) {
+static void print_inner(LumenVal v, int depth) { print_val(v, 0, depth); }
+
+static void print_val(LumenVal v, int top, int depth) {
+    if (depth >= LUMEN_REPR_DEPTH_LIMIT) { printf("..."); return; }
     if (is_double(v) || v == LUMEN_CANON_NAN) {
         char nb[64];
         fmt_double(lumen_to_double(v), nb, sizeof nb);
@@ -1198,12 +1591,15 @@ static void print_val(LumenVal v, int top) {
         LumenObj *o = unbox_ptr(v);
         if (o->kind == OBJ_STR) {
             LumenStr *s = (LumenStr*)o;
-            if (top) printf("%s", s->data);
-            else printf("\"%s\"", s->data);
+            /* Write exactly s->len bytes: embedded NUL is a data byte (LB-09).
+               FFI/text boundaries still go through lumen_cstr(). */
+            if (!top) printf("\"");
+            fwrite(s->data, 1, s->len, stdout);
+            if (!top) printf("\"");
         } else if (o->kind == OBJ_LIST) {
             LumenList *l = (LumenList*)o;
             printf("[");
-            for (size_t i = 0; i < l->len; i++) { if (i) printf(", "); print_inner(l->items[i]); }
+            for (size_t i = 0; i < l->len; i++) { if (i) printf(", "); print_inner(l->items[i], depth + 1); }
             printf("]");
         } else if (o->kind == OBJ_STRUCT) {
             LumenStruct *s = (LumenStruct*)o;
@@ -1211,7 +1607,7 @@ static void print_val(LumenVal v, int top) {
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) printf(", ");
                 printf("%s: ", s->field_names[i]);
-                print_inner(s->field_vals[i]);
+                print_inner(s->field_vals[i], depth + 1);
             }
             printf(")");
         } else if (o->kind == OBJ_MAP) {
@@ -1219,9 +1615,9 @@ static void print_val(LumenVal v, int top) {
             printf("{");
             for (size_t i = 0; i < m->len; i++) {
                 if (i) printf(", ");
-                print_inner(m->keys[i]);
+                print_inner(m->entries[i].key, depth + 1);
                 printf(": ");
-                print_inner(m->vals[i]);
+                print_inner(m->entries[i].val, depth + 1);
             }
             printf("}");
         } else if (o->kind == OBJ_FUNC) {
@@ -1230,11 +1626,11 @@ static void print_val(LumenVal v, int top) {
     }
 }
 
-void lumen_print(LumenVal v) { print_val(v, 1); printf("\n"); }
+void lumen_print(LumenVal v) { print_val(v, 1, 0); printf("\n"); }
 
 /* Multi-arg print(): each value at top-level, space-separated, one trailing
    newline  matching the interpreter's parts.join(" ") + newline. */
-void lumen_print_part(LumenVal v) { print_val(v, 1); }
+void lumen_print_part(LumenVal v) { print_val(v, 1, 0); }
 void lumen_print_space(void) { printf(" "); }
 void lumen_print_nl(void) { printf("\n"); }
 
@@ -1251,14 +1647,17 @@ static void sb_need(SBuf *b, size_t extra) {
         b->p = xrealloc(b->p, b->cap);
     }
 }
-static void sb_puts(SBuf *b, const char *s) {
-    size_t n = strlen(s);
+static void sb_puts_len(SBuf *b, const char *s, size_t n) {
     sb_need(b, n);
     memcpy(b->p + b->len, s, n);
     b->len += n;
     b->p[b->len] = 0;
 }
-static void sfmt_val(SBuf *b, LumenVal v, int top) {
+static void sb_puts(SBuf *b, const char *s) {
+    sb_puts_len(b, s, strlen(s));
+}
+static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
+    if (depth >= LUMEN_REPR_DEPTH_LIMIT) { sb_puts(b, "..."); return; }
     char nb[64];
     if (is_double(v)) {
         fmt_double(lumen_to_double(v), nb, sizeof nb);
@@ -1274,12 +1673,13 @@ static void sfmt_val(SBuf *b, LumenVal v, int top) {
         LumenObj *o = unbox_ptr(v);
         if (o->kind == OBJ_STR) {
             LumenStr *s = (LumenStr *)o;
-            if (top) { sb_puts(b, s->data); }
-            else { sb_puts(b, "\""); sb_puts(b, s->data); sb_puts(b, "\""); }
+            /* Exact bytes, no strlen roundtrip (LB-09). */
+            if (top) { sb_puts_len(b, s->data, s->len); }
+            else { sb_puts(b, "\""); sb_puts_len(b, s->data, s->len); sb_puts(b, "\""); }
         } else if (o->kind == OBJ_LIST) {
             LumenList *l = (LumenList *)o;
             sb_puts(b, "[");
-            for (size_t i = 0; i < l->len; i++) { if (i) sb_puts(b, ", "); sfmt_val(b, l->items[i], 0); }
+            for (size_t i = 0; i < l->len; i++) { if (i) sb_puts(b, ", "); sfmt_val(b, l->items[i], 0, depth + 1); }
             sb_puts(b, "]");
         } else if (o->kind == OBJ_STRUCT) {
             LumenStruct *s = (LumenStruct *)o;
@@ -1287,7 +1687,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top) {
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) sb_puts(b, ", ");
                 sb_puts(b, s->field_names[i]); sb_puts(b, ": ");
-                sfmt_val(b, s->field_vals[i], 0);
+                sfmt_val(b, s->field_vals[i], 0, depth + 1);
             }
             sb_puts(b, ")");
         } else if (o->kind == OBJ_MAP) {
@@ -1295,7 +1695,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top) {
             sb_puts(b, "{");
             for (size_t i = 0; i < m->len; i++) {
                 if (i) sb_puts(b, ", ");
-                sfmt_val(b, m->keys[i], 0); sb_puts(b, ": "); sfmt_val(b, m->vals[i], 0);
+                sfmt_val(b, m->entries[i].key, 0, depth + 1); sb_puts(b, ": "); sfmt_val(b, m->entries[i].val, 0, depth + 1);
             }
             sb_puts(b, "}");
         } else if (o->kind == OBJ_CBUF) {
@@ -1310,8 +1710,8 @@ static LumenVal sfmt_str(LumenVal v) {
     SBuf b = {0};
     sb_need(&b, 0);
     b.p[0] = 0;
-    sfmt_val(&b, v, 1);
-    LumenVal r = lumen_str_new(b.p);
+    sfmt_val(&b, v, 1, 0);
+    LumenVal r = lumen_str_new_len(b.p, b.len);
     free(b.p);
     return r;
 }
@@ -1363,6 +1763,101 @@ LumenVal lumen_to_float_val(LumenVal v) {
         if (o->kind == OBJ_STR) return lumen_from_double(strtod(((LumenStr*)o)->data, NULL));
     }
     lumen_die("float() bad arg");
+}
+
+// Checked return converters for the DLL export boundary. A dynamic Lumen body
+// can return any value regardless of its declared signature; reinterpreting the
+// raw word would silently hand C garbage. These validate first and die with a
+// clear diagnostic on an incompatible value. i64 is strict; f64 also accepts an
+// integer result and converts it, since that is a lossless numeric widening.
+int64_t lumen_export_i64(LumenVal v) {
+    if (!is_int(v)) lumen_die("export: function declared -> i64 returned a non-integer");
+    return lumen_to_int(v);
+}
+
+double lumen_export_f64(LumenVal v) {
+    if (is_double(v) || v == LUMEN_CANON_NAN) return lumen_to_double(v);
+    if (is_int(v)) return (double)lumen_to_int(v);
+    lumen_die("export: function declared -> f64 returned a non-number");
+}
+
+// Validate a managed string result and hand C an owned NUL-terminated copy.
+// The copy is ordinary malloc memory, released with lumen_string_free; it is
+// deliberately outside the GC so C ownership is unambiguous.
+char *lumen_export_str(LumenVal v) {
+    if (!lumen_is_ptr(v)) lumen_die("export: function declared -> str returned a non-string");
+    LumenObj *o = unbox_ptr(v);
+    if (o->kind != OBJ_STR) lumen_die("export: function declared -> str returned a non-string");
+    LumenStr *s = (LumenStr *)o;
+    char *p = xalloc(s->len + 1);
+    memcpy(p, s->data, s->len);
+    p[s->len] = '\0';
+    return p;
+}
+
+void lumen_string_free(char *p) { xfree(p); }
+
+int64_t lumen_export_ptr(LumenVal v) {
+    if (!is_int(v)) lumen_die("export: function declared -> ptr returned a non-pointer");
+    return lumen_to_int(v);
+}
+
+int64_t lumen_export_handle(LumenVal v) {
+    if (!lumen_is_ptr(v)) lumen_die("export: function declared -> handle returned a non-managed value");
+    if (!gc_isobj(unbox_ptr(v))) lumen_die("export: handle value is not a live managed object");
+    size_t idx = lumen_handles_len;
+    for (size_t i = 0; i < lumen_handles_len; i++) {
+        if (!lumen_handles[i].used) { idx = i; break; }
+    }
+    if (idx == lumen_handles_len) {
+        if (lumen_handles_len == lumen_handles_cap) {
+            lumen_handles_cap = lumen_handles_cap ? lumen_handles_cap * 2 : 64;
+            lumen_handles = xrealloc(lumen_handles, lumen_handles_cap * sizeof(LumenHandle));
+            if (!lumen_handles) lumen_die("export: handle table out of memory");
+        }
+        lumen_handles_len++;
+        lumen_handles[idx].gen = 0;
+    }
+    LumenHandle *h = &lumen_handles[idx];
+    h->used = 1;
+    h->val = v;
+    return (int64_t)lumen_handle_token(idx, h->gen & LUMEN_HANDLE_GEN_MASK);
+}
+
+LumenVal lumen_handle_get(LumenVal hv) {
+    int64_t tok = lumen_require_int(hv, "handle_get: handle is not an integer token");
+    LumenHandle *h = lumen_handle_lookup((uint64_t)tok);
+    if (!h) lumen_die("handle_get: invalid or released handle");
+    return h->val;
+}
+
+int32_t lumen_handle_release(uint64_t token) {
+    LumenHandle *h = lumen_handle_lookup(token);
+    if (!h) return -1;
+    h->used = 0;
+    h->val = lumen_nil();
+    h->gen = (h->gen + 1) & LUMEN_HANDLE_GEN_MASK;
+    return 0;
+}
+
+LumenVal lumen_handle_release_val(LumenVal hv) {
+    int64_t tok = lumen_require_int(hv, "handle_release: handle is not an integer token");
+    return lumen_from_int(lumen_handle_release((uint64_t)tok));
+}
+
+// Error text for fallible exports. Cleared on a successful guarded call; set by
+// the wrapper's catch path. The pointer stays valid until the next export call.
+static char lumen_last_error_buf[512];
+const char *lumen_last_error(void) { return lumen_last_error_buf; }
+void lumen_clear_last_error(void) { lumen_last_error_buf[0] = '\0'; }
+void lumen_store_last_error(LumenVal v) {
+    if (!lumen_is_ptr(v)) { lumen_last_error_buf[0] = '\0'; return; }
+    LumenObj *o = unbox_ptr(v);
+    if (o->kind != OBJ_STR) { lumen_last_error_buf[0] = '\0'; return; }
+    LumenStr *s = (LumenStr *)o;
+    size_t n = s->len < sizeof(lumen_last_error_buf) - 1 ? s->len : sizeof(lumen_last_error_buf) - 1;
+    memcpy(lumen_last_error_buf, s->data, n);
+    lumen_last_error_buf[n] = '\0';
 }
 
 #include <math.h>
@@ -1628,7 +2123,7 @@ LumenVal lumen_os_read(LumenVal path) {
     size_t got = fread(buf, 1, file_len, f);
     fclose(f);
     buf[got] = '\0';
-    LumenVal r = lumen_str_new(buf);
+    LumenVal r = lumen_str_new_len(buf, got);
     xfree(buf);
     return r;
 }
@@ -1636,10 +2131,11 @@ LumenVal lumen_os_read(LumenVal path) {
 static LumenVal os_wmode(LumenVal path, LumenVal text, const char *mode) {
     FILE *f = fopen(lumen_cstr(path), mode);
     if (!f) return lumen_false();
-    const char *s = lumen_cstr(text);
-    size_t len = strlen(s);
-    size_t wrote = fwrite(s, 1, len, f);
-    int ok = (fclose(f) == 0) && (wrote == len);
+    /* Write full bytes; internal strings may contain embedded NULs (LB-09). */
+    size_t n = 0;
+    const char *s = str_bytes(text, &n);
+    size_t wrote = fwrite(s, 1, n, f);
+    int ok = (fclose(f) == 0) && (wrote == n);
     return lumen_bool(ok);
 }
 
@@ -1792,7 +2288,7 @@ LumenVal lumen_os_exec(LumenVal cmd) {
     }
     buf[len] = '\0';
     pclose(p);
-    LumenVal s = lumen_str_new(buf);
+    LumenVal s = lumen_str_new_len(buf, len);
     xfree(buf);
     return s;
 }
@@ -1917,10 +2413,10 @@ LumenVal lumen_net_udp(LumenVal host, LumenVal port) {
 }
 
 LumenVal lumen_net_send(LumenVal sock, LumenVal data) {
-    const char *p = lumen_cstr(data);
-    /* send()'s len param is int; clamp a >2GiB string rather than truncating
-       the high bits (which used to send a garbage byte count). */
-    size_t slen = strlen(p);
+    /* send() takes an explicit length: embedded NUL is data, not a terminator
+       (LB-09). Only the socket API's int limit applies. */
+    size_t slen = 0;
+    const char *p = str_bytes(data, &slen);
     int chunk = slen > INT_MAX ? INT_MAX : (int)slen;
     int n = send((SOCKET)lumen_to_int(sock), p, chunk, 0);
     return lumen_from_int((int64_t)n);
@@ -1939,7 +2435,7 @@ LumenVal lumen_net_recv(LumenVal sock, LumenVal max) {
     int n = recv((SOCKET)lumen_to_int(sock), buf, m, 0);
     if (n < 0) { xfree(buf); return lumen_nil(); }
     buf[n] = '\0';
-    LumenVal r = lumen_str_new(buf);
+    LumenVal r = lumen_str_new_len(buf, (size_t)n);
     xfree(buf);
     return r;
 }
@@ -1947,8 +2443,8 @@ LumenVal lumen_net_recv(LumenVal sock, LumenVal max) {
 LumenVal lumen_net_sendto(LumenVal sock, LumenVal data, LumenVal host, LumenVal port) {
     struct sockaddr_in sa;
     if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)) return lumen_from_int(-1);
-    const char *p = lumen_cstr(data);
-    size_t slen = strlen(p);
+    size_t slen = 0;
+    const char *p = str_bytes(data, &slen);
     int chunk = slen > INT_MAX ? INT_MAX : (int)slen;
     int n = sendto((SOCKET)lumen_to_int(sock), p, chunk, 0,
                    (struct sockaddr *)&sa, sizeof sa);
@@ -1965,7 +2461,7 @@ LumenVal lumen_net_recvfrom(LumenVal sock, LumenVal max) {
     if (n < 0) { xfree(buf); return lumen_nil(); }
     buf[n] = '\0';
     LumenVal mp = lumen_map_new();
-    lumen_map_set(mp, lumen_str_new("data"), lumen_str_new(buf));
+    lumen_map_set(mp, lumen_str_new("data"), lumen_str_new_len(buf, (size_t)n));
     lumen_map_set(mp, lumen_str_new("host"), net_ipstr(from.sin_addr));
     lumen_map_set(mp, lumen_str_new("port"), lumen_from_int((int64_t)ntohs(from.sin_port)));
     xfree(buf);
@@ -2173,10 +2669,10 @@ static void jb_puts(JBuf *b, const char *s) {
     b->p[b->len] = 0;
 }
 
-static void jb_putstr(JBuf *b, const char *s) {
+static void jb_putstr_len(JBuf *b, const char *s, size_t n) {
     jb_putc(b, '"');
-    for (; *s; s++) {
-        unsigned char c = (unsigned char)*s;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
         if (c == '"') { jb_puts(b, "\\\""); }
         else if (c == '\\') { jb_puts(b, "\\\\"); }
         else if (c == '\n') { jb_puts(b, "\\n"); }
@@ -2190,7 +2686,15 @@ static void jb_putstr(JBuf *b, const char *s) {
     jb_putc(b, '"');
 }
 
-static void json_write(JBuf *b, LumenVal v) {
+static void jb_putstr(JBuf *b, const char *s) {
+    jb_putstr_len(b, s, strlen(s));
+}
+
+static void json_write(JBuf *b, LumenVal v, int depth) {
+    // JSON has no truncation marker; a value nested past this bound is not
+    // representable in any practical document. Fail cleanly instead of
+    // overflowing the native stack on hostile input (P3-07).
+    if (depth > 512) lumen_die("json: value nesting too deep");
     char num[512];
     if (is_int(v)) {
         snprintf(num, sizeof num, "%lld", (long long)lumen_to_int(v));
@@ -2205,11 +2709,12 @@ static void json_write(JBuf *b, LumenVal v) {
     } else if (lumen_is_ptr(v)) {
         LumenObj *o = unbox_ptr(v);
         if (o->kind == OBJ_STR) {
-            jb_putstr(b, ((LumenStr *)o)->data);
+            LumenStr *s = (LumenStr *)o;
+            jb_putstr_len(b, s->data, s->len);
         } else if (o->kind == OBJ_LIST) {
             LumenList *l = (LumenList *)o;
             jb_putc(b, '[');
-            for (size_t i = 0; i < l->len; i++) { if (i) jb_putc(b, ','); json_write(b, l->items[i]); }
+            for (size_t i = 0; i < l->len; i++) { if (i) jb_putc(b, ','); json_write(b, l->items[i], depth + 1); }
             jb_putc(b, ']');
         } else if (o->kind == OBJ_MAP) {
             LumenMap *m = (LumenMap *)o;
@@ -2217,10 +2722,11 @@ static void json_write(JBuf *b, LumenVal v) {
             for (size_t i = 0; i < m->len; i++) {
                 if (i) jb_putc(b, ',');
 
-                LumenVal ks = lumen_to_str(m->keys[i]);
-                jb_putstr(b, ((LumenStr *)unbox_ptr(ks))->data);
+                LumenVal ks = lumen_to_str(m->entries[i].key);
+                LumenStr *kstr = unbox_ptr(ks);
+                jb_putstr_len(b, kstr->data, kstr->len);
                 jb_putc(b, ':');
-                json_write(b, m->vals[i]);
+                json_write(b, m->entries[i].val, depth + 1);
             }
             jb_putc(b, '}');
         } else {
@@ -2233,8 +2739,8 @@ static void json_write(JBuf *b, LumenVal v) {
 
 LumenVal lumen_json_stringify(LumenVal v) {
     JBuf b; jb_init(&b);
-    json_write(&b, v);
-    LumenVal s = lumen_str_new(b.p);
+    json_write(&b, v, 0);
+    LumenVal s = lumen_str_new_len(b.p, b.len);
     xfree(b.p);
     return s;
 }
@@ -2291,7 +2797,7 @@ static LumenVal jp_string(JP *p) {
     }
     if (*p->s != '"') { p->ok = 0; xfree(b.p); return lumen_nil(); }
     p->s++;
-    LumenVal s = lumen_str_new(b.p);
+    LumenVal s = lumen_str_new_len(b.p, b.len); // \u0000 survives (LB-09)
     xfree(b.p);
     return s;
 }
@@ -2618,16 +3124,25 @@ static LumenStr *as_str(LumenVal v) {
     if (lumen_is_ptr(v)) { LumenObj *o = unbox_ptr(v); if (o->kind == OBJ_STR) return (LumenStr*)o; }
     lumen_die("expected a string");
 }
+
+/* Raw bytes of a Lumen string value (LB-09): exact-length path for runtime
+   helpers. FFI callers keep using lumen_cstr(), which stays NUL-terminated. */
+static const char *str_bytes(LumenVal v, size_t *len_out) {
+    LumenStr *s = as_str(v);
+    *len_out = s->len;
+    return s->data;
+}
+
 LumenVal lumen_str_upper(LumenVal v) {
     LumenStr *s = as_str(v);
-    LumenVal r = lumen_str_new(s->data);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
     LumenStr *rs = unbox_ptr(r);
     for (size_t i = 0; i < rs->len; i++) if (rs->data[i] >= 'a' && rs->data[i] <= 'z') rs->data[i] -= 32;
     return r;
 }
 LumenVal lumen_str_lower(LumenVal v) {
     LumenStr *s = as_str(v);
-    LumenVal r = lumen_str_new(s->data);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
     LumenStr *rs = unbox_ptr(r);
     for (size_t i = 0; i < rs->len; i++) if (rs->data[i] >= 'A' && rs->data[i] <= 'Z') rs->data[i] += 32;
     return r;
@@ -2641,11 +3156,7 @@ LumenVal lumen_str_trim(LumenVal v) {
     size_t a = 0, b = s->len;
     while (a < b && is_wsch(s->data[a])) a++;
     while (b > a && is_wsch(s->data[b-1])) b--;
-    char *buf = xalloc(lumen_size_add(b - a, 1, "string too large"));
-    memcpy(buf, s->data + a, b - a);
-    buf[b - a] = '\0';
-    LumenVal r = lumen_str_new(buf);
-    xfree(buf);
+    LumenVal r = lumen_str_new_len(s->data + a, b - a);
     return r;
 }
 
@@ -2661,7 +3172,9 @@ LumenVal lumen_str_ends_with(LumenVal v, LumenVal suf) {
     return lumen_bool(memcmp(s->data + (s->len - p->len), p->data, p->len) == 0);
 }
 int lumen_str_contains_b(LumenVal hay, LumenVal needle) {
-    return strstr(as_str(hay)->data, as_str(needle)->data) != NULL;
+    LumenStr *h = as_str(hay), *n = as_str(needle);
+    if (n->len == 0) return 1;
+    return sfind(h->data, h->len, 0, n->data, n->len) != (size_t)-1;
 }
 LumenVal lumen_str_contains(LumenVal hay, LumenVal needle) {
     return lumen_bool(lumen_str_contains_b(hay, needle));
@@ -2671,18 +3184,18 @@ LumenVal lumen_str_split(LumenVal v, LumenVal sepv) {
     LumenStr *s = as_str(v);
     LumenStr *sep = as_str(sepv);
     LumenVal out = lumen_list_new(4);
-    if (sep->len == 0) { lumen_list_push(out, lumen_str_new(s->data)); return out; }
-    const char *start = s->data;
-    const char *p;
-    while ((p = strstr(start, sep->data)) != NULL) {
-        size_t n = (size_t)(p - start);
-        char *buf = xalloc(n + 1);
-        memcpy(buf, start, n); buf[n] = 0;
-        lumen_list_push(out, lumen_str_new(buf));
-        xfree(buf);
+    if (sep->len == 0) {
+        lumen_list_push(out, lumen_str_new_len(s->data, s->len));
+        return out;
+    }
+    size_t start = 0;
+    for (;;) {
+        size_t p = sfind(s->data, s->len, start, sep->data, sep->len);
+        if (p == (size_t)-1) break;
+        lumen_list_push(out, lumen_str_new_len(s->data + start, p - start));
         start = p + sep->len;
     }
-    lumen_list_push(out, lumen_str_new(start));
+    lumen_list_push(out, lumen_str_new_len(s->data + start, s->len - start));
     return out;
 }
 
@@ -2690,20 +3203,16 @@ LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
     LumenStr *s = as_str(v);
     LumenStr *sub = as_str(subv);
     if (sub->len == 0) return lumen_from_int(0);
-    const char *p = strstr(s->data, sub->data);
-    if (p == NULL) return lumen_from_int(-1);
-    return lumen_from_int((int64_t)(p - s->data));
+    size_t p = sfind(s->data, s->len, 0, sub->data, sub->len);
+    if (p == (size_t)-1) return lumen_from_int(-1);
+    return lumen_from_int((int64_t)p);
 }
 
 LumenVal lumen_str_lstrip(LumenVal v) {
     LumenStr *s = as_str(v);
     size_t a = 0, b = s->len;
     while (a < b && is_wsch(s->data[a])) a++;
-    char *buf = xalloc(lumen_size_add(b - a, 1, "string too large"));
-    memcpy(buf, s->data + a, b - a);
-    buf[b - a] = '\0';
-    LumenVal r = lumen_str_new(buf);
-    xfree(buf);
+    LumenVal r = lumen_str_new_len(s->data + a, b - a);
     return r;
 }
 
@@ -2711,11 +3220,7 @@ LumenVal lumen_str_rstrip(LumenVal v) {
     LumenStr *s = as_str(v);
     size_t a = 0, b = s->len;
     while (b > a && is_wsch(s->data[b-1])) b--;
-    char *buf = xalloc(lumen_size_add(b - a, 1, "string too large"));
-    memcpy(buf, s->data + a, b - a);
-    buf[b - a] = '\0';
-    LumenVal r = lumen_str_new(buf);
-    xfree(buf);
+    LumenVal r = lumen_str_new_len(s->data + a, b - a);
     return r;
 }
 
@@ -2723,13 +3228,17 @@ LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
     LumenStr *s = as_str(v);
     LumenStr *o = as_str(oldv);
     LumenStr *n = as_str(newv);
-    if (o->len == 0) return lumen_str_new(s->data);
+    if (o->len == 0) return lumen_str_new_len(s->data, s->len);
 
     size_t count = 0;
-    const char *p = s->data;
-    const char *q;
-    while ((q = strstr(p, o->data)) != NULL) { count++; p = q + o->len; }
-    if (count == 0) return lumen_str_new(s->data);
+    size_t pos = 0;
+    for (;;) {
+        size_t q = sfind(s->data, s->len, pos, o->data, o->len);
+        if (q == (size_t)-1) break;
+        count++;
+        pos = q + o->len;
+    }
+    if (count == 0) return lumen_str_new_len(s->data, s->len);
     size_t total;
     if (n->len >= o->len) {
         size_t delta = n->len - o->len;
@@ -2742,19 +3251,20 @@ LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
         total = s->len - shrink;
     }
     char *buf = xalloc(lumen_size_add(total, 1, "replacement too large"));
-    size_t pos = 0;
-    const char *start = s->data;
-    while ((q = strstr(start, o->data)) != NULL) {
-        size_t seg = (size_t)(q - start);
-        memcpy(buf + pos, start, seg); pos += seg;
-        memcpy(buf + pos, n->data, n->len); pos += n->len;
+    size_t wpos = 0;
+    size_t start = 0;
+    for (;;) {
+        size_t q = sfind(s->data, s->len, start, o->data, o->len);
+        if (q == (size_t)-1) break;
+        size_t seg = q - start;
+        memcpy(buf + wpos, s->data + start, seg); wpos += seg;
+        memcpy(buf + wpos, n->data, n->len); wpos += n->len;
         start = q + o->len;
     }
 
-    size_t rest = s->len - (size_t)(start - s->data);
-    memcpy(buf + pos, start, rest); pos += rest;
-    buf[pos] = '\0';
-    LumenVal r = lumen_str_new(buf);
+    size_t rest = s->len - start;
+    memcpy(buf + wpos, s->data + start, rest); wpos += rest;
+    LumenVal r = lumen_str_new_len(buf, wpos);
     xfree(buf);
     return r;
 }
@@ -2767,15 +3277,14 @@ LumenVal lumen_str_repeat(LumenVal v, LumenVal nv) {
     size_t total = lumen_size_mul(s->len, count, "repeated string too large");
     char *buf = xalloc(lumen_size_add(total, 1, "repeated string too large"));
     if (s->len) for (size_t i = 0; i < count; i++) memcpy(buf + i * s->len, s->data, s->len);
-    buf[total] = '\0';
-    LumenVal r = lumen_str_new(buf);
+    LumenVal r = lumen_str_new_len(buf, total);
     xfree(buf);
     return r;
 }
 
 LumenVal lumen_str_title(LumenVal v) {
     LumenStr *s = as_str(v);
-    LumenVal r = lumen_str_new(s->data);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
     LumenStr *rs = unbox_ptr(r);
     int at_word_start = 1;
     for (size_t i = 0; i < rs->len; i++) {
@@ -2794,7 +3303,7 @@ LumenVal lumen_str_title(LumenVal v) {
 // Uppercase the first char, lowercase the rest (Python str.capitalize).
 LumenVal lumen_str_capitalize(LumenVal v) {
     LumenStr *s = as_str(v);
-    LumenVal r = lumen_str_new(s->data);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
     LumenStr *rs = unbox_ptr(r);
     for (size_t i = 0; i < rs->len; i++) {
         unsigned char b = (unsigned char)rs->data[i];
@@ -2807,7 +3316,7 @@ LumenVal lumen_str_capitalize(LumenVal v) {
 // Swap the case of every ASCII letter.
 LumenVal lumen_str_swapcase(LumenVal v) {
     LumenStr *s = as_str(v);
-    LumenVal r = lumen_str_new(s->data);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
     LumenStr *rs = unbox_ptr(r);
     for (size_t i = 0; i < rs->len; i++) {
         unsigned char b = (unsigned char)rs->data[i];
@@ -2823,8 +3332,13 @@ LumenVal lumen_str_count(LumenVal v, LumenVal subv) {
     LumenStr *sub = as_str(subv);
     if (sub->len == 0) return lumen_from_int(0);
     int64_t n = 0;
-    const char *p = s->data;
-    while ((p = strstr(p, sub->data)) != NULL) { n++; p += sub->len; }
+    size_t pos = 0;
+    for (;;) {
+        size_t p = sfind(s->data, s->len, pos, sub->data, sub->len);
+        if (p == (size_t)-1) break;
+        n++;
+        pos = p + sub->len;
+    }
     return lumen_from_int(n);
 }
 
@@ -2846,7 +3360,7 @@ LumenVal lumen_str_rfind(LumenVal v, LumenVal subv) {
 static LumenVal str_pad(LumenStr *s, int64_t width, char c, int side) {
     if (width < 0) width = 0;
     size_t w = (size_t)width;
-    if (w <= s->len) return lumen_str_new(s->data);
+    if (w <= s->len) return lumen_str_new_len(s->data, s->len);
     size_t pad = w - s->len;
     char *buf = xalloc(w + 1);
     size_t left = side == 2 ? pad / 2 : (side == 0 ? pad : 0);
@@ -2854,8 +3368,7 @@ static LumenVal str_pad(LumenStr *s, int64_t width, char c, int side) {
     memset(buf, c, left);
     memcpy(buf + left, s->data, s->len);
     memset(buf + left + s->len, c, right);
-    buf[w] = '\0';
-    LumenVal r = lumen_str_new(buf);
+    LumenVal r = lumen_str_new_len(buf, w);
     xfree(buf);
     return r;
 }
@@ -2892,7 +3405,7 @@ LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
         memcpy(buf + pos, e->data, e->len); pos += e->len;
     }
     buf[pos] = 0;
-    LumenVal r = lumen_str_new(buf);
+    LumenVal r = lumen_str_new_len(buf, pos);
     xfree(buf);
     return r;
 }
@@ -2955,10 +3468,9 @@ LumenVal lumen_map_new(void) {
     m->rc = 1;
     m->len = 0;
     m->cap = 4;
-    m->keys = xalloc(m->cap * sizeof(LumenVal));
-    m->vals = xalloc(m->cap * sizeof(LumenVal));
+    m->entries = xalloc(m->cap * sizeof(LumenMapEntry));
     m->idx_cap = 8;
-    m->idx = xalloc(m->idx_cap * sizeof(size_t));
+    m->buckets = xalloc(m->idx_cap * sizeof(LumenMapBucket));
     return box_ptr(m);
 }
 // Arena variant: all buffers bump-allocated, not GC-tracked, freed by frame reset.
@@ -2970,10 +3482,9 @@ LumenVal lumen_map_new_arena(void) {
     m->rc = ARENA_RC;
     m->len = 0;
     m->cap = 4;
-    m->keys = arena_alloc(m->cap * sizeof(LumenVal));
-    m->vals = arena_alloc(m->cap * sizeof(LumenVal));
+    m->entries = arena_alloc(m->cap * sizeof(LumenMapEntry));
     m->idx_cap = 8;
-    m->idx = arena_alloc(m->idx_cap * sizeof(size_t));
+    m->buckets = arena_alloc(m->idx_cap * sizeof(LumenMapBucket));
     return box_ptr(m);
 }
 
@@ -2982,11 +3493,19 @@ static LumenMap *as_map(LumenVal v) {
     lumen_die("expected a map");
 }
 
+/* O2: 32-bit hash fragment stored alongside the slot inside LumenMapBucket. */
+static inline uint32_t hash_frag(size_t h) {
+    uint64_t x = (uint64_t)h;
+    return (uint32_t)(x ^ (x >> 32));
+}
+
 static void idx_put(LumenMap *m, size_t slot) {
     size_t mask = m->idx_cap - 1;
-    size_t i = val_hash(m->keys[slot]) & mask;
-    while (m->idx[i]) i = (i + 1) & mask;
-    m->idx[i] = slot + 1;
+    size_t h = val_hash(m->entries[slot].key);
+    size_t i = h & mask;
+    while (m->buckets[i].slot) i = (i + 1) & mask;
+    m->buckets[i].slot = (uint32_t)(slot + 1);
+    m->buckets[i].frag = hash_frag(h);
 }
 
 static void idx_rebuild(LumenMap *m, size_t want) {
@@ -2996,67 +3515,137 @@ static void idx_rebuild(LumenMap *m, size_t want) {
         if (m->idx_cap > SIZE_MAX / 2) lumen_die("map index too large");
         m->idx_cap *= 2;
     }
+    size_t bbytes = lumen_size_mul(m->idx_cap, sizeof(LumenMapBucket), "map index too large");
     if (m->rc == ARENA_RC) {
-        m->idx = arena_alloc(lumen_size_mul(m->idx_cap, sizeof(size_t), "map index too large"));
+        m->buckets = arena_alloc(bbytes);
     } else {
-        m->idx = xrealloc(m->idx, lumen_size_mul(m->idx_cap, sizeof(size_t), "map index too large"));
+        m->buckets = xrealloc(m->buckets, bbytes);
     }
-    memset(m->idx, 0, lumen_size_mul(m->idx_cap, sizeof(size_t), "map index too large"));
+    memset(m->buckets, 0, bbytes);
     for (size_t s = 0; s < m->len; s++) idx_put(m, s);
 }
 
+/* O2: tiny maps skip the index entirely; a short linear scan over entries[] is
+ * cheaper than hashing and probing. The index is still maintained on insert
+ * so crossing the threshold needs no rebuild. */
+#define MAP_LINEAR_MAX 8
+
 static ptrdiff_t map_find(LumenMap *m, LumenVal key) {
     if (m->len == 0) return -1;
+    LumenMapEntry *entries = m->entries;
+    int int_key = is_int(key);
+    if (m->len <= MAP_LINEAR_MAX) {
+        for (size_t s = 0; s < m->len; s++) {
+            LumenVal k = entries[s].key;
+            if ((int_key && k == key) || (!(int_key && is_int(k)) && vals_eq(k, key)))
+                return (ptrdiff_t)s;
+        }
+        return -1;
+    }
+    LumenMapBucket *buckets = m->buckets;
     size_t mask = m->idx_cap - 1;
-    size_t i = val_hash(key) & mask;
-    while (m->idx[i]) {
-        size_t slot = m->idx[i] - 1;
-        if (vals_eq(m->keys[slot], key)) return (ptrdiff_t)slot;
+    size_t h = val_hash(key);
+    uint32_t frag = hash_frag(h);
+    size_t i = h & mask;
+    while (buckets[i].slot) {
+        if (buckets[i].frag == frag) {
+            size_t slot = (size_t)buckets[i].slot - 1;
+            LumenVal k = entries[slot].key;
+            if ((int_key && k == key) || (!(int_key && is_int(k)) && vals_eq(k, key)))
+                return (ptrdiff_t)slot;
+        }
         i = (i + 1) & mask;
     }
     return -1;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static void map_grow_entries(LumenMap *m) {
+    if (m->cap > SIZE_MAX / 2) lumen_die("map too large");
+    size_t ncap = m->cap * 2;
+    size_t bytes = lumen_size_mul(ncap, sizeof(LumenMapEntry), "map too large");
+    if (m->rc == ARENA_RC) {
+        LumenMapEntry *ne = arena_alloc(bytes);
+        memcpy(ne, m->entries, lumen_size_mul(m->len, sizeof(LumenMapEntry), "map too large"));
+        m->entries = ne;
+    } else {
+        m->entries = xrealloc(m->entries, bytes);
+    }
+    m->cap = ncap;
+}
+
 void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
     LumenMap *m = as_map(mv);
-    ptrdiff_t found = map_find(m, key);
-    if (found >= 0) { m->vals[found] = val; return; }
-    if (m->len == m->cap) {
-        if (m->cap > SIZE_MAX / 2) lumen_die("map too large");
-        size_t ncap = m->cap * 2;
-        if (m->rc == ARENA_RC) {
-            LumenVal *nk = arena_alloc(lumen_size_mul(ncap, sizeof(LumenVal), "map too large"));
-            LumenVal *nv = arena_alloc(lumen_size_mul(ncap, sizeof(LumenVal), "map too large"));
-            memcpy(nk, m->keys, lumen_size_mul(m->len, sizeof(LumenVal), "map too large"));
-            memcpy(nv, m->vals, lumen_size_mul(m->len, sizeof(LumenVal), "map too large"));
-            m->keys = nk; m->vals = nv;
-        } else {
-            m->keys = xrealloc(m->keys, lumen_size_mul(ncap, sizeof(LumenVal), "map too large"));
-            m->vals = xrealloc(m->vals, lumen_size_mul(ncap, sizeof(LumenVal), "map too large"));
+    LumenMapEntry *entries = m->entries;
+    int int_key = is_int(key);
+    if (m->len <= MAP_LINEAR_MAX) {
+        for (size_t s = 0; s < m->len; s++) {
+            LumenVal k = entries[s].key;
+            if ((int_key && k == key) || (!(int_key && is_int(k)) && vals_eq(k, key))) {
+                entries[s].val = val;
+                return;
+            }
         }
-        m->cap = ncap;
+        if (m->len >= (size_t)(UINT32_MAX - 1)) lumen_die("map too large");
+        if (m->len == m->cap) {
+            map_grow_entries(m);
+            entries = m->entries;
+        }
+        size_t slot = m->len;
+        entries[slot].key = key;
+        entries[slot].val = val;
+        m->len++;
+        if (m->idx_cap > SIZE_MAX / 7 || m->len > SIZE_MAX / 10) lumen_die("map too large");
+        if ((m->len) * 10 >= m->idx_cap * 7) {
+            idx_rebuild(m, m->len);
+        } else {
+            idx_put(m, slot);
+        }
+        return;
+    }
+
+    LumenMapBucket *buckets = m->buckets;
+    size_t mask = m->idx_cap - 1;
+    size_t h = val_hash(key);
+    uint32_t frag = hash_frag(h);
+    size_t i = h & mask;
+    while (buckets[i].slot) {
+        if (buckets[i].frag == frag) {
+            size_t slot = (size_t)buckets[i].slot - 1;
+            LumenVal k = entries[slot].key;
+            if ((int_key && k == key) || (!(int_key && is_int(k)) && vals_eq(k, key))) {
+                entries[slot].val = val;
+                return;
+            }
+        }
+        i = (i + 1) & mask;
+    }
+
+    if (m->len >= (size_t)(UINT32_MAX - 1)) lumen_die("map too large");
+    if (m->len == m->cap) {
+        map_grow_entries(m);
+        entries = m->entries;
     }
     size_t slot = m->len;
-    m->keys[slot] = key;
-    m->vals[slot] = val;
+    entries[slot].key = key;
+    entries[slot].val = val;
     m->len++;
 
-    /* idx load check: rebuild at >=70% load. Both sides are size_t; guard the
-       multiplies against SIZE_MAX overflow so a huge map can't silently skip
-       the rebuild and then probe forever (or get folded by an optimizer on UB). */
-    if (m->idx_cap > SIZE_MAX / 7) lumen_die("map too large");
-    if (m->len > SIZE_MAX / 10) lumen_die("map too large");
+    if (m->idx_cap > SIZE_MAX / 7 || m->len > SIZE_MAX / 10) lumen_die("map too large");
     if ((m->len) * 10 >= m->idx_cap * 7) {
         idx_rebuild(m, m->len);
     } else {
-        idx_put(m, slot);
+        buckets[i].slot = (uint32_t)(slot + 1);
+        buckets[i].frag = frag;
     }
 }
 
 LumenVal lumen_map_get(LumenVal mv, LumenVal key) {
     LumenMap *m = as_map(mv);
     ptrdiff_t found = map_find(m, key);
-    if (found >= 0) return m->vals[found];
+    if (found >= 0) return m->entries[found].val;
     return lumen_nil();
 }
 
@@ -3064,13 +3653,13 @@ LumenVal lumen_map_index_get(LumenVal mv, LumenVal key) {
     LumenMap *m = as_map(mv);
     ptrdiff_t found = map_find(m, key);
     if (found < 0) lumen_die("key not found");
-    return m->vals[found];
+    return m->entries[found].val;
 }
 
 LumenVal lumen_map_get_or(LumenVal mv, LumenVal key, LumenVal dflt) {
     LumenMap *m = as_map(mv);
     ptrdiff_t found = map_find(m, key);
-    return found >= 0 ? m->vals[found] : dflt;
+    return found >= 0 ? m->entries[found].val : dflt;
 }
 
 LumenVal lumen_map_has(LumenVal mv, LumenVal key) {
@@ -3081,13 +3670,13 @@ LumenVal lumen_map_has(LumenVal mv, LumenVal key) {
 LumenVal lumen_map_keys(LumenVal mv) {
     LumenMap *m = as_map(mv);
     LumenVal out = lumen_list_new((int64_t)m->len);
-    for (size_t i = 0; i < m->len; i++) lumen_list_push(out, m->keys[i]);
+    for (size_t i = 0; i < m->len; i++) lumen_list_push(out, m->entries[i].key);
     return out;
 }
 LumenVal lumen_map_values(LumenVal mv) {
     LumenMap *m = as_map(mv);
     LumenVal out = lumen_list_new((int64_t)m->len);
-    for (size_t i = 0; i < m->len; i++) lumen_list_push(out, m->vals[i]);
+    for (size_t i = 0; i < m->len; i++) lumen_list_push(out, m->entries[i].val);
     return out;
 }
 // items() -> list of [key, value] pairs, in insertion order. Pairs with
@@ -3097,8 +3686,8 @@ LumenVal lumen_map_items(LumenVal mv) {
     LumenVal out = lumen_list_new((int64_t)m->len);
     for (size_t i = 0; i < m->len; i++) {
         LumenVal pair = lumen_list_new(2);
-        lumen_list_push(pair, m->keys[i]);
-        lumen_list_push(pair, m->vals[i]);
+        lumen_list_push(pair, m->entries[i].key);
+        lumen_list_push(pair, m->entries[i].val);
         lumen_list_push(out, pair);
     }
     return out;
@@ -3109,10 +3698,9 @@ LumenVal lumen_map_remove(LumenVal mv, LumenVal key) {
     ptrdiff_t found = map_find(m, key);
     if (found < 0) return lumen_nil();
     size_t i = (size_t)found;
-    LumenVal v = m->vals[i];
+    LumenVal v = m->entries[i].val;
     for (size_t j = i; j + 1 < m->len; j++) {
-        m->keys[j] = m->keys[j + 1];
-        m->vals[j] = m->vals[j + 1];
+        m->entries[j] = m->entries[j + 1];
     }
     m->len--;
 
@@ -3128,8 +3716,8 @@ LumenVal lumen_index_get(LumenVal obj, LumenVal key) {
         LumenStr *s = (LumenStr *)unbox_ptr(obj);
         int64_t i = lumen_require_int(key, "string index must be int");
         if (i < 0 || (size_t)i >= s->len) { lumen_die("index out of range"); }
-        char buf[2] = { s->data[i], 0 };
-        return lumen_str_new(buf);
+        char c = s->data[i];
+        return lumen_str_new_len(&c, 1);
     }
     lumen_die("cannot index this value");
 }
@@ -3143,6 +3731,26 @@ void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
     lumen_die("cannot index-assign this value");
 }
 
+#ifndef LUMEN_MAX_RANGE
+#define LUMEN_MAX_RANGE 16777216LL
+#endif
+
+/* Value-position `range()` materializes a list, so reject absurd sizes before
+ * allocating anything (LB-26). `for i in 0..n` / `for i in range(n)` do not
+ * call this: they lower to counter loops. The unsigned subtract is defined even
+ * when `hi - lo` would overflow int64. */
+void lumen_range_check(int64_t lo, int64_t hi) {
+    if (hi <= lo) return;
+    uint64_t len = (uint64_t)hi - (uint64_t)lo;
+    if (len > (uint64_t)LUMEN_MAX_RANGE) {
+        char msg[160];
+        snprintf(msg, sizeof msg,
+                 "range too large (%" PRIu64 " elements; limit %lld); use `for i in 0..n` for lazy iteration",
+                 len, (long long)LUMEN_MAX_RANGE);
+        lumen_die(msg);
+    }
+}
+
 LumenVal lumen_iter_prep(LumenVal obj) {
     if (obj_kind(obj) == OBJ_MAP) return lumen_map_keys(obj);
     if (obj_kind(obj) == OBJ_STR) {
@@ -3152,7 +3760,7 @@ LumenVal lumen_iter_prep(LumenVal obj) {
         buf[1] = '\0';
         for (size_t i = 0; i < s->len; i++) {
             buf[0] = s->data[i];
-            lumen_list_push(out, lumen_str_new(buf));
+            lumen_list_push(out, lumen_str_new_len(buf, 1));
         }
         return out;
     }
@@ -3200,8 +3808,7 @@ LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     int64_t n = z - a;
     char *buf = xalloc(lumen_size_add((size_t)n, 1, "slice too large"));
     for (int64_t i = 0; i < n; i++) buf[i] = s->data[a + i];
-    buf[n] = '\0';
-    LumenVal out = lumen_str_new(buf);
+    LumenVal out = lumen_str_new_len(buf, (size_t)n);
     xfree(buf);
     return out;
 }
@@ -3375,6 +3982,229 @@ LumenVal lumen_call4(LumenVal f, LumenVal a, LumenVal b, LumenVal c, LumenVal d)
     return call_closure(f, v, 4);
 }
 
+// list.map(f) / list.filter(f) as real runtime methods (P3-03). The receiver is
+// snapshotted into a GC-visible list so a callback that mutates the original
+// list cannot change the sequence and cannot free elements mid-iteration.
+LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
+    if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
+        lumen_die("map() on non-list");
+    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenVal snap = lumen_list_new((int64_t)l->len);
+    for (size_t i = 0; i < l->len; i++) lumen_list_push(snap, l->items[i]);
+    LumenList *s = (LumenList *)unbox_ptr(snap);
+    LumenVal out = lumen_list_new((int64_t)s->len);
+    for (size_t i = 0; i < s->len; i++) {
+        LumenVal r = lumen_call1(f, s->items[i]);
+        lumen_list_push(out, r);
+    }
+    return out;
+}
+
+LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
+    if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
+        lumen_die("filter() on non-list");
+    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenVal snap = lumen_list_new((int64_t)l->len);
+    for (size_t i = 0; i < l->len; i++) lumen_list_push(snap, l->items[i]);
+    LumenList *s = (LumenList *)unbox_ptr(snap);
+    LumenVal out = lumen_list_new(0);
+    for (size_t i = 0; i < s->len; i++) {
+        LumenVal keep = lumen_call1(f, s->items[i]);
+        if (lumen_truthy(keep)) lumen_list_push(out, s->items[i]);
+    }
+    return out;
+}
+
+/* ── runtime method dispatch for unproven receivers (P3-02 Stage B) ──────────
+ * The compiler emits one LumenDynTable per call site where the receiver's kind
+ * cannot be proven: the candidate struct names, their source arities, and the
+ * generated method entry points. A struct receiver dispatches by its runtime
+ * type name; any other value uses the builtin fallback. This is exactly the
+ * interpreter's rule and keeps the static fast path untouched.
+ */
+typedef LumenVal (*LumenDynFn)(void);
+
+typedef struct {
+    int n;
+    const char *method;
+    const char *const *names;
+    const int *arities;
+    /* Args to pass per candidate: exact arity, padded arity, or -1 when the
+       call supplies too many args and selecting this candidate must fail. */
+    const int *user_argcs;
+    LumenDynFn *fns;
+} LumenDynTable;
+
+static int dyn_find(LumenVal recv, const LumenDynTable *t, int argc) {
+    if (!lumen_is_ptr(recv)) return -1;
+    LumenObj *o = unbox_ptr(recv);
+    if (o->kind != OBJ_STRUCT) return -1;
+    LumenStruct *s = (LumenStruct *)o;
+    for (int i = 0; i < t->n; i++) {
+        if (strcmp(s->name, t->names[i]) == 0) {
+            if (t->arities[i] != argc) {
+                char b[256];
+                snprintf(b, sizeof b, "method '%s' expects %d argument(s), got %d",
+                         t->method, t->arities[i] + 1, argc + 1);
+                lumen_die(b);
+            }
+            return i;
+        }
+    }
+    char b[256];
+    snprintf(b, sizeof b, "struct '%s' has no method '%s'", s->name, t->method);
+    lumen_die(b);
+    return -1;
+}
+
+/* Value-returning wrappers for builtins whose runtime entry point is void or
+   returns a raw int. Everything else is already LumenVal(recv, args...). */
+LumenVal lumen_builtin_len(LumenVal v) { return lumen_from_int(lumen_len(v)); }
+LumenVal lumen_builtin_push0(LumenVal v) { (void)v; return lumen_nil(); }
+LumenVal lumen_builtin_push1(LumenVal v, LumenVal a) { lumen_list_push(v, a); return lumen_nil(); }
+LumenVal lumen_builtin_push2(LumenVal v, LumenVal a, LumenVal b) {
+    lumen_list_push(v, a); lumen_list_push(v, b); return lumen_nil();
+}
+LumenVal lumen_builtin_push3(LumenVal v, LumenVal a, LumenVal b, LumenVal c) {
+    lumen_list_push(v, a); lumen_list_push(v, b); lumen_list_push(v, c); return lumen_nil();
+}
+LumenVal lumen_builtin_push4(LumenVal v, LumenVal a, LumenVal b, LumenVal c, LumenVal d) {
+    lumen_list_push(v, a); lumen_list_push(v, b); lumen_list_push(v, c);
+    lumen_list_push(v, d); return lumen_nil();
+}
+LumenVal lumen_builtin_push5(LumenVal v, LumenVal a, LumenVal b, LumenVal c, LumenVal d,
+                             LumenVal e) {
+    lumen_list_push(v, a); lumen_list_push(v, b); lumen_list_push(v, c);
+    lumen_list_push(v, d); lumen_list_push(v, e); return lumen_nil();
+}
+LumenVal lumen_builtin_push6(LumenVal v, LumenVal a, LumenVal b, LumenVal c, LumenVal d,
+                             LumenVal e, LumenVal f) {
+    lumen_list_push(v, a); lumen_list_push(v, b); lumen_list_push(v, c);
+    lumen_list_push(v, d); lumen_list_push(v, e); lumen_list_push(v, f);
+    return lumen_nil();
+}
+LumenVal lumen_builtin_push7(LumenVal v, LumenVal a, LumenVal b, LumenVal c, LumenVal d,
+                             LumenVal e, LumenVal f, LumenVal g) {
+    lumen_list_push(v, a); lumen_list_push(v, b); lumen_list_push(v, c);
+    lumen_list_push(v, d); lumen_list_push(v, e); lumen_list_push(v, f);
+    lumen_list_push(v, g); return lumen_nil();
+}
+LumenVal lumen_builtin_push8(LumenVal v, LumenVal a, LumenVal b, LumenVal c, LumenVal d,
+                             LumenVal e, LumenVal f, LumenVal g, LumenVal h) {
+    lumen_list_push(v, a); lumen_list_push(v, b); lumen_list_push(v, c);
+    lumen_list_push(v, d); lumen_list_push(v, e); lumen_list_push(v, f);
+    lumen_list_push(v, g); lumen_list_push(v, h); return lumen_nil();
+}
+LumenVal lumen_builtin_reverse(LumenVal v) { lumen_list_reverse(v); return lumen_nil(); }
+LumenVal lumen_builtin_sort(LumenVal v) { lumen_list_sort(v); return lumen_nil(); }
+LumenVal lumen_builtin_insert(LumenVal v, LumenVal idx, LumenVal x) {
+    lumen_list_insert(v, lumen_to_int(idx), x); return lumen_nil();
+}
+
+LumenVal lumen_dyn0(LumenVal recv, const LumenDynTable *t, LumenVal (*fallback)(LumenVal)) {
+    int i = dyn_find(recv, t, 0);
+    if (i >= 0) return ((LumenVal (*)(LumenVal))t->fns[i])(recv);
+    if (fallback) return fallback(recv);
+    lumen_die("no method on value");
+    return lumen_nil();
+}
+
+LumenVal lumen_dyn1(LumenVal recv, const LumenDynTable *t,
+                    LumenVal (*fallback)(LumenVal, LumenVal), LumenVal a0) {
+    int i = dyn_find(recv, t, 1);
+    if (i >= 0) return ((LumenVal (*)(LumenVal, LumenVal))t->fns[i])(recv, a0);
+    if (fallback) return fallback(recv, a0);
+    lumen_die("no method on value");
+    return lumen_nil();
+}
+
+LumenVal lumen_dyn2(LumenVal recv, const LumenDynTable *t,
+                    LumenVal (*fallback)(LumenVal, LumenVal, LumenVal),
+                    LumenVal a0, LumenVal a1) {
+    int i = dyn_find(recv, t, 2);
+    if (i >= 0) return ((LumenVal (*)(LumenVal, LumenVal, LumenVal))t->fns[i])(recv, a0, a1);
+    if (fallback) return fallback(recv, a0, a1);
+    lumen_die("no method on value");
+    return lumen_nil();
+}
+
+LumenVal lumen_dyn3(LumenVal recv, const LumenDynTable *t,
+                    LumenVal (*fallback)(LumenVal, LumenVal, LumenVal, LumenVal),
+                    LumenVal a0, LumenVal a1, LumenVal a2) {
+    int i = dyn_find(recv, t, 3);
+    if (i >= 0) return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal))t->fns[i])(recv, a0, a1, a2);
+    if (fallback) return fallback(recv, a0, a1, a2);
+    lumen_die("no method on value");
+    return lumen_nil();
+}
+
+/* Name-only lookup: the vector helper checks the per-candidate argument count
+   itself because default padding makes it differ from the call's arg count. */
+static int dyn_find_name(LumenVal recv, const LumenDynTable *t) {
+    if (!lumen_is_ptr(recv)) return -1;
+    LumenObj *o = unbox_ptr(recv);
+    if (o->kind != OBJ_STRUCT) return -1;
+    LumenStruct *s = (LumenStruct *)o;
+    for (int i = 0; i < t->n; i++) {
+        if (strcmp(s->name, t->names[i]) == 0) return i;
+    }
+    char b[256];
+    snprintf(b, sizeof b, "struct '%s' has no method '%s'", s->name, t->method);
+    lumen_die(b);
+    return -1;
+}
+
+/* Call an unknown-arity function with argc LumenVal arguments. The limit
+   matches the compiler's DYN_MAX_ARGS. */
+static LumenVal dyn_call(void *fn, LumenVal recv, int argc, const LumenVal *argv) {
+    switch (argc) {
+        case 0: return ((LumenVal (*)(LumenVal))fn)(recv);
+        case 1: return ((LumenVal (*)(LumenVal, LumenVal))fn)(recv, argv[0]);
+        case 2: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal))fn)(recv, argv[0], argv[1]);
+        case 3: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal))fn)(
+            recv, argv[0], argv[1], argv[2]);
+        case 4: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal))fn)(
+            recv, argv[0], argv[1], argv[2], argv[3]);
+        case 5: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal,
+                                     LumenVal))fn)(
+            recv, argv[0], argv[1], argv[2], argv[3], argv[4]);
+        case 6: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal,
+                                     LumenVal, LumenVal))fn)(
+            recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
+        case 7: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal,
+                                     LumenVal, LumenVal, LumenVal))fn)(
+            recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6]);
+        case 8: return ((LumenVal (*)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal,
+                                     LumenVal, LumenVal, LumenVal, LumenVal))fn)(
+            recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);
+        default:
+            lumen_die("dynamic method: unsupported argument count");
+    }
+    return lumen_nil();
+}
+
+/* Vector form: handles arities above 3 and methods whose defaults the compiler
+   padded at the call site. `user_args[i]` holds `arities[i]` values for
+   candidate i; `bi_args` holds the call's original args for the builtin. */
+LumenVal lumen_dynv(LumenVal recv, const LumenDynTable *t, void *fallback,
+                    int bi_argc, const LumenVal *bi_args,
+                    const LumenVal *const *user_args) {
+    int i = dyn_find_name(recv, t);
+    if (i >= 0) {
+        int argc = t->user_argcs[i];
+        if (argc < 0) {
+            char b[256];
+            snprintf(b, sizeof b, "method '%s' expects %d argument(s), got %d",
+                     t->method, t->arities[i] + 1, bi_argc + 1);
+            lumen_die(b);
+        }
+        return dyn_call((void *)t->fns[i], recv, argc, user_args[i]);
+    }
+    if (fallback) return dyn_call(fallback, recv, bi_argc, bi_args);
+    lumen_die("no method on value");
+    return lumen_nil();
+}
+
 static int64_t cb_dispatch(int idx, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
     if (idx < 0 || idx >= LUMEN_CB_POOL || !lumen_cb_used[idx]) return 0;
     LumenVal f = lumen_cb_fns[idx];
@@ -3428,7 +4258,7 @@ LumenVal lumen_ord(LumenVal v) {
 
 LumenVal lumen_chr(LumenVal v) {
     char buf[2] = { (char)(unsigned char)lumen_to_int(v), 0 };
-    return lumen_str_new(buf);
+    return lumen_str_new_len(buf, 1);
 }
 LumenVal lumen_is_digit(LumenVal v) {
     LumenStr *s = as_str(v);
@@ -3471,3 +4301,164 @@ LumenVal lumen_input(LumenVal prompt) {
     xfree(buf);
     return r;
 }
+
+// --- mem module: raw memory allocation, typed reads/writes, volatile MMIO, fence ---
+static inline uintptr_t lumen_mem_addr(LumenVal v, const char *who) {
+    if (!is_int(v)) lumen_die(who);
+    return (uintptr_t)(v & PAYLOAD_MASK);
+}
+static inline void *lumen_mem_ptr(LumenVal v, const char *who) {
+    uintptr_t a = lumen_mem_addr(v, who);
+    if (a == 0) lumen_die("mem: null pointer dereference");
+    return (void *)a;
+}
+
+LumenVal lumen_mem_alloc(LumenVal szv) {
+    int64_t sz = lumen_require_int(szv, "mem.alloc: size must be int");
+    if (sz <= 0) return lumen_from_int(0);
+    void *p = malloc((size_t)sz);
+    if (!p) lumen_die("mem.alloc: out of memory");
+    return lumen_from_int((int64_t)(uintptr_t)p);
+}
+LumenVal lumen_mem_realloc(LumenVal pv, LumenVal szv) {
+    void *p = (void *)lumen_mem_addr(pv, "mem.realloc: ptr must be int");
+    int64_t sz = lumen_require_int(szv, "mem.realloc: size must be int");
+    if (sz <= 0) {
+        free(p);
+        return lumen_from_int(0);
+    }
+    void *q = realloc(p, (size_t)sz);
+    if (!q) lumen_die("mem.realloc: out of memory");
+    return lumen_from_int((int64_t)(uintptr_t)q);
+}
+LumenVal lumen_mem_free(LumenVal pv) {
+    void *p = (void *)lumen_mem_addr(pv, "mem.free: ptr must be int");
+    free(p);
+    return lumen_nil();
+}
+LumenVal lumen_mem_copy(LumenVal dstv, LumenVal srcv, LumenVal nv) {
+    int64_t n = lumen_require_int(nv, "mem.copy: size must be int");
+    uintptr_t dst = lumen_mem_addr(dstv, "mem.copy: dst must be int");
+    uintptr_t src = lumen_mem_addr(srcv, "mem.copy: src must be int");
+    if (n > 0) memmove((void *)dst, (const void *)src, (size_t)n);
+    return lumen_nil();
+}
+LumenVal lumen_mem_set(LumenVal dstv, LumenVal bv, LumenVal nv) {
+    int64_t b = lumen_require_int(bv, "mem.set: byte must be int");
+    int64_t n = lumen_require_int(nv, "mem.set: size must be int");
+    uintptr_t dst = lumen_mem_addr(dstv, "mem.set: dst must be int");
+    if (n > 0) memset((void *)dst, (int)(unsigned char)b, (size_t)n);
+    return lumen_nil();
+}
+LumenVal lumen_mem_cmp(LumenVal av, LumenVal bv, LumenVal nv) {
+    int64_t n = lumen_require_int(nv, "mem.cmp: size must be int");
+    uintptr_t a = lumen_mem_addr(av, "mem.cmp: ptr a must be int");
+    uintptr_t b = lumen_mem_addr(bv, "mem.cmp: ptr b must be int");
+    if (n <= 0) return lumen_from_int(0);
+    int r = memcmp((const void *)a, (const void *)b, (size_t)n);
+    return lumen_from_int(r < 0 ? -1 : (r > 0 ? 1 : 0));
+}
+LumenVal lumen_mem_null(void) {
+    return lumen_from_int(0);
+}
+LumenVal lumen_mem_fence(void) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return lumen_nil();
+}
+
+#define LUMEN_MEM_READ_INT(suffix, ctype) \
+LumenVal lumen_mem_read_##suffix(LumenVal a) { \
+    ctype v; memcpy(&v, lumen_mem_ptr(a, "mem.read_" #suffix), sizeof(v)); \
+    return lumen_from_int((int64_t)v); \
+}
+#define LUMEN_MEM_WRITE_INT(suffix, ctype) \
+LumenVal lumen_mem_write_##suffix(LumenVal a, LumenVal v) { \
+    ctype x = (ctype)lumen_require_int(v, "mem.write_" #suffix ": value must be int"); \
+    memcpy(lumen_mem_ptr(a, "mem.write_" #suffix), &x, sizeof(x)); \
+    return lumen_nil(); \
+}
+#define LUMEN_MEM_VREAD_INT(suffix, ctype) \
+LumenVal lumen_mem_vread_##suffix(LumenVal a) { \
+    ctype v = *(volatile ctype *)lumen_mem_ptr(a, "mem.vread_" #suffix); \
+    return lumen_from_int((int64_t)v); \
+}
+#define LUMEN_MEM_VWRITE_INT(suffix, ctype) \
+LumenVal lumen_mem_vwrite_##suffix(LumenVal a, LumenVal v) { \
+    ctype x = (ctype)lumen_require_int(v, "mem.vwrite_" #suffix ": value must be int"); \
+    *(volatile ctype *)lumen_mem_ptr(a, "mem.vwrite_" #suffix) = x; \
+    return lumen_nil(); \
+}
+
+LUMEN_MEM_READ_INT(i8, int8_t)
+LUMEN_MEM_READ_INT(u8, uint8_t)
+LUMEN_MEM_READ_INT(i16, int16_t)
+LUMEN_MEM_READ_INT(u16, uint16_t)
+LUMEN_MEM_READ_INT(i32, int32_t)
+LUMEN_MEM_READ_INT(u32, uint32_t)
+LUMEN_MEM_READ_INT(i64, int64_t)
+LumenVal lumen_mem_read_u64(LumenVal a) {
+    uint64_t v; memcpy(&v, lumen_mem_ptr(a, "mem.read_u64"), sizeof(v));
+    return lumen_from_int((int64_t)v);
+}
+
+LUMEN_MEM_WRITE_INT(i8, int8_t)
+LUMEN_MEM_WRITE_INT(u8, uint8_t)
+LUMEN_MEM_WRITE_INT(i16, int16_t)
+LUMEN_MEM_WRITE_INT(u16, uint16_t)
+LUMEN_MEM_WRITE_INT(i32, int32_t)
+LUMEN_MEM_WRITE_INT(u32, uint32_t)
+LUMEN_MEM_WRITE_INT(i64, int64_t)
+LumenVal lumen_mem_write_u64(LumenVal a, LumenVal v) {
+    uint64_t x = (uint64_t)lumen_require_int(v, "mem.write_u64: value must be int");
+    memcpy(lumen_mem_ptr(a, "mem.write_u64"), &x, sizeof(x));
+    return lumen_nil();
+}
+
+LumenVal lumen_mem_read_f32(LumenVal a) {
+    float f; memcpy(&f, lumen_mem_ptr(a, "mem.read_f32"), sizeof(f));
+    return lumen_from_double((double)f);
+}
+LumenVal lumen_mem_read_f64(LumenVal a) {
+    double d; memcpy(&d, lumen_mem_ptr(a, "mem.read_f64"), sizeof(d));
+    return lumen_from_double(d);
+}
+LumenVal lumen_mem_read_ptr(LumenVal a) {
+    uintptr_t p = 0; memcpy(&p, lumen_mem_ptr(a, "mem.read_ptr"), sizeof(p));
+    return lumen_from_int((int64_t)(p & PAYLOAD_MASK));
+}
+LumenVal lumen_mem_write_f32(LumenVal a, LumenVal v) {
+    float f = (float)lumen_export_f64(v);
+    memcpy(lumen_mem_ptr(a, "mem.write_f32"), &f, sizeof(f));
+    return lumen_nil();
+}
+LumenVal lumen_mem_write_f64(LumenVal a, LumenVal v) {
+    double d = lumen_export_f64(v);
+    memcpy(lumen_mem_ptr(a, "mem.write_f64"), &d, sizeof(d));
+    return lumen_nil();
+}
+LumenVal lumen_mem_write_ptr(LumenVal a, LumenVal v) {
+    uintptr_t p = lumen_mem_addr(v, "mem.write_ptr: value must be int");
+    memcpy(lumen_mem_ptr(a, "mem.write_ptr"), &p, sizeof(p));
+    return lumen_nil();
+}
+
+LUMEN_MEM_VREAD_INT(u8, uint8_t)
+LUMEN_MEM_VREAD_INT(u16, uint16_t)
+LUMEN_MEM_VREAD_INT(u32, uint32_t)
+LumenVal lumen_mem_vread_u64(LumenVal a) {
+    uint64_t v = *(volatile uint64_t *)lumen_mem_ptr(a, "mem.vread_u64");
+    return lumen_from_int((int64_t)v);
+}
+LUMEN_MEM_VREAD_INT(i32, int32_t)
+LUMEN_MEM_VREAD_INT(i64, int64_t)
+
+LUMEN_MEM_VWRITE_INT(u8, uint8_t)
+LUMEN_MEM_VWRITE_INT(u16, uint16_t)
+LUMEN_MEM_VWRITE_INT(u32, uint32_t)
+LumenVal lumen_mem_vwrite_u64(LumenVal a, LumenVal v) {
+    uint64_t x = (uint64_t)lumen_require_int(v, "mem.vwrite_u64: value must be int");
+    *(volatile uint64_t *)lumen_mem_ptr(a, "mem.vwrite_u64") = x;
+    return lumen_nil();
+}
+LUMEN_MEM_VWRITE_INT(i32, int32_t)
+LUMEN_MEM_VWRITE_INT(i64, int64_t)

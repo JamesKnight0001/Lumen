@@ -22,6 +22,18 @@ lumen build hello.lm --native        # tune for THIS machine's CPU (see below)
 ./myapp.exe
 ```
 
+To build a Windows DLL with typed C exports instead, see
+[Building and calling a Windows DLL](dlls.md):
+
+```
+lumen build mathlib.lm --kind cdylib -o mathlib.dll
+```
+
+`--kind staticlib` and `--kind obj` produce embeddable library artifacts;
+`--kind freestanding` builds the no-runtime i686 bare-metal subset. Add
+`--repro` to write a machine-readable build report; see
+[Toolchains, pins, and reproducible outputs](toolchain.md).
+
 `lumen build` emits real x86-64 machine code, hands it to GCC to assemble and
 link, and gives you a standalone native executable: no runtime, no bytecode, just
 an `.exe`. This is what you ship and what the [benchmarks](performance.md)
@@ -61,7 +73,8 @@ The first hit wins, and Lumen puts that toolchain's `bin` on the child process's
 PowerShell (`could not run gcc`) works once GCC is installed anywhere standard:
 no shell config needed.
 
-To see exactly what Lumen finds, run `lumen doctor`:
+To see exactly what Lumen finds, run `lumen doctor` (add `--json` for CI and
+lockfile checks):
 
 ```
 lumen doctor
@@ -98,17 +111,18 @@ hit one.
 
 ```
 lumen run    file.lm               run via the interpreter
-lumen build  file.lm [-o out.exe]  compile to a native .exe
+lumen build  file.lm [-o out.exe] [--kind exe|cdylib|staticlib|obj|freestanding]
+                                                    compile an .exe, DLL, .a, .o, or bare-metal ELF
 lumen -c     "<source>"            run a snippet inline (also: -e), like python -c
 lumen repl                         start an interactive session
 lumen new    <name>                scaffold a new project directory
 lumen init                         scaffold a project in the current directory
-lumen check  file.lm               parse + compile-check only, produce nothing
+lumen check  file.lm               parse + compile-check every backend, produce nothing
 lumen emit   file.lm               print the generated x86-64 assembly
 lumen install [pkg|url ...]        install packages into lumen_modules/ (none = from lumen.pkg)
 lumen venv   <dir>                 create an isolated package environment
 lumen update                       download + install a newer compiler (LUMEN_UPDATE_URL=owner/repo)
-lumen doctor                       check the native-build toolchain (gcc, windres)
+lumen doctor [--json]              check the native-build toolchain (gcc, clang, lld, windres)
 lumen tokens file.lm               dump the token stream (for debugging)
 lumen ast    file.lm               dump the parsed syntax tree (for debugging)
 lumen decls  file.lm               dump declaration name spans as TSV (tooling)
@@ -135,6 +149,21 @@ how the compiler read your code.
 This is a read-only front-end query: it shares the lexer and parser with `run`
 and `build`, but collects spans into a side-table the normal compile path never
 allocates, so it adds **zero** cost.
+
+### `lumen update` (self-update, RK)
+
+`lumen update` downloads the compiler from `LUMEN_UPDATE_URL` (a GitHub
+release repo or a direct `.exe` URL) and swaps it in, keeping the previous
+binary as `lumen.old.exe`. Integrity rules:
+
+- `LUMEN_UPDATE_SHA256=<64 hex>` pins the exact expected digest; the download
+  is verified **before it is ever executed** and a mismatch aborts the update.
+- Without a pin, the downloaded binary is parsed (PE header check) but not
+  executed; the behavioral smoke test is opt-in via `LUMEN_UPDATE_SMOKE=1`.
+- HTTPS alone is availability, not integrity - set the pin when possible.
+
+Package installs support the same pinning via `lumen.pkg`
+([imports → packages](../syntax/imports.md#packages-and-environments)).
 
 ## The REPL
 

@@ -36,7 +36,7 @@ print(["a","b"].join("-")) # "a-b"  (string elements only)
 
 ## Transforming with functions
 
-`map` and `filter` each take a [function value](functions.md) and return a fresh list. The original is never touched, exactly what you want when chaining transforms:
+`map` and `filter` each take a [function value](functions.md) and return a fresh list. They are ordinary methods on list *values*, not a syntax-only shortcut: they work on a parameter, a field, a return value, or a chained result just as well as on a literal. The original is never touched, and the receiver is snapshotted before the first callback, exactly like `for`, so a callback that mutates the list cannot change the sequence:
 
 ```lumen
 fn double(x): return x * 2

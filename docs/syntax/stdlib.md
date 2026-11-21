@@ -29,7 +29,11 @@ binary.
 | `is_alpha(c)` | first char is a letter? | `is_alpha("x")` -> `true` |
 | `is_space(c)` | first char is whitespace? | `is_space(" ")` -> `true` |
 | `input(prompt?)` | read a line (newline stripped); `nil` at EOF | `input("name? ")` -> `"Ada"` |
-| `drop(x)` | release a heap value now (optional; no-op in interpreter) | `drop(big_list)` | - |
+| `round(x)` | round to the nearest integer | `round(3.6)` -> `4` |
+| `sizeof(T)` | compile-time byte size of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `sizeof(i64)` -> `8` |
+| `alignof(T)` | compile-time byte alignment of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `alignof(f32)` -> `4` |
+| `offsetof(S, f)` | compile-time byte offset of field `f` in `repr(C)` struct `S` | `offsetof(Vec2, y)` -> `8` |
+| `drop(x)` | accepted for source compatibility; a no-op hint in both engines (GC reclaims unreachable values) | `drop(big_list)` | - |
 
 ## String methods
 
@@ -314,6 +318,12 @@ fn main():
 
 Worked demos: `examples/com/` (COM), `examples/callback/` (callbacks),
 `examples/DirectX/` (a real GPU window).
+
+## The `mem`, `io`, and `cpu` modules (systems & freestanding)
+
+For raw heap allocation (`mem.alloc`, `mem.realloc`, `mem.free`, `mem.copy`, `mem.set`, `mem.cmp`, `mem.fence`), typed unaligned reads/writes (`mem.read_i8..read_ptr`, `mem.write_i8..write_ptr`), volatile MMIO (`mem.vread_u8..vread_i64`, `mem.vwrite_u8..vwrite_i64`), and freestanding hardware intrinsics (`io.in8..out32`, `cpu.hlt/cli/sti/pause`), see:
+- [Systems programming, raw memory, and pointers](systems-and-memory.md)
+- [Bare-metal kernels and Windows `.sys` kernel drivers](../lumen/drivers-and-kernels.md)
 
 ---
 

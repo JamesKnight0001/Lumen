@@ -32,6 +32,12 @@ import math                   # built-in modules use the same syntax
   `import .util` (same dir), `import ..common` (parent dir),
   `import ...root.x` (two dirs up). `from .pkg import f` works too. This lets a
   module reach a sibling or parent without anchoring to the entry file.
+- `from . import helper` (empty module after the dot) loads each listed name as
+  a sibling module: `helper` resolves to `./helper.lm`.
+- `from pkg import sub` is package-shaped when `pkg.lm` does **not** exist: it
+  loads `pkg/sub.lm` and binds it as `sub`. If `pkg.lm` exists, Lumen keeps the
+  older behavior and loads `pkg.lm` (the listed names are not used to filter
+  its exports).
 - The same syntax brings in the built-in modules the runtime provides: `math`,
   `os`, `rand`, `json`, `time`, `net`, `cffi`. See
   [the standard library](stdlib.md).
@@ -100,6 +106,26 @@ version = 0.1.0
 [deps]
 rng = https://example.com/rng/rng.lm
 ```
+
+#### Integrity pins
+
+HTTPS proves the transport, not the bytes. A dep value can pin the SHA-256
+digest of the downloaded file with a trailing token; `lumen install` verifies
+it before the package is written anywhere and rejects a mismatch:
+
+```
+[deps]
+rng = https://example.com/rng/rng.lm sha256=ba7816bf...20015ad
+```
+
+Transitive `#!dep` lines accept the same optional token:
+
+```
+#!dep rng https://example.com/rng/rng.lm sha256=ba7816bf...20015ad
+```
+
+Unpinned installs still work (the pin is optional), but HTTPS alone should be
+treated as availability, not integrity.
 
 A package can declare transitive dependencies with a `#!dep <name>
 <source>` comment near its top; `lumen install` follows them, de-duplicating

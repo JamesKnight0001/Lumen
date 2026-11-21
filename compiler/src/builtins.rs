@@ -65,6 +65,52 @@ fn int_of(v: &Value) -> i64 {
     }
 }
 
+extern "C" {
+    fn malloc(size: usize) -> *mut u8;
+    fn realloc(p: *mut u8, size: usize) -> *mut u8;
+    fn free(p: *mut u8);
+    fn memcmp(a: *const u8, b: *const u8, n: usize) -> std::ffi::c_int;
+}
+
+fn mem_int(v: &Value, who: &str) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err(format!("mem.{who}: expected int")),
+    }
+}
+
+fn mem_float(v: &Value, who: &str) -> Result<f64, String> {
+    match v {
+        Value::Float(x) => Ok(*x),
+        Value::Int(n) => Ok(*n as f64),
+        _ => Err(format!("mem.{who}: expected number")),
+    }
+}
+
+fn mem_addr(v: &Value, who: &str) -> Result<usize, String> {
+    let n = mem_int(v, who)?;
+    Ok(((n as u64) & 0x0000_FFFF_FFFF_FFFF) as usize)
+}
+
+fn mem_ptr(v: &Value, who: &str) -> Result<*mut u8, String> {
+    let a = mem_addr(v, who)?;
+    if a == 0 {
+        return Err(format!("mem.{who}: null pointer dereference"));
+    }
+    Ok(a as *mut u8)
+}
+
+unsafe fn mem_read<T: Copy>(v: &Value, who: &str) -> Result<T, String> {
+    let p = mem_ptr(v, who)? as *const T;
+    Ok(std::ptr::read_unaligned(p))
+}
+
+unsafe fn mem_write<T: Copy>(a: &Value, val: T, who: &str) -> Result<Value, String> {
+    let p = mem_ptr(a, who)? as *mut T;
+    std::ptr::write_unaligned(p, val);
+    Ok(Value::Nil)
+}
+
 fn float_of(v: &Value) -> f64 {
     match v {
         Value::Float(x) => *x,
@@ -1603,6 +1649,410 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_net_errno",
         eval: |a| crate::net::errno(a),
     },
+    // mem: low-level raw memory allocation, typed reads/writes, volatile MMIO, fence.
+    ModuleFn {
+        module: "mem",
+        name: "alloc",
+        arity: 1,
+        symbol: "lumen_mem_alloc",
+        eval: |a| {
+            let sz = mem_int(arg(a, 0)?, "alloc")?;
+            if sz <= 0 {
+                return Ok(Value::Int(0));
+            }
+            let p = unsafe { malloc(sz as usize) };
+            if p.is_null() {
+                return Err("mem.alloc: out of memory".into());
+            }
+            Ok(Value::Int(crate::ast::wrap48((p as usize) as i64)))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "realloc",
+        arity: 2,
+        symbol: "lumen_mem_realloc",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "realloc")? as *mut u8;
+            let sz = mem_int(arg(a, 1)?, "realloc")?;
+            if sz <= 0 {
+                unsafe { free(p) };
+                return Ok(Value::Int(0));
+            }
+            let q = unsafe { realloc(p, sz as usize) };
+            if q.is_null() {
+                return Err("mem.realloc: out of memory".into());
+            }
+            Ok(Value::Int(crate::ast::wrap48((q as usize) as i64)))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_mem_free",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "free")? as *mut u8;
+            unsafe { free(p) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "copy",
+        arity: 3,
+        symbol: "lumen_mem_copy",
+        eval: |a| {
+            let dst = mem_addr(arg(a, 0)?, "copy")? as *mut u8;
+            let src = mem_addr(arg(a, 1)?, "copy")? as *const u8;
+            let n = mem_int(arg(a, 2)?, "copy")?;
+            if n > 0 {
+                unsafe { std::ptr::copy(src, dst, n as usize) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "set",
+        arity: 3,
+        symbol: "lumen_mem_set",
+        eval: |a| {
+            let dst = mem_addr(arg(a, 0)?, "set")? as *mut u8;
+            let b = mem_int(arg(a, 1)?, "set")? as u8;
+            let n = mem_int(arg(a, 2)?, "set")?;
+            if n > 0 {
+                unsafe { std::ptr::write_bytes(dst, b, n as usize) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "cmp",
+        arity: 3,
+        symbol: "lumen_mem_cmp",
+        eval: |a| {
+            let p1 = mem_addr(arg(a, 0)?, "cmp")? as *const u8;
+            let p2 = mem_addr(arg(a, 1)?, "cmp")? as *const u8;
+            let n = mem_int(arg(a, 2)?, "cmp")?;
+            if n <= 0 {
+                return Ok(Value::Int(0));
+            }
+            let r = unsafe { memcmp(p1, p2, n as usize) };
+            Ok(Value::Int(if r < 0 { -1 } else if r > 0 { 1 } else { 0 }))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "null",
+        arity: 0,
+        symbol: "lumen_mem_null",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "fence",
+        arity: 0,
+        symbol: "lumen_mem_fence",
+        eval: |_| {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_i8",
+        arity: 1,
+        symbol: "lumen_mem_read_i8",
+        eval: |a| Ok(Value::Int(unsafe { mem_read::<i8>(arg(a, 0)?, "read_i8")? } as i64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_u8",
+        arity: 1,
+        symbol: "lumen_mem_read_u8",
+        eval: |a| Ok(Value::Int(unsafe { mem_read::<u8>(arg(a, 0)?, "read_u8")? } as i64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_i16",
+        arity: 1,
+        symbol: "lumen_mem_read_i16",
+        eval: |a| Ok(Value::Int(unsafe { mem_read::<i16>(arg(a, 0)?, "read_i16")? } as i64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_u16",
+        arity: 1,
+        symbol: "lumen_mem_read_u16",
+        eval: |a| Ok(Value::Int(unsafe { mem_read::<u16>(arg(a, 0)?, "read_u16")? } as i64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_i32",
+        arity: 1,
+        symbol: "lumen_mem_read_i32",
+        eval: |a| Ok(Value::Int(unsafe { mem_read::<i32>(arg(a, 0)?, "read_i32")? } as i64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_u32",
+        arity: 1,
+        symbol: "lumen_mem_read_u32",
+        eval: |a| Ok(Value::Int(unsafe { mem_read::<u32>(arg(a, 0)?, "read_u32")? } as i64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_i64",
+        arity: 1,
+        symbol: "lumen_mem_read_i64",
+        eval: |a| Ok(Value::Int(crate::ast::wrap48(unsafe {
+            mem_read::<i64>(arg(a, 0)?, "read_i64")?
+        }))),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_u64",
+        arity: 1,
+        symbol: "lumen_mem_read_u64",
+        eval: |a| Ok(Value::Int(crate::ast::wrap48(unsafe {
+            mem_read::<u64>(arg(a, 0)?, "read_u64")? as i64
+        }))),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_f32",
+        arity: 1,
+        symbol: "lumen_mem_read_f32",
+        eval: |a| Ok(Value::Float(unsafe { mem_read::<f32>(arg(a, 0)?, "read_f32")? } as f64)),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_f64",
+        arity: 1,
+        symbol: "lumen_mem_read_f64",
+        eval: |a| Ok(Value::Float(unsafe { mem_read::<f64>(arg(a, 0)?, "read_f64")? })),
+    },
+    ModuleFn {
+        module: "mem",
+        name: "read_ptr",
+        arity: 1,
+        symbol: "lumen_mem_read_ptr",
+        eval: |a| {
+            let p = unsafe { mem_read::<usize>(arg(a, 0)?, "read_ptr")? } as u64;
+            Ok(Value::Int(crate::ast::wrap48((p & 0x0000_FFFF_FFFF_FFFF) as i64)))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_i8",
+        arity: 2,
+        symbol: "lumen_mem_write_i8",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i8")? as i8, "write_i8") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_u8",
+        arity: 2,
+        symbol: "lumen_mem_write_u8",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u8")? as u8, "write_u8") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_i16",
+        arity: 2,
+        symbol: "lumen_mem_write_i16",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i16")? as i16, "write_i16") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_u16",
+        arity: 2,
+        symbol: "lumen_mem_write_u16",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u16")? as u16, "write_u16") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_i32",
+        arity: 2,
+        symbol: "lumen_mem_write_i32",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i32")? as i32, "write_i32") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_u32",
+        arity: 2,
+        symbol: "lumen_mem_write_u32",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u32")? as u32, "write_u32") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_i64",
+        arity: 2,
+        symbol: "lumen_mem_write_i64",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i64")?, "write_i64") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_u64",
+        arity: 2,
+        symbol: "lumen_mem_write_u64",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u64")? as u64, "write_u64") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_f32",
+        arity: 2,
+        symbol: "lumen_mem_write_f32",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f32")? as f32, "write_f32") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_f64",
+        arity: 2,
+        symbol: "lumen_mem_write_f64",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f64")?, "write_f64") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "write_ptr",
+        arity: 2,
+        symbol: "lumen_mem_write_ptr",
+        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_addr(arg(a, 1)?, "write_ptr")?, "write_ptr") },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vread_u8",
+        arity: 1,
+        symbol: "lumen_mem_vread_u8",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vread_u8")? as *const u8;
+            Ok(Value::Int(unsafe { std::ptr::read_volatile(p) } as i64))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vread_u16",
+        arity: 1,
+        symbol: "lumen_mem_vread_u16",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vread_u16")? as *const u16;
+            Ok(Value::Int(unsafe { std::ptr::read_volatile(p) } as i64))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vread_u32",
+        arity: 1,
+        symbol: "lumen_mem_vread_u32",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vread_u32")? as *const u32;
+            Ok(Value::Int(unsafe { std::ptr::read_volatile(p) } as i64))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vread_u64",
+        arity: 1,
+        symbol: "lumen_mem_vread_u64",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vread_u64")? as *const u64;
+            Ok(Value::Int(crate::ast::wrap48(unsafe { std::ptr::read_volatile(p) } as i64)))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vread_i32",
+        arity: 1,
+        symbol: "lumen_mem_vread_i32",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vread_i32")? as *const i32;
+            Ok(Value::Int(unsafe { std::ptr::read_volatile(p) } as i64))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vread_i64",
+        arity: 1,
+        symbol: "lumen_mem_vread_i64",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vread_i64")? as *const i64;
+            Ok(Value::Int(crate::ast::wrap48(unsafe { std::ptr::read_volatile(p) })))
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vwrite_u8",
+        arity: 2,
+        symbol: "lumen_mem_vwrite_u8",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vwrite_u8")?;
+            let v = mem_int(arg(a, 1)?, "vwrite_u8")? as u8;
+            unsafe { std::ptr::write_volatile(p, v) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vwrite_u16",
+        arity: 2,
+        symbol: "lumen_mem_vwrite_u16",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vwrite_u16")? as *mut u16;
+            let v = mem_int(arg(a, 1)?, "vwrite_u16")? as u16;
+            unsafe { std::ptr::write_volatile(p, v) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vwrite_u32",
+        arity: 2,
+        symbol: "lumen_mem_vwrite_u32",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vwrite_u32")? as *mut u32;
+            let v = mem_int(arg(a, 1)?, "vwrite_u32")? as u32;
+            unsafe { std::ptr::write_volatile(p, v) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vwrite_u64",
+        arity: 2,
+        symbol: "lumen_mem_vwrite_u64",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vwrite_u64")? as *mut u64;
+            let v = mem_int(arg(a, 1)?, "vwrite_u64")? as u64;
+            unsafe { std::ptr::write_volatile(p, v) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vwrite_i32",
+        arity: 2,
+        symbol: "lumen_mem_vwrite_i32",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vwrite_i32")? as *mut i32;
+            let v = mem_int(arg(a, 1)?, "vwrite_i32")? as i32;
+            unsafe { std::ptr::write_volatile(p, v) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "mem",
+        name: "vwrite_i64",
+        arity: 2,
+        symbol: "lumen_mem_vwrite_i64",
+        eval: |a| {
+            let p = mem_ptr(arg(a, 0)?, "vwrite_i64")? as *mut i64;
+            let v = mem_int(arg(a, 1)?, "vwrite_i64")?;
+            unsafe { std::ptr::write_volatile(p, v) };
+            Ok(Value::Nil)
+        },
+    },
 ];
 
 pub fn is_module(name: &str) -> bool {
@@ -1773,5 +2223,36 @@ mod tests {
         syms.sort_unstable();
         syms.dedup();
         assert_eq!(syms.len(), n, "duplicate runtime symbol in MODULE_FUNCS");
+    }
+
+    #[test]
+    fn mem_ok() {
+        let alloc = lookup("mem", "alloc").unwrap();
+        let free = lookup("mem", "free").unwrap();
+        let set = lookup("mem", "set").unwrap();
+        let copy = lookup("mem", "copy").unwrap();
+        let cmp = lookup("mem", "cmp").unwrap();
+        let wi32 = lookup("mem", "write_i32").unwrap();
+        let ri32 = lookup("mem", "read_i32").unwrap();
+        let wf32 = lookup("mem", "write_f32").unwrap();
+        let rf32 = lookup("mem", "read_f32").unwrap();
+
+        let p = (alloc.eval)(&[Value::Int(32)]).unwrap();
+        let q = (alloc.eval)(&[Value::Int(32)]).unwrap();
+        (set.eval)(&[p.clone(), Value::Int(0), Value::Int(32)]).unwrap();
+        (wi32.eval)(&[p.clone(), Value::Int(-42)]).unwrap();
+        assert!(matches!((ri32.eval)(std::slice::from_ref(&p)).unwrap(), Value::Int(-42)));
+        (copy.eval)(&[q.clone(), p.clone(), Value::Int(32)]).unwrap();
+        assert!(matches!(
+            (cmp.eval)(&[p.clone(), q.clone(), Value::Int(32)]).unwrap(),
+            Value::Int(0)
+        ));
+        (wf32.eval)(&[q.clone(), Value::Float(1.5)]).unwrap();
+        assert!(matches!(
+            (rf32.eval)(std::slice::from_ref(&q)).unwrap(),
+            Value::Float(x) if (x - 1.5).abs() < 1e-6
+        ));
+        (free.eval)(&[p]).unwrap();
+        (free.eval)(&[q]).unwrap();
     }
 }

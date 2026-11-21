@@ -161,7 +161,10 @@ fn stmt_ok_with_env(
             stmt_block_ok(body, &mut loop_vars, sigs, current_fn, ret, params, true)
         }
 
-        Stmt::Try { .. } | Stmt::Raise(_) => false,
+        Stmt::Try { .. }
+        | Stmt::Unsafe(_)
+        | Stmt::DerefAssign { .. }
+        | Stmt::Raise(_) => false,
         Stmt::Break | Stmt::Continue => in_loop,
         Stmt::SrcLine(_) => true,
     }
@@ -184,6 +187,7 @@ fn expr_kind(
             UnOp::Not => (expr_kind(expr, vars, sigs, current_fn, ret, params)
                 == Some(ScalarKind::Bool))
             .then_some(ScalarKind::Bool),
+            UnOp::BitNot => None,
             UnOp::Neg => {
                 expr_kind(expr, vars, sigs, current_fn, ret, params).filter(|kind| numeric(*kind))
             }
@@ -914,6 +918,7 @@ impl<'a> Lowerer<'a> {
             Expr::Unary { op, expr } => match op {
                 UnOp::Neg => self.expr_dom(expr),
                 UnOp::Not => Dom::Int,
+                UnOp::BitNot => unreachable!("bitnot not MIR-eligible"),
             },
             Expr::Binary { op, lhs, rhs } => match op {
                 BinOp::Eq
@@ -984,6 +989,7 @@ impl<'a> Lowerer<'a> {
                         Val::Vreg(dst)
                     }
                     UnOp::Not => self.emit_bin(BinKind::IEq, a, Val::IntConst(0), false),
+                    UnOp::BitNot => unreachable!("bitnot not MIR-eligible"),
                 }
             }
             Expr::Binary { op, lhs, rhs } => self.lower_binary(*op, lhs, rhs),
@@ -1235,8 +1241,11 @@ impl<'a> Lowerer<'a> {
             Stmt::While { cond, body } => self.lower_while(cond, body),
             Stmt::For { var, iter, body } => self.lower_range(var, iter, body),
 
-            Stmt::Try { .. } | Stmt::Raise(_) => {
-                unreachable!("try/raise are not MIR-eligible (see stmt_ok)")
+            Stmt::Try { .. }
+            | Stmt::Unsafe(_)
+            | Stmt::DerefAssign { .. }
+            | Stmt::Raise(_) => {
+                unreachable!("try/unsafe/deref/raise are not MIR-eligible (see stmt_ok)")
             }
         }
     }

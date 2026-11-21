@@ -37,6 +37,30 @@ print(2 ** 10)      # 1024   (int ** non-negative int stays an integer)
 print(2 ** -1)      # 0.5    (negative exponent, or any float, gives a float)
 ```
 
+### Radix literals and visual separators
+
+Integers can be written in decimal, hexadecimal (`0x`), binary (`0b`), or octal (`0o`), with optional `_` separators for readability:
+
+```lumen
+print(1_000_000)      # 1000000
+print(0xDEAD_BEEF)    # 3735928559
+print(0b1010_0101)    # 165
+print(0o755)          # 493
+```
+
+### Bitwise and shift operators
+
+Bitwise operators work on 48-bit signed two's-complement integers:
+
+```lumen
+print(0xFF & 0x0F)    # 15     (bitwise AND)
+print(0xF0 | 0x0F)    # 255    (bitwise OR)
+print(0xFF ^ 0x0F)    # 240    (bitwise XOR)
+print(~0)             # -1     (bitwise NOT)
+print(1 << 8)         # 256    (left shift)
+print(256 >> 4)       # 16     (arithmetic right shift)
+```
+
 ### Integers are 48-bit
 
 Because every value packs into one 64-bit word (see

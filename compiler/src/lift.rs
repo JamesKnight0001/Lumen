@@ -23,13 +23,13 @@ pub fn lift_program(prog: &mut Program) {
 
     for item in prog.iter_mut() {
         match item {
-            Item::Fn(f) => ctx.process_unit(&mut f.body),
+            Item::Fn(f) => ctx.process_unit(&mut f.body, &f.params),
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
-                    ctx.process_unit(&mut m.body);
+                    ctx.process_unit(&mut m.body, &m.params);
                 }
             }
-            Item::Stmt(_) | Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. } | Item::Stmt(_) | Item::ExternBlock(_) | Item::Import(_) => {}
         }
     }
 
@@ -57,17 +57,48 @@ struct Lifter {
 
 impl Lifter {
     fn fresh_name(&mut self) -> String {
-        let n = self.counter;
-        self.counter += 1;
-        format!("__lambda_{}", n)
+        // Generated names share the global function namespace. Skip any name a
+        // user (or an imported module) already declared, otherwise `dedupe_fns`
+        // silently drops one definition in the interpreter and the LLVM link
+        // fails with a duplicate symbol (P3-10).
+        loop {
+            let n = self.counter;
+            self.counter += 1;
+            let name = format!("__lambda_{n}");
+            if !self.globals.contains(&name) {
+                self.globals.insert(name.clone());
+                return name;
+            }
+        }
     }
 
     #[allow(clippy::ptr_arg)]
-    fn process_unit(&mut self, body: &mut Vec<Stmt>) {
+    fn process_unit(&mut self, body: &mut Vec<Stmt>, params: &[Param]) {
         let celled = self.compute_celled(body);
         if !celled.is_empty() {
             for s in body.iter_mut() {
                 cell_stmt(s, &celled);
+            }
+            // A parameter has no `let` for cell_stmt to rewrite, so box it at
+            // entry: `p = [p]` reads the incoming scalar and stores the shared
+            // cell. Emitted after the celling rewrite so this prologue is not
+            // itself indexed (P3-04). `self` is left alone: it is the receiver
+            // binding, not a local slot.
+            let boxed: Vec<String> = params
+                .iter()
+                .filter(|p| p.name != "self" && celled.contains(&p.name))
+                .map(|p| p.name.clone())
+                .collect();
+            if !boxed.is_empty() {
+                let mut prologue: Vec<Stmt> = boxed
+                    .into_iter()
+                    .map(|name| Stmt::Assign {
+                        target: Expr::Ident(name.clone()),
+                        value: Expr::List(vec![Expr::Ident(name)]),
+                    })
+                    .collect();
+                prologue.append(body);
+                *body = prologue;
             }
         }
         for s in body.iter_mut() {
@@ -123,6 +154,10 @@ impl Lifter {
                 self.lift_expr(target, celled);
                 self.lift_expr(value, celled);
             }
+            Stmt::DerefAssign { ptr, value } => {
+                self.lift_expr(ptr, celled);
+                self.lift_expr(value, celled);
+            }
             Stmt::ExprStmt(e) => self.lift_expr(e, celled),
             Stmt::Return(Some(e)) => self.lift_expr(e, celled),
             Stmt::Return(None) => {}
@@ -156,6 +191,11 @@ impl Lifter {
                 self.lift_block(body, celled);
                 self.lift_block(catch_body, celled);
             }
+            Stmt::Unsafe(body) => {
+                for s in body {
+                    self.lift_stmt(s, celled);
+                }
+            }
             Stmt::Raise(e) => self.lift_expr(e, celled),
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
         }
@@ -163,7 +203,7 @@ impl Lifter {
 
     fn lift_expr(&mut self, e: &mut Expr, celled: &HashSet<String>) {
         match e {
-            Expr::Unary { expr, .. } => self.lift_expr(expr, celled),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.lift_expr(expr, celled),
             Expr::Binary { lhs, rhs, .. } => {
                 self.lift_expr(lhs, celled);
                 self.lift_expr(rhs, celled);
@@ -274,6 +314,8 @@ impl Lifter {
                 body: lifted_body,
                 exported: false,
                 is_method: false,
+                is_unsafe: false,
+                fallible: false,
             };
             self.generated.push(def);
 
@@ -319,6 +361,10 @@ fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
                 }
             }
             cell_expr(target, celled);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            cell_expr(ptr, celled);
+            cell_expr(value, celled);
         }
         Stmt::ExprStmt(e) => cell_expr(e, celled),
         Stmt::Return(Some(e)) => cell_expr(e, celled),
@@ -367,6 +413,11 @@ fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
                 cell_stmt(s, celled);
             }
         }
+        Stmt::Unsafe(body) => {
+            for s in body {
+                cell_stmt(s, celled);
+            }
+        }
         Stmt::Raise(e) => cell_expr(e, celled),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }
@@ -385,7 +436,7 @@ fn cell_expr(e: &mut Expr, celled: &HashSet<String>) {
         | Expr::Bool(_)
         | Expr::Nil
         | Expr::SelfExpr => {}
-        Expr::Unary { expr, .. } => cell_expr(expr, celled),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => cell_expr(expr, celled),
         Expr::Binary { lhs, rhs, .. } => {
             cell_expr(lhs, celled);
             cell_expr(rhs, celled);
@@ -470,7 +521,10 @@ fn cell_expr(e: &mut Expr, celled: &HashSet<String>) {
             }
         }
 
-        Expr::Lambda { .. } => {}
+        Expr::Lambda { .. }
+        | Expr::SizeOf(_)
+        | Expr::AlignOf(_)
+        | Expr::OffsetOf { .. } => {}
     }
 }
 
@@ -479,6 +533,10 @@ fn captured_stmt(s: &Stmt, globals: &HashSet<String>, out: &mut HashSet<String>)
         Stmt::Let { value, .. } => captured_expr(value, globals, out),
         Stmt::Assign { target, value } => {
             captured_expr(target, globals, out);
+            captured_expr(value, globals, out);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            captured_expr(ptr, globals, out);
             captured_expr(value, globals, out);
         }
         Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => captured_expr(e, globals, out),
@@ -527,6 +585,11 @@ fn captured_stmt(s: &Stmt, globals: &HashSet<String>, out: &mut HashSet<String>)
                 captured_stmt(s, globals, out);
             }
         }
+        Stmt::Unsafe(body) => {
+            for s in body {
+                captured_stmt(s, globals, out);
+            }
+        }
         Stmt::Raise(e) => captured_expr(e, globals, out),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }
@@ -545,7 +608,7 @@ fn captured_expr(e: &Expr, globals: &HashSet<String>, out: &mut HashSet<String>)
                 captured_stmt(s, globals, out);
             }
         }
-        Expr::Unary { expr, .. } => captured_expr(expr, globals, out),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => captured_expr(expr, globals, out),
         Expr::Binary { lhs, rhs, .. } => {
             captured_expr(lhs, globals, out);
             captured_expr(rhs, globals, out);
@@ -614,6 +677,10 @@ fn is_assigned(s: &Stmt, out: &mut HashSet<String>) {
             assigned_expr(target, out);
             assigned_expr(value, out);
         }
+        Stmt::DerefAssign { ptr, value } => {
+            assigned_expr(ptr, out);
+            assigned_expr(value, out);
+        }
         Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => assigned_expr(e, out),
         Stmt::Return(None) => {}
         Stmt::If {
@@ -661,6 +728,11 @@ fn is_assigned(s: &Stmt, out: &mut HashSet<String>) {
                 is_assigned(s, out);
             }
         }
+        Stmt::Unsafe(body) => {
+            for s in body {
+                is_assigned(s, out);
+            }
+        }
         Stmt::Raise(e) => assigned_expr(e, out),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }
@@ -673,7 +745,7 @@ fn assigned_expr(e: &Expr, out: &mut HashSet<String>) {
                 is_assigned(s, out);
             }
         }
-        Expr::Unary { expr, .. } => assigned_expr(expr, out),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => assigned_expr(expr, out),
         Expr::Binary { lhs, rhs, .. } => {
             assigned_expr(lhs, out);
             assigned_expr(rhs, out);
@@ -740,7 +812,7 @@ fn free_vars(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
         | Expr::Bool(_)
         | Expr::Nil
         | Expr::SelfExpr => {}
-        Expr::Unary { expr, .. } => free_vars(expr, bound, out),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) => free_vars(expr, bound, out),
         Expr::Binary { lhs, rhs, .. } => {
             free_vars(lhs, bound, out);
             free_vars(rhs, bound, out);
@@ -828,6 +900,7 @@ fn free_vars(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
                 free_vars(c, bound, out);
             }
         }
+        Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {}
     }
 }
 
@@ -846,6 +919,10 @@ fn fv_stmt(s: &Stmt, bound: &mut HashSet<String>, out: &mut Vec<String>) {
         }
         Stmt::Assign { target, value } => {
             free_vars(target, bound, out);
+            free_vars(value, bound, out);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            free_vars(ptr, bound, out);
             free_vars(value, bound, out);
         }
         Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => free_vars(e, bound, out),
@@ -890,6 +967,7 @@ fn fv_stmt(s: &Stmt, bound: &mut HashSet<String>, out: &mut Vec<String>) {
                 fv_stmt(s, &mut inner, out);
             }
         }
+        Stmt::Unsafe(body) => fv_scoped(body, bound, out),
         Stmt::Raise(e) => free_vars(e, bound, out),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }

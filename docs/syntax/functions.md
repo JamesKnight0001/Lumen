@@ -79,7 +79,9 @@ indented block body. Anonymous functions **capture** the variables around them:
 - **by value** if the captured variable is never reassigned, or
 - **by reference** (shared, mutable) if it is,
 
-so stateful closures behave the way you'd hope:
+so stateful closures behave the way you'd hope. Parameters follow the same rule:
+a parameter that a closure reassigns is boxed at function entry, so the closure
+and the caller share one mutable slot.
 
 ```lumen
 fn make_counter():
@@ -97,11 +99,24 @@ fn main():
 ```
 
 Pair closures with [`list.map` and `list.filter`](lists.md): the `fn(...)`
-literal goes straight into the method call:
+literal goes straight into the method call. A block-bodied closure must start on
+its own indented line; it cannot appear inside parentheses, so bind it to a name
+first when you need the multi-statement form:
 
 ```lumen
 let evens = [1, 2, 3, 4, 5, 6].filter(fn(v): v % 2 == 0)   # [2, 4, 6]
 let squares = [1, 2, 3, 4].map(fn(v): v * v)               # [1, 4, 9, 16]
+```
+
+## Exporting a function from a DLL
+
+`export fn` declares a Windows DLL export. It requires declared scalar types and
+is only meaningful when building with `--kind cdylib`; in an executable it has no
+effect. See [Building and calling a Windows DLL](../lumen/dlls.md).
+
+```lumen
+export fn add(a: i64, b: i64) -> i64:
+    return a + b
 ```
 
 ## A small FFI footnote

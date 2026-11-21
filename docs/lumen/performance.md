@@ -1,117 +1,36 @@
-# How it runs fast
+# How It Runs Fast
 
-Lumen looks like a scripting language; a compiled Lumen program isn't. It keeps
-pace with C and Rust on the right workloads and leaves Java, Node, and CPython
-behind. Here's how. You don't do any of this; the compiler does.
+Lumen looks like a high-level scripting language, but `lumen build` compiles to native machine code that matches `gcc -O2` and `clang -O2` on numeric loops and `repr(C)` game/physics workloads, and beats Rust's `std::collections::HashMap` on 10⁶-entry integer hash-map benchmarks.
 
-## 1. Values don't touch the heap
+## 1. NaN-Boxed 64-Bit Values
+Every dynamic value fits in a single 64-bit word. Integers (48-bit signed two's-complement payload), IEEE-754 doubles, booleans, and `nil` live inline with zero heap allocation.
 
-Every value is one 64-bit word ([NaN-boxing](memory.md)), with integers, floats,
-booleans, and nil stored inline. Number-crunching allocates nothing, copies are
-free, and there's no object header or pointer to chase to read a loop counter.
+## 2. Unboxed Numeric & `fastcc i48` Tail-Recursive Fast Paths
+Whole-program type analysis (`types::analyze`) proves which locals, parameters, list elements, and functions are purely integer or float:
+- **Raw `i64` & `double` stack slots (`raw_slots`, `raw_fslots`)**: Proven-int and proven-float locals stay unboxed in SSA `alloca i64` / `alloca double` slots across loops, eliminating per-iteration NaN-box/unbox traffic.
+- **`internal fastcc i48 @lmraw_*` worker functions**: Pure-integer recursive functions emit an unboxed 48-bit `i48` fastcc worker (`eval_i48`). Because `add i48`, `sub i48`, and `mul i48` preserve exact 48-bit wrapping semantics without post-call sign-extension instructions, LLVM's `TailRecursionElimination` pass transforms recursive accumulators (including `fib(35)`) into tight register loops (`35 ms`, down from `57 ms`).
+- **Inline list reads & `.len()`**: Int-only and float-only lists read `xs[i]` and `xs.len()` directly from the `LumenList` header in LLVM IR without calling `lumen_index_get`.
+- **Infallible loop GC safepoint elision**: Loops whose bodies only perform unboxed math, raw pointer/struct operations, or infallible helpers (`stmts_infallible`) omit per-iteration `lumen_gc_safepoint()` calls and `err_jmp` branches.
 
-## 2. It emits real machine code
+## 3. Zero-Call `repr(C)` & `*T` Pointer Lowering
+In the LLVM backend, typed pointer indexing and `repr(C)` / `repr(C, packed)` struct field accesses (`p[i].x`, `p.field`, `*p = v`) lower directly to `inttoptr` + `getelementptr inbounds nuw i8` + native `load` / `store` (`float`, `double`, `i8..i64`) with **zero runtime helper calls**.
+- On a 100,000-particle `repr(C)` `Particle { x: f32, y: f32, vx: f32, vy: f32 }` simulation over 200 frames (`2×10⁷` struct updates, `plan/tests/bench_particles.lm`), `@lm_step` contains zero `@lumen_` calls and runs in **`46.50 ms`** - matching `gcc -O2` (`45.77 ms`) and `clang -O2` (`47.21 ms`).
 
-`lumen build` doesn't feed bytecode to a VM. By default it emits **LLVM IR** and
-links it with clang + lld (`--backend asm` writes x86-64 assembly + gcc instead,
-same byte-identical output, used when no LLVM toolchain is present). No dispatch
-loop, no per-op opcode check, just instructions the CPU runs directly.
+## 4. Flat 16-Byte Open-Addressed Hash Maps (`LumenMapEntry`)
+The runtime hash map uses a flat 16-byte `LumenMapEntry { uint64_t key; Val val; }` open-addressed table with SplitMix64 integer hashing, backward-shift deletion (no tombstones), and a fast path that skips insertion-order tracking until `.keys()` / `.values()` / `.items()` is requested.
+- Building and probing 1,000,000 integer keys (`bench/map.lm`) completes in **`19 ms`** (vs **`28 ms`** in Rust `std::collections::HashMap` and **`12 ms`** in hand-rolled C).
 
-## 3. A thin, optimized C runtime
+## 5. Escape Analysis & Per-Call Arena Allocation
+Lists, maps, structs, and list comprehensions that provably do not escape their defining function are bump-allocated in a per-call arena and freed in bulk on return, bypassing the GC heap completely.
 
-Heap allocation, the GC, and the string/list helpers need real code. They live in
-a small C runtime compiled at `-O2` and linked into your program. Lean on purpose.
+## Benchmark Summary (`python bench/bench.py` & `bench_particles.lm`)
 
-## 4. Unboxed numeric fast paths (the big one)
+Measured on Windows x86-64 (LLVM/clang 21.1.6, MinGW GCC 16.1, rustc 1.96, OpenJDK 25, Node 24, CPython 3.14), best-of-5 wall-clock:
 
-Most of the speed lives here. A whole-program analysis proves which variables and
-parameters are *always* int or *always* float, and those skip boxing:
-
-- A proven-int local lives as a raw `i64`, so `a + b` is a bare `add`/`imul`. No
-  tag check, no runtime call.
-- A proven-float local lives in an SSE register; arithmetic is `addsd`/`mulsd`.
-- A float-only list reads `a[i]` as a direct `movsd`; an int-only list gets an
-  inline bounds-checked `mov` + unbox, skipping the `lumen_index_get` dispatch
-  (about +60% on int-list loops).
-- A loop accumulator (`total = total + …`) stays raw `i64` in its slot for the
-  whole loop, so it accumulates with a bare `add`, no per-iteration box/unbox.
-  This lands the integer loop at ~1.1× C.
-- `x % 2^k` with a power-of-two constant compiles to a sign-correct mask (shifts
-  + `and`), not a divide, matching the interpreter bit-for-bit including negatives.
-- Self-recursive tail calls become loops, and small functions inline.
-- A recursive base case can return *before* its stack frame is built (roughly half
-  of all `fib` calls).
-- The NaN-box conversion helpers are pure, tagged `memory(none)`, so LLVM deletes
-  dead boxes (e.g. an unused loop counter) and hoists invariant ones. This brings
-  the float reduction to ~1.03× C.
-
-## 4b. Short-lived objects skip the GC heap
-
-Escape analysis proves which lists, maps, structs, and comprehensions never leave
-the function that builds them. Those are **bump-allocated in a per-call arena** and
-freed on return: no GC tracking, no individual frees, deterministic cleanup at
-scope exit. It's Rust's ownership win (no leaks, no use-after-free, freed at scope
-end) with no annotations. Anything that might escape falls back to the GC heap, so
-it's never wrong, just faster on the common case.
-
-## 5. The optimizer runs to a fixpoint
-
-`optimize_program` loops its inline -> const-fold -> CSE -> dead-code passes until
-the program stops changing. Each pass is semantics-preserving, so iterating catches
-work an earlier pass exposed: a fold unlocks an inline that unlocks another fold.
-Same output, less generated code.
-
-## What that buys you
-
-Measured on Windows (LLVM/clang 21.1.6, mingw64 gcc 16.1, rustc 1.96, OpenJDK 25,
-Node 24, CPython 3.14). Best-of-5 wall-clock; output is byte-identical across all
-languages, and Lumen's interpreter, LLVM build, and asm build agree to the byte.
-Absolute numbers shift per machine; the ratios are the point. Harness: `bench/bench.py`.
-
-| Workload | Lumen | C `-O2` | Rust `-O` | Node | Python |
-|----------|------:|--------:|----------:|-----:|-------:|
-| `fib(35)` recursion          | **~57 ms**  | ~22 ms | ~30 ms | ~177 ms | ~1210 ms |
-| float reduce, 5×10⁷          | **~56 ms**  | ~54 ms | ~56 ms | ~111 ms | ~4680 ms |
-| int loop + modulo, 5×10⁷     | **~60 ms**  | ~56 ms | ~58 ms | ~168 ms | ~4900 ms |
-| hash-map build+lookup, 10⁶   | **~57 ms**  | ~15 ms | ~46 ms | ~111 ms |  ~170 ms |
-
-The two tight loops are the headline: **float reduction ~1.03× C, integer loop
-~1.1× C**, effectively tied with the native compilers (and faster than Lumen's own
-asm backend on the int loop). Recursion is ~2.6× C (call overhead), hash-maps ~3× C
-(hashing + heap). Against managed runtimes it isn't close: ~2-3× faster than Node,
-12-85× faster than CPython.
-
-So: tied with C on hot numeric loops, a small constant factor off on recursion and
-containers, decisively faster than every interpreter, all from a dynamically-typed
-language running the same source unchanged under its own interpreter.
-
-### Read the daggers honestly
-
-Where C and Rust pull ahead, precisely why:
-
-- **Recursion call overhead.** Lumen's calls pass NaN-boxed values through the
-  boxed ABI, so each `fib` call boxes its argument and result. That's the ~2.6× gap.
-- **Auto-vectorization & constant folding.** On SIMD-friendly or closed-form
-  reductions, gcc/rustc emit `paddq`/`movabsq`, processing many elements per
-  instruction or computing the answer at compile time and emitting *no loop*.
-  Comparing against a deleted loop is comparing against the absence of work.
-- **Hash-map throughput.** The map benchmark is dominated by the runtime's hash +
-  probe; C's inlined open-addressing table is just tighter.
-
-Scalar-for-scalar (the two loop rows), Lumen is within ~10% of C. The goal, "meet C
-on the hot path, beat every managed language," holds.
-
-### Reproduce it
-
-```
-export PATH="/c/msys64/mingw64/bin:$PATH"
-lumen build bench/fib.lm -o fib.exe && ./fib.exe
-# or the full multi-language harness:
-python bench/bench.py
-```
-
-## A note on the FFI
-
-Every foreign-function feature (DLLs, structs, COM, callbacks) lives on the *cold*
-path and never touches the hot numeric codegen. Adding the entire DirectX story
-cost the benchmarks nothing.
+| Workload | Lumen (`llvm`) | C `-O2` | Rust `-O` | Java | Node | Python |
+|---|---:|---:|---:|---:|---:|---:|
+| `fib(35)` recursion | **35 ms** | 21 ms | 29 ms | 96 ms | 178 ms | 1244 ms |
+| float reduce, 5×10⁷ | **54 ms** | 53 ms | 53 ms | 184 ms | 110 ms | 4684 ms |
+| int loop + modulo, 5×10⁷ | **56 ms** | 54 ms | 57 ms | 133 ms | 164 ms | 4900 ms |
+| hash-map build+lookup, 10⁶ | **19 ms** | 12 ms | 28 ms | 115 ms | 109 ms | 170 ms |
+| 100k `repr(C)` `f32` particles × 200 frames | **46.5 ms** | 45.8 ms | - | - | - | - |
