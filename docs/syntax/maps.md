@@ -1,8 +1,11 @@
 # Maps
 
 A map associates keys with values, like a dictionary. Keys and values can be
-any type, and **insertion order is preserved**. So printing and iterating a map
-are fully deterministic and identical across both backends.
+any type, and **insertion order is preserved**. Strings, integers, floats,
+booleans, and `nil` follow the same lookup rules in the interpreter and native
+builds. Collection keys have a compatibility limitation: native builds can
+find the same list or map object by identity, while interpreter lookups for
+those keys always miss.
 
 ```lumen
 let ages = {"ana": 30, "bo": 25}
@@ -22,6 +25,9 @@ print(squares[2])        # 4
 Numeric keys follow the same rule as `==`: an integer and a whole-valued float
 that compare equal are the **same key**, so `m[1]` and `m[1.0]` reach the same
 slot. (Non-whole floats like `1.5` are distinct keys.)
+
+A floating-point NaN compares unequal to itself. A lookup using NaN
+therefore misses even after inserting it.
 
 ```lumen
 let m = {}
@@ -51,6 +57,8 @@ print(ages.keys())       # ["ana", "bo", "cy"]   (insertion order)
 print(ages.values())     # [31, 25, 41]
 print(ages.items())      # [["ana", 31], ["bo", 25], ["cy", 41]]
 print(ages.remove("bo")) # 25    (deletes the key, returns its value)
+ages["bo"] = 26
+print(ages.keys())       # ["ana", "cy", "bo"] (reinsertion appends)
 ```
 
 ## Iterating
@@ -61,10 +69,7 @@ print(ages.remove("bo")) # 25    (deletes the key, returns its value)
 # count word frequencies
 let counts = {}
 for word in ["a", "b", "a"]:
-    if counts.has(word):
-        counts[word] = counts[word] + 1
-    else:
-        counts[word] = 1
+    counts[word] = counts.get(word, 0) + 1
 print(counts)            # {"a": 2, "b": 1}
 ```
 
@@ -72,8 +77,9 @@ To walk keys and values together, iterate `items()` and
 [destructure](variables.md#destructuring) each pair:
 
 ```lumen
+let ages = {"ana": 31, "bo": 25}
 for name, age in ages.items():
     print(f"{name} is {age}")
 ```
 
-Full method list: [the standard library page](stdlib.md#map-dictionary-methods).
+See [map methods](stdlib.md#map-dictionary-methods).

@@ -26,7 +26,11 @@ pub enum CType {
     Ptr(Option<Box<CType>>),
     /// `[T; N]` inline fixed-size array.
     Array(Box<CType>, usize),
-    /// Nested `repr(C)` struct stored inline.
+    /// `[]T` fat slice `{ ptr, len }`.
+    Slice(Box<CType>),
+    /// `fn(T1, T2) -> R` C function pointer.
+    FnPtr,
+    /// Nested `repr(C)` struct or union stored inline.
     Struct(String),
 }
 
@@ -37,7 +41,8 @@ impl CType {
             CType::I16 | CType::U16 => 2,
             CType::I32 | CType::U32 | CType::F32 => 4,
             CType::I64 | CType::U64 | CType::F64 => 8,
-            CType::Ptr(_) => layout.ptr_size,
+            CType::Ptr(_) | CType::FnPtr => layout.ptr_size,
+            CType::Slice(_) => layout.ptr_size * 2,
             CType::Array(elem, n) => elem
                 .size(layout)
                 .checked_mul(*n)
@@ -56,7 +61,7 @@ impl CType {
             CType::I16 | CType::U16 => 2,
             CType::I32 | CType::U32 | CType::F32 => 4,
             CType::I64 | CType::U64 | CType::F64 => 8,
-            CType::Ptr(_) => layout.ptr_size,
+            CType::Ptr(_) | CType::FnPtr | CType::Slice(_) => layout.ptr_size,
             CType::Array(elem, _) => elem.align(layout),
             CType::Struct(name) => layout
                 .structs
@@ -79,11 +84,12 @@ impl CType {
             CType::F32 => "float".into(),
             CType::F64 => "double".into(),
             CType::Bool => "bool".into(),
-            CType::Ptr(None) => "void *".into(),
+            CType::Ptr(None) | CType::FnPtr => "void *".into(),
             CType::Ptr(Some(inner)) => match &**inner {
                 CType::Ptr(_) => format!("{}*", inner.c_name()),
                 _ => format!("{} *", inner.c_name()),
             },
+            CType::Slice(_) => "void *".into(),
             CType::Array(elem, _) => elem.c_name(),
             CType::Struct(s) => s.clone(),
         }
@@ -162,6 +168,7 @@ pub struct CStruct {
     pub size: usize,
     pub align: usize,
     pub packed: bool,
+    pub is_union: bool,
 }
 
 impl CStruct {
@@ -214,20 +221,6 @@ impl CLayout {
             })
             .collect();
 
-        // Methods may be declared in a separate `impl` item, which arrives as
-        // its own StructDef with no fields. Reject them for repr(C) names too.
-        let repr_names: HashSet<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-        for item in prog {
-            if let Item::Struct(s) = item {
-                if !s.repr_c && repr_names.contains(s.name.as_str()) && !s.methods.is_empty() {
-                    return Err(format!(
-                        "repr(C) struct '{}' cannot have methods; use free functions that take a pointer",
-                        s.name
-                    ));
-                }
-            }
-        }
-
         let mut layout = CLayout {
             structs: BTreeMap::new(),
             ptr_size,
@@ -241,12 +234,6 @@ impl CLayout {
             }
             if def.name == "main" {
                 return Err("repr(C) struct cannot be named 'main'".into());
-            }
-            if !def.methods.is_empty() {
-                return Err(format!(
-                    "repr(C) struct '{}' cannot have methods; use free functions that take a pointer",
-                    def.name
-                ));
             }
             let mut seen = HashSet::new();
             for f in &def.fields {
@@ -351,6 +338,7 @@ fn resolve_struct(
 
     let names: HashSet<&str> = defs.iter().map(|d| d.name.as_str()).collect();
     let mut offset = 0usize;
+    let mut max_size = 0usize;
     let mut align = 1usize;
     let mut fields = Vec::new();
     for f in &def.fields {
@@ -368,26 +356,43 @@ fn resolve_struct(
         }
         let a = if def.packed { 1 } else { ty.align(layout) };
         let s = ty.size(layout);
-        offset = align_up(offset, a);
-        fields.push(CField {
-            name: f.name.clone(),
-            ty,
-            offset,
-            is_volatile: f.is_volatile,
-        });
-        offset = offset
-            .checked_add(s)
-            .ok_or_else(|| format!("repr(C) struct '{}' layout overflow", def.name))?;
-        align = align.max(a);
+        if def.is_union {
+            fields.push(CField {
+                name: f.name.clone(),
+                ty,
+                offset: 0,
+                is_volatile: f.is_volatile,
+            });
+            max_size = max_size.max(s);
+            align = align.max(a);
+        } else {
+            offset = align_up(offset, a);
+            fields.push(CField {
+                name: f.name.clone(),
+                ty,
+                offset,
+                is_volatile: f.is_volatile,
+            });
+            offset = offset
+                .checked_add(s)
+                .ok_or_else(|| format!("repr(C) struct '{}' layout overflow", def.name))?;
+            align = align.max(a);
+        }
     }
+    if let Some(ea) = def.align {
+        align = align.max(ea);
+    }
+    let raw_size = if def.is_union { max_size } else { offset };
     let size = if def.packed {
-        offset
+        if let Some(ea) = def.align {
+            align_up(raw_size, ea)
+        } else {
+            align = 1;
+            raw_size
+        }
     } else {
-        align_up(offset, align)
+        align_up(raw_size, align)
     };
-    if def.packed {
-        align = 1;
-    }
     stack.pop();
     layout.structs.insert(
         name.to_string(),
@@ -397,6 +402,7 @@ fn resolve_struct(
             size,
             align,
             packed: def.packed,
+            is_union: def.is_union,
         },
     );
     Ok(())
@@ -450,6 +456,11 @@ pub fn resolve_c_type_with_set(
             let el = resolve_c_type_with_set(elem, repr_names, const_ints)?;
             Ok(CType::Array(Box::new(el), n))
         }
+        Type::Slice(elem) => {
+            let el = resolve_c_type_with_set(elem, repr_names, const_ints)?;
+            Ok(CType::Slice(Box::new(el)))
+        }
+        Type::FnPtr { .. } => Ok(CType::FnPtr),
         _ => Err("type has no C layout".into()),
     }
 }
@@ -514,7 +525,7 @@ pub fn expand_layout_intrinsics_with_ptr_size(
                 }
             }
             Item::Stmt(s) => expand_stmt_intrinsics(s, &layout, &empty)?,
-            Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. } | Item::Static { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
         }
     }
     Ok(())
@@ -595,8 +606,15 @@ fn expand_expr_intrinsics(
         return Ok(());
     }
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => {
-            expand_expr_intrinsics(expr, layout, const_ints)
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => expand_expr_intrinsics(expr, layout, const_ints),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                expand_expr_intrinsics(a, layout, const_ints)?;
+            }
+            Ok(())
         }
         Expr::Binary { lhs, rhs, .. } => {
             expand_expr_intrinsics(lhs, layout, const_ints)?;
@@ -697,6 +715,10 @@ pub struct ResolvedCAccess {
     pub dyn_terms: Vec<(Expr, usize)>,
     pub ty: CType,
     pub is_volatile: bool,
+    pub align: usize,
+    /// True when `base` is an inline stack/static repr(C) struct or [T; N] value
+    /// (whose alloca/global pointer IS the base address rather than holding an integer address).
+    pub is_stack_val: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -707,6 +729,8 @@ struct ChainState {
     ty: CType,
     is_volatile: bool,
     step_done: bool,
+    packed_ctx: bool,
+    is_stack_val: bool,
 }
 
 fn resolve_chain(
@@ -715,7 +739,12 @@ fn resolve_chain(
     var_types: &HashMap<String, Type>,
 ) -> Result<Option<ChainState>, String> {
     match expr {
-        Expr::Ident(name) => {
+        Expr::Ident(_) | Expr::SelfExpr => {
+            let name = match expr {
+                Expr::Ident(n) => n.as_str(),
+                Expr::SelfExpr => "self",
+                _ => unreachable!(),
+            };
             let Some(ty) = var_types.get(name) else {
                 return Ok(None);
             };
@@ -728,6 +757,8 @@ fn resolve_chain(
                         ty: pointee,
                         is_volatile: false,
                         step_done: false,
+                        packed_ctx: false,
+                        is_stack_val: false,
                     })),
                     Err(_) => Ok(None),
                 },
@@ -738,10 +769,64 @@ fn resolve_chain(
                     ty: CType::Ptr(None),
                     is_volatile: false,
                     step_done: false,
+                    packed_ctx: false,
+                    is_stack_val: false,
                 })),
+                Type::Named(n) if layout.get(n).is_some() => Ok(Some(ChainState {
+                    base: expr.clone(),
+                    const_offset: 0,
+                    dyn_terms: Vec::new(),
+                    ty: CType::Struct(n.clone()),
+                    is_volatile: false,
+                    step_done: true,
+                    packed_ctx: layout.get(n).is_some_and(|s| s.packed),
+                    is_stack_val: true,
+                })),
+                Type::Array(_, _) => match layout.resolve_type(ty) {
+                    Ok(ct) => Ok(Some(ChainState {
+                        base: expr.clone(),
+                        const_offset: 0,
+                        dyn_terms: Vec::new(),
+                        ty: ct,
+                        is_volatile: false,
+                        step_done: true,
+                        packed_ctx: false,
+                        is_stack_val: true,
+                    })),
+                    Err(_) => Ok(None),
+                },
                 _ => Ok(None),
             }
         }
+        Expr::Cast { expr: inner, ty } => match ty {
+            Type::Ptr(pointee_ty) => match layout.resolve_type(pointee_ty) {
+                Ok(pointee) => Ok(Some(ChainState {
+                    base: expr.clone(),
+                    const_offset: 0,
+                    dyn_terms: Vec::new(),
+                    ty: pointee,
+                    is_volatile: false,
+                    step_done: false,
+                    packed_ctx: false,
+                    is_stack_val: false,
+                })),
+                Err(_) => Ok(None),
+            },
+            Type::Named(n) if n == "ptr" => {
+                let _ = inner;
+                Ok(Some(ChainState {
+                    base: expr.clone(),
+                    const_offset: 0,
+                    dyn_terms: Vec::new(),
+                    ty: CType::Ptr(None),
+                    is_volatile: false,
+                    step_done: false,
+                    packed_ctx: false,
+                    is_stack_val: false,
+                }))
+            }
+            _ => Ok(None),
+        },
         Expr::Deref(inner) => {
             let Some(mut st) = resolve_chain(inner, layout, var_types)? else {
                 return Err(
@@ -766,6 +851,8 @@ fn resolve_chain(
                     ty: *pointee,
                     is_volatile: false,
                     step_done: true,
+                    packed_ctx: false,
+                    is_stack_val: false,
                 })),
                 CType::Ptr(None) => Err(
                     "cannot dereference untyped 'ptr'; use '*T' or mem.read_*/write_*".into(),
@@ -791,6 +878,8 @@ fn resolve_chain(
                         ty: *pointee,
                         is_volatile: false,
                         step_done: true,
+                        packed_ctx: false,
+                        is_stack_val: false,
                     };
                 }
             }
@@ -812,6 +901,7 @@ fn resolve_chain(
             st.const_offset += f.offset;
             st.ty = f.ty.clone();
             st.is_volatile |= f.is_volatile;
+            st.packed_ctx |= cst.packed;
             st.step_done = true;
             Ok(Some(st))
         }
@@ -844,6 +934,8 @@ fn resolve_chain(
                         ty: *pointee,
                         is_volatile: false,
                         step_done: true,
+                        packed_ctx: false,
+                        is_stack_val: false,
                     }))
                 }
                 CType::Ptr(None) => Err("cannot index untyped 'ptr'; use '*T' or mem.read_*".into()),
@@ -855,6 +947,31 @@ fn resolve_chain(
         }
         _ => Ok(None),
     }
+}
+
+/// Resolve the byte address of a C lvalue (for `&x`, `&p.field`, `&arr[i]`).
+/// Unlike `resolve_access`, this allows aggregate types like `Struct` or `Array`.
+pub fn resolve_addr(
+    expr: &Expr,
+    layout: &CLayout,
+    var_types: &HashMap<String, Type>,
+) -> Result<Option<ResolvedCAccess>, String> {
+    let Some(st) = resolve_chain(expr, layout, var_types)? else {
+        return Ok(None);
+    };
+    if !st.step_done {
+        return Ok(None);
+    }
+    let align = if st.packed_ctx { 1 } else { st.ty.align(layout) };
+    Ok(Some(ResolvedCAccess {
+        base: st.base,
+        const_offset: st.const_offset,
+        dyn_terms: st.dyn_terms,
+        ty: st.ty,
+        is_volatile: st.is_volatile,
+        align,
+        is_stack_val: st.is_stack_val,
+    }))
 }
 
 /// Resolve a C pointer/field/array access rooted in `var_types`.
@@ -884,12 +1001,15 @@ pub fn resolve_access(
         }
         _ => {}
     }
+    let align = if st.packed_ctx { 1 } else { st.ty.align(layout) };
     Ok(Some(ResolvedCAccess {
         base: st.base,
         const_offset: st.const_offset,
         dyn_terms: st.dyn_terms,
         ty: st.ty,
         is_volatile: st.is_volatile,
+        align,
+        is_stack_val: st.is_stack_val,
     }))
 }
 
@@ -1021,13 +1141,21 @@ mod tests {
     }
 
     #[test]
-    fn rejects_methods_and_bad_names() {
-        assert!(layout("repr(C) struct A:\n    x: i64\nimpl A:\n    fn f(self) -> i64:\n        return self.x\n")
-            .unwrap_err()
-            .contains("cannot have methods"));
+    fn allows_repr_c_methods_and_rejects_bad_names() {
+        let l = layout("repr(C) struct A:\n    x: i64\nimpl A:\n    fn f(self: *A) -> i64:\n        return self.x\n")
+            .unwrap();
+        assert_eq!(l.get("A").unwrap().size, 8);
         assert!(layout("repr(C) struct A:\n    int: i64\n")
             .unwrap_err()
             .contains("not a valid C identifier"));
+
+        let ul = layout("repr(C, align(64)) union U:\n    a: u8\n    b: u64\n").unwrap();
+        let u = ul.get("U").unwrap();
+        assert!(u.is_union);
+        assert_eq!(u.align, 64);
+        assert_eq!(u.size, 64);
+        assert_eq!(u.field("a").unwrap().offset, 0);
+        assert_eq!(u.field("b").unwrap().offset, 0);
     }
 
     #[test]

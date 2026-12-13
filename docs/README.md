@@ -1,39 +1,35 @@
-# Lumen Documentation
+# Lumen documentation
 
-Welcome to the Lumen v0.79.0 documentation.
+Start with a program you can run in both hosted modes. From the Lumen repository root, `lumen run examples/01_hello.lm` prints `Hello from Lumen!`. On Windows, `lumen build examples/01_hello.lm -o hello.exe` builds an executable that prints the same line. If you are building the compiler from source, the project README gives the PowerShell commands for the local binary. [Build the compiler](../README.md#run-your-first-program) · [Run a program](lumen/running.md)
 
-### [`lumen/`](lumen/): How the Language Works
-Architecture, execution model, memory management, performance optimizations, C FFI, DLL generation, and freestanding kernel/driver targets:
+## Learn by running a program
 
-- [What Lumen is](lumen/overview.md)
-- [Running and building a program](lumen/running.md)
-- [The two backends (and the byte-identical contract)](lumen/two-backends.md)
-- [How memory works](lumen/memory.md)
-- [How it runs fast](lumen/performance.md)
-- [Calling C libraries and DLLs (FFI)](lumen/ffi.md)
-- [Building and calling a Windows DLL (C ABI v2)](lumen/dlls.md)
-- [Bare-metal kernels and Windows `.sys` kernel drivers](lumen/drivers-and-kernels.md)
-- [Diagnostics and stack traces](lumen/diagnostics.md)
-- [Toolchains, pins, and reproducible outputs](lumen/toolchain.md)
-- [Current boundaries and design trade-offs](lumen/limitations.md)
+| Question | Guide | Working example |
+| --- | --- | --- |
+| How do I write a script? | [Layout and entry points](syntax/basics.md) | [Hello world](../examples/01_hello.lm) |
+| How do I pass a function or capture a variable? | [Functions and closures](syntax/functions.md) | [Callbacks and counters](../examples/08_functions.lm) |
+| How do I split an application into files? | [Imports and packages](syntax/imports.md) | [Relative imports](../examples/relimports/main.lm) |
+| How do I build a graphical program with a server? | [Execution modes](lumen/two-backends.md) | [Dodge game and replay service](../examples/dodge/README.md) |
 
-### [`syntax/`](syntax/): Language & Standard Library Reference
-One page per language area with copy-pasteable examples:
+## Language reference
 
-- [The basics: layout, comments, `main`](syntax/basics.md)
-- [Values, radix literals, and bitwise operators](syntax/values.md)
-- [Variables and `const` declarations](syntax/variables.md)
-- [Control flow (`if`, `while`, `for`, `match`)](syntax/control-flow.md)
-- [Functions, closures, and default arguments](syntax/functions.md)
-- [Errors: `try` / `catch` / `raise`](syntax/errors.md)
-- [Strings and f-strings](syntax/strings.md)
-- [Lists and comprehensions](syntax/lists.md)
-- [Maps (dictionaries)](syntax/maps.md)
-- [Structs, `repr(C)`, methods, and enums](syntax/structs.md)
-- [Systems programming, raw memory, and pointers (`*T`, `[T; N]`, `mem.*`)](syntax/systems-and-memory.md)
-- [Imports and multi-file programs](syntax/imports.md)
-- [The standard library (`math`, `os`, `rand`, `time`, `json`, `net`, `cffi`, `mem`, `io`, `cpu`)](syntax/stdlib.md)
+- **Writing statements** — [Layout, comments, and entry points](syntax/basics.md) · [Values and operators](syntax/values.md) · [Variables, constants, and destructuring](syntax/variables.md)
+- **Controlling execution** — [Branches, loops, and pattern matching](syntax/control-flow.md) · [Functions, closures, and defaults](syntax/functions.md) · [Errors and recovery](syntax/errors.md)
+- **Working with data** — [Strings and formatting](syntax/strings.md) · [Lists and comprehensions](syntax/lists.md) · [Ordered maps](syntax/maps.md) · [Structs, methods, and enums](syntax/structs.md)
+- **Organizing a program** — [Imports and packages](syntax/imports.md) · [Standard library and builtin methods](syntax/stdlib.md)
+- **Describing native data & compute** — [Pointers, memory, atomics, SIMD, threads, and `@gpu`](syntax/systems-and-memory.md)
 
----
+## Execution and interop
 
-Every hosted language feature runs identically under `lumen run` (interpreter), `lumen build` (LLVM default backend), and `lumen build --backend asm` (x86-64 assembly backend), verified continuously by the 3-way differential test suite (`python tests/run_tests.py`).
+- **Running and diagnosing code** — [Overview](lumen/overview.md) · [CLI commands](lumen/running.md) · [Diagnostics and stack traces](lumen/diagnostics.md)
+- **Choosing a target** — [Interpreter and native backends](lumen/two-backends.md) · [Toolchain selection and reproducible builds](lumen/toolchain.md) · [Current limitations](lumen/limitations.md)
+- **Understanding runtime behavior** — [Memory management](lumen/memory.md) · [Performance measurements](lumen/performance.md)
+- **Crossing the native boundary** — [Calling C](lumen/ffi.md) · [Exporting a Windows library](lumen/dlls.md) · [Freestanding kernels and drivers](lumen/drivers-and-kernels.md)
+
+## Guides for AI agents
+
+Use the guide that matches the task. Each is a standalone Markdown file.
+
+- [Writing Lumen programs](ai/WRITING_LUMEN.md) covers source syntax, common semantic differences, and runnable examples.
+- [Compiler source map](ai/COMPILER.md) follows a program through the codebase and identifies the implementation files for different kinds of changes.
+- [Verification guide](ai/VERIFICATION.md) gives commands for testing the compiler and comparing a Lumen program across execution modes.

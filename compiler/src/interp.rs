@@ -4,7 +4,7 @@
 //! and the tail-call trampoline all have to stay byte-identical across both.
 
 use crate::ast::*;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -60,31 +60,49 @@ fn map_key(v: &Value) -> Option<MapKey> {
     }
 }
 
-// Insertion-ordered map: a Vec keeps deterministic iteration order (the
-// byte-identical contract requires it), and an index maps hashable keys to their
-// Vec position for O(1) get/set/has/remove. Unhashable keys (see map_key) just
-// aren't in the index; ops fall back to a linear scan for them, staying correct.
+// Scalar keys point to stable insertion-order slots. Removal releases the
+// pair immediately. At half vacant, survivors compact in their old order.
 #[derive(Default)]
 pub struct LumenMap {
-    entries: Vec<(Value, Value)>,
+    entries: Vec<Option<(Value, Value)>>,
+    len: usize,
+    // Every slot below this bound contains an integer key equal to its position.
+    integer_prefix: usize,
     index: HashMap<MapKey, usize>,
+    // Embedders can request a contiguous slice. Language operations use iter().
+    ordered_pairs: OnceCell<Vec<(Value, Value)>>,
 }
 
 impl LumenMap {
     fn len(&self) -> usize {
-        self.entries.len()
+        self.len
     }
 
-    // Position of key in entries, via the index when hashable, else linear scan.
+    fn linear_pos(&self, key: &Value) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| matches!(entry, Some((k, _)) if values_eq(k, key)))
+    }
+
+    fn prefix_slot(&self, key: &Value) -> Option<usize> {
+        let Value::Int(n) = key else { return None };
+        let slot = usize::try_from(*n).ok()?;
+        (slot < self.integer_prefix).then_some(slot)
+    }
+
     fn pos(&self, key: &Value) -> Option<usize> {
-        if let Some(k) = map_key(key) {
-            return self.index.get(&k).copied();
+        if let Some(slot) = self.prefix_slot(key) {
+            return Some(slot);
         }
-        self.entries.iter().position(|(ek, _)| values_eq(ek, key))
+        match map_key(key) {
+            Some(k) => self.index.get(&k).copied(),
+            None => self.linear_pos(key),
+        }
     }
 
     fn get(&self, key: &Value) -> Option<Value> {
-        self.pos(key).map(|i| self.entries[i].1.clone())
+        let i = self.pos(key)?;
+        Some(self.entries[i].as_ref()?.1.clone())
     }
 
     fn has(&self, key: &Value) -> bool {
@@ -93,46 +111,71 @@ impl LumenMap {
 
     // Insert or overwrite, preserving the original position on overwrite.
     fn set(&mut self, key: Value, val: Value) {
-        if let Some(i) = self.pos(&key) {
-            self.entries[i].1 = val;
+        self.ordered_pairs.take();
+        if let Some(slot) = self.prefix_slot(&key) {
+            self.entries[slot].as_mut().unwrap().1 = val;
             return;
         }
-        let i = self.entries.len();
-        if let Some(k) = map_key(&key) {
-            self.index.insert(k, i);
-        }
-        self.entries.push((key, val));
-    }
-
-    // Remove a key, returning its value. Removal shifts later positions, so the
-    // index is rebuilt - O(n), but remove is rare next to get/set.
-    fn remove(&mut self, key: &Value) -> Option<Value> {
-        let i = self.pos(key)?;
-        let (_, v) = self.entries.remove(i);
-        self.reindex();
-        Some(v)
-    }
-
-    fn reindex(&mut self) {
-        self.index.clear();
-        for (i, (k, _)) in self.entries.iter().enumerate() {
-            if let Some(mk) = map_key(k) {
-                self.index.insert(mk, i);
+        let end = self.entries.len();
+        let slot = match map_key(&key) {
+            Some(k) => *self.index.entry(k).or_insert(end),
+            None => self.linear_pos(&key).unwrap_or(end),
+        };
+        if slot == end {
+            if end == self.integer_prefix && matches!(&key, Value::Int(n) if usize::try_from(*n) == Ok(end)) {
+                self.integer_prefix += 1;
             }
+            self.entries.push(Some((key, val)));
+            self.len += 1;
+        } else {
+            self.entries[slot].as_mut().unwrap().1 = val;
         }
+    }
+
+    fn remove(&mut self, key: &Value) -> Option<Value> {
+        let slot = match map_key(key) {
+            Some(k) => self.index.remove(&k),
+            None => self.linear_pos(key),
+        }?;
+        self.ordered_pairs.take();
+        let (_, value) = self.entries[slot].take()?;
+        self.integer_prefix = self.integer_prefix.min(slot);
+        self.len -= 1;
+        if self.len <= self.entries.len() / 2 {
+            let mut next = 0;
+            self.entries.retain(|entry| {
+                let Some((key, _)) = entry else { return false };
+                if let Some(k) = map_key(key) {
+                    *self.index.get_mut(&k).unwrap() = next;
+                }
+                next += 1;
+                true
+            });
+        }
+        Some(value)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
+        self.entries.iter().flatten()
     }
 
     fn keys(&self) -> Vec<Value> {
-        self.entries.iter().map(|(k, _)| k.clone()).collect()
+        let mut keys = Vec::with_capacity(self.len);
+        keys.extend(self.iter().map(|(k, _)| k.clone()));
+        keys
     }
 
     fn values(&self) -> Vec<Value> {
-        self.entries.iter().map(|(_, v)| v.clone()).collect()
+        let mut values = Vec::with_capacity(self.len);
+        values.extend(self.iter().map(|(_, v)| v.clone()));
+        values
     }
 
-    // Ordered (k, v) pairs, for iteration / printing / json. Insertion order.
+    /// The live pairs in insertion order, materialized on the first request
+    /// after a change.
     pub fn pairs(&self) -> &[(Value, Value)] {
-        &self.entries
+        self.ordered_pairs
+            .get_or_init(|| self.iter().cloned().collect())
     }
 }
 
@@ -187,13 +230,18 @@ impl fmt::Display for Value {
             Value::Map(entries) => {
                 let entries = entries.borrow();
                 let parts: Vec<String> = entries
-                    .pairs()
                     .iter()
                     .map(|(k, v)| format!("{}: {}", k.repr(), v.repr()))
                     .collect();
                 write!(f, "{{{}}}", parts.join(", "))
             }
-            Value::Func(def, _) => write!(f, "<fn {}>", def.name),
+            Value::Func(def, _) => {
+                let name = def
+                    .name
+                    .strip_suffix(crate::lift::LIFTED_SUFFIX)
+                    .unwrap_or(&def.name);
+                write!(f, "<fn {name}>")
+            }
             Value::Struct { name, fields } => {
                 let fields = fields.borrow();
                 let parts: Vec<String> = fields
@@ -234,9 +282,10 @@ impl Value {
             Value::Map(entries) => {
                 let entries = entries.borrow();
                 let parts: Vec<String> = entries
-                    .pairs()
                     .iter()
-                    .map(|(k, v)| format!("{}: {}", k.repr_depth(depth + 1), v.repr_depth(depth + 1)))
+                    .map(|(k, v)| {
+                        format!("{}: {}", k.repr_depth(depth + 1), v.repr_depth(depth + 1))
+                    })
                     .collect();
                 format!("{{{}}}", parts.join(", "))
             }
@@ -269,6 +318,7 @@ pub struct Interp {
     methods: HashMap<(String, String), Rc<FnDef>>,
     externs: HashMap<String, (String, ExternFn)>,
     globals: HashMap<String, Value>,
+    closure_free_names: HashMap<String, Vec<String>>,
 
     current_line: u32,
     cabi: crate::cabi::CLayout,
@@ -333,6 +383,7 @@ impl Interp {
             methods: HashMap::new(),
             externs: HashMap::new(),
             globals: HashMap::new(),
+            closure_free_names: HashMap::new(),
             current_line: 0,
             cabi: crate::cabi::CLayout::default(),
             cur_types: HashMap::new(),
@@ -357,6 +408,7 @@ impl Interp {
     }
 
     pub fn run(&mut self, prog: &Program) -> Result<(), String> {
+        self.closure_free_names.clear();
         self.error_trace.clear();
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.cur_types.clear();
@@ -375,6 +427,9 @@ impl Interp {
                             methods: Vec::new(),
                             repr_c: s.repr_c,
                             packed: s.packed,
+                            align: s.align,
+                            is_union: s.is_union,
+                            attrs: s.attrs.clone(),
                         })
                     });
                     let mut merged = (**entry).clone();
@@ -394,7 +449,7 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) | Item::Const { .. } => {}
+                Item::Import(_) | Item::Const { .. } | Item::Static { .. } => {}
                 Item::Stmt(s) => top_stmts.push(s.clone()),
             }
         }
@@ -425,7 +480,9 @@ impl Interp {
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
+                    if self.funcs.insert(f.name.clone(), Rc::new(f.clone())).is_some() {
+                        self.closure_free_names.clear();
+                    }
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
@@ -435,6 +492,9 @@ impl Interp {
                             methods: Vec::new(),
                             repr_c: s.repr_c,
                             packed: s.packed,
+                            align: s.align,
+                            is_union: s.is_union,
+                            attrs: s.attrs.clone(),
                         })
                     });
                     let mut merged = (**entry).clone();
@@ -454,7 +514,7 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) | Item::Const { .. } => {}
+                Item::Import(_) | Item::Const { .. } | Item::Static { .. } => {}
                 Item::Stmt(s) => stmts.push(s.clone()),
             }
         }
@@ -758,6 +818,63 @@ impl Interp {
         }
     }
 
+    fn function_value(
+        &mut self,
+        mut def: Rc<FnDef>,
+        mut values: Vec<Value>,
+        env: &HashMap<String, Value>,
+    ) -> Value {
+        // Bare assignments can establish interpreter globals after a factory
+        // was defined. Take their values when that factory creates a closure.
+        if !self.globals.is_empty() && def.name.ends_with(crate::lift::LIFTED_SUFFIX) {
+            let names = self
+                .closure_free_names
+                .entry(def.name.clone())
+                .or_insert_with(|| {
+                    let mut free = Vec::new();
+                    let mut pending = vec![def.as_ref()];
+                    let mut seen = std::collections::HashSet::new();
+                    while let Some(f) = pending.pop() {
+                        if seen.insert(&f.name) {
+                            for n in crate::lift::lifted_free_names(f) {
+                                if let Some(inner) = self
+                                    .funcs
+                                    .get(&n)
+                                    .filter(|_| n.ends_with(crate::lift::LIFTED_SUFFIX))
+                                {
+                                    pending.push(inner.as_ref());
+                                } else if !free.contains(&n) {
+                                    free.push(n);
+                                }
+                            }
+                        }
+                    }
+                    free
+                });
+            let mut params = Vec::new();
+            let mut implicit = Vec::new();
+            for name in names {
+                if let Some(global) = self.globals.get(name) {
+                    if !self.funcs.contains_key(name) {
+                        params.push(Param {
+                            name: name.clone(),
+                            ty: Type::Dynamic,
+                            default: None,
+                            is_restrict: false,
+                        });
+                        implicit.push(env.get(name).unwrap_or(global).clone());
+                    }
+                }
+            }
+            if !params.is_empty() {
+                Rc::make_mut(&mut def).params.splice(0..0, params);
+                implicit.append(&mut values);
+                values = implicit;
+            }
+        }
+        Value::Func(def, Rc::new(values))
+    }
+
     fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
         match e {
             Expr::Lambda { .. } => Err("internal: unlifted lambda in interpreter".into()),
@@ -774,11 +891,38 @@ impl Interp {
                 for c in captures {
                     caps.push(self.eval(c, env)?);
                 }
-                Ok(Value::Func(def, Rc::new(caps)))
+                Ok(self.function_value(def, caps, env))
             }
             Expr::Int(n) => Ok(Value::Int(wrap48(*n))),
             Expr::Float(x) => Ok(Value::Float(*x)),
             Expr::Str(s) => Ok(Value::Str(s.clone())),
+            Expr::ByteStr(b) => Ok(Value::Str(Rc::new(String::from_utf8_lossy(b).into_owned()))),
+            Expr::Utf16Str(_) | Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
+                Err("this low-level construct requires native compilation (`lumen build`)".into())
+            }
+            Expr::Cast { expr, ty } => {
+                let v = self.eval(expr, env)?;
+                match (&v, ty) {
+                    (Value::Int(n), Type::Named(t)) if t == "f32" || t == "f64" || t == "float" => {
+                        Ok(Value::Float(*n as f64))
+                    }
+                    (Value::Float(f), Type::Named(t))
+                        if matches!(
+                            t.as_str(),
+                            "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "int"
+                        ) =>
+                    {
+                        Ok(Value::Int(wrap48(*f as i64)))
+                    }
+                    (Value::Int(n), Type::Named(t)) if t == "u8" => Ok(Value::Int((*n as u8) as i64)),
+                    (Value::Int(n), Type::Named(t)) if t == "i8" => Ok(Value::Int((*n as i8) as i64)),
+                    (Value::Int(n), Type::Named(t)) if t == "u16" => Ok(Value::Int((*n as u16) as i64)),
+                    (Value::Int(n), Type::Named(t)) if t == "i16" => Ok(Value::Int((*n as i16) as i64)),
+                    (Value::Int(n), Type::Named(t)) if t == "u32" => Ok(Value::Int((*n as u32) as i64)),
+                    (Value::Int(n), Type::Named(t)) if t == "i32" => Ok(Value::Int((*n as i32) as i64)),
+                    _ => Ok(v),
+                }
+            }
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Nil => Ok(Value::Nil),
             Expr::SelfExpr => env
@@ -790,9 +934,8 @@ impl Interp {
                 .cloned()
                 .or_else(|| self.globals.get(n).cloned())
                 .or_else(|| {
-                    self.funcs
-                        .get(n)
-                        .map(|f| Value::Func(f.clone(), Rc::new(Vec::new())))
+                    let f = self.funcs.get(n)?.clone();
+                    Some(self.function_value(f, Vec::new(), env))
                 })
                 .ok_or_else(|| format!("undefined variable: {}", n)),
             Expr::FStr(parts) => {
@@ -1159,7 +1302,6 @@ impl Interp {
                         "items" => {
                             let pairs: Vec<Value> = entries
                                 .borrow()
-                                .pairs()
                                 .iter()
                                 .map(|(k, v)| {
                                     Value::List(Rc::new(RefCell::new(vec![k.clone(), v.clone()])))
@@ -1953,11 +2095,11 @@ impl Interp {
                 CType::F32 => Value::Float(rd!(f32) as f64),
                 CType::F64 => Value::Float(rd!(f64)),
                 CType::Bool => Value::Bool(rd!(u8) != 0),
-                CType::Ptr(_) => {
+                CType::Ptr(_) | CType::FnPtr => {
                     let p = rd!(usize) as u64;
                     Value::Int(wrap48((p & 0x0000_FFFF_FFFF_FFFF) as i64))
                 }
-                CType::Struct(_) | CType::Array(_, _) => {
+                CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => {
                     return Err("cannot read C aggregate as scalar".into())
                 }
             })
@@ -2003,11 +2145,11 @@ impl Interp {
                 CType::F32 => wr!(f32, float_v()? as f32),
                 CType::F64 => wr!(f64, float_v()?),
                 CType::Bool => wr!(u8, if val.truthy()? { 1 } else { 0 }),
-                CType::Ptr(_) => {
+                CType::Ptr(_) | CType::FnPtr => {
                     let p = ((int_v()? as u64) & 0x0000_FFFF_FFFF_FFFF) as usize;
                     wr!(usize, p);
                 }
-                CType::Struct(_) | CType::Array(_, _) => {
+                CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => {
                     return Err("cannot write C aggregate as scalar".into())
                 }
             }
@@ -2272,6 +2414,35 @@ fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_map_removal_keeps_other_slots_until_compaction() {
+        let mut map = LumenMap::default();
+        for i in 0..8 {
+            map.set(Value::Int(i), Value::Int(i));
+        }
+        let last = Value::Int(7);
+        let original_slot = map.pos(&last);
+        for i in 0..3 {
+            map.remove(&Value::Int(i));
+            assert_eq!(map.pos(&last), original_slot);
+        }
+        assert!(matches!(map.pairs().first(), Some((Value::Int(3), _))));
+        map.remove(&Value::Int(3));
+        assert_eq!(map.pos(&last), Some(3));
+        assert!(matches!(map.pairs().first(), Some((Value::Int(4), _))));
+        map.set(Value::Float(7.0), Value::Int(42));
+        assert!(matches!(
+            map.pairs().last(),
+            Some((Value::Int(7), Value::Int(42)))
+        ));
+        map.set(Value::Int(0), Value::Nil);
+        assert!(matches!(
+            map.pairs().last(),
+            Some((Value::Int(0), Value::Nil))
+        ));
+        assert_eq!(map.pairs().len(), 5);
+    }
 
     #[test]
     fn logical_operators_return_bool_and_short_circuit() {

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use lumenc::exports::ExportPlan;
-use lumenc::{ast, codegen, interp, lexer, parser, CompileError};
+use lumenc::{ast, codegen, interp, lexer, CompileError};
 
 // The C runtime is baked into the binary at compile time; `build` writes it out
 // next to the generated asm so gcc can compile and link both together.
@@ -109,6 +109,7 @@ fn main() {
                         ast::DeclKind::Method => "method",
                         ast::DeclKind::Struct => "struct",
                         ast::DeclKind::Const => "const",
+                        ast::DeclKind::Static => "static",
                         ast::DeclKind::Field => "field",
                         ast::DeclKind::Param => "param",
                         ast::DeclKind::Import => "import",
@@ -213,7 +214,9 @@ fn main() {
             // ran only the asm backend, so an LLVM-only rejection was invisible
             // (P3-13). Both backends now support FFI equally.
             if let Err(e) = codegen::Codegen::new().generate(&prog) {
-                fatal_pretty("compile (asm backend)", &e, &src);
+                if !e.contains("require the LLVM backend") && !e.contains("requires the LLVM backend") {
+                    fatal_pretty("compile (asm backend)", &e, &src);
+                }
             }
             if let Err(e) = lumenc::llvmgen::LlvmGen::new().generate(&prog) {
                 fatal_pretty("compile (llvm backend)", &e, &src);
@@ -866,6 +869,30 @@ fn opt_value(args: &[String], flag: &str) -> Option<String> {
     None
 }
 
+fn opt_values(args: &[String], flag: &str) -> Vec<String> {
+    let mut vals = Vec::new();
+    let mut i = 3;
+    while i < args.len() {
+        if args[i] == flag {
+            if let Some(v) = args.get(i + 1) {
+                vals.push(v.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(v) = args[i].strip_prefix(&format!("{flag}=")) {
+            vals.push(v.to_string());
+        }
+        i += 1;
+    }
+    vals
+}
+
+fn find_objcopy() -> Option<std::path::PathBuf> {
+    lumenc::llvm::find("llvm-objcopy", Some("LUMEN_OBJCOPY"))
+        .or_else(|| lumenc::toolchain::find_tool("objcopy", Some("LUMEN_OBJCOPY")))
+        .map(|t| t.program)
+}
+
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().skip(3).any(|a| a == flag)
 }
@@ -983,29 +1010,45 @@ fn find_coff_lld() -> Option<(std::path::PathBuf, bool)> {
     None
 }
 
-/// Bare-metal freestanding image (`i686-unknown-none` Multiboot ELF) or
-/// native Windows kernel driver (`x86_64-pc-windows-msvc` `.sys`). No CRT,
-/// no libc, no GC, no runtime.
+/// Bare-metal freestanding image (`i686-unknown-none` / `x86_64-unknown-none` / `aarch64-unknown-none` ELF),
+/// native Windows kernel driver (`x86_64-pc-windows-msvc` `.sys`), or UEFI application (`x86_64-unknown-uefi` `.efi`).
 fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     if matches!(backend_choice(args).as_deref(), Some("asm") | Some("gcc")) {
         fatal("error: --kind freestanding uses LLVM IR only; remove --backend asm");
     }
     let target = opt_value(args, "--target").unwrap_or_else(|| lumenc::freestanding::TARGET.into());
-    if target != lumenc::freestanding::TARGET && target != lumenc::freestanding::TARGET_WIN_DRIVER
-    {
+    if !lumenc::freestanding::is_supported_target(&target) {
         fatal(&format!(
-            "error: unsupported freestanding target '{target}' (supported: {}, {})",
+            "error: unsupported freestanding target '{target}' (supported: {}, {}, {}, {}, {})",
             lumenc::freestanding::TARGET,
-            lumenc::freestanding::TARGET_WIN_DRIVER
+            lumenc::freestanding::TARGET_X86_64,
+            lumenc::freestanding::TARGET_AARCH64,
+            lumenc::freestanding::TARGET_WIN_DRIVER,
+            lumenc::freestanding::TARGET_UEFI
         ));
     }
 
-    if target == lumenc::freestanding::TARGET_WIN_DRIVER {
-        let mut out = opt_output(args, format!("{}.sys", file_stem(file)));
+    let extra_libs = opt_values(args, "--link-lib");
+    let extra_lib_paths = opt_values(args, "--lib-path");
+    let custom_entry = opt_value(args, "--entry");
+    let no_red_zone = has_flag(args, "--no-red-zone");
+    let no_simd = has_flag(args, "--no-simd");
+    let mcmodel_kernel = opt_value(args, "--mcmodel").as_deref() == Some("kernel")
+        || has_flag(args, "--mcmodel=kernel");
+
+    if target == lumenc::freestanding::TARGET_WIN_DRIVER
+        || target == lumenc::freestanding::TARGET_UEFI
+    {
+        let is_uefi = target == lumenc::freestanding::TARGET_UEFI;
+        let def_ext = if is_uefi { "efi" } else { "sys" };
+        let mut out = opt_output(args, format!("{}.{def_ext}", file_stem(file)));
         if Path::new(&out).extension().is_none() {
-            out.push_str(".sys");
-        } else if !out.to_ascii_lowercase().ends_with(".sys") {
-            fatal("error: Windows driver freestanding output must end in .sys");
+            out.push('.');
+            out.push_str(def_ext);
+        } else if !out.to_ascii_lowercase().ends_with(&format!(".{def_ext}")) {
+            fatal(&format!(
+                "error: freestanding {target} output must end in .{def_ext}"
+            ));
         }
         let stem = Path::new(&out)
             .with_extension("")
@@ -1032,41 +1075,68 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
             "-mno-stack-arg-probe",
             "-fno-builtin",
             "-O2",
-            "-c",
-            "-o",
-            &obj_path,
-            &ir_path,
         ]);
+        if no_red_zone {
+            ccmd.arg("-mno-red-zone");
+        }
+        if no_simd {
+            ccmd.args(["-mno-sse", "-mno-sse2", "-mno-avx", "-mno-avx2"]);
+        }
+        if mcmodel_kernel {
+            ccmd.arg("-mcmodel=kernel");
+        }
+        ccmd.args(["-c", "-o", &obj_path, &ir_path]);
         match ccmd.output() {
             Ok(o) if o.status.success() => {}
             Ok(o) => fatal(&format!(
-                "freestanding driver IR compile failed:\n{}",
+                "freestanding PE IR compile failed:\n{}",
                 String::from_utf8_lossy(&o.stderr)
             )),
             Err(e) => fatal(&format!("could not run clang: {e}")),
         }
 
         let (linker, is_generic) = find_coff_lld().unwrap_or_else(|| {
-            fatal("error: no PE/COFF linker (`lld-link` or `rust-lld`) found for Windows driver builds")
+            fatal("error: no PE/COFF linker (`lld-link` or `rust-lld`) found for Windows driver/UEFI builds")
         });
         let mut lcmd = Command::new(&linker);
         if is_generic {
             lcmd.args(["-flavor", "link"]);
         }
-        lcmd.args([
-            "/DRIVER",
-            "/SUBSYSTEM:NATIVE",
-            "/ENTRY:DriverEntry",
-            "/NODEFAULTLIB",
-            "/MACHINE:X64",
-            "/Brepro",
-            &format!("/OUT:{out}"),
-            &obj_path,
-        ]);
+        if is_uefi {
+            let entry = custom_entry.as_deref().unwrap_or("efi_main");
+            lcmd.args([
+                "/SUBSYSTEM:EFI_APPLICATION",
+                &format!("/ENTRY:{entry}"),
+                "/NODEFAULTLIB",
+                "/MACHINE:X64",
+                "/Brepro",
+            ]);
+        } else {
+            let entry = custom_entry.as_deref().unwrap_or("DriverEntry");
+            lcmd.args([
+                "/DRIVER",
+                "/SUBSYSTEM:NATIVE",
+                &format!("/ENTRY:{entry}"),
+                "/NODEFAULTLIB",
+                "/MACHINE:X64",
+                "/Brepro",
+            ]);
+        }
+        for dir in &extra_lib_paths {
+            lcmd.arg(format!("/LIBPATH:{dir}"));
+        }
+        lcmd.args([&format!("/OUT:{out}"), &obj_path]);
+        for lib in &extra_libs {
+            if Path::new(lib).is_file() || lib.to_ascii_lowercase().ends_with(".lib") {
+                lcmd.arg(lib);
+            } else {
+                lcmd.arg(format!("{lib}.lib"));
+            }
+        }
         match lcmd.output() {
             Ok(o) if o.status.success() => {}
             Ok(o) => fatal(&format!(
-                "freestanding driver link failed:\n{}",
+                "freestanding PE link failed:\n{}",
                 String::from_utf8_lossy(&o.stderr)
             )),
             Err(e) => fatal(&format!("could not run lld-link: {e}")),
@@ -1075,7 +1145,7 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         if has_flag(args, "--repro") {
             write_build_report(&out, &target, "llvm", src, args, &[&out, &ir_path]);
         }
-        println!("built {out}  (Windows native driver {target}: no CRT, no GC; IR: {ir_path})");
+        println!("built {out}  (freestanding PE {target}: no CRT, no GC; IR: {ir_path})");
         return;
     }
 
@@ -1095,23 +1165,35 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         Err(e) => fatal_pretty("compile", &e, src),
     };
     let ir_path = format!("{stem}.ll");
-    let start_path = format!("{stem}_start.s");
-    let ld_path = format!("{stem}.ld");
     if let Err(e) = std::fs::write(&ir_path, &ir) {
         fatal(&format!("error writing IR: {e}"));
     }
-    if let Err(e) = std::fs::write(&start_path, lumenc::freestanding::start_asm()) {
-        fatal(&format!("error writing start stub: {e}"));
-    }
-    if let Err(e) = std::fs::write(&ld_path, lumenc::freestanding::linker_script()) {
-        fatal(&format!("error writing linker script: {e}"));
-    }
 
-    let clang = lumenc::llvm::find_clang()
-        .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
+    let no_start_stub = has_flag(args, "--no-start-stub");
+    let custom_ld = opt_value(args, "--linker-script");
+    let ld_path = if let Some(p) = custom_ld {
+        p
+    } else {
+        let p = format!("{stem}.ld");
+        let ld_src = match target.as_str() {
+            lumenc::freestanding::TARGET_X86_64 => lumenc::freestanding::linker_script_x86_64(),
+            lumenc::freestanding::TARGET_AARCH64 => lumenc::freestanding::linker_script_aarch64(),
+            _ => lumenc::freestanding::linker_script(),
+        };
+        if let Err(e) = std::fs::write(&p, ld_src) {
+            fatal(&format!("error writing linker script: {e}"));
+        }
+        p
+    };
+
+    let clang = if target == lumenc::freestanding::TARGET_AARCH64 {
+        lumenc::llvm::find_clang_for_target("aarch64")
+    } else {
+        lumenc::llvm::find_clang()
+    }
+    .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
+
     let user_obj = format!("{stem}.fs.o");
-    let start_obj = format!("{stem}.start.o");
-
     let mut ccmd = Command::new(&clang.program);
     prepend_path(&mut ccmd, clang.bin_dir.as_deref());
     ccmd.args([
@@ -1120,11 +1202,21 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         "-fno-stack-protector",
         "-fno-pic",
         "-O2",
-        "-c",
-        "-o",
-        &user_obj,
-        &ir_path,
     ]);
+    if target == lumenc::freestanding::TARGET_X86_64 && (no_red_zone || !has_flag(args, "--red-zone")) {
+        ccmd.arg("-mno-red-zone");
+    }
+    if mcmodel_kernel {
+        ccmd.arg("-mcmodel=kernel");
+    }
+    if no_simd {
+        if target == lumenc::freestanding::TARGET_AARCH64 {
+            ccmd.arg("-mgeneral-regs-only");
+        } else {
+            ccmd.args(["-mno-sse", "-mno-sse2", "-mno-avx", "-mno-avx2"]);
+        }
+    }
+    ccmd.args(["-c", "-o", &user_obj, &ir_path]);
     match ccmd.output() {
         Ok(o) if o.status.success() => {}
         Ok(o) => fatal(&format!(
@@ -1134,23 +1226,38 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         Err(e) => fatal(&format!("could not run clang: {e}")),
     }
 
-    let mut scmd = Command::new(&clang.program);
-    prepend_path(&mut scmd, clang.bin_dir.as_deref());
-    scmd.args([
-        &format!("--target={target}"),
-        "-c",
-        "-o",
-        &start_obj,
-        &start_path,
-    ]);
-    match scmd.output() {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => fatal(&format!(
-            "freestanding start-stub compile failed:\n{}",
-            String::from_utf8_lossy(&o.stderr)
-        )),
-        Err(e) => fatal(&format!("could not run clang: {e}")),
+    let mut link_inputs: Vec<String> = Vec::new();
+    if !no_start_stub {
+        let start_path = format!("{stem}_start.s");
+        let start_obj = format!("{stem}.start.o");
+        let asm_src = match target.as_str() {
+            lumenc::freestanding::TARGET_X86_64 => lumenc::freestanding::start_asm_x86_64(),
+            lumenc::freestanding::TARGET_AARCH64 => lumenc::freestanding::start_asm_aarch64(),
+            _ => lumenc::freestanding::start_asm(),
+        };
+        if let Err(e) = std::fs::write(&start_path, asm_src) {
+            fatal(&format!("error writing start stub: {e}"));
+        }
+        let mut scmd = Command::new(&clang.program);
+        prepend_path(&mut scmd, clang.bin_dir.as_deref());
+        scmd.args([
+            &format!("--target={target}"),
+            "-c",
+            "-o",
+            &start_obj,
+            &start_path,
+        ]);
+        match scmd.output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => fatal(&format!(
+                "freestanding start-stub compile failed:\n{}",
+                String::from_utf8_lossy(&o.stderr)
+            )),
+            Err(e) => fatal(&format!("could not run clang: {e}")),
+        }
+        link_inputs.push(start_obj);
     }
+    link_inputs.push(user_obj);
 
     let linker = find_elf_lld().unwrap_or_else(|| {
         fatal(
@@ -1159,6 +1266,18 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
              Note: MSYS2's ld.lld can be a COFF-only build and will reject ELF objects.",
         )
     });
+    let elf_emul = match target.as_str() {
+        lumenc::freestanding::TARGET_X86_64 => "elf_x86_64",
+        lumenc::freestanding::TARGET_AARCH64 => "aarch64elf",
+        _ => "elf_i386",
+    };
+    let wrap_qemu64 = target == lumenc::freestanding::TARGET_X86_64 && !no_start_stub;
+    let link_out = if wrap_qemu64 {
+        format!("{stem}.elf64")
+    } else {
+        out.clone()
+    };
+
     let mut lcmd = Command::new(&linker);
     let is_generic = linker
         .file_stem()
@@ -1168,17 +1287,24 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
     if is_generic {
         lcmd.args(["-flavor", "gnu"]);
     }
-    lcmd.args([
-        "-m",
-        "elf_i386",
-        "-static",
-        "-T",
-        &ld_path,
-        "-o",
-        &out,
-        &start_obj,
-        &user_obj,
-    ]);
+    lcmd.args(["-m", elf_emul, "-static", "-T", &ld_path]);
+    if let Some(entry) = &custom_entry {
+        lcmd.args(["-e", entry]);
+    }
+    for dir in &extra_lib_paths {
+        lcmd.args(["-L", dir]);
+    }
+    lcmd.args(["-o", &link_out]);
+    for inp in &link_inputs {
+        lcmd.arg(inp);
+    }
+    for lib in &extra_libs {
+        if Path::new(lib).is_file() || lib.ends_with(".a") || lib.ends_with(".o") {
+            lcmd.arg(lib);
+        } else {
+            lcmd.arg(format!("-l{lib}"));
+        }
+    }
     match lcmd.output() {
         Ok(o) if o.status.success() => {}
         Ok(o) => fatal(&format!(
@@ -1186,6 +1312,22 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
             String::from_utf8_lossy(&o.stderr)
         )),
         Err(e) => fatal(&format!("could not run the linker: {e}")),
+    }
+
+    if wrap_qemu64 {
+        let objcopy = find_objcopy().unwrap_or_else(|| {
+            fatal("error: `objcopy` or `llvm-objcopy` required to wrap 64-bit Multiboot kernel for QEMU (-kernel)")
+        });
+        let mut ocmd = Command::new(&objcopy);
+        ocmd.args(["-O", "elf32-i386", &link_out, &out]);
+        match ocmd.output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => fatal(&format!(
+                "freestanding objcopy elf32-i386 wrapper failed:\n{}",
+                String::from_utf8_lossy(&o.stderr)
+            )),
+            Err(e) => fatal(&format!("could not run objcopy: {e}")),
+        }
     }
 
     if has_flag(args, "--repro") {
@@ -1311,27 +1453,20 @@ fn build_obj(
 }
 
 fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
-    let ll = match lumenc::llvmgen::LlvmGen::new().generate(prog) {
+    let gpu_arch = opt_value(args, "--gpu-arch").unwrap_or_else(|| "sm_75".into());
+    let native = has_flag(args, "--native");
+    let cpu = opt_value(args, "--cpu");
+    let fast_math = has_flag(args, "--fast-math");
+
+    let ll = match lumenc::llvmgen::LlvmGen::new().generate_with_gpu_arch(prog, &gpu_arch) {
         Ok(s) => s,
         Err(e) => fatal_pretty("compile", &e, src),
     };
 
     // parse -o out / default name from args (reuse the same shape as build)
-    let mut out = String::from("a.exe");
-    let mut i = 3;
-    while i < args.len() {
-        if args[i] == "-o" && i + 1 < args.len() {
-            out = args[i + 1].clone();
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
+    let mut out = opt_output(args, format!("{}.exe", file_stem(_file)));
     if out == "a.exe" {
-        out = format!(
-            "{}.exe",
-            Path::new(_file).file_stem().unwrap().to_string_lossy()
-        );
+        out = format!("{}.exe", file_stem(_file));
     }
 
     let stem = out.trim_end_matches(".exe");
@@ -1356,6 +1491,14 @@ fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
     prepend_path(&mut cmd, clang.bin_dir.as_deref());
     for f in opt.split_whitespace() {
         cmd.arg(f);
+    }
+    if native {
+        cmd.arg("-march=native");
+    } else if let Some(c) = &cpu {
+        cmd.arg(format!("-march={c}"));
+    }
+    if fast_math {
+        cmd.arg("-ffast-math");
     }
     cmd.args([
         "-fuse-ld=lld",
@@ -1799,6 +1942,7 @@ fn run_repl() {
     );
     let mut interp = interp::Interp::new();
     let mut env: HashMap<String, interp::Value> = HashMap::new();
+    let mut lifter = lumenc::lift::ReplLifter::default();
     let stdin = io::stdin();
 
     loop {
@@ -1839,20 +1983,15 @@ fn run_repl() {
             }
         }
 
-        let toks = match lexer::Lexer::new(&buf).tokenize() {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("lex error: {e}");
-                continue;
-            }
-        };
-        let prog = match parser::Parser::new(toks).parse_program() {
+        let mut prog = match lumenc::parse_program(&buf) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("parse error: {e}");
+                eprintln!("{e}");
                 continue;
             }
         };
+        lumenc::desugar::desugar_program(&mut prog);
+        lifter.lift_submission(&mut prog, env.keys().cloned().collect());
         let stmts = interp.register_decls(&prog);
         for s in &stmts {
             match interp.repl_exec(s, &mut env) {

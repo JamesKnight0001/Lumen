@@ -95,6 +95,54 @@ pub fn find_clang() -> Option<Tool> {
     find("clang", Some("LUMEN_CLANG")).or_else(|| find("clang", Some("CLANG")))
 }
 
+fn clang_supports_target(clang: &std::path::Path, keyword: &str) -> bool {
+    let Ok(out) = std::process::Command::new(clang)
+        .arg("--print-targets")
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).contains(keyword)
+}
+
+/// Locate a clang binary whose registered targets include `keyword`
+/// (e.g. `"aarch64"` or `"nvptx64"`), checking overrides, `PATH`, and known roots.
+pub fn find_clang_for_target(keyword: &str) -> Option<Tool> {
+    let mut candidates: Vec<Tool> = Vec::new();
+    for var in ["LUMEN_CLANG", "CLANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let p = PathBuf::from(val.trim());
+            if p.is_file() {
+                candidates.push(Tool {
+                    bin_dir: p.parent().map(PathBuf::from),
+                    program: p,
+                    source: "override env",
+                });
+            }
+        }
+    }
+    if let Some(p) = in_path("clang") {
+        candidates.push(Tool {
+            bin_dir: p.parent().map(PathBuf::from),
+            program: p,
+            source: "PATH",
+        });
+    }
+    for dir in bins() {
+        let p = dir.join(format!("clang{EXE}"));
+        if p.is_file() {
+            candidates.push(Tool {
+                program: p,
+                bin_dir: Some(dir),
+                source: "auto-detected",
+            });
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|t| clang_supports_target(&t.program, keyword))
+}
+
 /// Locate the LLVM linker. Prefer `ld.lld` (GNU-style, matches the gnu target);
 /// fall back to `lld`. Honors `LUMEN_LLD`.
 pub fn find_lld() -> Option<Tool> {

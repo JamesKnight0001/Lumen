@@ -1,84 +1,37 @@
-# Calling C libraries and DLLs (FFI)
+# Calling C libraries and DLLs
 
-Lumen calls C-ABI functions in any shared library: a `.dll` on Windows, the
-system C library, your own compiled C. That's how a small language does big
-things: play sounds, open windows, draw with the GPU, talk to the OS. On Windows
-it reaches **COM and DirectX**.
+A Windows x86-64 Lumen program can call exported C functions using `extern "C"` or `extern "system"`. Use `cffi` for buffers, COM method calls and callback pointers. To call Lumen **from** a C program, build a library with typed exports. [Building and calling a Windows library](dlls.md)
 
-A conceptual tour. For exact `cffi` calls, see
-[the stdlib reference](../syntax/stdlib.md#the-cffi-module).
+## Declare a function
 
-This page is about **calling out** to C. To expose Lumen functions **to** C in a
-Windows DLL, see [Building and calling a Windows DLL](dlls.md).
-
-## The simplest case: a flat function
-
-Declare it in an `extern` block, then call it like any Lumen function:
+The DLL name and signature identify the function at the boundary. Here `sqrt` takes one C `double` and returns a `double`.
 
 ```lumen
-extern "C" from "kernel32.dll":
-    fn Beep(freq: i64, dur: i64) -> i64
+extern "C" from "msvcrt.dll":
+    fn sqrt(x: f64) -> f64
 
 fn main():
-    Beep(440, 200)    # a 440 Hz tone for 200 ms (Windows)
+    print(sqrt(144.0))
 ```
 
-The native build links the library automatically; the interpreter loads it at
-runtime with `LoadLibrary`/`GetProcAddress`. Same call, same result, both ways.
+The output is `12.0`. The interpreter uses the Windows DLL loader. Native builds add a link flag for the declared library, so the linker needs the corresponding import library and the executable needs the DLL when it runs. The repository has a working example that also mixes integer and floating-point parameters. [Floating-point DLL calls](../../examples/17_ffi_float.lm)
 
-## Types cross the boundary by what you declare
+## Match the native signature
 
-Each parameter's declared type decides how it's passed to C:
+| Lumen declaration | Native representation |
+|---|---|
+| `f32` | C `float`, passed and returned at single precision |
+| `f64` | C `double`, passed and returned at double precision |
+| `i64` | Integer argument or result. A result used in Lumen must fit its hosted integer representation to preserve its value. |
+| `str` parameter | Pointer to NUL-terminated bytes for the call. Pass a length separately for an API that consumes counted bytes. |
+| `-> nil` or omitted return annotation | C `void`. The Lumen call produces `nil`. |
 
-| You write | C sees |
-|-----------|--------|
-| `i64` (or a bool) | a 64-bit integer |
-| `str` | a NUL-terminated `char*` |
-| `f64` / `f32` | a C `double` (in a float register) |
-| `-> f64` | the return value is read as a double |
-| `-> i64` (default) | the return value is read as an integer |
-| `-> nil` | the return value is ignored |
+Declare the exact widths expected by the native API. The interpreter’s flat DLL calls support at most four arguments, and the assembly backend supports up to 16. The LLVM backend emits a typed call from the declared signature. Both native backends can call Windows APIs with wider signatures such as `CreateWindowExA`. Ordinary Lumen calls through a function value have their own argument limits. [Execution limits](limitations.md)
 
-So float math and graphics APIs work directly, `sqrt(2.0)`, `pow(2.0, 10.0)`,
-mixing int and float arguments freely. The native backend takes up to
-**16 arguments** (enough for `CreateWindowExA`'s twelve); the interpreter handles
-up to four, so wide-signature calls need a build.
+## Buffers, COM and callbacks
 
-## Four building blocks, and what they unlock
+- `cffi.cbuf(n)` creates a managed byte buffer. Use `cffi.set_*` and `cffi.get_*` at byte offsets for fields or output parameters. `cffi.addr(buffer)` obtains the buffer address. Keep the owning buffer live while native code uses it. [Buffer example](../../examples/18_cbuf.lm)
+- `cffi.vcall(object, slot, args, ret_kind)` invokes a COM vtable entry. Supply the arguments after `this` as eight-byte words in a buffer, or pass `nil` for zero arguments. Return kind `1` reads a double from the floating-point return register. `cffi.guid` prepares a Windows interface ID. [COM example](../../examples/com/com_demo.lm)
+- `cffi.callback(f)` obtains a native function pointer for a callback with up to four integer or pointer arguments. It requires a native build. The runtime holds registered callbacks in a pool of 16 slots, so register a long-lived callback once and reuse its address. [Callback example](../../examples/callback/callback_demo.lm)
 
-From "call a function" to "drive DirectX," the FFI gives four primitives, each
-layering on the last, in the `cffi` module.
-
-1. **C buffers**: `cffi.cbuf(n)` makes a raw byte blob; `set_*/get_*` read and
-   write typed fields at byte offsets. This is how you build a C **struct** to
-   pass by pointer, and how you receive an **out-parameter** (the out-pointer
-   idiom every Win32 and COM API uses).
-
-2. **COM method calls**: `cffi.vcall(obj, slot, args, ret_kind)` calls a COM
-   object's method through its vtable, by *slot number* (COM is objects, not
-   flat functions). This drives DirectX, Media Foundation, WIC, the Windows
-   shell, audio, anything object-based on Windows. (`IUnknown` is always slots
-   0/1/2; an interface's own methods start at 3.)
-
-3. **Callbacks**: `cffi.callback(fn)` turns a Lumen function into a C function
-   pointer the OS can call *back into*: what a window's `WndProc` needs, and what
-   enumeration and timer APIs use. Callbacks require a compiled program: a Lumen
-   function in the interpreter has no machine-code address, so `lumen run` tells
-   you to `lumen build`.
-
-4. **Helpers**: `cffi.guid("...")` parses a COM interface ID string into the
-   bytes Windows expects, and `cffi.str_ptr(s)` hands you a string's `char*` to
-   drop into a struct field.
-
-## The payoff
-
-Together they open a real GPU-accelerated window you draw to, entirely in Lumen.
-See `examples/DirectX/`. Nothing to install: the DLLs (`d2d1.dll`, `user32.dll`,
-and friends) ship with Windows; you just name them in `extern` blocks. Smaller
-demos live in `examples/win32ui/` (native dialogs), `examples/com/` (COM calls),
-and `examples/callback/` (a callback fired by the OS).
-
-## A reassurance
-
-None of it slows your code: the FFI machinery sits on the cold path, and the
-[fast numeric codegen](performance.md) is untouched.
+For complete Win32, Direct2D and DirectWrite usage, see the Windows examples. [Direct2D demo](../../examples/DirectX/d2d_demo.lm) · [Dodge game](../../examples/dodge/README.md) · [Standard-library reference](../syntax/stdlib.md)

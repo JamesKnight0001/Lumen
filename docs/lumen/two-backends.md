@@ -1,26 +1,38 @@
-# The Two Native Backends (and the Byte-Identical Contract)
+# The interpreter and native backends
 
-Every hosted Lumen program can run through three execution engines:
+Use `lumen run` while writing a program. For a hosted Windows x86-64 executable, use `lumen build`. The interpreter and both native backends consume the same front end. They share the language’s rules for core operations such as integer wrapping, closure capture and map insertion order.
 
-1. **The interpreter** (`lumen run`): walks the AST directly for instant feedback.
-2. **The LLVM backend** (`lumen build`, default): lowers the AST to textual LLVM IR (`.ll`) with unboxed `i64`/`i48`/`double` fast paths, zero-call `repr(C)` GEP pointer accesses, and `gc "lumen"`, compiled and linked via `clang` + `ld.lld` / `lld-link`.
-3. **The x86-64 assembly backend** (`lumen build --backend asm`): emits hand-written Intel-syntax x86-64 assembly, assembled and linked via MinGW `gcc`.
+| Execution path | How it runs | What you can inspect |
+|---|---|---|
+| `lumen run app.lm` | Rust walks the processed syntax tree. | `lumen ast app.lm` displays that tree. |
+| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and the C runtime, then links the executable with LLD. | `app.ll` |
+| `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime. | `app.s` |
 
-All three engines follow one ironclad rule:
+Automatic selection prefers LLVM when Clang and LLD are both detected. The assembly backend uses GCC. Run `lumen doctor --json` to see which tools the CLI found. [Toolchain discovery](toolchain.md)
 
-> **For any deterministic program, `lumen run`, `lumen build` (LLVM), and `lumen build --backend asm` must print byte-for-byte identical output.**
+## Which path supports a feature?
 
-## Support Matrix (v0.79.0)
-
-| Feature | Interpreter (`lumen run`) | LLVM Backend (Default) | x86-64 ASM Backend (`--backend asm`) |
+| Feature | Interpreter | Hosted LLVM | Hosted assembly |
 |---|---|---|---|
-| Full core language (`fn`, closures, structs, enums, `match`, `try`/`catch`) | Yes | Yes | Yes |
-| Systems & memory (`const`, bitwise, `repr(C, packed)`, `[T; N]`, `*T`, `sizeof`/`alignof`/`offsetof`, `mem.*`) | Yes | Yes (zero-call GEP + inline load/store) | Yes |
-| Volatile MMIO fields (`volatile field: T`, `mem.vread_*`/`vwrite_*`) | Yes | Yes (`load/store volatile`) | Yes (uncached direct load/store) |
-| C FFI (`extern "C"` / `extern "system"`, `cffi.*`) | Yes (up to 4 args; no OS callbacks) | **Yes** (native LLVM `declare`/`call`, up to 16 args + callbacks) | **Yes** (up to 16 args + callbacks) |
-| DLL / Staticlib / Object exports (`--kind cdylib\|staticlib\|obj`, C ABI v2) | - | **Yes** | **Yes** |
-| Freestanding x86 Multiboot ELF Kernel (`--kind freestanding --target i686-unknown-none`, `io.*`, `cpu.*`) | - | **Yes** (`clang` + `ld.lld`) | - |
-| Freestanding Windows Native Kernel Driver (`--kind freestanding --target x86_64-pc-windows-msvc`, `.sys`) | - | **Yes** (`clang` + `lld-link /DRIVER /SUBSYSTEM:NATIVE`) | - |
-| Windows icon resource (`--icon`) | - | Yes | Yes |
+| Lists, maps, structs, enums, closures, `match` and `try`/`catch` | Yes | Yes | Yes |
+| C-layout struct access and typed pointers | Yes, through the interpreter’s C-layout resolver | Yes | Yes |
+| Direct Windows DLL calls | Up to four arguments | Typed native calls | Up to 16 arguments |
+| Native callback pointers from `cffi.callback` | Requires a native build | Yes | Yes |
+| Build a DLL, archive or relocatable object | Requires a native build | Yes | Yes |
+| Embed a Windows executable icon with `--icon` | Applies to executable builds | Use the assembly backend for this option | Yes, with `windres` |
 
-Both native backends now support `extern "C"` / `extern "system"` FFI directly; `lumen build` never needs to fall back to `asm` for FFI programs when `clang` + `lld` are installed.
+Freestanding builds use a separate LLVM generator for a limited language subset. It targets i686 ELF or a Windows x64 native-subsystem image with a `DriverEntry` symbol. [Freestanding targets](drivers-and-kernels.md)
+
+## Compare the same program
+
+The Dodge replay fixture uses fixed seeds and inputs. From the repository root, run it with each engine. Each prints the same player positions, obstacle lists and scores. [Replay fixture](../../examples/dodge/replay_fixture.lm)
+
+```powershell
+lumen run examples/dodge/replay_fixture.lm
+lumen build examples/dodge/replay_fixture.lm --backend llvm -o replay-llvm.exe
+.\replay-llvm.exe
+lumen build examples/dodge/replay_fixture.lm --backend asm -o replay-asm.exe
+.\replay-asm.exe
+```
+
+For the compiler’s unit and integration tests, run `cargo test --manifest-path compiler/Cargo.toml` from the repository root. When comparing your own programs, use fixed input and account for clocks, randomness and OS calls. Native faults also have different diagnostic traces. [Diagnostics](diagnostics.md)

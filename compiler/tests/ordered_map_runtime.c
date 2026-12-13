@@ -1,0 +1,77 @@
+// Build in compiler/ with gcc -O2 tests/ordered_map_runtime.c -o target/ordered_map_runtime.exe -lm -lws2_32
+#include <assert.h>
+#include "../runtime/lumen_rt.c"
+
+static void check_deletion(int arena) {
+    int64_t frame = lumen_arena_mark();
+    LumenVal map = arena ? lumen_map_new_arena() : lumen_map_new();
+    LumenMap *m = as_map(map);
+    LumenVal keys[12], values[12];
+    size_t n = 0;
+    // All twelve keys share the last bucket of a 32-bucket table. Deleting
+    // the head of this cluster must keep keys on both sides of the wrap.
+    for (int candidate = 0; n < 12; candidate++) {
+        char name[32];
+        snprintf(name, sizeof name, "key-%d", candidate);
+        LumenVal key = lumen_str_new(name);
+        if ((val_hash(key) & 31) != 31) continue;
+        keys[n] = key;
+        values[n] = lumen_list_new(1);
+        lumen_map_set(map, key, values[n]);
+        n++;
+    }
+    assert(m->idx_cap == 32);
+    ptrdiff_t last_slot = map_find(m, keys[11]);
+    for (size_t i = 0; i < 5; i++) {
+        assert(lumen_map_remove(map, keys[i]) == values[i]);
+        assert(map_find(m, keys[11]) == last_slot);
+        assert(lumen_is_nil(lumen_map_get(map, keys[i])));
+        for (size_t j = i + 1; j < 12; j++)
+            assert(lumen_map_get(map, keys[j]) == values[j]);
+    }
+    // Invoke only the relevant root traversal, so the test's local keys and
+    // values cannot mask a missing map edge through conservative stack roots.
+    if (arena) arena_roots();
+    else gc_markval(map);
+    for (size_t i = 0; i < 12; i++) {
+        assert(((LumenObj *)unbox_ptr(keys[i]))->gc_mark == (i >= 5));
+        assert(((LumenObj *)unbox_ptr(values[i]))->gc_mark == (i >= 5));
+    }
+    lumen_map_remove(map, keys[5]);
+    assert(map_find(m, keys[11]) == 5);
+    lumen_map_set(map, keys[0], values[0]);
+    LumenVal order = lumen_map_keys(map);
+    assert(lumen_len(order) == 7);
+    for (size_t i = 0; i < 6; i++) {
+        assert(lumen_list_get(order, (int64_t)i) == keys[i + 6]);
+        assert(lumen_map_get(map, keys[i + 6]) == values[i + 6]);
+    }
+    assert(lumen_list_get(order, 6) == keys[0]);
+
+    // Grow both buffers with a hole in the middle. Arena growth copies order
+    // slots, and index growth must retain the slot of every surviving key.
+    lumen_map_remove(map, keys[7]);
+    for (int i = 0; i < 64; i++)
+        lumen_map_set(map, lumen_from_int(i), lumen_from_int(i + 10));
+    for (int i = 0; i < 64; i += 3)
+        lumen_map_remove(map, lumen_from_int(i));
+    for (int i = 0; i < 64; i++) {
+        LumenVal got = lumen_map_get(map, lumen_from_int(i));
+        if (i % 3 == 0) assert(lumen_is_nil(got));
+        else assert(got == lumen_from_int(i + 10));
+    }
+    assert(lumen_map_get(map, keys[0]) == values[0]);
+    for (size_t i = 6; i < 12; i++) {
+        if (i == 7) assert(lumen_is_nil(lumen_map_get(map, keys[i])));
+        else assert(lumen_map_get(map, keys[i]) == values[i]);
+    }
+    lumen_arena_reset(frame);
+}
+
+int main(void) {
+    volatile uint64_t stack_anchor = 0;
+    lumen_gc_init((void *)&stack_anchor);
+    check_deletion(0);
+    check_deletion(1);
+    return 0;
+}

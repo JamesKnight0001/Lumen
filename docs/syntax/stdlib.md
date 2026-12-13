@@ -1,20 +1,24 @@
 # The standard library
 
-This is the reference for everything Lumen gives you out of the box. The global
-builtins and the string, list, and map methods need no import; the modules
-at the bottom (`math`, `os`, `rand`, `time`, `json`, `net`, `cffi`) come in with an
-`import`. Every entry behaves identically under the interpreter and the compiled
-binary.
+Call global builtins directly and methods on their receiver. Use the module
+name for library functions.
+
+```lumen
+import math
+let sides = [3, 4]
+print(len(sides), sides.contains(3))     # 2 true
+print(math.hypot(sides[0], sides[1]))    # 5.0
+```
 
 ## Global builtins
 
 | Function | Does | Example -> result |
 |----------|------|------------------|
 | `print(...)` | print values (space-separated) and a newline | `print(1, "x")` -> `1 x` |
-| `len(x)` | length of a string, list, or map | `len([1,2,3])` -> `3` |
+| `len(x)` | byte length of a string, or number of list elements or map entries | `len([1,2,3])` -> `3` |
 | `str(v)` | value -> its string form | `str(3.5)` -> `"3.5"` |
-| `int(v)` | float/string -> integer (truncating) | `int(3.9)` -> `3` |
-| `float(v)` | int -> float | `float(2)` -> `2.0` |
+| `int(v)` | truncate a float toward zero or parse integer text | `int(3.9)` -> `3` |
+| `float(v)` | convert an integer or parse numeric text | `float(2)` -> `2.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
 | `min(list)` | smallest numeric element | `min([3,1,4])` -> `1` |
 | `max(list)` | largest numeric element | `max([3,1,4])` -> `4` |
@@ -22,24 +26,24 @@ binary.
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
 | `type(v)` | runtime type name as a string | `type(3.5)` -> `"f64"` |
-| `assert(cond)` | abort the program if `cond` is falsey | `assert(x > 0)` | - |
+| `assert(cond)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition | `assert(3 > 0)` |
 | `ord(c)` | first byte of a string as a code | `ord("A")` -> `65` |
-| `chr(n)` | code -> 1-character string | `chr(65)` -> `"A"` |
-| `is_digit(c)` | first char is `0`-`9`? | `is_digit("7")` -> `true` |
-| `is_alpha(c)` | first char is a letter? | `is_alpha("x")` -> `true` |
-| `is_space(c)` | first char is whitespace? | `is_space(" ")` -> `true` |
-| `input(prompt?)` | read a line (newline stripped); `nil` at EOF | `input("name? ")` -> `"Ada"` |
+| `chr(n)` | create a string from a code (ASCII range is portable) | `chr(65)` -> `"A"` |
+| `is_digit(c)` | test the first byte for an ASCII digit | `is_digit("7")` -> `true` |
+| `is_alpha(c)` | test the first byte for an ASCII letter | `is_alpha("x")` -> `true` |
+| `is_space(c)` | test the first byte for ASCII whitespace | `is_space(" ")` -> `true` |
+| `input(prompt?)` | read a line, strip its newline, and return `nil` at EOF | `input("name? ")` -> `"Ada"` when the user enters Ada |
 | `round(x)` | round to the nearest integer | `round(3.6)` -> `4` |
 | `sizeof(T)` | compile-time byte size of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `sizeof(i64)` -> `8` |
 | `alignof(T)` | compile-time byte alignment of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `alignof(f32)` -> `4` |
 | `offsetof(S, f)` | compile-time byte offset of field `f` in `repr(C)` struct `S` | `offsetof(Vec2, y)` -> `8` |
-| `drop(x)` | accepted for source compatibility; a no-op hint in both engines (GC reclaims unreachable values) | `drop(big_list)` | - |
+| `drop(x)` | compatibility hint for a managed value | `drop([1, 2])` |
 
 ## String methods
 
 | Method | Does | Example -> result |
 |--------|------|------------------|
-| `s.len()` | number of characters | `"hi".len()` -> `2` |
+| `s.len()` | length in UTF-8 bytes | `"hi".len()` -> `2` |
 | `s.upper()` | uppercase copy | `"hi".upper()` -> `"HI"` |
 | `s.lower()` | lowercase copy | `"HI".lower()` -> `"hi"` |
 | `s.title()` | title-case each word | `"hi there".title()` -> `"Hi There"` |
@@ -71,30 +75,30 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | Method | Does | Example -> result |
 |--------|------|------------------|
 | `xs.len()` | number of elements | `[1,2,3].len()` -> `3` |
-| `xs.push(v)` | append (mutates) | `xs.push(4)` | - |
+| `xs.push(v)` | append in place | `xs.push(4)` |
 | `xs.pop()` | remove + return the last | `xs.pop()` -> last element |
-| `xs.insert(i,v)` | insert at index `i` (mutates) | `xs.insert(0,9)` | - |
+| `xs.insert(i,v)` | insert at index `i` in place | `xs.insert(0,9)` |
 | `xs.contains(v)` | membership test | `[1,2].contains(2)` -> `true` |
 | `xs.index(v)` | index of first match, or `-1` | `[10,20,30].index(20)` -> `1` |
 | `xs.count(v)` | how many equal `v` | `[1,2,2,3].count(2)` -> `2` |
-| `xs.map(f)` | new list of `f(x)` | `[1,2,3].map(double)` -> `[2,4,6]` |
-| `xs.filter(p)` | new list where `p(x)` is true | `[1,2,3,4].filter(is_even)` -> `[2,4]` |
+| `xs.map(f)` | new list of `f(x)` | `[1,2,3].map(fn(x) = x * 2)` -> `[2,4,6]` |
+| `xs.filter(p)` | new list keeping items for which `p(x)` succeeds | `[1,2,3,4].filter(fn(x) = x % 2 == 0)` -> `[2,4]` |
 | `xs.join(sep)` | join string elements | `["a","b"].join("-")` -> `"a-b"` |
-| `xs.sort()` | ascending numeric sort, in place | `xs.sort()` | - |
-| `xs.reverse()` | reverse, in place | `xs.reverse()` | - |
+| `xs.sort()` | sort numbers numerically or strings by byte order, in place | `xs.sort()` |
+| `xs.reverse()` | reverse in place | `xs.reverse()` |
 | `xs[i]` / `xs[lo:hi]` | index / slice | `[10,20][1]` -> `20` |
 
 For slicing details and comprehensions, see [lists](lists.md).
 
 ## Map (dictionary) methods
 
-A map literal is `{key: value, ...}`; the empty map is `{}`. Index with
+A map literal is `{key: value, ...}`. The empty map is `{}`. Index with
 `m[key]`, assign with `m[key] = value`. Keys keep their insertion order.
 
 | Method | Does | Example -> result |
 |--------|------|------------------|
 | `m[key]` | look up (error if missing) | `{"a":1}["a"]` -> `1` |
-| `m[key] = v` | insert or overwrite | `m["b"] = 2` | - |
+| `m[key] = v` | insert or overwrite | `m["b"] = 2` |
 | `len(m)` / `m.len()` | number of entries | `len({"a":1})` -> `1` |
 | `m.has(key)` | key present? | `{"a":1}.has("a")` -> `true` |
 | `m.contains(key)` | alias for `has` | `{"a":1}.contains("a")` -> `true` |
@@ -103,7 +107,7 @@ A map literal is `{key: value, ...}`; the empty map is `{}`. Index with
 | `m.keys()` | keys, in insertion order | `{"a":1,"b":2}.keys()` -> `["a","b"]` |
 | `m.values()` | values, in insertion order | `{"a":1,"b":2}.values()` -> `[1,2]` |
 | `m.items()` | `[key, value]` pairs, in insertion order | `{"a":1,"b":2}.items()` -> `[["a",1],["b",2]]` |
-| `m.remove(key)` | delete a key, return its value | `m.remove("a")` -> the value |
+| `m.remove(key)` | delete a key and return its value, or `nil` if absent | `{"a":1}.remove("a")` -> `1` |
 
 Iterating `for k in m:` yields the keys. For the full story, see [maps](maps.md).
 
@@ -111,8 +115,9 @@ Iterating `for k in m:` yields the keys. For the full story, see [maps](maps.md)
 
 ## The `math` module (`import math`)
 
-Trig works in radians, in and out. Everything returns a float **except**
-`gcd`, `lcm`, and `factorial`, which return integers.
+Trigonometric functions use radians. Most `math` functions return a
+float. The predicates `isnan`, `isinf`, and `isfinite` return booleans.
+`gcd`, `lcm`, and `factorial` return integers.
 
 ```lumen
 import math
@@ -121,28 +126,30 @@ print(math.floor(3.7))      # 3.0
 print(math.pow(2.0, 10.0))  # 1024.0
 ```
 
-Roots & powers: `sqrt` `cbrt` `pow` `exp` `expm1` `log` `log1p` `log2` `log10`.
-Trig: `sin` `cos` `tan` `asin` `acos` `atan` `atan2(y,x)` `sinh` `cosh` `tanh`.
-Rounding: `floor` `ceil` `round` `trunc` `sign` `abs`.
-Misc: `min(x,y)` `max(x,y)` `hypot(x,y)` `fmod(x,y)` `copysign(x,y)` `deg(x)`
-`rad(x)`. Predicates: `isnan` `isinf` `isfinite`.
-**Integer-returning:** `gcd(a,b)` `lcm(a,b)` `factorial(n)` (`0` for `n < 0`).
+| Operation | Functions |
+| --- | --- |
+| Roots, powers, and logarithms | `sqrt`, `cbrt`, `pow`, `exp`, `expm1`, `log`, `log1p`, `log2`, `log10` |
+| Trigonometry | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y,x)`, `sinh`, `cosh`, `tanh` |
+| Rounding and sign | `floor`, `ceil`, `round`, `trunc`, `sign`, `abs` |
+| Other arithmetic | `min(x,y)`, `max(x,y)`, `hypot(x,y)`, `fmod(x,y)`, `copysign(x,y)`, `deg(x)`, `rad(x)` |
+| Predicates | `isnan`, `isinf`, `isfinite` |
+| Integer results | `gcd(a,b)`, `lcm(a,b)`, `factorial(n)` (zero for negative `n`) |
 
-Constants are zero-arg functions, so call them: `math.pi()`,
-`math.e()`, `math.tau()`, `math.inf()`.
+Call `math.pi()`, `math.e()`, `math.tau()`, and `math.inf()` with empty
+parentheses to obtain their values.
 
 ## The `os` module (`import os`)
 
-Files, environment, and process in one place. The convention: reads (plus
-`getenv`/`cwd`) give you the value or `nil`, while mutating ops return a `bool`.
-Directory listings come back sorted, so results stay deterministic.
+File reads, directory listings, and environment lookups return the result
+or `nil` on failure. Directory listings are sorted. Run the following
+file-writing example in an empty directory.
 
 ```lumen
 import os
 os.mkdir("out")
 os.write("out/log.txt", "hello\n")        # overwrite → true
 os.append("out/log.txt", "world\n")       # → true
-print(os.read("out/log.txt"))             # "hello\nworld\n"  (nil if missing)
+print(os.read("out/log.txt").split("\n")) # ["hello", "world", ""]
 print(os.listdir("out"))                  # ["log.txt"]  (sorted)
 os.remove("out/log.txt")
 os.rmdir("out")
@@ -165,15 +172,13 @@ os.rmdir("out")
 | `os.exit(code)` | terminate immediately (never returns) |
 | `os.args()` | command-line arguments (program name first) |
 
-`os.time/clock/getpid/cwd` and `os.system/exec` depend on the environment, so
-they sit outside the byte-identical suite. Still, both backends invoke the same
-platform shell, so a given command behaves the same either way.
+`os.args()` describes the running process. Under `lumen run`, its
+arguments include the CLI and the script. A native executable receives
+its own command line.
 
 ## The `rand` module (`import rand`)
 
-A seedable, fully **deterministic** generator (SplitMix64). Same seed, same
-sequence, identical across both backends. That's what makes seeded programs
-reproducible.
+The generator uses SplitMix64. Set a seed to repeat a sequence.
 
 ```lumen
 import rand
@@ -183,8 +188,7 @@ print(rand.float())     # 0.0 <= x < 1.0
 ```
 
 `rand.seed(n)`, `rand.int(lo, hi)` (inclusive), and `rand.float()` (`[0.0, 1.0)`).
-Want fresh variation each run? Seed from the clock:
-`rand.seed(os.time())`.
+For a time-dependent seed, import `os` and call `rand.seed(os.time())`.
 
 ## The `time` module (`import time`)
 
@@ -199,9 +203,9 @@ time.sleep(100)         # pause 100 ms
 
 ## The `json` module (`import json`)
 
-Compact, deterministic JSON. The output has no spaces, and numbers print exactly
-as `print` renders them, so both backends produce byte-for-byte identical
-strings.
+`json.stringify` produces compact JSON and visits map entries in insertion
+order. Use string keys for JSON objects. Parsing returns a Lumen value or
+`nil` on failure.
 
 ```lumen
 import json
@@ -217,10 +221,10 @@ print(data["n"])                                  # 3
 
 ## The `net` module (`import net`)
 
-TCP and UDP sockets backed by the OS (Winsock2 on Windows). A socket is an `int`
-handle; functions that create one return `-1` on failure. `recv`/`recvfrom`
-return text (decoded like `os.read`); use the `cffi` module for raw binary
-framing. All `net` calls are Windows-only and raise on other platforms.
+The `net` module provides TCP and UDP sockets on Windows through Winsock.
+A socket is an integer handle. Socket creation returns `-1` on failure.
+`recv` and the `data` field of `recvfrom` return strings suited to text
+protocols.
 
 | Function | Does | Returns |
 |----------|------|---------|
@@ -255,28 +259,29 @@ fn main():
     let port = net.local_port(srv)
     let cli = net.connect("127.0.0.1", port)
     let conn = net.accept(srv)
-
     net.send(cli, "ping")
     print(net.recv(conn, 1024))            # ping
-    net.close(cli); net.close(conn); net.close(srv)
-
+    net.close(cli)
+    net.close(conn)
+    net.close(srv)
     # UDP datagram
     let a = net.udp("127.0.0.1", 0)
     let b = net.udp("", 0)
     net.sendto(b, "hi", "127.0.0.1", net.local_port(a))
     let msg = net.recvfrom(a, 1024)
     print(msg["data"] + " from " + msg["host"])   # hi from 127.0.0.1
+    net.close(a)
+    net.close(b)
 ```
 
 For blocking servers, set a recv timeout with `net.set_timeout`, or switch to
 non-blocking mode with `net.set_blocking` and drive readiness via `net.poll`.
-Worked demo: `examples/19_net.lm`.
+See the [loopback socket example](../../examples/19_net.lm).
 
 ## The `cffi` module (`import cffi`)
 
-Tools for calling C libraries and DLLs: raw buffers for C **structs** and
-**out-parameters**, **COM** method calls, and **callbacks**. The big-picture tour
-lives in [the FFI page](../lumen/ffi.md); what follows is the call list.
+Use `cffi` to construct C buffers, pass out-parameters, call COM methods,
+and register callbacks. See [calling foreign code](../lumen/ffi.md).
 
 A `cbuf` is a fixed-size byte buffer. You write typed fields at byte offsets, then
 hand it to an `extern` function, which receives its data pointer. Fields are
@@ -302,12 +307,13 @@ corrupting anything.
 On `cffi.vcall`: `args` is a cbuf of 8-byte argument words (or `nil`), and
 `ret_kind` is `0` for an int/HRESULT/pointer return or `1` for `f64`. The `this`
 pointer is passed automatically. `IUnknown` always occupies slots `0`=QueryInterface,
-`1`=AddRef, `2`=Release; an interface's own methods begin at slot `3`.
+`1`=AddRef, and `2`=Release. Additional methods follow the inherited slots
+in the order defined by the interface.
 
 ```lumen
 import cffi
 extern "C" from "kernel32.dll":
-    fn GetSystemTime(p: i64) -> i64       # fills a SYSTEMTIME struct via pointer
+    fn GetSystemTime(p: ptr) -> nil       # fills a SYSTEMTIME through the pointer
 
 fn main():
     let st = cffi.cbuf(16)                # SYSTEMTIME is 8 × u16
@@ -316,14 +322,18 @@ fn main():
     print(cffi.get_i16(st, 6))            # wDay
 ```
 
-Worked demos: `examples/com/` (COM), `examples/callback/` (callbacks),
-`examples/DirectX/` (a real GPU window).
+Working examples cover [COM](../../examples/com/com_demo.lm),
+[callbacks](../../examples/callback/callback_demo.lm), and
+[Direct2D](../../examples/DirectX/d2d_demo.lm).
 
 ## The `mem`, `io`, and `cpu` modules (systems & freestanding)
 
-For raw heap allocation (`mem.alloc`, `mem.realloc`, `mem.free`, `mem.copy`, `mem.set`, `mem.cmp`, `mem.fence`), typed unaligned reads/writes (`mem.read_i8..read_ptr`, `mem.write_i8..write_ptr`), volatile MMIO (`mem.vread_u8..vread_i64`, `mem.vwrite_u8..vwrite_i64`), and freestanding hardware intrinsics (`io.in8..out32`, `cpu.hlt/cli/sti/pause`), see:
-- [Systems programming, raw memory, and pointers](systems-and-memory.md)
-- [Bare-metal kernels and Windows `.sys` kernel drivers](../lumen/drivers-and-kernels.md)
+Hosted programs can allocate, resize, and free raw memory through `mem`.
+It also provides typed reads and writes, byte copying and comparison,
+volatile access, and a memory fence. See [systems programming, raw memory, and pointers](systems-and-memory.md).
+
+Freestanding targets provide x86 port I/O through `io` and processor
+instructions through `cpu`. See [bare-metal kernels and Windows drivers](../lumen/drivers-and-kernels.md).
 
 ---
 
@@ -331,7 +341,7 @@ For raw heap allocation (`mem.alloc`, `mem.realloc`, `mem.free`, `mem.copy`, `me
 
 - Integer `/` is integer division: `7 / 2 == 3`. For true division, use floats:
   `7.0 / 2.0 == 3.5`.
-- `sum`/`min`/`max` operate on numeric lists; `sum` stays an integer when every
+- `sum`, `min`, and `max` operate on numeric lists. `sum` stays an integer when every
   element is an integer, otherwise it promotes to float.
 - Comparisons and equality cross the int/float line freely (`1 == 1.0` is `true`).
 - Strings compare lexicographically by byte, and uppercase sorts before lowercase.

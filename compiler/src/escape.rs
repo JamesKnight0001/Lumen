@@ -303,7 +303,11 @@ impl Escapes<'_> {
     fn mentions(&self, e: &Expr) -> bool {
         match e {
             Expr::Ident(n) => n == self.name,
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.mentions(expr),
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. } => self.mentions(expr),
+            Expr::InlineAsm { inputs, .. } => inputs.iter().any(|a| self.mentions(a)),
             Expr::Binary { lhs, rhs, .. } => self.mentions(lhs) || self.mentions(rhs),
             Expr::Index { obj, index } => self.mentions(obj) || self.mentions(index),
             Expr::Slice { obj, lo, hi } => {
@@ -336,11 +340,22 @@ impl Escapes<'_> {
             | Expr::Int(_)
             | Expr::Float(_)
             | Expr::Str(_)
+            | Expr::ByteStr(_)
+            | Expr::Utf16Str(_)
             | Expr::Bool(_)
             | Expr::Nil
+            | Expr::Zeroed
             | Expr::SelfExpr => {}
 
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.walk_expr(expr),
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. } => self.walk_expr(expr),
+            Expr::InlineAsm { inputs, .. } => {
+                for a in inputs {
+                    self.walk_expr(a);
+                }
+            }
             Expr::Binary { lhs, rhs, .. } => {
                 self.walk_expr(lhs);
                 self.walk_expr(rhs);

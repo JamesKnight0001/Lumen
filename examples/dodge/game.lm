@@ -1,0 +1,110 @@
+# Build on Windows x64. The replay fixture runs in the interpreter as well.
+import os
+import time
+import cffi
+import .sim
+import .display
+import .wire
+
+fn game_seed():
+    let configured = os.getenv("DODGE_SEED")
+    if configured == nil:
+        return os.time() & 65535
+    let seed = int(configured)
+    if seed < 0 or seed > 65535:
+        raise "DODGE_SEED must be in 0..65535"
+    return seed
+
+fn score_status(port, seed, inputs, local):
+    let verified = nil
+    try:
+        verified = wire.submit_score(port, seed, inputs)
+    catch reason:
+        print("Score service:", reason)
+    if verified == nil:
+        return f"{local} ticks  |  Offline"
+    if verified != local:
+        return f"Local {local} ticks  |  Server {verified} ticks"
+    return f"{verified} ticks  |  Verified"
+
+fn play_game(view, seed, port):
+    let state = sim.new_run(seed)
+    let inputs = []
+    let status = ""
+    let timer = cffi.cbuf(8)
+    let frequency = display.counter_frequency(timer)
+    let previous = display.counter_value(timer)
+    let pending = 0
+    print(f"Lumen Dodge  |  seed {seed}")
+    while display.pump_window(view):
+        let now = display.counter_value(timer)
+        let elapsed = now - previous
+        previous = now
+        if view.restart:
+            state = sim.new_run(seed)
+            inputs = []
+            status = ""
+            pending = 0
+            elapsed = 0
+            view.restart = false
+            view.repaint = true
+        if IsIconic(view.hwnd) != 0:
+            pending = 0
+            time.sleep(15)
+            continue
+        if not sim.finished(state):
+            # Scaled counter units keep exactly 60 steps per second, including
+            # the fractional remainder when the host clock is not divisible by 60.
+            pending += elapsed * 60
+            while pending >= frequency and not sim.finished(state):
+                let direction = (1 if view.right else 0) - (1 if view.left else 0)
+                inputs.push(direction)
+                sim.advance(state, direction)
+                pending -= frequency
+                view.repaint = true
+            if sim.finished(state):
+                display.draw_game(view, state, "Checking score...")
+                status = score_status(port, seed, inputs, state.score)
+                print(f"seed {seed}, recorded {len(inputs)} inputs, {status}")
+                view.repaint = true
+        if view.repaint:
+            display.draw_game(view, state, status)
+        time.sleep(1)
+
+fn profile_game(view):
+    let timer = cffi.cbuf(8)
+    let frequency = display.counter_frequency(timer)
+    let inputs = [1 for i in 0..DODGE_TICK_LIMIT]
+    assert(sim.replay_score(31183, inputs) == DODGE_TICK_LIMIT)
+    let start = display.counter_value(timer)
+    let ticks = 0
+    for replay in 0..20:
+        ticks += sim.replay_score(31183, inputs)
+    let simulation = display.counter_value(timer) - start
+    assert(ticks == 72000)
+
+    let state = sim.new_run(31183)
+    let rendering = 0
+    for frame in 0..210:
+        sim.advance(state, 1)
+        start = display.counter_value(timer)
+        display.draw_game(view, state, "")
+        if frame >= 30:
+            rendering += display.counter_value(timer) - start
+    print(f"simulation ticks={ticks} total_us={round(float(simulation) * 1000000 / frequency)}")
+    print(f"render frames=180 total_us={round(float(rendering) * 1000000 / frequency)}")
+
+fn main():
+    let profile = os.args().contains("--profile")
+    let seed = game_seed()
+    let port = wire.score_port()
+    let view = display.open_display(not profile)
+    try:
+        if profile:
+            profile_game(view)
+        else:
+            play_game(view, seed, port)
+    catch reason:
+        display.close_display(view)
+        raise reason
+    display.close_display(view)

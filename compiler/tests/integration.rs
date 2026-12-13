@@ -8,6 +8,45 @@ use lumenc::interp::{Interp, Value};
 use lumenc::{compile, parse_program};
 use std::path::Path;
 
+#[test]
+fn ordered_maps_closures_and_replays_match_golden_output() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for (source, golden) in [
+        (
+            "tests/regressions/ordered_map_deletion.lm",
+            "tests__regressions__ordered_map_deletion.lm.txt",
+        ),
+        (
+            "tests/regressions/boxed_nan_keys.lm",
+            "tests__regressions__boxed_nan_keys.lm.txt",
+        ),
+        (
+            "tests/regressions/closure_forms.lm",
+            "tests__regressions__closure_forms.lm.txt",
+        ),
+        (
+            "examples/dodge/replay_fixture.lm",
+            "dodge__replay_fixture.lm.txt",
+        ),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+            .arg("run")
+            .arg(root.join(source))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let actual = String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n");
+        let expected = std::fs::read_to_string(root.join("tests/expected").join(golden)).unwrap();
+        assert_eq!(actual, expected.replace("\r\n", "\n"), "{source}");
+    }
+}
+
 /// Run a self-contained program through the interpreter and return whether it
 /// completed without error. (Output goes to stdout; we assert on control flow
 /// and on `Interp` state rather than capturing stdout here.)
@@ -44,6 +83,116 @@ fn main():
     print(add5(10))
 ";
     assert!(run_ok(src));
+}
+
+#[test]
+fn inline_source_returns_both_closure_expressions() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args([
+            "-c",
+            "let __lambda_0 = 10; let pair = [fn(x) = x + 1, fn(x): x * 2]; print(pair[0](3), pair[1](3), __lambda_0)",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "4 6 10");
+}
+
+#[test]
+fn interpreter_closures_snapshot_established_implicit_globals() {
+    let source = concat!(
+        "fn build() = fn(): value\n",
+        "fn nested() = fn(): fn(): value\n",
+        "value = 1\nlet first = build()\nlet outer = nested()\n",
+        "value = 2\nlet second = build()\n",
+        "print(first(), second(), outer()())\n"
+    );
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["-c", source])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "1 2 1");
+}
+
+#[test]
+fn repl_closures_preserve_names_and_captures_between_submissions() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut repl = Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .arg("repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = concat!(
+        "fn __lambda_0(x) = x + 100\n",
+        "fn factory(n) = fn(x) = __lambda_0(x) + n\n",
+        "let n = 1\n",
+        "let read = fn(): n\n",
+        "let bump = fn():\n    n += 1\n    return n\n\n",
+        "n = 5\n",
+        "let second = fn(n) = n * 10\n",
+        "let filters = [1, 2, 3].filter(fn(x) = x > 1)\n",
+        "print(read(), bump(), n, second(3), filters, factory(2)(3))\n",
+        "fn __lambda_1(x) = 200\n",
+        "let n = 20\n",
+        "print(read(), bump(), n, factory(4)(1), __lambda_1(1))\n",
+        "if false:\n    let q = 1\n    let unused = fn() = q\n\n",
+        "q = 17\n",
+        "print(q)\n",
+        "fn branch_test():\n    let inner = fn():\n        if true:\n            let x = 7\n        return x\n    let x = 99\n    return inner()\n\n",
+        "print(branch_test())\n",
+        "fn snapshot() = fn(): global_count\n",
+        "global_count = 1\nlet captured = snapshot()\nglobal_count = 2\n",
+        "print(captured(), snapshot()())\n",
+        ":quit\n",
+    );
+    repl.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = repl.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.lines().any(|line| line.ends_with("lumen> 1 2")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line.ends_with("lumen> 7")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line.ends_with("lumen> 17")),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.ends_with("5 6 6 30 [2, 3] 105")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line.ends_with("6 7 20 105 200")),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -399,4 +548,85 @@ fn llvm_ffi_lowers_extern_c_and_system() {
     assert!(ir.contains("call i64 @lumen_ffi_argf32"));
     assert!(ir.contains("call i64 @lumen_ffi_argdouble"));
     assert!(ir.contains("fpext float"));
+}
+
+#[test]
+fn nogc_rejects_allocating_constructs_and_lowers_unboxed() {
+    for bad in [
+        "@nogc\nfn bad() -> i64:\n    let xs = [1, 2, 3]\n    return 0\nfn main():\n    bad()\n",
+        "@nogc\nfn bad(n: i64) -> i64:\n    let s = f\"v={n}\"\n    return 0\nfn main():\n    bad(1)\n",
+        "fn managed() -> int:\n    return 1\n@nogc\nfn bad() -> i64:\n    return managed()\nfn main():\n    bad()\n",
+    ] {
+        let prog = parse_program(bad).unwrap();
+        let res = lumenc::nogc::check_program(&prog);
+        assert!(res.is_err(), "expected @nogc rejection for:\n{bad}");
+    }
+
+    let ok_src = concat!(
+        "repr(C) union U32Bits:\n",
+        "    f: f32\n",
+        "    u: u32\n",
+        "@nogc\n",
+        "@fastmath\n",
+        "fn dot_pair(x: restrict *f32, y: restrict *f32, n: i64) -> f32:\n",
+        "    mut s: f32 = 0.0\n",
+        "    for i in 0..n:\n",
+        "        s = s + x[i] * y[i]\n",
+        "    return s\n",
+        "fn main():\n",
+        "    print(sizeof(U32Bits))\n",
+    );
+    let prog = parse_program(ok_src).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(ir.contains("define float @lmc_dot_pair(ptr noalias %a0, ptr noalias %a1, i64 %a2)"));
+    assert!(ir.contains("fmul fast float"));
+    assert!(ir.contains("fadd fast float"));
+}
+
+#[test]
+fn nogc_fastmath_autovectorizes_to_avx2_fma() {
+    let Some(clang) = lumenc::llvm::find_clang() else {
+        return;
+    };
+    let src = concat!(
+        "@nogc\n",
+        "@fastmath\n",
+        "fn saxpy_kernel(a: f32, x: restrict *f32, y: restrict *f32, n: i64):\n",
+        "    for i in 0..n:\n",
+        "        y[i] = a * x[i] + y[i]\n",
+        "fn main():\n",
+        "    print(0)\n",
+    );
+    let prog = parse_program(src).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    let dir = std::env::temp_dir();
+    let ll = dir.join("lumen_test_saxpy_avx2.ll");
+    let asm = dir.join("lumen_test_saxpy_avx2.s");
+    std::fs::write(&ll, &ir).unwrap();
+    let out = std::process::Command::new(&clang.program)
+        .args([
+            "-x",
+            "ir",
+            &ll.to_string_lossy(),
+            "-O3",
+            "-march=haswell",
+            "-ffast-math",
+            "-S",
+            "-o",
+            &asm.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "clang failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s = std::fs::read_to_string(&asm).unwrap();
+    let _ = std::fs::remove_file(&ll);
+    let _ = std::fs::remove_file(&asm);
+    assert!(
+        s.contains("ymm") && (s.contains("vfmadd") || s.contains("vmulps")),
+        "expected AVX2 YMM vectorized instructions in saxpy assembly"
+    );
 }

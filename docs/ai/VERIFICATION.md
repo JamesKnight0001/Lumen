@@ -1,0 +1,80 @@
+# Verifying Lumen changes
+
+Run every PowerShell block from the **Lumen repository root**, the directory containing `compiler/` and `examples/`. Hosted native checks target Windows x86-64. LLVM builds use clang and lld, ASM builds use MinGW-w64 GCC, and the service and differential runners use Python 3. [Compiler and backend paths](COMPILER.md)
+
+## Cargo tests and CLI
+
+Run the tracked Rust unit and integration tests, then build the debug CLI used in the examples below. Rebuild it after editing the embedded C runtime. [Cargo manifest](../../compiler/Cargo.toml) · [Integration tests](../../compiler/tests/integration.rs)
+
+```powershell
+cargo test --manifest-path .\compiler\Cargo.toml
+cargo build --manifest-path .\compiler\Cargo.toml
+```
+
+For a focused change, run the matching Cargo filter. The first checks interpreter output against tracked goldens for map deletion, NaN keys, closures, and Dodge replays. The second drives a REPL across submissions. The third exercises the freestanding IR generator.
+
+```powershell
+cargo test --manifest-path .\compiler\Cargo.toml --test integration ordered_maps_closures_and_replays_match_golden_output -- --exact
+cargo test --manifest-path .\compiler\Cargo.toml --test integration repl_closures_preserve_names_and_captures_between_submissions -- --exact
+cargo test --manifest-path .\compiler\Cargo.toml --lib freestanding::tests
+```
+
+## Check one fixture on both native backends
+
+Build the tracked ordered-map fixture with each backend and compare its output lines, in order, with the same golden used by Cargo. The generated files go in the temporary directory. [Fixture](../../tests/regressions/ordered_map_deletion.lm) · [Expected output](../../tests/expected/tests__regressions__ordered_map_deletion.lm.txt)
+
+```powershell
+$lumen = '.\compiler\target\debug\lumen.exe'
+$source = '.\tests\regressions\ordered_map_deletion.lm'
+$golden = '.\tests\expected\tests__regressions__ordered_map_deletion.lm.txt'
+$expected = (Get-Content -LiteralPath $golden) -join [char]10
+foreach ($backend in 'llvm', 'asm') {
+    $exe = Join-Path $env:TEMP "lumen-ordered-map-$backend-$PID.exe"
+    & $lumen build $source --backend $backend -o $exe
+    if ($LASTEXITCODE -ne 0) { throw "$backend build failed" }
+    $actual = & $exe
+    if ($LASTEXITCODE -ne 0 -or ($actual -join [char]10) -cne $expected) {
+        throw "$backend ordered-map output differs or the program failed"
+    }
+}
+```
+
+## Local differential suite
+
+The root ignore rules cover `tests/` and `bench/`. Selected regression files and goldens are tracked explicitly. The broader corpus and the runner `tests/run_tests.py` are local to development checkouts. Where both are present, the runner uses the debug CLI built above by default. Leave `LUMEN_NO_OPT` unset so the first pass exercises the optimizer. [Ignore rules](../../.gitignore) · [Cargo cases using tracked fixtures](../../compiler/tests/integration.rs)
+
+```powershell
+python .\tests\run_tests.py
+```
+
+For each `both` case the runner compares the interpreter, explicit LLVM and ASM executables, and the expected text after normalizing newlines. It repeats the interpreter and LLVM runs with `LUMEN_NO_OPT=1`. For a release CLI, build with `cargo build --release --manifest-path .\compiler\Cargo.toml` and set `$env:LUMEN_TEST_COMPILER = (Resolve-Path .\compiler\target\release\lumen.exe).Path` before running the suite. The runner iterates its `CASES` list using a fixed temporary executable, so run one copy at a time.
+
+## Optional C runtime checks
+
+The tracked C harness calls the runtime directly and checks ordered-map deletion, compaction, ordering, and GC roots on both the heap and the arena. Compile it separately with MinGW-w64 GCC. [Ordered-map harness](../../compiler/tests/ordered_map_runtime.c) · [C runtime](../../compiler/runtime/lumen_rt.c)
+
+```powershell
+$mapTest = Join-Path $env:TEMP "lumen-ordered-map-runtime-$PID.exe"
+gcc -O2 .\compiler\tests\ordered_map_runtime.c -o $mapTest -lm -lws2_32
+if ($LASTEXITCODE -ne 0) { throw 'Ordered-map harness build failed' }
+& $mapTest
+```
+
+In a checkout with the local `tests/phase0_runtime_safety.c` harness, run the broader runtime assertions the same way.
+
+```powershell
+$runtimeTest = Join-Path $env:TEMP "lumen-phase0-runtime-$PID.exe"
+gcc -O2 .\tests\phase0_runtime_safety.c -o $runtimeTest -lm -lws2_32
+if ($LASTEXITCODE -ne 0) { throw 'Runtime harness build failed' }
+& $runtimeTest
+```
+
+## Dodge replay and service
+
+Check the graphics client through both hosted generators, run the deterministic replay fixture, and exercise the score server and wire client on loopback. The service test launches its own processes in interpreter, LLVM, and ASM modes. Append `--modes interp` to the Python command for an interpreter-only check. [Replay fixture](../../examples/dodge/replay_fixture.lm) · [Service test](../../examples/dodge/test_service.py) · [Running the game](../../examples/dodge/README.md)
+
+```powershell
+.\compiler\target\debug\lumen.exe check .\examples\dodge\game.lm
+.\compiler\target\debug\lumen.exe run .\examples\dodge\replay_fixture.lm
+python .\examples\dodge\test_service.py --lumen .\compiler\target\debug\lumen.exe
+```

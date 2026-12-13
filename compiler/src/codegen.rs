@@ -164,6 +164,16 @@ impl Codegen {
         out.push_str("    mov rcx, 0x7FF9000000000000\n    or rax, rcx\n");
     }
 
+    // Canonicalize on the way out of raw SSE arithmetic and locals.
+    fn box_float(&mut self, out: &mut String) {
+        let done = self.new_label("boxed_float");
+        out.push_str("    ucomisd xmm0, xmm0\n    movq rax, xmm0\n");
+        let _ = writeln!(
+            out,
+            "    jnp {done}\n    mov rax, {LUMEN_CANON_NAN_BITS}\n{done}:"
+        );
+    }
+
     fn add_string(&mut self, s: &str) -> String {
         let label = format!(".str{}", self.str_count);
         self.str_count += 1;
@@ -190,6 +200,20 @@ impl Codegen {
     }
 
     pub fn generate(&mut self, prog: &Program) -> Result<String, String> {
+        for it in prog {
+            match it {
+                Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") => {
+                    return Err("@nogc/@gpu requires the LLVM backend".into());
+                }
+                Item::Static { .. } => {
+                    return Err("static declarations require the LLVM backend".into());
+                }
+                Item::Struct(s) if s.methods.iter().any(|m| m.has_attr("nogc")) => {
+                    return Err("@nogc methods require the LLVM backend".into());
+                }
+                _ => {}
+            }
+        }
         self.generate_impl(prog, None)
     }
 
@@ -238,6 +262,9 @@ impl Codegen {
                             methods: Vec::new(),
                             repr_c: s.repr_c,
                             packed: s.packed,
+                            align: s.align,
+                            is_union: s.is_union,
+                            attrs: s.attrs.clone(),
                         });
                     if !s.fields.is_empty() {
                         entry.fields = s.fields.clone();
@@ -272,6 +299,8 @@ impl Codegen {
             is_method: false,
             is_unsafe: false,
             fallible: false,
+            attrs: Vec::new(),
+            abi: None,
         };
 
         let mut out = String::new();
@@ -454,10 +483,17 @@ impl Codegen {
             Expr::Int(_)
             | Expr::Float(_)
             | Expr::Str(_)
+            | Expr::ByteStr(_)
+            | Expr::Utf16Str(_)
             | Expr::Bool(_)
             | Expr::Nil
+            | Expr::Zeroed
             | Expr::SelfExpr => false,
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => Self::used_expr(name, expr),
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. } => Self::used_expr(name, expr),
+            Expr::InlineAsm { inputs, .. } => inputs.iter().any(|a| Self::used_expr(name, a)),
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => false,
             Expr::Binary { lhs, rhs, .. } => {
                 Self::used_expr(name, lhs) || Self::used_expr(name, rhs)
@@ -880,7 +916,12 @@ impl Codegen {
                     "    movzx eax, byte ptr [rdx]\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",
                 );
             }
-            CType::Struct(_) | CType::Array(_, _) => unreachable!(),
+            CType::FnPtr => {
+                out.push_str(
+                    "    mov rax, [rdx]\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
+                );
+            }
+            CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
         }
         Ok(())
     }
@@ -937,14 +978,14 @@ impl Codegen {
                     _ => out.push_str("    mov [rdx], rax\n"),
                 }
             }
-            CType::Ptr(_) => {
+            CType::Ptr(_) | CType::FnPtr => {
                 let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
                 out.push_str("    call lumen_to_int\n");
                 out.push_str("    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n");
                 let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
                 out.push_str("    mov [rdx], rax\n");
             }
-            CType::Struct(_) | CType::Array(_, _) => unreachable!(),
+            CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
         }
         Ok(())
     }
@@ -1073,8 +1114,8 @@ impl Codegen {
         }
 
         // Internal call: boxed values in normal Win64 argument positions.
-        for i in 0..n {
-            let start = f.slots[i].0;
+        for (i, slot_info) in f.slots.iter().enumerate().take(n) {
+            let start = slot_info.0;
             let slot = -8 * (start as i32 + 1);
             if let Some(reg) = IREGS.get(i) {
                 let _ = writeln!(out, "    mov {reg}, [rbp{slot}]");
@@ -2186,6 +2227,18 @@ impl Codegen {
                 let boxed: u64 = 0x7FF9_0000_0000_0000u64 | ((*n as u64) & 0xFFFF_FFFF_FFFF);
                 let _ = writeln!(out, "    mov rax, {boxed}");
             }
+            Expr::ByteStr(_)
+            | Expr::Utf16Str(_)
+            | Expr::Zeroed
+            | Expr::AddrOf(_)
+            | Expr::InlineAsm { .. } => {
+                return Err(self.err(
+                    "this systems construct requires the LLVM backend (`--backend llvm`)",
+                ));
+            }
+            Expr::Cast { expr, .. } => {
+                self.gen_expr(expr, ctx, out)?;
+            }
             Expr::Float(x) => {
                 let bits = x.to_bits();
                 let _ = writeln!(out, "    mov rax, {bits}");
@@ -2210,8 +2263,9 @@ impl Codegen {
             }
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out)?,
             Expr::Ident(n) => {
-                if let Some(reg) = ctx.float_loc.get(n) {
-                    let _ = writeln!(out, "    movq rax, {reg}");
+                if ctx.raw_fval(n) && ctx.locals.contains_key(n) {
+                    self.eval_rfloat(e, ctx, out)?;
+                    self.box_float(out);
                 } else if let Some(reg) = ctx.int_loc.get(n) {
                     let _ = writeln!(out, "    mov rax, {reg}");
                     Self::emit_box(out);
@@ -2390,7 +2444,7 @@ impl Codegen {
             Expr::Unary { op, expr } => {
                 if matches!(op, UnOp::Neg) && self.is_kfloat(expr, ctx) {
                     self.eval_rfloat(e, ctx, out)?;
-                    out.push_str("    movq rax, xmm0\n");
+                    self.box_float(out);
                     return Ok(());
                 }
                 if matches!(op, UnOp::BitNot) && self.is_kint(expr, ctx) {
@@ -2479,7 +2533,7 @@ impl Codegen {
                 rhs: Box::new(rhs.clone()),
             };
             self.eval_rfloat(&e, ctx, out)?;
-            out.push_str("    movq rax, xmm0\n");
+            self.box_float(out);
             return Ok(());
         }
         if op == BinOp::And || op == BinOp::Or {

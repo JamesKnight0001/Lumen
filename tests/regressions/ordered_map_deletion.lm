@@ -1,0 +1,51 @@
+import json
+import math
+
+fn main():
+    m = {nil: "nil", false: "false", 0.0: "zero", 1: "one", "x": "x"}
+    print(m.remove(nil), m.remove(0), m.remove(0.0))
+    m[1.0] = "updated"
+    print(len(m), m.has(false), m.has(nil))
+    print(m)
+    print(str(m))
+    print(json.stringify(m))
+    print(m.keys(), m.values(), m.items())
+    m[nil] = "back"
+    m[0] = "zero again"
+    print(m.keys())
+    # Iteration snapshots the keys even when deletions compact the order slots.
+    for k in m:
+        print(m.remove(k))
+    print(len(m), m.keys(), m.items(), json.stringify(m))
+
+    for i in 0..32:
+        m[i] = [i]
+    for i in 0..15:
+        m.remove(i * 2)
+    print(m[31], m.get(0), m.has(30))
+    m.remove(30)
+    for i in 0..16:
+        m[i * 2] = i
+    print(m.keys())
+
+    # Two NaN keys occupy distinct slots and both survive compaction.
+    let nan = math.sqrt(-1.0)
+    let n = {1: 1, 2: 2}
+    n[nan] = 3
+    n[nan] = 4
+    n.remove(1)
+    n.remove(2)
+    print(len(n), n.has(nan), n.values())
+    print(n, str(n), json.stringify(n))
+
+    # Integer lookups still follow keys when compaction changes their slots.
+    let ids = {0: 10, 1: 11, 2: 12, 3: 13, 4: 14, 5.0: 15}
+    ids[4.0] = 24
+    ids[5] = 25
+    print(ids.remove(2.0), ids.has(2), ids[4], ids[5.0])
+    ids.remove(0)
+    ids.remove(3)
+    ids[1] = 21
+    ids[0] = 30
+    ids[3] = 33
+    print(ids.values(), ids[0.0], ids[1.0], ids.get(2), ids[3])

@@ -28,11 +28,18 @@ pub fn optimize_program(prog: &mut Program) {
     }
 }
 
+fn is_native_unboxed_fn(f: &FnDef) -> bool {
+    f.has_attr("nogc") || f.has_attr("gpu") || f.abi.is_some()
+}
+
 fn opt_round(prog: &mut Program) {
     inline_program(prog);
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => {
+                if is_native_unboxed_fn(f) {
+                    continue;
+                }
                 opt_block(&mut f.body);
                 cse_function(f);
                 dce_block(&mut f.body);
@@ -40,6 +47,9 @@ fn opt_round(prog: &mut Program) {
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
+                    if is_native_unboxed_fn(m) || s.repr_c {
+                        continue;
+                    }
                     opt_block(&mut m.body);
                     cse_function(m);
                     dce_block(&mut m.body);
@@ -47,7 +57,10 @@ fn opt_round(prog: &mut Program) {
                 }
             }
             Item::Stmt(s) => opt_stmt(s),
-            Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. }
+            | Item::Static { .. }
+            | Item::ExternBlock(_)
+            | Item::Import(_) => {}
         }
     }
 
@@ -98,7 +111,7 @@ fn inline_program(prog: &mut Program) {
     let mut cands: HashMap<String, Inlinable> = HashMap::new();
     for item in prog.iter() {
         if let Item::Fn(f) = item {
-            if f.is_method {
+            if f.is_method || is_native_unboxed_fn(f) {
                 continue;
             }
             // Function bodies carry `SrcLine` markers before faulting statements.
@@ -239,7 +252,15 @@ fn inline_expr(e: &mut Expr, cands: &HashMap<String, Inlinable>, changed: &mut b
         return;
     }
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => inline_expr(expr, cands, changed),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => inline_expr(expr, cands, changed),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                inline_expr(a, cands, changed);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             inline_expr(lhs, cands, changed);
             inline_expr(rhs, cands, changed);
@@ -350,14 +371,22 @@ fn mentions_ident(e: &Expr, name: &str) -> bool {
 
 /// Rename occurrences of a comprehension binder inside its element/condition,
 /// stopping at a nested comprehension that rebinds the same name.
-fn rename_binder(e: &mut Expr, from: &str, to: &str) {
+pub(crate) fn rename_binder(e: &mut Expr, from: &str, to: &str) {
     match e {
         Expr::Ident(n) => {
             if n == from {
                 *n = to.to_string();
             }
         }
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => rename_binder(expr, from, to),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => rename_binder(expr, from, to),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs {
+                rename_binder(a, from, to);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             rename_binder(lhs, from, to);
             rename_binder(rhs, from, to);
@@ -399,7 +428,7 @@ fn rename_binder(e: &mut Expr, from: &str, to: &str) {
             rename_binder(then, from, to);
             rename_binder(els, from, to);
         }
-        Expr::List(xs) => {
+        Expr::List(xs) | Expr::Closure { captures: xs, .. } => {
             for x in xs {
                 rename_binder(x, from, to);
             }
@@ -447,7 +476,15 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
                 *e = (*replacement).clone();
             }
         }
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => subst_params(expr, map),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => subst_params(expr, map),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                subst_params(a, map);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             subst_params(lhs, map);
             subst_params(rhs, map);
@@ -556,7 +593,15 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
 fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => walk_expr(expr, f),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => walk_expr(expr, f),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs {
+                walk_expr(a, f);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             walk_expr(lhs, f);
             walk_expr(rhs, f);
@@ -589,7 +634,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk_expr(then, f);
             walk_expr(els, f);
         }
-        Expr::List(xs) => {
+        Expr::List(xs) | Expr::Closure { captures: xs, .. } => {
             for x in xs {
                 walk_expr(x, f);
             }
@@ -603,6 +648,15 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Range { lo, hi } => {
             walk_expr(lo, f);
             walk_expr(hi, f);
+        }
+        Expr::ListComp {
+            elem, iter, cond, ..
+        } => {
+            walk_expr(iter, f);
+            walk_expr(elem, f);
+            if let Some(c) = cond {
+                walk_expr(c, f);
+            }
         }
         Expr::Slice { obj, lo, hi } => {
             walk_expr(obj, f);
@@ -908,7 +962,15 @@ fn opt_stmt(s: &mut Stmt) {
 
 fn fold_here(e: &mut Expr) {
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => fold_here(expr),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => fold_here(expr),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                fold_here(a);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             fold_here(lhs);
             fold_here(rhs);
@@ -978,16 +1040,11 @@ fn try_fold(e: &Expr) -> Option<Expr> {
         Expr::Binary { op, lhs, rhs } => fold_binary(*op, lhs, rhs),
         _ => None,
     }?;
-    // The host FPU is free to pick the sign bit of any NaN result (IEEE 754
-    // leaves it implementation-defined); some x86 cores return a *negative*
-    // NaN from `0.0 / 0.0`. Our runtime's NaN-boxing reserves the SIGN-bit-set
-    // quiet-NaN pattern as a bogus pointer (lumen_is_ptr sees it as a heap ref),
-    // so any NaN folded into an `Expr::Float` must be canonicalized to the same
-    // positive-sign bits both backends emit for the program's float constants
-    // and store without boxing: 0x7FF8_0000_0000_0000 == LUMEN_CANON_NAN.
+    // A host FPU can produce a signed NaN whose bits overlap a boxed pointer.
+    // Fold to the same NaN that the native backends use for runtime results.
     if let Expr::Float(x) = &folded {
         if x.is_nan() {
-            return Some(Expr::Float(f64::from_bits(0x7FF8_0000_0000_0000)));
+            return Some(Expr::Float(f64::from_bits(LUMEN_CANON_NAN_BITS)));
         }
     }
     Some(folded)
@@ -1167,48 +1224,40 @@ fn lit_eq(a: &Expr, b: &Expr) -> Option<bool> {
 }
 
 fn dce_block(body: &mut Vec<Stmt>) {
+    // All statement blocks share a function frame. A declaration in a branch
+    // can be read or assigned after that branch, or on the next iteration.
+    let mut used = HashSet::new();
+    collect_used(body, &mut used);
+    remove_unused(body, &used);
+}
+
+fn remove_unused(body: &mut Vec<Stmt>, used: &HashSet<String>) {
     for s in body.iter_mut() {
         match s {
             Stmt::If {
                 then, elifs, els, ..
             } => {
-                dce_block(then);
+                remove_unused(then, used);
                 for (_, b) in elifs.iter_mut() {
-                    dce_block(b);
+                    remove_unused(b, used);
                 }
                 if let Some(b) = els {
-                    dce_block(b);
+                    remove_unused(b, used);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => dce_block(body),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => remove_unused(body, used),
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                dce_block(body);
-                dce_block(catch_body);
+                remove_unused(body, used);
+                remove_unused(catch_body, used);
             }
-            Stmt::Unsafe(body) => dce_block(body),
+            Stmt::Unsafe(body) => remove_unused(body, used),
             _ => {}
         }
     }
 
-    let mut i = 0;
-    while i < body.len() {
-        // Only drop a `let` when its initializer is side-effect-free AND the name is
-        // never read or reassigned in the rest of the block. Both conditions matter:
-        // a fallible/effecting RHS must stay even if unused, so removability is gated
-        // on is_removable, not just the read count.
-        let remove = if let Stmt::Let { name, value, .. } = &body[i] {
-            is_removable(value) && count_reads(name, body) == 0 && count_assigns(name, body) == 0
-        } else {
-            false
-        };
-        if remove {
-            body.remove(i);
-        } else {
-            i += 1;
-        }
-    }
+    body.retain(|s| !matches!(s, Stmt::Let { name, value, .. } if !used.contains(name) && is_removable(value)));
 }
 
 fn is_removable(e: &Expr) -> bool {
@@ -1224,142 +1273,56 @@ fn is_removable(e: &Expr) -> bool {
     }
 }
 
-fn count_reads(name: &str, body: &[Stmt]) -> usize {
-    body.iter().map(|s| reads_stmt(name, s)).sum()
-}
-
-fn reads_stmt(name: &str, s: &Stmt) -> usize {
-    match s {
-        Stmt::Let { value, .. } => reads_expr(name, value),
-        Stmt::Assign { target, value } => {
-            let t = match target {
-                Expr::Ident(_) => 0,
-                other => reads_expr(name, other),
-            };
-            t + reads_expr(name, value)
-        }
-        Stmt::DerefAssign { ptr, value } => reads_expr(name, ptr) + reads_expr(name, value),
-        Stmt::ExprStmt(e) => reads_expr(name, e),
-        Stmt::Return(Some(e)) => reads_expr(name, e),
-        Stmt::Return(None) => 0,
-        Stmt::If {
-            cond,
-            then,
-            elifs,
-            els,
-        } => {
-            let mut n = reads_expr(name, cond) + count_reads(name, then);
-            for (c, b) in elifs {
-                n += reads_expr(name, c) + count_reads(name, b);
+fn collect_used(body: &[Stmt], used: &mut HashSet<String>) {
+    fn expr(e: &Expr, used: &mut HashSet<String>) {
+        walk_expr(e, &mut |part| {
+            if let Expr::Ident(n) = part {
+                used.insert(n.clone());
             }
-            if let Some(b) = els {
-                n += count_reads(name, b);
-            }
-            n
-        }
-        Stmt::While { cond, body } => reads_expr(name, cond) + count_reads(name, body),
-        Stmt::For { var, iter, body } => {
-            let _ = var;
-            reads_expr(name, iter) + count_reads(name, body)
-        }
-        Stmt::Try {
-            body, catch_body, ..
-        } => count_reads(name, body) + count_reads(name, catch_body),
-        Stmt::Unsafe(body) => count_reads(name, body),
-        Stmt::Raise(e) => reads_expr(name, e),
-        Stmt::Break | Stmt::Continue => 0,
-        Stmt::SrcLine(_) => 0,
+        });
     }
-}
-
-fn reads_expr(name: &str, e: &Expr) -> usize {
-    match e {
-        Expr::Ident(n) => (n == name) as usize,
-        Expr::Int(_)
-        | Expr::Float(_)
-        | Expr::Str(_)
-        | Expr::Bool(_)
-        | Expr::Nil
-        | Expr::SelfExpr => 0,
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => reads_expr(name, expr),
-        Expr::Binary { lhs, rhs, .. } => reads_expr(name, lhs) + reads_expr(name, rhs),
-        Expr::Call { callee, args } => {
-            reads_expr(name, callee) + args.iter().map(|a| reads_expr(name, a)).sum::<usize>()
-        }
-        Expr::NamedCall { callee, args } => {
-            reads_expr(name, callee) + args.iter().map(|(_, a)| reads_expr(name, a)).sum::<usize>()
-        }
-        Expr::Method { obj, args, .. } => {
-            reads_expr(name, obj) + args.iter().map(|a| reads_expr(name, a)).sum::<usize>()
-        }
-        Expr::Field { obj, .. } => reads_expr(name, obj),
-        Expr::Index { obj, index } => reads_expr(name, obj) + reads_expr(name, index),
-        Expr::List(xs) => xs.iter().map(|x| reads_expr(name, x)).sum(),
-        Expr::Map(kvs) => kvs
-            .iter()
-            .map(|(k, v)| reads_expr(name, k) + reads_expr(name, v))
-            .sum(),
-        Expr::Range { lo, hi } => reads_expr(name, lo) + reads_expr(name, hi),
-        Expr::IfElse { cond, then, els } => {
-            reads_expr(name, cond) + reads_expr(name, then) + reads_expr(name, els)
-        }
-        Expr::ListComp {
-            elem, iter, cond, ..
-        } => {
-            reads_expr(name, elem)
-                + reads_expr(name, iter)
-                + cond.as_ref().map_or(0, |c| reads_expr(name, c))
-        }
-        Expr::Slice { obj, lo, hi } => {
-            reads_expr(name, obj)
-                + lo.as_ref().map_or(0, |e| reads_expr(name, e))
-                + hi.as_ref().map_or(0, |e| reads_expr(name, e))
-        }
-
-        Expr::Lambda { .. }
-        | Expr::SizeOf(_)
-        | Expr::AlignOf(_)
-        | Expr::OffsetOf { .. } => 0,
-
-        Expr::Closure { captures, .. } => captures.iter().map(|c| reads_expr(name, c)).sum(),
-        Expr::FStr(parts) => parts
-            .iter()
-            .map(|p| match p {
-                FStrPart::Expr(pe) => reads_expr(name, pe),
-                FStrPart::Lit(_) => 0,
-            })
-            .sum(),
-    }
-}
-
-fn count_assigns(name: &str, body: &[Stmt]) -> usize {
-    body.iter().map(|s| stmt_assigns(name, s)).sum()
-}
-
-fn stmt_assigns(name: &str, s: &Stmt) -> usize {
-    match s {
-        Stmt::Assign {
-            target: Expr::Ident(n),
-            ..
-        } => (n == name) as usize,
-        Stmt::If {
-            then, elifs, els, ..
-        } => {
-            let mut n = count_assigns(name, then);
-            for (_, b) in elifs {
-                n += count_assigns(name, b);
+    for s in body {
+        match s {
+            Stmt::Let { value, .. }
+            | Stmt::ExprStmt(value)
+            | Stmt::Return(Some(value))
+            | Stmt::Raise(value) => expr(value, used),
+            Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
+                expr(target, used);
+                expr(value, used);
             }
-            if let Some(b) = els {
-                n += count_assigns(name, b);
+            Stmt::If {
+                cond,
+                then,
+                elifs,
+                els,
+            } => {
+                expr(cond, used);
+                collect_used(then, used);
+                for (c, b) in elifs {
+                    expr(c, used);
+                    collect_used(b, used);
+                }
+                if let Some(b) = els {
+                    collect_used(b, used);
+                }
             }
-            n
+            Stmt::While { cond, body }
+            | Stmt::For {
+                iter: cond, body, ..
+            } => {
+                expr(cond, used);
+                collect_used(body, used);
+            }
+            Stmt::Try {
+                body, catch_body, ..
+            } => {
+                collect_used(body, used);
+                collect_used(catch_body, used);
+            }
+            Stmt::Unsafe(body) => collect_used(body, used),
+            Stmt::Return(None) | Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue => {}
         }
-        Stmt::While { body, .. } | Stmt::For { body, .. } => count_assigns(name, body),
-        Stmt::Try {
-            body, catch_body, ..
-        } => count_assigns(name, body) + count_assigns(name, catch_body),
-        Stmt::Unsafe(body) => count_assigns(name, body),
-        _ => 0,
     }
 }
 
@@ -1595,7 +1558,15 @@ fn structural_key(e: &Expr) -> Option<String> {
 
 fn walk_kids(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => f(expr),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => f(expr),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs {
+                f(a);
+            }
+        }
         Expr::Binary { op, lhs, rhs } => {
             f(lhs);
             if !matches!(op, BinOp::And | BinOp::Or) {
@@ -1658,7 +1629,15 @@ fn walk_kids(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 fn walk_kidsm(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => f(expr),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => f(expr),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs {
+                f(a);
+            }
+        }
         Expr::Binary { op, lhs, rhs } => {
             let short = matches!(op, BinOp::And | BinOp::Or);
             f(lhs);

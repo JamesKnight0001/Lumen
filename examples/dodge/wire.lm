@@ -1,0 +1,113 @@
+import json
+import net
+import os
+import time
+
+const SCORE_FRAME_BYTES = 32768
+const SCORE_TIMEOUT_MS = 2000
+
+fn score_port():
+    let port = os.getenv("DODGE_PORT")
+    if port == nil:
+        return 43127
+    let number = int(port)
+    if number < 1 or number > 65535:
+        raise "DODGE_PORT must be in 1..65535"
+    return number
+
+# Both directions carry shallow ASCII JSON with small integer fields.
+# Bound nesting before the general JSON decoder recurses. Reject long numeric
+# tokens before a native tagged integer can wrap into a legal seed or input.
+fn decode_score_frame(line):
+    let depth = 0
+    let quoted = false
+    let i = 0
+    while i < len(line):
+        let c = line[i]
+        let b = ord(c)
+        if b > 126 or (b < 32 and (quoted or (b != 9 and b != 13))):
+            return nil
+        if quoted:
+            if c == "\\":
+                i += 1
+                if i >= len(line) or not ("\"\\/bfnrtu".contains(line[i])):
+                    return nil
+                if line[i] == "u":
+                    for j in 0..4:
+                        i += 1
+                        if i >= len(line) or not ("0123456789abcdefABCDEF".contains(line[i])):
+                            return nil
+            elif c == "\"":
+                quoted = false
+        elif c == "\"":
+            quoted = true
+        elif c == "{" or c == "[":
+            depth += 1
+            if depth > 2:
+                return nil
+        elif c == "}" or c == "]":
+            depth -= 1
+            if depth < 0:
+                return nil
+        elif c == "-" or is_digit(c):
+            if c == "-":
+                i += 1
+            let start = i
+            while i < len(line) and is_digit(line[i]):
+                i += 1
+            let digits = i - start
+            if digits == 0 or digits > 5 or (digits > 1 and line[start] == "0"):
+                return nil
+            if i < len(line) and not (",}] \t\r".contains(line[i])):
+                return nil
+            continue
+        i += 1
+    if quoted or depth != 0:
+        return nil
+    return json.parse(line)
+
+fn read_score_message(sock):
+    let parts = []
+    let size = 0
+    let deadline = time.now() + SCORE_TIMEOUT_MS
+    while size <= SCORE_FRAME_BYTES:
+        let remaining = deadline - time.now()
+        if remaining <= 0 or net.set_timeout(sock, remaining) != 0:
+            return nil
+        let chunk = net.recv(sock, 4096)
+        if chunk == nil or len(chunk) == 0:
+            return nil
+        let newline = chunk.find("\n")
+        if newline >= 0:
+            if size + newline + 1 > SCORE_FRAME_BYTES:
+                return nil
+            parts.push(chunk[:newline])
+            return decode_score_frame("".join(parts))
+        size += len(chunk)
+        parts.push(chunk)
+    return nil
+
+fn write_score_message(sock, message):
+    let frame = json.stringify(message) + "\n"
+    let sent = 0
+    while sent < len(frame):
+        let count = net.send(sock, frame[sent:])
+        if count <= 0:
+            return false
+        sent += count
+    return true
+
+fn submit_score(port, seed, inputs):
+    let sock = net.connect("127.0.0.1", port)
+    if sock < 0:
+        return nil
+    let response = nil
+    if net.set_timeout(sock, SCORE_TIMEOUT_MS) == 0:
+        if write_score_message(sock, {"op": "submit_replay", "seed": seed, "inputs": inputs}):
+            response = read_score_message(sock)
+    net.close(sock)
+    if type(response) == "map":
+        let score = response.get("score")
+        if type(score) == "i64" and score >= 0 and score <= len(inputs):
+            return score
+    return nil

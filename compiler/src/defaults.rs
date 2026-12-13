@@ -48,7 +48,10 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
                 }
             }
             Item::Stmt(s) => value_refs.walk_stmt(s, &defs),
-            Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. }
+            | Item::Static { .. }
+            | Item::ExternBlock(_)
+            | Item::Import(_) => {}
         }
     }
     if let Some(name) = value_refs.refs.iter().min() {
@@ -172,7 +175,15 @@ impl ValueRefs {
                 }
             }
             Expr::Ident(name) => self.reflect_call_arg(name, defs),
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.walk_expr(expr, defs),
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. } => self.walk_expr(expr, defs),
+            Expr::InlineAsm { inputs, .. } => {
+                for a in inputs.iter_mut() {
+                    self.walk_expr(a, defs);
+                }
+            }
             Expr::Binary { lhs, rhs, .. } => {
                 self.walk_expr(lhs, defs);
                 self.walk_expr(rhs, defs);

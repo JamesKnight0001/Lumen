@@ -1,8 +1,16 @@
 # Systems Programming, Raw Memory, and Pointers
 
-Lumen combines Python-clean syntax with zero-overhead systems programming primitives: compile-time constants, radix literals, bitwise operators, `repr(C)` and `repr(C, packed)` structs, `volatile` MMIO fields, fixed-size inline arrays `[T; N]`, typed raw pointers `*T` / `**T`, layout intrinsics (`sizeof`, `alignof`, `offsetof`), and raw memory management (`mem.*`).
+Use `repr(C)` to describe memory shared with C code. Lumen computes the
+size and field offsets for the selected target. In this header, each
+unsigned 16-bit field occupies two bytes.
 
-Every feature on this page runs with **byte-identical semantics** across `lumen run` (interpreter), `lumen build` (LLVM default backend), and `lumen build --backend asm` (x86-64 assembly backend).
+```lumen
+repr(C) struct Header:
+    kind: u16
+    length: u16
+
+print(sizeof(Header), offsetof(Header, length))    # 4 2
+```
 
 ---
 
@@ -25,9 +33,13 @@ Full bitwise and shift operators are built in, along with compound assignments:
 | `a \| b` | Bitwise OR (48-bit signed) | `a \|= b` |
 | `a ^ b` | Bitwise XOR (48-bit signed) | `a ^= b` |
 | `~a` | Bitwise NOT (48-bit signed) | - |
-| `a << b` | Left shift (shift count masked `& 63`, wrapped to 48-bit) | `a <<= b` |
-| `a >> b` | Arithmetic right shift (shift count masked `& 63`) | `a >>= b` |
+| `a << b` | Left shift, wrapped to 48 bits | `a <<= b` |
+| `a >> b` | Arithmetic right shift, extending the sign bit | `a >>= b` |
 | `a % b` | Modulo | `a %= b` |
+
+For hosted integers, negative shift counts raise an error. A left shift
+by 48 or more gives zero. A right shift by 48 or more gives zero for
+nonnegative inputs and `-1` for negative inputs.
 
 ---
 
@@ -41,54 +53,77 @@ const BUF_LEN: i64 = 16
 const MASK: i64 = (1 << 8) - 1
 ```
 
-Constants can be formed from integer, float, boolean, or string literals, unary/binary arithmetic and bitwise expressions, and previously declared `const` identifiers.
+Constant initializers support scalar literals (including `nil`), constant
+arithmetic, bitwise expressions, other constants, and layout queries.
+Lumen resolves dependencies before use, including forward references.
+Cyclic constant definitions are errors.
 
 ---
 
-## 3. `repr(C)`, `repr(C, packed)`, `[T; N]`, and `volatile`
+## 3. `repr(C)`, `repr(C, packed)`, `repr(C, align(N))`, `union`, `[T; N]`, and `volatile`
 
-While normal `struct` types live on the GC heap as NaN-boxed objects, `repr(C)` and `repr(C, packed)` structs have an exact C-compatible memory layout with fixed-width scalar fields, inline fixed-size arrays `[T; N]`, nested `repr(C)` structs, and raw pointers `*T`:
+`repr(C)` lays out fields with target-specific C alignment and padding.
+`repr(C, packed)` uses alignment one, and `repr(C, align(N))` enforces a
+power-of-two minimum byte alignment (e.g., `16`, `32`, or `64` for SIMD/cachelines).
+A `repr(C) union` overlays all fields at offset `0`. A fixed
+array such as `[u32; 8]` stores its elements inline. Use `zeroed()` to
+zero-initialize a stack `repr(C)` struct, union, or array. Write the layout
+specifier and `struct`/`union` on the same physical line.
+
+Static C globals use `static [mut] NAME: T = init`, and UTF-8 byte / UTF-16
+wide string literals use `b"..."` and `u"..."` (null-terminated). Use `&x`
+to take the address of a variable or function (`&fn`), and `expr as T` for
+explicit scalar or pointer casts.
 
 ```lumen
 const RING_SIZE: i64 = 8
 
-repr(C)
-struct Vec3f:
+repr(C, align(64)) struct Vec3f:
     x: f32
     y: f32
     z: f32
 
-repr(C, packed)
-struct UsbSetupPacket:
+repr(C) union Reg32:
+    raw: u32
+    bytes: [u8; 4]
+
+static mut TICK_COUNT: u64 = 0u64
+
+repr(C, packed) struct UsbSetupPacket:
     bmRequestType: u8
     bRequest: u8
     wValue: u16
     wIndex: u16
     wLength: u16
 
-repr(C)
-struct DeviceRegs:
+repr(C) struct DeviceRegs:
     volatile status: u32
     volatile control: u32
     ring: [u32; RING_SIZE]
 ```
 
-Supported field types in `repr(C)` structs:
+The following field types have C layouts.
+
 - Signed integers: `i8`, `i16`, `i32`, `i64`
 - Unsigned integers: `u8`, `u16`, `u32`, `u64`
 - IEEE-754 floats: `f32`, `f64`
+- Boolean: `bool` (one byte)
 - Raw pointers: `ptr`, `*T`, `**T`
 - Fixed-size inline arrays: `[T; N]` (where `N` is an integer literal or `const` name)
 - Nested `repr(C)` structs
 
 ### `volatile` MMIO Fields
-Marking a `repr(C)` field `volatile` guarantees that reads and writes emit `load volatile` / `store volatile` in LLVM IR (and uncached direct loads/stores in x86-64 assembly), preventing the optimizer from eliding, caching, or coalescing hardware register accesses.
+
+Mark a scalar register field `volatile` when each access matters to the
+device. The LLVM backend emits volatile loads and stores for that field.
+Hardware cache policy, atomicity, and synchronization are separate concerns.
 
 ---
 
 ## 4. Compile-Time Layout Intrinsics (`sizeof`, `alignof`, `offsetof`)
 
-Query exact byte sizes, alignments, and field offsets at compile time:
+With the declarations in the preceding section, the layout queries give
+these byte sizes, alignments, and offsets.
 
 ```lumen
 print(sizeof(Vec3f))                  # 12
@@ -100,15 +135,18 @@ print(offsetof(DeviceRegs, ring))     # 8
 
 ---
 
-## 5. `unsafe:` Blocks, Typed Pointers `*T` / `**T`, and Zero-Call LLVM Lowering
+## 5. Typed pointers and `unsafe` blocks
 
-Pointer dereferencing (`*p`), pointer indexing (`p[i]`), `repr(C)` pointer field access (`p.field`, `p[i].field`), and hardware intrinsics require either an `unsafe:` block or an `unsafe fn`:
+Annotate a raw pointer with its target type, such as `*Particle`. A
+pointer index advances by the size of that type. Use an `unsafe:` block
+to mark code that relies on the allocation's lifetime and bounds. Ordinary
+hosted pointer operations currently also compile outside such a block.
+Use `export unsafe fn` to declare a C entry point with raw pointers.
 
 ```lumen
 import mem
 
-repr(C)
-struct Particle:
+repr(C) struct Particle:
     x: f32
     y: f32
     vx: f32
@@ -134,11 +172,18 @@ fn main():
         mem.free(buf)
 ```
 
-In the default LLVM backend, `p[i].x` lowers directly to `inttoptr` + `getelementptr inbounds nuw i8` + native `load float` / `store float` instructions with **zero runtime calls**, matching `gcc -O2` and `clang -O2` performance.
+The LLVM backend can lower typed field access to address arithmetic and
+native loads and stores. Keep the allocation alive for every access and
+free it once through its original pointer.
 
 ---
 
 ## 6. The `mem` Module (`import mem`)
+
+Hosted programs can allocate raw memory with `mem`. A positive allocation
+size returns a pointer on success. Raw allocations are owned by the caller.
+Integer reads return Lumen values with a signed 48-bit payload, even when
+the memory field is 64 bits wide.
 
 | Function | Signature | Description |
 |---|---|---|
@@ -157,3 +202,27 @@ In the default LLVM backend, `p[i].x` lowers directly to `inttoptr` + `getelemen
 | `mem.write_i8..write_ptr(p, v)` | `(ptr, val) -> nil` | Unaligned typed write (`i8..i64`, `u8..u64`, `f32`, `f64`, `ptr`) |
 | `mem.vread_u8..vread_i64(p)` | `(ptr) -> i64` | Volatile MMIO read (`u8`, `u16`, `u32`, `u64`, `i32`, `i64`) |
 | `mem.vwrite_u8..vwrite_i64(p, v)` | `(ptr, i64) -> nil` | Volatile MMIO write (`u8`, `u16`, `u32`, `u64`, `i32`, `i64`) |
+| `mem.alloc_aligned(size, align)` / `free_aligned(p)` | `(i64, i64) -> ptr` | Power-of-two aligned allocation (`_aligned_malloc` / `aligned_alloc`) |
+| `mem.virtual_alloc(size, prot)` / `virtual_free(p, size)` | `(i64, i64) -> ptr` | OS virtual page allocation (`RW=1`, `RX=2`, `RWX=3`, `RO=4`) |
+| `mem.protect(p, size, prot)` | `(ptr, i64, i64) -> bool` | Change page protection (`VirtualProtect` / `mprotect`) |
+| `mem.zero(dst, n)` / `ptr_add(p, n)` / `ptr_sub(a, b)` | — | Zero memory block or perform byte pointer arithmetic |
+
+---
+
+## 7. `@nogc`, Inline Assembly, Atomics, Multithreading, SIMD, and `@gpu`
+
+Functions decorated with `@nogc` (and `repr(C)` `impl` methods) are statically
+verified not to allocate GC objects or raise exceptions, and compile in the LLVM
+backend to unboxed 64-bit native code (no `wrap48` or NaN-boxing overhead).
+Inside `@nogc` or freestanding functions, `asm("...", ...)` emits LLVM inline
+assembly.
+
+- **`atomic.*`**: Hardware atomic memory ops (`fence`, `load/store/add/sub/xchg/cas` on `u32`/`u64`/`i64`).
+- **`thread.*` & `sync.*`**: OS threads (`spawn`, `join`, `cpu_count`, `current_id`, `yield`, `sleep_ms`) with per-thread TLS GC state, plus `mutex_*`, `spinlock_*`, `barrier_*`, and bounded `channel_*`.
+- **`parallel.for_range(lo, hi, &worker, ctx)`**: Persistent work-stealing/fork-join thread pool over raw integer ranges.
+- **`simd.*` & `--native` / `--fast-math`**: Cache-blocked multi-core AVX2+FMA `gemm_f32` plus `dot_f32`/`dot_f64`/`sum_f32`/`axpy_f32`/`add_f32`/`mul_f32`/`relu_f32`, and host auto-vectorization via `--native` (`-march=native`) and `@fastmath` / `--fast-math`.
+- **`@gpu fn` & `gpu.*`**: Functions marked `@gpu` (using `restrict *T` pointers and `gpu.thread_x`/`block_x`/`block_dim_x`) compile to NVIDIA PTX (`--gpu-arch sm_75`), embed directly into the host executable, and launch via `nvcuda.dll` (`gpu.init`, `gpu.alloc`, `gpu.copy_h2d`/`d2h`, `gpu.arg_*`, `gpu.launch`, `gpu.sync`).
+
+Freestanding builds provide typed memory operations and bare-metal `io`,
+`cpu`, and `atomic` intrinsics without a hosted GC heap. See
+[bare-metal kernels and Windows drivers](../lumen/drivers-and-kernels.md).

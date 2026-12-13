@@ -18,15 +18,18 @@ pub mod exports;
 #[cfg(windows)]
 pub mod ffi;
 pub mod freestanding;
+pub mod gpugen;
 pub mod http;
 pub mod imports;
 pub mod interp;
 pub mod lexer;
 pub mod lift;
 pub mod llvm;
+pub mod llvm_nogc;
 pub mod llvmgen;
 pub mod mir;
 pub mod net;
+pub mod nogc;
 pub mod opt;
 pub mod parser;
 pub mod pkg;

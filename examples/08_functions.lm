@@ -6,8 +6,7 @@ fn fib(n):
     return fib(n - 1) + fib(n - 2)
 
 fn make_adder(step):
-    return fn(x):
-        return x + step
+    return fn(x) = x + step
 
 fn make_counter():
     let count = 0
@@ -16,8 +15,7 @@ fn make_counter():
         return count
 
 fn over(threshold):
-    return fn(x):
-        return x > threshold
+    return fn(x) = x > threshold
 
 fn apply_twice(f, x):
     return f(f(x))

@@ -1,0 +1,279 @@
+# Windows x64. COM argument buffers hold one eight-byte word per argument.
+import cffi
+import .sim
+
+extern "C" from "kernel32.dll":
+    fn GetModuleHandleA(name: i64) -> i64
+    fn GetProcAddress(module: i64, name: str) -> i64
+    fn MultiByteToWideChar(cp: i64, flags: i64, src: str, n: i64, dest: i64, cap: i64) -> i64
+    fn QueryPerformanceCounter(out: i64) -> i64
+    fn QueryPerformanceFrequency(out: i64) -> i64
+extern "C" from "user32.dll":
+    fn RegisterClassExA(wc: i64) -> i64
+    fn UnregisterClassA(name: str, instance: i64) -> i64
+    fn LoadCursorA(instance: i64, name: i64) -> i64
+    fn AdjustWindowRect(rect: i64, style: i64, menu: i64) -> i64
+    fn CreateWindowExA(ex: i64, cls: str, title: str, style: i64, x: i64, y: i64, w: i64, h: i64, parent: i64, menu: i64, inst: i64, param: i64) -> i64
+    fn ShowWindow(hwnd: i64, cmd: i64) -> i64
+    fn IsWindow(hwnd: i64) -> i64
+    fn IsIconic(hwnd: i64) -> i64
+    fn DestroyWindow(hwnd: i64) -> i64
+    fn PeekMessageA(msg: i64, hwnd: i64, lo: i64, hi: i64, remove: i64) -> i64
+    fn TranslateMessage(msg: i64) -> i64
+    fn DispatchMessageA(msg: i64) -> i64
+    fn ValidateRect(hwnd: i64, rect: i64) -> i64
+    fn GetForegroundWindow() -> i64
+extern "C" from "d2d1.dll":
+    fn D2D1CreateFactory(kind: i64, iid: i64, opts: i64, out: i64) -> i64
+extern "C" from "dwrite.dll":
+    fn DWriteCreateFactory(kind: i64, iid: i64, out: i64) -> i64
+
+const VIEW_LEFT: i64 = 24
+const VIEW_TOP: i64 = 64
+const VIEW_WIDTH: i64 = DODGE_WIDTH + 48
+const VIEW_HEIGHT: i64 = DODGE_HEIGHT + 114
+
+struct DodgeDisplay:
+    hwnd: i64
+    instance: i64
+    registered: bool
+    factory: i64
+    writer: i64
+    heading: i64
+    body: i64
+    target: i64
+    brushes: map
+    rect: cbuf
+    fill_args: cbuf
+    text: cbuf
+    text_args: cbuf
+    end_args: cbuf
+    msg: cbuf
+    left: bool
+    right: bool
+    restart: bool
+    repaint: bool
+    focused: bool
+
+fn counter_value(scratch):
+    QueryPerformanceCounter(cffi.addr(scratch))
+    return cffi.get_i64(scratch, 0)
+
+fn counter_frequency(scratch):
+    QueryPerformanceFrequency(cffi.addr(scratch))
+    return cffi.get_i64(scratch, 0)
+
+fn release_com(ptr):
+    if ptr != 0:
+        cffi.vcall(ptr, 2, nil, 0)  # IUnknown::Release
+
+fn release_target(view):
+    for brush in view.brushes.values():
+        release_com(brush)
+    view.brushes = {}
+    release_com(view.target)
+    view.target = 0
+
+fn close_display(view):
+    release_target(view)
+    release_com(view.body)
+    release_com(view.heading)
+    release_com(view.writer)
+    release_com(view.factory)
+    if IsWindow(view.hwnd) != 0:
+        DestroyWindow(view.hwnd)
+    if view.registered:
+        UnregisterClassA("LumenDodgeWindow", view.instance)
+
+fn game_window(view):
+    view.instance = GetModuleHandleA(0)
+    let wc = cffi.cbuf(80)
+    cffi.set_i32(wc, 0, 80)  # WNDCLASSEXA.cbSize
+    let user32 = GetModuleHandleA(cffi.str_ptr("user32.dll"))
+    cffi.set_ptr(wc, 8, GetProcAddress(user32, "DefWindowProcA"))
+    cffi.set_ptr(wc, 24, view.instance)
+    cffi.set_ptr(wc, 40, LoadCursorA(0, 32512))
+    cffi.set_ptr(wc, 64, cffi.str_ptr("LumenDodgeWindow"))
+    if RegisterClassExA(cffi.addr(wc)) == 0:
+        raise "Unable to register the dodge window class"
+    view.registered = true
+    let style = 0x00CA0000  # caption, system menu, minimize button
+    let outer = cffi.cbuf(16)
+    cffi.set_i32(outer, 8, VIEW_WIDTH)
+    cffi.set_i32(outer, 12, VIEW_HEIGHT)
+    if AdjustWindowRect(cffi.addr(outer), style, 0) == 0:
+        raise "Unable to calculate the dodge window size"
+    let width = cffi.get_i32(outer, 8) - cffi.get_i32(outer, 0)
+    let height = cffi.get_i32(outer, 12) - cffi.get_i32(outer, 4)
+    view.hwnd = CreateWindowExA(0, "LumenDodgeWindow", "Lumen Dodge", style, 0x80000000, 0, width, height, 0, 0, view.instance, 0)
+    if view.hwnd == 0:
+        raise "Unable to create the dodge window"
+
+fn create_text_format(writer, size, weight):
+    let family = cffi.cbuf(32)
+    let locale = cffi.cbuf(16)
+    MultiByteToWideChar(65001, 0, "Segoe UI", -1, cffi.addr(family), 16)
+    MultiByteToWideChar(65001, 0, "en-US", -1, cffi.addr(locale), 8)
+    let out = cffi.cbuf(8)
+    let args = cffi.cbuf(64)
+    cffi.set_ptr(args, 0, cffi.addr(family))
+    cffi.set_i64(args, 16, weight)
+    cffi.set_i64(args, 32, 5)  # DWRITE_FONT_STRETCH_NORMAL
+    cffi.set_f32(args, 40, size)
+    cffi.set_ptr(args, 48, cffi.addr(locale))
+    cffi.set_ptr(args, 56, cffi.addr(out))
+    if cffi.vcall(writer, 15, args, 0) != 0:  # IDWriteFactory::CreateTextFormat
+        raise "Unable to create the dodge text format"
+    return cffi.get_ptr(out, 0)
+
+fn create_brush(target, rgb):
+    let color = cffi.cbuf(16)
+    cffi.set_f32(color, 0, ((rgb >> 16) & 255) / 255.0)
+    cffi.set_f32(color, 4, ((rgb >> 8) & 255) / 255.0)
+    cffi.set_f32(color, 8, (rgb & 255) / 255.0)
+    cffi.set_f32(color, 12, 1.0)
+    let args = cffi.cbuf(24)
+    let out = cffi.cbuf(8)
+    cffi.set_ptr(args, 0, cffi.addr(color))
+    cffi.set_ptr(args, 16, cffi.addr(out))
+    if cffi.vcall(target, 8, args, 0) != 0:  # CreateSolidColorBrush
+        raise "Unable to create a Direct2D brush"
+    return cffi.get_ptr(out, 0)
+
+fn create_target(view):
+    let props = cffi.cbuf(28)
+    cffi.set_f32(props, 12, 96.0)
+    cffi.set_f32(props, 16, 96.0)
+    let hwnd_props = cffi.cbuf(24)
+    cffi.set_ptr(hwnd_props, 0, view.hwnd)
+    cffi.set_i32(hwnd_props, 8, VIEW_WIDTH)
+    cffi.set_i32(hwnd_props, 12, VIEW_HEIGHT)
+    let args = cffi.cbuf(24)
+    let out = cffi.cbuf(8)
+    cffi.set_ptr(args, 0, cffi.addr(props))
+    cffi.set_ptr(args, 8, cffi.addr(hwnd_props))
+    cffi.set_ptr(args, 16, cffi.addr(out))
+    if cffi.vcall(view.factory, 14, args, 0) != 0:  # CreateHwndRenderTarget
+        raise "Unable to create the Direct2D window render target"
+    view.target = cffi.get_ptr(out, 0)
+    let palette = {"ink": 0x101a22, "field": 0x182832, "grid": 0x29414b, "paper": 0xe8f2ef, "muted": 0xa7bcbf, "pilot": 0x6ee7cd, "block": 0xff805f}
+    for name, rgb in palette.items():
+        view.brushes[name] = create_brush(view.target, rgb)
+
+fn open_display(visible):
+    let view = DodgeDisplay(hwnd: 0, instance: 0, registered: false, factory: 0, writer: 0, heading: 0, body: 0, target: 0, brushes: {},
+                            rect: cffi.cbuf(16), fill_args: cffi.cbuf(16), text: cffi.cbuf(256),
+                            text_args: cffi.cbuf(56), end_args: cffi.cbuf(16), msg: cffi.cbuf(48),
+                            left: false, right: false, restart: false, repaint: true, focused: false)
+    try:
+        game_window(view)
+        let out = cffi.cbuf(8)
+        let iid = cffi.guid("06152247-6f50-465a-9245-118bfd3b6007")
+        if D2D1CreateFactory(0, cffi.addr(iid), 0, cffi.addr(out)) != 0:
+            raise "Direct2D is unavailable"
+        view.factory = cffi.get_ptr(out, 0)
+        iid = cffi.guid("b859ee5a-d838-4b5b-a2e8-1adc7d93db48")
+        if DWriteCreateFactory(0, cffi.addr(iid), cffi.addr(out)) != 0:
+            raise "DirectWrite is unavailable"
+        view.writer = cffi.get_ptr(out, 0)
+        view.heading = create_text_format(view.writer, 28.0, 700)
+        view.body = create_text_format(view.writer, 15.0, 500)
+        cffi.set_ptr(view.fill_args, 0, cffi.addr(view.rect))
+        cffi.set_ptr(view.text_args, 0, cffi.addr(view.text))
+        cffi.set_ptr(view.text_args, 24, cffi.addr(view.rect))
+        create_target(view)
+        if visible:
+            ShowWindow(view.hwnd, 5)
+    catch reason:
+        close_display(view)
+        raise reason
+    return view
+
+fn pump_window(view):
+    let ptr = cffi.addr(view.msg)
+    while PeekMessageA(ptr, 0, 0, 0, 1) != 0:
+        let message = cffi.get_i32(view.msg, 8)
+        if message == 18:  # WM_QUIT
+            return false
+        let ours = cffi.get_ptr(view.msg, 0) == view.hwnd
+        if ours and (message == 0x100 or message == 0x101):  # WM_KEYDOWN / WM_KEYUP
+            let key = cffi.get_i64(view.msg, 16)
+            let down = message == 0x100
+            if key == 37:
+                view.left = down
+            if key == 39:
+                view.right = down
+            if down and key == 82 and (cffi.get_i64(view.msg, 24) & 0x40000000) == 0:
+                view.restart = true
+            if down and key == 27:
+                return false
+        if ours and message == 15:  # WM_PAINT. Drawing is driven by the outer loop.
+            ValidateRect(view.hwnd, 0)
+            view.repaint = true
+        else:
+            TranslateMessage(ptr)
+            DispatchMessageA(ptr)
+    let focused = GetForegroundWindow() == view.hwnd
+    if view.focused and not focused:
+        view.left = false
+        view.right = false
+    view.focused = focused
+    return IsWindow(view.hwnd) != 0
+
+fn set_rect(rect, x, y, w, h):
+    cffi.set_f32(rect, 0, x)
+    cffi.set_f32(rect, 4, y)
+    cffi.set_f32(rect, 8, x + w)
+    cffi.set_f32(rect, 12, y + h)
+
+fn fill_rect(view, brush, x, y, w, h):
+    set_rect(view.rect, x, y, w, h)
+    cffi.set_ptr(view.fill_args, 8, brush)
+    cffi.vcall(view.target, 17, view.fill_args, 0)  # FillRectangle
+
+fn draw_label(view, label, font, brush, x, y, width):
+    let count = MultiByteToWideChar(65001, 0, label, -1, cffi.addr(view.text), 128)
+    if count > 1:
+        set_rect(view.rect, x, y, width, 42)
+        cffi.set_i64(view.text_args, 8, count - 1)
+        cffi.set_ptr(view.text_args, 16, font)
+        cffi.set_ptr(view.text_args, 32, brush)
+        cffi.vcall(view.target, 27, view.text_args, 0)  # DrawText
+
+fn draw_game(view, state, status):
+    if view.target == 0:
+        create_target(view)
+    let colors = view.brushes
+    cffi.vcall(view.target, 48, nil, 0)  # BeginDraw
+    fill_rect(view, colors["ink"], 0, 0, VIEW_WIDTH, VIEW_HEIGHT)
+    draw_label(view, "Dodge", view.heading, colors["paper"], VIEW_LEFT, 10, 200)
+    draw_label(view, f"Score  {state.score}", view.body, colors["pilot"], VIEW_WIDTH - 121, 23, 110)
+    fill_rect(view, colors["field"], VIEW_LEFT, VIEW_TOP, DODGE_WIDTH, DODGE_HEIGHT)
+    for i in 1..4:
+        fill_rect(view, colors["grid"], VIEW_LEFT + i * DODGE_WIDTH / 4, VIEW_TOP, 1, DODGE_HEIGHT)
+    for block in state.obstacles:
+        let y = block.y if block.y >= 0 else 0
+        let bottom = block.y + block.h
+        if bottom > DODGE_HEIGHT:
+            bottom = DODGE_HEIGHT
+        if bottom > y:
+            fill_rect(view, colors["block"], VIEW_LEFT + block.x, VIEW_TOP + y, block.w, bottom - y)
+            if bottom - y > 4:
+                fill_rect(view, colors["ink"], VIEW_LEFT + block.x + 4, VIEW_TOP + bottom - 4, block.w - 8, 1)
+    let p = state.player
+    fill_rect(view, colors["pilot"], VIEW_LEFT + p.x, VIEW_TOP + p.y, p.w, p.h)
+    fill_rect(view, colors["ink"], VIEW_LEFT + p.x + 5, VIEW_TOP + p.y + 4, p.w - 10, 3)
+    if status != "":
+        fill_rect(view, colors["ink"], VIEW_LEFT + 24, VIEW_TOP + 172, DODGE_WIDTH - 48, 112)
+        let title = "Collision" if state.hit else "Course complete"
+        draw_label(view, title, view.heading, colors["paper"], VIEW_LEFT + 44, VIEW_TOP + 183, 324)
+        draw_label(view, status, view.body, colors["pilot"], VIEW_LEFT + 44, VIEW_TOP + 231, 324)
+    draw_label(view, "Left / Right   Move      R   Restart      Esc   Quit", view.body, colors["muted"], VIEW_LEFT, VIEW_TOP + DODGE_HEIGHT + 14, DODGE_WIDTH)
+    let result = cffi.vcall(view.target, 49, view.end_args, 0) & 0xffffffff  # EndDraw(NULL, NULL)
+    if result == 0x8899000c:  # D2DERR_RECREATE_TARGET
+        release_target(view)
+        view.repaint = true
+    elif result != 0:
+        raise f"Direct2D EndDraw returned {result}"
+    else:
+        view.repaint = false

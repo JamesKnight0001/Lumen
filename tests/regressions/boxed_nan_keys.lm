@@ -1,0 +1,9 @@
+fn write_keys(m: map, z: f64):
+    let n = z / z
+    m[n] = 1
+    m[-n] = 2
+    m[z / z] = 3
+    print(len(m), m.has(n), m.values())
+
+fn main():
+    write_keys({}, 0.0)

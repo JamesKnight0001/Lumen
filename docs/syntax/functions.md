@@ -3,35 +3,45 @@
 ```lumen
 fn add(a, b):
     return a + b
+
+print(add(3, 4))     # 7
 ```
 
-Define with `fn`, take parameters, `return` a value. Or don't: a function that
-falls off the end returns `nil`. Call a function from anywhere in the file,
-because **declaration order doesn't matter**, so mutually recursive functions
-just work.
+Declare a named function with `fn` and call it with parentheses. A block
+that reaches its end returns `nil`. Functions can call a named function
+declared later in the file, including a mutually recursive partner.
 
 ## Expression-bodied form
 
-When the body is a single expression, skip the block entirely:
+Use `=` for a single expression. Its value is returned automatically.
 
 ```lumen
 fn square(n) = n * n
 fn greet(name) = f"Hello, {name}!"
 ```
 
-## Any number of parameters
+A named function with a `:` body uses `return` to produce a value. For
+example, `fn square(n): return n * n` returns the square, and
+`fn square(n): n * n` evaluates the multiplication and returns `nil`.
+
+## Direct and indirect calls
 
 ```lumen
 fn sum6(a, b, c, d, e, f):
     return a + b + c + d + e + f
+
+print(sum6(1, 2, 3, 4, 5, 6))    # 21
 ```
 
-There's no limit. Pass as many as you like.
+A direct call to a named function can pass more than four arguments. A
+native call through a function value accepts up to four explicit arguments.
+For a closure, the total of captured bindings and explicit arguments can
+be at most eight in a native call.
 
 ## Default arguments
 
-A parameter can carry a default with `= value`. Omit that trailing argument and
-the default fills in. Defaults can be any expression:
+A parameter can carry a default with `= expression`. A direct call
+evaluates each omitted default in the caller's scope.
 
 ```lumen
 fn power(base, exp=2):
@@ -45,15 +55,16 @@ fn main():
     print(power(2, 10))  # 1024
 ```
 
-The usual rule: once a parameter has a default, every parameter after it must
-too. Defaults expand at the call site, so the interpreter and compiled binary
-behave identically.
+Every parameter after the first default also needs a default. A named
+function with defaults must be called directly. To use it as a callback,
+wrap the direct call in a closure such as `fn(x) = power(x)`. For a method
+with a computed default and an unknown receiver type, supply the argument
+explicitly if the native compiler cannot resolve the call.
 
 ## Functions are values
 
-A bare function name (no parentheses) *is* a value. Pass functions to other
-functions, stash them in lists and maps, return them, call them indirectly. This
-is the foundation for everything else: `map`/`filter`, dispatch tables, the lot.
+A bare function name is a value. Pass it to another function, store it in a
+list or map, or return it to a caller.
 
 ```lumen
 fn add(a, b): return a + b
@@ -68,20 +79,24 @@ fn main():
     print(ops[0](10, 5))         # 15   (a function pulled out of a list)
     let table = {"+": add, "*": mul}
     print(table["*"](8, 2))      # 16   (a dispatch table)
-    print(type(add))             # "fn"
+    print(type(add))             # fn
 ```
 
 ## Anonymous functions and closures
 
-Write a function inline with `fn(params): expr` (a single expression) or with an
-indented block body. Anonymous functions **capture** the variables around them:
+Write `fn(params) = expression` for an anonymous function that returns its
+expression. The older inline spelling `fn(params): expression` returns the same
+value. Anonymous parameters are plain names. Use a colon and an indented block for multiple statements. A block
+returns `nil` when execution reaches its end.
 
-- **by value** if the captured variable is never reassigned, or
-- **by reference** (shared, mutable) if it is,
+```lumen
+let double = fn(x) = x * 2
+print(double(4))                  # 8
+```
 
-so stateful closures behave the way you'd hope. Parameters follow the same rule:
-a parameter that a closure reassigns is boxed at function entry, so the closure
-and the caller share one mutable slot.
+A closure can read variables from the enclosing scope, including parameters.
+When a captured binding is reassigned, closures and the enclosing scope see
+the same value. Each call to the enclosing function creates fresh bindings.
 
 ```lumen
 fn make_counter():
@@ -98,29 +113,27 @@ fn main():
     print(d())     # 1   (each counter keeps its own independent count)
 ```
 
-Pair closures with [`list.map` and `list.filter`](lists.md): the `fn(...)`
-literal goes straight into the method call. A block-bodied closure must start on
-its own indented line; it cannot appear inside parentheses, so bind it to a name
-first when you need the multi-statement form:
+Pass an expression-bodied closure directly to `list.map` or `list.filter`. For
+a multi-statement callback, bind the indented block to a name first.
 
 ```lumen
-let evens = [1, 2, 3, 4, 5, 6].filter(fn(v): v % 2 == 0)   # [2, 4, 6]
-let squares = [1, 2, 3, 4].map(fn(v): v * v)               # [1, 4, 9, 16]
+let evens = [1, 2, 3, 4, 5, 6].filter(fn(v) = v % 2 == 0)   # [2, 4, 6]
+let squares = [1, 2, 3, 4].map(fn(v) = v * v)               # [1, 4, 9, 16]
 ```
 
 ## Exporting a function from a DLL
 
-`export fn` declares a Windows DLL export. It requires declared scalar types and
-is only meaningful when building with `--kind cdylib`; in an executable it has no
-effect. See [Building and calling a Windows DLL](../lumen/dlls.md).
+`export fn` exposes a typed C entry point when building a library. For a
+Windows DLL, use `--kind cdylib`. The library guide covers supported types,
+static libraries, and object files. See [Building and calling a Windows DLL](../lumen/dlls.md).
 
 ```lumen
 export fn add(a: i64, b: i64) -> i64:
     return a + b
 ```
 
-## A small FFI footnote
+## Foreign callbacks
 
-Handing a Lumen function to the operating system as a *callback* (a `WndProc`,
-say) requires a compiled program. See [FFI](../lumen/ffi.md). Ordinary
-Lumen-to-Lumen calls have no such restriction.
+Use `cffi.callback(f)` in a compiled program when a native API needs a
+function pointer. The callback accepts up to four integer or pointer
+arguments. See [FFI](../lumen/ffi.md).

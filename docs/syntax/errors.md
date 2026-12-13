@@ -1,29 +1,29 @@
 # Errors: `try` / `catch` / `raise`
 
-Lumen handles errors with three keywords. The model is small and predictable,
-what you want when something has gone wrong.
+Use `raise` to signal an error and `try` / `catch` to handle it.
 
 ## `raise`: signal an error
 
-`raise <expr>` aborts with an error whose message is the string form of the
-raised value.
+`raise` transfers control to the nearest active handler. Its message is
+the string form of the raised value.
 
 ```lumen
-raise "something went wrong"
-raise f"bad value: {x}"
+try:
+    raise "missing name"
+catch message:
+    print(message)                # missing name
 ```
 
 ## `try` / `catch`: handle it
 
-A `try:` block runs protected. If anything inside faults, your own `raise` or a
-built-in error like division by zero or an out-of-range index, control jumps to
-`catch <name>:`, with `<name>` bound to the **error message string**. Otherwise
-`catch` is skipped.
+When a Lumen runtime error occurs inside a `try` block or a function it
+calls, execution jumps to the matching `catch` block, skipping the rest
+of the `try`. Normal completion skips the handler.
 
 ```lumen
 fn parse_positive(s):
     let n = int(s)
-    if n < 0:
+    if n <= 0:
         raise "must be positive: " + s
     return n
 
@@ -38,8 +38,8 @@ fn main():
 
 ## Built-in faults are catchable too
 
-You don't only catch your own `raise`s. Runtime errors are caught the same way,
-making `try`/`catch` a clean tool for "try this, skip it if it blows up":
+Integer division by zero, out-of-range list access, and missing map keys
+raise catchable errors. A handler inside a loop can let the next iteration run.
 
 ```lumen
 for x in [1, 0, 2]:
@@ -66,13 +66,13 @@ catch e:
 
 ## What an uncaught error does
 
-An uncaught error makes Lumen print a friendly `error: <message>` with the
-source location, then exit with status 1, like any runtime fault. Both backends
-behave identically (the interpreter shows a source caret; a compiled `.exe`
-shows `--> line N`).
+An uncaught Lumen runtime error prints a diagnostic and exits with status 1.
+The interpreter can show the source line and caret. A native executable can
+report its line number and a stack trace. Parse and compile errors happen
+before a handler can run. A native memory fault in unsafe or foreign code
+can terminate the process outside Lumen's error handling.
 
-## The catch binds a string, not an object
+## Error messages
 
-`catch e` binds `e` to the error **message string**, not a structured
-exception object. That's deliberate: it keeps the model tiny, errors are just
-messages. Need more structure? Build it into the message you `raise`.
+`catch e` binds `e` to a string. To include context when propagating an
+error, use `raise f"reading settings: {e}"` inside the handler.

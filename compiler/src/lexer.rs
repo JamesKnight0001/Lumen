@@ -11,6 +11,8 @@ pub enum Tok {
     Float(f64),
     Str(String),
     FStr(String),
+    ByteStr(Vec<u8>),
+    Utf16Str(Vec<u16>),
     Ident(String),
 
     Let,
@@ -37,6 +39,8 @@ pub enum Tok {
     Extern,
     Repr,
     Unsafe,
+    Union,
+    Static,
     TypeKw,
     Dynamic,
     Weak,
@@ -86,6 +90,7 @@ pub enum Tok {
     RBrace,
     DotDot,
     Semi,
+    At,
     Amp,
     Pipe,
     Caret,
@@ -157,6 +162,8 @@ fn keyword(s: &str) -> Option<Tok> {
         "extern" => Tok::Extern,
         "repr" => Tok::Repr,
         "unsafe" => Tok::Unsafe,
+        "union" => Tok::Union,
+        "static" => Tok::Static,
         "dynamic" => Tok::Dynamic,
         "weak" => Tok::Weak,
         "and" => Tok::And,
@@ -309,12 +316,20 @@ impl<'a> Lexer<'a> {
             return Ok(self.mk(Tok::Newline));
         }
 
-        // f"..." / f'...' starts an f-string, not the identifier "f"; this
-        // branch checks for the prefix before scanning a normal identifier.
+        // f"..." / f'...' starts an f-string, b"..." starts a byte string,
+        // u"..." starts a UTF-16LE string, not identifiers "f"/"b"/"u".
         if c.is_ascii_alphabetic() || c == b'_' {
             if (c == b'f' || c == b'F') && (self.peek2() == b'"' || self.peek2() == b'\'') {
                 self.bump();
                 return self.lex_string(true);
+            }
+            if (c == b'b' || c == b'B') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+                self.bump();
+                return self.lex_byte_string(false);
+            }
+            if (c == b'u' || c == b'U') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+                self.bump();
+                return self.lex_byte_string(true);
             }
             let start = self.pos;
             while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
@@ -410,6 +425,7 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'~' => Tok::Tilde,
+            b'@' => Tok::At,
             b'(' => {
                 self.paren_depth += 1;
                 Tok::LParen
@@ -564,6 +580,12 @@ impl<'a> Lexer<'a> {
             self.at_line_start = false;
             return self.emit_indent(width);
         }
+        if c == b'\r' {
+            while self.peek() == b'\r' {
+                self.bump();
+            }
+        }
+        let c = self.peek();
         if c == b'\n' || c == b'#' || c == 0 {
             if c == b'\n' {
                 self.bump();
@@ -610,6 +632,27 @@ impl<'a> Lexer<'a> {
         Ok(None)
     }
 
+    fn consume_num_suffix(&mut self, allow_float: bool) -> Option<String> {
+        let rest = &self.src[self.pos..];
+        let candidates: &[&[u8]] = if allow_float {
+            &[b"f32", b"f64"]
+        } else {
+            &[b"u8", b"i8", b"u16", b"i16", b"u32", b"i32", b"u64", b"i64"]
+        };
+        for cand in candidates {
+            if rest.starts_with(cand) {
+                let next = rest.get(cand.len()).copied().unwrap_or(0);
+                if !(next.is_ascii_alphanumeric() || next == b'_') {
+                    for _ in 0..cand.len() {
+                        self.bump();
+                    }
+                    return Some(String::from_utf8_lossy(cand).into_owned());
+                }
+            }
+        }
+        None
+    }
+
     fn lex_number(&mut self) -> Result<Token, String> {
         if self.peek() == b'0' && matches!(self.peek2(), b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
             let (radix, label) = match self.peek2() {
@@ -620,7 +663,16 @@ impl<'a> Lexer<'a> {
             self.bump();
             self.bump();
             let dstart = self.pos;
-            while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
+            while matches!(self.peek(), b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' | b'_') {
+                // Only consume hex digits in hex mode, binary/octal digits otherwise,
+                // unless not matching an integer type suffix (u8..i64).
+                let ch = self.peek();
+                if radix == 2 && !matches!(ch, b'0' | b'1' | b'_') {
+                    break;
+                }
+                if radix == 8 && !matches!(ch, b'0'..=b'7' | b'_') {
+                    break;
+                }
                 self.bump();
             }
             let digits: String = std::str::from_utf8(&self.src[dstart..self.pos])
@@ -628,6 +680,15 @@ impl<'a> Lexer<'a> {
                 .chars()
                 .filter(|&c| c != '_')
                 .collect();
+            let _suffix = self.consume_num_suffix(false);
+            // If a leftover alphanumeric char immediately follows (e.g., 0b102 or 0x1G),
+            // flag an invalid radix literal just as before.
+            if self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
+                while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
+                    self.bump();
+                }
+                return Err(format!("line {}: bad {} literal", self.line, label));
+            }
             if digits.is_empty() {
                 return Err(format!("line {}: empty {} literal", self.line, label));
             }
@@ -663,13 +724,75 @@ impl<'a> Lexer<'a> {
             .filter(|&c| c != '_')
             .collect();
         if is_float {
+            let _suffix = self.consume_num_suffix(true);
             raw.parse::<f64>()
                 .map(|f| self.mk(Tok::Float(f)))
                 .map_err(|e| format!("line {}: bad float: {}", self.line, e))
         } else {
-            raw.parse::<i64>()
-                .map(|i| self.mk(Tok::Int(i)))
-                .map_err(|e| format!("line {}: bad int: {}", self.line, e))
+            let suffix = self.consume_num_suffix(false);
+            if suffix.as_deref() == Some("u64") {
+                raw.parse::<u64>()
+                    .map(|u| self.mk(Tok::Int(u as i64)))
+                    .map_err(|e| format!("line {}: bad u64 literal: {}", self.line, e))
+            } else {
+                raw.parse::<i64>()
+                    .or_else(|_| raw.parse::<u64>().map(|u| u as i64))
+                    .map(|i| self.mk(Tok::Int(i)))
+                    .map_err(|e| format!("line {}: bad int: {}", self.line, e))
+            }
+        }
+    }
+
+    fn lex_byte_string(&mut self, utf16: bool) -> Result<Token, String> {
+        let quote = self.bump();
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek();
+            if c == 0 {
+                return Err(format!("line {}: unterminated string", self.line));
+            }
+            if c == quote {
+                self.bump();
+                break;
+            }
+            if c == b'\\' {
+                self.bump();
+                let e = self.bump();
+                match e {
+                    b'n' => bytes.push(b'\n'),
+                    b't' => bytes.push(b'\t'),
+                    b'r' => bytes.push(b'\r'),
+                    b'\\' => bytes.push(b'\\'),
+                    b'"' => bytes.push(b'"'),
+                    b'\'' => bytes.push(b'\''),
+                    b'0' => bytes.push(b'\0'),
+                    b'x' => {
+                        let h1 = self.bump();
+                        let h2 = self.bump();
+                        let hex = [h1, h2];
+                        let s = std::str::from_utf8(&hex)
+                            .ok()
+                            .and_then(|v| u8::from_str_radix(v, 16).ok())
+                            .ok_or_else(|| format!("line {}: invalid \\x escape", self.line))?;
+                        bytes.push(s);
+                    }
+                    other => {
+                        bytes.push(b'\\');
+                        bytes.push(other);
+                    }
+                }
+                continue;
+            }
+            bytes.push(c);
+            self.bump();
+        }
+        if utf16 {
+            let s = String::from_utf8(bytes)
+                .map_err(|_| format!("line {}: invalid UTF-8 in u\"...\" literal", self.line))?;
+            let units: Vec<u16> = s.encode_utf16().collect();
+            Ok(self.mk(Tok::Utf16Str(units)))
+        } else {
+            Ok(self.mk(Tok::ByteStr(bytes)))
         }
     }
 
@@ -911,5 +1034,23 @@ mod tests {
         assert!(t.iter().any(|x| matches!(x, Tok::ShlEq)));
         assert!(t.iter().any(|x| matches!(x, Tok::ShrEq)));
         assert!(t.iter().any(|x| matches!(x, Tok::PercentEq)));
+    }
+
+    #[test]
+    fn crlf_blank_lines_and_systems_tokens() {
+        let crlf = "fn f():\r\n    let x = 1\r\n\r\n    return x\r\n";
+        let t = toks(crlf);
+        assert!(t.iter().any(|x| matches!(x, Tok::Return)));
+        assert_eq!(t.iter().filter(|x| matches!(x, Tok::Indent)).count(), 1);
+        assert_eq!(t.iter().filter(|x| matches!(x, Tok::Dedent)).count(), 1);
+
+        let sys = toks("@nogc union static b\"hi\\0\" u\"OK\\0\" 1u64 0xFFu32 1.5f32\n");
+        assert!(matches!(sys[0], Tok::At));
+        assert!(sys.iter().any(|x| matches!(x, Tok::Union)));
+        assert!(sys.iter().any(|x| matches!(x, Tok::Static)));
+        assert!(sys.iter().any(|x| matches!(x, Tok::ByteStr(b) if b == b"hi\0")));
+        assert!(sys.iter().any(|x| matches!(x, Tok::Utf16Str(u) if u == &[79, 75, 0])));
+        assert!(sys.iter().any(|x| matches!(x, Tok::Int(1))));
+        assert!(sys.iter().any(|x| matches!(x, Tok::Int(255))));
     }
 }

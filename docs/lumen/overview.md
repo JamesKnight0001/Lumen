@@ -1,41 +1,33 @@
 # What Lumen is
 
-Lumen is a small, fast language that bridges Python-clean high-level ergonomics and C/Rust-class low-level systems power. If you've written Python, you can read it on sight: significant indentation, `fn` instead of `def`, no mandatory semicolons, no curly braces. Underneath, `lumen build` turns your program into standalone native x86-64 machine code - or a C-ABI `.dll`/`.a` library, a bare-metal x86 Multiboot kernel (`.elf`), or a native Windows kernel driver (`.sys`).
+Lumen is an indentation-based language for scripts, Windows applications and native libraries. A program can start with a `print` at the top level or define `fn main()`. The Rust interpreter runs `.lm` files directly. On Windows x86-64, either native backend can compile a hosted program into an executable that includes Lumen’s C runtime.
 
-## The Thirty-Second Tour
+## A first program
+
+Save this as `sum.lm`. The upper bound of `1..101` is exclusive, so the loop visits the integers 1 through 100.
 
 ```lumen
-const MASK: i64 = 0xFF
-
 fn main():
     let total = 0
     for i in 1..101:
-        total += (i & MASK)
+        total += i
     print(f"1 + 2 + ... + 100 = {total}")
 ```
 
-```sh
-$ lumen run sum.lm
-1 + 2 + ... + 100 = 5050
+```powershell
+lumen run sum.lm
 ```
 
-## What's in the Box
+The program prints `1 + 2 + ... + 100 = 5050`. For instructions to install the compiler, build an executable or start the REPL, see [Running and building a program](running.md).
 
-- **High-level values**: integers (`0x`/`0b`/`0o`/decimal), floats, booleans, strings, f-strings, lists, comprehensions, maps, structs, `enum` types, closures, and `nil`.
-- **Clean control flow**: `if` / `elif` / `else`, `while`, `for`, `break`, `continue`, `match` / `case` pattern matching, ternary `x if cond else y`, and `try` / `catch` / `raise`.
-- **Systems & raw memory**: `const` compile-time constants, bitwise & shift operators (`& | ^ ~ << >>`), `unsafe:` blocks, `repr(C)` and `repr(C, packed)` structs, `volatile` MMIO fields, `[T; N]` inline fixed arrays, typed raw pointers `*T` / `**T`, layout intrinsics (`sizeof`, `alignof`, `offsetof`), and the 42-function `mem` module.
-- **Native FFI & C ABI v2**: call C functions in any DLL via `extern "C"` / `extern "system"` (supported in **both** the LLVM and asm backends), invoke COM/DirectX vtables (`cffi.vcall`), register OS callbacks (`cffi.callback`), or export Lumen functions as a Windows `.dll` or `.a` static library.
-- **Freestanding Kernels & Drivers**: compile no-CRT, no-GC bare-metal x86 kernels (`--kind freestanding --target i686-unknown-none`) with `io.*` port I/O and `cpu.*` instructions, or native 64-bit Windows `.sys` kernel drivers (`--kind freestanding --target x86_64-pc-windows-msvc`).
+## Choosing an execution path
 
-## The Byte-Identical Contract
+| What you want to do | Where to start |
+|---|---|
+| Write a script with lists, maps, structs, pattern matching or closures | [Language basics](../syntax/basics.md) |
+| Compare interpreted output with a Windows executable | [The interpreter and native backends](two-backends.md) |
+| Call a Windows API or draw with Direct2D | [Calling C libraries](ffi.md) and the [Dodge game](../../examples/dodge/README.md) |
+| Call Lumen from C | [Building and calling a Windows library](dlls.md) |
+| Compile a small program without the hosted runtime | [Freestanding kernels and driver images](drivers-and-kernels.md) |
 
-Lumen has **three execution paths required to agree to the byte**:
-
-1. `lumen run`: tree-walking reference interpreter
-2. `lumen build`: LLVM IR backend (`clang` + `ld.lld` / `lld-link`, default)
-3. `lumen build --backend asm`: hand-written x86-64 assembly backend (`gcc`)
-
-Every change is gated by:
-- `cargo test` (171 unit + 32 integration tests)
-- `cargo clippy --all-targets -- -D warnings` (zero-warning policy)
-- `python tests/run_tests.py` (72-test 3-way differential conformance suite)
+The hosted engines share a parser, import resolver and closure-lifting pass. Core behavior such as 48-bit integer wrapping and insertion order in maps is intended to agree across them. Tests compare standard output from deterministic programs. OS calls, native callbacks and freestanding code have their own execution requirements. [Current limitations](limitations.md)

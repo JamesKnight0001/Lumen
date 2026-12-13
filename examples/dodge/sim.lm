@@ -1,0 +1,73 @@
+# Replay rules. Positions, dimensions, speeds, RNG and time are all integers.
+const DODGE_WIDTH: i64 = 416
+const DODGE_HEIGHT: i64 = 512
+const DODGE_TICK_LIMIT: i64 = 3600
+
+struct DodgeRect:
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+
+struct DodgeState:
+    player: DodgeRect
+    obstacles: list
+    rng: i64
+    score: i64
+    hit: bool
+
+fn new_run(seed):
+    let player = DodgeRect(x: (DODGE_WIDTH - 24) / 2, y: DODGE_HEIGHT - 52, w: 24, h: 18)
+    return DodgeState(player: player, obstacles: [], rng: seed & 65535, score: 0, hit: false)
+
+fn finished(state):
+    return state.hit or state.score >= DODGE_TICK_LIMIT
+
+# Full-period, 16-bit LCG. Its largest intermediate fits a Lumen boxed integer.
+fn next_roll(state):
+    state.rng = (25173 * state.rng + 13849) & 65535
+    return state.rng
+
+fn overlaps(a, b):
+    return (a.x < b.x + b.w and b.x < a.x + a.w
+            and a.y < b.y + b.h and b.y < a.y + a.h)
+
+fn advance(state, direction):
+    if finished(state):
+        return
+    let player = state.player
+    let x = player.x + direction * 5
+    if x < 0:
+        x = 0
+    if x > DODGE_WIDTH - player.w:
+        x = DODGE_WIDTH - player.w
+    player.x = x
+
+    let blocks = state.obstacles
+    if state.score % 28 == 0:
+        let width = 42 + ((next_roll(state) >> 8) % 45)
+        let left = next_roll(state) % (DODGE_WIDTH - width + 1)
+        blocks.push(DodgeRect(x: left, y: -24, w: width, h: 24))
+    let speed = 4 + state.score / 720
+    for i in 0..len(blocks):
+        let block = blocks[i]
+        block.y = block.y + speed
+        if overlaps(player, block):
+            state.hit = true
+    # All obstacles move at the same speed and are stored in spawn order.
+    if len(blocks) > 0 and blocks[0].y >= DODGE_HEIGHT:
+        state.obstacles = blocks[1:]
+    if not state.hit:
+        state.score = state.score + 1
+
+fn replay_state(seed, inputs):
+    let state = new_run(seed)
+    let tick = 0
+    while tick < len(inputs) and not finished(state):
+        advance(state, inputs[tick])
+        tick += 1
+    return state
+
+fn replay_score(seed, inputs):
+    let state = replay_state(seed, inputs)
+    return state.score

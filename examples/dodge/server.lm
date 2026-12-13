@@ -1,0 +1,53 @@
+import net
+import .sim
+import .wire
+
+fn score_response(request, scores):
+    if type(request) != "map":
+        return {"error": "expected a bounded ASCII JSON object"}
+    let op = request.get("op")
+    if op == "leaderboard":
+        return {"scores": scores}
+    if op != "submit_replay":
+        return {"error": "unknown operation"}
+    let seed = request.get("seed")
+    let inputs = request.get("inputs")
+    if type(seed) != "i64" or seed < 0 or seed > 65535:
+        return {"error": "seed must be an integer from 0 to 65535"}
+    if type(inputs) != "list" or len(inputs) > DODGE_TICK_LIMIT:
+        return {"error": "inputs must be an array of at most 3600 ticks"}
+    for direction in inputs:
+        if type(direction) != "i64" or direction < -1 or direction > 1:
+            return {"error": "each input must be -1, 0 or 1"}
+
+    let score = sim.replay_score(seed, inputs)
+    scores.push(score)
+    scores.sort()
+    scores.reverse()
+    if len(scores) > 10:
+        scores.pop()
+    return {"score": score}
+
+fn main():
+    let port = wire.score_port()
+    let listener = net.listen("127.0.0.1", port)
+    if listener < 0:
+        raise "could not start the local score server"
+    print(f"Score server listening on 127.0.0.1:{port}")
+    let scores = []
+    while true:
+        let peer = net.accept(listener)
+        if peer < 0:
+            let reason = net.errno()
+            # WinSock can report an interrupt or a canceled connection while
+            # the listening socket is still usable.
+            if reason == 10004 or reason == 10053 or reason == 10054:
+                continue
+            net.close(listener)
+            raise f"score server accept failed with WinSock error {reason}"
+        let request = wire.read_score_message(peer)
+        let response = score_response(request, scores)
+        net.set_timeout(peer, SCORE_TIMEOUT_MS)
+        wire.write_score_message(peer, response)
+        net.shutdown(peer, 1)
+        net.close(peer)

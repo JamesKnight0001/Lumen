@@ -1,13 +1,12 @@
 # The basics: layout, comments, `main`
 
-Here's the shape every Lumen file shares.
+Save a Lumen program in a UTF-8 file with the extension `.lm`. Run it with
+`lumen run filename.lm`.
 
 ## Indentation is the structure
 
-Lumen uses the off-side rule, like Python: a block opens after a line ending in
-`:`, and the body is whatever's indented further. No curly braces, no `end`
-keyword. The indentation *is* the nesting, so the code can't lie about its own
-structure.
+A colon introduces an indented block. Keep statements in the same block at
+the same indentation. Returning to an earlier indentation ends that block.
 
 ```lumen
 fn classify(n):
@@ -17,23 +16,30 @@ fn classify(n):
         return "zero"
     else:
         return "positive"
+
+print(classify(-2))        # negative
 ```
 
-Stay consistent within a block. Use spaces; four is the convention.
+Four spaces per level is the convention.
 
-## Statements end at the newline
+## Ending a statement
 
-No semicolons. One statement per line; the newline ends it.
+Write one statement per line. Inside parentheses, brackets, or braces, an
+expression can continue on the next line. A semicolon (`;`) can separate
+simple statements on one line.
+
+Use LF line endings for files with blank lines inside indented blocks.
+With CRLF, a completely empty line in a block can end the block early.
+An indented comment line also works as a separator in a CRLF file.
 
 ```lumen
-let x = 10
-let y = 20
-print(x + y)
+let x = 10; let y = 20
+print(x + y)               # 30
 ```
 
 ## Comments start with `#`
 
-Everything from `#` to end of line is ignored. Use them freely.
+Outside a string, `#` starts a line comment and `#[` starts a block comment.
 
 ```lumen
 let radius = 5        # in metres
@@ -52,18 +58,20 @@ let x = 1 #[ inline note ]# + 2
 
 ## `main` is your entry point
 
-Define a function called `main` and Lumen runs it automatically. You never call
-it yourself.
+Top-level statements run in order, so a one-line program can simply call
+`print("hello")`. If a function named `main` exists, Lumen calls it with no
+arguments after those statements finish. Any top-level reference to `main`
+suppresses the automatic call. For example, `print(main())` calls it once
+and prints its return value.
 
 ```lumen
 fn main():
     print("this runs on its own")
 ```
 
-A file *without* a `main` is a **module**: a bag of definitions other files can
-[import](imports.md). Importing pulls in its functions and types but does **not**
-run any top-level code, so a module that defines `main` won't run it when
-imported. That's the whole trick.
+A file used as a module contributes its declarations. Its top-level
+statements are skipped. Put `main` in the entry file to avoid sharing that
+name across modules. See [imports](imports.md).
 
 ## A complete first program
 
@@ -80,7 +88,6 @@ $ lumen run greet.lm
 Hello, world!
 ```
 
-From here, pick a feature and dig in:
 [values](values.md) · [variables](variables.md) ·
 [control flow](control-flow.md) · [functions](functions.md) ·
 [strings](strings.md) · [lists](lists.md) · [maps](maps.md) ·

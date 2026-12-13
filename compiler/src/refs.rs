@@ -65,14 +65,28 @@ pub fn stmt_references_ident(s: &Stmt, name: &str) -> bool {
 pub fn expr_references_ident(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Ident(n) => n == name,
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::SelfExpr => {
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::ByteStr(_)
+        | Expr::Utf16Str(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::Zeroed
+        | Expr::SelfExpr => {
             false
         }
         Expr::FStr(parts) => parts.iter().any(|p| match p {
             FStrPart::Lit(_) => false,
             FStrPart::Expr(e) => expr_references_ident(e, name),
         }),
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => expr_references_ident(expr, name),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => expr_references_ident(expr, name),
+        Expr::InlineAsm { inputs, .. } => {
+            inputs.iter().any(|a| expr_references_ident(a, name))
+        }
         Expr::Binary { lhs, rhs, .. } => {
             expr_references_ident(lhs, name) || expr_references_ident(rhs, name)
         }

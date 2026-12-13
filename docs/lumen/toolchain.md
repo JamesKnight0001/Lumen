@@ -1,77 +1,48 @@
-# Toolchains, pins, and reproducible outputs
-
-Lumen's native artifacts depend on an external C/LLVM toolchain. Two different
-toolchains can both build correct programs but produce different bytes, so a
-reproducibility claim is only meaningful with the exact toolchain recorded.
+# Native toolchains and reproducible builds
 
 ## Inspect the host
 
-```sh
+```powershell
 lumen doctor
 lumen doctor --json
 ```
 
-The text form is for humans; `--json` reports the compiler version, target,
-selected backend, readiness, and the path/version/source of `gcc`, `windres`,
-`clang`, and `lld`. It exits non-zero only when the required `gcc` is missing.
+The JSON report includes the compiler version, hosted target (`x86_64-pc-windows-gnu`), selected backend, and entries for GCC, `windres`, Clang and LLD. A found tool has `path`, `version` and `source` fields. A missing tool is `null`. The `ready` flag and process exit code reflect **GCC discovery**. Check the actual Clang and LLD entries to determine whether a forced LLVM build has its tools. For freestanding work, check QEMU or the Windows driver linker separately.
 
-## Pin a release toolchain
+## Select a toolchain
 
-`toolchain.lock` in the repository root records the versions used for the
-release artifacts:
+| Job | Tools | Primary overrides |
+|---|---|---|
+| Hosted LLVM executable or DLL | Windows GNU-target Clang, LLD, Windows headers and MinGW import libraries | `LUMEN_CLANG`, `LUMEN_LLD` |
+| Hosted assembly executable or DLL | MinGW-w64 GCC and its assembler and linker | `LUMEN_CC` |
+| Hosted static archive | One hosted compiler and GNU `ar` or `llvm-ar` | `LUMEN_AR` |
+| Windows icon on an assembly executable | `windres` | `LUMEN_WINDRES` |
+| Freestanding i686 ELF | Clang and an ELF-capable LLD | `LUMEN_CLANG` |
+| Freestanding Windows driver image | Clang and a COFF linker such as `lld-link` | `LUMEN_CLANG`, `LUMEN_LLD_LINK` |
 
-```json
-{
-  "schema": 1,
-  "release": "0.79.0",
-  "target": "x86_64-pc-windows-gnu",
-  "tools": {
-    "gcc": "16.1.0",
-    "clang": "22.1.7",
-    "lld": "22.1.7",
-    "qemu": "11.0.1"
-  }
-}
+The CLI checks explicit tool paths, `PATH` and known Windows install locations, including MSYS2 and the installer’s LLVM directory. For the assembly path it prepends the selected GCC directory to the child process’s `PATH` so the driver can find its companion tools. Select the hosted backend for a single build with `--backend llvm` or `--backend asm`. [Running and building](running.md)
+
+On a machine with an MSYS2 MinGW64 installation, the following PowerShell session chooses a specific compiler. Substitute the installed path as needed.
+
+```powershell
+$env:LUMEN_CLANG = 'C:\msys64\mingw64\bin\clang.exe'
+lumen build examples/01_hello.lm --backend llvm -o hello.exe
 ```
 
-`tests/toolchain/run_toolchain_test.py` parses `doctor --json` and reports drift.
-Pass `--strict` in a release job to fail on any version mismatch:
+## Record a build
 
-```sh
-python tests/toolchain/run_toolchain_test.py --strict
+From the repository root, build an example and examine its report.
+
+```powershell
+lumen build examples/01_hello.lm -o hello.exe --repro
+Get-Content .\hello.exe.build.json
+Get-FileHash .\hello.exe -Algorithm SHA256
 ```
 
-The lock is intentionally not a runtime requirement: a different toolchain may
-still build Lumen, it just is not covered by the release reproducibility claim.
+`<output>.build.json` records the compiler version, target, backend, command-line flags after the source filename (except `--repro`), SHA-256 of the **entry source** and hashes of the listed artifacts. The toolchain section records the Clang version and path and the GCC version when available. Imported source files, optimizer environment variables and the embedded runtime have no separate hashes in this report.
 
-## Reproducible artifacts
+The repository’s release lock records specific tool versions. It is a reference for comparing environments. To investigate different output hashes, compare source revisions, all imports, flags, environment settings and tool binaries alongside the reports. DLL builds request reproducible PE metadata, and i686 builds give the generated IR and startup assembly stable source names. [Release toolchain lock](../../toolchain.lock)
 
-```sh
-lumen build lib.lm --kind cdylib -o lib.dll --repro
-lumen build kernel.lm --kind freestanding -o kernel.elf --repro
-```
+## Package and compiler downloads
 
-`--repro` writes `<artifact>.build.json` with:
-
-- compiler version, target, and backend;
-- the full flag list (minus `--repro`);
-- source SHA-256;
-- artifact SHA-256 values;
-- toolchain versions and paths.
-
-DLL links use content-derived PE metadata (`/Brepro` for lld,
-`--no-insert-timestamp` for GNU ld). The ABI test rebuilds the same DLL and
-requires byte-identical output; the freestanding test does the same for the ELF
-image, with stable `STT_FILE` symbols (`source_filename` and `.file`) so the
-output name cannot leak into the image.
-
-The compiled runtime itself is not pinned by hash in the build report yet. To
-compare two machines, use the same `toolchain.lock` versions and compare the
-report's artifact hashes.
-
-## Package integrity
-
-Package dependencies support `sha256=<hex>` pins in `lumen.pkg` and `#!dep`
-lines, and the self-update path verifies `LUMEN_UPDATE_SHA256` before executing a
-staged compiler. See [imports](../syntax/imports.md#integrity-pins) and
-[running](running.md).
+Package manifests accept `sha256=<hex>` pins. A compiler self-update validates the downloaded executable image and checks `LUMEN_UPDATE_SHA256` when supplied. To test the staged binary’s version before replacement, set `LUMEN_UPDATE_SMOKE=1`. [Package integrity and imports](../syntax/imports.md)

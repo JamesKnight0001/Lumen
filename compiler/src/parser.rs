@@ -170,7 +170,10 @@ impl Parser {
                     }
                 }
                 Item::Stmt(s) => validate_control_stmt(s, false, false)?,
-                Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
+                Item::Const { .. }
+                | Item::Static { .. }
+                | Item::ExternBlock(_)
+                | Item::Import(_) => {}
             }
 
             if let Item::Stmt(_) = &item {
@@ -197,7 +200,56 @@ impl Parser {
         Ok(items)
     }
 
+    fn parse_attrs(&mut self) -> PResult<Vec<Attr>> {
+        let mut attrs = Vec::new();
+        while self.eat(&Tok::At) {
+            let name = self.ident()?;
+            let arg = if self.eat(&Tok::LParen) {
+                let a = match self.advance() {
+                    Tok::Str(s) => s,
+                    Tok::Ident(s) => s,
+                    Tok::Int(n) => n.to_string(),
+                    other => {
+                        return Err(format!(
+                            "line {}: expected attribute argument, found {:?}",
+                            self.line(),
+                            other
+                        ))
+                    }
+                };
+                self.expect(&Tok::RParen)?;
+                Some(a)
+            } else {
+                None
+            };
+            attrs.push(Attr { name, arg });
+            self.skip_newlines();
+        }
+        Ok(attrs)
+    }
+
     fn parse_item(&mut self) -> PResult<Item> {
+        let attrs = self.parse_attrs()?;
+        if !attrs.is_empty()
+            && !matches!(
+                self.peek(),
+                Tok::Fn
+                    | Tok::Export
+                    | Tok::Unsafe
+                    | Tok::Extern
+                    | Tok::Repr
+                    | Tok::Struct
+                    | Tok::Union
+                    | Tok::Static
+            )
+        {
+            return Err(format!(
+                "line {}: attribute '@{}' cannot be applied to {:?}",
+                self.line(),
+                attrs[0].name,
+                self.peek()
+            ));
+        }
         match self.peek() {
             Tok::Const => {
                 self.advance();
@@ -214,6 +266,25 @@ impl Parser {
                 self.end_stmt()?;
                 Ok(Item::Const { name, ty, value })
             }
+            Tok::Static => {
+                self.advance();
+                let mutable = self.eat(&Tok::Mut);
+                let name_idx = self.pos;
+                let name = self.ident()?;
+                self.rec(&name, DeclKind::Static, name_idx, None);
+                self.expect(&Tok::Colon)?;
+                let ty = self.parse_type()?;
+                self.expect(&Tok::Assign)?;
+                let value = self.parse_expr()?;
+                self.end_stmt()?;
+                Ok(Item::Static {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                    attrs,
+                })
+            }
             Tok::Unsafe
                 if matches!(
                     self.toks.get(self.pos + 1).map(|t| &t.tok),
@@ -223,10 +294,11 @@ impl Parser {
                 Ok(Item::Stmt(self.parse_stmt()?))
             }
             Tok::Export | Tok::Unsafe => {
-                // `export [unsafe] [fallible] fn` / `unsafe [export] fn`.
+                // `export [unsafe] [fallible] [extern "ABI"] fn` / `unsafe [export] [extern "ABI"] fn`.
                 let mut exported = false;
                 let mut is_unsafe = false;
                 let mut fallible = false;
+                let mut abi = None;
                 loop {
                     match self.peek() {
                         Tok::Export => {
@@ -241,15 +313,48 @@ impl Parser {
                             self.advance();
                             fallible = true;
                         }
+                        Tok::Extern => {
+                            self.advance();
+                            match self.advance() {
+                                Tok::Str(s) => abi = Some(s),
+                                other => {
+                                    return Err(format!(
+                                        "line {}: expected ABI string after extern, found {:?}",
+                                        self.line(),
+                                        other
+                                    ))
+                                }
+                            }
+                        }
                         _ => break,
                     }
                 }
                 self.expect(&Tok::Fn)?;
-                Ok(Item::Fn(self.parse_fn(exported, false, is_unsafe, fallible)?))
+                Ok(Item::Fn(self.parse_fn(
+                    exported, false, is_unsafe, fallible, attrs, abi,
+                )?))
             }
-            Tok::Fn => {
+            Tok::Extern => {
+                if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Str(_)))
+                    && matches!(self.toks.get(self.pos + 2).map(|t| &t.tok), Some(Tok::Fn))
+                {
+                    self.advance();
+                    let Tok::Str(abi) = self.advance() else {
+                        unreachable!()
+                    };
+                    self.expect(&Tok::Fn)?;
+                    Ok(Item::Fn(
+                        self.parse_fn(false, false, false, false, attrs, Some(abi))?,
+                    ))
+                } else {
+                    Ok(Item::ExternBlock(self.parse_extern()?))
+                }
+            }
+            Tok::Fn if self.toks.get(self.pos + 1).map(|t| &t.tok) != Some(&Tok::LParen) => {
                 self.advance();
-                Ok(Item::Fn(self.parse_fn(false, false, false, false)?))
+                Ok(Item::Fn(self.parse_fn(
+                    false, false, false, false, attrs, None,
+                )?))
             }
             Tok::Repr => {
                 self.advance();
@@ -257,27 +362,50 @@ impl Parser {
                 let tag = self.ident()?;
                 if tag != "C" {
                     return Err(format!(
-                        "line {}: unsupported repr '{tag}' (only repr(C) and repr(C, packed) are defined)",
+                        "line {}: unsupported repr '{tag}' (only repr(C), repr(C, packed), and repr(C, align(N)) are defined)",
                         self.line()
                     ));
                 }
-                let packed = if self.eat(&Tok::Comma) {
+                let mut packed = false;
+                let mut align = None;
+                while self.eat(&Tok::Comma) {
                     let modifier = self.ident()?;
-                    if modifier != "packed" {
+                    if modifier == "packed" {
+                        packed = true;
+                    } else if modifier == "align" {
+                        self.expect(&Tok::LParen)?;
+                        match self.advance() {
+                            Tok::Int(n) if n > 0 && (n as usize).is_power_of_two() => {
+                                align = Some(n as usize);
+                            }
+                            other => {
+                                return Err(format!(
+                                    "line {}: align(N) requires a positive power-of-two integer, found {:?}",
+                                    self.line(),
+                                    other
+                                ))
+                            }
+                        }
+                        self.expect(&Tok::RParen)?;
+                    } else {
                         return Err(format!(
-                            "line {}: unsupported repr(C, {modifier}) (expected `packed`)",
+                            "line {}: unsupported repr(C, {modifier}) (expected `packed` or `align(N)`)",
                             self.line()
                         ));
                     }
-                    true
-                } else {
-                    false
-                };
+                }
                 self.expect(&Tok::RParen)?;
-                Ok(Item::Struct(self.parse_struct(true, packed)?))
+                let is_union = self.check(&Tok::Union);
+                Ok(Item::Struct(
+                    self.parse_struct(true, packed, align, is_union, attrs)?,
+                ))
             }
-            Tok::Struct => Ok(Item::Struct(self.parse_struct(false, false)?)),
-            Tok::Extern => Ok(Item::ExternBlock(self.parse_extern()?)),
+            Tok::Struct => Ok(Item::Struct(
+                self.parse_struct(false, false, None, false, attrs)?,
+            )),
+            Tok::Union => Ok(Item::Struct(
+                self.parse_struct(true, false, None, true, attrs)?,
+            )),
             Tok::Import | Tok::From => Ok(Item::Import(self.parse_import()?)),
             Tok::Impl => self.parse_impl(),
             _ => Ok(Item::Stmt(self.parse_stmt()?)),
@@ -297,6 +425,9 @@ impl Parser {
             }
             Tok::LBracket => {
                 let elem = self.parse_type()?;
+                if self.eat(&Tok::RBracket) {
+                    return Ok(Type::Slice(Box::new(elem)));
+                }
                 self.expect(&Tok::Semi)?;
                 let len = match self.advance() {
                     Tok::Int(n) => {
@@ -320,6 +451,29 @@ impl Parser {
                 self.expect(&Tok::RBracket)?;
                 Ok(Type::Array(Box::new(elem), len))
             }
+            Tok::Fn => {
+                self.expect(&Tok::LParen)?;
+                let mut params = Vec::new();
+                if !self.check(&Tok::RParen) {
+                    loop {
+                        params.push(self.parse_type()?);
+                        if !self.comma_continues(&Tok::RParen) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Tok::RParen)?;
+                let ret = if self.eat(&Tok::Arrow) {
+                    self.parse_type()?
+                } else {
+                    Type::Nil
+                };
+                Ok(Type::FnPtr {
+                    abi: None,
+                    params,
+                    ret: Box::new(ret),
+                })
+            }
             Tok::Dynamic => Ok(Type::Dynamic),
             Tok::Nil => Ok(Type::Nil),
             Tok::SelfKw => Ok(Type::Named("Self".into())),
@@ -340,16 +494,27 @@ impl Parser {
                 if self.check(&Tok::SelfKw) {
                     self.advance();
                     is_method = true;
+                    let ty = if self.eat(&Tok::Colon) {
+                        self.parse_type()?
+                    } else {
+                        Type::Named("Self".into())
+                    };
                     params.push(Param {
                         name: "self".into(),
-                        ty: Type::Named("Self".into()),
+                        ty,
                         default: None,
+                        is_restrict: false,
                     });
                 } else {
                     let (name, nidx) = self.ident_idx()?;
                     let parent = self.cur_parent.clone();
                     self.rec(&name, DeclKind::Param, nidx, parent);
+                    let mut is_restrict = false;
                     let ty = if self.eat(&Tok::Colon) {
+                        if matches!(self.peek(), Tok::Ident(s) if s == "restrict") {
+                            self.advance();
+                            is_restrict = true;
+                        }
                         self.parse_type()?
                     } else {
                         Type::Unknown
@@ -361,7 +526,12 @@ impl Parser {
                     } else {
                         None
                     };
-                    params.push(Param { name, ty, default });
+                    params.push(Param {
+                        name,
+                        ty,
+                        default,
+                        is_restrict,
+                    });
                 }
                 if !self.comma_continues(&Tok::RParen) {
                     break;
@@ -378,6 +548,8 @@ impl Parser {
         in_impl: bool,
         is_unsafe: bool,
         fallible: bool,
+        attrs: Vec<Attr>,
+        abi: Option<String>,
     ) -> PResult<FnDef> {
         let (name, nidx) = self.ident_idx()?;
         let kind = if in_impl {
@@ -422,11 +594,24 @@ impl Parser {
             is_method,
             is_unsafe,
             fallible,
+            attrs,
+            abi,
         })
     }
 
-    fn parse_struct(&mut self, repr_c: bool, packed: bool) -> PResult<StructDef> {
-        self.expect(&Tok::Struct)?;
+    fn parse_struct(
+        &mut self,
+        repr_c: bool,
+        packed: bool,
+        align: Option<usize>,
+        is_union: bool,
+        attrs: Vec<Attr>,
+    ) -> PResult<StructDef> {
+        if is_union {
+            self.expect(&Tok::Union)?;
+        } else {
+            self.expect(&Tok::Struct)?;
+        }
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
         self.expect(&Tok::Colon)?;
@@ -466,6 +651,9 @@ impl Parser {
             methods: Vec::new(),
             repr_c,
             packed,
+            align,
+            is_union,
+            attrs,
         })
     }
 
@@ -520,8 +708,10 @@ impl Parser {
             if self.check(&Tok::Dedent) {
                 break;
             }
+            let mattrs = self.parse_attrs()?;
+            let is_unsafe = self.eat(&Tok::Unsafe);
             self.expect(&Tok::Fn)?;
-            methods.push(self.parse_fn(false, true, false, false)?);
+            methods.push(self.parse_fn(false, true, is_unsafe, false, mattrs, None)?);
             self.skip_newlines();
         }
         self.cur_parent = prev;
@@ -533,6 +723,9 @@ impl Parser {
             methods,
             repr_c: false,
             packed: false,
+            align: None,
+            is_union: false,
+            attrs: Vec::new(),
         }))
     }
 
@@ -548,16 +741,19 @@ impl Parser {
                 ))
             }
         };
-        self.expect(&Tok::From)?;
-        let lib = match self.advance() {
-            Tok::Str(s) => s,
-            other => {
-                return Err(format!(
-                    "line {}: expected library string, found {:?}",
-                    self.line(),
-                    other
-                ))
+        let lib = if self.eat(&Tok::From) {
+            match self.advance() {
+                Tok::Str(s) => s,
+                other => {
+                    return Err(format!(
+                        "line {}: expected library string, found {:?}",
+                        self.line(),
+                        other
+                    ))
+                }
             }
+        } else {
+            String::new()
         };
         self.expect(&Tok::Colon)?;
         self.expect(&Tok::Newline)?;
@@ -1188,7 +1384,7 @@ impl Parser {
         match op {
             Tok::Minus | Tok::Not => Some(21),
             Tok::Tilde => Some(23),
-            Tok::Star | Tok::StarStar => Some(25),
+            Tok::Star | Tok::StarStar | Tok::Amp => Some(25),
             _ => None,
         }
     }
@@ -1214,6 +1410,7 @@ impl Parser {
             Tok::Star | Tok::Slash | Tok::Percent => (21, 22),
 
             Tok::StarStar => (24, 23),
+            Tok::As => (24, 25),
             _ => return None,
         })
     }
@@ -1249,6 +1446,7 @@ impl Parser {
                 },
                 Tok::Star => Expr::Deref(Box::new(rhs)),
                 Tok::StarStar => Expr::Deref(Box::new(Expr::Deref(Box::new(rhs)))),
+                Tok::Amp => Expr::AddrOf(Box::new(rhs)),
                 _ => unreachable!(),
             }
         } else {
@@ -1264,6 +1462,14 @@ impl Parser {
                 break;
             }
             self.advance();
+            if matches!(op, Tok::As) {
+                let ty = self.parse_type()?;
+                lhs = Expr::Cast {
+                    expr: Box::new(lhs),
+                    ty,
+                };
+                continue;
+            }
             if matches!(op, Tok::DotDot) {
                 let rhs = self.parse_bp(rbp)?;
                 lhs = Expr::Range {
@@ -1447,11 +1653,57 @@ impl Parser {
             Tok::Int(n) => Ok(Expr::Int(n)),
             Tok::Float(f) => Ok(Expr::Float(f)),
             Tok::Str(s) => Ok(Expr::Str(std::rc::Rc::new(s))),
+            Tok::ByteStr(b) => Ok(Expr::ByteStr(b)),
+            Tok::Utf16Str(u) => Ok(Expr::Utf16Str(u)),
             Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.line())?)),
             Tok::True => Ok(Expr::Bool(true)),
             Tok::False => Ok(Expr::Bool(false)),
             Tok::Nil => Ok(Expr::Nil),
             Tok::SelfKw => Ok(Expr::SelfExpr),
+            Tok::Ident(s) if s == "zeroed" && self.check(&Tok::LParen) => {
+                self.advance();
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::Zeroed)
+            }
+            Tok::Ident(s) if s == "asm" && self.check(&Tok::LParen) => {
+                self.advance();
+                let template = match self.advance() {
+                    Tok::Str(t) => t,
+                    other => {
+                        return Err(format!(
+                            "line {}: asm() expects template string first, found {:?}",
+                            self.line(),
+                            other
+                        ))
+                    }
+                };
+                self.expect(&Tok::Comma)?;
+                let constraints = match self.advance() {
+                    Tok::Str(c) => c,
+                    other => {
+                        return Err(format!(
+                            "line {}: asm() expects constraint string second, found {:?}",
+                            self.line(),
+                            other
+                        ))
+                    }
+                };
+                let mut inputs = Vec::new();
+                while self.eat(&Tok::Comma) {
+                    if self.check(&Tok::RParen) {
+                        break;
+                    }
+                    inputs.push(self.parse_expr()?);
+                }
+                self.expect(&Tok::RParen)?;
+                let has_output = constraints.trim_start().starts_with('=');
+                Ok(Expr::InlineAsm {
+                    template,
+                    constraints,
+                    inputs,
+                    has_output,
+                })
+            }
             Tok::Ident(s) if s == "sizeof" && self.check(&Tok::LParen) => {
                 self.advance();
                 let ty = self.parse_type()?;
@@ -1485,8 +1737,14 @@ impl Parser {
                     }
                 }
                 self.expect(&Tok::RParen)?;
-                self.expect(&Tok::Colon)?;
-                let body = if self.check(&Tok::Newline) {
+                let expression_body = self.eat(&Tok::Assign);
+                if !expression_body && !self.eat(&Tok::Colon) {
+                    return Err(format!(
+                        "line {}: expected '=' or ':' after closure parameters",
+                        self.line()
+                    ));
+                }
+                let body = if !expression_body && self.check(&Tok::Newline) {
                     let body = self.parse_block()?;
                     // parse_block consumes the Newline that ended its last
                     // statement and the block's Dedent, so the enclosing
@@ -1507,7 +1765,7 @@ impl Parser {
                         );
                     }
                     body
-                } else if self.check(&Tok::Return) {
+                } else if !expression_body && self.check(&Tok::Return) {
                     // Inside parentheses the lexer suppresses Newline/Indent, so
                     // there is no block to parse. Point at the real fix instead
                     // of reporting `unexpected Return in expression`.
@@ -1689,7 +1947,9 @@ fn rewrite_enum_item(item: &mut Item, enums: &EnumMap, err: &mut Option<String>)
                 rewrite_enum_block(&mut m.body, enums, err);
             }
         }
-        Item::Const { value, .. } => rewrite_enum_expr(value, enums, err),
+        Item::Const { value, .. } | Item::Static { value, .. } => {
+            rewrite_enum_expr(value, enums, err)
+        }
         Item::Stmt(s) => rewrite_enum_stmt(s, enums, err),
         Item::ExternBlock(_) | Item::Import(_) => {}
     }
@@ -1769,7 +2029,15 @@ fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
         }
     }
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => rewrite_enum_expr(expr, enums, err),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => rewrite_enum_expr(expr, enums, err),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                rewrite_enum_expr(a, enums, err);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             rewrite_enum_expr(lhs, enums, err);
             rewrite_enum_expr(rhs, enums, err);

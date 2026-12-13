@@ -1,18 +1,20 @@
 # Strings
 
-A string is text in double quotes. Indexing gives back a one-character string;
-there's no separate character type.
+Enclose a string in single or double quotes. Length, indexing, and search
+offsets count UTF-8 bytes. At an ASCII position, indexing returns the
+letter as a one-byte string.
 
 ```lumen
 let s = "hello"
 print(s.len())        # 5
-print(s[0])           # "h"   (a 1-character string)
-print(s[1:4])         # "ell" (a slice - see below)
+print(s[0])           # h
+print(s[1:4])         # ell
 ```
 
 ## f-strings: interpolation
 
-Prefix with `f`, then drop any expression inside `{...}`:
+Prefix a string with `f` to substitute expressions in `{...}`. Write
+`{{` or `}}` for a literal brace.
 
 ```lumen
 let name = "World"
@@ -22,12 +24,12 @@ print(f"Hello, {name}!")        # Hello, World!
 print(f"{a} + {b} = {a + b}")   # 3 + 4 = 7
 ```
 
-An interpolation is ordinary Lumen source, including nested strings. If the
-inner string uses the same quote as the outer f-string, escape it:
+An interpolation can contain string literals. Using different quote
+characters for the inner string and the f-string keeps the expression readable.
 
 ```lumen
 let m = {"v": "x"}
-print(f"value: {m[\"v\"]}")     # value: x
+print(f"value: {m['v']}")       # value: x
 ```
 
 ## Building and combining
@@ -63,17 +65,20 @@ print("42".zfill(5))               # 00042
 
 ## Slicing
 
-`s[lo:hi]` returns the half-open slice: it includes `lo` and excludes `hi`.
-Bounds clamp to the length, negative indices count from the end, so a slice
-never goes out of range. Either bound can be omitted.
+`s[lo:hi]` includes byte `lo` and excludes byte `hi`. Either bound can
+be omitted. Bounds clamp to the string length, and negative slice bounds
+count from the end. A single index, `s[i]`, requires `0 <= i < len(s)`.
+Slice UTF-8 text at character boundaries. If a slice splits a multibyte
+character, the interpreter replaces the incomplete part with U+FFFD and
+native builds keep the original bytes.
 
 ```lumen
 let s = "hello"
-print(s[0:2])     # "he"
-print(s[1:])      # "ello"  (open end → to the end)
-print(s[:3])      # "hel"   (open start → from 0)
-print(s[-2:])     # "lo"    (negative start)
-print(s[:])       # "hello" (a full copy)
+print(s[0:2])     # he
+print(s[1:])      # ello
+print(s[:3])      # hel
+print(s[-2:])     # lo
+print(s[:])       # hello
 ```
 
 (Slicing works the same way on [lists](lists.md#slicing).)
@@ -88,10 +93,15 @@ print(is_alpha("x"))   # true
 print(is_space(" "))   # true
 ```
 
+For portable byte values, read `ord(s[i])` at a valid index. The
+interpreter treats codes 128 through 255 passed to `chr` as Unicode
+characters, while native builds emit one byte. Iteration over a non-ASCII
+string also represents bytes above 127 differently in the two runtimes.
+
 ## Ordering
 
-Strings compare lexicographically, byte by byte; uppercase sorts before
-lowercase:
+Strings compare lexicographically by byte. Within ASCII, uppercase
+letters sort before lowercase letters.
 
 ```lumen
 print("apple" < "banana")   # true
@@ -100,17 +110,19 @@ print("Dog" < "dog")        # true
 
 ## Embedded NUL bytes
 
-`\0` is a real data byte. `len`, indexing, slicing, search, split, replace,
-compare, and `print` all see the full byte string:
+Use `\0` for a NUL byte. Other escapes include `\n`, `\r`, `\t`, `\\`,
+`\"`, and `\'`. The lexer preserves an unrecognized escape such as `\x00`
+as literal text. String operations count an embedded NUL as data.
 
 ```lumen
-let s = "a\x00b"
+let s = "a\0b"
 print(len(s))        # 3
 print(s.find("b"))   # 2
-print(s == "a\x00b") # true ("ab" is a different, 2-byte string)
+print(s == "ab")     # false
 ```
 
-FFI and path/text boundaries (C strings) truncate at an embedded NUL by design.
+When passing a NUL-terminated string to C, the receiving function sees
+only the bytes before the first NUL.
 
 ## Reading input
 

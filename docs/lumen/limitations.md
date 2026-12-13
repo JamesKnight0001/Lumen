@@ -1,21 +1,38 @@
-# Current Boundaries and Design Trade-Offs
+# Execution limits and portability
 
-Lumen is designed around a compact core with predictable semantics across its interpreter and native backends. Here are the intentional boundaries to keep in mind.
+## Hosted integers and raw memory
 
-## 1. Boxed Integers Are 48-Bit Signed (`i48`)
-Because dynamic values use 64-bit NaN-boxing, dynamic `int` values carry a 48-bit signed two's-complement payload (`[-140,737,488,355,328, +140,737,488,355,327]`, roughly `±1.4×10¹⁴`) and wrap deterministically on overflow across all backends.
-- Need full 64-bit raw integers in memory or FFI structs? Use `repr(C)` fields (`i64`, `u64`) or `mem.read_i64` / `mem.write_i64` / `cffi.set_i64`.
+A hosted Lumen integer carries a signed 48-bit payload. Integer arithmetic wraps between `-140737488355328` and `140737488355327`. An `i64` declaration on a hosted function or C export still uses this range when a value enters Lumen. A `repr(C)` struct or byte buffer can have an eight-byte C integer field. The storage layout and the range of a boxed Lumen value are separate properties. [Numeric values](../syntax/values.md)
 
-## 2. Raw Pointers and Hardware Access Require `unsafe`
-Dereferencing raw pointers (`*p`, `p[i]`, `p.field`), calling raw pointer exports, and invoking freestanding hardware intrinsics (`io.*`, `cpu.*`) require an `unsafe:` block or `unsafe fn`. Inside `unsafe:`, memory safety and pointer validity are the programmer's responsibility.
+A raw pointer refers to memory owned by the caller, the OS, or an explicit allocator. Its declared type controls layout and access width. Mark raw operations with `unsafe:` to make these assumptions visible. A hosted C export that accepts or returns raw pointers requires `unsafe fn`. The caller supplies a valid allocation and keeps it alive while the pointer is used. [Systems and memory](../syntax/systems-and-memory.md)
 
-## 3. FFI Callbacks Require a Native Build
-`cffi.callback(fn)` produces a native C function pointer for OS APIs (such as a Win32 `WndProc`). Because the tree-walking interpreter (`lumen run`) does not JIT-compile functions to machine addresses, programs that register OS callbacks must be compiled with `lumen build`. Standard `extern "C"` / `extern "system"` calls work in all three modes (`lumen run`, `lumen build`, and `lumen build --backend asm`).
+## Imports share one global namespace
 
-## 4. Freestanding Targets Omit the Managed Runtime
-`--kind freestanding` (`--target i686-unknown-none` for Multiboot x86 ELF kernels and `--target x86_64-pc-windows-msvc` for Windows `.sys` kernel drivers) compiles without the C runtime, libc, or garbage collector.
-- In freestanding mode, use unboxed integers, `const`, bitwise ops, `repr(C)` / `repr(C, packed)` structs, `volatile` MMIO fields, `[T; N]` fixed arrays, `*T` raw pointers, `io.*`, and `cpu.*`.
-- Managed heap types (GC strings, dynamic lists, maps, closures, and `try`/`catch`) are hosted-mode features and are rejected at compile time in `--kind freestanding`.
+The compiler combines definitions from imported modules. Calls written with a module qualifier are rewritten during resolution. A duplicate free-function name produces a warning and the last definition wins. Use distinct public function names across modules in the same program. [Imports](../syntax/imports.md)
 
-## 5. Single-Threaded Managed Runtime
-The hosted GC runtime scans a single thread's stack and root set. Multi-process concurrency works normally; shared-memory multithreading inside the managed GC heap is not exposed.
+## Variables and map keys across engines
+
+Use `let` to declare new names. A bare assignment to an undeclared name creates a global in the interpreter and a slot in the current function in native builds. This affects which functions can see the name. [Variables](../syntax/variables.md)
+
+Integers, whole-valued float aliases, strings, booleans and `nil` make portable map keys. A list used as a key has an observable difference. Looking up the same list object again matches by identity in native code and misses in the interpreter. Use a scalar ID when a collection needs to be identified across engines. [Maps](../syntax/maps.md)
+
+## Functions and native calls
+
+Named functions, anonymous functions and captured variables work in the hosted engines. Native indirect calls through a function value accept up to four explicit arguments. The native closure-call runtime also limits the sum of explicit arguments and captures to eight. Direct calls to named Lumen functions use a different path.
+
+Windows DLL calls in the interpreter accept up to four arguments. Compile programs with wider signatures or programs that need a callback pointer for the OS. The native callback pool has 256 slots (reclaimable via `cffi.callback_free`), and a callback accepts up to eight integer or pointer arguments. [Calling C libraries](ffi.md)
+
+## Calls from top-level code
+
+Two examples in the syntax reference depend on where a call is made. Both work in the interpreter and both native backends when called from `fn main():`.
+
+- The destructuring example calls `endpoints(xs)` to read the first and last entries of a list. Moving `let first, last = endpoints([3, 7, 9])` to file scope raises `cannot index this value` in native builds. Declaring the parameter as `xs: list` also makes that top-level call work. [Destructuring example](../syntax/variables.md#destructuring)
+- The enum example calls `warmth(c)` to match `Color.Blue`. With the binding and call at file scope, the interpreter returns `"cool"` and both native builds return `nil`. [Enum example](../syntax/structs.md)
+
+## Managed memory and concurrency
+
+The native runtime supports multi-threaded OS threads (`thread.spawn` / `join` with closures or raw `@nogc` functions), persistent fork-join (`parallel.for_range`), and synchronization primitives (`sync.mutex_*`, `spinlock_*`, `barrier_*`, `channel_*`), using thread-local (`LUMEN_TLS`) GC/arena/exception state with global table locks and `atomic.*` operations. Note that threads spawned directly from external C code (not via `thread.spawn`) should avoid calling into GC-allocating Lumen code without calling thread init; the Rust interpreter supports OS-thread execution of native sync/atomics only in compiled native builds. [Memory management](memory.md) · [Systems and memory](../syntax/systems-and-memory.md)
+
+## Target-specific behavior
+
+Hosted native builds target Windows x86-64 (plus optional embedded NVIDIA PTX via `--gpu-arch` when `nvcuda.dll` is present at runtime). The portable interpreter can run core language programs on other hosts. Features such as the DLL loader, socket implementation and COM calls depend on Windows. Freestanding targets (`i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `x86_64-pc-windows-msvc`, `x86_64-unknown-uefi`) use their own unboxed 64-bit/32-bit LLVM lowering, entry points, and hardware intrinsics. [The interpreter and native backends](two-backends.md) · [Freestanding targets](drivers-and-kernels.md)

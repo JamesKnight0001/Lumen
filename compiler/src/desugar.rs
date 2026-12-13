@@ -37,7 +37,10 @@ pub fn desugar_program(prog: &mut Program) {
             // Top-level statements share one kind environment, so a top-level
             // `let xs = [...]` is visible to the next top-level statement.
             Item::Stmt(s) => desugar_stmt(s, &mut n, &mut top_kinds),
-            Item::Const { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. }
+            | Item::Static { .. }
+            | Item::ExternBlock(_)
+            | Item::Import(_) => {}
         }
     }
 }
@@ -159,7 +162,15 @@ fn infer_kind(e: &Expr, kinds: &HashMap<String, Kind>) -> Kind {
 
 fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) {
     match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => desugar_expr(expr, n, kinds),
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Cast { expr, .. } => desugar_expr(expr, n, kinds),
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                desugar_expr(a, n, kinds);
+            }
+        }
         Expr::Binary { lhs, rhs, .. } => {
             desugar_expr(lhs, n, kinds);
             desugar_expr(rhs, n, kinds);

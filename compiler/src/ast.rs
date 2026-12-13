@@ -4,6 +4,12 @@
 #![allow(dead_code)]
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attr {
+    pub name: String,
+    pub arg: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArrayLen {
     Lit(usize),
     Const(String),
@@ -16,6 +22,12 @@ pub enum Type {
     /// `*u8`, `*f32`, `*bool`, `*[T; N]`, etc.; raw address inside Lumen.
     Ptr(Box<Type>),
     Array(Box<Type>, ArrayLen),
+    Slice(Box<Type>),
+    FnPtr {
+        abi: Option<String>,
+        params: Vec<Type>,
+        ret: Box<Type>,
+    },
     Dynamic,
     Nil,
     Unknown,
@@ -27,6 +39,7 @@ pub struct Param {
     pub ty: Type,
     // Default value for an omitted trailing arg (e.g. `fn f(a, b=10)`).
     pub default: Option<Expr>,
+    pub is_restrict: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +60,13 @@ pub enum Item {
         ty: Type,
         value: Expr,
     },
+    Static {
+        name: String,
+        mutable: bool,
+        ty: Type,
+        value: Expr,
+        attrs: Vec<Attr>,
+    },
     ExternBlock(ExternBlock),
     Import(ImportDef),
     Stmt(Stmt),
@@ -65,6 +85,21 @@ pub struct FnDef {
     /// `export fallible fn`: the C signature becomes a status code plus an
     /// out-parameter for the Lumen return value.
     pub fallible: bool,
+    pub attrs: Vec<Attr>,
+    pub abi: Option<String>,
+}
+
+impl FnDef {
+    pub fn has_attr(&self, name: &str) -> bool {
+        self.attrs.iter().any(|a| a.name == name)
+    }
+
+    pub fn attr_arg(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|a| a.name == name)
+            .and_then(|a| a.arg.as_deref())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +111,9 @@ pub struct StructDef {
     pub repr_c: bool,
     /// `repr(C, packed)` struct: alignment 1, zero padding.
     pub packed: bool,
+    pub align: Option<usize>,
+    pub is_union: bool,
+    pub attrs: Vec<Attr>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,9 +193,12 @@ pub enum Expr {
     Int(i64),
     Float(f64),
     Str(std::rc::Rc<String>),
+    ByteStr(Vec<u8>),
+    Utf16Str(Vec<u16>),
     FStr(Vec<FStrPart>),
     Bool(bool),
     Nil,
+    Zeroed,
     Ident(String),
     SelfExpr,
     Unary {
@@ -165,6 +206,17 @@ pub enum Expr {
         expr: Box<Expr>,
     },
     Deref(Box<Expr>),
+    AddrOf(Box<Expr>),
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+    },
+    InlineAsm {
+        template: String,
+        constraints: String,
+        inputs: Vec<Expr>,
+        has_output: bool,
+    },
     SizeOf(Type),
     AlignOf(Type),
     OffsetOf {
@@ -281,6 +333,7 @@ pub enum DeclKind {
     Method,
     Struct,
     Const,
+    Static,
     Field,
     Param,
     Import,
@@ -301,6 +354,9 @@ pub struct DeclSpan {
 }
 
 pub const LUMEN_INT_BITS: u32 = 48;
+// Other quiet NaNs can overlap boxed values, including pointers, in the runtime ABI.
+pub(crate) const LUMEN_CANON_NAN_BITS: u64 = 0x7FF8_0000_0000_0000;
+
 // Sign-extend an i64 into Lumen's 48-bit integer range: mask to 48 bits, then
 // shift up and arithmetic-shift back down to recover the sign. Every int op
 // funnels through this so the interpreter and codegen overflow identically.

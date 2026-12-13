@@ -1,0 +1,49 @@
+fn add_to(n) = fn(x) = x + n
+fn falls_through(): 99
+
+fn branch_bindings():
+    let local = fn():
+        if true:
+            let x = 7
+        return x
+    let conditional = fn(take):
+        if take:
+            let x = 11
+        return x
+    let x = 99
+    let read_first = fn():
+        let before = x
+        let x = 3
+        return [before, x]
+    let fallback = fn(take):
+        if take:
+            let x = 5
+        return x
+    print(local(), conditional(true), read_first(), fallback(true), fallback(false))
+
+struct Reading:
+    value: i64
+impl Reading:
+    fn reader(self) = fn() = self.value
+
+fn main():
+    mut offset = 2
+    let apply = fn(f, x) = f(x)
+    print(apply(add_to(3), 4), apply(fn(x): x * 2, 4))
+    print([1, 2, 3, 4].filter(fn(x) = x % 2 == 0).map(fn(x) = x + offset))
+    let branch = (fn() = offset) if true else (fn() = 99)
+    offset = 4
+    print(branch(), [0, 1, 2, 3][(fn() = 1)():(fn() = 3)()])
+    let values = [fn() = offset for offset in [6, 7]]
+    print(values[0](), values[1](), offset)
+    let counter = fn(start) = fn():
+        start += 1
+        return start
+    let next = counter(8)
+    print(next(), next())
+    let block = fn():
+        99
+    print(block(), falls_through())
+    let reading = Reading(value: 12)
+    print(reading.reader()())
+    branch_bindings()

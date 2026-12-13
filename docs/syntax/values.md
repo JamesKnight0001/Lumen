@@ -1,7 +1,13 @@
 # Values and types
 
-Lumen is dynamically typed: type belongs to the value, not the variable. There
-are seven kinds of value.
+Every value has a runtime type. Use `type(value)` to read its name.
+
+```lumen
+let amount = 7
+print(type(amount), amount / 2)     # i64 3
+amount = 7.0
+print(type(amount), amount / 2)     # f64 3.5
+```
 
 | Kind | Looks like | `type(x)` gives |
 |------|-----------|-----------------|
@@ -12,23 +18,25 @@ are seven kinds of value.
 | list | `[1, 2, 3]`, `[]` | `"list"` |
 | map | `{"a": 1}`, `{}` | `"map"` |
 | struct | `Point(x: 1, y: 2)` | `"struct"` |
+| function or closure | `fn(x) = x + 1` | `"fn"` |
+| C buffer | `cffi.cbuf(8)` | `"cbuf"` |
 | nil | `nil` | `"nil"` |
-
-`type(v)` returns the type name as a string. Handy for dispatch and debugging.
 
 ## Numbers: integers vs floats
 
-Integer arithmetic stays integer, and `/` is integer division:
+Integer division truncates toward zero. The remainder from `%` has the sign
+of the dividend when it is nonzero.
 
 ```lumen
 print(7 / 2)        # 3      (integer division - the remainder is dropped)
 print(7 % 2)        # 1      (modulo)
+print(-7 / 2, -7 % 2)  # -3 -1
 print(7.0 / 2.0)    # 3.5    (any float operand makes the whole thing float)
 print(2 + 3.0)      # 5.0    (mixing promotes to float)
 ```
 
-The arithmetic operators are `+ - * / %` and `**` (exponent). Two things about
-`**` trip people up: it's right-associative, and it binds tighter than `* / %`:
+The arithmetic operators are `+ - * / %` and `**` (exponentiation).
+Exponentiation groups from the right and binds more tightly than multiplication.
 
 ```lumen
 print(2 ** 3 ** 2)  # 512    (right-associative: 2 ** (3 ** 2))
@@ -63,35 +71,33 @@ print(256 >> 4)       # 16     (arithmetic right shift)
 
 ### Integers are 48-bit
 
-Because every value packs into one 64-bit word (see
-[how memory works](../lumen/memory.md)), integers use a 48-bit two's-complement
-payload: the range `[-140737488355328, 140737488355327]`, i.e. `[-2⁴⁷, 2⁴⁷−1]`.
-Overflowing that range **wraps around** rather than trapping, and it wraps
-identically in the interpreter and the compiled binary (so `max + 1 == min` in
-both). Within range, integers are exact. Need bigger magnitudes? Reach for
-floats.
+Lumen integers range from `-140737488355328` to `140737488355327` inclusive
+(`-2⁴⁷` to `2⁴⁷−1`). Integer arithmetic wraps at these bounds. Adding one to
+the maximum gives the minimum. The runtime name `"i64"` reflects the word
+that carries the value. See [how memory works](../lumen/memory.md).
 
 ## Booleans and nil
 
-`true` and `false` are the booleans. `nil` is the "no value" value: what
-functions return when they don't `return` anything, and what a failing
-standard-library lookup gives you.
+`true` and `false` are booleans. Functions return `nil` when they reach the
+end of a block without returning a value. A map's `get(key)` also returns
+`nil` when the key is absent.
 
-Lumen has **strict truthiness**. Anywhere a condition is expected (`if`, `while`,
-the ternary, `and`/`or` operands), the value must be an actual bool. `if 5:` is
-an error, not a shortcut for "5 is truthy." Write the comparison you mean:
-`if n != 0:`, `if name != nil:`. A small cost up front that rules out a whole
-class of bugs.
-
-Combine booleans with `and`, `or`, and `not`. They require bool operands too, per
-the same rule:
+A condition accepts a boolean or `nil`, which takes the false branch.
+Numbers, strings, and collections used as conditions raise an error. Write
+an explicit comparison such as `count != 0`. The operators `and` and `or`
+evaluate the right operand only when its value is needed. Use `not` to
+negate a boolean and parentheses to negate a comparison. To test for a
+missing value, write `value == nil`. The interpreter rejects `not nil`
+and native builds evaluate it to `true`.
 
 ```lumen
 print(true and false)   # false
 print(true or false)    # true
 print(not true)         # false
+let xs = ["ready"]
+let i = 0
 if 0 <= i and i < len(xs):
-    print(xs[i])
+    print(xs[i])        # ready
 ```
 
 ## Equality and comparison
@@ -107,7 +113,7 @@ print("Dog" < "dog")    # true   (uppercase 'D' sorts before lowercase 'd')
 
 ## Membership: `in` / `not in`
 
-`x in container` returns a bool and means the natural thing for each type:
+`in` checks list elements, substrings, or map keys. Its result is a boolean.
 
 ```lumen
 print(3 in [1, 2, 3])     # true   (element of a list, by value)
@@ -116,10 +122,33 @@ print("k" in {"k": 1})    # true   (key of a map)
 print(9 not in [1, 2, 3]) # true
 ```
 
+## Operator precedence
+
+The table lists infix operators from lowest to highest precedence.
+
+| Operation | Operators |
+| --- | --- |
+| Conditional expression | `x if condition else y` |
+| Logical OR | `or` |
+| Logical AND | `and` |
+| Equality | `==`, `!=` |
+| Ordering and membership | `<`, `<=`, `>`, `>=`, `in`, `not in` |
+| Range | `..` |
+| Bitwise OR | `\|` |
+| Bitwise XOR | `^` |
+| Bitwise AND | `&` |
+| Shifts | `<<`, `>>` |
+| Addition and subtraction | `+`, `-` |
+| Multiplication, division, remainder | `*`, `/`, `%` |
+| Exponentiation | `**` |
+
+Comparisons group left to right. To test two bounds, write
+`lo <= x and x < hi`. Use `not (a == b)` or `a != b` to negate equality.
+
 ## Trailing commas are fine
 
-Lists, maps, call arguments, and parameter lists all allow a trailing comma. It
-keeps your diffs clean:
+Lists, maps, calls, and named function parameter lists accept a trailing
+comma. Omit the trailing comma in an anonymous function's parameter list.
 
 ```lumen
 let xs = [

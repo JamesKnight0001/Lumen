@@ -1,0 +1,31 @@
+# Run this file with `lumen run`, or build it and compare stdout byte for byte.
+import .sim
+
+fn rect_fields(rect):
+    return [rect.x, rect.y, rect.w, rect.h]
+
+fn check_replay(label, seed, inputs, expected):
+    let state = sim.replay_state(seed, inputs)
+    let obstacles = [rect_fields(block) for block in state.obstacles]
+    let fields = [state.score, state.hit, state.rng, rect_fields(state.player), obstacles]
+    assert(str(fields) == str(expected))
+    assert(sim.replay_score(seed, inputs) == state.score)
+    print(label, fields)
+
+fn main():
+    check_replay("empty", 0, [], [0, false, 0, [196, 460, 24, 18], []])
+    let prefix = [1, 1, 1]
+    check_replay("prefix", 7, prefix, [3, false, 4085, [211, 460, 24, 18], [[15, -12, 47, 24]]])
+    check_replay("mixed", 65535, [1, 0, -1, -1, 0, 1],
+                 [6, false, 36397, [196, 460, 24, 18], [[277, 0, 73, 24]]])
+    let left = [-1 for i in 0..64]
+    check_replay("left wall", 7, left, [64, false, 42881, [0, 460, 24, 18], [[15, 232, 47, 24], [211, 120, 73, 24], [41, 8, 77, 24]]])
+    let impact = [0 for i in 0..144]
+    let hit = [143, true, 34443, [196, 460, 24, 18],
+               [[211, 440, 73, 24], [41, 328, 77, 24], [199, 216, 50, 24], [117, 104, 48, 24], [267, -8, 61, 24]]]
+    assert(sim.replay_score(7, impact[:143]) == 143)
+    check_replay("collision", 7, impact, hit)
+    impact.push(-1)
+    check_replay("after collision", 7, impact, hit)
+    let right = [1 for i in 0..3601]
+    check_replay("finish", 31183, right, [3600, false, 59517, [392, 460, 24, 18], [[347, 328, 67, 24], [269, 104, 49, 24]]])

@@ -244,9 +244,11 @@ pub fn collect(
         let start = out.len();
         for it in &sub {
             match it {
-                Item::Fn(_) | Item::Struct(_) | Item::Const { .. } | Item::ExternBlock(_) => {
-                    out.push(it.clone())
-                }
+                Item::Fn(_)
+                | Item::Struct(_)
+                | Item::Const { .. }
+                | Item::Static { .. }
+                | Item::ExternBlock(_) => out.push(it.clone()),
                 Item::Import(_) | Item::Stmt(_) => {}
             }
         }
@@ -268,7 +270,9 @@ pub fn rewrite_program(
                     rewrite_block(aliases, is_builtin, &mut m.body);
                 }
             }
-            Item::Const { value, .. } => rewrite_expr(aliases, is_builtin, value),
+            Item::Const { value, .. } | Item::Static { value, .. } => {
+                rewrite_expr(aliases, is_builtin, value)
+            }
             Item::Stmt(s) => rewrite_stmt(aliases, is_builtin, s),
             Item::Import(_) | Item::ExternBlock(_) => {}
         }

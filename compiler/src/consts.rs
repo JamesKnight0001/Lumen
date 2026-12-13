@@ -93,6 +93,10 @@ pub fn expand_program_with_ptr_size(program: &mut Program, ptr_size: usize) -> R
                     resolve_type_consts(&mut ef.ret, &const_ints)?;
                 }
             }
+            Item::Static { ty, value, .. } => {
+                resolve_type_consts(ty, &const_ints)?;
+                subst_expr(value, &consts, &const_ints, &top_shadowed)?;
+            }
             Item::Stmt(s) => subst_stmt(s, &consts, &const_ints, &mut top_shadowed)?,
             Item::Const { .. } | Item::Import(_) => {}
         }
@@ -149,8 +153,9 @@ fn resolve_const(
         return Err(format!("unknown const `{name}`"));
     };
 
+    let full64 = matches!(ty, Type::Named(t) if t == "u64");
     visiting.insert(name.to_string());
-    let val = eval_expr(expr, raw, resolved, visiting, program, ptr_size)?;
+    let val = eval_expr(expr, raw, resolved, visiting, program, ptr_size, full64)?;
     visiting.remove(name);
 
     let checked = check_const_type(name, ty, val)?;
@@ -208,7 +213,9 @@ fn check_const_type(name: &str, ty: &Type, val: ConstVal) -> Result<ConstVal, St
                 other.type_name()
             )),
         },
-        Type::Array(_, _) => Err(format!("const `{name}` cannot have fixed array type")),
+        Type::Array(_, _) | Type::Slice(_) | Type::FnPtr { .. } => {
+            Err(format!("const `{name}` cannot have compound array/slice/fn type"))
+        }
     }
 }
 
@@ -221,7 +228,7 @@ fn resolve_type_array_deps(
     ptr_size: usize,
 ) -> Result<(), String> {
     match ty {
-        Type::Ptr(inner) => {
+        Type::Ptr(inner) | Type::Slice(inner) => {
             resolve_type_array_deps(inner, raw, resolved, visiting, program, ptr_size)
         }
         Type::Array(elem, len) => {
@@ -257,7 +264,13 @@ fn resolve_struct_array_deps(
 
 fn resolve_type_consts(ty: &mut Type, const_ints: &HashMap<String, i64>) -> Result<(), String> {
     match ty {
-        Type::Ptr(inner) => resolve_type_consts(inner, const_ints),
+        Type::Ptr(inner) | Type::Slice(inner) => resolve_type_consts(inner, const_ints),
+        Type::FnPtr { params, ret, .. } => {
+            for p in params.iter_mut() {
+                resolve_type_consts(p, const_ints)?;
+            }
+            resolve_type_consts(ret, const_ints)
+        }
         Type::Array(elem, len) => {
             if let ArrayLen::Const(c) = len {
                 let v = const_ints
@@ -282,9 +295,11 @@ fn eval_expr(
     visiting: &mut HashSet<String>,
     program: &Program,
     ptr_size: usize,
+    full64: bool,
 ) -> Result<ConstVal, String> {
+    let wrap = |n: i64| if full64 { n } else { wrap48(n) };
     match expr {
-        Expr::Int(n) => Ok(ConstVal::Int(wrap48(*n))),
+        Expr::Int(n) => Ok(ConstVal::Int(wrap(*n))),
         Expr::Float(f) => Ok(ConstVal::Float(*f)),
         Expr::Bool(b) => Ok(ConstVal::Bool(*b)),
         Expr::Str(s) => Ok(ConstVal::Str(Rc::clone(s))),
@@ -335,13 +350,13 @@ fn eval_expr(
             Ok(ConstVal::Int(val))
         }
         Expr::Unary { op, expr } => {
-            let v = eval_expr(expr, raw, resolved, visiting, program, ptr_size)?;
+            let v = eval_expr(expr, raw, resolved, visiting, program, ptr_size, full64)?;
             match (op, v) {
-                (UnOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(wrap48(n.wrapping_neg()))),
+                (UnOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(wrap(n.wrapping_neg()))),
                 (UnOp::Neg, ConstVal::Float(f)) => Ok(ConstVal::Float(-f)),
                 (UnOp::Not, ConstVal::Bool(b)) => Ok(ConstVal::Bool(!b)),
                 (UnOp::Not, ConstVal::Nil) => Ok(ConstVal::Bool(true)),
-                (UnOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(wrap48(!n))),
+                (UnOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(wrap(!n))),
                 (op, other) => Err(format!(
                     "unsupported const unary `{op:?}` on {}",
                     other.type_name()
@@ -349,17 +364,17 @@ fn eval_expr(
             }
         }
         Expr::Binary { op, lhs, rhs } => {
-            let lv = eval_expr(lhs, raw, resolved, visiting, program, ptr_size)?;
-            let rv = eval_expr(rhs, raw, resolved, visiting, program, ptr_size)?;
-            eval_binary(*op, lv, rv)
+            let lv = eval_expr(lhs, raw, resolved, visiting, program, ptr_size, full64)?;
+            let rv = eval_expr(rhs, raw, resolved, visiting, program, ptr_size, full64)?;
+            eval_binary(*op, lv, rv, full64)
         }
         Expr::IfElse { cond, then, els } => {
-            match eval_expr(cond, raw, resolved, visiting, program, ptr_size)? {
+            match eval_expr(cond, raw, resolved, visiting, program, ptr_size, full64)? {
                 ConstVal::Bool(true) => {
-                    eval_expr(then, raw, resolved, visiting, program, ptr_size)
+                    eval_expr(then, raw, resolved, visiting, program, ptr_size, full64)
                 }
                 ConstVal::Bool(false) | ConstVal::Nil => {
-                    eval_expr(els, raw, resolved, visiting, program, ptr_size)
+                    eval_expr(els, raw, resolved, visiting, program, ptr_size, full64)
                 }
                 other => Err(format!(
                     "const condition must be bool (strict truthiness), got {}",
@@ -367,16 +382,36 @@ fn eval_expr(
                 )),
             }
         }
+        Expr::Cast { expr, ty } => {
+            let sub64 = full64 || matches!(ty, Type::Named(t) if t == "u64");
+            let v = eval_expr(expr, raw, resolved, visiting, program, ptr_size, sub64)?;
+            match (v, ty) {
+                (ConstVal::Int(n), Type::Named(t)) if t == "u64" => Ok(ConstVal::Int(n)),
+                (ConstVal::Int(n), Type::Named(t)) if t == "i64" || t == "int" => {
+                    Ok(ConstVal::Int(wrap(n)))
+                }
+                (ConstVal::Int(n), Type::Named(t)) if t == "u32" => {
+                    Ok(ConstVal::Int((n as u32) as i64))
+                }
+                (ConstVal::Int(n), Type::Named(t)) if t == "i32" => {
+                    Ok(ConstVal::Int((n as i32) as i64))
+                }
+                (ConstVal::Int(n), Type::Ptr(_)) => Ok(ConstVal::Int(n)),
+                (v, _) => Ok(v),
+            }
+        }
         _ => Err("expression is not a compile-time constant".into()),
     }
 }
 
-fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal) -> Result<ConstVal, String> {
+fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<ConstVal, String> {
     use ConstVal::{Bool, Float, Int, Nil, Str};
+    let wrap = |n: i64| if full64 { n } else { wrap48(n) };
+    let max_shift = if full64 { 64i64 } else { LUMEN_INT_BITS as i64 };
     match (op, lhs, rhs) {
-        (BinOp::Add, Int(a), Int(b)) => Ok(Int(wrap48(a.wrapping_add(b)))),
-        (BinOp::Sub, Int(a), Int(b)) => Ok(Int(wrap48(a.wrapping_sub(b)))),
-        (BinOp::Mul, Int(a), Int(b)) => Ok(Int(wrap48(a.wrapping_mul(b)))),
+        (BinOp::Add, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
+        (BinOp::Sub, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_sub(b)))),
+        (BinOp::Mul, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_mul(b)))),
         (BinOp::Pow, Int(a), Int(b)) => {
             if b >= 0 {
                 let mut acc: i64 = 1;
@@ -391,7 +426,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal) -> Result<ConstVal, Stri
                         base = base.wrapping_mul(base);
                     }
                 }
-                Ok(Int(wrap48(acc)))
+                Ok(Int(wrap(acc)))
             } else {
                 Ok(Float((a as f64).powf(b as f64)))
             }
@@ -400,35 +435,45 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal) -> Result<ConstVal, Stri
             if b == 0 {
                 return Err("division by zero in const".into());
             }
-            Ok(Int(wrap48(a.wrapping_div(b))))
+            if full64 {
+                Ok(Int(((a as u64) / (b as u64)) as i64))
+            } else {
+                Ok(Int(wrap(a.wrapping_div(b))))
+            }
         }
         (BinOp::Mod, Int(a), Int(b)) => {
             if b == 0 {
                 return Err("modulo by zero in const".into());
             }
-            Ok(Int(wrap48(a.wrapping_rem(b))))
+            if full64 {
+                Ok(Int(((a as u64) % (b as u64)) as i64))
+            } else {
+                Ok(Int(wrap(a.wrapping_rem(b))))
+            }
         }
-        (BinOp::BitAnd, Int(a), Int(b)) => Ok(Int(wrap48(a & b))),
-        (BinOp::BitOr, Int(a), Int(b)) => Ok(Int(wrap48(a | b))),
-        (BinOp::BitXor, Int(a), Int(b)) => Ok(Int(wrap48(a ^ b))),
+        (BinOp::BitAnd, Int(a), Int(b)) => Ok(Int(wrap(a & b))),
+        (BinOp::BitOr, Int(a), Int(b)) => Ok(Int(wrap(a | b))),
+        (BinOp::BitXor, Int(a), Int(b)) => Ok(Int(wrap(a ^ b))),
         (BinOp::Shl, Int(a), Int(b)) => {
             if b < 0 {
                 return Err("negative shift count in const".into());
             }
-            if b >= LUMEN_INT_BITS as i64 {
+            if b >= max_shift {
                 Ok(Int(0))
             } else {
-                Ok(Int(wrap48(((a as u64) << (b as u32)) as i64)))
+                Ok(Int(wrap(((a as u64) << (b as u32)) as i64)))
             }
         }
         (BinOp::Shr, Int(a), Int(b)) => {
             if b < 0 {
                 return Err("negative shift count in const".into());
             }
-            if b >= LUMEN_INT_BITS as i64 {
-                Ok(Int(if a < 0 { -1 } else { 0 }))
+            if b >= max_shift {
+                Ok(Int(if !full64 && a < 0 { -1 } else { 0 }))
+            } else if full64 {
+                Ok(Int(((a as u64) >> (b as u32)) as i64))
             } else {
-                Ok(Int(wrap48(a >> (b as u32))))
+                Ok(Int(wrap(a >> (b as u32))))
             }
         }
         (BinOp::Add, Float(a), Float(b)) => Ok(Float(a + b)),
@@ -437,8 +482,8 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal) -> Result<ConstVal, Stri
         (BinOp::Pow, Float(a), Float(b)) => Ok(Float(a.powf(b))),
         (BinOp::Div, Float(a), Float(b)) => Ok(Float(a / b)),
         (BinOp::Mod, Float(a), Float(b)) => Ok(Float(a % b)),
-        (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b)),
-        (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64)),
+        (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b), full64),
+        (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64), full64),
         (BinOp::Add, Str(a), Str(b)) => Ok(Str(Rc::new(format!("{a}{b}")))),
 
         (BinOp::Lt, Int(a), Int(b)) => Ok(Bool(a < b)),
@@ -628,8 +673,11 @@ fn subst_expr(
         Expr::Int(_)
         | Expr::Float(_)
         | Expr::Str(_)
+        | Expr::ByteStr(_)
+        | Expr::Utf16Str(_)
         | Expr::Bool(_)
         | Expr::Nil
+        | Expr::Zeroed
         | Expr::SelfExpr => {}
         Expr::SizeOf(ty) | Expr::AlignOf(ty) => {
             resolve_type_consts(ty, const_ints)?;
@@ -642,8 +690,17 @@ fn subst_expr(
                 }
             }
         }
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => {
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
             subst_expr(expr, consts, const_ints, shadowed)?
+        }
+        Expr::Cast { expr, ty } => {
+            resolve_type_consts(ty, const_ints)?;
+            subst_expr(expr, consts, const_ints, shadowed)?;
+        }
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                subst_expr(a, consts, const_ints, shadowed)?;
+            }
         }
         Expr::Binary { lhs, rhs, .. } => {
             subst_expr(lhs, consts, const_ints, shadowed)?;
