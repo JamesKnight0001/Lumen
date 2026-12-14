@@ -27,6 +27,7 @@ pub mod lift;
 pub mod llvm;
 pub mod llvm_nogc;
 pub mod llvmgen;
+pub mod manifest;
 pub mod mir;
 pub mod net;
 pub mod nogc;
@@ -92,24 +93,7 @@ pub fn compile_with_ptr_size(
     ptr_size: usize,
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
-
-    let mut visited = std::collections::HashSet::new();
-    let mut imported = Vec::new();
-    let mut aliases = std::collections::HashMap::new();
-    imports::collect(
-        &program,
-        base_dir,
-        base_dir,
-        &mut visited,
-        &mut imported,
-        &mut aliases,
-        &builtins::is_module,
-    )?;
-    imports::rewrite_program(&aliases, &builtins::is_module, &mut program);
-    if !imported.is_empty() {
-        imported.append(&mut program);
-        program = imported;
-    }
+    imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
     dedupe_fns(&mut program);
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)

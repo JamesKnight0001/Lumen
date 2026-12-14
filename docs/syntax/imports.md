@@ -70,77 +70,66 @@ The examples include a [two-file program](../../examples/12_modules.lm), a
 [project with subdirectories](../../examples/project/main.lm), and a
 [relative-import example](../../examples/relimports/main.lm).
 
-## Shared function names
+## Scoped module namespaces and visibility (`pub`)
 
-File imports share one global namespace. A qualified call such as
-`greet.shout("hi")` resolves to the same function as `shout("hi")`.
-Likewise, `from greet import shout` loads all the declarations in
-`greet.lm`. Use distinct top-level names across files. If two free functions
-share a name, Lumen warns and uses the last definition in the merged
-program. The entry file's definitions follow imported definitions.
+Each imported file gets its own module scope so two independent modules or packages can both define helpers (or even `pub fn parse(...)`) without name collisions:
 
-## Packages and environments
-
-For a plain file import such as `import rng`, Lumen searches these
-locations in order. For `import pkg.util` the same lookup uses
-`pkg/util.lm` at each location.
-
-1. The importing file's directory.
-2. The entry file's directory.
-3. `lumen_modules` inside the active `LUMEN_VENV`, if set.
-4. `lumen_modules` in the process's current working directory.
-
-`lumen install` downloads single-file packages over HTTPS on Windows.
-Run it in the directory that contains the project's `lumen.pkg`.
-
-```text
-lumen install                    # install the dependencies listed in lumen.pkg
-lumen install rng                # install a named registry package
+```lumen
+# math_ext.lm
+fn scale(x) = x * 2           # module-private helper
+pub fn double(x) = scale(x)   # exported to importers
 ```
 
-### The manifest (`lumen.pkg`)
+When a module marks any declaration with `pub` (or `export`), only `pub`/`export` items are visible to importers; accessing a private symbol from outside raises a compile-time import error. Legacy modules without any `pub` declarations keep all top-level items visible for backward compatibility.
 
-Installing by name or URL records the dependency under `[deps]`. For
-example, a registry entry can be recorded as a bare name.
+## Packages, manifests (`lumen.toml`), and tests
 
-```ini
-name = app
-version = 0.1.0
+Lumen supports both modern multi-file `lumen.toml` + `lumen.lock` packages and single-file `lumen.pkg` dependencies. Create a reusable library package with:
 
-[deps]
-rng = rng
+```powershell
+lumen new --lib mypkg
+cd mypkg
+lumen test --all-backends
 ```
 
-#### Integrity pins
+Manage dependencies with:
 
-A manifest dependency can include `sha256=` followed by the 64-digit
-hexadecimal digest of the exact downloaded file. A mismatch rejects that
-package before it is written. For example, the following digest is for the
-UTF-8 text `fn roll() = 4` followed by one LF newline. Substitute the
-package's actual URL and digest when using this syntax.
-
-```ini
-[deps]
-rng = https://example.com/rng.lm sha256=8e9841354f47c3db7d11191807c78a45dd5728739126b16a67683f57652b40b5
+```powershell
+lumen add strutil              # adds from registry + updates lumen.toml & lumen.lock
+lumen add mylib --path ..\mylib # local path dependency
+lumen remove strutil           # removes from lumen.toml, lumen.lock & lumen_modules/
+lumen install                  # restores all dependencies in lumen.toml or lumen.pkg
+lumen search csv               # searches the registry index.json
+lumen pkg check                # validates lumen.toml, package files & SHA-256 digests
 ```
 
-A package can declare a transitive dependency in a source comment of the
-form `#!dep name source`, with the same optional `sha256=` token. The
-installer follows these dependencies and de-duplicates packages by name.
+### Registry
+
+By default, bare package names resolve against `https://raw.githubusercontent.com/JamesKnight0001/Lumen-packages/main`. You can override the registry per-project in `lumen.toml`:
+
+```toml
+[registry]
+url = "https://raw.githubusercontent.com/your-org/lumen-packages/main"
+```
+
+Or globally via the `LUMEN_REGISTRY` environment variable (`LUMEN_REGISTRY` takes precedence over `[registry].url`).
+
+### Search order
+
+1. The importing file's directory (and relative `.mod` / `..mod` paths).
+2. The entry file's directory (and `src/` inside a `lumen.toml` project).
+3. Local `[dependencies]` `path` entries in `lumen.toml`.
+4. `lumen_modules` inside the active `LUMEN_VENV`, project root, or working directory.
+
+#### Integrity pins and legacy `lumen.pkg`
+
+Dependencies in `lumen.toml` (`foo = { version = "^0.1.0", sha256 = "..." }`) or legacy `lumen.pkg` (`rng = https://example.com/rng.lm sha256=<64 hex>`) verify the exact SHA-256 digest before anything is cached or installed. Single-file `#!dep name source` directives also remain supported.
 
 ### Virtual environments
-
-Create an environment and activate it for the current PowerShell session.
 
 ```powershell
 lumen venv .\venv
 $env:LUMEN_VENV = (Resolve-Path .\venv).Path
 ```
 
-With the variable set, `lumen install` writes packages to the environment's
-`lumen_modules` directory, and the import resolver searches that directory.
-
-### Registry
-
-A bare package name resolves to `<registry>/<name>/<name>.lm`. Set
-`LUMEN_REGISTRY` to an HTTPS registry base URL to use another registry.
+With the variable set, `lumen install` and `lumen add` write into that environment's `lumen_modules` directory, and the import resolver searches it first.

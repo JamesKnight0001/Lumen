@@ -59,6 +59,7 @@ pub enum Item {
         name: String,
         ty: Type,
         value: Expr,
+        is_pub: bool,
     },
     Static {
         name: String,
@@ -66,6 +67,7 @@ pub enum Item {
         ty: Type,
         value: Expr,
         attrs: Vec<Attr>,
+        is_pub: bool,
     },
     ExternBlock(ExternBlock),
     Import(ImportDef),
@@ -79,6 +81,7 @@ pub struct FnDef {
     pub ret: Type,
     pub body: Vec<Stmt>,
     pub exported: bool,
+    pub is_pub: bool,
     pub is_method: bool,
     /// `unsafe fn`: required for exports that take/return raw pointers.
     pub is_unsafe: bool,
@@ -107,6 +110,7 @@ pub struct StructDef {
     pub name: String,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDef>,
+    pub is_pub: bool,
     /// `repr(C)` struct: C memory layout, reachable through `*T`, never boxed.
     pub repr_c: bool,
     /// `repr(C, packed)` struct: alignment 1, zero padding.

@@ -30,20 +30,27 @@ fn main() {
         "doctor" => return run_doctor(&args),
 
         "new" => {
-            let name = args.get(2).map(String::as_str).unwrap_or_else(|| {
-                fatal("usage: lumen new <project-name>");
-            });
-            return scaffold(std::path::Path::new(name), name);
+            let is_lib = args.iter().skip(2).any(|a| a == "--lib");
+            let name = args
+                .iter()
+                .skip(2)
+                .find(|a| !a.starts_with('-'))
+                .map(String::as_str)
+                .unwrap_or_else(|| fatal("usage: lumen new [--lib] <project-name>"));
+            return scaffold(std::path::Path::new(name), name, is_lib);
         }
 
         "init" => {
+            let is_lib = args.iter().skip(2).any(|a| a == "--lib");
             let dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
             let name = dir
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "app".into());
-            return scaffold(std::path::Path::new("."), &name);
+            return scaffold(std::path::Path::new("."), &name, is_lib);
         }
+
+        "test" => return run_tests_cmd(&args[2..]),
 
         "-c" | "-e" => {
             let code = args.get(2).map(String::as_str).unwrap_or_else(|| {
@@ -61,6 +68,30 @@ fn main() {
                 Err(e) => fatal(&format!("install error: {e}")),
             };
         }
+        "add" => {
+            return match lumenc::pkg::add(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("add error: {e}")),
+            };
+        }
+        "remove" | "rm" => {
+            return match lumenc::pkg::remove(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("remove error: {e}")),
+            };
+        }
+        "search" => {
+            return match lumenc::pkg::search(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("search error: {e}")),
+            };
+        }
+        "pkg" => {
+            return match lumenc::pkg::pkg_cmd(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("pkg error: {e}")),
+            };
+        }
         "venv" => {
             let dir = args.get(2).map(String::as_str).unwrap_or("venv");
             return match lumenc::pkg::venv(dir) {
@@ -75,6 +106,25 @@ fn main() {
             };
         }
         _ => {}
+    }
+
+    let mut args = args;
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("run" | "check" | "build" | "emit" | "ast")
+    ) {
+        let missing_file = args
+            .get(2)
+            .map(|a| a.starts_with('-'))
+            .unwrap_or(true);
+        if missing_file {
+            if let Ok(Some(m)) = lumenc::manifest::Manifest::load(Path::new(".")) {
+                let entry = m.entry_rel(Path::new("."));
+                if Path::new(&entry).is_file() {
+                    args.insert(2, entry);
+                }
+            }
+        }
     }
 
     if args.len() < 3 {
@@ -1749,7 +1799,7 @@ fn run_source(src: &str, base_dir: &std::path::Path) {
     }
 }
 
-fn scaffold(dir: &std::path::Path, name: &str) {
+fn scaffold(dir: &std::path::Path, name: &str, is_lib: bool) {
     if dir != std::path::Path::new(".") {
         if dir.exists() {
             fatal(&format!("error: '{}' already exists", dir.display()));
@@ -1758,35 +1808,321 @@ fn scaffold(dir: &std::path::Path, name: &str) {
             fatal(&format!("error: cannot create '{}': {e}", dir.display()));
         }
     }
-    let main_lm = format!(
-        "#[\n {name} - a Lumen project.\n\nlumen run main.lm <- run via the interpreter\nlumen build main.lm -o {name}.exe && ./{name}.exe <- native binary\n]#\n\nfn greet(who):\n    return f\"Hello, {{who}}!\"\n\nfn main():\n    print(greet(\"{name}\"))\n"
+
+    let safe_ident: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    let entry_rel = if is_lib { "src/lib.lm" } else { "src/main.lm" };
+    let manifest_toml = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"{name} Lumen {}\"\nlicense = \"MIT\"\nentry = \"{entry_rel}\"\n\n[dependencies]\n",
+        if is_lib { "library package" } else { "application" }
     );
-    let gitignore = "*.exe\n*.s\n*_rt.c\n";
-    let readme = format!(
-        "# {name}\n\nA Lumen project. Run it:\n\n```sh\nlumen run main.lm\n```\n\nBuild a native executable:\n\n```sh\nlumen build main.lm -o {name}.exe\n./{name}.exe\n```\n"
-    );
+    let gitignore = "*.exe\n*.s\n*_rt.c\nlumen_modules/\n";
+
     let write = |rel: &str, contents: &str| {
         let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                fatal(&format!("error: cannot create {}: {e}", parent.display()));
+            }
+        }
         if let Err(e) = std::fs::write(&p, contents) {
             fatal(&format!("error: cannot write {}: {e}", p.display()));
         }
     };
-    write("main.lm", &main_lm);
+
+    write("lumen.toml", &manifest_toml);
     write(".gitignore", gitignore);
-    write("README.md", &readme);
-    if dir == std::path::Path::new(".") {
-        println!("Initialized Lumen project '{name}' in the current directory.");
+
+    if is_lib {
+        let lib_lm = format!(
+            "# {name} library module\n\nfn prefix_msg(who: str) -> str:\n    return \"Hello\"\n\npub fn greet(who: str) -> str:\n    return f\"{{prefix_msg(who)}}, {{who}}!\"\n"
+        );
+        let test_lm = format!(
+            "import {safe_ident}\n\n@test\nfn test_greet():\n    assert({safe_ident}.greet(\"Lumen\") == \"Hello, Lumen!\")\n"
+        );
+        let example_lm = format!(
+            "import {safe_ident}\n\nfn main():\n    print({safe_ident}.greet(\"world\"))\n"
+        );
+        let readme = format!(
+            "# {name}\n\nA Lumen library package.\n\n## Test\n\n```sh\nlumen test --all-backends\n```\n\n## Usage\n\n```lumen\nimport {safe_ident}\nprint({safe_ident}.greet(\"Lumen\"))\n```\n"
+        );
+        write("src/lib.lm", &lib_lm);
+        write(&format!("tests/{safe_ident}_test.lm"), &test_lm);
+        write("examples/demo.lm", &example_lm);
+        write("README.md", &readme);
     } else {
-        println!("Created Lumen project '{name}' in {}/", dir.display());
+        let main_lm = format!(
+            "fn greet(who: str) -> str:\n    return f\"Hello, {{who}}!\"\n\nfn main():\n    print(greet(\"{name}\"))\n"
+        );
+        let test_lm = "@test\nfn test_smoke():\n    assert(1 + 1 == 2)\n";
+        let readme = format!(
+            "# {name}\n\nRun via interpreter:\n\n```sh\nlumen run\n```\n\nRun tests:\n\n```sh\nlumen test\n```\n\nBuild native binary:\n\n```sh\nlumen build -o {name}.exe\n```\n"
+        );
+        write("src/main.lm", &main_lm);
+        write("tests/main_test.lm", test_lm);
+        write("README.md", &readme);
+    }
+
+    let kind_lbl = if is_lib { "library package" } else { "project" };
+    if dir == std::path::Path::new(".") {
+        println!("Initialized Lumen {kind_lbl} '{name}' in current directory.");
+    } else {
+        println!("Created Lumen {kind_lbl} '{name}' in {}/", dir.display());
     }
     println!(
-        "Next:  cd {} && lumen run main.lm",
+        "Next:  {}`lumen test`",
         if dir == std::path::Path::new(".") {
-            "."
+            String::new()
         } else {
-            name
+            format!("cd {name} && ")
         }
     );
+}
+
+fn discover_test_files(target: &Path) -> Vec<std::path::PathBuf> {
+    if target.is_file() {
+        return vec![target.to_path_buf()];
+    }
+    let mut found = Vec::new();
+    let search_dirs = if target == Path::new(".") {
+        let tests_dir = target.join("tests");
+        if tests_dir.is_dir() {
+            vec![tests_dir]
+        } else {
+            vec![target.to_path_buf()]
+        }
+    } else {
+        vec![target.to_path_buf()]
+    };
+
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                if p.file_name().and_then(|s| s.to_str()) == Some("lumen_modules") {
+                    continue;
+                }
+                walk(&p, out);
+            } else if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                if name.ends_with(".lm")
+                    && (name.starts_with("test_") || name.ends_with("_test.lm"))
+                {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    for d in search_dirs {
+        walk(&d, &mut found);
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn build_test_harness_source(src: &str, test_fns: &[String]) -> String {
+    if test_fns.is_empty() {
+        return src.to_string();
+    }
+    let mut out = src.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("\nfn main():\n    let __passed = 0\n    let __failed = 0\n");
+    for name in test_fns {
+        out.push_str(&format!(
+            "    try:\n        {name}()\n        print(\"  ok   {name}\")\n        __passed += 1\n    catch __e:\n        print(f\"  FAIL {name}: {{__e}}\")\n        __failed += 1\n"
+        ));
+    }
+    out.push_str("    if __failed > 0:\n        raise f\"{__failed} test(s) failed\"\n");
+    out
+}
+
+fn run_tests_cmd(args: &[String]) {
+    let mut target: Option<String> = None;
+    let mut filter: Option<String> = None;
+    let mut all_backends = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--all-backends" => all_backends = true,
+            "--filter" => {
+                filter = args.get(i + 1).cloned();
+                i += 1;
+            }
+            a if a.starts_with("--filter=") => {
+                filter = a.strip_prefix("--filter=").map(String::from);
+            }
+            a if !a.starts_with('-') => target = Some(a.to_string()),
+            other => fatal(&format!("unknown `lumen test` flag '{other}'")),
+        }
+        i += 1;
+    }
+
+    let root = Path::new(target.as_deref().unwrap_or("."));
+    let files = discover_test_files(root);
+    if files.is_empty() {
+        fatal(&format!(
+            "no test files (*_test.lm / test_*.lm) found under {}",
+            root.display()
+        ));
+    }
+
+    let optimize = std::env::var("LUMEN_NO_OPT").as_deref() != Ok("1");
+    let start_all = std::time::Instant::now();
+    let mut passed_files = 0usize;
+    let mut failed_files = 0usize;
+    let self_exe = std::env::current_exe().ok();
+
+    for file_path in &files {
+        let src = match std::fs::read_to_string(file_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("FAIL {}: {e}", file_path.display());
+                failed_files += 1;
+                continue;
+            }
+        };
+        let parsed = match lumenc::parse_program(&src) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("FAIL {}: {e}", file_path.display());
+                failed_files += 1;
+                continue;
+            }
+        };
+
+        let mut test_fns: Vec<String> = parsed
+            .iter()
+            .filter_map(|it| match it {
+                ast::Item::Fn(f) if f.has_attr("test") => Some(f.name.clone()),
+                _ => None,
+            })
+            .filter(|name| match &filter {
+                Some(pat) => name.contains(pat.as_str()),
+                None => true,
+            })
+            .collect();
+        let has_main = parsed
+            .iter()
+            .any(|it| matches!(it, ast::Item::Fn(f) if f.name == "main"));
+        if has_main {
+            test_fns.clear();
+        }
+        if test_fns.is_empty() && !has_main {
+            continue;
+        }
+
+        println!("running {}", file_path.display());
+        let wrapped = build_test_harness_source(&src, &test_fns);
+        let base_dir = entry_dir(&file_path.to_string_lossy());
+
+        let wrapped_c = wrapped.clone();
+        let base_c = base_dir.clone();
+        let interp_res = std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(move || {
+                let prog = lumenc::compile(&wrapped_c, &base_c, optimize)
+                    .map_err(|e| e.to_string())?;
+                let mut it = interp::Interp::new();
+                it.run(&prog)
+            })
+            .expect("spawn test thread")
+            .join()
+            .expect("test thread panicked");
+
+        let mut ok = match interp_res {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("FAIL {} (interpreter): {e}", file_path.display());
+                false
+            }
+        };
+
+        if ok && all_backends {
+            if let Some(exe) = &self_exe {
+                let tmp_dir = std::env::temp_dir().join(format!(
+                    "lumen-test-{}-{}",
+                    std::process::id(),
+                    passed_files + failed_files
+                ));
+                let _ = std::fs::create_dir_all(&tmp_dir);
+                let tmp_src = base_dir.join(".lumen_test_tmp.lm");
+                let tmp_out = tmp_dir.join("runner.exe");
+                if std::fs::write(&tmp_src, &wrapped).is_ok() {
+                    let b = Command::new(exe)
+                        .args([
+                            "build",
+                            &tmp_src.to_string_lossy(),
+                            "-o",
+                            &tmp_out.to_string_lossy(),
+                        ])
+                        .output();
+                    match b {
+                        Ok(out) if out.status.success() => {
+                            let run_native = Command::new(&tmp_out).output();
+                            match run_native {
+                                Ok(ro) if ro.status.success() => {
+                                    println!("  ok   native (LLVM/ASM)");
+                                }
+                                Ok(ro) => {
+                                    eprintln!(
+                                        "FAIL {} (native exit {}): {}",
+                                        file_path.display(),
+                                        ro.status,
+                                        String::from_utf8_lossy(&ro.stderr)
+                                    );
+                                    ok = false;
+                                }
+                                Err(e) => {
+                                    eprintln!("FAIL {} (native run): {e}", file_path.display());
+                                    ok = false;
+                                }
+                            }
+                        }
+                        Ok(out) => {
+                            eprintln!(
+                                "FAIL {} (native build): {}",
+                                file_path.display(),
+                                String::from_utf8_lossy(&out.stderr)
+                            );
+                            ok = false;
+                        }
+                        Err(e) => {
+                            eprintln!("FAIL {} (spawn build): {e}", file_path.display());
+                            ok = false;
+                        }
+                    }
+                    let _ = std::fs::remove_file(&tmp_src);
+                }
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+            }
+        }
+
+        if ok {
+            passed_files += 1;
+        } else {
+            failed_files += 1;
+        }
+    }
+
+    let elapsed = start_all.elapsed();
+    println!(
+        "\ntest result: {}. {} file(s) passed; {} failed ({:.2?})",
+        if failed_files == 0 { "ok" } else { "FAILED" },
+        passed_files,
+        failed_files,
+        elapsed
+    );
+    if failed_files > 0 {
+        std::process::exit(1);
+    }
 }
 
 fn print_usage() {
@@ -1795,24 +2131,30 @@ fn print_usage() {
         env!("CARGO_PKG_VERSION")
     );
     eprintln!("USAGE:");
-    eprintln!("  lumen run    <file.lm>               run via the Tier-0 interpreter");
+    eprintln!("  lumen run    [file.lm]               run via the Tier-0 interpreter (uses lumen.toml entry if omitted)");
     eprintln!(
-        "  lumen build  <file.lm> [-o out.exe] [--kind exe|cdylib] [--icon <p>] [--native] [--backend llvm|asm]"
+        "  lumen build  [file.lm] [-o out.exe] [--kind exe|cdylib] [--icon <p>] [--native] [--backend llvm|asm]"
     );
     eprintln!(
         "                                        exe: native executable (default); cdylib: Windows DLL with typed C exports"
     );
+    eprintln!("  lumen test   [path] [--filter <pat>] [--all-backends]");
+    eprintln!("                                        run @test suites across interpreter or all native backends");
     eprintln!("  lumen -c     \"<source>\"               run inline source");
-    eprintln!("  lumen new    <name>                  scaffold a new project directory");
-    eprintln!("  lumen init                           scaffold a project in the cwd");
-    eprintln!("  lumen check  <file.lm>               parse + compile-check, no output");
-    eprintln!("  lumen emit   <file.lm>               print generated x86-64 assembly");
-    eprintln!("  lumen install [pkg|url ...]          install packages into lumen_modules/ (none = from lumen.pkg)");
+    eprintln!("  lumen new    [--lib] <name>          scaffold a new project or library package");
+    eprintln!("  lumen init   [--lib]                 scaffold a project or package in the cwd");
+    eprintln!("  lumen check  [file.lm]               parse + compile-check, no output");
+    eprintln!("  lumen emit   [file.lm]               print generated x86-64 assembly");
+    eprintln!("  lumen add    <pkg>[@ver]|--path <d>  add a dependency to lumen.toml + install");
+    eprintln!("  lumen remove <pkg...>                remove dependency from lumen.toml & lumen_modules/");
+    eprintln!("  lumen install [pkg|url ...]          install dependencies from lumen.toml or lumen.pkg");
+    eprintln!("  lumen search [query]                 search the package registry index.json");
+    eprintln!("  lumen pkg    check [dir]             validate lumen.toml & package files + SHA-256 digests");
     eprintln!("  lumen venv   <dir>                   create an isolated package environment");
     eprintln!("  lumen update                         download + install a newer compiler (LUMEN_UPDATE_URL=owner/repo)");
     eprintln!("  lumen repl                           interactive read-eval-print loop");
     eprintln!(
-        "  lumen doctor                         check the native-build toolchain (gcc, windres)"
+        "  lumen doctor                         check the native-build toolchain (gcc, windres, clang, lld)"
     );
     eprintln!("  lumen tokens <file.lm>               dump tokens (debug)");
     eprintln!("  lumen ast    <file.lm>               dump the AST (debug)");

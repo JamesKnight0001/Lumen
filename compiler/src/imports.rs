@@ -1,11 +1,57 @@
-//! Resolves `import` statements: reads each referenced .lm file, parses it, and
-//! splices its top-level fns/structs into the program. Qualified references like
-//! `mymod.foo(x)` are rewritten to bare `foo(x)`. Note the limitation: all
-//! imported items land in one shared global namespace, so names from different
-//! modules can collide. Built-in modules (math, os, ...) are left alone here.
-use crate::ast::{Expr, FStrPart, ImportDef, Item, Program, Stmt};
+//! Resolves `import` statements with true scoped module namespaces, contextual
+//! `pub` visibility, `lumen.toml` path-dependency & multi-file package resolution,
+//! and backward-compatible support for legacy single-file scripts.
+//!
+//! Each imported `.lm` module gets an internal symbol prefix (`__lm_m<id>__`)
+//! so independent modules/packages can both define `pub fn parse`, `fn helper`,
+//! structs, constants, and statics without colliding in one global namespace.
+//! `export fn` items keep their exact C ABI symbol names unmangled.
+
+use crate::ast::{Expr, FStrPart, ImportDef, Item, Program, Stmt, Type};
+use crate::manifest::{DepSpec, Manifest};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+struct ModuleInfo {
+    prefix: String,
+    defined: HashSet<String>,
+    public_names: HashSet<String>,
+    exported_c: HashSet<String>,
+    has_explicit_pub: bool,
+}
+
+impl ModuleInfo {
+    fn mangled(&self, name: &str) -> String {
+        if self.exported_c.contains(name) {
+            name.to_string()
+        } else {
+            format!("{}{}", self.prefix, name)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct FileBindings {
+    /// `import mod [as alias]` -> canonical key of imported module
+    aliases: HashMap<String, String>,
+    /// `from mod import sym` -> resolved mangled symbol name
+    explicit_bare: HashMap<String, String>,
+    /// Legacy bare imports from modules with no explicit `pub`: `sym` -> mangled symbol
+    legacy_bare: HashMap<String, String>,
+    /// Own module's defined top-level names -> mangled symbol (empty for entry file)
+    self_map: HashMap<String, String>,
+}
+
+struct Resolver<'a> {
+    root: &'a Path,
+    project: Option<(PathBuf, Manifest)>,
+    is_builtin: &'a dyn Fn(&str) -> bool,
+    next_id: usize,
+    visited: HashSet<String>,
+    modules: HashMap<String, ModuleInfo>,
+    emitted: Vec<Item>,
+}
 
 fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileError> {
     std::fs::canonicalize(path).map_err(|e| {
@@ -16,16 +62,37 @@ fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileErro
     })
 }
 
-fn relative_root(base_dir: &Path, root: &Path) -> Result<PathBuf, crate::CompileError> {
-    let root = canonical_dir(root, "import root")?;
-    if base_dir.starts_with(&root) {
-        return Ok(root);
+fn relative_root(
+    base_dir: &Path,
+    root: &Path,
+    project: Option<&(PathBuf, Manifest)>,
+) -> Result<PathBuf, crate::CompileError> {
+    let root_canon = canonical_dir(root, "import root")?;
+    if base_dir.starts_with(&root_canon) {
+        return Ok(root_canon);
     }
 
-    // Installed packages may live outside the project root. Keep their
-    // relative imports inside the package directory rather than rejecting all
-    // valid venv/package workflows.
-    for search in search_roots() {
+    if let Some((proj_dir, manifest)) = project {
+        if let Ok(proj_canon) = std::fs::canonicalize(proj_dir) {
+            if base_dir.starts_with(&proj_canon) {
+                return Ok(proj_canon);
+            }
+        }
+        for spec in manifest.dependencies.values() {
+            if let DepSpec::Path { path } = spec {
+                let dep_dir = proj_dir.join(path);
+                if let Ok(dep_canon) = std::fs::canonicalize(&dep_dir) {
+                    if base_dir.starts_with(&dep_canon) {
+                        return Ok(dep_canon);
+                    }
+                }
+            }
+        }
+    }
+
+    // Installed packages may live in LUMEN_VENV or lumen_modules/. Keep relative
+    // imports bounded inside that installed package directory.
+    for search in search_roots(project.map(|(d, _)| d.as_path())) {
         let Ok(search) = std::fs::canonicalize(search) else {
             continue;
         };
@@ -40,20 +107,78 @@ fn relative_root(base_dir: &Path, root: &Path) -> Result<PathBuf, crate::Compile
     Ok(base_dir.to_path_buf())
 }
 
+// Package search roots, highest precedence first: active venv, project-local
+// lumen_modules/, then cwd lumen_modules/.
+fn search_roots(project_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(v) = std::env::var("LUMEN_VENV") {
+        if !v.is_empty() {
+            roots.push(Path::new(&v).join("lumen_modules"));
+        }
+    }
+    if let Some(dir) = project_dir {
+        roots.push(dir.join("lumen_modules"));
+    }
+    roots.push(PathBuf::from("lumen_modules"));
+    roots
+}
+
+fn resolve_pkg_entry(pkg_dir: &Path, pkg_name: &str) -> Option<PathBuf> {
+    if let Ok(Some(m)) = Manifest::load(pkg_dir) {
+        let p = m.entry_path(pkg_dir);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for rel in [
+        "src/lib.lm".to_string(),
+        "lib.lm".to_string(),
+        format!("{pkg_name}.lm"),
+        "src/main.lm".to_string(),
+    ] {
+        let p = pkg_dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn resolve_pkg_submod(pkg_dir: &Path, rest: &[&str]) -> Option<PathBuf> {
+    let mut from_src = pkg_dir.join("src");
+    for s in rest {
+        from_src.push(s);
+    }
+    from_src.set_extension("lm");
+    if from_src.is_file() {
+        return Some(from_src);
+    }
+
+    let mut direct = pkg_dir.to_path_buf();
+    for s in rest {
+        direct.push(s);
+    }
+    direct.set_extension("lm");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    None
+}
+
 fn mod_path(
     base_dir: &Path,
     root: &Path,
+    project: Option<&(PathBuf, Manifest)>,
     module: &str,
     level: u8,
 ) -> Result<(PathBuf, String), crate::CompileError> {
     let segs: Vec<&str> = module.split('.').filter(|s| !s.is_empty()).collect();
     let access = segs.last().copied().unwrap_or(module).to_string();
 
-    // Relative import (`.mod`, `..mod`): anchor to the importing file's dir and
-    // walk up (level-1) parents. No package-root fallback - relative is explicit.
+    // Relative import (`.mod`, `..mod`): anchor to the importing file's dir.
     if level > 0 {
         let mut dir = canonical_dir(base_dir, "importing directory")?;
-        let boundary = relative_root(&dir, root)?;
+        let boundary = relative_root(&dir, root, project)?;
         for _ in 1..level {
             if !dir.pop() || !dir.starts_with(&boundary) {
                 return Err(crate::CompileError::Import(format!(
@@ -69,11 +194,6 @@ fn mod_path(
         return Ok((dir, access));
     }
 
-    // Absolute import. Try the importing file's own dir first (sibling rule, so
-    // a submodule's `import sib` keeps working), then the project root (entry
-    // dir), so `import folder.a` means the same thing from any file. Without the
-    // root fallback a submodule's `import folder.b` would wrongly double to
-    // folder/folder/b.lm.
     let candidate = |start: &Path| -> PathBuf {
         let mut p = start.to_path_buf();
         for s in &segs {
@@ -82,385 +202,738 @@ fn mod_path(
         p.set_extension("lm");
         p
     };
+
+    // 1. Sibling file in importing directory
     let sib = candidate(base_dir);
-    if sib.exists() {
+    if sib.is_file() {
         return Ok((sib, access));
     }
+
+    // 2. Entry root directory
     let from_root = candidate(root);
-    if from_root.exists() {
+    if from_root.is_file() {
         return Ok((from_root, access));
     }
 
-    // Else search package dirs (installed via `lumen install`): the active venv
-    // (LUMEN_VENV) then a project-local lumen_modules/. Lets installed packages
-    // resolve by bare name without changing the sibling-import behavior above.
-    for r in search_roots() {
-        let p = candidate(&r);
-        if p.exists() {
-            return Ok((p, access));
+    // 3. Owning lumen.toml project files + [dependencies] path deps
+    if let Some((proj_dir, manifest)) = project {
+        // Self-import from tests/ or examples/ inside the same package (`import mypkg`)
+        if !segs.is_empty() && segs[0] == manifest.name {
+            if segs.len() == 1 {
+                let entry = manifest.entry_path(proj_dir);
+                if entry.is_file() {
+                    return Ok((entry, access));
+                }
+            } else if let Some(sub) = resolve_pkg_submod(proj_dir, &segs[1..]) {
+                return Ok((sub, access));
+            }
+        }
+        // `src/<segs>.lm` inside the project
+        let from_src = candidate(&proj_dir.join("src"));
+        if from_src.is_file() {
+            return Ok((from_src, access));
+        }
+        // Path dependencies declared in `lumen.toml`
+        if let Some(pkg) = segs.first() {
+            if let Some(DepSpec::Path { path }) = manifest.dependencies.get(*pkg) {
+                let dep_dir = proj_dir.join(path);
+                if segs.len() == 1 {
+                    if let Some(p) = resolve_pkg_entry(&dep_dir, pkg) {
+                        return Ok((p, access));
+                    }
+                } else if let Some(p) = resolve_pkg_submod(&dep_dir, &segs[1..]) {
+                    return Ok((p, access));
+                }
+            }
         }
     }
 
-    // Nothing matched: return the sibling path so the existing "cannot read
-    // module" error points at the most expected location.
+    // 4. Installed packages in LUMEN_VENV / lumen_modules/
+    for r in search_roots(project.map(|(d, _)| d.as_path())) {
+        if let Some(pkg) = segs.first() {
+            let pkg_dir = r.join(pkg);
+            if pkg_dir.is_dir() {
+                if segs.len() == 1 {
+                    if let Some(p) = resolve_pkg_entry(&pkg_dir, pkg) {
+                        return Ok((p, access));
+                    }
+                } else if let Some(p) = resolve_pkg_submod(&pkg_dir, &segs[1..]) {
+                    return Ok((p, access));
+                }
+            }
+        }
+        let flat = candidate(&r);
+        if flat.is_file() {
+            return Ok((flat, access));
+        }
+    }
+
     Ok((sib, access))
 }
 
-// Package search roots, highest precedence first: active venv, then a
-// project-local lumen_modules/. Mirrors pkg::modules_dir but lists all roots.
-fn search_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(v) = std::env::var("LUMEN_VENV") {
-        if !v.is_empty() {
-            roots.push(Path::new(&v).join("lumen_modules"));
+fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
+    let prefix = format!("__lm_m{id}__");
+    let mut defined = HashSet::new();
+    let mut explicitly_pub = HashSet::new();
+    let mut exported_c = HashSet::new();
+    let mut has_explicit_pub = false;
+
+    for it in prog {
+        match it {
+            Item::Fn(f) => {
+                defined.insert(f.name.clone());
+                if f.exported {
+                    exported_c.insert(f.name.clone());
+                    explicitly_pub.insert(f.name.clone());
+                    has_explicit_pub = true;
+                } else if f.is_pub {
+                    explicitly_pub.insert(f.name.clone());
+                    has_explicit_pub = true;
+                }
+            }
+            Item::Struct(s) => {
+                if !s.fields.is_empty() || !defined.contains(&s.name) {
+                    defined.insert(s.name.clone());
+                }
+                if s.is_pub {
+                    explicitly_pub.insert(s.name.clone());
+                    has_explicit_pub = true;
+                }
+                if s.methods.iter().any(|m| m.is_pub) {
+                    explicitly_pub.insert(s.name.clone());
+                    has_explicit_pub = true;
+                }
+            }
+            Item::Const { name, is_pub, .. } | Item::Static { name, is_pub, .. } => {
+                defined.insert(name.clone());
+                if *is_pub {
+                    explicitly_pub.insert(name.clone());
+                    has_explicit_pub = true;
+                }
+            }
+            Item::ExternBlock(_) | Item::Import(_) | Item::Stmt(_) => {}
         }
     }
-    roots.push(PathBuf::from("lumen_modules"));
-    roots
+
+    let public_names = if has_explicit_pub {
+        explicitly_pub
+    } else {
+        defined.clone()
+    };
+
+    ModuleInfo {
+        prefix,
+        defined,
+        public_names,
+        exported_c,
+        has_explicit_pub,
+    }
 }
 
-pub fn collect(
-    prog: &Program,
+pub fn resolve_program(
+    entry_program: &mut Program,
     base_dir: &Path,
-    root: &Path,
-    visited: &mut HashSet<String>,
-    out: &mut Vec<Item>,
-    aliases: &mut HashMap<String, String>,
     is_builtin: &dyn Fn(&str) -> bool,
 ) -> Result<(), crate::CompileError> {
-    for item in prog {
-        let Item::Import(imp) = item else { continue };
-        let module = &imp.module;
-        // Relative imports (level > 0) are always file imports, never builtins.
-        if imp.level == 0 && is_builtin(module) {
-            continue;
-        }
+    let project = Manifest::find_upwards(base_dir);
+    let mut resolver = Resolver {
+        root: base_dir,
+        project,
+        is_builtin,
+        next_id: 1,
+        visited: HashSet::new(),
+        modules: HashMap::new(),
+        emitted: Vec::new(),
+    };
 
-        // `from . import helper` names sibling modules, not members of a
-        // package initializer. Resolve each name as `.name` (LB-14). This is
-        // deliberately implemented by synthesizing one normal import per name
-        // so path checks, aliases, dedup, and nested imports stay identical.
-        if imp.level > 0 && module.is_empty() {
-            for name in &imp.names {
-                let synthetic = vec![Item::Import(ImportDef {
-                    module: name.clone(),
-                    alias: Some(name.clone()),
-                    names: Vec::new(),
-                    level: imp.level,
-                })];
-                collect(
-                    &synthetic,
-                    base_dir,
-                    root,
-                    visited,
-                    out,
-                    aliases,
-                    is_builtin,
-                )?;
-            }
-            continue;
-        }
+    let entry_bindings = resolver.collect_for_file(entry_program, base_dir, None)?;
+    resolver.rewrite_slice(&entry_bindings, entry_program)?;
 
-        // `from pkg import sub` where there is no `pkg.lm` is package-shaped:
-        // load `pkg/sub.lm` and bind it as `sub` (LB-22). If `pkg.lm` exists it
-        // keeps the older "load the module, names stay flat" behavior; that
-        // rule is documented in docs/imports.md.
-        if !module.is_empty() && !imp.names.is_empty() {
-            let (parent_path, _) = mod_path(base_dir, root, module, imp.level)?;
-            if !parent_path.exists() {
-                for name in &imp.names {
-                    let submodule = format!("{module}.{name}");
-                    let synthetic = vec![Item::Import(ImportDef {
-                        module: submodule,
-                        alias: Some(name.clone()),
-                        names: Vec::new(),
-                        level: imp.level,
-                    })];
-                    collect(
-                        &synthetic,
-                        base_dir,
-                        root,
-                        visited,
-                        out,
-                        aliases,
-                        is_builtin,
-                    )?;
-                }
-                continue;
-            }
-        }
-
-        let (path, access) = mod_path(base_dir, root, module, imp.level)?;
-
-        let access_name = imp.alias.clone().unwrap_or(access);
-        aliases.insert(access_name, module.clone());
-
-        let canonical_path = std::fs::canonicalize(&path).map_err(|e| {
-            crate::CompileError::Import(format!(
-                "cannot read module '{}' ({}): {}",
-                module,
-                path.display(),
-                e
-            ))
-        })?;
-        if imp.level > 0 {
-            let canonical_base = canonical_dir(base_dir, "importing directory")?;
-            let boundary = relative_root(&canonical_base, root)?;
-            if !canonical_path.starts_with(&boundary) {
-                return Err(crate::CompileError::Import(format!(
-                    "relative import '{module}' escapes allowed root '{}'",
-                    boundary.display()
-                )));
-            }
-        }
-
-        let key = canonical_path.to_string_lossy().to_string();
-        // Dedup by resolved path so a diamond of imports loads each module once
-        // and recursive/cyclic imports terminate.
-        if !visited.insert(key) {
-            continue;
-        }
-        let src = std::fs::read_to_string(&canonical_path).map_err(|e| {
-            crate::CompileError::Import(format!(
-                "cannot read module '{}' ({}): {}",
-                module,
-                canonical_path.display(),
-                e
-            ))
-        })?;
-        let sub = crate::parse_program(&src)?;
-
-        let sub_dir = canonical_path.parent().unwrap_or(base_dir).to_path_buf();
-        let mut sub_aliases = HashMap::new();
-        collect(
-            &sub,
-            &sub_dir,
-            root,
-            visited,
-            out,
-            &mut sub_aliases,
-            is_builtin,
-        )?;
-        let start = out.len();
-        for it in &sub {
-            match it {
-                Item::Fn(_)
-                | Item::Struct(_)
-                | Item::Const { .. }
-                | Item::Static { .. }
-                | Item::ExternBlock(_) => out.push(it.clone()),
-                Item::Import(_) | Item::Stmt(_) => {}
-            }
-        }
-        rewrite_program(&sub_aliases, is_builtin, &mut out[start..]);
+    if !resolver.emitted.is_empty() {
+        let mut combined = resolver.emitted;
+        combined.append(entry_program);
+        *entry_program = combined;
     }
     Ok(())
 }
 
-pub fn rewrite_program(
-    aliases: &HashMap<String, String>,
-    is_builtin: &dyn Fn(&str) -> bool,
-    items: &mut [Item],
-) {
-    for it in items.iter_mut() {
-        match it {
-            Item::Fn(f) => rewrite_block(aliases, is_builtin, &mut f.body),
-            Item::Struct(s) => {
-                for m in &mut s.methods {
-                    rewrite_block(aliases, is_builtin, &mut m.body);
+impl<'a> Resolver<'a> {
+    fn collect_for_file(
+        &mut self,
+        prog: &[Item],
+        base_dir: &Path,
+        own_key: Option<&str>,
+    ) -> Result<FileBindings, crate::CompileError> {
+        let mut bindings = FileBindings::default();
+        if let Some(k) = own_key {
+            if let Some(info) = self.modules.get(k) {
+                for sym in &info.defined {
+                    bindings.self_map.insert(sym.clone(), info.mangled(sym));
                 }
             }
-            Item::Const { value, .. } | Item::Static { value, .. } => {
-                rewrite_expr(aliases, is_builtin, value)
-            }
-            Item::Stmt(s) => rewrite_stmt(aliases, is_builtin, s),
-            Item::Import(_) | Item::ExternBlock(_) => {}
         }
-    }
-}
 
-fn rewrite_block(
-    aliases: &HashMap<String, String>,
-    is_builtin: &dyn Fn(&str) -> bool,
-    body: &mut [Stmt],
-) {
-    for s in body.iter_mut() {
-        rewrite_stmt(aliases, is_builtin, s);
-    }
-}
-
-fn rewrite_stmt(
-    aliases: &HashMap<String, String>,
-    is_builtin: &dyn Fn(&str) -> bool,
-    s: &mut Stmt,
-) {
-    match s {
-        Stmt::Let { value, .. } => rewrite_expr(aliases, is_builtin, value),
-        Stmt::Assign { target, value } => {
-            rewrite_expr(aliases, is_builtin, target);
-            rewrite_expr(aliases, is_builtin, value);
-        }
-        Stmt::DerefAssign { ptr, value } => {
-            rewrite_expr(aliases, is_builtin, ptr);
-            rewrite_expr(aliases, is_builtin, value);
-        }
-        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => rewrite_expr(aliases, is_builtin, e),
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
-        Stmt::If {
-            cond,
-            then,
-            elifs,
-            els,
-        } => {
-            rewrite_expr(aliases, is_builtin, cond);
-            rewrite_block(aliases, is_builtin, then);
-            for (c, b) in elifs.iter_mut() {
-                rewrite_expr(aliases, is_builtin, c);
-                rewrite_block(aliases, is_builtin, b);
-            }
-            if let Some(b) = els {
-                rewrite_block(aliases, is_builtin, b);
-            }
-        }
-        Stmt::While { cond, body } => {
-            rewrite_expr(aliases, is_builtin, cond);
-            rewrite_block(aliases, is_builtin, body);
-        }
-        Stmt::For { iter, body, .. } => {
-            rewrite_expr(aliases, is_builtin, iter);
-            rewrite_block(aliases, is_builtin, body);
-        }
-        Stmt::Try {
-            body, catch_body, ..
-        } => {
-            rewrite_block(aliases, is_builtin, body);
-            rewrite_block(aliases, is_builtin, catch_body);
-        }
-        Stmt::Unsafe(body) => rewrite_block(aliases, is_builtin, body),
-        Stmt::Raise(e) => rewrite_expr(aliases, is_builtin, e),
-    }
-}
-
-fn rewrite_expr(
-    aliases: &HashMap<String, String>,
-    is_builtin: &dyn Fn(&str) -> bool,
-    e: &mut Expr,
-) {
-    // `alias.foo(args)` parses as a method call, but if `alias` is an imported
-    // module (not a builtin) it's really a qualified function call. Rewrite it to
-    // a plain Call to `foo`, since imports share one flat namespace.
-    if let Expr::Method { obj, name, args } = e {
-        if let Expr::Ident(m) = obj.as_ref() {
-            let is_modalias = aliases.contains_key(m) && !is_builtin(m);
-            if is_modalias {
-                let mut new_args = std::mem::take(args);
-                for a in new_args.iter_mut() {
-                    rewrite_expr(aliases, is_builtin, a);
+        let mut own_defs = HashSet::new();
+        for it in prog {
+            match it {
+                Item::Fn(f) => {
+                    own_defs.insert(f.name.clone());
                 }
-                *e = Expr::Call {
-                    callee: Box::new(Expr::Ident(name.clone())),
-                    args: new_args,
-                };
-                return;
+                Item::Struct(s) => {
+                    own_defs.insert(s.name.clone());
+                }
+                Item::Const { name, .. } | Item::Static { name, .. } => {
+                    own_defs.insert(name.clone());
+                }
+                _ => {}
             }
+        }
+
+        for item in prog {
+            let Item::Import(imp) = item else { continue };
+            let module = &imp.module;
+            if imp.level == 0 && (self.is_builtin)(module) {
+                continue;
+            }
+
+            // `from . import helper` -> sibling modules `.helper`
+            if imp.level > 0 && module.is_empty() {
+                for name in &imp.names {
+                    let synthetic = vec![Item::Import(ImportDef {
+                        module: name.clone(),
+                        alias: Some(name.clone()),
+                        names: Vec::new(),
+                        level: imp.level,
+                    })];
+                    let sub_b = self.collect_for_file(&synthetic, base_dir, own_key)?;
+                    bindings.aliases.extend(sub_b.aliases);
+                    bindings.legacy_bare.extend(sub_b.legacy_bare);
+                }
+                continue;
+            }
+
+            // `from pkg import sub` when `pkg.lm` does not exist -> package dir submodules `pkg/sub.lm`
+            if !module.is_empty() && !imp.names.is_empty() {
+                let (parent_path, _) =
+                    mod_path(base_dir, self.root, self.project.as_ref(), module, imp.level)?;
+                if !parent_path.is_file() {
+                    for name in &imp.names {
+                        let submodule = format!("{module}.{name}");
+                        let synthetic = vec![Item::Import(ImportDef {
+                            module: submodule,
+                            alias: Some(name.clone()),
+                            names: Vec::new(),
+                            level: imp.level,
+                        })];
+                        let sub_b = self.collect_for_file(&synthetic, base_dir, own_key)?;
+                        bindings.aliases.extend(sub_b.aliases);
+                        bindings.legacy_bare.extend(sub_b.legacy_bare);
+                    }
+                    continue;
+                }
+            }
+
+            let (path, access) =
+                mod_path(base_dir, self.root, self.project.as_ref(), module, imp.level)?;
+            let access_name = imp.alias.clone().unwrap_or(access);
+
+            let canonical_path = std::fs::canonicalize(&path).map_err(|e| {
+                crate::CompileError::Import(format!(
+                    "cannot read module '{}' ({}): {}",
+                    module,
+                    path.display(),
+                    e
+                ))
+            })?;
+            if imp.level > 0 {
+                let canonical_base = canonical_dir(base_dir, "importing directory")?;
+                let boundary = relative_root(&canonical_base, self.root, self.project.as_ref())?;
+                if !canonical_path.starts_with(&boundary) {
+                    return Err(crate::CompileError::Import(format!(
+                        "relative import '{module}' escapes allowed root '{}'",
+                        boundary.display()
+                    )));
+                }
+            }
+
+            let key = canonical_path.to_string_lossy().to_string();
+            if self.visited.insert(key.clone()) {
+                let src = std::fs::read_to_string(&canonical_path).map_err(|e| {
+                    crate::CompileError::Import(format!(
+                        "cannot read module '{}' ({}): {}",
+                        module,
+                        canonical_path.display(),
+                        e
+                    ))
+                })?;
+                let sub = crate::parse_program(&src)?;
+                let id = self.next_id;
+                self.next_id += 1;
+                let info = analyze_module(id, &sub);
+                self.modules.insert(key.clone(), info);
+
+                let sub_dir = canonical_path.parent().unwrap_or(base_dir).to_path_buf();
+                let sub_bindings = self.collect_for_file(&sub, &sub_dir, Some(&key))?;
+
+                let mut sub_items = Vec::new();
+                for it in &sub {
+                    match it {
+                        Item::Fn(_)
+                        | Item::Struct(_)
+                        | Item::Const { .. }
+                        | Item::Static { .. }
+                        | Item::ExternBlock(_) => sub_items.push(it.clone()),
+                        Item::Import(_) | Item::Stmt(_) => {}
+                    }
+                }
+                self.rewrite_slice(&sub_bindings, &mut sub_items)?;
+                self.emitted.extend(sub_items);
+            }
+
+            // Record alias & selective / legacy bindings for THIS importing file
+            if let Some(target) = self.modules.get(&key) {
+                bindings.aliases.insert(access_name.clone(), key.clone());
+                if !imp.names.is_empty() {
+                    for sym in &imp.names {
+                        if target.defined.contains(sym) {
+                            if !target.public_names.contains(sym) {
+                                return Err(crate::CompileError::Import(format!(
+                                    "'{}' is private in module '{}'; mark it with `pub` to import it",
+                                    sym, module
+                                )));
+                            }
+                            bindings
+                                .explicit_bare
+                                .insert(sym.clone(), target.mangled(sym));
+                        }
+                    }
+                } else if imp.alias.is_none() && !target.has_explicit_pub {
+                    // Legacy unlabeled bare import compatibility (modules without explicit `pub`)
+                    for pub_sym in &target.public_names {
+                        if !own_defs.contains(pub_sym)
+                            && !bindings.explicit_bare.contains_key(pub_sym)
+                        {
+                            bindings
+                                .legacy_bare
+                                .insert(pub_sym.clone(), target.mangled(pub_sym));
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(bindings)
+    }
+
+    fn resolve_bare(&self, bindings: &FileBindings, name: &str) -> Option<String> {
+        if let Some(m) = bindings.self_map.get(name) {
+            return Some(m.clone());
+        }
+        if let Some(m) = bindings.explicit_bare.get(name) {
+            return Some(m.clone());
+        }
+        bindings.legacy_bare.get(name).cloned()
+    }
+
+    fn resolve_qualified(
+        &self,
+        bindings: &FileBindings,
+        alias: &str,
+        sym: &str,
+    ) -> Result<Option<String>, crate::CompileError> {
+        if (self.is_builtin)(alias) {
+            return Ok(None);
+        }
+        let Some(target_key) = bindings.aliases.get(alias) else {
+            return Ok(None);
+        };
+        let Some(target) = self.modules.get(target_key) else {
+            return Ok(None);
+        };
+        if target.defined.contains(sym) && !target.public_names.contains(sym) {
+            return Err(crate::CompileError::Import(format!(
+                "'{}' is private in module '{}'; mark it with `pub` to access it",
+                sym, alias
+            )));
+        }
+        if target.defined.contains(sym) {
+            Ok(Some(target.mangled(sym)))
+        } else {
+            // Undefined symbol or legacy sub-reexport: keep legacy bare name
+            Ok(Some(sym.to_string()))
         }
     }
 
-    // Same idea for the field form `alias.foo`: if `alias` is an imported module,
-    // hand back the field name so the call/field site below can drop the qualifier.
-    let module_field = |obj: &Expr| -> Option<String> {
+    fn rewrite_type(&self, bindings: &FileBindings, ty: &mut Type) {
+        match ty {
+            Type::Named(n) => {
+                if let Some(m) = self.resolve_bare(bindings, n) {
+                    *n = m;
+                }
+            }
+            Type::Ptr(inner) | Type::Array(inner, _) | Type::Slice(inner) => {
+                self.rewrite_type(bindings, inner);
+            }
+            Type::FnPtr { params, ret, .. } => {
+                for p in params {
+                    self.rewrite_type(bindings, p);
+                }
+                self.rewrite_type(bindings, ret);
+            }
+            Type::Dynamic | Type::Nil | Type::Unknown => {}
+        }
+    }
+
+    fn rewrite_slice(
+        &self,
+        bindings: &FileBindings,
+        items: &mut [Item],
+    ) -> Result<(), crate::CompileError> {
+        for it in items.iter_mut() {
+            match it {
+                Item::Fn(f) => {
+                    if let Some(m) = bindings.self_map.get(&f.name) {
+                        f.name = m.clone();
+                    }
+                    let mut scopes: Vec<HashSet<String>> = vec![HashSet::new()];
+                    for p in f.params.iter_mut() {
+                        self.rewrite_type(bindings, &mut p.ty);
+                        if let Some(def) = &mut p.default {
+                            self.rewrite_expr(bindings, &mut scopes, def)?;
+                        }
+                        scopes[0].insert(p.name.clone());
+                    }
+                    self.rewrite_type(bindings, &mut f.ret);
+                    self.rewrite_block(bindings, &mut scopes, &mut f.body)?;
+                }
+                Item::Struct(s) => {
+                    if let Some(m) = self.resolve_bare(bindings, &s.name) {
+                        s.name = m;
+                    }
+                    for field in s.fields.iter_mut() {
+                        self.rewrite_type(bindings, &mut field.ty);
+                    }
+                    for m in s.methods.iter_mut() {
+                        let mut scopes: Vec<HashSet<String>> = vec![HashSet::new()];
+                        for p in m.params.iter_mut() {
+                            self.rewrite_type(bindings, &mut p.ty);
+                            if let Some(def) = &mut p.default {
+                                self.rewrite_expr(bindings, &mut scopes, def)?;
+                            }
+                            scopes[0].insert(p.name.clone());
+                        }
+                        self.rewrite_type(bindings, &mut m.ret);
+                        self.rewrite_block(bindings, &mut scopes, &mut m.body)?;
+                    }
+                }
+                Item::Const {
+                    name, ty, value, ..
+                }
+                | Item::Static {
+                    name, ty, value, ..
+                } => {
+                    if let Some(m) = bindings.self_map.get(name) {
+                        *name = m.clone();
+                    }
+                    self.rewrite_type(bindings, ty);
+                    let mut scopes = Vec::new();
+                    self.rewrite_expr(bindings, &mut scopes, value)?;
+                }
+                Item::Stmt(s) => {
+                    let mut scopes = Vec::new();
+                    self.rewrite_stmt(bindings, &mut scopes, s)?;
+                }
+                Item::Import(_) | Item::ExternBlock(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn is_shadowed(scopes: &[HashSet<String>], name: &str) -> bool {
+        scopes.iter().any(|s| s.contains(name))
+    }
+
+    fn rewrite_block(
+        &self,
+        bindings: &FileBindings,
+        scopes: &mut Vec<HashSet<String>>,
+        body: &mut [Stmt],
+    ) -> Result<(), crate::CompileError> {
+        scopes.push(HashSet::new());
+        for s in body.iter_mut() {
+            self.rewrite_stmt(bindings, scopes, s)?;
+        }
+        scopes.pop();
+        Ok(())
+    }
+
+    fn rewrite_stmt(
+        &self,
+        bindings: &FileBindings,
+        scopes: &mut Vec<HashSet<String>>,
+        s: &mut Stmt,
+    ) -> Result<(), crate::CompileError> {
+        match s {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                self.rewrite_type(bindings, ty);
+                self.rewrite_expr(bindings, scopes, value)?;
+                if let Some(top) = scopes.last_mut() {
+                    top.insert(name.clone());
+                }
+            }
+            Stmt::Assign { target, value } => {
+                self.rewrite_expr(bindings, scopes, target)?;
+                self.rewrite_expr(bindings, scopes, value)?;
+            }
+            Stmt::DerefAssign { ptr, value } => {
+                self.rewrite_expr(bindings, scopes, ptr)?;
+                self.rewrite_expr(bindings, scopes, value)?;
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+                self.rewrite_expr(bindings, scopes, e)?;
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::If {
+                cond,
+                then,
+                elifs,
+                els,
+            } => {
+                self.rewrite_expr(bindings, scopes, cond)?;
+                self.rewrite_block(bindings, scopes, then)?;
+                for (c, b) in elifs.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, c)?;
+                    self.rewrite_block(bindings, scopes, b)?;
+                }
+                if let Some(b) = els {
+                    self.rewrite_block(bindings, scopes, b)?;
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.rewrite_expr(bindings, scopes, cond)?;
+                self.rewrite_block(bindings, scopes, body)?;
+            }
+            Stmt::For { var, iter, body } => {
+                self.rewrite_expr(bindings, scopes, iter)?;
+                let mut loop_scope = HashSet::new();
+                loop_scope.insert(var.clone());
+                scopes.push(loop_scope);
+                for st in body.iter_mut() {
+                    self.rewrite_stmt(bindings, scopes, st)?;
+                }
+                scopes.pop();
+            }
+            Stmt::Try {
+                body,
+                catch_var,
+                catch_body,
+            } => {
+                self.rewrite_block(bindings, scopes, body)?;
+                let mut catch_scope = HashSet::new();
+                catch_scope.insert(catch_var.clone());
+                scopes.push(catch_scope);
+                for st in catch_body.iter_mut() {
+                    self.rewrite_stmt(bindings, scopes, st)?;
+                }
+                scopes.pop();
+            }
+            Stmt::Unsafe(body) => self.rewrite_block(bindings, scopes, body)?,
+        }
+        Ok(())
+    }
+
+    fn module_field_lookup(
+        &self,
+        bindings: &FileBindings,
+        scopes: &[HashSet<String>],
+        obj: &Expr,
+    ) -> Result<Option<String>, crate::CompileError> {
         if let Expr::Field { obj: inner, name } = obj {
             if let Expr::Ident(m) = inner.as_ref() {
-                if aliases.contains_key(m) && !is_builtin(m) {
-                    return Some(name.clone());
+                if !Self::is_shadowed(scopes, m) {
+                    return self.resolve_qualified(bindings, m, name);
                 }
             }
         }
-        None
-    };
-    match e {
-        Expr::NamedCall { callee, args } => {
-            if let Some(fname) = module_field(callee) {
-                **callee = Expr::Ident(fname);
-            }
-            rewrite_expr(aliases, is_builtin, callee);
-            for (_, a) in args.iter_mut() {
-                rewrite_expr(aliases, is_builtin, a);
-            }
-            return;
-        }
-        Expr::Call { callee, args } => {
-            if let Some(fname) = module_field(callee) {
-                **callee = Expr::Ident(fname);
-            }
-            rewrite_expr(aliases, is_builtin, callee);
-            for a in args.iter_mut() {
-                rewrite_expr(aliases, is_builtin, a);
-            }
-            return;
-        }
-        Expr::Field { .. } => {
-            if let Some(fname) = module_field(e) {
-                *e = Expr::Ident(fname);
-                return;
-            }
-        }
-        _ => {}
+        Ok(None)
     }
 
-    match e {
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => rewrite_expr(aliases, is_builtin, expr),
-        Expr::Binary { lhs, rhs, .. } => {
-            rewrite_expr(aliases, is_builtin, lhs);
-            rewrite_expr(aliases, is_builtin, rhs);
-        }
-        Expr::Call { callee, args } => {
-            rewrite_expr(aliases, is_builtin, callee);
-            for a in args.iter_mut() {
-                rewrite_expr(aliases, is_builtin, a);
-            }
-        }
-        Expr::NamedCall { callee, args } => {
-            rewrite_expr(aliases, is_builtin, callee);
-            for (_, a) in args.iter_mut() {
-                rewrite_expr(aliases, is_builtin, a);
-            }
-        }
-        Expr::Method { obj, args, .. } => {
-            rewrite_expr(aliases, is_builtin, obj);
-            for a in args.iter_mut() {
-                rewrite_expr(aliases, is_builtin, a);
-            }
-        }
-        Expr::Field { obj, .. } => rewrite_expr(aliases, is_builtin, obj),
-        Expr::Index { obj, index } => {
-            rewrite_expr(aliases, is_builtin, obj);
-            rewrite_expr(aliases, is_builtin, index);
-        }
-        Expr::Range { lo, hi } => {
-            rewrite_expr(aliases, is_builtin, lo);
-            rewrite_expr(aliases, is_builtin, hi);
-        }
-        Expr::List(xs) => {
-            for x in xs.iter_mut() {
-                rewrite_expr(aliases, is_builtin, x);
-            }
-        }
-        Expr::Map(pairs) => {
-            for (k, v) in pairs.iter_mut() {
-                rewrite_expr(aliases, is_builtin, k);
-                rewrite_expr(aliases, is_builtin, v);
-            }
-        }
-        Expr::Lambda { body, .. } => rewrite_block(aliases, is_builtin, body),
-        Expr::FStr(parts) => {
-            for p in parts.iter_mut() {
-                if let FStrPart::Expr(x) = p {
-                    rewrite_expr(aliases, is_builtin, x);
+    fn rewrite_expr(
+        &self,
+        bindings: &FileBindings,
+        scopes: &mut Vec<HashSet<String>>,
+        e: &mut Expr,
+    ) -> Result<(), crate::CompileError> {
+        // `alias.sym(args)` -> qualified call into imported module
+        if let Expr::Method { obj, name, args } = e {
+            if let Expr::Ident(m) = obj.as_ref() {
+                if !Self::is_shadowed(scopes, m) {
+                    if let Some(target_sym) = self.resolve_qualified(bindings, m, name)? {
+                        let mut new_args = std::mem::take(args);
+                        for a in new_args.iter_mut() {
+                            self.rewrite_expr(bindings, scopes, a)?;
+                        }
+                        *e = Expr::Call {
+                            callee: Box::new(Expr::Ident(target_sym)),
+                            args: new_args,
+                        };
+                        return Ok(());
+                    }
                 }
             }
         }
-        _ => {}
+
+        match e {
+            Expr::NamedCall { callee, args } => {
+                if let Some(fname) = self.module_field_lookup(bindings, scopes, callee)? {
+                    **callee = Expr::Ident(fname);
+                } else {
+                    self.rewrite_expr(bindings, scopes, callee)?;
+                }
+                for (_, a) in args.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, a)?;
+                }
+                return Ok(());
+            }
+            Expr::Call { callee, args } => {
+                if let Some(fname) = self.module_field_lookup(bindings, scopes, callee)? {
+                    **callee = Expr::Ident(fname);
+                } else {
+                    self.rewrite_expr(bindings, scopes, callee)?;
+                }
+                for a in args.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, a)?;
+                }
+                return Ok(());
+            }
+            Expr::Field { .. } => {
+                if let Some(fname) = self.module_field_lookup(bindings, scopes, e)? {
+                    *e = Expr::Ident(fname);
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+
+        match e {
+            Expr::Ident(name) => {
+                if !Self::is_shadowed(scopes, name) {
+                    if let Some(m) = self.resolve_bare(bindings, name) {
+                        *name = m;
+                    }
+                }
+            }
+            Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
+                self.rewrite_expr(bindings, scopes, expr)?;
+            }
+            Expr::Cast { expr, ty } => {
+                self.rewrite_expr(bindings, scopes, expr)?;
+                self.rewrite_type(bindings, ty);
+            }
+            Expr::SizeOf(ty) | Expr::AlignOf(ty) => self.rewrite_type(bindings, ty),
+            Expr::OffsetOf { ty, .. } => {
+                if let Some(m) = self.resolve_bare(bindings, ty) {
+                    *ty = m;
+                }
+            }
+            Expr::InlineAsm { inputs, .. } => {
+                for a in inputs.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, a)?;
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.rewrite_expr(bindings, scopes, lhs)?;
+                self.rewrite_expr(bindings, scopes, rhs)?;
+            }
+            Expr::Method { obj, args, .. } => {
+                self.rewrite_expr(bindings, scopes, obj)?;
+                for a in args.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, a)?;
+                }
+            }
+            Expr::Field { obj, .. } => self.rewrite_expr(bindings, scopes, obj)?,
+            Expr::Index { obj, index } => {
+                self.rewrite_expr(bindings, scopes, obj)?;
+                self.rewrite_expr(bindings, scopes, index)?;
+            }
+            Expr::Range { lo, hi } => {
+                self.rewrite_expr(bindings, scopes, lo)?;
+                self.rewrite_expr(bindings, scopes, hi)?;
+            }
+            Expr::IfElse { cond, then, els } => {
+                self.rewrite_expr(bindings, scopes, cond)?;
+                self.rewrite_expr(bindings, scopes, then)?;
+                self.rewrite_expr(bindings, scopes, els)?;
+            }
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                cond,
+            } => {
+                self.rewrite_expr(bindings, scopes, iter)?;
+                let mut lscope = HashSet::new();
+                lscope.insert(var.clone());
+                scopes.push(lscope);
+                self.rewrite_expr(bindings, scopes, elem)?;
+                if let Some(c) = cond {
+                    self.rewrite_expr(bindings, scopes, c)?;
+                }
+                scopes.pop();
+            }
+            Expr::Slice { obj, lo, hi } => {
+                self.rewrite_expr(bindings, scopes, obj)?;
+                if let Some(l) = lo {
+                    self.rewrite_expr(bindings, scopes, l)?;
+                }
+                if let Some(h) = hi {
+                    self.rewrite_expr(bindings, scopes, h)?;
+                }
+            }
+            Expr::List(xs) => {
+                for x in xs.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, x)?;
+                }
+            }
+            Expr::Map(pairs) => {
+                for (k, v) in pairs.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, k)?;
+                    self.rewrite_expr(bindings, scopes, v)?;
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let pscope: HashSet<String> = params.iter().cloned().collect();
+                scopes.push(pscope);
+                self.rewrite_block(bindings, scopes, body)?;
+                scopes.pop();
+            }
+            Expr::Closure { captures, .. } => {
+                for c in captures.iter_mut() {
+                    self.rewrite_expr(bindings, scopes, c)?;
+                }
+            }
+            Expr::FStr(parts) => {
+                for p in parts.iter_mut() {
+                    if let FStrPart::Expr(x) = p {
+                        self.rewrite_expr(bindings, scopes, x)?;
+                    }
+                }
+            }
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::ByteStr(_)
+            | Expr::Utf16Str(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Zeroed
+            | Expr::SelfExpr
+            | Expr::Call { .. }
+            | Expr::NamedCall { .. } => {}
+        }
+        Ok(())
     }
 }
 
@@ -548,5 +1021,81 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         assert!(result.is_ok(), "valid relative import failed: {result:?}");
+    }
+
+    #[test]
+    fn scoped_modules_prevent_collisions_and_enforce_pub() {
+        let root = temp_root("scoped");
+        std::fs::write(
+            root.join("csv.lm"),
+            "fn helper(s):\n    return s + \":csv\"\npub fn parse(s):\n    return helper(s)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("url.lm"),
+            "fn helper(s):\n    return s + \":url\"\npub fn parse(s):\n    return helper(s)\n",
+        )
+        .unwrap();
+
+        let prog = crate::compile(
+            "import csv\nimport url\nfn main():\n    print(csv.parse(\"a\") + \"|\" + url.parse(\"b\"))\n",
+            &root,
+            false,
+        )
+        .unwrap();
+
+        let mut interp = crate::interp::Interp::new();
+        interp.run(&prog).unwrap();
+
+        // Accessing private `helper` must error cleanly
+        let priv_err = crate::compile(
+            "import csv\nfn main():\n    print(csv.helper(\"x\"))\n",
+            &root,
+            false,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            matches!(priv_err, Err(crate::CompileError::Import(ref m)) if m.contains("private")),
+            "expected privacy error, got {priv_err:?}"
+        );
+    }
+
+    #[test]
+    fn resolves_lumen_toml_path_dependencies_and_submodules() {
+        let root = temp_root("toml_deps");
+        let dep = root.join("deps").join("mylib");
+        std::fs::create_dir_all(dep.join("src")).unwrap();
+        std::fs::write(
+            dep.join("lumen.toml"),
+            "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\nentry = \"src/lib.lm\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("src").join("util.lm"),
+            "pub fn tag():\n    return 42\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("src").join("lib.lm"),
+            "from . import util\npub fn answer():\n    return util.tag()\n",
+        )
+        .unwrap();
+
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join("lumen.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.lm\"\n\n[dependencies]\nmylib = { path = \"../deps/mylib\" }\n",
+        )
+        .unwrap();
+
+        let prog = crate::compile(
+            "import mylib\nfn main():\n    return mylib.answer()\n",
+            &app.join("src"),
+            false,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(prog.iter().any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
     }
 }

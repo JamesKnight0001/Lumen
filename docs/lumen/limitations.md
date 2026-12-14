@@ -6,9 +6,9 @@ A hosted Lumen integer carries a signed 48-bit payload. Integer arithmetic wraps
 
 A raw pointer refers to memory owned by the caller, the OS, or an explicit allocator. Its declared type controls layout and access width. Mark raw operations with `unsafe:` to make these assumptions visible. A hosted C export that accepts or returns raw pointers requires `unsafe fn`. The caller supplies a valid allocation and keeps it alive while the pointer is used. [Systems and memory](../syntax/systems-and-memory.md)
 
-## Imports share one global namespace
+## Module visibility and namespaces
 
-The compiler combines definitions from imported modules. Calls written with a module qualifier are rewritten during resolution. A duplicate free-function name produces a warning and the last definition wins. Use distinct public function names across modules in the same program. [Imports](../syntax/imports.md)
+Modules using contextual `pub` (`pub fn`, `pub struct`, `pub const`, `pub static`) are scoped to their module prefix so independent packages cannot collide, and private symbols cannot be called from outside. Legacy modules with no `pub` declarations keep all top-level items visible for backward compatibility. See [Imports and modules](../syntax/imports.md).
 
 ## Variables and map keys across engines
 

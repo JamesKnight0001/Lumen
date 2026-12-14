@@ -247,6 +247,7 @@ impl LlvmGen {
                 ty,
                 value,
                 attrs,
+                ..
             } = item
             {
                 let sym = Self::static_sym(name, attrs);

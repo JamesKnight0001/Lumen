@@ -153,8 +153,16 @@ impl Parser {
         let mut items = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek(), Tok::Eof) {
-            // `enum` declares discriminants only; it emits no AST item. Collect
+            // `enum` (or `pub enum`) declares discriminants only; it emits no AST item. Collect
             // it, then a post-parse pass rewrites NAME.Variant to a string.
+            let is_pub_enum = matches!(&self.peek(), Tok::Ident(s) if s == "pub")
+                && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Enum));
+            if is_pub_enum {
+                self.advance();
+                self.parse_enum()?;
+                self.skip_newlines();
+                continue;
+            }
             if matches!(self.peek(), Tok::Enum) {
                 self.parse_enum()?;
                 self.skip_newlines();
@@ -228,8 +236,41 @@ impl Parser {
         Ok(attrs)
     }
 
+    fn eat_pub(&mut self) -> bool {
+        let is_pub_tok = matches!(&self.peek(), Tok::Ident(s) if s == "pub");
+        if !is_pub_tok {
+            return false;
+        }
+        let next_is_decl = matches!(
+            self.toks.get(self.pos + 1).map(|t| &t.tok),
+            Some(
+                Tok::Fn
+                    | Tok::Export
+                    | Tok::Unsafe
+                    | Tok::Extern
+                    | Tok::Repr
+                    | Tok::Struct
+                    | Tok::Union
+                    | Tok::Const
+                    | Tok::Static
+                    | Tok::At
+                    | Tok::Enum
+            )
+        );
+        if next_is_decl {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
     fn parse_item(&mut self) -> PResult<Item> {
-        let attrs = self.parse_attrs()?;
+        let mut attrs = self.parse_attrs()?;
+        let is_pub = self.eat_pub();
+        if is_pub && attrs.is_empty() {
+            attrs = self.parse_attrs()?;
+        }
         if !attrs.is_empty()
             && !matches!(
                 self.peek(),
@@ -264,7 +305,12 @@ impl Parser {
                 self.expect(&Tok::Assign)?;
                 let value = self.parse_expr()?;
                 self.end_stmt()?;
-                Ok(Item::Const { name, ty, value })
+                Ok(Item::Const {
+                    name,
+                    ty,
+                    value,
+                    is_pub,
+                })
             }
             Tok::Static => {
                 self.advance();
@@ -283,6 +329,7 @@ impl Parser {
                     ty,
                     value,
                     attrs,
+                    is_pub,
                 })
             }
             Tok::Unsafe
@@ -331,7 +378,7 @@ impl Parser {
                 }
                 self.expect(&Tok::Fn)?;
                 Ok(Item::Fn(self.parse_fn(
-                    exported, false, is_unsafe, fallible, attrs, abi,
+                    exported, is_pub, false, is_unsafe, fallible, attrs, abi,
                 )?))
             }
             Tok::Extern => {
@@ -343,9 +390,15 @@ impl Parser {
                         unreachable!()
                     };
                     self.expect(&Tok::Fn)?;
-                    Ok(Item::Fn(
-                        self.parse_fn(false, false, false, false, attrs, Some(abi))?,
-                    ))
+                    Ok(Item::Fn(self.parse_fn(
+                        false,
+                        is_pub,
+                        false,
+                        false,
+                        false,
+                        attrs,
+                        Some(abi),
+                    )?))
                 } else {
                     Ok(Item::ExternBlock(self.parse_extern()?))
                 }
@@ -353,7 +406,7 @@ impl Parser {
             Tok::Fn if self.toks.get(self.pos + 1).map(|t| &t.tok) != Some(&Tok::LParen) => {
                 self.advance();
                 Ok(Item::Fn(self.parse_fn(
-                    false, false, false, false, attrs, None,
+                    false, is_pub, false, false, false, attrs, None,
                 )?))
             }
             Tok::Repr => {
@@ -397,14 +450,14 @@ impl Parser {
                 self.expect(&Tok::RParen)?;
                 let is_union = self.check(&Tok::Union);
                 Ok(Item::Struct(
-                    self.parse_struct(true, packed, align, is_union, attrs)?,
+                    self.parse_struct(is_pub, true, packed, align, is_union, attrs)?,
                 ))
             }
             Tok::Struct => Ok(Item::Struct(
-                self.parse_struct(false, false, None, false, attrs)?,
+                self.parse_struct(is_pub, false, false, None, false, attrs)?,
             )),
             Tok::Union => Ok(Item::Struct(
-                self.parse_struct(true, false, None, true, attrs)?,
+                self.parse_struct(is_pub, true, false, None, true, attrs)?,
             )),
             Tok::Import | Tok::From => Ok(Item::Import(self.parse_import()?)),
             Tok::Impl => self.parse_impl(),
@@ -542,9 +595,11 @@ impl Parser {
         Ok((params, is_method))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn parse_fn(
         &mut self,
         exported: bool,
+        is_pub: bool,
         in_impl: bool,
         is_unsafe: bool,
         fallible: bool,
@@ -591,6 +646,7 @@ impl Parser {
             ret,
             body,
             exported,
+            is_pub,
             is_method,
             is_unsafe,
             fallible,
@@ -601,6 +657,7 @@ impl Parser {
 
     fn parse_struct(
         &mut self,
+        is_pub: bool,
         repr_c: bool,
         packed: bool,
         align: Option<usize>,
@@ -649,6 +706,7 @@ impl Parser {
             name,
             fields,
             methods: Vec::new(),
+            is_pub,
             repr_c,
             packed,
             align,
@@ -709,9 +767,10 @@ impl Parser {
                 break;
             }
             let mattrs = self.parse_attrs()?;
+            let mpub = self.eat_pub();
             let is_unsafe = self.eat(&Tok::Unsafe);
             self.expect(&Tok::Fn)?;
-            methods.push(self.parse_fn(false, true, is_unsafe, false, mattrs, None)?);
+            methods.push(self.parse_fn(false, mpub, true, is_unsafe, false, mattrs, None)?);
             self.skip_newlines();
         }
         self.cur_parent = prev;
@@ -721,6 +780,7 @@ impl Parser {
             name: target,
             fields: Vec::new(),
             methods,
+            is_pub: false,
             repr_c: false,
             packed: false,
             align: None,
@@ -2726,5 +2786,43 @@ fn f(p: *u32) -> int:
             }),
             _ => None,
         }), Some(Expr::Binary { .. })));
+    }
+
+    #[test]
+    fn parses_pub_visibility_and_keeps_ident_compat() {
+        use crate::ast::Item;
+        let src = r#"
+pub const MAX: int = 10
+pub static mut COUNTER: int = 0
+
+@nogc
+pub fn fast_add(a: i64, b: i64) -> i64:
+    return a + b
+
+pub @inline fn helper(x):
+    return x + 1
+
+pub struct Boxed:
+    val: int
+
+impl Boxed:
+    pub fn get(self):
+        return self.val
+
+pub enum Kind:
+    A
+    B
+
+fn main():
+    let pub = 42
+    print(pub)
+"#;
+        let prog = crate::parse_program(src).unwrap();
+        assert!(prog.iter().any(|it| matches!(it, Item::Const { name, is_pub: true, .. } if name == "MAX")));
+        assert!(prog.iter().any(|it| matches!(it, Item::Static { name, is_pub: true, .. } if name == "COUNTER")));
+        assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "fast_add" && f.is_pub && f.has_attr("nogc"))));
+        assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "helper" && f.is_pub && f.has_attr("inline"))));
+        assert!(prog.iter().any(|it| matches!(it, Item::Struct(s) if s.name == "Boxed" && s.is_pub)));
+        assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "main" && !f.is_pub)));
     }
 }

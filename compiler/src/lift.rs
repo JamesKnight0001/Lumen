@@ -329,6 +329,7 @@ impl Lifter {
                     ret: Type::Unknown,
                     body: lifted_body,
                     exported: false,
+                    is_pub: false,
                     is_method: false,
                     is_unsafe: false,
                     fallible: false,

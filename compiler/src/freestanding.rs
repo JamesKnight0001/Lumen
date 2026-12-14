@@ -271,6 +271,7 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
                 value,
                 mutable,
                 attrs,
+                ..
             } => {
                 res.statics
                     .push((name.as_str(), ty, value, *mutable, attrs.clone()));

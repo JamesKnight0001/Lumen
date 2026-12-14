@@ -115,7 +115,7 @@ fn collect_and_eval(
     let mut raw: HashMap<String, (Type, Expr)> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for item in program {
-        if let Item::Const { name, ty, value } = item {
+        if let Item::Const { name, ty, value, .. } = item {
             if raw.contains_key(name) {
                 return Err(format!("duplicate const `{name}`"));
             }
