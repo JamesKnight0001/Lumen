@@ -26,6 +26,13 @@ pub enum DepSpec {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeConfig {
+    pub link_libs: Vec<String>,
+    pub lib_dirs: Vec<String>,
+    pub c_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Manifest {
     pub name: String,
     pub version: String,
@@ -37,6 +44,7 @@ pub struct Manifest {
     pub files: Vec<String>,
     pub registry_url: Option<String>,
     pub dependencies: BTreeMap<String, DepSpec>,
+    pub native: NativeConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +262,24 @@ impl Manifest {
                 }
             }
         }
+        if !self.native.link_libs.is_empty()
+            || !self.native.lib_dirs.is_empty()
+            || !self.native.c_sources.is_empty()
+        {
+            out.push_str("\n[native]\n");
+            if !self.native.link_libs.is_empty() {
+                let s: Vec<String> = self.native.link_libs.iter().map(|v| toml_quote(v)).collect();
+                out.push_str(&format!("link_libs = [{}]\n", s.join(", ")));
+            }
+            if !self.native.lib_dirs.is_empty() {
+                let s: Vec<String> = self.native.lib_dirs.iter().map(|v| toml_quote(v)).collect();
+                out.push_str(&format!("lib_dirs = [{}]\n", s.join(", ")));
+            }
+            if !self.native.c_sources.is_empty() {
+                let s: Vec<String> = self.native.c_sources.iter().map(|v| toml_quote(v)).collect();
+                out.push_str(&format!("c_sources = [{}]\n", s.join(", ")));
+            }
+        }
         out
     }
 
@@ -304,6 +330,12 @@ impl Manifest {
                         .map_err(|e| format!("dependency '{key}': {e}"))?;
                     m.dependencies.insert(key.to_string(), spec);
                 }
+                "native" => match key {
+                    "link_libs" => m.native.link_libs = parse_toml_string_array(val)?,
+                    "lib_dirs" => m.native.lib_dirs = parse_toml_string_array(val)?,
+                    "c_sources" => m.native.c_sources = parse_toml_string_array(val)?,
+                    _ => {}
+                },
                 _ => {}
             }
         }

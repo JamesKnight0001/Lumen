@@ -1359,3 +1359,277 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> String {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let interp = std::process::Command::new(lumen)
+        .args(["run", &lm_file.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        interp.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&interp.stderr)
+    );
+    let expected = String::from_utf8(interp.stdout).unwrap().replace("\r\n", "\n");
+
+    let vm = std::process::Command::new(lumen)
+        .args(["run", "--vm", &lm_file.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        vm.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&vm.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(vm.stdout).unwrap().replace("\r\n", "\n"),
+        expected,
+        "vm mismatch"
+    );
+
+    let llvm_exe = dir.join(format!("{stem}_llvm.exe"));
+    let build_llvm = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &lm_file.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "-o",
+            &llvm_exe.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_llvm.status.success(),
+        "llvm build failed: {}",
+        String::from_utf8_lossy(&build_llvm.stderr)
+    );
+    let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
+    assert!(run_llvm.status.success(), "llvm exe failed");
+    assert_eq!(
+        String::from_utf8(run_llvm.stdout)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        expected,
+        "llvm mismatch"
+    );
+
+    if check_asm {
+        let asm_exe = dir.join(format!("{stem}_asm.exe"));
+        let build_asm = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &lm_file.to_string_lossy(),
+                "--backend",
+                "asm",
+                "-o",
+                &asm_exe.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build_asm.status.success(),
+            "asm build failed: {}",
+            String::from_utf8_lossy(&build_asm.stderr)
+        );
+        let run_asm = std::process::Command::new(&asm_exe).output().unwrap();
+        assert!(run_asm.status.success(), "asm exe failed");
+        assert_eq!(
+            String::from_utf8(run_asm.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            expected,
+            "asm mismatch"
+        );
+    }
+
+    expected
+}
+
+#[test]
+fn wave_e_dlopen_call_raw_and_6arg_closure() {
+    let dir = std::env::temp_dir().join(format!("lumen_we_ffi_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("ffi_6arg.lm");
+    let src = concat!(
+        "import cffi\n",
+        "import mem\n",
+        "fn make_adder(base):\n",
+        "    return fn(a, b, c, d, e, f) = base + a + b + c + d + e + f\n",
+        "fn main():\n",
+        "    let add10 = make_adder(10)\n",
+        "    let s6 = add10(1, 2, 3, 4, 5, 6)\n",
+        "    let k32 = cffi.dlopen(\"kernel32.dll\")\n",
+        "    let getpid = cffi.dlsym(k32, \"GetCurrentProcessId\")\n",
+        "    let pid = cffi.call_raw(getpid, mem.null(), 0, 0)\n",
+        "    let ok_close = cffi.dlclose(k32)\n",
+        "    print(f\"{s6}|{pid > 0}|{ok_close}\")\n",
+    );
+    std::fs::write(&lm, src).unwrap();
+    let out = run_all_backends(&dir, &lm, "ffi_6arg", true);
+    assert_eq!(out.trim(), "31|true|true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_e_export_abi_v3_f32_bool_and_extern_lm() {
+    let dir = std::env::temp_dir().join(format!("lumen_we_dll_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("vecmath.lm");
+    let dll = dir.join("vecmath.dll");
+    let src = concat!(
+        "export fn mix(a: f32, flag: bool) -> f32:\n",
+        "    if flag:\n",
+        "        return a * 2.0\n",
+        "    return a\n",
+        "export fn flip(b: bool) -> bool:\n",
+        "    return not b\n",
+    );
+    std::fs::write(&lm, src).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let status = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &lm.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "--kind",
+            "cdylib",
+            "-o",
+            &dll.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "cdylib build failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert!(dll.is_file());
+    let header = std::fs::read_to_string(dir.join("vecmath.h")).unwrap();
+    assert!(header.contains("#define LUMEN_ABI_VERSION 3"));
+    assert!(header.contains("#include <stdbool.h>"));
+    assert!(header.contains("int32_t lumen_thread_attach(void);"));
+    assert!(header.contains("float mix(float a, bool flag);"));
+    assert!(header.contains("bool flip(bool b);"));
+
+    let extern_lm = std::fs::read_to_string(dir.join("vecmath.extern.lm")).unwrap();
+    assert!(extern_lm.contains("fn mix(a: f32, flag: bool) -> f32"));
+    parse_program(&extern_lm).expect(".extern.lm must be valid Lumen syntax");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_e_systems_arena_mmap_bits_pub_import_and_lua_vm_mini() {
+    let dir = std::env::temp_dir().join(format!("lumen_we_sys_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mmap_file = dir.join("mapped.bin").to_string_lossy().replace('\\', "/");
+
+    std::fs::write(dir.join("leaf.lm"), "pub fn leaf_val() -> i64:\n    return 77\n").unwrap();
+    std::fs::write(dir.join("reexp.lm"), "pub from .leaf import leaf_val\n").unwrap();
+    let main_lm = dir.join("sys_main.lm");
+    let src = [
+        "import arena",
+        "import mem",
+        "import bits",
+        "from .reexp import leaf_val",
+        "fn main():",
+        "    let ar = arena.new(256)",
+        "    let p = arena.alloc(ar, 24)",
+        "    mem.write_i64(p, 123456)",
+        "    let u = arena.used(ar)",
+        "    let v = mem.read_i64(p)",
+        "    arena.free(ar)",
+        &format!("    let mp = mem.mmap_rw(\"{mmap_file}\", 64)"),
+        "    mem.write_i64(mp, 98765)",
+        "    let msz = mem.mmap_size(mp)",
+        "    mem.munmap(mp)",
+        &format!("    let rp = mem.mmap_ro(\"{mmap_file}\")"),
+        "    let rv = mem.read_i64(rp)",
+        "    mem.munmap(rp)",
+        "    let f16 = bits.f16_to_f32(bits.f32_to_f16(1.25))",
+        "    let bf16 = bits.bf16_to_f32(bits.f32_to_bf16(3.5))",
+        "    print(f\"{v}|{u}|{msz}|{rv}|{f16}|{bf16}|{leaf_val()}\")",
+        "",
+    ]
+    .join("\n");
+    std::fs::write(&main_lm, src).unwrap();
+    let out = run_all_backends(&dir, &main_lm, "sys_main", true);
+    assert_eq!(out.trim(), "123456|24|64|98765|1.25|3.5|77");
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let lua_vm = root.join("examples/lua_vm_mini.lm");
+    let vm_out = run_all_backends(&dir, &lua_vm, "lua_vm_mini", false);
+    assert_eq!(vm_out.trim(), "vm=5050 used=320 f=3.5 f16=1.5 bf16=2.5");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_e_nogc_union_and_dispatch_table_llvm() {
+    let dir = std::env::temp_dir().join(format!("lumen_we_ng_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("nogc_dispatch.lm");
+    let exe = dir.join("nogc_dispatch.exe");
+    let src = concat!(
+        "import bits\n",
+        "repr(C) union Word:\n",
+        "    i: i64\n",
+        "    f: f64\n",
+        "@nogc\n",
+        "fn op0(x: i64) -> i64:\n",
+        "    return x + 10\n",
+        "@nogc\n",
+        "fn op1(x: i64) -> i64:\n",
+        "    return x * 3\n",
+        "@nogc\n",
+        "fn op2(x: i64) -> i64:\n",
+        "    return x - 2\n",
+        "@nogc\n",
+        "fn run_vm(op: i64, x: i64) -> i64:\n",
+        "    let tbl: [fn(i64) -> i64; 3] = [op0, op1, op2]\n",
+        "    let r: i64 = 0\n",
+        "    if likely(op >= 0):\n",
+        "        if op == 0:\n",
+        "            r = tbl[0](x)\n",
+        "        elif op == 1:\n",
+        "            r = tbl[1](x)\n",
+        "        elif op == 2:\n",
+        "            r = tbl[2](x)\n",
+        "    let w: Word = zeroed()\n",
+        "    w.f = 2.5\n",
+        "    let raw: u64 = bits.f64_to_u64(w.f)\n",
+        "    if raw == w.i as u64:\n",
+        "        return r + 1\n",
+        "    return r\n",
+        "fn main():\n",
+        "    print(run_vm(1, 7))\n",
+    );
+    std::fs::write(&lm, src).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let b = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &lm.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "-o",
+            &exe.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "nogc llvm build failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let r = std::process::Command::new(&exe).output().unwrap();
+    assert!(r.status.success());
+    assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "22");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+

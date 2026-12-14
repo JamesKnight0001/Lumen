@@ -129,11 +129,11 @@ struct CompiledProgram {
     names: Vec<String>,
     fn_defs: Vec<Rc<FnDef>>,
     fn_ids: HashMap<String, u32>,
-    chunks: Vec<Chunk>,
+    chunks: Vec<Rc<Chunk>>,
     structs: Vec<Rc<StructDef>>,
     methods: HashMap<(String, String), u32>,
     global_ids: HashMap<String, u32>,
-    top_chunk: Chunk,
+    top_chunk: Rc<Chunk>,
     call_main: bool,
 }
 
@@ -1293,6 +1293,8 @@ fn is_builtin_fn_name(name: &str) -> bool {
             | "is_space"
             | "input"
             | "abs"
+            | "likely"
+            | "unlikely"
             | "min"
             | "max"
             | "exit"
@@ -1396,7 +1398,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
         let nil_r = fc.alloc_reg();
         fc.emit(Op::LoadNil { dst: nil_r });
         fc.emit(Op::Return(nil_r));
-        chunks.push(fc.finish(fdef.params.len(), fdef.name.clone()));
+        chunks.push(Rc::new(fc.finish(fdef.params.len(), fdef.name.clone())));
     }
 
     let mut top_fc = FnCompiler::new(
@@ -1418,7 +1420,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
     let nil_r = top_fc.alloc_reg();
     top_fc.emit(Op::LoadNil { dst: nil_r });
     top_fc.emit(Op::Return(nil_r));
-    let top_chunk = top_fc.finish(0, "<top>".into());
+    let top_chunk = Rc::new(top_fc.finish(0, "<top>".into()));
 
     let structs = struct_list.into_iter().map(Rc::new).collect();
     let call_main = !crate::refs::program_references_main(prog) && fn_ids.contains_key("main");

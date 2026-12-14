@@ -18,33 +18,90 @@ extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     fn FreeLibrary(module: *mut c_void) -> i32;
+    fn GetLastError() -> u32;
+}
+
+fn last_dl_map() -> &'static std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>>
+{
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>>,
+    > = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn set_dl_err(msg: String) {
+    if let Ok(mut m) = last_dl_map().lock() {
+        m.insert(std::thread::current().id(), msg);
+    }
+}
+
+pub fn last_dl_error() -> String {
+    last_dl_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&std::thread::current().id()).cloned())
+        .unwrap_or_default()
 }
 
 global_asm!(
     r#"
     .globl lumen_ffi_trampoline
 lumen_ffi_trampoline:
-    // rcx = target, rdx = *args[4], r8 = argc, r9 = *out_xmm (for float ret)
+    // rcx = target, rdx = *args[argc], r8 = argc (0..=16), r9 = *out_xmm
     push rbp
     mov rbp, rsp
-    sub rsp, 48            // 32 shadow + 8 to save r9 + 8 pad (keeps 16-align)
-    mov [rbp-8], r9        // save out_xmm ptr
-    mov rax, rcx           // rax = target fn
-    // load up to 4 args into both GP and XMM (read from the args array in rdx)
-    mov rcx, [rdx]
-    movq xmm0, [rdx]
-    mov r10, [rdx+8]
-    movq xmm1, [rdx+8]
-    mov r8,  [rdx+16]
-    movq xmm2, [rdx+16]
-    mov r9,  [rdx+24]
-    movq xmm3, [rdx+24]
-    mov rdx, r10           // arg1 -> rdx (do this last; r10 held it)
-    call rax
-    // store the float result for the caller
-    mov r10, [rbp-8]
+    push rsi
+    push rdi
+    push rbx
+    mov rax, rcx            // target fn
+    mov rdi, rdx            // args ptr
+    mov rbx, r8             // argc
+    push r9                 // save out_xmm at [rbp-32]
+
+    // reserve round16(32 + 8*max(0, argc - 4)) keeping 16-byte stack alignment
+    mov r11, rbx
+    sub r11, 4
+    jg 1f
+    xor r11, r11
+1:  lea rcx, [r11*8+32]
+    add rcx, 15
+    and rcx, -16
+    sub rsp, rcx
+    and rsp, -16
+
+    // copy stack args (4..argc-1) to [rsp + 32 + 8*(i-4)]
+    mov r10, 4
+2:  cmp r10, rbx
+    jge 3f
+    mov r11, [rdi+r10*8]
+    lea rcx, [r10-4]
+    mov [rsp+rcx*8+32], r11
+    inc r10
+    jmp 2b
+
+3:  cmp rbx, 1
+    jl 9f
+    mov rcx, [rdi]
+    movq xmm0, [rdi]
+    cmp rbx, 2
+    jl 9f
+    mov rdx, [rdi+8]
+    movq xmm1, [rdi+8]
+    cmp rbx, 3
+    jl 9f
+    mov r8, [rdi+16]
+    movq xmm2, [rdi+16]
+    cmp rbx, 4
+    jl 9f
+    mov r9, [rdi+24]
+    movq xmm3, [rdi+24]
+9:  call rax
+    lea rsp, [rbp-32]
+    pop r10                 // out_xmm
     movq [r10], xmm0
-    mov rsp, rbp
+    pop rbx
+    pop rdi
+    pop rsi
     pop rbp
     ret
 "#
@@ -195,9 +252,9 @@ fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64,
 
 pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, String> {
     let (lib, ef) = spec;
-    if args.len() > 4 {
+    if args.len() > 16 {
         return Err(format!(
-            "FFI: the interpreter supports at most 4 arguments (got {}); \
+            "FFI: the interpreter supports at most 16 arguments (got {}); \
              compile with `lumen build` for more",
             args.len()
         ));
@@ -217,7 +274,7 @@ pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, Stri
 
         let result = (|| -> Result<Value, String> {
             let mut pin: Vec<CString> = Vec::new();
-            let mut words = [0i64; 4];
+            let mut words = [0i64; 16];
             for (i, v) in args.iter().enumerate() {
                 let width = ef.params.get(i).and_then(|p| float_width(&p.ty));
                 words[i] = val_word(v, width, &mut pin)?;
@@ -237,6 +294,77 @@ pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, Stri
         FreeLibrary(module);
         result
     }
+}
+
+pub fn dlopen(path: &str) -> i64 {
+    let Ok(c) = CString::new(path) else {
+        set_dl_err("dlopen: library path contains interior NUL".into());
+        return 0;
+    };
+    let h = unsafe { LoadLibraryA(c.as_ptr()) };
+    if h.is_null() {
+        let code = unsafe { GetLastError() };
+        set_dl_err(format!("LoadLibraryA('{path}') failed (Win32 error {code})"));
+        0
+    } else {
+        set_dl_err(String::new());
+        h as i64
+    }
+}
+
+pub fn dlsym(lib: i64, sym: &str) -> i64 {
+    if lib == 0 {
+        set_dl_err("dlsym: null library handle".into());
+        return 0;
+    }
+    let Ok(c) = CString::new(sym) else {
+        set_dl_err("dlsym: symbol name contains interior NUL".into());
+        return 0;
+    };
+    let p = unsafe { GetProcAddress(lib as *mut c_void, c.as_ptr()) };
+    if p.is_null() {
+        let code = unsafe { GetLastError() };
+        set_dl_err(format!("GetProcAddress('{sym}') failed (Win32 error {code})"));
+        0
+    } else {
+        set_dl_err(String::new());
+        p as i64
+    }
+}
+
+pub fn dlclose(lib: i64) -> bool {
+    if lib == 0 {
+        return false;
+    }
+    unsafe { FreeLibrary(lib as *mut c_void) != 0 }
+}
+
+pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, String> {
+    if fn_ptr == 0 {
+        return Err("cffi.call_raw: null function pointer".into());
+    }
+    if words.len() > 16 {
+        return Err("cffi.call_raw: max 16 arguments".into());
+    }
+    let mut padded = [0i64; 16];
+    for (i, w) in words.iter().enumerate() {
+        padded[i] = *w;
+    }
+    let mut out_xmm: i64 = 0;
+    let rax = unsafe {
+        lumen_ffi_trampoline(
+            fn_ptr as *mut c_void,
+            padded.as_ptr(),
+            words.len() as i64,
+            &mut out_xmm,
+        )
+    };
+    Ok(match ret_kind {
+        1 => Value::Float(decode_float_return(out_xmm, 64)),
+        2 => Value::Float(decode_float_return(out_xmm, 32)),
+        3 => Value::Nil,
+        _ => Value::Int(crate::ast::wrap48(rax)),
+    })
 }
 
 #[cfg(test)]

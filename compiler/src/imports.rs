@@ -17,6 +17,7 @@ struct ModuleInfo {
     prefix: String,
     defined: HashSet<String>,
     public_names: HashSet<String>,
+    reexports: HashMap<String, String>,
     exported_c: HashSet<String>,
     has_explicit_pub: bool,
 }
@@ -27,6 +28,14 @@ impl ModuleInfo {
             name.to_string()
         } else {
             format!("{}{}", self.prefix, name)
+        }
+    }
+
+    fn resolve_symbol(&self, name: &str) -> Option<String> {
+        if self.defined.contains(name) {
+            Some(self.mangled(name))
+        } else {
+            self.reexports.get(name).cloned()
         }
     }
 }
@@ -325,6 +334,7 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
         prefix,
         defined,
         public_names,
+        reexports: HashMap::new(),
         exported_c,
         has_explicit_pub,
     }
@@ -404,6 +414,7 @@ impl<'a> Resolver<'a> {
                         alias: Some(name.clone()),
                         names: Vec::new(),
                         level: imp.level,
+                        is_pub: imp.is_pub,
                     })];
                     let sub_b = self.collect_for_file(&synthetic, base_dir, own_key)?;
                     bindings.aliases.extend(sub_b.aliases);
@@ -424,6 +435,7 @@ impl<'a> Resolver<'a> {
                             alias: Some(name.clone()),
                             names: Vec::new(),
                             level: imp.level,
+                            is_pub: imp.is_pub,
                         })];
                         let sub_b = self.collect_for_file(&synthetic, base_dir, own_key)?;
                         bindings.aliases.extend(sub_b.aliases);
@@ -491,11 +503,11 @@ impl<'a> Resolver<'a> {
             }
 
             // Record alias & selective / legacy bindings for THIS importing file
-            if let Some(target) = self.modules.get(&key) {
+            if let Some(target) = self.modules.get(&key).cloned() {
                 bindings.aliases.insert(access_name.clone(), key.clone());
                 if !imp.names.is_empty() {
                     for sym in &imp.names {
-                        if target.defined.contains(sym) {
+                        if let Some(mangled) = target.resolve_symbol(sym) {
                             if !target.public_names.contains(sym) {
                                 return Err(crate::CompileError::Import(format!(
                                     "'{}' is private in module '{}'; mark it with `pub` to import it",
@@ -504,18 +516,42 @@ impl<'a> Resolver<'a> {
                             }
                             bindings
                                 .explicit_bare
-                                .insert(sym.clone(), target.mangled(sym));
+                                .insert(sym.clone(), mangled.clone());
+                            if imp.is_pub {
+                                if let Some(k) = own_key {
+                                    if let Some(own) = self.modules.get_mut(k) {
+                                        own.reexports.insert(sym.clone(), mangled);
+                                        own.public_names.insert(sym.clone());
+                                        own.has_explicit_pub = true;
+                                    }
+                                }
+                            }
                         }
                     }
-                } else if imp.alias.is_none() && !target.has_explicit_pub {
-                    // Legacy unlabeled bare import compatibility (modules without explicit `pub`)
-                    for pub_sym in &target.public_names {
-                        if !own_defs.contains(pub_sym)
-                            && !bindings.explicit_bare.contains_key(pub_sym)
-                        {
-                            bindings
-                                .legacy_bare
-                                .insert(pub_sym.clone(), target.mangled(pub_sym));
+                } else {
+                    if imp.is_pub {
+                        if let Some(k) = own_key {
+                            if let Some(own) = self.modules.get_mut(k) {
+                                for pub_sym in &target.public_names {
+                                    if let Some(mangled) = target.resolve_symbol(pub_sym) {
+                                        own.reexports.insert(pub_sym.clone(), mangled);
+                                        own.public_names.insert(pub_sym.clone());
+                                    }
+                                }
+                                own.has_explicit_pub = true;
+                            }
+                        }
+                    }
+                    if imp.alias.is_none() && !target.has_explicit_pub {
+                        // Legacy unlabeled bare import compatibility (modules without explicit `pub`)
+                        for pub_sym in &target.public_names {
+                            if !own_defs.contains(pub_sym)
+                                && !bindings.explicit_bare.contains_key(pub_sym)
+                            {
+                                if let Some(mangled) = target.resolve_symbol(pub_sym) {
+                                    bindings.legacy_bare.insert(pub_sym.clone(), mangled);
+                                }
+                            }
                         }
                     }
                 }
@@ -550,14 +586,14 @@ impl<'a> Resolver<'a> {
         let Some(target) = self.modules.get(target_key) else {
             return Ok(None);
         };
-        if target.defined.contains(sym) && !target.public_names.contains(sym) {
-            return Err(crate::CompileError::Import(format!(
-                "'{}' is private in module '{}'; mark it with `pub` to access it",
-                sym, alias
-            )));
-        }
-        if target.defined.contains(sym) {
-            Ok(Some(target.mangled(sym)))
+        if let Some(mangled) = target.resolve_symbol(sym) {
+            if !target.public_names.contains(sym) {
+                return Err(crate::CompileError::Import(format!(
+                    "'{}' is private in module '{}'; mark it with `pub` to access it",
+                    sym, alias
+                )));
+            }
+            Ok(Some(mangled))
         } else {
             // Undefined symbol or legacy sub-reexport: keep legacy bare name
             Ok(Some(sym.to_string()))
@@ -1097,6 +1133,30 @@ mod tests {
             false,
         )
         .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(prog.iter().any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
+    }
+
+    #[test]
+    fn pub_import_reexports_selective_and_module_symbols() {
+        let root = temp_root("pub_reexport");
+        std::fs::write(
+            root.join("inner.lm"),
+            "pub fn alpha():\n    return 11\npub fn beta():\n    return 22\nfn hidden():\n    return 99\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("facade.lm"),
+            "pub from .inner import alpha\npub import .inner\n",
+        )
+        .unwrap();
+
+        let prog = crate::compile(
+            "from .facade import alpha, beta\nfn main():\n    return alpha() + beta()\n",
+            &root,
+            false,
+        )
+        .expect("re-exported symbols should resolve");
         let _ = std::fs::remove_dir_all(&root);
         assert!(prog.iter().any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
     }

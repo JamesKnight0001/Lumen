@@ -1025,12 +1025,17 @@ impl Codegen {
         for (i, p) in f.params.iter().enumerate() {
             let start = f.slots[i].0;
             let is_float = matches!(p.kind, AbiParamKind::Scalar(s) if s.is_float());
+            let is_f32 = matches!(p.kind, AbiParamKind::Scalar(AbiScalar::F32));
             for k in 0..f.slots[i].1 {
                 let comp = start + k;
                 let slot = -8 * (comp as i32 + 1);
                 if comp < 4 {
                     if is_float && k == 0 {
-                        let _ = writeln!(out, "    movsd [rbp{slot}], {}", XREGS[comp]);
+                        if is_f32 {
+                            let _ = writeln!(out, "    movss [rbp{slot}], {}", XREGS[comp]);
+                        } else {
+                            let _ = writeln!(out, "    movsd [rbp{slot}], {}", XREGS[comp]);
+                        }
                     } else {
                         let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[comp]);
                     }
@@ -1076,9 +1081,18 @@ impl Codegen {
             let slot = -8 * (start as i32 + 1);
             match &p.kind {
                 AbiParamKind::Scalar(s) => match s {
+                    AbiScalar::F32 => {
+                        let _ = writeln!(out, "    movss xmm0, dword ptr [rbp{slot}]");
+                        out.push_str("    cvtss2sd xmm0, xmm0\n");
+                        out.push_str("    call lumen_from_double\n");
+                    }
                     AbiScalar::F64 => {
                         let _ = writeln!(out, "    movsd xmm0, [rbp{slot}]");
                         out.push_str("    call lumen_from_double\n");
+                    }
+                    AbiScalar::Bool => {
+                        let _ = writeln!(out, "    movzx ecx, byte ptr [rbp{slot}]");
+                        out.push_str("    call lumen_bool\n");
                     }
                     AbiScalar::I8 => {
                         let _ = writeln!(out, "    movsx rax, byte ptr [rbp{slot}]");
@@ -1144,6 +1158,10 @@ impl Codegen {
             if let Some(oi) = f.out_index {
                 let oslot = -8 * (oi as i32 + 1);
                 match &f.ret {
+                    AbiRet::Scalar(AbiScalar::F32) => {
+                        let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
+                        out.push_str("    movss [rdx], xmm0\n");
+                    }
                     AbiRet::Scalar(AbiScalar::F64) => {
                         let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
                         out.push_str("    movsd [rdx], xmm0\n");
@@ -1195,8 +1213,14 @@ impl Codegen {
     fn emit_export_convert(&self, out: &mut String, ret: &AbiRet) {
         match ret {
             AbiRet::Void => {}
+            AbiRet::Scalar(AbiScalar::F32) => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_f64\n    cvtsd2ss xmm0, xmm0\n");
+            }
             AbiRet::Scalar(AbiScalar::F64) => {
                 out.push_str("    mov rcx, rax\n    call lumen_export_f64\n");
+            }
+            AbiRet::Scalar(AbiScalar::Bool) => {
+                out.push_str("    mov rcx, rax\n    call lumen_export_bool\n    movzx eax, al\n");
             }
             AbiRet::Scalar(start) => {
                 out.push_str("    mov rcx, rax\n    call lumen_export_i64\n");
@@ -3999,7 +4023,7 @@ impl Codegen {
             }
 
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
-            | "is_alpha" | "is_space" => {
+            | "is_alpha" | "is_space" | "likely" | "unlikely" => {
                 self.check_arity(&name, args.len(), 1)?;
                 let rt = match name.as_str() {
                     "sum" => "lumen_sum",
@@ -4013,6 +4037,8 @@ impl Codegen {
                     "is_digit" => "lumen_is_digit",
                     "is_alpha" => "lumen_is_alpha",
                     "is_space" => "lumen_is_space",
+                    "likely" => "lumen_likely",
+                    "unlikely" => "lumen_unlikely",
                     _ => unreachable!(),
                 };
                 self.gen_expr(&args[0], ctx, out)?;
@@ -4110,8 +4136,8 @@ impl Codegen {
         ctx: &mut FnCtx,
         out: &mut String,
     ) -> Result<(), String> {
-        if args.len() > 4 {
-            return Err("native: indirect call supports up to 4 args".into());
+        if args.len() > 12 {
+            return Err("native: indirect call supports up to 12 explicit args".into());
         }
 
         self.gen_expr(callee, ctx, out)?;
@@ -4125,25 +4151,40 @@ impl Codegen {
             slots.push(t);
         }
 
-        let _ = writeln!(out, "    mov rcx, [rbp{fslot}]");
-        if slots.len() < 4 {
-            let regs = ["rdx", "r8", "r9"];
-            for (i, s) in slots.iter().enumerate() {
-                let _ = writeln!(out, "    mov {}, [rbp{}]", regs[i], s);
+        if slots.len() <= 4 {
+            let _ = writeln!(out, "    mov rcx, [rbp{fslot}]");
+            if slots.len() < 4 {
+                let regs = ["rdx", "r8", "r9"];
+                for (i, s) in slots.iter().enumerate() {
+                    let _ = writeln!(out, "    mov {}, [rbp{}]", regs[i], s);
+                }
+            } else {
+                // lumen_call4 receives the closure in rcx, three values in rdx/r8/r9,
+                // and its fourth value in the first stack argument slot.
+                out.push_str("    sub rsp, 48\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{}]", slots[0]);
+                let _ = writeln!(out, "    mov r8, [rbp{}]", slots[1]);
+                let _ = writeln!(out, "    mov r9, [rbp{}]", slots[2]);
+                let _ = writeln!(out, "    mov rax, [rbp{}]", slots[3]);
+                out.push_str("    mov [rsp+32], rax\n");
+            }
+            let _ = writeln!(out, "    call lumen_call{}", slots.len());
+            if slots.len() == 4 {
+                out.push_str("    add rsp, 48\n");
             }
         } else {
-            // lumen_call4 receives the closure in rcx, three values in rdx/r8/r9,
-            // and its fourth value in the first stack argument slot.
-            out.push_str("    sub rsp, 48\n");
-            let _ = writeln!(out, "    mov rdx, [rbp{}]", slots[0]);
-            let _ = writeln!(out, "    mov r8, [rbp{}]", slots[1]);
-            let _ = writeln!(out, "    mov r9, [rbp{}]", slots[2]);
-            let _ = writeln!(out, "    mov rax, [rbp{}]", slots[3]);
-            out.push_str("    mov [rsp+32], rax\n");
-        }
-        let _ = writeln!(out, "    call lumen_call{}", slots.len());
-        if slots.len() == 4 {
-            out.push_str("    add rsp, 48\n");
+            let n = slots.len();
+            let total = (32 + n * 8).div_ceil(16) * 16;
+            let _ = writeln!(out, "    sub rsp, {total}");
+            for (i, s) in slots.iter().enumerate() {
+                let _ = writeln!(out, "    mov rax, [rbp{s}]");
+                let _ = writeln!(out, "    mov [rsp+{}], rax", 32 + i * 8);
+            }
+            let _ = writeln!(out, "    mov rcx, [rbp{fslot}]");
+            out.push_str("    lea rdx, [rsp+32]\n");
+            let _ = writeln!(out, "    mov r8, {n}");
+            out.push_str("    call lumen_call_argv\n");
+            let _ = writeln!(out, "    add rsp, {total}");
         }
         Ok(())
     }

@@ -142,6 +142,7 @@ pub struct ImportDef {
     // Leading-dot count for relative imports: 0 = absolute (sibling/package),
     // 1 = `.mod` (same dir), 2 = `..mod` (parent), n = (n-1) dirs up.
     pub level: u8,
+    pub is_pub: bool,
 }
 
 #[derive(Debug, Clone)]

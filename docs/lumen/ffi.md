@@ -26,12 +26,15 @@ The output is `12.0`. The interpreter uses the Windows DLL loader. Native builds
 | `str` parameter | Pointer to NUL-terminated bytes for the call. Pass a length separately for an API that consumes counted bytes. |
 | `-> nil` or omitted return annotation | C `void`. The Lumen call produces `nil`. |
 
-Declare the exact widths expected by the native API. The interpreter’s flat DLL calls support at most four arguments, and the assembly backend supports up to 16. The LLVM backend emits a typed call from the declared signature. Both native backends can call Windows APIs with wider signatures such as `CreateWindowExA`. Ordinary Lumen calls through a function value have their own argument limits. [Execution limits](limitations.md)
+Declare the exact widths expected by the native API. The interpreter, assembly backend, and LLVM backend all support up to 16 Win64 arguments via `cffi`, and ordinary Lumen closure calls support up to 12 explicit arguments (16 total slots including captures). [Execution limits](limitations.md)
 
-## Buffers, COM and callbacks
+## Dynamic loading, buffers, COM and callbacks
 
+- `cffi.dlopen(path) -> ptr`, `cffi.dlsym(lib, name) -> ptr`, `cffi.dlclose(lib) -> bool`, `cffi.dlerror() -> str`: load `.dll` plugins dynamically at runtime, resolve symbol addresses, and inspect loader errors.
+- `cffi.call_raw(fn_ptr, args_buf, argc, ret_kind)`: invoke any dynamically resolved function pointer with up to 16 eight-byte argument words (supporting `ptr` or `cffi.cbuf` for `args_buf`; `ret_kind` `0 = i64`, `1 = f64`, `2 = f32`).
+- `cffi.cstr_read(p) -> str` and `cffi.bytes_read(p, len) -> str`: marshal C strings or counted byte slices back into Lumen strings.
 - `cffi.cbuf(n)` creates a managed byte buffer. Use `cffi.set_*` and `cffi.get_*` at byte offsets for fields or output parameters. `cffi.addr(buffer)` obtains the buffer address. Keep the owning buffer live while native code uses it. [Buffer example](../../examples/18_cbuf.lm)
 - `cffi.vcall(object, slot, args, ret_kind)` invokes a COM vtable entry. Supply the arguments after `this` as eight-byte words in a buffer, or pass `nil` for zero arguments. Return kind `1` reads a double from the floating-point return register. `cffi.guid` prepares a Windows interface ID. [COM example](../../examples/com/com_demo.lm)
-- `cffi.callback(f)` obtains a native function pointer for a callback with up to four integer or pointer arguments. It requires a native build. The runtime holds registered callbacks in a pool of 16 slots, so register a long-lived callback once and reuse its address. [Callback example](../../examples/callback/callback_demo.lm)
+- `cffi.callback(f)` obtains a native function pointer for a callback (256-slot pool). Release slots with `cffi.callback_free(cb_ptr)`. [Callback example](../../examples/callback/callback_demo.lm)
 
 For complete Win32, Direct2D and DirectWrite usage, see the Windows examples. [Direct2D demo](../../examples/DirectX/d2d_demo.lm) · [Dodge game](../../examples/dodge/README.md) · [Standard-library reference](../syntax/stdlib.md)

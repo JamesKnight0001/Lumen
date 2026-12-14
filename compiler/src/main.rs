@@ -545,6 +545,7 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     for lib in collect_extlibs(prog) {
         cmd.arg(format!("-l{lib}"));
     }
+    apply_native_manifest_args(&mut cmd, file);
     match cmd.status() {
         Ok(s) if s.success() => {
             let _ = std::fs::remove_file(&rt_path);
@@ -655,6 +656,7 @@ fn build_cdylib(
         .to_string();
     let def_path = format!("{stem}.def");
     let header_path = format!("{stem}.h");
+    let extern_path = format!("{stem}.extern.lm");
     let implib_path = format!("{stem}.dll.a");
     let rt_path = format!("{stem}_rt.c");
 
@@ -663,6 +665,9 @@ fn build_cdylib(
     }
     if let Err(e) = std::fs::write(&header_path, exports.c_header(&lib_name)) {
         fatal(&format!("error writing header: {e}"));
+    }
+    if let Err(e) = std::fs::write(&extern_path, exports.emit_lumen_extern(&lib_name)) {
+        fatal(&format!("error writing .extern.lm: {e}"));
     }
     let want_lto = has_flag(args, "--lto");
     let cpu = opt_value(args, "--cpu");
@@ -778,6 +783,7 @@ fn build_cdylib(
     for lib in collect_extlibs(prog) {
         command.arg(format!("-l{lib}"));
     }
+    apply_native_manifest_args(&mut command, file);
 
     match command.status() {
         Ok(s) if s.success() => {
@@ -1674,7 +1680,7 @@ fn cached_runtime_artifact(
     }
 }
 
-fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
+fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     let gpu_arch = opt_value(args, "--gpu-arch").unwrap_or_else(|| "sm_75".into());
     let native = has_flag(args, "--native") || std::env::var("LUMEN_MARCH").as_deref() == Ok("native");
     let cpu = opt_value(args, "--cpu");
@@ -1696,9 +1702,9 @@ fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
     };
 
     // parse -o out / default name from args (reuse the same shape as build)
-    let mut out = opt_output(args, format!("{}.exe", file_stem(_file)));
+    let mut out = opt_output(args, format!("{}.exe", file_stem(file)));
     if out == "a.exe" {
-        out = format!("{}.exe", file_stem(_file));
+        out = format!("{}.exe", file_stem(file));
     }
 
     let stem = out.trim_end_matches(".exe");
@@ -1775,6 +1781,7 @@ fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
     for lib in collect_extlibs(prog) {
         cmd.arg(format!("-l{lib}"));
     }
+    apply_native_manifest_args(&mut cmd, file);
     match cmd.status() {
         Ok(s) if s.success() => {
             if let Some(rt_path) = &fallback_rt {
@@ -1898,6 +1905,27 @@ fn png2ico(png_path: &str, stem: &str) -> Option<String> {
     let path = format!("{stem}_icontmp.ico");
     std::fs::write(&path, &ico).ok()?;
     Some(path)
+}
+
+fn apply_native_manifest_args(cmd: &mut Command, file: &str) {
+    let start = Path::new(file).parent().unwrap_or_else(|| Path::new("."));
+    let Some((dir, manifest)) = lumenc::manifest::Manifest::find_upwards(start) else {
+        return;
+    };
+    for csrc in &manifest.native.c_sources {
+        let p = dir.join(csrc);
+        cmd.arg(p);
+    }
+    for ldir in &manifest.native.lib_dirs {
+        let p = dir.join(ldir);
+        cmd.arg(format!("-L{}", p.display()));
+    }
+    for lib in &manifest.native.link_libs {
+        let clean = lib.trim_start_matches("-l");
+        if !clean.is_empty() {
+            cmd.arg(format!("-l{clean}"));
+        }
+    }
 }
 
 fn collect_extlibs(prog: &ast::Program) -> Vec<String> {

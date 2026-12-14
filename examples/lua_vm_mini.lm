@@ -1,0 +1,78 @@
+# Mini register-based bytecode VM in Lumen showcasing:
+# - Bump arena allocation (arena.new / alloc / used / reset / free)
+# - @nogc opcode dispatch loop (lowers to an LLVM switch jump table)
+# - likely(...) branch prediction hints
+# - IEEE-754 64-bit NaN-box packing & f16/bf16 bitcasts (bits.*)
+import arena
+import mem
+import bits
+
+# Opcodes: 0=LOADK, 1=ADD, 2=SUB, 3=MUL, 4=JLE (if r[a] <= r[b] pc += imm), 5=HALT
+@nogc
+fn vm_exec(code: ptr, regs: ptr, n_inst: i64) -> i64:
+    let pc: i64 = 0
+    while likely(pc < n_inst):
+        let base = pc * 32
+        let op = mem.read_i64(mem.ptr_add(code, base))
+        let a = mem.read_i64(mem.ptr_add(code, base + 8))
+        let b = mem.read_i64(mem.ptr_add(code, base + 16))
+        let c = mem.read_i64(mem.ptr_add(code, base + 24))
+        if op == 0:
+            mem.write_i64(mem.ptr_add(regs, a * 8), b)
+        elif op == 1:
+            let va = mem.read_i64(mem.ptr_add(regs, b * 8))
+            let vb = mem.read_i64(mem.ptr_add(regs, c * 8))
+            mem.write_i64(mem.ptr_add(regs, a * 8), va + vb)
+        elif op == 2:
+            let va = mem.read_i64(mem.ptr_add(regs, b * 8))
+            let vb = mem.read_i64(mem.ptr_add(regs, c * 8))
+            mem.write_i64(mem.ptr_add(regs, a * 8), va - vb)
+        elif op == 3:
+            let va = mem.read_i64(mem.ptr_add(regs, b * 8))
+            let vb = mem.read_i64(mem.ptr_add(regs, c * 8))
+            mem.write_i64(mem.ptr_add(regs, a * 8), va * vb)
+        elif op == 4:
+            let va = mem.read_i64(mem.ptr_add(regs, a * 8))
+            let vb = mem.read_i64(mem.ptr_add(regs, b * 8))
+            if va <= vb:
+                pc = pc + c
+                continue
+        elif op == 5:
+            break
+        pc = pc + 1
+    return mem.read_i64(regs)
+
+fn emit(code: ptr, idx: i64, op: i64, a: i64, b: i64, c: i64):
+    let off = idx * 32
+    mem.write_i64(mem.ptr_add(code, off), op)
+    mem.write_i64(mem.ptr_add(code, off + 8), a)
+    mem.write_i64(mem.ptr_add(code, off + 16), b)
+    mem.write_i64(mem.ptr_add(code, off + 24), c)
+
+fn main():
+    let ar = arena.new(4096)
+    let regs = arena.alloc(ar, 64)
+    let code = arena.alloc(ar, 8 * 32)
+    # r0 = sum = 0; r1 = i = 1; r2 = limit = 100; r3 = step = 1
+    emit(code, 0, 0, 0, 0, 0)
+    emit(code, 1, 0, 1, 1, 0)
+    emit(code, 2, 0, 2, 100, 0)
+    emit(code, 3, 0, 3, 1, 0)
+    # loop: r0 += r1; r1 += 1; if r1 <= r2 jump -2
+    emit(code, 4, 1, 0, 0, 1)
+    emit(code, 5, 1, 1, 1, 3)
+    emit(code, 6, 4, 1, 2, -2)
+    emit(code, 7, 5, 0, 0, 0)
+
+    let total = vm_exec(code, regs, 8)
+    let used = arena.used(ar)
+    arena.reset(ar)
+    arena.free(ar)
+
+    # Check IEEE-754 double part decomposition & half-precision roundtrips
+    let hi = bits.f64_hi32(3.5)
+    let lo = bits.f64_lo32(3.5)
+    let f_rt = bits.f64_from_parts(hi, lo)
+    let h16 = bits.f32_to_f16(1.5)
+    let b16 = bits.f32_to_bf16(2.5)
+    print(f"vm={total} used={used} f={f_rt} f16={bits.f16_to_f32(h16)} bf16={bits.bf16_to_f32(b16)}")

@@ -694,11 +694,24 @@ impl LlvmGen {
             let b = format!("%b{i}");
             match &p.kind {
                 AbiParamKind::Scalar(sc) => match sc {
+                    AbiScalar::F32 => {
+                        let d = format!("%fd{i}");
+                        let _ = writeln!(s, "  {d} = fpext float %p{start} to double");
+                        let _ = writeln!(s, "  {b} = call i64 @lumen_from_double(double {d})");
+                    }
                     AbiScalar::F64 => {
                         let _ = writeln!(
                             s,
                             "  {b} = call i64 @lumen_from_double(double %p{start})"
                         );
+                    }
+                    AbiScalar::Bool => {
+                        self.need("lumen_bool", "i64 @lumen_bool(i32)");
+                        let c = format!("%c{i}");
+                        let z = format!("%z{i}");
+                        let _ = writeln!(s, "  {c} = icmp ne i8 %p{start}, 0");
+                        let _ = writeln!(s, "  {z} = zext i1 {c} to i32");
+                        let _ = writeln!(s, "  {b} = call i64 @lumen_bool(i32 {z})");
                     }
                     AbiScalar::I64 | AbiScalar::U64 => {
                         let _ = writeln!(
@@ -783,9 +796,19 @@ impl LlvmGen {
     fn gen_export_value(&mut self, ret: &AbiRet, s: &mut String) -> Option<(String, String)> {
         match ret {
             AbiRet::Void => None,
+            AbiRet::Scalar(AbiScalar::F32) => {
+                s.push_str("  %outd = call double @lumen_export_f64(i64 %r)\n");
+                s.push_str("  %out = fptrunc double %outd to float\n");
+                Some(("%out".into(), "float".into()))
+            }
             AbiRet::Scalar(AbiScalar::F64) => {
                 s.push_str("  %out = call double @lumen_export_f64(i64 %r)\n");
                 Some(("%out".into(), "double".into()))
+            }
+            AbiRet::Scalar(AbiScalar::Bool) => {
+                self.need("lumen_export_bool", "i8 @lumen_export_bool(i64)");
+                s.push_str("  %out = call i8 @lumen_export_bool(i64 %r)\n");
+                Some(("%out".into(), "i8".into()))
             }
             AbiRet::Scalar(sc) => {
                 s.push_str("  %out = call i64 @lumen_export_i64(i64 %r)\n");
@@ -4029,7 +4052,7 @@ impl LlvmGen {
                 return Err("range() takes 1 or 2 args".into());
             }
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
-            | "is_alpha" | "is_space" => {
+            | "is_alpha" | "is_space" | "likely" | "unlikely" => {
                 self.check_arity(&name, args.len(), 1)?;
                 let sym = match name.as_str() {
                     "sum" => "lumen_sum",
@@ -4042,7 +4065,9 @@ impl LlvmGen {
                     "chr" => "lumen_chr",
                     "is_digit" => "lumen_is_digit",
                     "is_alpha" => "lumen_is_alpha",
-                    _ => "lumen_is_space",
+                    "is_space" => "lumen_is_space",
+                    "likely" => "lumen_likely",
+                    _ => "lumen_unlikely",
                 };
                 self.need_call(sym, 1);
                 let v = self.gen_expr(&args[0], ctx, out)?;
@@ -4152,8 +4177,8 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<String, String> {
-        if args.len() > 4 {
-            return Err("indirect call supports up to 4 args".into());
+        if args.len() > 12 {
+            return Err("indirect call supports up to 12 explicit args".into());
         }
         let f = self.gen_expr(callee, ctx, out)?;
         let mut argvals = Vec::new();
@@ -4161,14 +4186,36 @@ impl LlvmGen {
             argvals.push(self.gen_expr(a, ctx, out)?);
         }
         let n = argvals.len();
-        let sym = format!("lumen_call{n}");
-        self.need_call(&sym, n + 1);
-        let mut parts = vec![format!("i64 {f}")];
-        for v in &argvals {
-            parts.push(format!("i64 {v}"));
+        if n <= 4 {
+            let sym = format!("lumen_call{n}");
+            self.need_call(&sym, n + 1);
+            let mut parts = vec![format!("i64 {f}")];
+            for v in &argvals {
+                parts.push(format!("i64 {v}"));
+            }
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @{sym}({})", parts.join(", "));
+            return Ok(r);
+        }
+        self.need(
+            "lumen_call_argv",
+            "i64 @lumen_call_argv(i64, ptr, i64)",
+        );
+        let arr = self.vreg();
+        let _ = writeln!(out, "  {arr} = alloca [{n} x i64], align 8");
+        for (i, v) in argvals.iter().enumerate() {
+            let ep = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {ep} = getelementptr inbounds [{n} x i64], ptr {arr}, i64 0, i64 {i}"
+            );
+            let _ = writeln!(out, "  store i64 {v}, ptr {ep}");
         }
         let r = self.vreg();
-        let _ = writeln!(out, "  {r} = call i64 @{sym}({})", parts.join(", "));
+        let _ = writeln!(
+            out,
+            "  {r} = call i64 @lumen_call_argv(i64 {f}, ptr {arr}, i64 {n})"
+        );
         Ok(r)
     }
 
@@ -4520,7 +4567,8 @@ impl LlvmGen {
     ) -> Result<String, String> {
         match name {
             "alloc" | "realloc" | "free" | "cmp" | "alloc_aligned" | "free_aligned"
-            | "virtual_alloc" | "virtual_free" | "protect" => {
+            | "virtual_alloc" | "virtual_free" | "protect" | "mmap_ro" | "mmap_rw"
+            | "mmap_size" | "munmap" => {
                 let mut argvals = Vec::with_capacity(args.len());
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
@@ -5851,13 +5899,19 @@ mod backend_regression_tests {
     }
 
     #[test]
-    fn indirect_calls_reject_more_than_four_arguments() {
-        let err = generate(concat!(
+    fn indirect_calls_support_up_to_twelve_and_reject_thirteen() {
+        let ir = generate(concat!(
             "fn apply(g, a, b, c, d, e):\n",
             "    return g(1, 2, 3, 4, 5)\n",
         ))
-        .expect_err("five-argument indirect call must fail");
-        assert!(err.contains("up to 4"));
+        .expect("five-argument indirect call must succeed");
+        assert!(ir.contains("call i64 @lumen_call_argv"));
+        let err = generate(concat!(
+            "fn apply(g):\n",
+            "    return g(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)\n",
+        ))
+        .expect_err("thirteen-argument indirect call must fail");
+        assert!(err.contains("up to 12"));
     }
 
     #[test]

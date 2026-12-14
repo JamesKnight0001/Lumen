@@ -206,6 +206,15 @@ the memory field is 64 bits wide.
 | `mem.virtual_alloc(size, prot)` / `virtual_free(p, size)` | `(i64, i64) -> ptr` | OS virtual page allocation (`RW=1`, `RX=2`, `RWX=3`, `RO=4`) |
 | `mem.protect(p, size, prot)` | `(ptr, i64, i64) -> bool` | Change page protection (`VirtualProtect` / `mprotect`) |
 | `mem.zero(dst, n)` / `ptr_add(p, n)` / `ptr_sub(a, b)` | — | Zero memory block or perform byte pointer arithmetic |
+| `mem.mmap_ro(path)` / `mmap_rw(path, bytes)` | `-> ptr` | Memory-map an existing file read-only or create/map read-write |
+| `mem.mmap_size(p)` / `munmap(p)` | — | Query mapped byte length or unmap a `mem.mmap_*` view |
+
+### Bump Arena (`import arena`) & IEEE-754 `bits.*`
+
+- **`arena.new(bytes) -> ptr`**, **`arena.alloc(a, size) -> ptr`** (16-byte aligned, returns `0` when full), **`arena.reset(a)`**, **`arena.used(a) -> i64`**, and **`arena.free(a)`** provide deterministic O(1) arena allocation for VM heaps, parsers, and scratch buffers.
+- **`bits.*` IEEE-754 & Half-Precision**: `bits.f64_to_u64`/`u64_to_f64` (full 64-bit bitcast in `@nogc`), lossless 32-bit `bits.f64_hi32`/`f64_lo32`/`f64_from_parts`/`f32_to_u32`/`u32_to_f32`, plus round-to-nearest-even `bits.f32_to_f16`/`f16_to_f32` and `bits.f32_to_bf16`/`bf16_to_f32`.
+- **`@nogc` Switch Jump Tables, Hints & Dispatch**: chains of 3+ `var == const_int` checks lower to LLVM `switch` jump tables; `likely(c)`/`unlikely(c)` lower to `@llvm.expect.i1`; `[fn(...) -> ...; N]` arrays support `table[idx](...)` dispatch.
+- **`pub import` & `[native]` Manifest**: re-export symbols cleanly across library crates with `pub import` / `pub from ... import ...`, and declare `link_libs`, `lib_dirs`, and `c_sources` in `lumen.toml`'s `[native]` section.
 
 ---
 

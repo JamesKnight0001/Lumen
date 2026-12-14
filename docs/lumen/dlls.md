@@ -96,8 +96,9 @@ export fallible fn counter_add(h: handle, d: i64) -> i64:
 
 The generated C header declares `lumen_handle_release` for this library. Release each token when the host finishes using it. A released handle is rejected on a later use. `lumen_last_error()` returns the last caught error message for a fallible export. Read it before making another call. An uncaught runtime error in an ordinary export terminates the process.
 
-## Allocator and threading
+## Allocator, threading, and generated bindings (ABI v3)
 
-A C host can fill in the `LumenAllocator` structure from the generated header and call `lumen_set_allocator` before the first export call. Supply a context, a zero-filling allocation function, a preserving reallocation function, and a free function that accepts `NULL`. Keep the context and callbacks live while the library uses them. The setter returns `0` for success, `-1` for an invalid table and `-2` after runtime allocation has begun.
-
-Use the library from one thread at a time. The managed runtime scans a single root stack. The hosted export ABI covers C data and status returns. Kernel driver entry points use the separate freestanding backend. [Build reports](toolchain.md) · [Freestanding and driver images](drivers-and-kernels.md)
+- **Types**: ABI v3 adds native `f32` (`float`) and `bool` (`#include <stdbool.h>`) parameters and return values alongside `i8..u64`, `f64`, `str`, `ptr`, `*ReprCStruct`, and `handle`.
+- **Auto-generated Lumen bindings**: building `--kind cdylib -o mylib.dll` writes `mylib.extern.lm` with ready-to-import `extern "C" from "mylib.dll":` signatures alongside `mylib.h` and `mylib.def`.
+- **Custom Allocator**: A C host can fill in the `LumenAllocator` structure from the generated header and call `lumen_set_allocator` before the first export call. The setter returns `0` for success, `-1` for an invalid table and `-2` after runtime allocation has begun.
+- **Multi-thread Attachment**: Non-main OS threads calling into a Lumen DLL can call `lumen_thread_attach()` once before invoking exports and `lumen_thread_detach()` before the thread exits so TLS GC roots remain tracked safely. Kernel driver entry points use the separate freestanding backend. [Build reports](toolchain.md) · [Freestanding and driver images](drivers-and-kernels.md)

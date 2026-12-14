@@ -1269,6 +1269,26 @@ int lumen_dll_begin(void *stack_bottom) {
     return 1;
 }
 
+int32_t lumen_thread_attach(void) {
+    void *anchor = __builtin_frame_address(0);
+    if (!anchor) {
+        volatile char stack_probe = 0;
+        anchor = (void *)&stack_probe;
+    }
+    if (!lumen_dll_initialized) {
+        lumen_dll_begin(anchor);
+    } else if (!gc_stack_bottom) {
+        lumen_tls_thread_init(anchor);
+    }
+    return 0;
+}
+
+void lumen_thread_detach(void) {
+    if (gc_stack_bottom) {
+        lumen_tls_thread_cleanup();
+    }
+}
+
 void lumen_release(LumenVal v);
 
 void lumen_retain(LumenVal v) {
@@ -1921,6 +1941,14 @@ double lumen_export_f64(LumenVal v) {
     if (is_int(v)) return (double)lumen_to_int(v);
     lumen_die("export: function declared -> f64 returned a non-number");
 }
+
+uint8_t lumen_export_bool(LumenVal v) {
+    if (!lumen_is_bool(v)) lumen_die("export: function declared -> bool returned a non-bool");
+    return (uint8_t)(v & 1);
+}
+
+LumenVal lumen_likely(LumenVal v) { return lumen_bool(lumen_truthy(v)); }
+LumenVal lumen_unlikely(LumenVal v) { return lumen_bool(lumen_truthy(v)); }
 
 // Validate a managed string result and hand C an owned NUL-terminated copy.
 // The copy is ordinary malloc memory, released with lumen_string_free; it is
@@ -4106,6 +4134,14 @@ typedef LumenVal (*Fn5)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
 typedef LumenVal (*Fn6)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
 typedef LumenVal (*Fn7)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
 typedef LumenVal (*Fn8)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn9)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn10)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn11)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn12)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn13)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn14)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn15)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
+typedef LumenVal (*Fn16)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
 
 static LumenFunc *as_func(LumenVal f) {
     if (obj_kind(f) != OBJ_FUNC) { lumen_die("call of non-function value"); }
@@ -4123,7 +4159,15 @@ static LumenVal call_dispatch(void *code, int n, LumenVal *a) {
         case 6: return ((Fn6)code)(a[0], a[1], a[2], a[3], a[4], a[5]);
         case 7: return ((Fn7)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
         case 8: return ((Fn8)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
-        default: lumen_die("closure call with too many total arguments (max 8)");
+        case 9: return ((Fn9)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+        case 10: return ((Fn10)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
+        case 11: return ((Fn11)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]);
+        case 12: return ((Fn12)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+        case 13: return ((Fn13)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
+        case 14: return ((Fn14)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13]);
+        case 15: return ((Fn15)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14]);
+        case 16: return ((Fn16)code)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
+        default: lumen_die("closure call with too many total arguments (max 16)");
     }
     return lumen_nil();
 }
@@ -4137,12 +4181,17 @@ static LumenVal call_closure(LumenVal f, LumenVal *args, int argc) {
     }
     /* Compare in 64-bit first so a huge (ncap+argc) cannot be folded by an
        optimizer operating on a signed-int UB overflow before the bound fires. */
-    if ((int64_t)fn->ncap + (int64_t)argc > 8) lumen_die("closure call with too many total arguments (max 8)");
+    if ((int64_t)fn->ncap + (int64_t)argc > 16) lumen_die("closure call with too many total arguments (max 16)");
     int total = fn->ncap + argc;
-    LumenVal buf[8];
+    LumenVal buf[16];
     for (int i = 0; i < fn->ncap; i++) buf[i] = fn->caps[i];
     for (int i = 0; i < argc; i++) buf[fn->ncap + i] = args[i];
     return call_dispatch(fn->code, total, buf);
+}
+
+LumenVal lumen_call_argv(LumenVal f, LumenVal *args, int64_t argc) {
+    if (argc < 0 || argc > 16) lumen_die("closure call: argc out of range (max 16)");
+    return call_closure(f, args, (int)argc);
 }
 
 LumenVal lumen_call0(LumenVal f) { return call_closure(f, NULL, 0); }
@@ -4771,6 +4820,215 @@ LumenVal lumen_mem_protect(LumenVal pv, LumenVal szv, LumenVal protv) {
     int pflags = PROT_READ | ((prot & 2) ? PROT_WRITE : 0) | ((prot & 4) ? PROT_EXEC : 0);
     return lumen_bool(mprotect(p, (size_t)sz, pflags) == 0);
 #endif
+}
+
+typedef struct {
+    void *ptr;
+    size_t size;
+#ifdef _WIN32
+    HANDLE hFile;
+    HANDLE hMap;
+#endif
+} LumenMmapEntry;
+
+static LumenLock lumen_mmap_lock = LUMEN_LOCK_INIT;
+static LumenMmapEntry *lumen_mmap_entries = NULL;
+static size_t lumen_mmap_len = 0;
+static size_t lumen_mmap_cap = 0;
+
+static void lumen_mmap_track(LumenMmapEntry entry) {
+    lumen_lock_acq(&lumen_mmap_lock);
+    if (lumen_mmap_len == lumen_mmap_cap) {
+        size_t ncap = lumen_mmap_cap ? lumen_mmap_cap * 2 : 16;
+        LumenMmapEntry *n = (LumenMmapEntry *)realloc(lumen_mmap_entries, ncap * sizeof(LumenMmapEntry));
+        if (n) {
+            lumen_mmap_entries = n;
+            lumen_mmap_cap = ncap;
+        }
+    }
+    if (lumen_mmap_len < lumen_mmap_cap) {
+        lumen_mmap_entries[lumen_mmap_len++] = entry;
+    }
+    lumen_lock_rel(&lumen_mmap_lock);
+}
+
+LumenVal lumen_mem_mmap_ro(LumenVal pathv) {
+    LumenStr *ps = as_str(pathv);
+    const char *path = (ps && ps->data) ? ps->data : "";
+    if (!path[0]) return lumen_from_int(0);
+#ifdef _WIN32
+    HANDLE hf = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return lumen_from_int(0);
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(hf, &li) || li.QuadPart <= 0) {
+        CloseHandle(hf);
+        return lumen_from_int(0);
+    }
+    HANDLE hm = CreateFileMappingA(hf, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!hm) {
+        CloseHandle(hf);
+        return lumen_from_int(0);
+    }
+    void *view = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
+    if (!view) {
+        CloseHandle(hm);
+        CloseHandle(hf);
+        return lumen_from_int(0);
+    }
+    LumenMmapEntry e = { view, (size_t)li.QuadPart, hf, hm };
+    lumen_mmap_track(e);
+    return lumen_from_int((int64_t)(uintptr_t)view);
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return lumen_from_int(0);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return lumen_from_int(0); }
+    void *view = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED) return lumen_from_int(0);
+    LumenMmapEntry e = { view, (size_t)st.st_size };
+    lumen_mmap_track(e);
+    return lumen_from_int((int64_t)(uintptr_t)view);
+#endif
+}
+
+LumenVal lumen_mem_mmap_rw(LumenVal pathv, LumenVal szv) {
+    LumenStr *ps = as_str(pathv);
+    const char *path = (ps && ps->data) ? ps->data : "";
+    int64_t req = lumen_require_int(szv, "mem.mmap_rw: size must be int");
+    if (!path[0] || req <= 0) return lumen_from_int(0);
+#ifdef _WIN32
+    HANDLE hf = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return lumen_from_int(0);
+    LARGE_INTEGER li;
+    li.QuadPart = req;
+    if (!SetFilePointerEx(hf, li, NULL, FILE_BEGIN) || !SetEndOfFile(hf)) {
+        CloseHandle(hf);
+        return lumen_from_int(0);
+    }
+    HANDLE hm = CreateFileMappingA(hf, NULL, PAGE_READWRITE, (DWORD)(req >> 32), (DWORD)(req & 0xFFFFFFFF), NULL);
+    if (!hm) {
+        CloseHandle(hf);
+        return lumen_from_int(0);
+    }
+    void *view = MapViewOfFile(hm, FILE_MAP_ALL_ACCESS, 0, 0, (SIZE_T)req);
+    if (!view) {
+        CloseHandle(hm);
+        CloseHandle(hf);
+        return lumen_from_int(0);
+    }
+    LumenMmapEntry e = { view, (size_t)req, hf, hm };
+    lumen_mmap_track(e);
+    return lumen_from_int((int64_t)(uintptr_t)view);
+#else
+    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return lumen_from_int(0);
+    if (ftruncate(fd, (off_t)req) != 0) { close(fd); return lumen_from_int(0); }
+    void *view = mmap(NULL, (size_t)req, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED) return lumen_from_int(0);
+    LumenMmapEntry e = { view, (size_t)req };
+    lumen_mmap_track(e);
+    return lumen_from_int((int64_t)(uintptr_t)view);
+#endif
+}
+
+LumenVal lumen_mem_mmap_size(LumenVal pv) {
+    void *p = (void *)lumen_mem_addr(pv, "mem.mmap_size: ptr must be int");
+    size_t sz = 0;
+    lumen_lock_acq(&lumen_mmap_lock);
+    for (size_t i = 0; i < lumen_mmap_len; i++) {
+        if (lumen_mmap_entries[i].ptr == p) {
+            sz = lumen_mmap_entries[i].size;
+            break;
+        }
+    }
+    lumen_lock_rel(&lumen_mmap_lock);
+    return lumen_from_int((int64_t)sz);
+}
+
+LumenVal lumen_mem_munmap(LumenVal pv) {
+    void *p = (void *)lumen_mem_addr(pv, "mem.munmap: ptr must be int");
+    if (!p) return lumen_nil();
+    LumenMmapEntry found = {0};
+    int hit = 0;
+    lumen_lock_acq(&lumen_mmap_lock);
+    for (size_t i = 0; i < lumen_mmap_len; i++) {
+        if (lumen_mmap_entries[i].ptr == p) {
+            found = lumen_mmap_entries[i];
+            lumen_mmap_entries[i] = lumen_mmap_entries[--lumen_mmap_len];
+            hit = 1;
+            break;
+        }
+    }
+    lumen_lock_rel(&lumen_mmap_lock);
+    if (hit) {
+#ifdef _WIN32
+        UnmapViewOfFile(found.ptr);
+        CloseHandle(found.hMap);
+        CloseHandle(found.hFile);
+#else
+        munmap(found.ptr, found.size);
+#endif
+    }
+    return lumen_nil();
+}
+
+typedef struct {
+    uint8_t *base;
+    size_t cap;
+    size_t used;
+} LumenBumpArena;
+
+LumenVal lumen_bump_arena_new(LumenVal capv) {
+    int64_t req = lumen_require_int(capv, "arena.new: capacity must be int");
+    size_t cap = req > 0 ? (size_t)req : 64;
+    LumenBumpArena *a = (LumenBumpArena *)malloc(sizeof(LumenBumpArena));
+    if (!a) lumen_die("arena.new: out of memory");
+    a->base = (uint8_t *)malloc(cap);
+    if (!a->base) {
+        free(a);
+        lumen_die("arena.new: out of memory");
+    }
+    a->cap = cap;
+    a->used = 0;
+    return lumen_from_int((int64_t)(uintptr_t)a);
+}
+
+LumenVal lumen_bump_arena_alloc(LumenVal av, LumenVal szv) {
+    uintptr_t ap = lumen_mem_addr(av, "arena.alloc: arena ptr must be int");
+    int64_t sz = lumen_require_int(szv, "arena.alloc: size must be int");
+    if (!ap || sz <= 0) return lumen_from_int(0);
+    LumenBumpArena *a = (LumenBumpArena *)ap;
+    size_t aligned = (a->used + 15) & ~(size_t)15;
+    size_t need = (size_t)sz;
+    if (aligned > a->cap || need > a->cap - aligned) return lumen_from_int(0);
+    void *p = a->base + aligned;
+    a->used = aligned + need;
+    return lumen_from_int((int64_t)(uintptr_t)p);
+}
+
+LumenVal lumen_bump_arena_reset(LumenVal av) {
+    uintptr_t ap = lumen_mem_addr(av, "arena.reset: arena ptr must be int");
+    if (ap) ((LumenBumpArena *)ap)->used = 0;
+    return lumen_nil();
+}
+
+LumenVal lumen_bump_arena_used(LumenVal av) {
+    uintptr_t ap = lumen_mem_addr(av, "arena.used: arena ptr must be int");
+    return lumen_from_int(ap ? (int64_t)((LumenBumpArena *)ap)->used : 0);
+}
+
+LumenVal lumen_bump_arena_free(LumenVal av) {
+    uintptr_t ap = lumen_mem_addr(av, "arena.free: arena ptr must be int");
+    if (ap) {
+        LumenBumpArena *a = (LumenBumpArena *)ap;
+        free(a->base);
+        free(a);
+    }
+    return lumen_nil();
 }
 
 LumenVal lumen_mem_zero(LumenVal dstv, LumenVal nv) {
@@ -6657,6 +6915,149 @@ LumenVal lumen_bits_toggle(LumenVal xv, LumenVal iv) {
     return lumen_from_int(lumen_wrap48_bits(v));
 }
 
+uint16_t lumen_raw_f32_to_f16(float f) {
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    uint32_t sign = (x >> 16) & 0x8000u;
+    uint32_t mant = x & 0x007FFFFFu;
+    int32_t exp = (int32_t)((x >> 23) & 0xFFu);
+    if (exp == 0xFF) {
+        if (mant == 0) return (uint16_t)(sign | 0x7C00u);
+        uint16_t nan_m = (uint16_t)(mant >> 13);
+        return (uint16_t)(sign | 0x7C00u | (nan_m ? nan_m : 1u));
+    }
+    int32_t h_exp = exp - 127 + 15;
+    if (h_exp >= 31) return (uint16_t)(sign | 0x7C00u);
+    if (h_exp <= 0) {
+        if (h_exp < -10) return (uint16_t)sign;
+        uint32_t sig = mant | 0x00800000u;
+        uint32_t shift = (uint32_t)(14 - h_exp);
+        uint32_t half_m = sig >> shift;
+        uint32_t rem = sig & ((1u << shift) - 1u);
+        uint32_t mid = 1u << (shift - 1u);
+        if (rem > mid || (rem == mid && (half_m & 1u))) half_m++;
+        return (uint16_t)(sign | half_m);
+    }
+    uint32_t half_m = mant >> 13;
+    uint32_t rem = mant & 0x1FFFu;
+    if (rem > 0x1000u || (rem == 0x1000u && (half_m & 1u))) {
+        half_m++;
+        if (half_m == 0x0400u) {
+            half_m = 0;
+            h_exp++;
+            if (h_exp >= 31) return (uint16_t)(sign | 0x7C00u);
+        }
+    }
+    return (uint16_t)(sign | ((uint32_t)h_exp << 10) | half_m);
+}
+
+float lumen_raw_f16_to_f32(uint16_t h) {
+    uint32_t sign = ((uint32_t)(h & 0x8000u)) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x03FFu;
+    uint32_t f;
+    if (exp == 0) {
+        if (mant == 0) {
+            f = sign;
+        } else {
+            exp = 1;
+            while ((mant & 0x0400u) == 0) { mant <<= 1; exp--; }
+            mant &= 0x03FFu;
+            f = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        f = sign | 0x7F800000u | (mant << 13);
+    } else {
+        f = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
+
+uint16_t lumen_raw_f32_to_bf16(float f) {
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    if ((x & 0x7FFFFFFFu) > 0x7F800000u) return (uint16_t)((x >> 16) | 0x0040u);
+    uint32_t lsb = (x >> 16) & 1u;
+    x += 0x7FFFu + lsb;
+    return (uint16_t)(x >> 16);
+}
+
+float lumen_raw_bf16_to_f32(uint16_t b) {
+    uint32_t x = ((uint32_t)b) << 16;
+    float out;
+    memcpy(&out, &x, 4);
+    return out;
+}
+
+LumenVal lumen_bits_f64_to_u64(LumenVal xv) {
+    double d = as_num(xv);
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    return lumen_from_int(lumen_wrap48_bits(u));
+}
+
+LumenVal lumen_bits_u64_to_f64(LumenVal uv) {
+    uint64_t u = (uint64_t)lumen_to_int(uv);
+    double d;
+    memcpy(&d, &u, 8);
+    return lumen_from_double(d);
+}
+
+LumenVal lumen_bits_f64_hi32(LumenVal xv) {
+    double d = as_num(xv);
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    return lumen_from_int((int64_t)(uint32_t)(u >> 32));
+}
+
+LumenVal lumen_bits_f64_lo32(LumenVal xv) {
+    double d = as_num(xv);
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    return lumen_from_int((int64_t)(uint32_t)(u & 0xFFFFFFFFu));
+}
+
+LumenVal lumen_bits_f64_from_parts(LumenVal hiv, LumenVal lov) {
+    uint64_t hi = (uint64_t)(uint32_t)lumen_to_int(hiv);
+    uint64_t lo = (uint64_t)(uint32_t)lumen_to_int(lov);
+    uint64_t u = (hi << 32) | lo;
+    double d;
+    memcpy(&d, &u, 8);
+    return lumen_from_double(d);
+}
+
+LumenVal lumen_bits_f32_to_u32(LumenVal xv) {
+    float f = (float)as_num(xv);
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return lumen_from_int((int64_t)u);
+}
+
+LumenVal lumen_bits_u32_to_f32(LumenVal uv) {
+    uint32_t u = (uint32_t)lumen_to_int(uv);
+    float f;
+    memcpy(&f, &u, 4);
+    return lumen_from_double((double)f);
+}
+
+LumenVal lumen_bits_f32_to_f16(LumenVal xv) {
+    return lumen_from_int((int64_t)lumen_raw_f32_to_f16((float)as_num(xv)));
+}
+
+LumenVal lumen_bits_f16_to_f32(LumenVal hv) {
+    return lumen_from_double((double)lumen_raw_f16_to_f32((uint16_t)lumen_to_int(hv)));
+}
+
+LumenVal lumen_bits_f32_to_bf16(LumenVal xv) {
+    return lumen_from_int((int64_t)lumen_raw_f32_to_bf16((float)as_num(xv)));
+}
+
+LumenVal lumen_bits_bf16_to_f32(LumenVal hv) {
+    return lumen_from_double((double)lumen_raw_bf16_to_f32((uint16_t)lumen_to_int(hv)));
+}
+
 /* ---- bytes.* ------------------------------------------------------------ */
 
 static LumenVal rt_bytes_to_hex_val(const uint8_t *d, size_t n) {
@@ -8308,5 +8709,172 @@ LumenVal lumen_tensor_argmax(LumenVal av) {
     size_t bi = 0; float bv = a->data[0];
     for (size_t i = 1; i < n; i++) if (a->data[i] > bv) { bv = a->data[i]; bi = i; }
     return lumen_from_int((int64_t)bi);
+}
+
+// ---- Wave E: Dynamic DLL loading & raw C function invocation --------------
+static LUMEN_TLS char lumen_dl_err_buf[256] = {0};
+
+LumenVal lumen_cffi_dlopen(LumenVal path_v) {
+    const char *p = as_str(path_v)->data;
+    if (!p || !*p) {
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlopen: empty path");
+        return lumen_from_int(0);
+    }
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(p);
+    if (!h) {
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf),
+                 "LoadLibraryA('%s') failed (err %lu)", p, (unsigned long)GetLastError());
+        return lumen_from_int(0);
+    }
+    lumen_dl_err_buf[0] = '\0';
+    return lumen_from_int((int64_t)(uintptr_t)h);
+#else
+    (void)p;
+    snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlopen unsupported");
+    return lumen_from_int(0);
+#endif
+}
+
+LumenVal lumen_cffi_dlsym(LumenVal lib_v, LumenVal sym_v) {
+    uintptr_t h = (uintptr_t)lumen_mem_addr(lib_v, "cffi.dlsym: lib must be ptr");
+    const char *s = as_str(sym_v)->data;
+    if (!h || !s || !*s) {
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlsym: null handle or symbol");
+        return lumen_from_int(0);
+    }
+#ifdef _WIN32
+    FARPROC p = GetProcAddress((HMODULE)h, s);
+    if (!p) {
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf),
+                 "GetProcAddress('%s') failed (err %lu)", s, (unsigned long)GetLastError());
+        return lumen_from_int(0);
+    }
+    lumen_dl_err_buf[0] = '\0';
+    return lumen_from_int((int64_t)(uintptr_t)p);
+#else
+    (void)s;
+    return lumen_from_int(0);
+#endif
+}
+
+LumenVal lumen_cffi_dlclose(LumenVal lib_v) {
+    uintptr_t h = (uintptr_t)lumen_mem_addr(lib_v, "cffi.dlclose: lib must be ptr");
+    if (!h) return lumen_bool(0);
+#ifdef _WIN32
+    return lumen_bool(FreeLibrary((HMODULE)h) != 0);
+#else
+    return lumen_bool(0);
+#endif
+}
+
+LumenVal lumen_cffi_dlerror(void) {
+    return lumen_str_new(lumen_dl_err_buf);
+}
+
+LumenVal lumen_cffi_cstr_read(LumenVal ptr_v) {
+    int64_t a = lumen_mem_addr(ptr_v, "cffi.cstr_read: pointer must be int");
+    if (!a) return lumen_str_new("");
+    return lumen_str_new((const char *)(uintptr_t)a);
+}
+
+LumenVal lumen_cffi_bytes_read(LumenVal ptr_v, LumenVal len_v) {
+    int64_t a = lumen_mem_addr(ptr_v, "cffi.bytes_read: pointer must be int");
+    int64_t n = lumen_require_int(len_v, "cffi.bytes_read: len must be int");
+    if (!a || n <= 0) return lumen_str_new("");
+    return lumen_str_new_len((const char *)(uintptr_t)a, (size_t)n);
+}
+
+#if defined(__x86_64__) && defined(_WIN32)
+extern int64_t rt_raw_win64_call(void *fn, const int64_t *args, int64_t argc, int64_t *out_xmm);
+__asm__(
+    ".text\n"
+    ".globl rt_raw_win64_call\n"
+    "rt_raw_win64_call:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    pushq %rsi\n"
+    "    pushq %rdi\n"
+    "    pushq %rbx\n"
+    "    movq %rcx, %rax\n"
+    "    movq %rdx, %rdi\n"
+    "    movq %r8, %rbx\n"
+    "    pushq %r9\n"
+    "    movq %rbx, %r11\n"
+    "    subq $4, %r11\n"
+    "    jg 1f\n"
+    "    xorq %r11, %r11\n"
+    "1:  leaq 32(,%r11,8), %rcx\n"
+    "    addq $15, %rcx\n"
+    "    andq $-16, %rcx\n"
+    "    subq %rcx, %rsp\n"
+    "    andq $-16, %rsp\n"
+    "    movq $4, %r10\n"
+    "2:  cmpq %rbx, %r10\n"
+    "    jge 3f\n"
+    "    movq (%rdi,%r10,8), %r11\n"
+    "    leaq -4(%r10), %rcx\n"
+    "    movq %r11, 32(%rsp,%rcx,8)\n"
+    "    incq %r10\n"
+    "    jmp 2b\n"
+    "3:  cmpq $1, %rbx\n"
+    "    jl 9f\n"
+    "    movq (%rdi), %rcx\n"
+    "    movq (%rdi), %xmm0\n"
+    "    cmpq $2, %rbx\n"
+    "    jl 9f\n"
+    "    movq 8(%rdi), %rdx\n"
+    "    movq 8(%rdi), %xmm1\n"
+    "    cmpq $3, %rbx\n"
+    "    jl 9f\n"
+    "    movq 16(%rdi), %r8\n"
+    "    movq 16(%rdi), %xmm2\n"
+    "    cmpq $4, %rbx\n"
+    "    jl 9f\n"
+    "    movq 24(%rdi), %r9\n"
+    "    movq 24(%rdi), %xmm3\n"
+    "9:  callq *%rax\n"
+    "    leaq -32(%rbp), %rsp\n"
+    "    popq %r10\n"
+    "    movq %xmm0, (%r10)\n"
+    "    popq %rbx\n"
+    "    popq %rdi\n"
+    "    popq %rsi\n"
+    "    popq %rbp\n"
+    "    retq\n"
+);
+#endif
+
+LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal buf_v, LumenVal argc_v, LumenVal ret_kind_v) {
+    uintptr_t f = (uintptr_t)lumen_mem_addr(fn_v, "cffi.call_raw: fn_ptr must be int");
+    if (!f) lumen_die("cffi.call_raw: null function pointer");
+    int64_t argc = lumen_require_int(argc_v, "cffi.call_raw: argc must be int");
+    int64_t rk = lumen_require_int(ret_kind_v, "cffi.call_raw: ret_kind must be int");
+    if (argc < 0 || argc > 16) lumen_die("cffi.call_raw: argc must be 0..16");
+    int64_t words[16] = {0};
+    if (argc > 0) {
+        const int64_t *src = NULL;
+        if (lumen_is_ptr(buf_v) && obj_kind(buf_v) == OBJ_CBUF) {
+            LumenCBuf *b = (LumenCBuf *)unbox_ptr(buf_v);
+            if ((int64_t)b->len < argc * 8) lumen_die("cffi.call_raw: cbuf too small for argc");
+            src = (const int64_t *)b->data;
+        } else {
+            uintptr_t p = (uintptr_t)lumen_mem_addr(buf_v, "cffi.call_raw: args_buf must be ptr or cbuf");
+            if (!p) lumen_die("cffi.call_raw: null args_buf");
+            src = (const int64_t *)p;
+        }
+        for (int64_t i = 0; i < argc; i++) words[i] = src[i];
+    }
+    int64_t out_xmm = 0;
+#if defined(__x86_64__) && defined(_WIN32)
+    int64_t rax = rt_raw_win64_call((void *)f, words, argc, &out_xmm);
+#else
+    typedef int64_t (*RawFn16)(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t);
+    int64_t rax = ((RawFn16)f)(words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7],words[8],words[9],words[10],words[11],words[12],words[13],words[14],words[15]);
+#endif
+    if (rk == 1) { double d; memcpy(&d, &out_xmm, 8); return lumen_from_double(d); }
+    if (rk == 2) { float fl; uint32_t u = (uint32_t)out_xmm; memcpy(&fl, &u, 4); return lumen_from_double((double)fl); }
+    if (rk == 3) return lumen_nil();
+    return lumen_from_int(rax);
 }
 

@@ -8,7 +8,18 @@ use std::collections::HashSet;
 fn allowed_nogc_module(m: &str) -> bool {
     matches!(
         m,
-        "mem" | "atomic" | "simd" | "io" | "cpu" | "math" | "sync" | "parallel" | "gpu" | "thread"
+        "mem"
+            | "atomic"
+            | "simd"
+            | "io"
+            | "cpu"
+            | "math"
+            | "sync"
+            | "parallel"
+            | "gpu"
+            | "thread"
+            | "bits"
+            | "arena"
     )
 }
 
@@ -122,6 +133,12 @@ fn check_stmt(
         } => {
             if matches!(ty, Type::FnPtr { .. }) {
                 local_fn_ptrs.insert(name.clone());
+            }
+            if let (Type::Array(_, _), Expr::List(items)) = (ty, value) {
+                for item in items {
+                    check_expr(who, item, env, local_fn_ptrs)?;
+                }
+                return Ok(());
             }
             check_expr(who, value, env, local_fn_ptrs)
         }
@@ -243,7 +260,10 @@ fn check_expr(
                         || env.extern_fns.contains(n)
                         || env.repr_c_structs.contains(n)
                         || local_fn_ptrs.contains(n)
-                        || matches!(n.as_str(), "int" | "float" | "bool" | "slice" | "len")
+                        || matches!(
+                            n.as_str(),
+                            "int" | "float" | "bool" | "slice" | "len" | "likely" | "unlikely"
+                        )
                     {
                         Ok(())
                     } else {

@@ -255,6 +255,8 @@ impl Parser {
                     | Tok::Static
                     | Tok::At
                     | Tok::Enum
+                    | Tok::Import
+                    | Tok::From
             )
         );
         if next_is_decl {
@@ -459,7 +461,7 @@ impl Parser {
             Tok::Union => Ok(Item::Struct(
                 self.parse_struct(is_pub, true, false, None, true, attrs)?,
             )),
-            Tok::Import | Tok::From => Ok(Item::Import(self.parse_import()?)),
+            Tok::Import | Tok::From => Ok(Item::Import(self.parse_import(is_pub)?)),
             Tok::Impl => self.parse_impl(),
             _ => Ok(Item::Stmt(self.parse_stmt()?)),
         }
@@ -851,7 +853,7 @@ impl Parser {
         Ok(ExternBlock { abi, lib, fns })
     }
 
-    fn parse_import(&mut self) -> PResult<ImportDef> {
+    fn parse_import(&mut self, is_pub: bool) -> PResult<ImportDef> {
         if self.eat(&Tok::From) {
             let level = self.leading_dots();
             let module = if level > 0 && !self.check_ident() {
@@ -874,6 +876,7 @@ impl Parser {
                 alias: None,
                 names,
                 level,
+                is_pub,
             })
         } else {
             self.expect(&Tok::Import)?;
@@ -894,6 +897,7 @@ impl Parser {
                 alias,
                 names: Vec::new(),
                 level,
+                is_pub,
             })
         }
     }

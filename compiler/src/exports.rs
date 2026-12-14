@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use crate::ast::{Item, Program, Type};
 use crate::cabi::{valid_c_name, CLayout, CStruct};
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Public helpers that the generated header may declare. They are runtime
 /// symbols, exported under the same name (they are part of the documented
@@ -33,6 +33,8 @@ pub const STRING_FREE: &str = "lumen_string_free";
 pub const LAST_ERROR: &str = "lumen_last_error";
 pub const HANDLE_RELEASE: &str = "lumen_handle_release";
 pub const SET_ALLOCATOR: &str = "lumen_set_allocator";
+pub const THREAD_ATTACH: &str = "lumen_thread_attach";
+pub const THREAD_DETACH: &str = "lumen_thread_detach";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbiScalar {
@@ -44,7 +46,9 @@ pub enum AbiScalar {
     U16,
     U32,
     U64,
+    F32,
     F64,
+    Bool,
 }
 
 impl AbiScalar {
@@ -58,7 +62,9 @@ impl AbiScalar {
             AbiScalar::U16 => "uint16_t",
             AbiScalar::U32 => "uint32_t",
             AbiScalar::U64 => "uint64_t",
+            AbiScalar::F32 => "float",
             AbiScalar::F64 => "double",
+            AbiScalar::Bool => "bool",
         }
     }
 
@@ -68,21 +74,37 @@ impl AbiScalar {
             AbiScalar::I16 => "i16",
             AbiScalar::I32 => "i32",
             AbiScalar::I64 => "i64",
-            AbiScalar::U8 => "i8",
+            AbiScalar::U8 | AbiScalar::Bool => "i8",
             AbiScalar::U16 => "i16",
             AbiScalar::U32 => "i32",
             AbiScalar::U64 => "i64",
+            AbiScalar::F32 => "float",
             AbiScalar::F64 => "double",
+        }
+    }
+
+    pub fn lumen_name(self) -> &'static str {
+        match self {
+            AbiScalar::I8 => "i8",
+            AbiScalar::I16 => "i16",
+            AbiScalar::I32 => "i32",
+            AbiScalar::I64 => "i64",
+            AbiScalar::U8 => "u8",
+            AbiScalar::U16 => "u16",
+            AbiScalar::U32 => "u32",
+            AbiScalar::U64 => "u64",
+            AbiScalar::F32 => "f32",
+            AbiScalar::F64 => "f64",
+            AbiScalar::Bool => "bool",
         }
     }
 
     pub fn int_bytes(self) -> usize {
         match self {
-            AbiScalar::I8 | AbiScalar::U8 => 1,
+            AbiScalar::I8 | AbiScalar::U8 | AbiScalar::Bool => 1,
             AbiScalar::I16 | AbiScalar::U16 => 2,
-            AbiScalar::I32 | AbiScalar::U32 => 4,
-            AbiScalar::I64 | AbiScalar::U64 => 8,
-            AbiScalar::F64 => 8,
+            AbiScalar::I32 | AbiScalar::U32 | AbiScalar::F32 => 4,
+            AbiScalar::I64 | AbiScalar::U64 | AbiScalar::F64 => 8,
         }
     }
 
@@ -94,7 +116,7 @@ impl AbiScalar {
     }
 
     pub fn is_float(self) -> bool {
-        matches!(self, AbiScalar::F64)
+        matches!(self, AbiScalar::F32 | AbiScalar::F64)
     }
 }
 
@@ -401,9 +423,10 @@ impl ExportPlan {
         let uses_bool = self.layout.structs.values().any(|st| {
             st.fields.iter().any(|f| f.ty.contains_bool())
         }) || self.fns.iter().any(|f| {
-            f.params
-                .iter()
-                .any(|p| matches!(&p.kind, AbiParamKind::Ptr(Some(s)) if s == "bool"))
+            f.params.iter().any(|p| {
+                matches!(&p.kind, AbiParamKind::Scalar(AbiScalar::Bool))
+                    || matches!(&p.kind, AbiParamKind::Ptr(Some(s)) if s == "bool")
+            }) || matches!(&f.ret, AbiRet::Scalar(AbiScalar::Bool))
                 || matches!(&f.ret, AbiRet::Ptr(Some(s)) if s == "bool")
         });
         s.push_str("#include <stddef.h>\n#include <stdint.h>\n");
@@ -436,6 +459,10 @@ impl ExportPlan {
         s.push_str(&format!(
             "int32_t {SET_ALLOCATOR}(const LumenAllocator *allocator);\n\n"
         ));
+        s.push_str("/* Registers an external host thread's GC roots before calling exports from\n");
+        s.push_str(" * that thread; call lumen_thread_detach() before the thread exits. */\n");
+        s.push_str(&format!("int32_t {THREAD_ATTACH}(void);\n"));
+        s.push_str(&format!("void {THREAD_DETACH}(void);\n\n"));
 
         if self.uses_strings {
             s.push_str("/* Releases a string returned by this library. */\n");
@@ -479,6 +506,8 @@ impl ExportPlan {
             s.push_str(&format!("    {0}={1}\n", f.name, f.symbol));
         }
         s.push_str(&format!("    {0}={0}\n", SET_ALLOCATOR));
+        s.push_str(&format!("    {0}={0}\n", THREAD_ATTACH));
+        s.push_str(&format!("    {0}={0}\n", THREAD_DETACH));
         if self.uses_strings {
             s.push_str(&format!("    {0}={0}\n", STRING_FREE));
         }
@@ -487,6 +516,75 @@ impl ExportPlan {
         }
         if self.uses_fallible {
             s.push_str(&format!("    {0}={0}\n", LAST_ERROR));
+        }
+        s
+    }
+
+    /// Generate a ready-to-import Lumen `extern "C"` binding module for this DLL.
+    pub fn emit_lumen_extern(&self, library: &str) -> String {
+        let mut s = String::new();
+        s.push_str(&format!(
+            "# Auto-generated Lumen extern bindings for {library}.dll (ABI v{ABI_VERSION})\n"
+        ));
+        s.push_str(&format!("extern \"C\" from \"{library}.dll\":\n"));
+        s.push_str(&format!("    fn {SET_ALLOCATOR}(allocator: ptr) -> i32\n"));
+        s.push_str(&format!("    fn {THREAD_ATTACH}() -> i32\n"));
+        s.push_str(&format!("    fn {THREAD_DETACH}() -> nil\n"));
+        if self.uses_strings {
+            s.push_str(&format!("    fn {STRING_FREE}(p: ptr) -> nil\n"));
+        }
+        if self.uses_handles {
+            s.push_str(&format!("    fn {HANDLE_RELEASE}(handle: u64) -> i32\n"));
+        }
+        if self.uses_fallible {
+            s.push_str(&format!("    fn {LAST_ERROR}() -> ptr\n"));
+        }
+        for f in &self.fns {
+            let mut ps = Vec::new();
+            let mut used: HashSet<String> = HashSet::new();
+            for (i, p) in f.params.iter().enumerate() {
+                let base = c_param_name(&p.name, i);
+                match &p.kind {
+                    AbiParamKind::Scalar(sc) => {
+                        let name = unique_name(&base, &used);
+                        used.insert(name.clone());
+                        ps.push(format!("{name}: {}", sc.lumen_name()));
+                    }
+                    AbiParamKind::Str => {
+                        let name = unique_name(&base, &used);
+                        used.insert(name.clone());
+                        let len = unique_name(&format!("{base}_len"), &used);
+                        used.insert(len.clone());
+                        ps.push(format!("{name}: ptr"));
+                        ps.push(format!("{len}: u64"));
+                    }
+                    AbiParamKind::Ptr(_) => {
+                        let name = unique_name(&base, &used);
+                        used.insert(name.clone());
+                        ps.push(format!("{name}: ptr"));
+                    }
+                    AbiParamKind::Handle => {
+                        let name = unique_name(&base, &used);
+                        used.insert(name.clone());
+                        ps.push(format!("{name}: u64"));
+                    }
+                }
+            }
+            if f.out_index.is_some() {
+                let out_name = unique_name("out", &used);
+                ps.push(format!("{out_name}: ptr"));
+            }
+            let ret = if f.fallible {
+                "i32"
+            } else {
+                match &f.ret {
+                    AbiRet::Void => "nil",
+                    AbiRet::Scalar(sc) => sc.lumen_name(),
+                    AbiRet::Str | AbiRet::Ptr(_) => "ptr",
+                    AbiRet::Handle => "u64",
+                }
+            };
+            s.push_str(&format!("    fn {}({}) -> {}\n", f.name, ps.join(", "), ret));
         }
         s
     }
@@ -547,7 +645,9 @@ fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<A
             "u16" => Ok(AbiParamKind::Scalar(AbiScalar::U16)),
             "u32" => Ok(AbiParamKind::Scalar(AbiScalar::U32)),
             "u64" => Ok(AbiParamKind::Scalar(AbiScalar::U64)),
+            "f32" => Ok(AbiParamKind::Scalar(AbiScalar::F32)),
             "f64" | "float" => Ok(AbiParamKind::Scalar(AbiScalar::F64)),
+            "bool" => Ok(AbiParamKind::Scalar(AbiScalar::Bool)),
             "str" => Ok(AbiParamKind::Str),
             "ptr" => Ok(AbiParamKind::Ptr(None)),
             "handle" => Ok(AbiParamKind::Handle),
@@ -587,7 +687,9 @@ fn ret_kind(ty: &Type, layout: &CLayout, fname: &str) -> Result<AbiRet, String> 
             "u16" => Ok(AbiRet::Scalar(AbiScalar::U16)),
             "u32" => Ok(AbiRet::Scalar(AbiScalar::U32)),
             "u64" => Ok(AbiRet::Scalar(AbiScalar::U64)),
+            "f32" => Ok(AbiRet::Scalar(AbiScalar::F32)),
             "f64" | "float" => Ok(AbiRet::Scalar(AbiScalar::F64)),
+            "bool" => Ok(AbiRet::Scalar(AbiScalar::Bool)),
             "str" => Ok(AbiRet::Str),
             "ptr" => Ok(AbiRet::Ptr(None)),
             "handle" => Ok(AbiRet::Handle),
@@ -746,7 +848,9 @@ mod tests {
         assert_eq!(p.fns[0].symbol, "lumen_export_add");
 
         let h = p.c_header("mathlib");
-        assert!(h.contains("#define LUMEN_ABI_VERSION 2"));
+        assert!(h.contains("#define LUMEN_ABI_VERSION 3"));
+        assert!(h.contains("int32_t lumen_thread_attach(void);"));
+        assert!(h.contains("void lumen_thread_detach(void);"));
         assert!(h.contains("int64_t add(int64_t a, int64_t b);"));
         assert!(h.contains("double scale(double x);"));
         assert!(h.contains("void ping(void);"));
@@ -917,5 +1021,31 @@ mod tests {
         // cdylib-specific error so `export fn` stays optional for executables.
         let p = plan("fn main():\n    print(1)\n").unwrap();
         assert!(p.is_empty());
+    }
+
+    #[test]
+    fn f32_bool_and_lumen_extern_generation() {
+        let p = plan(
+            "export fn mix(a: f32, flag: bool) -> f32:\n    if flag:\n        return a * 2.0\n    return a\n\
+             export fn flip(flag: bool) -> bool:\n    return not flag\n\
+             export fallible fn check(s: str) -> f32:\n    return 1.5\n",
+        )
+        .unwrap();
+        let h = p.c_header("mlib");
+        assert!(h.contains("#include <stdbool.h>"));
+        assert!(h.contains("float mix(float a, bool flag);"));
+        assert!(h.contains("bool flip(bool flag);"));
+        assert!(h.contains("int32_t check(const char *s, size_t s_len, float *out);"));
+
+        let d = p.def_file("mlib");
+        assert!(d.contains("    lumen_thread_attach=lumen_thread_attach"));
+        assert!(d.contains("    lumen_thread_detach=lumen_thread_detach"));
+
+        let lm = p.emit_lumen_extern("mlib");
+        assert!(lm.contains("extern \"C\" from \"mlib.dll\":"));
+        assert!(lm.contains("fn lumen_thread_attach() -> i32"));
+        assert!(lm.contains("fn mix(a: f32, flag: bool) -> f32"));
+        assert!(lm.contains("fn flip(flag: bool) -> bool"));
+        assert!(lm.contains("fn check(s: ptr, s_len: u64, out: ptr) -> i32"));
     }
 }

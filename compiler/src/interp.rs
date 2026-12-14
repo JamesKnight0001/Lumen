@@ -1755,6 +1755,10 @@ impl Interp {
                         Some(Value::Float(x)) => return Ok(Value::Float(x.abs())),
                         _ => {}
                     },
+                    "likely" | "unlikely" => {
+                        let v = argvals.first().ok_or_else(|| format!("{name}() expects 1 argument"))?;
+                        return Ok(Value::Bool(v.truthy()?));
+                    }
                     "round" => match argvals.first() {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
                         Some(Value::Float(x)) => {
@@ -2501,6 +2505,10 @@ impl Interp {
                 Some(Value::Float(x)) => Ok(Some(Value::Float(x.abs()))),
                 _ => Ok(None),
             },
+            "likely" | "unlikely" => {
+                let v = argvals.first().ok_or_else(|| format!("{name}() expects 1 argument"))?;
+                Ok(Some(Value::Bool(v.truthy()?)))
+            }
             "round" => match argvals.first() {
                 Some(Value::Int(n)) => Ok(Some(Value::Int(*n))),
                 Some(Value::Float(x)) => {
