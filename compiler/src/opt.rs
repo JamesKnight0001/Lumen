@@ -38,6 +38,9 @@ fn opt_round(prog: &mut Program) {
         match item {
             Item::Fn(f) => {
                 if is_native_unboxed_fn(f) {
+                    opt_native_block(&mut f.body);
+                    dce_block(&mut f.body);
+                    strip_srclines(&mut f.body);
                     continue;
                 }
                 opt_block(&mut f.body);
@@ -48,6 +51,9 @@ fn opt_round(prog: &mut Program) {
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
                     if is_native_unboxed_fn(m) || s.repr_c {
+                        opt_native_block(&mut m.body);
+                        dce_block(&mut m.body);
+                        strip_srclines(&mut m.body);
                         continue;
                     }
                     opt_block(&mut m.body);
@@ -108,40 +114,36 @@ struct Inlinable {
 static INLINE_BUDGET: AtomicUsize = AtomicUsize::new(0);
 
 fn inline_program(prog: &mut Program) {
-    let mut cands: HashMap<String, Inlinable> = HashMap::new();
+    let mut boxed_cands: HashMap<String, Inlinable> = HashMap::new();
+    let mut native_cands: HashMap<String, Inlinable> = HashMap::new();
     for item in prog.iter() {
         if let Item::Fn(f) = item {
-            if f.is_method || is_native_unboxed_fn(f) {
+            if f.is_method {
                 continue;
             }
-            // Function bodies carry `SrcLine` markers before faulting statements.
-            // They are diagnostics, not code, so a one-expression function is one
-            // non-marker statement (P3-08).
             let code: Vec<&Stmt> = f
                 .body
                 .iter()
                 .filter(|s| !matches!(s, Stmt::SrcLine(_)))
                 .collect();
             if let [Stmt::Return(Some(e))] = code.as_slice() {
-                let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
-
-                // Only single-expression `return e` functions inline, and never a
-                // self-recursive one (expr_calls guard) or inlining would loop. The
-                // bounded fixpoint below re-runs a few times to catch chained inlines.
                 if expr_calls(e, &f.name) {
                     continue;
                 }
-                cands.insert(
-                    f.name.clone(),
-                    Inlinable {
-                        params,
-                        body: e.clone(),
-                    },
-                );
+                let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+                let inl = Inlinable {
+                    params,
+                    body: e.clone(),
+                };
+                if f.has_attr("nogc") && f.has_attr("inline") && f.abi.is_none() {
+                    native_cands.insert(f.name.clone(), inl);
+                } else if !is_native_unboxed_fn(f) {
+                    boxed_cands.insert(f.name.clone(), inl);
+                }
             }
         }
     }
-    if cands.is_empty() {
+    if boxed_cands.is_empty() && native_cands.is_empty() {
         return;
     }
 
@@ -151,18 +153,40 @@ fn inline_program(prog: &mut Program) {
         for item in prog.iter_mut() {
             match item {
                 Item::Fn(f) => {
+                    let cands = if f.has_attr("nogc") {
+                        &native_cands
+                    } else if is_native_unboxed_fn(f) {
+                        continue;
+                    } else {
+                        &boxed_cands
+                    };
+                    if cands.is_empty() {
+                        continue;
+                    }
                     for s in f.body.iter_mut() {
-                        inline_stmt(s, &cands, &mut changed);
+                        inline_stmt(s, cands, &mut changed);
                     }
                 }
                 Item::Struct(s) => {
                     for m in s.methods.iter_mut() {
+                        let cands = if m.has_attr("nogc") {
+                            &native_cands
+                        } else if is_native_unboxed_fn(m) || s.repr_c {
+                            continue;
+                        } else {
+                            &boxed_cands
+                        };
+                        if cands.is_empty() {
+                            continue;
+                        }
                         for st in m.body.iter_mut() {
-                            inline_stmt(st, &cands, &mut changed);
+                            inline_stmt(st, cands, &mut changed);
                         }
                     }
                 }
-                Item::Stmt(s) => inline_stmt(s, &cands, &mut changed),
+                Item::Stmt(s) if !boxed_cands.is_empty() => {
+                    inline_stmt(s, &boxed_cands, &mut changed);
+                }
                 _ => {}
             }
         }
@@ -1768,6 +1792,249 @@ fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
     }
 }
 
+fn opt_native_block(body: &mut Vec<Stmt>) {
+    for s in body.iter_mut() {
+        opt_native_stmt(s);
+    }
+    let mut i = 0;
+    while i < body.len() {
+        let replacement = match &mut body[i] {
+            Stmt::If {
+                cond,
+                then,
+                elifs,
+                els,
+            } => match cond {
+                Expr::Bool(true) => Some(std::mem::take(then)),
+                Expr::Bool(false) => {
+                    let mut chosen: Option<Vec<Stmt>> = None;
+                    let mut rest_elifs = Vec::new();
+                    for (ec, eb) in std::mem::take(elifs) {
+                        if chosen.is_none() {
+                            if let Expr::Bool(true) = ec {
+                                chosen = Some(eb);
+                                continue;
+                            } else if matches!(ec, Expr::Bool(false)) {
+                                continue;
+                            }
+                        }
+                        rest_elifs.push((ec, eb));
+                    }
+                    if let Some(c) = chosen {
+                        Some(c)
+                    } else if !rest_elifs.is_empty() {
+                        let (nc, nt) = rest_elifs.remove(0);
+                        *cond = nc;
+                        *then = nt;
+                        *elifs = rest_elifs;
+                        None
+                    } else {
+                        Some(els.take().unwrap_or_default())
+                    }
+                }
+                _ => {
+                    elifs.retain(|(ec, _)| !matches!(ec, Expr::Bool(false)));
+                    None
+                }
+            },
+            _ => None,
+        };
+        if let Some(mut rep) = replacement {
+            opt_native_block(&mut rep);
+            let n = rep.len();
+            body.splice(i..=i, rep);
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    let mut keep_until = body.len();
+    for (idx, s) in body.iter().enumerate() {
+        if matches!(s, Stmt::Return(_) | Stmt::Break | Stmt::Continue) {
+            keep_until = idx + 1;
+            break;
+        }
+    }
+    body.truncate(keep_until);
+}
+
+fn opt_native_stmt(s: &mut Stmt) {
+    match s {
+        Stmt::Let { value, .. }
+        | Stmt::ExprStmt(value)
+        | Stmt::Return(Some(value))
+        | Stmt::Raise(value) => opt_native_expr(value),
+        Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
+            opt_native_expr(target);
+            opt_native_expr(value);
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        Stmt::If {
+            cond,
+            then,
+            elifs,
+            els,
+        } => {
+            opt_native_expr(cond);
+            opt_native_block(then);
+            for (c, b) in elifs.iter_mut() {
+                opt_native_expr(c);
+                opt_native_block(b);
+            }
+            if let Some(b) = els {
+                opt_native_block(b);
+            }
+        }
+        Stmt::While { cond, body } => {
+            opt_native_expr(cond);
+            opt_native_block(body);
+        }
+        Stmt::For { iter, body, .. } => {
+            opt_native_expr(iter);
+            opt_native_block(body);
+        }
+        Stmt::Try {
+            body, catch_body, ..
+        } => {
+            opt_native_block(body);
+            opt_native_block(catch_body);
+        }
+        Stmt::Unsafe(body) => opt_native_block(body),
+    }
+}
+
+fn is_pure_native_atom(e: &Expr) -> bool {
+    matches!(e, Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Ident(_))
+}
+
+fn opt_native_expr(e: &mut Expr) {
+    match e {
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
+            opt_native_expr(expr)
+        }
+        Expr::Cast { expr, .. } => opt_native_expr(expr),
+        Expr::Binary { lhs, rhs, .. } | Expr::Range { lo: lhs, hi: rhs } => {
+            opt_native_expr(lhs);
+            opt_native_expr(rhs);
+        }
+        Expr::Call { callee, args } => {
+            opt_native_expr(callee);
+            for a in args {
+                opt_native_expr(a);
+            }
+        }
+        Expr::NamedCall { callee, args } => {
+            opt_native_expr(callee);
+            for (_, a) in args {
+                opt_native_expr(a);
+            }
+        }
+        Expr::Method { obj, args, .. } => {
+            opt_native_expr(obj);
+            for a in args {
+                opt_native_expr(a);
+            }
+        }
+        Expr::Field { obj, .. } => opt_native_expr(obj),
+        Expr::Index { obj, index } => {
+            opt_native_expr(obj);
+            opt_native_expr(index);
+        }
+        Expr::IfElse { cond, then, els } => {
+            opt_native_expr(cond);
+            opt_native_expr(then);
+            opt_native_expr(els);
+            if let Expr::Bool(true) = **cond {
+                *e = std::mem::replace(then.as_mut(), Expr::Nil);
+                return;
+            } else if let Expr::Bool(false) = **cond {
+                *e = std::mem::replace(els.as_mut(), Expr::Nil);
+                return;
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(folded) = try_fold_native(e) {
+        *e = folded;
+        return;
+    }
+
+    if let Expr::Binary { op, lhs, rhs } = e {
+        match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::Add, _, Expr::Int(0)) => *e = (**lhs).clone(),
+            (BinOp::Add, Expr::Int(0), _) => *e = (**rhs).clone(),
+            (BinOp::Sub, _, Expr::Int(0)) => *e = (**lhs).clone(),
+            (BinOp::Mul, _, Expr::Int(1)) => *e = (**lhs).clone(),
+            (BinOp::Mul, Expr::Int(1), _) => *e = (**rhs).clone(),
+            (BinOp::Mul, a, Expr::Int(0)) if is_pure_native_atom(a) => *e = Expr::Int(0),
+            (BinOp::Mul, Expr::Int(0), b) if is_pure_native_atom(b) => *e = Expr::Int(0),
+            (BinOp::And, Expr::Bool(true), _) => *e = (**rhs).clone(),
+            (BinOp::And, _, Expr::Bool(true)) => *e = (**lhs).clone(),
+            (BinOp::And, Expr::Bool(false), b) if is_pure_native_atom(b) => *e = Expr::Bool(false),
+            (BinOp::And, a, Expr::Bool(false)) if is_pure_native_atom(a) => *e = Expr::Bool(false),
+            (BinOp::Or, Expr::Bool(false), _) => *e = (**rhs).clone(),
+            (BinOp::Or, _, Expr::Bool(false)) => *e = (**lhs).clone(),
+            (BinOp::Or, Expr::Bool(true), b) if is_pure_native_atom(b) => *e = Expr::Bool(true),
+            (BinOp::Or, a, Expr::Bool(true)) if is_pure_native_atom(a) => *e = Expr::Bool(true),
+            _ => {}
+        }
+    }
+}
+
+fn try_fold_native(e: &Expr) -> Option<Expr> {
+    match e {
+        Expr::Unary { op, expr } => match (op, expr.as_ref()) {
+            (UnOp::Neg, Expr::Int(n)) => n.checked_neg().map(Expr::Int),
+            (UnOp::Neg, Expr::Float(x)) => Some(Expr::Float(-x)),
+            (UnOp::Not, Expr::Bool(b)) => Some(Expr::Bool(!b)),
+            (UnOp::BitNot, Expr::Int(n)) => Some(Expr::Int(!n)),
+            _ => None,
+        },
+        Expr::Binary { op, lhs, rhs } => match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Int(a), Expr::Int(b)) => match op {
+                BinOp::Add => Some(Expr::Int(a.wrapping_add(*b))),
+                BinOp::Sub => Some(Expr::Int(a.wrapping_sub(*b))),
+                BinOp::Mul => Some(Expr::Int(a.wrapping_mul(*b))),
+                BinOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => {
+                    Some(Expr::Int(a.wrapping_div(*b)))
+                }
+                BinOp::Mod if *b != 0 && !(*a == i64::MIN && *b == -1) => {
+                    Some(Expr::Int(a.wrapping_rem(*b)))
+                }
+                BinOp::BitAnd => Some(Expr::Int(a & b)),
+                BinOp::BitOr => Some(Expr::Int(a | b)),
+                BinOp::BitXor => Some(Expr::Int(a ^ b)),
+                BinOp::Shl if (0..64).contains(b) => Some(Expr::Int(a.wrapping_shl(*b as u32))),
+                BinOp::Shr if (0..64).contains(b) => Some(Expr::Int(a.wrapping_shr(*b as u32))),
+                BinOp::Eq => Some(Expr::Bool(a == b)),
+                BinOp::Ne => Some(Expr::Bool(a != b)),
+                BinOp::Lt => Some(Expr::Bool(a < b)),
+                BinOp::Le => Some(Expr::Bool(a <= b)),
+                BinOp::Gt => Some(Expr::Bool(a > b)),
+                BinOp::Ge => Some(Expr::Bool(a >= b)),
+                _ => None,
+            },
+            (Expr::Float(a), Expr::Float(b)) => match op {
+                BinOp::Add => Some(Expr::Float(a + b)),
+                BinOp::Sub => Some(Expr::Float(a - b)),
+                BinOp::Mul => Some(Expr::Float(a * b)),
+                BinOp::Div if *b != 0.0 => Some(Expr::Float(a / b)),
+                _ => None,
+            },
+            (Expr::Bool(a), Expr::Bool(b)) => match op {
+                BinOp::And => Some(Expr::Bool(*a && *b)),
+                BinOp::Or => Some(Expr::Bool(*a || *b)),
+                BinOp::Eq => Some(Expr::Bool(a == b)),
+                BinOp::Ne => Some(Expr::Bool(a != b)),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1919,5 +2186,20 @@ mod tests {
             fold_eq(Expr::Int(edge), Expr::Float(0.0)),
             Some(Expr::Bool(true))
         ));
+    }
+
+    #[test]
+    fn native_opt_preserves_64bit_folds_prunes_dead_branch_and_inlines_nogc() {
+        let big = 1i64 << 50; // exceeds 48-bit boxed range; @nogc keeps full 64-bit value
+        let src = format!(
+            "@nogc\n@inline\nfn sq_plus_one(x: i64) -> i64:\n    return x * x + 1\n\n\
+             @nogc\nfn entry(v: i64) -> i64:\n    let k = {big} + 7\n    if false:\n        return 999\n    return sq_plus_one(v) + k * 1 + 0\n"
+        );
+        let mut prog = crate::parse_program(&src).unwrap();
+        optimize_program(&mut prog);
+        let dbg = format!("{prog:?}");
+        assert!(dbg.contains(&format!("Int({})", big + 7)), "prog:\n{dbg}");
+        assert!(!dbg.contains("Int(999)"), "prog still has Int(999):\n{dbg}");
+        assert!(!dbg.contains("sq_plus_one(v)") && dbg.contains("Mul"), "prog:\n{dbg}");
     }
 }

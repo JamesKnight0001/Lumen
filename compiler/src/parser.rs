@@ -477,6 +477,10 @@ impl Parser {
                 Ok(Type::Ptr(Box::new(Type::Ptr(Box::new(inner)))))
             }
             Tok::LBracket => {
+                if self.eat(&Tok::RBracket) {
+                    let elem = self.parse_type()?;
+                    return Ok(Type::Slice(Box::new(elem)));
+                }
                 let elem = self.parse_type()?;
                 if self.eat(&Tok::RBracket) {
                     return Ok(Type::Slice(Box::new(elem)));

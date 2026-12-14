@@ -5,7 +5,7 @@ Use `lumen run` while writing a program. For a hosted Windows x86-64 executable,
 | Execution path | How it runs | What you can inspect |
 |---|---|---|
 | `lumen run app.lm` | Rust walks the processed syntax tree. | `lumen ast app.lm` displays that tree. |
-| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and the C runtime, then links the executable with LLD. | `app.ll` |
+| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and links with LLD (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt`; override with `LUMEN_NO_RT_CACHE=1`). Supports `--lto`, `--native`, `--fast-math`, `--pgo-gen`, and `--pgo-use`. | `app.ll` |
 | `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime. | `app.s` |
 
 Automatic selection prefers LLVM when Clang and LLD are both detected. The assembly backend uses GCC. Run `lumen doctor --json` to see which tools the CLI found. [Toolchain discovery](toolchain.md)

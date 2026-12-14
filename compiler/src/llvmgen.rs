@@ -1224,11 +1224,12 @@ impl LlvmGen {
         }
 
         let sig = params.join(", ");
+        let fn_attrs = Self::llvm_fn_attrs(f);
         let mut b = String::new();
         if ctx.raw_var {
-            let _ = writeln!(b, "define internal fastcc i48 @{sym}({sig}) {{");
+            let _ = writeln!(b, "define internal fastcc i48 @{sym}({sig}){fn_attrs} {{");
         } else {
-            let _ = writeln!(b, "define i64 @{sym}({sig}) {{");
+            let _ = writeln!(b, "define i64 @{sym}({sig}){fn_attrs} {{");
         }
         b.push_str("entry:\n");
         b.push_str(&prologue);
@@ -1803,6 +1804,180 @@ impl LlvmGen {
         Ok(())
     }
 
+    fn llvm_fn_attrs(f: &FnDef) -> String {
+        let mut out = String::new();
+        if f.has_attr("inline") {
+            out.push_str(" alwaysinline");
+        } else if f.has_attr("cold") {
+            out.push_str(" cold noinline");
+        }
+        if let Some(a) = f.attr_arg("align") {
+            if let Ok(n) = a.parse::<usize>() {
+                if n.is_power_of_two() {
+                    let _ = write!(out, " align {n}");
+                }
+            }
+        }
+        out
+    }
+
+    fn readonly_list_ident(iter: &Expr, body: &[Stmt]) -> Option<String> {
+        let Expr::Ident(list_var) = iter else {
+            return None;
+        };
+        if Self::stmts_readonly_for_list(list_var, body) {
+            Some(list_var.clone())
+        } else {
+            None
+        }
+    }
+
+    fn stmts_readonly_for_list(list_var: &str, body: &[Stmt]) -> bool {
+        body.iter().all(|s| Self::stmt_readonly_for_list(list_var, s))
+    }
+
+    fn stmt_readonly_for_list(list_var: &str, s: &Stmt) -> bool {
+        match s {
+            Stmt::Let { name, value, .. } => {
+                name != list_var && Self::expr_readonly_for_list(list_var, value)
+            }
+            Stmt::Assign { target, value } => {
+                let lhs_ok = match target {
+                    Expr::Ident(n) => n != list_var,
+                    Expr::Index { obj, index } => {
+                        !matches!(obj.as_ref(), Expr::Ident(n) if n == list_var)
+                            && Self::expr_readonly_for_list(list_var, obj)
+                            && Self::expr_readonly_for_list(list_var, index)
+                    }
+                    Expr::Field { obj, .. } => {
+                        !matches!(obj.as_ref(), Expr::Ident(n) if n == list_var)
+                            && Self::expr_readonly_for_list(list_var, obj)
+                    }
+                    _ => false,
+                };
+                lhs_ok && Self::expr_readonly_for_list(list_var, value)
+            }
+            Stmt::DerefAssign { .. } | Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Unsafe(_) => {
+                false
+            }
+            Stmt::ExprStmt(e) => Self::expr_readonly_for_list(list_var, e),
+            Stmt::Return(Some(e)) => Self::expr_readonly_for_list(list_var, e),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
+            Stmt::If {
+                cond,
+                then,
+                elifs,
+                els,
+            } => {
+                Self::expr_readonly_for_list(list_var, cond)
+                    && Self::stmts_readonly_for_list(list_var, then)
+                    && elifs.iter().all(|(c, b)| {
+                        Self::expr_readonly_for_list(list_var, c)
+                            && Self::stmts_readonly_for_list(list_var, b)
+                    })
+                    && els
+                        .as_ref()
+                        .map(|b| Self::stmts_readonly_for_list(list_var, b))
+                        .unwrap_or(true)
+            }
+            Stmt::While { cond, body } => {
+                Self::expr_readonly_for_list(list_var, cond)
+                    && Self::stmts_readonly_for_list(list_var, body)
+            }
+            Stmt::For { var, iter, body } => {
+                var != list_var
+                    && Self::expr_readonly_for_list(list_var, iter)
+                    && Self::stmts_readonly_for_list(list_var, body)
+            }
+        }
+    }
+
+    fn is_safe_readonly_callee(callee: &Expr) -> bool {
+        match callee {
+            Expr::Ident(n) => matches!(
+                n.as_str(),
+                "len"
+                    | "abs"
+                    | "min"
+                    | "max"
+                    | "int"
+                    | "float"
+                    | "str"
+                    | "ord"
+                    | "chr"
+                    | "round"
+                    | "print"
+                    | "assert"
+                    | "is_digit"
+                    | "is_alpha"
+                    | "is_space"
+            ),
+            Expr::Field { obj, .. } => matches!(obj.as_ref(), Expr::Ident(m) if m == "math"),
+            _ => false,
+        }
+    }
+
+    fn expr_readonly_for_list(list_var: &str, e: &Expr) -> bool {
+        match e {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::ByteStr(_)
+            | Expr::Utf16Str(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Zeroed
+            | Expr::Ident(_)
+            | Expr::SelfExpr => true,
+            Expr::Unary { expr, .. } => Self::expr_readonly_for_list(list_var, expr),
+            Expr::Binary { lhs, rhs, .. } | Expr::Range { lo: lhs, hi: rhs } => {
+                Self::expr_readonly_for_list(list_var, lhs)
+                    && Self::expr_readonly_for_list(list_var, rhs)
+            }
+            Expr::Index { obj, index } => {
+                Self::expr_readonly_for_list(list_var, obj)
+                    && Self::expr_readonly_for_list(list_var, index)
+            }
+            Expr::Call { callee, args } => {
+                Self::is_safe_readonly_callee(callee)
+                    && args
+                        .iter()
+                        .all(|a| Self::expr_readonly_for_list(list_var, a))
+            }
+            Expr::Method { obj, name, args } => {
+                let on_target = matches!(obj.as_ref(), Expr::Ident(n) if n == list_var);
+                if name == "len"
+                    || (!on_target
+                        && !matches!(
+                            name.as_str(),
+                            "push" | "pop" | "insert" | "remove" | "sort" | "reverse"
+                        ))
+                {
+                    let allow_builtin_module =
+                        matches!(obj.as_ref(), Expr::Ident(m) if m == "math");
+                    if on_target || allow_builtin_module {
+                        args.iter()
+                            .all(|a| Self::expr_readonly_for_list(list_var, a))
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            Expr::IfElse { cond, then, els } => {
+                Self::expr_readonly_for_list(list_var, cond)
+                    && Self::expr_readonly_for_list(list_var, then)
+                    && Self::expr_readonly_for_list(list_var, els)
+            }
+            Expr::FStr(parts) => parts.iter().all(|p| match p {
+                FStrPart::Lit(_) => true,
+                FStrPart::Expr(x) => Self::expr_readonly_for_list(list_var, x),
+            }),
+            _ => false,
+        }
+    }
+
     fn gen_forlist(
         &mut self,
         var: &str,
@@ -1811,6 +1986,113 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<(), String> {
+        let fast_readonly = Self::readonly_list_ident(iter, body).is_some()
+            && std::env::var("LUMEN_NO_FAST_ITER").is_err();
+
+        if fast_readonly {
+            self.need("lumen_iter_prep", "i64 @lumen_iter_prep(i64)");
+            self.need("lumen_len", "i64 @lumen_len(i64)");
+            self.need("lumen_list_len_fast", "i64 @lumen_list_len_fast(i64)");
+            self.need("lumen_list_items_ptr", "ptr @lumen_list_items_ptr(i64)");
+
+            let it = self.gen_expr(iter, ctx, out)?;
+            let flen = self.vreg();
+            let _ = writeln!(out, "  {flen} = call i64 @lumen_list_len_fast(i64 {it})");
+            let is_lst = self.vreg();
+            let _ = writeln!(out, "  {is_lst} = icmp sge i64 {flen}, 0");
+
+            let fast_prep = self.label("fprep");
+            let slow_prep = self.label("sprep");
+            let prep_join = self.label("pjoin");
+            let _ = writeln!(out, "  br i1 {is_lst}, label %{fast_prep}, label %{slow_prep}");
+
+            let _ = writeln!(out, "{fast_prep}:");
+            let fptr = self.vreg();
+            let _ = writeln!(out, "  {fptr} = call ptr @lumen_list_items_ptr(i64 {it})");
+            let _ = writeln!(out, "  br label %{prep_join}");
+
+            let _ = writeln!(out, "{slow_prep}:");
+            let slst = self.vreg();
+            let _ = writeln!(out, "  {slst} = call i64 @lumen_iter_prep(i64 {it})");
+            let slen = self.vreg();
+            let _ = writeln!(out, "  {slen} = call i64 @lumen_len(i64 {slst})");
+            let sptr = self.vreg();
+            let _ = writeln!(out, "  {sptr} = call ptr @lumen_list_items_ptr(i64 {slst})");
+            let _ = writeln!(out, "  br label %{prep_join}");
+
+            let _ = writeln!(out, "{prep_join}:");
+            let data_ptr = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {data_ptr} = phi ptr [ {fptr}, %{fast_prep} ], [ {sptr}, %{slow_prep} ]"
+            );
+            let total_len = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {total_len} = phi i64 [ {flen}, %{fast_prep} ], [ {slen}, %{slow_prep} ]"
+            );
+
+            let islot = self.vreg();
+            let _ = writeln!(out, "  {islot} = alloca i64");
+            let _ = writeln!(out, "  store i64 0, ptr {islot}");
+            ctx.var_types.remove(var);
+            let vslot = match ctx.locals.get(var) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = format!("%l.{}", sanitize(var));
+                    let _ = writeln!(out, "  {s} = alloca i64");
+                    ctx.locals.insert(var.into(), s.clone());
+                    s
+                }
+            };
+            let top = self.label("ltop");
+            let bodyl = self.label("lbody");
+            let cont = self.label("lcont");
+            let end = self.label("lend");
+            let _ = writeln!(out, "  br label %{top}");
+            let _ = writeln!(out, "{top}:");
+            let i = self.vreg();
+            let _ = writeln!(out, "  {i} = load i64, ptr {islot}");
+            let cmp = self.vreg();
+            let _ = writeln!(out, "  {cmp} = icmp slt i64 {i}, {total_len}");
+            let _ = writeln!(out, "  br i1 {cmp}, label %{bodyl}, label %{end}");
+            let _ = writeln!(out, "{bodyl}:");
+            let ep = self.vreg();
+            let _ = writeln!(out, "  {ep} = getelementptr i64, ptr {data_ptr}, i64 {i}");
+            let el = self.vreg();
+            let _ = writeln!(out, "  {el} = load i64, ptr {ep}");
+            if ctx.raw_slots.contains(var) {
+                let u = self.unbox_int(&el, out);
+                let _ = writeln!(out, "  store i64 {u}, ptr {vslot}");
+            } else {
+                let _ = writeln!(out, "  store i64 {el}, ptr {vslot}");
+            }
+            if self.stmts_alloc(body, ctx) || std::env::var("LUMEN_NO_POLLSKIP").is_ok() {
+                self.gc_poll(out);
+            }
+            ctx.loops.push((cont.clone(), end.clone(), ctx.try_depth));
+            let mut t = false;
+            for st in body {
+                self.gen_stmt(st, ctx, out, &mut t)?;
+                if t {
+                    break;
+                }
+            }
+            ctx.loops.pop();
+            if !t {
+                let _ = writeln!(out, "  br label %{cont}");
+            }
+            let _ = writeln!(out, "{cont}:");
+            let i2 = self.vreg();
+            let _ = writeln!(out, "  {i2} = load i64, ptr {islot}");
+            let inc = self.vreg();
+            let _ = writeln!(out, "  {inc} = add i64 {i2}, 1");
+            let _ = writeln!(out, "  store i64 {inc}, ptr {islot}");
+            let _ = writeln!(out, "  br label %{top}");
+            let _ = writeln!(out, "{end}:");
+            return Ok(());
+        }
+
         self.need("lumen_iter_prep", "i64 @lumen_iter_prep(i64)");
         self.need("lumen_len", "i64 @lumen_len(i64)");
         self.need("lumen_list_get", "i64 @lumen_list_get(i64, i64)");

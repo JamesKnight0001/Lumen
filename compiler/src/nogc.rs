@@ -241,7 +241,7 @@ fn check_expr(
                         || env.extern_fns.contains(n)
                         || env.repr_c_structs.contains(n)
                         || local_fn_ptrs.contains(n)
-                        || matches!(n.as_str(), "int" | "float" | "bool")
+                        || matches!(n.as_str(), "int" | "float" | "bool" | "slice" | "len")
                     {
                         Ok(())
                     } else {

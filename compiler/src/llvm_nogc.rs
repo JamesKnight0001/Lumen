@@ -27,30 +27,49 @@ pub(crate) enum NativeTy {
     Ptr(Option<Box<NativeTy>>),
     Struct(String),
     Array(Box<NativeTy>, usize),
+    Slice(Box<NativeTy>),
+    Vec(Box<NativeTy>, usize),
     FnPtr,
 }
 
 impl NativeTy {
+    fn vec_from_name(name: &str) -> Option<Self> {
+        match name {
+            "f32x4" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 4)),
+            "f32x8" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 8)),
+            "f64x4" => Some(NativeTy::Vec(Box::new(NativeTy::F64), 4)),
+            "i32x4" => Some(NativeTy::Vec(Box::new(NativeTy::I32), 4)),
+            "i32x8" => Some(NativeTy::Vec(Box::new(NativeTy::I32), 8)),
+            "i64x4" => Some(NativeTy::Vec(Box::new(NativeTy::I64), 4)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn from_ast(ty: &Type, cabi: &CLayout) -> Result<Self, String> {
         match ty {
             Type::Nil | Type::Unknown => Ok(NativeTy::Void),
-            Type::Named(n) => match n.as_str() {
-                "void" => Ok(NativeTy::Void),
-                "bool" => Ok(NativeTy::Bool),
-                "i8" => Ok(NativeTy::I8),
-                "i16" => Ok(NativeTy::I16),
-                "i32" => Ok(NativeTy::I32),
-                "i64" | "int" => Ok(NativeTy::I64),
-                "u8" => Ok(NativeTy::U8),
-                "u16" => Ok(NativeTy::U16),
-                "u32" => Ok(NativeTy::U32),
-                "u64" => Ok(NativeTy::U64),
-                "f32" => Ok(NativeTy::F32),
-                "f64" | "float" => Ok(NativeTy::F64),
-                "ptr" => Ok(NativeTy::Ptr(None)),
-                other if cabi.get(other).is_some() => Ok(NativeTy::Struct(other.to_string())),
-                other => Err(format!("@nogc: unsupported native type '{other}'")),
-            },
+            Type::Named(n) => {
+                if let Some(v) = Self::vec_from_name(n.as_str()) {
+                    return Ok(v);
+                }
+                match n.as_str() {
+                    "void" => Ok(NativeTy::Void),
+                    "bool" => Ok(NativeTy::Bool),
+                    "i8" => Ok(NativeTy::I8),
+                    "i16" => Ok(NativeTy::I16),
+                    "i32" => Ok(NativeTy::I32),
+                    "i64" | "int" => Ok(NativeTy::I64),
+                    "u8" => Ok(NativeTy::U8),
+                    "u16" => Ok(NativeTy::U16),
+                    "u32" => Ok(NativeTy::U32),
+                    "u64" => Ok(NativeTy::U64),
+                    "f32" => Ok(NativeTy::F32),
+                    "f64" | "float" => Ok(NativeTy::F64),
+                    "ptr" => Ok(NativeTy::Ptr(None)),
+                    other if cabi.get(other).is_some() => Ok(NativeTy::Struct(other.to_string())),
+                    other => Err(format!("@nogc: unsupported native type '{other}'")),
+                }
+            }
             Type::Ptr(inner) => match &**inner {
                 Type::Named(n) if n == "ptr" => Ok(NativeTy::Ptr(None)),
                 other => Ok(NativeTy::Ptr(Some(Box::new(Self::from_ast(other, cabi)?)))),
@@ -67,10 +86,9 @@ impl NativeTy {
                     n,
                 ))
             }
+            Type::Slice(elem) => Ok(NativeTy::Slice(Box::new(Self::from_ast(elem, cabi)?))),
             Type::FnPtr { .. } => Ok(NativeTy::FnPtr),
-            Type::Slice(_) | Type::Dynamic => {
-                Err("@nogc: dynamic/slice type not yet supported in native signature".into())
-            }
+            Type::Dynamic => Err("@nogc: dynamic type not supported in native signature".into()),
         }
     }
 
@@ -114,6 +132,19 @@ impl NativeTy {
             NativeTy::Ptr(Some(inner)) => Type::Ptr(Box::new(inner.to_ast())),
             NativeTy::Struct(s) => Type::Named(s.clone()),
             NativeTy::Array(elem, n) => Type::Array(Box::new(elem.to_ast()), ArrayLen::Lit(*n)),
+            NativeTy::Slice(elem) => Type::Slice(Box::new(elem.to_ast())),
+            NativeTy::Vec(elem, n) => {
+                let name = match (&**elem, *n) {
+                    (NativeTy::F32, 4) => "f32x4",
+                    (NativeTy::F32, 8) => "f32x8",
+                    (NativeTy::F64, 4) => "f64x4",
+                    (NativeTy::I32, 4) => "i32x4",
+                    (NativeTy::I32, 8) => "i32x8",
+                    (NativeTy::I64, 4) => "i64x4",
+                    _ => "f32x4",
+                };
+                Type::Named(name.into())
+            }
         }
     }
 
@@ -129,7 +160,21 @@ impl NativeTy {
             NativeTy::F64 => "double",
             NativeTy::Ptr(_) | NativeTy::FnPtr => "ptr",
             NativeTy::Struct(_) | NativeTy::Array(_, _) => "ptr",
+            NativeTy::Slice(_) => "{ ptr, i64 }",
+            NativeTy::Vec(elem, n) => match (&**elem, *n) {
+                (NativeTy::F32, 4) => "<4 x float>",
+                (NativeTy::F32, 8) => "<8 x float>",
+                (NativeTy::F64, 4) => "<4 x double>",
+                (NativeTy::I32, 4) => "<4 x i32>",
+                (NativeTy::I32, 8) => "<8 x i32>",
+                (NativeTy::I64, 4) => "<4 x i64>",
+                _ => "<4 x float>",
+            },
         }
+    }
+
+    pub(crate) fn is_vec(&self) -> bool {
+        matches!(self, NativeTy::Vec(_, _))
     }
 
     pub(crate) fn slot_llty(&self, cabi: &CLayout) -> String {
@@ -159,6 +204,8 @@ impl NativeTy {
                 .resolve_type(&self.to_ast())
                 .map(|c| c.align(cabi).max(1))
                 .unwrap_or(8),
+            NativeTy::Slice(_) => 8,
+            NativeTy::Vec(elem, n) => (elem.align(cabi) * *n).clamp(16, 32),
             NativeTy::Void => 1,
         }
     }
@@ -390,11 +437,19 @@ impl LlvmGen {
             .attr_arg("section")
             .map(|s| format!(" section \"{s}\""))
             .unwrap_or_default();
-        let inline_attr = if f.has_attr("inline") {
-            " alwaysinline"
-        } else {
-            ""
-        };
+        let mut inline_attr = String::new();
+        if f.has_attr("inline") {
+            inline_attr.push_str(" alwaysinline");
+        } else if f.has_attr("cold") {
+            inline_attr.push_str(" cold noinline");
+        }
+        if let Some(a) = f.attr_arg("align") {
+            if let Ok(n) = a.parse::<usize>() {
+                if n.is_power_of_two() {
+                    let _ = write!(inline_attr, " align {n}");
+                }
+            }
+        }
         let mut b = String::new();
         let _ = writeln!(
             b,
@@ -458,6 +513,9 @@ impl LlvmGen {
                 NativeTy::F32 => b.push_str("  ret float 0.0\n"),
                 NativeTy::F64 => b.push_str("  ret double 0.0\n"),
                 NativeTy::Ptr(_) | NativeTy::FnPtr => b.push_str("  ret ptr null\n"),
+                NativeTy::Slice(_) | NativeTy::Vec(_, _) => {
+                    let _ = writeln!(b, "  ret {} zeroinitializer", ret_ty.llty());
+                }
                 _ => {
                     let _ = writeln!(b, "  ret {} 0", ret_ty.llty());
                 }
@@ -483,6 +541,18 @@ impl LlvmGen {
         let params: Vec<String> = (0..f.params.len()).map(|i| format!("i64 %a{i}")).collect();
         let _ = writeln!(b, "define i64 @{boxed_sym}({}) {{", params.join(", "));
         b.push_str("entry:\n");
+        let has_native_only = matches!(ret_ty, NativeTy::Slice(_) | NativeTy::Vec(_, _))
+            || f.params.iter().any(|p| {
+                matches!(
+                    NativeTy::from_ast(&p.ty, &self.cabi),
+                    Ok(NativeTy::Slice(_) | NativeTy::Vec(_, _))
+                )
+            });
+        if has_native_only {
+            self.need("lumen_nil", "i64 @lumen_nil()");
+            b.push_str("  %nilv = call i64 @lumen_nil()\n  ret i64 %nilv\n}\n\n");
+            return Ok(b);
+        }
         let mut call_args = Vec::new();
         let mut decl_tys = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -681,6 +751,28 @@ impl LlvmGen {
                     }
                 }
                 Expr::Field { .. } | Expr::Index { .. } => {
+                    if let Expr::Index { obj, index } = target {
+                        if let Ok(NativeTy::Slice(elem)) = self.ng_infer_ty(obj, ctx) {
+                            let (sv, _) = self.ng_expr(obj, Some(&NativeTy::Slice(elem.clone())), ctx, out)?;
+                            let sp = self.vreg();
+                            let _ = writeln!(out, "  {sp} = extractvalue {{ ptr, i64 }} {sv}, 0");
+                            let (iv, it) = self.ng_expr(index, Some(&NativeTy::I64), ctx, out)?;
+                            let idx = self.ng_coerce(&iv, &it, &NativeTy::I64, out)?;
+                            let ep = self.vreg();
+                            let _ = writeln!(out, "  {ep} = getelementptr {}, ptr {sp}, i64 {idx}", elem.llty());
+                            let (vv, vt) = self.ng_expr(value, Some(&elem), ctx, out)?;
+                            let cv = self.ng_coerce(&vv, &vt, &elem, out)?;
+                            let align = elem.align(&self.cabi);
+                            if matches!(*elem, NativeTy::Bool) {
+                                let b = self.vreg();
+                                let _ = writeln!(out, "  {b} = zext i1 {cv} to i8");
+                                let _ = writeln!(out, "  store i8 {b}, ptr {ep}, align 1");
+                            } else {
+                                let _ = writeln!(out, "  store {} {cv}, ptr {ep}, align {align}", elem.llty());
+                            }
+                            return Ok(());
+                        }
+                    }
                     let acc = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)?
                         .ok_or_else(|| "@nogc: field/index target requires typed C struct/pointer".to_string())?;
                     self.ng_caccess_store(&acc, value, ctx, out)
@@ -1036,6 +1128,21 @@ impl LlvmGen {
                 Ok(NativeTy::Ptr(None))
             }
             Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. } => {
+                if let Expr::Field { obj, name } = e {
+                    if let Ok(NativeTy::Slice(elem)) = self.ng_infer_ty(obj, ctx) {
+                        if name == "len" {
+                            return Ok(NativeTy::I64);
+                        }
+                        if name == "ptr" {
+                            return Ok(NativeTy::Ptr(Some(elem)));
+                        }
+                    }
+                }
+                if let Expr::Index { obj, .. } = e {
+                    if let Ok(NativeTy::Slice(elem)) = self.ng_infer_ty(obj, ctx) {
+                        return Ok(*elem);
+                    }
+                }
                 if let Ok(Some(acc)) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types) {
                     Ok(NativeTy::from_ctype(&acc.ty))
                 } else {
@@ -1055,8 +1162,19 @@ impl LlvmGen {
                 let rt = self.ng_infer_ty(rhs, ctx)?;
                 Ok(Self::ng_promote_ty(&lt, &rt))
             }
-            Expr::Call { callee, .. } | Expr::NamedCall { callee, .. } => {
+            Expr::Call { callee, args } => {
                 if let Expr::Ident(n) = &**callee {
+                    if n == "slice" && args.len() == 2 {
+                        let pt = self.ng_infer_ty(&args[0], ctx)?;
+                        let elem = match pt {
+                            NativeTy::Ptr(Some(inner)) => *inner,
+                            _ => NativeTy::U8,
+                        };
+                        return Ok(NativeTy::Slice(Box::new(elem)));
+                    }
+                    if n == "len" && args.len() == 1 {
+                        return Ok(NativeTy::I64);
+                    }
                     if self.cabi.get(n).is_some() {
                         return Ok(NativeTy::Struct(n.clone()));
                     }
@@ -1071,6 +1189,20 @@ impl LlvmGen {
                     }
                     if n == "float" {
                         return Ok(NativeTy::F64);
+                    }
+                }
+                Ok(NativeTy::I64)
+            }
+            Expr::NamedCall { callee, .. } => {
+                if let Expr::Ident(n) = &**callee {
+                    if self.cabi.get(n).is_some() {
+                        return Ok(NativeTy::Struct(n.clone()));
+                    }
+                    if let Some(f) = self.fns.get(n) {
+                        return NativeTy::from_ast(&f.ret, &self.cabi);
+                    }
+                    if let Some(ef) = self.externs.get(n) {
+                        return NativeTy::from_ast(&ef.ret, &self.cabi);
                     }
                 }
                 Ok(NativeTy::I64)
@@ -1136,6 +1268,9 @@ impl LlvmGen {
                         return Ok(NativeTy::F64);
                     }
                     if m == "simd" {
+                        if let Some(vt) = Self::ng_simd_vec_ret(name) {
+                            return Ok(vt);
+                        }
                         return Ok(match name.as_str() {
                             "dot_f32" | "dot_f64" | "sum_f32" => NativeTy::F64,
                             _ => NativeTy::Void,
@@ -1230,6 +1365,9 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<String, String> {
         if from == to {
+            return Ok(v.to_string());
+        }
+        if matches!((from, to), (NativeTy::Slice(_), NativeTy::Slice(_))) {
             return Ok(v.to_string());
         }
         if from.is_ptr() && to.is_ptr() {
@@ -1542,6 +1680,53 @@ impl LlvmGen {
                 Ok((cv, to_ty))
             }
             Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. } => {
+                if let Expr::Field { obj, name } = e {
+                    if let Ok(NativeTy::Slice(elem)) = self.ng_infer_ty(obj, ctx) {
+                        let (sv, _) =
+                            self.ng_expr(obj, Some(&NativeTy::Slice(elem.clone())), ctx, out)?;
+                        if name == "len" {
+                            let r = self.vreg();
+                            let _ = writeln!(out, "  {r} = extractvalue {{ ptr, i64 }} {sv}, 1");
+                            return Ok((r, NativeTy::I64));
+                        }
+                        if name == "ptr" {
+                            let r = self.vreg();
+                            let _ = writeln!(out, "  {r} = extractvalue {{ ptr, i64 }} {sv}, 0");
+                            return Ok((r, NativeTy::Ptr(Some(elem))));
+                        }
+                    }
+                }
+                if let Expr::Index { obj, index } = e {
+                    if let Ok(NativeTy::Slice(elem)) = self.ng_infer_ty(obj, ctx) {
+                        let (sv, _) =
+                            self.ng_expr(obj, Some(&NativeTy::Slice(elem.clone())), ctx, out)?;
+                        let sp = self.vreg();
+                        let _ = writeln!(out, "  {sp} = extractvalue {{ ptr, i64 }} {sv}, 0");
+                        let (iv, it) = self.ng_expr(index, Some(&NativeTy::I64), ctx, out)?;
+                        let idx = self.ng_coerce(&iv, &it, &NativeTy::I64, out)?;
+                        let ep = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {ep} = getelementptr {}, ptr {sp}, i64 {idx}",
+                            elem.llty()
+                        );
+                        let align = elem.align(&self.cabi);
+                        if matches!(*elem, NativeTy::Bool) {
+                            let b = self.vreg();
+                            let _ = writeln!(out, "  {b} = load i8, ptr {ep}, align 1");
+                            let c = self.vreg();
+                            let _ = writeln!(out, "  {c} = icmp ne i8 {b}, 0");
+                            return Ok((c, NativeTy::Bool));
+                        }
+                        let r = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {r} = load {}, ptr {ep}, align {align}",
+                            elem.llty()
+                        );
+                        return Ok((r, *elem));
+                    }
+                }
                 let acc = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)?
                     .ok_or_else(|| "@nogc: field/index/deref requires typed *T or repr(C) struct".to_string())?;
                 self.ng_caccess_load(&acc, ctx, out)
@@ -1551,9 +1736,16 @@ impl LlvmGen {
                 match op {
                     UnOp::Neg => {
                         let r = self.vreg();
-                        if ty.is_float() {
+                        let is_fvec = matches!(&ty, NativeTy::Vec(el, _) if el.is_float());
+                        if ty.is_float() || is_fvec {
                             let fm = if ctx.fastmath { " fast" } else { "" };
                             let _ = writeln!(out, "  {r} = fneg{fm} {} {v}", ty.llty());
+                        } else if ty.is_vec() {
+                            let _ = writeln!(
+                                out,
+                                "  {r} = sub {} zeroinitializer, {v}",
+                                ty.llty()
+                            );
                         } else {
                             let _ = writeln!(out, "  {r} = sub {} 0, {v}", ty.llty());
                         }
@@ -1724,6 +1916,37 @@ impl LlvmGen {
 
         let (lv, lactual) = self.ng_expr(lhs, Some(&common), ctx, out)?;
         let (rv, ractual) = self.ng_expr(rhs, Some(&common), ctx, out)?;
+        if let (NativeTy::Vec(le, ln), NativeTy::Vec(re, rn)) = (&lactual, &ractual) {
+            if le == re && ln == rn {
+                let r = self.vreg();
+                if le.is_float() {
+                    let fm = if ctx.fastmath { " fast" } else { "" };
+                    let inst = match op {
+                        BinOp::Add => "fadd",
+                        BinOp::Sub => "fsub",
+                        BinOp::Mul => "fmul",
+                        BinOp::Div => "fdiv",
+                        _ => return Err(format!("@nogc: unsupported float-vector operator {op:?}")),
+                    };
+                    let _ = writeln!(out, "  {r} = {inst}{fm} {} {lv}, {rv}", lactual.llty());
+                } else {
+                    let uns = le.is_unsigned();
+                    let inst = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "sub",
+                        BinOp::Mul => "mul",
+                        BinOp::Div if uns => "udiv",
+                        BinOp::Div => "sdiv",
+                        BinOp::BitAnd => "and",
+                        BinOp::BitOr => "or",
+                        BinOp::BitXor => "xor",
+                        _ => return Err(format!("@nogc: unsupported int-vector operator {op:?}")),
+                    };
+                    let _ = writeln!(out, "  {r} = {inst} {} {lv}, {rv}", lactual.llty());
+                }
+                return Ok((r, lactual));
+            }
+        }
         let work_ty = if lactual.is_ptr() && ractual.is_ptr() {
             NativeTy::Ptr(None)
         } else {
@@ -1847,6 +2070,32 @@ impl LlvmGen {
         let Expr::Ident(name) = callee else {
             return Err("@nogc: indirect calls require a local function pointer variable".into());
         };
+        if name == "slice" && args.len() == 2 {
+            let (pv, pt) = self.ng_expr(&args[0], None, ctx, out)?;
+            let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+            let (lv, lt) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+            let len64 = self.ng_coerce(&lv, &lt, &NativeTy::I64, out)?;
+            let elem = match _hint {
+                Some(NativeTy::Slice(el)) => (**el).clone(),
+                _ => match pt {
+                    NativeTy::Ptr(Some(inner)) => *inner,
+                    _ => NativeTy::U8,
+                },
+            };
+            let s0 = self.vreg();
+            let s1 = self.vreg();
+            let _ = writeln!(out, "  {s0} = insertvalue {{ ptr, i64 }} zeroinitializer, ptr {p}, 0");
+            let _ = writeln!(out, "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {len64}, 1");
+            return Ok((s1, NativeTy::Slice(Box::new(elem))));
+        }
+        if name == "len" && args.len() == 1 {
+            if let Ok(NativeTy::Slice(_)) = self.ng_infer_ty(&args[0], ctx) {
+                let (sv, _) = self.ng_expr(&args[0], None, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = extractvalue {{ ptr, i64 }} {sv}, 1");
+                return Ok((r, NativeTy::I64));
+            }
+        }
         if !self.fns.contains_key(name) && !self.externs.contains_key(name) && name != "int" && name != "float" {
             if let Some(Type::FnPtr { params, ret, .. }) = ctx.var_types.get(name).cloned() {
                 if args.len() != params.len() {
@@ -2364,6 +2613,43 @@ impl LlvmGen {
         }
     }
 
+    fn ng_vec_desc(suffix: &str) -> Option<(NativeTy, usize, &'static str, &'static str)> {
+        match suffix {
+            "f32x4" => Some((NativeTy::F32, 4, "v4f32", "<4 x float>")),
+            "f32x8" => Some((NativeTy::F32, 8, "v8f32", "<8 x float>")),
+            "f64x4" => Some((NativeTy::F64, 4, "v4f64", "<4 x double>")),
+            "i32x4" => Some((NativeTy::I32, 4, "v4i32", "<4 x i32>")),
+            "i32x8" => Some((NativeTy::I32, 8, "v8i32", "<8 x i32>")),
+            "i64x4" => Some((NativeTy::I64, 4, "v4i64", "<4 x i64>")),
+            _ => None,
+        }
+    }
+
+    fn ng_simd_vec_ret(name: &str) -> Option<NativeTy> {
+        if let Some(s) = name
+            .strip_prefix("splat_")
+            .or_else(|| name.strip_prefix("load_"))
+            .or_else(|| name.strip_prefix("fma_"))
+        {
+            if let Some((el, lanes, _, _)) = Self::ng_vec_desc(s) {
+                return Some(NativeTy::Vec(Box::new(el), lanes));
+            }
+        }
+        if let Some(s) = name.strip_prefix("hsum_") {
+            if let Some((el, _, _, _)) = Self::ng_vec_desc(s) {
+                return Some(el);
+            }
+        }
+        if name.starts_with("store_") {
+            if let Some(s) = name.strip_prefix("store_") {
+                if Self::ng_vec_desc(s).is_some() {
+                    return Some(NativeTy::Void);
+                }
+            }
+        }
+        None
+    }
+
     fn ng_simd_call(
         &mut self,
         name: &str,
@@ -2371,6 +2657,109 @@ impl LlvmGen {
         ctx: &mut NogcCtx,
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
+        if let Some(suffix) = name.strip_prefix("splat_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 1 {
+                    return Err(format!("@nogc: simd.{name} expects 1 arg"));
+                }
+                let (v, vt) = self.ng_expr(&args[0], Some(&el), ctx, out)?;
+                let cv = self.ng_coerce(&v, &vt, &el, out)?;
+                let ins = self.vreg();
+                let res = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {ins} = insertelement {vll} poison, {} {cv}, i32 0",
+                    el.llty()
+                );
+                let _ = writeln!(
+                    out,
+                    "  {res} = shufflevector {vll} {ins}, {vll} poison, <{lanes} x i32> zeroinitializer"
+                );
+                return Ok((res, NativeTy::Vec(Box::new(el), lanes)));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("load_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 1 {
+                    return Err(format!("@nogc: simd.{name} expects 1 ptr arg"));
+                }
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let res = self.vreg();
+                let _ = writeln!(out, "  {res} = load {vll}, ptr {p}, align 1");
+                return Ok((res, NativeTy::Vec(Box::new(el), lanes)));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("store_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 2 {
+                    return Err(format!("@nogc: simd.{name} expects 2 args (ptr, vec)"));
+                }
+                let vty = NativeTy::Vec(Box::new(el), lanes);
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (vv, vt) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} expected {suffix} vector"));
+                }
+                let _ = writeln!(out, "  store {vll} {vv}, ptr {p}, align 1");
+                return Ok(("0".into(), NativeTy::Void));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("fma_") {
+            if let Some((el, lanes, ll_suf, vll)) = Self::ng_vec_desc(suffix) {
+                if !el.is_float() {
+                    return Err(format!("@nogc: simd.{name} requires float vector"));
+                }
+                if args.len() != 3 {
+                    return Err(format!("@nogc: simd.{name} expects 3 vector args"));
+                }
+                let vty = NativeTy::Vec(Box::new(el), lanes);
+                let (a, at) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                let (b, bt) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
+                let (c, ct) = self.ng_expr(&args[2], Some(&vty), ctx, out)?;
+                if at != vty || bt != vty || ct != vty {
+                    return Err(format!("@nogc: simd.{name} requires three {suffix} vectors"));
+                }
+                let sym = format!("llvm.fma.{ll_suf}");
+                self.need(&sym, &format!("{vll} @{sym}({vll}, {vll}, {vll})"));
+                let fm = if ctx.fastmath { " fast" } else { "" };
+                let r = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {r} = call{fm} {vll} @{sym}({vll} {a}, {vll} {b}, {vll} {c})"
+                );
+                return Ok((r, vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("hsum_") {
+            if let Some((el, lanes, ll_suf, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 1 {
+                    return Err(format!("@nogc: simd.{name} expects 1 vector arg"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (vv, vt) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} requires {suffix} vector"));
+                }
+                let r = self.vreg();
+                let ell = el.llty();
+                if el.is_float() {
+                    let sym = format!("llvm.vector.reduce.fadd.{ll_suf}");
+                    self.need(&sym, &format!("{ell} @{sym}({ell}, {vll})"));
+                    let fm = if ctx.fastmath { " fast" } else { "" };
+                    let _ = writeln!(
+                        out,
+                        "  {r} = call{fm} {ell} @{sym}({ell} -0.0, {vll} {vv})"
+                    );
+                } else {
+                    let sym = format!("llvm.vector.reduce.add.{ll_suf}");
+                    self.need(&sym, &format!("{ell} @{sym}({vll})"));
+                    let _ = writeln!(out, "  {r} = call {ell} @{sym}({vll} {vv})");
+                }
+                return Ok((r, el));
+            }
+        }
         let sig: Option<(&str, &[NativeTy], NativeTy)> = match name {
             "dot_f32" => Some((
                 "lumen_raw_simd_dot_f32",

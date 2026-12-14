@@ -627,9 +627,10 @@ fn build_cdylib(
     if let Err(e) = std::fs::write(&header_path, exports.c_header(&lib_name)) {
         fatal(&format!("error writing header: {e}"));
     }
-    if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
-        fatal(&format!("error writing runtime: {e}"));
-    }
+    let want_lto = has_flag(args, "--lto");
+    let cpu = opt_value(args, "--cpu");
+    let fast_math = has_flag(args, "--fast-math");
+    let mut temp_rt_path: Option<String> = None;
 
     let mut command = if use_llvm {
         let ll = match lumenc::llvmgen::LlvmGen::new().generate_cdylib(prog, &exports) {
@@ -642,11 +643,42 @@ fn build_cdylib(
         }
         let clang = lumenc::llvm::find_clang()
             .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
+        let opt = std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into());
+        let march_flag = if native || std::env::var("LUMEN_MARCH").as_deref() == Ok("native") {
+            Some("-march=native".to_string())
+        } else {
+            cpu.as_ref().map(|c| format!("-march={c}"))
+        };
+        let rt_input = match cached_runtime_artifact(
+            &clang,
+            &opt,
+            march_flag.as_deref(),
+            fast_math,
+            want_lto,
+            None,
+        ) {
+            Ok(cached) => cached.to_string_lossy().into_owned(),
+            Err(_) => {
+                if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+                    fatal(&format!("error writing runtime: {e}"));
+                }
+                temp_rt_path = Some(rt_path.clone());
+                rt_path.clone()
+            }
+        };
         let mut cmd = Command::new(&clang.program);
         prepend_path(&mut cmd, clang.bin_dir.as_deref());
-        let opt = std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into());
         for f in opt.split_whitespace() {
             cmd.arg(f);
+        }
+        if let Some(m) = &march_flag {
+            cmd.arg(m);
+        }
+        if fast_math {
+            cmd.arg("-ffast-math");
+        }
+        if want_lto {
+            cmd.arg("-flto=thin");
         }
         cmd.args([
             "-shared",
@@ -658,7 +690,7 @@ fn build_cdylib(
             "-o",
             &out,
             &ll_path,
-            &rt_path,
+            &rt_input,
             &def_path,
             "-lm",
             "-lws2_32",
@@ -666,6 +698,10 @@ fn build_cdylib(
         println!("dll: llvm backend ({ll_path})");
         cmd
     } else {
+        if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+            fatal(&format!("error writing runtime: {e}"));
+        }
+        temp_rt_path = Some(rt_path.clone());
         let asm = match codegen::Codegen::new().generate_cdylib(prog, &exports) {
             Ok(s) => s,
             Err(e) => fatal_pretty("compile", &e, src),
@@ -708,7 +744,9 @@ fn build_cdylib(
 
     match command.status() {
         Ok(s) if s.success() => {
-            let _ = std::fs::remove_file(&rt_path);
+            if let Some(p) = &temp_rt_path {
+                let _ = std::fs::remove_file(p);
+            }
             if !Path::new(&implib_path).exists() {
                 if let Some(dt) = lumenc::toolchain::find_tool("dlltool", Some("LUMEN_DLLTOOL")) {
                     let status = Command::new(&dt.program)
@@ -1502,11 +1540,118 @@ fn build_obj(
     println!("built {out}  (relocatable object; link with the Lumen runtime)");
 }
 
+fn rt_cache_dir() -> std::path::PathBuf {
+    if let Ok(v) = std::env::var("LOCALAPPDATA") {
+        if !v.trim().is_empty() {
+            return std::path::PathBuf::from(v).join("Lumen").join("cache").join("rt");
+        }
+    }
+    std::env::temp_dir().join("lumen_rt_cache")
+}
+
+fn cached_runtime_artifact(
+    clang: &lumenc::toolchain::Tool,
+    opt: &str,
+    march_flag: Option<&str>,
+    fast_math: bool,
+    want_lto: bool,
+    pgo_gen: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    if std::env::var("LUMEN_NO_RT_CACHE").as_deref() == Ok("1") {
+        return Err("cache disabled".into());
+    }
+    let ver = tool_version(&clang.program);
+    let mut key_buf = Vec::with_capacity(LUMEN_RUNTIME.len() + 256);
+    key_buf.extend_from_slice(LUMEN_RUNTIME.as_bytes());
+    key_buf.extend_from_slice(b"|clang=");
+    key_buf.extend_from_slice(ver.as_bytes());
+    key_buf.extend_from_slice(b"|opt=");
+    key_buf.extend_from_slice(opt.as_bytes());
+    key_buf.extend_from_slice(b"|march=");
+    key_buf.extend_from_slice(march_flag.unwrap_or("").as_bytes());
+    key_buf.extend_from_slice(if fast_math { b"|fm=1" } else { b"|fm=0" });
+    key_buf.extend_from_slice(if want_lto { b"|lto=1" } else { b"|lto=0" });
+    key_buf.extend_from_slice(b"|pgo=");
+    key_buf.extend_from_slice(pgo_gen.unwrap_or("").as_bytes());
+
+    let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&key_buf));
+    let dir = rt_cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create rt cache dir: {e}"))?;
+    let ext = if want_lto { "bc" } else { "o" };
+    let target = dir.join(format!("lumen_rt-{}.{ext}", &hex[..16]));
+    if target.is_file() {
+        return Ok(target);
+    }
+
+    let pid = std::process::id();
+    let tmp_c = dir.join(format!(".rt_{pid}_{}.c", &hex[..8]));
+    let tmp_out = dir.join(format!(".rt_{pid}_{}.{ext}", &hex[..8]));
+    std::fs::write(&tmp_c, LUMEN_RUNTIME).map_err(|e| format!("cannot write tmp rt: {e}"))?;
+
+    let mut cmd = Command::new(&clang.program);
+    prepend_path(&mut cmd, clang.bin_dir.as_deref());
+    for f in opt.split_whitespace() {
+        cmd.arg(f);
+    }
+    if let Some(m) = march_flag {
+        cmd.arg(m);
+    }
+    if fast_math {
+        cmd.arg("-ffast-math");
+    }
+    if want_lto {
+        cmd.args(["-emit-llvm", "-flto=thin"]);
+    }
+    if let Some(pgo) = pgo_gen {
+        if pgo.is_empty() {
+            cmd.arg("-fprofile-instr-generate");
+        } else {
+            cmd.arg(format!("-fprofile-instr-generate={pgo}"));
+        }
+    }
+    cmd.args(["-c", "-o"]);
+    cmd.arg(&tmp_out);
+    cmd.arg(&tmp_c);
+    let status = cmd.status();
+    let _ = std::fs::remove_file(&tmp_c);
+    match status {
+        Ok(s) if s.success() && tmp_out.is_file() => {
+            if std::fs::rename(&tmp_out, &target).is_err() {
+                if target.is_file() {
+                    let _ = std::fs::remove_file(&tmp_out);
+                    return Ok(target);
+                }
+                let _ = std::fs::copy(&tmp_out, &target);
+                let _ = std::fs::remove_file(&tmp_out);
+            }
+            if target.is_file() {
+                Ok(target)
+            } else {
+                Err("cached runtime artifact missing after build".into())
+            }
+        }
+        _ => {
+            let _ = std::fs::remove_file(&tmp_out);
+            Err("failed to compile cached runtime".into())
+        }
+    }
+}
+
 fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
     let gpu_arch = opt_value(args, "--gpu-arch").unwrap_or_else(|| "sm_75".into());
-    let native = has_flag(args, "--native");
+    let native = has_flag(args, "--native") || std::env::var("LUMEN_MARCH").as_deref() == Ok("native");
     let cpu = opt_value(args, "--cpu");
     let fast_math = has_flag(args, "--fast-math");
+    let want_lto = has_flag(args, "--lto");
+    let pgo_gen_val = opt_value(args, "--pgo-gen");
+    let pgo_gen = if pgo_gen_val.is_some() {
+        pgo_gen_val.as_deref()
+    } else if has_flag(args, "--pgo-gen") {
+        Some("")
+    } else {
+        None
+    };
+    let pgo_use = opt_value(args, "--pgo-use");
 
     let ll = match lumenc::llvmgen::LlvmGen::new().generate_with_gpu_arch(prog, &gpu_arch) {
         Ok(s) => s,
@@ -1524,31 +1669,60 @@ fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
     if let Err(e) = std::fs::write(&ll_path, &ll) {
         fatal(&format!("error writing ir: {e}"));
     }
-    let rt_path = format!("{stem}_rt.c");
-    if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
-        fatal(&format!("error writing runtime: {e}"));
-    }
 
-    // clang drives the whole chain: .ll -> .o, the C runtime -> .o, link via lld.
+    // clang drives the whole chain: .ll -> .o, links cached lumen_rt.o / lumen_rt.bc via lld.
     let clang = lumenc::llvm::find_clang()
         .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
-    // -O3, no LTO. LTO miscompiles the try/catch path (it reorders work across
-    // the runtime's custom setjmp/longjmp), so we keep it off for correctness.
-    // -O3 + the unboxed-int fast path is byte-identical at every opt level and
-    // captures the bulk of the speedup. Override with LUMEN_LLVM_OPT if desired.
     let opt = std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into());
+    let march_flag = if native {
+        Some("-march=native".to_string())
+    } else {
+        cpu.as_ref().map(|c| format!("-march={c}"))
+    };
+
+    let mut fallback_rt: Option<String> = None;
+    let rt_input = match cached_runtime_artifact(
+        &clang,
+        &opt,
+        march_flag.as_deref(),
+        fast_math,
+        want_lto,
+        pgo_gen,
+    ) {
+        Ok(cached) => cached.to_string_lossy().into_owned(),
+        Err(_) => {
+            let rt_path = format!("{stem}_rt.c");
+            if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+                fatal(&format!("error writing runtime: {e}"));
+            }
+            fallback_rt = Some(rt_path.clone());
+            rt_path
+        }
+    };
+
     let mut cmd = Command::new(&clang.program);
     prepend_path(&mut cmd, clang.bin_dir.as_deref());
     for f in opt.split_whitespace() {
         cmd.arg(f);
     }
-    if native {
-        cmd.arg("-march=native");
-    } else if let Some(c) = &cpu {
-        cmd.arg(format!("-march={c}"));
+    if let Some(m) = &march_flag {
+        cmd.arg(m);
     }
     if fast_math {
         cmd.arg("-ffast-math");
+    }
+    if want_lto {
+        cmd.arg("-flto=thin");
+    }
+    if let Some(pg) = pgo_gen {
+        if pg.is_empty() {
+            cmd.arg("-fprofile-instr-generate");
+        } else {
+            cmd.arg(format!("-fprofile-instr-generate={pg}"));
+        }
+    }
+    if let Some(pu) = &pgo_use {
+        cmd.arg(format!("-fprofile-instr-use={pu}"));
     }
     cmd.args([
         "-fuse-ld=lld",
@@ -1557,7 +1731,7 @@ fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
         "-o",
         &out,
         &ll_path,
-        &rt_path,
+        &rt_input,
         "-lm",
         "-lws2_32",
     ]);
@@ -1566,7 +1740,9 @@ fn build_llvm(prog: &ast::Program, _file: &str, src: &str, args: &[String]) {
     }
     match cmd.status() {
         Ok(s) if s.success() => {
-            let _ = std::fs::remove_file(&rt_path);
+            if let Some(rt_path) = &fallback_rt {
+                let _ = std::fs::remove_file(rt_path);
+            }
             if has_flag(args, "--repro") {
                 write_build_report(&out, "x86_64-pc-windows-gnu", "llvm", src, args, &[&out]);
             }
@@ -2133,7 +2309,7 @@ fn print_usage() {
     eprintln!("USAGE:");
     eprintln!("  lumen run    [file.lm]               run via the Tier-0 interpreter (uses lumen.toml entry if omitted)");
     eprintln!(
-        "  lumen build  [file.lm] [-o out.exe] [--kind exe|cdylib] [--icon <p>] [--native] [--backend llvm|asm]"
+        "  lumen build  [file.lm] [-o out.exe] [--kind exe|cdylib] [--icon <p>] [--native] [--lto] [--pgo-gen] [--pgo-use <p>] [--backend llvm|asm]"
     );
     eprintln!(
         "                                        exe: native executable (default); cdylib: Windows DLL with typed C exports"

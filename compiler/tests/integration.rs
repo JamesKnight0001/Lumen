@@ -630,3 +630,104 @@ fn nogc_fastmath_autovectorizes_to_avx2_fma() {
         "expected AVX2 YMM vectorized instructions in saxpy assembly"
     );
 }
+
+#[test]
+fn nogc_slices_and_simd_vectors_execute_natively() {
+    let Some(clang) = lumenc::llvm::find_clang() else {
+        return;
+    };
+    let Some(_lld) = lumenc::llvm::find_lld() else {
+        return;
+    };
+    let src = concat!(
+        "import mem\n",
+        "import simd\n",
+        "@nogc\n",
+        "@inline\n",
+        "fn twice(x: i64) -> i64:\n",
+        "    return x * 2\n",
+        "@nogc\n",
+        "@fastmath\n",
+        "fn sum_slice_fma(xs: []f32) -> i64:\n",
+        "    let va: f32x8 = simd.load_f32x8(xs.ptr)\n",
+        "    let vb: f32x8 = simd.splat_f32x8(2.0)\n",
+        "    let vc: f32x8 = simd.splat_f32x8(1.0)\n",
+        "    let vr: f32x8 = simd.fma_f32x8(va, vb, vc) + vb\n",
+        "    let total: f32 = simd.hsum_f32x8(vr)\n",
+        "    return int(total) + xs.len\n",
+        "@nogc\n",
+        "fn bench_slice() -> i64:\n",
+        "    let raw: *f32 = mem.alloc(32)\n",
+        "    let xs: []f32 = slice(raw, 8)\n",
+        "    for i in 0..8:\n",
+        "        xs[i] = 1.5\n",
+        "    let res: i64 = sum_slice_fma(xs) + twice(len(xs))\n",
+        "    mem.free(raw)\n",
+        "    return res\n",
+        "fn main():\n",
+        "    print(bench_slice())\n",
+    );
+    let prog = parse_program(src).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(ir.contains("<8 x float>"), "expected <8 x float> in IR");
+    assert!(ir.contains("llvm.fma.v8f32"), "expected fma.v8f32 in IR");
+    assert!(
+        ir.contains("llvm.vector.reduce.fadd.v8f32"),
+        "expected vector.reduce.fadd.v8f32 in IR"
+    );
+    assert!(ir.contains("{ ptr, i64 }"), "expected slice fat pointer in IR");
+
+    let exe = std::env::temp_dir().join("lumen_test_slice_simd.exe");
+    let ll = std::env::temp_dir().join("lumen_test_slice_simd.ll");
+    let rt = std::env::temp_dir().join("lumen_test_slice_simd_rt.c");
+    std::fs::write(&ll, &ir).unwrap();
+    std::fs::write(&rt, include_str!("../runtime/lumen_rt.c")).unwrap();
+    let status = std::process::Command::new(&clang.program)
+        .args([
+            "-O3",
+            "-march=native",
+            "-ffast-math",
+            "-fuse-ld=lld",
+            "-Wno-override-module",
+            "-o",
+            &exe.to_string_lossy(),
+            &ll.to_string_lossy(),
+            &rt.to_string_lossy(),
+            "-lm",
+            "-lws2_32",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "clang link failed");
+    let out = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_file(&exe);
+    let _ = std::fs::remove_file(&ll);
+    let _ = std::fs::remove_file(&rt);
+    assert!(out.status.success());
+    // Each of 8 lanes: (1.5 * 2.0 + 1.0) + 2.0 = 6.0 -> hsum = 48.0 -> + len(8) + twice(8) = 72
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "72");
+}
+
+#[test]
+fn readonly_list_iteration_uses_fast_ptr_path() {
+    let src = concat!(
+        "fn sum_ro(xs):\n",
+        "    let acc = 0\n",
+        "    for x in xs:\n",
+        "        acc = acc + x\n",
+        "    return acc\n",
+        "fn main():\n",
+        "    let nums = [10, 20, 30, 40]\n",
+        "    print(sum_ro(nums))\n",
+    );
+    let prog = parse_program(src).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(
+        ir.contains("call i64 @lumen_list_len_fast"),
+        "expected lumen_list_len_fast in readonly for-loop IR"
+    );
+    assert!(
+        ir.contains("call ptr @lumen_list_items_ptr"),
+        "expected lumen_list_items_ptr in readonly for-loop IR"
+    );
+}

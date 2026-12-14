@@ -396,7 +396,13 @@ __attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __at
 #error "Lumen runtime requires GCC/Clang for try/catch (naked asm setjmp)"
 #endif
 
-LumenJmp *lumen_try_push(void) {
+#if defined(__GNUC__) || defined(__clang__)
+#define LUMEN_NOINLINE __attribute__((noinline))
+#else
+#define LUMEN_NOINLINE
+#endif
+
+LUMEN_NOINLINE LumenJmp *lumen_try_push(void) {
     if (lumen_try_depth >= LUMEN_TRY_MAX) {
         fprintf(stderr, "lumen: too many nested try blocks\n");
         exit(1);
@@ -405,14 +411,14 @@ LumenJmp *lumen_try_push(void) {
     return &lumen_try_stack[lumen_try_depth++];
 }
 
-void lumen_try_pop(void) {
+LUMEN_NOINLINE void lumen_try_pop(void) {
     if (lumen_try_depth > 0) lumen_try_depth--;
 }
 
 // On a caught exception the stack unwinds via longjmp, skipping the normal
 // lumen_arena_reset at each intervening function's return. Roll the arena back
 // to where the catching try began so those frames' objects are bulk-freed.
-void lumen_try_unwind_arena(void) {
+LUMEN_NOINLINE void lumen_try_unwind_arena(void) {
     extern void lumen_arena_reset(int64_t);
     lumen_arena_reset((int64_t)lumen_try_arena[lumen_try_depth]);
 }
@@ -464,7 +470,7 @@ static void lumen_print_stack_trace(void) {}
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noreturn))
+__attribute__((noreturn, noinline))
 #endif
 static void lumen_die(const char *msg) {
     // If we are inside a try, stash the message and longjmp back to the nearest
@@ -3904,6 +3910,16 @@ void lumen_range_check(int64_t lo, int64_t hi) {
     }
 }
 
+LumenVal *lumen_list_items_ptr(LumenVal obj) {
+    if (obj_kind(obj) != OBJ_LIST) return NULL;
+    return ((LumenList *)unbox_ptr(obj))->items;
+}
+
+int64_t lumen_list_len_fast(LumenVal obj) {
+    if (obj_kind(obj) != OBJ_LIST) return -1;
+    return (int64_t)((LumenList *)unbox_ptr(obj))->len;
+}
+
 LumenVal lumen_iter_prep(LumenVal obj) {
     if (obj_kind(obj) == OBJ_MAP) return lumen_map_keys(obj);
     if (obj_kind(obj) == OBJ_STR) {
@@ -3918,10 +3934,13 @@ LumenVal lumen_iter_prep(LumenVal obj) {
         return out;
     }
     if (obj_kind(obj) == OBJ_LIST) {
-
         LumenList *l = (LumenList *)unbox_ptr(obj);
         LumenVal out = lumen_list_new((int64_t)l->len);
-        for (size_t i = 0; i < l->len; i++) lumen_list_push(out, l->items[i]);
+        if (l->len > 0) {
+            LumenList *out_l = (LumenList *)unbox_ptr(out);
+            memcpy(out_l->items, l->items, l->len * sizeof(LumenVal));
+            out_l->len = l->len;
+        }
         return out;
     }
     return obj;
@@ -4143,8 +4162,11 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
         lumen_die("map() on non-list");
     LumenList *l = (LumenList *)unbox_ptr(lv);
     LumenVal snap = lumen_list_new((int64_t)l->len);
-    for (size_t i = 0; i < l->len; i++) lumen_list_push(snap, l->items[i]);
     LumenList *s = (LumenList *)unbox_ptr(snap);
+    if (l->len > 0) {
+        memcpy(s->items, l->items, l->len * sizeof(LumenVal));
+        s->len = l->len;
+    }
     LumenVal out = lumen_list_new((int64_t)s->len);
     for (size_t i = 0; i < s->len; i++) {
         LumenVal r = lumen_call1(f, s->items[i]);
@@ -4158,8 +4180,11 @@ LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
         lumen_die("filter() on non-list");
     LumenList *l = (LumenList *)unbox_ptr(lv);
     LumenVal snap = lumen_list_new((int64_t)l->len);
-    for (size_t i = 0; i < l->len; i++) lumen_list_push(snap, l->items[i]);
     LumenList *s = (LumenList *)unbox_ptr(snap);
+    if (l->len > 0) {
+        memcpy(s->items, l->items, l->len * sizeof(LumenVal));
+        s->len = l->len;
+    }
     LumenVal out = lumen_list_new(0);
     for (size_t i = 0; i < s->len; i++) {
         LumenVal keep = lumen_call1(f, s->items[i]);
