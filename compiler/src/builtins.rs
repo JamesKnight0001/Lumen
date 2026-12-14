@@ -2021,8 +2021,14 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cffi_call_raw",
         eval: |a| {
             let _fn_ptr = mem_addr(arg(a, 0)?, "cffi.call_raw: fn_ptr must be int")?;
-            let argc = int_of(arg(a, 2)?);
-            let _ret_kind = int_of(arg(a, 3)?);
+            let argc = match arg(a, 2)? {
+                Value::Int(n) => *n,
+                _ => return Err("cffi.call_raw: argc must be int".into()),
+            };
+            let _ret_kind = match arg(a, 3)? {
+                Value::Int(n) => *n,
+                _ => return Err("cffi.call_raw: ret_kind must be int".into()),
+            };
             if !(0..=16).contains(&argc) {
                 return Err("cffi.call_raw: argc must be 0..16".into());
             }
