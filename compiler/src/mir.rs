@@ -163,6 +163,8 @@ fn stmt_ok_with_env(
 
         Stmt::Try { .. }
         | Stmt::Unsafe(_)
+        | Stmt::Defer(_)
+        | Stmt::ErrDefer(_)
         | Stmt::DerefAssign { .. }
         | Stmt::Raise(_) => false,
         Stmt::Break | Stmt::Continue => in_loop,
@@ -1243,9 +1245,11 @@ impl<'a> Lowerer<'a> {
 
             Stmt::Try { .. }
             | Stmt::Unsafe(_)
+            | Stmt::Defer(_)
+            | Stmt::ErrDefer(_)
             | Stmt::DerefAssign { .. }
             | Stmt::Raise(_) => {
-                unreachable!("try/unsafe/deref/raise are not MIR-eligible (see stmt_ok)")
+                unreachable!("try/unsafe/defer/deref/raise are not MIR-eligible (see stmt_ok)")
             }
         }
     }

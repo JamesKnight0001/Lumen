@@ -129,6 +129,8 @@ The table lists infix operators from lowest to highest precedence.
 | Operation | Operators |
 | --- | --- |
 | Conditional expression | `x if condition else y` |
+| Pipeline | `\|>` (inserts LHS as first arg, or replaces `_`) |
+| Null coalescing | `??` (short-circuits when LHS != `nil`) |
 | Logical OR | `or` |
 | Logical AND | `and` |
 | Equality | `==`, `!=` |
@@ -141,6 +143,14 @@ The table lists infix operators from lowest to highest precedence.
 | Addition and subtraction | `+`, `-` |
 | Multiplication, division, remainder | `*`, `/`, `%` |
 | Exponentiation | `**` |
+
+The pipeline (`|>`) and null-coalescing (`??`) operators compose cleanly left-to-right:
+
+```lumen
+let fallback = maybe_name() ?? "anonymous"
+let root = 4 |> math.sqrt
+let clamped = 15 |> clamp(0, _, 10)   # `_` picks the piped slot explicitly
+```
 
 Comparisons group left to right. To test two bounds, write
 `lo <= x and x < hi`. Use `not (a == b)` or `a != b` to negate equality.

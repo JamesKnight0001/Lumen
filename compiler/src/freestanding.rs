@@ -952,7 +952,9 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
             let _ = writeln!(out, "  br label %{l}");
             Ok(true)
         }
-        Stmt::Unsafe(body) => gen_block(body, ctx, out),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            gen_block(body, ctx, out)
+        }
         Stmt::Try { .. } | Stmt::Raise(_) => {
             Err("freestanding subset does not support exceptions".into())
         }

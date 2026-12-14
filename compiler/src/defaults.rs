@@ -126,7 +126,9 @@ impl ValueRefs {
                 self.walk_expr(ptr, defs);
                 self.walk_expr(value, defs);
             }
-            Stmt::Unsafe(body) => self.walk_block(body, defs),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                self.walk_block(body, defs)
+            }
             Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => self.walk_expr(e, defs),
             Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
             Stmt::If {

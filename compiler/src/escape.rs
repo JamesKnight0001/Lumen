@@ -154,7 +154,9 @@ fn collect_candidates(
                 collect_candidates(body, structs, out, in_loop);
                 collect_candidates(catch_body, structs, out, in_loop);
             }
-            Stmt::Unsafe(body) => collect_candidates(body, structs, out, in_loop),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                collect_candidates(body, structs, out, in_loop)
+            }
             _ => {}
         }
     }
@@ -255,7 +257,7 @@ impl Escapes<'_> {
                 self.walk_block(body);
                 self.walk_block(catch_body);
             }
-            Stmt::Unsafe(body) => self.walk_block(body),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => self.walk_block(body),
             Stmt::Raise(e) => {
                 if self.mentions(e) {
                     self.escaped = true;

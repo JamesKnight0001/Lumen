@@ -326,6 +326,21 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 [callbacks](../../examples/callback/callback_demo.lm), and
 [Direct2D](../../examples/DirectX/d2d_demo.lm).
 
+## Modern built-in modules (`path`, `fs`, `bits`, `bytes`, `crypto`, `regex`, `proc`, `http`)
+
+| Module | Functions |
+|---|---|
+| `path` | `join(a,b)`, `dirname(p)`, `basename(p)`, `stem(p)`, `ext(p)`, `normalize(p)`, `is_abs(p)`, `with_ext(p, ext)`, `abs(p)` |
+| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename`, `list`, `walk`, `temp_dir` |
+| `bits` | `popcount`, `clz32`, `ctz32`, `rotl32`, `rotr32`, `bswap32`, `bit_len`, `get`, `set`, `clear`, `toggle` |
+| `bytes` | `from_str`, `to_str`, `to_hex`, `from_hex`, `b64_encode`, `b64_decode`, `b64_decode_bytes`, `pack_u32_le`, `pack_u32_be`, `unpack_u32_le`, `unpack_u32_be` |
+| `crypto` | `sha256`, `hmac_sha256`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq` |
+| `regex` | Linear-time Thompson NFA: `is_valid`, `is_match`, `find`, `find_all`, `replace`, `replace_all`, `split` |
+| `proc` | `run(cmd, args)`, `shell(cmd)`, `output(cmd, args)`, `which(name)` |
+| `http` | `url_encode`, `url_decode`, `get(url)`, `post(url, body, content_type)`, `request(method, url, headers, body)` |
+
+`proc.run` and `proc.shell` return `{"status": int, "stdout": str, "stderr": str, "ok": bool}`. `http.get/post/request` return `{"status": int, "body": str, "headers": map, "ok": bool}` (or `nil` on transport failure).
+
 ## The `mem`, `io`, and `cpu` modules (systems & freestanding)
 
 Hosted programs can allocate, resize, and free raw memory through `mem`.

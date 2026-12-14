@@ -739,7 +739,9 @@ impl<'a> Resolver<'a> {
                 }
                 scopes.pop();
             }
-            Stmt::Unsafe(body) => self.rewrite_block(bindings, scopes, body)?,
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                self.rewrite_block(bindings, scopes, body)?
+            }
         }
         Ok(())
     }

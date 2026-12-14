@@ -76,3 +76,22 @@ can terminate the process outside Lumen's error handling.
 
 `catch e` binds `e` to a string. To include context when propagating an
 error, use `raise f"reading settings: {e}"` inside the handler.
+
+## Deferred cleanup: `defer` and `errdefer`
+
+`defer` schedules a statement or indented block to run when the enclosing block
+exits — whether by normal completion, `return`, loop `break`/`continue`, or a
+raised error. Multiple `defer` statements execute in **LIFO** (last-in, first-out)
+order, and a `return <expr>` evaluates `<expr>` before running deferred cleanups.
+
+`errdefer` runs only when the scope unwinds via `raise` or a runtime error,
+making rollback logic concise:
+
+```lumen
+fn write_safe(buf):
+    defer mem.free(buf)
+    errdefer print("rolled back!")
+    return work(buf)
+```
+
+Inline (`defer close_it()`) and indented block (`defer:\n    step1()\n    step2()`) forms are both supported, including inside `@nogc` functions.

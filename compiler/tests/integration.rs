@@ -731,3 +731,461 @@ fn readonly_list_iteration_uses_fast_ptr_path() {
         "expected lumen_list_items_ptr in readonly for-loop IR"
     );
 }
+
+fn run_lumen_all_backends(tag: &str, src: &str) -> String {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join(format!("lumen_wavec_{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("prog.lm");
+    std::fs::write(&src_path, src).unwrap();
+
+    let run_out = std::process::Command::new(lumen)
+        .args(["run", &src_path.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let interp_s = String::from_utf8_lossy(&run_out.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("prog_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &src_path.to_string_lossy(),
+                "-o",
+                &exe_path.to_string_lossy(),
+                "--backend",
+                backend,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed: {}\n{}",
+            String::from_utf8_lossy(&bld.stdout),
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let exe_out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            exe_out.status.success(),
+            "{backend} exec failed: {}",
+            String::from_utf8_lossy(&exe_out.stderr)
+        );
+        let native_s = String::from_utf8_lossy(&exe_out.stdout)
+            .replace("\r\n", "\n")
+            .trim()
+            .to_string();
+        assert_eq!(
+            interp_s, native_s,
+            "backend mismatch ({backend}) on {tag}:\ninterp:\n{interp_s}\n{backend}:\n{native_s}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    interp_s
+}
+
+#[test]
+fn wave_c_ergonomics_all_backends() {
+    let src = r#"import math
+import mem
+
+fn dbl(x):
+    return x * 2
+
+fn inc(x):
+    return x + 1
+
+fn clamp(lo, x, hi):
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+fn side_val(calls, v):
+    calls[0] = calls[0] + 1
+    return v
+
+fn test_defer_return(log):
+    let x = [10]
+    defer log.push("d1")
+    defer:
+        log.push("d2")
+        x[0] = 99
+    return x[0]
+
+fn test_defer_loop(log):
+    let i = 0
+    while i < 4:
+        i = i + 1
+        defer log.push(f"step:{i}")
+        if i == 2:
+            continue
+        if i == 3:
+            break
+    return i
+
+fn fail_with_defers(log, do_raise):
+    defer log.push("always")
+    errdefer log.push("erronly")
+    if do_raise:
+        raise "boom"
+    return "ok"
+
+fn main():
+    let raw1 = r"C:\Users\dev\a\nb"
+    let raw2 = R'a\t\n'
+    print(raw1, len(raw1), raw2, len(raw2))
+
+    let piped = 5 |> dbl |> inc
+    let root = 4 |> math.sqrt
+    let clamped = 15 |> clamp(0, _, 10)
+    print(piped, root, clamped)
+
+    let calls = [0]
+    let a = nil ?? nil ?? 42
+    let b = side_val(calls, 77) ?? side_val(calls, 88)
+    let c = side_val(calls, nil) ?? side_val(calls, 99)
+    print(a, b, c, calls[0])
+
+    let l1 = []
+    let rv = test_defer_return(l1)
+    print(rv, ",".join(l1))
+
+    let l2 = []
+    let li = test_defer_loop(l2)
+    print(li, ",".join(l2))
+
+    let l3 = []
+    print(fail_with_defers(l3, false), ",".join(l3))
+
+    let l4 = []
+    try:
+        fail_with_defers(l4, true)
+    catch e:
+        l4.push(e)
+    print(",".join(l4))
+
+    print("done")
+"#;
+
+    let out = run_lumen_all_backends("ergonomics", src);
+    let expected = [
+        r"C:\Users\dev\a\nb 17 a\t\n 5",
+        "11 2.0 10",
+        "42 77 99 3",
+        "10 d2,d1",
+        "3 step:1,step:2,step:3",
+        "ok always",
+        "erronly,always,boom",
+        "done",
+    ]
+    .join("\n");
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn wave_c_nogc_defer_llvm() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join("lumen_wavec_nogc_defer");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("prog.lm");
+    let exe_path = dir.join("prog.exe");
+    std::fs::write(
+        &src_path,
+        "import mem\n@nogc\nfn nogc_defer_sum() -> int:\n    let p = mem.alloc(16)\n    defer mem.free(p)\n    unsafe:\n        mem.write_i64(p, 123)\n        return mem.read_i64(p)\nfn main():\n    print(nogc_defer_sum())\n",
+    )
+    .unwrap();
+    let bld = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &src_path.to_string_lossy(),
+            "-o",
+            &exe_path.to_string_lossy(),
+            "--backend",
+            "llvm",
+        ])
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "{}", String::from_utf8_lossy(&bld.stderr));
+    let out = std::process::Command::new(&exe_path).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "123");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_c_stdlib_all_backends() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let fs_root = std::env::temp_dir().join("lumen_wavec_fs_sandbox");
+    let _ = std::fs::remove_dir_all(&fs_root);
+    let fs_root_str = fs_root.to_string_lossy().replace('\\', "/");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || {
+        for _ in 0..6 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut hdr_end = None;
+            loop {
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if hdr_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        hdr_end = Some(pos + 4);
+                    }
+                }
+                if let Some(hend) = hdr_end {
+                    let hdrs = String::from_utf8_lossy(&buf[..hend]).to_ascii_lowercase();
+                    let clen: usize = hdrs
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= hend + clen {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
+            let (code, body) = if req.starts_with("POST ") {
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                ("201 Created", format!("posted:{body_part}"))
+            } else {
+                ("200 OK", "hello-http".to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {code}\r\nContent-Length: {}\r\nX-Lumen: v83\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes());
+        }
+    });
+
+    let src = format!(
+        r###"import path
+import fs
+import bits
+import bytes
+import crypto
+import regex
+import proc
+import http
+
+fn main():
+    print(path.normalize("a/b/../c/./d.txt"))
+    print(path.join("C:/work/proj", "../sub/app.lm"))
+    print(path.dirname("foo/bar/baz.tar.gz"), path.basename("foo/bar/baz.tar.gz"))
+    print(path.stem("baz.tar.gz"), path.ext("baz.tar.gz"), path.with_ext("a/b.txt", "md"))
+    print(path.is_abs("C:/x"), path.is_abs("rel/x"))
+
+    let root = "{fs_root_str}"
+    let sub = path.join(root, "nested/dir")
+    assert(fs.mkdir_all(sub))
+    let f1 = path.join(sub, "hello.txt")
+    assert(fs.write_text(f1, "hi"))
+    assert(fs.append_text(f1, "!"))
+    print(fs.read_text(f1), fs.size(f1), fs.is_file(f1), fs.is_dir(sub))
+    let f2 = path.join(root, "raw.bin")
+    assert(fs.write_bytes(f2, [0, 65, 255]))
+    print(fs.read_bytes(f2))
+    let f3 = path.join(root, "copied.txt")
+    assert(fs.copy(f1, f3))
+    print(",".join(fs.walk(root)))
+    assert(fs.remove_all(root))
+    print(fs.exists(root))
+
+    print(bits.popcount(0b101101), bits.clz32(1), bits.ctz32(8))
+    print(bits.rotl32(0x12345678, 8), bits.bswap32(0x12345678), bits.bit_len(255))
+    print(bits.get(5, 2), bits.set(1, 3), bits.clear(15, 1), bits.toggle(5, 0))
+
+    print(bytes.to_hex("AZ"), bytes.from_hex("415a"))
+    print(bytes.b64_encode("Man"), bytes.b64_decode("TWFu"))
+    let p_le = bytes.pack_u32_le(0x12345678)
+    let p_be = bytes.pack_u32_be(0x12345678)
+    print(bytes.unpack_u32_le(p_le, 0), bytes.unpack_u32_be(p_be, 0))
+
+    print(crypto.sha256("abc"))
+    print(crypto.hmac_sha256("key", "The quick brown fox jumps over the lazy dog"))
+    print(crypto.crc32("123456789"), crypto.fnv1a("hello"))
+    print(crypto.ct_eq("abc", "abc"), crypto.ct_eq("abc", "abd"))
+    print(len(crypto.random_bytes(16)), len(crypto.random_hex(8)))
+
+    print(regex.is_valid(r"\d+"), regex.is_valid("[unclosed"))
+    print(regex.is_match(r"^[a-z]+\d+$", "abc42"))
+    print(regex.find(r"\d+", "x12y345"))
+    print(",".join(regex.find_all(r"\d+", "a1b22c333")))
+    print(regex.replace(r"\d+", "x1y2", "#"), regex.replace_all(r"\d+", "x1y2", "#"))
+    print(",".join(regex.split(r",\s*", "a, b,c")))
+    print(regex.is_match("a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?aaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaa"))
+
+    let sh = proc.shell("echo wave_c_ok")
+    print(sh["ok"], sh["status"], sh["stdout"].trim())
+
+    print(http.url_encode("a b+c"), http.url_decode("a%20b%2Bc"))
+    let g = http.get("http://127.0.0.1:{}/ping")
+    print(g["status"], g["ok"], g["body"], g["headers"]["x-lumen"])
+    let p = http.post("http://127.0.0.1:{}/echo", "payload42", "text/plain")
+    print(p["status"], p["body"])
+"###,
+        addr.port(),
+        addr.port()
+    );
+
+    let out = run_lumen_all_backends("stdlib", &src);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(&fs_root);
+
+    let expected = [
+        "a/c/d.txt",
+        "C:/work/sub/app.lm",
+        "foo/bar baz.tar.gz",
+        "baz.tar .gz a/b.md",
+        "true false",
+        "hi! 3 true true",
+        "[0, 65, 255]",
+        "copied.txt,nested/dir/hello.txt,raw.bin",
+        "false",
+        "4 31 3",
+        "878082066 2018915346 8",
+        "true 9 13 4",
+        "415a [65, 90]",
+        "TWFu Man",
+        "305419896 305419896",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+        "3421780262 1335831723",
+        "true false",
+        "16 16",
+        "true false",
+        "true",
+        "12",
+        "1,22,333",
+        "x#y2 x#y#",
+        "a,b,c",
+        "true",
+        "true 0 wave_c_ok",
+        "a%20b%2Bc a b+c",
+        "200 true hello-http v83",
+        "201 posted:payload42",
+    ]
+    .join("\n");
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn wave_c_cli_fmt_doc_bindgen() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join("lumen_wavec_cli_tools");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. fmt + fmt --check
+    let lm = dir.join("sample.lm");
+    std::fs::write(
+        &lm,
+        "# Doc for f.\npub fn f(x: int) -> int:\n\tif x > 0:\n\t\treturn x\n\treturn 0\n",
+    )
+    .unwrap();
+    let chk_fail = std::process::Command::new(lumen)
+        .args(["fmt", &lm.to_string_lossy(), "--check"])
+        .output()
+        .unwrap();
+    assert!(!chk_fail.status.success());
+
+    let fmt_ok = std::process::Command::new(lumen)
+        .args(["fmt", &lm.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        fmt_ok.status.success(),
+        "fmt failed: {}",
+        String::from_utf8_lossy(&fmt_ok.stderr)
+    );
+    let chk_ok = std::process::Command::new(lumen)
+        .args(["fmt", &lm.to_string_lossy(), "--check"])
+        .output()
+        .unwrap();
+    assert!(chk_ok.status.success());
+
+    // 2. doc --format md & html
+    let docs_dir = dir.join("docs_out");
+    for fmt_kind in ["md", "html"] {
+        let doc_ok = std::process::Command::new(lumen)
+            .args([
+                "doc",
+                &lm.to_string_lossy(),
+                "-o",
+                &docs_dir.to_string_lossy(),
+                "--format",
+                fmt_kind,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            doc_ok.status.success(),
+            "doc ({fmt_kind}) failed: {}",
+            String::from_utf8_lossy(&doc_ok.stderr)
+        );
+    }
+    let md_txt = std::fs::read_to_string(docs_dir.join("api.md")).unwrap();
+    assert!(md_txt.contains("Doc for f.") && md_txt.contains("pub fn f(x: int) -> int"));
+    let html_txt = std::fs::read_to_string(docs_dir.join("index.html")).unwrap();
+    assert!(html_txt.contains("Doc for f.") && html_txt.contains("Lumen Docs"));
+
+    // 3. bindgen + lumen check
+    let hdr = dir.join("demo.h");
+    std::fs::write(
+        &hdr,
+        "enum Flags { FLAG_NONE = 0, FLAG_FAST = 4 };\ntypedef struct { int w; int h; } Rect;\nint rect_area(const Rect *r);\n",
+    )
+    .unwrap();
+    let gen_lm = dir.join("demo_ffi.lm");
+    let bg_ok = std::process::Command::new(lumen)
+        .args([
+            "bindgen",
+            &hdr.to_string_lossy(),
+            "-o",
+            &gen_lm.to_string_lossy(),
+            "--lib",
+            "demo",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bg_ok.status.success(),
+        "bindgen failed: {}",
+        String::from_utf8_lossy(&bg_ok.stderr)
+    );
+    let gen_txt = std::fs::read_to_string(&gen_lm).unwrap();
+    assert!(gen_txt.contains("FLAG_FAST") && gen_txt.contains("struct Rect:") && gen_txt.contains("fn rect_area("));
+
+    let chk_gen = std::process::Command::new(lumen)
+        .args(["check", &gen_lm.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        chk_gen.status.success(),
+        "bindgen check failed: {}",
+        String::from_utf8_lossy(&chk_gen.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

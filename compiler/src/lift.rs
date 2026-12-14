@@ -207,7 +207,7 @@ impl Lifter {
                 self.visible.insert(catch_var.clone());
                 self.lift_block(catch_body, celled);
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for s in body {
                     self.lift_stmt(s, celled);
                 }
@@ -475,7 +475,7 @@ fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
                 catch_body.insert(0, box_binding(catch_var));
             }
         }
-        Stmt::Unsafe(body) => {
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             for s in body {
                 cell_stmt(s, celled);
             }
@@ -671,7 +671,7 @@ impl Scope {
                 self.block(body);
                 self.block(catch_body);
             }
-            Stmt::Unsafe(body) => self.block(body),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => self.block(body),
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) | Stmt::Return(None) => {}
         }
     }
@@ -993,7 +993,7 @@ fn fv_stmt(s: &Stmt, bound: &mut HashSet<String>, out: &mut Vec<String>) {
             fv_block(catch_body, &mut inner, out);
             bound.retain(|name| inner.contains(name));
         }
-        Stmt::Unsafe(body) => fv_block(body, bound, out),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => fv_block(body, bound, out),
         Stmt::Raise(e) => free_vars(e, bound, out),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }

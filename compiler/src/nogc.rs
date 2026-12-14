@@ -165,7 +165,9 @@ fn check_stmt(
             check_expr(who, iter, env, local_fn_ptrs)?;
             check_block(who, body, env, local_fn_ptrs)
         }
-        Stmt::Unsafe(body) => check_block(who, body, env, local_fn_ptrs),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            check_block(who, body, env, local_fn_ptrs)
+        }
         Stmt::Try { .. } | Stmt::Raise(_) => Err(format!(
             "@nogc fn '{who}': `try`/`catch`/`raise` is not allowed in @nogc code"
         )),

@@ -778,7 +778,9 @@ impl Interp {
                     .retain(|k, v| before_types.get(k) == Some(&*v));
                 res
             }
-            Stmt::Unsafe(body) => self.exec_block(body, env),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                self.exec_block(body, env)
+            }
             Stmt::SrcLine(n) => {
                 self.current_line = *n;
                 Ok(Flow::Normal)
@@ -1040,6 +1042,13 @@ impl Interp {
                 // `and`/`or` short-circuit: the rhs is not evaluated when the lhs
                 // already decides the result. Both sides still go through strict
                 // truthy(), so non-bool operands are an error rather than coerced.
+                if *op == BinOp::Coalesce {
+                    let l = self.eval(lhs, env)?;
+                    if !matches!(l, Value::Nil) {
+                        return Ok(l);
+                    }
+                    return self.eval(rhs, env);
+                }
                 if *op == BinOp::And {
                     let l = self.eval(lhs, env)?;
                     if !l.truthy()? {
@@ -1150,7 +1159,10 @@ impl Interp {
             }
             Expr::Method { obj, name, args } => {
                 if let Expr::Ident(modname) = &**obj {
-                    if crate::builtins::is_module(modname) {
+                    if crate::builtins::is_module(modname)
+                        && !env.contains_key(modname)
+                        && !self.globals.contains_key(modname)
+                    {
                         let mut a = Vec::new();
                         for arg in args {
                             a.push(self.eval(arg, env)?);

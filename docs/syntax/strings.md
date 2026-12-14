@@ -108,6 +108,15 @@ print("apple" < "banana")   # true
 print("Dog" < "dog")        # true
 ```
 
+## Raw strings (`r"..."`)
+
+Prefix a string literal with `r` (or `R`) to disable backslash escaping. Every character between quotes is kept verbatim, which is handy for Windows paths and regular expressions:
+
+```lumen
+let win_path = r"C:\Users\dev\notes.txt"
+let pattern = r"^\d{2,4}\.\w+$"
+```
+
 ## Embedded NUL bytes
 
 Use `\0` for a NUL byte. Other escapes include `\n`, `\r`, `\t`, `\\`,

@@ -621,7 +621,7 @@ impl NvptxGen {
                 *terminated = true;
                 Ok(())
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for st in body {
                     self.gen_stmt(st, ctx, out, terminated)?;
                     if *terminated {

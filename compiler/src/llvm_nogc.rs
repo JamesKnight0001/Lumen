@@ -706,7 +706,7 @@ impl LlvmGen {
     ) -> Result<(), String> {
         match s {
             Stmt::SrcLine(_) => Ok(()), // zero SrcLine overhead in @nogc!
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for bs in body {
                     self.ng_stmt(bs, ctx, out, term)?;
                     if *term {
@@ -1837,6 +1837,9 @@ impl LlvmGen {
         ctx: &mut NogcCtx,
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
+        if op == BinOp::Coalesce {
+            return Err("@nogc: `??` is not supported on unboxed @nogc values".into());
+        }
         if matches!(op, BinOp::And | BinOp::Or) {
             let is_and = op == BinOp::And;
             let (lv, lty) = self.ng_expr(lhs, Some(&NativeTy::Bool), ctx, out)?;
@@ -2282,7 +2285,10 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call i64 @lumen_raw_thread_join(i64 {h64})");
                 return Ok((r, NativeTy::I64));
             }
-            if crate::builtins::is_module(m) {
+            if crate::builtins::is_module(m)
+                && !ctx.locals.contains_key(m)
+                && !self.statics.contains_key(m)
+            {
                 return self.ng_boxed_module_call(m, name, args, ctx, out);
             }
         }

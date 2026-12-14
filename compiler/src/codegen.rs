@@ -430,7 +430,9 @@ impl Codegen {
             Stmt::For { var, body, .. } => {
                 var == name || body.iter().any(|s| Self::is_assigned(name, s))
             }
-            Stmt::Unsafe(body) => body.iter().any(|s| Self::is_assigned(name, s)),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                body.iter().any(|s| Self::is_assigned(name, s))
+            }
             _ => false,
         }
     }
@@ -473,7 +475,9 @@ impl Codegen {
                 body.iter().any(|s| Self::used_stmt(name, s))
                     || catch_body.iter().any(|s| Self::used_stmt(name, s))
             }
-            Stmt::Unsafe(body) => body.iter().any(|s| Self::used_stmt(name, s)),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                body.iter().any(|s| Self::used_stmt(name, s))
+            }
             Stmt::Raise(e) => Self::used_expr(name, e),
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
         }
@@ -768,7 +772,9 @@ impl Codegen {
             Stmt::Try {
                 body, catch_body, ..
             } => body.iter().all(Self::stmt_noalloc) && catch_body.iter().all(Self::stmt_noalloc),
-            Stmt::Unsafe(body) => body.iter().all(Self::stmt_noalloc),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                body.iter().all(Self::stmt_noalloc)
+            }
 
             Stmt::Raise(_) => false,
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
@@ -812,7 +818,9 @@ impl Codegen {
                         .as_ref()
                         .is_some_and(|b| b.iter().any(|s| Self::stmt_tailcall(s, fname)))
             }
-            Stmt::Unsafe(body) => body.iter().any(|s| Self::stmt_tailcall(s, fname)),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                body.iter().any(|s| Self::stmt_tailcall(s, fname))
+            }
             _ => false,
         }
     }
@@ -1687,8 +1695,13 @@ impl Codegen {
                 } else {
                     out.push_str("    call lumen_nil\n");
                 }
-                for _ in 0..ctx.try_depth {
-                    out.push_str("    call lumen_try_pop\n");
+                if ctx.try_depth > 0 {
+                    let ret_tmp = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{ret_tmp}], rax");
+                    for _ in 0..ctx.try_depth {
+                        out.push_str("    call lumen_try_pop\n");
+                    }
+                    let _ = writeln!(out, "    mov rax, [rbp{ret_tmp}]");
                 }
                 out.push_str("    mov rsp, rbp\n    pop rbp\n    ret\n");
             }
@@ -1889,7 +1902,7 @@ impl Codegen {
                 ctx.var_types
                     .retain(|name, ty| before_types.get(name) == Some(&*ty));
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for st in body {
                     self.gen_stmt(st, ctx, out)?;
                 }
@@ -2536,6 +2549,16 @@ impl Codegen {
             };
             self.eval_rfloat(&e, ctx, out)?;
             self.box_float(out);
+            return Ok(());
+        }
+        if op == BinOp::Coalesce {
+            let lbl = self.new_label("coal");
+            self.gen_expr(lhs, ctx, out)?;
+            let _ = writeln!(out, "    mov r10, {}", 0x7FFB_0000_0000_0000u64);
+            out.push_str("    cmp rax, r10\n");
+            let _ = writeln!(out, "    jne {lbl}_end");
+            self.gen_expr(rhs, ctx, out)?;
+            let _ = writeln!(out, "{lbl}_end:");
             return Ok(());
         }
         if op == BinOp::And || op == BinOp::Or {
@@ -3399,7 +3422,7 @@ impl Codegen {
             BinOp::Ge => "lumen_ge",
             BinOp::In => "lumen_in",
             BinOp::NotIn => "lumen_not_in",
-            BinOp::And | BinOp::Or => unreachable!(),
+            BinOp::And | BinOp::Or | BinOp::Coalesce => unreachable!(),
         }
     }
 
@@ -3646,7 +3669,7 @@ impl Codegen {
         out: &mut String,
     ) -> Result<(), String> {
         if let Expr::Ident(m) = obj {
-            if crate::builtins::is_module(m) {
+            if crate::builtins::is_module(m) && !ctx.locals.contains_key(m) {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
                 self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;

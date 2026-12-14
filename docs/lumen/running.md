@@ -87,6 +87,9 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 | `lumen tokens file.lm` | Prints lexical tokens for the file. |
 | `lumen ast file.lm` | Prints the processed program, after front-end passes such as import resolution and closure lifting. |
 | `lumen decls file.lm` | Parses one file and prints declaration spans as TSV, before resolving imports. |
+| `lumen fmt [paths...] [--check]` | Formats `.lm` sources cleanly with 4-space indentation, preserving comments and raw/f-strings. |
+| `lumen doc [path] [-o dir] [--format md\|html]` | Extracts API signatures and `#` doc comments into Markdown or searchable dark-mode HTML. |
+| `lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>]` | Generates Lumen `repr(C)` structs, constants, and `extern "C"` declarations from a C header. |
 | `lumen doctor --json` | Prints machine-readable tool paths, versions, backend selection and GCC readiness. |
 
 `decls` returns `kind`, `name`, `line`, `col`, `end_col` and `parent`. Lines and columns start at one and `end_col` is exclusive. A field or method names its enclosing struct and a parameter names its function.

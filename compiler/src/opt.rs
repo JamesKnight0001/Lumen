@@ -262,7 +262,7 @@ fn inline_stmt(s: &mut Stmt, cands: &HashMap<String, Inlinable>, changed: &mut b
                 inline_stmt(st, cands, changed);
             }
         }
-        Stmt::Unsafe(body) => {
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             for st in body.iter_mut() {
                 inline_stmt(st, cands, changed);
             }
@@ -786,7 +786,7 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
                 strip_srclines(body);
                 strip_srclines(catch_body);
             }
-            Stmt::Unsafe(body) => strip_srclines(body),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => strip_srclines(body),
             _ => {}
         }
     }
@@ -848,7 +848,7 @@ fn can_fault(s: &Stmt) -> bool {
         Stmt::For { iter, body, .. } => may_fault(iter) || block_can_fault(body),
 
         Stmt::Try { body, catch_body, .. } => block_can_fault(body) || block_can_fault(catch_body),
-        Stmt::Unsafe(body) => block_can_fault(body),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => block_can_fault(body),
         Stmt::Raise(_) => true,
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
     }
@@ -977,7 +977,7 @@ fn opt_stmt(s: &mut Stmt) {
             opt_block(body);
             opt_block(catch_body);
         }
-        Stmt::Unsafe(body) => opt_block(body),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => opt_block(body),
         Stmt::Raise(e) => fold_here(e),
         Stmt::Break | Stmt::Continue => {}
         Stmt::SrcLine(_) => {}
@@ -1220,6 +1220,11 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
 
         (And, Bool(a), Bool(b)) => Some(Bool(*a && *b)),
         (Or, Bool(a), Bool(b)) => Some(Bool(*a || *b)),
+        (Coalesce, Nil, _) => Some(rhs.clone()),
+        (Coalesce, Int(_), _)
+        | (Coalesce, Float(_), _)
+        | (Coalesce, Str(_), _)
+        | (Coalesce, Bool(_), _) => Some(lhs.clone()),
 
         _ => None,
     }
@@ -1276,7 +1281,9 @@ fn remove_unused(body: &mut Vec<Stmt>, used: &HashSet<String>) {
                 remove_unused(body, used);
                 remove_unused(catch_body, used);
             }
-            Stmt::Unsafe(body) => remove_unused(body, used),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                remove_unused(body, used)
+            }
             _ => {}
         }
     }
@@ -1344,7 +1351,9 @@ fn collect_used(body: &[Stmt], used: &mut HashSet<String>) {
                 collect_used(body, used);
                 collect_used(catch_body, used);
             }
-            Stmt::Unsafe(body) => collect_used(body, used),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                collect_used(body, used)
+            }
             Stmt::Return(None) | Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue => {}
         }
     }
@@ -1413,7 +1422,9 @@ fn collect_backend_bindings(body: &[Stmt], used: &mut HashSet<String>) {
                 collect_backend_bindings(body, used);
                 collect_backend_bindings(catch_body, used);
             }
-            Stmt::Unsafe(body) => collect_backend_bindings(body, used),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                collect_backend_bindings(body, used)
+            }
             _ => {}
         }
     }
@@ -1440,7 +1451,9 @@ fn cse_block(body: &mut Vec<Stmt>, used: &mut HashSet<String>, counter: &mut u32
                 cse_block(body, used, counter);
                 cse_block(catch_body, used, counter);
             }
-            Stmt::Unsafe(body) => cse_block(body, used, counter),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                cse_block(body, used, counter)
+            }
             _ => {}
         }
     }
@@ -1593,7 +1606,7 @@ fn walk_kids(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
         Expr::Binary { op, lhs, rhs } => {
             f(lhs);
-            if !matches!(op, BinOp::And | BinOp::Or) {
+            if !matches!(op, BinOp::And | BinOp::Or | BinOp::Coalesce) {
                 f(rhs);
             }
         }
@@ -1663,7 +1676,7 @@ fn walk_kidsm(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             }
         }
         Expr::Binary { op, lhs, rhs } => {
-            let short = matches!(op, BinOp::And | BinOp::Or);
+            let short = matches!(op, BinOp::And | BinOp::Or | BinOp::Coalesce);
             f(lhs);
             if !short {
                 f(rhs);
@@ -1783,7 +1796,7 @@ fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
                 collect_assigns(s, out);
             }
         }
-        Stmt::Unsafe(body) => {
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             for s in body {
                 collect_assigns(s, out);
             }
@@ -1899,7 +1912,7 @@ fn opt_native_stmt(s: &mut Stmt) {
             opt_native_block(body);
             opt_native_block(catch_body);
         }
-        Stmt::Unsafe(body) => opt_native_block(body),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => opt_native_block(body),
     }
 }
 

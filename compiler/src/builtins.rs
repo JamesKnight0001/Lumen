@@ -492,6 +492,343 @@ fn parse_obj(b: &[u8], pos: &mut usize) -> Option<Value> {
     Some(Value::Map(crate::interp::lumen_map(pairs)))
 }
 
+// ---- Wave C stdlib helpers (path, fs, bits, bytes, crypto, regex, proc, http) ---
+
+fn path_to_fwd(p: &str) -> String {
+    p.replace('\\', "/")
+}
+
+fn path_split_root(s: &str) -> (&str, &str) {
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        if b.get(2) == Some(&b'/') {
+            (&s[..3], &s[3..])
+        } else {
+            (&s[..2], &s[2..])
+        }
+    } else if let Some(rest) = s.strip_prefix('/') {
+        ("/", rest)
+    } else {
+        ("", s)
+    }
+}
+
+fn path_normalize_str(p: &str) -> String {
+    let fwd = path_to_fwd(p);
+    let (root, rest) = path_split_root(&fwd);
+    let abs_root = root == "/" || (root.len() == 3 && root.ends_with(":/"));
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if let Some(&last) = segs.last() {
+                    if last != ".." {
+                        segs.pop();
+                        continue;
+                    }
+                }
+                if !abs_root {
+                    segs.push("..");
+                }
+            }
+            other => segs.push(other),
+        }
+    }
+    let mut out = String::from(root);
+    out.push_str(&segs.join("/"));
+    if out.is_empty() {
+        ".".to_string()
+    } else {
+        out
+    }
+}
+
+fn path_is_abs_str(p: &str) -> bool {
+    let b = p.as_bytes();
+    if b.starts_with(b"/") || b.starts_with(b"\\") {
+        return true;
+    }
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+fn path_dirname_str(p: &str) -> String {
+    let fwd = path_to_fwd(p);
+    let (root, _) = path_split_root(&fwd);
+    let mut s = fwd.as_str();
+    while s.len() > root.len() && s.ends_with('/') {
+        s = &s[..s.len() - 1];
+    }
+    if s == root {
+        return root.to_string();
+    }
+    match s.rfind('/') {
+        None => root.to_string(),
+        Some(idx) if idx < root.len() => root.to_string(),
+        Some(idx) => s[..idx].to_string(),
+    }
+}
+
+fn path_basename_str(p: &str) -> String {
+    let fwd = path_to_fwd(p);
+    let (root, _) = path_split_root(&fwd);
+    let mut s = fwd.as_str();
+    while s.len() > root.len() && s.ends_with('/') {
+        s = &s[..s.len() - 1];
+    }
+    if s == root {
+        return String::new();
+    }
+    match s.rfind('/') {
+        Some(idx) => s[idx + 1..].to_string(),
+        None => s[root.len()..].to_string(),
+    }
+}
+
+fn path_split_ext_base(base: &str) -> (&str, &str) {
+    match base.rfind('.') {
+        Some(idx) if idx > 0 => (&base[..idx], &base[idx..]),
+        _ => (base, ""),
+    }
+}
+
+fn fs_walk_collect(base: &std::path::Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(base)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let next_rel = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        let p = entry.path();
+        if p.is_dir() {
+            let _ = fs_walk_collect(&p, &next_rel, out);
+        } else {
+            out.push(next_rel);
+        }
+    }
+    Ok(())
+}
+
+fn val_bytes(v: &Value, who: &str) -> Result<Vec<u8>, String> {
+    match v {
+        Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        Value::List(xs) => Ok(xs
+            .borrow()
+            .iter()
+            .map(|e| (int_of(e) & 0xFF) as u8)
+            .collect()),
+        _ => Err(format!("{who}: expected string or list<int>")),
+    }
+}
+
+fn bytes_to_hex_str(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(data.len() * 2);
+    for &b in data {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xF) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode_str(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(b.len() / 2);
+    for pair in b.chunks_exact(2) {
+        out.push((val(pair[0])? << 4) | val(pair[1])?);
+    }
+    Some(out)
+}
+
+fn b64_encode_bytes(data: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i < data.len() {
+        let a = data[i] as u32;
+        let b = if i + 1 < data.len() { data[i + 1] as u32 } else { 0 };
+        let c = if i + 2 < data.len() { data[i + 2] as u32 } else { 0 };
+        let n = (a << 16) | (b << 8) | c;
+        out.push(TBL[((n >> 18) & 63) as usize] as char);
+        out.push(TBL[((n >> 12) & 63) as usize] as char);
+        out.push(if i + 1 < data.len() {
+            TBL[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if i + 2 < data.len() {
+            TBL[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+        i += 3;
+    }
+    out
+}
+
+fn b64_decode_vec(s: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = s
+        .bytes()
+        .filter(|b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
+        .collect();
+    if clean.len() % 4 != 0 {
+        return None;
+    }
+    let idx = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (ci, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = ci + 1 == clean.len() / 4;
+        let pad = if chunk[2] == b'=' && chunk[3] == b'=' {
+            2
+        } else if chunk[3] == b'=' {
+            1
+        } else {
+            0
+        };
+        if pad > 0 && !is_last {
+            return None;
+        }
+        let a = idx(chunk[0])?;
+        let b = idx(chunk[1])?;
+        let c = if pad == 2 { 0 } else { idx(chunk[2])? };
+        let d = if pad >= 1 { 0 } else { idx(chunk[3])? };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((n >> 16) & 0xFF) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let kh = crate::sha256::digest(key);
+        k_block[..32].copy_from_slice(&kh);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = Vec::with_capacity(64 + msg.len());
+    let mut opad = Vec::with_capacity(64 + 32);
+    for &b in &k_block {
+        ipad.push(b ^ 0x36);
+        opad.push(b ^ 0x5c);
+    }
+    ipad.extend_from_slice(msg);
+    let inner = crate::sha256::digest(&ipad);
+    opad.extend_from_slice(&inner);
+    crate::sha256::digest(&opad)
+}
+
+fn crc32_bytes(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+fn fnv1a32_bytes(data: &[u8]) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for &b in data {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193u32);
+    }
+    h
+}
+
+fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        type BCryptGenRandomFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32, u32) -> i32;
+        extern "system" {
+            fn LoadLibraryA(name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
+            fn GetProcAddress(hmod: *mut core::ffi::c_void, name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
+        }
+        unsafe {
+            let h = LoadLibraryA(c"bcrypt.dll".as_ptr());
+            if !h.is_null() {
+                let fp = GetProcAddress(h, c"BCryptGenRandom".as_ptr());
+                if !fp.is_null() {
+                    let f: BCryptGenRandomFn = std::mem::transmute(fp);
+                    if f(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, 2) >= 0 {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err("crypto.random_bytes: BCryptGenRandom failed".into())
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        let mut f = std::fs::File::open("/dev/urandom")
+            .map_err(|e| format!("crypto.random_bytes: {e}"))?;
+        f.read_exact(buf)
+            .map_err(|e| format!("crypto.random_bytes: {e}"))
+    }
+}
+
+fn proc_result_map(status: i64, stdout: String, stderr: String) -> Value {
+    let ok = status == 0;
+    Value::Map(crate::interp::lumen_map(vec![
+        (str_val("status".into()), Value::Int(status)),
+        (str_val("stdout".into()), str_val(stdout)),
+        (str_val("stderr".into()), str_val(stderr)),
+        (str_val("ok".into()), Value::Bool(ok)),
+    ]))
+}
+
+fn http_result_map(resp: crate::http::HttpResponse) -> Value {
+    let hdrs = Value::Map(crate::interp::lumen_map(
+        resp.headers
+            .into_iter()
+            .map(|(k, v)| (str_val(k), str_val(v)))
+            .collect(),
+    ));
+    let ok = (200..300).contains(&resp.status);
+    Value::Map(crate::interp::lumen_map(vec![
+        (str_val("status".into()), Value::Int(resp.status)),
+        (str_val("body".into()), str_val(resp.body)),
+        (str_val("headers".into()), hdrs),
+        (str_val("ok".into()), Value::Bool(ok)),
+    ]))
+}
+
 // The registry. Order doesn't matter; lookup is a linear scan. Each entry's
 // `symbol` is the runtime function the native backend links against, while
 // `eval` is what the interpreter runs, so the two backends stay in sync.
@@ -2980,6 +3317,874 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "gpu", name: "arg_f64", arity: 1, symbol: "lumen_gpu_arg_f64", eval: |_| Ok(Value::Nil) },
     ModuleFn { module: "gpu", name: "launch", arity: 7, symbol: "lumen_gpu_launch", eval: |_| Ok(Value::Bool(false)) },
     ModuleFn { module: "gpu", name: "sync", arity: 0, symbol: "lumen_gpu_sync", eval: |_| Ok(Value::Bool(false)) },
+    // ---- path.* -------------------------------------------------------------
+    ModuleFn {
+        module: "path",
+        name: "join",
+        arity: 2,
+        symbol: "lumen_path_join",
+        eval: |a| {
+            let p1 = str_arg(a, 0);
+            let p2 = str_arg(a, 1);
+            if p2.is_empty() {
+                return Ok(str_val(path_normalize_str(&p1)));
+            }
+            if path_is_abs_str(&p2) || p1.is_empty() {
+                return Ok(str_val(path_normalize_str(&p2)));
+            }
+            Ok(str_val(path_normalize_str(&format!("{p1}/{p2}"))))
+        },
+    },
+    ModuleFn {
+        module: "path",
+        name: "dirname",
+        arity: 1,
+        symbol: "lumen_path_dirname",
+        eval: |a| Ok(str_val(path_dirname_str(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "path",
+        name: "basename",
+        arity: 1,
+        symbol: "lumen_path_basename",
+        eval: |a| Ok(str_val(path_basename_str(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "path",
+        name: "stem",
+        arity: 1,
+        symbol: "lumen_path_stem",
+        eval: |a| {
+            let base = path_basename_str(&str_arg(a, 0));
+            let (stem, _) = path_split_ext_base(&base);
+            Ok(str_val(stem.to_string()))
+        },
+    },
+    ModuleFn {
+        module: "path",
+        name: "ext",
+        arity: 1,
+        symbol: "lumen_path_ext",
+        eval: |a| {
+            let base = path_basename_str(&str_arg(a, 0));
+            let (_, ext) = path_split_ext_base(&base);
+            Ok(str_val(ext.to_string()))
+        },
+    },
+    ModuleFn {
+        module: "path",
+        name: "normalize",
+        arity: 1,
+        symbol: "lumen_path_normalize",
+        eval: |a| Ok(str_val(path_normalize_str(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "path",
+        name: "is_abs",
+        arity: 1,
+        symbol: "lumen_path_is_abs",
+        eval: |a| Ok(Value::Bool(path_is_abs_str(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "path",
+        name: "with_ext",
+        arity: 2,
+        symbol: "lumen_path_with_ext",
+        eval: |a| {
+            let p = str_arg(a, 0);
+            let ext_in = str_arg(a, 1);
+            let fwd = path_to_fwd(&p);
+            let dir = path_dirname_str(&fwd);
+            let base = path_basename_str(&fwd);
+            let (stem, _) = path_split_ext_base(&base);
+            let new_base = if ext_in.is_empty() {
+                stem.to_string()
+            } else if ext_in.starts_with('.') {
+                format!("{stem}{ext_in}")
+            } else {
+                format!("{stem}.{ext_in}")
+            };
+            let combined = if dir.is_empty() {
+                new_base
+            } else if dir.ends_with('/') {
+                format!("{dir}{new_base}")
+            } else {
+                format!("{dir}/{new_base}")
+            };
+            Ok(str_val(combined))
+        },
+    },
+    ModuleFn {
+        module: "path",
+        name: "abs",
+        arity: 1,
+        symbol: "lumen_path_abs",
+        eval: |a| {
+            let p = str_arg(a, 0);
+            if path_is_abs_str(&p) {
+                Ok(str_val(path_normalize_str(&p)))
+            } else {
+                let cwd = std::env::current_dir()
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| ".".to_string());
+                Ok(str_val(path_normalize_str(&format!("{cwd}/{p}"))))
+            }
+        },
+    },
+    // ---- fs.* ---------------------------------------------------------------
+    ModuleFn {
+        module: "fs",
+        name: "read_text",
+        arity: 1,
+        symbol: "lumen_fs_read_text",
+        eval: |a| match std::fs::read(str_arg(a, 0)) {
+            Ok(b) => Ok(str_val(String::from_utf8_lossy(&b).into_owned())),
+            Err(_) => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "write_text",
+        arity: 2,
+        symbol: "lumen_fs_write_text",
+        eval: |a| Ok(Value::Bool(std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "append_text",
+        arity: 2,
+        symbol: "lumen_fs_append_text",
+        eval: |a| {
+            use std::io::Write;
+            let ok = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(str_arg(a, 0))
+                .and_then(|mut f| f.write_all(str_arg(a, 1).as_bytes()))
+                .is_ok();
+            Ok(Value::Bool(ok))
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "read_bytes",
+        arity: 1,
+        symbol: "lumen_fs_read_bytes",
+        eval: |a| match std::fs::read(str_arg(a, 0)) {
+            Ok(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Err(_) => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "write_bytes",
+        arity: 2,
+        symbol: "lumen_fs_write_bytes",
+        eval: |a| {
+            let p = str_arg(a, 0);
+            let data = val_bytes(arg(a, 1)?, "fs.write_bytes")?;
+            Ok(Value::Bool(std::fs::write(p, data).is_ok()))
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "exists",
+        arity: 1,
+        symbol: "lumen_fs_exists",
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).exists())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "is_file",
+        arity: 1,
+        symbol: "lumen_fs_is_file",
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).is_file())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "is_dir",
+        arity: 1,
+        symbol: "lumen_fs_is_dir",
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).is_dir())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "size",
+        arity: 1,
+        symbol: "lumen_fs_size",
+        eval: |a| match std::fs::metadata(str_arg(a, 0)) {
+            Ok(m) if m.is_file() => Ok(Value::Int(crate::ast::wrap48(m.len() as i64))),
+            _ => Ok(Value::Int(-1)),
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "mkdir_all",
+        arity: 1,
+        symbol: "lumen_fs_mkdir_all",
+        eval: |a| Ok(Value::Bool(std::fs::create_dir_all(str_arg(a, 0)).is_ok())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "remove",
+        arity: 1,
+        symbol: "lumen_fs_remove",
+        eval: |a| {
+            let p = str_arg(a, 0);
+            let ok = std::fs::remove_file(&p).is_ok() || std::fs::remove_dir(&p).is_ok();
+            Ok(Value::Bool(ok))
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "remove_all",
+        arity: 1,
+        symbol: "lumen_fs_remove_all",
+        eval: |a| {
+            let p = str_arg(a, 0);
+            let path = std::path::Path::new(&p);
+            let ok = if path.is_dir() {
+                std::fs::remove_dir_all(path).is_ok()
+            } else {
+                std::fs::remove_file(path).is_ok()
+            };
+            Ok(Value::Bool(ok))
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "copy",
+        arity: 2,
+        symbol: "lumen_fs_copy",
+        eval: |a| Ok(Value::Bool(std::fs::copy(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "rename",
+        arity: 2,
+        symbol: "lumen_fs_rename",
+        eval: |a| Ok(Value::Bool(std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "list",
+        arity: 1,
+        symbol: "lumen_fs_list",
+        eval: |a| match std::fs::read_dir(str_arg(a, 0)) {
+            Ok(rd) => {
+                let mut names: Vec<String> = rd
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                Ok(list_val(names.into_iter().map(str_val).collect()))
+            }
+            Err(_) => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "walk",
+        arity: 1,
+        symbol: "lumen_fs_walk",
+        eval: |a| {
+            let root = str_arg(a, 0);
+            let mut out = Vec::new();
+            match fs_walk_collect(std::path::Path::new(&root), "", &mut out) {
+                Ok(()) => {
+                    out.sort();
+                    Ok(list_val(out.into_iter().map(str_val).collect()))
+                }
+                Err(_) => Ok(Value::Nil),
+            }
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "temp_dir",
+        arity: 0,
+        symbol: "lumen_fs_temp_dir",
+        eval: |_| {
+            let p = std::env::temp_dir().to_string_lossy().into_owned();
+            Ok(str_val(path_normalize_str(&p)))
+        },
+    },
+    // ---- bits.* -------------------------------------------------------------
+    ModuleFn {
+        module: "bits",
+        name: "popcount",
+        arity: 1,
+        symbol: "lumen_bits_popcount",
+        eval: |a| {
+            let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
+            Ok(Value::Int(v.count_ones() as i64))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "clz32",
+        arity: 1,
+        symbol: "lumen_bits_clz32",
+        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).leading_zeros() as i64)),
+    },
+    ModuleFn {
+        module: "bits",
+        name: "ctz32",
+        arity: 1,
+        symbol: "lumen_bits_ctz32",
+        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).trailing_zeros() as i64)),
+    },
+    ModuleFn {
+        module: "bits",
+        name: "rotl32",
+        arity: 2,
+        symbol: "lumen_bits_rotl32",
+        eval: |a| {
+            let x = int_of(arg(a, 0)?) as u32;
+            let n = (int_of(arg(a, 1)?) & 31) as u32;
+            Ok(Value::Int(x.rotate_left(n) as i64))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "rotr32",
+        arity: 2,
+        symbol: "lumen_bits_rotr32",
+        eval: |a| {
+            let x = int_of(arg(a, 0)?) as u32;
+            let n = (int_of(arg(a, 1)?) & 31) as u32;
+            Ok(Value::Int(x.rotate_right(n) as i64))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "bswap32",
+        arity: 1,
+        symbol: "lumen_bits_bswap32",
+        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).swap_bytes() as i64)),
+    },
+    ModuleFn {
+        module: "bits",
+        name: "bit_len",
+        arity: 1,
+        symbol: "lumen_bits_bit_len",
+        eval: |a| {
+            let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
+            Ok(Value::Int((64 - v.leading_zeros()) as i64))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "get",
+        arity: 2,
+        symbol: "lumen_bits_get",
+        eval: |a| {
+            let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
+            let i = int_of(arg(a, 1)?);
+            Ok(Value::Bool((0..48).contains(&i) && ((v >> (i as u32)) & 1) != 0))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "set",
+        arity: 2,
+        symbol: "lumen_bits_set",
+        eval: |a| {
+            let v = int_of(arg(a, 0)?);
+            let i = int_of(arg(a, 1)?);
+            if !(0..48).contains(&i) {
+                return Ok(Value::Int(crate::ast::wrap48(v)));
+            }
+            Ok(Value::Int(crate::ast::wrap48(((v as u64) | (1u64 << (i as u32))) as i64)))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "clear",
+        arity: 2,
+        symbol: "lumen_bits_clear",
+        eval: |a| {
+            let v = int_of(arg(a, 0)?);
+            let i = int_of(arg(a, 1)?);
+            if !(0..48).contains(&i) {
+                return Ok(Value::Int(crate::ast::wrap48(v)));
+            }
+            Ok(Value::Int(crate::ast::wrap48(((v as u64) & !(1u64 << (i as u32))) as i64)))
+        },
+    },
+    ModuleFn {
+        module: "bits",
+        name: "toggle",
+        arity: 2,
+        symbol: "lumen_bits_toggle",
+        eval: |a| {
+            let v = int_of(arg(a, 0)?);
+            let i = int_of(arg(a, 1)?);
+            if !(0..48).contains(&i) {
+                return Ok(Value::Int(crate::ast::wrap48(v)));
+            }
+            Ok(Value::Int(crate::ast::wrap48(((v as u64) ^ (1u64 << (i as u32))) as i64)))
+        },
+    },
+    // ---- bytes.* ------------------------------------------------------------
+    ModuleFn {
+        module: "bytes",
+        name: "from_str",
+        arity: 1,
+        symbol: "lumen_bytes_from_str",
+        eval: |a| {
+            let s = str_arg(a, 0);
+            Ok(list_val(s.bytes().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "to_str",
+        arity: 1,
+        symbol: "lumen_bytes_to_str",
+        eval: |a| {
+            let b = val_bytes(arg(a, 0)?, "bytes.to_str")?;
+            Ok(str_val(String::from_utf8_lossy(&b).into_owned()))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "to_hex",
+        arity: 1,
+        symbol: "lumen_bytes_to_hex",
+        eval: |a| {
+            let b = val_bytes(arg(a, 0)?, "bytes.to_hex")?;
+            Ok(str_val(bytes_to_hex_str(&b)))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "from_hex",
+        arity: 1,
+        symbol: "lumen_bytes_from_hex",
+        eval: |a| match hex_decode_str(&str_arg(a, 0)) {
+            Some(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            None => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "b64_encode",
+        arity: 1,
+        symbol: "lumen_bytes_b64_encode",
+        eval: |a| {
+            let b = val_bytes(arg(a, 0)?, "bytes.b64_encode")?;
+            Ok(str_val(b64_encode_bytes(&b)))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "b64_decode",
+        arity: 1,
+        symbol: "lumen_bytes_b64_decode",
+        eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
+            Some(b) => Ok(str_val(String::from_utf8_lossy(&b).into_owned())),
+            None => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "b64_decode_bytes",
+        arity: 1,
+        symbol: "lumen_bytes_b64_decode_bytes",
+        eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
+            Some(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            None => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "pack_u32_le",
+        arity: 1,
+        symbol: "lumen_bytes_pack_u32_le",
+        eval: |a| {
+            let n = int_of(arg(a, 0)?) as u32;
+            Ok(list_val(n.to_le_bytes().iter().map(|&b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "pack_u32_be",
+        arity: 1,
+        symbol: "lumen_bytes_pack_u32_be",
+        eval: |a| {
+            let n = int_of(arg(a, 0)?) as u32;
+            Ok(list_val(n.to_be_bytes().iter().map(|&b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "unpack_u32_le",
+        arity: 2,
+        symbol: "lumen_bytes_unpack_u32_le",
+        eval: |a| {
+            let b = val_bytes(arg(a, 0)?, "bytes.unpack_u32_le")?;
+            let off = int_of(arg(a, 1)?);
+            if off < 0 || (off as usize).saturating_add(4) > b.len() {
+                return Ok(Value::Nil);
+            }
+            let o = off as usize;
+            Ok(Value::Int(u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64))
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "unpack_u32_be",
+        arity: 2,
+        symbol: "lumen_bytes_unpack_u32_be",
+        eval: |a| {
+            let b = val_bytes(arg(a, 0)?, "bytes.unpack_u32_be")?;
+            let off = int_of(arg(a, 1)?);
+            if off < 0 || (off as usize).saturating_add(4) > b.len() {
+                return Ok(Value::Nil);
+            }
+            let o = off as usize;
+            Ok(Value::Int(u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64))
+        },
+    },
+    // ---- crypto.* -----------------------------------------------------------
+    ModuleFn {
+        module: "crypto",
+        name: "sha256",
+        arity: 1,
+        symbol: "lumen_crypto_sha256",
+        eval: |a| {
+            let data = val_bytes(arg(a, 0)?, "crypto.sha256")?;
+            Ok(str_val(bytes_to_hex_str(&crate::sha256::digest(&data))))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "hmac_sha256",
+        arity: 2,
+        symbol: "lumen_crypto_hmac_sha256",
+        eval: |a| {
+            let k = val_bytes(arg(a, 0)?, "crypto.hmac_sha256")?;
+            let m = val_bytes(arg(a, 1)?, "crypto.hmac_sha256")?;
+            Ok(str_val(bytes_to_hex_str(&hmac_sha256_bytes(&k, &m))))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "fnv1a",
+        arity: 1,
+        symbol: "lumen_crypto_fnv1a",
+        eval: |a| {
+            let d = val_bytes(arg(a, 0)?, "crypto.fnv1a")?;
+            Ok(Value::Int(fnv1a32_bytes(&d) as i64))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "crc32",
+        arity: 1,
+        symbol: "lumen_crypto_crc32",
+        eval: |a| {
+            let d = val_bytes(arg(a, 0)?, "crypto.crc32")?;
+            Ok(Value::Int(crc32_bytes(&d) as i64))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "random_bytes",
+        arity: 1,
+        symbol: "lumen_crypto_random_bytes",
+        eval: |a| {
+            let n = int_of(arg(a, 0)?).max(0) as usize;
+            let mut buf = vec![0u8; n];
+            fill_csprng(&mut buf)?;
+            Ok(list_val(buf.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "random_hex",
+        arity: 1,
+        symbol: "lumen_crypto_random_hex",
+        eval: |a| {
+            let n = int_of(arg(a, 0)?).max(0) as usize;
+            let mut buf = vec![0u8; n];
+            fill_csprng(&mut buf)?;
+            Ok(str_val(bytes_to_hex_str(&buf)))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "ct_eq",
+        arity: 2,
+        symbol: "lumen_crypto_ct_eq",
+        eval: |a| {
+            let x = val_bytes(arg(a, 0)?, "crypto.ct_eq")?;
+            let y = val_bytes(arg(a, 1)?, "crypto.ct_eq")?;
+            if x.len() != y.len() {
+                return Ok(Value::Bool(false));
+            }
+            let mut diff = 0u8;
+            for (u, v) in x.iter().zip(y.iter()) {
+                diff |= u ^ v;
+            }
+            Ok(Value::Bool(diff == 0))
+        },
+    },
+    // ---- regex.* ------------------------------------------------------------
+    ModuleFn {
+        module: "regex",
+        name: "is_valid",
+        arity: 1,
+        symbol: "lumen_regex_is_valid",
+        eval: |a| Ok(Value::Bool(crate::regex_engine::Regex::compile(&str_arg(a, 0)).is_ok())),
+    },
+    ModuleFn {
+        module: "regex",
+        name: "is_match",
+        arity: 2,
+        symbol: "lumen_regex_is_match",
+        eval: |a| {
+            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+                return Ok(Value::Bool(false));
+            };
+            Ok(Value::Bool(re.is_match(&str_arg(a, 1))))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "find",
+        arity: 2,
+        symbol: "lumen_regex_find",
+        eval: |a| {
+            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+                return Ok(Value::Nil);
+            };
+            let txt = str_arg(a, 1);
+            Ok(match re.find_span(&txt) {
+                Some((s, e)) => str_val(txt[s..e].to_string()),
+                None => Value::Nil,
+            })
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "find_all",
+        arity: 2,
+        symbol: "lumen_regex_find_all",
+        eval: |a| {
+            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+                return Ok(list_val(Vec::new()));
+            };
+            let txt = str_arg(a, 1);
+            Ok(list_val(re.find_all(&txt).into_iter().map(|s| str_val(s.to_string())).collect()))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "replace",
+        arity: 3,
+        symbol: "lumen_regex_replace",
+        eval: |a| {
+            let txt = str_arg(a, 1);
+            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+                return Ok(str_val(txt));
+            };
+            Ok(str_val(re.replace(&txt, &str_arg(a, 2))))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "replace_all",
+        arity: 3,
+        symbol: "lumen_regex_replace_all",
+        eval: |a| {
+            let txt = str_arg(a, 1);
+            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+                return Ok(str_val(txt));
+            };
+            Ok(str_val(re.replace_all(&txt, &str_arg(a, 2))))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "split",
+        arity: 2,
+        symbol: "lumen_regex_split",
+        eval: |a| {
+            let txt = str_arg(a, 1);
+            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+                return Ok(list_val(vec![str_val(txt)]));
+            };
+            Ok(list_val(re.split(&txt).into_iter().map(|s| str_val(s.to_string())).collect()))
+        },
+    },
+    // ---- proc.* -------------------------------------------------------------
+    ModuleFn {
+        module: "proc",
+        name: "run",
+        arity: 2,
+        symbol: "lumen_proc_run",
+        eval: |a| {
+            let cmd = str_arg(a, 0);
+            let arg_list = match arg(a, 1)? {
+                Value::List(xs) => xs.borrow().iter().map(as_str).collect::<Vec<_>>(),
+                _ => return Err("proc.run: second argument must be list<str>".into()),
+            };
+            match std::process::Command::new(&cmd).args(&arg_list).output() {
+                Ok(out) => Ok(proc_result_map(
+                    out.status.code().unwrap_or(-1) as i64,
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                )),
+                Err(e) => Ok(proc_result_map(-1, String::new(), e.to_string())),
+            }
+        },
+    },
+    ModuleFn {
+        module: "proc",
+        name: "shell",
+        arity: 1,
+        symbol: "lumen_proc_shell",
+        eval: |a| {
+            let cmd = str_arg(a, 0);
+            #[cfg(windows)]
+            let res = std::process::Command::new("cmd.exe").args(["/C", &cmd]).output();
+            #[cfg(not(windows))]
+            let res = std::process::Command::new("/bin/sh").args(["-c", &cmd]).output();
+            match res {
+                Ok(out) => Ok(proc_result_map(
+                    out.status.code().unwrap_or(-1) as i64,
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                )),
+                Err(e) => Ok(proc_result_map(-1, String::new(), e.to_string())),
+            }
+        },
+    },
+    ModuleFn {
+        module: "proc",
+        name: "output",
+        arity: 2,
+        symbol: "lumen_proc_output",
+        eval: |a| {
+            let cmd = str_arg(a, 0);
+            let arg_list = match arg(a, 1)? {
+                Value::List(xs) => xs.borrow().iter().map(as_str).collect::<Vec<_>>(),
+                _ => return Err("proc.output: second argument must be list<str>".into()),
+            };
+            match std::process::Command::new(&cmd).args(&arg_list).output() {
+                Ok(out) if out.status.success() => {
+                    Ok(str_val(String::from_utf8_lossy(&out.stdout).into_owned()))
+                }
+                _ => Ok(Value::Nil),
+            }
+        },
+    },
+    ModuleFn {
+        module: "proc",
+        name: "which",
+        arity: 1,
+        symbol: "lumen_proc_which",
+        eval: |a| {
+            let name = str_arg(a, 0);
+            if name.is_empty() {
+                return Ok(Value::Nil);
+            }
+            if name.contains(['/', '\\']) {
+                let p = std::path::Path::new(&name);
+                return Ok(if p.is_file() {
+                    str_val(path_normalize_str(&name))
+                } else {
+                    Value::Nil
+                });
+            }
+            let path_env = std::env::var("PATH").unwrap_or_default();
+            for dir in std::env::split_paths(&path_env) {
+                let cand = dir.join(&name);
+                if cand.is_file() {
+                    return Ok(str_val(path_normalize_str(&cand.to_string_lossy())));
+                }
+                #[cfg(windows)]
+                for ext in ["exe", "cmd", "bat"] {
+                    let cand_e = dir.join(format!("{name}.{ext}"));
+                    if cand_e.is_file() {
+                        return Ok(str_val(path_normalize_str(&cand_e.to_string_lossy())));
+                    }
+                }
+            }
+            Ok(Value::Nil)
+        },
+    },
+    // ---- http.* -------------------------------------------------------------
+    ModuleFn {
+        module: "http",
+        name: "url_encode",
+        arity: 1,
+        symbol: "lumen_http_url_encode",
+        eval: |a| Ok(str_val(crate::http::url_encode(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "http",
+        name: "url_decode",
+        arity: 1,
+        symbol: "lumen_http_url_decode",
+        eval: |a| Ok(str_val(crate::http::url_decode(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "http",
+        name: "get",
+        arity: 1,
+        symbol: "lumen_http_get",
+        eval: |a| match crate::http::request("GET", &str_arg(a, 0), &[], &[]) {
+            Ok(resp) => Ok(http_result_map(resp)),
+            Err(_) => Ok(Value::Nil),
+        },
+    },
+    ModuleFn {
+        module: "http",
+        name: "post",
+        arity: 3,
+        symbol: "lumen_http_post",
+        eval: |a| {
+            let url = str_arg(a, 0);
+            let body = str_arg(a, 1);
+            let ctype = str_arg(a, 2);
+            let hdrs = if ctype.is_empty() {
+                Vec::new()
+            } else {
+                vec![("Content-Type".to_string(), ctype)]
+            };
+            match crate::http::request("POST", &url, &hdrs, body.as_bytes()) {
+                Ok(resp) => Ok(http_result_map(resp)),
+                Err(_) => Ok(Value::Nil),
+            }
+        },
+    },
+    ModuleFn {
+        module: "http",
+        name: "request",
+        arity: 4,
+        symbol: "lumen_http_request",
+        eval: |a| {
+            let method = str_arg(a, 0);
+            let url = str_arg(a, 1);
+            let hdrs = match arg(a, 2)? {
+                Value::Map(m) => m
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| (as_str(k), as_str(v)))
+                    .collect::<Vec<_>>(),
+                Value::Nil => Vec::new(),
+                _ => return Err("http.request: headers must be a map or nil".into()),
+            };
+            let body = str_arg(a, 3);
+            match crate::http::request(&method, &url, &hdrs, body.as_bytes()) {
+                Ok(resp) => Ok(http_result_map(resp)),
+                Err(_) => Ok(Value::Nil),
+            }
+        },
+    },
 ];
 
 fn aligned_allocs() -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>

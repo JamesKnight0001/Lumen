@@ -109,7 +109,9 @@ fn collect_decl_types(body: &[Stmt], out: &mut HashMap<String, DeclNum>) {
                 collect_decl_types(body, out);
                 collect_decl_types(catch_body, out);
             }
-            Stmt::Unsafe(body) => collect_decl_types(body, out),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                collect_decl_types(body, out)
+            }
             _ => {}
         }
     }
@@ -189,7 +191,10 @@ fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
                         walk(b, note);
                     }
                 }
-                Stmt::While { body, .. } | Stmt::Unsafe(body) => walk(body, note),
+                Stmt::While { body, .. }
+                | Stmt::Unsafe(body)
+                | Stmt::Defer(body)
+                | Stmt::ErrDefer(body) => walk(body, note),
                 Stmt::For { var, body, .. } => {
                     note(var, &Type::Unknown);
                     walk(body, note);
@@ -1217,7 +1222,7 @@ fn flist_stmt(st: &Stmt, facts: &mut FlistFacts) {
                 flist_stmt(s, facts);
             }
         }
-        Stmt::Unsafe(body) => {
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             for s in body {
                 flist_stmt(s, facts);
             }
@@ -1397,9 +1402,11 @@ fn walk_returns(body: &[Stmt], f: &mut dyn FnMut(&Option<Expr>)) {
                     walk_returns(b, f);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Unsafe(body) => {
-                walk_returns(body, f)
-            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::Unsafe(body)
+            | Stmt::Defer(body)
+            | Stmt::ErrDefer(body) => walk_returns(body, f),
             Stmt::Try {
                 body, catch_body, ..
             } => {
@@ -1434,7 +1441,10 @@ fn seed_vars(body: &[Stmt], out: &mut HashSet<String>) {
                     seed_vars(b, out);
                 }
             }
-            Stmt::While { body, .. } | Stmt::Unsafe(body) => seed_vars(body, out),
+            Stmt::While { body, .. }
+            | Stmt::Unsafe(body)
+            | Stmt::Defer(body)
+            | Stmt::ErrDefer(body) => seed_vars(body, out),
             Stmt::For { var, body, .. } => {
                 out.insert(var.clone());
                 seed_vars(body, out);
@@ -1472,7 +1482,10 @@ fn assignments<'a>(body: &'a [Stmt], out: &mut Vec<(String, ValSrc<'a>)>) {
                     assignments(b, out);
                 }
             }
-            Stmt::While { body, .. } | Stmt::Unsafe(body) => assignments(body, out),
+            Stmt::While { body, .. }
+            | Stmt::Unsafe(body)
+            | Stmt::Defer(body)
+            | Stmt::ErrDefer(body) => assignments(body, out),
             Stmt::For { var, iter, body } => {
                 let int_elems = matches!(iter, Expr::Range { .. })
                     || matches!(iter, Expr::Call { callee, .. }
@@ -1656,7 +1669,7 @@ fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
                     vs(s, fn_names, out);
                 }
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for s in body {
                     vs(s, fn_names, out);
                 }
@@ -1822,7 +1835,7 @@ fn fn_refs(body: &[Stmt], fn_names: &HashSet<String>, out: &mut HashSet<String>)
                     vs(s, fn_names, out);
                 }
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for s in body {
                     vs(s, fn_names, out);
                 }
@@ -1976,7 +1989,7 @@ fn collect_calls<'a>(body: &'a [Stmt], caller: &str, out: &mut Vec<CallSite<'a>>
                     vs(s, caller, out);
                 }
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for s in body {
                     vs(s, caller, out);
                 }

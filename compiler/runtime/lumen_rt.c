@@ -6046,3 +6046,1978 @@ LumenVal lumen_gpu_sync(void) {
     if (!lumen_cu.initialized || !lumen_cu.cuCtxSynchronize) return lumen_bool(0);
     return lumen_bool(lumen_cu.cuCtxSynchronize() == 0);
 }
+
+/* ============================================================================
+ * Wave C stdlib runtime support (path, fs, bits, bytes, crypto, regex, proc, http)
+ * ========================================================================== */
+
+static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len) {
+    if (lumen_is_ptr(v)) {
+        LumenObj *o = (LumenObj *)unbox_ptr(v);
+        if (o && o->kind == OBJ_STR) {
+            LumenStr *s = (LumenStr *)o;
+            uint8_t *buf = (uint8_t *)malloc(s->len ? s->len : 1);
+            if (!buf) { *out_len = 0; return NULL; }
+            if (s->len) memcpy(buf, s->data, s->len);
+            *out_len = s->len;
+            return buf;
+        }
+        if (o && o->kind == OBJ_LIST) {
+            LumenList *l = (LumenList *)o;
+            uint8_t *buf = (uint8_t *)malloc(l->len ? l->len : 1);
+            if (!buf) { *out_len = 0; return NULL; }
+            for (size_t i = 0; i < l->len; i++) {
+                buf[i] = (uint8_t)(lumen_to_int(l->items[i]) & 0xFF);
+            }
+            *out_len = l->len;
+            return buf;
+        }
+    }
+    *out_len = 0;
+    return (uint8_t *)calloc(1, 1);
+}
+
+static const char *rt_str_ptr(LumenVal v, size_t *out_len) {
+    if (lumen_is_ptr(v)) {
+        LumenObj *o = (LumenObj *)unbox_ptr(v);
+        if (o && o->kind == OBJ_STR) {
+            LumenStr *s = (LumenStr *)o;
+            if (out_len) *out_len = s->len;
+            return s->data ? s->data : "";
+        }
+    }
+    const char *c = lumen_cstr(v);
+    if (out_len) *out_len = c ? strlen(c) : 0;
+    return c ? c : "";
+}
+
+/* ---- path.* ------------------------------------------------------------- */
+
+static int rt_is_alpha(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static size_t rt_path_root_len(const char *s, size_t len) {
+    if (len >= 2 && rt_is_alpha(s[0]) && s[1] == ':') {
+        return (len >= 3 && (s[2] == '/' || s[2] == '\\')) ? 3 : 2;
+    }
+    if (len >= 1 && (s[0] == '/' || s[0] == '\\')) return 1;
+    return 0;
+}
+
+static char *rt_path_normalize_cstr(const char *p, size_t len, size_t *out_len) {
+    char *fwd = (char *)malloc(len + 1);
+    for (size_t i = 0; i < len; i++) fwd[i] = (p[i] == '\\') ? '/' : p[i];
+    fwd[len] = '\0';
+
+    size_t rlen = rt_path_root_len(fwd, len);
+    int abs_root = (rlen == 1) || (rlen == 3 && fwd[1] == ':' && fwd[2] == '/');
+
+    size_t seg_cap = 16, nsegs = 0;
+    char **segs = (char **)malloc(seg_cap * sizeof(char *));
+    size_t i = rlen;
+    while (i <= len) {
+        size_t j = i;
+        while (j < len && fwd[j] != '/') j++;
+        size_t slen = j - i;
+        if (slen == 0 || (slen == 1 && fwd[i] == '.')) {
+            /* skip */
+        } else if (slen == 2 && fwd[i] == '.' && fwd[i + 1] == '.') {
+            if (nsegs > 0 && strcmp(segs[nsegs - 1], "..") != 0) {
+                nsegs--;
+            } else if (!abs_root) {
+                if (nsegs == seg_cap) { seg_cap *= 2; segs = (char **)realloc(segs, seg_cap * sizeof(char *)); }
+                fwd[j] = '\0';
+                segs[nsegs++] = fwd + i;
+            }
+        } else {
+            if (nsegs == seg_cap) { seg_cap *= 2; segs = (char **)realloc(segs, seg_cap * sizeof(char *)); }
+            fwd[j] = '\0';
+            segs[nsegs++] = fwd + i;
+        }
+        if (j >= len) break;
+        i = j + 1;
+    }
+
+    size_t total = rlen + 1;
+    for (size_t k = 0; k < nsegs; k++) total += strlen(segs[k]) + 1;
+    char *res = (char *)malloc(total + 2);
+    size_t pos = 0;
+    for (size_t k = 0; k < rlen; k++) res[pos++] = fwd[k];
+    for (size_t k = 0; k < nsegs; k++) {
+        if (k > 0) res[pos++] = '/';
+        size_t kl = strlen(segs[k]);
+        memcpy(res + pos, segs[k], kl);
+        pos += kl;
+    }
+    if (pos == 0) { res[pos++] = '.'; }
+    res[pos] = '\0';
+    free(segs);
+    free(fwd);
+    if (out_len) *out_len = pos;
+    return res;
+}
+
+static int rt_path_is_abs_c(const char *p, size_t len) {
+    if (len >= 1 && (p[0] == '/' || p[0] == '\\')) return 1;
+    if (len >= 3 && rt_is_alpha(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')) return 1;
+    return 0;
+}
+
+LumenVal lumen_path_normalize(LumenVal pv) {
+    size_t n = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    size_t on = 0;
+    char *r = rt_path_normalize_cstr(p, n, &on);
+    LumenVal v = lumen_str_new_len(r, on);
+    free(r);
+    return v;
+}
+
+LumenVal lumen_path_is_abs(LumenVal pv) {
+    size_t n = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    return lumen_bool(rt_path_is_abs_c(p, n));
+}
+
+LumenVal lumen_path_join(LumenVal av, LumenVal bv) {
+    size_t n1 = 0, n2 = 0;
+    const char *p1 = rt_str_ptr(av, &n1);
+    const char *p2 = rt_str_ptr(bv, &n2);
+    if (n2 == 0) return lumen_path_normalize(av);
+    if (rt_path_is_abs_c(p2, n2) || n1 == 0) return lumen_path_normalize(bv);
+    char *tmp = (char *)malloc(n1 + n2 + 2);
+    memcpy(tmp, p1, n1);
+    tmp[n1] = '/';
+    memcpy(tmp + n1 + 1, p2, n2);
+    tmp[n1 + 1 + n2] = '\0';
+    size_t on = 0;
+    char *norm = rt_path_normalize_cstr(tmp, n1 + 1 + n2, &on);
+    LumenVal v = lumen_str_new_len(norm, on);
+    free(norm);
+    free(tmp);
+    return v;
+}
+
+LumenVal lumen_path_dirname(LumenVal pv) {
+    size_t n = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    char *fwd = (char *)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) fwd[i] = (p[i] == '\\') ? '/' : p[i];
+    fwd[n] = '\0';
+    size_t rlen = rt_path_root_len(fwd, n);
+    size_t end = n;
+    while (end > rlen && fwd[end - 1] == '/') end--;
+    LumenVal out;
+    if (end == rlen) {
+        out = lumen_str_new_len(fwd, rlen);
+    } else {
+        size_t slash = (size_t)-1;
+        for (size_t i = end; i > 0; i--) {
+            if (fwd[i - 1] == '/') { slash = i - 1; break; }
+        }
+        if (slash == (size_t)-1 || slash < rlen) {
+            out = lumen_str_new_len(fwd, rlen);
+        } else {
+            out = lumen_str_new_len(fwd, slash);
+        }
+    }
+    free(fwd);
+    return out;
+}
+
+static char *rt_basename_alloc(const char *p, size_t n, size_t *out_len) {
+    char *fwd = (char *)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) fwd[i] = (p[i] == '\\') ? '/' : p[i];
+    fwd[n] = '\0';
+    size_t rlen = rt_path_root_len(fwd, n);
+    size_t end = n;
+    while (end > rlen && fwd[end - 1] == '/') end--;
+    char *res;
+    if (end == rlen) {
+        res = (char *)malloc(1);
+        res[0] = '\0';
+        *out_len = 0;
+    } else {
+        size_t start = rlen;
+        for (size_t i = end; i > rlen; i--) {
+            if (fwd[i - 1] == '/') { start = i; break; }
+        }
+        size_t bl = end - start;
+        res = (char *)malloc(bl + 1);
+        memcpy(res, fwd + start, bl);
+        res[bl] = '\0';
+        *out_len = bl;
+    }
+    free(fwd);
+    return res;
+}
+
+LumenVal lumen_path_basename(LumenVal pv) {
+    size_t n = 0, bn = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    char *b = rt_basename_alloc(p, n, &bn);
+    LumenVal v = lumen_str_new_len(b, bn);
+    free(b);
+    return v;
+}
+
+LumenVal lumen_path_stem(LumenVal pv) {
+    size_t n = 0, bn = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    char *b = rt_basename_alloc(p, n, &bn);
+    size_t dot = bn;
+    for (size_t i = bn; i > 0; i--) {
+        if (b[i - 1] == '.') {
+            if (i - 1 > 0) dot = i - 1;
+            break;
+        }
+    }
+    LumenVal v = lumen_str_new_len(b, dot);
+    free(b);
+    return v;
+}
+
+LumenVal lumen_path_ext(LumenVal pv) {
+    size_t n = 0, bn = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    char *b = rt_basename_alloc(p, n, &bn);
+    size_t dot = bn;
+    for (size_t i = bn; i > 0; i--) {
+        if (b[i - 1] == '.') {
+            if (i - 1 > 0) dot = i - 1;
+            break;
+        }
+    }
+    LumenVal v = (dot < bn) ? lumen_str_new_len(b + dot, bn - dot) : lumen_str_new_len("", 0);
+    free(b);
+    return v;
+}
+
+LumenVal lumen_path_with_ext(LumenVal pv, LumenVal ev) {
+    size_t pn = 0, en = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *ext = rt_str_ptr(ev, &en);
+    LumenVal dirv = lumen_path_dirname(pv);
+    LumenVal stemv = lumen_path_stem(pv);
+    size_t dn = 0, sn = 0;
+    const char *dir = rt_str_ptr(dirv, &dn);
+    const char *stem = rt_str_ptr(stemv, &sn);
+    (void)p; (void)pn;
+    size_t cap = dn + sn + en + 4;
+    char *buf = (char *)malloc(cap);
+    size_t pos = 0;
+    if (dn > 0) {
+        memcpy(buf + pos, dir, dn);
+        pos += dn;
+        if (buf[pos - 1] != '/') buf[pos++] = '/';
+    }
+    memcpy(buf + pos, stem, sn);
+    pos += sn;
+    if (en > 0) {
+        if (ext[0] != '.') buf[pos++] = '.';
+        memcpy(buf + pos, ext, en);
+        pos += en;
+    }
+    buf[pos] = '\0';
+    LumenVal out = lumen_str_new_len(buf, pos);
+    free(buf);
+    return out;
+}
+
+LumenVal lumen_path_abs(LumenVal pv) {
+    size_t n = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    if (rt_path_is_abs_c(p, n)) return lumen_path_normalize(pv);
+    char cwd[4096];
+    if (!getcwd(cwd, sizeof(cwd))) return lumen_path_normalize(pv);
+    size_t cn = strlen(cwd);
+    char *tmp = (char *)malloc(cn + n + 2);
+    memcpy(tmp, cwd, cn);
+    tmp[cn] = '/';
+    memcpy(tmp + cn + 1, p, n);
+    tmp[cn + 1 + n] = '\0';
+    size_t on = 0;
+    char *norm = rt_path_normalize_cstr(tmp, cn + 1 + n, &on);
+    LumenVal v = lumen_str_new_len(norm, on);
+    free(norm);
+    free(tmp);
+    return v;
+}
+
+/* ---- fs.* --------------------------------------------------------------- */
+
+LumenVal lumen_fs_read_text(LumenVal pv) { return lumen_os_read(pv); }
+LumenVal lumen_fs_write_text(LumenVal pv, LumenVal tv) { return lumen_os_write(pv, tv); }
+LumenVal lumen_fs_append_text(LumenVal pv, LumenVal tv) { return lumen_os_append(pv, tv); }
+LumenVal lumen_fs_exists(LumenVal pv) { return lumen_os_exists(pv); }
+LumenVal lumen_fs_is_file(LumenVal pv) { return lumen_os_is_file(pv); }
+LumenVal lumen_fs_is_dir(LumenVal pv) { return lumen_os_is_dir(pv); }
+LumenVal lumen_fs_rename(LumenVal a, LumenVal b) { return lumen_os_rename(a, b); }
+LumenVal lumen_fs_list(LumenVal pv) { return lumen_os_listdir(pv); }
+
+LumenVal lumen_fs_read_bytes(LumenVal pv) {
+    FILE *f = fopen(lumen_cstr(pv), "rb");
+    if (!f) return lumen_nil();
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) sz = 0;
+    LumenVal lst = lumen_list_new((int64_t)sz);
+    uint8_t buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        for (size_t i = 0; i < n; i++) lumen_list_push(lst, lumen_from_int((int64_t)buf[i]));
+    }
+    fclose(f);
+    return lst;
+}
+
+LumenVal lumen_fs_write_bytes(LumenVal pv, LumenVal dv) {
+    size_t len = 0;
+    uint8_t *data = rt_extract_bytes(dv, &len);
+    FILE *f = fopen(lumen_cstr(pv), "wb");
+    if (!f) { free(data); return lumen_false(); }
+    size_t wrote = len ? fwrite(data, 1, len, f) : 0;
+    int ok = (fclose(f) == 0) && (wrote == len);
+    free(data);
+    return lumen_bool(ok);
+}
+
+LumenVal lumen_fs_size(LumenVal pv) {
+    struct stat st;
+    if (stat(lumen_cstr(pv), &st) != 0) return lumen_from_int(-1);
+    if ((st.st_mode & S_IFMT) != S_IFREG) return lumen_from_int(-1);
+    return lumen_from_int((int64_t)st.st_size);
+}
+
+static int rt_mkdir_one(const char *p) {
+#ifdef _WIN32
+    return mkdir(p) == 0;
+#else
+    return mkdir(p, 0777) == 0;
+#endif
+}
+
+LumenVal lumen_fs_mkdir_all(LumenVal pv) {
+    size_t n = 0;
+    const char *p = rt_str_ptr(pv, &n);
+    if (n == 0) return lumen_false();
+    char *buf = (char *)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) buf[i] = (p[i] == '\\') ? '/' : p[i];
+    buf[n] = '\0';
+    size_t rlen = rt_path_root_len(buf, n);
+    for (size_t i = rlen ? rlen : 1; i <= n; i++) {
+        if (buf[i] == '/' || buf[i] == '\0') {
+            char saved = buf[i];
+            buf[i] = '\0';
+            if (buf[0] != '\0') {
+                struct stat st;
+                if (stat(buf, &st) != 0) {
+                    if (!rt_mkdir_one(buf)) { free(buf); return lumen_false(); }
+                } else if ((st.st_mode & S_IFMT) != S_IFDIR) {
+                    free(buf);
+                    return lumen_false();
+                }
+            }
+            buf[i] = saved;
+        }
+    }
+    free(buf);
+    return lumen_true();
+}
+
+LumenVal lumen_fs_remove(LumenVal pv) {
+    const char *p = lumen_cstr(pv);
+    if (remove(p) == 0) return lumen_true();
+    return lumen_bool(rmdir(p) == 0);
+}
+
+static int rt_remove_all_rec(const char *p) {
+    struct stat st;
+    if (stat(p, &st) != 0) return 0;
+    if ((st.st_mode & S_IFMT) != S_IFDIR) return remove(p) == 0;
+    DIR *d = opendir(p);
+    if (!d) return 0;
+    struct dirent *e;
+    int ok = 1;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        size_t lp = strlen(p), ln = strlen(e->d_name);
+        char *sub = (char *)malloc(lp + ln + 2);
+        snprintf(sub, lp + ln + 2, "%s/%s", p, e->d_name);
+        if (!rt_remove_all_rec(sub)) ok = 0;
+        free(sub);
+    }
+    closedir(d);
+    if (rmdir(p) != 0) ok = 0;
+    return ok;
+}
+
+LumenVal lumen_fs_remove_all(LumenVal pv) {
+    return lumen_bool(rt_remove_all_rec(lumen_cstr(pv)));
+}
+
+LumenVal lumen_fs_copy(LumenVal sv, LumenVal dv) {
+    FILE *in = fopen(lumen_cstr(sv), "rb");
+    if (!in) return lumen_false();
+    FILE *out = fopen(lumen_cstr(dv), "wb");
+    if (!out) { fclose(in); return lumen_false(); }
+    char buf[8192];
+    size_t n;
+    int ok = 1;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
+    }
+    if (ferror(in)) ok = 0;
+    fclose(in);
+    if (fclose(out) != 0) ok = 0;
+    return lumen_bool(ok);
+}
+
+static int rt_walk_collect(const char *base, const char *rel, char ***arr, size_t *len, size_t *cap) {
+    DIR *d = opendir(base);
+    if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        size_t lb = strlen(base), ln = strlen(e->d_name), lr = strlen(rel);
+        char *full = (char *)malloc(lb + ln + 2);
+        snprintf(full, lb + ln + 2, "%s/%s", base, e->d_name);
+        char *nrel = (char *)malloc(lr + ln + 2);
+        if (lr == 0) snprintf(nrel, lr + ln + 2, "%s", e->d_name);
+        else snprintf(nrel, lr + ln + 2, "%s/%s", rel, e->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
+            rt_walk_collect(full, nrel, arr, len, cap);
+            free(nrel);
+        } else {
+            if (*len == *cap) {
+                *cap = (*cap == 0) ? 16 : (*cap * 2);
+                *arr = (char **)realloc(*arr, *cap * sizeof(char *));
+            }
+            (*arr)[(*len)++] = nrel;
+        }
+        free(full);
+    }
+    closedir(d);
+    return 1;
+}
+
+LumenVal lumen_fs_walk(LumenVal pv) {
+    const char *root = lumen_cstr(pv);
+    char **arr = NULL;
+    size_t len = 0, cap = 0;
+    if (!rt_walk_collect(root, "", &arr, &len, &cap)) {
+        free(arr);
+        return lumen_nil();
+    }
+    if (len > 1) qsort(arr, len, sizeof(char *), os_cmpstr);
+    LumenVal lst = lumen_list_new((int64_t)len);
+    for (size_t i = 0; i < len; i++) {
+        lumen_list_push(lst, lumen_str_new(arr[i]));
+        free(arr[i]);
+    }
+    free(arr);
+    return lst;
+}
+
+LumenVal lumen_fs_temp_dir(void) {
+#ifdef _WIN32
+    char buf[MAX_PATH + 2];
+    DWORD n = GetTempPathA(MAX_PATH + 1, buf);
+    if (n > 0 && n <= MAX_PATH) {
+        size_t on = 0;
+        char *r = rt_path_normalize_cstr(buf, (size_t)n, &on);
+        LumenVal v = lumen_str_new_len(r, on);
+        free(r);
+        return v;
+    }
+#endif
+    const char *t = getenv("TMPDIR");
+    if (!t || !*t) t = getenv("TEMP");
+    if (!t || !*t) t = getenv("TMP");
+    if (!t || !*t) t = "/tmp";
+    size_t on = 0;
+    char *r = rt_path_normalize_cstr(t, strlen(t), &on);
+    LumenVal v = lumen_str_new_len(r, on);
+    free(r);
+    return v;
+}
+
+/* ---- bits.* ------------------------------------------------------------- */
+
+LumenVal lumen_bits_popcount(LumenVal xv) {
+    uint64_t v = (uint64_t)lumen_to_int(xv) & PAYLOAD_MASK;
+    int c = 0;
+    while (v) { v &= (v - 1); c++; }
+    return lumen_from_int(c);
+}
+
+LumenVal lumen_bits_clz32(LumenVal xv) {
+    uint32_t v = (uint32_t)lumen_to_int(xv);
+    if (v == 0) return lumen_from_int(32);
+    int c = 0;
+    while ((v & 0x80000000U) == 0) { v <<= 1; c++; }
+    return lumen_from_int(c);
+}
+
+LumenVal lumen_bits_ctz32(LumenVal xv) {
+    uint32_t v = (uint32_t)lumen_to_int(xv);
+    if (v == 0) return lumen_from_int(32);
+    int c = 0;
+    while ((v & 1U) == 0) { v >>= 1; c++; }
+    return lumen_from_int(c);
+}
+
+LumenVal lumen_bits_rotl32(LumenVal xv, LumenVal nv) {
+    uint32_t v = (uint32_t)lumen_to_int(xv);
+    uint32_t n = (uint32_t)(lumen_to_int(nv) & 31);
+    uint32_t r = n ? ((v << n) | (v >> (32 - n))) : v;
+    return lumen_from_int((int64_t)(uint64_t)r);
+}
+
+LumenVal lumen_bits_rotr32(LumenVal xv, LumenVal nv) {
+    uint32_t v = (uint32_t)lumen_to_int(xv);
+    uint32_t n = (uint32_t)(lumen_to_int(nv) & 31);
+    uint32_t r = n ? ((v >> n) | (v << (32 - n))) : v;
+    return lumen_from_int((int64_t)(uint64_t)r);
+}
+
+LumenVal lumen_bits_bswap32(LumenVal xv) {
+    uint32_t v = (uint32_t)lumen_to_int(xv);
+    uint32_t r = ((v & 0xFFU) << 24) | ((v & 0xFF00U) << 8) | ((v >> 8) & 0xFF00U) | ((v >> 24) & 0xFFU);
+    return lumen_from_int((int64_t)(uint64_t)r);
+}
+
+LumenVal lumen_bits_bit_len(LumenVal xv) {
+    uint64_t v = (uint64_t)lumen_to_int(xv) & PAYLOAD_MASK;
+    int c = 0;
+    while (v) { v >>= 1; c++; }
+    return lumen_from_int(c);
+}
+
+LumenVal lumen_bits_get(LumenVal xv, LumenVal iv) {
+    uint64_t v = (uint64_t)lumen_to_int(xv) & PAYLOAD_MASK;
+    int64_t idx = lumen_to_int(iv);
+    return lumen_bool(idx >= 0 && idx < 48 && ((v >> (unsigned)idx) & 1U) != 0);
+}
+
+LumenVal lumen_bits_set(LumenVal xv, LumenVal iv) {
+    uint64_t v = (uint64_t)lumen_to_int(xv);
+    int64_t idx = lumen_to_int(iv);
+    if (idx >= 0 && idx < 48) v |= (UINT64_C(1) << (unsigned)idx);
+    return lumen_from_int(lumen_wrap48_bits(v));
+}
+
+LumenVal lumen_bits_clear(LumenVal xv, LumenVal iv) {
+    uint64_t v = (uint64_t)lumen_to_int(xv);
+    int64_t idx = lumen_to_int(iv);
+    if (idx >= 0 && idx < 48) v &= ~(UINT64_C(1) << (unsigned)idx);
+    return lumen_from_int(lumen_wrap48_bits(v));
+}
+
+LumenVal lumen_bits_toggle(LumenVal xv, LumenVal iv) {
+    uint64_t v = (uint64_t)lumen_to_int(xv);
+    int64_t idx = lumen_to_int(iv);
+    if (idx >= 0 && idx < 48) v ^= (UINT64_C(1) << (unsigned)idx);
+    return lumen_from_int(lumen_wrap48_bits(v));
+}
+
+/* ---- bytes.* ------------------------------------------------------------ */
+
+static LumenVal rt_bytes_to_hex_val(const uint8_t *d, size_t n) {
+    static const char HEX[] = "0123456789abcdef";
+    char *out = (char *)malloc(n * 2 + 1);
+    for (size_t i = 0; i < n; i++) {
+        out[i * 2] = HEX[(d[i] >> 4) & 0xF];
+        out[i * 2 + 1] = HEX[d[i] & 0xF];
+    }
+    out[n * 2] = '\0';
+    LumenVal v = lumen_str_new_len(out, n * 2);
+    free(out);
+    return v;
+}
+
+static int rt_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+LumenVal lumen_bytes_from_str(LumenVal sv) {
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    LumenVal lst = lumen_list_new((int64_t)n);
+    for (size_t i = 0; i < n; i++) lumen_list_push(lst, lumen_from_int((uint8_t)s[i]));
+    return lst;
+}
+
+LumenVal lumen_bytes_to_str(LumenVal xv) {
+    size_t n = 0;
+    uint8_t *d = rt_extract_bytes(xv, &n);
+    LumenVal v = lumen_str_new_len((const char *)d, n);
+    free(d);
+    return v;
+}
+
+LumenVal lumen_bytes_to_hex(LumenVal xv) {
+    size_t n = 0;
+    uint8_t *d = rt_extract_bytes(xv, &n);
+    LumenVal v = rt_bytes_to_hex_val(d, n);
+    free(d);
+    return v;
+}
+
+LumenVal lumen_bytes_from_hex(LumenVal sv) {
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    if (n % 2 != 0) return lumen_nil();
+    LumenVal lst = lumen_list_new((int64_t)(n / 2));
+    for (size_t i = 0; i < n; i += 2) {
+        int hi = rt_hex_nibble(s[i]);
+        int lo = rt_hex_nibble(s[i + 1]);
+        if (hi < 0 || lo < 0) return lumen_nil();
+        lumen_list_push(lst, lumen_from_int((hi << 4) | lo));
+    }
+    return lst;
+}
+
+LumenVal lumen_bytes_b64_encode(LumenVal xv) {
+    static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t n = 0;
+    uint8_t *d = rt_extract_bytes(xv, &n);
+    size_t cap = ((n + 2) / 3) * 4 + 1;
+    char *out = (char *)malloc(cap);
+    size_t j = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t a = d[i];
+        uint32_t b = (i + 1 < n) ? d[i + 1] : 0;
+        uint32_t c = (i + 2 < n) ? d[i + 2] : 0;
+        uint32_t v = (a << 16) | (b << 8) | c;
+        out[j++] = TBL[(v >> 18) & 63];
+        out[j++] = TBL[(v >> 12) & 63];
+        out[j++] = (i + 1 < n) ? TBL[(v >> 6) & 63] : '=';
+        out[j++] = (i + 2 < n) ? TBL[v & 63] : '=';
+    }
+    out[j] = '\0';
+    LumenVal res = lumen_str_new_len(out, j);
+    free(out);
+    free(d);
+    return res;
+}
+
+static int rt_b64_idx(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static uint8_t *rt_b64_decode_raw(const char *s, size_t n, size_t *out_len, int *ok) {
+    char *clean = (char *)malloc(n + 1);
+    size_t cn = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c != ' ' && c != '\n' && c != '\r' && c != '\t') clean[cn++] = c;
+    }
+    if (cn % 4 != 0) { free(clean); *ok = 0; *out_len = 0; return NULL; }
+    uint8_t *out = (uint8_t *)malloc((cn / 4) * 3 + 1);
+    size_t j = 0;
+    for (size_t i = 0; i < cn; i += 4) {
+        int is_last = (i + 4 == cn);
+        int pad = (clean[i + 2] == '=' && clean[i + 3] == '=') ? 2 : (clean[i + 3] == '=' ? 1 : 0);
+        if (pad > 0 && !is_last) { free(clean); free(out); *ok = 0; *out_len = 0; return NULL; }
+        int a = rt_b64_idx(clean[i]);
+        int b = rt_b64_idx(clean[i + 1]);
+        int c = (pad == 2) ? 0 : rt_b64_idx(clean[i + 2]);
+        int d = (pad >= 1) ? 0 : rt_b64_idx(clean[i + 3]);
+        if (a < 0 || b < 0 || c < 0 || d < 0) { free(clean); free(out); *ok = 0; *out_len = 0; return NULL; }
+        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
+        out[j++] = (uint8_t)((v >> 16) & 0xFF);
+        if (pad < 2) out[j++] = (uint8_t)((v >> 8) & 0xFF);
+        if (pad < 1) out[j++] = (uint8_t)(v & 0xFF);
+    }
+    free(clean);
+    *ok = 1;
+    *out_len = j;
+    return out;
+}
+
+LumenVal lumen_bytes_b64_decode(LumenVal sv) {
+    size_t n = 0, on = 0;
+    int ok = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    uint8_t *d = rt_b64_decode_raw(s, n, &on, &ok);
+    if (!ok) return lumen_nil();
+    LumenVal v = lumen_str_new_len((const char *)d, on);
+    free(d);
+    return v;
+}
+
+LumenVal lumen_bytes_b64_decode_bytes(LumenVal sv) {
+    size_t n = 0, on = 0;
+    int ok = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    uint8_t *d = rt_b64_decode_raw(s, n, &on, &ok);
+    if (!ok) return lumen_nil();
+    LumenVal lst = lumen_list_new((int64_t)on);
+    for (size_t i = 0; i < on; i++) lumen_list_push(lst, lumen_from_int(d[i]));
+    free(d);
+    return lst;
+}
+
+LumenVal lumen_bytes_pack_u32_le(LumenVal nv) {
+    uint32_t u = (uint32_t)lumen_to_int(nv);
+    LumenVal lst = lumen_list_new(4);
+    lumen_list_push(lst, lumen_from_int(u & 0xFFU));
+    lumen_list_push(lst, lumen_from_int((u >> 8) & 0xFFU));
+    lumen_list_push(lst, lumen_from_int((u >> 16) & 0xFFU));
+    lumen_list_push(lst, lumen_from_int((u >> 24) & 0xFFU));
+    return lst;
+}
+
+LumenVal lumen_bytes_pack_u32_be(LumenVal nv) {
+    uint32_t u = (uint32_t)lumen_to_int(nv);
+    LumenVal lst = lumen_list_new(4);
+    lumen_list_push(lst, lumen_from_int((u >> 24) & 0xFFU));
+    lumen_list_push(lst, lumen_from_int((u >> 16) & 0xFFU));
+    lumen_list_push(lst, lumen_from_int((u >> 8) & 0xFFU));
+    lumen_list_push(lst, lumen_from_int(u & 0xFFU));
+    return lst;
+}
+
+LumenVal lumen_bytes_unpack_u32_le(LumenVal xv, LumenVal ov) {
+    size_t len = 0;
+    uint8_t *d = rt_extract_bytes(xv, &len);
+    int64_t off = lumen_to_int(ov);
+    if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
+        free(d);
+        return lumen_nil();
+    }
+    size_t o = (size_t)off;
+    uint32_t u = (uint32_t)d[o] | ((uint32_t)d[o + 1] << 8) | ((uint32_t)d[o + 2] << 16) | ((uint32_t)d[o + 3] << 24);
+    free(d);
+    return lumen_from_int((int64_t)(uint64_t)u);
+}
+
+LumenVal lumen_bytes_unpack_u32_be(LumenVal xv, LumenVal ov) {
+    size_t len = 0;
+    uint8_t *d = rt_extract_bytes(xv, &len);
+    int64_t off = lumen_to_int(ov);
+    if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
+        free(d);
+        return lumen_nil();
+    }
+    size_t o = (size_t)off;
+    uint32_t u = ((uint32_t)d[o] << 24) | ((uint32_t)d[o + 1] << 16) | ((uint32_t)d[o + 2] << 8) | (uint32_t)d[o + 3];
+    free(d);
+    return lumen_from_int((int64_t)(uint64_t)u);
+}
+
+/* ---- crypto.* ----------------------------------------------------------- */
+
+#define RT_ROTR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void rt_sha256_raw(const uint8_t *data, size_t len, uint8_t out[32]) {
+    static const uint32_t K[64] = {
+        0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,
+        0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,
+        0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,
+        0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,
+        0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,
+        0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,
+        0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,
+        0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U
+    };
+    uint32_t h[8] = {
+        0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+        0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
+    };
+    size_t plen = len + 1 + ((56 - ((len + 1) % 64) + 64) % 64) + 8;
+    uint8_t *pad = (uint8_t *)calloc(1, plen);
+    if (len) memcpy(pad, data, len);
+    pad[len] = 0x80;
+    uint64_t bitlen = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; i++) pad[plen - 8 + i] = (uint8_t)(bitlen >> (56 - i * 8));
+
+    for (size_t off = 0; off < plen; off += 64) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++) {
+            w[i] = ((uint32_t)pad[off + i*4] << 24) | ((uint32_t)pad[off + i*4 + 1] << 16) |
+                   ((uint32_t)pad[off + i*4 + 2] << 8) | (uint32_t)pad[off + i*4 + 3];
+        }
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = RT_ROTR32(w[i-15], 7) ^ RT_ROTR32(w[i-15], 18) ^ (w[i-15] >> 3);
+            uint32_t s1 = RT_ROTR32(w[i-2], 17) ^ RT_ROTR32(w[i-2], 19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+        uint32_t a=h[0], b=h[1], c=h[2], d=h[3], e=h[4], f=h[5], g=h[6], hh=h[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t s1 = RT_ROTR32(e, 6) ^ RT_ROTR32(e, 11) ^ RT_ROTR32(e, 25);
+            uint32_t ch = (e & f) ^ ((~e) & g);
+            uint32_t t1 = hh + s1 + ch + K[i] + w[i];
+            uint32_t s0 = RT_ROTR32(a, 2) ^ RT_ROTR32(a, 13) ^ RT_ROTR32(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = s0 + maj;
+            hh = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+    }
+    free(pad);
+    for (int i = 0; i < 8; i++) {
+        out[i*4]   = (uint8_t)(h[i] >> 24);
+        out[i*4+1] = (uint8_t)(h[i] >> 16);
+        out[i*4+2] = (uint8_t)(h[i] >> 8);
+        out[i*4+3] = (uint8_t)(h[i]);
+    }
+}
+
+LumenVal lumen_crypto_sha256(LumenVal xv) {
+    size_t len = 0;
+    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint8_t digest[32];
+    rt_sha256_raw(d, len, digest);
+    free(d);
+    return rt_bytes_to_hex_val(digest, 32);
+}
+
+LumenVal lumen_crypto_hmac_sha256(LumenVal kv, LumenVal mv) {
+    size_t kl = 0, ml = 0;
+    uint8_t *k = rt_extract_bytes(kv, &kl);
+    uint8_t *m = rt_extract_bytes(mv, &ml);
+    uint8_t kb[64];
+    memset(kb, 0, sizeof(kb));
+    if (kl > 64) rt_sha256_raw(k, kl, kb);
+    else if (kl > 0) memcpy(kb, k, kl);
+    uint8_t *ipad = (uint8_t *)malloc(64 + ml);
+    uint8_t opad[96];
+    for (int i = 0; i < 64; i++) {
+        ipad[i] = kb[i] ^ 0x36U;
+        opad[i] = kb[i] ^ 0x5cU;
+    }
+    if (ml) memcpy(ipad + 64, m, ml);
+    rt_sha256_raw(ipad, 64 + ml, opad + 64);
+    uint8_t mac[32];
+    rt_sha256_raw(opad, 96, mac);
+    free(ipad);
+    free(k);
+    free(m);
+    return rt_bytes_to_hex_val(mac, 32);
+}
+
+LumenVal lumen_crypto_fnv1a(LumenVal xv) {
+    size_t len = 0;
+    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint32_t h = 0x811c9dc5U;
+    for (size_t i = 0; i < len; i++) {
+        h ^= d[i];
+        h *= 0x01000193U;
+    }
+    free(d);
+    return lumen_from_int((int64_t)(uint64_t)h);
+}
+
+LumenVal lumen_crypto_crc32(LumenVal xv) {
+    size_t len = 0;
+    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= d[i];
+        for (int j = 0; j < 8; j++) {
+            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1U));
+            crc = (crc >> 1) ^ (0xEDB88320U & mask);
+        }
+    }
+    free(d);
+    return lumen_from_int((int64_t)(uint64_t)(~crc));
+}
+
+static int rt_csprng(uint8_t *buf, size_t n) {
+    if (n == 0) return 1;
+#ifdef _WIN32
+    HMODULE hb = LoadLibraryA("bcrypt.dll");
+    if (hb) {
+        typedef LONG (WINAPI *PFN_BCryptGenRandom)(void*, uint8_t*, ULONG, ULONG);
+        PFN_BCryptGenRandom fn = (PFN_BCryptGenRandom)(void *)GetProcAddress(hb, "BCryptGenRandom");
+        if (fn && fn(NULL, buf, (ULONG)n, 2) >= 0) return 1;
+    }
+    HMODULE ha = LoadLibraryA("advapi32.dll");
+    if (ha) {
+        typedef BOOLEAN (WINAPI *PFN_RtlGenRandom)(void*, ULONG);
+        PFN_RtlGenRandom fn = (PFN_RtlGenRandom)(void *)GetProcAddress(ha, "SystemFunction036");
+        if (fn && fn(buf, (ULONG)n)) return 1;
+    }
+    return 0;
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return 0;
+    size_t got = fread(buf, 1, n, f);
+    fclose(f);
+    return got == n;
+#endif
+}
+
+LumenVal lumen_crypto_random_bytes(LumenVal nv) {
+    int64_t n = lumen_to_int(nv);
+    if (n < 0) n = 0;
+    uint8_t *buf = (uint8_t *)malloc((size_t)n ? (size_t)n : 1);
+    if (!rt_csprng(buf, (size_t)n)) { free(buf); lumen_die("crypto.random_bytes: OS CSPRNG failed"); }
+    LumenVal lst = lumen_list_new(n);
+    for (int64_t i = 0; i < n; i++) lumen_list_push(lst, lumen_from_int(buf[i]));
+    free(buf);
+    return lst;
+}
+
+LumenVal lumen_crypto_random_hex(LumenVal nv) {
+    int64_t n = lumen_to_int(nv);
+    if (n < 0) n = 0;
+    uint8_t *buf = (uint8_t *)malloc((size_t)n ? (size_t)n : 1);
+    if (!rt_csprng(buf, (size_t)n)) { free(buf); lumen_die("crypto.random_hex: OS CSPRNG failed"); }
+    LumenVal v = rt_bytes_to_hex_val(buf, (size_t)n);
+    free(buf);
+    return v;
+}
+
+LumenVal lumen_crypto_ct_eq(LumenVal av, LumenVal bv) {
+    size_t la = 0, lb = 0;
+    uint8_t *a = rt_extract_bytes(av, &la);
+    uint8_t *b = rt_extract_bytes(bv, &lb);
+    int eq = 0;
+    if (la == lb) {
+        uint8_t diff = 0;
+        for (size_t i = 0; i < la; i++) diff |= (a[i] ^ b[i]);
+        eq = (diff == 0);
+    }
+    free(a);
+    free(b);
+    return lumen_bool(eq);
+}
+
+/* ---- regex.* (Thompson NFA matching regex_engine.rs) -------------------- */
+
+enum {
+    RX_BYTE = 0,
+    RX_ANY,
+    RX_CLASS,
+    RX_BOL,
+    RX_EOL,
+    RX_SPLIT,
+    RX_JMP,
+    RX_MATCH
+};
+
+typedef struct {
+    int op;
+    uint8_t ch;
+    int negate;
+    uint64_t bm[4];
+    size_t a;
+    size_t b;
+} RxInst;
+
+typedef struct {
+    RxInst *prog;
+    size_t len;
+    size_t cap;
+    size_t start;
+} RxProg;
+
+typedef struct {
+    size_t start;
+    size_t *outs;
+    size_t nouts;
+    size_t cap;
+} RxFrag;
+
+static void rx_bm_set(uint64_t bm[4], uint8_t b) { bm[b >> 6] |= (UINT64_C(1) << (b & 63)); }
+static int rx_bm_has(const uint64_t bm[4], uint8_t b) { return (bm[b >> 6] & (UINT64_C(1) << (b & 63))) != 0; }
+
+static int rx_is_alnum(uint8_t b) {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9');
+}
+
+static int rx_fill_esc_class(uint64_t bm[4], uint8_t esc) {
+    if (esc == 'd') { for (int c = '0'; c <= '9'; c++) rx_bm_set(bm, (uint8_t)c); return 1; }
+    if (esc == 'D') { for (int c = 0; c < 256; c++) if (c < '0' || c > '9') rx_bm_set(bm, (uint8_t)c); return 1; }
+    if (esc == 'w') { for (int c = 0; c < 256; c++) if (rx_is_alnum((uint8_t)c) || c == '_') rx_bm_set(bm, (uint8_t)c); return 1; }
+    if (esc == 'W') { for (int c = 0; c < 256; c++) if (!(rx_is_alnum((uint8_t)c) || c == '_')) rx_bm_set(bm, (uint8_t)c); return 1; }
+    if (esc == 's') {
+        const uint8_t ws[6] = {' ', '\t', '\r', '\n', 0x0B, 0x0C};
+        for (int i = 0; i < 6; i++) rx_bm_set(bm, ws[i]);
+        return 1;
+    }
+    if (esc == 'S') {
+        for (int c = 0; c < 256; c++) {
+            if (!(c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == 0x0C)) rx_bm_set(bm, (uint8_t)c);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static size_t rx_emit(RxProg *p, RxInst inst) {
+    if (p->len == p->cap) {
+        p->cap = p->cap ? p->cap * 2 : 32;
+        p->prog = (RxInst *)realloc(p->prog, p->cap * sizeof(RxInst));
+    }
+    p->prog[p->len] = inst;
+    return p->len++;
+}
+
+static RxFrag rx_frag_one(size_t start, size_t out_idx) {
+    RxFrag f;
+    f.start = start;
+    f.cap = 4;
+    f.outs = (size_t *)malloc(f.cap * sizeof(size_t));
+    f.outs[0] = out_idx;
+    f.nouts = 1;
+    return f;
+}
+
+static void rx_frag_push(RxFrag *f, size_t idx) {
+    if (f->nouts == f->cap) {
+        f->cap = f->cap ? f->cap * 2 : 4;
+        f->outs = (size_t *)realloc(f->outs, f->cap * sizeof(size_t));
+    }
+    f->outs[f->nouts++] = idx;
+}
+
+static void rx_patch(RxProg *p, const RxFrag *f, size_t target) {
+    for (size_t i = 0; i < f->nouts; i++) {
+        RxInst *ins = &p->prog[f->outs[i]];
+        if (ins->op == RX_JMP) ins->a = target;
+        else if (ins->op == RX_SPLIT) {
+            if (ins->a == SIZE_MAX) ins->a = target;
+            if (ins->b == SIZE_MAX) ins->b = target;
+        }
+    }
+}
+
+typedef struct {
+    const uint8_t *pat;
+    size_t len;
+    size_t pos;
+    RxProg prog;
+} RxParse;
+
+static int rx_parse_alt(RxParse *st, RxFrag *out);
+
+static int rx_class_char(RxParse *st, uint8_t *out) {
+    if (st->pos >= st->len) return 0;
+    if (st->pat[st->pos] == '\\') {
+        st->pos++;
+        if (st->pos >= st->len) return 0;
+        uint8_t esc = st->pat[st->pos++];
+        *out = (esc == 'n') ? '\n' : (esc == 't') ? '\t' : (esc == 'r') ? '\r' : esc;
+        return 1;
+    }
+    *out = st->pat[st->pos++];
+    return 1;
+}
+
+static int rx_parse_class(RxParse *st, RxInst *out) {
+    memset(out, 0, sizeof(*out));
+    out->op = RX_CLASS;
+    if (st->pos < st->len && st->pat[st->pos] == '^') { out->negate = 1; st->pos++; }
+    int first = 1;
+    while (st->pos < st->len) {
+        if (st->pat[st->pos] == ']' && !first) { st->pos++; return 1; }
+        first = 0;
+        if (st->pat[st->pos] == '\\') {
+            st->pos++;
+            if (st->pos >= st->len) return 0;
+            uint8_t esc = st->pat[st->pos++];
+            if (rx_fill_esc_class(out->bm, esc)) continue;
+            uint8_t c = (esc == 'n') ? '\n' : (esc == 't') ? '\t' : (esc == 'r') ? '\r' : esc;
+            if (st->pos + 1 < st->len && st->pat[st->pos] == '-' && st->pat[st->pos + 1] != ']') {
+                st->pos++;
+                uint8_t end = 0;
+                if (!rx_class_char(st, &end) || end < c) return 0;
+                for (int k = c; k <= end; k++) rx_bm_set(out->bm, (uint8_t)k);
+            } else rx_bm_set(out->bm, c);
+            continue;
+        }
+        uint8_t c = st->pat[st->pos++];
+        if (st->pos + 1 < st->len && st->pat[st->pos] == '-' && st->pat[st->pos + 1] != ']') {
+            st->pos++;
+            uint8_t end = 0;
+            if (!rx_class_char(st, &end) || end < c) return 0;
+            for (int k = c; k <= end; k++) rx_bm_set(out->bm, (uint8_t)k);
+        } else rx_bm_set(out->bm, c);
+    }
+    return 0;
+}
+
+static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out) {
+    *has_atom = 0;
+    if (st->pos >= st->len) return 1;
+    uint8_t c = st->pat[st->pos];
+    if (c == '|' || c == ')') return 1;
+    if (c == '*' || c == '+' || c == '?') return 0;
+    if (c == '(') {
+        st->pos++;
+        if (!rx_parse_alt(st, out)) return 0;
+        if (st->pos >= st->len || st->pat[st->pos] != ')') { free(out->outs); return 0; }
+        st->pos++;
+        *has_atom = 1;
+        return 1;
+    }
+    RxInst ins;
+    memset(&ins, 0, sizeof(ins));
+    if (c == '[') {
+        st->pos++;
+        if (!rx_parse_class(st, &ins)) return 0;
+    } else if (c == '.') {
+        st->pos++; ins.op = RX_ANY;
+    } else if (c == '^') {
+        st->pos++; ins.op = RX_BOL;
+    } else if (c == '$') {
+        st->pos++; ins.op = RX_EOL;
+    } else if (c == '\\') {
+        st->pos++;
+        if (st->pos >= st->len) return 0;
+        uint8_t esc = st->pat[st->pos++];
+        if (rx_fill_esc_class(ins.bm, esc)) { ins.op = RX_CLASS; }
+        else {
+            ins.op = RX_BYTE;
+            ins.ch = (esc == 'n') ? '\n' : (esc == 't') ? '\t' : (esc == 'r') ? '\r' : esc;
+        }
+    } else {
+        st->pos++; ins.op = RX_BYTE; ins.ch = c;
+    }
+    size_t idx = rx_emit(&st->prog, ins);
+    RxInst j; memset(&j, 0, sizeof(j)); j.op = RX_JMP; j.a = SIZE_MAX;
+    size_t jidx = rx_emit(&st->prog, j);
+    *out = rx_frag_one(idx, jidx);
+    *has_atom = 1;
+    return 1;
+}
+
+static int rx_parse_term(RxParse *st, int *has_term, RxFrag *out) {
+    int ha = 0;
+    RxFrag f = {0, NULL, 0, 0};
+    if (!rx_parse_atom(st, &ha, &f)) return 0;
+    if (!ha) { *has_term = 0; return 1; }
+    while (st->pos < st->len) {
+        uint8_t q = st->pat[st->pos];
+        if (q == '*') {
+            st->pos++;
+            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = f.start; sp.b = SIZE_MAX;
+            size_t sidx = rx_emit(&st->prog, sp);
+            rx_patch(&st->prog, &f, sidx);
+            free(f.outs);
+            f = rx_frag_one(sidx, sidx);
+        } else if (q == '+') {
+            st->pos++;
+            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = f.start; sp.b = SIZE_MAX;
+            size_t sidx = rx_emit(&st->prog, sp);
+            rx_patch(&st->prog, &f, sidx);
+            free(f.outs);
+            f = rx_frag_one(f.start, sidx);
+        } else if (q == '?') {
+            st->pos++;
+            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = f.start; sp.b = SIZE_MAX;
+            size_t sidx = rx_emit(&st->prog, sp);
+            rx_frag_push(&f, sidx);
+            f.start = sidx;
+        } else break;
+    }
+    *out = f;
+    *has_term = 1;
+    return 1;
+}
+
+static int rx_parse_concat(RxParse *st, RxFrag *out) {
+    int has_acc = 0;
+    RxFrag acc = {0, NULL, 0, 0};
+    for (;;) {
+        int ht = 0;
+        RxFrag nx = {0, NULL, 0, 0};
+        if (!rx_parse_term(st, &ht, &nx)) { if (has_acc) free(acc.outs); return 0; }
+        if (!ht) break;
+        if (!has_acc) { acc = nx; has_acc = 1; }
+        else {
+            rx_patch(&st->prog, &acc, nx.start);
+            free(acc.outs);
+            acc.outs = nx.outs;
+            acc.nouts = nx.nouts;
+            acc.cap = nx.cap;
+        }
+    }
+    if (!has_acc) {
+        RxInst j; memset(&j, 0, sizeof(j)); j.op = RX_JMP; j.a = SIZE_MAX;
+        size_t jidx = rx_emit(&st->prog, j);
+        *out = rx_frag_one(jidx, jidx);
+    } else *out = acc;
+    return 1;
+}
+
+static int rx_parse_alt(RxParse *st, RxFrag *out) {
+    RxFrag cur = {0, NULL, 0, 0};
+    if (!rx_parse_concat(st, &cur)) return 0;
+    while (st->pos < st->len && st->pat[st->pos] == '|') {
+        st->pos++;
+        RxFrag rhs = {0, NULL, 0, 0};
+        if (!rx_parse_concat(st, &rhs)) { free(cur.outs); return 0; }
+        RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = cur.start; sp.b = rhs.start;
+        size_t sidx = rx_emit(&st->prog, sp);
+        for (size_t i = 0; i < rhs.nouts; i++) rx_frag_push(&cur, rhs.outs[i]);
+        free(rhs.outs);
+        cur.start = sidx;
+    }
+    *out = cur;
+    return 1;
+}
+
+static int rx_compile(const char *pat, size_t plen, RxProg *out) {
+    RxParse st;
+    st.pat = (const uint8_t *)pat;
+    st.len = plen;
+    st.pos = 0;
+    memset(&st.prog, 0, sizeof(st.prog));
+    RxFrag root = {0, NULL, 0, 0};
+    if (!rx_parse_alt(&st, &root)) { free(st.prog.prog); return 0; }
+    if (st.pos != st.len) { free(root.outs); free(st.prog.prog); return 0; }
+    RxInst m; memset(&m, 0, sizeof(m)); m.op = RX_MATCH;
+    size_t midx = rx_emit(&st.prog, m);
+    rx_patch(&st.prog, &root, midx);
+    free(root.outs);
+    st.prog.start = root.start;
+    *out = st.prog;
+    return 1;
+}
+
+static void rx_add_state(const RxProg *rx, size_t *list, size_t *llen, size_t *seen, size_t gen,
+                         size_t pc, size_t pos, size_t text_len) {
+    if (seen[pc] == gen) return;
+    seen[pc] = gen;
+    const RxInst *ins = &rx->prog[pc];
+    if (ins->op == RX_JMP) {
+        rx_add_state(rx, list, llen, seen, gen, ins->a, pos, text_len);
+    } else if (ins->op == RX_SPLIT) {
+        rx_add_state(rx, list, llen, seen, gen, ins->a, pos, text_len);
+        rx_add_state(rx, list, llen, seen, gen, ins->b, pos, text_len);
+    } else if (ins->op == RX_BOL) {
+        if (pos == 0) rx_add_state(rx, list, llen, seen, gen, pc + 1, pos, text_len);
+    } else if (ins->op == RX_EOL) {
+        if (pos == text_len) rx_add_state(rx, list, llen, seen, gen, pc + 1, pos, text_len);
+    } else {
+        list[(*llen)++] = pc;
+    }
+}
+
+static int rx_match_at(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t start, size_t *best_end) {
+    size_t n = rx->len;
+    size_t *clist = (size_t *)malloc(n * sizeof(size_t));
+    size_t *nlist = (size_t *)malloc(n * sizeof(size_t));
+    size_t *seen = (size_t *)calloc(n, sizeof(size_t));
+    size_t clen = 0, gen = 1;
+    int matched = 0;
+
+    rx_add_state(rx, clist, &clen, seen, gen, rx->start, start, tlen);
+    for (size_t k = 0; k < clen; k++) {
+        if (rx->prog[clist[k]].op == RX_MATCH) { matched = 1; *best_end = start; break; }
+    }
+    for (size_t i = start; i < tlen && clen > 0; i++) {
+        uint8_t b = txt[i];
+        size_t nlen = 0;
+        gen++;
+        for (size_t k = 0; k < clen; k++) {
+            size_t pc = clist[k];
+            const RxInst *ins = &rx->prog[pc];
+            int ok = 0;
+            if (ins->op == RX_BYTE) ok = (b == ins->ch);
+            else if (ins->op == RX_ANY) ok = (b != '\n');
+            else if (ins->op == RX_CLASS) ok = (rx_bm_has(ins->bm, b) ^ ins->negate);
+            if (ok) rx_add_state(rx, nlist, &nlen, seen, gen, pc + 1, i + 1, tlen);
+        }
+        size_t *tmp = clist; clist = nlist; nlist = tmp; clen = nlen;
+        for (size_t k = 0; k < clen; k++) {
+            if (rx->prog[clist[k]].op == RX_MATCH) { matched = 1; *best_end = i + 1; break; }
+        }
+    }
+    free(clist); free(nlist); free(seen);
+    return matched;
+}
+
+static int rx_find_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, size_t *ms, size_t *me) {
+    for (size_t s = from; s <= tlen; s++) {
+        size_t e = 0;
+        if (rx_match_at(rx, txt, tlen, s, &e)) { *ms = s; *me = e; return 1; }
+    }
+    return 0;
+}
+
+LumenVal lumen_regex_is_valid(LumenVal pv) {
+    size_t n = 0; const char *p = rt_str_ptr(pv, &n);
+    RxProg rx;
+    if (!rx_compile(p, n, &rx)) return lumen_false();
+    free(rx.prog);
+    return lumen_true();
+}
+
+LumenVal lumen_regex_is_match(LumenVal pv, LumenVal tv) {
+    size_t pn = 0, tn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *t = rt_str_ptr(tv, &tn);
+    RxProg rx;
+    if (!rx_compile(p, pn, &rx)) return lumen_false();
+    size_t s = 0, e = 0;
+    int ok = rx_find_from(&rx, (const uint8_t *)t, tn, 0, &s, &e);
+    free(rx.prog);
+    return lumen_bool(ok);
+}
+
+LumenVal lumen_regex_find(LumenVal pv, LumenVal tv) {
+    size_t pn = 0, tn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *t = rt_str_ptr(tv, &tn);
+    RxProg rx;
+    if (!rx_compile(p, pn, &rx)) return lumen_nil();
+    size_t s = 0, e = 0;
+    int ok = rx_find_from(&rx, (const uint8_t *)t, tn, 0, &s, &e);
+    free(rx.prog);
+    return ok ? lumen_str_new_len(t + s, e - s) : lumen_nil();
+}
+
+LumenVal lumen_regex_find_all(LumenVal pv, LumenVal tv) {
+    size_t pn = 0, tn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *t = rt_str_ptr(tv, &tn);
+    LumenVal lst = lumen_list_new(0);
+    RxProg rx;
+    if (!rx_compile(p, pn, &rx)) return lst;
+    size_t pos = 0;
+    while (pos <= tn) {
+        size_t s = 0, e = 0;
+        if (!rx_find_from(&rx, (const uint8_t *)t, tn, pos, &s, &e)) break;
+        lumen_list_push(lst, lumen_str_new_len(t + s, e - s));
+        if (e > s) pos = e;
+        else if (s < tn) pos = s + 1;
+        else break;
+    }
+    free(rx.prog);
+    return lst;
+}
+
+LumenVal lumen_regex_replace(LumenVal pv, LumenVal tv, LumenVal rv) {
+    size_t pn = 0, tn = 0, rn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *t = rt_str_ptr(tv, &tn);
+    const char *r = rt_str_ptr(rv, &rn);
+    RxProg rx;
+    if (!rx_compile(p, pn, &rx)) return lumen_str_new_len(t, tn);
+    size_t s = 0, e = 0;
+    if (!rx_find_from(&rx, (const uint8_t *)t, tn, 0, &s, &e)) {
+        free(rx.prog);
+        return lumen_str_new_len(t, tn);
+    }
+    free(rx.prog);
+    char *buf = (char *)malloc(tn + rn + 1);
+    if (s) memcpy(buf, t, s);
+    if (rn) memcpy(buf + s, r, rn);
+    if (tn > e) memcpy(buf + s + rn, t + e, tn - e);
+    LumenVal out = lumen_str_new_len(buf, s + rn + (tn - e));
+    free(buf);
+    return out;
+}
+
+LumenVal lumen_regex_replace_all(LumenVal pv, LumenVal tv, LumenVal rv) {
+    size_t pn = 0, tn = 0, rn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *t = rt_str_ptr(tv, &tn);
+    const char *r = rt_str_ptr(rv, &rn);
+    RxProg rx;
+    if (!rx_compile(p, pn, &rx)) return lumen_str_new_len(t, tn);
+    size_t cap = tn + rn * 2 + 64, len = 0;
+    char *buf = (char *)malloc(cap);
+    size_t last_emit = 0, pos = 0;
+    while (pos <= tn) {
+        size_t s = 0, e = 0;
+        if (!rx_find_from(&rx, (const uint8_t *)t, tn, pos, &s, &e)) break;
+        size_t prefix = s - last_emit;
+        size_t need = len + prefix + rn + 2;
+        if (need > cap) { while (cap < need) cap *= 2; buf = (char *)realloc(buf, cap); }
+        if (prefix) { memcpy(buf + len, t + last_emit, prefix); len += prefix; }
+        if (rn) { memcpy(buf + len, r, rn); len += rn; }
+        last_emit = e;
+        if (e > s) pos = e;
+        else if (s < tn) {
+            buf[len++] = t[s];
+            last_emit = s + 1;
+            pos = s + 1;
+        } else break;
+    }
+    if (last_emit < tn) {
+        size_t tail = tn - last_emit;
+        if (len + tail > cap) { cap = len + tail + 1; buf = (char *)realloc(buf, cap); }
+        memcpy(buf + len, t + last_emit, tail);
+        len += tail;
+    }
+    free(rx.prog);
+    LumenVal out = lumen_str_new_len(buf, len);
+    free(buf);
+    return out;
+}
+
+LumenVal lumen_regex_split(LumenVal pv, LumenVal tv) {
+    size_t pn = 0, tn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *t = rt_str_ptr(tv, &tn);
+    LumenVal lst = lumen_list_new(0);
+    RxProg rx;
+    if (!rx_compile(p, pn, &rx)) { lumen_list_push(lst, lumen_str_new_len(t, tn)); return lst; }
+    size_t last = 0, pos = 0;
+    while (pos <= tn) {
+        size_t s = 0, e = 0;
+        if (!rx_find_from(&rx, (const uint8_t *)t, tn, pos, &s, &e)) break;
+        if (e == s && s == last && s < tn) { pos = s + 1; continue; }
+        lumen_list_push(lst, lumen_str_new_len(t + last, s - last));
+        last = e;
+        if (e > s) pos = e;
+        else if (s < tn) pos = s + 1;
+        else break;
+    }
+    lumen_list_push(lst, lumen_str_new_len(t + last, tn - last));
+    free(rx.prog);
+    return lst;
+}
+
+/* ---- proc.* ------------------------------------------------------------- */
+
+static LumenVal rt_proc_map(int64_t status, const char *so, size_t sol, const char *se, size_t sel) {
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("status"), lumen_from_int(status));
+    lumen_map_set(m, lumen_str_new("stdout"), lumen_str_new_len(so ? so : "", sol));
+    lumen_map_set(m, lumen_str_new("stderr"), lumen_str_new_len(se ? se : "", sel));
+    lumen_map_set(m, lumen_str_new("ok"), lumen_bool(status == 0));
+    return m;
+}
+
+#ifdef _WIN32
+typedef struct {
+    HANDLE h;
+    char *buf;
+    size_t len;
+} RtPipeRead;
+
+static DWORD WINAPI rt_pipe_reader(LPVOID p) {
+    RtPipeRead *rp = (RtPipeRead *)p;
+    size_t cap = 256, len = 0;
+    char *buf = (char *)malloc(cap);
+    char tmp[4096];
+    DWORD got = 0;
+    while (ReadFile(rp->h, tmp, sizeof(tmp), &got, NULL) && got > 0) {
+        if (len + got + 1 > cap) { while (cap < len + got + 1) cap *= 2; buf = (char *)realloc(buf, cap); }
+        memcpy(buf + len, tmp, got);
+        len += got;
+    }
+    buf[len] = '\0';
+    rp->buf = buf;
+    rp->len = len;
+    return 0;
+}
+
+static void rt_win_quote_arg(const char *s, size_t slen, char **out, size_t *len, size_t *cap) {
+    int need_q = (slen == 0);
+    for (size_t i = 0; i < slen && !need_q; i++) {
+        if (s[i] == ' ' || s[i] == '\t' || s[i] == '"') need_q = 1;
+    }
+    size_t worst = *len + slen * 2 + 8;
+    if (worst > *cap) { while (*cap < worst) *cap *= 2; *out = (char *)realloc(*out, *cap); }
+    if (!need_q) {
+        memcpy(*out + *len, s, slen);
+        *len += slen;
+        return;
+    }
+    (*out)[(*len)++] = '"';
+    size_t bs = 0;
+    for (size_t i = 0; i < slen; i++) {
+        if (s[i] == '\\') bs++;
+        else if (s[i] == '"') {
+            for (size_t k = 0; k < bs * 2 + 1; k++) (*out)[(*len)++] = '\\';
+            (*out)[(*len)++] = '"';
+            bs = 0;
+        } else {
+            for (size_t k = 0; k < bs; k++) (*out)[(*len)++] = '\\';
+            bs = 0;
+            (*out)[(*len)++] = s[i];
+        }
+    }
+    for (size_t k = 0; k < bs * 2; k++) (*out)[(*len)++] = '\\';
+    (*out)[(*len)++] = '"';
+}
+
+static void rt_win_spawn(const char *cmdline, int64_t *out_status, char **so, size_t *sol, char **se, size_t *sel) {
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+
+    HANDLE outRd = NULL, outWr = NULL, errRd = NULL, errWr = NULL;
+    if (!CreatePipe(&outRd, &outWr, &sa, 0) || !CreatePipe(&errRd, &errWr, &sa, 0)) {
+        if (outRd) CloseHandle(outRd);
+        if (outWr) CloseHandle(outWr);
+        if (errRd) CloseHandle(errRd);
+        if (errWr) CloseHandle(errWr);
+        *out_status = -1;
+        *so = (char *)calloc(1, 1); *sol = 0;
+        *se = strdup("CreatePipe failed"); *sel = strlen(*se);
+        return;
+    }
+    SetHandleInformation(outRd, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errRd, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = outWr;
+    si.hStdError = errWr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    char *mut_cmd = strdup(cmdline);
+    BOOL ok = CreateProcessA(NULL, mut_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    free(mut_cmd);
+    CloseHandle(outWr);
+    CloseHandle(errWr);
+    if (!ok) {
+        CloseHandle(outRd);
+        CloseHandle(errRd);
+        *out_status = -1;
+        *so = (char *)calloc(1, 1); *sol = 0;
+        *se = strdup("process spawn failed"); *sel = strlen(*se);
+        return;
+    }
+
+    RtPipeRead r_out = {outRd, NULL, 0};
+    RtPipeRead r_err = {errRd, NULL, 0};
+    HANDLE th_err = CreateThread(NULL, 0, rt_pipe_reader, &r_err, 0, NULL);
+    rt_pipe_reader(&r_out);
+    if (th_err) { WaitForSingleObject(th_err, INFINITE); CloseHandle(th_err); }
+    CloseHandle(outRd);
+    CloseHandle(errRd);
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = (DWORD)-1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    *out_status = (int64_t)(int32_t)code;
+    *so = r_out.buf; *sol = r_out.len;
+    *se = r_err.buf; *sel = r_err.len;
+}
+#endif
+
+LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
+    if (!lumen_is_ptr(argsv) || ((LumenObj *)unbox_ptr(argsv))->kind != OBJ_LIST) {
+        lumen_die("proc.run: second argument must be list<str>");
+    }
+    LumenList *args = (LumenList *)unbox_ptr(argsv);
+    size_t cn = 0;
+    const char *cmd = rt_str_ptr(cmdv, &cn);
+#ifdef _WIN32
+    size_t cap = cn + 128, len = 0;
+    char *cmdline = (char *)malloc(cap);
+    rt_win_quote_arg(cmd, cn, &cmdline, &len, &cap);
+    for (size_t i = 0; i < args->len; i++) {
+        if (len + 2 > cap) { cap *= 2; cmdline = (char *)realloc(cmdline, cap); }
+        cmdline[len++] = ' ';
+        size_t an = 0;
+        const char *ap = rt_str_ptr(args->items[i], &an);
+        rt_win_quote_arg(ap, an, &cmdline, &len, &cap);
+    }
+    cmdline[len] = '\0';
+    int64_t st = -1;
+    char *so = NULL, *se = NULL;
+    size_t sol = 0, sel = 0;
+    rt_win_spawn(cmdline, &st, &so, &sol, &se, &sel);
+    free(cmdline);
+    LumenVal m = rt_proc_map(st, so, sol, se, sel);
+    free(so); free(se);
+    return m;
+#else
+    int op[2], ep[2];
+    if (pipe(op) != 0 || pipe(ep) != 0) return rt_proc_map(-1, "", 0, "pipe failed", 11);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(op[1], STDOUT_FILENO);
+        dup2(ep[1], STDERR_FILENO);
+        close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
+        char **argv = (char **)calloc(args->len + 2, sizeof(char *));
+        argv[0] = (char *)cmd;
+        for (size_t i = 0; i < args->len; i++) argv[i + 1] = (char *)lumen_cstr(args->items[i]);
+        execvp(cmd, argv);
+        _exit(127);
+    }
+    close(op[1]); close(ep[1]);
+    size_t ocap=256, olen=0, ecap=256, elen=0;
+    char *ob = (char *)malloc(ocap), *eb = (char *)malloc(ecap), tmp[4096];
+    ssize_t r;
+    while ((r = read(op[0], tmp, sizeof(tmp))) > 0) {
+        if (olen + r + 1 > ocap) { while (ocap < olen + r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
+        memcpy(ob + olen, tmp, (size_t)r); olen += (size_t)r;
+    }
+    while ((r = read(ep[0], tmp, sizeof(tmp))) > 0) {
+        if (elen + r + 1 > ecap) { while (ecap < elen + r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
+        memcpy(eb + elen, tmp, (size_t)r); elen += (size_t)r;
+    }
+    close(op[0]); close(ep[0]);
+    int wst = 0; waitpid(pid, &wst, 0);
+    int64_t code = WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
+    LumenVal m = rt_proc_map(code, ob, olen, eb, elen);
+    free(ob); free(eb);
+    return m;
+#endif
+}
+
+LumenVal lumen_proc_shell(LumenVal cmdv) {
+    size_t cn = 0;
+    const char *cmd = rt_str_ptr(cmdv, &cn);
+#ifdef _WIN32
+    size_t total = cn + 16;
+    char *cmdline = (char *)malloc(total);
+    snprintf(cmdline, total, "cmd.exe /C %s", cmd);
+    int64_t st = -1;
+    char *so = NULL, *se = NULL;
+    size_t sol = 0, sel = 0;
+    rt_win_spawn(cmdline, &st, &so, &sol, &se, &sel);
+    free(cmdline);
+    LumenVal m = rt_proc_map(st, so, sol, se, sel);
+    free(so); free(se);
+    return m;
+#else
+    LumenVal lst = lumen_list_new(2);
+    lumen_list_push(lst, lumen_str_new("-c"));
+    lumen_list_push(lst, cmdv);
+    return lumen_proc_run(lumen_str_new("/bin/sh"), lst);
+#endif
+}
+
+LumenVal lumen_proc_output(LumenVal cmdv, LumenVal argsv) {
+    LumenVal m = lumen_proc_run(cmdv, argsv);
+    LumenVal st = lumen_map_get(m, lumen_str_new("status"));
+    if (is_int(st) && lumen_to_int(st) == 0) return lumen_map_get(m, lumen_str_new("stdout"));
+    return lumen_nil();
+}
+
+LumenVal lumen_proc_which(LumenVal nv) {
+    size_t nn = 0;
+    const char *name = rt_str_ptr(nv, &nn);
+    if (nn == 0) return lumen_nil();
+    for (size_t i = 0; i < nn; i++) {
+        if (name[i] == '/' || name[i] == '\\') {
+            struct stat st;
+            if (stat(name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG) return lumen_path_normalize(nv);
+            return lumen_nil();
+        }
+    }
+    const char *path = getenv("PATH");
+    if (!path) return lumen_nil();
+    char *pcopy = strdup(path);
+#ifdef _WIN32
+    const char *sep = ";";
+    const char *exts[4] = {"", ".exe", ".cmd", ".bat"};
+    int nexts = 4;
+#else
+    const char *sep = ":";
+    const char *exts[1] = {""};
+    int nexts = 1;
+#endif
+    char *ctx_tok = NULL;
+#ifdef _WIN32
+    char *dir = strtok(pcopy, sep);
+#else
+    char *dir = strtok_r(pcopy, sep, &ctx_tok);
+#endif
+    (void)ctx_tok;
+    while (dir) {
+        size_t dl = strlen(dir);
+        for (int ei = 0; ei < nexts; ei++) {
+            size_t el = strlen(exts[ei]);
+            char *cand = (char *)malloc(dl + nn + el + 4);
+            snprintf(cand, dl + nn + el + 4, "%s/%s%s", dir, name, exts[ei]);
+            struct stat st;
+            if (stat(cand, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG) {
+                size_t on = 0;
+                char *norm = rt_path_normalize_cstr(cand, strlen(cand), &on);
+                LumenVal out = lumen_str_new_len(norm, on);
+                free(norm); free(cand); free(pcopy);
+                return out;
+            }
+            free(cand);
+        }
+#ifdef _WIN32
+        dir = strtok(NULL, sep);
+#else
+        dir = strtok_r(NULL, sep, &ctx_tok);
+#endif
+    }
+    free(pcopy);
+    return lumen_nil();
+}
+
+/* ---- http.* ------------------------------------------------------------- */
+
+LumenVal lumen_http_url_encode(LumenVal sv) {
+    static const char HEX[] = "0123456789ABCDEF";
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    char *out = (char *)malloc(n * 3 + 1);
+    size_t j = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)s[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out[j++] = (char)c;
+        } else {
+            out[j++] = '%';
+            out[j++] = HEX[(c >> 4) & 0xF];
+            out[j++] = HEX[c & 0xF];
+        }
+    }
+    out[j] = '\0';
+    LumenVal v = lumen_str_new_len(out, j);
+    free(out);
+    return v;
+}
+
+LumenVal lumen_http_url_decode(LumenVal sv) {
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    char *out = (char *)malloc(n + 1);
+    size_t j = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '%' && i + 2 < n) {
+            int hi = rt_hex_nibble(s[i + 1]);
+            int lo = rt_hex_nibble(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out[j++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        } else if (s[i] == '+') {
+            out[j++] = ' ';
+            continue;
+        }
+        out[j++] = s[i];
+    }
+    out[j] = '\0';
+    LumenVal v = lumen_str_new_len(out, j);
+    free(out);
+    return v;
+}
+
+#ifdef _WIN32
+typedef void *LumenHInternet;
+typedef struct {
+    DWORD dwStructSize;
+    wchar_t *lpszScheme; DWORD dwSchemeLength;
+    int nScheme;
+    wchar_t *lpszHostName; DWORD dwHostNameLength;
+    WORD nPort;
+    wchar_t *lpszUserName; DWORD dwUserNameLength;
+    wchar_t *lpszPassword; DWORD dwPasswordLength;
+    wchar_t *lpszUrlPath; DWORD dwUrlPathLength;
+    wchar_t *lpszExtraInfo; DWORD dwExtraInfoLength;
+} RtUrlComponents;
+
+static wchar_t *rt_to_wide(const char *s, size_t len, size_t *wlen) {
+    if (!s || len == 0) {
+        wchar_t *w = (wchar_t *)calloc(1, sizeof(wchar_t));
+        if (wlen) *wlen = 0;
+        return w;
+    }
+    int need = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, NULL, 0);
+    if (need <= 0) need = (int)len;
+    wchar_t *w = (wchar_t *)calloc((size_t)need + 1, sizeof(wchar_t));
+    int got = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, w, need);
+    w[got > 0 ? got : 0] = 0;
+    if (wlen) *wlen = (size_t)(got > 0 ? got : 0);
+    return w;
+}
+
+static LumenVal rt_winhttp_request(const char *method, const char *url, LumenVal headers_val, const char *body, size_t body_len) {
+    HMODULE hm = LoadLibraryA("winhttp.dll");
+    if (!hm) return lumen_nil();
+    typedef LumenHInternet (WINAPI *F_Open)(const wchar_t*, DWORD, const wchar_t*, const wchar_t*, DWORD);
+    typedef LumenHInternet (WINAPI *F_Connect)(LumenHInternet, const wchar_t*, WORD, DWORD);
+    typedef LumenHInternet (WINAPI *F_OpenReq)(LumenHInternet, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t**, DWORD);
+    typedef BOOL (WINAPI *F_SetOpt)(LumenHInternet, DWORD, void*, DWORD);
+    typedef BOOL (WINAPI *F_Send)(LumenHInternet, const wchar_t*, DWORD, void*, DWORD, DWORD, DWORD_PTR);
+    typedef BOOL (WINAPI *F_Recv)(LumenHInternet, void*);
+    typedef BOOL (WINAPI *F_QryHdr)(LumenHInternet, DWORD, const wchar_t*, void*, DWORD*, DWORD*);
+    typedef BOOL (WINAPI *F_QryAvail)(LumenHInternet, DWORD*);
+    typedef BOOL (WINAPI *F_Read)(LumenHInternet, void*, DWORD, DWORD*);
+    typedef BOOL (WINAPI *F_Close)(LumenHInternet);
+    typedef BOOL (WINAPI *F_Crack)(const wchar_t*, DWORD, DWORD, RtUrlComponents*);
+
+    F_Open pOpen = (F_Open)(void *)GetProcAddress(hm, "WinHttpOpen");
+    F_Connect pConnect = (F_Connect)(void *)GetProcAddress(hm, "WinHttpConnect");
+    F_OpenReq pOpenReq = (F_OpenReq)(void *)GetProcAddress(hm, "WinHttpOpenRequest");
+    F_SetOpt pSetOpt = (F_SetOpt)(void *)GetProcAddress(hm, "WinHttpSetOption");
+    F_Send pSend = (F_Send)(void *)GetProcAddress(hm, "WinHttpSendRequest");
+    F_Recv pRecv = (F_Recv)(void *)GetProcAddress(hm, "WinHttpReceiveResponse");
+    F_QryHdr pQryHdr = (F_QryHdr)(void *)GetProcAddress(hm, "WinHttpQueryHeaders");
+    F_QryAvail pQryAvail = (F_QryAvail)(void *)GetProcAddress(hm, "WinHttpQueryDataAvailable");
+    F_Read pRead = (F_Read)(void *)GetProcAddress(hm, "WinHttpReadData");
+    F_Close pClose = (F_Close)(void *)GetProcAddress(hm, "WinHttpCloseHandle");
+    F_Crack pCrack = (F_Crack)(void *)GetProcAddress(hm, "WinHttpCrackUrl");
+    if (!pOpen || !pConnect || !pOpenReq || !pSetOpt || !pSend || !pRecv || !pQryHdr || !pQryAvail || !pRead || !pClose || !pCrack) {
+        return lumen_nil();
+    }
+
+    size_t ulen = strlen(url), mlen = strlen(method);
+    wchar_t *wurl = rt_to_wide(url, ulen, NULL);
+    wchar_t *wmethod = rt_to_wide(method, mlen, NULL);
+    wchar_t host[256] = {0}, path[4096] = {0};
+    RtUrlComponents uc;
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host; uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 4095;
+    if (!pCrack(wurl, 0, 0, &uc)) { free(wurl); free(wmethod); return lumen_nil(); }
+
+    const wchar_t wagent[] = { 'l','u','m','e','n', 0 };
+    LumenHInternet ses = pOpen(wagent, 4, NULL, NULL, 0);
+    if (!ses) { free(wurl); free(wmethod); return lumen_nil(); }
+    LumenHInternet con = pConnect(ses, host, uc.nPort, 0);
+    if (!con) { pClose(ses); free(wurl); free(wmethod); return lumen_nil(); }
+    DWORD sec = (uc.nScheme == 2) ? 0x00800000U : 0;
+    LumenHInternet req = pOpenReq(con, wmethod, path, NULL, NULL, NULL, sec);
+    free(wurl); free(wmethod);
+    if (!req) { pClose(con); pClose(ses); return lumen_nil(); }
+
+    DWORD tmo = 30000U;
+    pSetOpt(req, 2, &tmo, sizeof(tmo));
+    pSetOpt(req, 5, &tmo, sizeof(tmo));
+    pSetOpt(req, 6, &tmo, sizeof(tmo));
+    DWORD redir = 1U;
+    pSetOpt(req, 88, &redir, sizeof(redir));
+
+    /* Format headers if map provided */
+    size_t hcap = 64, hlen_str = 0;
+    char *hdrs = (char *)calloc(1, hcap);
+    if (lumen_is_ptr(headers_val) && ((LumenObj *)unbox_ptr(headers_val))->kind == OBJ_MAP) {
+        LumenMap *mp = (LumenMap *)unbox_ptr(headers_val);
+        size_t cur = 0;
+        const LumenMapEntry *ent;
+        while ((ent = map_next_entry(mp, &cur)) != NULL) {
+            size_t kn = 0, vn = 0;
+            const char *ks = rt_str_ptr(ent->key, &kn);
+            const char *vs = rt_str_ptr(ent->val, &vn);
+            size_t need = hlen_str + kn + vn + 8;
+            if (need > hcap) { while (hcap < need) hcap *= 2; hdrs = (char *)realloc(hdrs, hcap); }
+            if (kn) memcpy(hdrs + hlen_str, ks, kn); hlen_str += kn;
+            hdrs[hlen_str++] = ':'; hdrs[hlen_str++] = ' ';
+            if (vn) memcpy(hdrs + hlen_str, vs, vn); hlen_str += vn;
+            hdrs[hlen_str++] = '\r'; hdrs[hlen_str++] = '\n';
+        }
+    }
+    size_t whlen = 0;
+    wchar_t *whdrs = hlen_str ? rt_to_wide(hdrs, hlen_str, &whlen) : NULL;
+    free(hdrs);
+
+    BOOL ok = pSend(req, whdrs, (DWORD)whlen, (void *)body, (DWORD)body_len, (DWORD)body_len, 0) && pRecv(req, NULL);
+    free(whdrs);
+    if (!ok) { pClose(req); pClose(con); pClose(ses); return lumen_nil(); }
+
+    DWORD status = 0, slen = sizeof(status);
+    if (!pQryHdr(req, 19U | 0x20000000U, NULL, &status, &slen, NULL)) {
+        pClose(req); pClose(con); pClose(ses);
+        return lumen_nil();
+    }
+
+    LumenVal resp_hdrs = lumen_map_new();
+    DWORD rhl = 0;
+    pQryHdr(req, 22U, NULL, NULL, &rhl, NULL);
+    if (rhl > 2) {
+        wchar_t *rhw = (wchar_t *)calloc((size_t)(rhl / 2) + 2, sizeof(wchar_t));
+        if (pQryHdr(req, 22U, NULL, rhw, &rhl, NULL)) {
+            int utf8l = WideCharToMultiByte(CP_UTF8, 0, rhw, (int)(rhl / 2), NULL, 0, NULL, NULL);
+            if (utf8l > 0) {
+                char *u8 = (char *)malloc((size_t)utf8l + 1);
+                WideCharToMultiByte(CP_UTF8, 0, rhw, (int)(rhl / 2), u8, utf8l, NULL, NULL);
+                u8[utf8l] = '\0';
+                char *line = strtok(u8, "\r\n");
+                int first = 1;
+                while (line) {
+                    if (!first) {
+                        char *col = strchr(line, ':');
+                        if (col) {
+                            *col = '\0';
+                            char *val = col + 1;
+                            while (*val == ' ' || *val == '\t') val++;
+                            for (char *q = line; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
+                            lumen_map_set(resp_hdrs, lumen_str_new(line), lumen_str_new(val));
+                        }
+                    }
+                    first = 0;
+                    line = strtok(NULL, "\r\n");
+                }
+                free(u8);
+            }
+        }
+        free(rhw);
+    }
+
+    size_t dcap = 4096, dlen = 0;
+    char *dbuf = (char *)malloc(dcap);
+    for (;;) {
+        DWORD avail = 0;
+        if (!pQryAvail(req, &avail)) { free(dbuf); pClose(req); pClose(con); pClose(ses); return lumen_nil(); }
+        if (avail == 0) break;
+        if (dlen + avail + 1 > (8U * 1024U * 1024U)) { free(dbuf); pClose(req); pClose(con); pClose(ses); return lumen_nil(); }
+        if (dlen + avail + 1 > dcap) { while (dcap < dlen + avail + 1) dcap *= 2; dbuf = (char *)realloc(dbuf, dcap); }
+        DWORD got = 0;
+        if (!pRead(req, dbuf + dlen, avail, &got) || got == 0) { free(dbuf); pClose(req); pClose(con); pClose(ses); return lumen_nil(); }
+        dlen += got;
+    }
+    pClose(req); pClose(con); pClose(ses);
+
+    LumenVal res = lumen_map_new();
+    lumen_map_set(res, lumen_str_new("status"), lumen_from_int((int64_t)status));
+    lumen_map_set(res, lumen_str_new("body"), lumen_str_new_len(dbuf, dlen));
+    lumen_map_set(res, lumen_str_new("headers"), resp_hdrs);
+    lumen_map_set(res, lumen_str_new("ok"), lumen_bool(status >= 200 && status < 300));
+    free(dbuf);
+    return res;
+}
+#endif
+
+LumenVal lumen_http_request(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv) {
+#ifdef _WIN32
+    size_t bn = 0;
+    const char *method = lumen_cstr(mv);
+    const char *url = lumen_cstr(uv);
+    const char *body = rt_str_ptr(bv, &bn);
+    return rt_winhttp_request(method, url, hv, body, bn);
+#else
+    (void)mv; (void)uv; (void)hv; (void)bv;
+    return lumen_nil();
+#endif
+}
+
+LumenVal lumen_http_get(LumenVal uv) {
+    return lumen_http_request(lumen_str_new("GET"), uv, lumen_nil(), lumen_str_new(""));
+}
+
+LumenVal lumen_http_post(LumenVal uv, LumenVal bv, LumenVal ctv) {
+    size_t ctn = 0;
+    rt_str_ptr(ctv, &ctn);
+    LumenVal hm = lumen_nil();
+    if (ctn > 0) {
+        hm = lumen_map_new();
+        lumen_map_set(hm, lumen_str_new("Content-Type"), ctv);
+    }
+    return lumen_http_request(lumen_str_new("POST"), uv, hm, bv);
+}
+

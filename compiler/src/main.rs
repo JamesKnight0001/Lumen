@@ -52,6 +52,25 @@ fn main() {
 
         "test" => return run_tests_cmd(&args[2..]),
 
+        "fmt" => {
+            return match lumenc::fmt::run_fmt(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("fmt error: {e}")),
+            };
+        }
+        "doc" => {
+            return match lumenc::docgen::run_doc(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("doc error: {e}")),
+            };
+        }
+        "bindgen" => {
+            return match lumenc::bindgen::run_bindgen(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("bindgen error: {e}")),
+            };
+        }
+
         "-c" | "-e" => {
             let code = args.get(2).map(String::as_str).unwrap_or_else(|| {
                 fatal("usage: lumen -c \"<source>\"");
@@ -2321,6 +2340,9 @@ fn print_usage() {
     eprintln!("  lumen init   [--lib]                 scaffold a project or package in the cwd");
     eprintln!("  lumen check  [file.lm]               parse + compile-check, no output");
     eprintln!("  lumen emit   [file.lm]               print generated x86-64 assembly");
+    eprintln!("  lumen fmt    [paths...] [--check]    format .lm sources (4-space indent)");
+    eprintln!("  lumen doc    [path] [-o d] [--format md|html]  generate API docs");
+    eprintln!("  lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>]  C header to FFI");
     eprintln!("  lumen add    <pkg>[@ver]|--path <d>  add a dependency to lumen.toml + install");
     eprintln!("  lumen remove <pkg...>                remove dependency from lumen.toml & lumen_modules/");
     eprintln!("  lumen install [pkg|url ...]          install dependencies from lumen.toml or lumen.pkg");

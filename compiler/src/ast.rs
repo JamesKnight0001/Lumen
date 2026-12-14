@@ -187,6 +187,8 @@ pub enum Stmt {
     },
 
     Unsafe(Vec<Stmt>),
+    Defer(Vec<Stmt>),
+    ErrDefer(Vec<Stmt>),
     Raise(Expr),
 
     SrcLine(u32),
@@ -324,6 +326,7 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    Coalesce,
     In,
     NotIn,
 }

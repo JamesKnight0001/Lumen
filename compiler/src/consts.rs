@@ -507,6 +507,8 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
         (BinOp::And, Nil, _) | (BinOp::And, _, Nil) => Ok(Bool(false)),
         (BinOp::Or, Bool(a), Nil) | (BinOp::Or, Nil, Bool(a)) => Ok(Bool(a)),
         (BinOp::Or, Nil, Nil) => Ok(Bool(false)),
+        (BinOp::Coalesce, Nil, b) => Ok(b),
+        (BinOp::Coalesce, a, _) => Ok(a),
 
         (op, l, r) => Err(format!(
             "unsupported const binary `{op:?}` on {} and {}",
@@ -626,7 +628,7 @@ fn subst_stmt(
             cb.insert(catch_var.clone());
             subst_block(catch_body, consts, const_ints, &mut cb)?;
         }
-        Stmt::Unsafe(body) => {
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             let mut inner = shadowed.clone();
             subst_block(body, consts, const_ints, &mut inner)?;
         }

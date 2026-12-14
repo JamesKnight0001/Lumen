@@ -57,7 +57,9 @@ pub fn stmt_references_ident(s: &Stmt, name: &str) -> bool {
             body.iter().any(|s| stmt_references_ident(s, name))
                 || catch_body.iter().any(|s| stmt_references_ident(s, name))
         }
-        Stmt::Unsafe(body) => body.iter().any(|s| stmt_references_ident(s, name)),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            body.iter().any(|s| stmt_references_ident(s, name))
+        }
         Stmt::Raise(e) => expr_references_ident(e, name),
     }
 }

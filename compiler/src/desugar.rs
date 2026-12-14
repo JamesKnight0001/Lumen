@@ -26,12 +26,16 @@ pub fn desugar_program(prog: &mut Program) {
         match item {
             Item::Fn(f) => {
                 let mut kinds = HashMap::new();
+                let no_try = f.has_attr("nogc") || f.has_attr("gpu");
                 desugar_block(&mut f.body, &mut n, &mut kinds);
+                lower_defers_block(&mut f.body, &mut n, no_try);
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
                     let mut kinds = HashMap::new();
+                    let no_try = m.has_attr("nogc") || m.has_attr("gpu");
                     desugar_block(&mut m.body, &mut n, &mut kinds);
+                    lower_defers_block(&mut m.body, &mut n, no_try);
                 }
             }
             // Top-level statements share one kind environment, so a top-level
@@ -41,6 +45,39 @@ pub fn desugar_program(prog: &mut Program) {
             | Item::Static { .. }
             | Item::ExternBlock(_)
             | Item::Import(_) => {}
+        }
+    }
+
+    // Lower top-level `defer` / `errdefer` statements scoped to consecutive
+    // `Item::Stmt` items (top-level script sequence).
+    if prog.iter().any(|it| {
+        matches!(
+            it,
+            Item::Stmt(Stmt::Defer(_) | Stmt::ErrDefer(_))
+        ) || matches!(it, Item::Stmt(s) if stmt_contains_defer(s))
+    }) {
+        let mut items = std::mem::take(prog);
+        let mut idx = 0;
+        while idx < items.len() {
+            if matches!(items[idx], Item::Stmt(_)) {
+                let start = idx;
+                while idx < items.len() && matches!(items[idx], Item::Stmt(_)) {
+                    idx += 1;
+                }
+                let mut stmts: Vec<Stmt> = items[start..idx]
+                    .iter_mut()
+                    .map(|it| match std::mem::replace(it, Item::Stmt(Stmt::Break)) {
+                        Item::Stmt(s) => s,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                lower_defers_block(&mut stmts, &mut n, false);
+                let mut new_items: Vec<Item> = stmts.into_iter().map(Item::Stmt).collect();
+                prog.append(&mut new_items);
+            } else {
+                prog.push(items[idx].clone());
+                idx += 1;
+            }
         }
     }
 }
@@ -116,7 +153,9 @@ fn desugar_stmt(s: &mut Stmt, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
             desugar_block(catch_body, n, kinds);
             keep_only_stable(kinds, &before);
         }
-        Stmt::Unsafe(body) => desugar_block(body, n, kinds),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            desugar_block(body, n, kinds)
+        }
         Stmt::Raise(e) => desugar_expr(e, n, kinds),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }
@@ -283,6 +322,286 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
                     cond: Some(Box::new(call_f)),
                 }
             };
+        }
+    }
+}
+
+fn stmt_contains_defer(s: &Stmt) -> bool {
+    match s {
+        Stmt::Defer(_) | Stmt::ErrDefer(_) => true,
+        Stmt::If {
+            then, elifs, els, ..
+        } => {
+            then.iter().any(stmt_contains_defer)
+                || elifs.iter().any(|(_, b)| b.iter().any(stmt_contains_defer))
+                || els.as_ref().is_some_and(|b| b.iter().any(stmt_contains_defer))
+        }
+        Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Unsafe(body) => {
+            body.iter().any(stmt_contains_defer)
+        }
+        Stmt::Try {
+            body, catch_body, ..
+        } => body.iter().any(stmt_contains_defer) || catch_body.iter().any(stmt_contains_defer),
+        _ => false,
+    }
+}
+
+fn lower_defers_block(stmts: &mut Vec<Stmt>, n: &mut usize, no_try: bool) {
+    // Lower defers in child blocks first.
+    for s in stmts.iter_mut() {
+        lower_defers_in_stmt(s, n, no_try);
+    }
+
+    // Find the first `defer` or `errdefer` in this block; lower the tail so
+    // multiple defers compose in strict LIFO order.
+    let Some(pos) = stmts
+        .iter()
+        .position(|s| matches!(s, Stmt::Defer(_) | Stmt::ErrDefer(_)))
+    else {
+        return;
+    };
+
+    let mut rest = stmts.split_off(pos + 1);
+    let def_stmt = stmts.pop().unwrap();
+    lower_defers_block(&mut rest, n, no_try);
+
+    match def_stmt {
+        Stmt::ErrDefer(mut d_body) => {
+            lower_defers_block(&mut d_body, n, no_try);
+            if no_try {
+                // `@nogc`/`@gpu` cannot raise/catch exceptions; keep rest only.
+                stmts.append(&mut rest);
+            } else {
+                *n += 1;
+                let err_name = format!("#ed{}", *n);
+                let mut catch_body = d_body;
+                catch_body.push(Stmt::Raise(Expr::Ident(err_name.clone())));
+                stmts.push(Stmt::Try {
+                    body: rest,
+                    catch_var: err_name,
+                    catch_body,
+                });
+            }
+        }
+        Stmt::Defer(mut d_body) => {
+            lower_defers_block(&mut d_body, n, no_try);
+            rewrite_exits_block(&mut rest, &d_body, n, 0);
+            if no_try {
+                stmts.append(&mut rest);
+                stmts.append(&mut d_body);
+            } else {
+                *n += 1;
+                let err_name = format!("#de{}", *n);
+                let mut catch_body = d_body.clone();
+                catch_body.push(Stmt::Raise(Expr::Ident(err_name.clone())));
+                stmts.push(Stmt::Try {
+                    body: rest,
+                    catch_var: err_name,
+                    catch_body,
+                });
+                stmts.append(&mut d_body);
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn lower_defers_in_stmt(s: &mut Stmt, n: &mut usize, no_try: bool) {
+    match s {
+        Stmt::If {
+            cond,
+            then,
+            elifs,
+            els,
+        } => {
+            lower_defers_in_expr(cond, n);
+            lower_defers_block(then, n, no_try);
+            for (c, b) in elifs.iter_mut() {
+                lower_defers_in_expr(c, n);
+                lower_defers_block(b, n, no_try);
+            }
+            if let Some(b) = els {
+                lower_defers_block(b, n, no_try);
+            }
+        }
+        Stmt::While { cond, body } => {
+            lower_defers_in_expr(cond, n);
+            lower_defers_block(body, n, no_try);
+        }
+        Stmt::For { iter, body, .. } => {
+            lower_defers_in_expr(iter, n);
+            lower_defers_block(body, n, no_try);
+        }
+        Stmt::Try {
+            body, catch_body, ..
+        } => {
+            lower_defers_block(body, n, no_try);
+            lower_defers_block(catch_body, n, no_try);
+        }
+        Stmt::Unsafe(body) => lower_defers_block(body, n, no_try),
+        Stmt::Let { value, .. }
+        | Stmt::ExprStmt(value)
+        | Stmt::Return(Some(value))
+        | Stmt::Raise(value) => lower_defers_in_expr(value, n),
+        Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
+            lower_defers_in_expr(target, n);
+            lower_defers_in_expr(value, n);
+        }
+        Stmt::Return(None)
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::SrcLine(_)
+        | Stmt::Defer(_)
+        | Stmt::ErrDefer(_) => {}
+    }
+}
+
+fn lower_defers_in_expr(e: &mut Expr, n: &mut usize) {
+    match e {
+        Expr::Lambda { body, .. } => lower_defers_block(body, n, false),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) | Expr::Cast { expr, .. } => {
+            lower_defers_in_expr(expr, n);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            lower_defers_in_expr(lhs, n);
+            lower_defers_in_expr(rhs, n);
+        }
+        Expr::Call { callee, args } => {
+            lower_defers_in_expr(callee, n);
+            for a in args {
+                lower_defers_in_expr(a, n);
+            }
+        }
+        Expr::NamedCall { callee, args } => {
+            lower_defers_in_expr(callee, n);
+            for (_, a) in args {
+                lower_defers_in_expr(a, n);
+            }
+        }
+        Expr::Method { obj, args, .. } => {
+            lower_defers_in_expr(obj, n);
+            for a in args {
+                lower_defers_in_expr(a, n);
+            }
+        }
+        Expr::Field { obj, .. } => lower_defers_in_expr(obj, n),
+        Expr::Index { obj, index } => {
+            lower_defers_in_expr(obj, n);
+            lower_defers_in_expr(index, n);
+        }
+        Expr::Slice { obj, lo, hi } => {
+            lower_defers_in_expr(obj, n);
+            if let Some(l) = lo {
+                lower_defers_in_expr(l, n);
+            }
+            if let Some(h) = hi {
+                lower_defers_in_expr(h, n);
+            }
+        }
+        Expr::List(xs) => {
+            for x in xs {
+                lower_defers_in_expr(x, n);
+            }
+        }
+        Expr::Map(kvs) => {
+            for (k, v) in kvs {
+                lower_defers_in_expr(k, n);
+                lower_defers_in_expr(v, n);
+            }
+        }
+        Expr::Range { lo, hi } => {
+            lower_defers_in_expr(lo, n);
+            lower_defers_in_expr(hi, n);
+        }
+        Expr::IfElse { cond, then, els } => {
+            lower_defers_in_expr(cond, n);
+            lower_defers_in_expr(then, n);
+            lower_defers_in_expr(els, n);
+        }
+        Expr::ListComp {
+            elem, iter, cond, ..
+        } => {
+            lower_defers_in_expr(elem, n);
+            lower_defers_in_expr(iter, n);
+            if let Some(c) = cond {
+                lower_defers_in_expr(c, n);
+            }
+        }
+        Expr::FStr(parts) => {
+            for p in parts {
+                if let FStrPart::Expr(pe) = p {
+                    lower_defers_in_expr(pe, n);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_exits_block(
+    stmts: &mut Vec<Stmt>,
+    d_body: &[Stmt],
+    n: &mut usize,
+    loop_depth: usize,
+) {
+    let old = std::mem::take(stmts);
+    for mut s in old {
+        match &mut s {
+            Stmt::Return(Some(val)) => {
+                let already_tmp = matches!(val, Expr::Ident(id) if id.starts_with("#dret"));
+                if already_tmp {
+                    stmts.extend(d_body.iter().cloned());
+                    stmts.push(s);
+                } else {
+                    *n += 1;
+                    let tmp = format!("#dret{}", *n);
+                    let eval = std::mem::replace(val, Expr::Nil);
+                    stmts.push(Stmt::Let {
+                        name: tmp.clone(),
+                        mutable: false,
+                        ty: Type::Unknown,
+                        value: eval,
+                    });
+                    stmts.extend(d_body.iter().cloned());
+                    stmts.push(Stmt::Return(Some(Expr::Ident(tmp))));
+                }
+            }
+            Stmt::Return(None) => {
+                stmts.extend(d_body.iter().cloned());
+                stmts.push(s);
+            }
+            Stmt::Break | Stmt::Continue if loop_depth == 0 => {
+                stmts.extend(d_body.iter().cloned());
+                stmts.push(s);
+            }
+            Stmt::If {
+                then, elifs, els, ..
+            } => {
+                rewrite_exits_block(then, d_body, n, loop_depth);
+                for (_, b) in elifs.iter_mut() {
+                    rewrite_exits_block(b, d_body, n, loop_depth);
+                }
+                if let Some(b) = els {
+                    rewrite_exits_block(b, d_body, n, loop_depth);
+                }
+                stmts.push(s);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                rewrite_exits_block(body, d_body, n, loop_depth + 1);
+                stmts.push(s);
+            }
+            Stmt::Try {
+                body, catch_body, ..
+            } => {
+                rewrite_exits_block(body, d_body, n, loop_depth);
+                rewrite_exits_block(catch_body, d_body, n, loop_depth);
+                stmts.push(s);
+            }
+            Stmt::Unsafe(body) => {
+                rewrite_exits_block(body, d_body, n, loop_depth);
+                stmts.push(s);
+            }
+            _ => stmts.push(s),
         }
     }
 }

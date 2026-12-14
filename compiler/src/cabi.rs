@@ -592,7 +592,9 @@ fn expand_stmt_intrinsics(
             expand_block_intrinsics(body, layout, const_ints)?;
             expand_block_intrinsics(catch_body, layout, const_ints)
         }
-        Stmt::Unsafe(body) => expand_block_intrinsics(body, layout, const_ints),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            expand_block_intrinsics(body, layout, const_ints)
+        }
     }
 }
 

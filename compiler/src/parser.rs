@@ -1029,6 +1029,24 @@ impl Parser {
                 let body = self.parse_block()?;
                 return Ok(Stmt::Unsafe(body));
             }
+            Tok::Defer | Tok::ErrDefer => {
+                let is_err = matches!(self.advance(), Tok::ErrDefer);
+                let body = if self.eat(&Tok::Colon) {
+                    self.parse_block()?
+                } else {
+                    let line = self.line() as u32;
+                    let s = self.parse_stmt()?;
+                    let mut v = vec![Stmt::SrcLine(line)];
+                    v.append(&mut self.mprelude);
+                    v.push(s);
+                    v
+                };
+                return Ok(if is_err {
+                    Stmt::ErrDefer(body)
+                } else {
+                    Stmt::Defer(body)
+                });
+            }
             Tok::Try => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
@@ -1446,35 +1464,37 @@ impl Parser {
 
     fn prefix_bp(op: &Tok) -> Option<u8> {
         match op {
-            Tok::Minus | Tok::Not => Some(21),
-            Tok::Tilde => Some(23),
-            Tok::Star | Tok::StarStar | Tok::Amp => Some(25),
+            Tok::Minus | Tok::Not => Some(25),
+            Tok::Tilde => Some(27),
+            Tok::Star | Tok::StarStar | Tok::Amp => Some(29),
             _ => None,
         }
     }
 
     // Binding powers for infix operators as (left_bp, right_bp). Higher binds
-    // tighter; left < right means left-associative. StarStar uses (24, 23) so it
+    // tighter; left < right means left-associative. StarStar uses (28, 27) so it
     // is right-associative (2 ** 3 ** 2 groups as 2 ** (3 ** 2)).
     fn infix_bp(op: &Tok) -> Option<(u8, u8)> {
         Some(match op {
-            Tok::Or => (1, 2),
-            Tok::And => (3, 4),
-            Tok::EqEq | Tok::NotEq => (5, 6),
-            Tok::Lt | Tok::LtEq | Tok::Gt | Tok::GtEq => (7, 8),
+            Tok::PipeGt => (1, 2),
+            Tok::QuestionQuestion => (3, 4),
+            Tok::Or => (5, 6),
+            Tok::And => (7, 8),
+            Tok::EqEq | Tok::NotEq => (9, 10),
+            Tok::Lt | Tok::LtEq | Tok::Gt | Tok::GtEq => (11, 12),
 
-            Tok::In => (7, 8),
-            Tok::Not => (7, 8),
-            Tok::DotDot => (9, 10),
-            Tok::Pipe => (11, 12),
-            Tok::Caret => (13, 14),
-            Tok::Amp => (15, 16),
-            Tok::Shl | Tok::Shr => (17, 18),
-            Tok::Plus | Tok::Minus => (19, 20),
-            Tok::Star | Tok::Slash | Tok::Percent => (21, 22),
+            Tok::In => (11, 12),
+            Tok::Not => (11, 12),
+            Tok::DotDot => (13, 14),
+            Tok::Pipe => (15, 16),
+            Tok::Caret => (17, 18),
+            Tok::Amp => (19, 20),
+            Tok::Shl | Tok::Shr => (21, 22),
+            Tok::Plus | Tok::Minus => (23, 24),
+            Tok::Star | Tok::Slash | Tok::Percent => (25, 26),
 
-            Tok::StarStar => (24, 23),
-            Tok::As => (24, 25),
+            Tok::StarStar => (28, 27),
+            Tok::As => (28, 29),
             _ => return None,
         })
     }
@@ -1553,8 +1573,14 @@ impl Parser {
                 };
                 continue;
             }
+            if matches!(op, Tok::PipeGt) {
+                let rhs = self.parse_bp(rbp)?;
+                lhs = Self::lower_pipe(lhs, rhs);
+                continue;
+            }
             let rhs = self.parse_bp(rbp)?;
             let bop = match op {
+                Tok::QuestionQuestion => BinOp::Coalesce,
                 Tok::Plus => BinOp::Add,
                 Tok::Minus => BinOp::Sub,
                 Tok::Star => BinOp::Mul,
@@ -1584,6 +1610,46 @@ impl Parser {
             };
         }
         Ok(lhs)
+    }
+
+    fn lower_pipe(lhs: Expr, rhs: Expr) -> Expr {
+        match rhs {
+            Expr::Call { callee, mut args } => {
+                if let Some(pos) = args
+                    .iter()
+                    .position(|a| matches!(a, Expr::Ident(s) if s == "_"))
+                {
+                    args[pos] = lhs;
+                } else {
+                    args.insert(0, lhs);
+                }
+                Expr::Call { callee, args }
+            }
+            Expr::Method {
+                obj,
+                name,
+                mut args,
+            } => {
+                if let Some(pos) = args
+                    .iter()
+                    .position(|a| matches!(a, Expr::Ident(s) if s == "_"))
+                {
+                    args[pos] = lhs;
+                } else {
+                    args.insert(0, lhs);
+                }
+                Expr::Method { obj, name, args }
+            }
+            Expr::Field { obj, name } => Expr::Method {
+                obj,
+                name,
+                args: vec![lhs],
+            },
+            other => Expr::Call {
+                callee: Box::new(other),
+                args: vec![lhs],
+            },
+        }
     }
 
     fn parse_postfix(&mut self) -> PResult<Expr> {
@@ -2069,7 +2135,9 @@ fn rewrite_enum_stmt(s: &mut Stmt, enums: &EnumMap, err: &mut Option<String>) {
             rewrite_enum_block(body, enums, err);
             rewrite_enum_block(catch_body, enums, err);
         }
-        Stmt::Unsafe(body) => rewrite_enum_block(body, enums, err),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            rewrite_enum_block(body, enums, err)
+        }
         Stmt::Raise(e) => rewrite_enum_expr(e, enums, err),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
     }
@@ -2331,7 +2399,9 @@ fn validate_control_stmt(stmt: &Stmt, in_fn: bool, in_loop: bool) -> PResult<()>
         Stmt::While { body, .. } | Stmt::For { body, .. } => {
             validate_control_block(body, in_fn, true)
         }
-        Stmt::Unsafe(body) => validate_control_block(body, in_fn, in_loop),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            validate_control_block(body, in_fn, in_loop)
+        }
         Stmt::Try {
             body, catch_body, ..
         } => {

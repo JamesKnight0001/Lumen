@@ -1615,7 +1615,7 @@ impl LlvmGen {
                 Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
                 res?;
             }
-            Stmt::Unsafe(body) => {
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for st in body {
                     if *term {
                         break;
@@ -1857,9 +1857,12 @@ impl LlvmGen {
                 };
                 lhs_ok && Self::expr_readonly_for_list(list_var, value)
             }
-            Stmt::DerefAssign { .. } | Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Unsafe(_) => {
-                false
-            }
+            Stmt::DerefAssign { .. }
+            | Stmt::Try { .. }
+            | Stmt::Raise(_)
+            | Stmt::Unsafe(_)
+            | Stmt::Defer(_)
+            | Stmt::ErrDefer(_) => false,
             Stmt::ExprStmt(e) => Self::expr_readonly_for_list(list_var, e),
             Stmt::Return(Some(e)) => Self::expr_readonly_for_list(list_var, e),
             Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
@@ -2446,7 +2449,9 @@ impl LlvmGen {
                     || els.as_ref().is_some_and(|b| self.stmts_alloc(b, ctx))
             }
             // nested loops/try: assume they may allocate (keep their own polls)
-            Stmt::Unsafe(body) => self.stmts_alloc(body, ctx),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                self.stmts_alloc(body, ctx)
+            }
             _ => true,
         }
     }
@@ -3104,6 +3109,28 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<String, String> {
+        if op == BinOp::Coalesce {
+            let slot = self.vreg();
+            let _ = writeln!(out, "  {slot} = alloca i64");
+            let l = self.gen_expr(lhs, ctx, out)?;
+            let is_nil = self.vreg();
+            let _ = writeln!(out, "  {is_nil} = icmp eq i64 {l}, 9221964661971222528");
+            let keepl = self.label("coal_keep");
+            let rhsl = self.label("coal_rhs");
+            let end = self.label("coal_end");
+            let _ = writeln!(out, "  br i1 {is_nil}, label %{rhsl}, label %{keepl}");
+            let _ = writeln!(out, "{keepl}:");
+            let _ = writeln!(out, "  store i64 {l}, ptr {slot}");
+            let _ = writeln!(out, "  br label %{end}");
+            let _ = writeln!(out, "{rhsl}:");
+            let r = self.gen_expr(rhs, ctx, out)?;
+            let _ = writeln!(out, "  store i64 {r}, ptr {slot}");
+            let _ = writeln!(out, "  br label %{end}");
+            let _ = writeln!(out, "{end}:");
+            let outv = self.vreg();
+            let _ = writeln!(out, "  {outv} = load i64, ptr {slot}");
+            return Ok(outv);
+        }
         // Short-circuit and/or returns a boxed boolean, matching interpreter
         // strict-truthiness semantics rather than returning either operand.
         if op == BinOp::And || op == BinOp::Or {
@@ -4878,7 +4905,11 @@ impl LlvmGen {
     ) -> Result<String, String> {
         // module function call: math.sqrt(x), os.read(p), ...
         if let Expr::Ident(m) = obj {
-            if crate::builtins::is_module(m) {
+            if crate::builtins::is_module(m)
+                && !ctx.locals.contains_key(m)
+                && !ctx.raw_slots.contains(m)
+                && !self.statics.contains_key(m)
+            {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
                 self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
@@ -5456,7 +5487,11 @@ fn stmt_try(s: &Stmt) -> bool {
                 || elifs.iter().any(|(_, b)| has_trybody(b))
                 || els.as_ref().is_some_and(|b| has_trybody(b))
         }
-        Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Unsafe(body) => has_trybody(body),
+        Stmt::While { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::Unsafe(body)
+        | Stmt::Defer(body)
+        | Stmt::ErrDefer(body) => has_trybody(body),
         _ => false,
     }
 }
@@ -5482,7 +5517,7 @@ fn runtime_op(op: BinOp) -> &'static str {
         BinOp::Ge => "lumen_ge",
         BinOp::In => "lumen_in",
         BinOp::NotIn => "lumen_not_in",
-        BinOp::And | BinOp::Or => "unreachable",
+        BinOp::And | BinOp::Or | BinOp::Coalesce => "unreachable",
     }
 }
 
@@ -5648,7 +5683,9 @@ fn stmt_infallible(
                         && expr_infallible(hi, fname, raw_slots, raw_fslots)
             ) && stmts_infallible(body, fname, raw_slots, raw_fslots)
         }
-        Stmt::Unsafe(body) => stmts_infallible(body, fname, raw_slots, raw_fslots),
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+            stmts_infallible(body, fname, raw_slots, raw_fslots)
+        }
         Stmt::DerefAssign { .. } | Stmt::Try { .. } | Stmt::Raise(_) => false,
     }
 }

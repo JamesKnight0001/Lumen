@@ -55,6 +55,8 @@ pub enum Tok {
     Try,
     Catch,
     Raise,
+    Defer,
+    ErrDefer,
     Do,
     End,
     SelfKw,
@@ -93,6 +95,8 @@ pub enum Tok {
     At,
     Amp,
     Pipe,
+    PipeGt,
+    QuestionQuestion,
     Caret,
     Tilde,
     Shl,
@@ -177,6 +181,8 @@ fn keyword(s: &str) -> Option<Tok> {
         "try" => Tok::Try,
         "catch" => Tok::Catch,
         "raise" => Tok::Raise,
+        "defer" => Tok::Defer,
+        "errdefer" => Tok::ErrDefer,
         "do" => Tok::Do,
         "end" => Tok::End,
         "self" => Tok::SelfKw,
@@ -331,6 +337,10 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 return self.lex_byte_string(true);
             }
+            if (c == b'r' || c == b'R') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+                self.bump();
+                return self.lex_raw_string();
+            }
             let start = self.pos;
             while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
                 self.bump();
@@ -412,8 +422,19 @@ impl<'a> Lexer<'a> {
                 if self.peek() == b'=' {
                     self.bump();
                     Tok::PipeEq
+                } else if self.peek() == b'>' {
+                    self.bump();
+                    Tok::PipeGt
                 } else {
                     Tok::Pipe
+                }
+            }
+            b'?' => {
+                if self.peek() == b'?' {
+                    self.bump();
+                    Tok::QuestionQuestion
+                } else {
+                    return Err(format!("line {}: unexpected '?'", self.line));
                 }
             }
             b'^' => {
@@ -794,6 +815,26 @@ impl<'a> Lexer<'a> {
         } else {
             Ok(self.mk(Tok::ByteStr(bytes)))
         }
+    }
+
+    fn lex_raw_string(&mut self) -> Result<Token, String> {
+        let quote = self.bump();
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek();
+            if c == 0 {
+                return Err(format!("line {}: unterminated raw string", self.line));
+            }
+            if c == quote {
+                self.bump();
+                break;
+            }
+            bytes.push(c);
+            self.bump();
+        }
+        let s = String::from_utf8(bytes)
+            .map_err(|_| format!("line {}: invalid UTF-8 in raw string literal", self.line))?;
+        Ok(self.mk(Tok::Str(s)))
     }
 
     fn lex_string(&mut self, fstring: bool) -> Result<Token, String> {

@@ -6,6 +6,7 @@
 #![allow(clippy::doc_overindented_list_items)]
 
 pub mod ast;
+pub mod bindgen;
 pub mod builtins;
 pub mod cabi;
 pub mod codegen;
@@ -13,10 +14,12 @@ pub mod consts;
 pub mod defaults;
 pub mod desugar;
 pub mod dispatch;
+pub mod docgen;
 pub mod escape;
 pub mod exports;
 #[cfg(windows)]
 pub mod ffi;
+pub mod fmt;
 pub mod freestanding;
 pub mod gpugen;
 pub mod http;
@@ -35,6 +38,7 @@ pub mod opt;
 pub mod parser;
 pub mod pkg;
 pub mod refs;
+pub mod regex_engine;
 pub mod sha256;
 pub mod toolchain;
 pub mod types;

@@ -1,6 +1,78 @@
 //! Internal WinHTTP client used by the package manager (`lumen install`,
-//! `lumen update`) to download files. NOT exposed to Lumen programs - the
-//! language-level networking module is `net` (TCP/UDP). Windows-only.
+//! `lumen update`) AND the language-level `http` stdlib module.
+
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: i64,
+    pub body: String,
+    pub headers: Vec<(String, String)>,
+}
+
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex_val(b[i + 1]), hex_val(b[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        } else if b[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn request(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<HttpResponse, String> {
+    #[cfg(windows)]
+    {
+        let (status, raw, resp_headers) =
+            win::request_raw(method, url, headers, body, MAX_PACKAGE_BYTES)?;
+        Ok(HttpResponse {
+            status,
+            body: String::from_utf8_lossy(&raw).into_owned(),
+            headers: resp_headers,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (method, url, headers, body);
+        Err("http.request is currently supported on Windows".into())
+    }
+}
 
 #[cfg(windows)]
 mod win {
@@ -76,6 +148,7 @@ mod win {
     const FLAG_SECURE: u32 = 0x0080_0000;
     const SCHEME_HTTPS: i32 = 2; // INTERNET_SCHEME_HTTPS
     const Q_STATUS: u32 = 19 | 0x2000_0000; // STATUS_CODE | FLAG_NUMBER
+    const Q_RAW_HEADERS_CRLF: u32 = 22;
     const OPTION_CONNECT_TIMEOUT: u32 = 2;
     const OPTION_SEND_TIMEOUT: u32 = 5;
     const OPTION_RECEIVE_TIMEOUT: u32 = 6;
@@ -91,6 +164,19 @@ mod win {
 
     // GET a URL; returns (status, body). Never panics - failures become errors.
     pub fn get(url: &str, max_bytes: usize) -> Result<(i64, Vec<u8>), String> {
+        let (status, data, _) = request_raw("GET", url, &[], &[], max_bytes)?;
+        Ok((status, data))
+    }
+
+    pub type RawHttpResult = (i64, Vec<u8>, Vec<(String, String)>);
+
+    pub fn request_raw(
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        max_bytes: usize,
+    ) -> Result<RawHttpResult, String> {
         unsafe {
             let wurl = wide(url);
             let mut host = [0u16; 256];
@@ -125,7 +211,7 @@ mod win {
             } else {
                 0
             };
-            let wverb = wide("GET");
+            let wverb = wide(method);
             let req = WinHttpOpenRequest(
                 con,
                 wverb.as_ptr(),
@@ -171,8 +257,26 @@ mod win {
                 WinHttpCloseHandle(ses);
                 return Err(format!("could not configure secure redirects for {url}"));
             }
+            let mut hdr_str = String::new();
+            for (k, v) in headers {
+                hdr_str.push_str(k);
+                hdr_str.push_str(": ");
+                hdr_str.push_str(v);
+                hdr_str.push_str("\r\n");
+            }
+            let whdr = wide(&hdr_str);
+            let (hdr_ptr, hdr_len) = if hdr_str.is_empty() {
+                (std::ptr::null(), 0u32)
+            } else {
+                (whdr.as_ptr(), (whdr.len() - 1) as u32)
+            };
+            let (body_ptr, body_len) = if body.is_empty() {
+                (std::ptr::null(), 0u32)
+            } else {
+                (body.as_ptr() as *const c_void, body.len() as u32)
+            };
             let mut ok =
-                WinHttpSendRequest(req, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) != 0;
+                WinHttpSendRequest(req, hdr_ptr, hdr_len, body_ptr, body_len, body_len, 0) != 0;
             if ok {
                 ok = WinHttpReceiveResponse(req, std::ptr::null_mut()) != 0;
             }
@@ -192,6 +296,42 @@ mod win {
                 WinHttpCloseHandle(con);
                 WinHttpCloseHandle(ses);
                 return Err(format!("could not read HTTP status from {url}"));
+            }
+            let mut resp_headers = Vec::new();
+            if ok {
+                let mut hlen: u32 = 0;
+                WinHttpQueryHeaders(
+                    req,
+                    Q_RAW_HEADERS_CRLF,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    &mut hlen,
+                    std::ptr::null_mut(),
+                );
+                if hlen > 2 {
+                    let mut hbuf = vec![0u16; (hlen as usize / 2) + 1];
+                    if WinHttpQueryHeaders(
+                        req,
+                        Q_RAW_HEADERS_CRLF,
+                        std::ptr::null(),
+                        hbuf.as_mut_ptr() as *mut c_void,
+                        &mut hlen,
+                        std::ptr::null_mut(),
+                    ) != 0
+                    {
+                        let raw = String::from_utf16_lossy(&hbuf[..(hlen as usize / 2)]);
+                        for line in raw.lines().skip(1) {
+                            let line = line.trim();
+                            if line.is_empty() {
+                                continue;
+                            }
+                            if let Some((k, v)) = line.split_once(':') {
+                                resp_headers
+                                    .push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                            }
+                        }
+                    }
+                }
             }
             let mut data = Vec::new();
             if ok {
@@ -225,11 +365,16 @@ mod win {
                     }
                     data.extend_from_slice(&buf[..got as usize]);
                 }
+            } else {
+                WinHttpCloseHandle(req);
+                WinHttpCloseHandle(con);
+                WinHttpCloseHandle(ses);
+                return Err(format!("request failed for {url}"));
             }
             WinHttpCloseHandle(req);
             WinHttpCloseHandle(con);
             WinHttpCloseHandle(ses);
-            Ok((status as i64, data))
+            Ok((status as i64, data, resp_headers))
         }
     }
 }
