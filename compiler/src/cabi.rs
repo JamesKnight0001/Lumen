@@ -19,6 +19,8 @@ pub enum CType {
     U16,
     U32,
     U64,
+    F16,
+    Bf16,
     F32,
     F64,
     Bool,
@@ -38,7 +40,7 @@ impl CType {
     pub fn size(&self, layout: &CLayout) -> usize {
         match self {
             CType::I8 | CType::U8 | CType::Bool => 1,
-            CType::I16 | CType::U16 => 2,
+            CType::I16 | CType::U16 | CType::F16 | CType::Bf16 => 2,
             CType::I32 | CType::U32 | CType::F32 => 4,
             CType::I64 | CType::U64 | CType::F64 => 8,
             CType::Ptr(_) | CType::FnPtr => layout.ptr_size,
@@ -58,7 +60,7 @@ impl CType {
     pub fn align(&self, layout: &CLayout) -> usize {
         match self {
             CType::I8 | CType::U8 | CType::Bool => 1,
-            CType::I16 | CType::U16 => 2,
+            CType::I16 | CType::U16 | CType::F16 | CType::Bf16 => 2,
             CType::I32 | CType::U32 | CType::F32 => 4,
             CType::I64 | CType::U64 | CType::F64 => 8,
             CType::Ptr(_) | CType::FnPtr | CType::Slice(_) => layout.ptr_size,
@@ -80,7 +82,7 @@ impl CType {
             CType::U8 => "uint8_t".into(),
             CType::U16 => "uint16_t".into(),
             CType::U32 => "uint32_t".into(),
-            CType::U64 => "uint64_t".into(),
+            CType::U64 | CType::F16 | CType::Bf16 => if matches!(self, CType::U64) { "uint64_t".into() } else { "uint16_t".into() },
             CType::F32 => "float".into(),
             CType::F64 => "double".into(),
             CType::Bool => "bool".into(),
@@ -123,7 +125,7 @@ impl CType {
     pub fn int_bytes(&self) -> usize {
         match self {
             CType::I8 | CType::U8 => 1,
-            CType::I16 | CType::U16 => 2,
+            CType::I16 | CType::U16 | CType::F16 | CType::Bf16 => 2,
             CType::I32 | CType::U32 => 4,
             CType::I64 | CType::U64 => 8,
             _ => 0,
@@ -423,6 +425,8 @@ pub fn resolve_c_type_with_set(
             "u16" => Ok(CType::U16),
             "u32" => Ok(CType::U32),
             "u64" => Ok(CType::U64),
+            "f16" => Ok(CType::F16),
+            "bf16" => Ok(CType::Bf16),
             "f32" => Ok(CType::F32),
             "f64" | "float" => Ok(CType::F64),
             "bool" => Ok(CType::Bool),

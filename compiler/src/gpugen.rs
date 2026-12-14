@@ -46,6 +46,7 @@ pub fn generate_nvptx_ir(prog: &Program) -> Result<String, String> {
         tmp: 0,
         lbl: 0,
         shared_seq: 0,
+        has_dyn_shared: false,
     };
 
     for k in &kernels {
@@ -146,6 +147,7 @@ struct NvptxGen {
     tmp: usize,
     lbl: usize,
     shared_seq: usize,
+    has_dyn_shared: bool,
 }
 
 struct GpuCtx {
@@ -281,22 +283,60 @@ impl NvptxGen {
         }
         let r = self.vreg();
         match (from, to) {
-            (NativeTy::F32, NativeTy::F64) => {
-                let _ = writeln!(out, "  {r} = fpext float {v} to double");
+            (NativeTy::F16, NativeTy::F32)
+            | (NativeTy::F16, NativeTy::F64)
+            | (NativeTy::Bf16, NativeTy::F32)
+            | (NativeTy::Bf16, NativeTy::F64)
+            | (NativeTy::F32, NativeTy::F64) => {
+                let _ = writeln!(out, "  {r} = fpext {} {v} to {}", from.llty(), to.llty());
                 Ok(r)
             }
-            (NativeTy::F64, NativeTy::F32) => {
-                let _ = writeln!(out, "  {r} = fptrunc double {v} to float");
+            (NativeTy::F64, NativeTy::F32)
+            | (NativeTy::F64, NativeTy::F16)
+            | (NativeTy::F64, NativeTy::Bf16)
+            | (NativeTy::F32, NativeTy::F16)
+            | (NativeTy::F32, NativeTy::Bf16) => {
+                let _ = writeln!(out, "  {r} = fptrunc {} {v} to {}", from.llty(), to.llty());
+                Ok(r)
+            }
+            (NativeTy::F16, NativeTy::Bf16) | (NativeTy::Bf16, NativeTy::F16) => {
+                let f = self.vreg();
+                let _ = writeln!(out, "  {f} = fpext {} {v} to float", from.llty());
+                let _ = writeln!(out, "  {r} = fptrunc float {f} to {}", to.llty());
                 Ok(r)
             }
             (f, t) if f.is_int() && t.is_float() => {
                 let inst = if f.is_unsigned() { "uitofp" } else { "sitofp" };
-                let _ = writeln!(out, "  {r} = {inst} {} {v} to {}", f.llty(), t.llty());
-                Ok(r)
+                if matches!(t, NativeTy::F16 | NativeTy::Bf16) {
+                    let f32v = self.vreg();
+                    let _ = writeln!(out, "  {f32v} = {inst} {} {v} to float", f.llty());
+                    let _ = writeln!(out, "  {r} = fptrunc float {f32v} to {}", t.llty());
+                    Ok(r)
+                } else {
+                    let _ = writeln!(out, "  {r} = {inst} {} {v} to {}", f.llty(), t.llty());
+                    Ok(r)
+                }
             }
             (f, t) if f.is_float() && t.is_int() => {
                 let inst = if t.is_unsigned() { "fptoui" } else { "fptosi" };
-                let _ = writeln!(out, "  {r} = {inst} {} {v} to {}", f.llty(), t.llty());
+                if matches!(f, NativeTy::F16 | NativeTy::Bf16) {
+                    let f32v = self.vreg();
+                    let _ = writeln!(out, "  {f32v} = fpext {} {v} to float", f.llty());
+                    let _ = writeln!(out, "  {r} = {inst} float {f32v} to {}", t.llty());
+                    Ok(r)
+                } else {
+                    let _ = writeln!(out, "  {r} = {inst} {} {v} to {}", f.llty(), t.llty());
+                    Ok(r)
+                }
+            }
+            (f, NativeTy::Bool) if f.is_float() => {
+                if matches!(f, NativeTy::F16 | NativeTy::Bf16) {
+                    let f32v = self.vreg();
+                    let _ = writeln!(out, "  {f32v} = fpext {} {v} to float", f.llty());
+                    let _ = writeln!(out, "  {r} = fcmp one float {f32v}, 0.0");
+                } else {
+                    let _ = writeln!(out, "  {r} = fcmp one {} {v}, 0.0", f.llty());
+                }
                 Ok(r)
             }
             (f, NativeTy::Bool) if f.is_int() => {
@@ -355,19 +395,50 @@ impl NvptxGen {
                     Ok(NativeTy::I32)
                 }
             }
-            Expr::Method { obj, name, .. } => {
+            Expr::InlineAsm {
+                constraints,
+                has_output,
+                ..
+            } => {
+                if !*has_output {
+                    Ok(NativeTy::Void)
+                } else {
+                    Ok(Self::asm_ret_ty(constraints))
+                }
+            }
+            Expr::Method { obj, name, args } => {
                 if let Expr::Ident(m) = &**obj {
                     if m == "gpu" {
                         return Ok(match name.as_str() {
                             "sync_threads" | "sync_warp" => NativeTy::Void,
-                            "shared_f32" => NativeTy::Ptr(Some(Box::new(NativeTy::F32))),
-                            "shared_i32" => NativeTy::Ptr(Some(Box::new(NativeTy::I32))),
-                            "shared_f64" => NativeTy::Ptr(Some(Box::new(NativeTy::F64))),
+                            "shared_f32" | "dynamic_shared_f32" => {
+                                NativeTy::Ptr(Some(Box::new(NativeTy::F32)))
+                            }
+                            "shared_i32" | "dynamic_shared_i32" => {
+                                NativeTy::Ptr(Some(Box::new(NativeTy::I32)))
+                            }
+                            "shared_f64" | "dynamic_shared_f64" => {
+                                NativeTy::Ptr(Some(Box::new(NativeTy::F64)))
+                            }
+                            "shared_f16" | "dynamic_shared_f16" => {
+                                NativeTy::Ptr(Some(Box::new(NativeTy::F16)))
+                            }
+                            "shared_bf16" | "dynamic_shared_bf16" => {
+                                NativeTy::Ptr(Some(Box::new(NativeTy::Bf16)))
+                            }
+                            "dynamic_shared_u8" => {
+                                NativeTy::Ptr(Some(Box::new(NativeTy::U8)))
+                            }
                             "shfl_down_f32" | "shfl_xor_f32" | "atomic_add_f32" => NativeTy::F32,
                             _ => NativeTy::I32,
                         });
                     }
                     if m == "math" {
+                        if let Some(a0) = args.first() {
+                            if matches!(self.infer_ty(a0, ctx), Ok(NativeTy::F64)) {
+                                return Ok(NativeTy::F64);
+                            }
+                        }
                         return Ok(NativeTy::F32);
                     }
                 }
@@ -385,8 +456,16 @@ impl NvptxGen {
                 let b = self.infer_ty(rhs, ctx)?;
                 if matches!(a, NativeTy::F64) || matches!(b, NativeTy::F64) {
                     Ok(NativeTy::F64)
-                } else if matches!(a, NativeTy::F32) || matches!(b, NativeTy::F32) {
+                } else if matches!(a, NativeTy::F32)
+                    || matches!(b, NativeTy::F32)
+                    || (matches!(a, NativeTy::F16) && matches!(b, NativeTy::Bf16))
+                    || (matches!(a, NativeTy::Bf16) && matches!(b, NativeTy::F16))
+                {
                     Ok(NativeTy::F32)
+                } else if matches!(a, NativeTy::F16) || matches!(b, NativeTy::F16) {
+                    Ok(NativeTy::F16)
+                } else if matches!(a, NativeTy::Bf16) || matches!(b, NativeTy::Bf16) {
+                    Ok(NativeTy::Bf16)
                 } else if matches!(a, NativeTy::I64 | NativeTy::U64)
                     || matches!(b, NativeTy::I64 | NativeTy::U64)
                 {
@@ -401,6 +480,7 @@ impl NvptxGen {
                     Ok(NativeTy::I32)
                 }
             }
+            Expr::IfElse { then, .. } => self.infer_ty(then, ctx),
             _ => Ok(NativeTy::I32),
         }
     }
@@ -721,13 +801,29 @@ impl NvptxGen {
             Expr::Float(f) => {
                 let ty = match hint {
                     Some(NativeTy::F64) => NativeTy::F64,
+                    Some(NativeTy::F16) => NativeTy::F16,
+                    Some(NativeTy::Bf16) => NativeTy::Bf16,
                     _ => NativeTy::F32,
                 };
-                let bits = match ty {
-                    NativeTy::F32 => ((*f as f32) as f64).to_bits(),
-                    _ => f.to_bits(),
-                };
-                Ok((format!("0x{:016X}", bits), ty))
+                match ty {
+                    NativeTy::F16 => {
+                        let bits = ((*f as f32) as f64).to_bits();
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = fptrunc float 0x{bits:016X} to half");
+                        Ok((r, NativeTy::F16))
+                    }
+                    NativeTy::Bf16 => {
+                        let bits = ((*f as f32) as f64).to_bits();
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = fptrunc float 0x{bits:016X} to bfloat");
+                        Ok((r, NativeTy::Bf16))
+                    }
+                    NativeTy::F32 => {
+                        let bits = ((*f as f32) as f64).to_bits();
+                        Ok((format!("0x{bits:016X}"), NativeTy::F32))
+                    }
+                    _ => Ok((format!("0x{:016X}", f.to_bits()), NativeTy::F64)),
+                }
             }
             Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.into(), NativeTy::Bool)),
             Expr::Ident(n) => {
@@ -792,8 +888,22 @@ impl NvptxGen {
                 let (rb, rt) = self.gen_expr(rhs, Some(&lt), ctx, out)?;
                 let op_ty = if wt == NativeTy::Bool {
                     if lt.is_float() || rt.is_float() {
-                        if matches!(lt, NativeTy::F64) || matches!(rt, NativeTy::F64) { NativeTy::F64 } else { NativeTy::F32 }
-                    } else if matches!(lt, NativeTy::I64 | NativeTy::U64) || matches!(rt, NativeTy::I64 | NativeTy::U64) {
+                        if matches!(lt, NativeTy::F64) || matches!(rt, NativeTy::F64) {
+                            NativeTy::F64
+                        } else if matches!(lt, NativeTy::F32)
+                            || matches!(rt, NativeTy::F32)
+                            || (matches!(lt, NativeTy::F16) && matches!(rt, NativeTy::Bf16))
+                            || (matches!(lt, NativeTy::Bf16) && matches!(rt, NativeTy::F16))
+                        {
+                            NativeTy::F32
+                        } else if matches!(lt, NativeTy::F16) || matches!(rt, NativeTy::F16) {
+                            NativeTy::F16
+                        } else {
+                            NativeTy::Bf16
+                        }
+                    } else if matches!(lt, NativeTy::I64 | NativeTy::U64)
+                        || matches!(rt, NativeTy::I64 | NativeTy::U64)
+                    {
                         if matches!(lt, NativeTy::U64) || matches!(rt, NativeTy::U64) { NativeTy::U64 } else { NativeTy::I64 }
                     } else if matches!(lt, NativeTy::U32) || matches!(rt, NativeTy::U32) {
                         NativeTy::U32
@@ -859,6 +969,65 @@ impl NvptxGen {
                 let _ = writeln!(out, "  {r} = {inst} {} {a}, {b}", op_ty.llty());
                 Ok((r, op_ty))
             }
+            Expr::IfElse { cond, then, els } => {
+                let ty = match hint {
+                    Some(t) if !matches!(t, NativeTy::Void) => t.clone(),
+                    _ => self.infer_ty(then, ctx)?,
+                };
+                let slot = self.vreg();
+                let align = ty.align(&self.cabi);
+                let _ = writeln!(out, "  {slot} = alloca {}, align {align}", ty.llty());
+                let (cv, cty) = self.gen_expr(cond, Some(&NativeTy::Bool), ctx, out)?;
+                let c1 = self.coerce(&cv, &cty, &NativeTy::Bool, out)?;
+                let tl = self.label("g.ie.then");
+                let fl = self.label("g.ie.else");
+                let el = self.label("g.ie.end");
+                let _ = writeln!(out, "  br i1 {c1}, label %{tl}, label %{fl}");
+                let _ = writeln!(out, "{tl}:");
+                let (tv, t_ty) = self.gen_expr(then, Some(&ty), ctx, out)?;
+                let tc = self.coerce(&tv, &t_ty, &ty, out)?;
+                let _ = writeln!(out, "  store {} {tc}, ptr {slot}, align {align}", ty.llty());
+                let _ = writeln!(out, "  br label %{el}");
+                let _ = writeln!(out, "{fl}:");
+                let (ev, e_ty) = self.gen_expr(els, Some(&ty), ctx, out)?;
+                let ec = self.coerce(&ev, &e_ty, &ty, out)?;
+                let _ = writeln!(out, "  store {} {ec}, ptr {slot}, align {align}", ty.llty());
+                let _ = writeln!(out, "  br label %{el}");
+                let _ = writeln!(out, "{el}:");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = load {}, ptr {slot}, align {align}", ty.llty());
+                Ok((r, ty))
+            }
+            Expr::InlineAsm {
+                template,
+                constraints,
+                inputs,
+                has_output,
+            } => {
+                let mut arg_strs = Vec::with_capacity(inputs.len());
+                for a in inputs {
+                    let (v, ty) = self.gen_expr(a, None, ctx, out)?;
+                    arg_strs.push(format!("{} {v}", ty.llty()));
+                }
+                if *has_output {
+                    let ret_ty = Self::asm_ret_ty(constraints);
+                    let r = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {r} = call {} asm sideeffect \"{template}\", \"{constraints}\"({})",
+                        ret_ty.llty(),
+                        arg_strs.join(", ")
+                    );
+                    Ok((r, ret_ty))
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  call void asm sideeffect \"{template}\", \"{constraints}\"({})",
+                        arg_strs.join(", ")
+                    );
+                    Ok(("0".into(), NativeTy::Void))
+                }
+            }
             Expr::Method { obj, name, args } => {
                 if let Expr::Ident(m) = &**obj {
                     if m == "gpu" {
@@ -887,9 +1056,37 @@ impl NvptxGen {
             return Ok(("0".into(), NativeTy::Void));
         }
         if let Some(elem_ty) = match name {
+            "dynamic_shared_f32" => Some(NativeTy::F32),
+            "dynamic_shared_i32" => Some(NativeTy::I32),
+            "dynamic_shared_f64" => Some(NativeTy::F64),
+            "dynamic_shared_f16" => Some(NativeTy::F16),
+            "dynamic_shared_bf16" => Some(NativeTy::Bf16),
+            "dynamic_shared_u8" => Some(NativeTy::U8),
+            _ => None,
+        } {
+            if !args.is_empty() {
+                return Err(format!("@gpu: gpu.{name}() expects 0 arguments"));
+            }
+            if !self.has_dyn_shared {
+                self.has_dyn_shared = true;
+                let _ = writeln!(
+                    self.shared_globals,
+                    "@__lumen_dyn_shm = external addrspace(3) global [0 x i8], align 16"
+                );
+            }
+            let r = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {r} = addrspacecast ptr addrspace(3) @__lumen_dyn_shm to ptr"
+            );
+            return Ok((r, NativeTy::Ptr(Some(Box::new(elem_ty)))));
+        }
+        if let Some(elem_ty) = match name {
             "shared_f32" => Some(NativeTy::F32),
             "shared_i32" => Some(NativeTy::I32),
             "shared_f64" => Some(NativeTy::F64),
+            "shared_f16" => Some(NativeTy::F16),
+            "shared_bf16" => Some(NativeTy::Bf16),
             _ => None,
         } {
             if args.len() != 1 {
@@ -989,6 +1186,21 @@ impl NvptxGen {
         Ok((r, NativeTy::I32))
     }
 
+    fn asm_ret_ty(constraints: &str) -> NativeTy {
+        let first = constraints.split(',').next().unwrap_or("").trim();
+        if first.starts_with("=f") {
+            NativeTy::F32
+        } else if first.starts_with("=d") {
+            NativeTy::F64
+        } else if first.starts_with("=h") {
+            NativeTy::U16
+        } else if first.starts_with("=l") {
+            NativeTy::I64
+        } else {
+            NativeTy::I32
+        }
+    }
+
     fn gen_gpu_math(
         &mut self,
         name: &str,
@@ -997,7 +1209,10 @@ impl NvptxGen {
         ctx: &mut GpuCtx,
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
-        let is_f64 = matches!(hint, Some(NativeTy::F64));
+        let arg0_f64 = args
+            .first()
+            .is_some_and(|a| matches!(self.infer_ty(a, ctx), Ok(NativeTy::F64)));
+        let is_f64 = matches!(hint, Some(NativeTy::F64)) || arg0_f64;
         let ty = if is_f64 { NativeTy::F64 } else { NativeTy::F32 };
         let ll = ty.llty();
         let suf = if is_f64 { "f64" } else { "f32" };
@@ -1028,34 +1243,120 @@ impl NvptxGen {
                 let _ = writeln!(out, "  {r} = call{fm} {ll} @{sym}({ll} {ac}, {ll} {bc})");
                 Ok((r, ty))
             }
-            "sqrt" | "abs" | "sin" | "cos" | "exp" | "log" if args.len() == 1 => {
+            "rsqrt" if args.len() == 1 => {
+                let (a, at) = self.gen_expr(&args[0], Some(&ty), ctx, out)?;
+                let ac = self.coerce(&a, &at, &ty, out)?;
+                if !is_f64 {
+                    let r = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {r} = call float asm \"rsqrt.approx.f32 $0, $1;\", \"=f,f\"(float {ac})"
+                    );
+                    Ok((r, NativeTy::F32))
+                } else {
+                    self.need("llvm.sqrt.f64", "double @llvm.sqrt.f64(double)");
+                    let s = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {s} = call{fm} double @llvm.sqrt.f64(double {ac})");
+                    let _ = writeln!(out, "  {r} = fdiv{fm} double 1.0, {s}");
+                    Ok((r, NativeTy::F64))
+                }
+            }
+            "pow" if args.len() == 2 => {
+                let (a, at) = self.gen_expr(&args[0], Some(&NativeTy::F32), ctx, out)?;
+                let (b, bt) = self.gen_expr(&args[1], Some(&NativeTy::F32), ctx, out)?;
+                let ac = self.coerce(&a, &at, &NativeTy::F32, out)?;
+                let bc = self.coerce(&b, &bt, &NativeTy::F32, out)?;
+                let l2 = self.vreg();
+                let prod = self.vreg();
+                let e2 = self.vreg();
+                let _ = writeln!(out, "  {l2} = call float asm \"lg2.approx.f32 $0, $1;\", \"=f,f\"(float {ac})");
+                let _ = writeln!(out, "  {prod} = fmul{fm} float {bc}, {l2}");
+                let _ = writeln!(out, "  {e2} = call float asm \"ex2.approx.f32 $0, $1;\", \"=f,f\"(float {prod})");
+                if is_f64 {
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = fpext float {e2} to double");
+                    Ok((r, NativeTy::F64))
+                } else {
+                    Ok((e2, NativeTy::F32))
+                }
+            }
+            "tanh" if args.len() == 1 => {
+                let (a, at) = self.gen_expr(&args[0], Some(&NativeTy::F32), ctx, out)?;
+                let ac = self.coerce(&a, &at, &NativeTy::F32, out)?;
+                self.need("llvm.fabs.f32", "float @llvm.fabs.f32(float)");
+                let ax = self.vreg();
+                let sc = self.vreg();
+                let ex = self.vreg();
+                let num = self.vreg();
+                let den = self.vreg();
+                let q = self.vreg();
+                let is_neg = self.vreg();
+                let neg_q = self.vreg();
+                let res32 = self.vreg();
+                let _ = writeln!(out, "  {ax} = call{fm} float @llvm.fabs.f32(float {ac})");
+                let _ = writeln!(out, "  {sc} = fmul{fm} float {ax}, 0xC007154760000000");
+                let _ = writeln!(out, "  {ex} = call float asm \"ex2.approx.f32 $0, $1;\", \"=f,f\"(float {sc})");
+                let _ = writeln!(out, "  {num} = fsub{fm} float 1.0, {ex}");
+                let _ = writeln!(out, "  {den} = fadd{fm} float 1.0, {ex}");
+                let _ = writeln!(out, "  {q} = fdiv{fm} float {num}, {den}");
+                let _ = writeln!(out, "  {is_neg} = fcmp olt float {ac}, 0.0");
+                let _ = writeln!(out, "  {neg_q} = fneg{fm} float {q}");
+                let _ = writeln!(out, "  {res32} = select i1 {is_neg}, float {neg_q}, float {q}");
+                if is_f64 {
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = fpext float {res32} to double");
+                    Ok((r, NativeTy::F64))
+                } else {
+                    Ok((res32, NativeTy::F32))
+                }
+            }
+            "sin" | "cos" | "exp" | "log" if args.len() == 1 => {
+                let (a, at) = self.gen_expr(&args[0], Some(&NativeTy::F32), ctx, out)?;
+                let ac = self.coerce(&a, &at, &NativeTy::F32, out)?;
+                let res32 = match name {
+                    "sin" => {
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = call float asm \"sin.approx.f32 $0, $1;\", \"=f,f\"(float {ac})");
+                        r
+                    }
+                    "cos" => {
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = call float asm \"cos.approx.f32 $0, $1;\", \"=f,f\"(float {ac})");
+                        r
+                    }
+                    "exp" => {
+                        let scaled = self.vreg();
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {scaled} = fmul{fm} float {ac}, 0x3FF7154760000000");
+                        let _ = writeln!(out, "  {r} = call float asm \"ex2.approx.f32 $0, $1;\", \"=f,f\"(float {scaled})");
+                        r
+                    }
+                    _ => {
+                        let l2 = self.vreg();
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {l2} = call float asm \"lg2.approx.f32 $0, $1;\", \"=f,f\"(float {ac})");
+                        let _ = writeln!(out, "  {r} = fmul{fm} float {l2}, 0x3FE62E4300000000");
+                        r
+                    }
+                };
+                if is_f64 {
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = fpext float {res32} to double");
+                    Ok((r, NativeTy::F64))
+                } else {
+                    Ok((res32, NativeTy::F32))
+                }
+            }
+            "sqrt" | "abs" | "floor" | "ceil" if args.len() == 1 => {
                 let (a, at) = self.gen_expr(&args[0], Some(&ty), ctx, out)?;
                 let ac = self.coerce(&a, &at, &ty, out)?;
                 let intr = match name {
                     "sqrt" => "sqrt",
                     "abs" => "fabs",
-                    "sin" => "sin",
-                    "cos" => "cos",
-                    "exp" => "exp2",
-                    _ => "log2",
+                    "floor" => "floor",
+                    _ => "ceil",
                 };
-                if matches!(name, "exp" | "log") && !is_f64 {
-                    let sym = format!("llvm.{intr}.f32");
-                    self.need(&sym, &format!("float @{sym}(float)"));
-                    if name == "exp" {
-                        let scaled = self.vreg();
-                        let _ = writeln!(out, "  {scaled} = fmul{fm} float {ac}, 0x3FF7154760000000");
-                        let r = self.vreg();
-                        let _ = writeln!(out, "  {r} = call{fm} float @llvm.exp2.f32(float {scaled})");
-                        return Ok((r, ty));
-                    } else {
-                        let l2 = self.vreg();
-                        let _ = writeln!(out, "  {l2} = call{fm} float @llvm.log2.f32(float {ac})");
-                        let r = self.vreg();
-                        let _ = writeln!(out, "  {r} = fmul{fm} float {l2}, 0x3FE62E4300000000");
-                        return Ok((r, ty));
-                    }
-                }
                 let sym = format!("llvm.{intr}.{suf}");
                 self.need(&sym, &format!("{ll} @{sym}({ll})"));
                 let r = self.vreg();
@@ -1063,6 +1364,44 @@ impl NvptxGen {
                 Ok((r, ty))
             }
             _ => Err(format!("@gpu: unsupported math.{name}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn compiles_wave_f_f16_bf16_asm_dynshm_math_to_ptx() {
+        let src = concat!(
+            "@gpu\n",
+            "fn attn_probe(q: *f16, bf: *bf16, out: *f32, n: i32):\n",
+            "    let sm = gpu.dynamic_shared_f32()\n",
+            "    let sh16 = gpu.shared_f16(16)\n",
+            "    let i = gpu.thread_x()\n",
+            "    if i < n:\n",
+            "        sh16[i] = q[i]\n",
+            "        let bval: f32 = bf[i] as f32\n",
+            "        let qval: f32 = sh16[i] as f32\n",
+            "        let x = math.tanh(qval + bval) + math.floor(1.7) + math.ceil(1.2)\n",
+            "        let y = math.pow(2.0, 3.0) * math.rsqrt(4.0)\n",
+            "        let z: f32 = asm(\"rsqrt.approx.f32 $0, $1;\", \"=f,f\", x + y)\n",
+            "        sm[i] = z\n",
+            "        gpu.sync_threads()\n",
+            "        out[i] = sm[i]\n",
+            "fn main():\n",
+            "    print(0)\n",
+        );
+        let prog = crate::parse_program(src).expect("parse");
+        if crate::llvm::find_clang_for_target("nvptx64").is_some() {
+            let ptx = super::compile_program_to_ptx(&prog, "sm_75")
+                .expect("ptx compile")
+                .expect("ptx string");
+            assert!(ptx.contains("__lumen_dyn_shm"), "{ptx}");
+            assert!(ptx.contains("rsqrt.approx.f32"), "{ptx}");
+        } else {
+            let ir = super::generate_nvptx_ir(&prog).expect("ir");
+            assert!(ir.contains("half") && ir.contains("bfloat"), "{ir}");
+            assert!(ir.contains("@__lumen_dyn_shm"), "{ir}");
         }
     }
 }

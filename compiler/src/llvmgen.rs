@@ -970,6 +970,17 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {v} = load{vol} i64, ptr {a}{align}");
                 Ok(self.box_int(&v, out))
             }
+            CType::F16 | CType::Bf16 => {
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let ht = if matches!(acc.ty, CType::F16) { "half" } else { "bfloat" };
+                let v = self.vreg();
+                let _ = writeln!(out, "  {v} = load{vol} {ht}, ptr {a}{align}");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = fpext {ht} {v} to double");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {d})");
+                Ok(r)
+            }
             CType::F32 => {
                 self.need("lumen_from_double", "i64 @lumen_from_double(double)");
                 let v = self.vreg();
@@ -1018,6 +1029,29 @@ impl LlvmGen {
             format!(", align {}", acc.align.max(1))
         };
         match &acc.ty {
+            CType::F16 => {
+                self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                let f = self.vreg();
+                let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                let h = self.vreg();
+                let _ = writeln!(out, "  {h} = fptrunc float {f} to half");
+                let _ = writeln!(out, "  store{vol} half {h}, ptr {a}{align}");
+            }
+            CType::Bf16 => {
+                self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                let f = self.vreg();
+                let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                let u = self.vreg();
+                let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                let h = self.vreg();
+                let _ = writeln!(out, "  {h} = bitcast i16 {u} to bfloat");
+                let _ = writeln!(out, "  store{vol} bfloat {h}, ptr {a}{align}");
+            }
             CType::F32 => {
                 self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
                 let d = self.vreg();
@@ -2294,6 +2328,29 @@ impl LlvmGen {
                     }
                     let align = nty.align(&self.cabi);
                     match nty {
+                        NativeTy::F16 => {
+                            self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                            let d = self.vreg();
+                            let f = self.vreg();
+                            let h = self.vreg();
+                            let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                            let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                            let _ = writeln!(out, "  {h} = fptrunc float {f} to half");
+                            let _ = writeln!(out, "  store half {h}, ptr @{sym}, align {align}");
+                        }
+                        NativeTy::Bf16 => {
+                            self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
+                            self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                            let d = self.vreg();
+                            let f = self.vreg();
+                            let u = self.vreg();
+                            let h = self.vreg();
+                            let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                            let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                            let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                            let _ = writeln!(out, "  {h} = bitcast i16 {u} to bfloat");
+                            let _ = writeln!(out, "  store bfloat {h}, ptr @{sym}, align {align}");
+                        }
                         NativeTy::F32 => {
                             self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
                             let d = self.vreg();
@@ -2610,6 +2667,14 @@ impl LlvmGen {
                             let _ = writeln!(out, "  {pi} = ptrtoint ptr {pv} to i64");
                             let _ = writeln!(out, "  {b} = call i64 @lumen_from_int(i64 {pi})");
                             Ok(b)
+                        }
+                        NativeTy::F16 | NativeTy::Bf16 => {
+                            let ht = nty.llty();
+                            let hv = self.vreg();
+                            let d = self.vreg();
+                            let _ = writeln!(out, "  {hv} = load {ht}, ptr @{sym}, align {align}");
+                            let _ = writeln!(out, "  {d} = fpext {ht} {hv} to double");
+                            Ok(self.box_float(&d, out))
                         }
                         NativeTy::F32 => {
                             self.need("lumen_from_double", "i64 @lumen_from_double(double)");

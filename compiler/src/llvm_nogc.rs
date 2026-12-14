@@ -22,6 +22,8 @@ pub(crate) enum NativeTy {
     U16,
     U32,
     U64,
+    F16,
+    Bf16,
     F32,
     F64,
     Ptr(Option<Box<NativeTy>>),
@@ -63,6 +65,8 @@ impl NativeTy {
                     "u16" => Ok(NativeTy::U16),
                     "u32" => Ok(NativeTy::U32),
                     "u64" => Ok(NativeTy::U64),
+                    "f16" => Ok(NativeTy::F16),
+                    "bf16" => Ok(NativeTy::Bf16),
                     "f32" => Ok(NativeTy::F32),
                     "f64" | "float" => Ok(NativeTy::F64),
                     "ptr" => Ok(NativeTy::Ptr(None)),
@@ -102,6 +106,8 @@ impl NativeTy {
             CType::U16 => NativeTy::U16,
             CType::U32 => NativeTy::U32,
             CType::U64 => NativeTy::U64,
+            CType::F16 => NativeTy::F16,
+            CType::Bf16 => NativeTy::Bf16,
             CType::F32 => NativeTy::F32,
             CType::F64 => NativeTy::F64,
             CType::Bool => NativeTy::Bool,
@@ -126,6 +132,8 @@ impl NativeTy {
             NativeTy::U16 => Type::Named("u16".into()),
             NativeTy::U32 => Type::Named("u32".into()),
             NativeTy::U64 => Type::Named("u64".into()),
+            NativeTy::F16 => Type::Named("f16".into()),
+            NativeTy::Bf16 => Type::Named("bf16".into()),
             NativeTy::F32 => Type::Named("f32".into()),
             NativeTy::F64 => Type::Named("f64".into()),
             NativeTy::Ptr(None) | NativeTy::FnPtr => Type::Named("ptr".into()),
@@ -156,6 +164,8 @@ impl NativeTy {
             NativeTy::I16 | NativeTy::U16 => "i16",
             NativeTy::I32 | NativeTy::U32 => "i32",
             NativeTy::I64 | NativeTy::U64 => "i64",
+            NativeTy::F16 => "half",
+            NativeTy::Bf16 => "bfloat",
             NativeTy::F32 => "float",
             NativeTy::F64 => "double",
             NativeTy::Ptr(_) | NativeTy::FnPtr => "ptr",
@@ -196,7 +206,7 @@ impl NativeTy {
     pub(crate) fn align(&self, cabi: &CLayout) -> usize {
         match self {
             NativeTy::Bool | NativeTy::I8 | NativeTy::U8 => 1,
-            NativeTy::I16 | NativeTy::U16 => 2,
+            NativeTy::I16 | NativeTy::U16 | NativeTy::F16 | NativeTy::Bf16 => 2,
             NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 4,
             NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Ptr(_) | NativeTy::FnPtr => 8,
             NativeTy::Struct(s) => cabi.get(s).map(|st| st.align.max(1)).unwrap_or(8),
@@ -232,7 +242,10 @@ impl NativeTy {
     }
 
     pub(crate) fn is_float(&self) -> bool {
-        matches!(self, NativeTy::F32 | NativeTy::F64)
+        matches!(
+            self,
+            NativeTy::F16 | NativeTy::Bf16 | NativeTy::F32 | NativeTy::F64
+        )
     }
 
     pub(crate) fn is_ptr(&self) -> bool {
@@ -510,6 +523,8 @@ impl LlvmGen {
         if !terminated {
             match ret_ty {
                 NativeTy::Void => b.push_str("  ret void\n"),
+                NativeTy::F16 => b.push_str("  ret half 0.0\n"),
+                NativeTy::Bf16 => b.push_str("  ret bfloat 0.0\n"),
                 NativeTy::F32 => b.push_str("  ret float 0.0\n"),
                 NativeTy::F64 => b.push_str("  ret double 0.0\n"),
                 NativeTy::Ptr(_) | NativeTy::FnPtr => b.push_str("  ret ptr null\n"),
@@ -569,6 +584,33 @@ impl LlvmGen {
             let nty = NativeTy::from_ast(&effective_ty, &self.cabi)?;
             decl_tys.push(nty.llty().to_string());
             let conv = match &nty {
+                NativeTy::F16 => {
+                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
+                    let r = format!("%u{i}");
+                    let t = format!("%t{i}");
+                    let fv = format!("%f{i}");
+                    let hv = format!("%h{i}");
+                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argf32(i64 %a{i})");
+                    let _ = writeln!(b, "  {t} = trunc i64 {r} to i32");
+                    let _ = writeln!(b, "  {fv} = bitcast i32 {t} to float");
+                    let _ = writeln!(b, "  {hv} = fptrunc float {fv} to half");
+                    hv
+                }
+                NativeTy::Bf16 => {
+                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
+                    self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                    let r = format!("%u{i}");
+                    let t = format!("%t{i}");
+                    let fv = format!("%f{i}");
+                    let bu = format!("%bu{i}");
+                    let hv = format!("%h{i}");
+                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argf32(i64 %a{i})");
+                    let _ = writeln!(b, "  {t} = trunc i64 {r} to i32");
+                    let _ = writeln!(b, "  {fv} = bitcast i32 {t} to float");
+                    let _ = writeln!(b, "  {bu} = call i16 @lumen_raw_f32_to_bf16(float {fv})");
+                    let _ = writeln!(b, "  {hv} = bitcast i16 {bu} to bfloat");
+                    hv
+                }
                 NativeTy::F32 => {
                     self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
                     let r = format!("%u{i}");
@@ -635,6 +677,12 @@ impl LlvmGen {
                 call_args.join(", ")
             );
             match &ret_ty {
+                NativeTy::F16 | NativeTy::Bf16 => {
+                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                    let ht = ret_ty.llty();
+                    let _ = writeln!(b, "  %ext = fpext {ht} %rv to double");
+                    b.push_str("  %out = call i64 @lumen_from_double(double %ext)\n  ret i64 %out\n");
+                }
                 NativeTy::F32 => {
                     self.need("lumen_from_double", "i64 @lumen_from_double(double)");
                     b.push_str("  %ext = fpext float %rv to double\n");
@@ -1362,10 +1410,13 @@ impl LlvmGen {
                     }
                     if m == "gpu" {
                         return Ok(match name.as_str() {
-                            "available" | "init" | "copy_h2d" | "copy_d2h" | "memset"
-                            | "launch" | "sync" => NativeTy::Bool,
-                            "device_count" | "alloc" => NativeTy::I64,
-                            "device_name" => NativeTy::Ptr(None),
+                            "available" | "init" | "copy_h2d" | "copy_d2h" | "copy_h2d_async"
+                            | "copy_d2h_async" | "memset" | "launch" | "sync"
+                            | "stream_sync" => NativeTy::Bool,
+                            "device_count" | "alloc" | "stream_create" | "load_ptx" => {
+                                NativeTy::I64
+                            }
+                            "device_name" | "alloc_pinned" => NativeTy::Ptr(None),
                             _ => NativeTy::Void,
                         });
                     }
@@ -1408,6 +1459,9 @@ impl LlvmGen {
         match (a, b) {
             (NativeTy::F64, _) | (_, NativeTy::F64) => NativeTy::F64,
             (NativeTy::F32, _) | (_, NativeTy::F32) => NativeTy::F32,
+            (NativeTy::F16, NativeTy::Bf16) | (NativeTy::Bf16, NativeTy::F16) => NativeTy::F32,
+            (NativeTy::F16, _) | (_, NativeTy::F16) => NativeTy::F16,
+            (NativeTy::Bf16, _) | (_, NativeTy::Bf16) => NativeTy::Bf16,
             (NativeTy::Ptr(_), _) => a.clone(),
             (_, NativeTy::Ptr(_)) => b.clone(),
             (NativeTy::U64, _) | (_, NativeTy::U64) => NativeTy::U64,
@@ -1423,6 +1477,13 @@ impl LlvmGen {
     fn ng_to_i1(&mut self, v: &str, ty: &NativeTy, out: &mut String) -> Result<String, String> {
         match ty {
             NativeTy::Bool => Ok(v.to_string()),
+            NativeTy::F16 | NativeTy::Bf16 => {
+                let f = self.vreg();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {f} = fpext {} {v} to float", ty.llty());
+                let _ = writeln!(out, "  {r} = fcmp one float {f}, 0.0");
+                Ok(r)
+            }
             NativeTy::F32 | NativeTy::F64 => {
                 let r = self.vreg();
                 let _ = writeln!(out, "  {r} = fcmp one {} {v}, 0.0", ty.llty());
@@ -1491,27 +1552,93 @@ impl LlvmGen {
             return self.ng_to_i1(v, from, out);
         }
         match (from, to) {
-            (NativeTy::F32, NativeTy::F64) => {
+            (NativeTy::F16, NativeTy::F32)
+            | (NativeTy::F16, NativeTy::F64)
+            | (NativeTy::Bf16, NativeTy::F32)
+            | (NativeTy::Bf16, NativeTy::F64)
+            | (NativeTy::F32, NativeTy::F64) => {
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = fpext float {v} to double");
+                let _ = writeln!(out, "  {r} = fpext {} {v} to {}", from.llty(), to.llty());
                 Ok(r)
             }
-            (NativeTy::F64, NativeTy::F32) => {
+            (NativeTy::F64, NativeTy::F32)
+            | (NativeTy::F64, NativeTy::F16)
+            | (NativeTy::F32, NativeTy::F16) => {
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = fptrunc double {v} to float");
+                let _ = writeln!(out, "  {r} = fptrunc {} {v} to {}", from.llty(), to.llty());
+                Ok(r)
+            }
+            (NativeTy::F64, NativeTy::Bf16) => {
+                self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                let f = self.vreg();
+                let u = self.vreg();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {f} = fptrunc double {v} to float");
+                let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                let _ = writeln!(out, "  {r} = bitcast i16 {u} to bfloat");
+                Ok(r)
+            }
+            (NativeTy::F32, NativeTy::Bf16) => {
+                self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                let u = self.vreg();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {v})");
+                let _ = writeln!(out, "  {r} = bitcast i16 {u} to bfloat");
+                Ok(r)
+            }
+            (NativeTy::F16, NativeTy::Bf16) => {
+                self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                let f = self.vreg();
+                let u = self.vreg();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {f} = fpext half {v} to float");
+                let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                let _ = writeln!(out, "  {r} = bitcast i16 {u} to bfloat");
+                Ok(r)
+            }
+            (NativeTy::Bf16, NativeTy::F16) => {
+                let f = self.vreg();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {f} = fpext bfloat {v} to float");
+                let _ = writeln!(out, "  {r} = fptrunc float {f} to half");
                 Ok(r)
             }
             _ if from.is_int() && to.is_float() => {
-                let r = self.vreg();
                 let op = if from.is_unsigned() { "uitofp" } else { "sitofp" };
-                let _ = writeln!(out, "  {r} = {op} {} {v} to {}", from.llty(), to.llty());
-                Ok(r)
+                if matches!(to, NativeTy::F16) {
+                    let f = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {f} = {op} {} {v} to float", from.llty());
+                    let _ = writeln!(out, "  {r} = fptrunc float {f} to half");
+                    Ok(r)
+                } else if matches!(to, NativeTy::Bf16) {
+                    self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                    let f = self.vreg();
+                    let u = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {f} = {op} {} {v} to float", from.llty());
+                    let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                    let _ = writeln!(out, "  {r} = bitcast i16 {u} to bfloat");
+                    Ok(r)
+                } else {
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = {op} {} {v} to {}", from.llty(), to.llty());
+                    Ok(r)
+                }
             }
             _ if from.is_float() && to.is_int() => {
-                let r = self.vreg();
                 let op = if to.is_unsigned() { "fptoui" } else { "fptosi" };
-                let _ = writeln!(out, "  {r} = {op} {} {v} to {}", from.llty(), to.llty());
-                Ok(r)
+                if matches!(from, NativeTy::F16 | NativeTy::Bf16) {
+                    let f = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {f} = fpext {} {v} to float", from.llty());
+                    let _ = writeln!(out, "  {r} = {op} float {f} to {}", to.llty());
+                    Ok(r)
+                } else {
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = {op} {} {v} to {}", from.llty(), to.llty());
+                    Ok(r)
+                }
             }
             _ => Err(format!(
                 "@nogc: cannot convert {:?} to {:?}",
@@ -1652,19 +1779,27 @@ impl LlvmGen {
                 }
                 Ok((n.to_string(), ty))
             }
-            Expr::Float(f) => {
-                let ty = match hint {
-                    Some(NativeTy::F32) => NativeTy::F32,
-                    _ => NativeTy::F64,
-                };
-                if matches!(ty, NativeTy::F32) {
+            Expr::Float(f) => match hint {
+                Some(NativeTy::F32) => {
                     let f32v = *f as f32;
                     let bits = (f32v as f64).to_bits();
                     Ok((format!("0x{bits:016X}"), NativeTy::F32))
-                } else {
-                    Ok((format!("0x{:016X}", f.to_bits()), NativeTy::F64))
                 }
-            }
+                Some(NativeTy::F16) => {
+                    let f32v = *f as f32;
+                    let bits = (f32v as f64).to_bits();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = fptrunc float 0x{bits:016X} to half");
+                    Ok((r, NativeTy::F16))
+                }
+                Some(NativeTy::Bf16) => {
+                    let u = crate::builtins::f32_to_bf16_bits(*f as f32);
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = bitcast i16 {u} to bfloat");
+                    Ok((r, NativeTy::Bf16))
+                }
+                _ => Ok((format!("0x{:016X}", f.to_bits()), NativeTy::F64)),
+            },
             Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.into(), NativeTy::Bool)),
             Expr::Nil => Ok(("null".into(), NativeTy::Ptr(None))),
             Expr::ByteStr(bytes) => {
@@ -2999,6 +3134,15 @@ impl LlvmGen {
                     let b = self.vreg();
                     let _ = writeln!(out, "  {pi} = ptrtoint ptr {v} to i64");
                     let _ = writeln!(out, "  {b} = call i64 @lumen_from_int(i64 {pi})");
+                    b
+                }
+                NativeTy::F16 | NativeTy::Bf16 => {
+                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                    let ht = ty.llty();
+                    let d = self.vreg();
+                    let b = self.vreg();
+                    let _ = writeln!(out, "  {d} = fpext {ht} {v} to double");
+                    let _ = writeln!(out, "  {b} = call i64 @lumen_from_double(double {d})");
                     b
                 }
                 NativeTy::F32 => {

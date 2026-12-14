@@ -6053,12 +6053,17 @@ typedef int (*CuMemcpyH2DFn)(uint64_t, const void *, size_t);
 typedef int (*CuMemcpyD2HFn)(void *, uint64_t, size_t);
 typedef int (*CuMemsetD8Fn)(uint64_t, unsigned char, size_t);
 typedef int (*CuModLoadDataFn)(void **, const void *);
+typedef int (*CuModUnloadFn)(void *);
 typedef int (*CuModGetFuncFn)(void **, void *, const char *);
 typedef int (*CuLaunchKernelFn)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
 typedef int (*CuCtxSyncFn)(void);
 typedef int (*CuStreamCreateFn)(void **, unsigned int);
 typedef int (*CuStreamDestroyFn)(void *);
 typedef int (*CuStreamSyncFn)(void *);
+typedef int (*CuMemAllocHostFn)(void **, size_t);
+typedef int (*CuMemFreeHostFn)(void *);
+typedef int (*CuMemcpyH2DAsyncFn)(uint64_t, const void *, size_t, void *);
+typedef int (*CuMemcpyD2HAsyncFn)(void *, uint64_t, size_t, void *);
 
 static struct {
     int loaded;
@@ -6077,15 +6082,22 @@ static struct {
     CuMemcpyD2HFn cuMemcpyDtoH;
     CuMemsetD8Fn cuMemsetD8;
     CuModLoadDataFn cuModuleLoadData;
+    CuModUnloadFn cuModuleUnload;
     CuModGetFuncFn cuModuleGetFunction;
     CuLaunchKernelFn cuLaunchKernel;
     CuCtxSyncFn cuCtxSynchronize;
     CuStreamCreateFn cuStreamCreate;
     CuStreamDestroyFn cuStreamDestroy;
     CuStreamSyncFn cuStreamSynchronize;
+    CuMemAllocHostFn cuMemAllocHost;
+    CuMemFreeHostFn cuMemFreeHost;
+    CuMemcpyH2DAsyncFn cuMemcpyHtoDAsync;
+    CuMemcpyD2HAsyncFn cuMemcpyDtoHAsync;
 } lumen_cu = {0};
 
 static LUMEN_TLS void *lumen_gpu_cur_stream = NULL;
+static LUMEN_TLS void *lumen_gpu_cur_mod = NULL;
+static LUMEN_TLS unsigned int lumen_gpu_cur_smem = 0;
 
 #define LUMEN_GPU_MAX_BUFS 1024
 static uint64_t lumen_gpu_dptrs[LUMEN_GPU_MAX_BUFS];
@@ -6124,12 +6136,17 @@ static int lumen_gpu_load_driver(void) {
     GPUSYM(cuMemcpyDtoH, "cuMemcpyDtoH_v2", CuMemcpyD2HFn);
     GPUSYM(cuMemsetD8, "cuMemsetD8_v2", CuMemsetD8Fn);
     GPUSYM(cuModuleLoadData, "cuModuleLoadData", CuModLoadDataFn);
+    GPUSYM(cuModuleUnload, "cuModuleUnload", CuModUnloadFn);
     GPUSYM(cuModuleGetFunction, "cuModuleGetFunction", CuModGetFuncFn);
     GPUSYM(cuLaunchKernel, "cuLaunchKernel", CuLaunchKernelFn);
     GPUSYM(cuCtxSynchronize, "cuCtxSynchronize", CuCtxSyncFn);
     GPUSYM(cuStreamCreate, "cuStreamCreate", CuStreamCreateFn);
     GPUSYM(cuStreamDestroy, "cuStreamDestroy_v2", CuStreamDestroyFn);
     GPUSYM(cuStreamSynchronize, "cuStreamSynchronize", CuStreamSyncFn);
+    GPUSYM(cuMemAllocHost, "cuMemAllocHost_v2", CuMemAllocHostFn);
+    GPUSYM(cuMemFreeHost, "cuMemFreeHost", CuMemFreeHostFn);
+    GPUSYM(cuMemcpyHtoDAsync, "cuMemcpyHtoDAsync_v2", CuMemcpyH2DAsyncFn);
+    GPUSYM(cuMemcpyDtoHAsync, "cuMemcpyDtoHAsync_v2", CuMemcpyD2HAsyncFn);
     #undef GPUSYM
     if (!lumen_cu.cuInit || !lumen_cu.cuDeviceGetCount || !lumen_cu.cuCtxCreate ||
         !lumen_cu.cuMemAlloc || !lumen_cu.cuModuleLoadData || !lumen_cu.cuLaunchKernel) {
@@ -6280,9 +6297,10 @@ LumenVal lumen_gpu_launch(
     LumenVal bxv, LumenVal byv, LumenVal bzv
 ) {
     const char *kname = lumen_cstr(namev);
-    if (!lumen_cu.initialized || !lumen_cu.mod) return lumen_bool(0);
+    void *mod = lumen_gpu_cur_mod ? lumen_gpu_cur_mod : lumen_cu.mod;
+    if (!lumen_cu.initialized || !mod) return lumen_bool(0);
     void *fn = NULL;
-    int rc = lumen_cu.cuModuleGetFunction(&fn, lumen_cu.mod, kname);
+    int rc = lumen_cu.cuModuleGetFunction(&fn, mod, kname);
     if (rc != 0 || !fn) {
         fprintf(stderr, "lumen gpu.launch: cuModuleGetFunction('%s') failed (rc=%d)\n", kname, rc);
         lumen_gpu_nargs = 0;
@@ -6303,13 +6321,65 @@ LumenVal lumen_gpu_launch(
     unsigned bx = (unsigned)lumen_require_int(bxv, "gpu.launch: bx");
     unsigned by = (unsigned)lumen_require_int(byv, "gpu.launch: by");
     unsigned bz = (unsigned)lumen_require_int(bzv, "gpu.launch: bz");
-    rc = lumen_cu.cuLaunchKernel(fn, gx, gy, gz, bx, by, bz, 0, lumen_gpu_cur_stream, ptrs, NULL);
+    rc = lumen_cu.cuLaunchKernel(fn, gx, gy, gz, bx, by, bz, lumen_gpu_cur_smem, lumen_gpu_cur_stream, ptrs, NULL);
     lumen_gpu_nargs = 0;
     if (rc != 0) {
         fprintf(stderr, "lumen gpu.launch: cuLaunchKernel('%s') failed (rc=%d)\n", kname, rc);
         return lumen_bool(0);
     }
     return lumen_bool(1);
+}
+LumenVal lumen_gpu_set_shared_mem(LumenVal bv) {
+    int64_t b = lumen_require_int(bv, "gpu.set_shared_mem");
+    lumen_gpu_cur_smem = b > 0 ? (unsigned int)b : 0u;
+    return lumen_nil();
+}
+LumenVal lumen_gpu_load_ptx(LumenVal ptxv) {
+    if (!lumen_cu.initialized || !lumen_cu.cuModuleLoadData) return lumen_from_int(0);
+    const char *ptx = lumen_cstr(ptxv);
+    if (!ptx || !ptx[0]) return lumen_from_int(0);
+    void *mod = NULL;
+    if (lumen_cu.cuModuleLoadData(&mod, ptx) != 0) return lumen_from_int(0);
+    return lumen_from_int((int64_t)(uintptr_t)mod);
+}
+LumenVal lumen_gpu_unload_module(LumenVal mv) {
+    void *m = (void *)(uintptr_t)lumen_require_int(mv, "gpu.unload_module");
+    if (m && lumen_cu.cuModuleUnload) lumen_cu.cuModuleUnload(m);
+    if (m == lumen_gpu_cur_mod) lumen_gpu_cur_mod = NULL;
+    return lumen_nil();
+}
+LumenVal lumen_gpu_set_module(LumenVal mv) {
+    void *m = (void *)(uintptr_t)lumen_require_int(mv, "gpu.set_module");
+    lumen_gpu_cur_mod = m;
+    return lumen_nil();
+}
+LumenVal lumen_gpu_alloc_pinned(LumenVal szv) {
+    int64_t sz = lumen_require_int(szv, "gpu.alloc_pinned");
+    if (!lumen_cu.initialized || !lumen_cu.cuMemAllocHost || sz <= 0) return lumen_from_int(0);
+    void *p = NULL;
+    if (lumen_cu.cuMemAllocHost(&p, (size_t)sz) != 0) return lumen_from_int(0);
+    return lumen_from_int((int64_t)(uintptr_t)p);
+}
+LumenVal lumen_gpu_free_pinned(LumenVal pv) {
+    void *p = (void *)lumen_mem_addr(pv, "gpu.free_pinned");
+    if (p && lumen_cu.cuMemFreeHost) lumen_cu.cuMemFreeHost(p);
+    return lumen_nil();
+}
+LumenVal lumen_gpu_copy_h2d_async(LumenVal hv, LumenVal pv, LumenVal szv) {
+    if (!lumen_cu.initialized || !lumen_cu.cuMemcpyHtoDAsync) return lumen_bool(0);
+    int h = (int)lumen_require_int(hv, "gpu.copy_h2d_async: handle");
+    void *src = (void *)lumen_mem_addr(pv, "gpu.copy_h2d_async");
+    int64_t sz = lumen_require_int(szv, "gpu.copy_h2d_async: size");
+    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h] || !src || sz <= 0) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemcpyHtoDAsync(lumen_gpu_dptrs[h], src, (size_t)sz, lumen_gpu_cur_stream) == 0);
+}
+LumenVal lumen_gpu_copy_d2h_async(LumenVal pv, LumenVal hv, LumenVal szv) {
+    if (!lumen_cu.initialized || !lumen_cu.cuMemcpyDtoHAsync) return lumen_bool(0);
+    void *dst = (void *)lumen_mem_addr(pv, "gpu.copy_d2h_async");
+    int h = (int)lumen_require_int(hv, "gpu.copy_d2h_async: handle");
+    int64_t sz = lumen_require_int(szv, "gpu.copy_d2h_async: size");
+    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h] || !dst || sz <= 0) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemcpyDtoHAsync(dst, lumen_gpu_dptrs[h], (size_t)sz, lumen_gpu_cur_stream) == 0);
 }
 LumenVal lumen_gpu_sync(void) {
     if (!lumen_cu.initialized || !lumen_cu.cuCtxSynchronize) return lumen_bool(0);

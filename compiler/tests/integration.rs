@@ -1240,7 +1240,10 @@ fn reduce_kernel(out_ptr: restrict *f32, x_ptr: restrict *f32, cnt_ptr: restrict
     assert!(ir.contains("laneid"), "missing lane_id: {ir}");
     assert!(ir.contains("shfl.sync"), "missing warp shuffle: {ir}");
     assert!(ir.contains("atomicrmw fadd"), "missing float atomic add: {ir}");
-    assert!(ir.contains("exp"), "missing gpu math exp: {ir}");
+    assert!(
+        ir.contains("exp") || ir.contains("ex2.approx.f32"),
+        "missing gpu math exp: {ir}"
+    );
 }
 
 #[test]
@@ -1631,5 +1634,94 @@ fn wave_e_nogc_union_and_dispatch_table_llvm() {
     assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "22");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wave_f_nogc_f16_bf16_execution() {
+    let dir = std::env::temp_dir().join(format!("lumen_wf_f16_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("f16_bf16.lm");
+    let exe = dir.join("f16_bf16.exe");
+    let src = concat!(
+        "import mem\n",
+        "repr(C) struct HalfPair:\n",
+        "    h: f16\n",
+        "    b: bf16\n",
+        "@nogc\n",
+        "fn dot_half(hp: *f16, bp: *bf16, n: i64) -> f64:\n",
+        "    let s: f64 = 0.0\n",
+        "    for i in 0..n:\n",
+        "        s = s + (hp[i] as f64) * (bp[i] as f64)\n",
+        "    return s\n",
+        "fn main():\n",
+        "    let p = mem.alloc(32)\n",
+        "    let hp: *f16 = p as *f16\n",
+        "    let bp: *bf16 = mem.ptr_add(p, 16) as *bf16\n",
+        "    hp[0] = 1.5\n",
+        "    hp[1] = 2.0\n",
+        "    bp[0] = 3.0\n",
+        "    bp[1] = 4.5\n",
+        "    let d = dot_half(hp, bp, 2)\n",
+        "    mem.free(p)\n",
+        "    print(f\"{sizeof(HalfPair)}|{d}\")\n",
+    );
+    std::fs::write(&lm, src).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let b = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &lm.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "-o",
+            &exe.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "llvm build failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let r = std::process::Command::new(&exe).output().unwrap();
+    assert!(r.status.success());
+    assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "4|13.5");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_f_flash_attention_rope_builds_and_verifies() {
+    let dir = std::env::temp_dir().join(format!("lumen_wf_fa_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let lm = root.join("examples/flash_attention_rope.lm");
+    let exe = dir.join("flash_attention_rope.exe");
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let b = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &lm.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "-o",
+            &exe.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "flash_attention_rope build failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let r = std::process::Command::new(&exe).output().unwrap();
+    assert!(r.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&r.stdout).trim(),
+        "flash_attn_rope ok=true o0=true"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

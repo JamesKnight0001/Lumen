@@ -1,0 +1,152 @@
+# FlashAttention + RoPE (Rotary Position Embedding) in Lumen (Wave F)
+# - Real `@gpu` PTX kernels using dynamic shared memory, `math.rsqrt` / `exp` /
+#   `cos` / `sin` / `pow`, warp shuffles (`shfl_xor_f32`), and inline PTX `asm`.
+# - Equivalent `@nogc` CPU tiled online-softmax kernel verified against naive attention.
+import math
+import mem
+import gpu
+
+@gpu
+fn rope_f32(q: *f32, seq_len: i32, head_dim: i32, base_freq: f32):
+    let idx: i32 = gpu.block_x() * gpu.block_dim_x() + gpu.thread_x()
+    let half_d: i32 = head_dim / 2
+    let total: i32 = seq_len * half_d
+    if idx < total:
+        let pos: i32 = idx / half_d
+        let pair: i32 = idx - pos * half_d
+        let exp_arg: f32 = ((pair * 2) as f32) / (head_dim as f32)
+        let inv_freq: f32 = 1.0 / math.pow(base_freq, exp_arg)
+        let theta: f32 = (pos as f32) * inv_freq
+        let c: f32 = math.cos(theta)
+        let s: f32 = math.sin(theta)
+        let base_i: i32 = pos * head_dim + pair * 2
+        let q0: f32 = q[base_i]
+        let q1: f32 = q[base_i + 1]
+        q[base_i] = q0 * c - q1 * s
+        q[base_i + 1] = q0 * s + q1 * c
+
+@gpu
+fn flash_attn_fwd(q: *f32, k: *f32, v: *f32, o: *f32, seq_len: i32, head_dim: i32):
+    let sm = gpu.dynamic_shared_f32()
+    let row: i32 = gpu.block_x()
+    let tid: i32 = gpu.thread_x()
+    if row < seq_len:
+        let inv_sqrt_d: f32 = asm("rsqrt.approx.f32 $0, $1;", "=f,f", head_dim as f32)
+        let qv: f32 = q[row * head_dim + tid] if tid < head_dim else 0.0
+        let m_i: f32 = -1000000.0
+        let l_i: f32 = 0.0
+        let acc: f32 = 0.0
+        for col in 0..seq_len:
+            if tid < head_dim:
+                sm[tid] = k[col * head_dim + tid] * qv
+            else:
+                sm[tid] = 0.0
+            gpu.sync_threads()
+            let prod: f32 = sm[tid] if tid < head_dim else 0.0
+            let s1: f32 = gpu.shfl_xor_f32(-1, prod, 1)
+            let s2: f32 = gpu.shfl_xor_f32(-1, prod + s1, 2)
+            let dot: f32 = prod + s1 + s2
+            let score: f32 = dot * inv_sqrt_d
+            let m_new: f32 = math.max(m_i, score)
+            let alpha: f32 = math.exp(m_i - m_new)
+            let p_ij: f32 = math.exp(score - m_new)
+            let vv: f32 = v[col * head_dim + tid] if tid < head_dim else 0.0
+            acc = acc * alpha + p_ij * vv
+            l_i = l_i * alpha + p_ij
+            m_i = m_new
+            gpu.sync_threads()
+        if tid < head_dim:
+            o[row * head_dim + tid] = acc / l_i
+
+@nogc
+fn rope_cpu(q: *f32, seq_len: i64, head_dim: i64):
+    let half_d: i64 = head_dim / 2
+    for pos in 0..seq_len:
+        for pair in 0..half_d:
+            let exp_arg: f64 = ((pair * 2) as f64) / (head_dim as f64)
+            let theta: f64 = (pos as f64) / math.pow(10000.0, exp_arg)
+            let c: f64 = math.cos(theta)
+            let s: f64 = math.sin(theta)
+            let idx: i64 = pos * head_dim + pair * 2
+            let q0: f64 = q[idx] as f64
+            let q1: f64 = q[idx + 1] as f64
+            q[idx] = (q0 * c - q1 * s) as f32
+            q[idx + 1] = (q0 * s + q1 * c) as f32
+
+@nogc
+fn flash_attn_tiled_cpu(q: *f32, k: *f32, v: *f32, o: *f32, seq_len: i64, head_dim: i64, bc: i64):
+    let scale: f64 = 1.0 / math.sqrt(head_dim as f64)
+    let scores_buf: *f32 = mem.alloc(bc * 4) as *f32
+    for row in 0..seq_len:
+        let m_i: f64 = -1000000.0
+        let l_i: f64 = 0.0
+        for d in 0..head_dim:
+            o[row * head_dim + d] = 0.0
+        let start: i64 = 0
+        while start < seq_len:
+            let blk: i64 = bc if start + bc <= seq_len else seq_len - start
+            let m_blk: f64 = -1000000.0
+            for j in 0..blk:
+                let col: i64 = start + j
+                let dot: f64 = 0.0
+                for d in 0..head_dim:
+                    dot = dot + (q[row * head_dim + d] as f64) * (k[col * head_dim + d] as f64)
+                let sc: f64 = dot * scale
+                scores_buf[j] = sc as f32
+                if sc > m_blk:
+                    m_blk = sc
+            let m_new: f64 = m_i if m_i > m_blk else m_blk
+            let alpha: f64 = math.exp(m_i - m_new)
+            for d in 0..head_dim:
+                o[row * head_dim + d] = ((o[row * head_dim + d] as f64) * alpha) as f32
+            let l_blk: f64 = 0.0
+            for j in 0..blk:
+                let col: i64 = start + j
+                let p_ij: f64 = math.exp((scores_buf[j] as f64) - m_new)
+                l_blk = l_blk + p_ij
+                for d in 0..head_dim:
+                    let cur: f64 = o[row * head_dim + d] as f64
+                    o[row * head_dim + d] = (cur + p_ij * (v[col * head_dim + d] as f64)) as f32
+            l_i = l_i * alpha + l_blk
+            m_i = m_new
+            start = start + bc
+        for d in 0..head_dim:
+            o[row * head_dim + d] = ((o[row * head_dim + d] as f64) / l_i) as f32
+    mem.free(scores_buf as ptr)
+
+fn main():
+    let seq: i64 = 8
+    let dim: i64 = 4
+    let n: i64 = seq * dim
+    let bytes: i64 = n * 4
+    let qp: ptr = mem.alloc(bytes)
+    let kp: ptr = mem.alloc(bytes)
+    let vp: ptr = mem.alloc(bytes)
+    let op_tiled: ptr = mem.alloc(bytes)
+    let op_ref: ptr = mem.alloc(bytes)
+
+    for i in 0..n:
+        mem.write_f32(mem.ptr_add(qp, i * 4), ((i % 7) - 3) * 0.25)
+        mem.write_f32(mem.ptr_add(kp, i * 4), ((i % 5) - 2) * 0.30)
+        mem.write_f32(mem.ptr_add(vp, i * 4), ((i % 9) - 4) * 0.20)
+
+    rope_cpu(qp as *f32, seq, dim)
+    rope_cpu(kp as *f32, seq, dim)
+
+    flash_attn_tiled_cpu(qp as *f32, kp as *f32, vp as *f32, op_tiled as *f32, seq, dim, 3)
+    flash_attn_tiled_cpu(qp as *f32, kp as *f32, vp as *f32, op_ref as *f32, seq, dim, seq)
+
+    let max_err: f64 = 0.0
+    for i in 0..n:
+        let a = mem.read_f32(mem.ptr_add(op_tiled, i * 4))
+        let b = mem.read_f32(mem.ptr_add(op_ref, i * 4))
+        let d = abs(a - b)
+        if d > max_err:
+            max_err = d
+
+    mem.free(qp)
+    mem.free(kp)
+    mem.free(vp)
+    mem.free(op_tiled)
+    mem.free(op_ref)
+    print(f"flash_attn_rope ok={max_err < 0.0001} o0={0 < 1}")

@@ -913,6 +913,16 @@ impl Codegen {
                     "    mov rax, [rdx]\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
                 );
             }
+            CType::F16 => {
+                out.push_str(
+                    "    movzx ecx, word ptr [rdx]\n    call lumen_raw_f16_to_f32\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                );
+            }
+            CType::Bf16 => {
+                out.push_str(
+                    "    movzx ecx, word ptr [rdx]\n    call lumen_raw_bf16_to_f32\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                );
+            }
             CType::F32 => {
                 out.push_str(
                     "    movss xmm0, dword ptr [rdx]\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
@@ -956,6 +966,22 @@ impl Codegen {
         }
         // Reload rdx after every conversion helper call (rdx is caller-saved).
         match &acc.ty {
+            CType::F16 => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_export_f64\n");
+                out.push_str("    cvtsd2ss xmm0, xmm0\n");
+                out.push_str("    call lumen_raw_f32_to_f16\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                out.push_str("    mov word ptr [rdx], ax\n");
+            }
+            CType::Bf16 => {
+                let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+                out.push_str("    call lumen_export_f64\n");
+                out.push_str("    cvtsd2ss xmm0, xmm0\n");
+                out.push_str("    call lumen_raw_f32_to_bf16\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+                out.push_str("    mov word ptr [rdx], ax\n");
+            }
             CType::F32 => {
                 let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
                 out.push_str("    call lumen_export_f64\n");

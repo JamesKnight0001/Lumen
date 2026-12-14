@@ -3602,6 +3602,14 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "gpu", name: "stream_destroy", arity: 1, symbol: "lumen_gpu_stream_destroy", eval: |_| Ok(Value::Nil) },
     ModuleFn { module: "gpu", name: "stream_sync", arity: 1, symbol: "lumen_gpu_stream_sync", eval: |_| Ok(Value::Bool(false)) },
     ModuleFn { module: "gpu", name: "set_stream", arity: 1, symbol: "lumen_gpu_set_stream", eval: |_| Ok(Value::Nil) },
+    ModuleFn { module: "gpu", name: "set_shared_mem", arity: 1, symbol: "lumen_gpu_set_shared_mem", eval: |_| Ok(Value::Nil) },
+    ModuleFn { module: "gpu", name: "load_ptx", arity: 1, symbol: "lumen_gpu_load_ptx", eval: |_| Ok(Value::Int(0)) },
+    ModuleFn { module: "gpu", name: "unload_module", arity: 1, symbol: "lumen_gpu_unload_module", eval: |_| Ok(Value::Nil) },
+    ModuleFn { module: "gpu", name: "set_module", arity: 1, symbol: "lumen_gpu_set_module", eval: |_| Ok(Value::Nil) },
+    ModuleFn { module: "gpu", name: "alloc_pinned", arity: 1, symbol: "lumen_gpu_alloc_pinned", eval: |_| Ok(Value::Int(0)) },
+    ModuleFn { module: "gpu", name: "free_pinned", arity: 1, symbol: "lumen_gpu_free_pinned", eval: |_| Ok(Value::Nil) },
+    ModuleFn { module: "gpu", name: "copy_h2d_async", arity: 3, symbol: "lumen_gpu_copy_h2d_async", eval: |_| Ok(Value::Bool(false)) },
+    ModuleFn { module: "gpu", name: "copy_d2h_async", arity: 3, symbol: "lumen_gpu_copy_d2h_async", eval: |_| Ok(Value::Bool(false)) },
     // ---- tensor.* -----------------------------------------------------------
     ModuleFn {
         module: "tensor",
@@ -4959,7 +4967,7 @@ fn aligned_allocs() -> &'static std::sync::Mutex<std::collections::HashMap<usize
     MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn f32_to_f16_bits(f: f32) -> u16 {
+pub(crate) fn f32_to_f16_bits(f: f32) -> u16 {
     let x = f.to_bits();
     let sign = ((x >> 16) & 0x8000) as u16;
     let mant = x & 0x007F_FFFF;
@@ -5004,7 +5012,7 @@ fn f32_to_f16_bits(f: f32) -> u16 {
     sign | ((h_exp as u16) << 10) | (half_m as u16)
 }
 
-fn f16_bits_to_f32(h: u16) -> f32 {
+pub(crate) fn f16_bits_to_f32(h: u16) -> f32 {
     let sign = ((h & 0x8000) as u32) << 16;
     let mut exp = ((h >> 10) & 0x1F) as u32;
     let mut mant = (h & 0x03FF) as u32;
@@ -5028,7 +5036,7 @@ fn f16_bits_to_f32(h: u16) -> f32 {
     f32::from_bits(f)
 }
 
-fn f32_to_bf16_bits(f: f32) -> u16 {
+pub(crate) fn f32_to_bf16_bits(f: f32) -> u16 {
     let mut x = f.to_bits();
     if (x & 0x7FFF_FFFF) > 0x7F80_0000 {
         return ((x >> 16) | 0x0040) as u16;
@@ -5038,7 +5046,7 @@ fn f32_to_bf16_bits(f: f32) -> u16 {
     (x >> 16) as u16
 }
 
-fn bf16_bits_to_f32(b: u16) -> f32 {
+pub(crate) fn bf16_bits_to_f32(b: u16) -> f32 {
     f32::from_bits((b as u32) << 16)
 }
 

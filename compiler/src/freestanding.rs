@@ -1113,7 +1113,7 @@ fn gen_caccess_load(
             let _ = writeln!(out, "  {v} = load{vol} ptr, ptr {a}{align}");
             Ok(ptr_to_int(&v, ctx, out))
         }
-        CType::F32 | CType::F64 => {
+        CType::F16 | CType::Bf16 | CType::F32 | CType::F64 => {
             Err("freestanding subset does not support floating-point C fields".into())
         }
         CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
@@ -1166,7 +1166,7 @@ fn gen_caccess_store(
             let pv = int_to_ptr(v, ctx, out);
             let _ = writeln!(out, "  store{vol} ptr {pv}, ptr {a}{align}");
         }
-        CType::F32 | CType::F64 => {
+        CType::F16 | CType::Bf16 | CType::F32 | CType::F64 => {
             return Err("freestanding subset does not support floating-point C fields".into());
         }
         CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
