@@ -1,0 +1,271 @@
+# HuggingFace-style Transformer Layer in Lumen (Wave G Showcase)
+# Combines:
+#   - Infix `@` matrix multiplication & full operator overloading on `Matrix`
+#   - Tagged `enum Activation` with payloads, destructuring `match`, guards & exhaustiveness
+#   - `trait Module` with required & default methods + `impl Module for Linear`
+#   - Callable layers (`proj(x)` via `__call__`)
+#   - Monomorphized generic `struct Residual[M: Module]` & `fn run_block[M: Module]`
+
+import math
+
+enum Activation:
+    Relu
+    Gelu
+    Scale(alpha: f64)
+
+trait Module:
+    fn forward(self, x: Matrix) -> Matrix
+    fn describe(self) -> str:
+        return "Module(unnamed)"
+
+struct Matrix:
+    rows: i64
+    cols: i64
+    data: []f64
+
+fn mat_zeros(r: i64, c: i64) -> Matrix:
+    let buf = []
+    for _ in 0..(r * c):
+        buf.push(0.0)
+    return Matrix(rows: r, cols: c, data: buf)
+
+fn mat_from(r: i64, c: i64, vals: []f64) -> Matrix:
+    let buf = []
+    for v in vals:
+        buf.push(v)
+    return Matrix(rows: r, cols: c, data: buf)
+
+impl Matrix:
+    fn __getitem__(self, idx: i64) -> f64:
+        return self.data[idx]
+
+    fn __setitem__(self, idx: i64, val: f64):
+        self.data[idx] = val
+
+    fn __len__(self) -> i64:
+        return self.rows * self.cols
+
+    fn __str__(self) -> str:
+        return f"Matrix({self.rows}x{self.cols})"
+
+    fn __eq__(self, other: Matrix) -> bool:
+        if self.rows != other.rows or self.cols != other.cols:
+            return false
+        for i in 0..len(self.data):
+            if math.abs(self.data[i] - other.data[i]) > 1e-9:
+                return false
+        return true
+
+    fn __neg__(self) -> Matrix:
+        let out = mat_zeros(self.rows, self.cols)
+        for i in 0..len(self.data):
+            out[i] = -self.data[i]
+        return out
+
+    fn __add__(self, other: Matrix) -> Matrix:
+        assert(self.rows == other.rows and self.cols == other.cols)
+        let out = mat_zeros(self.rows, self.cols)
+        for i in 0..len(self.data):
+            out[i] = self.data[i] + other.data[i]
+        return out
+
+    fn __mul__(self, other: Matrix) -> Matrix:
+        assert(self.rows == other.rows and self.cols == other.cols)
+        let out = mat_zeros(self.rows, self.cols)
+        for i in 0..len(self.data):
+            out[i] = self.data[i] * other.data[i]
+        return out
+
+    fn __matmul__(self, other: Matrix) -> Matrix:
+        assert(self.cols == other.rows)
+        let out = mat_zeros(self.rows, other.cols)
+        for i in 0..self.rows:
+            for k in 0..self.cols:
+                let aik = self.data[i * self.cols + k]
+                for j in 0..other.cols:
+                    let idx = i * other.cols + j
+                    out[idx] = out[idx] + aik * other.data[k * other.cols + j]
+        return out
+
+    fn transpose(self) -> Matrix:
+        let out = mat_zeros(self.cols, self.rows)
+        for i in 0..self.rows:
+            for j in 0..self.cols:
+                out[j * self.rows + i] = self.data[i * self.cols + j]
+        return out
+
+    fn scaled(self, s: f64) -> Matrix:
+        let out = mat_zeros(self.rows, self.cols)
+        for i in 0..len(self.data):
+            out[i] = self.data[i] * s
+        return out
+
+    fn softmax_rows(self) -> Matrix:
+        let out = mat_zeros(self.rows, self.cols)
+        for r in 0..self.rows:
+            let base = r * self.cols
+            let mx = self.data[base]
+            for c in 1..self.cols:
+                if self.data[base + c] > mx:
+                    mx = self.data[base + c]
+            let s = 0.0
+            for c in 0..self.cols:
+                let e = math.exp(self.data[base + c] - mx)
+                out[base + c] = e
+                s = s + e
+            for c in 0..self.cols:
+                out[base + c] = out[base + c] / s
+        return out
+
+    fn slice_cols(self, col0: i64, ncols: i64) -> Matrix:
+        let out = mat_zeros(self.rows, ncols)
+        for r in 0..self.rows:
+            for c in 0..ncols:
+                out[r * ncols + c] = self.data[r * self.cols + col0 + c]
+        return out
+
+    fn activate(self, act: Activation) -> Matrix:
+        let out = mat_zeros(self.rows, self.cols)
+        for i in 0..len(self.data):
+            let v = self.data[i]
+            match act:
+                case Activation.Relu:
+                    out[i] = v if v > 0.0 else 0.0
+                case Activation.Gelu:
+                    let k = 0.7978845608028654 * (v + 0.044715 * v * v * v)
+                    out[i] = 0.5 * v * (1.0 + math.tanh(k))
+                case Activation.Scale(a) if a > 0.0:
+                    out[i] = v * a
+                case Activation.Scale(_):
+                    out[i] = 0.0
+        return out
+
+fn concat_cols(a: Matrix, b: Matrix) -> Matrix:
+    assert(a.rows == b.rows)
+    let out = mat_zeros(a.rows, a.cols + b.cols)
+    for r in 0..a.rows:
+        for c in 0..a.cols:
+            out[r * out.cols + c] = a[r * a.cols + c]
+        for c in 0..b.cols:
+            out[r * out.cols + a.cols + c] = b[r * b.cols + c]
+    return out
+
+fn layernorm_rows(x: Matrix) -> Matrix:
+    let out = mat_zeros(x.rows, x.cols)
+    let inv_c = 1.0 / (x.cols as f64)
+    for r in 0..x.rows:
+        let base = r * x.cols
+        let mean = 0.0
+        for c in 0..x.cols:
+            mean = mean + x[base + c]
+        mean = mean * inv_c
+        let var = 0.0
+        for c in 0..x.cols:
+            let d = x[base + c] - mean
+            var = var + d * d
+        var = var * inv_c
+        let inv_std = 1.0 / math.sqrt(var + 1e-5)
+        for c in 0..x.cols:
+            out[base + c] = (x[base + c] - mean) * inv_std
+    return out
+
+struct Linear:
+    weight: Matrix
+    bias: Matrix
+    act: Activation
+
+impl Linear:
+    fn __call__(self, x: Matrix) -> Matrix:
+        return self.forward(x)
+
+impl Module for Linear:
+    fn forward(self, x: Matrix) -> Matrix:
+        let y = x @ self.weight
+        for r in 0..y.rows:
+            for c in 0..y.cols:
+                y[r * y.cols + c] = y[r * y.cols + c] + self.bias[c]
+        return y.activate(self.act)
+
+    fn describe(self) -> str:
+        return f"Linear({self.weight.rows}->{self.weight.cols})"
+
+struct MultiHeadAttention:
+    wq: Linear
+    wk: Linear
+    wv: Linear
+    wo: Linear
+    n_heads: i64
+
+impl Module for MultiHeadAttention:
+    fn forward(self, x: Matrix) -> Matrix:
+        let q = (self.wq)(x)
+        let k = (self.wk)(x)
+        let v = (self.wv)(x)
+        let hd = q.cols / self.n_heads
+        let scale = 1.0 / math.sqrt(hd as f64)
+
+        let h0_q = q.slice_cols(0, hd)
+        let h0_k = k.slice_cols(0, hd)
+        let h0_v = v.slice_cols(0, hd)
+        let attn0 = ((h0_q @ h0_k.transpose()).scaled(scale)).softmax_rows() @ h0_v
+
+        let h1_q = q.slice_cols(hd, hd)
+        let h1_k = k.slice_cols(hd, hd)
+        let h1_v = v.slice_cols(hd, hd)
+        let attn1 = ((h1_q @ h1_k.transpose()).scaled(scale)).softmax_rows() @ h1_v
+
+        return (self.wo)(concat_cols(attn0, attn1))
+
+struct Residual[M: Module]:
+    sublayer: M
+
+impl[M: Module] Module for Residual[M]:
+    fn forward(self, x: Matrix) -> Matrix:
+        return layernorm_rows(x + self.sublayer.forward(x))
+
+fn run_block[M: Module](layer: M, x: Matrix) -> Matrix:
+    return layer.forward(x)
+
+fn make_linear(in_f: i64, out_f: i64, act: Activation, seed: f64) -> Linear:
+    let w = mat_zeros(in_f, out_f)
+    for i in 0..(in_f * out_f):
+        w[i] = math.sin(seed + (i as f64) * 0.37) * 0.4
+    let b = mat_zeros(1, out_f)
+    for i in 0..out_f:
+        b[i] = 0.05 * ((i + 1) as f64)
+    return Linear(weight: w, bias: b, act: act)
+
+fn main():
+    let x = mat_from(4, 4, [
+        0.5, -0.2, 0.8, 0.1,
+        -0.3, 0.7, 0.2, -0.5,
+        0.9, 0.1, -0.6, 0.4,
+        0.2, -0.8, 0.3, 0.6,
+    ])
+    let mha = MultiHeadAttention(
+        wq: make_linear(4, 4, Activation.Scale(1.0), 1.0),
+        wk: make_linear(4, 4, Activation.Scale(1.0), 2.0),
+        wv: make_linear(4, 4, Activation.Scale(1.0), 3.0),
+        wo: make_linear(4, 4, Activation.Scale(1.0), 4.0),
+        n_heads: 2,
+    )
+    let ff = make_linear(4, 4, Activation.Gelu, 5.0)
+    let blk1 = Residual[MultiHeadAttention](sublayer: mha)
+    let blk2 = Residual[Linear](sublayer: ff)
+
+    let h = run_block(blk1, x)
+    let y = run_block[Residual[Linear]](blk2, h)
+
+    let checksum = 0.0
+    for i in 0..len(y):
+        checksum = checksum + y[i] * ((i + 1) as f64)
+    let id_mat = mat_from(4, 4, [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ])
+    assert((y @ id_mat) == y)
+    assert(Activation.Scale(2.5) == Activation.Scale(2.5))
+    assert(Activation.Relu != Activation.Gelu)
+    print(f"{y} {mha.describe()} {ff.describe()} len={len(y)} ck={round(checksum * 10000.0)}")

@@ -258,6 +258,9 @@ impl Codegen {
                         .entry(s.name.clone())
                         .or_insert_with(|| StructDef {
                             name: s.name.clone(),
+                            type_params: Vec::new(),
+                            trait_name: None,
+                            target_type_args: Vec::new(),
                             fields: Vec::new(),
                             methods: Vec::new(),
                             is_pub: s.is_pub,
@@ -293,6 +296,7 @@ impl Codegen {
         }
         let entry_fn = FnDef {
             name: "__lumen_entry__".to_string(),
+            type_params: Vec::new(),
             params: Vec::new(),
             ret: Type::Unknown,
             body: entry_body,
@@ -369,6 +373,43 @@ impl Codegen {
             out.push('\n');
         }
 
+        // Register struct dunder operator methods for runtime dispatch.
+        let mut op_regs: Vec<(String, String, i32, usize)> = Vec::new();
+        for ((sname, mname), f) in &methods {
+            if let Some((op_id, expected_arity)) = crate::ast::dunder_op_id(mname) {
+                if let Some(exp) = expected_arity {
+                    if f.params.len() != exp {
+                        return Err(format!(
+                            "{sname}.{mname} expects {exp} parameter(s) (including self), got {}",
+                            f.params.len()
+                        ));
+                    }
+                } else if f.params.is_empty() {
+                    return Err(format!("{sname}.{mname} expects at least `self` parameter"));
+                }
+                op_regs.push((
+                    sname.clone(),
+                    Self::methodsym(sname, mname),
+                    op_id,
+                    f.params.len(),
+                ));
+            }
+        }
+        op_regs.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        let has_op_regs = !op_regs.is_empty();
+        if has_op_regs {
+            out.push_str("lumen_register_all_ops:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n");
+            for (sname, msym, op_id, arity) in &op_regs {
+                let lbl = self.add_string(sname);
+                let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
+                let _ = writeln!(out, "    mov edx, {op_id}");
+                let _ = writeln!(out, "    lea r8, [rip + {msym}]");
+                let _ = writeln!(out, "    mov r9d, {arity}");
+                out.push_str("    call lumen_register_op\n");
+            }
+            out.push_str("    add rsp, 32\n    pop rbp\n    ret\n\n");
+        }
+
         if let Some(plan) = exports {
             for f in &plan.fns {
                 out.push_str(&self.gen_export_wrapper(f)?);
@@ -382,6 +423,9 @@ impl Codegen {
             // Hand the GC the base of the native stack (rbp here) so its conservative
             // scan knows where to start walking for live, possibly-pointer words.
             out.push_str("    mov rcx, rbp\n    call lumen_gc_init\n");
+            if has_op_regs {
+                out.push_str("    call lumen_register_all_ops\n");
+            }
             out.push_str("    call lumen_user_main\n    xor eax, eax\n");
             out.push_str("    add rsp, 32\n    pop rbp\n    ret\n\n");
         }
@@ -546,6 +590,7 @@ impl Codegen {
 
             Expr::Lambda { body, .. } => body.iter().any(|s| Self::used_stmt(name, s)),
             Expr::Closure { captures, .. } => captures.iter().any(|c| Self::used_expr(name, c)),
+            Expr::TypeApp { callee, .. } => Self::used_expr(name, callee),
         }
     }
 
@@ -1098,6 +1143,13 @@ impl Codegen {
         out.push_str("    mov rcx, rbp\n    call lumen_dll_begin\n    test eax, eax\n");
         let ready = format!(".Lexp_{}_ready", f.name);
         let _ = writeln!(out, "    je {ready}");
+        if self
+            .methods
+            .keys()
+            .any(|(_, mname)| crate::ast::dunder_op_id(mname).is_some())
+        {
+            out.push_str("    call lumen_register_all_ops\n");
+        }
         out.push_str("    call lumen_library_init\n");
         let _ = writeln!(out, "{ready}:");
 
@@ -2535,6 +2587,9 @@ impl Codegen {
             Expr::Method { obj, name, args } => self.gen_method(obj, name, args, ctx, out)?,
             Expr::Call { callee, args } => self.gen_call(callee, args, ctx, out)?,
             Expr::NamedCall { callee, args } => self.gen_ncall(callee, args, ctx, out)?,
+            Expr::TypeApp { .. } => {
+                return Err("internal: unmonomorphized type application reached codegen".into())
+            }
         }
         Ok(())
     }
@@ -3456,6 +3511,7 @@ impl Codegen {
             BinOp::Add => "lumen_add",
             BinOp::Sub => "lumen_sub",
             BinOp::Mul => "lumen_mul",
+            BinOp::MatMul => "lumen_matmul",
             BinOp::Pow => "lumen_pow",
             BinOp::Div => "lumen_div",
             BinOp::Mod => "lumen_mod",

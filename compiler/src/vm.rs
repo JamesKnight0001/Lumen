@@ -1263,6 +1263,7 @@ impl<'a> FnCompiler<'a> {
             | Expr::Zeroed
             | Expr::Utf16Str(_)
             | Expr::InlineAsm { .. }
+            | Expr::TypeApp { .. }
             | Expr::Lambda { .. } => unreachable!(),
         }
     }
@@ -1293,6 +1294,9 @@ fn is_builtin_fn_name(name: &str) -> bool {
             | "is_space"
             | "input"
             | "abs"
+            | "round"
+            | "sum"
+            | "drop"
             | "likely"
             | "unlikely"
             | "min"
@@ -1336,6 +1340,9 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                     struct_ids.insert(s.name.clone(), sid);
                     struct_list.push(StructDef {
                         name: s.name.clone(),
+                        type_params: Vec::new(),
+                        trait_name: None,
+                        target_type_args: Vec::new(),
                         fields: Vec::new(),
                         methods: Vec::new(),
                         is_pub: s.is_pub,
@@ -1354,7 +1361,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                     method_defs.push(((s.name.clone(), m.name.clone()), Rc::new(m.clone())));
                 }
             }
-            Item::Import(_) | Item::Const { .. } | Item::Static { .. } => {}
+            Item::Import(_) | Item::Const { .. } | Item::Static { .. } | Item::Trait(_) => {}
             Item::Stmt(s) => top_stmts.push(s.clone()),
             Item::ExternBlock(_) => unreachable!(),
         }
@@ -1647,17 +1654,25 @@ impl Vm {
                     self.globals[g] = Some(regs[*src as usize].clone());
                     Ok(None)
                 }
-                Op::Neg { dst, src } => match &regs[*src as usize] {
-                    Value::Int(n) => {
-                        regs[*dst as usize] = Value::Int(wrap48(n.wrapping_neg()));
+                Op::Neg { dst, src } => {
+                    let v = regs[*src as usize].clone();
+                    if let Some(res) = self.try_dunder(v.clone(), "__neg__", Vec::new()) {
+                        regs[*dst as usize] = res?;
                         Ok(None)
+                    } else {
+                        match &v {
+                            Value::Int(n) => {
+                                regs[*dst as usize] = Value::Int(wrap48(n.wrapping_neg()));
+                                Ok(None)
+                            }
+                            Value::Float(x) => {
+                                regs[*dst as usize] = Value::Float(-*x);
+                                Ok(None)
+                            }
+                            _ => Err("bad operand to unary operator".into()),
+                        }
                     }
-                    Value::Float(x) => {
-                        regs[*dst as usize] = Value::Float(-*x);
-                        Ok(None)
-                    }
-                    _ => Err("bad operand to unary operator".into()),
-                },
+                }
                 Op::Not { dst, src } => match &regs[*src as usize] {
                     Value::Bool(b) => {
                         regs[*dst as usize] = Value::Bool(!*b);
@@ -1743,12 +1758,19 @@ impl Vm {
                         regs[*dst as usize] = v;
                         Ok(None)
                     } else {
-                        match self.helper_interp.binop(*op, lv.clone(), rv.clone()) {
-                            Ok(v) => {
-                                regs[*dst as usize] = v;
-                                Ok(None)
+                        let lv = lv.clone();
+                        let rv = rv.clone();
+                        if let Some(res) = self.try_binary_dunder(*op, &lv, &rv) {
+                            regs[*dst as usize] = res?;
+                            Ok(None)
+                        } else {
+                            match self.helper_interp.binop(*op, lv, rv) {
+                                Ok(v) => {
+                                    regs[*dst as usize] = v;
+                                    Ok(None)
+                                }
+                                Err(e) => Err(e),
                             }
-                            Err(e) => Err(e),
                         }
                     }
                 }
@@ -1924,7 +1946,8 @@ impl Vm {
                         match p {
                             FPartCompiled::Lit(s) => out.push_str(s),
                             FPartCompiled::Reg(r) => {
-                                out.push_str(&format!("{}", regs[*r as usize]))
+                                let v = regs[*r as usize].clone();
+                                out.push_str(&self.format_val(&v, true, 0)?);
                             }
                         }
                     }
@@ -1932,21 +1955,34 @@ impl Vm {
                     Ok(None)
                 }
                 Op::GetIndex { dst, obj, idx } => {
-                    match Interp::vm_index(regs[*obj as usize].clone(), regs[*idx as usize].clone())
-                    {
-                        Ok(v) => {
-                            regs[*dst as usize] = v;
-                            Ok(None)
+                    let o = regs[*obj as usize].clone();
+                    let i = regs[*idx as usize].clone();
+                    if let Some(res) = self.try_dunder(o.clone(), "__getitem__", vec![i.clone()]) {
+                        regs[*dst as usize] = res?;
+                        Ok(None)
+                    } else {
+                        match Interp::vm_index(o, i) {
+                            Ok(v) => {
+                                regs[*dst as usize] = v;
+                                Ok(None)
+                            }
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
                     }
                 }
-                Op::SetIndex { obj, idx, val } => Interp::vm_set_index(
-                    regs[*obj as usize].clone(),
-                    regs[*idx as usize].clone(),
-                    regs[*val as usize].clone(),
-                )
-                .map(|_| None),
+                Op::SetIndex { obj, idx, val } => {
+                    let o = regs[*obj as usize].clone();
+                    let i = regs[*idx as usize].clone();
+                    let v = regs[*val as usize].clone();
+                    if let Some(res) =
+                        self.try_dunder(o.clone(), "__setitem__", vec![i.clone(), v.clone()])
+                    {
+                        res?;
+                        Ok(None)
+                    } else {
+                        Interp::vm_set_index(o, i, v).map(|_| None)
+                    }
+                }
                 Op::Slice { dst, obj, lo, hi } => {
                     let lv = lo.map(|r| regs[r as usize].clone());
                     let hv = hi.map(|r| regs[r as usize].clone());
@@ -2040,7 +2076,13 @@ impl Vm {
                     let cv = regs[*callee as usize].clone();
                     let res = match cv {
                         Value::Func(def, cap) => self.call_func_value(&def, &cap, args),
-                        other => Err(format!("cannot call value: {}", other)),
+                        other => {
+                            if let Some(res) = self.try_dunder(other.clone(), "__call__", args) {
+                                res
+                            } else {
+                                Err(format!("cannot call value: {}", other))
+                            }
+                        }
                     };
                     match res {
                         Ok(v) => {
@@ -2056,17 +2098,47 @@ impl Vm {
                     arg_start,
                     argc,
                 } => {
-                    let bname = &self.prog.names[*name as usize];
+                    let bname = self.prog.names[*name as usize].clone();
                     let s = *arg_start as usize;
                     let n = *argc as usize;
-                    let args = &regs[s..s + n];
-                    match Interp::vm_builtin(bname, args) {
-                        Ok(Some(v)) => {
-                            regs[*dst as usize] = v;
-                            Ok(None)
+                    let args = regs[s..s + n].to_vec();
+                    if bname == "print" {
+                        let mut parts = Vec::with_capacity(args.len());
+                        for v in &args {
+                            parts.push(self.format_val(v, true, 0)?);
                         }
-                        Ok(None) => Err(format!("{}(): invalid arguments", bname)),
-                        Err(e) => Err(e),
+                        println!("{}", parts.join(" "));
+                        regs[*dst as usize] = Value::Nil;
+                        Ok(None)
+                    } else if bname == "str" {
+                        let v = args.first().cloned().unwrap_or(Value::Nil);
+                        let s = self.format_val(&v, true, 0)?;
+                        regs[*dst as usize] = Value::Str(Rc::new(s));
+                        Ok(None)
+                    } else if bname == "len"
+                        && matches!(args.first(), Some(Value::Struct { .. }))
+                    {
+                        let recv = args[0].clone();
+                        if let Some(res) = self.try_dunder(recv, "__len__", Vec::new()) {
+                            match res? {
+                                Value::Int(lv) => {
+                                    regs[*dst as usize] = Value::Int(lv);
+                                    Ok(None)
+                                }
+                                _ => Err("__len__ must return int".into()),
+                            }
+                        } else {
+                            Err("len(): invalid arguments".into())
+                        }
+                    } else {
+                        match Interp::vm_builtin(&bname, &args) {
+                            Ok(Some(v)) => {
+                                regs[*dst as usize] = v;
+                                Ok(None)
+                            }
+                            Ok(None) => Err(format!("{}(): invalid arguments", bname)),
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 Op::CallNamedStruct {
@@ -2285,6 +2357,111 @@ impl Vm {
             ));
         }
         (spec.eval)(&args)
+    }
+
+    fn try_dunder(
+        &mut self,
+        recv: Value,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Option<Result<Value, String>> {
+        let sname = match &recv {
+            Value::Struct { name, .. } => name.clone(),
+            _ => return None,
+        };
+        let fid = *self.prog.methods.get(&(sname, method.to_string()))?;
+        let mut full_args = Vec::with_capacity(1 + args.len());
+        full_args.push(recv);
+        full_args.extend(args);
+        Some(self.call_fn_id(fid as usize, full_args))
+    }
+
+    fn try_binary_dunder(
+        &mut self,
+        op: BinOp,
+        l: &Value,
+        r: &Value,
+    ) -> Option<Result<Value, String>> {
+        match op {
+            BinOp::Add => self.try_dunder(l.clone(), "__add__", vec![r.clone()]),
+            BinOp::Sub => self.try_dunder(l.clone(), "__sub__", vec![r.clone()]),
+            BinOp::Mul => self.try_dunder(l.clone(), "__mul__", vec![r.clone()]),
+            BinOp::Div => self.try_dunder(l.clone(), "__div__", vec![r.clone()]),
+            BinOp::Mod => self.try_dunder(l.clone(), "__mod__", vec![r.clone()]),
+            BinOp::MatMul => self.try_dunder(l.clone(), "__matmul__", vec![r.clone()]),
+            BinOp::Eq => self
+                .try_dunder(l.clone(), "__eq__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(res?.truthy()?))),
+            BinOp::Ne => self
+                .try_dunder(l.clone(), "__eq__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            BinOp::Lt => self
+                .try_dunder(l.clone(), "__lt__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(res?.truthy()?))),
+            BinOp::Gt => self
+                .try_dunder(r.clone(), "__lt__", vec![l.clone()])
+                .map(|res| Ok(Value::Bool(res?.truthy()?))),
+            BinOp::Le => self
+                .try_dunder(r.clone(), "__lt__", vec![l.clone()])
+                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            BinOp::Ge => self
+                .try_dunder(l.clone(), "__lt__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            _ => None,
+        }
+    }
+
+    fn format_val(&mut self, v: &Value, top: bool, depth: u32) -> Result<String, String> {
+        if depth >= Value::REPR_DEPTH_LIMIT {
+            return Ok("...".to_string());
+        }
+        match v {
+            Value::Str(s) => {
+                if top {
+                    Ok(s.as_ref().clone())
+                } else {
+                    Ok(format!("\"{}\"", s))
+                }
+            }
+            Value::List(items) => {
+                let snap = items.borrow().clone();
+                let mut parts = Vec::with_capacity(snap.len());
+                for item in &snap {
+                    parts.push(self.format_val(item, false, depth + 1)?);
+                }
+                Ok(format!("[{}]", parts.join(", ")))
+            }
+            Value::Map(entries) => {
+                let snap: Vec<(Value, Value)> = entries
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let mut parts = Vec::with_capacity(snap.len());
+                for (k, val) in &snap {
+                    let ks = self.format_val(k, false, depth + 1)?;
+                    let vs = self.format_val(val, false, depth + 1)?;
+                    parts.push(format!("{ks}: {vs}"));
+                }
+                Ok(format!("{{{}}}", parts.join(", ")))
+            }
+            Value::Struct { name, fields } => {
+                if let Some(res) = self.try_dunder(v.clone(), "__str__", Vec::new()) {
+                    return match res? {
+                        Value::Str(s) => Ok(s.as_ref().clone()),
+                        _ => Err("__str__ must return str".into()),
+                    };
+                }
+                let snap = fields.borrow().clone();
+                let mut parts = Vec::with_capacity(snap.len());
+                for (k, val) in &snap {
+                    let vs = self.format_val(val, false, depth + 1)?;
+                    parts.push(format!("{k}: {vs}"));
+                }
+                Ok(format!("{name}({})", parts.join(", ")))
+            }
+            other => Ok(format!("{}", other)),
+        }
     }
 
     fn dispatch_receiver_method(

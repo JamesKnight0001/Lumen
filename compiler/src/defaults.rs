@@ -51,6 +51,7 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
             Item::Const { .. }
             | Item::Static { .. }
             | Item::ExternBlock(_)
+            | Item::Trait(_)
             | Item::Import(_) => {}
         }
     }

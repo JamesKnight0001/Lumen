@@ -87,3 +87,63 @@ fn main():
 The parser checks variant names in the file that declares the enum and
 represents each as a qualified string, such as `"Color.Blue"`. Writing
 `Color.Pink` in that file gives a compile error.
+
+### Tagged enums with payloads
+
+Variants can carry tuple-style payload fields (`Variant(a, b)` or `Variant(a: T)`).
+`match` destructures payloads cleanly, supports guards after bindings, and verifies
+at compile time that enum matches without `case _:` cover every variant:
+
+```lumen
+enum Activation:
+    Relu
+    Scale(alpha: f64)
+
+fn apply(act: Activation, x: f64) -> f64:
+    match act:
+        case Activation.Relu:
+            return x if x > 0.0 else 0.0
+        case Activation.Scale(a) if a > 0.0:
+            return x * a
+        case Activation.Scale(_):
+            return 0.0
+```
+
+## Operator overloading
+
+Structs can customize arithmetic, `@` (`__matmul__`), indexing, calls, length,
+formatting, and ordering by defining dunder methods inside `impl Type:`:
+
+- Binary arithmetic & matmul: `__add__`, `__sub__`, `__mul__`, `__div__`, `__mod__`, `__matmul__`
+- Unary & conversions: `__neg__`, `__len__`, `__str__`
+- Comparisons: `__eq__` (used by `==` and `!=`), `__lt__` (used by `<`, `<=`, `>`, `>=`)
+- Indexing & invocation: `__getitem__`, `__setitem__`, `__call__`
+
+## Traits and monomorphized generics
+
+Define shared interfaces (with required stubs and optional default methods) via
+`trait Name:`, implement them with `impl Name for Type:`, and parameterize structs,
+`impl` blocks, and functions with `[T]` or bounded `[T: Trait]`:
+
+```lumen
+trait Module:
+    fn forward(self, x: i64) -> i64
+    fn tag(self) -> str = "Module"
+
+struct Scale:
+    k: i64
+
+impl Module for Scale:
+    fn forward(self, x: i64) -> i64:
+        return x * self.k
+
+struct Pair[A, B]:
+    first: A
+    second: B
+
+fn run_layer[M: Module](layer: M, x: i64) -> i64:
+    return layer.forward(x)
+```
+
+Generic functions and structs monomorphize at compile time across all hosted
+and `@nogc` targets with zero runtime boxing or virtual-table overhead.

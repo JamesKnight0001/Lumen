@@ -32,6 +32,7 @@ pub mod llvm_nogc;
 pub mod llvmgen;
 pub mod manifest;
 pub mod mir;
+pub mod mono;
 pub mod net;
 pub mod nogc;
 pub mod opt;
@@ -99,6 +100,7 @@ pub fn compile_with_ptr_size(
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)

@@ -266,7 +266,7 @@ impl Value {
 
     // Depth-aware rendering: container elements are rendered with depth+1; at or
     // past the limit `[...]`/`{...}`/`Struct(...)` collapse to `...`.
-    const REPR_DEPTH_LIMIT: u32 = 64;
+    pub(crate) const REPR_DEPTH_LIMIT: u32 = 64;
 
     fn repr_depth(&self, depth: u32) -> String {
         if depth >= Self::REPR_DEPTH_LIMIT {
@@ -423,6 +423,9 @@ impl Interp {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
                         Rc::new(StructDef {
                             name: s.name.clone(),
+                            type_params: Vec::new(),
+                            trait_name: None,
+                            target_type_args: Vec::new(),
                             fields: Vec::new(),
                             methods: Vec::new(),
                             is_pub: s.is_pub,
@@ -450,7 +453,7 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) | Item::Const { .. } | Item::Static { .. } => {}
+                Item::Import(_) | Item::Const { .. } | Item::Static { .. } | Item::Trait(_) => {}
                 Item::Stmt(s) => top_stmts.push(s.clone()),
             }
         }
@@ -489,6 +492,9 @@ impl Interp {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
                         Rc::new(StructDef {
                             name: s.name.clone(),
+                            type_params: Vec::new(),
+                            trait_name: None,
+                            target_type_args: Vec::new(),
                             fields: Vec::new(),
                             methods: Vec::new(),
                             is_pub: s.is_pub,
@@ -516,7 +522,7 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) | Item::Const { .. } | Item::Static { .. } => {}
+                Item::Import(_) | Item::Const { .. } | Item::Static { .. } | Item::Trait(_) => {}
                 Item::Stmt(s) => stmts.push(s.clone()),
             }
         }
@@ -619,6 +625,13 @@ impl Interp {
                             }
                             (Value::Map(entries), key) => {
                                 entries.borrow_mut().set(key, v);
+                            }
+                            (s @ Value::Struct { .. }, key) => {
+                                if let Some(res) = self.call_dunder(s, "__setitem__", vec![key, v]) {
+                                    res?;
+                                } else {
+                                    return Err("bad index assignment".into());
+                                }
                             }
                             _ => return Err("bad index assignment".into()),
                         }
@@ -949,7 +962,7 @@ impl Interp {
                         FStrPart::Lit(l) => s.push_str(l),
                         FStrPart::Expr(e) => {
                             let v = self.eval(e, env)?;
-                            s.push_str(&format!("{}", v));
+                            s.push_str(&self.format_val(&v, true, 0)?);
                         }
                     }
                 }
@@ -1030,6 +1043,11 @@ impl Interp {
             }
             Expr::Unary { op, expr } => {
                 let v = self.eval(expr, env)?;
+                if matches!(op, UnOp::Neg) {
+                    if let Some(res) = self.call_dunder(v.clone(), "__neg__", Vec::new()) {
+                        return res;
+                    }
+                }
                 match (op, v) {
                     (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(wrap48(n.wrapping_neg()))),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
@@ -1065,6 +1083,9 @@ impl Interp {
                 }
                 let l = self.eval(lhs, env)?;
                 let r = self.eval(rhs, env)?;
+                if let Some(res) = self.try_binary_dunder(*op, &l, &r) {
+                    return res;
+                }
                 self.binop(*op, l, r)
             }
             Expr::Index { obj, index } => {
@@ -1102,6 +1123,13 @@ impl Interp {
                         .borrow()
                         .get(&key)
                         .ok_or_else(|| "key not found".into()),
+                    (s @ Value::Struct { .. }, key) => {
+                        if let Some(res) = self.call_dunder(s, "__getitem__", vec![key]) {
+                            res
+                        } else {
+                            Err("bad index operation".into())
+                        }
+                    }
                     (Value::List(_), _) => Err("list index must be int".into()),
                     (Value::Str(_), _) => Err("string index must be int".into()),
                     _ => Err("bad index operation".into()),
@@ -1622,6 +1650,9 @@ impl Interp {
                         if let Value::Func(def, captured) = callee_val {
                             return self.invoke_cap(&def, argvals, &captured);
                         }
+                        if let Some(res) = self.call_dunder(callee_val, "__call__", argvals) {
+                            return res;
+                        }
                         return Err("attempted to call a non-function value".into());
                     }
                 };
@@ -1632,7 +1663,10 @@ impl Interp {
 
                 match name.as_str() {
                     "print" => {
-                        let parts: Vec<String> = argvals.iter().map(|v| format!("{}", v)).collect();
+                        let mut parts = Vec::with_capacity(argvals.len());
+                        for v in &argvals {
+                            parts.push(self.format_val(v, true, 0)?);
+                        }
                         println!("{}", parts.join(" "));
                         return Ok(Value::Nil);
                     }
@@ -1646,12 +1680,19 @@ impl Interp {
                         if let Some(Value::Str(s)) = argvals.first() {
                             return Ok(Value::Int(s.len() as i64));
                         }
+                        if let Some(s @ Value::Struct { .. }) = argvals.first() {
+                            if let Some(res) = self.call_dunder(s.clone(), "__len__", Vec::new()) {
+                                return match res? {
+                                    Value::Int(n) => Ok(Value::Int(n)),
+                                    _ => Err("__len__ must return int".into()),
+                                };
+                            }
+                        }
                     }
                     "str" => {
-                        return Ok(Value::Str(Rc::new(format!(
-                            "{}",
-                            argvals.first().cloned().unwrap_or(Value::Nil)
-                        ))));
+                        let v = argvals.first().cloned().unwrap_or(Value::Nil);
+                        let s = self.format_val(&v, true, 0)?;
+                        return Ok(Value::Str(Rc::new(s)));
                     }
                     "int" => match argvals.first() {
                         // Saturate into Lumen's 48-bit int domain so we agree
@@ -1893,12 +1934,17 @@ impl Interp {
                     return self.invoke(&f, argvals);
                 }
 
-                if let Some(Value::Func(def, captured)) = env
+                if let Some(val) = env
                     .get(&name)
                     .cloned()
                     .or_else(|| self.globals.get(&name).cloned())
                 {
-                    return self.invoke_cap(&def, argvals, &captured);
+                    if let Value::Func(def, captured) = val {
+                        return self.invoke_cap(&def, argvals, &captured);
+                    }
+                    if let Some(res) = self.call_dunder(val, "__call__", argvals) {
+                        return res;
+                    }
                 }
                 Err(format!("undefined function: {}", name))
             }
@@ -1937,6 +1983,9 @@ impl Interp {
                     name: name.clone(),
                     fields: Rc::new(RefCell::new(fields_vec)),
                 })
+            }
+            Expr::TypeApp { .. } => {
+                Err("internal: unmonomorphized type application reached interpreter".into())
             }
         }
     }
@@ -2239,6 +2288,111 @@ impl Interp {
         }
     }
 
+    fn call_dunder(
+        &mut self,
+        recv: Value,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Option<Result<Value, String>> {
+        let sname = match &recv {
+            Value::Struct { name, .. } => name.clone(),
+            _ => return None,
+        };
+        let m = self.methods.get(&(sname, method.to_string())).cloned()?;
+        let mut full = Vec::with_capacity(1 + args.len());
+        full.push(recv);
+        full.extend(args);
+        Some(self.invoke(&m, full))
+    }
+
+    fn try_binary_dunder(
+        &mut self,
+        op: BinOp,
+        l: &Value,
+        r: &Value,
+    ) -> Option<Result<Value, String>> {
+        match op {
+            BinOp::Add => self.call_dunder(l.clone(), "__add__", vec![r.clone()]),
+            BinOp::Sub => self.call_dunder(l.clone(), "__sub__", vec![r.clone()]),
+            BinOp::Mul => self.call_dunder(l.clone(), "__mul__", vec![r.clone()]),
+            BinOp::Div => self.call_dunder(l.clone(), "__div__", vec![r.clone()]),
+            BinOp::Mod => self.call_dunder(l.clone(), "__mod__", vec![r.clone()]),
+            BinOp::MatMul => self.call_dunder(l.clone(), "__matmul__", vec![r.clone()]),
+            BinOp::Eq => self
+                .call_dunder(l.clone(), "__eq__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(res?.truthy()?))),
+            BinOp::Ne => self
+                .call_dunder(l.clone(), "__eq__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            BinOp::Lt => self
+                .call_dunder(l.clone(), "__lt__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(res?.truthy()?))),
+            BinOp::Gt => self
+                .call_dunder(r.clone(), "__lt__", vec![l.clone()])
+                .map(|res| Ok(Value::Bool(res?.truthy()?))),
+            BinOp::Le => self
+                .call_dunder(r.clone(), "__lt__", vec![l.clone()])
+                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            BinOp::Ge => self
+                .call_dunder(l.clone(), "__lt__", vec![r.clone()])
+                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            _ => None,
+        }
+    }
+
+    fn format_val(&mut self, v: &Value, top: bool, depth: u32) -> Result<String, String> {
+        if depth >= Value::REPR_DEPTH_LIMIT {
+            return Ok("...".to_string());
+        }
+        match v {
+            Value::Str(s) => {
+                if top {
+                    Ok(s.as_ref().clone())
+                } else {
+                    Ok(format!("\"{}\"", s))
+                }
+            }
+            Value::List(items) => {
+                let snap = items.borrow().clone();
+                let mut parts = Vec::with_capacity(snap.len());
+                for item in &snap {
+                    parts.push(self.format_val(item, false, depth + 1)?);
+                }
+                Ok(format!("[{}]", parts.join(", ")))
+            }
+            Value::Map(entries) => {
+                let snap: Vec<(Value, Value)> = entries
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let mut parts = Vec::with_capacity(snap.len());
+                for (k, val) in &snap {
+                    let ks = self.format_val(k, false, depth + 1)?;
+                    let vs = self.format_val(val, false, depth + 1)?;
+                    parts.push(format!("{ks}: {vs}"));
+                }
+                Ok(format!("{{{}}}", parts.join(", ")))
+            }
+            Value::Struct { name, fields } => {
+                if let Some(res) = self.call_dunder(v.clone(), "__str__", Vec::new()) {
+                    return match res? {
+                        Value::Str(s) => Ok(s.as_ref().clone()),
+                        _ => Err("__str__ must return str".into()),
+                    };
+                }
+                let snap = fields.borrow().clone();
+                let mut parts = Vec::with_capacity(snap.len());
+                for (k, val) in &snap {
+                    let vs = self.format_val(val, false, depth + 1)?;
+                    parts.push(format!("{k}: {vs}"));
+                }
+                Ok(format!("{name}({})", parts.join(", ")))
+            }
+            other => Ok(format!("{}", other)),
+        }
+    }
+
     pub(crate) fn binop(&self, op: BinOp, l: Value, r: Value) -> Result<Value, String> {
         use Value::*;
         Ok(match (op, l, r) {
@@ -2248,6 +2402,9 @@ impl Interp {
             (BinOp::Add, Int(a), Int(b)) => Int(wrap48(a.wrapping_add(b))),
             (BinOp::Sub, Int(a), Int(b)) => Int(wrap48(a.wrapping_sub(b))),
             (BinOp::Mul, Int(a), Int(b)) => Int(wrap48(a.wrapping_mul(b))),
+            (BinOp::MatMul, _, _) => {
+                return Err("operator '@' requires a struct implementing __matmul__".into());
+            }
 
             (BinOp::Pow, Int(a), Int(b)) => {
                 if b >= 0 {

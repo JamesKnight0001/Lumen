@@ -44,6 +44,7 @@ pub fn desugar_program(prog: &mut Program) {
             Item::Const { .. }
             | Item::Static { .. }
             | Item::ExternBlock(_)
+            | Item::Trait(_)
             | Item::Import(_) => {}
         }
     }

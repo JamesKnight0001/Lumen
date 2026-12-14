@@ -35,7 +35,7 @@ print(7.0 / 2.0)    # 3.5    (any float operand makes the whole thing float)
 print(2 + 3.0)      # 5.0    (mixing promotes to float)
 ```
 
-The arithmetic operators are `+ - * / %` and `**` (exponentiation).
+The arithmetic operators are `+ - * / % @` (`@` is matrix multiplication, dispatched via `__matmul__`) and `**` (exponentiation).
 Exponentiation groups from the right and binds more tightly than multiplication.
 
 ```lumen
@@ -141,7 +141,7 @@ The table lists infix operators from lowest to highest precedence.
 | Bitwise AND | `&` |
 | Shifts | `<<`, `>>` |
 | Addition and subtraction | `+`, `-` |
-| Multiplication, division, remainder | `*`, `/`, `%` |
+| Multiplication, matrix multiplication, division, remainder | `*`, `@`, `/`, `%` |
 | Exponentiation | `**` |
 
 The pipeline (`|>`) and null-coalescing (`??`) operators compose cleanly left-to-right:

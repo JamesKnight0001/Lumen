@@ -320,6 +320,13 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
                     has_explicit_pub = true;
                 }
             }
+            Item::Trait(t) => {
+                defined.insert(t.name.clone());
+                if t.is_pub {
+                    explicitly_pub.insert(t.name.clone());
+                    has_explicit_pub = true;
+                }
+            }
             Item::ExternBlock(_) | Item::Import(_) | Item::Stmt(_) => {}
         }
     }
@@ -394,6 +401,9 @@ impl<'a> Resolver<'a> {
                 }
                 Item::Const { name, .. } | Item::Static { name, .. } => {
                     own_defs.insert(name.clone());
+                }
+                Item::Trait(t) => {
+                    own_defs.insert(t.name.clone());
                 }
                 _ => {}
             }
@@ -492,6 +502,7 @@ impl<'a> Resolver<'a> {
                     match it {
                         Item::Fn(_)
                         | Item::Struct(_)
+                        | Item::Trait(_)
                         | Item::Const { .. }
                         | Item::Static { .. }
                         | Item::ExternBlock(_) => sub_items.push(it.clone()),
@@ -607,6 +618,14 @@ impl<'a> Resolver<'a> {
                     *n = m;
                 }
             }
+            Type::Generic(n, args) => {
+                if let Some(m) = self.resolve_bare(bindings, n) {
+                    *n = m;
+                }
+                for a in args {
+                    self.rewrite_type(bindings, a);
+                }
+            }
             Type::Ptr(inner) | Type::Array(inner, _) | Type::Slice(inner) => {
                 self.rewrite_type(bindings, inner);
             }
@@ -631,6 +650,13 @@ impl<'a> Resolver<'a> {
                     if let Some(m) = bindings.self_map.get(&f.name) {
                         f.name = m.clone();
                     }
+                    for tp in f.type_params.iter_mut() {
+                        for b in tp.bounds.iter_mut() {
+                            if let Some(m) = self.resolve_bare(bindings, b) {
+                                *b = m;
+                            }
+                        }
+                    }
                     let mut scopes: Vec<HashSet<String>> = vec![HashSet::new()];
                     for p in f.params.iter_mut() {
                         self.rewrite_type(bindings, &mut p.ty);
@@ -645,6 +671,21 @@ impl<'a> Resolver<'a> {
                 Item::Struct(s) => {
                     if let Some(m) = self.resolve_bare(bindings, &s.name) {
                         s.name = m;
+                    }
+                    if let Some(tn) = &mut s.trait_name {
+                        if let Some(m) = self.resolve_bare(bindings, tn) {
+                            *tn = m;
+                        }
+                    }
+                    for tp in s.type_params.iter_mut() {
+                        for b in tp.bounds.iter_mut() {
+                            if let Some(m) = self.resolve_bare(bindings, b) {
+                                *b = m;
+                            }
+                        }
+                    }
+                    for ta in s.target_type_args.iter_mut() {
+                        self.rewrite_type(bindings, ta);
                     }
                     for field in s.fields.iter_mut() {
                         self.rewrite_type(bindings, &mut field.ty);
@@ -678,6 +719,32 @@ impl<'a> Resolver<'a> {
                 Item::Stmt(s) => {
                     let mut scopes = Vec::new();
                     self.rewrite_stmt(bindings, &mut scopes, s)?;
+                }
+                Item::Trait(t) => {
+                    if let Some(m) = bindings.self_map.get(&t.name) {
+                        t.name = m.clone();
+                    }
+                    for tp in t.type_params.iter_mut() {
+                        for b in tp.bounds.iter_mut() {
+                            if let Some(m) = self.resolve_bare(bindings, b) {
+                                *b = m;
+                            }
+                        }
+                    }
+                    for m in t.methods.iter_mut() {
+                        let mut scopes: Vec<HashSet<String>> = vec![HashSet::new()];
+                        for p in m.params.iter_mut() {
+                            self.rewrite_type(bindings, &mut p.ty);
+                            if let Some(def) = &mut p.default {
+                                self.rewrite_expr(bindings, &mut scopes, def)?;
+                            }
+                            scopes[0].insert(p.name.clone());
+                        }
+                        self.rewrite_type(bindings, &mut m.ret);
+                        if let Some(body) = &mut m.default_body {
+                            self.rewrite_block(bindings, &mut scopes, body)?;
+                        }
+                    }
                 }
                 Item::Import(_) | Item::ExternBlock(_) => {}
             }
@@ -970,6 +1037,12 @@ impl<'a> Resolver<'a> {
             | Expr::SelfExpr
             | Expr::Call { .. }
             | Expr::NamedCall { .. } => {}
+            Expr::TypeApp { callee, type_args } => {
+                self.rewrite_expr(bindings, scopes, callee)?;
+                for ta in type_args.iter_mut() {
+                    self.rewrite_type(bindings, ta);
+                }
+            }
         }
         Ok(())
     }

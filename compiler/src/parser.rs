@@ -20,7 +20,7 @@ pub struct Parser {
     mtemp: usize,
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
-    enums: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    enums: EnumMap,
     // Current parse_bp recursion depth. Recursive-descent parsing without a
     // bound lets a pathological source file (e.g. 200k open parens) overflow
     // the native stack and abort the process with no diagnostic. The guard
@@ -159,12 +159,16 @@ impl Parser {
                 && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Enum));
             if is_pub_enum {
                 self.advance();
-                self.parse_enum()?;
+                if let Some(item) = self.parse_enum(true)? {
+                    items.push(item);
+                }
                 self.skip_newlines();
                 continue;
             }
             if matches!(self.peek(), Tok::Enum) {
-                self.parse_enum()?;
+                if let Some(item) = self.parse_enum(false)? {
+                    items.push(item);
+                }
                 self.skip_newlines();
                 continue;
             }
@@ -175,6 +179,13 @@ impl Parser {
                 Item::Struct(s) => {
                     for m in &s.methods {
                         validate_control_block(&m.body, true, false)?;
+                    }
+                }
+                Item::Trait(t) => {
+                    for m in &t.methods {
+                        if let Some(body) = &m.default_body {
+                            validate_control_block(body, true, false)?;
+                        }
                     }
                 }
                 Item::Stmt(s) => validate_control_stmt(s, false, false)?,
@@ -251,6 +262,7 @@ impl Parser {
                     | Tok::Repr
                     | Tok::Struct
                     | Tok::Union
+                    | Tok::Trait
                     | Tok::Const
                     | Tok::Static
                     | Tok::At
@@ -462,6 +474,7 @@ impl Parser {
                 self.parse_struct(is_pub, true, false, None, true, attrs)?,
             )),
             Tok::Import | Tok::From => Ok(Item::Import(self.parse_import(is_pub)?)),
+            Tok::Trait => Ok(Item::Trait(self.parse_trait(is_pub)?)),
             Tok::Impl => self.parse_impl(),
             _ => Ok(Item::Stmt(self.parse_stmt()?)),
         }
@@ -469,7 +482,23 @@ impl Parser {
 
     fn parse_type(&mut self) -> PResult<Type> {
         match self.advance() {
-            Tok::Ident(s) => Ok(Type::Named(s)),
+            Tok::Ident(s) => {
+                if self.eat(&Tok::LBracket) {
+                    let mut args = Vec::new();
+                    if !self.check(&Tok::RBracket) {
+                        loop {
+                            args.push(self.parse_type()?);
+                            if !self.comma_continues(&Tok::RBracket) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Tok::RBracket)?;
+                    Ok(Type::Generic(s, args))
+                } else {
+                    Ok(Type::Named(s))
+                }
+            }
             Tok::Star => {
                 let inner = self.parse_type()?;
                 Ok(Type::Ptr(Box::new(inner)))
@@ -601,6 +630,34 @@ impl Parser {
         Ok((params, is_method))
     }
 
+    fn parse_type_params(&mut self) -> PResult<Vec<TypeParam>> {
+        if !self.eat(&Tok::LBracket) {
+            return Ok(Vec::new());
+        }
+        let mut tparams = Vec::new();
+        if !self.check(&Tok::RBracket) {
+            loop {
+                let name = self.ident()?;
+                let mut bounds = Vec::new();
+                if self.eat(&Tok::Colon) {
+                    bounds.push(self.ident()?);
+                    while self.eat(&Tok::Plus) {
+                        bounds.push(self.ident()?);
+                    }
+                }
+                tparams.push(TypeParam { name, bounds });
+                if !self.comma_continues(&Tok::RBracket) {
+                    break;
+                }
+            }
+        }
+        self.expect(&Tok::RBracket)?;
+        if tparams.is_empty() {
+            return Err(format!("line {}: empty type parameter list `[]`", self.line()));
+        }
+        Ok(tparams)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn parse_fn(
         &mut self,
@@ -624,6 +681,7 @@ impl Parser {
             None
         };
         self.rec(&name, kind, nidx, parent);
+        let type_params = self.parse_type_params()?;
         // params record against this fn as parent (spanned mode only)
         let prev = self.cur_parent.take();
         if self.decls.is_some() {
@@ -648,6 +706,7 @@ impl Parser {
         };
         Ok(FnDef {
             name,
+            type_params,
             params,
             ret,
             body,
@@ -677,6 +736,7 @@ impl Parser {
         }
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
+        let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
         self.expect(&Tok::Newline)?;
         self.expect(&Tok::Indent)?;
@@ -710,6 +770,9 @@ impl Parser {
         self.expect(&Tok::Dedent)?;
         Ok(StructDef {
             name,
+            type_params,
+            trait_name: None,
+            target_type_args: Vec::new(),
             fields,
             methods: Vec::new(),
             is_pub,
@@ -721,42 +784,257 @@ impl Parser {
         })
     }
 
-    // enum NAME: / one bare-ident variant per line. Recorded in self.enums; no
-    // AST item is produced. Variants become the string "NAME.Variant" wherever
-    // NAME.Variant is referenced (rewritten after the whole program parses).
-    fn parse_enum(&mut self) -> PResult<()> {
+    // enum NAME: / one variant per line: `Unit` or `Variant(a, b)` / `Variant(a: T, ...)`.
+    // Unit-only enums emit no AST item and rewrite NAME.Variant to "NAME.Variant".
+    // Tagged enums (any variant with payload) emit a backing struct with `_tag`, `_0.._k`,
+    // and auto-generated `__eq__`.
+    fn parse_enum(&mut self, is_pub: bool) -> PResult<Option<Item>> {
         self.expect(&Tok::Enum)?;
-        let name = self.ident()?;
+        let (name, nidx) = self.ident_idx()?;
+        self.rec(&name, DeclKind::Struct, nidx, None);
         self.expect(&Tok::Colon)?;
         self.expect(&Tok::Newline)?;
         self.expect(&Tok::Indent)?;
-        let mut variants = std::collections::HashSet::new();
+        let mut variants: Vec<EnumVariantInfo> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut max_arity = 0usize;
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             let v = self.ident()?;
-            if !variants.insert(v.clone()) {
+            if !seen.insert(v.clone()) {
                 return Err(format!("duplicate enum variant {name}.{v}"));
             }
+            let mut arity = 0usize;
+            if self.eat(&Tok::LParen) {
+                if !self.check(&Tok::RParen) {
+                    loop {
+                        let _fname = self.ident()?;
+                        if self.eat(&Tok::Colon) {
+                            let _fty = self.parse_type()?;
+                        }
+                        arity += 1;
+                        if !self.comma_continues(&Tok::RParen) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Tok::RParen)?;
+            }
+            if arity > max_arity {
+                max_arity = arity;
+            }
+            variants.push(EnumVariantInfo { name: v, arity });
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
         if variants.is_empty() {
             return Err(format!("enum {name} has no variants"));
         }
-        if self.enums.insert(name.clone(), variants).is_some() {
+        let has_payload = variants.iter().any(|v| v.arity > 0);
+        let info = EnumInfo {
+            variants,
+            has_payload,
+            max_arity,
+        };
+        if self.enums.insert(name.clone(), info).is_some() {
             return Err(format!("enum {name} declared twice"));
         }
-        Ok(())
+        if !has_payload {
+            return Ok(None);
+        }
+
+        let mut fields = Vec::with_capacity(1 + max_arity);
+        fields.push(Field {
+            name: "_tag".into(),
+            ty: Type::Named("str".into()),
+            is_volatile: false,
+        });
+        for i in 0..max_arity {
+            fields.push(Field {
+                name: format!("_{i}"),
+                ty: Type::Dynamic,
+                is_volatile: false,
+            });
+        }
+        let mut eq_body = vec![
+            Stmt::If {
+                cond: Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs: Box::new(Expr::Call {
+                        callee: Box::new(Expr::Ident("type".into())),
+                        args: vec![Expr::Ident("other".into())],
+                    }),
+                    rhs: Box::new(Expr::Str(std::rc::Rc::new("struct".into()))),
+                },
+                then: vec![Stmt::Return(Some(Expr::Bool(false)))],
+                elifs: Vec::new(),
+                els: None,
+            },
+            Stmt::If {
+                cond: Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs: Box::new(Expr::Field {
+                        obj: Box::new(Expr::SelfExpr),
+                        name: "_tag".into(),
+                    }),
+                    rhs: Box::new(Expr::Field {
+                        obj: Box::new(Expr::Ident("other".into())),
+                        name: "_tag".into(),
+                    }),
+                },
+                then: vec![Stmt::Return(Some(Expr::Bool(false)))],
+                elifs: Vec::new(),
+                els: None,
+            },
+        ];
+        for i in 0..max_arity {
+            let fname = format!("_{i}");
+            eq_body.push(Stmt::If {
+                cond: Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs: Box::new(Expr::Field {
+                        obj: Box::new(Expr::SelfExpr),
+                        name: fname.clone(),
+                    }),
+                    rhs: Box::new(Expr::Field {
+                        obj: Box::new(Expr::Ident("other".into())),
+                        name: fname,
+                    }),
+                },
+                then: vec![Stmt::Return(Some(Expr::Bool(false)))],
+                elifs: Vec::new(),
+                els: None,
+            });
+        }
+        eq_body.push(Stmt::Return(Some(Expr::Bool(true))));
+        let eq_fn = FnDef {
+            name: "__eq__".into(),
+            type_params: Vec::new(),
+            params: vec![
+                Param {
+                    name: "self".into(),
+                    ty: Type::Named("Self".into()),
+                    default: None,
+                    is_restrict: false,
+                },
+                Param {
+                    name: "other".into(),
+                    ty: Type::Dynamic,
+                    default: None,
+                    is_restrict: false,
+                },
+            ],
+            ret: Type::Named("bool".into()),
+            body: eq_body,
+            exported: false,
+            is_pub,
+            is_method: true,
+            is_unsafe: false,
+            fallible: false,
+            attrs: Vec::new(),
+            abi: None,
+        };
+        Ok(Some(Item::Struct(StructDef {
+            name,
+            type_params: Vec::new(),
+            trait_name: None,
+            target_type_args: Vec::new(),
+            fields,
+            methods: vec![eq_fn],
+            is_pub,
+            repr_c: false,
+            packed: false,
+            align: None,
+            is_union: false,
+            attrs: Vec::new(),
+        })))
+    }
+
+    fn parse_trait(&mut self, is_pub: bool) -> PResult<TraitDef> {
+        self.expect(&Tok::Trait)?;
+        let (name, tidx) = self.ident_idx()?;
+        self.rec(&name, DeclKind::Struct, tidx, None);
+        let type_params = self.parse_type_params()?;
+        self.expect(&Tok::Colon)?;
+        self.expect(&Tok::Newline)?;
+        self.expect(&Tok::Indent)?;
+        let prev = self.cur_parent.take();
+        if self.decls.is_some() {
+            self.cur_parent = Some(name.clone());
+        }
+        let mut methods = Vec::new();
+        while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
+            self.skip_newlines();
+            if self.check(&Tok::Dedent) || self.check(&Tok::Eof) {
+                break;
+            }
+            let mattrs = self.parse_attrs()?;
+            self.expect(&Tok::Fn)?;
+            let (mname, midx) = self.ident_idx()?;
+            self.rec(&mname, DeclKind::Method, midx, Some(name.clone()));
+            let p2 = self.cur_parent.take();
+            if self.decls.is_some() {
+                self.cur_parent = Some(mname.clone());
+            }
+            let (params, is_method) = self.parse_params()?;
+            self.cur_parent = p2;
+            let ret = if self.eat(&Tok::Arrow) {
+                self.parse_type()?
+            } else {
+                Type::Unknown
+            };
+            let default_body = if self.eat(&Tok::Assign) {
+                let e = self.parse_expr()?;
+                self.end_stmt()?;
+                Some(vec![Stmt::Return(Some(e))])
+            } else if self.eat(&Tok::Colon) {
+                Some(self.parse_body()?)
+            } else {
+                self.end_stmt()?;
+                None
+            };
+            methods.push(TraitMethodSig {
+                name: mname,
+                params,
+                ret,
+                is_method,
+                default_body,
+                attrs: mattrs,
+            });
+            self.skip_newlines();
+        }
+        self.cur_parent = prev;
+        self.expect(&Tok::Dedent)?;
+        Ok(TraitDef {
+            name,
+            type_params,
+            methods,
+            is_pub,
+        })
     }
 
     fn parse_impl(&mut self) -> PResult<Item> {
         self.expect(&Tok::Impl)?;
+        let type_params = self.parse_type_params()?;
 
         let (first, fidx) = self.ident_idx()?;
-        let (target, tidx) = if self.eat(&Tok::For) {
-            self.ident_idx()?
+        let (trait_name, target, tidx) = if self.eat(&Tok::For) {
+            let (tgt, ti) = self.ident_idx()?;
+            (Some(first), tgt, ti)
         } else {
-            (first, fidx)
+            (None, first, fidx)
         };
+        let mut target_type_args = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            if !self.check(&Tok::RBracket) {
+                loop {
+                    target_type_args.push(self.parse_type()?);
+                    if !self.comma_continues(&Tok::RBracket) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&Tok::RBracket)?;
+        }
         // Record the impl target as a Struct reference site (methods link to it).
         self.rec(&target, DeclKind::Struct, tidx, None);
         self.expect(&Tok::Colon)?;
@@ -784,6 +1062,9 @@ impl Parser {
 
         Ok(Item::Struct(StructDef {
             name: target,
+            type_params,
+            trait_name,
+            target_type_args,
             fields: Vec::new(),
             methods,
             is_pub: false,
@@ -1335,6 +1616,10 @@ impl Parser {
         // a small nested fallback chain so its binding executes before its guard.
         let mut arms: Vec<MatchArm> = Vec::new();
         let mut seen_default = false;
+        let mut matched_enum: Option<String> = None;
+        let mut mixed_match = false;
+        let mut covered_variants: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         loop {
             self.skip_newlines();
             if self.check(&Tok::Dedent) || self.check(&Tok::Eof) {
@@ -1343,6 +1628,160 @@ impl Parser {
             self.expect(&Tok::Case)?;
             if seen_default {
                 return Err("a case after `_`/binding is unreachable".into());
+            }
+
+            // Check whether this case starts with an enum variant pattern (`Enum.Variant...`).
+            let is_enum_pat = matches!(
+                (
+                    self.peek(),
+                    self.toks.get(self.pos + 1).map(|t| &t.tok),
+                    self.toks.get(self.pos + 2).map(|t| &t.tok),
+                ),
+                (Tok::Ident(en), Some(Tok::Dot), Some(Tok::Ident(_)))
+                    if self.enums.contains_key(en)
+            );
+            if is_enum_pat {
+                let mut conds: Vec<Expr> = Vec::new();
+                let mut destructure: Vec<(String, Expr)> = Vec::new();
+                let mut arm_variants: Vec<(String, String)> = Vec::new();
+                let mut multi = false;
+                loop {
+                    let en = self.ident()?;
+                    self.expect(&Tok::Dot)?;
+                    let vn = self.ident()?;
+                    let einfo = self
+                        .enums
+                        .get(&en)
+                        .ok_or_else(|| format!("unknown enum '{en}'"))?
+                        .clone();
+                    let vinfo = einfo
+                        .variants
+                        .iter()
+                        .find(|v| v.name == vn)
+                        .ok_or_else(|| format!("{en} has no variant {vn}"))?
+                        .clone();
+                    if self.eat(&Tok::LParen) {
+                        if multi {
+                            return Err(
+                                "cannot destructure enum payload in comma-separated or-pattern"
+                                    .into(),
+                            );
+                        }
+                        let mut bnames = Vec::new();
+                        if !self.check(&Tok::RParen) {
+                            loop {
+                                bnames.push(self.ident()?);
+                                if !self.comma_continues(&Tok::RParen) {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&Tok::RParen)?;
+                        if bnames.len() != vinfo.arity {
+                            return Err(format!(
+                                "{en}.{vn} expects {} payload field(s), got {}",
+                                vinfo.arity,
+                                bnames.len()
+                            ));
+                        }
+                        for (idx, bn) in bnames.into_iter().enumerate() {
+                            if bn != "_" {
+                                destructure.push((
+                                    bn,
+                                    Expr::Field {
+                                        obj: Box::new(subref.clone()),
+                                        name: format!("_{idx}"),
+                                    },
+                                ));
+                            }
+                        }
+                    } else if vinfo.arity > 0 {
+                        return Err(format!(
+                            "{en}.{vn} requires {} payload binding(s)",
+                            vinfo.arity
+                        ));
+                    }
+                    let tag_str = Expr::Str(std::rc::Rc::new(format!("{en}.{vn}")));
+                    let c = if einfo.has_payload {
+                        Expr::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(Expr::Field {
+                                obj: Box::new(subref.clone()),
+                                name: "_tag".into(),
+                            }),
+                            rhs: Box::new(tag_str),
+                        }
+                    } else {
+                        Expr::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(subref.clone()),
+                            rhs: Box::new(tag_str),
+                        }
+                    };
+                    conds.push(c);
+                    arm_variants.push((en, vn));
+                    if self.eat(&Tok::Comma) {
+                        if !destructure.is_empty() {
+                            return Err(
+                                "cannot combine payload destructuring with comma-separated patterns"
+                                    .into(),
+                            );
+                        }
+                        multi = true;
+                        continue;
+                    }
+                    break;
+                }
+                let guard = if self.eat(&Tok::If) {
+                    Some(self.parse_bp(0)?)
+                } else {
+                    None
+                };
+                if guard.is_none() {
+                    for (en, vn) in arm_variants {
+                        match &matched_enum {
+                            None => {
+                                matched_enum = Some(en);
+                                covered_variants.insert(vn);
+                            }
+                            Some(prev) if prev == &en => {
+                                covered_variants.insert(vn);
+                            }
+                            Some(_) => mixed_match = true,
+                        }
+                    }
+                }
+                self.expect(&Tok::Colon)?;
+                let mut body = self.parse_body()?;
+                let mut combined = conds.remove(0);
+                for extra in conds {
+                    combined = Expr::Binary {
+                        op: BinOp::Or,
+                        lhs: Box::new(combined),
+                        rhs: Box::new(extra),
+                    };
+                }
+                if guard.is_none() && !destructure.is_empty() {
+                    for (bn, val) in destructure.drain(..).rev() {
+                        body.insert(
+                            0,
+                            Stmt::Let {
+                                name: bn,
+                                mutable: false,
+                                ty: Type::Unknown,
+                                value: val,
+                            },
+                        );
+                    }
+                }
+                arms.push(MatchArm {
+                    cond: Some(combined),
+                    binding: None,
+                    destructure,
+                    guard,
+                    body,
+                });
+                continue;
             }
 
             // First pattern: a binding/wildcard ident, or a value to compare.
@@ -1368,6 +1807,9 @@ impl Parser {
             while bind.is_none() && self.eat(&Tok::Comma) {
                 alts.push(self.parse_bp(0)?);
             }
+            if bind.is_none() {
+                mixed_match = true;
+            }
             // optional guard
             let mut guard = if self.eat(&Tok::If) {
                 Some(self.parse_bp(0)?)
@@ -1390,6 +1832,7 @@ impl Parser {
                     arms.push(MatchArm {
                         cond: guard.take(),
                         binding,
+                        destructure: Vec::new(),
                         guard: None,
                         body,
                     });
@@ -1411,6 +1854,7 @@ impl Parser {
                     arms.push(MatchArm {
                         cond: None,
                         binding,
+                        destructure: Vec::new(),
                         guard,
                         body,
                     });
@@ -1429,6 +1873,7 @@ impl Parser {
                 arms.push(MatchArm {
                     cond: Some(cond),
                     binding: None,
+                    destructure: Vec::new(),
                     guard: None,
                     body,
                 });
@@ -1436,9 +1881,28 @@ impl Parser {
         }
         self.expect(&Tok::Dedent)?;
 
+        if !seen_default && !mixed_match {
+            if let Some(ename) = &matched_enum {
+                if let Some(einfo) = self.enums.get(ename) {
+                    let missing: Vec<&str> = einfo
+                        .variants
+                        .iter()
+                        .filter(|v| !covered_variants.contains(&v.name))
+                        .map(|v| v.name.as_str())
+                        .collect();
+                    if !missing.is_empty() {
+                        return Err(format!(
+                            "non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            missing.join(", ")
+                        ));
+                    }
+                }
+            }
+        }
+
         let has_binding_guard = arms
             .iter()
-            .any(|arm| arm.binding.is_some() && arm.guard.is_some());
+            .any(|arm| arm.guard.is_some() && (arm.binding.is_some() || !arm.destructure.is_empty()));
         let stmt = if has_binding_guard {
             // Existing matches keep their compact if/elif/else shape. Only the
             // binding-guard form needs nested ifs to bind before evaluating guard.
@@ -1539,7 +2003,7 @@ impl Parser {
             Tok::Amp => (19, 20),
             Tok::Shl | Tok::Shr => (21, 22),
             Tok::Plus | Tok::Minus => (23, 24),
-            Tok::Star | Tok::Slash | Tok::Percent => (25, 26),
+            Tok::Star | Tok::Slash | Tok::Percent | Tok::At => (25, 26),
 
             Tok::StarStar => (28, 27),
             Tok::As => (28, 29),
@@ -1632,6 +2096,7 @@ impl Parser {
                 Tok::Plus => BinOp::Add,
                 Tok::Minus => BinOp::Sub,
                 Tok::Star => BinOp::Mul,
+                Tok::At => BinOp::MatMul,
                 Tok::StarStar => BinOp::Pow,
                 Tok::Slash => BinOp::Div,
                 Tok::Percent => BinOp::Mod,
@@ -1785,6 +2250,22 @@ impl Parser {
                                 obj: Box::new(e),
                                 lo: Some(Box::new(first)),
                                 hi,
+                            };
+                        } else if self.eat(&Tok::Comma) {
+                            let mut type_args = vec![expr_to_type_syntax(&first)?];
+                            if !self.check(&Tok::RBracket) {
+                                loop {
+                                    let arg_expr = self.parse_expr()?;
+                                    type_args.push(expr_to_type_syntax(&arg_expr)?);
+                                    if !self.comma_continues(&Tok::RBracket) {
+                                        break;
+                                    }
+                                }
+                            }
+                            self.expect(&Tok::RBracket)?;
+                            e = Expr::TypeApp {
+                                callee: Box::new(e),
+                                type_args,
                             };
                         } else {
                             self.expect(&Tok::RBracket)?;
@@ -2051,6 +2532,7 @@ impl Parser {
 struct MatchArm {
     cond: Option<Expr>,
     binding: Option<String>,
+    destructure: Vec<(String, Expr)>,
     guard: Option<Expr>,
     body: Vec<Stmt>,
 }
@@ -2070,6 +2552,29 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             elifs: Vec::new(),
             els,
         }],
+        (Some(cond), Some(guard)) => {
+            let mut inner = Vec::new();
+            for (bn, val) in &arm.destructure {
+                inner.push(Stmt::Let {
+                    name: bn.clone(),
+                    mutable: false,
+                    ty: Type::Unknown,
+                    value: val.clone(),
+                });
+            }
+            inner.push(Stmt::If {
+                cond: guard.clone(),
+                then: arm.body.clone(),
+                elifs: Vec::new(),
+                els: els.clone(),
+            });
+            vec![Stmt::If {
+                cond: cond.clone(),
+                then: inner,
+                elifs: Vec::new(),
+                els,
+            }]
+        }
         (None, Some(guard)) => {
             let mut out = Vec::new();
             if let Some(name) = &arm.binding {
@@ -2089,7 +2594,6 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             out
         }
         (None, None) => arm.body.clone(),
-        _ => unreachable!("match arm guard must be normalized"),
     }
 }
 
@@ -2112,7 +2616,46 @@ fn eq_chain(subj: &Expr, alts: &[Expr]) -> Expr {
     cond
 }
 
-type EnumMap = std::collections::HashMap<String, std::collections::HashSet<String>>;
+fn expr_to_type_syntax(e: &Expr) -> PResult<Type> {
+    match e {
+        Expr::Ident(s) => Ok(Type::Named(s.clone())),
+        Expr::Nil => Ok(Type::Nil),
+        Expr::Deref(inner) => Ok(Type::Ptr(Box::new(expr_to_type_syntax(inner)?))),
+        Expr::Index { obj, index } => {
+            if let Expr::Ident(n) = obj.as_ref() {
+                Ok(Type::Generic(n.clone(), vec![expr_to_type_syntax(index)?]))
+            } else {
+                Err("invalid generic type argument".into())
+            }
+        }
+        Expr::TypeApp { callee, type_args } => {
+            if let Expr::Ident(n) = callee.as_ref() {
+                Ok(Type::Generic(n.clone(), type_args.clone()))
+            } else {
+                Err("invalid generic type argument".into())
+            }
+        }
+        Expr::List(xs) if xs.len() == 1 => {
+            Ok(Type::Slice(Box::new(expr_to_type_syntax(&xs[0])?)))
+        }
+        _ => Err("expected type argument in `[...]`".into()),
+    }
+}
+
+#[derive(Clone)]
+struct EnumVariantInfo {
+    name: String,
+    arity: usize,
+}
+
+#[derive(Clone)]
+struct EnumInfo {
+    variants: Vec<EnumVariantInfo>,
+    has_payload: bool,
+    max_arity: usize,
+}
+
+type EnumMap = std::collections::HashMap<String, EnumInfo>;
 
 // Rewrite NAME.Variant field access into the discriminant string "NAME.Variant"
 // across an item. A NAME.field where NAME is a known enum but field is not a
@@ -2123,6 +2666,13 @@ fn rewrite_enum_item(item: &mut Item, enums: &EnumMap, err: &mut Option<String>)
         Item::Struct(s) => {
             for m in s.methods.iter_mut() {
                 rewrite_enum_block(&mut m.body, enums, err);
+            }
+        }
+        Item::Trait(t) => {
+            for m in t.methods.iter_mut() {
+                if let Some(body) = &mut m.default_body {
+                    rewrite_enum_block(body, enums, err);
+                }
             }
         }
         Item::Const { value, .. } | Item::Static { value, .. } => {
@@ -2192,13 +2742,75 @@ fn rewrite_enum_stmt(s: &mut Stmt, enums: &EnumMap, err: &mut Option<String>) {
 }
 
 fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
-    // Rewrite a NAME.Variant leaf in place when NAME is a known enum. A field
-    // that is not a variant of that enum is a typo.
+    // Rewrite NAME.Variant[(args...)] in place when NAME is a known enum.
+    if let Expr::Method { obj, name, args } = e {
+        if let Expr::Ident(en) = obj.as_ref() {
+            if let Some(info) = enums.get(en).cloned() {
+                for a in args.iter_mut() {
+                    rewrite_enum_expr(a, enums, err);
+                }
+                if let Some(vinfo) = info.variants.iter().find(|v| v.name == *name) {
+                    if !info.has_payload {
+                        if !args.is_empty() && err.is_none() {
+                            *err = Some(format!("enum variant {en}.{name} takes no payload arguments"));
+                        }
+                        return;
+                    }
+                    if args.len() != vinfo.arity {
+                        if err.is_none() {
+                            *err = Some(format!(
+                                "{en}.{name} expects {} payload argument(s), got {}",
+                                vinfo.arity,
+                                args.len()
+                            ));
+                        }
+                        return;
+                    }
+                    let mut full_args = Vec::with_capacity(1 + info.max_arity);
+                    full_args.push(Expr::Str(std::rc::Rc::new(format!("{en}.{name}"))));
+                    full_args.append(args);
+                    while full_args.len() < 1 + info.max_arity {
+                        full_args.push(Expr::Nil);
+                    }
+                    *e = Expr::Call {
+                        callee: Box::new(Expr::Ident(en.clone())),
+                        args: full_args,
+                    };
+                    return;
+                }
+                if err.is_none() {
+                    *err = Some(format!("{en} has no variant {name}"));
+                }
+                return;
+            }
+        }
+    }
     if let Expr::Field { obj, name } = e {
         if let Expr::Ident(en) = obj.as_ref() {
-            if let Some(vs) = enums.get(en) {
-                if vs.contains(name) {
-                    *e = Expr::Str(std::rc::Rc::new(format!("{en}.{name}")));
+            if let Some(info) = enums.get(en) {
+                if let Some(vinfo) = info.variants.iter().find(|v| v.name == *name) {
+                    if !info.has_payload {
+                        *e = Expr::Str(std::rc::Rc::new(format!("{en}.{name}")));
+                        return;
+                    }
+                    if vinfo.arity > 0 {
+                        if err.is_none() {
+                            *err = Some(format!(
+                                "{en}.{name} requires {} payload argument(s)",
+                                vinfo.arity
+                            ));
+                        }
+                        return;
+                    }
+                    let mut full_args = Vec::with_capacity(1 + info.max_arity);
+                    full_args.push(Expr::Str(std::rc::Rc::new(format!("{en}.{name}"))));
+                    while full_args.len() < 1 + info.max_arity {
+                        full_args.push(Expr::Nil);
+                    }
+                    *e = Expr::Call {
+                        callee: Box::new(Expr::Ident(en.clone())),
+                        args: full_args,
+                    };
                     return;
                 }
                 if err.is_none() {
@@ -2213,6 +2825,7 @@ fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
         | Expr::Cast { expr, .. } => rewrite_enum_expr(expr, enums, err),
+        Expr::TypeApp { callee, .. } => rewrite_enum_expr(callee, enums, err),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs.iter_mut() {
                 rewrite_enum_expr(a, enums, err);

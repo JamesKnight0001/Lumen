@@ -1723,5 +1723,231 @@ fn wave_f_flash_attention_rope_builds_and_verifies() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn run_lumen_vm(tag: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("lumen_wg_vm_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("prog.lm");
+    std::fs::write(&p, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["run", "--vm", &p.to_string_lossy()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn wave_g_operator_overloading_and_matmul_all_backends() {
+    let src = r#"
+struct Vec2:
+    x: i64
+    y: i64
+
+impl Vec2:
+    fn __add__(self, o) = Vec2(x: self.x + o.x, y: self.y + o.y)
+    fn __sub__(self, o) = Vec2(x: self.x - o.x, y: self.y - o.y)
+    fn __mul__(self, o) = Vec2(x: self.x * o.x, y: self.y * o.y)
+    fn __div__(self, o) = Vec2(x: self.x / o.x, y: self.y / o.y)
+    fn __mod__(self, o) = Vec2(x: self.x % o.x, y: self.y % o.y)
+    fn __matmul__(self, o) = self.x * o.x + self.y * o.y
+    fn __neg__(self) = Vec2(x: -self.x, y: -self.y)
+    fn __eq__(self, o) = self.x == o.x and self.y == o.y
+    fn __lt__(self, o) = (self.x + self.y) < (o.x + o.y)
+    fn __len__(self) = 2
+    fn __str__(self) = f"({self.x},{self.y})"
+    fn __getitem__(self, i):
+        return self.x if i == 0 else self.y
+    fn __setitem__(self, i, v):
+        if i == 0:
+            self.x = v
+        else:
+            self.y = v
+    fn __call__(self, k, b) = self.x * k + self.y + b
+
+fn main():
+    let a = Vec2(x: 6, y: 10)
+    let b = Vec2(x: 2, y: 5)
+    let neg_a = -a
+    let c = a + b
+    let d = a - b
+    let e = a * b
+    let f = a / b
+    let g = a % b
+    let dot = a @ b
+    b[0] = 3
+    let idx = f"{b[0]},{b[1]}"
+    let ord = f"{b < a}|{a > b}|{b <= a}|{a >= b}|{a == a}|{a != b}"
+    print(f"{c}|{d}|{e}|{f}|{g}|{neg_a}|dot={dot}|len={len(a)}|{idx}|{ord}|call={a(10, 4)}")
+"#;
+    let expected = "(8,15)|(4,5)|(12,50)|(3,2)|(0,0)|(-6,-10)|dot=62|len=2|3,5|true|true|true|true|true|true|call=74";
+    let native_out = run_lumen_all_backends("wave_g_ops", src);
+    let vm_out = run_lumen_vm("ops", src);
+    assert_eq!(native_out, expected);
+    assert_eq!(vm_out, expected);
+}
+
+#[test]
+fn wave_g_tagged_enum_and_exhaustiveness() {
+    let src = r#"
+enum ExprNode:
+    Zero
+    Lit(val: i64)
+    Pair(a: i64, b: i64)
+
+enum Color:
+    Red
+    Blue
+
+fn eval_node(n) -> i64:
+    match n:
+        case ExprNode.Zero:
+            return 0
+        case ExprNode.Lit(v) if v > 10:
+            return v * 2
+        case ExprNode.Lit(v):
+            return v
+        case ExprNode.Pair(x, y):
+            return x + y
+
+fn unit_color(c) -> str:
+    match c:
+        case Color.Red:
+            return "R"
+        case Color.Blue:
+            return "B"
+
+fn main():
+    let e0 = ExprNode.Zero
+    let e1 = ExprNode.Lit(5)
+    let e2 = ExprNode.Lit(12)
+    let e3 = ExprNode.Pair(7, 8)
+    print(f"{eval_node(e0)}|{eval_node(e1)}|{eval_node(e2)}|{eval_node(e3)}|{e1 == ExprNode.Lit(5)}|{e1 != e2}|{unit_color(Color.Red)}|{unit_color(Color.Blue)}")
+"#;
+    let native_out = run_lumen_all_backends("wave_g_enum", src);
+    let vm_out = run_lumen_vm("enum", src);
+    assert_eq!(native_out, "0|5|24|15|true|true|R|B");
+    assert_eq!(vm_out, "0|5|24|15|true|true|R|B");
+
+    // Non-exhaustive match must fail at parse/compile time.
+    let bad_exhaust = r#"
+enum Mode:
+    Fast
+    Safe
+fn f(m):
+    match m:
+        case Mode.Fast:
+            return 1
+"#;
+    assert!(parse_program(bad_exhaust).is_err());
+
+    // Wrong variant payload arity must fail.
+    let bad_arity = r#"
+enum Node:
+    Lit(v: i64)
+fn f():
+    return Node.Lit(1, 2)
+"#;
+    assert!(parse_program(bad_arity).is_err());
+}
+
+#[test]
+fn wave_g_traits_and_monomorphized_generics() {
+    let src = r#"
+trait Scorer:
+    fn score(self, x: i64) -> i64
+    fn tag(self) -> str:
+        return "scorer"
+
+struct Bias:
+    b: i64
+
+impl Scorer for Bias:
+    fn score(self, x: i64) -> i64:
+        return x + self.b
+
+struct Pair[A, B]:
+    first: A
+    second: B
+
+impl[A, B] Pair[A, B]:
+    fn flip(self) -> Pair[B, A]:
+        return Pair[B, A](first: self.second, second: self.first)
+
+fn run_scorer[S: Scorer](s: S, x: i64) -> str:
+    return f"{s.tag()}:{s.score(x)}"
+
+fn id[T](x: T) -> T:
+    return x
+
+fn main():
+    let p = Pair[i64, str](first: 42, second: "ok")
+    let q = p.flip()
+    let b = Bias(b: 8)
+    print(f"{q.first},{q.second}|{run_scorer[Bias](b, 10)}|{run_scorer(b, 20)}|{id(99)}|{id[str](\"hi\")}")
+"#;
+    let native_out = run_lumen_all_backends("wave_g_generics", src);
+    let vm_out = run_lumen_vm("generics", src);
+    assert_eq!(native_out, "ok,42|scorer:18|scorer:28|99|hi");
+    assert_eq!(vm_out, "ok,42|scorer:18|scorer:28|99|hi");
+
+    // Generic @nogc function lowers through LLVM codegen natively.
+    let nogc_src = r#"
+@nogc
+fn add_vals[T](a: T, b: T) -> T:
+    return a + b
+
+fn main():
+    print(add_vals[i64](15, 27))
+"#;
+    let prog = compile(nogc_src, Path::new("."), true).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    assert!(ir.contains("add_vals__i64"), "missing monomorphized @nogc fn: {ir}");
+
+    // Missing trait method error.
+    let bad_trait = r#"
+trait Foo:
+    fn bar(self) -> i64
+struct S:
+    x: i64
+impl Foo for S:
+    fn other(self) -> i64 = self.x
+"#;
+    assert!(compile(bad_trait, Path::new("."), false).is_err());
+
+    // Unsatisfied trait bound error.
+    let bad_bound = r#"
+trait Foo:
+    fn bar(self) -> i64
+struct Plain:
+    x: i64
+fn need_foo[T: Foo](v: T) -> i64:
+    return v.bar()
+fn main():
+    let p = Plain(x: 1)
+    print(need_foo[Plain](p))
+"#;
+    assert!(compile(bad_bound, Path::new("."), false).is_err());
+}
+
+#[test]
+fn wave_g_transformer_layer_example() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let src = std::fs::read_to_string(root.join("examples/transformer_layer.lm")).unwrap();
+    let expected = "Matrix(4x4) Module(unnamed) Linear(4->4) len=16 ck=9328";
+    let native_out = run_lumen_all_backends("wave_g_transformer", &src);
+    let vm_out = run_lumen_vm("transformer", &src);
+    assert_eq!(native_out, expected);
+    assert_eq!(vm_out, expected);
+}
+
 
 

@@ -299,6 +299,7 @@ fn check_expr(
             }
             check_expr(who, obj, env, local_fn_ptrs)
         }
+        Expr::TypeApp { callee, .. } => check_expr(who, callee, env, local_fn_ptrs),
     }
 }
 

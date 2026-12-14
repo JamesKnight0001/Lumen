@@ -18,6 +18,7 @@ pub enum ArrayLen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Named(String),
+    Generic(String, Vec<Type>),
     /// Typed pointer used at the C boundary (`*Vec2`). Also supports `*i32`,
     /// `*u8`, `*f32`, `*bool`, `*[T; N]`, etc.; raw address inside Lumen.
     Ptr(Box<Type>),
@@ -51,10 +52,35 @@ pub struct Field {
     pub is_volatile: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParam {
+    pub name: String,
+    pub bounds: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Type,
+    pub is_method: bool,
+    pub default_body: Option<Vec<Stmt>>,
+    pub attrs: Vec<Attr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDef {
+    pub name: String,
+    pub type_params: Vec<TypeParam>,
+    pub methods: Vec<TraitMethodSig>,
+    pub is_pub: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Item {
     Fn(FnDef),
     Struct(StructDef),
+    Trait(TraitDef),
     Const {
         name: String,
         ty: Type,
@@ -77,6 +103,7 @@ pub enum Item {
 #[derive(Debug, Clone)]
 pub struct FnDef {
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Type,
     pub body: Vec<Stmt>,
@@ -108,6 +135,9 @@ impl FnDef {
 #[derive(Debug, Clone)]
 pub struct StructDef {
     pub name: String,
+    pub type_params: Vec<TypeParam>,
+    pub trait_name: Option<String>,
+    pub target_type_args: Vec<Type>,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDef>,
     pub is_pub: bool,
@@ -239,6 +269,10 @@ pub enum Expr {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    TypeApp {
+        callee: Box<Expr>,
+        type_args: Vec<Type>,
+    },
     NamedCall {
         callee: Box<Expr>,
         args: Vec<(String, Expr)>,
@@ -311,6 +345,7 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
+    MatMul,
     Pow,
     Div,
     Mod,
@@ -372,4 +407,26 @@ pub fn wrap48(n: i64) -> i64 {
     let masked = (n as u64) & ((1u64 << LUMEN_INT_BITS) - 1);
     let shift = 64 - LUMEN_INT_BITS;
     ((masked << shift) as i64) >> shift
+}
+
+/// Maps a struct dunder method name to `(LUMEN_OP_* id, expected_param_count)`.
+/// `None` for `expected_param_count` means variable arity >= 1 (`__call__`, incl. `self`).
+pub(crate) fn dunder_op_id(method_name: &str) -> Option<(i32, Option<usize>)> {
+    match method_name {
+        "__add__" => Some((0, Some(2))),
+        "__sub__" => Some((1, Some(2))),
+        "__mul__" => Some((2, Some(2))),
+        "__div__" => Some((3, Some(2))),
+        "__mod__" => Some((4, Some(2))),
+        "__matmul__" => Some((5, Some(2))),
+        "__eq__" => Some((6, Some(2))),
+        "__lt__" => Some((7, Some(2))),
+        "__neg__" => Some((8, Some(1))),
+        "__len__" => Some((9, Some(1))),
+        "__str__" => Some((10, Some(1))),
+        "__getitem__" => Some((11, Some(2))),
+        "__setitem__" => Some((12, Some(3))),
+        "__call__" => Some((13, None)),
+        _ => None,
+    }
 }

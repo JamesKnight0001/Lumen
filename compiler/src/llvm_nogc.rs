@@ -92,7 +92,9 @@ impl NativeTy {
             }
             Type::Slice(elem) => Ok(NativeTy::Slice(Box::new(Self::from_ast(elem, cabi)?))),
             Type::FnPtr { .. } => Ok(NativeTy::FnPtr),
-            Type::Dynamic => Err("@nogc: dynamic type not supported in native signature".into()),
+            Type::Dynamic | Type::Generic(_, _) => {
+                Err("@nogc: dynamic/generic type not supported in native signature".into())
+            }
         }
     }
 

@@ -21,6 +21,10 @@ struct ModuleDocs {
 fn fmt_type(ty: &Type) -> String {
     match ty {
         Type::Named(s) => s.clone(),
+        Type::Generic(n, args) => {
+            let ps: Vec<String> = args.iter().map(fmt_type).collect();
+            format!("{n}[{}]", ps.join(", "))
+        }
         Type::Ptr(t) => format!("*{}", fmt_type(t)),
         Type::Array(t, crate::ast::ArrayLen::Lit(n)) => format!("[{}; {n}]", fmt_type(t)),
         Type::Array(t, crate::ast::ArrayLen::Const(c)) => format!("[{}; {c}]", fmt_type(t)),
@@ -297,7 +301,7 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                     });
                 }
             }
-            Item::Import(_) | Item::Stmt(_) => {}
+            Item::Trait(_) | Item::Import(_) | Item::Stmt(_) => {}
         }
     }
     Ok(ModuleDocs { title, entries })

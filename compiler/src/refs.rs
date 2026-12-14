@@ -137,6 +137,7 @@ pub fn expr_references_ident(e: &Expr, name: &str) -> bool {
         Expr::Lambda { body, .. } => body.iter().any(|s| stmt_references_ident(s, name)),
         Expr::Closure { captures, .. } => captures.iter().any(|e| expr_references_ident(e, name)),
         Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => false,
+        Expr::TypeApp { callee, .. } => expr_references_ident(callee, name),
     }
 }
 

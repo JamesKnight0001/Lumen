@@ -529,7 +529,11 @@ pub fn expand_layout_intrinsics_with_ptr_size(
                 }
             }
             Item::Stmt(s) => expand_stmt_intrinsics(s, &layout, &empty)?,
-            Item::Const { .. } | Item::Static { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
+            Item::Const { .. }
+            | Item::Static { .. }
+            | Item::Trait(_)
+            | Item::ExternBlock(_)
+            | Item::Import(_) => {}
         }
     }
     Ok(())

@@ -98,7 +98,7 @@ pub fn expand_program_with_ptr_size(program: &mut Program, ptr_size: usize) -> R
                 subst_expr(value, &consts, &const_ints, &top_shadowed)?;
             }
             Item::Stmt(s) => subst_stmt(s, &consts, &const_ints, &mut top_shadowed)?,
-            Item::Const { .. } | Item::Import(_) => {}
+            Item::Const { .. } | Item::Trait(_) | Item::Import(_) => {}
         }
     }
 
@@ -213,7 +213,7 @@ fn check_const_type(name: &str, ty: &Type, val: ConstVal) -> Result<ConstVal, St
                 other.type_name()
             )),
         },
-        Type::Array(_, _) | Type::Slice(_) | Type::FnPtr { .. } => {
+        Type::Array(_, _) | Type::Slice(_) | Type::FnPtr { .. } | Type::Generic(_, _) => {
             Err(format!("const `{name}` cannot have compound array/slice/fn type"))
         }
     }
@@ -786,6 +786,7 @@ fn subst_expr(
                 subst_expr(c, consts, const_ints, shadowed)?;
             }
         }
+        Expr::TypeApp { callee, .. } => subst_expr(callee, consts, const_ints, shadowed)?,
     }
     Ok(())
 }

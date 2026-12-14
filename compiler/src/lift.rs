@@ -325,6 +325,7 @@ impl Lifter {
                 let name = self.fresh_name();
                 let def = FnDef {
                     name: name.clone(),
+                    type_params: Vec::new(),
                     params: fn_params,
                     ret: Type::Unknown,
                     body: lifted_body,
@@ -366,7 +367,9 @@ impl Lifter {
             | Expr::SizeOf(_)
             | Expr::AlignOf(_)
             | Expr::OffsetOf { .. } => {}
-            Expr::AddrOf(expr) | Expr::Cast { expr, .. } => self.lift_expr(expr, celled),
+            Expr::AddrOf(expr) | Expr::Cast { expr, .. } | Expr::TypeApp { callee: expr, .. } => {
+                self.lift_expr(expr, celled)
+            }
             Expr::InlineAsm { inputs, .. } => {
                 for a in inputs {
                     self.lift_expr(a, celled);
@@ -599,7 +602,11 @@ fn cell_expr(e: &mut Expr, celled: &HashSet<String>) {
             }
         }
 
-        Expr::Lambda { .. } | Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {}
+        Expr::Lambda { .. }
+        | Expr::SizeOf(_)
+        | Expr::AlignOf(_)
+        | Expr::OffsetOf { .. }
+        | Expr::TypeApp { .. } => {}
     }
 }
 
@@ -780,7 +787,8 @@ impl Scope {
             | Expr::SelfExpr
             | Expr::SizeOf(_)
             | Expr::AlignOf(_)
-            | Expr::OffsetOf { .. } => {}
+            | Expr::OffsetOf { .. }
+            | Expr::TypeApp { .. } => {}
         }
     }
 }
@@ -918,7 +926,7 @@ fn free_vars(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
                 free_vars(c, bound, out);
             }
         }
-        Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {}
+        Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } | Expr::TypeApp { .. } => {}
     }
 }
 

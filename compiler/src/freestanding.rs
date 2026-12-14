@@ -276,7 +276,10 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
                 res.statics
                     .push((name.as_str(), ty, value, *mutable, attrs.clone()));
             }
-            Item::Const { .. } | Item::Stmt(Stmt::SrcLine(_)) | Item::Import(_) => {}
+            Item::Const { .. }
+            | Item::Trait(_)
+            | Item::Stmt(Stmt::SrcLine(_))
+            | Item::Import(_) => {}
             Item::Stmt(_) => {
                 return Err(
                     "freestanding build does not support top-level statements; put code in `entry`, `kmain`, `efi_main`, or `DriverEntry`"
@@ -372,7 +375,7 @@ fn is_allowed_fs_type(ty: &Type, cabi: &CLayout) -> bool {
         Type::Ptr(inner) => cabi.resolve_type(inner).is_ok() || is_allowed_ptr_target(inner),
         Type::Array(elem, ArrayLen::Lit(_)) => cabi.resolve_type(elem).is_ok(),
         Type::FnPtr { .. } => true,
-        Type::Array(_, _) | Type::Slice(_) | Type::Dynamic => false,
+        Type::Array(_, _) | Type::Slice(_) | Type::Dynamic | Type::Generic(_, _) => false,
     }
 }
 

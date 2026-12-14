@@ -419,6 +419,9 @@ impl LlvmGen {
                         .entry(s.name.clone())
                         .or_insert_with(|| StructDef {
                             name: s.name.clone(),
+                            type_params: Vec::new(),
+                            trait_name: None,
+                            target_type_args: Vec::new(),
                             fields: Vec::new(),
                             methods: Vec::new(),
                             is_pub: s.is_pub,
@@ -556,6 +559,7 @@ impl LlvmGen {
         // entry fn (top-level)
         let entry = FnDef {
             name: "__lumen_entry__".into(),
+            type_params: Vec::new(),
             params: Vec::new(),
             ret: Type::Unknown,
             body: top,
@@ -584,6 +588,48 @@ impl LlvmGen {
             );
             if let Some(pos) = edef.find("entry:\n") {
                 edef.insert_str(pos + "entry:\n".len(), &reg_call);
+            }
+        }
+        // Register struct operator overloading dunder methods for runtime dispatch.
+        let mut op_regs: Vec<(String, String, i32, usize)> = Vec::new();
+        for ((sname, mname), f) in &methods {
+            if let Some((op_id, expected_arity)) = crate::ast::dunder_op_id(mname) {
+                if let Some(exp) = expected_arity {
+                    if f.params.len() != exp {
+                        return Err(format!(
+                            "{sname}.{mname} expects {exp} parameter(s) (including self), got {}",
+                            f.params.len()
+                        ));
+                    }
+                } else if f.params.is_empty() {
+                    return Err(format!("{sname}.{mname} expects at least `self` parameter"));
+                }
+                op_regs.push((
+                    sname.clone(),
+                    Self::msym(sname, mname),
+                    op_id,
+                    f.params.len(),
+                ));
+            }
+        }
+        op_regs.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        if !op_regs.is_empty() {
+            self.need(
+                "lumen_register_op",
+                "void @lumen_register_op(ptr, i32, ptr, i32)",
+            );
+            let mut reg_ops = String::new();
+            for (sname, msym, op_id, arity) in op_regs {
+                let sptr = self.add_str(&sname);
+                let sp = self.vreg();
+                let _ = writeln!(reg_ops, "  {sp} = {sptr}");
+                let _ = writeln!(
+                    reg_ops,
+                    "  call void @lumen_register_op(ptr {sp}, i32 {op_id}, ptr @{msym}, i32 {arity})"
+                );
+            }
+            if let Some(pos) = edef.find("entry:\n") {
+                edef.insert_str(pos + "entry:\n".len(), &reg_ops);
             }
         }
         self.body.push_str(&edef);
@@ -3094,6 +3140,9 @@ impl LlvmGen {
                 iter,
                 cond,
             } => self.gen_listcomp(elem, var, iter, cond, ctx, out),
+            Expr::TypeApp { .. } => {
+                Err("internal: unmonomorphized type application reached LLVM codegen".into())
+            }
         }
     }
 
@@ -5614,6 +5663,7 @@ fn runtime_op(op: BinOp) -> &'static str {
         BinOp::Add => "lumen_add",
         BinOp::Sub => "lumen_sub",
         BinOp::Mul => "lumen_mul",
+        BinOp::MatMul => "lumen_matmul",
         BinOp::Pow => "lumen_pow",
         BinOp::Div => "lumen_div",
         BinOp::Mod => "lumen_mod",

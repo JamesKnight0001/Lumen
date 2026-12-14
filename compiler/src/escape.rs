@@ -479,7 +479,7 @@ impl Escapes<'_> {
                     self.escaped = true;
                 }
             }
-            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {}
+            Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } | Expr::TypeApp { .. } => {}
         }
     }
 }
