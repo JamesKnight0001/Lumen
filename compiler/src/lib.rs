@@ -42,6 +42,7 @@ pub mod regex_engine;
 pub mod sha256;
 pub mod toolchain;
 pub mod types;
+pub mod vm;
 
 use std::path::Path;
 

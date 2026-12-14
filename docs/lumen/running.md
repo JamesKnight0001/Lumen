@@ -25,11 +25,12 @@ The following examples use `lumen` from `PATH` and the repository root as their 
 
 ```powershell
 lumen run examples/01_hello.lm
+lumen run --vm examples/01_hello.lm
 lumen -c 'let double = fn(x) = x * 2; print(double(21))'
 lumen run examples/project/main.lm
 ```
 
-The snippet prints `42`. `-e` is an alias for `-c`. Give `run` or `build` the project entry file and the compiler follows its imports. A file can contain top-level statements, a `main` function, or both. [Imports](../syntax/imports.md)
+The snippet prints `42`. Pass `--vm` (or set `LUMEN_VM=1`) to execute via the faster register bytecode VM (`LUMEN_VM_STRICT=1` disables automatic fallback to the tree-walking interpreter for low-level pointer/extern constructs). `-e` is an alias for `-c`. Give `run` or `build` the project entry file and the compiler follows its imports. A file can contain top-level statements, a `main` function, or both. [Imports](../syntax/imports.md)
 
 ## Build a Windows executable
 

@@ -829,6 +829,59 @@ fn http_result_map(resp: crate::http::HttpResponse) -> Value {
     ]))
 }
 
+// ---- tensor.* helpers ---------------------------------------------------
+struct LumenTensor {
+    rows: usize,
+    cols: usize,
+    data: Vec<f32>,
+}
+
+fn live_tensors() -> &'static std::sync::Mutex<std::collections::HashSet<usize>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<usize>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn alloc_tensor(rows: usize, cols: usize, data: Vec<f32>) -> Result<Value, String> {
+    if rows.saturating_mul(cols) != data.len() {
+        return Err("tensor: dimension mismatch".into());
+    }
+    let ptr = Box::into_raw(Box::new(LumenTensor { rows, cols, data })) as usize;
+    live_tensors().lock().unwrap().insert(ptr);
+    Ok(Value::Int(crate::ast::wrap48(ptr as i64)))
+}
+
+fn with_tensor<R>(
+    v: &Value,
+    who: &str,
+    f: impl FnOnce(&mut LumenTensor) -> Result<R, String>,
+) -> Result<R, String> {
+    let addr = mem_addr(v, who)?;
+    if !live_tensors().lock().unwrap().contains(&addr) {
+        return Err(format!("{who}: invalid or freed tensor handle"));
+    }
+    let t = unsafe { &mut *(addr as *mut LumenTensor) };
+    f(t)
+}
+
+fn with_tensor_pair<R>(
+    av: &Value,
+    bv: &Value,
+    who: &str,
+    f: impl FnOnce(&LumenTensor, &LumenTensor) -> Result<R, String>,
+) -> Result<R, String> {
+    let a = mem_addr(av, who)?;
+    let b = mem_addr(bv, who)?;
+    let guard = live_tensors().lock().unwrap();
+    if !guard.contains(&a) || !guard.contains(&b) {
+        return Err(format!("{who}: invalid or freed tensor handle"));
+    }
+    drop(guard);
+    let ta = unsafe { &*(a as *const LumenTensor) };
+    let tb = unsafe { &*(b as *const LumenTensor) };
+    f(ta, tb)
+}
+
 // The registry. Order doesn't matter; lookup is a linear scan. Each entry's
 // `symbol` is the runtime function the native backend links against, while
 // `eval` is what the interpreter runs, so the two backends stay in sync.
@@ -3317,6 +3370,378 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "gpu", name: "arg_f64", arity: 1, symbol: "lumen_gpu_arg_f64", eval: |_| Ok(Value::Nil) },
     ModuleFn { module: "gpu", name: "launch", arity: 7, symbol: "lumen_gpu_launch", eval: |_| Ok(Value::Bool(false)) },
     ModuleFn { module: "gpu", name: "sync", arity: 0, symbol: "lumen_gpu_sync", eval: |_| Ok(Value::Bool(false)) },
+    ModuleFn { module: "gpu", name: "stream_create", arity: 0, symbol: "lumen_gpu_stream_create", eval: |_| Ok(Value::Int(0)) },
+    ModuleFn { module: "gpu", name: "stream_destroy", arity: 1, symbol: "lumen_gpu_stream_destroy", eval: |_| Ok(Value::Nil) },
+    ModuleFn { module: "gpu", name: "stream_sync", arity: 1, symbol: "lumen_gpu_stream_sync", eval: |_| Ok(Value::Bool(false)) },
+    ModuleFn { module: "gpu", name: "set_stream", arity: 1, symbol: "lumen_gpu_set_stream", eval: |_| Ok(Value::Nil) },
+    // ---- tensor.* -----------------------------------------------------------
+    ModuleFn {
+        module: "tensor",
+        name: "zeros",
+        arity: 2,
+        symbol: "lumen_tensor_zeros",
+        eval: |a| {
+            let r = int_of(arg(a, 0)?).max(0) as usize;
+            let c = int_of(arg(a, 1)?).max(0) as usize;
+            alloc_tensor(r, c, vec![0.0f32; r * c])
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "ones",
+        arity: 2,
+        symbol: "lumen_tensor_ones",
+        eval: |a| {
+            let r = int_of(arg(a, 0)?).max(0) as usize;
+            let c = int_of(arg(a, 1)?).max(0) as usize;
+            alloc_tensor(r, c, vec![1.0f32; r * c])
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "full",
+        arity: 3,
+        symbol: "lumen_tensor_full",
+        eval: |a| {
+            let r = int_of(arg(a, 0)?).max(0) as usize;
+            let c = int_of(arg(a, 1)?).max(0) as usize;
+            let v = float_of(arg(a, 2)?) as f32;
+            alloc_tensor(r, c, vec![v; r * c])
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "from_list",
+        arity: 3,
+        symbol: "lumen_tensor_from_list",
+        eval: |a| {
+            let r = int_of(arg(a, 0)?).max(0) as usize;
+            let c = int_of(arg(a, 1)?).max(0) as usize;
+            let Value::List(xs) = arg(a, 2)? else {
+                return Err("tensor.from_list: expected list".into());
+            };
+            let b = xs.borrow();
+            let n = r * c;
+            if b.len() != n {
+                return Err(format!("tensor.from_list: expected {} elements, got {}", n, b.len()));
+            }
+            let data: Vec<f32> = b.iter().map(|v| float_of(v) as f32).collect();
+            alloc_tensor(r, c, data)
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "to_list",
+        arity: 1,
+        symbol: "lumen_tensor_to_list",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.to_list", |t| {
+                Ok(list_val(t.data.iter().map(|&v| Value::Float(v as f64)).collect()))
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_tensor_free",
+        eval: |a| {
+            let addr = mem_addr(arg(a, 0)?, "tensor.free")?;
+            if addr != 0 && live_tensors().lock().unwrap().remove(&addr) {
+                unsafe { drop(Box::from_raw(addr as *mut LumenTensor)) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "rows",
+        arity: 1,
+        symbol: "lumen_tensor_rows",
+        eval: |a| with_tensor(arg(a, 0)?, "tensor.rows", |t| Ok(Value::Int(t.rows as i64))),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "cols",
+        arity: 1,
+        symbol: "lumen_tensor_cols",
+        eval: |a| with_tensor(arg(a, 0)?, "tensor.cols", |t| Ok(Value::Int(t.cols as i64))),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "numel",
+        arity: 1,
+        symbol: "lumen_tensor_numel",
+        eval: |a| with_tensor(arg(a, 0)?, "tensor.numel", |t| Ok(Value::Int(t.data.len() as i64))),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "data_ptr",
+        arity: 1,
+        symbol: "lumen_tensor_data_ptr",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.data_ptr", |t| {
+                Ok(Value::Int(crate::ast::wrap48(t.data.as_ptr() as usize as i64)))
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "get",
+        arity: 3,
+        symbol: "lumen_tensor_get",
+        eval: |a| {
+            let r = int_of(arg(a, 1)?);
+            let c = int_of(arg(a, 2)?);
+            with_tensor(arg(a, 0)?, "tensor.get", |t| {
+                if r < 0 || c < 0 || (r as usize) >= t.rows || (c as usize) >= t.cols {
+                    return Err("tensor.get: index out of bounds".into());
+                }
+                Ok(Value::Float(t.data[(r as usize) * t.cols + (c as usize)] as f64))
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "set",
+        arity: 4,
+        symbol: "lumen_tensor_set",
+        eval: |a| {
+            let r = int_of(arg(a, 1)?);
+            let c = int_of(arg(a, 2)?);
+            let v = float_of(arg(a, 3)?) as f32;
+            with_tensor(arg(a, 0)?, "tensor.set", |t| {
+                if r < 0 || c < 0 || (r as usize) >= t.rows || (c as usize) >= t.cols {
+                    return Err("tensor.set: index out of bounds".into());
+                }
+                t.data[(r as usize) * t.cols + (c as usize)] = v;
+                Ok(Value::Nil)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "add",
+        arity: 2,
+        symbol: "lumen_tensor_add",
+        eval: |a| {
+            with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.add", |x, y| {
+                if x.rows != y.rows || x.cols != y.cols {
+                    return Err("tensor.add: shape mismatch".into());
+                }
+                let data: Vec<f32> = x.data.iter().zip(&y.data).map(|(&u, &v)| u + v).collect();
+                alloc_tensor(x.rows, x.cols, data)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "sub",
+        arity: 2,
+        symbol: "lumen_tensor_sub",
+        eval: |a| {
+            with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.sub", |x, y| {
+                if x.rows != y.rows || x.cols != y.cols {
+                    return Err("tensor.sub: shape mismatch".into());
+                }
+                let data: Vec<f32> = x.data.iter().zip(&y.data).map(|(&u, &v)| u - v).collect();
+                alloc_tensor(x.rows, x.cols, data)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "mul",
+        arity: 2,
+        symbol: "lumen_tensor_mul",
+        eval: |a| {
+            with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.mul", |x, y| {
+                if x.rows != y.rows || x.cols != y.cols {
+                    return Err("tensor.mul: shape mismatch".into());
+                }
+                let data: Vec<f32> = x.data.iter().zip(&y.data).map(|(&u, &v)| u * v).collect();
+                alloc_tensor(x.rows, x.cols, data)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "scale",
+        arity: 2,
+        symbol: "lumen_tensor_scale",
+        eval: |a| {
+            let s = float_of(arg(a, 1)?) as f32;
+            with_tensor(arg(a, 0)?, "tensor.scale", |x| {
+                let data: Vec<f32> = x.data.iter().map(|&u| u * s).collect();
+                alloc_tensor(x.rows, x.cols, data)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "matmul",
+        arity: 2,
+        symbol: "lumen_tensor_matmul",
+        eval: |a| {
+            with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.matmul", |x, y| {
+                if x.cols != y.rows {
+                    return Err(format!("tensor.matmul: shape mismatch ({}x{} @ {}x{})", x.rows, x.cols, y.rows, y.cols));
+                }
+                let (m, k, n) = (x.rows, x.cols, y.cols);
+                let mut out = vec![0.0f32; m * n];
+                for i in 0..m {
+                    for p in 0..k {
+                        let aip = x.data[i * k + p];
+                        for j in 0..n {
+                            out[i * n + j] += aip * y.data[p * n + j];
+                        }
+                    }
+                }
+                alloc_tensor(m, n, out)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "transpose",
+        arity: 1,
+        symbol: "lumen_tensor_transpose",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.transpose", |x| {
+                let mut out = vec![0.0f32; x.rows * x.cols];
+                for i in 0..x.rows {
+                    for j in 0..x.cols {
+                        out[j * x.rows + i] = x.data[i * x.cols + j];
+                    }
+                }
+                alloc_tensor(x.cols, x.rows, out)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "relu",
+        arity: 1,
+        symbol: "lumen_tensor_relu",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.relu", |x| {
+                let data: Vec<f32> = x.data.iter().map(|&u| if u > 0.0 { u } else { 0.0 }).collect();
+                alloc_tensor(x.rows, x.cols, data)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "sigmoid",
+        arity: 1,
+        symbol: "lumen_tensor_sigmoid",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.sigmoid", |x| {
+                let data: Vec<f32> = x.data.iter().map(|&u| 1.0f32 / (1.0f32 + (-u).exp())).collect();
+                alloc_tensor(x.rows, x.cols, data)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "softmax",
+        arity: 1,
+        symbol: "lumen_tensor_softmax",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.softmax", |x| {
+                let mut out = vec![0.0f32; x.data.len()];
+                for r in 0..x.rows {
+                    let row = &x.data[r * x.cols..(r + 1) * x.cols];
+                    let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let mut sum = 0.0f32;
+                    for (j, &v) in row.iter().enumerate() {
+                        let e = (v - mx).exp();
+                        out[r * x.cols + j] = e;
+                        sum += e;
+                    }
+                    if sum != 0.0 {
+                        for j in 0..x.cols {
+                            out[r * x.cols + j] /= sum;
+                        }
+                    }
+                }
+                alloc_tensor(x.rows, x.cols, out)
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "sum",
+        arity: 1,
+        symbol: "lumen_tensor_sum",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.sum", |x| {
+                let mut s = 0.0f64;
+                for &v in &x.data {
+                    s += v as f64;
+                }
+                Ok(Value::Float(s))
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "mean",
+        arity: 1,
+        symbol: "lumen_tensor_mean",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.mean", |x| {
+                if x.data.is_empty() {
+                    return Ok(Value::Float(0.0));
+                }
+                let mut s = 0.0f64;
+                for &v in &x.data {
+                    s += v as f64;
+                }
+                Ok(Value::Float(s / (x.data.len() as f64)))
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "dot",
+        arity: 2,
+        symbol: "lumen_tensor_dot",
+        eval: |a| {
+            with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.dot", |x, y| {
+                if x.data.len() != y.data.len() {
+                    return Err("tensor.dot: length mismatch".into());
+                }
+                let mut s = 0.0f64;
+                for (&u, &v) in x.data.iter().zip(&y.data) {
+                    s += (u as f64) * (v as f64);
+                }
+                Ok(Value::Float(s))
+            })
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "argmax",
+        arity: 1,
+        symbol: "lumen_tensor_argmax",
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.argmax", |x| {
+                if x.data.is_empty() {
+                    return Ok(Value::Int(0));
+                }
+                let mut best_i = 0usize;
+                let mut best_v = x.data[0];
+                for (i, &v) in x.data.iter().enumerate().skip(1) {
+                    if v > best_v {
+                        best_v = v;
+                        best_i = i;
+                    }
+                }
+                Ok(Value::Int(best_i as i64))
+            })
+        },
+    },
     // ---- path.* -------------------------------------------------------------
     ModuleFn {
         module: "path",

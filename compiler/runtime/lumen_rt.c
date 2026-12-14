@@ -5798,6 +5798,9 @@ typedef int (*CuModLoadDataFn)(void **, const void *);
 typedef int (*CuModGetFuncFn)(void **, void *, const char *);
 typedef int (*CuLaunchKernelFn)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
 typedef int (*CuCtxSyncFn)(void);
+typedef int (*CuStreamCreateFn)(void **, unsigned int);
+typedef int (*CuStreamDestroyFn)(void *);
+typedef int (*CuStreamSyncFn)(void *);
 
 static struct {
     int loaded;
@@ -5819,7 +5822,12 @@ static struct {
     CuModGetFuncFn cuModuleGetFunction;
     CuLaunchKernelFn cuLaunchKernel;
     CuCtxSyncFn cuCtxSynchronize;
+    CuStreamCreateFn cuStreamCreate;
+    CuStreamDestroyFn cuStreamDestroy;
+    CuStreamSyncFn cuStreamSynchronize;
 } lumen_cu = {0};
+
+static LUMEN_TLS void *lumen_gpu_cur_stream = NULL;
 
 #define LUMEN_GPU_MAX_BUFS 1024
 static uint64_t lumen_gpu_dptrs[LUMEN_GPU_MAX_BUFS];
@@ -5861,6 +5869,9 @@ static int lumen_gpu_load_driver(void) {
     GPUSYM(cuModuleGetFunction, "cuModuleGetFunction", CuModGetFuncFn);
     GPUSYM(cuLaunchKernel, "cuLaunchKernel", CuLaunchKernelFn);
     GPUSYM(cuCtxSynchronize, "cuCtxSynchronize", CuCtxSyncFn);
+    GPUSYM(cuStreamCreate, "cuStreamCreate", CuStreamCreateFn);
+    GPUSYM(cuStreamDestroy, "cuStreamDestroy_v2", CuStreamDestroyFn);
+    GPUSYM(cuStreamSynchronize, "cuStreamSynchronize", CuStreamSyncFn);
     #undef GPUSYM
     if (!lumen_cu.cuInit || !lumen_cu.cuDeviceGetCount || !lumen_cu.cuCtxCreate ||
         !lumen_cu.cuMemAlloc || !lumen_cu.cuModuleLoadData || !lumen_cu.cuLaunchKernel) {
@@ -6034,7 +6045,7 @@ LumenVal lumen_gpu_launch(
     unsigned bx = (unsigned)lumen_require_int(bxv, "gpu.launch: bx");
     unsigned by = (unsigned)lumen_require_int(byv, "gpu.launch: by");
     unsigned bz = (unsigned)lumen_require_int(bzv, "gpu.launch: bz");
-    rc = lumen_cu.cuLaunchKernel(fn, gx, gy, gz, bx, by, bz, 0, NULL, ptrs, NULL);
+    rc = lumen_cu.cuLaunchKernel(fn, gx, gy, gz, bx, by, bz, 0, lumen_gpu_cur_stream, ptrs, NULL);
     lumen_gpu_nargs = 0;
     if (rc != 0) {
         fprintf(stderr, "lumen gpu.launch: cuLaunchKernel('%s') failed (rc=%d)\n", kname, rc);
@@ -6045,6 +6056,28 @@ LumenVal lumen_gpu_launch(
 LumenVal lumen_gpu_sync(void) {
     if (!lumen_cu.initialized || !lumen_cu.cuCtxSynchronize) return lumen_bool(0);
     return lumen_bool(lumen_cu.cuCtxSynchronize() == 0);
+}
+LumenVal lumen_gpu_stream_create(void) {
+    if (!lumen_gpu_load_driver() || !lumen_cu.cuStreamCreate) return lumen_from_int(0);
+    void *s = NULL;
+    if (lumen_cu.cuStreamCreate(&s, 0) != 0) return lumen_from_int(0);
+    return lumen_from_int((int64_t)(uintptr_t)s);
+}
+LumenVal lumen_gpu_stream_destroy(LumenVal sv) {
+    void *s = (void *)(uintptr_t)lumen_require_int(sv, "gpu.stream_destroy");
+    if (s && lumen_cu.cuStreamDestroy) lumen_cu.cuStreamDestroy(s);
+    if (s == lumen_gpu_cur_stream) lumen_gpu_cur_stream = NULL;
+    return lumen_nil();
+}
+LumenVal lumen_gpu_stream_sync(LumenVal sv) {
+    void *s = (void *)(uintptr_t)lumen_require_int(sv, "gpu.stream_sync");
+    if (!lumen_cu.initialized || !lumen_cu.cuStreamSynchronize) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuStreamSynchronize(s) == 0);
+}
+LumenVal lumen_gpu_set_stream(LumenVal sv) {
+    int64_t h = lumen_require_int(sv, "gpu.set_stream");
+    lumen_gpu_cur_stream = (void *)(uintptr_t)h;
+    return lumen_nil();
 }
 
 /* ============================================================================
@@ -8019,5 +8052,261 @@ LumenVal lumen_http_post(LumenVal uv, LumenVal bv, LumenVal ctv) {
         lumen_map_set(hm, lumen_str_new("Content-Type"), ctv);
     }
     return lumen_http_request(lumen_str_new("POST"), uv, hm, bv);
+}
+
+/* ---- Wave D: tensor.* aligned f32 tensor engine ------------------------- */
+
+typedef struct {
+    size_t rows;
+    size_t cols;
+    float *data;
+} LumenTensor;
+
+static LumenTensor *rt_alloc_tensor(size_t rows, size_t cols) {
+    LumenTensor *t = (LumenTensor *)malloc(sizeof(LumenTensor));
+    if (!t) lumen_die("tensor: out of memory");
+    size_t n = rows * cols;
+    size_t bytes = (n ? n : 1) * sizeof(float);
+#ifdef _WIN32
+    t->data = (float *)_aligned_malloc(bytes, 32);
+#else
+    size_t ab = (bytes + 31U) & ~(size_t)31U;
+    t->data = (float *)aligned_alloc(32, ab);
+#endif
+    if (!t->data) lumen_die("tensor: aligned alloc failed");
+    t->rows = rows;
+    t->cols = cols;
+    return t;
+}
+
+static LumenTensor *rt_req_tensor(LumenVal tv, const char *who) {
+    LumenTensor *t = (LumenTensor *)(uintptr_t)lumen_mem_addr(tv, who);
+    if (!t) lumen_die(who);
+    return t;
+}
+
+LumenVal lumen_tensor_zeros(LumenVal rv, LumenVal cv) {
+    int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
+    int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    memset(t->data, 0, t->rows * t->cols * sizeof(float));
+    return lumen_from_int((int64_t)(uintptr_t)t);
+}
+
+LumenVal lumen_tensor_ones(LumenVal rv, LumenVal cv) {
+    int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
+    int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    size_t n = t->rows * t->cols;
+    for (size_t i = 0; i < n; i++) t->data[i] = 1.0f;
+    return lumen_from_int((int64_t)(uintptr_t)t);
+}
+
+LumenVal lumen_tensor_full(LumenVal rv, LumenVal cv, LumenVal vv) {
+    int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
+    int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
+    float f = (float)lumen_export_f64(vv);
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    size_t n = t->rows * t->cols;
+    for (size_t i = 0; i < n; i++) t->data[i] = f;
+    return lumen_from_int((int64_t)(uintptr_t)t);
+}
+
+LumenVal lumen_tensor_from_list(LumenVal rv, LumenVal cv, LumenVal lv) {
+    int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
+    int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
+    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("tensor.from_list: expected list");
+    LumenList *lst = (LumenList *)unbox_ptr(lv);
+    size_t n = (size_t)r * (size_t)c;
+    if (lst->len != n) lumen_die("tensor.from_list: element count mismatch");
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    for (size_t i = 0; i < n; i++) t->data[i] = (float)lumen_export_f64(lst->items[i]);
+    return lumen_from_int((int64_t)(uintptr_t)t);
+}
+
+LumenVal lumen_tensor_to_list(LumenVal tv) {
+    LumenTensor *t = rt_req_tensor(tv, "tensor.to_list");
+    size_t n = t->rows * t->cols;
+    LumenVal lst = lumen_list_new((int64_t)n);
+    for (size_t i = 0; i < n; i++) lumen_list_push(lst, lumen_from_double((double)t->data[i]));
+    return lst;
+}
+
+LumenVal lumen_tensor_free(LumenVal tv) {
+    uint64_t addr = (uint64_t)lumen_to_int(tv) & PAYLOAD_MASK;
+    if (addr) {
+        LumenTensor *t = (LumenTensor *)(uintptr_t)addr;
+#ifdef _WIN32
+        _aligned_free(t->data);
+#else
+        free(t->data);
+#endif
+        free(t);
+    }
+    return lumen_nil();
+}
+
+LumenVal lumen_tensor_rows(LumenVal tv) { return lumen_from_int((int64_t)rt_req_tensor(tv, "tensor.rows")->rows); }
+LumenVal lumen_tensor_cols(LumenVal tv) { return lumen_from_int((int64_t)rt_req_tensor(tv, "tensor.cols")->cols); }
+LumenVal lumen_tensor_numel(LumenVal tv) {
+    LumenTensor *t = rt_req_tensor(tv, "tensor.numel");
+    return lumen_from_int((int64_t)(t->rows * t->cols));
+}
+LumenVal lumen_tensor_data_ptr(LumenVal tv) {
+    LumenTensor *t = rt_req_tensor(tv, "tensor.data_ptr");
+    return lumen_from_int((int64_t)(uintptr_t)t->data);
+}
+
+LumenVal lumen_tensor_get(LumenVal tv, LumenVal rv, LumenVal cv) {
+    LumenTensor *t = rt_req_tensor(tv, "tensor.get");
+    int64_t r = lumen_to_int(rv), c = lumen_to_int(cv);
+    if (r < 0 || c < 0 || (size_t)r >= t->rows || (size_t)c >= t->cols) lumen_die("tensor.get: index out of bounds");
+    return lumen_from_double((double)t->data[(size_t)r * t->cols + (size_t)c]);
+}
+
+LumenVal lumen_tensor_set(LumenVal tv, LumenVal rv, LumenVal cv, LumenVal vv) {
+    LumenTensor *t = rt_req_tensor(tv, "tensor.set");
+    int64_t r = lumen_to_int(rv), c = lumen_to_int(cv);
+    if (r < 0 || c < 0 || (size_t)r >= t->rows || (size_t)c >= t->cols) lumen_die("tensor.set: index out of bounds");
+    t->data[(size_t)r * t->cols + (size_t)c] = (float)lumen_export_f64(vv);
+    return lumen_nil();
+}
+
+LumenVal lumen_tensor_add(LumenVal av, LumenVal bv) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.add"), *b = rt_req_tensor(bv, "tensor.add");
+    if (a->rows != b->rows || a->cols != b->cols) lumen_die("tensor.add: shape mismatch");
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    size_t n = a->rows * a->cols;
+    for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] + b->data[i];
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_sub(LumenVal av, LumenVal bv) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.sub"), *b = rt_req_tensor(bv, "tensor.sub");
+    if (a->rows != b->rows || a->cols != b->cols) lumen_die("tensor.sub: shape mismatch");
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    size_t n = a->rows * a->cols;
+    for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] - b->data[i];
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_mul(LumenVal av, LumenVal bv) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.mul"), *b = rt_req_tensor(bv, "tensor.mul");
+    if (a->rows != b->rows || a->cols != b->cols) lumen_die("tensor.mul: shape mismatch");
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    size_t n = a->rows * a->cols;
+    for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] * b->data[i];
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_scale(LumenVal av, LumenVal sv) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.scale");
+    float s = (float)lumen_export_f64(sv);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    size_t n = a->rows * a->cols;
+    for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] * s;
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_matmul(LumenVal av, LumenVal bv) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.matmul"), *b = rt_req_tensor(bv, "tensor.matmul");
+    if (a->cols != b->rows) lumen_die("tensor.matmul: shape mismatch");
+    size_t m = a->rows, k = a->cols, n = b->cols;
+    LumenTensor *c = rt_alloc_tensor(m, n);
+    memset(c->data, 0, m * n * sizeof(float));
+    for (size_t i = 0; i < m; i++) {
+        float *ci = c->data + i * n;
+        const float *ai = a->data + i * k;
+        for (size_t p = 0; p < k; p++) {
+            float aip = ai[p];
+            const float *bp = b->data + p * n;
+            size_t j = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+            __m256 va = _mm256_set1_ps(aip);
+            for (; j + 8 <= n; j += 8) {
+                __m256 vc = _mm256_loadu_ps(ci + j);
+                __m256 vb = _mm256_loadu_ps(bp + j);
+                _mm256_storeu_ps(ci + j, _mm256_fmadd_ps(va, vb, vc));
+            }
+#endif
+            for (; j < n; j++) ci[j] += aip * bp[j];
+        }
+    }
+    return lumen_from_int((int64_t)(uintptr_t)c);
+}
+
+LumenVal lumen_tensor_transpose(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.transpose");
+    LumenTensor *o = rt_alloc_tensor(a->cols, a->rows);
+    for (size_t i = 0; i < a->rows; i++) {
+        for (size_t j = 0; j < a->cols; j++) o->data[j * a->rows + i] = a->data[i * a->cols + j];
+    }
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_relu(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.relu");
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    size_t n = a->rows * a->cols;
+    for (size_t i = 0; i < n; i++) o->data[i] = (a->data[i] > 0.0f) ? a->data[i] : 0.0f;
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_sigmoid(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.sigmoid");
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    size_t n = a->rows * a->cols;
+    for (size_t i = 0; i < n; i++) o->data[i] = 1.0f / (1.0f + expf(-a->data[i]));
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_softmax(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.softmax");
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    for (size_t r = 0; r < a->rows; r++) {
+        const float *row = a->data + r * a->cols;
+        float *orow = o->data + r * a->cols;
+        float mx = a->cols > 0 ? row[0] : 0.0f;
+        for (size_t j = 1; j < a->cols; j++) if (row[j] > mx) mx = row[j];
+        float sum = 0.0f;
+        for (size_t j = 0; j < a->cols; j++) { orow[j] = expf(row[j] - mx); sum += orow[j]; }
+        if (sum != 0.0f) for (size_t j = 0; j < a->cols; j++) orow[j] /= sum;
+    }
+    return lumen_from_int((int64_t)(uintptr_t)o);
+}
+
+LumenVal lumen_tensor_sum(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.sum");
+    size_t n = a->rows * a->cols;
+    double s = 0.0;
+    for (size_t i = 0; i < n; i++) s += (double)a->data[i];
+    return lumen_from_double(s);
+}
+
+LumenVal lumen_tensor_mean(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.mean");
+    size_t n = a->rows * a->cols;
+    if (n == 0) return lumen_from_double(0.0);
+    double s = 0.0;
+    for (size_t i = 0; i < n; i++) s += (double)a->data[i];
+    return lumen_from_double(s / (double)n);
+}
+
+LumenVal lumen_tensor_dot(LumenVal av, LumenVal bv) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.dot"), *b = rt_req_tensor(bv, "tensor.dot");
+    size_t n = a->rows * a->cols;
+    if (n != b->rows * b->cols) lumen_die("tensor.dot: length mismatch");
+    double s = 0.0;
+    for (size_t i = 0; i < n; i++) s += (double)a->data[i] * (double)b->data[i];
+    return lumen_from_double(s);
+}
+
+LumenVal lumen_tensor_argmax(LumenVal av) {
+    LumenTensor *a = rt_req_tensor(av, "tensor.argmax");
+    size_t n = a->rows * a->cols;
+    if (n == 0) return lumen_from_int(0);
+    size_t bi = 0; float bv = a->data[0];
+    for (size_t i = 1; i < n; i++) if (a->data[i] > bv) { bv = a->data[i]; bi = i; }
+    return lumen_from_int((int64_t)bi);
 }
 

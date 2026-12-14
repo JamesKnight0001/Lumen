@@ -40,10 +40,12 @@ pub fn generate_nvptx_ir(prog: &Program) -> Result<String, String> {
     let mut g = NvptxGen {
         cabi,
         decls: String::new(),
+        shared_globals: String::new(),
         declared: std::collections::HashSet::new(),
         body: String::new(),
         tmp: 0,
         lbl: 0,
+        shared_seq: 0,
     };
 
     for k in &kernels {
@@ -57,6 +59,10 @@ pub fn generate_nvptx_ir(prog: &Program) -> Result<String, String> {
     out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
     if !g.decls.is_empty() {
         out.push_str(&g.decls);
+        out.push('\n');
+    }
+    if !g.shared_globals.is_empty() {
+        out.push_str(&g.shared_globals);
         out.push('\n');
     }
     out.push_str(&g.body);
@@ -134,10 +140,12 @@ pub fn compile_program_to_ptx(prog: &Program, gpu_arch: &str) -> Result<Option<S
 struct NvptxGen {
     cabi: CLayout,
     decls: String,
+    shared_globals: String,
     declared: std::collections::HashSet<String>,
     body: String,
     tmp: usize,
     lbl: usize,
+    shared_seq: usize,
 }
 
 struct GpuCtx {
@@ -350,10 +358,13 @@ impl NvptxGen {
             Expr::Method { obj, name, .. } => {
                 if let Expr::Ident(m) = &**obj {
                     if m == "gpu" {
-                        return Ok(if name == "sync_threads" {
-                            NativeTy::Void
-                        } else {
-                            NativeTy::I32
+                        return Ok(match name.as_str() {
+                            "sync_threads" | "sync_warp" => NativeTy::Void,
+                            "shared_f32" => NativeTy::Ptr(Some(Box::new(NativeTy::F32))),
+                            "shared_i32" => NativeTy::Ptr(Some(Box::new(NativeTy::I32))),
+                            "shared_f64" => NativeTy::Ptr(Some(Box::new(NativeTy::F64))),
+                            "shfl_down_f32" | "shfl_xor_f32" | "atomic_add_f32" => NativeTy::F32,
+                            _ => NativeTy::I32,
                         });
                     }
                     if m == "math" {
@@ -866,14 +877,94 @@ impl NvptxGen {
     fn gen_gpu_intrinsic(
         &mut self,
         name: &str,
-        _args: &[Expr],
-        _ctx: &mut GpuCtx,
+        args: &[Expr],
+        ctx: &mut GpuCtx,
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
         if name == "sync_threads" {
             self.need("llvm.nvvm.barrier0", "void @llvm.nvvm.barrier0()");
             out.push_str("  call void @llvm.nvvm.barrier0()\n");
             return Ok(("0".into(), NativeTy::Void));
+        }
+        if let Some(elem_ty) = match name {
+            "shared_f32" => Some(NativeTy::F32),
+            "shared_i32" => Some(NativeTy::I32),
+            "shared_f64" => Some(NativeTy::F64),
+            _ => None,
+        } {
+            if args.len() != 1 {
+                return Err(format!("@gpu: gpu.{name} expects 1 constant size arg"));
+            }
+            let Expr::Int(n) = args[0] else {
+                return Err(format!("@gpu: gpu.{name}(N) requires constant integer length"));
+            };
+            if n <= 0 {
+                return Err(format!("@gpu: gpu.{name}(N) requires N > 0"));
+            }
+            self.shared_seq += 1;
+            let sym = format!("__lumen_shm_{}", self.shared_seq);
+            let llty = elem_ty.llty();
+            let _ = writeln!(
+                self.shared_globals,
+                "@{sym} = internal addrspace(3) global [{n} x {llty}] undef, align 16"
+            );
+            let r = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {r} = addrspacecast ptr addrspace(3) @{sym} to ptr"
+            );
+            return Ok((r, NativeTy::Ptr(Some(Box::new(elem_ty)))));
+        }
+        if name == "sync_warp" {
+            if args.len() != 1 {
+                return Err("@gpu: gpu.sync_warp(mask) expects 1 arg".into());
+            }
+            let (m, mt) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
+            let m32 = self.coerce(&m, &mt, &NativeTy::I32, out)?;
+            out.push_str(&format!(
+                "  call void asm sideeffect \"bar.warp.sync $0;\", \"r\"(i32 {m32})\n"
+            ));
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "shfl_down_f32" || name == "shfl_xor_f32" {
+            if args.len() != 3 {
+                return Err(format!("@gpu: gpu.{name}(mask, val, lane_or_delta) expects 3 args"));
+            }
+            let (m, mt) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
+            let m32 = self.coerce(&m, &mt, &NativeTy::I32, out)?;
+            let (v, vt) = self.gen_expr(&args[1], Some(&NativeTy::F32), ctx, out)?;
+            let vf = self.coerce(&v, &vt, &NativeTy::F32, out)?;
+            let (d, dt) = self.gen_expr(&args[2], Some(&NativeTy::I32), ctx, out)?;
+            let d32 = self.coerce(&d, &dt, &NativeTy::I32, out)?;
+            let r = self.vreg();
+            let op = if name == "shfl_down_f32" { "down" } else { "bfly" };
+            let _ = writeln!(
+                out,
+                "  {r} = call float asm sideeffect \"shfl.sync.{op}.b32 $0, $1, $2, 31, $3;\", \"=f,f,r,r\"(float {vf}, i32 {d32}, i32 {m32})"
+            );
+            return Ok((r, NativeTy::F32));
+        }
+        if name == "atomic_add_f32" || name == "atomic_add_i32" {
+            if args.len() != 2 {
+                return Err(format!("@gpu: gpu.{name}(ptr, val) expects 2 args"));
+            }
+            let elem = if name == "atomic_add_f32" {
+                NativeTy::F32
+            } else {
+                NativeTy::I32
+            };
+            let (p, pt) = self.gen_expr(&args[0], None, ctx, out)?;
+            let ptr = self.coerce(&p, &pt, &NativeTy::Ptr(Some(Box::new(elem.clone()))), out)?;
+            let (v, vt) = self.gen_expr(&args[1], Some(&elem), ctx, out)?;
+            let cv = self.coerce(&v, &vt, &elem, out)?;
+            let r = self.vreg();
+            let op = if elem == NativeTy::F32 { "fadd" } else { "add" };
+            let _ = writeln!(
+                out,
+                "  {r} = atomicrmw {op} ptr {ptr}, {} {cv} monotonic",
+                elem.llty()
+            );
+            return Ok((r, elem));
         }
         let sreg = match name {
             "thread_x" => "llvm.nvvm.read.ptx.sreg.tid.x",
@@ -888,6 +979,8 @@ impl NvptxGen {
             "grid_dim_x" => "llvm.nvvm.read.ptx.sreg.nctaid.x",
             "grid_dim_y" => "llvm.nvvm.read.ptx.sreg.nctaid.y",
             "grid_dim_z" => "llvm.nvvm.read.ptx.sreg.nctaid.z",
+            "lane_id" => "llvm.nvvm.read.ptx.sreg.laneid",
+            "warp_size" => "llvm.nvvm.read.ptx.sreg.warpsize",
             _ => return Err(format!("@gpu: unknown intrinsic gpu.{name}")),
         };
         self.need(sreg, &format!("i32 @{sreg}() readnone"));
@@ -923,19 +1016,47 @@ impl NvptxGen {
                 let _ = writeln!(out, "  {r} = call{fm} {ll} @{sym}({ll} {ac}, {ll} {bc}, {ll} {cc})");
                 Ok((r, ty))
             }
-            "sqrt" if args.len() == 1 => {
+            "min" | "max" if args.len() == 2 => {
                 let (a, at) = self.gen_expr(&args[0], Some(&ty), ctx, out)?;
+                let (b, bt) = self.gen_expr(&args[1], Some(&ty), ctx, out)?;
                 let ac = self.coerce(&a, &at, &ty, out)?;
-                let sym = format!("llvm.sqrt.{suf}");
-                self.need(&sym, &format!("{ll} @{sym}({ll})"));
+                let bc = self.coerce(&b, &bt, &ty, out)?;
+                let op = if name == "min" { "minnum" } else { "maxnum" };
+                let sym = format!("llvm.{op}.{suf}");
+                self.need(&sym, &format!("{ll} @{sym}({ll}, {ll})"));
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call{fm} {ll} @{sym}({ll} {ac})");
+                let _ = writeln!(out, "  {r} = call{fm} {ll} @{sym}({ll} {ac}, {ll} {bc})");
                 Ok((r, ty))
             }
-            "abs" if args.len() == 1 => {
+            "sqrt" | "abs" | "sin" | "cos" | "exp" | "log" if args.len() == 1 => {
                 let (a, at) = self.gen_expr(&args[0], Some(&ty), ctx, out)?;
                 let ac = self.coerce(&a, &at, &ty, out)?;
-                let sym = format!("llvm.fabs.{suf}");
+                let intr = match name {
+                    "sqrt" => "sqrt",
+                    "abs" => "fabs",
+                    "sin" => "sin",
+                    "cos" => "cos",
+                    "exp" => "exp2",
+                    _ => "log2",
+                };
+                if matches!(name, "exp" | "log") && !is_f64 {
+                    let sym = format!("llvm.{intr}.f32");
+                    self.need(&sym, &format!("float @{sym}(float)"));
+                    if name == "exp" {
+                        let scaled = self.vreg();
+                        let _ = writeln!(out, "  {scaled} = fmul{fm} float {ac}, 0x3FF7154760000000");
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = call{fm} float @llvm.exp2.f32(float {scaled})");
+                        return Ok((r, ty));
+                    } else {
+                        let l2 = self.vreg();
+                        let _ = writeln!(out, "  {l2} = call{fm} float @llvm.log2.f32(float {ac})");
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = fmul{fm} float {l2}, 0x3FE62E4300000000");
+                        return Ok((r, ty));
+                    }
+                }
+                let sym = format!("llvm.{intr}.{suf}");
                 self.need(&sym, &format!("{ll} @{sym}({ll})"));
                 let r = self.vreg();
                 let _ = writeln!(out, "  {r} = call{fm} {ll} @{sym}({ll} {ac})");

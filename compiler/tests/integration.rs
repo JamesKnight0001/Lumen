@@ -1189,3 +1189,173 @@ fn wave_c_cli_fmt_doc_bindgen() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wave_d_parallel_for_all_backends() {
+    let src = r#"
+import mem
+
+fn main():
+    let n = 8
+    let buf = mem.alloc(n * 8)
+    parallel for i in 0..n:
+        mem.write_i64(mem.ptr_add(buf, i * 8), (i + 1) * 10)
+    let sum = 0
+    for i in 0..n:
+        sum = sum + mem.read_i64(mem.ptr_add(buf, i * 8))
+    mem.free(buf)
+    print(sum)
+"#;
+    let out = run_lumen_all_backends("wave_d_pfor", src);
+    assert_eq!(out.trim(), "360");
+}
+
+#[test]
+fn wave_d_gpu_shared_and_warp_ptx() {
+    let src = r#"
+import gpu
+import math
+
+@gpu
+fn reduce_kernel(out_ptr: restrict *f32, x_ptr: restrict *f32, cnt_ptr: restrict *i32):
+    let tid = gpu.thread_x()
+    let lane = gpu.lane_id()
+    let wsize = gpu.warp_size()
+    let smem = gpu.shared_f32(64)
+    let v = x_ptr[tid]
+    let w = math.exp(v)
+    smem[tid] = w
+    gpu.sync_threads()
+    let r = gpu.shfl_down_f32(-1, w, 16)
+    let x = gpu.shfl_xor_f32(-1, r, 1)
+    gpu.sync_warp(-1)
+    if lane == 0 and wsize > 0:
+        gpu.atomic_add_f32(out_ptr, x)
+        gpu.atomic_add_i32(cnt_ptr, 1)
+"#;
+    let prog = compile(src, Path::new("."), true).expect("compile gpu kernel");
+    assert!(lumenc::gpugen::has_gpu_kernels(&prog));
+    let ir = lumenc::gpugen::generate_nvptx_ir(&prog).expect("generate nvptx ir");
+    assert!(ir.contains("addrspace(3)"), "missing shared memory: {ir}");
+    assert!(ir.contains("laneid"), "missing lane_id: {ir}");
+    assert!(ir.contains("shfl.sync"), "missing warp shuffle: {ir}");
+    assert!(ir.contains("atomicrmw fadd"), "missing float atomic add: {ir}");
+    assert!(ir.contains("exp"), "missing gpu math exp: {ir}");
+}
+
+#[test]
+fn wave_d_tensor_all_backends() {
+    let src = r#"
+import tensor
+
+fn main():
+    let a = tensor.from_list(2, 2, [1.0, 2.0, 3.0, 4.0])
+    let b = tensor.from_list(2, 2, [5.0, 6.0, 7.0, 8.0])
+    let c = tensor.matmul(a, b)
+    let d = tensor.transpose(c)
+    let e = tensor.relu(tensor.from_list(1, 3, [-2.0, 0.0, 3.0]))
+    let p = tensor.softmax(tensor.from_list(1, 2, [1.0, 1.0]))
+    let dp = tensor.dot(tensor.from_list(1, 3, [1.0, 2.0, 3.0]), tensor.from_list(1, 3, [4.0, 5.0, 6.0]))
+    print(f"{tensor.rows(c)}x{tensor.cols(c)}:{int(tensor.get(c, 0, 0))},{int(tensor.get(d, 1, 0))},{int(tensor.argmax(c))}")
+    print(f"{int(tensor.sum(e))}:{int(tensor.mean(p) * 100.0)}:{int(dp)}")
+    tensor.free(a)
+    tensor.free(b)
+    tensor.free(c)
+    tensor.free(d)
+    tensor.free(e)
+    tensor.free(p)
+"#;
+    let out = run_lumen_all_backends("wave_d_tensor", src);
+    assert_eq!(out.trim(), "2x2:19,22,3\n3:50:32");
+}
+
+#[test]
+fn wave_d_vm_conformance() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let src = r#"
+import tensor
+import mem
+
+struct Boxed:
+    v: i64
+
+impl Boxed:
+    fn add(self, d):
+        self.v = self.v + d
+        return self.v
+
+fn fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn sum_tail(n, acc):
+    if n == 0:
+        return acc
+    return sum_tail(n - 1, acc + n)
+
+fn make_mul(k):
+    return fn(x): x * k
+
+fn inc(x):
+    return x + 1
+
+fn log_defer(out):
+    defer:
+        out.push("done")
+    out.push("work")
+    return 0
+
+fn main():
+    let b = Boxed(v: 10)
+    let m3 = make_mul(3)
+    let xs = []
+    log_defer(xs)
+    let caught = ""
+    try:
+        raise "err42"
+    catch e:
+        caught = e
+    let t = tensor.from_list(1, 3, [2.0, 9.0, 4.0])
+    let am = tensor.argmax(t)
+    tensor.free(t)
+    let buf = mem.alloc(32)
+    parallel for i in 0..4:
+        mem.write_i64(mem.ptr_add(buf, i * 8), i + 1)
+    let psum = mem.read_i64(buf) + mem.read_i64(mem.ptr_add(buf, 8)) + mem.read_i64(mem.ptr_add(buf, 16)) + mem.read_i64(mem.ptr_add(buf, 24))
+    mem.free(buf)
+    print(f"{fib(10)}|{sum_tail(10000, 0)}|{b.add(5)}|{m3(4)}|{xs[0]},{xs[1]}|{caught}|{nil ?? 7}|{4 |> inc}|{am}|{psum}")
+"#;
+    let dir = std::env::temp_dir().join(format!("lumen_vm_conf_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("vm_conf.lm");
+    std::fs::write(&file, src).unwrap();
+
+    let interp_out = std::process::Command::new(lumen)
+        .args(["run", &file.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        interp_out.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+
+    let vm_out = std::process::Command::new(lumen)
+        .args(["run", "--vm", &file.to_string_lossy()])
+        .env("LUMEN_VM_STRICT", "1")
+        .output()
+        .unwrap();
+    assert!(
+        vm_out.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+
+    assert_eq!(vm_out.stdout, interp_out.stdout);
+    let txt = String::from_utf8_lossy(&vm_out.stdout);
+    assert_eq!(txt.trim(), "55|50005000|15|12|work,done|err42|7|5|1|10");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

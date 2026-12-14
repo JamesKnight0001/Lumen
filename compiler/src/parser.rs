@@ -982,6 +982,50 @@ impl Parser {
                 let body = self.parse_block()?;
                 return Ok(Stmt::While { cond, body });
             }
+            Tok::Ident(s)
+                if s == "parallel"
+                    && self
+                        .toks
+                        .get(self.pos + 1)
+                        .is_some_and(|t| t.tok == Tok::For) =>
+            {
+                self.advance(); // parallel
+                self.advance(); // for
+                let var = self.ident()?;
+                self.expect(&Tok::In)?;
+                let iter = self.parse_expr()?;
+                self.expect(&Tok::Colon)?;
+                let body = self.parse_block()?;
+                let Expr::Range { lo, hi } = iter else {
+                    return Err(format!(
+                        "line {}: parallel for requires a `lo..hi` range",
+                        self.line()
+                    ));
+                };
+                let lo_nm = format!("#plo{}", self.mtemp);
+                let hi_nm = format!("#phi{}", self.mtemp);
+                self.mtemp += 1;
+                return Ok(Stmt::ExprStmt(Expr::Method {
+                    obj: Box::new(Expr::Ident("parallel".into())),
+                    name: "for_range".into(),
+                    args: vec![
+                        *lo,
+                        *hi,
+                        Expr::Lambda {
+                            params: vec![lo_nm.clone(), hi_nm.clone()],
+                            body: vec![Stmt::For {
+                                var,
+                                iter: Expr::Range {
+                                    lo: Box::new(Expr::Ident(lo_nm)),
+                                    hi: Box::new(Expr::Ident(hi_nm)),
+                                },
+                                body,
+                            }],
+                        },
+                        Expr::Int(0),
+                    ],
+                }));
+            }
             Tok::For => {
                 self.advance();
                 let var = self.ident()?;

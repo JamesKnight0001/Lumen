@@ -132,6 +132,14 @@ fn main() {
         args.get(1).map(String::as_str),
         Some("run" | "check" | "build" | "emit" | "ast")
     ) {
+        if args.get(1).map(String::as_str) == Some("run")
+            && args.get(2).is_some_and(|a| a.starts_with('-'))
+        {
+            if let Some(pos) = args[2..].iter().position(|a| !a.starts_with('-')) {
+                let file_arg = args.remove(2 + pos);
+                args.insert(2, file_arg);
+            }
+        }
         let missing_file = args
             .get(2)
             .map(|a| a.starts_with('-'))
@@ -211,6 +219,9 @@ fn main() {
     // compile has to happen on that thread. Compiling on the CLI thread first
     // was pure duplicate work (P3-09).
     if cmd == "run" {
+        let use_vm = args.iter().any(|a| a == "--vm")
+            || std::env::var("LUMEN_VM").as_deref() == Ok("1");
+        let vm_strict = std::env::var("LUMEN_VM_STRICT").as_deref() == Ok("1");
         let run_src = src.clone();
         let run_base = base_dir.clone();
         let result = std::thread::Builder::new()
@@ -218,6 +229,13 @@ fn main() {
             .spawn(move || match lumenc::compile(&run_src, &run_base, optimize) {
                 Err(e) => Err(e),
                 Ok(prog) => {
+                    if use_vm {
+                        match lumenc::vm::run(&prog) {
+                            Ok(()) => return Ok((Ok(()), 0, Vec::new())),
+                            Err(ref e) if !vm_strict && e.starts_with("unsupported in vm:") => {}
+                            Err(e) => return Ok((Err(e), 0, Vec::new())),
+                        }
+                    }
                     let mut it = interp::Interp::new();
                     let r = it.run(&prog);
                     Ok((r, it.current_line(), it.trace()))
@@ -2326,7 +2344,7 @@ fn print_usage() {
         env!("CARGO_PKG_VERSION")
     );
     eprintln!("USAGE:");
-    eprintln!("  lumen run    [file.lm]               run via the Tier-0 interpreter (uses lumen.toml entry if omitted)");
+    eprintln!("  lumen run    [file.lm] [--vm]        run via Tier-0 interpreter or --vm register bytecode VM (uses lumen.toml entry if omitted)");
     eprintln!(
         "  lumen build  [file.lm] [-o out.exe] [--kind exe|cdylib] [--icon <p>] [--native] [--lto] [--pgo-gen] [--pgo-use <p>] [--backend llvm|asm]"
     );
