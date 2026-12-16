@@ -1,5 +1,7 @@
 # Lumen documentation
 
+On x86-64 GNU/Linux, install the release archive using the [Linux guide](../README-linux.md), then run lumen run examples/01_hello.lm or build with lumen build examples/01_hello.lm -o hello. Linux native builds require Clang and LLD. Windows installation and backend instructions remain below and in the [running guide](lumen/running.md).
+
 Start with a program you can run in both hosted modes. From the Lumen repository root, `lumen run examples/01_hello.lm` prints `Hello from Lumen!`. On Windows, `lumen build examples/01_hello.lm -o hello.exe` builds an executable that prints the same line. If you are building the compiler from source, the project README gives the PowerShell commands for the local binary. [Build the compiler](../README.md#run-your-first-program) · [Run a program](lumen/running.md)
 
 ## Learn by running a program

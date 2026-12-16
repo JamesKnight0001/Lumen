@@ -1,15 +1,29 @@
 {
-  "schema": 1,
-  "release": "0.79.0",
+  "schema": 2,
+  "release": "0.87.0",
   "target": "x86_64-pc-windows-gnu",
-  "policy": "exact versions for reproducible release artifacts; a different toolchain may still build, but is not covered by the reproducibility claim",
+  "policy": "tools locks the Windows GNU release toolchain. linux_ci records the supported Linux build image and ABI baseline; apt package versions are captured in each workflow run.",
   "tools": {
-    "lumen": "0.79.0",
+    "lumen": "0.87.0",
     "rustc": "1.96.0",
     "gcc": "16.1.0",
     "clang": "22.1.7",
     "lld": "22.1.7",
     "qemu": "11.0.1",
     "python": "3.11.0"
+  },
+  "linux_ci": {
+    "target": "x86_64-unknown-linux-gnu",
+    "builder": "ubuntu-22.04",
+    "glibc_baseline": "2.35",
+    "rust": "stable",
+    "packages": [
+      "clang-15",
+      "lld-15",
+      "libffi-dev",
+      "curl",
+      "libc6-dev"
+    ],
+    "runtime_ffi": "libffi.so.8"
   }
 }

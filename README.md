@@ -1,6 +1,8 @@
 # Lumen
 
-Lumen is an indentation-based language with a Rust interpreter and a compiler for native code. Run a `.lm` file directly while developing, or build the same program as a Windows x86-64 executable. The compiler also supports C-compatible libraries and a freestanding subset for kernels and drivers. [Documentation](docs/README.md)
+Lumen also supports x86-64 GNU/Linux. The interpreter runs directly, and hosted native programs compile through LLVM/Clang and LLD. Start with the [Linux install and platform guide](README-linux.md) for release archives, dependencies, and supported features.
+
+Lumen is an indentation-based language with a Rust interpreter and a compiler for native code. Run a `.lm` file directly while developing, or build a Windows or Linux x86-64 executable. Windows also supports C-compatible libraries and a freestanding subset for kernels and drivers. [Documentation](docs/README.md)
 
 ```lumen
 fn square(n) = n * n
@@ -12,7 +14,7 @@ fn main():
 
 ## Run your first program
 
-From the Lumen repository root on Windows, build the current compiler with Cargo and run the included hello-world program. The path in these PowerShell commands selects the binary from this checkout.
+From the Lumen repository root on Windows, build the current compiler with Cargo and run the included hello-world program. The path in these PowerShell commands selects the binary from this checkout. Linux release and source-build instructions are in the [Linux guide](README-linux.md).
 
 ```powershell
 cargo build --release --manifest-path .\compiler\Cargo.toml
@@ -48,4 +50,4 @@ The Rust crate is in `compiler/`. From this repository root, run `cargo test --m
 
 For an AI writing application code, the language guide gives runnable syntax, scope and numeric rules, and examples of backend-specific features. [Writing Lumen](docs/ai/WRITING_LUMEN.md)
 
-Lumen v0.80.0 is by James Phifer (`JamesKnight0001`) and uses the MIT license. [License](LICENSE)
+Lumen v0.87.0 is by James Phifer (`JamesKnight0001`) and uses the MIT license. [License](LICENSE)

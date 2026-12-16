@@ -1,11 +1,14 @@
 # The interpreter and native backends
 
-Use `lumen run` while writing a program. For a hosted Windows x86-64 executable, use `lumen build`. The interpreter and both native backends consume the same front end. They share the language’s rules for core operations such as integer wrapping, closure capture and map insertion order.
+On x86-64 GNU/Linux, hosted executables use the LLVM backend and System V AMD64 ABI. The assembly backend shown below emits the Windows ABI and remains available only on Windows. Linux hosted library and object outputs are disabled until their public C ABI is verified. [Linux installation and platform support](../../README-linux.md)
+
+Use `lumen run` while writing a program. For hosted x86-64 Linux and Windows executables, use `lumen build`. The interpreter and native backends consume the same front end. They share the language’s rules for core operations such as integer wrapping, closure capture and map insertion order.
 
 | Execution path | How it runs | What you can inspect |
 |---|---|---|
 | `lumen run app.lm` | Rust walks the processed syntax tree. | `lumen ast app.lm` displays that tree. |
-| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and links with LLD (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt`; override with `LUMEN_NO_RT_CACHE=1`). Supports `--lto`, `--native`, `--fast-math`, `--pgo-gen`, and `--pgo-use`. | `app.ll` |
+| `lumen build app.lm --backend llvm -o app` (Linux) | Clang compiles textual LLVM IR and links with LLD using the System V AMD64 ABI. The runtime cache uses `$XDG_CACHE_HOME/lumen/rt` or `$HOME/.cache/lumen/rt`; override with `LUMEN_NO_RT_CACHE=1`. | `app.ll` |
+| `lumen build app.lm --backend llvm -o app.exe` (Windows) | Clang compiles textual LLVM IR and links with LLD using the Windows runtime cache; override with `LUMEN_NO_RT_CACHE=1`. Supports `--lto`, `--native`, `--fast-math`, `--pgo-gen`, and `--pgo-use`. | `app.ll` |
 | `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime. | `app.s` |
 
 Automatic selection prefers LLVM when Clang and LLD are both detected. The assembly backend uses GCC. Run `lumen doctor --json` to see which tools the CLI found. [Toolchain discovery](toolchain.md)
@@ -16,6 +19,7 @@ Automatic selection prefers LLVM when Clang and LLD are both detected. The assem
 |---|---|---|---|
 | Lists, maps, structs, enums, closures, `match` and `try`/`catch` | Yes | Yes | Yes |
 | C-layout struct access and typed pointers | Yes, through the interpreter’s C-layout resolver | Yes | Yes |
+| Typed C calls from Linux interpreter | Scalar and pointer arguments/returns through libffi | Typed external C calls | Not available |
 | Direct Windows DLL calls | Up to four arguments | Typed native calls | Up to 16 arguments |
 | Native callback pointers from `cffi.callback` | Requires a native build | Yes | Yes |
 | Build a DLL, archive or relocatable object | Requires a native build | Yes | Yes |

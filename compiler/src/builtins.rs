@@ -66,9 +66,9 @@ fn int_of(v: &Value) -> i64 {
 }
 
 extern "C" {
-    fn malloc(size: usize) -> *mut u8;
-    fn realloc(p: *mut u8, size: usize) -> *mut u8;
-    fn free(p: *mut u8);
+    fn malloc(size: usize) -> *mut std::ffi::c_void;
+    fn realloc(p: *mut std::ffi::c_void, size: usize) -> *mut std::ffi::c_void;
+    fn free(p: *mut std::ffi::c_void);
     fn memcmp(a: *const std::ffi::c_void, b: *const std::ffi::c_void, n: usize) -> std::ffi::c_int;
 }
 
@@ -592,7 +592,11 @@ fn path_split_ext_base(base: &str) -> (&str, &str) {
     }
 }
 
-fn fs_walk_collect(base: &std::path::Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+fn fs_walk_collect(
+    base: &std::path::Path,
+    rel: &str,
+    out: &mut Vec<String>,
+) -> std::io::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(base)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -660,8 +664,16 @@ fn b64_encode_bytes(data: &[u8]) -> String {
     let mut i = 0;
     while i < data.len() {
         let a = data[i] as u32;
-        let b = if i + 1 < data.len() { data[i + 1] as u32 } else { 0 };
-        let c = if i + 2 < data.len() { data[i + 2] as u32 } else { 0 };
+        let b = if i + 1 < data.len() {
+            data[i + 1] as u32
+        } else {
+            0
+        };
+        let c = if i + 2 < data.len() {
+            data[i + 2] as u32
+        } else {
+            0
+        };
         let n = (a << 16) | (b << 8) | c;
         out.push(TBL[((n >> 18) & 63) as usize] as char);
         out.push(TBL[((n >> 12) & 63) as usize] as char);
@@ -774,10 +786,14 @@ fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        type BCryptGenRandomFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32, u32) -> i32;
+        type BCryptGenRandomFn =
+            unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32, u32) -> i32;
         extern "system" {
             fn LoadLibraryA(name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
-            fn GetProcAddress(hmod: *mut core::ffi::c_void, name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
+            fn GetProcAddress(
+                hmod: *mut core::ffi::c_void,
+                name: *const std::os::raw::c_char,
+            ) -> *mut core::ffi::c_void;
         }
         unsafe {
             let h = LoadLibraryA(c"bcrypt.dll".as_ptr());
@@ -796,8 +812,8 @@ fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         use std::io::Read;
-        let mut f = std::fs::File::open("/dev/urandom")
-            .map_err(|e| format!("crypto.random_bytes: {e}"))?;
+        let mut f =
+            std::fs::File::open("/dev/urandom").map_err(|e| format!("crypto.random_bytes: {e}"))?;
         f.read_exact(buf)
             .map_err(|e| format!("crypto.random_bytes: {e}"))
     }
@@ -1932,12 +1948,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cffi_dlopen",
         eval: |a| {
             let _path = str_arg(a, 0);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 Ok(Value::Int(crate::ffi::dlopen(&_path)))
             }
-            #[cfg(not(windows))]
-            Ok(Value::Int(0))
+            #[cfg(not(any(windows, target_os = "linux")))]
+            Err("cffi.dlopen is unsupported on this operating system".into())
         },
     },
     ModuleFn {
@@ -1948,12 +1964,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let _lib = int_of(arg(a, 0)?);
             let _sym = str_arg(a, 1);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 Ok(Value::Int(crate::ffi::dlsym(_lib, &_sym)))
             }
-            #[cfg(not(windows))]
-            Ok(Value::Int(0))
+            #[cfg(not(any(windows, target_os = "linux")))]
+            Err("cffi.dlsym is unsupported on this operating system".into())
         },
     },
     ModuleFn {
@@ -1963,12 +1979,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cffi_dlclose",
         eval: |a| {
             let _lib = int_of(arg(a, 0)?);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 Ok(Value::Bool(crate::ffi::dlclose(_lib)))
             }
-            #[cfg(not(windows))]
-            Ok(Value::Bool(false))
+            #[cfg(not(any(windows, target_os = "linux")))]
+            Err("cffi.dlclose is unsupported on this operating system".into())
         },
     },
     ModuleFn {
@@ -1977,12 +1993,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 0,
         symbol: "lumen_cffi_dlerror",
         eval: |_| {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 Ok(str_val(crate::ffi::last_dl_error()))
             }
-            #[cfg(not(windows))]
-            Ok(str_val(String::new()))
+            #[cfg(not(any(windows, target_os = "linux")))]
+            Err("cffi.dlerror is unsupported on this operating system".into())
         },
     },
     ModuleFn {
@@ -2055,12 +2071,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                     }
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 crate::ffi::call_raw_ptr(_fn_ptr as i64, &words[..argc as usize], _ret_kind)
             }
-            #[cfg(not(windows))]
-            Err("cffi.call_raw unsupported on non-Windows interpreter".into())
+            #[cfg(not(any(windows, target_os = "linux")))]
+            Err("cffi.call_raw is unsupported on this operating system".into())
         },
     },
     // net: Winsock2 TCP/UDP sockets. A socket is an int handle (-1 = error).
@@ -2211,10 +2227,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "realloc")? as *mut u8;
             let sz = mem_int(arg(a, 1)?, "realloc")?;
             if sz <= 0 {
-                unsafe { free(p) };
+                unsafe { free(p.cast()) };
                 return Ok(Value::Int(0));
             }
-            let q = unsafe { realloc(p, sz as usize) };
+            let q = unsafe { realloc(p.cast(), sz as usize) };
             if q.is_null() {
                 return Err("mem.realloc: out of memory".into());
             }
@@ -2228,7 +2244,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_free",
         eval: |a| {
             let p = mem_addr(arg(a, 0)?, "free")? as *mut u8;
-            unsafe { free(p) };
+            unsafe { free(p.cast()) };
             Ok(Value::Nil)
         },
     },
@@ -2281,7 +2297,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                     n as usize,
                 )
             };
-            Ok(Value::Int(if r < 0 { -1 } else if r > 0 { 1 } else { 0 }))
+            Ok(Value::Int(if r < 0 {
+                -1
+            } else if r > 0 {
+                1
+            } else {
+                0
+            }))
         },
     },
     ModuleFn {
@@ -2306,74 +2328,110 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "read_i8",
         arity: 1,
         symbol: "lumen_mem_read_i8",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<i8>(arg(a, 0)?, "read_i8")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<i8>(arg(a, 0)?, "read_i8")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u8",
         arity: 1,
         symbol: "lumen_mem_read_u8",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<u8>(arg(a, 0)?, "read_u8")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<u8>(arg(a, 0)?, "read_u8")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_i16",
         arity: 1,
         symbol: "lumen_mem_read_i16",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<i16>(arg(a, 0)?, "read_i16")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<i16>(arg(a, 0)?, "read_i16")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u16",
         arity: 1,
         symbol: "lumen_mem_read_u16",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<u16>(arg(a, 0)?, "read_u16")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<u16>(arg(a, 0)?, "read_u16")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_i32",
         arity: 1,
         symbol: "lumen_mem_read_i32",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<i32>(arg(a, 0)?, "read_i32")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<i32>(arg(a, 0)?, "read_i32")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u32",
         arity: 1,
         symbol: "lumen_mem_read_u32",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<u32>(arg(a, 0)?, "read_u32")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<u32>(arg(a, 0)?, "read_u32")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_i64",
         arity: 1,
         symbol: "lumen_mem_read_i64",
-        eval: |a| Ok(Value::Int(crate::ast::wrap48(unsafe {
-            mem_read::<i64>(arg(a, 0)?, "read_i64")?
-        }))),
+        eval: |a| {
+            Ok(Value::Int(crate::ast::wrap48(unsafe {
+                mem_read::<i64>(arg(a, 0)?, "read_i64")?
+            })))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u64",
         arity: 1,
         symbol: "lumen_mem_read_u64",
-        eval: |a| Ok(Value::Int(crate::ast::wrap48(unsafe {
-            mem_read::<u64>(arg(a, 0)?, "read_u64")? as i64
-        }))),
+        eval: |a| {
+            Ok(Value::Int(crate::ast::wrap48(unsafe {
+                mem_read::<u64>(arg(a, 0)?, "read_u64")? as i64
+            })))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_f32",
         arity: 1,
         symbol: "lumen_mem_read_f32",
-        eval: |a| Ok(Value::Float(unsafe { mem_read::<f32>(arg(a, 0)?, "read_f32")? } as f64)),
+        eval: |a| {
+            Ok(Value::Float(
+                unsafe { mem_read::<f32>(arg(a, 0)?, "read_f32")? } as f64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_f64",
         arity: 1,
         symbol: "lumen_mem_read_f64",
-        eval: |a| Ok(Value::Float(unsafe { mem_read::<f64>(arg(a, 0)?, "read_f64")? })),
+        eval: |a| {
+            Ok(Value::Float(unsafe {
+                mem_read::<f64>(arg(a, 0)?, "read_f64")?
+            }))
+        },
     },
     ModuleFn {
         module: "mem",
@@ -2382,7 +2440,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_read_ptr",
         eval: |a| {
             let p = unsafe { mem_read::<usize>(arg(a, 0)?, "read_ptr")? } as u64;
-            Ok(Value::Int(crate::ast::wrap48((p & 0x0000_FFFF_FFFF_FFFF) as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                (p & 0x0000_FFFF_FFFF_FFFF) as i64,
+            )))
         },
     },
     ModuleFn {
@@ -2390,42 +2450,78 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "write_i8",
         arity: 2,
         symbol: "lumen_mem_write_i8",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i8")? as i8, "write_i8") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_i8")? as i8,
+                "write_i8",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_u8",
         arity: 2,
         symbol: "lumen_mem_write_u8",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u8")? as u8, "write_u8") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u8")? as u8,
+                "write_u8",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_i16",
         arity: 2,
         symbol: "lumen_mem_write_i16",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i16")? as i16, "write_i16") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_i16")? as i16,
+                "write_i16",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_u16",
         arity: 2,
         symbol: "lumen_mem_write_u16",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u16")? as u16, "write_u16") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u16")? as u16,
+                "write_u16",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_i32",
         arity: 2,
         symbol: "lumen_mem_write_i32",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i32")? as i32, "write_i32") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_i32")? as i32,
+                "write_i32",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_u32",
         arity: 2,
         symbol: "lumen_mem_write_u32",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u32")? as u32, "write_u32") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u32")? as u32,
+                "write_u32",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
@@ -2439,21 +2535,35 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "write_u64",
         arity: 2,
         symbol: "lumen_mem_write_u64",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u64")? as u64, "write_u64") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u64")? as u64,
+                "write_u64",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_f32",
         arity: 2,
         symbol: "lumen_mem_write_f32",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f32")? as f32, "write_f32") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_float(arg(a, 1)?, "write_f32")? as f32,
+                "write_f32",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_f64",
         arity: 2,
         symbol: "lumen_mem_write_f64",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f64")?, "write_f64") },
+        eval: |a| unsafe {
+            mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f64")?, "write_f64")
+        },
     },
     ModuleFn {
         module: "mem",
@@ -2499,7 +2609,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_vread_u64",
         eval: |a| {
             let p = mem_ptr(arg(a, 0)?, "vread_u64")? as *const u64;
-            Ok(Value::Int(crate::ast::wrap48(unsafe { std::ptr::read_volatile(p) } as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                unsafe { std::ptr::read_volatile(p) } as i64,
+            )))
         },
     },
     ModuleFn {
@@ -2519,7 +2631,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_vread_i64",
         eval: |a| {
             let p = mem_ptr(arg(a, 0)?, "vread_i64")? as *const i64;
-            Ok(Value::Int(crate::ast::wrap48(unsafe { std::ptr::read_volatile(p) })))
+            Ok(Value::Int(crate::ast::wrap48(unsafe {
+                std::ptr::read_volatile(p)
+            })))
         },
     },
     ModuleFn {
@@ -2614,10 +2728,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if p.is_null() {
                 return Err("mem.alloc_aligned: out of memory".into());
             }
-            aligned_allocs()
-                .lock()
-                .unwrap()
-                .insert(p as usize, layout);
+            aligned_allocs().lock().unwrap().insert(p as usize, layout);
             Ok(Value::Int(crate::ast::wrap48(p as usize as i64)))
         },
     },
@@ -2632,7 +2743,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 if let Some(layout) = aligned_allocs().lock().unwrap().remove(&addr) {
                     unsafe { std::alloc::dealloc(addr as *mut u8, layout) };
                 } else {
-                    unsafe { free(addr as *mut u8) };
+                    unsafe { free(addr as *mut std::ffi::c_void) };
                 }
             }
             Ok(Value::Nil)
@@ -2692,7 +2803,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let path = str_arg(a, 0);
             let sz = mem_int(arg(a, 1)?, "mmap_rw")?;
-            Ok(Value::Int(crate::ast::wrap48(interp_mmap_rw(&path, sz) as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                interp_mmap_rw(&path, sz) as i64
+            )))
         },
     },
     ModuleFn {
@@ -2735,7 +2848,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let ap = mem_addr(arg(a, 0)?, "arena.alloc")?;
             let sz = mem_int(arg(a, 1)?, "arena.alloc")?;
-            Ok(Value::Int(crate::ast::wrap48(interp_arena_alloc(ap, sz) as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                interp_arena_alloc(ap, sz) as i64
+            )))
         },
     },
     ModuleFn {
@@ -2803,7 +2918,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let a_p = mem_addr(arg(a, 0)?, "ptr_sub")?;
             let b_p = mem_addr(arg(a, 1)?, "ptr_sub")?;
-            Ok(Value::Int(crate::ast::wrap48((a_p as i64).wrapping_sub(b_p as i64))))
+            Ok(Value::Int(crate::ast::wrap48(
+                (a_p as i64).wrapping_sub(b_p as i64),
+            )))
         },
     },
     ModuleFn {
@@ -2892,7 +3009,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_store_u32",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.store_u32")? as *const std::sync::atomic::AtomicU32;
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_u32")? as *const std::sync::atomic::AtomicU32;
             let v = mem_int(arg(a, 1)?, "atomic.store_u32")? as u32;
             unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Nil)
@@ -2916,7 +3034,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_add_u32",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u32")? as *const std::sync::atomic::AtomicU32;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u32")?
+                as *const std::sync::atomic::AtomicU32;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u32")? as u32;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old as i64))
@@ -2940,7 +3059,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_sub_u32",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u32")? as *const std::sync::atomic::AtomicU32;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u32")?
+                as *const std::sync::atomic::AtomicU32;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u32")? as u32;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old as i64))
@@ -2996,7 +3116,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_store_u64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.store_u64")? as *const std::sync::atomic::AtomicU64;
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.store_u64")? as u64;
             unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Nil)
@@ -3020,7 +3141,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_add_u64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u64")? as *const std::sync::atomic::AtomicU64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u64")?
+                as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u64")? as u64;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(crate::ast::wrap48(old as i64)))
@@ -3044,7 +3166,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_sub_u64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u64")? as *const std::sync::atomic::AtomicU64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u64")?
+                as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u64")? as u64;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(crate::ast::wrap48(old as i64)))
@@ -3100,7 +3223,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_store_i64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.store_i64")? as *const std::sync::atomic::AtomicI64;
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_i64")? as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.store_i64")?;
             unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Nil)
@@ -3112,7 +3236,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_add_i64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_i64")? as *const std::sync::atomic::AtomicI64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_i64")?
+                as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_i64")?;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(crate::ast::wrap48(old)))
@@ -3124,7 +3249,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_sub_i64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_i64")? as *const std::sync::atomic::AtomicI64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_i64")?
+                as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_i64")?;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(crate::ast::wrap48(old)))
@@ -3157,7 +3283,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "spawn",
         arity: 2,
         symbol: "lumen_thread_spawn",
-        eval: |_| Err("thread.spawn requires native LLVM compilation (`lumen build --backend llvm`)".into()),
+        eval: |_| {
+            Err(
+                "thread.spawn requires native LLVM compilation (`lumen build --backend llvm`)"
+                    .into(),
+            )
+        },
     },
     ModuleFn {
         module: "thread",
@@ -3289,7 +3420,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_sync_spinlock_lock",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "sync.spinlock_lock")? as *const std::sync::atomic::AtomicBool;
+            let p =
+                mem_addr(arg(a, 0)?, "sync.spinlock_lock")? as *const std::sync::atomic::AtomicBool;
             if !p.is_null() {
                 unsafe {
                     while (*p).swap(true, std::sync::atomic::Ordering::Acquire) {
@@ -3306,7 +3438,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_sync_spinlock_unlock",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "sync.spinlock_unlock")? as *const std::sync::atomic::AtomicBool;
+            let p = mem_addr(arg(a, 0)?, "sync.spinlock_unlock")?
+                as *const std::sync::atomic::AtomicBool;
             if !p.is_null() {
                 unsafe { (*p).store(false, std::sync::atomic::Ordering::Release) };
             }
@@ -3319,7 +3452,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_sync_spinlock_free",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "sync.spinlock_free")? as *mut std::sync::atomic::AtomicBool;
+            let p =
+                mem_addr(arg(a, 0)?, "sync.spinlock_free")? as *mut std::sync::atomic::AtomicBool;
             if !p.is_null() {
                 unsafe { drop(Box::from_raw(p)) };
             }
@@ -3587,35 +3721,209 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         },
     },
     // ---- gpu.* (CUDA driver nvcuda.dll bridge in lumen_rt.c) ---------------
-    ModuleFn { module: "gpu", name: "available", arity: 0, symbol: "lumen_gpu_available", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "device_count", arity: 0, symbol: "lumen_gpu_device_count", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "device_name", arity: 1, symbol: "lumen_gpu_device_name", eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))) },
-    ModuleFn { module: "gpu", name: "init", arity: 1, symbol: "lumen_gpu_init", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "alloc", arity: 1, symbol: "lumen_gpu_alloc", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "free", arity: 1, symbol: "lumen_gpu_free", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "copy_h2d", arity: 3, symbol: "lumen_gpu_copy_h2d", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "copy_d2h", arity: 3, symbol: "lumen_gpu_copy_d2h", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "memset", arity: 3, symbol: "lumen_gpu_memset", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "arg_clear", arity: 0, symbol: "lumen_gpu_arg_clear", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_buf", arity: 1, symbol: "lumen_gpu_arg_buf", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_i32", arity: 1, symbol: "lumen_gpu_arg_i32", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_i64", arity: 1, symbol: "lumen_gpu_arg_i64", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_f32", arity: 1, symbol: "lumen_gpu_arg_f32", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_f64", arity: 1, symbol: "lumen_gpu_arg_f64", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "launch", arity: 7, symbol: "lumen_gpu_launch", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "sync", arity: 0, symbol: "lumen_gpu_sync", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "stream_create", arity: 0, symbol: "lumen_gpu_stream_create", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "stream_destroy", arity: 1, symbol: "lumen_gpu_stream_destroy", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "stream_sync", arity: 1, symbol: "lumen_gpu_stream_sync", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "set_stream", arity: 1, symbol: "lumen_gpu_set_stream", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "set_shared_mem", arity: 1, symbol: "lumen_gpu_set_shared_mem", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "load_ptx", arity: 1, symbol: "lumen_gpu_load_ptx", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "unload_module", arity: 1, symbol: "lumen_gpu_unload_module", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "set_module", arity: 1, symbol: "lumen_gpu_set_module", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "alloc_pinned", arity: 1, symbol: "lumen_gpu_alloc_pinned", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "free_pinned", arity: 1, symbol: "lumen_gpu_free_pinned", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "copy_h2d_async", arity: 3, symbol: "lumen_gpu_copy_h2d_async", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "copy_d2h_async", arity: 3, symbol: "lumen_gpu_copy_d2h_async", eval: |_| Ok(Value::Bool(false)) },
+    ModuleFn {
+        module: "gpu",
+        name: "available",
+        arity: 0,
+        symbol: "lumen_gpu_available",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "device_count",
+        arity: 0,
+        symbol: "lumen_gpu_device_count",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "device_name",
+        arity: 1,
+        symbol: "lumen_gpu_device_name",
+        eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "init",
+        arity: 1,
+        symbol: "lumen_gpu_init",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "alloc",
+        arity: 1,
+        symbol: "lumen_gpu_alloc",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_gpu_free",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_h2d",
+        arity: 3,
+        symbol: "lumen_gpu_copy_h2d",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_d2h",
+        arity: 3,
+        symbol: "lumen_gpu_copy_d2h",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "memset",
+        arity: 3,
+        symbol: "lumen_gpu_memset",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_clear",
+        arity: 0,
+        symbol: "lumen_gpu_arg_clear",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_buf",
+        arity: 1,
+        symbol: "lumen_gpu_arg_buf",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_i32",
+        arity: 1,
+        symbol: "lumen_gpu_arg_i32",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_i64",
+        arity: 1,
+        symbol: "lumen_gpu_arg_i64",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_f32",
+        arity: 1,
+        symbol: "lumen_gpu_arg_f32",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_f64",
+        arity: 1,
+        symbol: "lumen_gpu_arg_f64",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "launch",
+        arity: 7,
+        symbol: "lumen_gpu_launch",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "sync",
+        arity: 0,
+        symbol: "lumen_gpu_sync",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "stream_create",
+        arity: 0,
+        symbol: "lumen_gpu_stream_create",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "stream_destroy",
+        arity: 1,
+        symbol: "lumen_gpu_stream_destroy",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "stream_sync",
+        arity: 1,
+        symbol: "lumen_gpu_stream_sync",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_stream",
+        arity: 1,
+        symbol: "lumen_gpu_set_stream",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_shared_mem",
+        arity: 1,
+        symbol: "lumen_gpu_set_shared_mem",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "load_ptx",
+        arity: 1,
+        symbol: "lumen_gpu_load_ptx",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "unload_module",
+        arity: 1,
+        symbol: "lumen_gpu_unload_module",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_module",
+        arity: 1,
+        symbol: "lumen_gpu_set_module",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "alloc_pinned",
+        arity: 1,
+        symbol: "lumen_gpu_alloc_pinned",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "free_pinned",
+        arity: 1,
+        symbol: "lumen_gpu_free_pinned",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_h2d_async",
+        arity: 3,
+        symbol: "lumen_gpu_copy_h2d_async",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_d2h_async",
+        arity: 3,
+        symbol: "lumen_gpu_copy_d2h_async",
+        eval: |_| Ok(Value::Bool(false)),
+    },
     // ---- tensor.* -----------------------------------------------------------
     ModuleFn {
         module: "tensor",
@@ -3665,7 +3973,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let b = xs.borrow();
             let n = r * c;
             if b.len() != n {
-                return Err(format!("tensor.from_list: expected {} elements, got {}", n, b.len()));
+                return Err(format!(
+                    "tensor.from_list: expected {} elements, got {}",
+                    n,
+                    b.len()
+                ));
             }
             let data: Vec<f32> = b.iter().map(|v| float_of(v) as f32).collect();
             alloc_tensor(r, c, data)
@@ -3678,7 +3990,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_to_list",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.to_list", |t| {
-                Ok(list_val(t.data.iter().map(|&v| Value::Float(v as f64)).collect()))
+                Ok(list_val(
+                    t.data.iter().map(|&v| Value::Float(v as f64)).collect(),
+                ))
             })
         },
     },
@@ -3714,7 +4028,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "numel",
         arity: 1,
         symbol: "lumen_tensor_numel",
-        eval: |a| with_tensor(arg(a, 0)?, "tensor.numel", |t| Ok(Value::Int(t.data.len() as i64))),
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.numel", |t| {
+                Ok(Value::Int(t.data.len() as i64))
+            })
+        },
     },
     ModuleFn {
         module: "tensor",
@@ -3723,7 +4041,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_data_ptr",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.data_ptr", |t| {
-                Ok(Value::Int(crate::ast::wrap48(t.data.as_ptr() as usize as i64)))
+                Ok(Value::Int(crate::ast::wrap48(
+                    t.data.as_ptr() as usize as i64
+                )))
             })
         },
     },
@@ -3739,7 +4059,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 if r < 0 || c < 0 || (r as usize) >= t.rows || (c as usize) >= t.cols {
                     return Err("tensor.get: index out of bounds".into());
                 }
-                Ok(Value::Float(t.data[(r as usize) * t.cols + (c as usize)] as f64))
+                Ok(Value::Float(
+                    t.data[(r as usize) * t.cols + (c as usize)] as f64,
+                ))
             })
         },
     },
@@ -3827,7 +4149,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.matmul", |x, y| {
                 if x.cols != y.rows {
-                    return Err(format!("tensor.matmul: shape mismatch ({}x{} @ {}x{})", x.rows, x.cols, y.rows, y.cols));
+                    return Err(format!(
+                        "tensor.matmul: shape mismatch ({}x{} @ {}x{})",
+                        x.rows, x.cols, y.rows, y.cols
+                    ));
                 }
                 let (m, k, n) = (x.rows, x.cols, y.cols);
                 let mut out = vec![0.0f32; m * n];
@@ -3867,7 +4192,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_relu",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.relu", |x| {
-                let data: Vec<f32> = x.data.iter().map(|&u| if u > 0.0 { u } else { 0.0 }).collect();
+                let data: Vec<f32> = x
+                    .data
+                    .iter()
+                    .map(|&u| if u > 0.0 { u } else { 0.0 })
+                    .collect();
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -3879,7 +4208,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_sigmoid",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.sigmoid", |x| {
-                let data: Vec<f32> = x.data.iter().map(|&u| 1.0f32 / (1.0f32 + (-u).exp())).collect();
+                let data: Vec<f32> = x
+                    .data
+                    .iter()
+                    .map(|&u| 1.0f32 / (1.0f32 + (-u).exp()))
+                    .collect();
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -4114,7 +4447,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "write_text",
         arity: 2,
         symbol: "lumen_fs_write_text",
-        eval: |a| Ok(Value::Bool(std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "fs",
@@ -4138,7 +4475,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_read_bytes",
         eval: |a| match std::fs::read(str_arg(a, 0)) {
-            Ok(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Ok(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
             Err(_) => Ok(Value::Nil),
         },
     },
@@ -4223,14 +4562,22 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "copy",
         arity: 2,
         symbol: "lumen_fs_copy",
-        eval: |a| Ok(Value::Bool(std::fs::copy(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                std::fs::copy(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "fs",
         name: "rename",
         arity: 2,
         symbol: "lumen_fs_rename",
-        eval: |a| Ok(Value::Bool(std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "fs",
@@ -4292,14 +4639,22 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "clz32",
         arity: 1,
         symbol: "lumen_bits_clz32",
-        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).leading_zeros() as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                (int_of(arg(a, 0)?) as u32).leading_zeros() as i64
+            ))
+        },
     },
     ModuleFn {
         module: "bits",
         name: "ctz32",
         arity: 1,
         symbol: "lumen_bits_ctz32",
-        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).trailing_zeros() as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                (int_of(arg(a, 0)?) as u32).trailing_zeros() as i64
+            ))
+        },
     },
     ModuleFn {
         module: "bits",
@@ -4348,7 +4703,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
             let i = int_of(arg(a, 1)?);
-            Ok(Value::Bool((0..48).contains(&i) && ((v >> (i as u32)) & 1) != 0))
+            Ok(Value::Bool(
+                (0..48).contains(&i) && ((v >> (i as u32)) & 1) != 0,
+            ))
         },
     },
     ModuleFn {
@@ -4362,7 +4719,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if !(0..48).contains(&i) {
                 return Ok(Value::Int(crate::ast::wrap48(v)));
             }
-            Ok(Value::Int(crate::ast::wrap48(((v as u64) | (1u64 << (i as u32))) as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                ((v as u64) | (1u64 << (i as u32))) as i64,
+            )))
         },
     },
     ModuleFn {
@@ -4376,7 +4735,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if !(0..48).contains(&i) {
                 return Ok(Value::Int(crate::ast::wrap48(v)));
             }
-            Ok(Value::Int(crate::ast::wrap48(((v as u64) & !(1u64 << (i as u32))) as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                ((v as u64) & !(1u64 << (i as u32))) as i64,
+            )))
         },
     },
     ModuleFn {
@@ -4390,7 +4751,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if !(0..48).contains(&i) {
                 return Ok(Value::Int(crate::ast::wrap48(v)));
             }
-            Ok(Value::Int(crate::ast::wrap48(((v as u64) ^ (1u64 << (i as u32))) as i64)))
+            Ok(Value::Int(crate::ast::wrap48(
+                ((v as u64) ^ (1u64 << (i as u32))) as i64,
+            )))
         },
     },
     ModuleFn {
@@ -4541,7 +4904,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_from_hex",
         eval: |a| match hex_decode_str(&str_arg(a, 0)) {
-            Some(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Some(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
             None => Ok(Value::Nil),
         },
     },
@@ -4571,7 +4936,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_b64_decode_bytes",
         eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
-            Some(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Some(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
             None => Ok(Value::Nil),
         },
     },
@@ -4582,7 +4949,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_bytes_pack_u32_le",
         eval: |a| {
             let n = int_of(arg(a, 0)?) as u32;
-            Ok(list_val(n.to_le_bytes().iter().map(|&b| Value::Int(b as i64)).collect()))
+            Ok(list_val(
+                n.to_le_bytes()
+                    .iter()
+                    .map(|&b| Value::Int(b as i64))
+                    .collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4592,7 +4964,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_bytes_pack_u32_be",
         eval: |a| {
             let n = int_of(arg(a, 0)?) as u32;
-            Ok(list_val(n.to_be_bytes().iter().map(|&b| Value::Int(b as i64)).collect()))
+            Ok(list_val(
+                n.to_be_bytes()
+                    .iter()
+                    .map(|&b| Value::Int(b as i64))
+                    .collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4607,7 +4984,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 return Ok(Value::Nil);
             }
             let o = off as usize;
-            Ok(Value::Int(u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64))
+            Ok(Value::Int(
+                u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64,
+            ))
         },
     },
     ModuleFn {
@@ -4622,7 +5001,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 return Ok(Value::Nil);
             }
             let o = off as usize;
-            Ok(Value::Int(u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64))
+            Ok(Value::Int(
+                u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64,
+            ))
         },
     },
     // ---- crypto.* -----------------------------------------------------------
@@ -4676,7 +5057,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let n = int_of(arg(a, 0)?).max(0) as usize;
             let mut buf = vec![0u8; n];
             fill_csprng(&mut buf)?;
-            Ok(list_val(buf.into_iter().map(|b| Value::Int(b as i64)).collect()))
+            Ok(list_val(
+                buf.into_iter().map(|b| Value::Int(b as i64)).collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4715,7 +5098,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "is_valid",
         arity: 1,
         symbol: "lumen_regex_is_valid",
-        eval: |a| Ok(Value::Bool(crate::regex_engine::Regex::compile(&str_arg(a, 0)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                crate::regex_engine::Regex::compile(&str_arg(a, 0)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "regex",
@@ -4755,7 +5142,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 return Ok(list_val(Vec::new()));
             };
             let txt = str_arg(a, 1);
-            Ok(list_val(re.find_all(&txt).into_iter().map(|s| str_val(s.to_string())).collect()))
+            Ok(list_val(
+                re.find_all(&txt)
+                    .into_iter()
+                    .map(|s| str_val(s.to_string()))
+                    .collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4794,7 +5186,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
                 return Ok(list_val(vec![str_val(txt)]));
             };
-            Ok(list_val(re.split(&txt).into_iter().map(|s| str_val(s.to_string())).collect()))
+            Ok(list_val(
+                re.split(&txt)
+                    .into_iter()
+                    .map(|s| str_val(s.to_string()))
+                    .collect(),
+            ))
         },
     },
     // ---- proc.* -------------------------------------------------------------
@@ -4827,9 +5224,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let cmd = str_arg(a, 0);
             #[cfg(windows)]
-            let res = std::process::Command::new("cmd.exe").args(["/C", &cmd]).output();
+            let res = std::process::Command::new("cmd.exe")
+                .args(["/C", &cmd])
+                .output();
             #[cfg(not(windows))]
-            let res = std::process::Command::new("/bin/sh").args(["-c", &cmd]).output();
+            let res = std::process::Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .output();
             match res {
                 Ok(out) => Ok(proc_result_map(
                     out.status.code().unwrap_or(-1) as i64,
@@ -4965,8 +5366,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     },
 ];
 
-fn aligned_allocs() -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>
-{
+fn aligned_allocs(
+) -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>> {
     static MAP: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>,
     > = std::sync::OnceLock::new();
@@ -5152,9 +5553,37 @@ fn interp_mmap_ro(path: &str) -> usize {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn interp_mmap_ro(_path: &str) -> usize {
     0
+}
+
+#[cfg(target_os = "linux")]
+fn interp_mmap_ro(path: &str) -> usize {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let Ok(size) = file.metadata().map(|m| m.len() as usize) else {
+        return 0;
+    };
+    if size == 0 || size > isize::MAX as usize {
+        return 0;
+    }
+    let ptr = unsafe { linux_mmap(std::ptr::null_mut(), size, 1, 0x02, file.as_raw_fd(), 0) };
+    if ptr as isize == -1 {
+        return 0;
+    }
+    let addr = ptr as usize;
+    if let Ok(mut table) = mmap_table().lock() {
+        table.insert(addr, InterpMmapEntry { size });
+        addr
+    } else {
+        unsafe {
+            linux_munmap(ptr, size);
+        }
+        0
+    }
 }
 
 #[cfg(windows)]
@@ -5246,9 +5675,44 @@ fn interp_mmap_rw(path: &str, size: i64) -> usize {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn interp_mmap_rw(_path: &str, _size: i64) -> usize {
     0
+}
+
+#[cfg(target_os = "linux")]
+fn interp_mmap_rw(path: &str, size: i64) -> usize {
+    use std::os::fd::AsRawFd;
+    if size <= 0 || size as u64 > isize::MAX as u64 {
+        return 0;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+    else {
+        return 0;
+    };
+    if file.set_len(size as u64).is_err() {
+        return 0;
+    }
+    let len = size as usize;
+    let ptr = unsafe { linux_mmap(std::ptr::null_mut(), len, 1 | 2, 0x01, file.as_raw_fd(), 0) };
+    if ptr as isize == -1 {
+        return 0;
+    }
+    let addr = ptr as usize;
+    if let Ok(mut table) = mmap_table().lock() {
+        table.insert(addr, InterpMmapEntry { size: len });
+        addr
+    } else {
+        unsafe {
+            linux_munmap(ptr, len);
+        }
+        0
+    }
 }
 
 fn interp_mmap_size(addr: usize) -> usize {
@@ -5277,8 +5741,50 @@ fn interp_munmap(addr: usize) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn interp_munmap(_addr: usize) {}
+
+#[cfg(target_os = "linux")]
+fn interp_munmap(addr: usize) {
+    if let Ok(mut table) = mmap_table().lock() {
+        if let Some(entry) = table.remove(&addr) {
+            unsafe {
+                linux_munmap(addr as *mut u8, entry.size);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn linux_mmap(
+    addr: *mut u8,
+    size: usize,
+    prot: i32,
+    flags: i32,
+    fd: i32,
+    offset: i64,
+) -> *mut u8 {
+    extern "C" {
+        #[link_name = "mmap"]
+        fn c_mmap(
+            addr: *mut std::ffi::c_void,
+            length: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut std::ffi::c_void;
+    }
+    c_mmap(addr.cast(), size, prot, flags, fd, offset).cast()
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn linux_munmap(addr: *mut u8, size: usize) -> i32 {
+    extern "C" {
+        fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32;
+    }
+    munmap(addr.cast(), size)
+}
 
 struct InterpBumpArena {
     base: *mut u8,
@@ -5288,15 +5794,11 @@ struct InterpBumpArena {
 
 fn interp_arena_new(cap: i64) -> usize {
     let cap = if cap > 0 { cap as usize } else { 64 };
-    let base = unsafe { malloc(cap) };
+    let base = unsafe { malloc(cap) }.cast::<u8>();
     if base.is_null() {
         return 0;
     }
-    Box::into_raw(Box::new(InterpBumpArena {
-        base,
-        cap,
-        used: 0,
-    })) as usize
+    Box::into_raw(Box::new(InterpBumpArena { base, cap, used: 0 })) as usize
 }
 
 fn interp_arena_alloc(ap: usize, sz: i64) -> usize {
@@ -5332,7 +5834,7 @@ fn interp_arena_used(ap: usize) -> usize {
 fn interp_arena_free(ap: usize) {
     if ap != 0 {
         let b = unsafe { Box::from_raw(ap as *mut InterpBumpArena) };
-        unsafe { free(b.base) };
+        unsafe { free(b.base.cast()) };
     }
 }
 
@@ -5358,12 +5860,38 @@ fn interp_virtual_alloc(sz: i64, prot: i64) -> Result<usize, String> {
     Ok(p as usize)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn interp_virtual_alloc(sz: i64, prot: i64) -> Result<usize, String> {
+    if sz <= 0 {
+        return Ok(0);
+    }
+    let pflags = 1 | (if prot & 2 != 0 { 2 } else { 0 }) | (if prot & 4 != 0 { 4 } else { 0 });
+    let ptr = unsafe {
+        linux_mmap(
+            std::ptr::null_mut(),
+            sz as usize,
+            pflags,
+            0x02 | 0x20,
+            -1,
+            0,
+        )
+    };
+    if ptr as isize == -1 {
+        return Err(format!(
+            "mem.virtual_alloc: mmap failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(ptr as usize)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn interp_virtual_alloc(sz: i64, _prot: i64) -> Result<usize, String> {
     if sz <= 0 {
         return Ok(0);
     }
-    let layout = std::alloc::Layout::from_size_align(sz as usize, 4096).unwrap();
+    let layout =
+        std::alloc::Layout::from_size_align(sz as usize, 4096).map_err(|e| e.to_string())?;
     Ok(unsafe { std::alloc::alloc_zeroed(layout) } as usize)
 }
 
@@ -5380,7 +5908,16 @@ fn interp_virtual_free(p: usize, _sz: i64) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn interp_virtual_free(p: usize, sz: i64) {
+    if p != 0 && sz > 0 {
+        unsafe {
+            linux_munmap(p as *mut u8, sz as usize);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn interp_virtual_free(_p: usize, _sz: i64) {}
 
 #[cfg(windows)]
@@ -5402,7 +5939,19 @@ fn interp_virtual_protect(p: usize, sz: i64, prot: i64) -> bool {
     unsafe { VirtualProtect(p as *mut u8, sz as usize, fl_prot, &mut old) != 0 }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn interp_virtual_protect(p: usize, sz: i64, prot: i64) -> bool {
+    if p == 0 || sz <= 0 {
+        return false;
+    }
+    let pflags = 1 | (if prot & 2 != 0 { 2 } else { 0 }) | (if prot & 4 != 0 { 4 } else { 0 });
+    extern "C" {
+        fn mprotect(addr: *mut std::ffi::c_void, len: usize, prot: i32) -> i32;
+    }
+    unsafe { mprotect(p as *mut std::ffi::c_void, sz as usize, pflags) == 0 }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn interp_virtual_protect(_p: usize, _sz: i64, _prot: i64) -> bool {
     false
 }
@@ -5593,7 +6142,10 @@ mod tests {
         let q = (alloc.eval)(&[Value::Int(32)]).unwrap();
         (set.eval)(&[p.clone(), Value::Int(0), Value::Int(32)]).unwrap();
         (wi32.eval)(&[p.clone(), Value::Int(-42)]).unwrap();
-        assert!(matches!((ri32.eval)(std::slice::from_ref(&p)).unwrap(), Value::Int(-42)));
+        assert!(matches!(
+            (ri32.eval)(std::slice::from_ref(&p)).unwrap(),
+            Value::Int(-42)
+        ));
         (copy.eval)(&[q.clone(), p.clone(), Value::Int(32)]).unwrap();
         assert!(matches!(
             (cmp.eval)(&[p.clone(), q.clone(), Value::Int(32)]).unwrap(),

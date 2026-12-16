@@ -222,6 +222,7 @@ print(data["n"])                                  # 3
 ## The `net` module (`import net`)
 
 The `net` module provides TCP and UDP sockets on Windows through Winsock.
+The same API is available on Linux through POSIX sockets.
 A socket is an integer handle. Socket creation returns `-1` on failure.
 `recv` and the `data` field of `recvfrom` return strings suited to text
 protocols.

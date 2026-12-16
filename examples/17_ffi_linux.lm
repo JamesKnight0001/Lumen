@@ -1,0 +1,8 @@
+# Scalar and floating-point C calls on x86-64 GNU/Linux.
+# Run with lumen run examples/17_ffi_linux.lm or build it with LLVM.
+extern "C" from "libm.so.6":
+    fn ldexp(x: f64, exponent: i32) -> f64
+    fn fabsf(x: f32) -> f32
+
+fn main():
+    print(ldexp(1.5, 3), fabsf(-2.5))

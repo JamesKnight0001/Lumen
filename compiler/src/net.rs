@@ -8,6 +8,7 @@
 //! returns a map {data, host, port}.
 
 use crate::interp::Value;
+#[cfg(windows)]
 use std::rc::Rc;
 
 fn ival(v: &Value) -> i64 {
@@ -518,8 +519,443 @@ pub fn errno(_a: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(sys::last_error()))
 }
 
-// Non-Windows: every entry errors (net is Windows-only, like cffi).
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{arg, ival, sval, Value};
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+    use std::os::fd::AsRawFd;
+    use std::os::raw::{c_int, c_void};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    enum Socket {
+        Listener(TcpListener),
+        Stream(TcpStream),
+        Udp(UdpSocket),
+    }
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    static SOCKETS: OnceLock<Mutex<HashMap<i64, Socket>>> = OnceLock::new();
+    thread_local! { static LAST_ERROR: Cell<i32> = const { Cell::new(0) }; }
+
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        revents: i16,
+    }
+
+    extern "C" {
+        #[link_name = "poll"]
+        fn c_poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
+        fn setsockopt(
+            fd: c_int,
+            level: c_int,
+            name: c_int,
+            value: *const c_void,
+            len: u32,
+        ) -> c_int;
+    }
+
+    fn sockets() -> &'static Mutex<HashMap<i64, Socket>> {
+        SOCKETS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+    fn insert(s: Socket) -> i64 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        sockets().lock().unwrap().insert(id, s);
+        id
+    }
+    fn ret(n: i64) -> Result<Value, String> {
+        Ok(Value::Int(n))
+    }
+    fn failed<T>(e: std::io::Error) -> Option<T> {
+        LAST_ERROR.with(|last| last.set(e.raw_os_error().unwrap_or(-1)));
+        None
+    }
+    fn addr(host: &str, port: i64) -> Option<std::net::SocketAddr> {
+        match (host, port as u16).to_socket_addrs() {
+            Ok(addrs) => preferred_addr(addrs),
+            Err(e) => failed(e),
+        }
+    }
+    fn preferred_addr(
+        addrs: impl Iterator<Item = std::net::SocketAddr>,
+    ) -> Option<std::net::SocketAddr> {
+        let mut first = None;
+        for address in addrs {
+            if address.is_ipv4() {
+                return Some(address);
+            }
+            first.get_or_insert(address);
+        }
+        first
+    }
+    fn bind_addr(host: &str, port: i64) -> String {
+        if host.is_empty() {
+            format!("0.0.0.0:{port}")
+        } else if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+    fn clone_socket(id: i64) -> Option<Socket> {
+        let t = sockets().lock().unwrap();
+        let cloned = match t.get(&id) {
+            Some(Socket::Listener(s)) => s.try_clone().map(Socket::Listener),
+            Some(Socket::Stream(s)) => s.try_clone().map(Socket::Stream),
+            Some(Socket::Udp(s)) => s.try_clone().map(Socket::Udp),
+            None => return None,
+        };
+        match cloned {
+            Ok(s) => Some(s),
+            Err(e) => failed(e),
+        }
+    }
+
+    pub fn listen(a: &[Value]) -> Result<Value, String> {
+        let host = sval(arg(a, 0));
+        let port = ival(arg(a, 1));
+        match TcpListener::bind(bind_addr(&host, port)) {
+            Ok(s) => ret(insert(Socket::Listener(s))),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn accept(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let listener = match clone_socket(id) {
+            Some(Socket::Listener(s)) => s,
+            _ => return ret(-1),
+        };
+        match listener.accept() {
+            Ok((s, _)) => ret(insert(Socket::Stream(s))),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn connect(a: &[Value]) -> Result<Value, String> {
+        let host = sval(arg(a, 0));
+        let port = ival(arg(a, 1));
+        let s = match addr(&host, port) {
+            Some(a) => TcpStream::connect(a),
+            None => return ret(-1),
+        };
+        match s {
+            Ok(s) => ret(insert(Socket::Stream(s))),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn udp(a: &[Value]) -> Result<Value, String> {
+        let host = sval(arg(a, 0));
+        let port = ival(arg(a, 1));
+        let bind = if host.is_empty() && port == 0 {
+            "0.0.0.0:0".to_string()
+        } else {
+            bind_addr(&host, port)
+        };
+        match UdpSocket::bind(bind) {
+            Ok(s) => ret(insert(Socket::Udp(s))),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn send(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let data = sval(arg(a, 1));
+        let n = match clone_socket(id) {
+            Some(Socket::Stream(mut s)) => std::io::Write::write(&mut s, data.as_bytes()),
+            Some(Socket::Udp(s)) => s.send(data.as_bytes()),
+            _ => return ret(-1),
+        };
+        match n {
+            Ok(n) => ret(n as i64),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn recv(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let max = ival(arg(a, 1)).clamp(0, 16 * 1024 * 1024) as usize;
+        let mut buf = vec![0; max];
+        let n = match clone_socket(id) {
+            Some(Socket::Stream(mut s)) => std::io::Read::read(&mut s, &mut buf),
+            Some(Socket::Udp(s)) => s.recv(&mut buf),
+            _ => return Ok(Value::Nil),
+        };
+        match n {
+            Ok(n) => Ok(Value::Str(std::rc::Rc::new(
+                String::from_utf8_lossy(&buf[..n]).into_owned(),
+            ))),
+            Err(e) => {
+                failed::<()>(e);
+                Ok(Value::Nil)
+            }
+        }
+    }
+    pub fn sendto(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let data = sval(arg(a, 1));
+        let host = sval(arg(a, 2));
+        let port = ival(arg(a, 3));
+        let to = match addr(&host, port) {
+            Some(a) => a,
+            None => return ret(-1),
+        };
+        let s = match clone_socket(id) {
+            Some(Socket::Udp(s)) => s,
+            _ => return ret(-1),
+        };
+        match s.send_to(data.as_bytes(), to) {
+            Ok(n) => ret(n as i64),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn recvfrom(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let max = ival(arg(a, 1)).clamp(0, 16 * 1024 * 1024) as usize;
+        let s = match clone_socket(id) {
+            Some(Socket::Udp(s)) => s,
+            _ => return Ok(Value::Nil),
+        };
+        let mut b = vec![0; max];
+        let (n, from) = match s.recv_from(&mut b) {
+            Ok(v) => v,
+            Err(e) => {
+                failed::<()>(e);
+                return Ok(Value::Nil);
+            }
+        };
+        let mut m = crate::interp::LumenMap::default();
+        m.set(
+            Value::Str(std::rc::Rc::new("data".into())),
+            Value::Str(std::rc::Rc::new(
+                String::from_utf8_lossy(&b[..n]).into_owned(),
+            )),
+        );
+        m.set(
+            Value::Str(std::rc::Rc::new("host".into())),
+            Value::Str(std::rc::Rc::new(from.ip().to_string())),
+        );
+        m.set(
+            Value::Str(std::rc::Rc::new("port".into())),
+            Value::Int(from.port() as i64),
+        );
+        Ok(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m))))
+    }
+    pub fn close(a: &[Value]) -> Result<Value, String> {
+        sockets().lock().unwrap().remove(&ival(arg(a, 0)));
+        Ok(Value::Nil)
+    }
+    pub fn shutdown(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let how = match ival(arg(a, 1)) {
+            0 => std::net::Shutdown::Read,
+            1 => std::net::Shutdown::Write,
+            _ => std::net::Shutdown::Both,
+        };
+        let t = sockets().lock().unwrap();
+        match t.get(&id) {
+            Some(Socket::Stream(s)) => match s.shutdown(how) {
+                Ok(()) => ret(0),
+                Err(e) => {
+                    failed::<()>(e);
+                    ret(-1)
+                }
+            },
+            _ => ret(-1),
+        }
+    }
+    pub fn set_timeout(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let ms = ival(arg(a, 1));
+        let d = (ms > 0).then(|| Duration::from_millis(ms as u64));
+        let t = sockets().lock().unwrap();
+        let result = match t.get(&id) {
+            Some(Socket::Stream(s)) => s.set_read_timeout(d).and_then(|_| s.set_write_timeout(d)),
+            Some(Socket::Udp(s)) => s.set_read_timeout(d).and_then(|_| s.set_write_timeout(d)),
+            _ => return ret(-1),
+        };
+        match result {
+            Ok(()) => ret(0),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn set_blocking(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let blocking = ival(arg(a, 1)) != 0;
+        let t = sockets().lock().unwrap();
+        let result = match t.get(&id) {
+            Some(Socket::Listener(s)) => s.set_nonblocking(!blocking),
+            Some(Socket::Stream(s)) => s.set_nonblocking(!blocking),
+            Some(Socket::Udp(s)) => s.set_nonblocking(!blocking),
+            None => return ret(-1),
+        };
+        match result {
+            Ok(()) => ret(0),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn set_opt(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let name = sval(arg(a, 1));
+        let value = ival(arg(a, 2)) as c_int;
+        let (fd, level, option) = {
+            let t = sockets().lock().unwrap();
+            let fd = match t.get(&id) {
+                Some(Socket::Listener(s)) => s.as_raw_fd(),
+                Some(Socket::Stream(s)) => s.as_raw_fd(),
+                Some(Socket::Udp(s)) => s.as_raw_fd(),
+                None => return ret(-1),
+            };
+            let pair = match name.as_str() {
+                "reuseaddr" => (1, 2),
+                "keepalive" => (1, 9),
+                "broadcast" => (1, 6),
+                "sndbuf" => (1, 7),
+                "rcvbuf" => (1, 8),
+                "nodelay" => (6, 1),
+                _ => return ret(-1),
+            };
+            (fd, pair.0, pair.1)
+        };
+        let rc = unsafe {
+            setsockopt(
+                fd,
+                level,
+                option,
+                &value as *const c_int as *const c_void,
+                std::mem::size_of_val(&value) as u32,
+            )
+        };
+        if rc == 0 {
+            ret(0)
+        } else {
+            LAST_ERROR
+                .with(|e| e.set(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)));
+            ret(-1)
+        }
+    }
+    pub fn poll(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let ms = ival(arg(a, 1));
+        let fd = {
+            let t = sockets().lock().unwrap();
+            match t.get(&id) {
+                Some(Socket::Listener(s)) => s.as_raw_fd(),
+                Some(Socket::Stream(s)) => s.as_raw_fd(),
+                Some(Socket::Udp(s)) => s.as_raw_fd(),
+                None => return ret(-1),
+            }
+        };
+        // poll(2) accepts a signed 32-bit timeout. Use elapsed time and issue
+        // repeated bounded waits for longer Lumen timeouts; this avoids both
+        // overflowing Instant for i64::MAX and shortening long waits.
+        let started = Instant::now();
+        let mut first_attempt = true;
+        loop {
+            let timeout = if ms < 0 {
+                -1
+            } else {
+                let elapsed = started.elapsed().as_millis();
+                let total = ms as u128;
+                if !first_attempt && elapsed >= total {
+                    return ret(0);
+                }
+                total.saturating_sub(elapsed).min(c_int::MAX as u128) as c_int
+            };
+            let mut pfd = PollFd {
+                fd,
+                events: 0x001 | 0x004,
+                revents: 0,
+            };
+            let rc = unsafe { c_poll(&mut pfd, 1, timeout) };
+            first_attempt = false;
+            if rc >= 0 {
+                if rc == 0 {
+                    if ms < 0 || started.elapsed().as_millis() < ms as u128 {
+                        continue;
+                    }
+                    return ret(0);
+                }
+                let mut ready = 0;
+                if pfd.revents & (0x001 | 0x008 | 0x010) != 0 {
+                    ready |= 1;
+                }
+                if pfd.revents & 0x004 != 0 {
+                    ready |= 2;
+                }
+                return ret(ready);
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                if ms < 0 || started.elapsed().as_millis() < ms as u128 {
+                    continue;
+                }
+                return ret(0);
+            }
+            LAST_ERROR.with(|last| last.set(e.raw_os_error().unwrap_or(-1)));
+            return ret(-1);
+        }
+    }
+    pub fn resolve(a: &[Value]) -> Result<Value, String> {
+        let host = sval(arg(a, 0));
+        match (host.as_str(), 0).to_socket_addrs() {
+            Ok(addrs) => match preferred_addr(addrs) {
+                Some(a) => Ok(Value::Str(std::rc::Rc::new(a.ip().to_string()))),
+                None => Ok(Value::Nil),
+            },
+            Err(e) => {
+                failed::<()>(e);
+                Ok(Value::Nil)
+            }
+        }
+    }
+    pub fn local_port(a: &[Value]) -> Result<Value, String> {
+        let id = ival(arg(a, 0));
+        let t = sockets().lock().unwrap();
+        let port = match t.get(&id) {
+            Some(Socket::Listener(s)) => s.local_addr().map(|a| a.port()),
+            Some(Socket::Stream(s)) => s.local_addr().map(|a| a.port()),
+            Some(Socket::Udp(s)) => s.local_addr().map(|a| a.port()),
+            None => return ret(-1),
+        };
+        match port {
+            Ok(p) => ret(p as i64),
+            Err(e) => {
+                failed::<()>(e);
+                ret(-1)
+            }
+        }
+    }
+    pub fn errno(_a: &[Value]) -> Result<Value, String> {
+        LAST_ERROR.with(|last| ret(last.get() as i64))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub {
     use super::Value;
     pub fn err() -> Result<Value, String> {
@@ -527,12 +963,35 @@ mod stub {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 macro_rules! stubs {
     ($($name:ident),*) => { $( pub fn $name(_a: &[Value]) -> Result<Value, String> { stub::err() } )* };
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 stubs!(
+    listen,
+    accept,
+    connect,
+    udp,
+    send,
+    recv,
+    sendto,
+    recvfrom,
+    close,
+    shutdown,
+    set_timeout,
+    set_blocking,
+    set_opt,
+    poll,
+    resolve,
+    local_port,
+    errno
+);
+
+#[cfg(target_os = "linux")]
+macro_rules! linux_exports {($($name:ident),*)=>{$(pub fn $name(a:&[Value])->Result<Value,String>{linux::$name(a)})*};}
+#[cfg(target_os = "linux")]
+linux_exports!(
     listen,
     accept,
     connect,

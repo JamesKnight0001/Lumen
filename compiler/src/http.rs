@@ -67,10 +67,184 @@ pub fn request(
             headers: resp_headers,
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::request(method, url, headers, body, MAX_PACKAGE_BYTES)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (method, url, headers, body);
         Err("http.request is currently supported on Windows".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    pub type RawHttpResult = (i64, Vec<u8>, Vec<(String, String)>);
+
+    pub fn request(
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        max: usize,
+    ) -> Result<super::HttpResponse, String> {
+        let (status, body, headers) = curl_request(method, url, headers, body, max)?;
+        Ok(super::HttpResponse {
+            status,
+            body: String::from_utf8_lossy(&body).into_owned(),
+            headers,
+        })
+    }
+    pub fn get(url: &str, max: usize) -> Result<(i64, Vec<u8>), String> {
+        let (status, body, _) = curl_request("GET", url, &[], &[], max)?;
+        if (200..300).contains(&status) {
+            Ok((status, body))
+        } else {
+            Err(format!("{url} returned HTTP {status}"))
+        }
+    }
+
+    fn curl_request(
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        max: usize,
+    ) -> Result<RawHttpResult, String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        if method.is_empty()
+            || method
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            return Err("invalid HTTP method".into());
+        }
+        for (key, value) in headers {
+            if key.is_empty() || key.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']) {
+                return Err("HTTP header contains invalid characters".into());
+            }
+        }
+        let temp = std::env::temp_dir();
+        let (header_path, body_path) = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let base = temp.join(format!("lumen-http-{}-{id}", std::process::id()));
+            let hp = base.with_extension("headers");
+            let bp = base.with_extension("body");
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&hp)
+            {
+                Ok(file) => drop(file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("cannot create temporary HTTP headers: {error}")),
+            }
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&bp)
+            {
+                Ok(f) => {
+                    drop(f);
+                    break (hp, bp);
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(hp);
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        continue;
+                    }
+                    return Err(format!("cannot create temporary HTTP body: {error}"));
+                }
+            }
+        };
+        struct TempFiles(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for TempFiles {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+                let _ = std::fs::remove_file(&self.1);
+            }
+        }
+        let _cleanup = TempFiles(header_path.clone(), body_path.clone());
+        let mut child = Command::new("curl");
+        child
+            .args([
+                "--silent",
+                "--show-error",
+                "--location",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                "=http,https",
+                "--max-redirs",
+                "5",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "30",
+                "--max-filesize",
+            ])
+            .arg(max.to_string())
+            .arg("--dump-header")
+            .arg(&header_path)
+            .arg("--output")
+            .arg(&body_path)
+            .args(["--write-out", "%{http_code}", "--request", method]);
+        for (key, value) in headers {
+            child.arg("--header").arg(format!("{key}: {value}"));
+        }
+        if method != "GET" || !body.is_empty() {
+            child.args(["--data-binary", "@-"]);
+        }
+        child
+            .arg("--")
+            .arg(url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut process = child
+            .spawn()
+            .map_err(|e| format!("cannot start curl for HTTP request: {e}"))?;
+        if let Some(mut stdin) = process.stdin.take() {
+            stdin
+                .write_all(body)
+                .map_err(|e| format!("cannot send HTTP request body: {e}"))?;
+        }
+        let output = process
+            .wait_with_output()
+            .map_err(|e| format!("cannot wait for curl: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "HTTP request failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let code = String::from_utf8_lossy(&output.stdout);
+        let status = code
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| format!("curl returned an invalid HTTP status: {code:?}"))?;
+        let data = std::fs::read(&body_path)
+            .map_err(|e| format!("cannot read HTTP response body: {e}"))?;
+        if data.len() > max {
+            return Err(format!("HTTP response exceeds {max} bytes"));
+        }
+        let raw_headers = std::fs::read_to_string(&header_path)
+            .map_err(|e| format!("cannot read HTTP response headers: {e}"))?;
+        let mut response_headers = Vec::new();
+        for line in raw_headers.lines() {
+            if line.starts_with("HTTP/") {
+                response_headers.clear();
+                continue;
+            }
+            if let Some((key, value)) = line.split_once(':') {
+                response_headers.push((key.trim().to_ascii_lowercase(), value.trim().to_string()));
+            }
+        }
+        Ok((status, data, response_headers))
     }
 }
 
@@ -426,7 +600,17 @@ pub fn fetch_limited(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let (status, data) = linux::get(url, max_bytes)?;
+        match status {
+            0 => Err(format!("could not reach {url}")),
+            s if (200..300).contains(&s) => Ok(data),
+            s => Err(format!("{url} returned HTTP {s}")),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (url, max_bytes);
         Err("package downloads are only supported on Windows".into())
