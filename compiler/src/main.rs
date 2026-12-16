@@ -258,13 +258,10 @@ fn main() {
     }
 
     let kind = build_kind(&args);
-    let ptr_size = if kind == BuildKind::Freestanding
-        && opt_value(&args, "--target")
-            .as_deref()
-            .unwrap_or(lumenc::freestanding::TARGET)
-            == lumenc::freestanding::TARGET
-    {
-        4
+    let ptr_size = if kind == BuildKind::Freestanding {
+        let tgt = opt_value(&args, "--target")
+            .unwrap_or_else(|| lumenc::freestanding::TARGET.into());
+        lumenc::freestanding::ptr_size_for_target(&tgt).unwrap_or(8)
     } else {
         8
     };
@@ -1141,8 +1138,8 @@ fn find_coff_lld() -> Option<(std::path::PathBuf, bool)> {
     None
 }
 
-/// Bare-metal freestanding image (`i686-unknown-none` / `x86_64-unknown-none` / `aarch64-unknown-none` ELF),
-/// native Windows kernel driver (`x86_64-pc-windows-msvc` `.sys`), or UEFI application (`x86_64-unknown-uefi` `.efi`).
+/// Bare-metal freestanding image (`i686`/`x86_64`/`aarch64`/`riscv64`/`thumbv7em` ELF),
+/// native Windows kernel driver (`.sys`), or UEFI application (`.efi`).
 fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     if matches!(backend_choice(args).as_deref(), Some("asm") | Some("gcc")) {
         fatal("error: --kind freestanding uses LLVM IR only; remove --backend asm");
@@ -1150,12 +1147,16 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
     let target = opt_value(args, "--target").unwrap_or_else(|| lumenc::freestanding::TARGET.into());
     if !lumenc::freestanding::is_supported_target(&target) {
         fatal(&format!(
-            "error: unsupported freestanding target '{target}' (supported: {}, {}, {}, {}, {})",
+            "error: unsupported freestanding target '{target}' (supported: {}, {}, {}, {}, {}, {}, {}, {}, {})",
             lumenc::freestanding::TARGET,
             lumenc::freestanding::TARGET_X86_64,
             lumenc::freestanding::TARGET_AARCH64,
+            lumenc::freestanding::TARGET_RISCV64,
+            lumenc::freestanding::TARGET_THUMBV7EM,
             lumenc::freestanding::TARGET_WIN_DRIVER,
-            lumenc::freestanding::TARGET_UEFI
+            lumenc::freestanding::TARGET_AARCH64_WIN_DRIVER,
+            lumenc::freestanding::TARGET_UEFI,
+            lumenc::freestanding::TARGET_AARCH64_UEFI
         ));
     }
 
@@ -1166,12 +1167,17 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
     let no_simd = has_flag(args, "--no-simd");
     let mcmodel_kernel = opt_value(args, "--mcmodel").as_deref() == Some("kernel")
         || has_flag(args, "--mcmodel=kernel");
+    let boot_proto = opt_value(args, "--boot-proto").unwrap_or_else(|| "multiboot1".into());
+    let higher_half = has_flag(args, "--higher-half");
 
-    if target == lumenc::freestanding::TARGET_WIN_DRIVER
-        || target == lumenc::freestanding::TARGET_UEFI
-    {
-        let is_uefi = target == lumenc::freestanding::TARGET_UEFI;
-        let def_ext = if is_uefi { "efi" } else { "sys" };
+    let is_pe_drv = target == lumenc::freestanding::TARGET_WIN_DRIVER
+        || target == lumenc::freestanding::TARGET_AARCH64_WIN_DRIVER;
+    let is_pe_uefi = target == lumenc::freestanding::TARGET_UEFI
+        || target == lumenc::freestanding::TARGET_AARCH64_UEFI;
+    let is_pe_arm64 = target == lumenc::freestanding::TARGET_AARCH64_WIN_DRIVER
+        || target == lumenc::freestanding::TARGET_AARCH64_UEFI;
+    if is_pe_drv || is_pe_uefi {
+        let def_ext = if is_pe_uefi { "efi" } else { "sys" };
         let mut out = opt_output(args, format!("{}.{def_ext}", file_stem(file)));
         if Path::new(&out).extension().is_none() {
             out.push('.');
@@ -1195,26 +1201,36 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
             fatal(&format!("error writing IR: {e}"));
         }
 
-        let clang = lumenc::llvm::find_clang()
-            .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
+        let clang = if is_pe_arm64 {
+            lumenc::llvm::find_clang_for_target("aarch64")
+        } else {
+            lumenc::llvm::find_clang()
+        }
+        .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
         let mut ccmd = Command::new(&clang.program);
         prepend_path(&mut ccmd, clang.bin_dir.as_deref());
         ccmd.args([
             &format!("--target={target}"),
             "-ffreestanding",
             "-fno-stack-protector",
-            "-mno-stack-arg-probe",
             "-fno-builtin",
             "-O2",
         ]);
-        if no_red_zone {
-            ccmd.arg("-mno-red-zone");
+        if !is_pe_arm64 {
+            ccmd.arg("-mno-stack-arg-probe");
+            if no_red_zone {
+                ccmd.arg("-mno-red-zone");
+            }
+            if mcmodel_kernel {
+                ccmd.arg("-mcmodel=kernel");
+            }
         }
         if no_simd {
-            ccmd.args(["-mno-sse", "-mno-sse2", "-mno-avx", "-mno-avx2"]);
-        }
-        if mcmodel_kernel {
-            ccmd.arg("-mcmodel=kernel");
+            if is_pe_arm64 {
+                ccmd.arg("-mgeneral-regs-only");
+            } else {
+                ccmd.args(["-mno-sse", "-mno-sse2", "-mno-avx", "-mno-avx2"]);
+            }
         }
         ccmd.args(["-c", "-o", &obj_path, &ir_path]);
         match ccmd.output() {
@@ -1229,17 +1245,18 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         let (linker, is_generic) = find_coff_lld().unwrap_or_else(|| {
             fatal("error: no PE/COFF linker (`lld-link` or `rust-lld`) found for Windows driver/UEFI builds")
         });
+        let machine = if is_pe_arm64 { "/MACHINE:ARM64" } else { "/MACHINE:X64" };
         let mut lcmd = Command::new(&linker);
         if is_generic {
             lcmd.args(["-flavor", "link"]);
         }
-        if is_uefi {
+        if is_pe_uefi {
             let entry = custom_entry.as_deref().unwrap_or("efi_main");
             lcmd.args([
                 "/SUBSYSTEM:EFI_APPLICATION",
                 &format!("/ENTRY:{entry}"),
                 "/NODEFAULTLIB",
-                "/MACHINE:X64",
+                machine,
                 "/Brepro",
             ]);
         } else {
@@ -1249,7 +1266,7 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
                 "/SUBSYSTEM:NATIVE",
                 &format!("/ENTRY:{entry}"),
                 "/NODEFAULTLIB",
-                "/MACHINE:X64",
+                machine,
                 "/Brepro",
             ]);
         }
@@ -1307,8 +1324,13 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
     } else {
         let p = format!("{stem}.ld");
         let ld_src = match target.as_str() {
+            lumenc::freestanding::TARGET_X86_64 if higher_half => {
+                lumenc::freestanding::linker_script_x86_64_higher_half()
+            }
             lumenc::freestanding::TARGET_X86_64 => lumenc::freestanding::linker_script_x86_64(),
             lumenc::freestanding::TARGET_AARCH64 => lumenc::freestanding::linker_script_aarch64(),
+            lumenc::freestanding::TARGET_RISCV64 => lumenc::freestanding::linker_script_riscv64(),
+            lumenc::freestanding::TARGET_THUMBV7EM => lumenc::freestanding::linker_script_thumbv7em(),
             _ => lumenc::freestanding::linker_script(),
         };
         if let Err(e) = std::fs::write(&p, ld_src) {
@@ -1317,10 +1339,11 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         p
     };
 
-    let clang = if target == lumenc::freestanding::TARGET_AARCH64 {
-        lumenc::llvm::find_clang_for_target("aarch64")
-    } else {
-        lumenc::llvm::find_clang()
+    let clang = match target.as_str() {
+        lumenc::freestanding::TARGET_AARCH64 => lumenc::llvm::find_clang_for_target("aarch64"),
+        lumenc::freestanding::TARGET_RISCV64 => lumenc::llvm::find_clang_for_target("riscv64"),
+        lumenc::freestanding::TARGET_THUMBV7EM => lumenc::llvm::find_clang_for_target("arm"),
+        _ => lumenc::llvm::find_clang(),
     }
     .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
 
@@ -1337,13 +1360,21 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
     if target == lumenc::freestanding::TARGET_X86_64 && (no_red_zone || !has_flag(args, "--red-zone")) {
         ccmd.arg("-mno-red-zone");
     }
+    if target == lumenc::freestanding::TARGET_THUMBV7EM {
+        ccmd.args(["-mthumb", "-mcpu=cortex-m4"]);
+        if no_simd {
+            ccmd.arg("-mfloat-abi=soft");
+        } else {
+            ccmd.args(["-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"]);
+        }
+    }
     if mcmodel_kernel {
         ccmd.arg("-mcmodel=kernel");
     }
     if no_simd {
         if target == lumenc::freestanding::TARGET_AARCH64 {
             ccmd.arg("-mgeneral-regs-only");
-        } else {
+        } else if target == lumenc::freestanding::TARGET || target == lumenc::freestanding::TARGET_X86_64 {
             ccmd.args(["-mno-sse", "-mno-sse2", "-mno-avx", "-mno-avx2"]);
         }
     }
@@ -1362,8 +1393,13 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         let start_path = format!("{stem}_start.s");
         let start_obj = format!("{stem}.start.o");
         let asm_src = match target.as_str() {
+            lumenc::freestanding::TARGET_X86_64 if boot_proto == "multiboot2" => {
+                lumenc::freestanding::start_asm_x86_64_multiboot2()
+            }
             lumenc::freestanding::TARGET_X86_64 => lumenc::freestanding::start_asm_x86_64(),
             lumenc::freestanding::TARGET_AARCH64 => lumenc::freestanding::start_asm_aarch64(),
+            lumenc::freestanding::TARGET_RISCV64 => lumenc::freestanding::start_asm_riscv64(),
+            lumenc::freestanding::TARGET_THUMBV7EM => lumenc::freestanding::start_asm_thumbv7em(),
             _ => lumenc::freestanding::start_asm(),
         };
         if let Err(e) = std::fs::write(&start_path, asm_src) {
@@ -1400,9 +1436,14 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
     let elf_emul = match target.as_str() {
         lumenc::freestanding::TARGET_X86_64 => "elf_x86_64",
         lumenc::freestanding::TARGET_AARCH64 => "aarch64elf",
+        lumenc::freestanding::TARGET_RISCV64 => "elf64lriscv",
+        lumenc::freestanding::TARGET_THUMBV7EM => "armelf",
         _ => "elf_i386",
     };
-    let wrap_qemu64 = target == lumenc::freestanding::TARGET_X86_64 && !no_start_stub;
+    let wrap_qemu64 = target == lumenc::freestanding::TARGET_X86_64
+        && !no_start_stub
+        && boot_proto != "multiboot2"
+        && !higher_half;
     let link_out = if wrap_qemu64 {
         format!("{stem}.elf64")
     } else {

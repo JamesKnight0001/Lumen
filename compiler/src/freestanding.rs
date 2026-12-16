@@ -27,11 +27,23 @@ pub const TARGET_X86_64: &str = "x86_64-unknown-none";
 /// 64-bit AArch64 OS kernel ELF target.
 pub const TARGET_AARCH64: &str = "aarch64-unknown-none";
 
+/// RISC-V 64-bit bare-metal ELF target (`riscv64-unknown-none-elf`).
+pub const TARGET_RISCV64: &str = "riscv64-unknown-none-elf";
+
+/// ARM Cortex-M4/M7 hard-float bare-metal ELF target (`thumbv7em-none-eabihf`).
+pub const TARGET_THUMBV7EM: &str = "thumbv7em-none-eabihf";
+
 /// Native 64-bit Windows kernel driver PE target (`.sys`, `DriverEntry`).
 pub const TARGET_WIN_DRIVER: &str = "x86_64-pc-windows-msvc";
 
+/// Native AArch64 Windows kernel driver PE target (`.sys`, `DriverEntry`).
+pub const TARGET_AARCH64_WIN_DRIVER: &str = "aarch64-pc-windows-msvc";
+
 /// Native 64-bit UEFI application PE target (`.efi`, `efi_main`).
 pub const TARGET_UEFI: &str = "x86_64-unknown-uefi";
+
+/// Native AArch64 UEFI application PE target (`.efi`, `efi_main`).
+pub const TARGET_AARCH64_UEFI: &str = "aarch64-unknown-uefi";
 
 pub fn is_supported_target(target: &str) -> bool {
     matches!(
@@ -39,19 +51,23 @@ pub fn is_supported_target(target: &str) -> bool {
         t if t == TARGET
             || t == TARGET_X86_64
             || t == TARGET_AARCH64
+            || t == TARGET_RISCV64
+            || t == TARGET_THUMBV7EM
             || t == TARGET_WIN_DRIVER
+            || t == TARGET_AARCH64_WIN_DRIVER
             || t == TARGET_UEFI
+            || t == TARGET_AARCH64_UEFI
     )
 }
 
 pub fn ptr_size_for_target(target: &str) -> Result<usize, String> {
-    if target == TARGET {
+    if target == TARGET || target == TARGET_THUMBV7EM {
         Ok(4)
     } else if is_supported_target(target) {
         Ok(8)
     } else {
         Err(format!(
-            "unsupported freestanding target '{target}' (supported: {TARGET}, {TARGET_X86_64}, {TARGET_AARCH64}, {TARGET_WIN_DRIVER}, {TARGET_UEFI})"
+            "unsupported freestanding target '{target}' (supported: {TARGET}, {TARGET_X86_64}, {TARGET_AARCH64}, {TARGET_RISCV64}, {TARGET_THUMBV7EM}, {TARGET_WIN_DRIVER}, {TARGET_AARCH64_WIN_DRIVER}, {TARGET_UEFI}, {TARGET_AARCH64_UEFI})"
         ))
     }
 }
@@ -60,11 +76,23 @@ pub fn generate_ir(prog: &Program) -> Result<String, String> {
     generate_ir_for_target(prog, TARGET)
 }
 
+struct FsStatic<'a> {
+    name: &'a str,
+    ty: &'a Type,
+    init: Option<&'a Expr>,
+    mutable: bool,
+    attrs: Vec<crate::ast::Attr>,
+    is_pub: bool,
+}
+
 struct FsCollect<'a> {
     fns: BTreeMap<String, &'a FnDef>,
     methods: BTreeMap<(String, String), &'a FnDef>,
     externs: BTreeMap<String, (&'a ExternFn, bool, Option<String>)>, // (ef, dllimport, abi)
-    statics: Vec<(&'a str, &'a Type, &'a Expr, bool, Vec<crate::ast::Attr>)>,
+    statics: Vec<FsStatic<'a>>,
+    panic_handler: Option<String>,
+    alloc_fn: Option<String>,
+    free_fn: Option<String>,
 }
 
 pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, String> {
@@ -82,33 +110,47 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
                 .into(),
         );
     }
-    if (target == TARGET_X86_64 || target == TARGET_AARCH64)
-        && !collected.fns.contains_key("kmain")
+    let is_os_elf = target == TARGET_X86_64
+        || target == TARGET_AARCH64
+        || target == TARGET_RISCV64;
+    let is_win_drv = target == TARGET_WIN_DRIVER || target == TARGET_AARCH64_WIN_DRIVER;
+    let is_uefi = target == TARGET_UEFI || target == TARGET_AARCH64_UEFI;
+    if (target == TARGET || target == TARGET_THUMBV7EM)
         && !collected.fns.contains_key("entry")
+        && !collected.fns.contains_key("kmain")
     {
+        return Err(
+            "freestanding build requires `fn entry() -> i64` (its result becomes the exit code)"
+                .into(),
+        );
+    }
+    if is_os_elf && !collected.fns.contains_key("kmain") && !collected.fns.contains_key("entry") {
         return Err(
             "freestanding 64-bit OS build requires `fn kmain(...)` or `fn entry() -> i64`".into(),
         );
     }
-    if target == TARGET_WIN_DRIVER && !collected.fns.contains_key("DriverEntry") {
+    if is_win_drv && !collected.fns.contains_key("DriverEntry") {
         return Err(
             "Windows driver build requires `export fn DriverEntry(...)` (or `fn DriverEntry(...)`)"
                 .into(),
         );
     }
-    if target == TARGET_UEFI && !collected.fns.contains_key("efi_main") {
+    if is_uefi && !collected.fns.contains_key("efi_main") {
         return Err("UEFI build requires `export fn efi_main(...)` (or `fn efi_main(...)`)".into());
     }
 
     let mut globals = String::new();
     let mut statics_map: HashMap<String, (String, Type)> = HashMap::new();
-    for (name, ty, init_expr, mutable, attrs) in &collected.statics {
+    for st in &collected.statics {
+        let (name, ty, init_expr, mutable, attrs, is_pub) =
+            (st.name, st.ty, st.init, st.mutable, &st.attrs, st.is_pub);
         require_fs_type(ty, &cabi, &format!("static '{name}'"))?;
-        let sym = format!("fs_stat_{}", sanitize(name));
-        let linkage = if *mutable {
-            "internal global"
+        let is_ext = attrs.iter().any(|a| a.name == "extern");
+        let is_nomangle = is_pub || is_ext || attrs.iter().any(|a| a.name == "no_mangle");
+        let sym = if is_nomangle {
+            name.to_string()
         } else {
-            "internal constant"
+            format!("fs_stat_{}", sanitize(name))
         };
         let sec = attrs
             .iter()
@@ -116,9 +158,21 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
             .and_then(|a| a.arg.as_deref())
             .map(|s| format!(", section \"{s}\""))
             .unwrap_or_default();
-        let (llty, align, init) = fs_static_init(&cabi, ty, init_expr, name)?;
-        let _ = writeln!(globals, "@{sym} = {linkage} {llty} {init}, align {align}{sec}");
-        statics_map.insert((*name).to_string(), (sym, (*ty).clone()));
+        let zero_init = Expr::Zeroed;
+        let (llty, align, init) = fs_static_init(&cabi, ty, init_expr.unwrap_or(&zero_init), name)?;
+        if is_ext {
+            let kind = if mutable { "global" } else { "constant" };
+            let _ = writeln!(globals, "@{sym} = external {kind} {llty}, align {align}{sec}");
+        } else {
+            let linkage = match (is_pub || attrs.iter().any(|a| a.name == "no_mangle"), mutable) {
+                (true, true) => "global",
+                (true, false) => "constant",
+                (false, true) => "internal global",
+                (false, false) => "internal constant",
+            };
+            let _ = writeln!(globals, "@{sym} = {linkage} {llty} {init}, align {align}{sec}");
+        }
+        statics_map.insert(name.to_string(), (sym, ty.clone()));
     }
 
     let mut decls = String::new();
@@ -136,6 +190,9 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
             cabi: &cabi,
             target,
             ptr_size,
+            panic_handler: collected.panic_handler.as_deref(),
+            alloc_fn: collected.alloc_fn.as_deref(),
+            free_fn: collected.free_fn.as_deref(),
             locals: HashMap::new(),
             var_types: HashMap::new(),
             decls: &mut decls,
@@ -148,12 +205,21 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
             break_lbl: Vec::new(),
             cont_lbl: Vec::new(),
         };
+        if f.has_attr("naked") {
+            bodies.push_str(&gen_naked_fn(f, &mut ctx)?);
+            bodies.push('\n');
+            c_wrappers_needed.remove(&f.name);
+            continue;
+        }
         bodies.push_str(&gen_fn(f, None, &mut ctx)?);
         bodies.push('\n');
         let export_this = f.exported
-            || (target == TARGET_WIN_DRIVER && f.name == "DriverEntry")
-            || (target == TARGET_UEFI && f.name == "efi_main")
-            || ((target == TARGET_X86_64 || target == TARGET_AARCH64) && f.name == "kmain")
+            || f.has_attr("no_mangle")
+            || f.has_attr("panic_handler")
+            || (is_win_drv && f.name == "DriverEntry")
+            || (is_uefi && f.name == "efi_main")
+            || (is_os_elf && f.name == "kmain")
+            || (target == TARGET_THUMBV7EM && (f.name == "kmain" || f.name == "entry"))
             || f.has_attr("interrupt");
         if export_this {
             bodies.push_str(&gen_c_export_wrapper(f, target)?);
@@ -162,14 +228,16 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
         }
     }
 
-    // If x86_64 / aarch64 OS wrote `fn entry()` instead of `fn kmain()`, expose `@kmain` forwarding to `@fs_entry`.
-    if (target == TARGET_X86_64 || target == TARGET_AARCH64) && !collected.fns.contains_key("kmain") {
-        if let Some(entry_fn) = collected.fns.get("entry") {
-            let mut kfn = (*entry_fn).clone();
-            kfn.name = "kmain".into();
-            bodies.push_str("define i64 @kmain() {\nentry:\n  %r = call i64 @fs_entry()\n  ret i64 %r\n}\n\n");
-            let _ = kfn;
-        }
+    if (target == TARGET || target == TARGET_THUMBV7EM) && !collected.fns.contains_key("entry")
+        && collected.fns.contains_key("kmain")
+    {
+        bodies.push_str("define i64 @fs_entry() {\nentry:\n  %r = call i64 @fs_kmain()\n  ret i64 %r\n}\n\n");
+    }
+    // If x86_64 / aarch64 / riscv64 OS wrote `fn entry()` instead of `fn kmain()`, expose `@kmain` forwarding to `@fs_entry`.
+    if is_os_elf && !collected.fns.contains_key("kmain")
+        && collected.fns.contains_key("entry")
+    {
+        bodies.push_str("define i64 @kmain() {\nentry:\n  %r = call i64 @fs_entry()\n  ret i64 %r\n}\n\n");
     }
 
     // Emit methods on repr(C) structs.
@@ -182,6 +250,9 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
             cabi: &cabi,
             target,
             ptr_size,
+            panic_handler: collected.panic_handler.as_deref(),
+            alloc_fn: collected.alloc_fn.as_deref(),
+            free_fn: collected.free_fn.as_deref(),
             locals: HashMap::new(),
             var_types: HashMap::new(),
             decls: &mut decls,
@@ -204,9 +275,12 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
         if emitted_wrappers.insert(name.clone()) {
             if let Some(f) = collected.fns.get(&name) {
                 let already_exported = f.exported
-                    || (target == TARGET_WIN_DRIVER && f.name == "DriverEntry")
-                    || (target == TARGET_UEFI && f.name == "efi_main")
-                    || ((target == TARGET_X86_64 || target == TARGET_AARCH64) && f.name == "kmain")
+                    || f.has_attr("naked")
+                    || f.has_attr("no_mangle")
+                    || f.has_attr("panic_handler")
+                    || (is_win_drv && f.name == "DriverEntry")
+                    || (is_uefi && f.name == "efi_main")
+                    || (is_os_elf && f.name == "kmain")
                     || f.has_attr("interrupt");
                 if !already_exported {
                     bodies.push_str(&gen_c_export_wrapper(f, target)?);
@@ -234,20 +308,37 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
 }
 
 fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String> {
+    let is_win_drv = target == TARGET_WIN_DRIVER || target == TARGET_AARCH64_WIN_DRIVER;
     let mut res = FsCollect {
         fns: BTreeMap::new(),
         methods: BTreeMap::new(),
         externs: BTreeMap::new(),
         statics: Vec::new(),
+        panic_handler: None,
+        alloc_fn: None,
+        free_fn: None,
     };
     for item in prog {
         match item {
             Item::Fn(f) => {
-                if !f.has_attr("gpu") {
-                    res.fns.insert(f.name.clone(), f);
+                if f.has_attr("gpu") || !f.type_params.is_empty() {
+                    continue;
                 }
+                if f.has_attr("panic_handler") {
+                    res.panic_handler = Some(f.name.clone());
+                }
+                if f.has_attr("global_allocator") {
+                    res.alloc_fn = Some(format!("fs_{}", f.name));
+                }
+                if f.has_attr("global_free") {
+                    res.free_fn = Some(format!("fs_{}", f.name));
+                }
+                res.fns.insert(f.name.clone(), f);
             }
             Item::Struct(s) => {
+                if !s.type_params.is_empty() {
+                    continue;
+                }
                 // Bare `impl Foo:` parses as `Item::Struct { fields: [], methods: [...], repr_c: false }`.
                 if !s.fields.is_empty() && !s.repr_c {
                     return Err(format!(
@@ -255,14 +346,37 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
                         s.name
                     ));
                 }
+                let is_alloc_struct = s.attrs.iter().any(|a| a.name == "global_allocator");
                 for m in &s.methods {
+                    if !m.type_params.is_empty() {
+                        continue;
+                    }
+                    if is_alloc_struct && m.name == "alloc" {
+                        res.alloc_fn = Some(msym(&s.name, &m.name));
+                    } else if is_alloc_struct && m.name == "free" {
+                        res.free_fn = Some(msym(&s.name, &m.name));
+                    }
                     res.methods.insert((s.name.clone(), m.name.clone()), m);
                 }
             }
             Item::ExternBlock(eb) => {
-                let dllimport = target == TARGET_WIN_DRIVER && !eb.lib.is_empty();
+                let dllimport = is_win_drv && !eb.lib.is_empty();
                 for ef in &eb.fns {
                     res.externs.insert(ef.name.clone(), (ef, dllimport, Some(eb.abi.clone())));
+                }
+                for es in &eb.statics {
+                    let ext_attr = vec![crate::ast::Attr {
+                        name: "extern".into(),
+                        arg: None,
+                    }];
+                    res.statics.push(FsStatic {
+                        name: es.name.as_str(),
+                        ty: &es.ty,
+                        init: None,
+                        mutable: es.mutable,
+                        attrs: ext_attr,
+                        is_pub: true,
+                    });
                 }
             }
             Item::Static {
@@ -271,10 +385,16 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
                 value,
                 mutable,
                 attrs,
-                ..
+                is_pub,
             } => {
-                res.statics
-                    .push((name.as_str(), ty, value, *mutable, attrs.clone()));
+                res.statics.push(FsStatic {
+                    name: name.as_str(),
+                    ty,
+                    init: Some(value),
+                    mutable: *mutable,
+                    attrs: attrs.clone(),
+                    is_pub: *is_pub,
+                });
             }
             Item::Const { .. }
             | Item::Trait(_)
@@ -300,7 +420,9 @@ fn fs_scalar_llty(ty: &Type) -> Result<(&'static str, usize), String> {
             "bool" => Ok(("i8", 1)),
             "i16" | "u16" => Ok(("i16", 2)),
             "i32" | "u32" => Ok(("i32", 4)),
-            "i64" | "u64" | "int" => Ok(("i64", 8)),
+            "f32" => Ok(("float", 4)),
+            "f64" | "float" => Ok(("double", 8)),
+            "i64" | "u64" | "int" | "usize" | "isize" => Ok(("i64", 8)),
             "ptr" => Ok(("ptr", 8)),
             _ => Err(format!("freestanding static: unsupported scalar type '{n}'")),
         },
@@ -316,14 +438,94 @@ fn fs_static_init(
     name: &str,
 ) -> Result<(String, usize, String), String> {
     if matches!(val, Expr::Zeroed) {
+        if let Ok((llty, align)) = fs_scalar_llty(ty) {
+            let init = if llty == "ptr" {
+                "null"
+            } else if llty == "float" || llty == "double" {
+                "0.0"
+            } else {
+                "0"
+            };
+            return Ok((llty.to_string(), align, init.to_string()));
+        }
         if let Ok(ct) = cabi.resolve_type(ty) {
             let sz = ct.size(cabi);
             let align = ct.align(cabi).max(1);
             return Ok((format!("[{sz} x i8]"), align, "zeroinitializer".into()));
         }
-        let (llty, align) = fs_scalar_llty(ty)?;
-        let init = if llty == "ptr" { "null" } else { "0" };
-        return Ok((llty.to_string(), align, init.to_string()));
+        return Err(format!("freestanding static '{name}': unsupported zeroed() type {ty:?}"));
+    }
+    if let (Type::Array(elem, ArrayLen::Lit(n)), Expr::List(items)) = (ty, val) {
+        if items.len() != *n {
+            return Err(format!("freestanding static '{name}': array length mismatch"));
+        }
+        let elem_align = fs_scalar_llty(elem).map(|(_, a)| a).unwrap_or(8);
+        let mut el_llty = String::new();
+        let mut vals = Vec::with_capacity(*n);
+        for item in items {
+            let (lt, _, iv) = fs_static_init(cabi, elem, item, name)?;
+            el_llty = lt.clone();
+            vals.push(format!("{lt} {iv}"));
+        }
+        if el_llty.is_empty() {
+            el_llty = fs_scalar_llty(elem)?.0.to_string();
+        }
+        return Ok((format!("[{n} x {el_llty}]"), elem_align, format!("[{}]", vals.join(", "))));
+    }
+    if let Type::Named(sname) = ty {
+        if let Some(cst) = cabi.get(sname) {
+            if cst.is_union {
+                return Err(format!("freestanding static '{name}': non-zero union init not supported"));
+            }
+            let args: Vec<Expr> = match val {
+                Expr::Call { callee, args } if matches!(&**callee, Expr::Ident(id) if id == sname) => args.clone(),
+                Expr::NamedCall { callee, args } if matches!(&**callee, Expr::Ident(id) if id == sname) => {
+                    cst.fields.iter().map(|cf| args.iter().find(|(k, _)| k == &cf.name).map(|(_, v)| v.clone()).unwrap_or(Expr::Zeroed)).collect()
+                }
+                _ => return Err(format!("freestanding static '{name}': expected zeroed() or {sname}(...)")),
+            };
+            if args.len() != cst.fields.len() {
+                return Err(format!("freestanding static '{name}': struct field count mismatch"));
+            }
+            let mut ftys = Vec::new();
+            let mut fvals = Vec::new();
+            let mut off = 0usize;
+            for (cf, fval) in cst.fields.iter().zip(args.iter()) {
+                if cf.offset > off {
+                    let pad = cf.offset - off;
+                    ftys.push(format!("[{pad} x i8]"));
+                    fvals.push(format!("[{pad} x i8] zeroinitializer"));
+                }
+                let f_ast = match &cf.ty {
+                    CType::I8 => Type::Named("i8".into()),
+                    CType::U8 => Type::Named("u8".into()),
+                    CType::I16 => Type::Named("i16".into()),
+                    CType::U16 => Type::Named("u16".into()),
+                    CType::I32 => Type::Named("i32".into()),
+                    CType::U32 => Type::Named("u32".into()),
+                    CType::I64 => Type::Named("i64".into()),
+                    CType::U64 => Type::Named("u64".into()),
+                    CType::F32 => Type::Named("f32".into()),
+                    CType::F64 => Type::Named("f64".into()),
+                    CType::Bool => Type::Named("bool".into()),
+                    _ => Type::Named("ptr".into()),
+                };
+                let (lt, _, iv) = fs_static_init(cabi, &f_ast, fval, name)?;
+                ftys.push(lt.clone());
+                fvals.push(format!("{lt} {iv}"));
+                off = cf.offset + cf.ty.size(cabi);
+            }
+            if cst.size > off {
+                let pad = cst.size - off;
+                ftys.push(format!("[{pad} x i8]"));
+                fvals.push(format!("[{pad} x i8] zeroinitializer"));
+            }
+            return Ok((
+                format!("<{{ {} }}>", ftys.join(", ")),
+                cst.align.max(1),
+                format!("<{{ {} }}>", fvals.join(", ")),
+            ));
+        }
     }
     let (llty, align) = fs_scalar_llty(ty)?;
     let init = match val {
@@ -338,6 +540,12 @@ fn fs_static_init(
                 n.to_string()
             }
         }
+        Expr::Unary { op: UnOp::Neg, expr } => match &**expr {
+            Expr::Int(n) => (-n).to_string(),
+            Expr::Float(f) => format!("{:?}", -f),
+            _ => return Err(format!("freestanding static '{name}': non-constant unary initializer")),
+        },
+        Expr::Float(f) => format!("{f:?}"),
         Expr::Bool(b) => if *b { "1" } else { "0" }.into(),
         Expr::Nil => {
             if llty == "ptr" {
@@ -371,14 +579,30 @@ fn is_allowed_fs_type(ty: &Type, cabi: &CLayout) -> bool {
         Type::Named(n) => {
             matches!(
                 n.as_str(),
-                "i64" | "u64" | "i32" | "u32" | "i16" | "u16" | "i8" | "u8" | "int" | "bool" | "ptr"
+                "i64"
+                    | "u64"
+                    | "i32"
+                    | "u32"
+                    | "i16"
+                    | "u16"
+                    | "i8"
+                    | "u8"
+                    | "int"
+                    | "bool"
+                    | "ptr"
+                    | "f32"
+                    | "f64"
+                    | "float"
+                    | "usize"
+                    | "isize"
+                    | "void"
             ) || cabi.get(n).is_some()
         }
         Type::Ptr(inner) => cabi.resolve_type(inner).is_ok() || is_allowed_ptr_target(inner),
-        Type::Array(elem, ArrayLen::Lit(_)) => cabi.resolve_type(elem).is_ok(),
+        Type::Array(elem, ArrayLen::Lit(_)) => cabi.resolve_type(elem).is_ok() || is_allowed_fs_type(elem, cabi),
+        Type::Slice(elem) => is_allowed_fs_type(elem, cabi),
         Type::FnPtr { .. } => true,
         Type::Array(_, _)
-        | Type::Slice(_)
         | Type::Dynamic
         | Type::Generic(_, _)
         | Type::Optional(_)
@@ -390,7 +614,22 @@ fn is_allowed_ptr_target(ty: &Type) -> bool {
     match ty {
         Type::Named(n) => matches!(
             n.as_str(),
-            "i64" | "u64" | "i32" | "u32" | "i16" | "u16" | "i8" | "u8" | "int" | "bool" | "ptr"
+            "i64"
+                | "u64"
+                | "i32"
+                | "u32"
+                | "i16"
+                | "u16"
+                | "i8"
+                | "u8"
+                | "int"
+                | "bool"
+                | "ptr"
+                | "f32"
+                | "f64"
+                | "float"
+                | "usize"
+                | "isize"
         ),
         Type::Ptr(inner) => is_allowed_ptr_target(inner),
         _ => false,
@@ -400,9 +639,12 @@ fn is_allowed_ptr_target(ty: &Type) -> bool {
 fn c_abi_llty(ty: &Type) -> &'static str {
     match ty {
         Type::Nil => "void",
+        Type::Named(n) if n == "void" => "void",
         Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => "i8",
         Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => "i16",
         Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => "i32",
+        Type::Named(n) if n == "f32" => "float",
+        Type::Named(n) if matches!(n.as_str(), "f64" | "float") => "double",
         Type::Ptr(_) | Type::FnPtr { .. } => "ptr",
         Type::Named(n) if n == "ptr" => "ptr",
         _ => "i64",
@@ -410,9 +652,12 @@ fn c_abi_llty(ty: &Type) -> &'static str {
 }
 
 fn fs_abi_cc(abi: Option<&str>, target: &str) -> &'static str {
+    let is_x86_64 = target == TARGET_X86_64
+        || target == TARGET_WIN_DRIVER
+        || target == TARGET_UEFI;
     match abi {
-        Some("win64") | Some("system") if target != TARGET => "win64cc ",
-        Some("sysv64") => "x86_64_sysvcc ",
+        Some("win64") | Some("system") if is_x86_64 => "win64cc ",
+        Some("sysv64") if is_x86_64 => "x86_64_sysvcc ",
         _ => {
             if target == TARGET_UEFI {
                 "win64cc "
@@ -431,6 +676,9 @@ struct Ctx<'a> {
     cabi: &'a CLayout,
     target: &'a str,
     ptr_size: usize,
+    panic_handler: Option<&'a str>,
+    alloc_fn: Option<&'a str>,
+    free_fn: Option<&'a str>,
     locals: HashMap<String, String>,
     var_types: HashMap<String, Type>,
     decls: &'a mut String,
@@ -516,14 +764,14 @@ impl<'a> Ctx<'a> {
         match e {
             Expr::Ident(n) => matches!(
                 self.var_types.get(n),
-                Some(Type::Named(t)) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "ptr")
+                Some(Type::Named(t)) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "usize" | "ptr")
             ) || matches!(
                 self.var_types.get(n),
                 Some(Type::Ptr(_) | Type::FnPtr { .. })
             ),
             Expr::Cast { ty, .. } => matches!(
                 ty,
-                Type::Named(t) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "ptr")
+                Type::Named(t) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "usize" | "ptr")
             ) || matches!(ty, Type::Ptr(_) | Type::FnPtr { .. }),
             Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => {
                 cabi::resolve_access(e, self.cabi, &self.var_types)
@@ -539,6 +787,147 @@ impl<'a> Ctx<'a> {
             _ => false,
         }
     }
+
+    /// Returns `Some(true)` for f64/float, `Some(false)` for f32, or `None` for integer/ptr.
+    fn float_kind(&self, e: &Expr) -> Option<bool> {
+        match e {
+            Expr::Float(_) => Some(true),
+            Expr::Ident(n) => match self.var_types.get(n) {
+                Some(Type::Named(t)) if t == "f32" => Some(false),
+                Some(Type::Named(t)) if matches!(t.as_str(), "f64" | "float") => Some(true),
+                _ => None,
+            },
+            Expr::Cast { ty, .. } => match ty {
+                Type::Named(t) if t == "f32" => Some(false),
+                Type::Named(t) if matches!(t.as_str(), "f64" | "float") => Some(true),
+                _ => None,
+            },
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => {
+                cabi::resolve_access(e, self.cabi, &self.var_types)
+                    .ok()
+                    .flatten()
+                    .and_then(|a| match a.ty {
+                        CType::F32 => Some(false),
+                        CType::F64 => Some(true),
+                        _ => None,
+                    })
+            }
+            Expr::Unary { expr, .. } => self.float_kind(expr),
+            Expr::Binary { lhs, rhs, .. } => self.float_kind(lhs).or_else(|| self.float_kind(rhs)),
+            Expr::Call { callee, .. } => {
+                let Expr::Ident(name) = &**callee else { return None; };
+                let ret = self
+                    .fns
+                    .get(name)
+                    .map(|f| &f.ret)
+                    .or_else(|| self.externs.get(name).map(|(ef, _, _)| &ef.ret));
+                match ret {
+                    Some(Type::Named(t)) if t == "f32" => Some(false),
+                    Some(Type::Named(t)) if matches!(t.as_str(), "f64" | "float") => Some(true),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn ctype_to_ast(ct: &CType) -> Type {
+    match ct {
+        CType::I8 => Type::Named("i8".into()),
+        CType::U8 => Type::Named("u8".into()),
+        CType::I16 => Type::Named("i16".into()),
+        CType::U16 => Type::Named("u16".into()),
+        CType::I32 => Type::Named("i32".into()),
+        CType::U32 => Type::Named("u32".into()),
+        CType::I64 => Type::Named("i64".into()),
+        CType::U64 => Type::Named("u64".into()),
+        CType::F32 => Type::Named("f32".into()),
+        CType::F64 => Type::Named("f64".into()),
+        CType::Bool => Type::Named("bool".into()),
+        CType::Struct(s) => Type::Named(s.clone()),
+        CType::Array(inner, n) => Type::Array(Box::new(ctype_to_ast(inner)), ArrayLen::Lit(*n)),
+        CType::Slice(inner) => Type::Slice(Box::new(ctype_to_ast(inner))),
+        CType::Ptr(Some(inner)) => Type::Ptr(Box::new(ctype_to_ast(inner))),
+        CType::Ptr(None) => Type::Named("ptr".into()),
+        _ => Type::Named("ptr".into()),
+    }
+}
+
+fn infer_fs_array_type(e: &Expr, ctx: &Ctx) -> Option<(Type, usize)> {
+    match e {
+        Expr::Ident(n) => match ctx.var_types.get(n) {
+            Some(Type::Array(el, ArrayLen::Lit(k))) => Some((*el.clone(), *k)),
+            _ => None,
+        },
+        Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => {
+            cabi::resolve_access(e, ctx.cabi, &ctx.var_types)
+                .ok()
+                .flatten()
+                .and_then(|acc| match acc.ty {
+                    CType::Array(el, k) => Some((ctype_to_ast(&el), k)),
+                    _ => None,
+                })
+        }
+        _ => None,
+    }
+}
+
+fn infer_fs_slice_elem(e: &Expr, ctx: &Ctx) -> Option<Type> {
+    match e {
+        Expr::Ident(n) => match ctx.var_types.get(n) {
+            Some(Type::Slice(el)) => Some(*el.clone()),
+            _ => None,
+        },
+        Expr::Cast { ty: Type::Slice(el), .. } => Some(*el.clone()),
+        Expr::Slice { obj, .. } => infer_fs_array_type(obj, ctx)
+            .map(|(el, _)| el)
+            .or_else(|| infer_fs_slice_elem(obj, ctx)),
+        Expr::Call { callee, args } if matches!(&**callee, Expr::Ident(id) if id == "slice") && args.len() == 2 => {
+            match &args[0] {
+                Expr::Ident(p) => match ctx.var_types.get(p) {
+                    Some(Type::Ptr(el)) => Some(*el.clone()),
+                    _ => Some(Type::Named("u8".into())),
+                },
+                Expr::Cast { ty: Type::Ptr(el), .. } => Some(*el.clone()),
+                _ => Some(Type::Named("u8".into())),
+            }
+        }
+        Expr::Call { callee, .. } => {
+            if let Expr::Ident(name) = &**callee {
+                if let Some(f) = ctx.fns.get(name) {
+                    if let Type::Slice(el) = &f.ret {
+                        return Some(*el.clone());
+                    }
+                }
+            }
+            None
+        }
+        Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => {
+            cabi::resolve_access(e, ctx.cabi, &ctx.var_types)
+                .ok()
+                .flatten()
+                .and_then(|acc| match acc.ty {
+                    CType::Slice(el) => Some(ctype_to_ast(&el)),
+                    _ => None,
+                })
+        }
+        _ => None,
+    }
+}
+
+fn fs_elem_llty_size_align(elem: &Type, cabi: &CLayout) -> Result<(&'static str, usize, usize), String> {
+    if let Ok((llty, al)) = fs_scalar_llty(elem) {
+        let sz = match llty {
+            "i8" => 1,
+            "i16" => 2,
+            "i32" | "float" => 4,
+            _ => 8,
+        };
+        return Ok((llty, sz, al));
+    }
+    let ct = cabi.resolve_type(elem)?;
+    Ok(("i8", ct.size(cabi).max(1), ct.align(cabi).max(1)))
 }
 
 fn sanitize(name: &str) -> String {
@@ -551,15 +940,93 @@ fn msym(s: &str, m: &str) -> String {
     format!("fs_{}__{}", sanitize(s), sanitize(m))
 }
 
+fn gen_naked_fn(f: &FnDef, ctx: &mut Ctx) -> Result<String, String> {
+    let cc = fs_abi_cc(f.abi.as_deref(), ctx.target);
+    let ret_ty = c_abi_llty(&f.ret);
+    let sec = f
+        .attr_arg("section")
+        .map(|s| format!(" section \"{s}\""))
+        .unwrap_or_default();
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| format!("{} %a{i}", c_abi_llty(&p.ty)))
+        .collect();
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "define {cc}{ret_ty} @{}({}) naked{sec} {{",
+        f.name,
+        params.join(", ")
+    );
+    out.push_str("entry:\n");
+    let mut returned = false;
+    fn emit_naked_stmt(st: &Stmt, out: &mut String, returned: &mut bool) -> Result<(), String> {
+        match st {
+            Stmt::SrcLine(_) => Ok(()),
+            Stmt::Unsafe(b) => {
+                for s in b {
+                    emit_naked_stmt(s, out, returned)?;
+                }
+                Ok(())
+            }
+            Stmt::ExprStmt(Expr::InlineAsm {
+                template,
+                constraints,
+                inputs,
+                ..
+            }) => {
+                if !inputs.is_empty() {
+                    return Err("freestanding: @naked function asm() cannot take runtime inputs; embed operands in the asm template".into());
+                }
+                let _ = writeln!(
+                    out,
+                    "  call void asm sideeffect \"{template}\", \"{constraints}\"()"
+                );
+                Ok(())
+            }
+            Stmt::Return(None) => {
+                out.push_str("  ret void\n");
+                *returned = true;
+                Ok(())
+            }
+            Stmt::Return(Some(Expr::Int(n))) => {
+                let _ = writeln!(out, "  ret i64 {n}");
+                *returned = true;
+                Ok(())
+            }
+            _ => Err("freestanding: @naked functions only allow inline `asm(...)` and constant `return`".into()),
+        }
+    }
+    for st in &f.body {
+        emit_naked_stmt(st, &mut out, &mut returned)?;
+    }
+    if !returned {
+        if ret_ty == "void" {
+            out.push_str("  ret void\n");
+        } else {
+            let _ = writeln!(out, "  ret {ret_ty} 0");
+        }
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
 fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
     let is_intr = f.has_attr("interrupt");
     let ret_ty = if is_intr { "void" } else { c_abi_llty(&f.ret) };
     let cc = if is_intr {
-        "x86_intrcc "
+        if target == TARGET || target == TARGET_X86_64 {
+            "x86_intrcc "
+        } else if target == TARGET_THUMBV7EM {
+            "arm_aapcscc "
+        } else {
+            ""
+        }
     } else {
         fs_abi_cc(f.abi.as_deref(), target)
     };
-    let naked = if f.has_attr("naked") { " naked" } else { "" };
     let sec = f
         .attr_arg("section")
         .map(|s| format!(" section \"{s}\""))
@@ -575,7 +1042,7 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "define {cc}{ret_ty} @{}({}){naked}{sec} {{",
+        "define {cc}{ret_ty} @{}({}){sec} {{",
         f.name,
         params.join(", ")
     );
@@ -604,6 +1071,18 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
                 let _ = writeln!(out, "  {r} = zext {pt} %a{i} to i64");
                 r
             }
+            Type::Named(n) if n == "f32" => {
+                let bits = format!("%f32b{i}");
+                let r = format!("%ca{i}");
+                let _ = writeln!(out, "  {bits} = bitcast float %a{i} to i32");
+                let _ = writeln!(out, "  {r} = zext i32 {bits} to i64");
+                r
+            }
+            Type::Named(n) if matches!(n.as_str(), "f64" | "float") => {
+                let r = format!("%ca{i}");
+                let _ = writeln!(out, "  {r} = bitcast double %a{i} to i64");
+                r
+            }
             _ => format!("%a{i}"),
         };
         call_args.push(format!("i64 {arg}"));
@@ -624,6 +1103,12 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
         "i8" | "i16" | "i32" => {
             let _ = writeln!(out, "  %rv = trunc i64 %res to {ret_ty}");
             let _ = writeln!(out, "  ret {ret_ty} %rv");
+        }
+        "float" => {
+            out.push_str("  %rv32 = trunc i64 %res to i32\n  %rv = bitcast i32 %rv32 to float\n  ret float %rv\n");
+        }
+        "double" => {
+            out.push_str("  %rv = bitcast i64 %res to double\n  ret double %rv\n");
         }
         _ => out.push_str("  ret i64 %res\n"),
     }
@@ -660,6 +1145,11 @@ fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Result<String,
     head.push_str("entry:\n");
 
     let mut body = String::new();
+    for (sname, (_, sty)) in ctx.statics.iter() {
+        if !matches!(sty, Type::Unknown) {
+            ctx.var_types.insert(sname.clone(), sty.clone());
+        }
+    }
     for (i, p) in f.params.iter().enumerate() {
         let effective_ty = if p.name == "self" && matches!(&p.ty, Type::Named(s) if s == "Self") {
             if let Some(sh) = struct_hint {
@@ -735,18 +1225,42 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
             if let Some((sz, align)) = is_aggregate_type(ty, ctx.cabi) {
                 let buf = ctx.reg();
                 let _ = writeln!(out, "  {buf} = alloca [{sz} x i8], align {align}");
-                if matches!(value, Expr::Zeroed) {
-                    let pty = ctx.ptr_int_ty();
-                    let sym = format!("llvm.memset.p0.{pty}");
-                    ctx.need(&sym, &format!("void @{sym}(ptr, i8, {pty}, i1)"));
-                    let _ = writeln!(
-                        out,
-                        "  call void @{sym}(ptr {buf}, i8 0, {pty} {sz}, i1 false)"
-                    );
-                } else {
-                    return Err(format!(
-                        "freestanding: local aggregate '{name}' must be initialized with zeroed()"
-                    ));
+                match (ty, value) {
+                    (_, Expr::Zeroed) => {
+                        let pty = ctx.ptr_int_ty();
+                        let sym = format!("llvm.memset.p0.{pty}");
+                        ctx.need(&sym, &format!("void @{sym}(ptr, i8, {pty}, i1)"));
+                        let _ = writeln!(
+                            out,
+                            "  call void @{sym}(ptr {buf}, i8 0, {pty} {sz}, i1 false)"
+                        );
+                    }
+                    (Type::Array(elem, ArrayLen::Lit(n)), Expr::List(items)) => {
+                        if items.len() != *n {
+                            return Err("freestanding: array literal length mismatch".into());
+                        }
+                        let (el_llty, el_al) = fs_scalar_llty(elem)?;
+                        for (idx, item) in items.iter().enumerate() {
+                            let v = gen_expr(item, ctx, out)?;
+                            let gp = ctx.reg();
+                            let _ = writeln!(out, "  {gp} = getelementptr {el_llty}, ptr {buf}, i64 {idx}");
+                            if el_llty == "ptr" {
+                                let pv = int_to_ptr(&v, ctx, out);
+                                let _ = writeln!(out, "  store ptr {pv}, ptr {gp}, align {el_al}");
+                            } else if el_llty == "i64" {
+                                let _ = writeln!(out, "  store i64 {v}, ptr {gp}, align {el_al}");
+                            } else {
+                                let t = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {v} to {el_llty}");
+                                let _ = writeln!(out, "  store {el_llty} {t}, ptr {gp}, align {el_al}");
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "freestanding: local aggregate '{name}' must be initialized with zeroed() or [...]"
+                        ));
+                    }
                 }
                 let addr_i = ptr_to_int(&buf, ctx, out);
                 let slot = ctx.slot(name, out);
@@ -754,9 +1268,19 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
                 ctx.var_types.insert(name.clone(), ty.clone());
                 return Ok(false);
             }
-            let v = gen_expr(value, ctx, out)?;
+            let inferred_slice = infer_fs_slice_elem(value, ctx);
+            let v = if matches!(ty, Type::Named(tn) if tn == "f32") {
+                match value {
+                    Expr::Float(f) => ((*f as f32).to_bits() as u64 as i64).to_string(),
+                    _ => gen_expr(value, ctx, out)?,
+                }
+            } else {
+                gen_expr(value, ctx, out)?
+            };
             if !matches!(ty, Type::Unknown) {
                 ctx.var_types.insert(name.clone(), ty.clone());
+            } else if let Some(el) = inferred_slice {
+                ctx.var_types.insert(name.clone(), Type::Slice(Box::new(el)));
             } else {
                 ctx.var_types.remove(name);
             }
@@ -794,7 +1318,49 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
                 let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
                 Ok(false)
             }
-            Expr::Field { .. } | Expr::Index { .. } => {
+            Expr::Index { obj, index } => {
+                if let Some(elem_ty) = infer_fs_slice_elem(obj, ctx) {
+                    let sl_i = gen_expr(obj, ctx, out)?;
+                    let sp = int_to_ptr(&sl_i, ctx, out);
+                    let bp = ctx.reg();
+                    let _ = writeln!(out, "  {bp} = load ptr, ptr {sp}, align 8");
+                    let iv = gen_expr(index, ctx, out)?;
+                    let (el_llty, _, el_al) = fs_elem_llty_size_align(&elem_ty, ctx.cabi)?;
+                    let gp = ctx.reg();
+                    let _ = writeln!(out, "  {gp} = getelementptr {el_llty}, ptr {bp}, i64 {iv}");
+                    let v = gen_expr(value, ctx, out)?;
+                    if el_llty == "ptr" {
+                        let pv = int_to_ptr(&v, ctx, out);
+                        let _ = writeln!(out, "  store ptr {pv}, ptr {gp}, align {el_al}");
+                    } else if el_llty == "float" {
+                        let t32 = ctx.reg();
+                        let fv = ctx.reg();
+                        let _ = writeln!(out, "  {t32} = trunc i64 {v} to i32");
+                        let _ = writeln!(out, "  {fv} = bitcast i32 {t32} to float");
+                        let _ = writeln!(out, "  store float {fv}, ptr {gp}, align {el_al}");
+                    } else if el_llty == "double" {
+                        let fv = ctx.reg();
+                        let _ = writeln!(out, "  {fv} = bitcast i64 {v} to double");
+                        let _ = writeln!(out, "  store double {fv}, ptr {gp}, align {el_al}");
+                    } else if el_llty == "i64" {
+                        let _ = writeln!(out, "  store i64 {v}, ptr {gp}, align {el_al}");
+                    } else {
+                        let t = ctx.reg();
+                        let _ = writeln!(out, "  {t} = trunc i64 {v} to {el_llty}");
+                        let _ = writeln!(out, "  store {el_llty} {t}, ptr {gp}, align {el_al}");
+                    }
+                    return Ok(false);
+                }
+                let v = gen_expr(value, ctx, out)?;
+                match cabi::resolve_access(target, ctx.cabi, &ctx.var_types)? {
+                    Some(acc) => {
+                        gen_caccess_store(&acc, &v, ctx, out)?;
+                        Ok(false)
+                    }
+                    None => Err("freestanding: field/index assignment requires a typed C pointer (*T) or slice".into()),
+                }
+            }
+            Expr::Field { .. } => {
                 let v = gen_expr(value, ctx, out)?;
                 match cabi::resolve_access(target, ctx.cabi, &ctx.var_types)? {
                     Some(acc) => {
@@ -898,18 +1464,95 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
             Ok(false)
         }
         Stmt::For { var, iter, body } => {
-            let Expr::Range { lo, hi } = iter else {
-                return Err("freestanding: `for` only supports `lo..hi` ranges".into());
-            };
             let before_types = ctx.var_types.clone();
-            let lov = gen_expr(lo, ctx, out)?;
-            let hiv = gen_expr(hi, ctx, out)?;
-            let cslot = ctx.reg();
-            let lslot = ctx.reg();
-            let _ = writeln!(out, "  {cslot} = alloca i64");
-            let _ = writeln!(out, "  store i64 {lov}, ptr {cslot}");
-            let _ = writeln!(out, "  {lslot} = alloca i64");
-            let _ = writeln!(out, "  store i64 {hiv}, ptr {lslot}");
+            let (base_reg, lim_reg, iter_elem): (Option<String>, String, Option<Type>) =
+                if let Expr::Range { lo, hi } = iter {
+                    let lov = gen_expr(lo, ctx, out)?;
+                    let hiv = gen_expr(hi, ctx, out)?;
+                    let cslot = ctx.reg();
+                    let _ = writeln!(out, "  {cslot} = alloca i64");
+                    let _ = writeln!(out, "  store i64 {lov}, ptr {cslot}");
+                    let lslot = ctx.reg();
+                    let _ = writeln!(out, "  {lslot} = alloca i64");
+                    let _ = writeln!(out, "  store i64 {hiv}, ptr {lslot}");
+                    (None, format!("{cslot}|{lslot}"), None)
+                } else if let Some((arr_elem, n)) = infer_fs_array_type(iter, ctx) {
+                    let addr = gen_expr(iter, ctx, out)?;
+                    let bp = int_to_ptr(&addr, ctx, out);
+                    (Some(bp), n.to_string(), Some(arr_elem))
+                } else if let Some(sl_elem) = infer_fs_slice_elem(iter, ctx) {
+                    let sl_i = gen_expr(iter, ctx, out)?;
+                    let sp = int_to_ptr(&sl_i, ctx, out);
+                    let bp = ctx.reg();
+                    let lp = ctx.reg();
+                    let len = ctx.reg();
+                    let _ = writeln!(out, "  {bp} = load ptr, ptr {sp}, align 8");
+                    let _ = writeln!(out, "  {lp} = getelementptr {{ ptr, i64 }}, ptr {sp}, i32 0, i32 1");
+                    let _ = writeln!(out, "  {len} = load i64, ptr {lp}, align 8");
+                    (Some(bp), len, Some(sl_elem))
+                } else {
+                    return Err("freestanding: `for` requires a `lo..hi` range, `[T; N]` array, or `[]T` slice".into());
+                };
+            if let Some(base_ptr) = base_reg {
+                let elem_ty = iter_elem.unwrap();
+                let cslot = ctx.reg();
+                let _ = writeln!(out, "  {cslot} = alloca i64");
+                let _ = writeln!(out, "  store i64 0, ptr {cslot}");
+                let vslot = ctx.slot(var, out);
+                let top = ctx.lbl("for.top");
+                let body_l = ctx.lbl("for.body");
+                let cont = ctx.lbl("for.cont");
+                let end = ctx.lbl("for.end");
+                let _ = writeln!(out, "  br label %{top}");
+                let _ = writeln!(out, "{top}:");
+                let idx = ctx.reg();
+                let cmp = ctx.reg();
+                let _ = writeln!(out, "  {idx} = load i64, ptr {cslot}");
+                let _ = writeln!(out, "  {cmp} = icmp slt i64 {idx}, {lim_reg}");
+                let _ = writeln!(out, "  br i1 {cmp}, label %{body_l}, label %{end}");
+                let _ = writeln!(out, "{body_l}:");
+                let (el_llty, el_al) = fs_scalar_llty(&elem_ty)?;
+                let gp = ctx.reg();
+                let _ = writeln!(out, "  {gp} = getelementptr {el_llty}, ptr {base_ptr}, i64 {idx}");
+                let val_i64 = if el_llty == "ptr" {
+                    let pv = ctx.reg();
+                    let _ = writeln!(out, "  {pv} = load ptr, ptr {gp}, align {el_al}");
+                    ptr_to_int(&pv, ctx, out)
+                } else if el_llty == "i64" {
+                    let lv = ctx.reg();
+                    let _ = writeln!(out, "  {lv} = load i64, ptr {gp}, align {el_al}");
+                    lv
+                } else {
+                    let lv = ctx.reg();
+                    let z = ctx.reg();
+                    let is_u = matches!(&elem_ty, Type::Named(n) if n.starts_with('u') || n == "bool");
+                    let op = if is_u { "zext" } else { "sext" };
+                    let _ = writeln!(out, "  {lv} = load {el_llty}, ptr {gp}, align {el_al}");
+                    let _ = writeln!(out, "  {z} = {op} {el_llty} {lv} to i64");
+                    z
+                };
+                let _ = writeln!(out, "  store i64 {val_i64}, ptr {vslot}");
+                ctx.var_types.insert(var.clone(), elem_ty);
+                ctx.break_lbl.push(end.clone());
+                ctx.cont_lbl.push(cont.clone());
+                let term = gen_block(body, ctx, out)?;
+                ctx.break_lbl.pop();
+                ctx.cont_lbl.pop();
+                if !term {
+                    let _ = writeln!(out, "  br label %{cont}");
+                }
+                let _ = writeln!(out, "{cont}:");
+                let cur2 = ctx.reg();
+                let nxt = ctx.reg();
+                let _ = writeln!(out, "  {cur2} = load i64, ptr {cslot}");
+                let _ = writeln!(out, "  {nxt} = add i64 {cur2}, 1");
+                let _ = writeln!(out, "  store i64 {nxt}, ptr {cslot}");
+                let _ = writeln!(out, "  br label %{top}");
+                let _ = writeln!(out, "{end}:");
+                ctx.keep_only_stable_var_types(&before_types);
+                return Ok(false);
+            }
+            let (cslot, lslot) = lim_reg.split_once('|').unwrap();
             let vslot = ctx.slot(var, out);
 
             let top = ctx.lbl("for.top");
@@ -965,7 +1608,17 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             gen_block(body, ctx, out)
         }
-        Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => {
+        Stmt::Raise(msg) => {
+            if let Some(ph) = ctx.panic_handler {
+                let mv = gen_expr(msg, ctx, out)?;
+                let _ = writeln!(out, "  call i64 @fs_{ph}(i64 {mv})");
+                out.push_str("  unreachable\n");
+                Ok(true)
+            } else {
+                Err("freestanding subset: `raise` requires a `@panic_handler` function".into())
+            }
+        }
+        Stmt::Try { .. } | Stmt::Yield(_) => {
             Err("freestanding subset does not support exceptions or generators".into())
         }
     }
@@ -1123,8 +1776,24 @@ fn gen_caccess_load(
             let _ = writeln!(out, "  {v} = load{vol} ptr, ptr {a}{align}");
             Ok(ptr_to_int(&v, ctx, out))
         }
-        CType::F16 | CType::Bf16 | CType::F32 | CType::F64 => {
-            Err("freestanding subset does not support floating-point C fields".into())
+        CType::F32 => {
+            let v = ctx.reg();
+            let b32 = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {v} = load{vol} float, ptr {a}{align}");
+            let _ = writeln!(out, "  {b32} = bitcast float {v} to i32");
+            let _ = writeln!(out, "  {r} = zext i32 {b32} to i64");
+            Ok(r)
+        }
+        CType::F64 => {
+            let v = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {v} = load{vol} double, ptr {a}{align}");
+            let _ = writeln!(out, "  {r} = bitcast double {v} to i64");
+            Ok(r)
+        }
+        CType::F16 | CType::Bf16 => {
+            Err("freestanding subset does not support f16/bf16 C fields".into())
         }
         CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
     }
@@ -1176,8 +1845,20 @@ fn gen_caccess_store(
             let pv = int_to_ptr(v, ctx, out);
             let _ = writeln!(out, "  store{vol} ptr {pv}, ptr {a}{align}");
         }
-        CType::F16 | CType::Bf16 | CType::F32 | CType::F64 => {
-            return Err("freestanding subset does not support floating-point C fields".into());
+        CType::F32 => {
+            let t32 = ctx.reg();
+            let fv = ctx.reg();
+            let _ = writeln!(out, "  {t32} = trunc i64 {v} to i32");
+            let _ = writeln!(out, "  {fv} = bitcast i32 {t32} to float");
+            let _ = writeln!(out, "  store{vol} float {fv}, ptr {a}{align}");
+        }
+        CType::F64 => {
+            let fv = ctx.reg();
+            let _ = writeln!(out, "  {fv} = bitcast i64 {v} to double");
+            let _ = writeln!(out, "  store{vol} double {fv}, ptr {a}{align}");
+        }
+        CType::F16 | CType::Bf16 => {
+            return Err("freestanding subset does not support f16/bf16 C fields".into());
         }
         CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
     }
@@ -1202,7 +1883,7 @@ fn gen_intrinsic(
     match (module, name) {
         ("cpu", "hlt") => {
             check_arity("cpu.hlt", args.len(), 0)?;
-            if ctx.target == TARGET_AARCH64 {
+            if ctx.target == TARGET_AARCH64 || ctx.target == TARGET_THUMBV7EM || ctx.target == TARGET_RISCV64 {
                 out.push_str("  call void asm sideeffect \"wfi\", \"\"()\n");
             } else {
                 out.push_str("  call void asm sideeffect \"hlt\", \"~{dirflag},~{fpsr},~{flags}\"()\n");
@@ -1211,21 +1892,106 @@ fn gen_intrinsic(
         }
         ("cpu", "cli") => {
             check_arity("cpu.cli", args.len(), 0)?;
-            out.push_str("  call void asm sideeffect \"cli\", \"~{dirflag},~{fpsr},~{flags}\"()\n");
+            if ctx.target == TARGET_AARCH64 || ctx.target == TARGET_AARCH64_UEFI || ctx.target == TARGET_AARCH64_WIN_DRIVER {
+                out.push_str("  call void asm sideeffect \"msr daifset, #2\", \"~{memory}\"()\n");
+            } else if ctx.target == TARGET_RISCV64 {
+                out.push_str("  call void asm sideeffect \"csrci mstatus, 8\", \"~{memory}\"()\n");
+            } else {
+                out.push_str("  call void asm sideeffect \"cli\", \"~{dirflag},~{fpsr},~{flags}\"()\n");
+            }
             Ok("0".into())
         }
         ("cpu", "sti") => {
             check_arity("cpu.sti", args.len(), 0)?;
-            out.push_str("  call void asm sideeffect \"sti\", \"~{dirflag},~{fpsr},~{flags}\"()\n");
+            if ctx.target == TARGET_AARCH64 || ctx.target == TARGET_AARCH64_UEFI || ctx.target == TARGET_AARCH64_WIN_DRIVER {
+                out.push_str("  call void asm sideeffect \"msr daifclr, #2\", \"~{memory}\"()\n");
+            } else if ctx.target == TARGET_RISCV64 {
+                out.push_str("  call void asm sideeffect \"csrsi mstatus, 8\", \"~{memory}\"()\n");
+            } else {
+                out.push_str("  call void asm sideeffect \"sti\", \"~{dirflag},~{fpsr},~{flags}\"()\n");
+            }
             Ok("0".into())
         }
         ("cpu", "pause") => {
             check_arity("cpu.pause", args.len(), 0)?;
-            if ctx.target == TARGET_AARCH64 {
+            if ctx.target == TARGET_AARCH64 || ctx.target == TARGET_THUMBV7EM {
                 out.push_str("  call void asm sideeffect \"yield\", \"\"()\n");
+            } else if ctx.target == TARGET_RISCV64 {
+                out.push_str("  call void asm sideeffect \"nop\", \"\"()\n");
             } else {
                 out.push_str("  call void asm sideeffect \"pause\", \"~{dirflag},~{fpsr},~{flags}\"()\n");
             }
+            Ok("0".into())
+        }
+        ("cpu", "dsb" | "isb" | "dmb" | "eret" | "wfe" | "sev") => {
+            check_arity(&format!("cpu.{name}"), args.len(), 0)?;
+            let instr = match name {
+                "dsb" => "dsb sy",
+                "dmb" => "dmb sy",
+                _ => name,
+            };
+            let _ = writeln!(
+                out,
+                "  call void asm sideeffect \"{instr}\", \"~{{memory}}\"()"
+            );
+            Ok("0".into())
+        }
+        ("cpu", "mrs") => {
+            check_arity("cpu.mrs", args.len(), 1)?;
+            let reg_name = match &args[0] {
+                Expr::Str(s) => s.as_ref().clone(),
+                Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
+                _ => return Err("freestanding: cpu.mrs(sysreg) expects a constant register name like b\"CurrentEL\" or \"CurrentEL\"".into()),
+            };
+            let r = ctx.reg();
+            let _ = writeln!(
+                out,
+                "  {r} = call i64 asm sideeffect \"mrs $0, {reg_name}\", \"=r\"()"
+            );
+            Ok(r)
+        }
+        ("cpu", "msr") => {
+            check_arity("cpu.msr", args.len(), 2)?;
+            let reg_name = match &args[0] {
+                Expr::Str(s) => s.as_ref().clone(),
+                Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
+                _ => return Err("freestanding: cpu.msr(sysreg, val) expects a constant register name".into()),
+            };
+            let val = gen_expr(&args[1], ctx, out)?;
+            let _ = writeln!(
+                out,
+                "  call void asm sideeffect \"msr {reg_name}, $0\", \"r,~{{memory}}\"(i64 {val})"
+            );
+            Ok("0".into())
+        }
+        ("cpu", "csrr") => {
+            check_arity("cpu.csrr", args.len(), 1)?;
+            let csr = match &args[0] {
+                Expr::Str(s) => s.as_ref().clone(),
+                Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
+                Expr::Int(n) => format!("{n}"),
+                _ => return Err("freestanding: cpu.csrr expects a CSR name or number".into()),
+            };
+            let r = ctx.reg();
+            let _ = writeln!(
+                out,
+                "  {r} = call i64 asm sideeffect \"csrr $0, {csr}\", \"=r\"()"
+            );
+            Ok(r)
+        }
+        ("cpu", "csrw") => {
+            check_arity("cpu.csrw", args.len(), 2)?;
+            let csr = match &args[0] {
+                Expr::Str(s) => s.as_ref().clone(),
+                Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
+                Expr::Int(n) => format!("{n}"),
+                _ => return Err("freestanding: cpu.csrw expects a CSR name or number".into()),
+            };
+            let val = gen_expr(&args[1], ctx, out)?;
+            let _ = writeln!(
+                out,
+                "  call void asm sideeffect \"csrw {csr}, $0\", \"r,~{{memory}}\"(i64 {val})"
+            );
             Ok("0".into())
         }
         ("cpu", "rdtsc") => {
@@ -1490,8 +2256,121 @@ fn gen_intrinsic(
             let _ = writeln!(out, "  call void @{sym}(ptr {dp}, i8 {b8}, {pty} {sz}, i1 false)");
             Ok("0".into())
         }
+        ("bits", "get") => {
+            check_arity("bits.get", args.len(), 2)?;
+            let v = gen_expr(&args[0], ctx, out)?;
+            let b = gen_expr(&args[1], ctx, out)?;
+            let sh = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {sh} = lshr i64 {v}, {b}");
+            let _ = writeln!(out, "  {r} = and i64 {sh}, 1");
+            Ok(r)
+        }
+        ("bits", "set") => {
+            check_arity("bits.set", args.len(), 2)?;
+            let v = gen_expr(&args[0], ctx, out)?;
+            let b = gen_expr(&args[1], ctx, out)?;
+            let mask = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {mask} = shl i64 1, {b}");
+            let _ = writeln!(out, "  {r} = or i64 {v}, {mask}");
+            Ok(r)
+        }
+        ("bits", "clear") => {
+            check_arity("bits.clear", args.len(), 2)?;
+            let v = gen_expr(&args[0], ctx, out)?;
+            let b = gen_expr(&args[1], ctx, out)?;
+            let mask = ctx.reg();
+            let inv = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {mask} = shl i64 1, {b}");
+            let _ = writeln!(out, "  {inv} = xor i64 {mask}, -1");
+            let _ = writeln!(out, "  {r} = and i64 {v}, {inv}");
+            Ok(r)
+        }
+        ("bits", "toggle") => {
+            check_arity("bits.toggle", args.len(), 2)?;
+            let v = gen_expr(&args[0], ctx, out)?;
+            let b = gen_expr(&args[1], ctx, out)?;
+            let mask = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {mask} = shl i64 1, {b}");
+            let _ = writeln!(out, "  {r} = xor i64 {v}, {mask}");
+            Ok(r)
+        }
+        ("bits", "extract") => {
+            check_arity("bits.extract", args.len(), 3)?;
+            let v = gen_expr(&args[0], ctx, out)?;
+            let bit = gen_expr(&args[1], ctx, out)?;
+            let width = gen_expr(&args[2], ctx, out)?;
+            let sh = ctx.reg();
+            let wm = ctx.reg();
+            let mask = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {sh} = lshr i64 {v}, {bit}");
+            let _ = writeln!(out, "  {wm} = shl i64 1, {width}");
+            let _ = writeln!(out, "  {mask} = sub i64 {wm}, 1");
+            let _ = writeln!(out, "  {r} = and i64 {sh}, {mask}");
+            Ok(r)
+        }
+        ("bits", "insert") => {
+            check_arity("bits.insert", args.len(), 4)?;
+            let v = gen_expr(&args[0], ctx, out)?;
+            let bit = gen_expr(&args[1], ctx, out)?;
+            let width = gen_expr(&args[2], ctx, out)?;
+            let field = gen_expr(&args[3], ctx, out)?;
+            let wm = ctx.reg();
+            let mask = ctx.reg();
+            let smask = ctx.reg();
+            let nmask = ctx.reg();
+            let cleared = ctx.reg();
+            let masked_f = ctx.reg();
+            let shifted_f = ctx.reg();
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {wm} = shl i64 1, {width}");
+            let _ = writeln!(out, "  {mask} = sub i64 {wm}, 1");
+            let _ = writeln!(out, "  {smask} = shl i64 {mask}, {bit}");
+            let _ = writeln!(out, "  {nmask} = xor i64 {smask}, -1");
+            let _ = writeln!(out, "  {cleared} = and i64 {v}, {nmask}");
+            let _ = writeln!(out, "  {masked_f} = and i64 {field}, {mask}");
+            let _ = writeln!(out, "  {shifted_f} = shl i64 {masked_f}, {bit}");
+            let _ = writeln!(out, "  {r} = or i64 {cleared}, {shifted_f}");
+            Ok(r)
+        }
+        ("bits", "popcount") => {
+            check_arity("bits.popcount", args.len(), 1)?;
+            ctx.need("llvm.ctpop.i64", "i64 @llvm.ctpop.i64(i64)");
+            let v = gen_expr(&args[0], ctx, out)?;
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {r} = call i64 @llvm.ctpop.i64(i64 {v})");
+            Ok(r)
+        }
+        ("mem", "alloc") if ctx.alloc_fn.is_some() => {
+            check_arity("mem.alloc", args.len(), 1)?;
+            let sz = gen_expr(&args[0], ctx, out)?;
+            let afn = ctx.alloc_fn.unwrap();
+            let r = ctx.reg();
+            if afn.contains("__") {
+                let _ = writeln!(out, "  {r} = call i64 @{afn}(i64 0, i64 {sz})");
+            } else {
+                let _ = writeln!(out, "  {r} = call i64 @{afn}(i64 {sz})");
+            }
+            Ok(r)
+        }
+        ("mem", "free") if ctx.free_fn.is_some() => {
+            check_arity("mem.free", args.len(), 1)?;
+            let p = gen_expr(&args[0], ctx, out)?;
+            let ffn = ctx.free_fn.unwrap();
+            let r = ctx.reg();
+            if ffn.contains("__") {
+                let _ = writeln!(out, "  {r} = call i64 @{ffn}(i64 0, i64 {p})");
+            } else {
+                let _ = writeln!(out, "  {r} = call i64 @{ffn}(i64 {p})");
+            }
+            Ok(r)
+        }
         ("mem", "alloc" | "realloc" | "free" | "alloc_aligned" | "free_aligned" | "virtual_alloc" | "virtual_free") => {
-            Err(format!("freestanding build: mem.{name} requires a heap allocator and is unavailable without a runtime"))
+            Err(format!("freestanding build: mem.{name} requires a heap allocator (define `@global_allocator`) and is unavailable without a runtime"))
         }
         ("mem", _) => {
             if let Some(ty) = name.strip_prefix("vread_").or_else(|| name.strip_prefix("read_")) {
@@ -1590,31 +2469,75 @@ fn gen_fs_atomic(
     ctx: &mut Ctx,
     out: &mut String,
 ) -> Result<String, String> {
-    if name == "fence" {
-        check_arity("atomic.fence", args.len(), 0)?;
-        out.push_str("  fence seq_cst\n");
-        return Ok("0".into());
+    match name {
+        "fence" | "fence_seq_cst" => {
+            check_arity("atomic.fence", args.len(), 0)?;
+            out.push_str("  fence seq_cst\n");
+            return Ok("0".into());
+        }
+        "fence_acquire" | "fence_relaxed" => {
+            check_arity(&format!("atomic.{name}"), args.len(), 0)?;
+            out.push_str("  fence acquire\n");
+            return Ok("0".into());
+        }
+        "fence_release" => {
+            check_arity(&format!("atomic.{name}"), args.len(), 0)?;
+            out.push_str("  fence release\n");
+            return Ok("0".into());
+        }
+        "fence_acq_rel" => {
+            check_arity(&format!("atomic.{name}"), args.len(), 0)?;
+            out.push_str("  fence acq_rel\n");
+            return Ok("0".into());
+        }
+        _ => {}
     }
-    let is_u32 = name.ends_with("_u32") || name.ends_with("_i32");
-    let ty = if is_u32 { "i32" } else { "i64" };
-    let align = if is_u32 { 4 } else { 8 };
-    let base = name
-        .strip_suffix("_u32")
-        .or_else(|| name.strip_suffix("_i32"))
-        .or_else(|| name.strip_suffix("_u64"))
-        .or_else(|| name.strip_suffix("_i64"))
-        .unwrap_or(name);
+    let (no_ord, explicit_ord) = if let Some(b) = name.strip_suffix("_relaxed") {
+        (b, Some("monotonic"))
+    } else if let Some(b) = name.strip_suffix("_acquire") {
+        (b, Some("acquire"))
+    } else if let Some(b) = name.strip_suffix("_release") {
+        (b, Some("release"))
+    } else if let Some(b) = name.strip_suffix("_acq_rel") {
+        (b, Some("acq_rel"))
+    } else if let Some(b) = name.strip_suffix("_seq_cst") {
+        (b, Some("seq_cst"))
+    } else {
+        (name, None)
+    };
+    let (base, ty, align, is_unsigned, bits): (&str, &str, usize, bool, u32) =
+        if let Some(b) = no_ord.strip_suffix("_u8") {
+            (b, "i8", 1, true, 8)
+        } else if let Some(b) = no_ord.strip_suffix("_i8") {
+            (b, "i8", 1, false, 8)
+        } else if let Some(b) = no_ord.strip_suffix("_u16") {
+            (b, "i16", 2, true, 16)
+        } else if let Some(b) = no_ord.strip_suffix("_i16") {
+            (b, "i16", 2, false, 16)
+        } else if let Some(b) = no_ord.strip_suffix("_u32") {
+            (b, "i32", 4, true, 32)
+        } else if let Some(b) = no_ord.strip_suffix("_i32") {
+            (b, "i32", 4, false, 32)
+        } else if let Some(b) = no_ord.strip_suffix("_u64") {
+            (b, "i64", 8, true, 64)
+        } else if let Some(b) = no_ord.strip_suffix("_i64") {
+            (b, "i64", 8, false, 64)
+        } else {
+            (no_ord, "i64", 8, false, 64)
+        };
 
     match base {
         "load" => {
             check_arity(&format!("atomic.{name}"), args.len(), 1)?;
+            let ord = explicit_ord.unwrap_or("seq_cst");
             let a = gen_expr(&args[0], ctx, out)?;
             let p = int_to_ptr(&a, ctx, out);
             let r = ctx.reg();
-            let _ = writeln!(out, "  {r} = load atomic {ty}, ptr {p} seq_cst, align {align}");
-            if is_u32 {
+            let _ = writeln!(out, "  {r} = load atomic {ty}, ptr {p} {ord}, align {align}");
+            if bits < 64 {
                 let z = ctx.reg();
-                let _ = writeln!(out, "  {z} = zext i32 {r} to i64");
+                let op = if is_unsigned { "zext" } else { "sext" };
+                let _ = writeln!(out, "  {z} = {op} {ty} {r} to i64");
                 Ok(z)
             } else {
                 Ok(r)
@@ -1622,27 +2545,37 @@ fn gen_fs_atomic(
         }
         "store" => {
             check_arity(&format!("atomic.{name}"), args.len(), 2)?;
+            let ord = explicit_ord.unwrap_or("seq_cst");
             let a = gen_expr(&args[0], ctx, out)?;
             let v = gen_expr(&args[1], ctx, out)?;
             let p = int_to_ptr(&a, ctx, out);
-            let sv = if is_u32 {
+            let sv = if bits < 64 {
                 let t = ctx.reg();
-                let _ = writeln!(out, "  {t} = trunc i64 {v} to i32");
+                let _ = writeln!(out, "  {t} = trunc i64 {v} to {ty}");
                 t
             } else {
                 v
             };
-            let _ = writeln!(out, "  store atomic {ty} {sv}, ptr {p} seq_cst, align {align}");
+            let _ = writeln!(out, "  store atomic {ty} {sv}, ptr {p} {ord}, align {align}");
             Ok("0".into())
         }
-        "add" | "sub" | "xchg" => {
+        "add" | "fetch_add" | "sub" | "fetch_sub" | "fetch_and" | "fetch_or" | "fetch_xor" | "xchg" => {
             check_arity(&format!("atomic.{name}"), args.len(), 2)?;
+            let ord = explicit_ord.unwrap_or("seq_cst");
+            let rmw_op = match base {
+                "add" | "fetch_add" => "add",
+                "sub" | "fetch_sub" => "sub",
+                "fetch_and" => "and",
+                "fetch_or" => "or",
+                "fetch_xor" => "xor",
+                _ => "xchg",
+            };
             let a = gen_expr(&args[0], ctx, out)?;
             let v = gen_expr(&args[1], ctx, out)?;
             let p = int_to_ptr(&a, ctx, out);
-            let av = if is_u32 {
+            let av = if bits < 64 {
                 let t = ctx.reg();
-                let _ = writeln!(out, "  {t} = trunc i64 {v} to i32");
+                let _ = writeln!(out, "  {t} = trunc i64 {v} to {ty}");
                 t
             } else {
                 v
@@ -1650,11 +2583,12 @@ fn gen_fs_atomic(
             let r = ctx.reg();
             let _ = writeln!(
                 out,
-                "  {r} = atomicrmw {base} ptr {p}, {ty} {av} seq_cst, align {align}"
+                "  {r} = atomicrmw {rmw_op} ptr {p}, {ty} {av} {ord}, align {align}"
             );
-            if is_u32 {
+            if bits < 64 {
                 let z = ctx.reg();
-                let _ = writeln!(out, "  {z} = zext i32 {r} to i64");
+                let op = if is_unsigned { "zext" } else { "sext" };
+                let _ = writeln!(out, "  {z} = {op} {ty} {r} to i64");
                 Ok(z)
             } else {
                 Ok(r)
@@ -1662,15 +2596,21 @@ fn gen_fs_atomic(
         }
         "cas" => {
             check_arity(&format!("atomic.{name}"), args.len(), 3)?;
+            let succ_ord = explicit_ord.unwrap_or("seq_cst");
+            let fail_ord = match succ_ord {
+                "monotonic" | "release" => "monotonic",
+                "acq_rel" | "acquire" => "acquire",
+                _ => "seq_cst",
+            };
             let a = gen_expr(&args[0], ctx, out)?;
             let exp = gen_expr(&args[1], ctx, out)?;
             let newv = gen_expr(&args[2], ctx, out)?;
             let p = int_to_ptr(&a, ctx, out);
-            let (ev, nv) = if is_u32 {
+            let (ev, nv) = if bits < 64 {
                 let t1 = ctx.reg();
                 let t2 = ctx.reg();
-                let _ = writeln!(out, "  {t1} = trunc i64 {exp} to i32");
-                let _ = writeln!(out, "  {t2} = trunc i64 {newv} to i32");
+                let _ = writeln!(out, "  {t1} = trunc i64 {exp} to {ty}");
+                let _ = writeln!(out, "  {t2} = trunc i64 {newv} to {ty}");
                 (t1, t2)
             } else {
                 (exp, newv)
@@ -1680,7 +2620,7 @@ fn gen_fs_atomic(
             let r = ctx.reg();
             let _ = writeln!(
                 out,
-                "  {pair} = cmpxchg ptr {p}, {ty} {ev}, {ty} {nv} seq_cst seq_cst, align {align}"
+                "  {pair} = cmpxchg ptr {p}, {ty} {ev}, {ty} {nv} {succ_ord} {fail_ord}, align {align}"
             );
             let _ = writeln!(out, "  {ok} = extractvalue {{ {ty}, i1 }} {pair}, 1");
             let _ = writeln!(out, "  {r} = zext i1 {ok} to i64");
@@ -1711,11 +2651,41 @@ fn declare_fs_extern(
     Ok((rty, ptys))
 }
 
+fn i64_to_fp(v: &str, is_f64: bool, ctx: &mut Ctx, out: &mut String) -> String {
+    if is_f64 {
+        let r = ctx.reg();
+        let _ = writeln!(out, "  {r} = bitcast i64 {v} to double");
+        r
+    } else {
+        let t = ctx.reg();
+        let r = ctx.reg();
+        let _ = writeln!(out, "  {t} = trunc i64 {v} to i32");
+        let _ = writeln!(out, "  {r} = bitcast i32 {t} to float");
+        r
+    }
+}
+
+fn fp_to_i64(v: &str, is_f64: bool, ctx: &mut Ctx, out: &mut String) -> String {
+    if is_f64 {
+        let r = ctx.reg();
+        let _ = writeln!(out, "  {r} = bitcast double {v} to i64");
+        r
+    } else {
+        let b = ctx.reg();
+        let r = ctx.reg();
+        let _ = writeln!(out, "  {b} = bitcast float {v} to i32");
+        let _ = writeln!(out, "  {r} = zext i32 {b} to i64");
+        r
+    }
+}
+
 fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
     match e {
         Expr::Int(n) => Ok(n.to_string()),
+        Expr::Float(f) => Ok((f.to_bits() as i64).to_string()),
         Expr::Bool(b) => Ok(if *b { "1" } else { "0" }.into()),
         Expr::Nil | Expr::Zeroed => Ok("0".into()),
+        Expr::TypeApp { callee, .. } => gen_expr(callee, ctx, out),
         Expr::ByteStr(bytes) => {
             let g = ctx.add_bytes_global(bytes);
             Ok(ptr_to_int(&g, ctx, out))
@@ -1791,6 +2761,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
             Err("freestanding: cannot take address '&' of non-lvalue".into())
         }
         Expr::Cast { expr, ty } => {
+            let src_fp = ctx.float_kind(expr);
+            let src_uns = ctx.is_unsigned_expr(expr);
             let v = gen_expr(expr, ctx, out)?;
             let r = match ty {
                 Type::Named(tn) => match tn.as_str() {
@@ -1801,47 +2773,93 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         let _ = writeln!(out, "  {z} = zext i1 {c} to i64");
                         z
                     }
-                    "i8" => {
-                        let t = ctx.reg();
-                        let x = ctx.reg();
-                        let _ = writeln!(out, "  {t} = trunc i64 {v} to i8");
-                        let _ = writeln!(out, "  {x} = sext i8 {t} to i64");
-                        x
-                    }
-                    "u8" => {
-                        let t = ctx.reg();
-                        let x = ctx.reg();
-                        let _ = writeln!(out, "  {t} = trunc i64 {v} to i8");
-                        let _ = writeln!(out, "  {x} = zext i8 {t} to i64");
-                        x
-                    }
-                    "i16" => {
-                        let t = ctx.reg();
-                        let x = ctx.reg();
-                        let _ = writeln!(out, "  {t} = trunc i64 {v} to i16");
-                        let _ = writeln!(out, "  {x} = sext i16 {t} to i64");
-                        x
-                    }
-                    "u16" => {
-                        let t = ctx.reg();
-                        let x = ctx.reg();
-                        let _ = writeln!(out, "  {t} = trunc i64 {v} to i16");
-                        let _ = writeln!(out, "  {x} = zext i16 {t} to i64");
-                        x
-                    }
-                    "i32" => {
-                        let t = ctx.reg();
-                        let x = ctx.reg();
-                        let _ = writeln!(out, "  {t} = trunc i64 {v} to i32");
-                        let _ = writeln!(out, "  {x} = sext i32 {t} to i64");
-                        x
-                    }
-                    "u32" => {
-                        let t = ctx.reg();
-                        let x = ctx.reg();
-                        let _ = writeln!(out, "  {t} = trunc i64 {v} to i32");
-                        let _ = writeln!(out, "  {x} = zext i32 {t} to i64");
-                        x
+                    "f32" => match src_fp {
+                        Some(false) => v,
+                        Some(true) => {
+                            let d = i64_to_fp(&v, true, ctx, out);
+                            let f = ctx.reg();
+                            let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
+                            fp_to_i64(&f, false, ctx, out)
+                        }
+                        None => {
+                            let f = ctx.reg();
+                            let op = if src_uns { "uitofp" } else { "sitofp" };
+                            let _ = writeln!(out, "  {f} = {op} i64 {v} to float");
+                            fp_to_i64(&f, false, ctx, out)
+                        }
+                    },
+                    "f64" | "float" => match src_fp {
+                        Some(true) => v,
+                        Some(false) => {
+                            let f = i64_to_fp(&v, false, ctx, out);
+                            let d = ctx.reg();
+                            let _ = writeln!(out, "  {d} = fpext float {f} to double");
+                            fp_to_i64(&d, true, ctx, out)
+                        }
+                        None => {
+                            let d = ctx.reg();
+                            let op = if src_uns { "uitofp" } else { "sitofp" };
+                            let _ = writeln!(out, "  {d} = {op} i64 {v} to double");
+                            fp_to_i64(&d, true, ctx, out)
+                        }
+                    },
+                    "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "int"
+                    | "usize" | "isize" => {
+                        let iv = if let Some(is_f64) = src_fp {
+                            let fp = i64_to_fp(&v, is_f64, ctx, out);
+                            let ft = if is_f64 { "double" } else { "float" };
+                            let op = if tn.starts_with('u') { "fptoui" } else { "fptosi" };
+                            let i = ctx.reg();
+                            let _ = writeln!(out, "  {i} = {op} {ft} {fp} to i64");
+                            i
+                        } else {
+                            v
+                        };
+                        match tn.as_str() {
+                            "i8" => {
+                                let t = ctx.reg();
+                                let x = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {iv} to i8");
+                                let _ = writeln!(out, "  {x} = sext i8 {t} to i64");
+                                x
+                            }
+                            "u8" => {
+                                let t = ctx.reg();
+                                let x = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {iv} to i8");
+                                let _ = writeln!(out, "  {x} = zext i8 {t} to i64");
+                                x
+                            }
+                            "i16" => {
+                                let t = ctx.reg();
+                                let x = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {iv} to i16");
+                                let _ = writeln!(out, "  {x} = sext i16 {t} to i64");
+                                x
+                            }
+                            "u16" => {
+                                let t = ctx.reg();
+                                let x = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {iv} to i16");
+                                let _ = writeln!(out, "  {x} = zext i16 {t} to i64");
+                                x
+                            }
+                            "i32" => {
+                                let t = ctx.reg();
+                                let x = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {iv} to i32");
+                                let _ = writeln!(out, "  {x} = sext i32 {t} to i64");
+                                x
+                            }
+                            "u32" => {
+                                let t = ctx.reg();
+                                let x = ctx.reg();
+                                let _ = writeln!(out, "  {t} = trunc i64 {iv} to i32");
+                                let _ = writeln!(out, "  {x} = zext i32 {t} to i64");
+                                x
+                            }
+                            _ => iv,
+                        }
                     }
                     _ => v,
                 },
@@ -1854,11 +2872,123 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                 .ok_or_else(|| "freestanding: failed to evaluate layout intrinsic".to_string())?;
             Ok(n.to_string())
         }
+        Expr::Slice { obj, lo, hi } => {
+            let (base_ptr, tot_len, elem_ty) = if let Some((el, n)) = infer_fs_array_type(obj, ctx) {
+                let addr_i = gen_expr(obj, ctx, out)?;
+                (int_to_ptr(&addr_i, ctx, out), n.to_string(), el)
+            } else if let Some(el) = infer_fs_slice_elem(obj, ctx) {
+                let sl_i = gen_expr(obj, ctx, out)?;
+                let sp = int_to_ptr(&sl_i, ctx, out);
+                let bp = ctx.reg();
+                let lp = ctx.reg();
+                let len = ctx.reg();
+                let _ = writeln!(out, "  {bp} = load ptr, ptr {sp}, align 8");
+                let _ = writeln!(out, "  {lp} = getelementptr {{ ptr, i64 }}, ptr {sp}, i32 0, i32 1");
+                let _ = writeln!(out, "  {len} = load i64, ptr {lp}, align 8");
+                (bp, len, el)
+            } else {
+                return Err("freestanding: slice requires `[T; N]` array or `[]T` slice".into());
+            };
+            let lo_v = match lo {
+                Some(e) => gen_expr(e, ctx, out)?,
+                None => "0".to_string(),
+            };
+            let hi_v = match hi {
+                Some(e) => gen_expr(e, ctx, out)?,
+                None => tot_len,
+            };
+            let (_, elem_sz, _) = fs_elem_llty_size_align(&elem_ty, ctx.cabi)?;
+            let off = if elem_sz == 1 {
+                lo_v.clone()
+            } else {
+                let m = ctx.reg();
+                let _ = writeln!(out, "  {m} = mul i64 {lo_v}, {elem_sz}");
+                m
+            };
+            let sub_ptr = ctx.reg();
+            let _ = writeln!(out, "  {sub_ptr} = getelementptr i8, ptr {base_ptr}, i64 {off}");
+            let raw_len = ctx.reg();
+            let neg_cmp = ctx.reg();
+            let sub_len = ctx.reg();
+            let _ = writeln!(out, "  {raw_len} = sub i64 {hi_v}, {lo_v}");
+            let _ = writeln!(out, "  {neg_cmp} = icmp slt i64 {raw_len}, 0");
+            let _ = writeln!(out, "  {sub_len} = select i1 {neg_cmp}, i64 0, i64 {raw_len}");
+            let sl_box = ctx.reg();
+            let f1 = ctx.reg();
+            let _ = writeln!(out, "  {sl_box} = alloca {{ ptr, i64 }}, align 8");
+            let _ = writeln!(out, "  store ptr {sub_ptr}, ptr {sl_box}, align 8");
+            let _ = writeln!(out, "  {f1} = getelementptr {{ ptr, i64 }}, ptr {sl_box}, i32 0, i32 1");
+            let _ = writeln!(out, "  store i64 {sub_len}, ptr {f1}, align 8");
+            Ok(ptr_to_int(&sl_box, ctx, out))
+        }
         Expr::Deref(_) => match cabi::resolve_access(e, ctx.cabi, &ctx.var_types)? {
             Some(acc) => gen_caccess_load(&acc, ctx, out),
             None => Err("freestanding: dereference '*' requires a typed pointer (*T)".into()),
         },
-        Expr::Field { .. } | Expr::Index { .. } => {
+        Expr::Field { obj, name } => {
+            if infer_fs_slice_elem(obj, ctx).is_some() && (name == "ptr" || name == "len") {
+                let sl_i = gen_expr(obj, ctx, out)?;
+                let sp = int_to_ptr(&sl_i, ctx, out);
+                if name == "ptr" {
+                    let bp = ctx.reg();
+                    let _ = writeln!(out, "  {bp} = load ptr, ptr {sp}, align 8");
+                    return Ok(ptr_to_int(&bp, ctx, out));
+                } else {
+                    let lp = ctx.reg();
+                    let len = ctx.reg();
+                    let _ = writeln!(out, "  {lp} = getelementptr {{ ptr, i64 }}, ptr {sp}, i32 0, i32 1");
+                    let _ = writeln!(out, "  {len} = load i64, ptr {lp}, align 8");
+                    return Ok(len);
+                }
+            }
+            match cabi::resolve_access(e, ctx.cabi, &ctx.var_types)? {
+                Some(acc) => gen_caccess_load(&acc, ctx, out),
+                None => Err("freestanding: field/index read requires a typed C pointer (*T)".into()),
+            }
+        }
+        Expr::Index { obj, index } => {
+            if let Some(elem_ty) = infer_fs_slice_elem(obj, ctx) {
+                let sl_i = gen_expr(obj, ctx, out)?;
+                let sp = int_to_ptr(&sl_i, ctx, out);
+                let bp = ctx.reg();
+                let _ = writeln!(out, "  {bp} = load ptr, ptr {sp}, align 8");
+                let iv = gen_expr(index, ctx, out)?;
+                let (el_llty, elem_sz, el_al) = fs_elem_llty_size_align(&elem_ty, ctx.cabi)?;
+                if is_aggregate_type(&elem_ty, ctx.cabi).is_some() {
+                    let off = ctx.reg();
+                    let gp = ctx.reg();
+                    let _ = writeln!(out, "  {off} = mul i64 {iv}, {elem_sz}");
+                    let _ = writeln!(out, "  {gp} = getelementptr i8, ptr {bp}, i64 {off}");
+                    return Ok(ptr_to_int(&gp, ctx, out));
+                }
+                let gp = ctx.reg();
+                let _ = writeln!(out, "  {gp} = getelementptr {el_llty}, ptr {bp}, i64 {iv}");
+                if el_llty == "ptr" {
+                    let pv = ctx.reg();
+                    let _ = writeln!(out, "  {pv} = load ptr, ptr {gp}, align {el_al}");
+                    return Ok(ptr_to_int(&pv, ctx, out));
+                } else if el_llty == "float" {
+                    let fv = ctx.reg();
+                    let _ = writeln!(out, "  {fv} = load float, ptr {gp}, align {el_al}");
+                    return Ok(fp_to_i64(&fv, false, ctx, out));
+                } else if el_llty == "double" {
+                    let dv = ctx.reg();
+                    let _ = writeln!(out, "  {dv} = load double, ptr {gp}, align {el_al}");
+                    return Ok(fp_to_i64(&dv, true, ctx, out));
+                } else if el_llty == "i64" {
+                    let lv = ctx.reg();
+                    let _ = writeln!(out, "  {lv} = load i64, ptr {gp}, align {el_al}");
+                    return Ok(lv);
+                } else {
+                    let lv = ctx.reg();
+                    let z = ctx.reg();
+                    let is_u = matches!(&elem_ty, Type::Named(n) if n.starts_with('u') || n == "bool");
+                    let op = if is_u { "zext" } else { "sext" };
+                    let _ = writeln!(out, "  {lv} = load {el_llty}, ptr {gp}, align {el_al}");
+                    let _ = writeln!(out, "  {z} = {op} {el_llty} {lv} to i64");
+                    return Ok(z);
+                }
+            }
             match cabi::resolve_access(e, ctx.cabi, &ctx.var_types)? {
                 Some(acc) => gen_caccess_load(&acc, ctx, out),
                 None => Err("freestanding: field/index read requires a typed C pointer (*T)".into()),
@@ -1868,7 +2998,15 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
             op: UnOp::Neg,
             expr,
         } => {
+            let fk = ctx.float_kind(expr);
             let v = gen_expr(expr, ctx, out)?;
+            if let Some(is_f64) = fk {
+                let fp = i64_to_fp(&v, is_f64, ctx, out);
+                let fty = if is_f64 { "double" } else { "float" };
+                let r = ctx.reg();
+                let _ = writeln!(out, "  {r} = fneg {fty} {fp}");
+                return Ok(fp_to_i64(&r, is_f64, ctx, out));
+            }
             let r = ctx.reg();
             let _ = writeln!(out, "  {r} = sub i64 0, {v}");
             Ok(r)
@@ -1946,6 +3084,99 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
             Ok(r)
         }
         Expr::Binary { op, lhs, rhs } => {
+            let lf = ctx.float_kind(lhs);
+            let rf = ctx.float_kind(rhs);
+            if let Some(target_f64) = match (lf, rf) {
+                (Some(false), Some(true)) if matches!(&**rhs, Expr::Float(_)) => Some(false),
+                (Some(true), Some(false)) if matches!(&**lhs, Expr::Float(_)) => Some(false),
+                (Some(a), Some(b)) => Some(a || b),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            } {
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Eq
+                        | BinOp::Ne
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                ) {
+                    let eval_fp = |e: &Expr, fk: Option<bool>, ctx: &mut Ctx, out: &mut String| -> Result<String, String> {
+                        if let Expr::Float(f) = e {
+                            let r = ctx.reg();
+                            if target_f64 {
+                                let bits = f.to_bits() as i64;
+                                let _ = writeln!(out, "  {r} = bitcast i64 {bits} to double");
+                            } else {
+                                let bits = (*f as f32).to_bits() as i32;
+                                let _ = writeln!(out, "  {r} = bitcast i32 {bits} to float");
+                            }
+                            return Ok(r);
+                        }
+                        let rv = gen_expr(e, ctx, out)?;
+                        match fk {
+                            Some(src_f64) => {
+                                let fp = i64_to_fp(&rv, src_f64, ctx, out);
+                                if src_f64 == target_f64 {
+                                    Ok(fp)
+                                } else if target_f64 {
+                                    let d = ctx.reg();
+                                    let _ = writeln!(out, "  {d} = fpext float {fp} to double");
+                                    Ok(d)
+                                } else {
+                                    let f = ctx.reg();
+                                    let _ = writeln!(out, "  {f} = fptrunc double {fp} to float");
+                                    Ok(f)
+                                }
+                            }
+                            None => {
+                                let fty = if target_f64 { "double" } else { "float" };
+                                let op_c = if ctx.is_unsigned_expr(e) { "uitofp" } else { "sitofp" };
+                                let f = ctx.reg();
+                                let _ = writeln!(out, "  {f} = {op_c} i64 {rv} to {fty}");
+                                Ok(f)
+                            }
+                        }
+                    };
+                    let fa = eval_fp(lhs, lf, ctx, out)?;
+                    let fb = eval_fp(rhs, rf, ctx, out)?;
+                    let fty = if target_f64 { "double" } else { "float" };
+                    let r = ctx.reg();
+                    return match op {
+                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                            let opn = match op {
+                                BinOp::Add => "fadd",
+                                BinOp::Sub => "fsub",
+                                BinOp::Mul => "fmul",
+                                _ => "fdiv",
+                            };
+                            let _ = writeln!(out, "  {r} = {opn} {fty} {fa}, {fb}");
+                            Ok(fp_to_i64(&r, target_f64, ctx, out))
+                        }
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                            let cc = match op {
+                                BinOp::Eq => "oeq",
+                                BinOp::Ne => "one",
+                                BinOp::Lt => "olt",
+                                BinOp::Le => "ole",
+                                BinOp::Gt => "ogt",
+                                _ => "oge",
+                            };
+                            let _ = writeln!(out, "  {r} = fcmp {cc} {fty} {fa}, {fb}");
+                            let z = ctx.reg();
+                            let _ = writeln!(out, "  {z} = zext i1 {r} to i64");
+                            Ok(z)
+                        }
+                        _ => unreachable!(),
+                    };
+                }
+            }
             let unsigned = ctx.is_unsigned_expr(lhs) || ctx.is_unsigned_expr(rhs);
             let a = gen_expr(lhs, ctx, out)?;
             let b = gen_expr(rhs, ctx, out)?;
@@ -2037,7 +3268,7 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
         }
         Expr::Method { obj, name, args } => {
             if let Expr::Ident(m) = &**obj {
-                if matches!(m.as_str(), "mem" | "io" | "cpu" | "atomic") {
+                if matches!(m.as_str(), "mem" | "io" | "cpu" | "atomic" | "bits") {
                     return gen_intrinsic(m, name, args, ctx, out);
                 }
             }
@@ -2108,6 +3339,32 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
             let Expr::Ident(name) = &**callee else {
                 return Err("freestanding subset: calls require a named function or function-pointer variable".into());
             };
+            if name == "slice" && args.len() == 2 {
+                let ptr_i = gen_expr(&args[0], ctx, out)?;
+                let len_v = gen_expr(&args[1], ctx, out)?;
+                let p = int_to_ptr(&ptr_i, ctx, out);
+                let sl_box = ctx.reg();
+                let f1 = ctx.reg();
+                let _ = writeln!(out, "  {sl_box} = alloca {{ ptr, i64 }}, align 8");
+                let _ = writeln!(out, "  store ptr {p}, ptr {sl_box}, align 8");
+                let _ = writeln!(out, "  {f1} = getelementptr {{ ptr, i64 }}, ptr {sl_box}, i32 0, i32 1");
+                let _ = writeln!(out, "  store i64 {len_v}, ptr {f1}, align 8");
+                return Ok(ptr_to_int(&sl_box, ctx, out));
+            }
+            if name == "len" && args.len() == 1 {
+                if let Some((_, n)) = infer_fs_array_type(&args[0], ctx) {
+                    return Ok(n.to_string());
+                }
+                if infer_fs_slice_elem(&args[0], ctx).is_some() {
+                    let sl_i = gen_expr(&args[0], ctx, out)?;
+                    let sp = int_to_ptr(&sl_i, ctx, out);
+                    let lp = ctx.reg();
+                    let len = ctx.reg();
+                    let _ = writeln!(out, "  {lp} = getelementptr {{ ptr, i64 }}, ptr {sp}, i32 0, i32 1");
+                    let _ = writeln!(out, "  {len} = load i64, ptr {lp}, align 8");
+                    return Ok(len);
+                }
+            }
             if let Some(f) = ctx.fns.get(name).copied() {
                 if f.params.len() != args.len() {
                     return Err(format!(
@@ -2146,6 +3403,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                     let av = gen_expr(a, ctx, out)?;
                     let cv = match llty {
                         "ptr" => int_to_ptr(&av, ctx, out),
+                        "float" => i64_to_fp(&av, false, ctx, out),
+                        "double" => i64_to_fp(&av, true, ctx, out),
                         "i8" | "i16" | "i32" => {
                             let t = ctx.reg();
                             let _ = writeln!(out, "  {t} = trunc i64 {av} to {llty}");
@@ -2174,6 +3433,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                 );
                 return match rty.as_str() {
                     "ptr" => Ok(ptr_to_int(&raw, ctx, out)),
+                    "float" => Ok(fp_to_i64(&raw, false, ctx, out)),
+                    "double" => Ok(fp_to_i64(&raw, true, ctx, out)),
                     "i8" | "i16" | "i32" => {
                         let is_u = matches!(&ef.ret, Type::Named(s) if s.starts_with('u') || s == "bool");
                         let op = if is_u { "zext" } else { "sext" };
@@ -2200,6 +3461,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                     let llty = c_abi_llty(pty);
                     let cv = match llty {
                         "ptr" => int_to_ptr(&av, ctx, out),
+                        "float" => i64_to_fp(&av, false, ctx, out),
+                        "double" => i64_to_fp(&av, true, ctx, out),
                         "i8" | "i16" | "i32" => {
                             let t = ctx.reg();
                             let _ = writeln!(out, "  {t} = trunc i64 {av} to {llty}");
@@ -2276,13 +3539,19 @@ SECTIONS {
   .text : { *(.multiboot) *(.text .text.*) }
   .rodata : { *(.rodata .rodata.*) }
   .data : { *(.data .data.*) }
-  .bss : { *(.bss .bss.*) *(COMMON) }
+  .bss : {
+    __bss_start = .;
+    *(.bss .bss.*) *(COMMON)
+    __bss_end = .;
+  }
 }
 "#
 }
 
 /// 64-bit Multiboot1 long-mode bootstrap `_start` shim (`x86_64-unknown-none`).
-/// Transitions 32-bit protected mode -> 4-level 2MiB identity paging (0..1GiB) -> 64-bit long mode -> `kmain`.
+/// Preserves Multiboot1 magic (`eax` -> `edi`) and boot info pointer (`ebx` -> `esi`),
+/// zeroes `.bss`, configures 4-level 2MiB identity paging (0..1GiB), enters long mode,
+/// and invokes `kmain(magic, mbi_ptr)`.
 pub fn start_asm_x86_64() -> &'static str {
     r#".file "lumen-os64-start"
 .section .multiboot,"a"
@@ -2318,7 +3587,20 @@ gdt64_ptr:
 .globl _start
 _start:
     cli
+    /* Preserve Multiboot magic (eax) & info struct pointer (ebx) in callee-saved regs */
+    movl %eax, %ebp
+    movl %ebx, %edx
     movl $stack_top, %esp
+
+    /* Zero .bss (__bss_start .. __bss_end) BEFORE populating page tables */
+    movl $__bss_start, %edi
+    movl $__bss_end, %ecx
+    subl %edi, %ecx
+    shrl $2, %ecx
+    xorl %eax, %eax
+    rep stosl
+    movl %edx, %esi
+    movl %ebp, %edx
 
     /* Zero 3 page-table pages (3 * 1024 dwords) */
     movl $p4_table, %edi
@@ -2346,6 +3628,9 @@ _start:
     incl %ecx
     cmpl $512, %ecx
     jne 1b
+
+    /* Restore saved Multiboot registers in EBP (magic) / ESI (mbi) */
+    movl %ebp, %edi
 
     /* Load CR3 with PML4 */
     movl $p4_table, %eax
@@ -2380,8 +3665,113 @@ long_mode_start:
     movw %ax, %gs
     movq $stack_top, %rsp
     andq $-16, %rsp
+    /* Zero-extend saved magic (%ebp -> %rdi) and mbi ptr (%esi -> %rsi) */
+    movl %ebp, %edi
+    movl %esi, %esi
     call kmain
     /* Exit QEMU via isa-debug-exit (exit code = (eax << 1) | 1) */
+    outl %eax, $0xf4
+2:  hlt
+    jmp 2b
+"#
+}
+
+/// 64-bit Multiboot2 long-mode bootstrap `_start` shim (`x86_64-unknown-none`).
+pub fn start_asm_x86_64_multiboot2() -> &'static str {
+    r#".file "lumen-os64-mb2-start"
+.section .multiboot2,"a"
+.align 8
+mb2_start:
+    .long 0xE85250D6
+    .long 0
+    .long mb2_end - mb2_start
+    .long -(0xE85250D6 + 0 + (mb2_end - mb2_start))
+    .short 0
+    .short 0
+    .long 8
+mb2_end:
+
+.section .bss
+.align 4096
+p4_table:
+    .skip 4096
+p3_table:
+    .skip 4096
+p2_table:
+    .skip 4096
+.align 16
+stack_bottom:
+    .skip 65536
+stack_top:
+
+.section .rodata
+.align 8
+gdt64:
+    .quad 0
+    .quad (1 << 43) | (1 << 44) | (1 << 47) | (1 << 53)
+gdt64_ptr:
+    .word gdt64_ptr - gdt64 - 1
+    .quad gdt64
+
+.section .text
+.code32
+.globl _start
+_start:
+    cli
+    movl %eax, %ebp
+    movl %ebx, %edx
+    movl $stack_top, %esp
+    movl $__bss_start, %edi
+    movl $__bss_end, %ecx
+    subl %edi, %ecx
+    shrl $2, %ecx
+    xorl %eax, %eax
+    rep stosl
+    movl %edx, %esi
+    movl $p3_table, %eax
+    orl $0x03, %eax
+    movl %eax, p4_table
+    movl $p2_table, %eax
+    orl $0x03, %eax
+    movl %eax, p3_table
+    xorl %ecx, %ecx
+1:
+    movl $0x200000, %eax
+    mull %ecx
+    orl $0x83, %eax
+    movl %eax, p2_table(,%ecx,8)
+    movl %edx, p2_table+4(,%ecx,8)
+    incl %ecx
+    cmpl $512, %ecx
+    jne 1b
+    movl $p4_table, %eax
+    movl %eax, %cr3
+    movl %cr4, %eax
+    orl $(1 << 5), %eax
+    movl %eax, %cr4
+    movl $0xC0000080, %ecx
+    rdmsr
+    orl $(1 << 8), %eax
+    wrmsr
+    movl %cr0, %eax
+    orl $0x80000001, %eax
+    movl %eax, %cr0
+    lgdt gdt64_ptr
+    ljmp $0x08, $long_mode_start
+
+.code64
+long_mode_start:
+    xorw %ax, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    movw %ax, %fs
+    movw %ax, %gs
+    movq $stack_top, %rsp
+    andq $-16, %rsp
+    movl %ebp, %edi
+    movl %esi, %esi
+    call kmain
     outl %eax, $0xf4
 2:  hlt
     jmp 2b
@@ -2392,15 +3782,39 @@ pub fn linker_script_x86_64() -> &'static str {
     r#"ENTRY(_start)
 SECTIONS {
   . = 1M;
-  .text : { *(.multiboot) *(.text .text.*) }
+  .text : { *(.multiboot) *(.multiboot2) *(.text .text.*) }
   .rodata : { *(.rodata .rodata.*) }
   .data : { *(.data .data.*) }
-  .bss : { *(.bss .bss.*) *(COMMON) }
+  .bss : {
+    __bss_start = .;
+    *(.bss .bss.*) *(COMMON)
+    __bss_end = .;
+  }
+}
+"#
+}
+
+pub fn linker_script_x86_64_higher_half() -> &'static str {
+    r#"ENTRY(_start)
+KERNEL_VMA = 0xFFFFFFFF80000000;
+SECTIONS {
+  . = 0x100000;
+  .boot : { KEEP(*(.multiboot)) KEEP(*(.multiboot2)) }
+  . += KERNEL_VMA;
+  .text ALIGN(4096) : AT(ADDR(.text) - KERNEL_VMA) { *(.text .text.*) }
+  .rodata ALIGN(4096) : AT(ADDR(.rodata) - KERNEL_VMA) { *(.rodata .rodata.*) }
+  .data ALIGN(4096) : AT(ADDR(.data) - KERNEL_VMA) { *(.data .data.*) }
+  .bss ALIGN(4096) : AT(ADDR(.bss) - KERNEL_VMA) {
+    __bss_start = .;
+    *(.bss .bss.*) *(COMMON)
+    __bss_end = .;
+  }
 }
 "#
 }
 
 /// 64-bit AArch64 OS kernel `_start` shim (`aarch64-unknown-none`).
+/// Parks secondary SMP cores, drops EL2 -> EL1, zeroes `.bss`, and calls `kmain`.
 pub fn start_asm_aarch64() -> &'static str {
     r#".file "lumen-arm64-start"
 .section .bss
@@ -2412,11 +3826,36 @@ stack_top:
 .section .text.boot
 .globl _start
 _start:
+    mrs x0, mpidr_el1
+    and x0, x0, #0xFF
+    cbnz x0, 2f
+
+    mrs x0, CurrentEL
+    lsr x0, x0, #2
+    cmp x0, #2
+    b.ne 1f
+    mov x0, #(1 << 31)
+    msr hcr_el2, x0
+    mov x0, #0x3c5
+    msr spsr_el2, x0
+    adr x0, 1f
+    msr elr_el2, x0
+    eret
+1:
     ldr x0, =stack_top
     mov sp, x0
+
+    ldr x1, =__bss_start
+    ldr x2, =__bss_end
+3:
+    cmp x1, x2
+    b.hs 4f
+    str xzr, [x1], #8
+    b 3b
+4:
     bl kmain
-1:  wfi
-    b 1b
+2:  wfi
+    b 2b
 "#
 }
 
@@ -2427,7 +3866,105 @@ SECTIONS {
   .text : { KEEP(*(.text.boot)) *(.text .text.*) }
   .rodata : { *(.rodata .rodata.*) }
   .data : { *(.data .data.*) }
-  .bss : { *(.bss .bss.*) *(COMMON) }
+  .bss : {
+    __bss_start = .;
+    *(.bss .bss.*) *(COMMON)
+    __bss_end = .;
+  }
+}
+"#
+}
+
+/// 64-bit RISC-V bare-metal `_start` shim (`riscv64-unknown-none-elf`).
+pub fn start_asm_riscv64() -> &'static str {
+    r#".file "lumen-riscv64-start"
+.section .bss
+.align 16
+stack_bottom:
+    .skip 65536
+stack_top:
+
+.section .text.init
+.globl _start
+_start:
+    csrr t0, mhartid
+    bnez t0, 2f
+    la sp, stack_top
+    la t1, __bss_start
+    la t2, __bss_end
+1:
+    bgeu t1, t2, 3f
+    sd zero, 0(t1)
+    addi t1, t1, 8
+    j 1b
+3:
+    call kmain
+2:
+    wfi
+    j 2b
+"#
+}
+
+pub fn linker_script_riscv64() -> &'static str {
+    r#"ENTRY(_start)
+SECTIONS {
+  . = 0x80000000;
+  .text : { KEEP(*(.text.init)) *(.text .text.*) }
+  .rodata : { *(.rodata .rodata.*) }
+  .data : { *(.data .data.*) }
+  .bss : {
+    __bss_start = .;
+    *(.bss .bss.*) *(COMMON)
+    __bss_end = .;
+  }
+}
+"#
+}
+
+/// ARM Cortex-M4/M7 hard-float bare-metal `_start` shim (`thumbv7em-none-eabihf`).
+pub fn start_asm_thumbv7em() -> &'static str {
+    r#".syntax unified
+.thumb
+.section .isr_vector,"a",%progbits
+.global _isr_vector
+_isr_vector:
+    .word __stack_top
+    .word Reset_Handler
+
+.section .text.Reset_Handler,"ax",%progbits
+.global Reset_Handler
+.thumb_func
+Reset_Handler:
+    ldr r0, =__bss_start
+    ldr r1, =__bss_end
+    movs r2, #0
+1:
+    cmp r0, r1
+    itt lt
+    strlt r2, [r0], #4
+    blt 1b
+    bl fs_entry
+2:
+    wfi
+    b 2b
+"#
+}
+
+pub fn linker_script_thumbv7em() -> &'static str {
+    r#"ENTRY(Reset_Handler)
+SECTIONS {
+  . = 0x08000000;
+  .isr_vector : { KEEP(*(.isr_vector)) }
+  .text : { *(.text .text.*) }
+  .rodata : { *(.rodata .rodata.*) }
+  .data : { *(.data .data.*) }
+  .bss : {
+    __bss_start = .;
+    *(.bss .bss.*) *(COMMON)
+    __bss_end = .;
+  }
+  . = . + 16384;
+  __stack_top = .;
 }
 "#
 }
@@ -2477,9 +4014,137 @@ mod tests {
         assert!(ir("fn entry() -> i64:\n    return 1\nprint(\"top\")\n")
             .unwrap_err()
             .contains("top-level"));
-        assert!(ir("fn f(x: f64) -> i64:\n    return 1\nfn entry() -> i64:\n    return 0\n")
+        assert!(ir("fn f(x: Dynamic) -> i64:\n    return 1\nfn entry() -> i64:\n    return 0\n")
             .unwrap_err()
             .contains("must be `i64`"));
+    }
+
+    #[test]
+    fn wave_k2_freestanding_complete() {
+        // 1. @naked without wrapper or alloca
+        let naked_ir = ir(concat!(
+            "@naked\n",
+            "fn stub() -> void:\n",
+            "    unsafe:\n",
+            "        asm(\"iretq\", \"\")\n",
+            "fn entry() -> i64:\n",
+            "    return 0\n",
+        ))
+        .unwrap();
+        assert!(naked_ir.contains("define void @stub() naked"));
+        assert!(!naked_ir.contains("@fs_stub"));
+        assert!(!naked_ir.contains("alloca"));
+
+        // 2. Target-aware @interrupt (x86_64 vs aarch64 vs thumbv7em)
+        let irq_src = "@interrupt\nfn isr(frame: ptr) -> void:\n    return\nfn kmain() -> i64:\n    return 0\n";
+        let irq_x64 = ir_target(irq_src, TARGET_X86_64).unwrap();
+        assert!(irq_x64.contains("define x86_intrcc void @isr(ptr %a0)"));
+        let irq_arm64 = ir_target(irq_src, TARGET_AARCH64).unwrap();
+        assert!(irq_arm64.contains("define void @isr(ptr %a0)"));
+        assert!(!irq_arm64.contains("x86_intrcc"));
+        let irq_cm4 = ir_target(irq_src, TARGET_THUMBV7EM).unwrap();
+        assert!(irq_cm4.contains("define arm_aapcscc void @isr(ptr %a0)"));
+
+        // 3. extern static, pub/@no_mangle static, @section, non-zero [T; N] & struct statics, slices, @panic_handler, @global_allocator
+        let feat_ir = ir_target(
+            concat!(
+                "extern \"C\":\n",
+                "    static EXT_BASE: u64\n",
+                "repr(C) struct PciId:\n",
+                "    vendor: u16\n",
+                "    device: u16\n",
+                "pub static LUT: [u32; 3] = [10, 20, 30]\n",
+                "@section(\".rodata.pci\")\n",
+                "@no_mangle\n",
+                "static PCI_DEV: PciId = PciId(0x8086, 0x1234)\n",
+                "@panic_handler\n",
+                "fn kpanic(msg: ptr) -> void:\n",
+                "    cpu.hlt()\n",
+                "@global_allocator\n",
+                "fn kalloc(sz: i64) -> ptr:\n",
+                "    return 0x100000 as ptr\n",
+                "@global_free\n",
+                "fn kfree(p: ptr) -> void:\n",
+                "    return\n",
+                "fn kmain() -> i64:\n",
+                "    let p = mem.alloc(64)\n",
+                "    mem.free(p)\n",
+                "    let s = LUT[1:3]\n",
+                "    let sum: i64 = 0\n",
+                "    for x in s:\n",
+                "        sum = sum + x\n",
+                "    let b = bits.extract(0xABCD, 4, 8)\n",
+                "    let ins = bits.insert(0, 4, 4, 0xA)\n",
+                "    let pc = bits.popcount(0xF0)\n",
+                "    let v: u64 = PCI_DEV.vendor\n",
+                "    let ok = atomic.cas_u8_acq_rel(&EXT_BASE, 0, 1)\n",
+                "    let f: f32 = 1.5\n",
+                "    let g: f32 = f + 2.0\n",
+                "    if ok == 0:\n",
+                "        raise b\"bad\"\n",
+                "    return sum + len(s) + s[0] + b + ins + pc + (v as i64) + (g as i64)\n",
+            ),
+            TARGET_X86_64,
+        )
+        .unwrap();
+        assert!(feat_ir.contains("@EXT_BASE = external constant i64"));
+        assert!(feat_ir.contains("@LUT = constant [3 x i32] [i32 10, i32 20, i32 30]"));
+        assert!(feat_ir.contains("@PCI_DEV = constant <{ i16, i16 }> <{ i16 32902, i16 4660 }>, align 2, section \".rodata.pci\""));
+        assert!(feat_ir.contains("call i64 @fs_kalloc(i64 64)"));
+        assert!(feat_ir.contains("call i64 @fs_kfree("));
+        assert!(feat_ir.contains("call i64 @fs_kpanic("));
+        assert!(feat_ir.contains("call i64 @llvm.ctpop.i64"));
+        assert!(feat_ir.contains("cmpxchg ptr"));
+        assert!(feat_ir.contains("acq_rel acquire, align 1"));
+        assert!(feat_ir.contains("fadd float"));
+
+        // 4. AArch64, RISC-V 64, AArch64 UEFI, AArch64 Win Driver
+        let arm_ir = ir_target(
+            concat!(
+                "fn kmain() -> i64:\n",
+                "    let el = cpu.mrs(b\"CurrentEL\")\n",
+                "    cpu.dsb()\n",
+                "    cpu.isb()\n",
+                "    cpu.cli()\n",
+                "    return el\n",
+            ),
+            TARGET_AARCH64,
+        )
+        .unwrap();
+        assert!(arm_ir.contains("mrs $0, CurrentEL"));
+        assert!(arm_ir.contains("dsb sy"));
+        assert!(arm_ir.contains("msr daifset, #2"));
+
+        let rv_ir = ir_target(
+            concat!(
+                "fn kmain() -> i64:\n",
+                "    let st = cpu.csrr(b\"mstatus\")\n",
+                "    cpu.csrw(b\"mscratch\", st)\n",
+                "    cpu.cli()\n",
+                "    return st\n",
+            ),
+            TARGET_RISCV64,
+        )
+        .unwrap();
+        assert!(rv_ir.contains("target triple = \"riscv64-unknown-none-elf\""));
+        assert!(rv_ir.contains("csrr $0, mstatus"));
+        assert!(rv_ir.contains("csrw mscratch, $0"));
+        assert!(rv_ir.contains("csrci mstatus, 8"));
+
+        let a64_uefi = ir_target("export fn efi_main(img: ptr, st: ptr) -> i64:\n    return 0\n", TARGET_AARCH64_UEFI).unwrap();
+        assert!(a64_uefi.contains("target triple = \"aarch64-unknown-uefi\""));
+        assert!(!a64_uefi.contains("win64cc"));
+        assert!(ir_target("export fn DriverEntry(d: ptr, r: ptr) -> i32:\n    return 0\n", TARGET_AARCH64_WIN_DRIVER)
+            .unwrap()
+            .contains("target triple = \"aarch64-pc-windows-msvc\""));
+
+        // 5. Boot shims & linker scripts checks
+        assert!(start_asm_x86_64().contains("__bss_start") && start_asm_x86_64().contains("movl %ebp, %edi"));
+        assert!(start_asm_x86_64_multiboot2().contains("0xE85250D6"));
+        assert!(linker_script_x86_64_higher_half().contains("0xFFFFFFFF80000000"));
+        assert!(start_asm_aarch64().contains("mpidr_el1") && start_asm_aarch64().contains("eret"));
+        assert!(start_asm_riscv64().contains("csrr t0, mhartid") && linker_script_riscv64().contains("0x80000000"));
+        assert!(start_asm_thumbv7em().contains("Reset_Handler") && linker_script_thumbv7em().contains("0x08000000"));
     }
 
     #[test]
