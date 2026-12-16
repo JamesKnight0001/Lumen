@@ -92,8 +92,8 @@ impl NativeTy {
             }
             Type::Slice(elem) => Ok(NativeTy::Slice(Box::new(Self::from_ast(elem, cabi)?))),
             Type::FnPtr { .. } => Ok(NativeTy::FnPtr),
-            Type::Dynamic | Type::Generic(_, _) => {
-                Err("@nogc: dynamic/generic type not supported in native signature".into())
+            Type::Dynamic | Type::Generic(_, _) | Type::Optional(_) | Type::Tuple(_) => {
+                Err("@nogc: dynamic/generic/optional/tuple type not supported in native signature".into())
             }
         }
     }

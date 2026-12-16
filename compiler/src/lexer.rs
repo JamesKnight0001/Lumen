@@ -96,6 +96,7 @@ pub enum Tok {
     Amp,
     Pipe,
     PipeGt,
+    Question,
     QuestionQuestion,
     Caret,
     Tilde,
@@ -434,7 +435,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     Tok::QuestionQuestion
                 } else {
-                    return Err(format!("line {}: unexpected '?'", self.line));
+                    Tok::Question
                 }
             }
             b'^' => {

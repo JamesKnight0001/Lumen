@@ -545,6 +545,8 @@ pub fn expand_layout_intrinsics_with_ptr_size(
                 expand_expr_intrinsics(value, &layout, &const_ints)?;
             }
             Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. }
             | Item::ExternBlock(_)
             | Item::Import(_) => {}
         }

@@ -45,6 +45,8 @@ pub fn desugar_program(prog: &mut Program) -> Result<(), crate::CompileError> {
             | Item::Static { .. }
             | Item::ExternBlock(_)
             | Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. }
             | Item::Import(_) => {}
         }
     }

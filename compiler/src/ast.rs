@@ -29,6 +29,8 @@ pub enum Type {
         params: Vec<Type>,
         ret: Box<Type>,
     },
+    Optional(Box<Type>),
+    Tuple(Vec<Type>),
     Dynamic,
     Nil,
     Unknown,
@@ -77,9 +79,30 @@ pub struct TraitDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub type_params: Vec<TypeParam>,
+    pub variants: Vec<EnumVariant>,
+    pub is_pub: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum Item {
     Fn(FnDef),
     Struct(StructDef),
+    Enum(EnumDef),
+    TypeAlias {
+        name: String,
+        type_params: Vec<TypeParam>,
+        ty: Type,
+        is_pub: bool,
+    },
     Trait(TraitDef),
     Const {
         name: String,

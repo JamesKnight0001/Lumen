@@ -1363,7 +1363,12 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                     method_defs.push(((s.name.clone(), m.name.clone()), Rc::new(m.clone())));
                 }
             }
-            Item::Import(_) | Item::Const { .. } | Item::Static { .. } | Item::Trait(_) => {}
+            Item::Import(_)
+            | Item::Const { .. }
+            | Item::Static { .. }
+            | Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. } => {}
             Item::Stmt(s) => top_stmts.push(s.clone()),
             Item::ExternBlock(_) => unreachable!(),
         }

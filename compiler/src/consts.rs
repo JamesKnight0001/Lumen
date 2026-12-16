@@ -97,7 +97,11 @@ pub fn expand_program_with_ptr_size(program: &mut Program, ptr_size: usize) -> R
                 subst_expr(value, &consts, &const_ints, &top_shadowed)?;
             }
             Item::Stmt(s) => subst_stmt(s, &consts, &const_ints, &mut top_shadowed)?,
-            Item::Const { .. } | Item::Trait(_) | Item::Import(_) => {}
+            Item::Const { .. }
+            | Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. }
+            | Item::Import(_) => {}
         }
     }
 
@@ -212,7 +216,12 @@ fn check_const_type(name: &str, ty: &Type, val: ConstVal) -> Result<ConstVal, St
                 other.type_name()
             )),
         },
-        Type::Array(_, _) | Type::Slice(_) | Type::FnPtr { .. } | Type::Generic(_, _) => {
+        Type::Array(_, _)
+        | Type::Slice(_)
+        | Type::FnPtr { .. }
+        | Type::Generic(_, _)
+        | Type::Optional(_)
+        | Type::Tuple(_) => {
             Err(format!("const `{name}` cannot have compound array/slice/fn type"))
         }
     }
@@ -227,8 +236,14 @@ fn resolve_type_array_deps(
     ptr_size: usize,
 ) -> Result<(), String> {
     match ty {
-        Type::Ptr(inner) | Type::Slice(inner) => {
+        Type::Ptr(inner) | Type::Slice(inner) | Type::Optional(inner) => {
             resolve_type_array_deps(inner, raw, resolved, visiting, program, ptr_size)
+        }
+        Type::Tuple(elems) => {
+            for e in elems {
+                resolve_type_array_deps(e, raw, resolved, visiting, program, ptr_size)?;
+            }
+            Ok(())
         }
         Type::Array(elem, len) => {
             if let ArrayLen::Const(c) = len {
@@ -263,7 +278,15 @@ fn resolve_struct_array_deps(
 
 fn resolve_type_consts(ty: &mut Type, const_ints: &HashMap<String, i64>) -> Result<(), String> {
     match ty {
-        Type::Ptr(inner) | Type::Slice(inner) => resolve_type_consts(inner, const_ints),
+        Type::Ptr(inner) | Type::Slice(inner) | Type::Optional(inner) => {
+            resolve_type_consts(inner, const_ints)
+        }
+        Type::Tuple(elems) => {
+            for e in elems.iter_mut() {
+                resolve_type_consts(e, const_ints)?;
+            }
+            Ok(())
+        }
         Type::FnPtr { params, ret, .. } => {
             for p in params.iter_mut() {
                 resolve_type_consts(p, const_ints)?;

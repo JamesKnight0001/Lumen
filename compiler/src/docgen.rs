@@ -29,6 +29,11 @@ fn fmt_type(ty: &Type) -> String {
         Type::Array(t, crate::ast::ArrayLen::Lit(n)) => format!("[{}; {n}]", fmt_type(t)),
         Type::Array(t, crate::ast::ArrayLen::Const(c)) => format!("[{}; {c}]", fmt_type(t)),
         Type::Slice(t) => format!("[]{}", fmt_type(t)),
+        Type::Optional(t) => format!("{}?", fmt_type(t)),
+        Type::Tuple(elems) => {
+            let ps: Vec<String> = elems.iter().map(fmt_type).collect();
+            format!("({})", ps.join(", "))
+        }
         Type::FnPtr { abi, params, ret } => {
             let ps: Vec<String> = params.iter().map(fmt_type).collect();
             let ab = abi.as_deref().map(|a| format!("extern \"{a}\" ")).unwrap_or_default();
@@ -300,6 +305,39 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                         children: Vec::new(),
                     });
                 }
+            }
+            Item::Enum(e) => {
+                let vs: Vec<&str> = e.variants.iter().map(|v| v.name.as_str()).collect();
+                let tps = if e.type_params.is_empty() {
+                    String::new()
+                } else {
+                    let ns: Vec<&str> = e.type_params.iter().map(|tp| tp.name.as_str()).collect();
+                    format!("[{}]", ns.join(", "))
+                };
+                entries.push(DocEntry {
+                    kind: "enum",
+                    name: e.name.clone(),
+                    signature: format!("enum {}{tps}: {}", e.name, vs.join(" | ")),
+                    doc: String::new(),
+                    badges: Vec::new(),
+                    children: Vec::new(),
+                });
+            }
+            Item::TypeAlias { name, type_params, ty, .. } => {
+                let tps = if type_params.is_empty() {
+                    String::new()
+                } else {
+                    let ns: Vec<&str> = type_params.iter().map(|tp| tp.name.as_str()).collect();
+                    format!("[{}]", ns.join(", "))
+                };
+                entries.push(DocEntry {
+                    kind: "type",
+                    name: name.clone(),
+                    signature: format!("type {name}{tps} = {}", fmt_type(ty)),
+                    doc: String::new(),
+                    badges: Vec::new(),
+                    children: Vec::new(),
+                });
             }
             Item::Trait(_) | Item::Import(_) | Item::Stmt(_) => {}
         }

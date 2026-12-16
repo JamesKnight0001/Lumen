@@ -13,32 +13,39 @@ const MAX_INSTANTIATIONS: usize = 256;
 #[derive(Debug, Clone)]
 enum WorkItem {
     Struct(String),
+    Enum(String),
     Fn(String),
 }
 
 struct MonoCtx {
     traits: HashMap<String, TraitDef>,
     generic_structs: HashMap<String, StructDef>,
+    generic_enums: HashMap<String, EnumDef>,
     generic_impls: Vec<StructDef>,
     generic_fns: HashMap<String, FnDef>,
     concrete_struct_names: HashSet<String>,
+    concrete_enum_names: HashSet<String>,
     concrete_methods: HashMap<String, HashSet<String>>,
     impl_traits: HashSet<(String, String)>,
     inst_structs: HashMap<String, StructDef>,
+    inst_enums: HashMap<String, EnumDef>,
     inst_fns: HashMap<String, FnDef>,
     order_structs: Vec<String>,
+    order_enums: Vec<String>,
     order_fns: Vec<String>,
     worklist: VecDeque<WorkItem>,
     total_insts: usize,
 }
 
 pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
-    // Collect traits, generic definitions, concrete structs/methods, and non-generic impls.
+    // Collect traits, generic definitions, concrete structs/enums/methods, and non-generic impls.
     let mut traits: HashMap<String, TraitDef> = HashMap::new();
     let mut generic_structs: HashMap<String, StructDef> = HashMap::new();
+    let mut generic_enums: HashMap<String, EnumDef> = HashMap::new();
     let mut generic_impls: Vec<StructDef> = Vec::new();
     let mut generic_fns: HashMap<String, FnDef> = HashMap::new();
     let mut concrete_struct_names: HashSet<String> = HashSet::new();
+    let mut concrete_enum_names: HashSet<String> = HashSet::new();
     let mut concrete_methods: HashMap<String, HashSet<String>> = HashMap::new();
 
     for it in prog.iter() {
@@ -55,6 +62,13 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
                     } else {
                         generic_structs.insert(s.name.clone(), s.clone());
                     }
+                }
+            }
+            Item::Enum(e) => {
+                if e.type_params.is_empty() {
+                    concrete_enum_names.insert(e.name.clone());
+                } else {
+                    generic_enums.insert(e.name.clone(), e.clone());
                 }
             }
             Item::Fn(f) if !f.type_params.is_empty() => {
@@ -114,7 +128,10 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
     }
 
     // Fast exit when there are no traits, generics, generic types, or type applications.
-    let has_generics = !traits.is_empty() || !generic_structs.is_empty() || !generic_fns.is_empty();
+    let has_generics = !traits.is_empty()
+        || !generic_structs.is_empty()
+        || !generic_enums.is_empty()
+        || !generic_fns.is_empty();
     if !has_generics {
         return Ok(());
     }
@@ -122,14 +139,18 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
     let mut ctx = MonoCtx {
         traits,
         generic_structs,
+        generic_enums,
         generic_impls,
         generic_fns,
         concrete_struct_names,
+        concrete_enum_names,
         concrete_methods,
         impl_traits,
         inst_structs: HashMap::new(),
+        inst_enums: HashMap::new(),
         inst_fns: HashMap::new(),
         order_structs: Vec::new(),
+        order_enums: Vec::new(),
         order_fns: Vec::new(),
         worklist: VecDeque::new(),
         total_insts: 0,
@@ -141,6 +162,7 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
         match &mut it {
             Item::Trait(_) => continue,
             Item::Fn(f) if !f.type_params.is_empty() => continue,
+            Item::Enum(e) if !e.type_params.is_empty() => continue,
             Item::Struct(s)
                 if !s.type_params.is_empty()
                     || !s.target_type_args.is_empty()
@@ -165,9 +187,11 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
                     .clone();
                 let mut new_methods = Vec::with_capacity(sd.methods.len());
                 for mut m in std::mem::take(&mut sd.methods) {
-                    let mut vtypes = seed_fn_types(&m, Some(&mangled));
                     for p in &mut m.params {
                         ctx.rewrite_type(&mut p.ty)?;
+                    }
+                    let mut vtypes = seed_fn_types(&m, Some(&mangled));
+                    for p in &mut m.params {
                         if let Some(d) = &mut p.default {
                             ctx.rewrite_expr(d, &mut vtypes)?;
                         }
@@ -188,9 +212,11 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
                     .get(&mangled)
                     .expect("instantiated fn")
                     .clone();
-                let mut vtypes = seed_fn_types(&f, None);
                 for p in &mut f.params {
                     ctx.rewrite_type(&mut p.ty)?;
+                }
+                let mut vtypes = seed_fn_types(&f, None);
+                for p in &mut f.params {
                     if let Some(d) = &mut p.default {
                         ctx.rewrite_expr(d, &mut vtypes)?;
                     }
@@ -199,9 +225,27 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
                 ctx.rewrite_block(&mut f.body, &mut vtypes)?;
                 ctx.inst_fns.insert(mangled, f);
             }
+            WorkItem::Enum(mangled) => {
+                let mut ed = ctx
+                    .inst_enums
+                    .get(&mangled)
+                    .expect("instantiated enum")
+                    .clone();
+                for v in &mut ed.variants {
+                    for f in &mut v.fields {
+                        ctx.rewrite_type(&mut f.ty)?;
+                    }
+                }
+                ctx.inst_enums.insert(mangled, ed);
+            }
         }
     }
 
+    for ename in &ctx.order_enums {
+        if let Some(ed) = ctx.inst_enums.remove(ename) {
+            concrete_items.push(Item::Enum(ed));
+        }
+    }
     for sname in &ctx.order_structs {
         if let Some(sd) = ctx.inst_structs.remove(sname) {
             concrete_items.push(Item::Struct(sd));
@@ -308,6 +352,11 @@ fn mangle_ty_part(t: &Type) -> String {
         Type::Array(inner, ArrayLen::Lit(n)) => format!("arr{n}_{}", mangle_ty_part(inner)),
         Type::Array(inner, ArrayLen::Const(c)) => format!("arr_{c}_{}", mangle_ty_part(inner)),
         Type::Generic(n, args) => mangle_name(n, args),
+        Type::Optional(inner) => format!("opt_{}", mangle_ty_part(inner)),
+        Type::Tuple(elems) => {
+            let parts: Vec<String> = elems.iter().map(mangle_ty_part).collect();
+            format!("tup_{}", parts.join("_"))
+        }
         Type::FnPtr { .. } => "fnptr".to_string(),
         Type::Dynamic => "dyn".to_string(),
         Type::Nil => "nil".to_string(),
@@ -343,6 +392,11 @@ impl MonoCtx {
                 let cname = match arg {
                     Type::Named(n) => n.clone(),
                     Type::Generic(n, xs) => mangle_name(n, xs),
+                    Type::Optional(inner) => format!("opt_{}", mangle_ty_part(inner)),
+                    Type::Tuple(elems) => {
+                        let parts: Vec<String> = elems.iter().map(mangle_ty_part).collect();
+                        format!("tup_{}", parts.join("_"))
+                    }
                     _ => {
                         return Err(format!(
                             "{who}: type `{arg:?}` does not implement trait '{bound}' for '{}'",
@@ -496,6 +550,62 @@ impl MonoCtx {
         Ok(mangled)
     }
 
+    fn instantiate_enum(&mut self, name: &str, raw_args: &[Type]) -> Result<String, String> {
+        let mut args = Vec::with_capacity(raw_args.len());
+        for a in raw_args {
+            args.push(self.resolve_concrete_type(a)?);
+        }
+        let template = self
+            .generic_enums
+            .get(name)
+            .ok_or_else(|| format!("unknown generic enum '{name}'"))?
+            .clone();
+        self.check_bounds(&template.type_params, &args, &format!("enum '{name}'"))?;
+        let mangled = mangle_name(name, &args);
+        if self.inst_enums.contains_key(&mangled) {
+            return Ok(mangled);
+        }
+        if self.total_insts >= MAX_INSTANTIATIONS {
+            return Err(format!(
+                "monomorphization limit ({MAX_INSTANTIATIONS}) exceeded near {name}"
+            ));
+        }
+        self.total_insts += 1;
+        let env: HashMap<String, Type> = template
+            .type_params
+            .iter()
+            .zip(args.iter())
+            .map(|(tp, a)| (tp.name.clone(), a.clone()))
+            .collect();
+        let variants: Vec<EnumVariant> = template
+            .variants
+            .iter()
+            .map(|v| EnumVariant {
+                name: v.name.clone(),
+                fields: v
+                    .fields
+                    .iter()
+                    .map(|f| Field {
+                        name: f.name.clone(),
+                        ty: subst_type(&f.ty, &env),
+                        is_volatile: f.is_volatile,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let concrete = EnumDef {
+            name: mangled.clone(),
+            type_params: Vec::new(),
+            variants,
+            is_pub: template.is_pub,
+        };
+        self.concrete_enum_names.insert(mangled.clone());
+        self.inst_enums.insert(mangled.clone(), concrete);
+        self.order_enums.push(mangled.clone());
+        self.worklist.push_back(WorkItem::Enum(mangled.clone()));
+        Ok(mangled)
+    }
+
     fn instantiate_fn(&mut self, name: &str, raw_args: &[Type]) -> Result<String, String> {
         let mut args = Vec::with_capacity(raw_args.len());
         for a in raw_args {
@@ -541,12 +651,23 @@ impl MonoCtx {
                     let mangled = self.instantiate_struct(name, args)?;
                     *ty = Type::Named(mangled);
                     Ok(())
+                } else if self.generic_enums.contains_key(name) {
+                    let mangled = self.instantiate_enum(name, args)?;
+                    *ty = Type::Named(mangled);
+                    Ok(())
                 } else {
                     Err(format!("unknown generic type '{name}'"))
                 }
             }
-            Type::Ptr(inner) | Type::Array(inner, _) | Type::Slice(inner) => {
-                self.rewrite_type(inner)
+            Type::Ptr(inner)
+            | Type::Array(inner, _)
+            | Type::Slice(inner)
+            | Type::Optional(inner) => self.rewrite_type(inner),
+            Type::Tuple(elems) => {
+                for el in elems {
+                    self.rewrite_type(el)?;
+                }
+                Ok(())
             }
             Type::FnPtr { params, ret, .. } => {
                 for p in params {
@@ -561,9 +682,11 @@ impl MonoCtx {
     fn rewrite_item(&mut self, it: &mut Item) -> Result<(), String> {
         match it {
             Item::Fn(f) => {
-                let mut vtypes = seed_fn_types(f, None);
                 for p in &mut f.params {
                     self.rewrite_type(&mut p.ty)?;
+                }
+                let mut vtypes = seed_fn_types(f, None);
+                for p in &mut f.params {
                     if let Some(d) = &mut p.default {
                         self.rewrite_expr(d, &mut vtypes)?;
                     }
@@ -577,9 +700,11 @@ impl MonoCtx {
                     self.rewrite_type(&mut f.ty)?;
                 }
                 for m in &mut s.methods {
-                    let mut vtypes = seed_fn_types(m, Some(&sname));
                     for p in &mut m.params {
                         self.rewrite_type(&mut p.ty)?;
+                    }
+                    let mut vtypes = seed_fn_types(m, Some(&sname));
+                    for p in &mut m.params {
                         if let Some(d) = &mut p.default {
                             self.rewrite_expr(d, &mut vtypes)?;
                         }
@@ -598,6 +723,15 @@ impl MonoCtx {
                 let mut vtypes = HashMap::new();
                 self.rewrite_stmt(s, &mut vtypes)
             }
+            Item::Enum(e) => {
+                for v in &mut e.variants {
+                    for f in &mut v.fields {
+                        self.rewrite_type(&mut f.ty)?;
+                    }
+                }
+                Ok(())
+            }
+            Item::TypeAlias { ty, .. } => self.rewrite_type(ty),
             Item::Trait(_) | Item::ExternBlock(_) | Item::Import(_) => Ok(()),
         }
     }
@@ -623,6 +757,22 @@ impl MonoCtx {
                 name, ty, value, ..
             } => {
                 self.rewrite_type(ty)?;
+                if let (
+                    Type::Named(conc_ty),
+                    Expr::Field {
+                        obj,
+                        name: _vn,
+                    },
+                ) = (ty.clone(), &mut *value)
+                {
+                    if let Expr::Ident(en) = obj.as_ref() {
+                        if self.generic_enums.contains_key(en)
+                            && conc_ty.starts_with(&format!("{en}__"))
+                        {
+                            **obj = Expr::Ident(conc_ty);
+                        }
+                    }
+                }
                 self.rewrite_expr(value, vtypes)?;
                 let effective = if !matches!(ty, Type::Unknown) {
                     ty.clone()
@@ -701,6 +851,11 @@ impl MonoCtx {
                         *e = Expr::Ident(mangled);
                         return Ok(());
                     }
+                    if self.generic_enums.contains_key(name) {
+                        let mangled = self.instantiate_enum(name, type_args)?;
+                        *e = Expr::Ident(mangled);
+                        return Ok(());
+                    }
                     if self.generic_fns.contains_key(name) {
                         let mangled = self.instantiate_fn(name, type_args)?;
                         *e = Expr::Ident(mangled);
@@ -708,15 +863,20 @@ impl MonoCtx {
                     }
                     return Err(format!("'{name}' does not take type arguments"));
                 }
-                return Err("type arguments can only be applied to a generic function or struct".into());
+                return Err("type arguments can only be applied to a generic function or type".into());
             }
             Expr::Index { obj, index } => {
                 if let Expr::Ident(name) = obj.as_ref() {
-                    if self.generic_structs.contains_key(name) || self.generic_fns.contains_key(name) {
+                    if self.generic_structs.contains_key(name)
+                        || self.generic_enums.contains_key(name)
+                        || self.generic_fns.contains_key(name)
+                    {
                         let mut ta = expr_to_type(index)?;
                         self.rewrite_type(&mut ta)?;
                         let mangled = if self.generic_structs.contains_key(name) {
                             self.instantiate_struct(name, &[ta])?
+                        } else if self.generic_enums.contains_key(name) {
+                            self.instantiate_enum(name, &[ta])?
                         } else {
                             self.instantiate_fn(name, &[ta])?
                         };
@@ -735,6 +895,25 @@ impl MonoCtx {
                 self.rewrite_type(ty)?;
             }
             Expr::Call { callee, args } => {
+                let is_enum_is = matches!(callee.as_ref(), Expr::Ident(s) if s == "#enum_is")
+                    && args.len() == 3;
+                if is_enum_is {
+                    self.rewrite_expr(&mut args[0], vtypes)?;
+                    let subj_ty = self.infer_expr_type(&args[0], vtypes);
+                    let mut rewritten_target = false;
+                    if let (Expr::Ident(en), Some(Type::Named(conc))) = (&args[1], &subj_ty) {
+                        if self.generic_enums.contains_key(en)
+                            && conc.starts_with(&format!("{en}__"))
+                        {
+                            args[1] = Expr::Ident(conc.clone());
+                            rewritten_target = true;
+                        }
+                    }
+                    if !rewritten_target {
+                        self.rewrite_expr(&mut args[1], vtypes)?;
+                    }
+                    return Ok(());
+                }
                 for a in args.iter_mut() {
                     self.rewrite_expr(a, vtypes)?;
                 }
@@ -786,10 +965,38 @@ impl MonoCtx {
                 self.rewrite_expr(rhs, vtypes)?;
             }
             Expr::Field { obj, .. } => self.rewrite_expr(obj, vtypes)?,
-            Expr::Method { obj, args, .. } => {
+            Expr::Method { obj, name, args } => {
                 self.rewrite_expr(obj, vtypes)?;
                 for a in args.iter_mut() {
                     self.rewrite_expr(a, vtypes)?;
+                }
+                if let Expr::Ident(en) = obj.as_ref() {
+                    if let Some(ge) = self.generic_enums.get(en).cloned() {
+                        if let Some(variant) = ge.variants.iter().find(|v| v.name == *name) {
+                            let inferred_args: Vec<Option<Type>> = args
+                                .iter()
+                                .map(|a| self.infer_expr_type(a, vtypes))
+                                .collect();
+                            let mut resolved: HashMap<String, Type> = HashMap::new();
+                            for (f, it) in variant.fields.iter().zip(inferred_args.iter()) {
+                                if let Some(actual) = it {
+                                    unify_type(&f.ty, actual, &ge.type_params, &mut resolved);
+                                }
+                            }
+                            let mut targs = Vec::with_capacity(ge.type_params.len());
+                            for tp in &ge.type_params {
+                                let Some(t) = resolved.get(&tp.name) else {
+                                    return Err(format!(
+                                        "cannot infer type parameter '{}' for generic enum '{en}'; specify explicitly like {en}[Type].{name}(...)",
+                                        tp.name
+                                    ));
+                                };
+                                targs.push(t.clone());
+                            }
+                            let mangled = self.instantiate_enum(en, &targs)?;
+                            **obj = Expr::Ident(mangled);
+                        }
+                    }
                 }
             }
             Expr::List(xs) => {
@@ -872,6 +1079,14 @@ impl MonoCtx {
             Expr::Str(_) => Some(Type::Named("str".into())),
             Expr::Cast { ty, .. } => Some(ty.clone()),
             Expr::Ident(n) => vtypes.get(n).cloned(),
+            Expr::Method { obj, .. } | Expr::Field { obj, .. } => {
+                if let Expr::Ident(en) = obj.as_ref() {
+                    if self.concrete_enum_names.contains(en) || self.inst_enums.contains_key(en) {
+                        return Some(Type::Named(en.clone()));
+                    }
+                }
+                None
+            }
             Expr::Call { callee, .. } | Expr::NamedCall { callee, .. } => {
                 if let Expr::Ident(s) = callee.as_ref() {
                     if self.concrete_struct_names.contains(s) || self.inst_structs.contains_key(s) {
@@ -938,6 +1153,24 @@ fn unify_type(
                 false
             }
         }
+        Type::Optional(p) => {
+            if let Type::Optional(a) = actual {
+                unify_type(p, a, tparams, resolved)
+            } else {
+                false
+            }
+        }
+        Type::Tuple(ps) => {
+            if let Type::Tuple(as_) = actual {
+                ps.len() == as_.len()
+                    && ps
+                        .iter()
+                        .zip(as_.iter())
+                        .all(|(p, a)| unify_type(p, a, tparams, resolved))
+            } else {
+                false
+            }
+        }
         _ => pattern == actual,
     }
 }
@@ -952,6 +1185,8 @@ fn subst_type(ty: &Type, env: &HashMap<String, Type>) -> Type {
         Type::Ptr(inner) => Type::Ptr(Box::new(subst_type(inner, env))),
         Type::Array(inner, len) => Type::Array(Box::new(subst_type(inner, env)), len.clone()),
         Type::Slice(inner) => Type::Slice(Box::new(subst_type(inner, env))),
+        Type::Optional(inner) => Type::Optional(Box::new(subst_type(inner, env))),
+        Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| subst_type(e, env)).collect()),
         Type::FnPtr { abi, params, ret } => Type::FnPtr {
             abi: abi.clone(),
             params: params.iter().map(|p| subst_type(p, env)).collect(),

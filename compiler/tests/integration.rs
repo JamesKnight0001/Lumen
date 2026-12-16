@@ -2285,5 +2285,182 @@ fn main():
     assert_eq!(vm_out, expected);
 }
 
+#[test]
+fn wave_i_enums_aliases_and_typecheck() {
+    let dir = std::env::temp_dir().join("lumen_wave_i_enum_alias_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("mod_enum.lm"),
+        r#"
+pub enum Hue:
+    Red
+    Blue
+
+pub enum Maybe[T]:
+    None
+    Some(val: T)
+
+pub type NumAlias = i64
+"#,
+    )
+    .unwrap();
+
+    let src = r#"
+import mod_enum
+from mod_enum import Maybe, NumAlias
+
+type MyInt = i64
+type IntPtr[T] = *T
+
+enum Boxed[T]:
+    Empty
+    Full(v: T)
+
+fn describe_hue(h: mod_enum.Hue) -> str:
+    match h:
+        case mod_enum.Hue.Red:
+            return "red"
+        case mod_enum.Hue.Blue:
+            return "blue"
+
+fn unwrap_maybe(m: Maybe[i64]) -> i64:
+    match m:
+        case Maybe.Some(v):
+            return v
+        case Maybe.None:
+            return -1
+
+fn swap_pair(p: (i64, str)) -> (str, i64):
+    return (p[1], p[0])
+
+fn maybe_len(s: str?) -> i64:
+    let actual: str = s ?? "fallback"
+    return len(actual)
+
+fn take_ptr_alias(p: IntPtr[i64]) -> IntPtr[i64]:
+    return p
+
+fn main():
+    let a: MyInt = 20
+    let b: NumAlias = 22
+    let h = mod_enum.Hue.Blue
+    let m1: Maybe[i64] = Maybe[i64].Some(42)
+    let m2: Maybe[i64] = Maybe[i64].None
+    let bx = Boxed.Full(99)
+    let bx_val = match_box(bx)
+    let pair: (i64, str) = (7, "ok")
+    let swapped = swap_pair(pair)
+    let n1 = maybe_len(nil)
+    let n2 = maybe_len("abc")
+    let p_nil: IntPtr[i64] = take_ptr_alias(nil)
+    let is_nil = p_nil == nil
+    print(f"{a + b}|{describe_hue(h)}|{unwrap_maybe(m1)}|{unwrap_maybe(m2)}|{bx_val}|{swapped[0]}:{swapped[1]}|{n1}|{n2}|{is_nil}")
+
+fn match_box(b: Boxed[i64]) -> i64:
+    match b:
+        case Boxed.Full(v):
+            return v
+        case Boxed.Empty:
+            return 0
+"#;
+    let main_path = dir.join("main.lm");
+    std::fs::write(&main_path, src).unwrap();
+
+    let exe_dir = dir.join("out");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let expected = "42|blue|42|-1|99|ok:7|8|3|true";
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+
+    let run_interp = std::process::Command::new(lumen)
+        .args(["run", &main_path.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        run_interp.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&run_interp.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_interp.stdout).trim(), expected);
+
+    let run_vm = std::process::Command::new(lumen)
+        .args(["run", "--vm", &main_path.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        run_vm.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_vm.stdout).trim(), expected);
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = exe_dir.join(format!("wave_i2_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &main_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed: {}",
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+
+    // Exhaustiveness failure on imported enum
+    let bad_imp_exhaust = r#"
+import mod_enum
+fn f(h: mod_enum.Hue) -> i64:
+    match h:
+        case mod_enum.Hue.Red:
+            return 1
+"#;
+    assert!(
+        lumenc::compile(bad_imp_exhaust, &dir, false).is_err(),
+        "incomplete match on imported pub enum must fail"
+    );
+
+    // Assigning to const must fail
+    let bad_const = "const K: i64 = 5\nfn main():\n    K = 6\n";
+    assert!(lumenc::compile(bad_const, &dir, false).is_err());
+
+    // Annotated local mismatch
+    let bad_let = "fn main():\n    let x: i64 = \"bad\"\n";
+    assert!(lumenc::compile(bad_let, &dir, false).is_err());
+
+    // Non-optional assigned nil
+    let bad_nil = "fn main():\n    let x: i64 = nil\n";
+    assert!(lumenc::compile(bad_nil, &dir, false).is_err());
+
+    // Return type mismatch
+    let bad_ret = "fn f() -> i64:\n    return \"nope\"\nfn main():\n    f()\n";
+    assert!(lumenc::compile(bad_ret, &dir, false).is_err());
+
+    // Call arg mismatch
+    let bad_arg = "fn f(a: str) -> str:\n    return a\nfn main():\n    f(123)\n";
+    assert!(lumenc::compile(bad_arg, &dir, false).is_err());
+
+    // Cyclic type alias
+    let bad_cycle = "type A = B\ntype B = A\nfn main():\n    let x: A = 1\n";
+    assert!(lumenc::compile(bad_cycle, &dir, false).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

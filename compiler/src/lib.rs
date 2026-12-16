@@ -42,6 +42,7 @@ pub mod refs;
 pub mod regex_engine;
 pub mod sha256;
 pub mod toolchain;
+pub mod typecheck;
 pub mod types;
 pub mod vm;
 
@@ -100,8 +101,11 @@ pub fn compile_with_ptr_size(
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
+    typecheck::check_program(&program).map_err(CompileError::Parse)?;
+    typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
         .map_err(CompileError::Parse)?;

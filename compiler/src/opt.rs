@@ -67,6 +67,8 @@ fn opt_round(prog: &mut Program) {
             | Item::Static { .. }
             | Item::ExternBlock(_)
             | Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. }
             | Item::Import(_) => {}
         }
     }

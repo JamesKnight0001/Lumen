@@ -453,7 +453,12 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) | Item::Const { .. } | Item::Static { .. } | Item::Trait(_) => {}
+                Item::Import(_)
+                | Item::Const { .. }
+                | Item::Static { .. }
+                | Item::Trait(_)
+                | Item::Enum(_)
+                | Item::TypeAlias { .. } => {}
                 Item::Stmt(s) => top_stmts.push(s.clone()),
             }
         }
@@ -522,7 +527,12 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
-                Item::Import(_) | Item::Const { .. } | Item::Static { .. } | Item::Trait(_) => {}
+                Item::Import(_)
+                | Item::Const { .. }
+                | Item::Static { .. }
+                | Item::Trait(_)
+                | Item::Enum(_)
+                | Item::TypeAlias { .. } => {}
                 Item::Stmt(s) => stmts.push(s.clone()),
             }
         }

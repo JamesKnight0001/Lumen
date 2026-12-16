@@ -189,7 +189,9 @@ impl Parser {
                     }
                 }
                 Item::Stmt(s) => validate_control_stmt(s, false, false)?,
-                Item::Const { .. }
+                Item::Enum(_)
+                | Item::TypeAlias { .. }
+                | Item::Const { .. }
                 | Item::Static { .. }
                 | Item::ExternBlock(_)
                 | Item::Import(_) => {}
@@ -247,6 +249,21 @@ impl Parser {
         Ok(attrs)
     }
 
+    fn is_type_alias_at(&self, offset: usize) -> bool {
+        matches!(
+            (
+                self.toks.get(offset).map(|t| &t.tok),
+                self.toks.get(offset + 1).map(|t| &t.tok),
+                self.toks.get(offset + 2).map(|t| &t.tok),
+            ),
+            (
+                Some(Tok::Ident(kw)),
+                Some(Tok::Ident(_)),
+                Some(Tok::Assign | Tok::LBracket),
+            ) if kw == "type"
+        )
+    }
+
     fn eat_pub(&mut self) -> bool {
         let is_pub_tok = matches!(&self.peek(), Tok::Ident(s) if s == "pub");
         if !is_pub_tok {
@@ -270,7 +287,7 @@ impl Parser {
                     | Tok::Import
                     | Tok::From
             )
-        );
+        ) || self.is_type_alias_at(self.pos + 1);
         if next_is_decl {
             self.advance();
             true
@@ -304,6 +321,9 @@ impl Parser {
                 attrs[0].name,
                 self.peek()
             ));
+        }
+        if attrs.is_empty() && self.is_type_alias_at(self.pos) {
+            return self.parse_type_alias(is_pub);
         }
         match self.peek() {
             Tok::Const => {
@@ -480,9 +500,38 @@ impl Parser {
         }
     }
 
+    fn parse_type_alias(&mut self, is_pub: bool) -> PResult<Item> {
+        self.advance(); // consume `type`
+        let (name, nidx) = self.ident_idx()?;
+        self.rec(&name, DeclKind::Struct, nidx, None);
+        let type_params = self.parse_type_params()?;
+        self.expect(&Tok::Assign)?;
+        let ty = self.parse_type()?;
+        self.end_stmt()?;
+        Ok(Item::TypeAlias {
+            name,
+            type_params,
+            ty,
+            is_pub,
+        })
+    }
+
     fn parse_type(&mut self) -> PResult<Type> {
+        let mut ty = self.parse_type_primary()?;
+        while self.eat(&Tok::Question) {
+            ty = Type::Optional(Box::new(ty));
+        }
+        Ok(ty)
+    }
+
+    fn parse_type_primary(&mut self) -> PResult<Type> {
         match self.advance() {
-            Tok::Ident(s) => {
+            Tok::Ident(mut s) => {
+                while self.eat(&Tok::Dot) {
+                    let seg = self.ident()?;
+                    s.push('.');
+                    s.push_str(&seg);
+                }
                 if self.eat(&Tok::LBracket) {
                     let mut args = Vec::new();
                     if !self.check(&Tok::RBracket) {
@@ -561,6 +610,28 @@ impl Parser {
                     params,
                     ret: Box::new(ret),
                 })
+            }
+            Tok::LParen => {
+                if self.eat(&Tok::RParen) {
+                    return Ok(Type::Nil);
+                }
+                let first = self.parse_type()?;
+                if self.eat(&Tok::Comma) {
+                    let mut elems = vec![first];
+                    if !self.check(&Tok::RParen) {
+                        loop {
+                            elems.push(self.parse_type()?);
+                            if !self.comma_continues(&Tok::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Tok::RParen)?;
+                    Ok(Type::Tuple(elems))
+                } else {
+                    self.expect(&Tok::RParen)?;
+                    Ok(first)
+                }
             }
             Tok::Dynamic => Ok(Type::Dynamic),
             Tok::Nil => Ok(Type::Nil),
@@ -784,34 +855,39 @@ impl Parser {
         })
     }
 
-    // enum NAME: / one variant per line: `Unit` or `Variant(a, b)` / `Variant(a: T, ...)`.
-    // Unit-only enums emit no AST item and rewrite NAME.Variant to "NAME.Variant".
-    // Tagged enums (any variant with payload) emit a backing struct with `_tag`, `_0.._k`,
-    // and auto-generated `__eq__`.
+    // enum NAME[T, ...]: / one variant per line: `Unit` or `Variant(a, b)` / `Variant(a: T, ...)`.
+    // Emits first-class `Item::Enum` (lowered after `imports` and `mono`).
     fn parse_enum(&mut self, is_pub: bool) -> PResult<Option<Item>> {
         self.expect(&Tok::Enum)?;
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
+        let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
         self.expect(&Tok::Newline)?;
         self.expect(&Tok::Indent)?;
-        let mut variants: Vec<EnumVariantInfo> = Vec::new();
+        let mut variant_infos: Vec<EnumVariantInfo> = Vec::new();
+        let mut variants: Vec<EnumVariant> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut max_arity = 0usize;
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             let v = self.ident()?;
             if !seen.insert(v.clone()) {
                 return Err(format!("duplicate enum variant {name}.{v}"));
             }
-            let mut arity = 0usize;
+            let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {
                 if !self.check(&Tok::RParen) {
                     loop {
-                        let _fname = self.ident()?;
-                        if self.eat(&Tok::Colon) {
-                            let _fty = self.parse_type()?;
-                        }
-                        arity += 1;
+                        let fname = self.ident()?;
+                        let fty = if self.eat(&Tok::Colon) {
+                            self.parse_type()?
+                        } else {
+                            Type::Dynamic
+                        };
+                        fields.push(Field {
+                            name: fname,
+                            ty: fty,
+                            is_volatile: false,
+                        });
                         if !self.comma_continues(&Tok::RParen) {
                             break;
                         }
@@ -819,155 +895,31 @@ impl Parser {
                 }
                 self.expect(&Tok::RParen)?;
             }
-            if arity > max_arity {
-                max_arity = arity;
-            }
-            variants.push(EnumVariantInfo { name: v, arity });
+            let arity = fields.len();
+            variant_infos.push(EnumVariantInfo {
+                name: v.clone(),
+                arity,
+            });
+            variants.push(EnumVariant { name: v, fields });
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
         if variants.is_empty() {
             return Err(format!("enum {name} has no variants"));
         }
-        let has_payload = variants.iter().any(|v| v.arity > 0);
+        let has_payload = variants.iter().any(|v| !v.fields.is_empty());
         let info = EnumInfo {
-            variants,
+            variants: variant_infos,
             has_payload,
-            max_arity,
         };
         if self.enums.insert(name.clone(), info).is_some() {
             return Err(format!("enum {name} declared twice"));
         }
-        if !has_payload {
-            return Ok(None);
-        }
-
-        let mut fields = Vec::with_capacity(1 + max_arity);
-        fields.push(Field {
-            name: "_tag".into(),
-            ty: Type::Named("str".into()),
-            is_volatile: false,
-        });
-        for i in 0..max_arity {
-            fields.push(Field {
-                name: format!("_{i}"),
-                ty: Type::Dynamic,
-                is_volatile: false,
-            });
-        }
-        let mut eq_body = vec![
-            Stmt::If {
-                cond: Expr::Binary {
-                    op: BinOp::Ne,
-                    lhs: Box::new(Expr::Call {
-                        callee: Box::new(Expr::Ident("type".into())),
-                        args: vec![Expr::Ident("other".into())],
-                    }),
-                    rhs: Box::new(Expr::Str(std::rc::Rc::new("struct".into()))),
-                },
-                then: vec![Stmt::Return(Some(Expr::Bool(false)))],
-                elifs: Vec::new(),
-                els: None,
-            },
-            Stmt::Let {
-                name: "#enum_eq_ok".into(),
-                mutable: true,
-                ty: Type::Unknown,
-                value: Expr::Bool(false),
-            },
-        ];
-        let mut try_body = vec![Stmt::If {
-            cond: Expr::Binary {
-                op: BinOp::Eq,
-                lhs: Box::new(Expr::Field {
-                    obj: Box::new(Expr::SelfExpr),
-                    name: "_tag".into(),
-                }),
-                rhs: Box::new(Expr::Field {
-                    obj: Box::new(Expr::Ident("other".into())),
-                    name: "_tag".into(),
-                }),
-            },
-            then: {
-                let mut inner = Vec::new();
-                let mut cur_then = vec![Stmt::Assign {
-                    target: Expr::Ident("#enum_eq_ok".into()),
-                    value: Expr::Bool(true),
-                }];
-                for i in (0..max_arity).rev() {
-                    let fname = format!("_{i}");
-                    cur_then = vec![Stmt::If {
-                        cond: Expr::Binary {
-                            op: BinOp::Eq,
-                            lhs: Box::new(Expr::Field {
-                                obj: Box::new(Expr::SelfExpr),
-                                name: fname.clone(),
-                            }),
-                            rhs: Box::new(Expr::Field {
-                                obj: Box::new(Expr::Ident("other".into())),
-                                name: fname,
-                            }),
-                        },
-                        then: cur_then,
-                        elifs: Vec::new(),
-                        els: None,
-                    }];
-                }
-                inner.extend(cur_then);
-                inner
-            },
-            elifs: Vec::new(),
-            els: None,
-        }];
-        eq_body.push(Stmt::Try {
-            body: std::mem::take(&mut try_body),
-            catch_var: "#enum_eq_err".into(),
-            catch_body: vec![Stmt::Assign {
-                target: Expr::Ident("#enum_eq_ok".into()),
-                value: Expr::Bool(false),
-            }],
-        });
-        eq_body.push(Stmt::Return(Some(Expr::Ident("#enum_eq_ok".into()))));
-        let eq_fn = FnDef {
-            name: "__eq__".into(),
-            type_params: Vec::new(),
-            params: vec![
-                Param {
-                    name: "self".into(),
-                    ty: Type::Named("Self".into()),
-                    default: None,
-                    is_restrict: false,
-                },
-                Param {
-                    name: "other".into(),
-                    ty: Type::Dynamic,
-                    default: None,
-                    is_restrict: false,
-                },
-            ],
-            ret: Type::Named("bool".into()),
-            body: eq_body,
-            exported: false,
-            is_pub,
-            is_method: true,
-            is_unsafe: false,
-            fallible: false,
-            attrs: Vec::new(),
-            abi: None,
-        };
-        Ok(Some(Item::Struct(StructDef {
+        Ok(Some(Item::Enum(EnumDef {
             name,
-            type_params: Vec::new(),
-            trait_name: None,
-            target_type_args: Vec::new(),
-            fields,
-            methods: vec![eq_fn],
+            type_params,
+            variants,
             is_pub,
-            repr_c: false,
-            packed: false,
-            align: None,
-            is_union: false,
-            attrs: Vec::new(),
         })))
     }
 
@@ -1665,6 +1617,120 @@ impl Parser {
         unreachable!("destructure always has at least one name")
     }
 
+    fn peek_is_enum_pat(&self) -> bool {
+        let mut idx = self.pos;
+        let Some(Tok::Ident(first)) = self.toks.get(idx).map(|t| &t.tok) else {
+            return false;
+        };
+        if self.enums.contains_key(first) {
+            idx += 1;
+            if matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::LBracket)) {
+                let mut depth = 0usize;
+                while idx < self.toks.len() {
+                    match self.toks[idx].tok {
+                        Tok::LBracket => depth += 1,
+                        Tok::RBracket => {
+                            depth -= 1;
+                            if depth == 0 {
+                                idx += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    idx += 1;
+                }
+                if depth != 0 {
+                    return false;
+                }
+            }
+            return matches!(
+                (
+                    self.toks.get(idx).map(|t| &t.tok),
+                    self.toks.get(idx + 1).map(|t| &t.tok),
+                ),
+                (Some(Tok::Dot), Some(Tok::Ident(_)))
+            );
+        }
+        // External/imported enum pattern: `[mod.]Enum[T...].Variant[(b0, ...)] (: | if | ,)`
+        if matches!(
+            (
+                self.toks.get(idx + 1).map(|t| &t.tok),
+                self.toks.get(idx + 2).map(|t| &t.tok),
+            ),
+            (Some(Tok::Dot), Some(Tok::Ident(_)))
+        ) && matches!(
+            self.toks.get(idx + 3).map(|t| &t.tok),
+            Some(Tok::Dot | Tok::LBracket)
+        ) {
+            idx += 2;
+        }
+        let Some(Tok::Ident(en)) = self.toks.get(idx).map(|t| &t.tok) else {
+            return false;
+        };
+        if !en.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return false;
+        }
+        idx += 1;
+        if matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::LBracket)) {
+            let mut depth = 0usize;
+            while idx < self.toks.len() {
+                match self.toks[idx].tok {
+                    Tok::LBracket => depth += 1,
+                    Tok::RBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            idx += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+            if depth != 0 {
+                return false;
+            }
+        }
+        let (Some(Tok::Dot), Some(Tok::Ident(vn))) = (
+            self.toks.get(idx).map(|t| &t.tok),
+            self.toks.get(idx + 1).map(|t| &t.tok),
+        ) else {
+            return false;
+        };
+        if !vn.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return false;
+        }
+        idx += 2;
+        if matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::LParen)) {
+            idx += 1;
+            if !matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::RParen)) {
+                loop {
+                    if !matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::Ident(_))) {
+                        return false;
+                    }
+                    idx += 1;
+                    if matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::Comma)) {
+                        idx += 1;
+                        if matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::RParen)) {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if !matches!(self.toks.get(idx).map(|t| &t.tok), Some(Tok::RParen)) {
+                return false;
+            }
+            idx += 1;
+        }
+        matches!(
+            self.toks.get(idx).map(|t| &t.tok),
+            Some(Tok::Colon | Tok::If | Tok::Comma)
+        )
+    }
+
     // match SUBJ: / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
@@ -1721,36 +1787,72 @@ impl Parser {
                 return Err("a case after `_`/binding is unreachable".into());
             }
 
-            // Check whether this case starts with an enum variant pattern (`Enum.Variant...`).
-            let is_enum_pat = matches!(
-                (
-                    self.peek(),
-                    self.toks.get(self.pos + 1).map(|t| &t.tok),
-                    self.toks.get(self.pos + 2).map(|t| &t.tok),
-                ),
-                (Tok::Ident(en), Some(Tok::Dot), Some(Tok::Ident(_)))
-                    if self.enums.contains_key(en)
-            );
+            // Check whether this case starts with an enum variant pattern (`Enum.Variant...`
+            // or `[mod.]Enum[T...].Variant[(...)]`).
+            let is_enum_pat = self.peek_is_enum_pat();
             if is_enum_pat {
                 let mut conds: Vec<Expr> = Vec::new();
                 let mut destructure: Vec<(String, Expr)> = Vec::new();
                 let mut arm_variants: Vec<(String, String)> = Vec::new();
                 let mut multi = false;
                 loop {
-                    let en = self.ident()?;
+                    let first = self.ident()?;
+                    let is_mod_qual = !self.enums.contains_key(&first)
+                        && matches!(
+                            (
+                                self.toks.get(self.pos).map(|t| &t.tok),
+                                self.toks.get(self.pos + 2).map(|t| &t.tok),
+                            ),
+                            (Some(Tok::Dot), Some(Tok::Dot | Tok::LBracket))
+                        );
+                    let (mut target, local_en) = if is_mod_qual {
+                        self.expect(&Tok::Dot)?;
+                        let en2 = self.ident()?;
+                        (
+                            Expr::Field {
+                                obj: Box::new(Expr::Ident(first)),
+                                name: en2,
+                            },
+                            None,
+                        )
+                    } else {
+                        let le = if self.enums.contains_key(&first) {
+                            Some(first.clone())
+                        } else {
+                            None
+                        };
+                        (Expr::Ident(first), le)
+                    };
+                    if self.eat(&Tok::LBracket) {
+                        let mut type_args = Vec::new();
+                        if !self.check(&Tok::RBracket) {
+                            loop {
+                                type_args.push(self.parse_type()?);
+                                if !self.comma_continues(&Tok::RBracket) {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&Tok::RBracket)?;
+                        target = Expr::TypeApp {
+                            callee: Box::new(target),
+                            type_args,
+                        };
+                    }
                     self.expect(&Tok::Dot)?;
                     let vn = self.ident()?;
-                    let einfo = self
-                        .enums
-                        .get(&en)
-                        .ok_or_else(|| format!("unknown enum '{en}'"))?
-                        .clone();
-                    let vinfo = einfo
-                        .variants
-                        .iter()
-                        .find(|v| v.name == vn)
-                        .ok_or_else(|| format!("{en} has no variant {vn}"))?
-                        .clone();
+                    let local_vinfo = if let Some(ref en) = local_en {
+                        let einfo = self.enums.get(en).unwrap();
+                        let vinfo = einfo
+                            .variants
+                            .iter()
+                            .find(|v| v.name == vn)
+                            .ok_or_else(|| format!("{en} has no variant {vn}"))?
+                            .clone();
+                        Some((en.clone(), vinfo))
+                    } else {
+                        None
+                    };
                     if self.eat(&Tok::LParen) {
                         if multi {
                             return Err(
@@ -1768,12 +1870,14 @@ impl Parser {
                             }
                         }
                         self.expect(&Tok::RParen)?;
-                        if bnames.len() != vinfo.arity {
-                            return Err(format!(
-                                "{en}.{vn} expects {} payload field(s), got {}",
-                                vinfo.arity,
-                                bnames.len()
-                            ));
+                        if let Some((ref en, ref vinfo)) = local_vinfo {
+                            if bnames.len() != vinfo.arity {
+                                return Err(format!(
+                                    "{en}.{vn} expects {} payload field(s), got {}",
+                                    vinfo.arity,
+                                    bnames.len()
+                                ));
+                            }
                         }
                         for (idx, bn) in bnames.into_iter().enumerate() {
                             if bn != "_" {
@@ -1786,31 +1890,27 @@ impl Parser {
                                 ));
                             }
                         }
-                    } else if vinfo.arity > 0 {
-                        return Err(format!(
-                            "{en}.{vn} requires {} payload binding(s)",
-                            vinfo.arity
-                        ));
+                    } else if let Some((ref en, ref vinfo)) = local_vinfo {
+                        if vinfo.arity > 0 {
+                            return Err(format!(
+                                "{en}.{vn} requires {} payload binding(s)",
+                                vinfo.arity
+                            ));
+                        }
                     }
-                    let tag_str = Expr::Str(std::rc::Rc::new(format!("{en}.{vn}")));
-                    let c = if einfo.has_payload {
-                        Expr::Binary {
-                            op: BinOp::Eq,
-                            lhs: Box::new(Expr::Field {
-                                obj: Box::new(subref.clone()),
-                                name: "_tag".into(),
-                            }),
-                            rhs: Box::new(tag_str),
-                        }
+                    conds.push(Expr::Call {
+                        callee: Box::new(Expr::Ident("#enum_is".into())),
+                        args: vec![
+                            subref.clone(),
+                            target,
+                            Expr::Str(std::rc::Rc::new(vn.clone())),
+                        ],
+                    });
+                    if let Some(en) = local_en {
+                        arm_variants.push((en, vn));
                     } else {
-                        Expr::Binary {
-                            op: BinOp::Eq,
-                            lhs: Box::new(subref.clone()),
-                            rhs: Box::new(tag_str),
-                        }
-                    };
-                    conds.push(c);
-                    arm_variants.push((en, vn));
+                        mixed_match = true;
+                    }
                     if self.eat(&Tok::Comma) {
                         if !destructure.is_empty() {
                             return Err(
@@ -2532,9 +2632,26 @@ impl Parser {
                 Ok(Expr::Lambda { params, body })
             }
             Tok::LParen => {
+                if self.eat(&Tok::RParen) {
+                    return Ok(Expr::Nil);
+                }
                 let e = self.parse_expr()?;
-                self.expect(&Tok::RParen)?;
-                Ok(e)
+                if self.eat(&Tok::Comma) {
+                    let mut elems = vec![e];
+                    if !self.check(&Tok::RParen) {
+                        loop {
+                            elems.push(self.parse_expr()?);
+                            if !self.comma_continues(&Tok::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Tok::RParen)?;
+                    Ok(Expr::List(elems))
+                } else {
+                    self.expect(&Tok::RParen)?;
+                    Ok(e)
+                }
             }
             Tok::LBracket => {
                 if self.check(&Tok::RBracket) {
@@ -2744,7 +2861,6 @@ struct EnumVariantInfo {
 struct EnumInfo {
     variants: Vec<EnumVariantInfo>,
     has_payload: bool,
-    max_arity: usize,
 }
 
 type EnumMap = std::collections::HashMap<String, EnumInfo>;
@@ -2771,7 +2887,7 @@ fn rewrite_enum_item(item: &mut Item, enums: &EnumMap, err: &mut Option<String>)
             rewrite_enum_expr(value, enums, err)
         }
         Item::Stmt(s) => rewrite_enum_stmt(s, enums, err),
-        Item::ExternBlock(_) | Item::Import(_) => {}
+        Item::Enum(_) | Item::TypeAlias { .. } | Item::ExternBlock(_) | Item::Import(_) => {}
     }
 }
 
@@ -2834,9 +2950,30 @@ fn rewrite_enum_stmt(s: &mut Stmt, enums: &EnumMap, err: &mut Option<String>) {
 }
 
 fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
-    // Rewrite NAME.Variant[(args...)] in place when NAME is a known enum.
+    // Validate local `NAME.Variant[(args...)]` uses without lowering yet
+    // (`typecheck::lower_enums` lowers all enums after `imports` and `mono`).
+    if let Expr::Call { callee, args } = e {
+        if matches!(callee.as_ref(), Expr::Ident(s) if s == "#enum_is") {
+            if let Some(subj) = args.first_mut() {
+                rewrite_enum_expr(subj, enums, err);
+            }
+            return;
+        }
+    }
     if let Expr::Method { obj, name, args } = e {
-        if let Expr::Ident(en) = obj.as_ref() {
+        let base_en = match obj.as_ref() {
+            Expr::Ident(en) => Some(en.as_str()),
+            Expr::Index { obj: inner, .. } => match inner.as_ref() {
+                Expr::Ident(en) => Some(en.as_str()),
+                _ => None,
+            },
+            Expr::TypeApp { callee, .. } => match callee.as_ref() {
+                Expr::Ident(en) => Some(en.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(en) = base_en {
             if let Some(info) = enums.get(en).cloned() {
                 for a in args.iter_mut() {
                     rewrite_enum_expr(a, enums, err);
@@ -2848,26 +2985,13 @@ fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
                         }
                         return;
                     }
-                    if args.len() != vinfo.arity {
-                        if err.is_none() {
-                            *err = Some(format!(
-                                "{en}.{name} expects {} payload argument(s), got {}",
-                                vinfo.arity,
-                                args.len()
-                            ));
-                        }
-                        return;
+                    if args.len() != vinfo.arity && err.is_none() {
+                        *err = Some(format!(
+                            "{en}.{name} expects {} payload argument(s), got {}",
+                            vinfo.arity,
+                            args.len()
+                        ));
                     }
-                    let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                    full_args.push(Expr::Str(std::rc::Rc::new(format!("{en}.{name}"))));
-                    full_args.append(args);
-                    while full_args.len() < 1 + info.max_arity {
-                        full_args.push(Expr::Nil);
-                    }
-                    *e = Expr::Call {
-                        callee: Box::new(Expr::Ident(en.clone())),
-                        args: full_args,
-                    };
                     return;
                 }
                 if err.is_none() {
@@ -2878,31 +3002,27 @@ fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<String>) {
         }
     }
     if let Expr::Field { obj, name } = e {
-        if let Expr::Ident(en) = obj.as_ref() {
+        let base_en = match obj.as_ref() {
+            Expr::Ident(en) => Some(en.as_str()),
+            Expr::Index { obj: inner, .. } => match inner.as_ref() {
+                Expr::Ident(en) => Some(en.as_str()),
+                _ => None,
+            },
+            Expr::TypeApp { callee, .. } => match callee.as_ref() {
+                Expr::Ident(en) => Some(en.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(en) = base_en {
             if let Some(info) = enums.get(en) {
                 if let Some(vinfo) = info.variants.iter().find(|v| v.name == *name) {
-                    if !info.has_payload {
-                        *e = Expr::Str(std::rc::Rc::new(format!("{en}.{name}")));
-                        return;
+                    if info.has_payload && vinfo.arity > 0 && err.is_none() {
+                        *err = Some(format!(
+                            "{en}.{name} requires {} payload argument(s)",
+                            vinfo.arity
+                        ));
                     }
-                    if vinfo.arity > 0 {
-                        if err.is_none() {
-                            *err = Some(format!(
-                                "{en}.{name} requires {} payload argument(s)",
-                                vinfo.arity
-                            ));
-                        }
-                        return;
-                    }
-                    let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                    full_args.push(Expr::Str(std::rc::Rc::new(format!("{en}.{name}"))));
-                    while full_args.len() < 1 + info.max_arity {
-                        full_args.push(Expr::Nil);
-                    }
-                    *e = Expr::Call {
-                        callee: Box::new(Expr::Ident(en.clone())),
-                        args: full_args,
-                    };
                     return;
                 }
                 if err.is_none() {
@@ -3459,20 +3579,24 @@ mod tests {
         assert!(ok, "for should destructure via #d temp: {:?}", f.body);
     }
 
-    // enum NAME.Variant rewrites to the string "NAME.Variant"; the enum decl
-    // itself produces no AST item.
+    // enum emits Item::Enum; typecheck::lower_enums rewrites NAME.Variant to "NAME.Variant".
     #[test]
     fn enum_variant_to_string() {
-        let prog = crate::parse_program(
+        let mut prog = crate::parse_program(
             "enum Color:\n    Red\n    Green\nfn f():\n    return Color.Green\n",
         )
         .unwrap();
-        // no Item for the enum: only the fn (plus SrcLine items)
+        let enums = prog
+            .iter()
+            .filter(|it| matches!(it, crate::ast::Item::Enum(_)))
+            .count();
+        assert_eq!(enums, 1, "one enum AST item: {prog:?}");
+        crate::typecheck::lower_enums(&mut prog).unwrap();
         let fns = prog
             .iter()
             .filter(|it| matches!(it, crate::ast::Item::Fn(_)))
             .count();
-        assert_eq!(fns, 1, "one fn, enum emits nothing: {prog:?}");
+        assert_eq!(fns, 1, "one fn after lowering: {prog:?}");
         let f = prog
             .iter()
             .find_map(|it| match it {

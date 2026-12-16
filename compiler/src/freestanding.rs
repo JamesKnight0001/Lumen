@@ -278,6 +278,8 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
             }
             Item::Const { .. }
             | Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. }
             | Item::Stmt(Stmt::SrcLine(_))
             | Item::Import(_) => {}
             Item::Stmt(_) => {
@@ -375,7 +377,12 @@ fn is_allowed_fs_type(ty: &Type, cabi: &CLayout) -> bool {
         Type::Ptr(inner) => cabi.resolve_type(inner).is_ok() || is_allowed_ptr_target(inner),
         Type::Array(elem, ArrayLen::Lit(_)) => cabi.resolve_type(elem).is_ok(),
         Type::FnPtr { .. } => true,
-        Type::Array(_, _) | Type::Slice(_) | Type::Dynamic | Type::Generic(_, _) => false,
+        Type::Array(_, _)
+        | Type::Slice(_)
+        | Type::Dynamic
+        | Type::Generic(_, _)
+        | Type::Optional(_)
+        | Type::Tuple(_) => false,
     }
 }
 

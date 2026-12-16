@@ -313,6 +313,20 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
                     has_explicit_pub = true;
                 }
             }
+            Item::Enum(e) => {
+                defined.insert(e.name.clone());
+                if e.is_pub {
+                    explicitly_pub.insert(e.name.clone());
+                    has_explicit_pub = true;
+                }
+            }
+            Item::TypeAlias { name, is_pub, .. } => {
+                defined.insert(name.clone());
+                if *is_pub {
+                    explicitly_pub.insert(name.clone());
+                    has_explicit_pub = true;
+                }
+            }
             Item::Const { name, is_pub, .. } | Item::Static { name, is_pub, .. } => {
                 defined.insert(name.clone());
                 if *is_pub {
@@ -398,6 +412,12 @@ impl<'a> Resolver<'a> {
                 }
                 Item::Struct(s) => {
                     own_defs.insert(s.name.clone());
+                }
+                Item::Enum(e) => {
+                    own_defs.insert(e.name.clone());
+                }
+                Item::TypeAlias { name, .. } => {
+                    own_defs.insert(name.clone());
                 }
                 Item::Const { name, .. } | Item::Static { name, .. } => {
                     own_defs.insert(name.clone());
@@ -502,6 +522,8 @@ impl<'a> Resolver<'a> {
                     match it {
                         Item::Fn(_)
                         | Item::Struct(_)
+                        | Item::Enum(_)
+                        | Item::TypeAlias { .. }
                         | Item::Trait(_)
                         | Item::Const { .. }
                         | Item::Static { .. }
@@ -573,6 +595,11 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve_bare(&self, bindings: &FileBindings, name: &str) -> Option<String> {
+        if let Some((alias, sym)) = name.split_once('.') {
+            if let Ok(Some(m)) = self.resolve_qualified(bindings, alias, sym) {
+                return Some(m);
+            }
+        }
         if let Some(m) = bindings.self_map.get(name) {
             return Some(m.clone());
         }
@@ -626,8 +653,16 @@ impl<'a> Resolver<'a> {
                     self.rewrite_type(bindings, a);
                 }
             }
-            Type::Ptr(inner) | Type::Array(inner, _) | Type::Slice(inner) => {
+            Type::Ptr(inner)
+            | Type::Array(inner, _)
+            | Type::Slice(inner)
+            | Type::Optional(inner) => {
                 self.rewrite_type(bindings, inner);
+            }
+            Type::Tuple(elems) => {
+                for el in elems {
+                    self.rewrite_type(bindings, el);
+                }
             }
             Type::FnPtr { params, ret, .. } => {
                 for p in params {
@@ -719,6 +754,36 @@ impl<'a> Resolver<'a> {
                 Item::Stmt(s) => {
                     let mut scopes = Vec::new();
                     self.rewrite_stmt(bindings, &mut scopes, s)?;
+                }
+                Item::Enum(e) => {
+                    if let Some(m) = bindings.self_map.get(&e.name) {
+                        e.name = m.clone();
+                    }
+                    for tp in e.type_params.iter_mut() {
+                        for b in tp.bounds.iter_mut() {
+                            if let Some(m) = self.resolve_bare(bindings, b) {
+                                *b = m;
+                            }
+                        }
+                    }
+                    for v in e.variants.iter_mut() {
+                        for field in v.fields.iter_mut() {
+                            self.rewrite_type(bindings, &mut field.ty);
+                        }
+                    }
+                }
+                Item::TypeAlias { name, type_params, ty, .. } => {
+                    if let Some(m) = bindings.self_map.get(name) {
+                        *name = m.clone();
+                    }
+                    for tp in type_params.iter_mut() {
+                        for b in tp.bounds.iter_mut() {
+                            if let Some(m) = self.resolve_bare(bindings, b) {
+                                *b = m;
+                            }
+                        }
+                    }
+                    self.rewrite_type(bindings, ty);
                 }
                 Item::Trait(t) => {
                     if let Some(m) = bindings.self_map.get(&t.name) {
