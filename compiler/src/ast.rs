@@ -192,6 +192,8 @@ pub struct ImportDef {
     pub module: String,
     pub alias: Option<String>,
     pub names: Vec<String>,
+    pub name_aliases: Vec<(String, String)>,
+    pub wildcard: bool,
     // Leading-dot count for relative imports: 0 = absolute (sibling/package),
     // 1 = `.mod` (same dir), 2 = `..mod` (parent), n = (n-1) dirs up.
     pub level: u8,
@@ -371,6 +373,7 @@ pub enum BinOp {
     MatMul,
     Pow,
     Div,
+    FloorDiv,
     Mod,
     BitAnd,
     BitOr,

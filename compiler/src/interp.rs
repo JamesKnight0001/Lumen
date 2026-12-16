@@ -2439,6 +2439,18 @@ impl Interp {
                 }
                 Int(a.wrapping_div(b))
             }
+            (BinOp::FloorDiv, Int(a), Int(b)) => {
+                if b == 0 {
+                    return Err("division by zero".into());
+                }
+                if a == i64::MIN && b == -1 {
+                    Int(i64::MIN)
+                } else {
+                    let q = a / b;
+                    let r = a % b;
+                    Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q })
+                }
+            }
             (BinOp::Mod, Int(a), Int(b)) => {
                 if b == 0 {
                     return Err("modulo by zero".into());
@@ -2450,6 +2462,7 @@ impl Interp {
             (BinOp::Mul, Float(a), Float(b)) => Float(a * b),
             (BinOp::Pow, Float(a), Float(b)) => Float(a.powf(b)),
             (BinOp::Div, Float(a), Float(b)) => Float(a / b),
+            (BinOp::FloorDiv, Float(a), Float(b)) => Float((a / b).floor()),
             (BinOp::Mod, Float(a), Float(b)) => Float(a % b),
 
             (op, Int(a), Float(b)) => return self.binop(op, Float(a as f64), Float(b)),

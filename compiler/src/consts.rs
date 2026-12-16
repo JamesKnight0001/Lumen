@@ -464,6 +464,20 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
                 Ok(Int(wrap(a.wrapping_div(b))))
             }
         }
+        (BinOp::FloorDiv, Int(a), Int(b)) => {
+            if b == 0 {
+                return Err("division by zero in const".into());
+            }
+            if full64 {
+                Ok(Int(((a as u64) / (b as u64)) as i64))
+            } else if a == i64::MIN && b == -1 {
+                Ok(Int(i64::MIN))
+            } else {
+                let q = a / b;
+                let r = a % b;
+                Ok(Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q }))
+            }
+        }
         (BinOp::Mod, Int(a), Int(b)) => {
             if b == 0 {
                 return Err("modulo by zero in const".into());
@@ -504,6 +518,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
         (BinOp::Mul, Float(a), Float(b)) => Ok(Float(a * b)),
         (BinOp::Pow, Float(a), Float(b)) => Ok(Float(a.powf(b))),
         (BinOp::Div, Float(a), Float(b)) => Ok(Float(a / b)),
+        (BinOp::FloorDiv, Float(a), Float(b)) => Ok(Float((a / b).floor())),
         (BinOp::Mod, Float(a), Float(b)) => Ok(Float(a % b)),
         (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b), full64),
         (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64), full64),

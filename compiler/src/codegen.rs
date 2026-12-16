@@ -3581,6 +3581,7 @@ impl Codegen {
             BinOp::MatMul => "lumen_matmul",
             BinOp::Pow => "lumen_pow",
             BinOp::Div => "lumen_div",
+            BinOp::FloorDiv => "lumen_floordiv",
             BinOp::Mod => "lumen_mod",
             BinOp::BitAnd => "lumen_bitand",
             BinOp::BitOr => "lumen_bitor",

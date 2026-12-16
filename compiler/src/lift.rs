@@ -77,13 +77,34 @@ impl Lifter {
             }
         }
         self.visible = previous;
-        for item in prog.iter_mut() {
-            if let Item::Stmt(s) = item {
+        let mut i = 0usize;
+        while i < prog.len() {
+            if let Item::Stmt(s) = &mut prog[i] {
                 if !cells.is_empty() {
+                    if let Stmt::Let { name, value, .. } = s {
+                        if cells.contains(name) && is_self_rec_lambda(name, value) {
+                            cell_expr(value, cells);
+                            let rhs = std::mem::replace(value, Expr::List(vec![Expr::Nil]));
+                            let assign = Item::Stmt(Stmt::Assign {
+                                target: cell_index(name),
+                                value: rhs,
+                            });
+                            prog.insert(i + 1, assign);
+                            if let Item::Stmt(st) = &mut prog[i] {
+                                self.lift_stmt(st, cells);
+                            }
+                            if let Item::Stmt(st2) = &mut prog[i + 1] {
+                                self.lift_stmt(st2, cells);
+                            }
+                            i += 2;
+                            continue;
+                        }
+                    }
                     cell_stmt(s, cells);
                 }
                 self.lift_stmt(s, cells);
             }
+            i += 1;
         }
         self.visible.clear();
         prog.splice(0..0, prologue);
@@ -124,9 +145,7 @@ impl Lifter {
         );
 
         if !cells.is_empty() {
-            for s in body.iter_mut() {
-                cell_stmt(s, &cells);
-            }
+            cell_block(body, &cells);
             // Captured parameters arrive as scalars. Insert the prologue after
             // rewriting reads so its own input is never indexed.
             let prologue = params
@@ -405,6 +424,31 @@ fn cell_index(name: &str) -> Expr {
     }
 }
 
+fn is_self_rec_lambda(name: &str, value: &Expr) -> bool {
+    matches!(value, Expr::Lambda { params, body } if lambda_free_vars(params, body).iter().any(|s| s == name))
+}
+
+fn cell_block(body: &mut Vec<Stmt>, celled: &HashSet<String>) {
+    let mut i = 0usize;
+    while i < body.len() {
+        if let Stmt::Let { name, value, .. } = &mut body[i] {
+            if celled.contains(name) && is_self_rec_lambda(name, value) {
+                cell_expr(value, celled);
+                let rhs = std::mem::replace(value, Expr::List(vec![Expr::Nil]));
+                let assign = Stmt::Assign {
+                    target: cell_index(name),
+                    value: rhs,
+                };
+                body.insert(i + 1, assign);
+                i += 2;
+                continue;
+            }
+        }
+        cell_stmt(&mut body[i], celled);
+        i += 1;
+    }
+}
+
 fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
     match s {
         Stmt::Let { name, value, .. } => {
@@ -433,32 +477,22 @@ fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
             els,
         } => {
             cell_expr(cond, celled);
-            for s in then.iter_mut() {
-                cell_stmt(s, celled);
-            }
+            cell_block(then, celled);
             for (c, b) in elifs.iter_mut() {
                 cell_expr(c, celled);
-                for s in b.iter_mut() {
-                    cell_stmt(s, celled);
-                }
+                cell_block(b, celled);
             }
             if let Some(b) = els {
-                for s in b.iter_mut() {
-                    cell_stmt(s, celled);
-                }
+                cell_block(b, celled);
             }
         }
         Stmt::While { cond, body } => {
             cell_expr(cond, celled);
-            for s in body.iter_mut() {
-                cell_stmt(s, celled);
-            }
+            cell_block(body, celled);
         }
         Stmt::For { var, iter, body } => {
             cell_expr(iter, celled);
-            for s in body.iter_mut() {
-                cell_stmt(s, celled);
-            }
+            cell_block(body, celled);
             if celled.contains(var) {
                 body.insert(0, box_binding(var));
             }
@@ -468,20 +502,14 @@ fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
             catch_var,
             catch_body,
         } => {
-            for s in body.iter_mut() {
-                cell_stmt(s, celled);
-            }
-            for s in catch_body.iter_mut() {
-                cell_stmt(s, celled);
-            }
+            cell_block(body, celled);
+            cell_block(catch_body, celled);
             if celled.contains(catch_var) {
                 catch_body.insert(0, box_binding(catch_var));
             }
         }
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
-            for s in body {
-                cell_stmt(s, celled);
-            }
+            cell_block(body, celled);
         }
         Stmt::Raise(e) => cell_expr(e, celled),
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
@@ -629,6 +657,10 @@ impl Scope {
     fn stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::Let { name, value, .. } => {
+                if is_self_rec_lambda(name, value) {
+                    self.captured.insert(name.clone());
+                    self.assigned.insert(name.clone());
+                }
                 self.bindings.insert(name.clone());
                 self.expr(value);
             }

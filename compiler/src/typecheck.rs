@@ -998,7 +998,7 @@ fn infer_tc_expr(ctx: &TcCtx<'_>, e: &Expr, env: &HashMap<String, Type>) -> Resu
                     }
                     _ => Ok(Type::Unknown),
                 },
-                BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => match (&lt, &rt) {
+                BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::FloorDiv | BinOp::Mod | BinOp::Pow => match (&lt, &rt) {
                     (Type::Named(a), Type::Named(b)) if is_int_name(a) && is_int_name(b) => {
                         Ok(Type::Named("i64".into()))
                     }

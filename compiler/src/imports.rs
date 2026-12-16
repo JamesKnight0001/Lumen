@@ -443,6 +443,8 @@ impl<'a> Resolver<'a> {
                         module: name.clone(),
                         alias: Some(name.clone()),
                         names: Vec::new(),
+                        name_aliases: Vec::new(),
+                        wildcard: false,
                         level: imp.level,
                         is_pub: imp.is_pub,
                     })];
@@ -464,6 +466,8 @@ impl<'a> Resolver<'a> {
                             module: submodule,
                             alias: Some(name.clone()),
                             names: Vec::new(),
+                            name_aliases: Vec::new(),
+                            wildcard: false,
                             level: imp.level,
                             is_pub: imp.is_pub,
                         })];
@@ -538,7 +542,24 @@ impl<'a> Resolver<'a> {
             // Record alias & selective / legacy bindings for THIS importing file
             if let Some(target) = self.modules.get(&key).cloned() {
                 bindings.aliases.insert(access_name.clone(), key.clone());
-                if !imp.names.is_empty() {
+                if imp.wildcard {
+                    for sym in &target.public_names {
+                        if !own_defs.contains(sym) {
+                            if let Some(mangled) = target.resolve_symbol(sym) {
+                                bindings.explicit_bare.insert(sym.clone(), mangled.clone());
+                                if imp.is_pub {
+                                    if let Some(k) = own_key {
+                                        if let Some(own) = self.modules.get_mut(k) {
+                                            own.reexports.insert(sym.clone(), mangled);
+                                            own.public_names.insert(sym.clone());
+                                            own.has_explicit_pub = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if !imp.names.is_empty() {
                     for sym in &imp.names {
                         if let Some(mangled) = target.resolve_symbol(sym) {
                             if !target.public_names.contains(sym) {
@@ -547,14 +568,20 @@ impl<'a> Resolver<'a> {
                                     sym, module
                                 )));
                             }
+                            let bind_name = imp
+                                .name_aliases
+                                .iter()
+                                .find(|(orig, _)| orig == sym)
+                                .map(|(_, alias)| alias.clone())
+                                .unwrap_or_else(|| sym.clone());
                             bindings
                                 .explicit_bare
-                                .insert(sym.clone(), mangled.clone());
+                                .insert(bind_name.clone(), mangled.clone());
                             if imp.is_pub {
                                 if let Some(k) = own_key {
                                     if let Some(own) = self.modules.get_mut(k) {
-                                        own.reexports.insert(sym.clone(), mangled);
-                                        own.public_names.insert(sym.clone());
+                                        own.reexports.insert(bind_name.clone(), mangled);
+                                        own.public_names.insert(bind_name);
                                         own.has_explicit_pub = true;
                                     }
                                 }

@@ -2462,5 +2462,199 @@ fn f(h: mod_enum.Hue) -> i64:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_i_generics_syntax_and_closures() {
+    let dir = std::env::temp_dir().join("lumen_wave_i_syntax_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("helpers.lm"),
+        r#"
+pub fn triple(n: i64) -> i64:
+    return n * 3
+
+pub fn shout(s: str) -> str:
+    return s + "!"
+"#,
+    )
+    .unwrap();
+
+    let src = r#"
+from helpers import triple as t3
+from helpers import *
+
+struct Holder[T]:
+    v: T
+
+impl[T] Holder[T]:
+    fn get(self) -> T:
+        return self.v
+
+struct GenObj:
+    tag: str
+
+impl GenObj:
+    fn pair_with[U](self, x: U) -> (str, U):
+        return (self.tag, x)
+
+enum ItemOpt:
+    Empty
+    Full(n: i64)
+
+fn next_opt(state: list) -> ItemOpt:
+    let k = state[0]
+    state[0] = k + 1
+    if k < 3:
+        return ItemOpt.Full(k + 1)
+    return ItemOpt.Empty
+
+fn test_finally_return(log: list) -> i64:
+    try:
+        log.push("try")
+        return 77
+    catch e:
+        log.push("catch")
+    finally:
+        log.push("fin")
+    return 0
+
+fn add1(x: i64) -> i64:
+    return x + 1
+
+fn to_s(x: i64) -> str:
+    return str(x)
+
+type FnI64 = fn(i64) -> i64
+type FnStr = fn(i64) -> str
+
+fn main():
+    let h = Holder(42)
+    let f1 = Holder[FnI64](add1)
+    let f2 = Holder[FnStr](to_s)
+    let gobj = GenObj(tag: "ok")
+    let gp = gobj.pair_with(9)
+
+    let nc = nil
+    nc ??= 10
+    nc ??= 99
+    let rsum = 0
+    for i in 1..=4:
+        rsum += i
+    let fd1 = -7 // 2
+    let fd2 = 7.0 // 2.0
+    let pval = 2
+    pval **= 5
+    let dv = 19
+    dv //= 4
+
+    let maybe_none = nil
+    let c1 = maybe_none?.tag
+    let c2 = gobj?.pair_with(5)
+
+    let ml = """line1
+line2"""
+    let uchr = "\u{0041}"
+    let rf = rf"\n{pval}"
+    let ffmt = f"{3.14159:.2f}|{255:X}|{42:04d}"
+
+    let opt1 = ItemOpt.Full(88)
+    let ilv = 0
+    if let ItemOpt.Full(v) = opt1:
+        ilv = v
+    else:
+        ilv = -1
+
+    let st = [0]
+    let wsum = 0
+    while let ItemOpt.Full(v) = next_opt(st):
+        wsum += v
+
+    let flog = []
+    let fret = test_finally_return(flog)
+
+    let fact = fn(n):
+        if n <= 1:
+            return 1
+        return n * fact(n - 1)
+
+    let fh = f1.get()
+    let sh = f2.get()
+    print(f"{h.get()}|{fh(4)}|{sh(9)}|{gp[0]}:{gp[1]}|{t3(5)}|{shout(\"hi\")}|{nc}|{rsum}|{fd1}|{fd2}|{pval}|{dv}|{c1}|{c2[0]}:{c2[1]}|{len(ml)}|{uchr}|{rf}|{ffmt}|{ilv}|{wsum}|{fret}:{flog.join(\",\")}|{fact(5)}")
+"#;
+
+    let main_path = dir.join("main.lm");
+    std::fs::write(&main_path, src).unwrap();
+    let exe_dir = dir.join("out");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let expected = "42|5|9|ok:9|15|hi!|10|10|-4|3.0|32|4|nil|ok:5|11|A|\\n32|3.14|FF|0042|88|6|77:try,fin|120";
+
+    let run_interp = std::process::Command::new(lumen)
+        .args(["run", &main_path.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        run_interp.status.success(),
+        "interp failed: {}",
+        String::from_utf8_lossy(&run_interp.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_interp.stdout).trim(), expected);
+
+    let run_vm = std::process::Command::new(lumen)
+        .args(["run", "--vm", &main_path.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        run_vm.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_vm.stdout).trim(), expected);
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = exe_dir.join(format!("wave_i3_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &main_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed: {}",
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+
+    // Trait signature return type mismatch must error
+    let bad_trait = r#"
+trait Scorer:
+    fn score(self) -> i64
+struct Bad:
+    x: i64
+impl Scorer for Bad:
+    fn score(self) -> str:
+        return "oops"
+fn main():
+    return
+"#;
+    assert!(lumenc::compile(bad_trait, &dir, false).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

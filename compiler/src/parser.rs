@@ -1118,18 +1118,30 @@ impl Parser {
             };
             self.expect(&Tok::Import)?;
             let mut names = Vec::new();
-            loop {
-                let (nm, idx) = self.ident_idx()?;
-                self.rec(&nm, DeclKind::Import, idx, Some(module.clone()));
-                names.push(nm);
-                if !self.eat(&Tok::Comma) {
-                    break;
+            let mut name_aliases = Vec::new();
+            let mut wildcard = false;
+            if self.eat(&Tok::Star) {
+                wildcard = true;
+            } else {
+                loop {
+                    let (nm, idx) = self.ident_idx()?;
+                    self.rec(&nm, DeclKind::Import, idx, Some(module.clone()));
+                    if self.eat(&Tok::As) {
+                        let alias = self.ident()?;
+                        name_aliases.push((nm.clone(), alias));
+                    }
+                    names.push(nm);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
                 }
             }
             Ok(ImportDef {
                 module,
                 alias: None,
                 names,
+                name_aliases,
+                wildcard,
                 level,
                 is_pub,
             })
@@ -1151,6 +1163,8 @@ impl Parser {
                 module,
                 alias,
                 names: Vec::new(),
+                name_aliases: Vec::new(),
+                wildcard: false,
                 level,
                 is_pub,
             })
@@ -1236,6 +1250,54 @@ impl Parser {
             Tok::Match => return self.parse_match(),
             Tok::While => {
                 self.advance();
+                if self.eat(&Tok::Let) {
+                    let (target, _, vn, bnames) = self.parse_enum_pat_head()?;
+                    self.expect(&Tok::Assign)?;
+                    let rhs = self.parse_expr()?;
+                    self.expect(&Tok::Colon)?;
+                    let mut then = self.parse_block()?;
+                    let tname = format!("#wl{}", self.mtemp);
+                    self.mtemp += 1;
+                    let subref = Expr::Ident(tname.clone());
+                    for (idx, bn) in bnames.into_iter().enumerate().rev() {
+                        if bn != "_" {
+                            then.insert(
+                                0,
+                                Stmt::Let {
+                                    name: bn,
+                                    mutable: false,
+                                    ty: Type::Unknown,
+                                    value: Expr::Field {
+                                        obj: Box::new(subref.clone()),
+                                        name: format!("_{idx}"),
+                                    },
+                                },
+                            );
+                        }
+                    }
+                    let cond = Expr::Call {
+                        callee: Box::new(Expr::Ident("#enum_is".into())),
+                        args: vec![subref, target, Expr::Str(std::rc::Rc::new(vn))],
+                    };
+                    let loop_body = vec![
+                        Stmt::Let {
+                            name: tname,
+                            mutable: false,
+                            ty: Type::Unknown,
+                            value: rhs,
+                        },
+                        Stmt::If {
+                            cond,
+                            then,
+                            elifs: Vec::new(),
+                            els: Some(vec![Stmt::Break]),
+                        },
+                    ];
+                    return Ok(Stmt::While {
+                        cond: Expr::Bool(true),
+                        body: loop_body,
+                    });
+                }
                 let cond = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
                 let body = self.parse_block()?;
@@ -1355,11 +1417,51 @@ impl Parser {
                 self.expect(&Tok::Colon)?;
                 let body = self.parse_block()?;
                 self.skip_newlines();
-                self.expect(&Tok::Catch)?;
-
-                let catch_var = self.ident()?;
-                self.expect(&Tok::Colon)?;
-                let catch_body = self.parse_block()?;
+                let has_catch = self.check(&Tok::Catch);
+                let (catch_var, catch_body) = if has_catch {
+                    self.advance();
+                    let cv = self.ident()?;
+                    self.expect(&Tok::Colon)?;
+                    let cb = self.parse_block()?;
+                    self.skip_newlines();
+                    (cv, cb)
+                } else {
+                    let ev = format!("#fin_r_{}", self.mtemp);
+                    self.mtemp += 1;
+                    (ev.clone(), vec![Stmt::Raise(Expr::Ident(ev))])
+                };
+                if matches!(self.peek(), Tok::Ident(s) if s == "finally")
+                    && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Colon))
+                {
+                    self.advance();
+                    self.expect(&Tok::Colon)?;
+                    let fin_body = self.parse_block()?;
+                    let mut try_stmt = Stmt::Try {
+                        body,
+                        catch_var,
+                        catch_body,
+                    };
+                    inject_finally_stmt(&mut try_stmt, &fin_body, &mut self.mtemp);
+                    let err_var = format!("#fin_e_{}", self.mtemp);
+                    self.mtemp += 1;
+                    let mut fin_rethrow = fin_body.clone();
+                    fin_rethrow.push(Stmt::Raise(Expr::Ident(err_var.clone())));
+                    let mut wrapped = vec![Stmt::Try {
+                        body: vec![try_stmt],
+                        catch_var: err_var,
+                        catch_body: fin_rethrow,
+                    }];
+                    wrapped.extend(fin_body);
+                    return Ok(Stmt::If {
+                        cond: Expr::Bool(true),
+                        then: wrapped,
+                        elifs: Vec::new(),
+                        els: None,
+                    });
+                }
+                if !has_catch {
+                    return Err(format!("line {}: expected `catch` or `finally` after `try`", self.line()));
+                }
                 return Ok(Stmt::Try {
                     body,
                     catch_var,
@@ -1539,7 +1641,11 @@ impl Parser {
             Tok::MinusEq => BinOp::Sub,
             Tok::StarEq => BinOp::Mul,
             Tok::SlashEq => BinOp::Div,
+            Tok::SlashSlashEq => BinOp::FloorDiv,
             Tok::PercentEq => BinOp::Mod,
+            Tok::AtEq => BinOp::MatMul,
+            Tok::StarStarEq => BinOp::Pow,
+            Tok::QuestionQuestionEq => BinOp::Coalesce,
             Tok::AmpEq => BinOp::BitAnd,
             Tok::PipeEq => BinOp::BitOr,
             Tok::CaretEq => BinOp::BitXor,
@@ -1551,8 +1657,145 @@ impl Parser {
         Some(op)
     }
 
+    fn parse_enum_pat_head(&mut self) -> PResult<(Expr, Option<String>, String, Vec<String>)> {
+        let first = self.ident()?;
+        let is_mod_qual = !self.enums.contains_key(&first)
+            && matches!(
+                (
+                    self.toks.get(self.pos).map(|t| &t.tok),
+                    self.toks.get(self.pos + 2).map(|t| &t.tok),
+                ),
+                (Some(Tok::Dot), Some(Tok::Dot | Tok::LBracket))
+            );
+        let (mut target, local_en) = if is_mod_qual {
+            self.expect(&Tok::Dot)?;
+            let en2 = self.ident()?;
+            (
+                Expr::Field {
+                    obj: Box::new(Expr::Ident(first)),
+                    name: en2,
+                },
+                None,
+            )
+        } else {
+            let le = if self.enums.contains_key(&first) {
+                Some(first.clone())
+            } else {
+                None
+            };
+            (Expr::Ident(first), le)
+        };
+        if self.eat(&Tok::LBracket) {
+            let mut type_args = Vec::new();
+            if !self.check(&Tok::RBracket) {
+                loop {
+                    type_args.push(self.parse_type()?);
+                    if !self.comma_continues(&Tok::RBracket) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&Tok::RBracket)?;
+            target = Expr::TypeApp {
+                callee: Box::new(target),
+                type_args,
+            };
+        }
+        self.expect(&Tok::Dot)?;
+        let vn = self.ident()?;
+        let local_vinfo = if let Some(ref en) = local_en {
+            let einfo = self.enums.get(en).unwrap();
+            let vinfo = einfo
+                .variants
+                .iter()
+                .find(|v| v.name == vn)
+                .ok_or_else(|| format!("{en} has no variant {vn}"))?
+                .clone();
+            Some((en.clone(), vinfo))
+        } else {
+            None
+        };
+        let mut bnames = Vec::new();
+        if self.eat(&Tok::LParen) {
+            if !self.check(&Tok::RParen) {
+                loop {
+                    bnames.push(self.ident()?);
+                    if !self.comma_continues(&Tok::RParen) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&Tok::RParen)?;
+            if let Some((ref en, ref vinfo)) = local_vinfo {
+                if bnames.len() != vinfo.arity {
+                    return Err(format!(
+                        "{en}.{vn} expects {} payload field(s), got {}",
+                        vinfo.arity,
+                        bnames.len()
+                    ));
+                }
+            }
+        } else if let Some((ref en, ref vinfo)) = local_vinfo {
+            if vinfo.arity > 0 {
+                return Err(format!(
+                    "{en}.{vn} requires {} payload binding(s)",
+                    vinfo.arity
+                ));
+            }
+        }
+        Ok((target, local_en, vn, bnames))
+    }
+
     fn parse_if(&mut self) -> PResult<Stmt> {
         self.expect(&Tok::If)?;
+        if self.eat(&Tok::Let) {
+            let (target, _, vn, bnames) = self.parse_enum_pat_head()?;
+            self.expect(&Tok::Assign)?;
+            let rhs = self.parse_expr()?;
+            self.expect(&Tok::Colon)?;
+            let mut then = self.parse_block()?;
+            let tname = format!("#il{}", self.mtemp);
+            self.mtemp += 1;
+            let subref = Expr::Ident(tname.clone());
+            for (idx, bn) in bnames.into_iter().enumerate().rev() {
+                if bn != "_" {
+                    then.insert(
+                        0,
+                        Stmt::Let {
+                            name: bn,
+                            mutable: false,
+                            ty: Type::Unknown,
+                            value: Expr::Field {
+                                obj: Box::new(subref.clone()),
+                                name: format!("_{idx}"),
+                            },
+                        },
+                    );
+                }
+            }
+            let cond = Expr::Call {
+                callee: Box::new(Expr::Ident("#enum_is".into())),
+                args: vec![subref, target, Expr::Str(std::rc::Rc::new(vn))],
+            };
+            let mut els = None;
+            self.skip_newlines();
+            if self.eat(&Tok::Else) {
+                self.expect(&Tok::Colon)?;
+                els = Some(self.parse_block()?);
+            }
+            self.mprelude.push(Stmt::Let {
+                name: tname,
+                mutable: false,
+                ty: Type::Unknown,
+                value: rhs,
+            });
+            return Ok(Stmt::If {
+                cond,
+                then,
+                elifs: Vec::new(),
+                els,
+            });
+        }
         let cond = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
         let then = self.parse_block()?;
@@ -2168,7 +2411,7 @@ impl Parser {
     fn prefix_bp(op: &Tok) -> Option<u8> {
         match op {
             Tok::Not => Some(8),
-            Tok::Minus => Some(25),
+            Tok::Minus => Some(27),
             Tok::Tilde => Some(27),
             Tok::Star | Tok::StarStar | Tok::Amp => Some(29),
             _ => None,
@@ -2189,13 +2432,13 @@ impl Parser {
 
             Tok::In => (11, 12),
             Tok::Not => (11, 12),
-            Tok::DotDot => (13, 14),
+            Tok::DotDot | Tok::DotDotEq => (13, 14),
             Tok::Pipe => (15, 16),
             Tok::Caret => (17, 18),
             Tok::Amp => (19, 20),
             Tok::Shl | Tok::Shr => (21, 22),
             Tok::Plus | Tok::Minus => (23, 24),
-            Tok::Star | Tok::Slash | Tok::Percent | Tok::At => (25, 26),
+            Tok::Star | Tok::Slash | Tok::SlashSlash | Tok::Percent | Tok::At => (25, 26),
 
             Tok::StarStar => (28, 27),
             Tok::As => (28, 29),
@@ -2258,11 +2501,20 @@ impl Parser {
                 };
                 continue;
             }
-            if matches!(op, Tok::DotDot) {
+            if matches!(op, Tok::DotDot | Tok::DotDotEq) {
                 let rhs = self.parse_bp(rbp)?;
+                let hi = if matches!(op, Tok::DotDotEq) {
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(rhs),
+                        rhs: Box::new(Expr::Int(1)),
+                    }
+                } else {
+                    rhs
+                };
                 lhs = Expr::Range {
                     lo: Box::new(lhs),
-                    hi: Box::new(rhs),
+                    hi: Box::new(hi),
                 };
                 continue;
             }
@@ -2291,6 +2543,7 @@ impl Parser {
                 Tok::At => BinOp::MatMul,
                 Tok::StarStar => BinOp::Pow,
                 Tok::Slash => BinOp::Div,
+                Tok::SlashSlash => BinOp::FloorDiv,
                 Tok::Percent => BinOp::Mod,
                 Tok::Pipe => BinOp::BitOr,
                 Tok::Caret => BinOp::BitXor,
@@ -2410,6 +2663,32 @@ impl Parser {
                         e = Expr::Field {
                             obj: Box::new(e),
                             name,
+                        };
+                    }
+                }
+                Tok::QuestionDot => {
+                    self.advance();
+                    let name = self.ident()?;
+                    if self.check(&Tok::LParen) {
+                        self.advance();
+                        let mut margs = vec![e, Expr::Str(std::rc::Rc::new(name))];
+                        if !self.check(&Tok::RParen) {
+                            loop {
+                                margs.push(self.parse_expr()?);
+                                if !self.comma_continues(&Tok::RParen) {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&Tok::RParen)?;
+                        e = Expr::Call {
+                            callee: Box::new(Expr::Ident("#opt_method".into())),
+                            args: margs,
+                        };
+                    } else {
+                        e = Expr::Call {
+                            callee: Box::new(Expr::Ident("#opt_field".into())),
+                            args: vec![e, Expr::Str(std::rc::Rc::new(name))],
                         };
                     }
                 }
@@ -3145,18 +3424,34 @@ fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
             let end = find_fstring_expr_end(&bytes, start).ok_or_else(|| {
                 format!("line {line}: unterminated '{{' in f-string")
             })?;
-            let expr_src: String = bytes[start..end].iter().collect();
+            let raw_interp: String = bytes[start..end].iter().collect();
+            let raw_trimmed = raw_interp.trim();
+            if raw_trimmed.is_empty() {
+                return Err(format!("line {line}: empty expression in f-string"));
+            }
+            i = end + 1;
+
+            let (expr_src, spec_opt) = split_fstring_format(raw_trimmed);
             let expr_src = expr_src.trim();
             if expr_src.is_empty() {
                 return Err(format!("line {line}: empty expression in f-string"));
             }
-            i = end + 1;
 
             match crate::lexer::Lexer::new(expr_src)
                 .tokenize()
                 .and_then(|t| Parser::new(t).parse_top())
             {
-                Ok(e) => parts.push(FStrPart::Expr(e)),
+                Ok(e) => {
+                    if let Some(spec) = spec_opt {
+                        parts.push(FStrPart::Expr(Expr::Method {
+                            obj: Box::new(Expr::Ident("#fmt".into())),
+                            name: "spec".into(),
+                            args: vec![e, Expr::Str(std::rc::Rc::new(spec.trim().to_string()))],
+                        }));
+                    } else {
+                        parts.push(FStrPart::Expr(e));
+                    }
+                }
                 // An invalid interpolation is a parse error, not literal text:
                 // silently printing "{1 +}" hides typos (COR-2).
                 Err(reason) => {
@@ -3177,6 +3472,120 @@ fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
         parts.push(FStrPart::Lit(lit));
     }
     Ok(parts)
+}
+
+fn split_fstring_format(s: &str) -> (&str, Option<&str>) {
+    let bytes = s.as_bytes();
+    let mut paren = 0usize;
+    let mut brack = 0usize;
+    let mut brace = 0usize;
+    let mut in_str: Option<u8> = None;
+    let mut esc = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_str = Some(b),
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => brack += 1,
+            b']' => brack = brack.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b':' if paren == 0 && brack == 0 && brace == 0 => {
+                return (&s[..i], Some(&s[i + 1..]));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (s, None)
+}
+
+fn inject_finally_block(stmts: &mut Vec<Stmt>, fin: &[Stmt], in_loop: bool, tmp: &mut usize) {
+    let mut i = 0usize;
+    while i < stmts.len() {
+        match &mut stmts[i] {
+            Stmt::Return(Some(_)) => {
+                let expr = match std::mem::replace(&mut stmts[i], Stmt::Break) {
+                    Stmt::Return(Some(e)) => e,
+                    _ => unreachable!(),
+                };
+                let t = format!("#fret_{}", *tmp);
+                *tmp += 1;
+                stmts[i] = Stmt::Let {
+                    name: t.clone(),
+                    mutable: false,
+                    ty: Type::Unknown,
+                    value: expr,
+                };
+                let mut idx = i + 1;
+                for f in fin {
+                    stmts.insert(idx, f.clone());
+                    idx += 1;
+                }
+                stmts.insert(idx, Stmt::Return(Some(Expr::Ident(t))));
+                i = idx + 1;
+                continue;
+            }
+            Stmt::Return(None) => {
+                for (k, f) in fin.iter().enumerate() {
+                    stmts.insert(i + k, f.clone());
+                }
+                i += fin.len() + 1;
+                continue;
+            }
+            Stmt::Break | Stmt::Continue if !in_loop => {
+                for (k, f) in fin.iter().enumerate() {
+                    stmts.insert(i + k, f.clone());
+                }
+                i += fin.len() + 1;
+                continue;
+            }
+            _ => inject_finally_stmt(&mut stmts[i], fin, tmp),
+        }
+        i += 1;
+    }
+}
+
+fn inject_finally_stmt(s: &mut Stmt, fin: &[Stmt], tmp: &mut usize) {
+    match s {
+        Stmt::If {
+            then, elifs, els, ..
+        } => {
+            inject_finally_block(then, fin, false, tmp);
+            for (_, b) in elifs.iter_mut() {
+                inject_finally_block(b, fin, false, tmp);
+            }
+            if let Some(b) = els {
+                inject_finally_block(b, fin, false, tmp);
+            }
+        }
+        Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            inject_finally_block(body, fin, true, tmp);
+        }
+        Stmt::Try {
+            body, catch_body, ..
+        } => {
+            inject_finally_block(body, fin, false, tmp);
+            inject_finally_block(catch_body, fin, false, tmp);
+        }
+        Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
+            inject_finally_block(b, fin, false, tmp);
+        }
+        _ => {}
+    }
 }
 
 /// Return the index of the `}` that closes an interpolation whose `{` is at

@@ -15,6 +15,7 @@ enum WorkItem {
     Struct(String),
     Enum(String),
     Fn(String),
+    Method(String, String),
 }
 
 struct MonoCtx {
@@ -22,6 +23,7 @@ struct MonoCtx {
     generic_structs: HashMap<String, StructDef>,
     generic_enums: HashMap<String, EnumDef>,
     generic_impls: Vec<StructDef>,
+    generic_methods: HashMap<(String, String), FnDef>,
     generic_fns: HashMap<String, FnDef>,
     concrete_struct_names: HashSet<String>,
     concrete_enum_names: HashSet<String>,
@@ -30,9 +32,11 @@ struct MonoCtx {
     inst_structs: HashMap<String, StructDef>,
     inst_enums: HashMap<String, EnumDef>,
     inst_fns: HashMap<String, FnDef>,
+    inst_methods: HashMap<(String, String), FnDef>,
     order_structs: Vec<String>,
     order_enums: Vec<String>,
     order_fns: Vec<String>,
+    order_methods: Vec<(String, String)>,
     worklist: VecDeque<WorkItem>,
     total_insts: usize,
 }
@@ -43,6 +47,7 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
     let mut generic_structs: HashMap<String, StructDef> = HashMap::new();
     let mut generic_enums: HashMap<String, EnumDef> = HashMap::new();
     let mut generic_impls: Vec<StructDef> = Vec::new();
+    let mut generic_methods: HashMap<(String, String), FnDef> = HashMap::new();
     let mut generic_fns: HashMap<String, FnDef> = HashMap::new();
     let mut concrete_struct_names: HashSet<String> = HashSet::new();
     let mut concrete_enum_names: HashSet<String> = HashSet::new();
@@ -89,13 +94,21 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
                 } else {
                     let set = concrete_methods.entry(s.name.clone()).or_default();
                     for m in &s.methods {
-                        set.insert(m.name.clone());
+                        if m.type_params.is_empty() {
+                            set.insert(m.name.clone());
+                        } else {
+                            generic_methods.insert((s.name.clone(), m.name.clone()), m.clone());
+                        }
                     }
                 }
             } else if !s.methods.is_empty() && s.type_params.is_empty() {
                 let set = concrete_methods.entry(s.name.clone()).or_default();
                 for m in &s.methods {
-                    set.insert(m.name.clone());
+                    if m.type_params.is_empty() {
+                        set.insert(m.name.clone());
+                    } else {
+                        generic_methods.insert((s.name.clone(), m.name.clone()), m.clone());
+                    }
                 }
             }
         }
@@ -131,9 +144,23 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
     let has_generics = !traits.is_empty()
         || !generic_structs.is_empty()
         || !generic_enums.is_empty()
+        || !generic_methods.is_empty()
         || !generic_fns.is_empty();
     if !has_generics {
         return Ok(());
+    }
+
+    if !generic_methods.is_empty() {
+        for it in prog.iter_mut() {
+            if let Item::Struct(s) = it {
+                if s.type_params.is_empty()
+                    && s.target_type_args.is_empty()
+                    && !generic_structs.contains_key(&s.name)
+                {
+                    s.methods.retain(|m| m.type_params.is_empty());
+                }
+            }
+        }
     }
 
     let mut ctx = MonoCtx {
@@ -141,6 +168,7 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
         generic_structs,
         generic_enums,
         generic_impls,
+        generic_methods,
         generic_fns,
         concrete_struct_names,
         concrete_enum_names,
@@ -149,9 +177,11 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
         inst_structs: HashMap::new(),
         inst_enums: HashMap::new(),
         inst_fns: HashMap::new(),
+        inst_methods: HashMap::new(),
         order_structs: Vec::new(),
         order_enums: Vec::new(),
         order_fns: Vec::new(),
+        order_methods: Vec::new(),
         worklist: VecDeque::new(),
         total_insts: 0,
     };
@@ -238,6 +268,48 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
                 }
                 ctx.inst_enums.insert(mangled, ed);
             }
+            WorkItem::Method(sname, mangled) => {
+                let mut m = ctx
+                    .inst_methods
+                    .get(&(sname.clone(), mangled.clone()))
+                    .expect("instantiated method")
+                    .clone();
+                for p in &mut m.params {
+                    ctx.rewrite_type(&mut p.ty)?;
+                }
+                let mut vtypes = seed_fn_types(&m, Some(&sname));
+                for p in &mut m.params {
+                    if let Some(d) = &mut p.default {
+                        ctx.rewrite_expr(d, &mut vtypes)?;
+                    }
+                }
+                ctx.rewrite_type(&mut m.ret)?;
+                ctx.rewrite_block(&mut m.body, &mut vtypes)?;
+                ctx.inst_methods.insert((sname, mangled), m);
+            }
+        }
+    }
+
+    for key in &ctx.order_methods {
+        if let Some(m) = ctx.inst_methods.remove(key) {
+            if let Some(sd) = ctx.inst_structs.get_mut(&key.0) {
+                sd.methods.push(m);
+            } else {
+                concrete_items.push(Item::Struct(StructDef {
+                    name: key.0.clone(),
+                    type_params: Vec::new(),
+                    trait_name: None,
+                    target_type_args: Vec::new(),
+                    fields: Vec::new(),
+                    methods: vec![m],
+                    is_pub: false,
+                    repr_c: false,
+                    packed: false,
+                    align: None,
+                    is_union: false,
+                    attrs: Vec::new(),
+                }));
+            }
         }
     }
 
@@ -267,19 +339,31 @@ fn validate_and_fill_trait_impl(
     impl_methods: &mut Vec<FnDef>,
     existing: &mut HashSet<String>,
 ) -> Result<(), String> {
-    let local_arities: HashMap<String, usize> = impl_methods
+    let mut self_env = HashMap::new();
+    self_env.insert("Self".to_string(), Type::Named(struct_name.to_string()));
+    let local_sigs: HashMap<String, (usize, Type)> = impl_methods
         .iter()
-        .map(|m| (m.name.clone(), m.params.len()))
+        .map(|m| (m.name.clone(), (m.params.len(), m.ret.clone())))
         .collect();
     for tm in &tdef.methods {
         if existing.contains(&tm.name) {
-            if let Some(&got) = local_arities.get(&tm.name) {
-                if got != tm.params.len() {
+            if let Some((got_len, got_ret)) = local_sigs.get(&tm.name) {
+                if *got_len != tm.params.len() {
                     return Err(format!(
-                        "{struct_name}.{} has {got} param(s), but trait '{}' expects {}",
+                        "{struct_name}.{} has {got_len} param(s), but trait '{}' expects {}",
                         tm.name,
                         tdef.name,
                         tm.params.len()
+                    ));
+                }
+                let exp_ret = subst_type(&tm.ret, &self_env);
+                if !matches!(exp_ret, Type::Unknown)
+                    && !matches!(got_ret, Type::Unknown)
+                    && got_ret != &exp_ret
+                {
+                    return Err(format!(
+                        "{struct_name}.{} returns {:?}, but trait '{}' expects {:?}",
+                        tm.name, got_ret, tdef.name, exp_ret
                     ));
                 }
             }
@@ -357,7 +441,10 @@ fn mangle_ty_part(t: &Type) -> String {
             let parts: Vec<String> = elems.iter().map(mangle_ty_part).collect();
             format!("tup_{}", parts.join("_"))
         }
-        Type::FnPtr { .. } => "fnptr".to_string(),
+        Type::FnPtr { params, ret, .. } => {
+            let ps: Vec<String> = params.iter().map(mangle_ty_part).collect();
+            format!("fnptr_{}_r_{}", ps.join("_"), mangle_ty_part(ret))
+        }
         Type::Dynamic => "dyn".to_string(),
         Type::Nil => "nil".to_string(),
         Type::Unknown => "unk".to_string(),
@@ -479,17 +566,14 @@ impl MonoCtx {
             } else {
                 template.type_params.clone()
             };
-            if impl_tparams.len() != args.len() {
-                continue;
-            }
-            if !imp.target_type_args.is_empty() {
+            let mut ienv: HashMap<String, Type> = if !imp.target_type_args.is_empty() {
                 if imp.target_type_args.len() != args.len() {
                     continue;
                 }
-                let mut ienv: HashMap<String, Type> = HashMap::new();
+                let mut matched = HashMap::new();
                 let mut ok = true;
                 for (pat, conc) in imp.target_type_args.iter().zip(args.iter()) {
-                    if !unify_type(pat, conc, &impl_tparams, &mut ienv) {
+                    if !unify_type(pat, conc, &impl_tparams, &mut matched) {
                         ok = false;
                         break;
                     }
@@ -497,21 +581,41 @@ impl MonoCtx {
                 if !ok {
                     continue;
                 }
+                matched
+            } else {
+                if impl_tparams.len() != args.len() {
+                    continue;
+                }
+                impl_tparams
+                    .iter()
+                    .zip(args.iter())
+                    .map(|(tp, a)| (tp.name.clone(), a.clone()))
+                    .collect()
+            };
+            let mut bound_args = Vec::with_capacity(impl_tparams.len());
+            for tp in &impl_tparams {
+                if let Some(t) = ienv.get(&tp.name) {
+                    bound_args.push(t.clone());
+                }
             }
-            self.check_bounds(
-                &impl_tparams,
-                &args,
-                &format!("impl for '{}'", imp.name),
-            )?;
-            let mut ienv: HashMap<String, Type> = impl_tparams
-                .iter()
-                .zip(args.iter())
-                .map(|(tp, a)| (tp.name.clone(), a.clone()))
-                .collect();
+            if bound_args.len() == impl_tparams.len() {
+                self.check_bounds(
+                    &impl_tparams,
+                    &bound_args,
+                    &format!("impl for '{}'", imp.name),
+                )?;
+            }
             ienv.insert("Self".to_string(), Type::Named(mangled.clone()));
             for m in &imp.methods {
-                method_names.insert(m.name.clone());
-                methods.push(subst_fn(m, m.name.clone(), &ienv, true));
+                if m.type_params.is_empty() {
+                    method_names.insert(m.name.clone());
+                    methods.push(subst_fn(m, m.name.clone(), &ienv, true));
+                } else {
+                    self.generic_methods.insert(
+                        (mangled.clone(), m.name.clone()),
+                        subst_fn(m, m.name.clone(), &ienv, true),
+                    );
+                }
             }
             if let Some(tname) = &imp.trait_name {
                 pending_traits.push(tname.clone());
@@ -603,6 +707,56 @@ impl MonoCtx {
         self.inst_enums.insert(mangled.clone(), concrete);
         self.order_enums.push(mangled.clone());
         self.worklist.push_back(WorkItem::Enum(mangled.clone()));
+        Ok(mangled)
+    }
+
+    fn instantiate_method(
+        &mut self,
+        sname: &str,
+        mname: &str,
+        raw_args: &[Type],
+    ) -> Result<String, String> {
+        let mut args = Vec::with_capacity(raw_args.len());
+        for a in raw_args {
+            args.push(self.resolve_concrete_type(a)?);
+        }
+        let template = self
+            .generic_methods
+            .get(&(sname.to_string(), mname.to_string()))
+            .ok_or_else(|| format!("unknown generic method '{sname}.{mname}'"))?
+            .clone();
+        let mangled = mangle_name(mname, &args);
+        if self
+            .inst_methods
+            .contains_key(&(sname.to_string(), mangled.clone()))
+        {
+            return Ok(mangled);
+        }
+        if self.total_insts >= MAX_INSTANTIATIONS {
+            return Err(format!(
+                "monomorphization limit ({MAX_INSTANTIATIONS}) exceeded near {sname}.{mname}"
+            ));
+        }
+        self.check_bounds(
+            &template.type_params,
+            &args,
+            &format!("method '{sname}.{mname}'"),
+        )?;
+        self.total_insts += 1;
+        let mut env: HashMap<String, Type> = template
+            .type_params
+            .iter()
+            .zip(args.iter())
+            .map(|(tp, a)| (tp.name.clone(), a.clone()))
+            .collect();
+        env.insert("Self".to_string(), Type::Named(sname.to_string()));
+        let mut conc = subst_fn(&template, mangled.clone(), &env, true);
+        conc.type_params.clear();
+        let key = (sname.to_string(), mangled.clone());
+        self.inst_methods.insert(key.clone(), conc);
+        self.order_methods.push(key);
+        self.worklist
+            .push_back(WorkItem::Method(sname.to_string(), mangled.clone()));
         Ok(mangled)
     }
 
@@ -914,9 +1068,33 @@ impl MonoCtx {
                     }
                     return Ok(());
                 }
-                for a in args.iter_mut() {
-                    self.rewrite_expr(a, vtypes)?;
+                if matches!(callee.as_ref(), Expr::Ident(s) if s == "#opt_method") && args.len() >= 2
+                {
+                    for a in args.iter_mut() {
+                        self.rewrite_expr(a, vtypes)?;
+                    }
+                    let mname_opt = match &args[1] {
+                        Expr::Str(s) => Some(s.as_ref().clone()),
+                        _ => None,
+                    };
+                    if let Some(mname) = mname_opt {
+                        if let Some(mangled) = self.try_monomorphize_generic_method(
+                            &args[0],
+                            &mname,
+                            &args[2..],
+                            vtypes,
+                        )? {
+                            args[1] = Expr::Str(std::rc::Rc::new(mangled));
+                        }
+                    }
+                    return Ok(());
                 }
+                if !is_enum_is {
+                    for a in args.iter_mut() {
+                        self.rewrite_expr(a, vtypes)?;
+                    }
+                }
+                let _ = is_enum_is;
                 if let Expr::Ident(name) = callee.as_ref() {
                     if let Some(gf) = self.generic_fns.get(name).cloned() {
                         let inferred_args: Vec<Option<Type>> = args
@@ -943,14 +1121,105 @@ impl MonoCtx {
                         **callee = Expr::Ident(mangled);
                         return Ok(());
                     }
+                    if let Some(gs) = self.generic_structs.get(name).cloned() {
+                        let inferred_args: Vec<Option<Type>> = args
+                            .iter()
+                            .map(|a| self.infer_expr_type(a, vtypes))
+                            .collect();
+                        let mut resolved: HashMap<String, Type> = HashMap::new();
+                        for (f, it) in gs.fields.iter().zip(inferred_args.iter()) {
+                            if let Some(actual) = it {
+                                unify_type(&f.ty, actual, &gs.type_params, &mut resolved);
+                            }
+                        }
+                        let mut targs = Vec::with_capacity(gs.type_params.len());
+                        for tp in &gs.type_params {
+                            let Some(t) = resolved.get(&tp.name) else {
+                                return Err(format!(
+                                    "cannot infer type parameter '{}' for generic struct '{name}'; specify explicitly like {name}[Type](...)",
+                                    tp.name
+                                ));
+                            };
+                            targs.push(t.clone());
+                        }
+                        let mangled = self.instantiate_struct(name, &targs)?;
+                        **callee = Expr::Ident(mangled);
+                        return Ok(());
+                    }
+                }
+                if let Expr::TypeApp { callee: tapp_callee, type_args } = callee.as_ref().clone() {
+                    if let Expr::Field { obj, name: mname } = *tapp_callee {
+                        let mut obj_expr = *obj;
+                        self.rewrite_expr(&mut obj_expr, vtypes)?;
+                        let mut conc_targs = type_args;
+                        for ta in conc_targs.iter_mut() {
+                            self.rewrite_type(ta)?;
+                        }
+                        if let Some(Type::Named(sname)) = self.infer_expr_type(&obj_expr, vtypes) {
+                            if self.generic_methods.contains_key(&(sname.clone(), mname.clone())) {
+                                let mangled = self.instantiate_method(&sname, &mname, &conc_targs)?;
+                                *e = Expr::Method {
+                                    obj: Box::new(obj_expr),
+                                    name: mangled,
+                                    args: std::mem::take(args),
+                                };
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                if let Expr::Index { obj: idx_obj, index } = callee.as_ref().clone() {
+                    if let Expr::Field { obj, name: mname } = *idx_obj {
+                        let mut obj_expr = *obj;
+                        self.rewrite_expr(&mut obj_expr, vtypes)?;
+                        if let Ok(mut ta) = expr_to_type(&index) {
+                            self.rewrite_type(&mut ta)?;
+                            if let Some(Type::Named(sname)) = self.infer_expr_type(&obj_expr, vtypes) {
+                                if self.generic_methods.contains_key(&(sname.clone(), mname.clone())) {
+                                    let mangled = self.instantiate_method(&sname, &mname, &[ta])?;
+                                    *e = Expr::Method {
+                                        obj: Box::new(obj_expr),
+                                        name: mangled,
+                                        args: std::mem::take(args),
+                                    };
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
                 }
                 self.rewrite_expr(callee, vtypes)?;
             }
             Expr::NamedCall { callee, args } => {
-                self.rewrite_expr(callee, vtypes)?;
                 for (_, a) in args.iter_mut() {
                     self.rewrite_expr(a, vtypes)?;
                 }
+                if let Expr::Ident(name) = callee.as_ref() {
+                    if let Some(gs) = self.generic_structs.get(name).cloned() {
+                        let mut resolved: HashMap<String, Type> = HashMap::new();
+                        for (fname, a) in args.iter() {
+                            if let Some(f) = gs.fields.iter().find(|f| &f.name == fname) {
+                                if let Some(actual) = self.infer_expr_type(a, vtypes) {
+                                    unify_type(&f.ty, &actual, &gs.type_params, &mut resolved);
+                                }
+                            }
+                        }
+                        let mut targs = Vec::with_capacity(gs.type_params.len());
+                        for tp in &gs.type_params {
+                            let Some(t) = resolved.get(&tp.name) else {
+                                return Err(format!(
+                                    "cannot infer type parameter '{}' for generic struct '{name}'; specify explicitly like {name}[Type](...)",
+                                    tp.name
+                                ));
+                            };
+                            targs.push(t.clone());
+                        }
+                        let mangled = self.instantiate_struct(name, &targs)?;
+                        **callee = Expr::Ident(mangled);
+                        return Ok(());
+                    }
+                }
+                self.rewrite_expr(callee, vtypes)?;
             }
             Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
                 self.rewrite_expr(expr, vtypes)?;
@@ -969,6 +1238,12 @@ impl MonoCtx {
                 self.rewrite_expr(obj, vtypes)?;
                 for a in args.iter_mut() {
                     self.rewrite_expr(a, vtypes)?;
+                }
+                if let Some(mangled) =
+                    self.try_monomorphize_generic_method(obj, name, args, vtypes)?
+                {
+                    *name = mangled;
+                    return Ok(());
                 }
                 if let Expr::Ident(en) = obj.as_ref() {
                     if let Some(ge) = self.generic_enums.get(en).cloned() {
@@ -1071,6 +1346,45 @@ impl MonoCtx {
         Ok(())
     }
 
+    fn try_monomorphize_generic_method(
+        &mut self,
+        obj: &Expr,
+        name: &str,
+        args: &[Expr],
+        vtypes: &HashMap<String, Type>,
+    ) -> Result<Option<String>, String> {
+        let Some(Type::Named(sname)) = self.infer_expr_type(obj, vtypes) else {
+            return Ok(None);
+        };
+        let Some(gm) = self
+            .generic_methods
+            .get(&(sname.clone(), name.to_string()))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let inferred_args: Vec<Option<Type>> =
+            args.iter().map(|a| self.infer_expr_type(a, vtypes)).collect();
+        let mut resolved: HashMap<String, Type> = HashMap::new();
+        let method_params: Vec<&Param> = gm.params.iter().filter(|p| p.name != "self").collect();
+        for (p, it) in method_params.iter().zip(inferred_args.iter()) {
+            if let Some(actual) = it {
+                unify_type(&p.ty, actual, &gm.type_params, &mut resolved);
+            }
+        }
+        let mut targs = Vec::with_capacity(gm.type_params.len());
+        for tp in &gm.type_params {
+            let Some(t) = resolved.get(&tp.name) else {
+                return Err(format!(
+                    "cannot infer type parameter '{}' for generic method '{sname}.{name}'; specify explicitly",
+                    tp.name
+                ));
+            };
+            targs.push(t.clone());
+        }
+        Ok(Some(self.instantiate_method(&sname, name, &targs)?))
+    }
+
     fn infer_expr_type(&self, e: &Expr, vtypes: &HashMap<String, Type>) -> Option<Type> {
         match e {
             Expr::Int(_) => Some(Type::Named("i64".into())),
@@ -1167,6 +1481,38 @@ fn unify_type(
                         .iter()
                         .zip(as_.iter())
                         .all(|(p, a)| unify_type(p, a, tparams, resolved))
+            } else {
+                false
+            }
+        }
+        Type::Generic(pn, pargs) => {
+            if let Type::Generic(an, aargs) = actual {
+                pn == an
+                    && pargs.len() == aargs.len()
+                    && pargs
+                        .iter()
+                        .zip(aargs.iter())
+                        .all(|(p, a)| unify_type(p, a, tparams, resolved))
+            } else {
+                false
+            }
+        }
+        Type::Array(p, pl) => {
+            if let Type::Array(a, al) = actual {
+                pl == al && unify_type(p, a, tparams, resolved)
+            } else {
+                false
+            }
+        }
+        Type::FnPtr { abi: pa, params: pp, ret: pr } => {
+            if let Type::FnPtr { abi: aa, params: ap, ret: ar } = actual {
+                pa == aa
+                    && pp.len() == ap.len()
+                    && pp
+                        .iter()
+                        .zip(ap.iter())
+                        .all(|(p, a)| unify_type(p, a, tparams, resolved))
+                    && unify_type(pr, ar, tparams, resolved)
             } else {
                 false
             }

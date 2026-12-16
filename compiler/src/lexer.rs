@@ -91,13 +91,17 @@ pub enum Tok {
     LBrace,
     RBrace,
     DotDot,
+    DotDotEq,
     Semi,
     At,
+    AtEq,
     Amp,
     Pipe,
     PipeGt,
     Question,
+    QuestionDot,
     QuestionQuestion,
+    QuestionQuestionEq,
     Caret,
     Tilde,
     Shl,
@@ -108,6 +112,9 @@ pub enum Tok {
     ShlEq,
     ShrEq,
     PercentEq,
+    SlashSlash,
+    SlashSlashEq,
+    StarStarEq,
 
     Newline,
     Indent,
@@ -323,22 +330,41 @@ impl<'a> Lexer<'a> {
             return Ok(self.mk(Tok::Newline));
         }
 
-        // f"..." / f'...' starts an f-string, b"..." starts a byte string,
-        // u"..." starts a UTF-16LE string, not identifiers "f"/"b"/"u".
+        // f"..." / r"..." / b"..." / u"..." / rf"..." / fr"..." / rb"..." prefixes.
         if c.is_ascii_alphabetic() || c == b'_' {
-            if (c == b'f' || c == b'F') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+            let p2 = self.peek2();
+            let p3 = self.src.get(self.pos + 2).copied().unwrap_or(0);
+            if matches!(c, b'r' | b'R') && matches!(p2, b'f' | b'F') && (p3 == b'"' || p3 == b'\'')
+            {
+                self.bump();
+                self.bump();
+                return self.lex_raw_fstring();
+            }
+            if matches!(c, b'f' | b'F') && matches!(p2, b'r' | b'R') && (p3 == b'"' || p3 == b'\'')
+            {
+                self.bump();
+                self.bump();
+                return self.lex_raw_fstring();
+            }
+            if matches!(c, b'r' | b'R') && matches!(p2, b'b' | b'B') && (p3 == b'"' || p3 == b'\'')
+            {
+                self.bump();
+                self.bump();
+                return self.lex_raw_bytes();
+            }
+            if (c == b'f' || c == b'F') && (p2 == b'"' || p2 == b'\'') {
                 self.bump();
                 return self.lex_string(true);
             }
-            if (c == b'b' || c == b'B') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+            if (c == b'b' || c == b'B') && (p2 == b'"' || p2 == b'\'') {
                 self.bump();
                 return self.lex_byte_string(false);
             }
-            if (c == b'u' || c == b'U') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+            if (c == b'u' || c == b'U') && (p2 == b'"' || p2 == b'\'') {
                 self.bump();
                 return self.lex_byte_string(true);
             }
-            if (c == b'r' || c == b'R') && (self.peek2() == b'"' || self.peek2() == b'\'') {
+            if (c == b'r' || c == b'R') && (p2 == b'"' || p2 == b'\'') {
                 self.bump();
                 return self.lex_raw_string();
             }
@@ -387,7 +413,12 @@ impl<'a> Lexer<'a> {
             b'*' => {
                 if self.peek() == b'*' {
                     self.bump();
-                    Tok::StarStar
+                    if self.peek() == b'=' {
+                        self.bump();
+                        Tok::StarStarEq
+                    } else {
+                        Tok::StarStar
+                    }
                 } else if self.peek() == b'=' {
                     self.bump();
                     Tok::StarEq
@@ -396,7 +427,15 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'/' => {
-                if self.peek() == b'=' {
+                if self.peek() == b'/' {
+                    self.bump();
+                    if self.peek() == b'=' {
+                        self.bump();
+                        Tok::SlashSlashEq
+                    } else {
+                        Tok::SlashSlash
+                    }
+                } else if self.peek() == b'=' {
                     self.bump();
                     Tok::SlashEq
                 } else {
@@ -433,7 +472,15 @@ impl<'a> Lexer<'a> {
             b'?' => {
                 if self.peek() == b'?' {
                     self.bump();
-                    Tok::QuestionQuestion
+                    if self.peek() == b'=' {
+                        self.bump();
+                        Tok::QuestionQuestionEq
+                    } else {
+                        Tok::QuestionQuestion
+                    }
+                } else if self.peek() == b'.' {
+                    self.bump();
+                    Tok::QuestionDot
                 } else {
                     Tok::Question
                 }
@@ -447,7 +494,14 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'~' => Tok::Tilde,
-            b'@' => Tok::At,
+            b'@' => {
+                if self.peek() == b'=' {
+                    self.bump();
+                    Tok::AtEq
+                } else {
+                    Tok::At
+                }
+            }
             b'(' => {
                 self.paren_depth += 1;
                 Tok::LParen
@@ -477,7 +531,12 @@ impl<'a> Lexer<'a> {
             b'.' => {
                 if self.peek() == b'.' {
                     self.bump();
-                    Tok::DotDot
+                    if self.peek() == b'=' {
+                        self.bump();
+                        Tok::DotDotEq
+                    } else {
+                        Tok::DotDot
+                    }
                 } else {
                     Tok::Dot
                 }
@@ -828,15 +887,102 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn lex_raw_bytes(&mut self) -> Result<Token, String> {
+        let quote = self.bump();
+        let triple = self.peek() == quote && self.peek2() == quote;
+        if triple {
+            self.bump();
+            self.bump();
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek();
+            if c == 0 {
+                return Err(format!("line {}: unterminated raw byte string", self.line));
+            }
+            if triple {
+                if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    break;
+                }
+            } else if c == quote {
+                self.bump();
+                break;
+            }
+            bytes.push(c);
+            self.bump();
+        }
+        Ok(self.mk(Tok::ByteStr(bytes)))
+    }
+
+    fn lex_raw_fstring(&mut self) -> Result<Token, String> {
+        let quote = self.bump();
+        let triple = self.peek() == quote && self.peek2() == quote;
+        if triple {
+            self.bump();
+            self.bump();
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek();
+            if c == 0 {
+                return Err(format!("line {}: unterminated raw f-string", self.line));
+            }
+            if triple {
+                if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    break;
+                }
+            } else if c == quote {
+                self.bump();
+                break;
+            }
+            if (c == b'{' || c == b'}') && self.peek2() == c {
+                bytes.push(c);
+                bytes.push(c);
+                self.bump();
+                self.bump();
+                continue;
+            }
+            if c == b'{' {
+                bytes.push(b'{');
+                self.bump();
+                self.scan_fstring_expr(&mut bytes)?;
+                continue;
+            }
+            bytes.push(c);
+            self.bump();
+        }
+        let s = String::from_utf8(bytes)
+            .map_err(|_| format!("line {}: invalid UTF-8 in raw f-string literal", self.line))?;
+        Ok(self.mk(Tok::FStr(s)))
+    }
+
     fn lex_raw_string(&mut self) -> Result<Token, String> {
         let quote = self.bump();
+        let triple = self.peek() == quote && self.peek2() == quote;
+        if triple {
+            self.bump();
+            self.bump();
+        }
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
             if c == 0 {
                 return Err(format!("line {}: unterminated raw string", self.line));
             }
-            if c == quote {
+            if triple {
+                if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    break;
+                }
+            } else if c == quote {
                 self.bump();
                 break;
             }
@@ -850,13 +996,25 @@ impl<'a> Lexer<'a> {
 
     fn lex_string(&mut self, fstring: bool) -> Result<Token, String> {
         let quote = self.bump();
+        let triple = self.peek() == quote && self.peek2() == quote;
+        if triple {
+            self.bump();
+            self.bump();
+        }
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
             if c == 0 {
                 return Err(format!("line {}: unterminated string", self.line));
             }
-            if c == quote {
+            if triple {
+                if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    break;
+                }
+            } else if c == quote {
                 self.bump();
                 break;
             }
@@ -873,6 +1031,22 @@ impl<'a> Lexer<'a> {
                     b'0' => bytes.push(b'\0'),
                     b'{' => bytes.push(b'{'),
                     b'}' => bytes.push(b'}'),
+                    b'u' if self.peek() == b'{' => {
+                        self.bump(); // '{'
+                        let mut hex = String::new();
+                        while self.peek() != 0 && self.peek() != b'}' {
+                            hex.push(self.bump() as char);
+                        }
+                        if self.bump() != b'}' || hex.is_empty() || hex.len() > 6 {
+                            return Err(format!("line {}: invalid \\u{{...}} escape", self.line));
+                        }
+                        let cp = u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .ok_or_else(|| format!("line {}: invalid Unicode scalar \\u{{{hex}}}", self.line))?;
+                        let mut buf = [0u8; 4];
+                        bytes.extend_from_slice(cp.encode_utf8(&mut buf).as_bytes());
+                    }
                     other => {
                         bytes.push(b'\\');
                         bytes.push(other);

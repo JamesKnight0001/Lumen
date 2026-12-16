@@ -5594,6 +5594,7 @@ fn runtime_op(op: BinOp) -> &'static str {
         BinOp::MatMul => "lumen_matmul",
         BinOp::Pow => "lumen_pow",
         BinOp::Div => "lumen_div",
+        BinOp::FloorDiv => "lumen_floordiv",
         BinOp::Mod => "lumen_mod",
         BinOp::BitAnd => "lumen_bitand",
         BinOp::BitOr => "lumen_bitor",
@@ -5796,7 +5797,7 @@ fn expr_infallible(
                 BinOp::Div | BinOp::Mod => {
                     nonzero_lit(rhs) || matches!(rhs.as_ref(), Expr::Float(f) if *f != 0.0)
                 }
-                BinOp::Pow | BinOp::In | BinOp::NotIn => false,
+                BinOp::FloorDiv | BinOp::Pow | BinOp::In | BinOp::NotIn => false,
                 _ => true,
             };
             safe_op

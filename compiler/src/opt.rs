@@ -2001,6 +2001,11 @@ fn try_fold_native(e: &Expr) -> Option<Expr> {
                 BinOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => {
                     Some(Expr::Int(a.wrapping_div(*b)))
                 }
+                BinOp::FloorDiv if *b != 0 && !(*a == i64::MIN && *b == -1) => {
+                    let q = a / b;
+                    let r = a % b;
+                    Some(Expr::Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q }))
+                }
                 BinOp::Mod if *b != 0 && !(*a == i64::MIN && *b == -1) => {
                     Some(Expr::Int(a.wrapping_rem(*b)))
                 }
@@ -2022,6 +2027,7 @@ fn try_fold_native(e: &Expr) -> Option<Expr> {
                 BinOp::Sub => Some(Expr::Float(a - b)),
                 BinOp::Mul => Some(Expr::Float(a * b)),
                 BinOp::Div if *b != 0.0 => Some(Expr::Float(a / b)),
+                BinOp::FloorDiv if *b != 0.0 => Some(Expr::Float((a / b).floor())),
                 _ => None,
             },
             (Expr::Bool(a), Expr::Bool(b)) => match op {

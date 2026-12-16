@@ -225,6 +225,97 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
             for a in args.iter_mut() {
                 desugar_expr(a, n, kinds);
             }
+            if matches!(callee.as_ref(), Expr::Ident(s) if s == "#opt_field") && args.len() == 2 {
+                let mut a = std::mem::take(args);
+                let rhs_field = a.pop().unwrap();
+                let obj = a.pop().unwrap();
+                if let Expr::Str(fname) = rhs_field {
+                    let is_cheap = matches!(obj, Expr::Ident(_) | Expr::SelfExpr);
+                    if is_cheap {
+                        *e = Expr::IfElse {
+                            cond: Box::new(Expr::Binary {
+                                op: BinOp::Eq,
+                                lhs: Box::new(obj.clone()),
+                                rhs: Box::new(Expr::Nil),
+                            }),
+                            then: Box::new(Expr::Nil),
+                            els: Box::new(Expr::Field {
+                                obj: Box::new(obj),
+                                name: fname.as_ref().clone(),
+                            }),
+                        };
+                    } else {
+                        *n += 1;
+                        let p = format!("#oc{}", *n);
+                        *e = Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                params: vec![p.clone()],
+                                body: vec![Stmt::Return(Some(Expr::IfElse {
+                                    cond: Box::new(Expr::Binary {
+                                        op: BinOp::Eq,
+                                        lhs: Box::new(Expr::Ident(p.clone())),
+                                        rhs: Box::new(Expr::Nil),
+                                    }),
+                                    then: Box::new(Expr::Nil),
+                                    els: Box::new(Expr::Field {
+                                        obj: Box::new(Expr::Ident(p)),
+                                        name: fname.as_ref().clone(),
+                                    }),
+                                }))],
+                            }),
+                            args: vec![obj],
+                        };
+                    }
+                    return;
+                }
+            }
+            if matches!(callee.as_ref(), Expr::Ident(s) if s == "#opt_method") && args.len() >= 2 {
+                let mut it = std::mem::take(args).into_iter();
+                let obj = it.next().unwrap();
+                let mname_expr = it.next().unwrap();
+                let rest: Vec<Expr> = it.collect();
+                if let Expr::Str(mname) = mname_expr {
+                    let is_cheap = matches!(obj, Expr::Ident(_) | Expr::SelfExpr);
+                    if is_cheap {
+                        *e = Expr::IfElse {
+                            cond: Box::new(Expr::Binary {
+                                op: BinOp::Eq,
+                                lhs: Box::new(obj.clone()),
+                                rhs: Box::new(Expr::Nil),
+                            }),
+                            then: Box::new(Expr::Nil),
+                            els: Box::new(Expr::Method {
+                                obj: Box::new(obj),
+                                name: mname.as_ref().clone(),
+                                args: rest,
+                            }),
+                        };
+                    } else {
+                        *n += 1;
+                        let p = format!("#oc{}", *n);
+                        *e = Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                params: vec![p.clone()],
+                                body: vec![Stmt::Return(Some(Expr::IfElse {
+                                    cond: Box::new(Expr::Binary {
+                                        op: BinOp::Eq,
+                                        lhs: Box::new(Expr::Ident(p.clone())),
+                                        rhs: Box::new(Expr::Nil),
+                                    }),
+                                    then: Box::new(Expr::Nil),
+                                    els: Box::new(Expr::Method {
+                                        obj: Box::new(Expr::Ident(p)),
+                                        name: mname.as_ref().clone(),
+                                        args: rest,
+                                    }),
+                                }))],
+                            }),
+                            args: vec![obj],
+                        };
+                    }
+                    return;
+                }
+            }
         }
         Expr::NamedCall { callee, args } => {
             desugar_expr(callee, n, kinds);
