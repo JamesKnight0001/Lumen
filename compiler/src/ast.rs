@@ -182,10 +182,18 @@ pub struct ExternFn {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExternStatic {
+    pub name: String,
+    pub mutable: bool,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExternBlock {
     pub abi: String,
     pub lib: String,
     pub fns: Vec<ExternFn>,
+    pub statics: Vec<ExternStatic>,
 }
 
 #[derive(Debug, Clone)]

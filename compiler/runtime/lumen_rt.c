@@ -5669,6 +5669,330 @@ LumenVal lumen_bump_arena_free(LumenVal av) {
     return lumen_nil();
 }
 
+void *lumen_raw_mem_alloc_aligned(int64_t sz, int64_t al) {
+    if (sz <= 0) return NULL;
+    if (al <= 0 || (al & (al - 1)) != 0) return NULL;
+#ifdef _WIN32
+    return _aligned_malloc((size_t)sz, (size_t)al);
+#else
+    size_t a = (size_t)al < sizeof(void *) ? sizeof(void *) : (size_t)al;
+    size_t s = ((size_t)sz + a - 1) & ~(a - 1);
+    return aligned_alloc(a, s);
+#endif
+}
+void lumen_raw_mem_free_aligned(void *p) {
+    if (!p) return;
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
+void *lumen_raw_mem_realloc(void *p, int64_t sz) {
+    if (sz <= 0) {
+        free(p);
+        return NULL;
+    }
+    return realloc(p, (size_t)sz);
+}
+int64_t lumen_raw_mem_cmp(const void *a, const void *b, int64_t n) {
+    if (n <= 0) return 0;
+    int r = memcmp(a, b, (size_t)n);
+    return r < 0 ? -1 : (r > 0 ? 1 : 0);
+}
+void *lumen_raw_mem_virtual_alloc(int64_t sz, int64_t prot) {
+    if (sz <= 0) return NULL;
+#ifdef _WIN32
+    return VirtualAlloc(NULL, (SIZE_T)sz, MEM_COMMIT | MEM_RESERVE, lumen_win_prot(prot));
+#else
+    int pflags = PROT_READ | ((prot & 2) ? PROT_WRITE : 0) | ((prot & 4) ? PROT_EXEC : 0);
+    void *p = mmap(NULL, (size_t)sz, pflags, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return (p == MAP_FAILED) ? NULL : p;
+#endif
+}
+void lumen_raw_mem_virtual_free(void *p, int64_t sz) {
+    if (!p) return;
+#ifdef _WIN32
+    (void)sz;
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    if (sz > 0) munmap(p, (size_t)sz);
+#endif
+}
+int32_t lumen_raw_mem_protect(void *p, int64_t sz, int64_t prot) {
+    if (!p || sz <= 0) return 0;
+#ifdef _WIN32
+    DWORD oldp = 0;
+    return VirtualProtect(p, (SIZE_T)sz, lumen_win_prot(prot), &oldp) != 0 ? 1 : 0;
+#else
+    int pflags = PROT_READ | ((prot & 2) ? PROT_WRITE : 0) | ((prot & 4) ? PROT_EXEC : 0);
+    return mprotect(p, (size_t)sz, pflags) == 0 ? 1 : 0;
+#endif
+}
+void *lumen_raw_mem_mmap_ro(const char *path) {
+    if (!path || !path[0]) return NULL;
+#ifdef _WIN32
+    HANDLE hf = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(hf, &li) || li.QuadPart <= 0) {
+        CloseHandle(hf);
+        return NULL;
+    }
+    HANDLE hm = CreateFileMappingA(hf, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!hm) {
+        CloseHandle(hf);
+        return NULL;
+    }
+    void *view = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
+    if (!view) {
+        CloseHandle(hm);
+        CloseHandle(hf);
+        return NULL;
+    }
+    LumenMmapEntry e = { view, (size_t)li.QuadPart, hf, hm };
+    lumen_mmap_track(e);
+    return view;
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return NULL; }
+    void *view = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED) return NULL;
+    LumenMmapEntry e = { view, (size_t)st.st_size };
+    lumen_mmap_track(e);
+    return view;
+#endif
+}
+void *lumen_raw_mem_mmap_rw(const char *path, int64_t req) {
+    if (!path || !path[0] || req <= 0) return NULL;
+#ifdef _WIN32
+    HANDLE hf = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER li;
+    li.QuadPart = req;
+    if (!SetFilePointerEx(hf, li, NULL, FILE_BEGIN) || !SetEndOfFile(hf)) {
+        CloseHandle(hf);
+        return NULL;
+    }
+    HANDLE hm = CreateFileMappingA(hf, NULL, PAGE_READWRITE, (DWORD)(req >> 32), (DWORD)(req & 0xFFFFFFFF), NULL);
+    if (!hm) {
+        CloseHandle(hf);
+        return NULL;
+    }
+    void *view = MapViewOfFile(hm, FILE_MAP_ALL_ACCESS, 0, 0, (SIZE_T)req);
+    if (!view) {
+        CloseHandle(hm);
+        CloseHandle(hf);
+        return NULL;
+    }
+    LumenMmapEntry e = { view, (size_t)req, hf, hm };
+    lumen_mmap_track(e);
+    return view;
+#else
+    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return NULL;
+    if (ftruncate(fd, (off_t)req) != 0) { close(fd); return NULL; }
+    void *view = mmap(NULL, (size_t)req, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED) return NULL;
+    LumenMmapEntry e = { view, (size_t)req };
+    lumen_mmap_track(e);
+    return view;
+#endif
+}
+int64_t lumen_raw_mem_mmap_size(void *p) {
+    size_t sz = 0;
+    lumen_lock_acq(&lumen_mmap_lock);
+    for (size_t i = 0; i < lumen_mmap_len; i++) {
+        if (lumen_mmap_entries[i].ptr == p) {
+            sz = lumen_mmap_entries[i].size;
+            break;
+        }
+    }
+    lumen_lock_rel(&lumen_mmap_lock);
+    return (int64_t)sz;
+}
+void lumen_raw_mem_munmap(void *p) {
+    if (!p) return;
+    LumenMmapEntry found = {0};
+    int hit = 0;
+    lumen_lock_acq(&lumen_mmap_lock);
+    for (size_t i = 0; i < lumen_mmap_len; i++) {
+        if (lumen_mmap_entries[i].ptr == p) {
+            found = lumen_mmap_entries[i];
+            lumen_mmap_entries[i] = lumen_mmap_entries[--lumen_mmap_len];
+            hit = 1;
+            break;
+        }
+    }
+    lumen_lock_rel(&lumen_mmap_lock);
+    if (hit) {
+#ifdef _WIN32
+        UnmapViewOfFile(found.ptr);
+        CloseHandle(found.hMap);
+        CloseHandle(found.hFile);
+#else
+        munmap(found.ptr, found.size);
+#endif
+    }
+}
+
+void *lumen_raw_arena_new(int64_t req) {
+    size_t cap = req > 0 ? (size_t)req : 64;
+    LumenBumpArena *a = (LumenBumpArena *)malloc(sizeof(LumenBumpArena));
+    if (!a) return NULL;
+    a->base = (uint8_t *)malloc(cap);
+    if (!a->base) {
+        free(a);
+        return NULL;
+    }
+    a->cap = cap;
+    a->used = 0;
+    return a;
+}
+void *lumen_raw_arena_alloc(void *ap, int64_t sz) {
+    if (!ap || sz <= 0) return NULL;
+    LumenBumpArena *a = (LumenBumpArena *)ap;
+    size_t aligned = (a->used + 15) & ~(size_t)15;
+    size_t need = (size_t)sz;
+    if (aligned > a->cap || need > a->cap - aligned) return NULL;
+    void *p = a->base + aligned;
+    a->used = aligned + need;
+    return p;
+}
+void lumen_raw_arena_reset(void *ap) {
+    if (ap) ((LumenBumpArena *)ap)->used = 0;
+}
+int64_t lumen_raw_arena_used(void *ap) {
+    return ap ? (int64_t)((LumenBumpArena *)ap)->used : 0;
+}
+void lumen_raw_arena_free(void *ap) {
+    if (ap) {
+        LumenBumpArena *a = (LumenBumpArena *)ap;
+        free(a->base);
+        free(a);
+    }
+}
+
+void lumen_raw_thread_yield(void) {
+#ifdef _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+}
+void lumen_raw_thread_sleep_ms(int64_t ms) {
+    if (ms > 0) {
+#ifdef _WIN32
+        Sleep((DWORD)ms);
+#else
+        usleep((useconds_t)(ms * 1000));
+#endif
+    }
+}
+int64_t lumen_raw_thread_current_id(void) {
+#ifdef _WIN32
+    return (int64_t)GetCurrentThreadId();
+#else
+    return (int64_t)(uintptr_t)pthread_self();
+#endif
+}
+
+int32_t lumen_raw_atomic_cas_128(volatile void *ptr, uint64_t exp_lo, uint64_t exp_hi, uint64_t des_lo, uint64_t des_hi) {
+#if defined(__x86_64__) || defined(_M_X64)
+    uint8_t ok = 0;
+    __asm__ __volatile__(
+        "xchgq %%rbx, %[dlo]\n\t"
+        "lock cmpxchg16b (%[p])\n\t"
+        "xchgq %%rbx, %[dlo]\n\t"
+        "sete %[ok]"
+        : "+a"(exp_lo), "+d"(exp_hi), [dlo] "+r"(des_lo), [ok] "=q"(ok)
+        : "c"(des_hi), [p] "D"(ptr)
+        : "memory", "cc"
+    );
+    return (int32_t)ok;
+#elif defined(__SIZEOF_INT128__)
+    unsigned __int128 e = (((unsigned __int128)exp_hi) << 64) | (unsigned __int128)exp_lo;
+    unsigned __int128 d = (((unsigned __int128)des_hi) << 64) | (unsigned __int128)des_lo;
+    return __atomic_compare_exchange_n((volatile unsigned __int128 *)ptr, &e, d, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
+#else
+    (void)ptr; (void)exp_lo; (void)exp_hi; (void)des_lo; (void)des_hi;
+    return 0;
+#endif
+}
+void lumen_raw_atomic_load_128(volatile void *ptr, uint64_t *out_lo, uint64_t *out_hi) {
+#if defined(__x86_64__) || defined(_M_X64)
+    uint64_t lo = 0, hi = 0;
+    uint64_t dummy = 0;
+    __asm__ __volatile__(
+        "xchgq %%rbx, %[dlo]\n\t"
+        "lock cmpxchg16b (%[p])\n\t"
+        "xchgq %%rbx, %[dlo]"
+        : "+a"(lo), "+d"(hi), [dlo] "+r"(dummy)
+        : "c"(0ULL), [p] "D"(ptr)
+        : "memory", "cc"
+    );
+    *out_lo = lo;
+    *out_hi = hi;
+#elif defined(__SIZEOF_INT128__)
+    unsigned __int128 v = __atomic_load_n((volatile unsigned __int128 *)ptr, __ATOMIC_ACQUIRE);
+    *out_lo = (uint64_t)v;
+    *out_hi = (uint64_t)(v >> 64);
+#else
+    *out_lo = 0;
+    *out_hi = 0;
+#endif
+}
+void lumen_raw_atomic_store_128(volatile void *ptr, uint64_t v_lo, uint64_t v_hi) {
+#if defined(__x86_64__) || defined(_M_X64)
+    uint64_t cur_lo = *(volatile uint64_t *)ptr;
+    uint64_t cur_hi = *((volatile uint64_t *)ptr + 1);
+    while (!lumen_raw_atomic_cas_128(ptr, cur_lo, cur_hi, v_lo, v_hi)) {
+        cur_lo = *(volatile uint64_t *)ptr;
+        cur_hi = *((volatile uint64_t *)ptr + 1);
+    }
+#elif defined(__SIZEOF_INT128__)
+    unsigned __int128 v = (((unsigned __int128)v_hi) << 64) | (unsigned __int128)v_lo;
+    __atomic_store_n((volatile unsigned __int128 *)ptr, v, __ATOMIC_RELEASE);
+#else
+    (void)ptr; (void)v_lo; (void)v_hi;
+#endif
+}
+void lumen_raw_atomic_rmw_128(volatile void *ptr, int32_t op, uint64_t arg_lo, uint64_t arg_hi, uint64_t *out_lo, uint64_t *out_hi) {
+#if defined(__SIZEOF_INT128__)
+    uint64_t cur_lo = 0, cur_hi = 0;
+    lumen_raw_atomic_load_128(ptr, &cur_lo, &cur_hi);
+    for (;;) {
+        unsigned __int128 cur = (((unsigned __int128)cur_hi) << 64) | (unsigned __int128)cur_lo;
+        unsigned __int128 arg = (((unsigned __int128)arg_hi) << 64) | (unsigned __int128)arg_lo;
+        unsigned __int128 nxt = cur;
+        switch (op) {
+            case 0: nxt = arg; break;       /* xchg */
+            case 1: nxt = cur + arg; break; /* add */
+            case 2: nxt = cur - arg; break; /* sub */
+            case 3: nxt = cur & arg; break; /* and */
+            case 4: nxt = cur | arg; break; /* or */
+            case 5: nxt = cur ^ arg; break; /* xor */
+        }
+        if (lumen_raw_atomic_cas_128(ptr, cur_lo, cur_hi, (uint64_t)nxt, (uint64_t)(nxt >> 64))) {
+            *out_lo = cur_lo;
+            *out_hi = cur_hi;
+            return;
+        }
+        lumen_raw_atomic_load_128(ptr, &cur_lo, &cur_hi);
+    }
+#else
+    (void)ptr; (void)op; (void)arg_lo; (void)arg_hi;
+    *out_lo = 0;
+    *out_hi = 0;
+#endif
+}
+
 LumenVal lumen_mem_zero(LumenVal dstv, LumenVal nv) {
     int64_t n = lumen_require_int(nv, "mem.zero: size must be int");
     uintptr_t dst = lumen_mem_addr(dstv, "mem.zero: dst must be int");
@@ -6348,6 +6672,68 @@ LumenVal lumen_sync_channel_free(LumenVal chv) {
     LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_free: handle must be int");
     if (ch) { gc_unregister_channel_root(ch); free(ch->buf); free(ch); }
     return lumen_nil();
+}
+
+void *lumen_raw_sync_mutex_new(void) {
+    LumenSyncMutex *m = (LumenSyncMutex *)malloc(sizeof(LumenSyncMutex));
+    if (m) lumen_lock_init(&m->lk);
+    return m;
+}
+void lumen_raw_sync_mutex_lock(void *mv) {
+    if (mv) lumen_lock_acq(&((LumenSyncMutex *)mv)->lk);
+}
+void lumen_raw_sync_mutex_unlock(void *mv) {
+    if (mv) lumen_lock_rel(&((LumenSyncMutex *)mv)->lk);
+}
+void lumen_raw_sync_mutex_free(void *mv) {
+    free(mv);
+}
+void *lumen_raw_sync_spinlock_new(void) {
+    return calloc(1, sizeof(LumenSpinlock));
+}
+void lumen_raw_sync_spinlock_lock(void *sv) {
+    LumenSpinlock *s = (LumenSpinlock *)sv;
+    if (!s) return;
+    while (__atomic_exchange_n(&s->state, 1, __ATOMIC_ACQUIRE) != 0) {
+        while (__atomic_load_n(&s->state, __ATOMIC_RELAXED) != 0) {
+#if defined(__x86_64__) || defined(_M_X64)
+            __asm__ volatile("pause" ::: "memory");
+#endif
+        }
+    }
+}
+void lumen_raw_sync_spinlock_unlock(void *sv) {
+    if (sv) __atomic_store_n(&((LumenSpinlock *)sv)->state, 0, __ATOMIC_RELEASE);
+}
+void lumen_raw_sync_spinlock_free(void *sv) {
+    free(sv);
+}
+void *lumen_raw_sync_barrier_new(int64_t count) {
+    int64_t c = count < 1 ? 1 : count;
+    LumenBarrier *b = (LumenBarrier *)calloc(1, sizeof(LumenBarrier));
+    if (!b) return NULL;
+    lumen_lock_init(&b->mu);
+    lumen_cond_init(&b->cv);
+    b->count = c;
+    return b;
+}
+void lumen_raw_sync_barrier_wait(void *bv) {
+    LumenBarrier *b = (LumenBarrier *)bv;
+    if (!b) return;
+    lumen_lock_acq(&b->mu);
+    uint64_t g = b->gen;
+    b->waiting++;
+    if (b->waiting >= b->count) {
+        b->waiting = 0;
+        b->gen++;
+        lumen_cond_broadcast(&b->cv);
+    } else {
+        while (b->gen == g) lumen_cond_wait(&b->cv, &b->mu);
+    }
+    lumen_lock_rel(&b->mu);
+}
+void lumen_raw_sync_barrier_free(void *bv) {
+    free(bv);
 }
 
 // ───────────────────────── AVX2 + FMA Vectorized SIMD Kernels ──────────────

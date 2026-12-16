@@ -3159,5 +3159,195 @@ async fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_k1_nogc_systems_and_simd() {
+    let dir = std::env::temp_dir().join(format!("lumen_wave_k1_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    let lumen = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("debug")
+        .join(if cfg!(windows) { "lumen.exe" } else { "lumen" });
+    if !lumen.is_file() {
+        panic!("lumen binary not built at {:?}", lumen);
+    }
+    if lumenc::llvm::find_clang().is_none() || lumenc::llvm::find_lld().is_none() {
+        return;
+    }
+
+    let src = r#"
+repr(C) struct Pair:
+    a: i64
+    b: i64
+
+static KERNEL_PT: Pair = Pair(10, 20)
+static TABLE: [i32; 4] = [3, 5, 7, 11]
+pub static PUBLIC_VAL: i64 = 99
+
+@nogc
+extern "sysv64" fn sysv_helper(x: i64) -> i64:
+    return x + 1
+
+@nogc
+fn make_pair(x: i64, y: i64) -> Pair:
+    return Pair(x, y)
+
+@nogc
+fn sum_pair(p: Pair) -> i64:
+    return p.a + p.b
+
+@nogc
+fn custom_alloc(sz: i64) -> ptr:
+    return mem.alloc_aligned(sz, 16)
+
+@nogc
+fn custom_free(p: ptr):
+    mem.free_aligned(p)
+
+@nogc
+fn test_all_nogc() -> i64:
+    let p: Pair = make_pair(KERNEL_PT.a + 1, KERNEL_PT.b + 2)
+    let psum: i64 = sum_pair(p)
+
+    # Iterate fixed array & slice in @nogc
+    mut arr_sum: i64 = 0
+    for x in TABLE:
+        arr_sum += x as i64
+    let sl: []i32 = TABLE[1:3]
+    mut sl_sum: i64 = 0
+    for x in sl:
+        sl_sum += x as i64
+
+    # Expanded SIMD vectors & ops
+    let v2: f64x2 = simd.splat_f64x2(4.0)
+    let vsq: f64x2 = simd.sqrt_f64x2(v2)
+    let h2: i64 = simd.hsum_f64x2(vsq) as i64
+
+    let v16: f32x16 = simd.splat_f32x16(1.5 as f32)
+    let h16: i64 = simd.hsum_f32x16(v16) as i64
+
+    let va: f32x4 = simd.splat_f32x4(2.0 as f32)
+    let vb: f32x4 = simd.insert_f32x4(va, 2, 10.0 as f32)
+    let vmin: f32x4 = simd.min_f32x4(va, vb)
+    let vmax: f32x4 = simd.max_f32x4(va, vb)
+    let mlt: i32x4 = simd.cmp_lt_f32x4(va, vb)
+    let sel: f32x4 = simd.select_f32x4(mlt, vmax, vmin)
+    let shuf: f32x4 = simd.shuffle_f32x4(va, vb, 0, 4, 2, 6)
+    let lane2: i64 = simd.extract_f32x4(sel, 2) as i64
+    let sh_sum: i64 = simd.hsum_f32x4(shuf) as i64
+
+    let vi8: i8x16 = simd.splat_i8x16(2 as i8)
+    let i8sum: i64 = simd.hsum_i8x16(vi8) as i64
+
+    # Gather / scatter
+    let fbuf: *f32 = mem.alloc_aligned(64, 16)
+    let idx: i32x4 = simd.insert_i32x4(simd.insert_i32x4(simd.insert_i32x4(simd.splat_i32x4(0 as i32), 1, 2 as i32), 2, 1 as i32), 3, 3 as i32)
+    let vals: f32x4 = simd.insert_f32x4(simd.insert_f32x4(simd.splat_f32x4(1.0 as f32), 1, 2.0 as f32), 2, 3.0 as f32)
+    simd.scatter_f32x4(fbuf, idx, vals)
+    let gath: f32x4 = simd.gather_f32x4(fbuf, idx)
+    let gsum: i64 = simd.hsum_f32x4(gath) as i64
+    mem.free_aligned(fbuf)
+
+    # Atomics: u8, u16, i128 & explicit memory ordering
+    let abuf: ptr = mem.alloc_aligned(32, 16)
+    mem.zero(abuf, 32)
+    atomic.store_u8_relaxed(abuf, 5 as u8)
+    let old8: u8 = atomic.fetch_add_u8_acq_rel(abuf, 7 as u8)
+    let now8: u8 = atomic.load_u8_acquire(abuf)
+    atomic.store_u16_release(mem.ptr_add(abuf, 2), 100 as u16)
+    let cas_ok: bool = atomic.cas_u16_acq_rel(mem.ptr_add(abuf, 2), 100 as u16, 250 as u16)
+    let now16: u16 = atomic.load_u16_relaxed(mem.ptr_add(abuf, 2))
+    let p128: ptr = mem.ptr_add(abuf, 16)
+    atomic.store_i128(p128, 1000 as i128)
+    let old128: i128 = atomic.fetch_add_i128(p128, 234 as i128)
+    let ok128: bool = atomic.cas_i128(p128, 1234 as i128, 2000 as i128)
+    let now128: i128 = atomic.load_i128(p128)
+    atomic.fence_acq_rel()
+    mem.free_aligned(abuf)
+
+    # Custom allocator + arena + math + bits
+    let cp: ptr = mem.alloc_with(&custom_alloc, 64)
+    mem.write_i64(cp, 777)
+    let cv: i64 = mem.read_i64(cp)
+    mem.free_with(&custom_free, cp)
+
+    let ar: ptr = arena.new(256)
+    let ap: ptr = arena.alloc(ar, 32)
+    mem.write_i64(ap, 13)
+    let used: i64 = arena.used(ar)
+    let apv: i64 = mem.read_i64(ap)
+    arena.free(ar)
+
+    let half_v: f16 = 3.5 as f16
+    let half_i: i64 = (half_v * (2.0 as f16)) as i64
+    let pop: i64 = bits.popcount(0xF0F0) as i64
+    let sq9: i64 = math.sqrt(81.0) as i64
+
+    mut a_extra: i64 = 0
+    let a0: i64 = asm("movq $2, $0; addq $3, $0; movq $2, $1; subq $3, $1", "=&r,=&r,r,r", 50, 8, &a_extra)
+
+    if old8 != (5 as u8) or now8 != (12 as u8) or not cas_ok or now16 != (250 as u16):
+        return -1
+    if old128 != (1000 as i128) or not ok128 or now128 != (2000 as i128):
+        return -2
+    return psum + arr_sum + sl_sum + h2 + h16 + lane2 + sh_sum + i8sum + gsum + cv + used + apv + half_i + pop + sq9 + a0 + a_extra
+
+fn main():
+    print(test_all_nogc())
+    print(PUBLIC_VAL)
+"#;
+
+    let main_path = dir.join("wave_k1.lm");
+    std::fs::write(&main_path, src).unwrap();
+
+    // Verify LLVM IR emits `sret`, `byval`, `x86_64_sysvcc`, and ZERO boxing in @lmc_test_all_nogc.
+    let compiled = lumenc::compile(src, &dir, false).unwrap();
+    let mut gen = lumenc::llvmgen::LlvmGen::new();
+    let ir = gen.generate(&compiled).unwrap();
+    assert!(ir.contains("sret("), "missing sret in @nogc IR:\n{ir}");
+    assert!(ir.contains("byval("), "missing byval in @nogc IR:\n{ir}");
+    assert!(ir.contains("x86_64_sysvcc"), "missing sysv64cc in IR:\n{ir}");
+    let fn_ir = ir
+        .split("define i64 @lmc_test_all_nogc")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("lmc_test_all_nogc IR");
+    assert!(
+        !fn_ir.contains("@lumen_from_int") && !fn_ir.contains("@lumen_to_int"),
+        "@nogc function must never call boxing helpers:\n{fn_ir}"
+    );
+
+    let exe_path = dir.join("wave_k1_llvm.exe");
+    let bld = std::process::Command::new(&lumen)
+        .args([
+            "build",
+            &main_path.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "-o",
+            &exe_path.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "llvm build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let out = std::process::Command::new(&exe_path).output().unwrap();
+    assert!(
+        out.status.success(),
+        "llvm run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // psum=33, arr_sum=26, sl_sum=12, h2=4, h16=24, lane2=10, sh_sum=16, i8sum=32,
+    // gsum=7, cv=777, used=32, apv=13, half_i=7, pop=8, sq9=9, a0=58, a_extra=42
+    // total = 33+26+12+4+24+10+16+32+7+777+32+13+7+8+9+58+42 = 1110
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert_eq!(stdout.trim(), "1110\n99");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

@@ -287,7 +287,28 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                     children: Vec::new(),
                 });
             }
-            Item::ExternBlock(ExternBlock { abi, lib, fns }) => {
+            Item::ExternBlock(ExternBlock {
+                abi,
+                lib,
+                fns,
+                statics: ext_statics,
+            }) => {
+                for es in ext_statics {
+                    let kw = if es.mutable { "static mut" } else { "static" };
+                    let t = fmt_type(&es.ty);
+                    entries.push(DocEntry {
+                        kind: "static",
+                        name: es.name.clone(),
+                        signature: format!("extern \"{abi}\" {kw} {}: {t}", es.name),
+                        doc: String::new(),
+                        badges: if lib.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![format!("from {lib}")]
+                        },
+                        children: Vec::new(),
+                    });
+                }
                 for ef in fns {
                     let ps: Vec<String> = ef.params.iter().map(fmt_param).collect();
                     let rt = fmt_type(&ef.ret);

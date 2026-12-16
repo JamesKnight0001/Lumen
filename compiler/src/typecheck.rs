@@ -478,7 +478,19 @@ struct TcCtx<'a> {
 fn is_int_name(n: &str) -> bool {
     matches!(
         n,
-        "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize"
+        "int"
+            | "i8"
+            | "u8"
+            | "i16"
+            | "u16"
+            | "i32"
+            | "u32"
+            | "i64"
+            | "u64"
+            | "i128"
+            | "u128"
+            | "isize"
+            | "usize"
     )
 }
 

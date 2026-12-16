@@ -174,9 +174,9 @@ fn check_stmt(
             check_block(who, body, env, local_fn_ptrs)
         }
         Stmt::For { iter, body, .. } => {
-            if !matches!(iter, Expr::Range { .. }) {
+            if matches!(iter, Expr::Str(_) | Expr::List(_) | Expr::Map(_)) {
                 return Err(format!(
-                    "@nogc fn '{who}': `for` loop only supports `lo..hi` ranges (no managed collection iteration)"
+                    "@nogc fn '{who}': `for` loop cannot iterate managed string/list/map"
                 ));
             }
             check_expr(who, iter, env, local_fn_ptrs)?;
@@ -223,8 +223,18 @@ fn check_expr(
         Expr::Lambda { .. } | Expr::Closure { .. } => Err(format!(
             "@nogc fn '{who}': GC-managed closure not allowed; use &fn_name"
         )),
-        Expr::Slice { .. } | Expr::Await(_) => Err(format!(
-            "@nogc fn '{who}': GC-managed slice/await expression not allowed"
+        Expr::Slice { obj, lo, hi } => {
+            check_expr(who, obj, env, local_fn_ptrs)?;
+            if let Some(l) = lo {
+                check_expr(who, l, env, local_fn_ptrs)?;
+            }
+            if let Some(h) = hi {
+                check_expr(who, h, env, local_fn_ptrs)?;
+            }
+            Ok(())
+        }
+        Expr::Await(_) => Err(format!(
+            "@nogc fn '{who}': async `await` expression not allowed"
         )),
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)

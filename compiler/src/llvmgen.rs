@@ -38,6 +38,7 @@ pub struct LlvmGen {
     pub(crate) cabi: crate::cabi::CLayout,
     // Static globals emitted at native precision (`name -> (llvm sym, ast ty, NativeTy)`).
     pub(crate) statics: HashMap<String, (String, Type, crate::llvm_nogc::NativeTy)>,
+    pub(crate) extern_abis: HashMap<String, String>,
     pub(crate) gpu_arch: String,
 }
 
@@ -110,6 +111,7 @@ impl LlvmGen {
             dyn_count: 0,
             cabi: crate::cabi::CLayout::default(),
             statics: HashMap::new(),
+            extern_abis: HashMap::new(),
             gpu_arch: "sm_75".into(),
         }
     }
@@ -170,10 +172,6 @@ impl LlvmGen {
     fn need_call(&mut self, sym: &str, nargs: usize) {
         let args = vec!["i64"; nargs].join(", ");
         self.need(sym, &format!("i64 @{sym}({args})"));
-    }
-
-    pub(crate) fn need_call_public(&mut self, sym: &str, nargs: usize) {
-        self.need_call(sym, nargs);
     }
 
     // Add a NUL-terminated string constant, return its ptr getelementptr expr (deduped).
@@ -350,6 +348,7 @@ impl LlvmGen {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs.insert(ef.name.clone(), ef.clone());
+                        self.extern_abis.insert(ef.name.clone(), b.abi.clone());
                     }
                 }
                 _ => {}

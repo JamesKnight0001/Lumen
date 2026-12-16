@@ -381,8 +381,16 @@ impl Parser {
                 self.rec(&name, DeclKind::Static, name_idx, None);
                 self.expect(&Tok::Colon)?;
                 let ty = self.parse_type()?;
-                self.expect(&Tok::Assign)?;
-                let value = self.parse_expr()?;
+                let value = if self.eat(&Tok::Assign) {
+                    self.parse_expr()?
+                } else if attrs.iter().any(|a| a.name == "extern") {
+                    Expr::Zeroed
+                } else {
+                    return Err(format!(
+                        "line {}: static declaration requires '= initializer' (or '@extern')",
+                        self.line()
+                    ));
+                };
                 self.end_stmt()?;
                 Ok(Item::Static {
                     name,
@@ -443,7 +451,32 @@ impl Parser {
                 )?))
             }
             Tok::Extern => {
-                if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Str(_)))
+                if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Static)) {
+                    self.advance();
+                    self.advance();
+                    let mutable = self.eat(&Tok::Mut);
+                    let name_idx = self.pos;
+                    let name = self.ident()?;
+                    self.rec(&name, DeclKind::Static, name_idx, None);
+                    self.expect(&Tok::Colon)?;
+                    let ty = self.parse_type()?;
+                    self.end_stmt()?;
+                    let mut all_attrs = attrs;
+                    if !all_attrs.iter().any(|a| a.name == "extern") {
+                        all_attrs.push(Attr {
+                            name: "extern".into(),
+                            arg: None,
+                        });
+                    }
+                    Ok(Item::Static {
+                        name,
+                        mutable,
+                        ty,
+                        value: Expr::Zeroed,
+                        attrs: all_attrs,
+                        is_pub,
+                    })
+                } else if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Str(_)))
                     && matches!(self.toks.get(self.pos + 2).map(|t| &t.tok), Some(Tok::Fn))
                 {
                     self.advance();
@@ -1111,10 +1144,22 @@ impl Parser {
         self.expect(&Tok::Newline)?;
         self.expect(&Tok::Indent)?;
         let mut fns = Vec::new();
+        let mut statics = Vec::new();
         while !self.check(&Tok::Dedent) {
             self.skip_newlines();
             if self.check(&Tok::Dedent) {
                 break;
+            }
+            if self.eat(&Tok::Static) {
+                let mutable = self.eat(&Tok::Mut);
+                let name_idx = self.pos;
+                let name = self.ident()?;
+                self.rec(&name, DeclKind::Static, name_idx, None);
+                self.expect(&Tok::Colon)?;
+                let ty = self.parse_type()?;
+                statics.push(ExternStatic { name, mutable, ty });
+                self.skip_newlines();
+                continue;
             }
             self.expect(&Tok::Fn)?;
             let (name, nidx) = self.ident_idx()?;
@@ -1136,7 +1181,12 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
-        Ok(ExternBlock { abi, lib, fns })
+        Ok(ExternBlock {
+            abi,
+            lib,
+            fns,
+            statics,
+        })
     }
 
     fn parse_import(&mut self, is_pub: bool) -> PResult<ImportDef> {

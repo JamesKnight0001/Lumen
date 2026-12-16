@@ -18,10 +18,12 @@ pub(crate) enum NativeTy {
     I16,
     I32,
     I64,
+    I128,
     U8,
     U16,
     U32,
     U64,
+    U128,
     F16,
     Bf16,
     F32,
@@ -39,10 +41,18 @@ impl NativeTy {
         match name {
             "f32x4" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 4)),
             "f32x8" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 8)),
+            "f32x16" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 16)),
+            "f64x2" => Some(NativeTy::Vec(Box::new(NativeTy::F64), 2)),
             "f64x4" => Some(NativeTy::Vec(Box::new(NativeTy::F64), 4)),
+            "f64x8" => Some(NativeTy::Vec(Box::new(NativeTy::F64), 8)),
+            "i8x16" => Some(NativeTy::Vec(Box::new(NativeTy::I8), 16)),
+            "u8x16" => Some(NativeTy::Vec(Box::new(NativeTy::U8), 16)),
+            "i16x8" => Some(NativeTy::Vec(Box::new(NativeTy::I16), 8)),
             "i32x4" => Some(NativeTy::Vec(Box::new(NativeTy::I32), 4)),
             "i32x8" => Some(NativeTy::Vec(Box::new(NativeTy::I32), 8)),
             "i64x4" => Some(NativeTy::Vec(Box::new(NativeTy::I64), 4)),
+            "f16x8" => Some(NativeTy::Vec(Box::new(NativeTy::F16), 8)),
+            "bf16x8" => Some(NativeTy::Vec(Box::new(NativeTy::Bf16), 8)),
             _ => None,
         }
     }
@@ -60,11 +70,13 @@ impl NativeTy {
                     "i8" => Ok(NativeTy::I8),
                     "i16" => Ok(NativeTy::I16),
                     "i32" => Ok(NativeTy::I32),
-                    "i64" | "int" => Ok(NativeTy::I64),
+                    "i64" | "int" | "isize" => Ok(NativeTy::I64),
+                    "i128" => Ok(NativeTy::I128),
                     "u8" => Ok(NativeTy::U8),
                     "u16" => Ok(NativeTy::U16),
                     "u32" => Ok(NativeTy::U32),
-                    "u64" => Ok(NativeTy::U64),
+                    "u64" | "usize" => Ok(NativeTy::U64),
+                    "u128" => Ok(NativeTy::U128),
                     "f16" => Ok(NativeTy::F16),
                     "bf16" => Ok(NativeTy::Bf16),
                     "f32" => Ok(NativeTy::F32),
@@ -130,10 +142,12 @@ impl NativeTy {
             NativeTy::I16 => Type::Named("i16".into()),
             NativeTy::I32 => Type::Named("i32".into()),
             NativeTy::I64 => Type::Named("i64".into()),
+            NativeTy::I128 => Type::Named("i128".into()),
             NativeTy::U8 => Type::Named("u8".into()),
             NativeTy::U16 => Type::Named("u16".into()),
             NativeTy::U32 => Type::Named("u32".into()),
             NativeTy::U64 => Type::Named("u64".into()),
+            NativeTy::U128 => Type::Named("u128".into()),
             NativeTy::F16 => Type::Named("f16".into()),
             NativeTy::Bf16 => Type::Named("bf16".into()),
             NativeTy::F32 => Type::Named("f32".into()),
@@ -147,10 +161,18 @@ impl NativeTy {
                 let name = match (&**elem, *n) {
                     (NativeTy::F32, 4) => "f32x4",
                     (NativeTy::F32, 8) => "f32x8",
+                    (NativeTy::F32, 16) => "f32x16",
+                    (NativeTy::F64, 2) => "f64x2",
                     (NativeTy::F64, 4) => "f64x4",
+                    (NativeTy::F64, 8) => "f64x8",
+                    (NativeTy::I8, 16) => "i8x16",
+                    (NativeTy::U8, 16) => "u8x16",
+                    (NativeTy::I16, 8) => "i16x8",
                     (NativeTy::I32, 4) => "i32x4",
                     (NativeTy::I32, 8) => "i32x8",
                     (NativeTy::I64, 4) => "i64x4",
+                    (NativeTy::F16, 8) => "f16x8",
+                    (NativeTy::Bf16, 8) => "bf16x8",
                     _ => "f32x4",
                 };
                 Type::Named(name.into())
@@ -166,6 +188,7 @@ impl NativeTy {
             NativeTy::I16 | NativeTy::U16 => "i16",
             NativeTy::I32 | NativeTy::U32 => "i32",
             NativeTy::I64 | NativeTy::U64 => "i64",
+            NativeTy::I128 | NativeTy::U128 => "i128",
             NativeTy::F16 => "half",
             NativeTy::Bf16 => "bfloat",
             NativeTy::F32 => "float",
@@ -176,10 +199,17 @@ impl NativeTy {
             NativeTy::Vec(elem, n) => match (&**elem, *n) {
                 (NativeTy::F32, 4) => "<4 x float>",
                 (NativeTy::F32, 8) => "<8 x float>",
+                (NativeTy::F32, 16) => "<16 x float>",
+                (NativeTy::F64, 2) => "<2 x double>",
                 (NativeTy::F64, 4) => "<4 x double>",
+                (NativeTy::F64, 8) => "<8 x double>",
+                (NativeTy::I8 | NativeTy::U8, 16) => "<16 x i8>",
+                (NativeTy::I16, 8) => "<8 x i16>",
                 (NativeTy::I32, 4) => "<4 x i32>",
                 (NativeTy::I32, 8) => "<8 x i32>",
                 (NativeTy::I64, 4) => "<4 x i64>",
+                (NativeTy::F16, 8) => "<8 x half>",
+                (NativeTy::Bf16, 8) => "<8 x bfloat>",
                 _ => "<4 x float>",
             },
         }
@@ -189,16 +219,28 @@ impl NativeTy {
         matches!(self, NativeTy::Vec(_, _))
     }
 
+    pub(crate) fn elem_size(&self, cabi: &CLayout) -> usize {
+        match self {
+            NativeTy::Void => 0,
+            NativeTy::Bool | NativeTy::I8 | NativeTy::U8 => 1,
+            NativeTy::I16 | NativeTy::U16 | NativeTy::F16 | NativeTy::Bf16 => 2,
+            NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 4,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Ptr(_) | NativeTy::FnPtr => 8,
+            NativeTy::I128 | NativeTy::U128 | NativeTy::Slice(_) => 16,
+            NativeTy::Struct(s) => cabi.get(s).map(|st| st.size).unwrap_or(0),
+            NativeTy::Array(el, n) => el.elem_size(cabi) * *n,
+            NativeTy::Vec(el, n) => el.elem_size(cabi) * *n,
+        }
+    }
+
     pub(crate) fn slot_llty(&self, cabi: &CLayout) -> String {
         match self {
             NativeTy::Struct(s) => {
                 let sz = cabi.get(s).map(|st| st.size.max(1)).unwrap_or(1);
                 format!("[{sz} x i8]")
             }
-            NativeTy::Array(elem, n) => {
-                let ct = cabi.resolve_type(&self.to_ast()).ok();
-                let sz = ct.map(|c| c.size(cabi)).unwrap_or(*n * 8).max(1);
-                let _ = elem;
+            NativeTy::Array(_, _) => {
+                let sz = self.elem_size(cabi).max(1);
                 format!("[{sz} x i8]")
             }
             _ => self.llty().to_string(),
@@ -211,13 +253,11 @@ impl NativeTy {
             NativeTy::I16 | NativeTy::U16 | NativeTy::F16 | NativeTy::Bf16 => 2,
             NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 4,
             NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Ptr(_) | NativeTy::FnPtr => 8,
+            NativeTy::I128 | NativeTy::U128 => 16,
             NativeTy::Struct(s) => cabi.get(s).map(|st| st.align.max(1)).unwrap_or(8),
-            NativeTy::Array(_, _) => cabi
-                .resolve_type(&self.to_ast())
-                .map(|c| c.align(cabi).max(1))
-                .unwrap_or(8),
+            NativeTy::Array(elem, _) => elem.align(cabi),
             NativeTy::Slice(_) => 8,
-            NativeTy::Vec(elem, n) => (elem.align(cabi) * *n).clamp(16, 32),
+            NativeTy::Vec(elem, n) => (elem.align(cabi) * *n).clamp(16, 64),
             NativeTy::Void => 1,
         }
     }
@@ -229,17 +269,19 @@ impl NativeTy {
                 | NativeTy::I16
                 | NativeTy::I32
                 | NativeTy::I64
+                | NativeTy::I128
                 | NativeTy::U8
                 | NativeTy::U16
                 | NativeTy::U32
                 | NativeTy::U64
+                | NativeTy::U128
         )
     }
 
     pub(crate) fn is_unsigned(&self) -> bool {
         matches!(
             self,
-            NativeTy::U8 | NativeTy::U16 | NativeTy::U32 | NativeTy::U64 | NativeTy::Bool
+            NativeTy::U8 | NativeTy::U16 | NativeTy::U32 | NativeTy::U64 | NativeTy::U128 | NativeTy::Bool
         )
     }
 
@@ -265,6 +307,7 @@ impl NativeTy {
             NativeTy::I16 | NativeTy::U16 => 16,
             NativeTy::I32 | NativeTy::U32 => 32,
             NativeTy::I64 | NativeTy::U64 => 64,
+            NativeTy::I128 | NativeTy::U128 => 128,
             _ => 0,
         }
     }
@@ -273,6 +316,7 @@ impl NativeTy {
 struct NogcCtx {
     func_name: String,
     ret_ty: NativeTy,
+    sret_slot: Option<(String, NativeTy)>,
     fastmath: bool,
     locals: HashMap<String, (String, NativeTy)>, // name -> (slot ptr reg, NativeTy)
     var_types: HashMap<String, Type>,
@@ -281,8 +325,30 @@ struct NogcCtx {
 }
 
 impl LlvmGen {
+    pub(crate) fn ll_cconv(abi: Option<&str>) -> &'static str {
+        match abi.map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("win64") | Some("win64cc") => "win64cc ",
+            Some("sysv64") | Some("sysv") | Some("x86_64_sysvcc") => "x86_64_sysvcc ",
+            Some("stdcall") | Some("x86_stdcallcc") => {
+                if cfg!(all(windows, target_arch = "x86")) {
+                    "x86_stdcallcc "
+                } else {
+                    ""
+                }
+            }
+            Some("system") => {
+                if cfg!(all(windows, target_arch = "x86")) {
+                    "x86_stdcallcc "
+                } else {
+                    ""
+                }
+            }
+            _ => "",
+        }
+    }
+
     pub(crate) fn static_sym(name: &str, attrs: &[Attr]) -> String {
-        if attrs.iter().any(|a| a.name == "no_mangle") {
+        if attrs.iter().any(|a| a.name == "no_mangle" || a.name == "extern") {
             name.to_string()
         } else {
             format!("lm_static_{name}")
@@ -301,60 +367,193 @@ impl LlvmGen {
         f.has_attr("nogc") || f.abi.is_some()
     }
 
-    pub(crate) fn emit_statics(&mut self, prog: &Program) -> Result<(), String> {
-        for item in prog {
-            if let Item::Static {
-                name,
-                mutable,
-                ty,
-                value,
-                attrs,
-                ..
-            } = item
+    fn static_const_init(&self, name: &str, nty: &NativeTy, value: &Expr) -> Result<(String, String), String> {
+        match (nty, value) {
+            (_, Expr::Zeroed) => Ok((nty.slot_llty(&self.cabi), "zeroinitializer".to_string())),
+            (NativeTy::Array(elem, n), Expr::List(items)) => {
+                if items.len() != *n {
+                    return Err(format!(
+                        "static '{name}': array length mismatch (expected {n}, got {})",
+                        items.len()
+                    ));
+                }
+                let el_ty = elem.slot_llty(&self.cabi);
+                let mut parts = Vec::with_capacity(*n);
+                for item in items {
+                    let (_, val) = self.static_const_init(name, elem, item)?;
+                    parts.push(format!("{el_ty} {val}"));
+                }
+                Ok((format!("[{n} x {el_ty}]"), format!("[{}]", parts.join(", "))))
+            }
+            (NativeTy::Struct(sname), Expr::Call { callee, args })
+                if matches!(&**callee, Expr::Ident(id) if id == sname) =>
             {
-                let sym = Self::static_sym(name, attrs);
-                let nty = NativeTy::from_ast(ty, &self.cabi)?;
-                let align = nty.align(&self.cabi);
-                let linkage = if *mutable { "internal global" } else { "internal constant" };
-                let sec = attrs
-                    .iter()
-                    .find(|a| a.name == "section")
-                    .and_then(|a| a.arg.as_deref())
-                    .map(|s| format!(", section \"{s}\""))
-                    .unwrap_or_default();
-                let (llty, init) = match &nty {
-                    NativeTy::Struct(_) | NativeTy::Array(_, _) => {
-                        let s = nty.slot_llty(&self.cabi);
-                        (s, "zeroinitializer".to_string())
+                let cst = self
+                    .cabi
+                    .get(sname)
+                    .ok_or_else(|| format!("static '{name}': unknown struct '{sname}'"))?
+                    .clone();
+                if cst.is_union {
+                    return Err(format!("static '{name}': non-zero union initializer not supported"));
+                }
+                if args.len() != cst.fields.len() {
+                    return Err(format!("static '{name}': struct field count mismatch"));
+                }
+                let mut f_tys = Vec::new();
+                let mut f_vals = Vec::new();
+                let mut off = 0usize;
+                for (cf, fval) in cst.fields.iter().zip(args.iter()) {
+                    if cf.offset > off {
+                        let pad = cf.offset - off;
+                        f_tys.push(format!("[{pad} x i8]"));
+                        f_vals.push(format!("[{pad} x i8] zeroinitializer"));
                     }
+                    let fnty = NativeTy::from_ctype(&cf.ty);
+                    let (ft, fv) = self.static_const_init(name, &fnty, fval)?;
+                    f_tys.push(ft.clone());
+                    f_vals.push(format!("{ft} {fv}"));
+                    off = cf.offset + fnty.elem_size(&self.cabi);
+                }
+                if cst.size > off {
+                    let pad = cst.size - off;
+                    f_tys.push(format!("[{pad} x i8]"));
+                    f_vals.push(format!("[{pad} x i8] zeroinitializer"));
+                }
+                Ok((format!("<{{ {} }}>", f_tys.join(", ")), format!("<{{ {} }}>", f_vals.join(", "))))
+            }
+            (NativeTy::Struct(sname), Expr::NamedCall { callee, args })
+                if matches!(&**callee, Expr::Ident(id) if id == sname) =>
+            {
+                let cst = self
+                    .cabi
+                    .get(sname)
+                    .ok_or_else(|| format!("static '{name}': unknown struct '{sname}'"))?
+                    .clone();
+                if cst.is_union {
+                    return Err(format!("static '{name}': non-zero union initializer not supported"));
+                }
+                let zero = Expr::Zeroed;
+                let mut ordered = Vec::with_capacity(cst.fields.len());
+                for cf in &cst.fields {
+                    let e = args
+                        .iter()
+                        .find(|(fnm, _)| fnm == &cf.name)
+                        .map(|(_, v)| v)
+                        .unwrap_or(&zero);
+                    ordered.push(e.clone());
+                }
+                self.static_const_init(
+                    name,
+                    nty,
+                    &Expr::Call {
+                        callee: Box::new(Expr::Ident(sname.clone())),
+                        args: ordered,
+                    },
+                )
+            }
+            _ => {
+                if nty.is_aggregate() {
+                    return Err(format!(
+                        "static '{name}': aggregate initializer must be zeroed(), [...], or Struct(...)"
+                    ));
+                }
+                let init = match value {
+                    Expr::Int(n) => {
+                        if nty.is_ptr() {
+                            if *n == 0 {
+                                "null".into()
+                            } else {
+                                format!("inttoptr (i64 {n} to ptr)")
+                            }
+                        } else {
+                            n.to_string()
+                        }
+                    }
+                    Expr::Unary {
+                        op: UnOp::Neg,
+                        expr,
+                    } => match &**expr {
+                        Expr::Int(n) => (-n).to_string(),
+                        Expr::Float(f) => format!("{:?}", -f),
+                        _ => {
+                            return Err(format!(
+                                "static '{name}': initializer must be constant"
+                            ))
+                        }
+                    },
+                    Expr::Float(f) => format!("{f:?}"),
+                    Expr::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+                    Expr::Nil => "null".into(),
                     _ => {
-                        let init = match value {
-                            Expr::Int(n) => n.to_string(),
-                            Expr::Float(f) => format!("{f:?}"),
-                            Expr::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                            Expr::Zeroed | Expr::Nil => {
-                                if nty.is_ptr() {
-                                    "null".into()
-                                } else if nty.is_float() {
-                                    "0.0".into()
-                                } else {
-                                    "0".into()
-                                }
-                            }
-                            _ => {
-                                return Err(format!(
-                                    "static '{name}': initializer must be a constant scalar or zeroed()"
-                                ))
-                            }
-                        };
-                        (nty.llty().to_string(), init)
+                        return Err(format!(
+                            "static '{name}': initializer must be a constant literal or zeroed()"
+                        ))
                     }
                 };
-                let _ = writeln!(
-                    self.globals,
-                    "@{sym} = {linkage} {llty} {init}, align {align}{sec}"
-                );
-                self.statics.insert(name.clone(), (sym, ty.clone(), nty));
+                Ok((nty.llty().to_string(), init))
+            }
+        }
+    }
+
+    pub(crate) fn emit_statics(&mut self, prog: &Program) -> Result<(), String> {
+        for item in prog {
+            match item {
+                Item::ExternBlock(eb) => {
+                    for es in &eb.statics {
+                        let nty = NativeTy::from_ast(&es.ty, &self.cabi)?;
+                        let align = nty.align(&self.cabi);
+                        let llty = nty.slot_llty(&self.cabi);
+                        let _ = writeln!(
+                            self.globals,
+                            "@{} = external global {llty}, align {align}",
+                            es.name
+                        );
+                        self.statics
+                            .insert(es.name.clone(), (es.name.clone(), es.ty.clone(), nty));
+                    }
+                }
+                Item::Static {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                    attrs,
+                    is_pub,
+                } => {
+                    let sym = Self::static_sym(name, attrs);
+                    let nty = NativeTy::from_ast(ty, &self.cabi)?;
+                    let align = nty.align(&self.cabi);
+                    let sec = attrs
+                        .iter()
+                        .find(|a| a.name == "section")
+                        .and_then(|a| a.arg.as_deref())
+                        .map(|s| format!(", section \"{s}\""))
+                        .unwrap_or_default();
+                    if attrs.iter().any(|a| a.name == "extern") {
+                        let llty = nty.slot_llty(&self.cabi);
+                        let kind = if *mutable { "global" } else { "constant" };
+                        let _ = writeln!(
+                            self.globals,
+                            "@{sym} = external {kind} {llty}, align {align}{sec}"
+                        );
+                    } else {
+                        let is_external =
+                            *is_pub || attrs.iter().any(|a| a.name == "no_mangle" || a.name == "export");
+                        let linkage = match (is_external, *mutable) {
+                            (true, true) => "global",
+                            (true, false) => "constant",
+                            (false, true) => "internal global",
+                            (false, false) => "internal constant",
+                        };
+                        let (llty, init) = self.static_const_init(name, &nty, value)?;
+                        let _ = writeln!(
+                            self.globals,
+                            "@{sym} = {linkage} {llty} {init}, align {align}{sec}"
+                        );
+                    }
+                    self.statics.insert(name.clone(), (sym, ty.clone(), nty));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -405,12 +604,7 @@ impl LlvmGen {
         } else {
             NativeTy::from_ast(&f.ret, &self.cabi)?
         };
-        if ret_ty.is_aggregate() {
-            return Err(format!(
-                "@nogc fn '{}': returning aggregate struct/array by value is not supported yet; pass a *T out pointer",
-                f.name
-            ));
-        }
+        let is_sret = ret_ty.is_aggregate();
 
         let mut sig_params = Vec::with_capacity(f.params.len());
         let mut param_tys = Vec::with_capacity(f.params.len());
@@ -432,21 +626,36 @@ impl LlvmGen {
                     f.name, p.name
                 ));
             }
-            let attr = if p.is_restrict && nty.is_ptr() {
-                " noalias"
+            let attr = if nty.is_aggregate() {
+                format!(
+                    " byval({}) align {}",
+                    nty.slot_llty(&self.cabi),
+                    nty.align(&self.cabi)
+                )
+            } else if p.is_restrict && nty.is_ptr() {
+                " noalias".to_string()
             } else {
-                ""
+                String::new()
             };
             sig_params.push((p.name.clone(), effective_ty, nty.clone(), attr));
             param_tys.push(nty);
         }
 
-        let sig_str = sig_params
-            .iter()
-            .enumerate()
-            .map(|(i, (_, _, nty, attr))| format!("{}{attr} %a{i}", nty.llty()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut ir_params: Vec<String> = Vec::with_capacity(sig_params.len() + 1);
+        let sret_slot = if is_sret {
+            let sret_ll = ret_ty.slot_llty(&self.cabi);
+            let sret_al = ret_ty.align(&self.cabi);
+            ir_params.push(format!("ptr noalias sret({sret_ll}) align {sret_al} %sret.ptr"));
+            Some(("%sret.ptr".to_string(), ret_ty.clone()))
+        } else {
+            None
+        };
+        for (i, (_, _, nty, attr)) in sig_params.iter().enumerate() {
+            ir_params.push(format!("{}{attr} %a{i}", nty.llty()));
+        }
+        let sig_str = ir_params.join(", ");
+        let ir_ret = if is_sret { "void" } else { ret_ty.llty() };
+        let cconv = Self::ll_cconv(f.abi.as_deref());
 
         let sec_attr = f
             .attr_arg("section")
@@ -468,17 +677,21 @@ impl LlvmGen {
         let mut b = String::new();
         let _ = writeln!(
             b,
-            "define {} @{sym}({sig_str}){sec_attr}{inline_attr} {{",
-            ret_ty.llty()
+            "define {cconv}{ir_ret} @{sym}({sig_str}){sec_attr}{inline_attr} {{",
         );
         b.push_str("entry:\n");
 
         let mut ctx = NogcCtx {
             func_name: f.name.clone(),
             ret_ty: ret_ty.clone(),
+            sret_slot,
             fastmath: f.has_attr("fastmath"),
             locals: HashMap::new(),
-            var_types: HashMap::new(),
+            var_types: self
+                .statics
+                .iter()
+                .map(|(k, (_, ast_ty, _))| (k.clone(), ast_ty.clone()))
+                .collect(),
             loops: Vec::new(),
             allocated: HashSet::new(),
         };
@@ -487,12 +700,25 @@ impl LlvmGen {
         for (i, (pname, ast_ty, nty, _)) in sig_params.iter().enumerate() {
             let slot = format!("%p{i}.slot");
             let align = nty.align(&self.cabi);
-            let _ = writeln!(prologue, "  {slot} = alloca {}, align {align}", nty.llty());
-            let _ = writeln!(
-                prologue,
-                "  store {} %a{i}, ptr {slot}, align {align}",
-                nty.llty()
-            );
+            if nty.is_aggregate() {
+                let sll = nty.slot_llty(&self.cabi);
+                let sz = nty.elem_size(&self.cabi);
+                let _ = writeln!(prologue, "  {slot} = alloca {sll}, align {align}");
+                if sz > 0 {
+                    self.need("llvm.memcpy.p0.p0.i64", "void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+                    let _ = writeln!(
+                        prologue,
+                        "  call void @llvm.memcpy.p0.p0.i64(ptr align {align} {slot}, ptr align {align} %a{i}, i64 {sz}, i1 false)"
+                    );
+                }
+            } else {
+                let _ = writeln!(prologue, "  {slot} = alloca {}, align {align}", nty.llty());
+                let _ = writeln!(
+                    prologue,
+                    "  store {} %a{i}, ptr {slot}, align {align}",
+                    nty.llty()
+                );
+            }
             ctx.locals.insert(pname.clone(), (slot.clone(), nty.clone()));
             ctx.var_types.insert(pname.clone(), ast_ty.clone());
             ctx.allocated.insert(slot);
@@ -523,18 +749,22 @@ impl LlvmGen {
         b.push_str(&hoisted);
         b.push_str(&rest);
         if !terminated {
-            match ret_ty {
-                NativeTy::Void => b.push_str("  ret void\n"),
-                NativeTy::F16 => b.push_str("  ret half 0.0\n"),
-                NativeTy::Bf16 => b.push_str("  ret bfloat 0.0\n"),
-                NativeTy::F32 => b.push_str("  ret float 0.0\n"),
-                NativeTy::F64 => b.push_str("  ret double 0.0\n"),
-                NativeTy::Ptr(_) | NativeTy::FnPtr => b.push_str("  ret ptr null\n"),
-                NativeTy::Slice(_) | NativeTy::Vec(_, _) => {
-                    let _ = writeln!(b, "  ret {} zeroinitializer", ret_ty.llty());
-                }
-                _ => {
-                    let _ = writeln!(b, "  ret {} 0", ret_ty.llty());
+            if is_sret {
+                b.push_str("  ret void\n");
+            } else {
+                match ret_ty {
+                    NativeTy::Void => b.push_str("  ret void\n"),
+                    NativeTy::F16 => b.push_str("  ret half 0.0\n"),
+                    NativeTy::Bf16 => b.push_str("  ret bfloat 0.0\n"),
+                    NativeTy::F32 => b.push_str("  ret float 0.0\n"),
+                    NativeTy::F64 => b.push_str("  ret double 0.0\n"),
+                    NativeTy::Ptr(_) | NativeTy::FnPtr => b.push_str("  ret ptr null\n"),
+                    NativeTy::Slice(_) | NativeTy::Vec(_, _) => {
+                        let _ = writeln!(b, "  ret {} zeroinitializer", ret_ty.llty());
+                    }
+                    _ => {
+                        let _ = writeln!(b, "  ret {} 0", ret_ty.llty());
+                    }
                 }
             }
         }
@@ -558,12 +788,16 @@ impl LlvmGen {
         let params: Vec<String> = (0..f.params.len()).map(|i| format!("i64 %a{i}")).collect();
         let _ = writeln!(b, "define i64 @{boxed_sym}({}) {{", params.join(", "));
         b.push_str("entry:\n");
-        let has_native_only = matches!(ret_ty, NativeTy::Slice(_) | NativeTy::Vec(_, _))
+        let has_native_only = matches!(
+            ret_ty,
+            NativeTy::Slice(_) | NativeTy::Vec(_, _) | NativeTy::I128 | NativeTy::U128
+        ) || ret_ty.is_aggregate()
+            || f.abi.is_some()
             || f.params.iter().any(|p| {
                 matches!(
                     NativeTy::from_ast(&p.ty, &self.cabi),
-                    Ok(NativeTy::Slice(_) | NativeTy::Vec(_, _))
-                )
+                    Ok(NativeTy::Slice(_) | NativeTy::Vec(_, _) | NativeTy::I128 | NativeTy::U128)
+                ) || matches!(NativeTy::from_ast(&p.ty, &self.cabi), Ok(t) if t.is_aggregate())
             });
         if has_native_only {
             self.need("lumen_nil", "i64 @lumen_nil()");
@@ -850,7 +1084,10 @@ impl LlvmGen {
                 Ok(())
             }
             Stmt::Return(Some(e)) => {
-                if matches!(ctx.ret_ty, NativeTy::Void) {
+                if let Some((sret_ptr, sret_ty)) = ctx.sret_slot.clone() {
+                    self.ng_init_slot(&sret_ptr, &sret_ty, e, ctx, out)?;
+                    out.push_str("  ret void\n");
+                } else if matches!(ctx.ret_ty, NativeTy::Void) {
                     let _ = self.ng_expr(e, None, ctx, out)?;
                     out.push_str("  ret void\n");
                 } else {
@@ -949,17 +1186,71 @@ impl LlvmGen {
                 Ok(())
             }
             Stmt::For { var, iter, body } => {
-                let Expr::Range { lo, hi } = iter else {
-                    return Err("@nogc: `for` requires a `lo..hi` range".into());
-                };
-                let (lov, loty) = self.ng_expr(lo, Some(&NativeTy::I64), ctx, out)?;
-                let loi = self.ng_coerce(&lov, &loty, &NativeTy::I64, out)?;
-                let (hiv, hity) = self.ng_expr(hi, Some(&NativeTy::I64), ctx, out)?;
-                let hii = self.ng_coerce(&hiv, &hity, &NativeTy::I64, out)?;
+                if let Expr::Range { lo, hi } = iter {
+                    let (lov, loty) = self.ng_expr(lo, Some(&NativeTy::I64), ctx, out)?;
+                    let loi = self.ng_coerce(&lov, &loty, &NativeTy::I64, out)?;
+                    let (hiv, hity) = self.ng_expr(hi, Some(&NativeTy::I64), ctx, out)?;
+                    let hii = self.ng_coerce(&hiv, &hity, &NativeTy::I64, out)?;
 
-                let vslot = self.ng_slot(var, &NativeTy::I64, ctx, out);
-                ctx.var_types.insert(var.clone(), Type::Named("i64".into()));
-                let _ = writeln!(out, "  store i64 {loi}, ptr {vslot}, align 8");
+                    let vslot = self.ng_slot(var, &NativeTy::I64, ctx, out);
+                    ctx.var_types.insert(var.clone(), Type::Named("i64".into()));
+                    let _ = writeln!(out, "  store i64 {loi}, ptr {vslot}, align 8");
+
+                    let head = self.label("ng.for.head");
+                    let bl = self.label("ng.for.body");
+                    let cont = self.label("ng.for.cont");
+                    let end = self.label("ng.for.end");
+                    let _ = writeln!(out, "  br label %{head}");
+                    let _ = writeln!(out, "{head}:");
+                    let cur = self.vreg();
+                    let _ = writeln!(out, "  {cur} = load i64, ptr {vslot}, align 8");
+                    let cmp = self.vreg();
+                    let _ = writeln!(out, "  {cmp} = icmp slt i64 {cur}, {hii}");
+                    let _ = writeln!(out, "  br i1 {cmp}, label %{bl}, label %{end}");
+                    let _ = writeln!(out, "{bl}:");
+                    ctx.loops.push((cont.clone(), end.clone()));
+                    let mut t = false;
+                    for st in body {
+                        self.ng_stmt(st, ctx, out, &mut t)?;
+                        if t {
+                            break;
+                        }
+                    }
+                    ctx.loops.pop();
+                    if !t {
+                        let _ = writeln!(out, "  br label %{cont}");
+                    }
+                    let _ = writeln!(out, "{cont}:");
+                    let cur2 = self.vreg();
+                    let _ = writeln!(out, "  {cur2} = load i64, ptr {vslot}, align 8");
+                    let nxt = self.vreg();
+                    let _ = writeln!(out, "  {nxt} = add i64 {cur2}, 1");
+                    let _ = writeln!(out, "  store i64 {nxt}, ptr {vslot}, align 8");
+                    let _ = writeln!(out, "  br label %{head}");
+                    let _ = writeln!(out, "{end}:");
+                    return Ok(());
+                }
+                let (it_val, it_ty) = self.ng_expr(iter, None, ctx, out)?;
+                let (base_ptr, len_i64, elem_ty) = match it_ty {
+                    NativeTy::Array(elem, n) => (it_val, n.to_string(), *elem),
+                    NativeTy::Slice(elem) => {
+                        let p = self.vreg();
+                        let l = self.vreg();
+                        let _ = writeln!(out, "  {p} = extractvalue {{ ptr, i64 }} {it_val}, 0");
+                        let _ = writeln!(out, "  {l} = extractvalue {{ ptr, i64 }} {it_val}, 1");
+                        (p, l, *elem)
+                    }
+                    _ => {
+                        return Err(
+                            "@nogc: `for` loop requires a `lo..hi` range, `[T; N]` array, or `[]T` slice".into()
+                        );
+                    }
+                };
+                let idx_slot = self.vreg();
+                let _ = writeln!(out, "  {idx_slot} = alloca i64, align 8");
+                let _ = writeln!(out, "  store i64 0, ptr {idx_slot}, align 8");
+                let vslot = self.ng_slot(var, &elem_ty, ctx, out);
+                ctx.var_types.insert(var.clone(), elem_ty.to_ast());
 
                 let head = self.label("ng.for.head");
                 let bl = self.label("ng.for.body");
@@ -967,12 +1258,44 @@ impl LlvmGen {
                 let end = self.label("ng.for.end");
                 let _ = writeln!(out, "  br label %{head}");
                 let _ = writeln!(out, "{head}:");
-                let cur = self.vreg();
-                let _ = writeln!(out, "  {cur} = load i64, ptr {vslot}, align 8");
+                let idx = self.vreg();
+                let _ = writeln!(out, "  {idx} = load i64, ptr {idx_slot}, align 8");
                 let cmp = self.vreg();
-                let _ = writeln!(out, "  {cmp} = icmp slt i64 {cur}, {hii}");
+                let _ = writeln!(out, "  {cmp} = icmp slt i64 {idx}, {len_i64}");
                 let _ = writeln!(out, "  br i1 {cmp}, label %{bl}, label %{end}");
                 let _ = writeln!(out, "{bl}:");
+                if elem_ty.is_aggregate() {
+                    let esz = elem_ty.elem_size(&self.cabi);
+                    let eal = elem_ty.align(&self.cabi);
+                    let boff = self.vreg();
+                    let ep = self.vreg();
+                    let _ = writeln!(out, "  {boff} = mul i64 {idx}, {esz}");
+                    let _ = writeln!(out, "  {ep} = getelementptr i8, ptr {base_ptr}, i64 {boff}");
+                    if esz > 0 {
+                        self.need("llvm.memcpy.p0.p0.i64", "void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+                        let _ = writeln!(
+                            out,
+                            "  call void @llvm.memcpy.p0.p0.i64(ptr align {eal} {vslot}, ptr align {eal} {ep}, i64 {esz}, i1 false)"
+                        );
+                    }
+                } else {
+                    let eal = elem_ty.align(&self.cabi);
+                    let ep = self.vreg();
+                    let ev = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {ep} = getelementptr {}, ptr {base_ptr}, i64 {idx}",
+                        elem_ty.llty()
+                    );
+                    if matches!(elem_ty, NativeTy::Bool) {
+                        let b = self.vreg();
+                        let _ = writeln!(out, "  {b} = load i8, ptr {ep}, align 1");
+                        let _ = writeln!(out, "  {ev} = icmp ne i8 {b}, 0");
+                    } else {
+                        let _ = writeln!(out, "  {ev} = load {}, ptr {ep}, align {eal}", elem_ty.llty());
+                    }
+                    let _ = writeln!(out, "  store {} {ev}, ptr {vslot}, align {eal}", elem_ty.llty());
+                }
                 ctx.loops.push((cont.clone(), end.clone()));
                 let mut t = false;
                 for st in body {
@@ -986,11 +1309,11 @@ impl LlvmGen {
                     let _ = writeln!(out, "  br label %{cont}");
                 }
                 let _ = writeln!(out, "{cont}:");
-                let cur2 = self.vreg();
-                let _ = writeln!(out, "  {cur2} = load i64, ptr {vslot}, align 8");
+                let idx2 = self.vreg();
                 let nxt = self.vreg();
-                let _ = writeln!(out, "  {nxt} = add i64 {cur2}, 1");
-                let _ = writeln!(out, "  store i64 {nxt}, ptr {vslot}, align 8");
+                let _ = writeln!(out, "  {idx2} = load i64, ptr {idx_slot}, align 8");
+                let _ = writeln!(out, "  {nxt} = add i64 {idx2}, 1");
+                let _ = writeln!(out, "  store i64 {nxt}, ptr {idx_slot}, align 8");
                 let _ = writeln!(out, "  br label %{head}");
                 let _ = writeln!(out, "{end}:");
                 Ok(())
@@ -1159,21 +1482,37 @@ impl LlvmGen {
                         let _ = writeln!(out, "  {p} = getelementptr i8, ptr {slot}, i64 {}", cf.offset);
                         p
                     };
-                    let (rv, rty) = self.ng_expr(fval, Some(&fnty), ctx, out)?;
-                    let cv = self.ng_coerce(&rv, &rty, &fnty, out)?;
-                    let align = if cst.packed { 1 } else { fnty.align(&self.cabi) };
-                    let _ = writeln!(
-                        out,
-                        "  store {} {cv}, ptr {fptr}, align {align}",
-                        fnty.llty()
-                    );
+                    if fnty.is_aggregate() {
+                        self.ng_init_slot(&fptr, &fnty, fval, ctx, out)?;
+                    } else {
+                        let (rv, rty) = self.ng_expr(fval, Some(&fnty), ctx, out)?;
+                        let cv = self.ng_coerce(&rv, &rty, &fnty, out)?;
+                        let align = if cst.packed { 1 } else { fnty.align(&self.cabi) };
+                        let _ = writeln!(
+                            out,
+                            "  store {} {cv}, ptr {fptr}, align {align}",
+                            fnty.llty()
+                        );
+                    }
                 }
                 Ok(())
             }
             (NativeTy::Struct(sname), _) => {
                 let sz = self.cabi.get(sname).map(|s| s.size).unwrap_or(0);
                 let (srcp, _) = self.ng_expr(value, Some(&NativeTy::Ptr(None)), ctx, out)?;
-                if sz > 0 {
+                if sz > 0 && slot != srcp {
+                    self.need("llvm.memcpy.p0.p0.i64", "void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+                    let _ = writeln!(
+                        out,
+                        "  call void @llvm.memcpy.p0.p0.i64(ptr {slot}, ptr {srcp}, i64 {sz}, i1 false)"
+                    );
+                }
+                Ok(())
+            }
+            (NativeTy::Array(_, _), _) => {
+                let sz = nty.elem_size(&self.cabi);
+                let (srcp, _) = self.ng_expr(value, Some(nty), ctx, out)?;
+                if sz > 0 && slot != srcp {
                     self.need("llvm.memcpy.p0.p0.i64", "void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
                     let _ = writeln!(
                         out,
@@ -1299,7 +1638,7 @@ impl LlvmGen {
                         return Ok(NativeTy::Bool);
                     }
                 }
-                if let Some((_, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
+                if let Some((_, _, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
                     if matches!(&*ret, Type::Unknown | Type::Nil) {
                         return Ok(NativeTy::Void);
                     }
@@ -1355,7 +1694,8 @@ impl LlvmGen {
                             "u64_to_f64" | "f64_from_parts" => NativeTy::F64,
                             "u32_to_f32" | "f16_to_f32" | "bf16_to_f32" => NativeTy::F32,
                             "f64_to_u64" => NativeTy::U64,
-                            "f32_to_u32" | "f64_hi32" | "f64_lo32" => NativeTy::U32,
+                            "f32_to_u32" | "f64_hi32" | "f64_lo32" | "popcount" | "clz32"
+                            | "ctz32" | "rotl32" | "rotr32" | "bswap32" => NativeTy::U32,
                             "f32_to_f16" | "f32_to_bf16" => NativeTy::U16,
                             "get" => NativeTy::Bool,
                             _ => NativeTy::I64,
@@ -1365,17 +1705,10 @@ impl LlvmGen {
                         if name.starts_with("cas_") {
                             return Ok(NativeTy::Bool);
                         }
-                        return Ok(if name.ends_with("_i32") {
-                            NativeTy::I32
-                        } else if name.ends_with("_u32") {
-                            NativeTy::U32
-                        } else if name.starts_with("store_") || name.starts_with("fence") {
-                            NativeTy::Void
-                        } else if name.ends_with("_u64") {
-                            NativeTy::U64
-                        } else {
-                            NativeTy::I64
-                        });
+                        if name.starts_with("store_") || name.starts_with("fence") {
+                            return Ok(NativeTy::Void);
+                        }
+                        return Ok(Self::ng_atomic_width_from_name(name));
                     }
                     if m == "thread" {
                         return Ok(match name.as_str() {
@@ -1391,6 +1724,7 @@ impl LlvmGen {
                     }
                     if m == "sync" {
                         return Ok(match name.as_str() {
+                            "mutex_new" | "spinlock_new" | "barrier_new" => NativeTy::Ptr(None),
                             "channel_send" => NativeTy::Bool,
                             "mutex_lock" | "mutex_unlock" | "mutex_free" | "spinlock_lock"
                             | "spinlock_unlock" | "spinlock_free" | "barrier_wait"
@@ -1399,7 +1733,10 @@ impl LlvmGen {
                         });
                     }
                     if m == "math" {
-                        return Ok(NativeTy::F64);
+                        return Ok(match name.as_str() {
+                            "isfinite" | "isnan" | "isinf" => NativeTy::Bool,
+                            _ => NativeTy::F64,
+                        });
                     }
                     if m == "simd" {
                         if let Some(vt) = Self::ng_simd_vec_ret(name) {
@@ -1466,6 +1803,8 @@ impl LlvmGen {
             (NativeTy::Bf16, _) | (_, NativeTy::Bf16) => NativeTy::Bf16,
             (NativeTy::Ptr(_), _) => a.clone(),
             (_, NativeTy::Ptr(_)) => b.clone(),
+            (NativeTy::U128, _) | (_, NativeTy::U128) => NativeTy::U128,
+            (NativeTy::I128, _) | (_, NativeTy::I128) => NativeTy::I128,
             (NativeTy::U64, _) | (_, NativeTy::U64) => NativeTy::U64,
             (NativeTy::I64, _) | (_, NativeTy::I64) => NativeTy::I64,
             (NativeTy::U32, _) | (_, NativeTy::U32) => NativeTy::U32,
@@ -2020,28 +2359,138 @@ impl LlvmGen {
                 inputs,
                 has_output,
             } => {
-                let mut arg_strs = Vec::with_capacity(inputs.len());
-                for a in inputs {
-                    let (v, ty) = self.ng_expr(a, Some(&NativeTy::I64), ctx, out)?;
-                    let v64 = self.ng_coerce(&v, &ty, &NativeTy::I64, out)?;
-                    arg_strs.push(format!("i64 {v64}"));
-                }
-                if *has_output {
-                    let r = self.vreg();
+                let out_count = constraints
+                    .split(',')
+                    .filter(|c| c.trim_start().starts_with('='))
+                    .count();
+                if *has_output && out_count > 1 {
+                    let extra_outs = out_count - 1;
+                    if inputs.len() < extra_outs {
+                        return Err(format!(
+                            "@nogc: multi-output asm has {out_count} outputs but only {} args (pass trailing *i64 out pointers)",
+                            inputs.len()
+                        ));
+                    }
+                    let split_at = inputs.len() - extra_outs;
+                    let mut arg_strs = Vec::with_capacity(split_at);
+                    for a in &inputs[..split_at] {
+                        let (v, ty) = self.ng_expr(a, Some(&NativeTy::I64), ctx, out)?;
+                        let v64 = self.ng_coerce(&v, &ty, &NativeTy::I64, out)?;
+                        arg_strs.push(format!("i64 {v64}"));
+                    }
+                    let ret_agg = format!("{{ {} }}", vec!["i64"; out_count].join(", "));
+                    let agg = self.vreg();
                     let _ = writeln!(
                         out,
-                        "  {r} = call i64 asm sideeffect \"{template}\", \"{constraints}\"({})",
+                        "  {agg} = call {ret_agg} asm sideeffect \"{template}\", \"{constraints}\"({})",
                         arg_strs.join(", ")
                     );
-                    Ok((r, NativeTy::I64))
+                    let r0 = self.vreg();
+                    let _ = writeln!(out, "  {r0} = extractvalue {ret_agg} {agg}, 0");
+                    for (idx, out_ptr_expr) in inputs[split_at..].iter().enumerate() {
+                        let (pv, pt) =
+                            self.ng_expr(out_ptr_expr, Some(&NativeTy::Ptr(None)), ctx, out)?;
+                        let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                        let rv = self.vreg();
+                        let _ = writeln!(out, "  {rv} = extractvalue {ret_agg} {agg}, {}", idx + 1);
+                        let _ = writeln!(out, "  store i64 {rv}, ptr {p}, align 8");
+                    }
+                    Ok((r0, NativeTy::I64))
                 } else {
+                    let mut arg_strs = Vec::with_capacity(inputs.len());
+                    for a in inputs {
+                        let (v, ty) = self.ng_expr(a, Some(&NativeTy::I64), ctx, out)?;
+                        let v64 = self.ng_coerce(&v, &ty, &NativeTy::I64, out)?;
+                        arg_strs.push(format!("i64 {v64}"));
+                    }
+                    if *has_output {
+                        let r = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {r} = call i64 asm sideeffect \"{template}\", \"{constraints}\"({})",
+                            arg_strs.join(", ")
+                        );
+                        Ok((r, NativeTy::I64))
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "  call void asm sideeffect \"{template}\", \"{constraints}\"({})",
+                            arg_strs.join(", ")
+                        );
+                        Ok(("0".into(), NativeTy::Void))
+                    }
+                }
+            }
+            Expr::Slice { obj, lo, hi } => {
+                let (ov, oty) = self.ng_expr(obj, None, ctx, out)?;
+                let (base_p, total_len, elem) = match oty {
+                    NativeTy::Array(el, n) => (ov, Some(n.to_string()), *el),
+                    NativeTy::Slice(el) => {
+                        let p = self.vreg();
+                        let l = self.vreg();
+                        let _ = writeln!(out, "  {p} = extractvalue {{ ptr, i64 }} {ov}, 0");
+                        let _ = writeln!(out, "  {l} = extractvalue {{ ptr, i64 }} {ov}, 1");
+                        (p, Some(l), *el)
+                    }
+                    NativeTy::Ptr(Some(el)) => (ov, None, *el),
+                    NativeTy::Ptr(None) => (ov, None, NativeTy::U8),
+                    _ => return Err("@nogc: slicing requires array, slice, or typed pointer".into()),
+                };
+                let lo64 = if let Some(l) = lo {
+                    let (lv, lt) = self.ng_expr(l, Some(&NativeTy::I64), ctx, out)?;
+                    self.ng_coerce(&lv, &lt, &NativeTy::I64, out)?
+                } else {
+                    "0".to_string()
+                };
+                let hi64 = if let Some(h) = hi {
+                    let (hv, ht) = self.ng_expr(h, Some(&NativeTy::I64), ctx, out)?;
+                    self.ng_coerce(&hv, &ht, &NativeTy::I64, out)?
+                } else if let Some(tot) = total_len {
+                    tot
+                } else {
+                    return Err("@nogc: pointer slice requires explicit end index `p[lo..hi]`".into());
+                };
+                let sub_p = if lo64 == "0" {
+                    base_p
+                } else if elem.is_aggregate() {
+                    let bo = self.vreg();
+                    let p = self.vreg();
+                    let _ = writeln!(out, "  {bo} = mul i64 {lo64}, {}", elem.elem_size(&self.cabi));
+                    let _ = writeln!(out, "  {p} = getelementptr i8, ptr {base_p}, i64 {bo}");
+                    p
+                } else {
+                    let p = self.vreg();
                     let _ = writeln!(
                         out,
-                        "  call void asm sideeffect \"{template}\", \"{constraints}\"({})",
-                        arg_strs.join(", ")
+                        "  {p} = getelementptr {}, ptr {base_p}, i64 {lo64}",
+                        elem.llty()
                     );
-                    Ok(("0".into(), NativeTy::Void))
+                    p
+                };
+                let slen = self.vreg();
+                let _ = writeln!(out, "  {slen} = sub i64 {hi64}, {lo64}");
+                let s0 = self.vreg();
+                let s1 = self.vreg();
+                let _ = writeln!(out, "  {s0} = insertvalue {{ ptr, i64 }} zeroinitializer, ptr {sub_p}, 0");
+                let _ = writeln!(out, "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {slen}, 1");
+                Ok((s1, NativeTy::Slice(Box::new(elem))))
+            }
+            Expr::NamedCall { callee, .. } => {
+                if let Expr::Ident(sname) = &**callee {
+                    if self.cabi.get(sname).is_some() {
+                        let nty = NativeTy::Struct(sname.clone());
+                        let slot = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {slot} = alloca {}, align {}",
+                            nty.slot_llty(&self.cabi),
+                            nty.align(&self.cabi)
+                        );
+                        self.ng_init_slot(&slot, &nty, e, ctx, out)?;
+                        return Ok((slot, nty));
+                    }
                 }
+                Err("@nogc: named call requires a repr(C) struct".into())
             }
             Expr::Call { callee, args } => self.ng_call(callee, args, hint, ctx, out),
             Expr::Method { obj, name, args } => self.ng_method(obj, name, args, hint, ctx, out),
@@ -2263,22 +2712,108 @@ impl LlvmGen {
         Ok((r, work_ty))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn ng_finish_abi_call(
+        &mut self,
+        callee_ref: &str,
+        decl_sym: Option<&str>,
+        abi: Option<&str>,
+        ret_ty: NativeTy,
+        args: Vec<(String, NativeTy)>,
+        out: &mut String,
+    ) -> (String, NativeTy) {
+        let cconv = Self::ll_cconv(abi);
+        let is_sret = ret_ty.is_aggregate();
+        let mut call_args = Vec::with_capacity(args.len() + 1);
+        let mut decl_tys = Vec::with_capacity(args.len() + 1);
+        let res_slot = if is_sret {
+            let sll = ret_ty.slot_llty(&self.cabi);
+            let sal = ret_ty.align(&self.cabi);
+            let slot = self.vreg();
+            let _ = writeln!(out, "  {slot} = alloca {sll}, align {sal}");
+            decl_tys.push(format!("ptr sret({sll}) align {sal}"));
+            call_args.push(format!("ptr sret({sll}) align {sal} {slot}"));
+            Some(slot)
+        } else {
+            None
+        };
+        for (val, pt) in args {
+            if pt.is_aggregate() {
+                let pll = pt.slot_llty(&self.cabi);
+                let pal = pt.align(&self.cabi);
+                decl_tys.push(format!("ptr byval({pll}) align {pal}"));
+                call_args.push(format!("ptr byval({pll}) align {pal} {val}"));
+            } else {
+                decl_tys.push(pt.llty().to_string());
+                call_args.push(format!("{} {val}", pt.llty()));
+            }
+        }
+        let ir_ret = if is_sret { "void" } else { ret_ty.llty() };
+        if let Some(sym) = decl_sym {
+            self.need(
+                sym,
+                &format!("{cconv}{ir_ret} @{sym}({})", decl_tys.join(", ")),
+            );
+        }
+        if is_sret {
+            let _ = writeln!(
+                out,
+                "  call {cconv}void {callee_ref}({})",
+                call_args.join(", ")
+            );
+            return (res_slot.unwrap(), ret_ty);
+        }
+        if matches!(ret_ty, NativeTy::Void) {
+            let _ = writeln!(
+                out,
+                "  call {cconv}void {callee_ref}({})",
+                call_args.join(", ")
+            );
+            return ("0".into(), NativeTy::Void);
+        }
+        let r = self.vreg();
+        let _ = writeln!(
+            out,
+            "  {r} = call {cconv}{ir_ret} {callee_ref}({})",
+            call_args.join(", ")
+        );
+        (r, ret_ty)
+    }
+
     pub(crate) fn declare_nogc_extern(&mut self, ef: &ExternFn) -> Result<(NativeTy, Vec<NativeTy>), String> {
         let ret_ty = if matches!(ef.ret, Type::Unknown | Type::Nil) {
             NativeTy::Void
         } else {
             NativeTy::from_ast(&ef.ret, &self.cabi)?
         };
+        let is_sret = ret_ty.is_aggregate();
         let mut ptys = Vec::with_capacity(ef.params.len());
-        let mut lltys = Vec::with_capacity(ef.params.len());
+        let mut lltys = Vec::with_capacity(ef.params.len() + 1);
+        if is_sret {
+            lltys.push(format!(
+                "ptr sret({}) align {}",
+                ret_ty.slot_llty(&self.cabi),
+                ret_ty.align(&self.cabi)
+            ));
+        }
         for p in &ef.params {
             let nty = NativeTy::from_ast(&p.ty, &self.cabi)?;
-            lltys.push(nty.llty().to_string());
+            if nty.is_aggregate() {
+                lltys.push(format!(
+                    "ptr byval({}) align {}",
+                    nty.slot_llty(&self.cabi),
+                    nty.align(&self.cabi)
+                ));
+            } else {
+                lltys.push(nty.llty().to_string());
+            }
             ptys.push(nty);
         }
+        let cconv = Self::ll_cconv(self.extern_abis.get(&ef.name).map(|s| s.as_str()));
+        let ir_ret = if is_sret { "void" } else { ret_ty.llty() };
         self.need(
             &ef.name,
-            &format!("{} @{}({})", ret_ty.llty(), ef.name, lltys.join(", ")),
+            &format!("{cconv}{ir_ret} @{}({})", ef.name, lltys.join(", ")),
         );
         Ok((ret_ty, ptys))
     }
@@ -2294,8 +2829,17 @@ impl LlvmGen {
         let name = match callee {
             Expr::Ident(name) => name,
             _ => {
-                if let Some((params, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
-                    return self.ng_call_fnptr(callee, "fn_table", &params, &ret, args, ctx, out);
+                if let Some((abi, params, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
+                    return self.ng_call_fnptr(
+                        callee,
+                        "fn_table",
+                        abi.as_deref(),
+                        &params,
+                        &ret,
+                        args,
+                        ctx,
+                        out,
+                    );
                 }
                 return Err("@nogc: indirect calls require a local function pointer or typed dispatch table".into());
             }
@@ -2334,10 +2878,30 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = extractvalue {{ ptr, i64 }} {sv}, 1");
                 return Ok((r, NativeTy::I64));
             }
+            if let Ok(NativeTy::Array(_, n)) = self.ng_infer_ty(&args[0], ctx) {
+                return Ok((n.to_string(), NativeTy::I64));
+            }
         }
-        if !self.fns.contains_key(name) && !self.externs.contains_key(name) && name != "int" && name != "float" {
-            if let Some(Type::FnPtr { params, ret, .. }) = ctx.var_types.get(name).cloned() {
-                return self.ng_call_fnptr(callee, name, &params, &ret, args, ctx, out);
+        if !self.fns.contains_key(name)
+            && !self.externs.contains_key(name)
+            && self.cabi.get(name).is_none()
+            && name != "int"
+            && name != "float"
+        {
+            if let Some(Type::FnPtr {
+                abi, params, ret, ..
+            }) = ctx.var_types.get(name).cloned()
+            {
+                return self.ng_call_fnptr(
+                    callee,
+                    name,
+                    abi.as_deref(),
+                    &params,
+                    &ret,
+                    args,
+                    ctx,
+                    out,
+                );
             }
         }
         if name == "int" && args.len() == 1 {
@@ -2349,6 +2913,22 @@ impl LlvmGen {
             let (v, fty) = self.ng_expr(&args[0], None, ctx, out)?;
             let cv = self.ng_coerce(&v, &fty, &NativeTy::F64, out)?;
             return Ok((cv, NativeTy::F64));
+        }
+        if self.cabi.get(name).is_some() {
+            let nty = NativeTy::Struct(name.clone());
+            let slot = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {slot} = alloca {}, align {}",
+                nty.slot_llty(&self.cabi),
+                nty.align(&self.cabi)
+            );
+            let call_e = Expr::Call {
+                callee: Box::new(Expr::Ident(name.clone())),
+                args: args.to_vec(),
+            };
+            self.ng_init_slot(&slot, &nty, &call_e, ctx, out)?;
+            return Ok((slot, nty));
         }
         if let Some(f) = self.fns.get(name).cloned() {
             if args.len() != f.params.len() {
@@ -2365,31 +2945,25 @@ impl LlvmGen {
             } else {
                 NativeTy::from_ast(&f.ret, &self.cabi)?
             };
-            let mut call_args = Vec::new();
-            let mut decl_tys = Vec::new();
+            let mut eval_args = Vec::with_capacity(args.len());
             for (a, p) in args.iter().zip(f.params.iter()) {
                 let pt = NativeTy::from_ast(&p.ty, &self.cabi)?;
                 let (av, aty) = self.ng_expr(a, Some(&pt), ctx, out)?;
-                let cv = self.ng_coerce(&av, &aty, &pt, out)?;
-                call_args.push(format!("{} {cv}", pt.llty()));
-                decl_tys.push(pt.llty().to_string());
+                let cv = if pt.is_aggregate() {
+                    av
+                } else {
+                    self.ng_coerce(&av, &aty, &pt, out)?
+                };
+                eval_args.push((cv, pt));
             }
-            self.need(
-                &sym,
-                &format!("{} @{sym}({})", ret_ty.llty(), decl_tys.join(", ")),
-            );
-            if matches!(ret_ty, NativeTy::Void) {
-                let _ = writeln!(out, "  call void @{sym}({})", call_args.join(", "));
-                return Ok(("0".into(), NativeTy::Void));
-            }
-            let r = self.vreg();
-            let _ = writeln!(
+            return Ok(self.ng_finish_abi_call(
+                &format!("@{sym}"),
+                Some(&sym),
+                f.abi.as_deref(),
+                ret_ty,
+                eval_args,
                 out,
-                "  {r} = call {} @{sym}({})",
-                ret_ty.llty(),
-                call_args.join(", ")
-            );
-            return Ok((r, ret_ty));
+            ));
         }
         if let Some(ef) = self.externs.get(name).cloned() {
             if args.len() != ef.params.len() {
@@ -2401,25 +2975,25 @@ impl LlvmGen {
                 ));
             }
             let (ret_ty, ptys) = self.declare_nogc_extern(&ef)?;
-            let mut call_args = Vec::new();
+            let mut eval_args = Vec::with_capacity(args.len());
             for (a, pt) in args.iter().zip(ptys.iter()) {
                 let (av, aty) = self.ng_expr(a, Some(pt), ctx, out)?;
-                let cv = self.ng_coerce(&av, &aty, pt, out)?;
-                call_args.push(format!("{} {cv}", pt.llty()));
+                let cv = if pt.is_aggregate() {
+                    av
+                } else {
+                    self.ng_coerce(&av, &aty, pt, out)?
+                };
+                eval_args.push((cv, pt.clone()));
             }
-            if matches!(ret_ty, NativeTy::Void) {
-                let _ = writeln!(out, "  call void @{}({})", ef.name, call_args.join(", "));
-                return Ok(("0".into(), NativeTy::Void));
-            }
-            let r = self.vreg();
-            let _ = writeln!(
+            let abi = self.extern_abis.get(&ef.name).cloned();
+            return Ok(self.ng_finish_abi_call(
+                &format!("@{}", ef.name),
+                Some(&ef.name),
+                abi.as_deref(),
+                ret_ty,
+                eval_args,
                 out,
-                "  {r} = call {} @{}({})",
-                ret_ty.llty(),
-                ef.name,
-                call_args.join(", ")
-            );
-            return Ok((r, ret_ty));
+            ));
         }
         Err(format!("@nogc: unknown function '{name}'"))
     }
@@ -2449,6 +3023,12 @@ impl LlvmGen {
             if m == "bits" {
                 return self.ng_bits_call(name, args, ctx, out);
             }
+            if m == "arena" {
+                return self.ng_arena_call(name, args, ctx, out);
+            }
+            if m == "sync" {
+                return self.ng_sync_call(name, args, ctx, out);
+            }
             if m == "parallel" && name == "for_range" {
                 if args.len() != 4 {
                     return Err("@nogc: parallel.for_range expects 4 args (start, end, fn_ptr, ctx)".into());
@@ -2465,35 +3045,16 @@ impl LlvmGen {
                 let _ = writeln!(out, "  call void @lumen_raw_parallel_for(i64 {s64}, i64 {e64}, ptr {fp}, ptr {cp})");
                 return Ok(("0".into(), NativeTy::Void));
             }
-            if m == "thread" && name == "spawn" {
-                if args.len() != 2 {
-                    return Err("@nogc: thread.spawn expects 2 args (fn_ptr, arg)".into());
-                }
-                self.need("lumen_raw_thread_spawn", "i64 @lumen_raw_thread_spawn(ptr, i64)");
-                let (f, ft) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
-                let fp = self.ng_coerce(&f, &ft, &NativeTy::Ptr(None), out)?;
-                let (a, at) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
-                let a64 = self.ng_coerce(&a, &at, &NativeTy::I64, out)?;
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_thread_spawn(ptr {fp}, i64 {a64})");
-                return Ok((r, NativeTy::I64));
-            }
-            if m == "thread" && name == "join" {
-                if args.len() != 1 {
-                    return Err("@nogc: thread.join expects 1 arg (handle)".into());
-                }
-                self.need("lumen_raw_thread_join", "i64 @lumen_raw_thread_join(i64)");
-                let (h, ht) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
-                let h64 = self.ng_coerce(&h, &ht, &NativeTy::I64, out)?;
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_thread_join(i64 {h64})");
-                return Ok((r, NativeTy::I64));
+            if m == "thread" {
+                return self.ng_thread_call(name, args, ctx, out);
             }
             if crate::builtins::is_module(m)
                 && !ctx.locals.contains_key(m)
                 && !self.statics.contains_key(m)
             {
-                return self.ng_boxed_module_call(m, name, args, ctx, out);
+                return Err(format!(
+                    "@nogc: module call '{m}.{name}' has no unboxed native implementation"
+                ));
             }
         }
         if let Some(sname) = self.ng_recv_struct(obj, ctx) {
@@ -2528,31 +3089,25 @@ impl LlvmGen {
                     self.ng_expr(obj, Some(&self_ty), ctx, out)?
                 };
                 let sc = self.ng_coerce(&sv, &sty, &self_ty, out)?;
-                let mut call_args = vec![format!("ptr {sc}")];
-                let mut decl_tys = vec!["ptr".to_string()];
+                let mut eval_args = vec![(sc, NativeTy::Ptr(None))];
                 for (a, p) in args.iter().zip(m.params.iter().skip(1)) {
                     let pt = NativeTy::from_ast(&p.ty, &self.cabi)?;
                     let (av, aty) = self.ng_expr(a, Some(&pt), ctx, out)?;
-                    let cv = self.ng_coerce(&av, &aty, &pt, out)?;
-                    call_args.push(format!("{} {cv}", pt.llty()));
-                    decl_tys.push(pt.llty().to_string());
+                    let cv = if pt.is_aggregate() {
+                        av
+                    } else {
+                        self.ng_coerce(&av, &aty, &pt, out)?
+                    };
+                    eval_args.push((cv, pt));
                 }
-                self.need(
-                    &sym,
-                    &format!("{} @{sym}({})", ret_ty.llty(), decl_tys.join(", ")),
-                );
-                if matches!(ret_ty, NativeTy::Void) {
-                    let _ = writeln!(out, "  call void @{sym}({})", call_args.join(", "));
-                    return Ok(("0".into(), NativeTy::Void));
-                }
-                let r = self.vreg();
-                let _ = writeln!(
+                return Ok(self.ng_finish_abi_call(
+                    &format!("@{sym}"),
+                    Some(&sym),
+                    m.abi.as_deref(),
+                    ret_ty,
+                    eval_args,
                     out,
-                    "  {r} = call {} @{sym}({})",
-                    ret_ty.llty(),
-                    call_args.join(", ")
-                );
-                return Ok((r, ret_ty));
+                ));
             }
         }
         Err(format!("@nogc: unsupported method call '.{name}'"))
@@ -2586,9 +3141,127 @@ impl LlvmGen {
                 let _ = writeln!(out, "  call void @free(ptr {p})");
                 Ok(("0".into(), NativeTy::Void))
             }
-            "alloc_aligned" | "free_aligned" | "virtual_alloc" | "virtual_free" | "protect"
-            | "realloc" | "cmp" | "mmap_ro" | "mmap_rw" | "mmap_size" | "munmap" => {
-                self.ng_boxed_module_call("mem", name, args, ctx, out)
+            "alloc_aligned" if args.len() == 2 => {
+                self.need("lumen_raw_mem_alloc_aligned", "ptr @lumen_raw_mem_alloc_aligned(i64, i64)");
+                let (sv, st) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let (av, at) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let a64 = self.ng_coerce(&av, &at, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_mem_alloc_aligned(i64 {s64}, i64 {a64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "free_aligned" if args.len() == 1 => {
+                self.need("lumen_raw_mem_free_aligned", "void @lumen_raw_mem_free_aligned(ptr)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let _ = writeln!(out, "  call void @lumen_raw_mem_free_aligned(ptr {p})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            "realloc" if args.len() == 2 => {
+                self.need("lumen_raw_mem_realloc", "ptr @lumen_raw_mem_realloc(ptr, i64)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_mem_realloc(ptr {p}, i64 {s64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "cmp" if args.len() == 3 => {
+                self.need("lumen_raw_mem_cmp", "i64 @lumen_raw_mem_cmp(ptr, ptr, i64)");
+                let (av, at) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let ap = self.ng_coerce(&av, &at, &NativeTy::Ptr(None), out)?;
+                let (bv, bt) = self.ng_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let bp = self.ng_coerce(&bv, &bt, &NativeTy::Ptr(None), out)?;
+                let (nv, nt) = self.ng_expr(&args[2], Some(&NativeTy::I64), ctx, out)?;
+                let n64 = self.ng_coerce(&nv, &nt, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_mem_cmp(ptr {ap}, ptr {bp}, i64 {n64})");
+                Ok((r, NativeTy::I64))
+            }
+            "virtual_alloc" if args.len() == 2 => {
+                self.need("lumen_raw_mem_virtual_alloc", "ptr @lumen_raw_mem_virtual_alloc(i64, i64)");
+                let (sv, st) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let (pv, pt) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let p64 = self.ng_coerce(&pv, &pt, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_mem_virtual_alloc(i64 {s64}, i64 {p64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "virtual_free" if args.len() == 2 => {
+                self.need("lumen_raw_mem_virtual_free", "void @lumen_raw_mem_virtual_free(ptr, i64)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let _ = writeln!(out, "  call void @lumen_raw_mem_virtual_free(ptr {p}, i64 {s64})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            "protect" if args.len() == 3 => {
+                self.need("lumen_raw_mem_protect", "i32 @lumen_raw_mem_protect(ptr, i64, i64)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let (rv, rt) = self.ng_expr(&args[2], Some(&NativeTy::I64), ctx, out)?;
+                let r64 = self.ng_coerce(&rv, &rt, &NativeTy::I64, out)?;
+                let i = self.vreg();
+                let b = self.vreg();
+                let _ = writeln!(out, "  {i} = call i32 @lumen_raw_mem_protect(ptr {p}, i64 {s64}, i64 {r64})");
+                let _ = writeln!(out, "  {b} = icmp ne i32 {i}, 0");
+                Ok((b, NativeTy::Bool))
+            }
+            "mmap_ro" if args.len() == 1 => {
+                self.need("lumen_raw_mem_mmap_ro", "ptr @lumen_raw_mem_mmap_ro(ptr)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_mem_mmap_ro(ptr {p})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "mmap_rw" if args.len() == 2 => {
+                self.need("lumen_raw_mem_mmap_rw", "ptr @lumen_raw_mem_mmap_rw(ptr, i64)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_mem_mmap_rw(ptr {p}, i64 {s64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "mmap_size" if args.len() == 1 => {
+                self.need("lumen_raw_mem_mmap_size", "i64 @lumen_raw_mem_mmap_size(ptr)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_mem_mmap_size(ptr {p})");
+                Ok((r, NativeTy::I64))
+            }
+            "munmap" if args.len() == 1 => {
+                self.need("lumen_raw_mem_munmap", "void @lumen_raw_mem_munmap(ptr)");
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let _ = writeln!(out, "  call void @lumen_raw_mem_munmap(ptr {p})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            "alloc_with" if args.len() == 2 => {
+                let (fv, ft) = self.ng_expr(&args[0], Some(&NativeTy::FnPtr), ctx, out)?;
+                let fp = self.ng_coerce(&fv, &ft, &NativeTy::Ptr(None), out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr {fp}(i64 {s64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "free_with" if args.len() == 2 => {
+                let (fv, ft) = self.ng_expr(&args[0], Some(&NativeTy::FnPtr), ctx, out)?;
+                let fp = self.ng_coerce(&fv, &ft, &NativeTy::Ptr(None), out)?;
+                let (pv, pt) = self.ng_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let _ = writeln!(out, "  call void {fp}(ptr {p})");
+                Ok(("0".into(), NativeTy::Void))
             }
             "copy" => {
                 let (d, dt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
@@ -2730,6 +3403,196 @@ impl LlvmGen {
         }
     }
 
+    fn ng_arena_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ctx: &mut NogcCtx,
+        out: &mut String,
+    ) -> Result<(String, NativeTy), String> {
+        match name {
+            "new" if args.len() == 1 => {
+                self.need("lumen_raw_arena_new", "ptr @lumen_raw_arena_new(i64)");
+                let (cv, ct) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let c64 = self.ng_coerce(&cv, &ct, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_arena_new(i64 {c64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "alloc" if args.len() == 2 => {
+                self.need("lumen_raw_arena_alloc", "ptr @lumen_raw_arena_alloc(ptr, i64)");
+                let (av, at) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let ap = self.ng_coerce(&av, &at, &NativeTy::Ptr(None), out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let s64 = self.ng_coerce(&sv, &st, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_arena_alloc(ptr {ap}, i64 {s64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "reset" if args.len() == 1 => {
+                self.need("lumen_raw_arena_reset", "void @lumen_raw_arena_reset(ptr)");
+                let (av, at) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let ap = self.ng_coerce(&av, &at, &NativeTy::Ptr(None), out)?;
+                let _ = writeln!(out, "  call void @lumen_raw_arena_reset(ptr {ap})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            "used" if args.len() == 1 => {
+                self.need("lumen_raw_arena_used", "i64 @lumen_raw_arena_used(ptr)");
+                let (av, at) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let ap = self.ng_coerce(&av, &at, &NativeTy::Ptr(None), out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_arena_used(ptr {ap})");
+                Ok((r, NativeTy::I64))
+            }
+            "free" if args.len() == 1 => {
+                self.need("lumen_raw_arena_free", "void @lumen_raw_arena_free(ptr)");
+                let (av, at) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let ap = self.ng_coerce(&av, &at, &NativeTy::Ptr(None), out)?;
+                let _ = writeln!(out, "  call void @lumen_raw_arena_free(ptr {ap})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            _ => Err(format!("@nogc: unknown or arity-mismatched arena.{name}")),
+        }
+    }
+
+    fn ng_thread_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ctx: &mut NogcCtx,
+        out: &mut String,
+    ) -> Result<(String, NativeTy), String> {
+        match name {
+            "spawn" if args.len() == 2 => {
+                self.need("lumen_raw_thread_spawn", "i64 @lumen_raw_thread_spawn(ptr, i64)");
+                let (f, ft) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let fp = self.ng_coerce(&f, &ft, &NativeTy::Ptr(None), out)?;
+                let (a, at) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let a64 = self.ng_coerce(&a, &at, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_thread_spawn(ptr {fp}, i64 {a64})");
+                Ok((r, NativeTy::I64))
+            }
+            "join" if args.len() == 1 => {
+                self.need("lumen_raw_thread_join", "i64 @lumen_raw_thread_join(i64)");
+                let (h, ht) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let h64 = self.ng_coerce(&h, &ht, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_thread_join(i64 {h64})");
+                Ok((r, NativeTy::I64))
+            }
+            "cpu_count" if args.is_empty() => {
+                self.need("lumen_hw_cpu_count", "i64 @lumen_hw_cpu_count()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_hw_cpu_count()");
+                Ok((r, NativeTy::I64))
+            }
+            "current_id" if args.is_empty() => {
+                self.need("lumen_raw_thread_current_id", "i64 @lumen_raw_thread_current_id()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_raw_thread_current_id()");
+                Ok((r, NativeTy::I64))
+            }
+            "yield" if args.is_empty() => {
+                self.need("lumen_raw_thread_yield", "void @lumen_raw_thread_yield()");
+                out.push_str("  call void @lumen_raw_thread_yield()\n");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            "sleep_ms" if args.len() == 1 => {
+                self.need("lumen_raw_thread_sleep_ms", "void @lumen_raw_thread_sleep_ms(i64)");
+                let (mv, mt) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let m64 = self.ng_coerce(&mv, &mt, &NativeTy::I64, out)?;
+                let _ = writeln!(out, "  call void @lumen_raw_thread_sleep_ms(i64 {m64})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            _ => Err(format!("@nogc: unsupported thread.{name}")),
+        }
+    }
+
+    fn ng_sync_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ctx: &mut NogcCtx,
+        out: &mut String,
+    ) -> Result<(String, NativeTy), String> {
+        match name {
+            "mutex_new" if args.is_empty() => {
+                self.need("lumen_raw_sync_mutex_new", "ptr @lumen_raw_sync_mutex_new()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_sync_mutex_new()");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "spinlock_new" if args.is_empty() => {
+                self.need("lumen_raw_sync_spinlock_new", "ptr @lumen_raw_sync_spinlock_new()");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_sync_spinlock_new()");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "barrier_new" if args.len() == 1 => {
+                self.need("lumen_raw_sync_barrier_new", "ptr @lumen_raw_sync_barrier_new(i64)");
+                let (cv, ct) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let c64 = self.ng_coerce(&cv, &ct, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call ptr @lumen_raw_sync_barrier_new(i64 {c64})");
+                Ok((r, NativeTy::Ptr(None)))
+            }
+            "mutex_lock" | "mutex_unlock" | "mutex_free" | "spinlock_lock"
+            | "spinlock_unlock" | "spinlock_free" | "barrier_wait" | "barrier_free"
+                if args.len() == 1 =>
+            {
+                let sym = format!("lumen_raw_sync_{name}");
+                self.need(&sym, &format!("void @{sym}(ptr)"));
+                let (hv, ht) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let hp = self.ng_coerce(&hv, &ht, &NativeTy::Ptr(None), out)?;
+                let _ = writeln!(out, "  call void @{sym}(ptr {hp})");
+                Ok(("0".into(), NativeTy::Void))
+            }
+            _ => Err(format!("@nogc: unsupported sync.{name} (unboxed @nogc supports mutex/spinlock/barrier)")),
+        }
+    }
+
+    fn ng_atomic_width_from_name(name: &str) -> NativeTy {
+        let base = Self::ng_atomic_split_order(name).0;
+        if base.ends_with("_i8") {
+            NativeTy::I8
+        } else if base.ends_with("_u8") {
+            NativeTy::U8
+        } else if base.ends_with("_i16") {
+            NativeTy::I16
+        } else if base.ends_with("_u16") {
+            NativeTy::U16
+        } else if base.ends_with("_i32") {
+            NativeTy::I32
+        } else if base.ends_with("_u32") {
+            NativeTy::U32
+        } else if base.ends_with("_u64") {
+            NativeTy::U64
+        } else if base.ends_with("_i128") {
+            NativeTy::I128
+        } else if base.ends_with("_u128") {
+            NativeTy::U128
+        } else {
+            NativeTy::I64
+        }
+    }
+
+    fn ng_atomic_split_order(name: &str) -> (&str, Option<&'static str>) {
+        if let Some(b) = name.strip_suffix("_relaxed") {
+            (b, Some("monotonic"))
+        } else if let Some(b) = name.strip_suffix("_acquire") {
+            (b, Some("acquire"))
+        } else if let Some(b) = name.strip_suffix("_release") {
+            (b, Some("release"))
+        } else if let Some(b) = name.strip_suffix("_acq_rel") {
+            (b, Some("acq_rel"))
+        } else if let Some(b) = name.strip_suffix("_seq_cst") {
+            (b, Some("seq_cst"))
+        } else {
+            (name, None)
+        }
+    }
+
     fn ng_atomic_call(
         &mut self,
         name: &str,
@@ -2738,125 +3601,265 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
         match name {
+            "fence_relaxed" => {
+                // compiler_fence-equivalent or monotonic fence (no LLVM fence instruction for monotonic)
+                out.push_str("  fence acquire\n");
+                return Ok(("0".into(), NativeTy::Void));
+            }
             "fence_acquire" => {
                 out.push_str("  fence acquire\n");
-                Ok(("0".into(), NativeTy::Void))
+                return Ok(("0".into(), NativeTy::Void));
             }
             "fence_release" => {
                 out.push_str("  fence release\n");
-                Ok(("0".into(), NativeTy::Void))
+                return Ok(("0".into(), NativeTy::Void));
+            }
+            "fence_acq_rel" => {
+                out.push_str("  fence acq_rel\n");
+                return Ok(("0".into(), NativeTy::Void));
             }
             "fence_seq_cst" | "fence" => {
                 out.push_str("  fence seq_cst\n");
-                Ok(("0".into(), NativeTy::Void))
+                return Ok(("0".into(), NativeTy::Void));
             }
-            _ => {
-                let (wty, align) = if name.ends_with("_i32") {
-                    (NativeTy::I32, 4)
-                } else if name.ends_with("_u32") {
-                    (NativeTy::U32, 4)
-                } else if name.ends_with("_u64") {
-                    (NativeTy::U64, 8)
-                } else {
-                    (NativeTy::I64, 8)
-                };
-                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
-                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
-                if name.starts_with("load_") {
-                    let r = self.vreg();
-                    let _ = writeln!(
-                        out,
-                        "  {r} = load atomic {}, ptr {p} acquire, align {align}",
-                        wty.llty()
-                    );
-                    return Ok((r, wty));
-                }
-                if name.starts_with("store_") {
-                    let (vv, vt) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
-                    let val = self.ng_coerce(&vv, &vt, &wty, out)?;
-                    let _ = writeln!(
-                        out,
-                        "  store atomic {} {val}, ptr {p} release, align {align}",
-                        wty.llty()
-                    );
-                    return Ok(("0".into(), NativeTy::Void));
-                }
-                if name.starts_with("cas_") {
-                    let (ev, et) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
-                    let exp = self.ng_coerce(&ev, &et, &wty, out)?;
-                    let (dv, dt) = self.ng_expr(&args[2], Some(&wty), ctx, out)?;
-                    let des = self.ng_coerce(&dv, &dt, &wty, out)?;
-                    let pair = self.vreg();
-                    let _ = writeln!(
-                        out,
-                        "  {pair} = cmpxchg ptr {p}, {} {exp}, {} {des} acq_rel acquire, align {align}",
-                        wty.llty(),
-                        wty.llty()
-                    );
-                    let ok = self.vreg();
-                    let _ = writeln!(out, "  {ok} = extractvalue {{ {}, i1 }} {pair}, 1", wty.llty());
-                    return Ok((ok, NativeTy::Bool));
-                }
-                let op = if name.starts_with("xchg_") {
-                    "xchg"
-                } else if name.starts_with("fetch_add_") || name.starts_with("add_") {
-                    "add"
-                } else if name.starts_with("fetch_sub_") || name.starts_with("sub_") {
-                    "sub"
-                } else if name.starts_with("fetch_and_") {
-                    "and"
-                } else if name.starts_with("fetch_or_") {
-                    "or"
-                } else if name.starts_with("fetch_xor_") {
-                    "xor"
-                } else {
-                    return Err(format!("@nogc: unknown atomic.{name}"));
-                };
+            _ => {}
+        }
+        let (base, explicit_ord) = Self::ng_atomic_split_order(name);
+        let wty = Self::ng_atomic_width_from_name(name);
+        let align = wty.align(&self.cabi);
+        let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+        let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+
+        // 128-bit atomics route through `lumen_raw_atomic_*_128` using split (lo, hi)
+        // so Windows x64 GNU never fails to link missing `__atomic_*_16`.
+        if matches!(wty, NativeTy::I128 | NativeTy::U128) {
+            let split_128 = |v: &str, out: &mut String, s: &mut LlvmGen| -> (String, String) {
+                let lo = s.vreg();
+                let sh = s.vreg();
+                let hi = s.vreg();
+                let _ = writeln!(out, "  {lo} = trunc i128 {v} to i64");
+                let _ = writeln!(out, "  {sh} = lshr i128 {v}, 64");
+                let _ = writeln!(out, "  {hi} = trunc i128 {sh} to i64");
+                (lo, hi)
+            };
+            let join_128 = |lo_p: &str, hi_p: &str, out: &mut String, s: &mut LlvmGen| -> String {
+                let lo = s.vreg();
+                let hi = s.vreg();
+                let lo128 = s.vreg();
+                let hi128 = s.vreg();
+                let hi_sh = s.vreg();
+                let joined = s.vreg();
+                let _ = writeln!(out, "  {lo} = load i64, ptr {lo_p}, align 8");
+                let _ = writeln!(out, "  {hi} = load i64, ptr {hi_p}, align 8");
+                let _ = writeln!(out, "  {lo128} = zext i64 {lo} to i128");
+                let _ = writeln!(out, "  {hi128} = zext i64 {hi} to i128");
+                let _ = writeln!(out, "  {hi_sh} = shl i128 {hi128}, 64");
+                let _ = writeln!(out, "  {joined} = or i128 {hi_sh}, {lo128}");
+                joined
+            };
+            if base.starts_with("load_") {
+                self.need("lumen_raw_atomic_load_128", "void @lumen_raw_atomic_load_128(ptr, ptr, ptr)");
+                let lop = self.vreg();
+                let hip = self.vreg();
+                let _ = writeln!(out, "  {lop} = alloca i64, align 8");
+                let _ = writeln!(out, "  {hip} = alloca i64, align 8");
+                let _ = writeln!(out, "  call void @lumen_raw_atomic_load_128(ptr {p}, ptr {lop}, ptr {hip})");
+                return Ok((join_128(&lop, &hip, out, self), wty));
+            }
+            if base.starts_with("store_") {
+                self.need("lumen_raw_atomic_store_128", "void @lumen_raw_atomic_store_128(ptr, i64, i64)");
                 let (vv, vt) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
                 let val = self.ng_coerce(&vv, &vt, &wty, out)?;
-                let r = self.vreg();
-                let _ = writeln!(
-                    out,
-                    "  {r} = atomicrmw {op} ptr {p}, {} {val} seq_cst, align {align}",
-                    wty.llty()
-                );
-                Ok((r, wty))
+                let (vlo, vhi) = split_128(&val, out, self);
+                let _ = writeln!(out, "  call void @lumen_raw_atomic_store_128(ptr {p}, i64 {vlo}, i64 {vhi})");
+                return Ok(("0".into(), NativeTy::Void));
             }
+            if base.starts_with("cas_") {
+                self.need("lumen_raw_atomic_cas_128", "i32 @lumen_raw_atomic_cas_128(ptr, i64, i64, i64, i64)");
+                let (ev, et) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
+                let exp = self.ng_coerce(&ev, &et, &wty, out)?;
+                let (dv, dt) = self.ng_expr(&args[2], Some(&wty), ctx, out)?;
+                let des = self.ng_coerce(&dv, &dt, &wty, out)?;
+                let (elo, ehi) = split_128(&exp, out, self);
+                let (dlo, dhi) = split_128(&des, out, self);
+                let i = self.vreg();
+                let b = self.vreg();
+                let _ = writeln!(out, "  {i} = call i32 @lumen_raw_atomic_cas_128(ptr {p}, i64 {elo}, i64 {ehi}, i64 {dlo}, i64 {dhi})");
+                let _ = writeln!(out, "  {b} = icmp ne i32 {i}, 0");
+                return Ok((b, NativeTy::Bool));
+            }
+            let op_id = if base.starts_with("xchg_") {
+                0
+            } else if base.starts_with("fetch_add_") || base.starts_with("add_") {
+                1
+            } else if base.starts_with("fetch_sub_") || base.starts_with("sub_") {
+                2
+            } else if base.starts_with("fetch_and_") {
+                3
+            } else if base.starts_with("fetch_or_") {
+                4
+            } else if base.starts_with("fetch_xor_") {
+                5
+            } else {
+                return Err(format!("@nogc: unknown atomic.{name}"));
+            };
+            self.need("lumen_raw_atomic_rmw_128", "void @lumen_raw_atomic_rmw_128(ptr, i32, i64, i64, ptr, ptr)");
+            let (vv, vt) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
+            let val = self.ng_coerce(&vv, &vt, &wty, out)?;
+            let (vlo, vhi) = split_128(&val, out, self);
+            let lop = self.vreg();
+            let hip = self.vreg();
+            let _ = writeln!(out, "  {lop} = alloca i64, align 8");
+            let _ = writeln!(out, "  {hip} = alloca i64, align 8");
+            let _ = writeln!(out, "  call void @lumen_raw_atomic_rmw_128(ptr {p}, i32 {op_id}, i64 {vlo}, i64 {vhi}, ptr {lop}, ptr {hip})");
+            return Ok((join_128(&lop, &hip, out, self), wty));
         }
+
+        if base.starts_with("load_") {
+            let ord = match explicit_ord {
+                Some("release") | Some("acq_rel") => return Err(format!("@nogc: invalid load ordering in atomic.{name}")),
+                Some(o) => o,
+                None => "acquire",
+            };
+            let r = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {r} = load atomic {}, ptr {p} {ord}, align {align}",
+                wty.llty()
+            );
+            return Ok((r, wty));
+        }
+        if base.starts_with("store_") {
+            let ord = match explicit_ord {
+                Some("acquire") | Some("acq_rel") => return Err(format!("@nogc: invalid store ordering in atomic.{name}")),
+                Some(o) => o,
+                None => "release",
+            };
+            let (vv, vt) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
+            let val = self.ng_coerce(&vv, &vt, &wty, out)?;
+            let _ = writeln!(
+                out,
+                "  store atomic {} {val}, ptr {p} {ord}, align {align}",
+                wty.llty()
+            );
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if base.starts_with("cas_") {
+            let succ_ord = match explicit_ord {
+                Some("release") => "release",
+                Some("acquire") => "acquire",
+                Some("monotonic") => "monotonic",
+                Some("seq_cst") => "seq_cst",
+                _ => "acq_rel",
+            };
+            let fail_ord = match succ_ord {
+                "monotonic" | "release" => "monotonic",
+                "seq_cst" => "seq_cst",
+                _ => "acquire",
+            };
+            let (ev, et) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
+            let exp = self.ng_coerce(&ev, &et, &wty, out)?;
+            let (dv, dt) = self.ng_expr(&args[2], Some(&wty), ctx, out)?;
+            let des = self.ng_coerce(&dv, &dt, &wty, out)?;
+            let pair = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {pair} = cmpxchg ptr {p}, {} {exp}, {} {des} {succ_ord} {fail_ord}, align {align}",
+                wty.llty(),
+                wty.llty()
+            );
+            let ok = self.vreg();
+            let _ = writeln!(out, "  {ok} = extractvalue {{ {}, i1 }} {pair}, 1", wty.llty());
+            return Ok((ok, NativeTy::Bool));
+        }
+        let op = if base.starts_with("xchg_") {
+            "xchg"
+        } else if base.starts_with("fetch_add_") || base.starts_with("add_") {
+            "add"
+        } else if base.starts_with("fetch_sub_") || base.starts_with("sub_") {
+            "sub"
+        } else if base.starts_with("fetch_and_") {
+            "and"
+        } else if base.starts_with("fetch_or_") {
+            "or"
+        } else if base.starts_with("fetch_xor_") {
+            "xor"
+        } else {
+            return Err(format!("@nogc: unknown atomic.{name}"));
+        };
+        let ord = explicit_ord.unwrap_or("seq_cst");
+        let (vv, vt) = self.ng_expr(&args[1], Some(&wty), ctx, out)?;
+        let val = self.ng_coerce(&vv, &vt, &wty, out)?;
+        let r = self.vreg();
+        let _ = writeln!(
+            out,
+            "  {r} = atomicrmw {op} ptr {p}, {} {val} {ord}, align {align}",
+            wty.llty()
+        );
+        Ok((r, wty))
     }
 
     fn ng_vec_desc(suffix: &str) -> Option<(NativeTy, usize, &'static str, &'static str)> {
         match suffix {
             "f32x4" => Some((NativeTy::F32, 4, "v4f32", "<4 x float>")),
             "f32x8" => Some((NativeTy::F32, 8, "v8f32", "<8 x float>")),
+            "f32x16" => Some((NativeTy::F32, 16, "v16f32", "<16 x float>")),
+            "f64x2" => Some((NativeTy::F64, 2, "v2f64", "<2 x double>")),
             "f64x4" => Some((NativeTy::F64, 4, "v4f64", "<4 x double>")),
+            "f64x8" => Some((NativeTy::F64, 8, "v8f64", "<8 x double>")),
+            "i8x16" => Some((NativeTy::I8, 16, "v16i8", "<16 x i8>")),
+            "u8x16" => Some((NativeTy::U8, 16, "v16i8", "<16 x i8>")),
+            "i16x8" => Some((NativeTy::I16, 8, "v8i16", "<8 x i16>")),
             "i32x4" => Some((NativeTy::I32, 4, "v4i32", "<4 x i32>")),
             "i32x8" => Some((NativeTy::I32, 8, "v8i32", "<8 x i32>")),
             "i64x4" => Some((NativeTy::I64, 4, "v4i64", "<4 x i64>")),
+            "f16x8" => Some((NativeTy::F16, 8, "v8f16", "<8 x half>")),
+            "bf16x8" => Some((NativeTy::Bf16, 8, "v8bf16", "<8 x bfloat>")),
             _ => None,
         }
     }
 
+    fn ng_vec_mask_el(el: &NativeTy) -> NativeTy {
+        match el {
+            NativeTy::F64 | NativeTy::I64 | NativeTy::U64 => NativeTy::I64,
+            NativeTy::F16 | NativeTy::Bf16 | NativeTy::I16 | NativeTy::U16 => NativeTy::I16,
+            NativeTy::I8 | NativeTy::U8 => NativeTy::I8,
+            _ => NativeTy::I32,
+        }
+    }
+
     fn ng_simd_vec_ret(name: &str) -> Option<NativeTy> {
-        if let Some(s) = name
-            .strip_prefix("splat_")
-            .or_else(|| name.strip_prefix("load_"))
-            .or_else(|| name.strip_prefix("fma_"))
-        {
-            if let Some((el, lanes, _, _)) = Self::ng_vec_desc(s) {
-                return Some(NativeTy::Vec(Box::new(el), lanes));
+        for pfx in [
+            "splat_", "load_", "fma_", "min_", "max_", "abs_", "sqrt_", "select_", "shuffle_",
+            "insert_", "gather_",
+        ] {
+            if let Some(s) = name.strip_prefix(pfx) {
+                if let Some((el, lanes, _, _)) = Self::ng_vec_desc(s) {
+                    return Some(NativeTy::Vec(Box::new(el), lanes));
+                }
             }
         }
-        if let Some(s) = name.strip_prefix("hsum_") {
+        for pfx in ["cmp_eq_", "cmp_ne_", "cmp_lt_", "cmp_le_", "cmp_gt_", "cmp_ge_"] {
+            if let Some(s) = name.strip_prefix(pfx) {
+                if let Some((el, lanes, _, _)) = Self::ng_vec_desc(s) {
+                    return Some(NativeTy::Vec(Box::new(Self::ng_vec_mask_el(&el)), lanes));
+                }
+            }
+        }
+        if let Some(s) = name
+            .strip_prefix("hsum_")
+            .or_else(|| name.strip_prefix("extract_"))
+        {
             if let Some((el, _, _, _)) = Self::ng_vec_desc(s) {
                 return Some(el);
             }
         }
-        if name.starts_with("store_") {
-            if let Some(s) = name.strip_prefix("store_") {
-                if Self::ng_vec_desc(s).is_some() {
-                    return Some(NativeTy::Void);
-                }
+        if let Some(s) = name
+            .strip_prefix("store_")
+            .or_else(|| name.strip_prefix("scatter_"))
+        {
+            if Self::ng_vec_desc(s).is_some() {
+                return Some(NativeTy::Void);
             }
         }
         None
@@ -2926,16 +3929,33 @@ impl LlvmGen {
                 if args.len() != 3 {
                     return Err(format!("@nogc: simd.{name} expects 3 vector args"));
                 }
-                let vty = NativeTy::Vec(Box::new(el), lanes);
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
                 let (a, at) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
                 let (b, bt) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
                 let (c, ct) = self.ng_expr(&args[2], Some(&vty), ctx, out)?;
                 if at != vty || bt != vty || ct != vty {
                     return Err(format!("@nogc: simd.{name} requires three {suffix} vectors"));
                 }
+                let fm = if ctx.fastmath { " fast" } else { "" };
+                if matches!(el, NativeTy::Bf16) {
+                    let fll = format!("<{lanes} x float>");
+                    let fsuf = format!("v{lanes}f32");
+                    let ae = self.vreg();
+                    let be = self.vreg();
+                    let ce = self.vreg();
+                    let _ = writeln!(out, "  {ae} = fpext {vll} {a} to {fll}");
+                    let _ = writeln!(out, "  {be} = fpext {vll} {b} to {fll}");
+                    let _ = writeln!(out, "  {ce} = fpext {vll} {c} to {fll}");
+                    let sym = format!("llvm.fma.{fsuf}");
+                    self.need(&sym, &format!("{fll} @{sym}({fll}, {fll}, {fll})"));
+                    let r0 = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r0} = call{fm} {fll} @{sym}({fll} {ae}, {fll} {be}, {fll} {ce})");
+                    let _ = writeln!(out, "  {r} = fptrunc {fll} {r0} to {vll}");
+                    return Ok((r, vty));
+                }
                 let sym = format!("llvm.fma.{ll_suf}");
                 self.need(&sym, &format!("{vll} @{sym}({vll}, {vll}, {vll})"));
-                let fm = if ctx.fastmath { " fast" } else { "" };
                 let r = self.vreg();
                 let _ = writeln!(
                     out,
@@ -2956,10 +3976,20 @@ impl LlvmGen {
                 }
                 let r = self.vreg();
                 let ell = el.llty();
-                if el.is_float() {
+                let fm = if ctx.fastmath { " fast" } else { "" };
+                if matches!(el, NativeTy::Bf16) {
+                    let fll = format!("<{lanes} x float>");
+                    let fsuf = format!("v{lanes}f32");
+                    let ve = self.vreg();
+                    let _ = writeln!(out, "  {ve} = fpext {vll} {vv} to {fll}");
+                    let sym = format!("llvm.vector.reduce.fadd.{fsuf}");
+                    self.need(&sym, &format!("float @{sym}(float, {fll})"));
+                    let rf = self.vreg();
+                    let _ = writeln!(out, "  {rf} = call{fm} float @{sym}(float -0.0, {fll} {ve})");
+                    let _ = writeln!(out, "  {r} = fptrunc float {rf} to bfloat");
+                } else if el.is_float() {
                     let sym = format!("llvm.vector.reduce.fadd.{ll_suf}");
                     self.need(&sym, &format!("{ell} @{sym}({ell}, {vll})"));
-                    let fm = if ctx.fastmath { " fast" } else { "" };
                     let _ = writeln!(
                         out,
                         "  {r} = call{fm} {ell} @{sym}({ell} -0.0, {vll} {vv})"
@@ -2970,6 +4000,372 @@ impl LlvmGen {
                     let _ = writeln!(out, "  {r} = call {ell} @{sym}({vll} {vv})");
                 }
                 return Ok((r, el));
+            }
+        }
+        if let Some((op_kind, suffix)) = name
+            .strip_prefix("min_")
+            .map(|s| ("min", s))
+            .or_else(|| name.strip_prefix("max_").map(|s| ("max", s)))
+        {
+            if let Some((el, lanes, ll_suf, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 2 {
+                    return Err(format!("@nogc: simd.{name} expects 2 vector args"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (a, at) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                let (b, bt) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
+                if at != vty || bt != vty {
+                    return Err(format!("@nogc: simd.{name} requires two {suffix} vectors"));
+                }
+                let fm = if ctx.fastmath { " fast" } else { "" };
+                if matches!(el, NativeTy::Bf16) {
+                    let fll = format!("<{lanes} x float>");
+                    let fsuf = format!("v{lanes}f32");
+                    let ae = self.vreg();
+                    let be = self.vreg();
+                    let _ = writeln!(out, "  {ae} = fpext {vll} {a} to {fll}");
+                    let _ = writeln!(out, "  {be} = fpext {vll} {b} to {fll}");
+                    let sym = format!("llvm.{op_kind}num.{fsuf}");
+                    self.need(&sym, &format!("{fll} @{sym}({fll}, {fll})"));
+                    let r0 = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r0} = call{fm} {fll} @{sym}({fll} {ae}, {fll} {be})");
+                    let _ = writeln!(out, "  {r} = fptrunc {fll} {r0} to {vll}");
+                    return Ok((r, vty));
+                }
+                let intr = if el.is_float() {
+                    format!("llvm.{op_kind}num.{ll_suf}")
+                } else if el.is_unsigned() {
+                    format!("llvm.u{op_kind}.{ll_suf}")
+                } else {
+                    format!("llvm.s{op_kind}.{ll_suf}")
+                };
+                self.need(&intr, &format!("{vll} @{intr}({vll}, {vll})"));
+                let r = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {r} = call{} {vll} @{intr}({vll} {a}, {vll} {b})",
+                    if el.is_float() { fm } else { "" }
+                );
+                return Ok((r, vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("abs_") {
+            if let Some((el, lanes, ll_suf, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 1 {
+                    return Err(format!("@nogc: simd.{name} expects 1 vector arg"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (v, vt) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} requires {suffix} vector"));
+                }
+                if el.is_unsigned() {
+                    return Ok((v, vty));
+                }
+                if matches!(el, NativeTy::Bf16) {
+                    let fll = format!("<{lanes} x float>");
+                    let fsuf = format!("v{lanes}f32");
+                    let ve = self.vreg();
+                    let _ = writeln!(out, "  {ve} = fpext {vll} {v} to {fll}");
+                    let sym = format!("llvm.fabs.{fsuf}");
+                    self.need(&sym, &format!("{fll} @{sym}({fll})"));
+                    let r0 = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r0} = call {fll} @{sym}({fll} {ve})");
+                    let _ = writeln!(out, "  {r} = fptrunc {fll} {r0} to {vll}");
+                    return Ok((r, vty));
+                }
+                let r = self.vreg();
+                if el.is_float() {
+                    let sym = format!("llvm.fabs.{ll_suf}");
+                    self.need(&sym, &format!("{vll} @{sym}({vll})"));
+                    let _ = writeln!(out, "  {r} = call {vll} @{sym}({vll} {v})");
+                } else {
+                    let sym = format!("llvm.abs.{ll_suf}");
+                    self.need(&sym, &format!("{vll} @{sym}({vll}, i1)"));
+                    let _ = writeln!(out, "  {r} = call {vll} @{sym}({vll} {v}, i1 false)");
+                }
+                return Ok((r, vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("sqrt_") {
+            if let Some((el, lanes, ll_suf, vll)) = Self::ng_vec_desc(suffix) {
+                if !el.is_float() {
+                    return Err(format!("@nogc: simd.{name} requires float vector"));
+                }
+                if args.len() != 1 {
+                    return Err(format!("@nogc: simd.{name} expects 1 vector arg"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (v, vt) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} requires {suffix} vector"));
+                }
+                let fm = if ctx.fastmath { " fast" } else { "" };
+                if matches!(el, NativeTy::Bf16) {
+                    let fll = format!("<{lanes} x float>");
+                    let fsuf = format!("v{lanes}f32");
+                    let ve = self.vreg();
+                    let _ = writeln!(out, "  {ve} = fpext {vll} {v} to {fll}");
+                    let sym = format!("llvm.sqrt.{fsuf}");
+                    self.need(&sym, &format!("{fll} @{sym}({fll})"));
+                    let r0 = self.vreg();
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r0} = call{fm} {fll} @{sym}({fll} {ve})");
+                    let _ = writeln!(out, "  {r} = fptrunc {fll} {r0} to {vll}");
+                    return Ok((r, vty));
+                }
+                let sym = format!("llvm.sqrt.{ll_suf}");
+                self.need(&sym, &format!("{vll} @{sym}({vll})"));
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call{fm} {vll} @{sym}({vll} {v})");
+                return Ok((r, vty));
+            }
+        }
+        if let Some((cc_key, suffix)) = [
+            ("cmp_eq_", "eq"),
+            ("cmp_ne_", "ne"),
+            ("cmp_lt_", "lt"),
+            ("cmp_le_", "le"),
+            ("cmp_gt_", "gt"),
+            ("cmp_ge_", "ge"),
+        ]
+        .iter()
+        .find_map(|(pfx, k)| name.strip_prefix(pfx).map(|s| (*k, s)))
+        {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 2 {
+                    return Err(format!("@nogc: simd.{name} expects 2 vector args"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (a, at) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                let (b, bt) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
+                if at != vty || bt != vty {
+                    return Err(format!("@nogc: simd.{name} requires two {suffix} vectors"));
+                }
+                let cmp1 = self.vreg();
+                if matches!(el, NativeTy::Bf16) {
+                    let fll = format!("<{lanes} x float>");
+                    let ae = self.vreg();
+                    let be = self.vreg();
+                    let _ = writeln!(out, "  {ae} = fpext {vll} {a} to {fll}");
+                    let _ = writeln!(out, "  {be} = fpext {vll} {b} to {fll}");
+                    let fcc = match cc_key {
+                        "eq" => "oeq",
+                        "ne" => "one",
+                        "lt" => "olt",
+                        "le" => "ole",
+                        "gt" => "ogt",
+                        _ => "oge",
+                    };
+                    let _ = writeln!(out, "  {cmp1} = fcmp {fcc} {fll} {ae}, {be}");
+                } else if el.is_float() {
+                    let fcc = match cc_key {
+                        "eq" => "oeq",
+                        "ne" => "one",
+                        "lt" => "olt",
+                        "le" => "ole",
+                        "gt" => "ogt",
+                        _ => "oge",
+                    };
+                    let _ = writeln!(out, "  {cmp1} = fcmp {fcc} {vll} {a}, {b}");
+                } else {
+                    let uns = el.is_unsigned();
+                    let icc = match cc_key {
+                        "eq" => "eq",
+                        "ne" => "ne",
+                        "lt" if uns => "ult",
+                        "lt" => "slt",
+                        "le" if uns => "ule",
+                        "le" => "sle",
+                        "gt" if uns => "ugt",
+                        "gt" => "sgt",
+                        _ if uns => "uge",
+                        _ => "sge",
+                    };
+                    let _ = writeln!(out, "  {cmp1} = icmp {icc} {vll} {a}, {b}");
+                }
+                let mask_el = Self::ng_vec_mask_el(&el);
+                let mask_vty = NativeTy::Vec(Box::new(mask_el), lanes);
+                let res = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {res} = sext <{lanes} x i1> {cmp1} to {}",
+                    mask_vty.llty()
+                );
+                return Ok((res, mask_vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("select_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 3 {
+                    return Err(format!("@nogc: simd.{name} expects 3 args (mask, a, b)"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (mv, mt) = self.ng_expr(&args[0], None, ctx, out)?;
+                let (a, at) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
+                let (b, bt) = self.ng_expr(&args[2], Some(&vty), ctx, out)?;
+                if at != vty || bt != vty {
+                    return Err(format!("@nogc: simd.{name} expects two {suffix} vectors"));
+                }
+                let m1 = self.vreg();
+                let _ = writeln!(out, "  {m1} = icmp ne {} {mv}, zeroinitializer", mt.llty());
+                let res = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {res} = select <{lanes} x i1> {m1}, {vll} {a}, {vll} {b}"
+                );
+                return Ok((res, vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("extract_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 2 {
+                    return Err(format!("@nogc: simd.{name} expects 2 args (vec, idx)"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (v, vt) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} requires {suffix} vector"));
+                }
+                let (iv, it) = self.ng_expr(&args[1], Some(&NativeTy::I32), ctx, out)?;
+                let i32v = self.ng_coerce(&iv, &it, &NativeTy::I32, out)?;
+                let res = self.vreg();
+                let _ = writeln!(out, "  {res} = extractelement {vll} {v}, i32 {i32v}");
+                return Ok((res, el));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("insert_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 3 {
+                    return Err(format!("@nogc: simd.{name} expects 3 args (vec, idx, val)"));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (v, vt) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} requires {suffix} vector"));
+                }
+                let (iv, it) = self.ng_expr(&args[1], Some(&NativeTy::I32), ctx, out)?;
+                let i32v = self.ng_coerce(&iv, &it, &NativeTy::I32, out)?;
+                let (sv, st) = self.ng_expr(&args[2], Some(&el), ctx, out)?;
+                let cv = self.ng_coerce(&sv, &st, &el, out)?;
+                let res = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {res} = insertelement {vll} {v}, {} {cv}, i32 {i32v}",
+                    el.llty()
+                );
+                return Ok((res, vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("shuffle_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 2 + lanes {
+                    return Err(format!(
+                        "@nogc: simd.{name} expects (a, b, {lanes} constant lane indices)"
+                    ));
+                }
+                let vty = NativeTy::Vec(Box::new(el), lanes);
+                let (a, at) = self.ng_expr(&args[0], Some(&vty), ctx, out)?;
+                let (b, bt) = self.ng_expr(&args[1], Some(&vty), ctx, out)?;
+                if at != vty || bt != vty {
+                    return Err(format!("@nogc: simd.{name} requires two {suffix} vectors"));
+                }
+                let mut idx_elems = Vec::with_capacity(lanes);
+                for arg in &args[2..] {
+                    match arg {
+                        Expr::Int(k) => idx_elems.push(format!("i32 {k}")),
+                        Expr::Unary {
+                            op: UnOp::Neg,
+                            expr,
+                        } if matches!(&**expr, Expr::Int(1)) => idx_elems.push("i32 poison".into()),
+                        _ => {
+                            return Err(format!(
+                                "@nogc: simd.{name} lane indices must be integer constants"
+                            ))
+                        }
+                    }
+                }
+                let res = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {res} = shufflevector {vll} {a}, {vll} {b}, <{lanes} x i32> <{}>",
+                    idx_elems.join(", ")
+                );
+                return Ok((res, vty));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("gather_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 2 {
+                    return Err(format!("@nogc: simd.{name} expects 2 args (base_ptr, idx_vec)"));
+                }
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (iv, it) = self.ng_expr(&args[1], None, ctx, out)?;
+                let (i_ell, i_vll) = match &it {
+                    NativeTy::Vec(iel, n) if *n == lanes && iel.is_int() => (iel.llty(), it.llty()),
+                    _ => {
+                        return Err(format!(
+                            "@nogc: simd.{name} expects {lanes}-lane integer index vector"
+                        ))
+                    }
+                };
+                let mut acc = "poison".to_string();
+                let eal = el.align(&self.cabi);
+                for lane in 0..lanes {
+                    let idx_s = self.vreg();
+                    let gp = self.vreg();
+                    let lv = self.vreg();
+                    let nxt = self.vreg();
+                    let _ = writeln!(out, "  {idx_s} = extractelement {i_vll} {iv}, i32 {lane}");
+                    let _ = writeln!(out, "  {gp} = getelementptr {}, ptr {p}, {i_ell} {idx_s}", el.llty());
+                    let _ = writeln!(out, "  {lv} = load {}, ptr {gp}, align {eal}", el.llty());
+                    let _ = writeln!(
+                        out,
+                        "  {nxt} = insertelement {vll} {acc}, {} {lv}, i32 {lane}",
+                        el.llty()
+                    );
+                    acc = nxt;
+                }
+                return Ok((acc, NativeTy::Vec(Box::new(el), lanes)));
+            }
+        }
+        if let Some(suffix) = name.strip_prefix("scatter_") {
+            if let Some((el, lanes, _, vll)) = Self::ng_vec_desc(suffix) {
+                if args.len() != 3 {
+                    return Err(format!(
+                        "@nogc: simd.{name} expects 3 args (base_ptr, idx_vec, val_vec)"
+                    ));
+                }
+                let vty = NativeTy::Vec(Box::new(el.clone()), lanes);
+                let (pv, pt) = self.ng_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+                let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                let (iv, it) = self.ng_expr(&args[1], None, ctx, out)?;
+                let (i_ell, i_vll) = match &it {
+                    NativeTy::Vec(iel, n) if *n == lanes && iel.is_int() => (iel.llty(), it.llty()),
+                    _ => {
+                        return Err(format!(
+                            "@nogc: simd.{name} expects {lanes}-lane integer index vector"
+                        ))
+                    }
+                };
+                let (vv, vt) = self.ng_expr(&args[2], Some(&vty), ctx, out)?;
+                if vt != vty {
+                    return Err(format!("@nogc: simd.{name} requires {suffix} value vector"));
+                }
+                let eal = el.align(&self.cabi);
+                for lane in 0..lanes {
+                    let idx_s = self.vreg();
+                    let val_s = self.vreg();
+                    let gp = self.vreg();
+                    let _ = writeln!(out, "  {idx_s} = extractelement {i_vll} {iv}, i32 {lane}");
+                    let _ = writeln!(out, "  {val_s} = extractelement {vll} {vv}, i32 {lane}");
+                    let _ = writeln!(out, "  {gp} = getelementptr {}, ptr {p}, {i_ell} {idx_s}", el.llty());
+                    let _ = writeln!(out, "  store {} {val_s}, ptr {gp}, align {eal}", el.llty());
+                }
+                return Ok(("0".into(), NativeTy::Void));
             }
         }
         let sig: Option<(&str, &[NativeTy], NativeTy)> = match name {
@@ -3054,7 +4450,7 @@ impl LlvmGen {
             );
             return Ok((r, ret_ty));
         }
-        self.ng_boxed_module_call("simd", name, args, ctx, out)
+        Err(format!("@nogc: unknown or arity-mismatched simd.{name}"))
     }
 
     fn ng_math_call(
@@ -3065,29 +4461,174 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
         let fm = if ctx.fastmath { " fast" } else { "" };
-        if name == "sqrt" && args.len() == 1 {
-            let (v, ty) = self.ng_expr(&args[0], None, ctx, out)?;
-            let fty = if matches!(ty, NativeTy::F32) {
+        if args.is_empty() {
+            let bits = match name {
+                "pi" => std::f64::consts::PI.to_bits(),
+                "e" => std::f64::consts::E.to_bits(),
+                "tau" => std::f64::consts::TAU.to_bits(),
+                "inf" => f64::INFINITY.to_bits(),
+                _ => return Err(format!("@nogc: unknown math constant '{name}'")),
+            };
+            return Ok((format!("0x{bits:016X}"), NativeTy::F64));
+        }
+        if args.len() == 1 {
+            if matches!(name, "isfinite" | "isnan" | "isinf") {
+                let (v, ty) = self.ng_expr(&args[0], Some(&NativeTy::F64), ctx, out)?;
+                let fty = if matches!(ty, NativeTy::F32) {
+                    NativeTy::F32
+                } else {
+                    NativeTy::F64
+                };
+                let fv = self.ng_coerce(&v, &ty, &fty, out)?;
+                let lt = fty.llty();
+                let r = self.vreg();
+                if name == "isnan" {
+                    let _ = writeln!(out, "  {r} = fcmp uno {lt} {fv}, 0.0");
+                } else {
+                    let fabs_sym = if matches!(fty, NativeTy::F32) {
+                        "llvm.fabs.f32"
+                    } else {
+                        "llvm.fabs.f64"
+                    };
+                    self.need(fabs_sym, &format!("{lt} @{fabs_sym}({lt})"));
+                    let av = self.vreg();
+                    let _ = writeln!(out, "  {av} = call {lt} @{fabs_sym}({lt} {fv})");
+                    let inf_lit = format!("0x{:016X}", f64::INFINITY.to_bits());
+                    if name == "isinf" {
+                        let _ = writeln!(out, "  {r} = fcmp oeq {lt} {av}, {inf_lit}");
+                    } else {
+                        let _ = writeln!(out, "  {r} = fcmp olt {lt} {av}, {inf_lit}");
+                    }
+                }
+                return Ok((r, NativeTy::Bool));
+            }
+            if name == "abs" {
+                let (v, ty) = self.ng_expr(&args[0], None, ctx, out)?;
+                if ty.is_int() && !ty.is_unsigned() {
+                    let lt = ty.llty();
+                    let sym = format!("llvm.abs.i{}", ty.bit_width());
+                    self.need(&sym, &format!("{lt} @{sym}({lt}, i1)"));
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = call {lt} @{sym}({lt} {v}, i1 false)");
+                    return Ok((r, ty));
+                }
+            }
+            let llvm_unary = match name {
+                "sqrt" => Some("sqrt"),
+                "sin" => Some("sin"),
+                "cos" => Some("cos"),
+                "exp" => Some("exp"),
+                "exp2" => Some("exp2"),
+                "log" => Some("log"),
+                "log2" => Some("log2"),
+                "log10" => Some("log10"),
+                "floor" => Some("floor"),
+                "ceil" => Some("ceil"),
+                "round" => Some("round"),
+                "trunc" => Some("trunc"),
+                "abs" => Some("fabs"),
+                _ => None,
+            };
+            if let Some(base) = llvm_unary {
+                let (v, ty) = self.ng_expr(&args[0], None, ctx, out)?;
+                let fty = if matches!(ty, NativeTy::F32) {
+                    NativeTy::F32
+                } else {
+                    NativeTy::F64
+                };
+                let fv = self.ng_coerce(&v, &ty, &fty, out)?;
+                let lt = fty.llty();
+                let sym = if matches!(fty, NativeTy::F32) {
+                    format!("llvm.{base}.f32")
+                } else {
+                    format!("llvm.{base}.f64")
+                };
+                self.need(&sym, &format!("{lt} @{sym}({lt})"));
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {fv})");
+                return Ok((r, fty));
+            }
+            let libm_unary = match name {
+                "tan" | "asin" | "acos" | "atan" | "cbrt" | "sinh" | "cosh" | "tanh"
+                | "expm1" | "log1p" => Some(name),
+                _ => None,
+            };
+            if let Some(cname) = libm_unary {
+                let (v, ty) = self.ng_expr(&args[0], None, ctx, out)?;
+                let fty = if matches!(ty, NativeTy::F32) {
+                    NativeTy::F32
+                } else {
+                    NativeTy::F64
+                };
+                let fv = self.ng_coerce(&v, &ty, &fty, out)?;
+                let lt = fty.llty();
+                let sym = if matches!(fty, NativeTy::F32) {
+                    format!("{cname}f")
+                } else {
+                    cname.to_string()
+                };
+                self.need(&sym, &format!("{lt} @{sym}({lt})"));
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {fv})");
+                return Ok((r, fty));
+            }
+        }
+        if args.len() == 2 {
+            let (a, at) = self.ng_expr(&args[0], None, ctx, out)?;
+            let (b, bt) = self.ng_expr(&args[1], Some(&at), ctx, out)?;
+            if matches!(name, "min" | "max") && at.is_int() && bt.is_int() {
+                let wty = Self::ng_promote_ty(&at, &bt);
+                let ac = self.ng_coerce(&a, &at, &wty, out)?;
+                let bc = self.ng_coerce(&b, &bt, &wty, out)?;
+                let lt = wty.llty();
+                let op = match (name, wty.is_unsigned()) {
+                    ("min", true) => "umin",
+                    ("min", false) => "smin",
+                    (_, true) => "umax",
+                    (_, false) => "smax",
+                };
+                let sym = format!("llvm.{op}.i{}", wty.bit_width());
+                self.need(&sym, &format!("{lt} @{sym}({lt}, {lt})"));
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call {lt} @{sym}({lt} {ac}, {lt} {bc})");
+                return Ok((r, wty));
+            }
+            let fty = if matches!(at, NativeTy::F32) && matches!(bt, NativeTy::F32) {
                 NativeTy::F32
             } else {
                 NativeTy::F64
             };
-            let fv = self.ng_coerce(&v, &ty, &fty, out)?;
-            let sym = if matches!(fty, NativeTy::F32) {
-                "llvm.sqrt.f32"
-            } else {
-                "llvm.sqrt.f64"
+            let ac = self.ng_coerce(&a, &at, &fty, out)?;
+            let bc = self.ng_coerce(&b, &bt, &fty, out)?;
+            let lt = fty.llty();
+            let sym = match (name, &fty) {
+                ("pow", NativeTy::F32) => "llvm.pow.f32",
+                ("pow", _) => "llvm.pow.f64",
+                ("min", NativeTy::F32) => "llvm.minnum.f32",
+                ("min", _) => "llvm.minnum.f64",
+                ("max", NativeTy::F32) => "llvm.maxnum.f32",
+                ("max", _) => "llvm.maxnum.f64",
+                ("copysign", NativeTy::F32) => "llvm.copysign.f32",
+                ("copysign", _) => "llvm.copysign.f64",
+                ("atan2", NativeTy::F32) => "atan2f",
+                ("atan2", _) => "atan2",
+                ("hypot", NativeTy::F32) => "hypotf",
+                ("hypot", _) => "hypot",
+                _ => return Err(format!("@nogc: unknown math.{name}")),
             };
-            self.need(sym, &format!("{} @{sym}({})", fty.llty(), fty.llty()));
+            self.need(sym, &format!("{lt} @{sym}({lt}, {lt})"));
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call{fm} {} @{sym}({} {fv})", fty.llty(), fty.llty());
+            let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {ac}, {lt} {bc})");
             return Ok((r, fty));
         }
         if name == "fma" && args.len() == 3 {
             let (a, at) = self.ng_expr(&args[0], None, ctx, out)?;
             let (b, bt) = self.ng_expr(&args[1], Some(&at), ctx, out)?;
             let (c, ct) = self.ng_expr(&args[2], Some(&at), ctx, out)?;
-            let fty = if matches!(at, NativeTy::F32) && matches!(bt, NativeTy::F32) && matches!(ct, NativeTy::F32) {
+            let fty = if matches!(at, NativeTy::F32)
+                && matches!(bt, NativeTy::F32)
+                && matches!(ct, NativeTy::F32)
+            {
                 NativeTy::F32
             } else {
                 NativeTy::F64
@@ -3103,126 +4644,13 @@ impl LlvmGen {
             let lt = fty.llty();
             self.need(sym, &format!("{lt} @{sym}({lt}, {lt}, {lt})"));
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {ac}, {lt} {bc}, {lt} {cc})");
+            let _ = writeln!(
+                out,
+                "  {r} = call{fm} {lt} @{sym}({lt} {ac}, {lt} {bc}, {lt} {cc})"
+            );
             return Ok((r, fty));
         }
-        self.ng_boxed_module_call("math", name, args, ctx, out)
-    }
-
-    fn ng_boxed_module_call(
-        &mut self,
-        module: &str,
-        name: &str,
-        args: &[Expr],
-        ctx: &mut NogcCtx,
-        out: &mut String,
-    ) -> Result<(String, NativeTy), String> {
-        let bf = crate::builtins::lookup(module, name)
-            .ok_or_else(|| format!("@nogc: unknown builtin {module}.{name}"))?;
-        if args.len() != bf.arity as usize {
-            return Err(format!(
-                "@nogc: {module}.{name} expects {} arg(s), got {}",
-                bf.arity,
-                args.len()
-            ));
-        }
-        let mut boxed_args = Vec::with_capacity(args.len());
-        for a in args {
-            let (v, ty) = self.ng_expr(a, None, ctx, out)?;
-            let bv = match ty {
-                NativeTy::Ptr(_) | NativeTy::FnPtr => {
-                    self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
-                    let pi = self.vreg();
-                    let b = self.vreg();
-                    let _ = writeln!(out, "  {pi} = ptrtoint ptr {v} to i64");
-                    let _ = writeln!(out, "  {b} = call i64 @lumen_from_int(i64 {pi})");
-                    b
-                }
-                NativeTy::F16 | NativeTy::Bf16 => {
-                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
-                    let ht = ty.llty();
-                    let d = self.vreg();
-                    let b = self.vreg();
-                    let _ = writeln!(out, "  {d} = fpext {ht} {v} to double");
-                    let _ = writeln!(out, "  {b} = call i64 @lumen_from_double(double {d})");
-                    b
-                }
-                NativeTy::F32 => {
-                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
-                    let d = self.vreg();
-                    let b = self.vreg();
-                    let _ = writeln!(out, "  {d} = fpext float {v} to double");
-                    let _ = writeln!(out, "  {b} = call i64 @lumen_from_double(double {d})");
-                    b
-                }
-                NativeTy::F64 => {
-                    self.need("lumen_from_double", "i64 @lumen_from_double(double)");
-                    let b = self.vreg();
-                    let _ = writeln!(out, "  {b} = call i64 @lumen_from_double(double {v})");
-                    b
-                }
-                NativeTy::Bool => {
-                    self.need("lumen_bool", "i64 @lumen_bool(i32)");
-                    let z = self.vreg();
-                    let b = self.vreg();
-                    let _ = writeln!(out, "  {z} = zext i1 {v} to i32");
-                    let _ = writeln!(out, "  {b} = call i64 @lumen_bool(i32 {z})");
-                    b
-                }
-                _ => {
-                    self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
-                    let v64 = self.ng_coerce(&v, &ty, &NativeTy::I64, out)?;
-                    let b = self.vreg();
-                    let _ = writeln!(out, "  {b} = call i64 @lumen_from_int(i64 {v64})");
-                    b
-                }
-            };
-            boxed_args.push(format!("i64 {bv}"));
-        }
-        self.need_call_public(bf.symbol, boxed_args.len());
-        let res = self.vreg();
-        let _ = writeln!(out, "  {res} = call i64 @{}({})", bf.symbol, boxed_args.join(", "));
-        let ret_ty = self.ng_infer_ty(
-            &Expr::Method {
-                obj: Box::new(Expr::Ident(module.into())),
-                name: name.into(),
-                args: Vec::new(),
-            },
-            ctx,
-        )?;
-        match &ret_ty {
-            NativeTy::Void => Ok(("0".into(), NativeTy::Void)),
-            NativeTy::F64 => {
-                self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call double @lumen_export_f64(i64 {res})");
-                Ok((r, NativeTy::F64))
-            }
-            NativeTy::Ptr(_) => {
-                self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                let i = self.vreg();
-                let m = self.vreg();
-                let p = self.vreg();
-                let _ = writeln!(out, "  {i} = call i64 @lumen_to_int(i64 {res})");
-                let _ = writeln!(out, "  {m} = and i64 {i}, 281474976710655");
-                let _ = writeln!(out, "  {p} = inttoptr i64 {m} to ptr");
-                Ok((p, ret_ty))
-            }
-            NativeTy::Bool => {
-                self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
-                let t = self.vreg();
-                let b = self.vreg();
-                let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {res})");
-                let _ = writeln!(out, "  {b} = icmp ne i32 {t}, 0");
-                Ok((b, NativeTy::Bool))
-            }
-            _ => {
-                self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {res})");
-                Ok((r, NativeTy::I64))
-            }
-        }
+        Err(format!("@nogc: unknown or arity-mismatched math.{name}"))
     }
 
     fn extract_int_eq_arm(cond: &Expr) -> Option<(&str, i64)> {
@@ -3350,17 +4778,22 @@ impl LlvmGen {
     fn ng_resolve_fnptr(
         expr: &Expr,
         var_types: &HashMap<String, Type>,
-    ) -> Option<(Vec<Type>, Box<Type>)> {
+    ) -> Option<(Option<String>, Vec<Type>, Box<Type>)> {
         match expr {
             Expr::Ident(n) => match var_types.get(n) {
-                Some(Type::FnPtr { params, ret, .. }) => Some((params.clone(), ret.clone())),
+                Some(Type::FnPtr {
+                    abi, params, ret, ..
+                }) => Some((abi.clone(), params.clone(), ret.clone())),
                 _ => None,
             },
             Expr::Index { obj, .. } => match &**obj {
                 Expr::Ident(n) => match var_types.get(n) {
                     Some(Type::Array(inner, _)) | Some(Type::Ptr(inner)) => {
-                        if let Type::FnPtr { params, ret, .. } = &**inner {
-                            Some((params.clone(), ret.clone()))
+                        if let Type::FnPtr {
+                            abi, params, ret, ..
+                        } = &**inner
+                        {
+                            Some((abi.clone(), params.clone(), ret.clone()))
                         } else {
                             None
                         }
@@ -3378,6 +4811,7 @@ impl LlvmGen {
         &mut self,
         callee: &Expr,
         label: &str,
+        abi: Option<&str>,
         params: &[Type],
         ret: &Type,
         args: &[Expr],
@@ -3400,25 +4834,18 @@ impl LlvmGen {
         } else {
             NativeTy::from_ast(ret, &self.cabi)?
         };
-        let mut call_args = Vec::new();
+        let mut eval_args = Vec::with_capacity(args.len());
         for (a, pty) in args.iter().zip(params.iter()) {
             let pt = NativeTy::from_ast(pty, &self.cabi)?;
             let (av, aty) = self.ng_expr(a, Some(&pt), ctx, out)?;
-            let cv = self.ng_coerce(&av, &aty, &pt, out)?;
-            call_args.push(format!("{} {cv}", pt.llty()));
+            let cv = if pt.is_aggregate() {
+                av
+            } else {
+                self.ng_coerce(&av, &aty, &pt, out)?
+            };
+            eval_args.push((cv, pt));
         }
-        if matches!(ret_ty, NativeTy::Void) {
-            let _ = writeln!(out, "  call void {fn_val}({})", call_args.join(", "));
-            return Ok(("0".into(), NativeTy::Void));
-        }
-        let r = self.vreg();
-        let _ = writeln!(
-            out,
-            "  {r} = call {} {fn_val}({})",
-            ret_ty.llty(),
-            call_args.join(", ")
-        );
-        Ok((r, ret_ty))
+        Ok(self.ng_finish_abi_call(&fn_val, None, abi, ret_ty, eval_args, out))
     }
 
     fn ng_bits_call(
@@ -3529,7 +4956,107 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call i16 @lumen_raw_f32_to_bf16(float {fv})");
                 Ok((r, NativeTy::U16))
             }
-            _ => self.ng_boxed_module_call("bits", name, args, ctx, out),
+            "popcount" if args.len() == 1 => {
+                self.need("llvm.ctpop.i64", "i64 @llvm.ctpop.i64(i64)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let v64 = self.ng_coerce(&v, &t, &NativeTy::I64, out)?;
+                let r = self.vreg();
+                let r32 = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @llvm.ctpop.i64(i64 {v64})");
+                let _ = writeln!(out, "  {r32} = trunc i64 {r} to i32");
+                Ok((r32, NativeTy::U32))
+            }
+            "clz32" if args.len() == 1 => {
+                self.need("llvm.ctlz.i32", "i32 @llvm.ctlz.i32(i32, i1)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U32), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U32, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i32 @llvm.ctlz.i32(i32 {u}, i1 false)");
+                Ok((r, NativeTy::U32))
+            }
+            "ctz32" if args.len() == 1 => {
+                self.need("llvm.cttz.i32", "i32 @llvm.cttz.i32(i32, i1)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U32), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U32, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i32 @llvm.cttz.i32(i32 {u}, i1 false)");
+                Ok((r, NativeTy::U32))
+            }
+            "rotl32" if args.len() == 2 => {
+                self.need("llvm.fshl.i32", "i32 @llvm.fshl.i32(i32, i32, i32)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U32), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U32, out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::U32), ctx, out)?;
+                let s = self.ng_coerce(&sv, &st, &NativeTy::U32, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i32 @llvm.fshl.i32(i32 {u}, i32 {u}, i32 {s})");
+                Ok((r, NativeTy::U32))
+            }
+            "rotr32" if args.len() == 2 => {
+                self.need("llvm.fshr.i32", "i32 @llvm.fshr.i32(i32, i32, i32)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U32), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U32, out)?;
+                let (sv, st) = self.ng_expr(&args[1], Some(&NativeTy::U32), ctx, out)?;
+                let s = self.ng_coerce(&sv, &st, &NativeTy::U32, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i32 @llvm.fshr.i32(i32 {u}, i32 {u}, i32 {s})");
+                Ok((r, NativeTy::U32))
+            }
+            "bswap32" if args.len() == 1 => {
+                self.need("llvm.bswap.i32", "i32 @llvm.bswap.i32(i32)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U32), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U32, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i32 @llvm.bswap.i32(i32 {u})");
+                Ok((r, NativeTy::U32))
+            }
+            "bit_len" if args.len() == 1 => {
+                self.need("llvm.ctlz.i64", "i64 @llvm.ctlz.i64(i64, i1)");
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U64), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U64, out)?;
+                let lz = self.vreg();
+                let r = self.vreg();
+                let _ = writeln!(out, "  {lz} = call i64 @llvm.ctlz.i64(i64 {u}, i1 false)");
+                let _ = writeln!(out, "  {r} = sub i64 64, {lz}");
+                Ok((r, NativeTy::I64))
+            }
+            "get" if args.len() == 2 => {
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::U64), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::U64, out)?;
+                let (kv, kt) = self.ng_expr(&args[1], Some(&NativeTy::U64), ctx, out)?;
+                let k = self.ng_coerce(&kv, &kt, &NativeTy::U64, out)?;
+                let sh = self.vreg();
+                let m = self.vreg();
+                let b = self.vreg();
+                let _ = writeln!(out, "  {sh} = lshr i64 {u}, {k}");
+                let _ = writeln!(out, "  {m} = and i64 {sh}, 1");
+                let _ = writeln!(out, "  {b} = icmp ne i64 {m}, 0");
+                Ok((b, NativeTy::Bool))
+            }
+            "set" | "clear" | "toggle" if args.len() == 2 => {
+                let (v, t) = self.ng_expr(&args[0], Some(&NativeTy::I64), ctx, out)?;
+                let u = self.ng_coerce(&v, &t, &NativeTy::I64, out)?;
+                let (kv, kt) = self.ng_expr(&args[1], Some(&NativeTy::I64), ctx, out)?;
+                let k = self.ng_coerce(&kv, &kt, &NativeTy::I64, out)?;
+                let bit = self.vreg();
+                let _ = writeln!(out, "  {bit} = shl i64 1, {k}");
+                let r = self.vreg();
+                match name {
+                    "set" => {
+                        let _ = writeln!(out, "  {r} = or i64 {u}, {bit}");
+                    }
+                    "clear" => {
+                        let inv = self.vreg();
+                        let _ = writeln!(out, "  {inv} = xor i64 {bit}, -1");
+                        let _ = writeln!(out, "  {r} = and i64 {u}, {inv}");
+                    }
+                    _ => {
+                        let _ = writeln!(out, "  {r} = xor i64 {u}, {bit}");
+                    }
+                }
+                Ok((r, NativeTy::I64))
+            }
+            _ => Err(format!("@nogc: unknown or arity-mismatched bits.{name}")),
         }
     }
 }
