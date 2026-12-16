@@ -44,6 +44,7 @@ pub mod regex_engine;
 pub mod sha256;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
+pub mod tensor_nd;
 pub mod toolchain;
 pub mod typecheck;
 pub mod types;

@@ -4144,6 +4144,158 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_l2c_nd_tensor_and_autograd() {
+    let dir = std::env::temp_dir().join("lumen_wave_l2c_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("l2c.lm");
+
+    let src = r##"import tensor
+import math
+
+fn round4(x: f64) -> f64:
+    return math.floor(x * 10000.0 + 0.5) / 10000.0
+
+fn main():
+    # 1. Constructors & metadata & multi-dtype
+    let z = tensor.nd_zeros([2, 3], "i32")
+    let o = tensor.nd_ones([2, 3], "f16")
+    print(tensor.nd_ndim(z), tensor.nd_numel(z), tensor.nd_dtype(z), tensor.nd_shape(z), tensor.nd_to_list(z))
+    print(tensor.nd_dtype(o), tensor.nd_to_list(o)[0], tensor.nd_to_list(o)[5])
+
+    let f = tensor.nd_from_list([2, 2, 3], "f64", [1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0,12.0])
+    let r = tensor.nd_reshape(f, [3, 4])
+    let tr = tensor.nd_transpose(f, [2, 0, 1])
+    let sl = tensor.nd_slice(f, 2, 1, 3)
+    print(tensor.nd_shape(r), tensor.nd_shape(tr), tensor.nd_to_list(tr)[1], tensor.nd_shape(sl), tensor.nd_to_list(sl)[0])
+
+    let ci = tensor.nd_cast(tensor.nd_from_list([2], "f32", [1.5, 2.75]), "i64")
+    let cb = tensor.nd_cast(tensor.nd_from_list([2], "f64", [1.5, 2.0]), "bf16")
+    print(tensor.nd_dtype(ci), tensor.nd_to_list(ci), tensor.nd_dtype(cb), tensor.nd_to_list(cb))
+
+    # 2. Broadcasting math & batched matmul & softmax & reductions
+    let a = tensor.nd_from_list([2, 3], "f64", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let b = tensor.nd_from_list([3], "f64", [10.0, 20.0, 30.0])
+    let addv = tensor.nd_add(a, b)
+    let subv = tensor.nd_sub(addv, b)
+    let mulv = tensor.nd_mul(a, tensor.nd_ones([1, 3], "f64"))
+    let divv = tensor.nd_div(mulv, tensor.nd_from_list([1], "f64", [2.0]))
+    print(tensor.nd_to_list(addv)[0], tensor.nd_to_list(addv)[5], tensor.nd_to_list(subv)[3], tensor.nd_to_list(divv)[5])
+
+    let sm = tensor.nd_softmax(tensor.nd_from_list([1, 2], "f64", [0.0, 0.0]))
+    print(round4(tensor.nd_to_list(sm)[0]), round4(tensor.nd_to_list(sm)[1]))
+
+    let ba = tensor.nd_from_list([2, 1, 2], "f64", [1.0, 2.0, 3.0, 4.0])
+    let bb = tensor.nd_from_list([1, 2, 2], "f64", [5.0, 6.0, 7.0, 8.0])
+    let bmm = tensor.nd_matmul(ba, bb)
+    print(tensor.nd_shape(bmm), tensor.nd_to_list(bmm))
+
+    # 3. Reverse-mode autograd (matmul + broadcast bias + relu + softmax/exp/log/mean)
+    let x = tensor.nd_from_list([1, 2], "f64", [1.0, -2.0])
+    let w = tensor.nd_set_requires_grad(tensor.nd_from_list([2, 2], "f64", [3.0, 1.0, 0.5, 2.0]), true)
+    let bias = tensor.nd_set_requires_grad(tensor.nd_from_list([2], "f64", [0.1, 0.2]), true)
+    print(tensor.nd_requires_grad(x), tensor.nd_requires_grad(w))
+    let y = tensor.nd_relu(tensor.nd_add(tensor.nd_matmul(x, w), bias))
+    let loss = tensor.nd_sum(y)
+    tensor.nd_backward(loss)
+    let gw = tensor.nd_grad(w)
+    let gbias = tensor.nd_grad(bias)
+    print(tensor.nd_to_list(gw), tensor.nd_to_list(gbias))
+    tensor.nd_zero_grad(w)
+    print(tensor.nd_grad(w) == nil)
+
+    # Second autograd graph: mean(log(exp(p * p))) => dL/dp = 2p / n
+    let p = tensor.nd_set_requires_grad(tensor.nd_from_list([2], "f64", [3.0, -4.0]), true)
+    let l2 = tensor.nd_mean(tensor.nd_log(tensor.nd_exp(tensor.nd_mul(p, p))))
+    tensor.nd_backward(l2)
+    let gp = tensor.nd_grad(p)
+    print(round4(tensor.nd_to_list(gp)[0]), round4(tensor.nd_to_list(gp)[1]))
+
+    tensor.nd_free(z)
+    tensor.nd_free(o)
+"##;
+    std::fs::write(&src_path, src).unwrap();
+
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let mut outputs = Vec::new();
+    for eng in ["interp", "vm"] {
+        let out = std::process::Command::new(lumen)
+            .args(["run", &src_path.to_string_lossy(), "--engine", eng])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{eng} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            eng,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("l2c_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &src_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&bld.stdout),
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            backend,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    let expected = [
+        "2 6 i32 [2, 3] [0, 0, 0, 0, 0, 0]",
+        "f16 1.0 1.0",
+        "[3, 4] [3, 2, 2] 4.0 [2, 2, 2] 2.0",
+        "i64 [1, 2] bf16 [1.5, 2.0]",
+        "11.0 36.0 4.0 3.0",
+        "0.5 0.5",
+        "[2, 1, 2] [19.0, 22.0, 43.0, 50.0]",
+        "false true",
+        "[1.0, 0.0, -2.0, 0.0] [1.0, 0.0]",
+        "true",
+        "3.0 -4.0",
+    ]
+    .join("\n");
+
+    for (eng, got) in &outputs {
+        assert_eq!(got, &expected, "{eng} output mismatch:\ngot:\n{got}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 
 
