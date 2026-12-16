@@ -17,7 +17,7 @@ pub struct ModuleFn {
     pub eval: fn(&[Value]) -> Result<Value, String>,
 }
 
-fn as_f(v: &Value) -> Result<f64, String> {
+pub(crate) fn as_f(v: &Value) -> Result<f64, String> {
     match v {
         Value::Float(x) => Ok(*x),
         Value::Int(n) => Ok(*n as f64),
@@ -25,38 +25,38 @@ fn as_f(v: &Value) -> Result<f64, String> {
     }
 }
 
-fn arg(args: &[Value], i: usize) -> Result<&Value, String> {
+pub(crate) fn arg(args: &[Value], i: usize) -> Result<&Value, String> {
     args.get(i)
         .ok_or_else(|| "math: missing argument".to_string())
 }
 
-fn as_str(v: &Value) -> String {
+pub(crate) fn as_str(v: &Value) -> String {
     match v {
         Value::Str(s) => s.to_string(),
         _ => String::new(),
     }
 }
 
-fn str_arg(args: &[Value], i: usize) -> String {
+pub(crate) fn str_arg(args: &[Value], i: usize) -> String {
     args.get(i).map(as_str).unwrap_or_default()
 }
 
-fn str_val(s: String) -> Value {
+pub(crate) fn str_val(s: String) -> Value {
     Value::Str(std::rc::Rc::new(s))
 }
 
-fn list_val(items: Vec<Value>) -> Value {
+pub(crate) fn list_val(items: Vec<Value>) -> Value {
     Value::List(std::rc::Rc::new(std::cell::RefCell::new(items)))
 }
 
-fn cbuf_of(v: &Value) -> Result<std::rc::Rc<std::cell::RefCell<Vec<u8>>>, String> {
+pub(crate) fn cbuf_of(v: &Value) -> Result<std::rc::Rc<std::cell::RefCell<Vec<u8>>>, String> {
     match v {
         Value::CBuf(b) => Ok(b.clone()),
         _ => Err("cffi: expected a cbuf".into()),
     }
 }
 
-fn int_of(v: &Value) -> i64 {
+pub(crate) fn int_of(v: &Value) -> i64 {
     match v {
         Value::Int(n) => *n,
         Value::Bool(b) => *b as i64,
@@ -238,7 +238,7 @@ fn rng_next() -> u64 {
     z ^ (z >> 31)
 }
 
-fn json_num(v: &Value) -> String {
+pub(crate) fn json_num(v: &Value) -> String {
     match v {
         Value::Int(n) => n.to_string(),
         Value::Float(x) => {
@@ -252,7 +252,7 @@ fn json_num(v: &Value) -> String {
     }
 }
 
-fn json_escape(s: &str, out: &mut String) {
+pub(crate) fn json_escape(s: &str, out: &mut String) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -304,7 +304,7 @@ fn json_write(v: &Value, out: &mut String) {
     }
 }
 
-fn json_key(k: &Value) -> String {
+pub(crate) fn json_key(k: &Value) -> String {
     match k {
         Value::Str(s) => s.to_string(),
         Value::Int(_) | Value::Float(_) => json_num(k),
@@ -314,13 +314,13 @@ fn json_key(k: &Value) -> String {
     }
 }
 
-fn json_ws(b: &[u8], pos: &mut usize) {
+pub(crate) fn json_ws(b: &[u8], pos: &mut usize) {
     while *pos < b.len() && matches!(b[*pos], b' ' | b'\t' | b'\n' | 0x0d) {
         *pos += 1;
     }
 }
 
-fn json_val(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
+pub(crate) fn json_val(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
     if depth > 128 {
         return None;
     }
@@ -630,7 +630,7 @@ fn fs_walk_collect(base: &std::path::Path, rel: &str, out: &mut Vec<String>) -> 
     Ok(())
 }
 
-fn val_bytes(v: &Value, who: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn val_bytes(v: &Value, who: &str) -> Result<Vec<u8>, String> {
     match v {
         Value::Str(s) => Ok(s.as_bytes().to_vec()),
         Value::List(xs) => Ok(xs
@@ -642,7 +642,7 @@ fn val_bytes(v: &Value, who: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-fn bytes_to_hex_str(data: &[u8]) -> String {
+pub(crate) fn bytes_to_hex_str(data: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(data.len() * 2);
     for &b in data {
@@ -672,7 +672,7 @@ fn hex_decode_str(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn b64_encode_bytes(data: &[u8]) -> String {
+pub(crate) fn b64_encode_bytes(data: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let mut i = 0;
@@ -698,7 +698,7 @@ fn b64_encode_bytes(data: &[u8]) -> String {
     out
 }
 
-fn b64_decode_vec(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64_decode_vec(s: &str) -> Option<Vec<u8>> {
     let clean: Vec<u8> = s
         .bytes()
         .filter(|b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
@@ -745,7 +745,7 @@ fn b64_decode_vec(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
         let kh = crate::sha256::digest(key);
@@ -765,7 +765,7 @@ fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
     crate::sha256::digest(&opad)
 }
 
-fn crc32_bytes(data: &[u8]) -> u32 {
+pub(crate) fn crc32_bytes(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= b as u32;
@@ -786,7 +786,7 @@ fn fnv1a32_bytes(data: &[u8]) -> u32 {
     h
 }
 
-fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
+pub(crate) fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     if buf.is_empty() {
         return Ok(());
     }
@@ -5635,6 +5635,86 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "proc", name: "try_wait", arity: 1, symbol: "lumen_proc_try_wait", eval: |a| l1_proc_try_wait(int_of(arg(a, 0)?)) },
     ModuleFn { module: "proc", name: "wait", arity: 1, symbol: "lumen_proc_wait", eval: |a| l1_proc_wait(int_of(arg(a, 0)?)) },
     ModuleFn { module: "proc", name: "kill", arity: 1, symbol: "lumen_proc_kill", eval: |a| l1_proc_kill(int_of(arg(a, 0)?)) },
+    // ---- Wave L.2a: json/regex upgrades, encoding, compress, crypto, datetime, math extras, log, cli, uuid ----
+    ModuleFn { module: "json", name: "pretty", arity: 2, symbol: "lumen_json_pretty", eval: crate::stdlib_l2::json_pretty },
+    ModuleFn { module: "json", name: "parse_result", arity: 1, symbol: "lumen_json_parse_result", eval: crate::stdlib_l2::json_parse_result },
+    ModuleFn { module: "regex", name: "compile", arity: 1, symbol: "lumen_regex_compile", eval: |a| Ok(Value::Int(crate::stdlib_l2::regex_compile_h(&str_arg(a, 0), ""))) },
+    ModuleFn { module: "regex", name: "compile_flags", arity: 2, symbol: "lumen_regex_compile_flags", eval: |a| Ok(Value::Int(crate::stdlib_l2::regex_compile_h(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "regex", name: "free", arity: 1, symbol: "lumen_regex_free", eval: |a| { crate::stdlib_l2::regex_free_h(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn { module: "regex", name: "captures", arity: 2, symbol: "lumen_regex_captures", eval: |a| Ok(crate::stdlib_l2::regex_captures(&str_arg(a, 0), &str_arg(a, 1))) },
+    ModuleFn { module: "regex", name: "match_compiled", arity: 2, symbol: "lumen_regex_match_compiled", eval: |a| crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| Value::Bool(r.is_match(&str_arg(a, 1)))) },
+    ModuleFn { module: "regex", name: "find_compiled", arity: 2, symbol: "lumen_regex_find_compiled", eval: |a| crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| match r.find_span(&str_arg(a, 1)) { Some((s, e)) => str_val(str_arg(a, 1)[s..e].to_string()), None => Value::Nil }) },
+    ModuleFn { module: "regex", name: "captures_compiled", arity: 2, symbol: "lumen_regex_captures_compiled", eval: |a| crate::stdlib_l2::regex_captures_h(int_of(arg(a, 0)?), &str_arg(a, 1)) },
+    ModuleFn { module: "regex", name: "replace_compiled", arity: 3, symbol: "lumen_regex_replace_compiled", eval: |a| crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| str_val(r.replace_all(&str_arg(a, 1), &str_arg(a, 2)))) },
+    ModuleFn { module: "encoding", name: "csv_parse", arity: 1, symbol: "lumen_encoding_csv_parse", eval: |a| Ok(crate::stdlib_l2::csv_parse(&str_arg(a, 0))) },
+    ModuleFn { module: "encoding", name: "csv_stringify", arity: 1, symbol: "lumen_encoding_csv_stringify", eval: |a| crate::stdlib_l2::csv_stringify(arg(a, 0)?).map(str_val) },
+    ModuleFn { module: "encoding", name: "b64url_encode", arity: 1, symbol: "lumen_encoding_b64url_encode", eval: |a| Ok(str_val(crate::stdlib_l2::b64url_encode(&val_bytes(arg(a, 0)?, "encoding.b64url_encode")?))) },
+    ModuleFn { module: "encoding", name: "b64url_decode", arity: 1, symbol: "lumen_encoding_b64url_decode", eval: |a| crate::stdlib_l2::b64url_decode(&str_arg(a, 0)).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "encoding", name: "toml_parse", arity: 1, symbol: "lumen_encoding_toml_parse", eval: |a| crate::stdlib_l2::toml_parse(&str_arg(a, 0)) },
+    ModuleFn { module: "encoding", name: "yaml_parse", arity: 1, symbol: "lumen_encoding_yaml_parse", eval: |a| Ok(crate::stdlib_l2::yaml_parse(&str_arg(a, 0))) },
+    ModuleFn { module: "encoding", name: "xml_parse", arity: 1, symbol: "lumen_encoding_xml_parse", eval: |a| crate::stdlib_l2::xml_parse(&str_arg(a, 0)) },
+    ModuleFn { module: "encoding", name: "msgpack_encode", arity: 1, symbol: "lumen_encoding_msgpack_encode", eval: |a| Ok(crate::stdlib_l2::msgpack_encode(arg(a, 0)?)) },
+    ModuleFn { module: "encoding", name: "msgpack_decode", arity: 1, symbol: "lumen_encoding_msgpack_decode", eval: |a| crate::stdlib_l2::msgpack_decode(&val_bytes(arg(a, 0)?, "encoding.msgpack_decode")?) },
+    ModuleFn { module: "compress", name: "deflate", arity: 1, symbol: "lumen_compress_deflate", eval: |a| Ok(list_val(crate::stdlib_l2::deflate_compress(&val_bytes(arg(a, 0)?, "compress.deflate")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "inflate", arity: 1, symbol: "lumen_compress_inflate", eval: |a| crate::stdlib_l2::deflate_decompress(&val_bytes(arg(a, 0)?, "compress.inflate")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "gzip", arity: 1, symbol: "lumen_compress_gzip", eval: |a| Ok(list_val(crate::stdlib_l2::gzip_compress(&val_bytes(arg(a, 0)?, "compress.gzip")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "gunzip", arity: 1, symbol: "lumen_compress_gunzip", eval: |a| crate::stdlib_l2::gzip_decompress(&val_bytes(arg(a, 0)?, "compress.gunzip")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "zlib_compress", arity: 1, symbol: "lumen_compress_zlib_compress", eval: |a| Ok(list_val(crate::stdlib_l2::zlib_compress(&val_bytes(arg(a, 0)?, "compress.zlib_compress")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "zlib_decompress", arity: 1, symbol: "lumen_compress_zlib_decompress", eval: |a| crate::stdlib_l2::zlib_decompress(&val_bytes(arg(a, 0)?, "compress.zlib_decompress")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "tar_pack", arity: 1, symbol: "lumen_compress_tar_pack", eval: |a| crate::stdlib_l2::tar_pack(arg(a, 0)?) },
+    ModuleFn { module: "compress", name: "tar_unpack", arity: 1, symbol: "lumen_compress_tar_unpack", eval: |a| crate::stdlib_l2::tar_unpack(&val_bytes(arg(a, 0)?, "compress.tar_unpack")?) },
+    ModuleFn { module: "compress", name: "zip_pack", arity: 1, symbol: "lumen_compress_zip_pack", eval: |a| crate::stdlib_l2::zip_pack(arg(a, 0)?) },
+    ModuleFn { module: "compress", name: "zip_unpack", arity: 1, symbol: "lumen_compress_zip_unpack", eval: |a| crate::stdlib_l2::zip_unpack(&val_bytes(arg(a, 0)?, "compress.zip_unpack")?) },
+    ModuleFn { module: "compress", name: "zstd_available", arity: 0, symbol: "lumen_compress_zstd_available", eval: |_| Ok(Value::Bool(true)) },
+    ModuleFn { module: "compress", name: "zstd_compress", arity: 2, symbol: "lumen_compress_zstd_compress", eval: |a| Ok(list_val(crate::stdlib_l2::zstd_compress(&val_bytes(arg(a, 0)?, "compress.zstd_compress")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "compress", name: "zstd_decompress", arity: 1, symbol: "lumen_compress_zstd_decompress", eval: |a| crate::stdlib_l2::zstd_decompress(&val_bytes(arg(a, 0)?, "compress.zstd_decompress")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "crypto", name: "sha512", arity: 1, symbol: "lumen_crypto_sha512", eval: |a| Ok(str_val(crate::stdlib_l2::crypto_sha512_hex(&val_bytes(arg(a, 0)?, "crypto.sha512")?))) },
+    ModuleFn { module: "crypto", name: "blake3", arity: 1, symbol: "lumen_crypto_blake3", eval: |a| Ok(str_val(crate::stdlib_l2::crypto_blake3_hex(&val_bytes(arg(a, 0)?, "crypto.blake3")?))) },
+    ModuleFn { module: "crypto", name: "hkdf_sha256", arity: 4, symbol: "lumen_crypto_hkdf_sha256", eval: |a| Ok(list_val(crate::stdlib_l2::hkdf_sha256(&val_bytes(arg(a, 0)?, "crypto.hkdf_sha256")?, &val_bytes(arg(a, 1)?, "crypto.hkdf_sha256")?, &val_bytes(arg(a, 2)?, "crypto.hkdf_sha256")?, int_of(arg(a, 3)?).max(0) as usize).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "crypto", name: "pbkdf2_sha256", arity: 4, symbol: "lumen_crypto_pbkdf2_sha256", eval: |a| Ok(list_val(crate::stdlib_l2::pbkdf2_sha256(&val_bytes(arg(a, 0)?, "crypto.pbkdf2_sha256")?, &val_bytes(arg(a, 1)?, "crypto.pbkdf2_sha256")?, int_of(arg(a, 2)?).max(1) as u32, int_of(arg(a, 3)?).max(0) as usize).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "crypto", name: "argon2id", arity: 5, symbol: "lumen_crypto_argon2id", eval: |a| Ok(list_val(crate::stdlib_l2::argon2id(&val_bytes(arg(a, 0)?, "crypto.argon2id")?, &val_bytes(arg(a, 1)?, "crypto.argon2id")?, int_of(arg(a, 2)?).max(8) as u32, int_of(arg(a, 3)?).max(1) as u32, int_of(arg(a, 4)?).max(4) as usize).into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "crypto", name: "aes_gcm_encrypt", arity: 4, symbol: "lumen_crypto_aes_gcm_encrypt", eval: |a| crate::stdlib_l2::aes_gcm_encrypt(&val_bytes(arg(a, 0)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "crypto", name: "aes_gcm_decrypt", arity: 4, symbol: "lumen_crypto_aes_gcm_decrypt", eval: |a| Ok(match crate::stdlib_l2::aes_gcm_decrypt(&val_bytes(arg(a, 0)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?)? { Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()), None => Value::Nil }) },
+    ModuleFn { module: "crypto", name: "chacha20_poly1305_encrypt", arity: 4, symbol: "lumen_crypto_chacha20_poly1305_encrypt", eval: |a| crate::stdlib_l2::chacha20_poly1305_encrypt(&val_bytes(arg(a, 0)?, "crypto.chacha20")?, &val_bytes(arg(a, 1)?, "crypto.chacha20")?, &val_bytes(arg(a, 2)?, "crypto.chacha20")?, &val_bytes(arg(a, 3)?, "crypto.chacha20")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "crypto", name: "chacha20_poly1305_decrypt", arity: 4, symbol: "lumen_crypto_chacha20_poly1305_decrypt", eval: |a| Ok(match crate::stdlib_l2::chacha20_poly1305_decrypt(&val_bytes(arg(a, 0)?, "crypto.chacha20")?, &val_bytes(arg(a, 1)?, "crypto.chacha20")?, &val_bytes(arg(a, 2)?, "crypto.chacha20")?, &val_bytes(arg(a, 3)?, "crypto.chacha20")?)? { Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()), None => Value::Nil }) },
+    ModuleFn { module: "crypto", name: "x25519_keypair", arity: 0, symbol: "lumen_crypto_x25519_keypair", eval: |_| { let mut sk = [0u8; 32]; fill_csprng(&mut sk)?; sk[0] &= 248; sk[31] = (sk[31] & 127) | 64; let mut bp = [0u8; 32]; bp[0] = 9; let pk = crate::stdlib_l2::x25519_scalarmult(&sk, &bp); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m)))) } },
+    ModuleFn { module: "crypto", name: "x25519_shared", arity: 2, symbol: "lumen_crypto_x25519_shared", eval: |a| { let sk = val_bytes(arg(a, 0)?, "crypto.x25519_shared")?; let pk = val_bytes(arg(a, 1)?, "crypto.x25519_shared")?; if sk.len() != 32 || pk.len() != 32 { return Err("crypto.x25519_shared: keys must be 32 bytes".into()); } let sh = crate::stdlib_l2::x25519_scalarmult(&sk.try_into().unwrap(), &pk.try_into().unwrap()); Ok(list_val(sh.iter().map(|&b| Value::Int(b as i64)).collect())) } },
+    ModuleFn { module: "crypto", name: "ed25519_keypair", arity: 0, symbol: "lumen_crypto_ed25519_keypair", eval: |_| { let mut seed = [0u8; 32]; fill_csprng(&mut seed)?; let (pk, sk) = crate::stdlib_l2::ed25519_keypair_from_seed(&seed); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m)))) } },
+    ModuleFn { module: "crypto", name: "ed25519_sign", arity: 2, symbol: "lumen_crypto_ed25519_sign", eval: |a| { let sk = val_bytes(arg(a, 0)?, "crypto.ed25519_sign")?; let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_sign")?; let sig = crate::stdlib_l2::ed25519_sign(&sk, &msg)?; Ok(list_val(sig.iter().map(|&b| Value::Int(b as i64)).collect())) } },
+    ModuleFn { module: "crypto", name: "ed25519_verify", arity: 3, symbol: "lumen_crypto_ed25519_verify", eval: |a| { let pk = val_bytes(arg(a, 0)?, "crypto.ed25519_verify")?; let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_verify")?; let sig = val_bytes(arg(a, 2)?, "crypto.ed25519_verify")?; Ok(Value::Bool(crate::stdlib_l2::ed25519_verify(&pk, &msg, &sig))) } },
+    ModuleFn { module: "crypto", name: "zeroize", arity: 1, symbol: "lumen_crypto_zeroize", eval: |a| { match arg(a, 0)? { Value::List(xs) => { for e in xs.borrow_mut().iter_mut() { *e = Value::Int(0); } } Value::CBuf(b) => { for x in b.borrow_mut().iter_mut() { *x = 0; } } _ => {} } Ok(Value::Nil) } },
+    ModuleFn { module: "datetime", name: "now_utc", arity: 0, symbol: "lumen_datetime_now_utc", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_now_utc())) },
+    ModuleFn { module: "datetime", name: "now_ms", arity: 0, symbol: "lumen_datetime_now_ms", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_now_ms())) },
+    ModuleFn { module: "datetime", name: "monotonic_ns", arity: 0, symbol: "lumen_datetime_monotonic_ns", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_monotonic_ns())) },
+    ModuleFn { module: "datetime", name: "format", arity: 2, symbol: "lumen_datetime_format", eval: |a| Ok(str_val(crate::stdlib_l2::dt_format(int_of(arg(a, 0)?), &str_arg(a, 1)))) },
+    ModuleFn { module: "datetime", name: "parse", arity: 1, symbol: "lumen_datetime_parse", eval: |a| Ok(crate::stdlib_l2::dt_parse(&str_arg(a, 0))) },
+    ModuleFn { module: "datetime", name: "parts", arity: 1, symbol: "lumen_datetime_parts", eval: |a| Ok(crate::stdlib_l2::dt_parts(int_of(arg(a, 0)?))) },
+    ModuleFn { module: "datetime", name: "from_parts", arity: 6, symbol: "lumen_datetime_from_parts", eval: |a| Ok(Value::Int(crate::stdlib_l2::dt_from_parts(int_of(arg(a, 0)?), int_of(arg(a, 1)?), int_of(arg(a, 2)?), int_of(arg(a, 3)?), int_of(arg(a, 4)?), int_of(arg(a, 5)?)))) },
+    ModuleFn { module: "datetime", name: "tz_offset", arity: 0, symbol: "lumen_datetime_tz_offset", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_tz_offset())) },
+    ModuleFn { module: "math", name: "erf", arity: 1, symbol: "lumen_math_erf", eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?))) },
+    ModuleFn { module: "math", name: "erfc", arity: 1, symbol: "lumen_math_erfc", eval: |a| Ok(Value::Float(1.0 - crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?))) },
+    ModuleFn { module: "math", name: "tgamma", arity: 1, symbol: "lumen_math_tgamma", eval: |a| Ok(Value::Float(crate::stdlib_l2::math_tgamma(as_f(arg(a, 0)?)?))) },
+    ModuleFn { module: "math", name: "lgamma", arity: 1, symbol: "lumen_math_lgamma", eval: |a| Ok(Value::Float(crate::stdlib_l2::math_lgamma(as_f(arg(a, 0)?)?))) },
+    ModuleFn { module: "math", name: "complex", arity: 2, symbol: "lumen_math_complex", eval: |a| Ok(list_val(vec![Value::Float(as_f(arg(a, 0)?)?), Value::Float(as_f(arg(a, 1)?)?)])) },
+    ModuleFn { module: "math", name: "c_add", arity: 2, symbol: "lumen_math_c_add", eval: |a| crate::stdlib_l2::math_complex_op(0, a) },
+    ModuleFn { module: "math", name: "c_sub", arity: 2, symbol: "lumen_math_c_sub", eval: |a| crate::stdlib_l2::math_complex_op(1, a) },
+    ModuleFn { module: "math", name: "c_mul", arity: 2, symbol: "lumen_math_c_mul", eval: |a| crate::stdlib_l2::math_complex_op(2, a) },
+    ModuleFn { module: "math", name: "c_div", arity: 2, symbol: "lumen_math_c_div", eval: |a| crate::stdlib_l2::math_complex_op(3, a) },
+    ModuleFn { module: "math", name: "c_abs", arity: 1, symbol: "lumen_math_c_abs", eval: |a| crate::stdlib_l2::math_complex_op(4, a) },
+    ModuleFn { module: "math", name: "mean", arity: 1, symbol: "lumen_math_mean", eval: |a| crate::stdlib_l2::math_stats_op(0, a) },
+    ModuleFn { module: "math", name: "median", arity: 1, symbol: "lumen_math_median", eval: |a| crate::stdlib_l2::math_stats_op(1, a) },
+    ModuleFn { module: "math", name: "variance", arity: 1, symbol: "lumen_math_variance", eval: |a| crate::stdlib_l2::math_stats_op(2, a) },
+    ModuleFn { module: "math", name: "stdev", arity: 1, symbol: "lumen_math_stdev", eval: |a| crate::stdlib_l2::math_stats_op(3, a) },
+    ModuleFn { module: "log", name: "set_level", arity: 1, symbol: "lumen_log_set_level", eval: |a| { crate::stdlib_l2::log_set_level(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn { module: "log", name: "debug", arity: 1, symbol: "lumen_log_debug", eval: |a| { crate::stdlib_l2::log_emit(0, "DEBUG", &str_arg(a, 0)); Ok(Value::Nil) } },
+    ModuleFn { module: "log", name: "info", arity: 1, symbol: "lumen_log_info", eval: |a| { crate::stdlib_l2::log_emit(1, "INFO", &str_arg(a, 0)); Ok(Value::Nil) } },
+    ModuleFn { module: "log", name: "warn", arity: 1, symbol: "lumen_log_warn", eval: |a| { crate::stdlib_l2::log_emit(2, "WARN", &str_arg(a, 0)); Ok(Value::Nil) } },
+    ModuleFn { module: "log", name: "error", arity: 1, symbol: "lumen_log_error", eval: |a| { crate::stdlib_l2::log_emit(3, "ERROR", &str_arg(a, 0)); Ok(Value::Nil) } },
+    ModuleFn { module: "cli", name: "parse", arity: 2, symbol: "lumen_cli_parse", eval: |a| crate::stdlib_l2::cli_parse(arg(a, 0)?, arg(a, 1)?) },
+    ModuleFn { module: "cli", name: "args", arity: 0, symbol: "lumen_cli_args", eval: |_| Ok(list_val(std::env::args().map(str_val).collect())) },
+    ModuleFn { module: "uuid", name: "v4", arity: 0, symbol: "lumen_uuid_v4", eval: |_| crate::stdlib_l2::uuid_v4().map(str_val) },
+    ModuleFn { module: "uuid", name: "v7", arity: 0, symbol: "lumen_uuid_v7", eval: |_| crate::stdlib_l2::uuid_v7().map(str_val) },
+    ModuleFn { module: "uuid", name: "is_valid", arity: 1, symbol: "lumen_uuid_is_valid", eval: |a| Ok(Value::Bool(crate::stdlib_l2::uuid_is_valid(&str_arg(a, 0)))) },
 ];
 
 fn aligned_allocs() -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>

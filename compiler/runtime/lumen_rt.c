@@ -8924,14 +8924,24 @@ LumenVal lumen_crypto_ct_eq(LumenVal av, LumenVal bv) {
     return lumen_bool(eq);
 }
 
-/* ---- regex.* (Thompson NFA matching regex_engine.rs) -------------------- */
+/* ---- regex.* (Linear-time Pike VM matching regex_engine.rs) ------------- */
+
+static uint8_t rx_tolower(uint8_t c) { return (c >= 'A' && c <= 'Z') ? (uint8_t)(c + 32) : c; }
+static void jb_put_mem(JBuf *b, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) jb_putc(b, s[i]);
+}
+
+#define RX_MAX_CAPS 16
 
 enum {
     RX_BYTE = 0,
     RX_ANY,
     RX_CLASS,
+    RX_UCLASS,
     RX_BOL,
     RX_EOL,
+    RX_WB,
+    RX_SAVE,
     RX_SPLIT,
     RX_JMP,
     RX_MATCH
@@ -8941,6 +8951,7 @@ typedef struct {
     int op;
     uint8_t ch;
     int negate;
+    int flags;
     uint64_t bm[4];
     size_t a;
     size_t b;
@@ -8951,6 +8962,7 @@ typedef struct {
     size_t len;
     size_t cap;
     size_t start;
+    size_t num_caps;
 } RxProg;
 
 typedef struct {
@@ -8966,12 +8978,20 @@ static int rx_bm_has(const uint64_t bm[4], uint8_t b) { return (bm[b >> 6] & (UI
 static int rx_is_alnum(uint8_t b) {
     return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9');
 }
+static int rx_is_word(uint8_t b) { return rx_is_alnum(b) || b == '_'; }
+static void rx_bm_set_case(uint64_t bm[4], uint8_t b, int icase) {
+    rx_bm_set(bm, b);
+    if (icase) {
+        if (b >= 'a' && b <= 'z') rx_bm_set(bm, (uint8_t)(b - 32));
+        else if (b >= 'A' && b <= 'Z') rx_bm_set(bm, (uint8_t)(b + 32));
+    }
+}
 
 static int rx_fill_esc_class(uint64_t bm[4], uint8_t esc) {
     if (esc == 'd') { for (int c = '0'; c <= '9'; c++) rx_bm_set(bm, (uint8_t)c); return 1; }
     if (esc == 'D') { for (int c = 0; c < 256; c++) if (c < '0' || c > '9') rx_bm_set(bm, (uint8_t)c); return 1; }
-    if (esc == 'w') { for (int c = 0; c < 256; c++) if (rx_is_alnum((uint8_t)c) || c == '_') rx_bm_set(bm, (uint8_t)c); return 1; }
-    if (esc == 'W') { for (int c = 0; c < 256; c++) if (!(rx_is_alnum((uint8_t)c) || c == '_')) rx_bm_set(bm, (uint8_t)c); return 1; }
+    if (esc == 'w') { for (int c = 0; c < 256; c++) if (rx_is_word((uint8_t)c)) rx_bm_set(bm, (uint8_t)c); return 1; }
+    if (esc == 'W') { for (int c = 0; c < 256; c++) if (!rx_is_word((uint8_t)c)) rx_bm_set(bm, (uint8_t)c); return 1; }
     if (esc == 's') {
         const uint8_t ws[6] = {' ', '\t', '\r', '\n', 0x0B, 0x0C};
         for (int i = 0; i < 6; i++) rx_bm_set(bm, ws[i]);
@@ -9029,9 +9049,12 @@ typedef struct {
     size_t len;
     size_t pos;
     RxProg prog;
+    size_t next_cap;
+    int flags;
 } RxParse;
 
 static int rx_parse_alt(RxParse *st, RxFrag *out);
+static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_pos);
 
 static int rx_class_char(RxParse *st, uint8_t *out) {
     if (st->pos >= st->len) return 0;
@@ -9050,7 +9073,7 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
     memset(out, 0, sizeof(*out));
     out->op = RX_CLASS;
     if (st->pos < st->len && st->pat[st->pos] == '^') { out->negate = 1; st->pos++; }
-    int first = 1;
+    int first = 1, ic = st->flags & 1;
     while (st->pos < st->len) {
         if (st->pat[st->pos] == ']' && !first) { st->pos++; return 1; }
         first = 0;
@@ -9064,8 +9087,8 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
                 st->pos++;
                 uint8_t end = 0;
                 if (!rx_class_char(st, &end) || end < c) return 0;
-                for (int k = c; k <= end; k++) rx_bm_set(out->bm, (uint8_t)k);
-            } else rx_bm_set(out->bm, c);
+                for (int k = c; k <= end; k++) rx_bm_set_case(out->bm, (uint8_t)k, ic);
+            } else rx_bm_set_case(out->bm, c, ic);
             continue;
         }
         uint8_t c = st->pat[st->pos++];
@@ -9073,23 +9096,76 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
             st->pos++;
             uint8_t end = 0;
             if (!rx_class_char(st, &end) || end < c) return 0;
-            for (int k = c; k <= end; k++) rx_bm_set(out->bm, (uint8_t)k);
-        } else rx_bm_set(out->bm, c);
+            for (int k = c; k <= end; k++) rx_bm_set_case(out->bm, (uint8_t)k, ic);
+        } else rx_bm_set_case(out->bm, c, ic);
     }
     return 0;
 }
 
-static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out) {
+static RxFrag rx_empty_frag(RxParse *st) {
+    RxInst j; memset(&j, 0, sizeof(j)); j.op = RX_JMP; j.a = SIZE_MAX;
+    size_t ji = rx_emit(&st->prog, j);
+    return rx_frag_one(ji, ji);
+}
+
+static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_pos) {
     *has_atom = 0;
     if (st->pos >= st->len) return 1;
     uint8_t c = st->pat[st->pos];
     if (c == '|' || c == ')') return 1;
-    if (c == '*' || c == '+' || c == '?') return 0;
+    if (c == '*' || c == '+' || c == '?' || c == '{') return 0;
+    *atom_pos = st->pos;
     if (c == '(') {
         st->pos++;
-        if (!rx_parse_alt(st, out)) return 0;
-        if (st->pos >= st->len || st->pat[st->pos] != ')') { free(out->outs); return 0; }
+        int cap_slot = -1;
+        if (st->pos < st->len && st->pat[st->pos] == '?') {
+            st->pos++;
+            if (st->pos < st->len && st->pat[st->pos] == ':') {
+                st->pos++;
+            } else {
+                int nf = st->flags, any = 0;
+                while (st->pos < st->len && (st->pat[st->pos] == 'i' || st->pat[st->pos] == 'm' || st->pat[st->pos] == 's')) {
+                    if (st->pat[st->pos] == 'i') nf |= 1;
+                    else if (st->pat[st->pos] == 'm') nf |= 2;
+                    else if (st->pat[st->pos] == 's') nf |= 4;
+                    st->pos++; any = 1;
+                }
+                if (!any) return 0;
+                if (st->pos < st->len && st->pat[st->pos] == ')') {
+                    st->pos++; st->flags = nf; *out = rx_empty_frag(st); *has_atom = 1; return 1;
+                }
+                if (st->pos < st->len && st->pat[st->pos] == ':') {
+                    st->pos++;
+                    int saved = st->flags; st->flags = nf;
+                    int ok = rx_parse_alt(st, out);
+                    st->flags = saved;
+                    if (!ok || st->pos >= st->len || st->pat[st->pos] != ')') { if (ok) free(out->outs); return 0; }
+                    st->pos++; *has_atom = 1; return 1;
+                }
+                return 0;
+            }
+        } else if (st->next_cap < RX_MAX_CAPS) {
+            cap_slot = (int)(st->next_cap++);
+        }
+        RxFrag inner = {0, NULL, 0, 0};
+        if (!rx_parse_alt(st, &inner)) return 0;
+        if (st->pos >= st->len || st->pat[st->pos] != ')') { free(inner.outs); return 0; }
         st->pos++;
+        if (cap_slot >= 0) {
+            RxInst so; memset(&so, 0, sizeof(so)); so.op = RX_SAVE; so.flags = cap_slot * 2;
+            size_t soi = rx_emit(&st->prog, so);
+            RxInst ji; memset(&ji, 0, sizeof(ji)); ji.op = RX_JMP; ji.a = inner.start;
+            rx_emit(&st->prog, ji);
+            RxInst sc; memset(&sc, 0, sizeof(sc)); sc.op = RX_SAVE; sc.flags = cap_slot * 2 + 1;
+            size_t sci = rx_emit(&st->prog, sc);
+            rx_patch(&st->prog, &inner, sci);
+            free(inner.outs);
+            RxInst jo; memset(&jo, 0, sizeof(jo)); jo.op = RX_JMP; jo.a = SIZE_MAX;
+            size_t joi = rx_emit(&st->prog, jo);
+            *out = rx_frag_one(soi, joi);
+        } else {
+            *out = inner;
+        }
         *has_atom = 1;
         return 1;
     }
@@ -9099,22 +9175,36 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out) {
         st->pos++;
         if (!rx_parse_class(st, &ins)) return 0;
     } else if (c == '.') {
-        st->pos++; ins.op = RX_ANY;
+        st->pos++; ins.op = RX_ANY; ins.flags = (st->flags & 4) ? 1 : 0;
     } else if (c == '^') {
-        st->pos++; ins.op = RX_BOL;
+        st->pos++; ins.op = RX_BOL; ins.flags = (st->flags & 2) ? 1 : 0;
     } else if (c == '$') {
-        st->pos++; ins.op = RX_EOL;
+        st->pos++; ins.op = RX_EOL; ins.flags = (st->flags & 2) ? 1 : 0;
     } else if (c == '\\') {
         st->pos++;
         if (st->pos >= st->len) return 0;
         uint8_t esc = st->pat[st->pos++];
-        if (rx_fill_esc_class(ins.bm, esc)) { ins.op = RX_CLASS; }
-        else {
+        if (esc == 'b' || esc == 'B') {
+            ins.op = RX_WB; ins.negate = (esc == 'B');
+        } else if ((esc == 'p' || esc == 'P') && st->pos < st->len && st->pat[st->pos] == '{') {
+            st->pos++;
+            size_t ps = st->pos;
+            while (st->pos < st->len && st->pat[st->pos] != '}') st->pos++;
+            if (st->pos >= st->len || ps == st->pos) return 0;
+            uint8_t prop = st->pat[ps];
+            if (prop >= 'a' && prop <= 'z') prop -= 32;
+            st->pos++;
+            if (prop != 'L' && prop != 'N' && prop != 'Z' && prop != 'P') return 0;
+            ins.op = RX_UCLASS; ins.ch = prop; ins.negate = (esc == 'P');
+        } else if (rx_fill_esc_class(ins.bm, esc)) {
+            ins.op = RX_CLASS;
+        } else {
             ins.op = RX_BYTE;
             ins.ch = (esc == 'n') ? '\n' : (esc == 't') ? '\t' : (esc == 'r') ? '\r' : esc;
+            ins.flags = st->flags & 1;
         }
     } else {
-        st->pos++; ins.op = RX_BYTE; ins.ch = c;
+        st->pos++; ins.op = RX_BYTE; ins.ch = c; ins.flags = st->flags & 1;
     }
     size_t idx = rx_emit(&st->prog, ins);
     RxInst j; memset(&j, 0, sizeof(j)); j.op = RX_JMP; j.a = SIZE_MAX;
@@ -9124,37 +9214,112 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out) {
     return 1;
 }
 
+static int rx_clone_atom(RxParse *st, size_t ap, RxFrag *out) {
+    size_t cur = st->pos; int ha = 0; size_t dummy = 0;
+    st->pos = ap;
+    int ok = rx_parse_atom(st, &ha, out, &dummy);
+    st->pos = cur;
+    return ok && ha;
+}
+
+static int rx_parse_brace(RxParse *st, int *min_out, int *has_max, int *max_out) {
+    size_t save = st->pos;
+    if (st->pos >= st->len || st->pat[st->pos] != '{') return 0;
+    st->pos++;
+    int mn = 0, mx = 0, digits = 0;
+    while (st->pos < st->len && st->pat[st->pos] >= '0' && st->pat[st->pos] <= '9') {
+        mn = mn * 10 + (st->pat[st->pos++] - '0'); digits++; if (mn > 64) { st->pos = save; return 0; }
+    }
+    if (!digits) { st->pos = save; return 0; }
+    if (st->pos < st->len && st->pat[st->pos] == '}') { st->pos++; *min_out = mn; *has_max = 1; *max_out = mn; return 1; }
+    if (st->pos >= st->len || st->pat[st->pos] != ',') { st->pos = save; return 0; }
+    st->pos++;
+    if (st->pos < st->len && st->pat[st->pos] == '}') { st->pos++; *min_out = mn; *has_max = 0; return 1; }
+    digits = 0;
+    while (st->pos < st->len && st->pat[st->pos] >= '0' && st->pat[st->pos] <= '9') {
+        mx = mx * 10 + (st->pat[st->pos++] - '0'); digits++; if (mx > 64) { st->pos = save; return 0; }
+    }
+    if (!digits || mx < mn || st->pos >= st->len || st->pat[st->pos] != '}') { st->pos = save; return 0; }
+    st->pos++;
+    *min_out = mn; *has_max = 1; *max_out = mx;
+    return 1;
+}
+
 static int rx_parse_term(RxParse *st, int *has_term, RxFrag *out) {
-    int ha = 0;
+    int ha = 0; size_t apos = 0;
     RxFrag f = {0, NULL, 0, 0};
-    if (!rx_parse_atom(st, &ha, &f)) return 0;
+    if (!rx_parse_atom(st, &ha, &f, &apos)) return 0;
     if (!ha) { *has_term = 0; return 1; }
     while (st->pos < st->len) {
         uint8_t q = st->pat[st->pos];
         if (q == '*') {
             st->pos++;
-            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = f.start; sp.b = SIZE_MAX;
+            int lazy = (st->pos < st->len && st->pat[st->pos] == '?') ? (st->pos++, 1) : 0;
+            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
+            sp.a = lazy ? SIZE_MAX : f.start; sp.b = lazy ? f.start : SIZE_MAX;
             size_t sidx = rx_emit(&st->prog, sp);
             rx_patch(&st->prog, &f, sidx);
             free(f.outs);
             f = rx_frag_one(sidx, sidx);
         } else if (q == '+') {
             st->pos++;
-            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = f.start; sp.b = SIZE_MAX;
+            int lazy = (st->pos < st->len && st->pat[st->pos] == '?') ? (st->pos++, 1) : 0;
+            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
+            sp.a = lazy ? SIZE_MAX : f.start; sp.b = lazy ? f.start : SIZE_MAX;
             size_t sidx = rx_emit(&st->prog, sp);
             rx_patch(&st->prog, &f, sidx);
             free(f.outs);
             f = rx_frag_one(f.start, sidx);
         } else if (q == '?') {
             st->pos++;
-            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT; sp.a = f.start; sp.b = SIZE_MAX;
+            int lazy = (st->pos < st->len && st->pat[st->pos] == '?') ? (st->pos++, 1) : 0;
+            RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
+            sp.a = lazy ? SIZE_MAX : f.start; sp.b = lazy ? f.start : SIZE_MAX;
             size_t sidx = rx_emit(&st->prog, sp);
             rx_frag_push(&f, sidx);
             f.start = sidx;
+        } else if (q == '{') {
+            int mn = 0, has_mx = 0, mx = 0;
+            if (!rx_parse_brace(st, &mn, &has_mx, &mx)) break;
+            int lazy = (st->pos < st->len && st->pat[st->pos] == '?') ? (st->pos++, 1) : 0;
+            int have_seq = 0; RxFrag seq = {0, NULL, 0, 0};
+            for (int i = 0; i < mn; i++) {
+                RxFrag cp = {0, NULL, 0, 0};
+                if (i == 0) { cp = f; f.outs = NULL; }
+                else if (!rx_clone_atom(st, apos, &cp)) { if (have_seq) free(seq.outs); return 0; }
+                if (!have_seq) { seq = cp; have_seq = 1; }
+                else { rx_patch(&st->prog, &seq, cp.start); free(seq.outs); seq.outs = cp.outs; seq.nouts = cp.nouts; seq.cap = cp.cap; }
+            }
+            if (!has_mx) {
+                RxFrag ta = {0, NULL, 0, 0};
+                if (mn == 0) { ta = f; f.outs = NULL; }
+                else if (!rx_clone_atom(st, apos, &ta)) { if (have_seq) free(seq.outs); return 0; }
+                RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
+                sp.a = lazy ? SIZE_MAX : ta.start; sp.b = lazy ? ta.start : SIZE_MAX;
+                size_t si = rx_emit(&st->prog, sp);
+                rx_patch(&st->prog, &ta, si); free(ta.outs);
+                RxFrag tl = rx_frag_one(si, si);
+                if (!have_seq) { seq = tl; have_seq = 1; }
+                else { rx_patch(&st->prog, &seq, tl.start); free(seq.outs); seq.outs = tl.outs; seq.nouts = tl.nouts; seq.cap = tl.cap; }
+            } else {
+                int extra = mx - mn;
+                for (int j = 0; j < extra; j++) {
+                    RxFrag oa = {0, NULL, 0, 0};
+                    if (mn == 0 && j == 0) { oa = f; f.outs = NULL; }
+                    else if (!rx_clone_atom(st, apos, &oa)) { if (have_seq) free(seq.outs); return 0; }
+                    RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
+                    sp.a = lazy ? SIZE_MAX : oa.start; sp.b = lazy ? oa.start : SIZE_MAX;
+                    size_t si = rx_emit(&st->prog, sp);
+                    rx_frag_push(&oa, si); oa.start = si;
+                    if (!have_seq) { seq = oa; have_seq = 1; }
+                    else { rx_patch(&st->prog, &seq, oa.start); free(seq.outs); seq.outs = oa.outs; seq.nouts = oa.nouts; seq.cap = oa.cap; }
+                }
+            }
+            if (!have_seq) seq = rx_empty_frag(st);
+            free(f.outs); f = seq;
         } else break;
     }
-    *out = f;
-    *has_term = 1;
+    *out = f; *has_term = 1;
     return 1;
 }
 
@@ -9200,83 +9365,144 @@ static int rx_parse_alt(RxParse *st, RxFrag *out) {
     return 1;
 }
 
-static int rx_compile(const char *pat, size_t plen, RxProg *out) {
+static int rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg *out) {
     RxParse st;
-    st.pat = (const uint8_t *)pat;
-    st.len = plen;
-    st.pos = 0;
+    st.pat = (const uint8_t *)pat; st.len = plen; st.pos = 0; st.next_cap = 1; st.flags = 0;
+    if (fl) for (const char *q = fl; *q; q++) {
+        if (*q == 'i') st.flags |= 1; else if (*q == 'm') st.flags |= 2; else if (*q == 's') st.flags |= 4;
+    }
     memset(&st.prog, 0, sizeof(st.prog));
+    RxInst so; memset(&so, 0, sizeof(so)); so.op = RX_SAVE; so.flags = 0;
+    size_t start_pc = rx_emit(&st.prog, so);
+    RxInst js; memset(&js, 0, sizeof(js)); js.op = RX_JMP; js.a = SIZE_MAX;
+    size_t js_idx = rx_emit(&st.prog, js);
     RxFrag root = {0, NULL, 0, 0};
     if (!rx_parse_alt(&st, &root)) { free(st.prog.prog); return 0; }
     if (st.pos != st.len) { free(root.outs); free(st.prog.prog); return 0; }
-    RxInst m; memset(&m, 0, sizeof(m)); m.op = RX_MATCH;
-    size_t midx = rx_emit(&st.prog, m);
-    rx_patch(&st.prog, &root, midx);
+    st.prog.prog[js_idx].a = root.start;
+    RxInst sc; memset(&sc, 0, sizeof(sc)); sc.op = RX_SAVE; sc.flags = 1;
+    size_t sci = rx_emit(&st.prog, sc);
+    rx_patch(&st.prog, &root, sci);
     free(root.outs);
-    st.prog.start = root.start;
+    RxInst m; memset(&m, 0, sizeof(m)); m.op = RX_MATCH;
+    rx_emit(&st.prog, m);
+    st.prog.start = start_pc;
+    st.prog.num_caps = st.next_cap < RX_MAX_CAPS ? st.next_cap : RX_MAX_CAPS;
     *out = st.prog;
     return 1;
 }
+static int rx_compile(const char *pat, size_t plen, RxProg *out) { return rx_compile_flags(pat, plen, NULL, out); }
 
-static void rx_add_state(const RxProg *rx, size_t *list, size_t *llen, size_t *seen, size_t gen,
-                         size_t pc, size_t pos, size_t text_len) {
+typedef struct { size_t pc; int wait; ptrdiff_t caps[RX_MAX_CAPS * 2]; } RxThread;
+
+static size_t rx_utf8_len_at(const uint8_t *t, size_t tlen, size_t pos, uint32_t *cp_out) {
+    uint8_t c = t[pos];
+    if (c < 0x80) { *cp_out = c; return 1; }
+    if ((c & 0xE0) == 0xC0 && pos + 1 < tlen) { *cp_out = ((uint32_t)(c & 0x1F) << 6) | (t[pos+1] & 0x3F); return 2; }
+    if ((c & 0xF0) == 0xE0 && pos + 2 < tlen) { *cp_out = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(t[pos+1] & 0x3F) << 6) | (t[pos+2] & 0x3F); return 3; }
+    if ((c & 0xF8) == 0xF0 && pos + 3 < tlen) { *cp_out = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(t[pos+1] & 0x3F) << 12) | ((uint32_t)(t[pos+2] & 0x3F) << 6) | (t[pos+3] & 0x3F); return 4; }
+    *cp_out = c; return 1;
+}
+static int rx_match_uprop(uint8_t prop, uint32_t cp) {
+    if (cp < 0x80) {
+        uint8_t b = (uint8_t)cp;
+        if (prop == 'L') return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z');
+        if (prop == 'N') return (b >= '0' && b <= '9');
+        if (prop == 'Z') return b == ' ' || b == '\t' || b == '\n' || b == '\r';
+        if (prop == 'P') return !rx_is_alnum(b) && b > ' ' && b < 0x7f;
+        return 0;
+    }
+    return prop == 'L';
+}
+
+static void rx_add_thread(const RxProg *rx, RxThread *list, size_t *llen, size_t *seen, size_t gen,
+                          size_t pc, size_t pos, const uint8_t *txt, size_t tlen, const ptrdiff_t caps[RX_MAX_CAPS * 2]) {
     if (seen[pc] == gen) return;
     seen[pc] = gen;
     const RxInst *ins = &rx->prog[pc];
     if (ins->op == RX_JMP) {
-        rx_add_state(rx, list, llen, seen, gen, ins->a, pos, text_len);
+        rx_add_thread(rx, list, llen, seen, gen, ins->a, pos, txt, tlen, caps);
     } else if (ins->op == RX_SPLIT) {
-        rx_add_state(rx, list, llen, seen, gen, ins->a, pos, text_len);
-        rx_add_state(rx, list, llen, seen, gen, ins->b, pos, text_len);
+        rx_add_thread(rx, list, llen, seen, gen, ins->a, pos, txt, tlen, caps);
+        rx_add_thread(rx, list, llen, seen, gen, ins->b, pos, txt, tlen, caps);
+    } else if (ins->op == RX_SAVE) {
+        ptrdiff_t nc[RX_MAX_CAPS * 2]; memcpy(nc, caps, sizeof nc);
+        if (ins->flags >= 0 && ins->flags < RX_MAX_CAPS * 2) nc[ins->flags] = (ptrdiff_t)pos;
+        rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, nc);
     } else if (ins->op == RX_BOL) {
-        if (pos == 0) rx_add_state(rx, list, llen, seen, gen, pc + 1, pos, text_len);
+        if (pos == 0 || (ins->flags && pos > 0 && txt[pos - 1] == '\n'))
+            rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, caps);
     } else if (ins->op == RX_EOL) {
-        if (pos == text_len) rx_add_state(rx, list, llen, seen, gen, pc + 1, pos, text_len);
+        if (pos == tlen || (ins->flags && pos < tlen && txt[pos] == '\n'))
+            rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, caps);
+    } else if (ins->op == RX_WB) {
+        int pw = (pos > 0 && rx_is_word(txt[pos - 1]));
+        int nw = (pos < tlen && rx_is_word(txt[pos]));
+        if ((pw != nw) ^ ins->negate) rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, caps);
     } else {
-        list[(*llen)++] = pc;
+        RxThread th; th.pc = pc; th.wait = 0; memcpy(th.caps, caps, sizeof th.caps);
+        list[(*llen)++] = th;
     }
 }
 
-static int rx_match_at(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t start, size_t *best_end) {
+static int rx_match_caps_at(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t start, ptrdiff_t best_caps[RX_MAX_CAPS * 2]) {
     size_t n = rx->len;
-    size_t *clist = (size_t *)malloc(n * sizeof(size_t));
-    size_t *nlist = (size_t *)malloc(n * sizeof(size_t));
+    RxThread *clist = (RxThread *)malloc(n * sizeof(RxThread));
+    RxThread *nlist = (RxThread *)malloc(n * sizeof(RxThread));
     size_t *seen = (size_t *)calloc(n, sizeof(size_t));
     size_t clen = 0, gen = 1;
     int matched = 0;
+    ptrdiff_t init_c[RX_MAX_CAPS * 2];
+    for (int i = 0; i < RX_MAX_CAPS * 2; i++) init_c[i] = -1;
+    rx_add_thread(rx, clist, &clen, seen, gen, rx->start, start, txt, tlen, init_c);
 
-    rx_add_state(rx, clist, &clen, seen, gen, rx->start, start, tlen);
-    for (size_t k = 0; k < clen; k++) {
-        if (rx->prog[clist[k]].op == RX_MATCH) { matched = 1; *best_end = start; break; }
-    }
-    for (size_t i = start; i < tlen && clen > 0; i++) {
-        uint8_t b = txt[i];
-        size_t nlen = 0;
-        gen++;
+    for (size_t i = start; i <= tlen && clen > 0; i++) {
+        size_t nlen = 0; gen++;
+        int has_b = (i < tlen);
         for (size_t k = 0; k < clen; k++) {
-            size_t pc = clist[k];
-            const RxInst *ins = &rx->prog[pc];
-            int ok = 0;
-            if (ins->op == RX_BYTE) ok = (b == ins->ch);
-            else if (ins->op == RX_ANY) ok = (b != '\n');
-            else if (ins->op == RX_CLASS) ok = (rx_bm_has(ins->bm, b) ^ ins->negate);
-            if (ok) rx_add_state(rx, nlist, &nlen, seen, gen, pc + 1, i + 1, tlen);
+            RxThread *th = &clist[k];
+            if (th->wait > 0) {
+                if (has_b) {
+                    if (th->wait == 1) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
+                    else { th->wait--; nlist[nlen++] = *th; }
+                }
+                continue;
+            }
+            const RxInst *ins = &rx->prog[th->pc];
+            if (ins->op == RX_MATCH) { memcpy(best_caps, th->caps, sizeof(ptrdiff_t) * RX_MAX_CAPS * 2); matched = 1; break; }
+            if (!has_b) continue;
+            uint8_t b = txt[i];
+            if (ins->op == RX_BYTE) {
+                int eq = ins->flags ? (rx_tolower(b) == rx_tolower(ins->ch)) : (b == ins->ch);
+                if (eq) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
+            } else if (ins->op == RX_ANY) {
+                if (ins->flags || b != '\n') rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
+            } else if (ins->op == RX_CLASS) {
+                if (rx_bm_has(ins->bm, b) ^ ins->negate) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
+            } else if (ins->op == RX_UCLASS) {
+                uint32_t cp = 0; size_t ul = rx_utf8_len_at(txt, tlen, i, &cp);
+                if (rx_match_uprop(ins->ch, cp) ^ ins->negate) {
+                    if (ul == 1) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
+                    else { RxThread nx = *th; nx.wait = (int)(ul - 1); nlist[nlen++] = nx; }
+                }
+            }
         }
-        size_t *tmp = clist; clist = nlist; nlist = tmp; clen = nlen;
-        for (size_t k = 0; k < clen; k++) {
-            if (rx->prog[clist[k]].op == RX_MATCH) { matched = 1; *best_end = i + 1; break; }
-        }
+        RxThread *tmp = clist; clist = nlist; nlist = tmp; clen = nlen;
     }
     free(clist); free(nlist); free(seen);
     return matched;
 }
 
-static int rx_find_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, size_t *ms, size_t *me) {
+static int rx_find_caps_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, ptrdiff_t caps[RX_MAX_CAPS * 2]) {
     for (size_t s = from; s <= tlen; s++) {
-        size_t e = 0;
-        if (rx_match_at(rx, txt, tlen, s, &e)) { *ms = s; *me = e; return 1; }
+        if (rx_match_caps_at(rx, txt, tlen, s, caps)) return 1;
     }
     return 0;
+}
+static int rx_find_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, size_t *ms, size_t *me) {
+    ptrdiff_t caps[RX_MAX_CAPS * 2];
+    if (!rx_find_caps_from(rx, txt, tlen, from, caps)) return 0;
+    *ms = (size_t)caps[0]; *me = (size_t)caps[1]; return 1;
 }
 
 LumenVal lumen_regex_is_valid(LumenVal pv) {
@@ -9342,6 +9568,119 @@ LumenVal lumen_regex_find_all(LumenVal pv, LumenVal tv) {
     return lst;
 }
 
+static void rx_expand_repl(const char *t, const ptrdiff_t caps[RX_MAX_CAPS * 2], const char *r, size_t rn, JBuf *out) {
+    size_t i = 0;
+    while (i < rn) {
+        if (r[i] == '$' && i + 1 < rn) {
+            uint8_t nx = (uint8_t)r[i + 1];
+            if (nx == '$') { jb_putc(out, '$'); i += 2; continue; }
+            if (nx >= '0' && nx <= '9') {
+                size_t g = (size_t)(nx - '0');
+                if (g < RX_MAX_CAPS && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2])
+                    jb_put_mem(out, t + caps[g * 2], (size_t)(caps[g * 2 + 1] - caps[g * 2]));
+                i += 2; continue;
+            }
+            if (nx == '{') {
+                size_t j = i + 2; size_t g = 0;
+                while (j < rn && r[j] >= '0' && r[j] <= '9') { g = g * 10 + (size_t)(r[j] - '0'); j++; }
+                if (j > i + 2 && j < rn && r[j] == '}') {
+                    if (g < RX_MAX_CAPS && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2])
+                        jb_put_mem(out, t + caps[g * 2], (size_t)(caps[g * 2 + 1] - caps[g * 2]));
+                    i = j + 1; continue;
+                }
+            }
+        }
+        jb_putc(out, r[i++]);
+    }
+}
+
+typedef struct { int active; RxProg rx; } LumenRxSlot;
+static LumenRxSlot *lumen_rx_handles = NULL;
+static size_t lumen_rx_cap = 0;
+
+LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
+    size_t pn = 0, fn = 0;
+    const char *p = rt_str_ptr(pv, &pn);
+    const char *f = rt_str_ptr(fv, &fn);
+    RxProg rx;
+    if (!rx_compile_flags(p, pn, f, &rx)) return lumen_from_int(0);
+    size_t id = 0;
+    for (size_t i = 1; i < lumen_rx_cap; i++) if (!lumen_rx_handles[i].active) { id = i; break; }
+    if (id == 0) {
+        size_t old = lumen_rx_cap, ncap = old == 0 ? 16 : old * 2;
+        lumen_rx_handles = (LumenRxSlot *)realloc(lumen_rx_handles, ncap * sizeof(LumenRxSlot));
+        memset(lumen_rx_handles + old, 0, (ncap - old) * sizeof(LumenRxSlot));
+        lumen_rx_cap = ncap; id = old == 0 ? 1 : old;
+    }
+    lumen_rx_handles[id].active = 1; lumen_rx_handles[id].rx = rx;
+    return lumen_from_int((int64_t)id);
+}
+LumenVal lumen_regex_compile(LumenVal pv) { return lumen_regex_compile_flags(pv, lumen_str_new("")); }
+LumenVal lumen_regex_free(LumenVal hv) {
+    int64_t id = lumen_require_int(hv, "regex.free");
+    if (id > 0 && (size_t)id < lumen_rx_cap && lumen_rx_handles[id].active) {
+        free(lumen_rx_handles[id].rx.prog); lumen_rx_handles[id].rx.prog = NULL; lumen_rx_handles[id].active = 0;
+    }
+    return lumen_nil();
+}
+static const RxProg *rx_get_handle(LumenVal hv) {
+    int64_t id = lumen_require_int(hv, "regex: invalid handle");
+    if (id <= 0 || (size_t)id >= lumen_rx_cap || !lumen_rx_handles[id].active) lumen_die("regex: invalid handle");
+    return &lumen_rx_handles[id].rx;
+}
+
+static LumenVal rx_caps_list(const RxProg *rx, const char *t, size_t tn) {
+    ptrdiff_t caps[RX_MAX_CAPS * 2];
+    LumenVal lst = lumen_list_new(0);
+    if (!rx_find_caps_from(rx, (const uint8_t *)t, tn, 0, caps)) return lst;
+    for (size_t g = 0; g < rx->num_caps; g++) {
+        if (caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2] && (size_t)caps[g * 2 + 1] <= tn)
+            lumen_list_push(lst, lumen_str_new_len(t + caps[g * 2], (size_t)(caps[g * 2 + 1] - caps[g * 2])));
+        else lumen_list_push(lst, lumen_nil());
+    }
+    return lst;
+}
+static LumenVal rx_replace_all_prog(const RxProg *rx, const char *t, size_t tn, const char *r, size_t rn) {
+    JBuf out; jb_init(&out);
+    size_t last_emit = 0, pos = 0;
+    while (pos <= tn) {
+        ptrdiff_t caps[RX_MAX_CAPS * 2];
+        if (!rx_find_caps_from(rx, (const uint8_t *)t, tn, pos, caps)) break;
+        size_t s = (size_t)caps[0], e = (size_t)caps[1];
+        if (s > last_emit) jb_put_mem(&out, t + last_emit, s - last_emit);
+        rx_expand_repl(t, caps, r, rn, &out);
+        last_emit = e;
+        if (e > s) pos = e;
+        else if (s < tn) { size_t adv = rx_utf8_step(t, tn, s); jb_put_mem(&out, t + s, adv); last_emit = s + adv; pos = s + adv; }
+        else break;
+    }
+    if (last_emit < tn) jb_put_mem(&out, t + last_emit, tn - last_emit);
+    LumenVal v = lumen_str_new_len(out.p, out.len); free(out.p); return v;
+}
+
+LumenVal lumen_regex_captures(LumenVal pv, LumenVal tv) {
+    size_t pn = 0, tn = 0; const char *p = rt_str_ptr(pv, &pn), *t = rt_str_ptr(tv, &tn);
+    RxProg rx; if (!rx_compile(p, pn, &rx)) return lumen_list_new(0);
+    LumenVal res = rx_caps_list(&rx, t, tn); free(rx.prog); return res;
+}
+LumenVal lumen_regex_match_compiled(LumenVal hv, LumenVal tv) {
+    const RxProg *rx = rx_get_handle(hv); size_t tn = 0; const char *t = rt_str_ptr(tv, &tn);
+    size_t s = 0, e = 0; return lumen_bool(rx_find_from(rx, (const uint8_t *)t, tn, 0, &s, &e));
+}
+LumenVal lumen_regex_find_compiled(LumenVal hv, LumenVal tv) {
+    const RxProg *rx = rx_get_handle(hv); size_t tn = 0; const char *t = rt_str_ptr(tv, &tn);
+    size_t s = 0, e = 0; return rx_find_from(rx, (const uint8_t *)t, tn, 0, &s, &e) ? lumen_str_new_len(t + s, e - s) : lumen_nil();
+}
+LumenVal lumen_regex_captures_compiled(LumenVal hv, LumenVal tv) {
+    const RxProg *rx = rx_get_handle(hv); size_t tn = 0; const char *t = rt_str_ptr(tv, &tn);
+    return rx_caps_list(rx, t, tn);
+}
+LumenVal lumen_regex_replace_compiled(LumenVal hv, LumenVal tv, LumenVal rv) {
+    const RxProg *rx = rx_get_handle(hv); size_t tn = 0, rn = 0;
+    const char *t = rt_str_ptr(tv, &tn), *r = rt_str_ptr(rv, &rn);
+    return rx_replace_all_prog(rx, t, tn, r, rn);
+}
+
 LumenVal lumen_regex_replace(LumenVal pv, LumenVal tv, LumenVal rv) {
     size_t pn = 0, tn = 0, rn = 0;
     const char *p = rt_str_ptr(pv, &pn);
@@ -9349,19 +9688,20 @@ LumenVal lumen_regex_replace(LumenVal pv, LumenVal tv, LumenVal rv) {
     const char *r = rt_str_ptr(rv, &rn);
     RxProg rx;
     if (!rx_compile(p, pn, &rx)) return lumen_str_new_len(t, tn);
-    size_t s = 0, e = 0;
-    if (!rx_find_from(&rx, (const uint8_t *)t, tn, 0, &s, &e)) {
+    ptrdiff_t caps[RX_MAX_CAPS * 2];
+    if (!rx_find_caps_from(&rx, (const uint8_t *)t, tn, 0, caps)) {
         free(rx.prog);
         return lumen_str_new_len(t, tn);
     }
     free(rx.prog);
-    char *buf = (char *)malloc(tn + rn + 1);
-    if (s) memcpy(buf, t, s);
-    if (rn) memcpy(buf + s, r, rn);
-    if (tn > e) memcpy(buf + s + rn, t + e, tn - e);
-    LumenVal out = lumen_str_new_len(buf, s + rn + (tn - e));
-    free(buf);
-    return out;
+    JBuf out; jb_init(&out);
+    size_t s = (size_t)caps[0], e = (size_t)caps[1];
+    if (s) jb_put_mem(&out, t, s);
+    rx_expand_repl(t, caps, r, rn, &out);
+    if (tn > e) jb_put_mem(&out, t + e, tn - e);
+    LumenVal v = lumen_str_new_len(out.p, out.len);
+    free(out.p);
+    return v;
 }
 
 LumenVal lumen_regex_replace_all(LumenVal pv, LumenVal tv, LumenVal rv) {
@@ -9371,38 +9711,9 @@ LumenVal lumen_regex_replace_all(LumenVal pv, LumenVal tv, LumenVal rv) {
     const char *r = rt_str_ptr(rv, &rn);
     RxProg rx;
     if (!rx_compile(p, pn, &rx)) return lumen_str_new_len(t, tn);
-    size_t cap = tn + rn * 2 + 64, len = 0;
-    char *buf = (char *)malloc(cap);
-    size_t last_emit = 0, pos = 0;
-    while (pos <= tn) {
-        size_t s = 0, e = 0;
-        if (!rx_find_from(&rx, (const uint8_t *)t, tn, pos, &s, &e)) break;
-        size_t prefix = s - last_emit;
-        size_t need = len + prefix + rn + 2;
-        if (need > cap) { while (cap < need) cap *= 2; buf = (char *)realloc(buf, cap); }
-        if (prefix) { memcpy(buf + len, t + last_emit, prefix); len += prefix; }
-        if (rn) { memcpy(buf + len, r, rn); len += rn; }
-        last_emit = e;
-        if (e > s) pos = e;
-        else if (s < tn) {
-            size_t adv = rx_utf8_step(t, tn, s);
-            if (len + adv > cap) { while (cap < len + adv) cap *= 2; buf = (char *)realloc(buf, cap); }
-            memcpy(buf + len, t + s, adv);
-            len += adv;
-            last_emit = s + adv;
-            pos = s + adv;
-        } else break;
-    }
-    if (last_emit < tn) {
-        size_t tail = tn - last_emit;
-        if (len + tail > cap) { cap = len + tail + 1; buf = (char *)realloc(buf, cap); }
-        memcpy(buf + len, t + last_emit, tail);
-        len += tail;
-    }
+    LumenVal v = rx_replace_all_prog(&rx, t, tn, r, rn);
     free(rx.prog);
-    LumenVal out = lumen_str_new_len(buf, len);
-    free(buf);
-    return out;
+    return v;
 }
 
 LumenVal lumen_regex_split(LumenVal pv, LumenVal tv) {
@@ -11867,5 +12178,2321 @@ LumenVal lumen_proc_kill(LumenVal hv) {
 #else
     return lumen_bool(kill(s->pid, SIGKILL) == 0);
 #endif
+}
+
+/* ========================================================================= */
+/* Wave L.2a: json extras, encoding, compress, crypto, datetime, math, log   */
+/* ========================================================================= */
+
+static LumenVal l2_bytes_to_list(const uint8_t *d, size_t n) {
+    LumenVal lst = lumen_list_new((int64_t)n);
+    for (size_t i = 0; i < n; i++) lumen_list_push(lst, lumen_from_int((int64_t)d[i]));
+    return lst;
+}
+
+static uint32_t l2_crc32_raw(const uint8_t *d, size_t len) {
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= d[i];
+        for (int j = 0; j < 8; j++) {
+            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1U));
+            crc = (crc >> 1) ^ (0xEDB88320U & mask);
+        }
+    }
+    return ~crc;
+}
+
+static void l2_hmac_sha256_raw(const uint8_t *k, size_t kl, const uint8_t *m, size_t ml, uint8_t out[32]) {
+    uint8_t kb[64];
+    memset(kb, 0, sizeof kb);
+    if (kl > 64) rt_sha256_raw(k, kl, kb);
+    else if (kl > 0) memcpy(kb, k, kl);
+    uint8_t *ipad = (uint8_t *)malloc(64 + ml);
+    uint8_t opad[96];
+    for (int i = 0; i < 64; i++) { ipad[i] = kb[i] ^ 0x36U; opad[i] = kb[i] ^ 0x5cU; }
+    if (ml) memcpy(ipad + 64, m, ml);
+    rt_sha256_raw(ipad, 64 + ml, opad + 64);
+    rt_sha256_raw(opad, 96, out);
+    free(ipad);
+}
+
+static inline uint32_t l2_r32le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline uint16_t l2_r16le(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+static inline uint32_t l2_r32be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+static inline uint64_t l2_r64le(const uint8_t *p) {
+    return (uint64_t)l2_r32le(p) | ((uint64_t)l2_r32le(p + 4) << 32);
+}
+static inline uint64_t l2_r64be(const uint8_t *p) {
+    return ((uint64_t)l2_r32be(p) << 32) | (uint64_t)l2_r32be(p + 4);
+}
+static inline void l2_w32le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static inline void l2_w16le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+}
+static inline void l2_w32be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+static inline void l2_w64le(uint8_t *p, uint64_t v) {
+    l2_w32le(p, (uint32_t)v); l2_w32le(p + 4, (uint32_t)(v >> 32));
+}
+static inline void l2_w64be(uint8_t *p, uint64_t v) {
+    l2_w32be(p, (uint32_t)(v >> 32)); l2_w32be(p + 4, (uint32_t)v);
+}
+
+static int l2_is_ws(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+static int l2_is_digit(char c) { return c >= '0' && c <= '9'; }
+static int l2_is_xdigit(char c) { return l2_is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+/* ---- json.pretty & json.parse_result ------------------------------------ */
+
+static void l2_jb_pad(JBuf *b, int indent, int depth) {
+    for (int i = 0; i < indent * depth; i++) jb_putc(b, ' ');
+}
+
+static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
+    if (depth > 512) lumen_die("json: value nesting too deep");
+    char num[512];
+    if (is_int(v)) {
+        snprintf(num, sizeof num, "%lld", (long long)lumen_to_int(v));
+        jb_puts(b, num);
+    } else if (is_double(v)) {
+        fmt_double(lumen_to_double(v), num, sizeof num);
+        jb_puts(b, num);
+    } else if (lumen_is_bool(v)) {
+        jb_puts(b, (v & 1) ? "true" : "false");
+    } else if (lumen_is_nil(v)) {
+        jb_puts(b, "null");
+    } else if (lumen_is_ptr(v)) {
+        LumenObj *o = unbox_ptr(v);
+        if (o->kind == OBJ_STR) {
+            LumenStr *s = (LumenStr *)o;
+            jb_putstr_len(b, s->data, s->len);
+        } else if (o->kind == OBJ_LIST) {
+            LumenList *l = (LumenList *)o;
+            if (l->len == 0) { jb_puts(b, "[]"); return; }
+            jb_putc(b, '[');
+            for (size_t i = 0; i < l->len; i++) {
+                if (i) jb_putc(b, ',');
+                if (indent > 0) { jb_putc(b, '\n'); l2_jb_pad(b, indent, depth + 1); }
+                l2_json_write_pretty(b, l->items[i], indent, depth + 1);
+            }
+            if (indent > 0) { jb_putc(b, '\n'); l2_jb_pad(b, indent, depth); }
+            jb_putc(b, ']');
+        } else if (o->kind == OBJ_MAP) {
+            LumenMap *m = (LumenMap *)o;
+            if (m->len == 0) { jb_puts(b, "{}"); return; }
+            jb_putc(b, '{');
+            size_t cursor = 0, remaining = m->len;
+            const LumenMapEntry *entry;
+            while ((entry = map_next_entry(m, &cursor))) {
+                if (indent > 0) { jb_putc(b, '\n'); l2_jb_pad(b, indent, depth + 1); }
+                LumenVal ks = lumen_to_str(entry->key);
+                LumenStr *kstr = unbox_ptr(ks);
+                jb_putstr_len(b, kstr->data, kstr->len);
+                jb_puts(b, indent > 0 ? ": " : ":");
+                l2_json_write_pretty(b, entry->val, indent, depth + 1);
+                if (--remaining) jb_putc(b, ',');
+            }
+            if (indent > 0) { jb_putc(b, '\n'); l2_jb_pad(b, indent, depth); }
+            jb_putc(b, '}');
+        } else {
+            jb_puts(b, "null");
+        }
+    } else {
+        jb_puts(b, "null");
+    }
+}
+
+LumenVal lumen_json_pretty(LumenVal v, LumenVal iv) {
+    int64_t indent = lumen_to_int(iv);
+    if (indent < 0) indent = 0;
+    if (indent > 16) indent = 16;
+    JBuf b; jb_init(&b);
+    l2_json_write_pretty(&b, v, (int)indent, 0);
+    LumenVal s = lumen_str_new_len(b.p, b.len);
+    xfree(b.p);
+    return s;
+}
+
+LumenVal lumen_json_parse_result(LumenVal sv) {
+    size_t n = 0;
+    const char *src = rt_str_ptr(sv, &n);
+    JP p = { src, 1 };
+    LumenVal v = jp_value(&p);
+    LumenVal m = lumen_map_new();
+    if (p.ok) {
+        jp_ws(&p);
+        if (*p.s == 0) {
+            lumen_map_set(m, lumen_str_new("ok"), lumen_true());
+            lumen_map_set(m, lumen_str_new("value"), v);
+            return m;
+        }
+    }
+    size_t off = (p.s >= src) ? (size_t)(p.s - src) : 0;
+    if (off > n) off = n;
+    size_t line = 1, last_nl = (size_t)-1;
+    for (size_t i = 0; i < off; i++) {
+        if (src[i] == '\n') { line++; last_nl = i; }
+    }
+    size_t col = (last_nl == (size_t)-1) ? (off + 1) : (off - last_nl);
+    char msg[160];
+    if (off >= n) {
+        snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected end of JSON", line, col);
+    } else {
+        snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected byte '%c'", line, col, src[off]);
+    }
+    lumen_map_set(m, lumen_str_new("ok"), lumen_false());
+    lumen_map_set(m, lumen_str_new("error"), lumen_str_new(msg));
+    return m;
+}
+
+/* ---- encoding.* --------------------------------------------------------- */
+
+LumenVal lumen_encoding_b64url_encode(LumenVal xv) {
+    static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    size_t n = 0;
+    uint8_t *d = rt_extract_bytes(xv, &n);
+    size_t cap = ((n + 2) / 3) * 4 + 1;
+    char *out = (char *)malloc(cap);
+    size_t j = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t a = d[i];
+        uint32_t b = (i + 1 < n) ? d[i + 1] : 0;
+        uint32_t c = (i + 2 < n) ? d[i + 2] : 0;
+        uint32_t v = (a << 16) | (b << 8) | c;
+        out[j++] = TBL[(v >> 18) & 63];
+        out[j++] = TBL[(v >> 12) & 63];
+        if (i + 1 < n) out[j++] = TBL[(v >> 6) & 63];
+        if (i + 2 < n) out[j++] = TBL[v & 63];
+    }
+    out[j] = 0;
+    LumenVal res = lumen_str_new_len(out, j);
+    free(out);
+    free(d);
+    return res;
+}
+
+LumenVal lumen_encoding_b64url_decode(LumenVal sv) {
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    size_t pad = (4 - (n % 4)) % 4;
+    char *std_s = (char *)malloc(n + pad + 1);
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        std_s[i] = (c == '-') ? '+' : ((c == '_') ? '/' : c);
+    }
+    for (size_t i = 0; i < pad; i++) std_s[n + i] = '=';
+    std_s[n + pad] = 0;
+    size_t on = 0;
+    int ok = 0;
+    uint8_t *dec = rt_b64_decode_raw(std_s, n + pad, &on, &ok);
+    free(std_s);
+    if (!ok) lumen_die("encoding.b64url_decode: invalid base64url");
+    LumenVal lst = l2_bytes_to_list(dec, on);
+    free(dec);
+    return lst;
+}
+
+LumenVal lumen_encoding_csv_parse(LumenVal sv) {
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    LumenVal rows = lumen_list_new(0);
+    LumenVal row = lumen_list_new(0);
+    JBuf fld; jb_init(&fld);
+    int in_q = 0, has_row_items = 0;
+    size_t i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (in_q) {
+            if (c == '"') {
+                if (i + 1 < n && s[i + 1] == '"') { jb_putc(&fld, '"'); i += 2; continue; }
+                in_q = 0; i++; continue;
+            }
+            jb_putc(&fld, c); i++;
+        } else {
+            if (c == '"' && fld.len == 0) { in_q = 1; has_row_items = 1; i++; }
+            else if (c == ',') {
+                lumen_list_push(row, lumen_str_new_len(fld.p, fld.len));
+                fld.len = 0; fld.p[0] = 0; has_row_items = 1; i++;
+            } else if (c == '\r' || c == '\n') {
+                if (c == '\r' && i + 1 < n && s[i + 1] == '\n') i++;
+                lumen_list_push(row, lumen_str_new_len(fld.p, fld.len));
+                fld.len = 0; fld.p[0] = 0;
+                lumen_list_push(rows, row);
+                row = lumen_list_new(0);
+                has_row_items = 0; i++;
+            } else {
+                jb_putc(&fld, c); has_row_items = 1; i++;
+            }
+        }
+    }
+    if (fld.len > 0 || has_row_items) {
+        lumen_list_push(row, lumen_str_new_len(fld.p, fld.len));
+        lumen_list_push(rows, row);
+    }
+    xfree(fld.p);
+    return rows;
+}
+
+LumenVal lumen_encoding_csv_stringify(LumenVal rv) {
+    if (!lumen_is_ptr(rv) || obj_kind(rv) != OBJ_LIST) lumen_die("encoding.csv_stringify: expected list of lists");
+    LumenList *rs = (LumenList *)unbox_ptr(rv);
+    JBuf out; jb_init(&out);
+    for (size_t ri = 0; ri < rs->len; ri++) {
+        if (ri > 0) jb_putc(&out, '\n');
+        LumenVal r = rs->items[ri];
+        if (!lumen_is_ptr(r) || obj_kind(r) != OBJ_LIST) { xfree(out.p); lumen_die("encoding.csv_stringify: row must be a list"); }
+        LumenList *cols = (LumenList *)unbox_ptr(r);
+        for (size_t ci = 0; ci < cols->len; ci++) {
+            if (ci > 0) jb_putc(&out, ',');
+            LumenVal cs = lumen_to_str(cols->items[ci]);
+            size_t cn = 0;
+            const char *txt = rt_str_ptr(cs, &cn);
+            int need_q = 0;
+            for (size_t k = 0; k < cn; k++) {
+                if (txt[k] == ',' || txt[k] == '"' || txt[k] == '\n' || txt[k] == '\r') { need_q = 1; break; }
+            }
+            if (need_q) {
+                jb_putc(&out, '"');
+                for (size_t k = 0; k < cn; k++) {
+                    if (txt[k] == '"') jb_puts(&out, "\"\""); else jb_putc(&out, txt[k]);
+                }
+                jb_putc(&out, '"');
+            } else {
+                jb_put_mem(&out, txt, cn);
+            }
+        }
+    }
+    LumenVal res = lumen_str_new_len(out.p, out.len);
+    xfree(out.p);
+    return res;
+}
+
+static size_t l2_strip_hash_comment(const char *s, size_t n) {
+    int in_sq = 0, in_dq = 0, esc = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (esc) { esc = 0; continue; }
+        if (in_dq && c == '\\') { esc = 1; continue; }
+        if (c == '"' && !in_sq) in_dq = !in_dq;
+        else if (c == '\'' && !in_dq) in_sq = !in_sq;
+        else if (c == '#' && !in_sq && !in_dq) return i;
+    }
+    return n;
+}
+
+static void l2_trim(const char **p, size_t *n) {
+    while (*n > 0 && l2_is_ws((*p)[0])) { (*p)++; (*n)--; }
+    while (*n > 0 && l2_is_ws((*p)[*n - 1])) (*n)--;
+}
+
+static void l2_trim_quotes(const char **p, size_t *n) {
+    l2_trim(p, n);
+    while (*n >= 2 && (((*p)[0] == '"' && (*p)[*n - 1] == '"') || ((*p)[0] == '\'' && (*p)[*n - 1] == '\''))) {
+        (*p)++; (*n) -= 2;
+    }
+}
+
+static LumenVal l2_parse_scalar(const char *s, size_t n) {
+    l2_trim(&s, &n);
+    if (n == 0 || (n == 4 && strncmp(s, "null", 4) == 0) || (n == 1 && s[0] == '~')) return lumen_nil();
+    if (n == 4 && strncmp(s, "true", 4) == 0) return lumen_true();
+    if (n == 5 && strncmp(s, "false", 5) == 0) return lumen_false();
+    if (n >= 2 && s[0] == '"' && s[n - 1] == '"') {
+        JBuf b; jb_init(&b);
+        for (size_t i = 1; i + 1 < n; i++) {
+            if (s[i] == '\\' && i + 2 < n) {
+                char e = s[++i];
+                if (e == 'n') jb_putc(&b, '\n');
+                else if (e == 't') jb_putc(&b, '\t');
+                else if (e == 'r') jb_putc(&b, '\r');
+                else jb_putc(&b, e);
+            } else {
+                jb_putc(&b, s[i]);
+            }
+        }
+        LumenVal v = lumen_str_new_len(b.p, b.len);
+        xfree(b.p);
+        return v;
+    }
+    if (n >= 2 && s[0] == '\'' && s[n - 1] == '\'') return lumen_str_new_len(s + 1, n - 2);
+    if (n >= 2 && s[0] == '[' && s[n - 1] == ']') {
+        LumenVal lst = lumen_list_new(0);
+        const char *inner = s + 1; size_t ilen = n - 2;
+        size_t start = 0; int depth = 0, in_q = 0; char qc = 0;
+        for (size_t i = 0; i < ilen; i++) {
+            char c = inner[i];
+            if (in_q) { if (c == qc) in_q = 0; continue; }
+            if (c == '"' || c == '\'') { in_q = 1; qc = c; continue; }
+            if (c == '[' || c == '{') depth++;
+            else if (c == ']' || c == '}') depth--;
+            else if (c == ',' && depth == 0) {
+                const char *seg = inner + start; size_t sl = i - start;
+                l2_trim(&seg, &sl);
+                if (sl > 0) lumen_list_push(lst, l2_parse_scalar(seg, sl));
+                start = i + 1;
+            }
+        }
+        if (start <= ilen) {
+            const char *seg = inner + start; size_t sl = ilen - start;
+            l2_trim(&seg, &sl);
+            if (sl > 0) lumen_list_push(lst, l2_parse_scalar(seg, sl));
+        }
+        return lst;
+    }
+    char clean[128]; size_t ci = 0;
+    for (size_t i = 0; i < n && ci + 1 < sizeof clean; i++) {
+        if (s[i] != '_') clean[ci++] = s[i];
+    }
+    clean[ci] = 0;
+    if (ci > 0) {
+        char *ep = NULL;
+        long long iv = strtoll(clean, &ep, 10);
+        if (ep && *ep == 0) return lumen_from_int((int64_t)iv);
+        ep = NULL;
+        double dv = strtod(clean, &ep);
+        if (ep && *ep == 0) return lumen_from_double(dv);
+    }
+    return lumen_str_new_len(s, n);
+}
+
+LumenVal lumen_encoding_toml_parse(LumenVal sv) {
+    size_t n = 0;
+    const char *src = rt_str_ptr(sv, &n);
+    LumenVal root = lumen_map_new();
+    char **sec = NULL; size_t sec_n = 0;
+    size_t pos = 0;
+    while (pos < n) {
+        size_t eol = pos;
+        while (eol < n && src[eol] != '\n') eol++;
+        size_t ln = eol - pos;
+        if (ln > 0 && src[pos + ln - 1] == '\r') ln--;
+        size_t cn = l2_strip_hash_comment(src + pos, ln);
+        const char *line = src + pos;
+        l2_trim(&line, &cn);
+        pos = (eol < n) ? (eol + 1) : eol;
+        if (cn == 0) continue;
+        if (line[0] == '[' && line[cn - 1] == ']') {
+            for (size_t k = 0; k < sec_n; k++) free(sec[k]);
+            free(sec); sec = NULL; sec_n = 0;
+            const char *in = line + 1; size_t il = cn - 2;
+            while (il > 0 && (*in == '[' || *in == ' ')) { in++; il--; }
+            while (il > 0 && (in[il - 1] == ']' || in[il - 1] == ' ')) il--;
+            size_t st = 0;
+            for (size_t i = 0; i <= il; i++) {
+                if (i == il || in[i] == '.') {
+                    const char *sg = in + st; size_t sl = i - st;
+                    l2_trim(&sg, &sl);
+                    sec = (char **)realloc(sec, (sec_n + 1) * sizeof(char *));
+                    char *dup = (char *)malloc(sl + 1);
+                    if (sl) memcpy(dup, sg, sl);
+                    dup[sl] = 0;
+                    sec[sec_n++] = dup;
+                    st = i + 1;
+                }
+            }
+            continue;
+        }
+        const char *eq = (const char *)memchr(line, '=', cn);
+        if (!eq) {
+            for (size_t k = 0; k < sec_n; k++) free(sec[k]);
+            free(sec);
+            lumen_die("encoding.toml_parse: invalid line");
+        }
+        const char *kp = line; size_t kl = (size_t)(eq - line);
+        l2_trim_quotes(&kp, &kl);
+        const char *vp = eq + 1; size_t vl = cn - (size_t)(eq + 1 - line);
+        LumenVal cur = root;
+        for (size_t k = 0; k < sec_n; k++) {
+            LumenVal sk = lumen_str_new(sec[k]);
+            LumenVal nxt = lumen_map_get(cur, sk);
+            if (!lumen_is_ptr(nxt) || obj_kind(nxt) != OBJ_MAP) {
+                nxt = lumen_map_new();
+                lumen_map_set(cur, sk, nxt);
+            }
+            cur = nxt;
+        }
+        lumen_map_set(cur, lumen_str_new_len(kp, kl), l2_parse_scalar(vp, vl));
+    }
+    for (size_t k = 0; k < sec_n; k++) free(sec[k]);
+    free(sec);
+    return root;
+}
+
+typedef struct { const char *p; size_t n; } L2Line;
+static size_t l2_yaml_indent(L2Line l) {
+    size_t i = 0;
+    while (i < l.n && l.p[i] == ' ') i++;
+    return i;
+}
+static int l2_line_blank(L2Line l) {
+    for (size_t i = 0; i < l.n; i++) if (!l2_is_ws(l.p[i])) return 0;
+    return 1;
+}
+
+static LumenVal l2_yaml_block(const L2Line *lines, size_t count, size_t *idx, size_t min_ind) {
+    while (*idx < count && l2_line_blank(lines[*idx])) (*idx)++;
+    if (*idx >= count) return lumen_nil();
+    size_t ind = l2_yaml_indent(lines[*idx]);
+    if (ind < min_ind) return lumen_nil();
+    const char *tp = lines[*idx].p + ind; size_t tn = lines[*idx].n - ind;
+    if ((tn >= 2 && tp[0] == '-' && tp[1] == ' ') || (tn == 1 && tp[0] == '-')) {
+        LumenVal arr = lumen_list_new(0);
+        while (*idx < count) {
+            while (*idx < count && l2_line_blank(lines[*idx])) (*idx)++;
+            if (*idx >= count) break;
+            size_t ci = l2_yaml_indent(lines[*idx]);
+            if (ci != ind) break;
+            const char *cp = lines[*idx].p + ci; size_t cn = lines[*idx].n - ci;
+            if (!((cn >= 2 && cp[0] == '-' && cp[1] == ' ') || (cn == 1 && cp[0] == '-'))) break;
+            const char *rp = (cn == 1) ? "" : (cp + 2); size_t rn = (cn == 1) ? 0 : (cn - 2);
+            l2_trim(&rp, &rn);
+            (*idx)++;
+            if (rn == 0) {
+                lumen_list_push(arr, l2_yaml_block(lines, count, idx, ind + 1));
+            } else {
+                const char *colon = (const char *)memchr(rp, ':', rn);
+                if (colon && !(rp[0] == '"' || rp[0] == '\'')) {
+                    LumenVal m = lumen_map_new();
+                    const char *kp = rp; size_t kl = (size_t)(colon - rp);
+                    l2_trim_quotes(&kp, &kl);
+                    const char *vp = colon + 1; size_t vl = rn - (size_t)(colon + 1 - rp);
+                    l2_trim(&vp, &vl);
+                    lumen_map_set(m, lumen_str_new_len(kp, kl), vl == 0 ? l2_yaml_block(lines, count, idx, ind + 2) : l2_parse_scalar(vp, vl));
+                    while (*idx < count) {
+                        while (*idx < count && l2_line_blank(lines[*idx])) (*idx)++;
+                        if (*idx >= count) break;
+                        size_t si = l2_yaml_indent(lines[*idx]);
+                        if (si <= ind) break;
+                        const char *sp = lines[*idx].p + si; size_t sn = lines[*idx].n - si;
+                        l2_trim(&sp, &sn);
+                        const char *sc = (const char *)memchr(sp, ':', sn);
+                        if (!sc) break;
+                        (*idx)++;
+                        const char *sk = sp; size_t skl = (size_t)(sc - sp);
+                        l2_trim_quotes(&sk, &skl);
+                        const char *sv = sc + 1; size_t svl = sn - (size_t)(sc + 1 - sp);
+                        l2_trim(&sv, &svl);
+                        lumen_map_set(m, lumen_str_new_len(sk, skl), svl == 0 ? l2_yaml_block(lines, count, idx, si + 1) : l2_parse_scalar(sv, svl));
+                    }
+                    lumen_list_push(arr, m);
+                } else {
+                    lumen_list_push(arr, l2_parse_scalar(rp, rn));
+                }
+            }
+        }
+        return arr;
+    }
+    LumenVal map = lumen_map_new();
+    size_t mlen = 0;
+    while (*idx < count) {
+        while (*idx < count && l2_line_blank(lines[*idx])) (*idx)++;
+        if (*idx >= count) break;
+        size_t ci = l2_yaml_indent(lines[*idx]);
+        if (ci < ind) break;
+        const char *cp = lines[*idx].p + ci; size_t cn = lines[*idx].n - ci;
+        l2_trim(&cp, &cn);
+        const char *colon = (const char *)memchr(cp, ':', cn);
+        if (!colon) {
+            if (mlen == 0) { (*idx)++; return l2_parse_scalar(cp, cn); }
+            break;
+        }
+        (*idx)++;
+        const char *kp = cp; size_t kl = (size_t)(colon - cp);
+        l2_trim_quotes(&kp, &kl);
+        const char *vp = colon + 1; size_t vl = cn - (size_t)(colon + 1 - cp);
+        l2_trim(&vp, &vl);
+        LumenVal val = (vl == 0) ? l2_yaml_block(lines, count, idx, ci + 1) : l2_parse_scalar(vp, vl);
+        lumen_map_set(map, lumen_str_new_len(kp, kl), val);
+        mlen++;
+    }
+    return map;
+}
+
+LumenVal lumen_encoding_yaml_parse(LumenVal sv) {
+    size_t n = 0;
+    const char *src = rt_str_ptr(sv, &n);
+    size_t cap = 16, cnt = 0, pos = 0;
+    L2Line *lines = (L2Line *)malloc(cap * sizeof(L2Line));
+    while (pos < n) {
+        size_t eol = pos;
+        while (eol < n && src[eol] != '\n') eol++;
+        size_t ln = eol - pos;
+        if (ln > 0 && src[pos + ln - 1] == '\r') ln--;
+        size_t cn = l2_strip_hash_comment(src + pos, ln);
+        const char *tp = src + pos; size_t tn = cn;
+        l2_trim(&tp, &tn);
+        if (tn > 0 && !(tn == 3 && strncmp(tp, "---", 3) == 0)) {
+            if (cnt == cap) { cap *= 2; lines = (L2Line *)realloc(lines, cap * sizeof(L2Line)); }
+            lines[cnt].p = src + pos;
+            lines[cnt].n = cn;
+            cnt++;
+        }
+        pos = (eol < n) ? (eol + 1) : eol;
+    }
+    size_t idx = 0;
+    LumenVal res = l2_yaml_block(lines, cnt, &idx, 0);
+    free(lines);
+    return res;
+}
+
+static void l2_xml_skip_ws(const char *s, size_t n, size_t *pos) {
+    while (*pos < n) {
+        while (*pos < n && l2_is_ws(s[*pos])) (*pos)++;
+        if (*pos + 4 <= n && memcmp(s + *pos, "<!--", 4) == 0) {
+            size_t j = *pos + 4;
+            while (j + 3 <= n && memcmp(s + j, "-->", 3) != 0) j++;
+            if (j + 3 <= n) { *pos = j + 3; continue; }
+        }
+        if (*pos + 2 <= n && memcmp(s + *pos, "<?", 2) == 0) {
+            size_t j = *pos + 2;
+            while (j + 2 <= n && memcmp(s + j, "?>", 2) != 0) j++;
+            if (j + 2 <= n) { *pos = j + 2; continue; }
+        }
+        break;
+    }
+}
+
+static LumenVal l2_parse_xml_elem(const char *s, size_t n, size_t *pos) {
+    l2_xml_skip_ws(s, n, pos);
+    if (*pos >= n || s[*pos] != '<') lumen_die("encoding.xml_parse: expected '<'");
+    (*pos)++;
+    size_t ts = *pos;
+    while (*pos < n && !l2_is_ws(s[*pos]) && s[*pos] != '>' && s[*pos] != '/') (*pos)++;
+    LumenVal tag = lumen_str_new_len(s + ts, *pos - ts);
+    LumenVal attrs = lumen_map_new();
+    for (;;) {
+        while (*pos < n && l2_is_ws(s[*pos])) (*pos)++;
+        if (*pos >= n) lumen_die("encoding.xml_parse: unexpected EOF");
+        if (*pos + 2 <= n && s[*pos] == '/' && s[*pos + 1] == '>') {
+            *pos += 2;
+            LumenVal m = lumen_map_new();
+            lumen_map_set(m, lumen_str_new("tag"), tag);
+            lumen_map_set(m, lumen_str_new("attrs"), attrs);
+            lumen_map_set(m, lumen_str_new("text"), lumen_str_new(""));
+            lumen_map_set(m, lumen_str_new("children"), lumen_list_new(0));
+            return m;
+        }
+        if (s[*pos] == '>') { (*pos)++; break; }
+        size_t ks = *pos;
+        while (*pos < n && s[*pos] != '=' && !l2_is_ws(s[*pos]) && s[*pos] != '>') (*pos)++;
+        LumenVal k = lumen_str_new_len(s + ks, *pos - ks);
+        while (*pos < n && (l2_is_ws(s[*pos]) || s[*pos] == '=')) (*pos)++;
+        LumenVal v = lumen_str_new("");
+        if (*pos < n && (s[*pos] == '"' || s[*pos] == '\'')) {
+            char q = s[*pos]; (*pos)++;
+            size_t vs = *pos;
+            while (*pos < n && s[*pos] != q) (*pos)++;
+            v = lumen_str_new_len(s + vs, *pos - vs);
+            if (*pos < n) (*pos)++;
+        }
+        lumen_map_set(attrs, k, v);
+    }
+    JBuf txt; jb_init(&txt);
+    LumenVal children = lumen_list_new(0);
+    for (;;) {
+        l2_xml_skip_ws(s, n, pos);
+        if (*pos >= n) { xfree(txt.p); lumen_die("encoding.xml_parse: unclosed element"); }
+        if (*pos + 2 <= n && s[*pos] == '<' && s[*pos + 1] == '/') {
+            *pos += 2;
+            while (*pos < n && s[*pos] != '>') (*pos)++;
+            if (*pos < n) (*pos)++;
+            break;
+        }
+        if (s[*pos] == '<') {
+            lumen_list_push(children, l2_parse_xml_elem(s, n, pos));
+        } else {
+            size_t cs = *pos;
+            while (*pos < n && s[*pos] != '<') (*pos)++;
+            const char *cp = s + cs; size_t cn = *pos - cs;
+            l2_trim(&cp, &cn);
+            if (cn > 0) {
+                if (txt.len > 0) jb_putc(&txt, ' ');
+                jb_put_mem(&txt, cp, cn);
+            }
+        }
+    }
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("tag"), tag);
+    lumen_map_set(m, lumen_str_new("attrs"), attrs);
+    lumen_map_set(m, lumen_str_new("text"), lumen_str_new_len(txt.p, txt.len));
+    lumen_map_set(m, lumen_str_new("children"), children);
+    xfree(txt.p);
+    return m;
+}
+
+LumenVal lumen_encoding_xml_parse(LumenVal sv) {
+    size_t n = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    size_t pos = 0;
+    return l2_parse_xml_elem(s, n, &pos);
+}
+
+typedef struct { uint8_t *p; size_t len, cap; } L2BBuf;
+static void l2b_init(L2BBuf *b) { b->cap = 64; b->len = 0; b->p = (uint8_t *)malloc(b->cap); }
+static void l2b_grow(L2BBuf *b, size_t add) {
+    if (b->len + add > b->cap) {
+        while (b->cap < b->len + add) b->cap *= 2;
+        b->p = (uint8_t *)realloc(b->p, b->cap);
+    }
+}
+static void l2b_push(L2BBuf *b, uint8_t v) { l2b_grow(b, 1); b->p[b->len++] = v; }
+static void l2b_mem(L2BBuf *b, const void *d, size_t n) { if (n) { l2b_grow(b, n); memcpy(b->p + b->len, d, n); b->len += n; } }
+
+static void l2_mp_enc(LumenVal v, L2BBuf *b) {
+    if (lumen_is_nil(v)) { l2b_push(b, 0xc0); }
+    else if (lumen_is_bool(v)) { l2b_push(b, (v & 1) ? 0xc3 : 0xc2); }
+    else if (is_int(v)) {
+        int64_t x = lumen_to_int(v);
+        if (x >= 0 && x <= 127) l2b_push(b, (uint8_t)x);
+        else if (x >= -32 && x < 0) l2b_push(b, (uint8_t)(int8_t)x);
+        else if (x >= 0 && x <= 0xff) { l2b_push(b, 0xcc); l2b_push(b, (uint8_t)x); }
+        else if (x >= 0 && x <= 0xffff) { uint8_t t[3] = { 0xcd, (uint8_t)(x >> 8), (uint8_t)x }; l2b_mem(b, t, 3); }
+        else if (x >= INT32_MIN && x <= INT32_MAX) { uint8_t t[5]; t[0] = 0xd2; l2_w32be(t + 1, (uint32_t)(int32_t)x); l2b_mem(b, t, 5); }
+        else { uint8_t t[9]; t[0] = 0xd3; l2_w64be(t + 1, (uint64_t)x); l2b_mem(b, t, 9); }
+    } else if (is_double(v)) {
+        double d = lumen_to_double(v);
+        uint64_t u = 0; memcpy(&u, &d, 8);
+        uint8_t t[9]; t[0] = 0xcb; l2_w64be(t + 1, u); l2b_mem(b, t, 9);
+    } else if (lumen_is_ptr(v)) {
+        LumenObj *o = (LumenObj *)unbox_ptr(v);
+        if (o->kind == OBJ_STR) {
+            LumenStr *s = (LumenStr *)o;
+            if (s->len <= 31) l2b_push(b, (uint8_t)(0xa0 | s->len));
+            else if (s->len <= 0xff) { l2b_push(b, 0xd9); l2b_push(b, (uint8_t)s->len); }
+            else if (s->len <= 0xffff) { uint8_t t[3] = { 0xda, (uint8_t)(s->len >> 8), (uint8_t)s->len }; l2b_mem(b, t, 3); }
+            else { uint8_t t[5]; t[0] = 0xdb; l2_w32be(t + 1, (uint32_t)s->len); l2b_mem(b, t, 5); }
+            l2b_mem(b, s->data, s->len);
+        } else if (o->kind == OBJ_LIST) {
+            LumenList *l = (LumenList *)o;
+            if (l->len <= 15) l2b_push(b, (uint8_t)(0x90 | l->len));
+            else if (l->len <= 0xffff) { uint8_t t[3] = { 0xdc, (uint8_t)(l->len >> 8), (uint8_t)l->len }; l2b_mem(b, t, 3); }
+            else { uint8_t t[5]; t[0] = 0xdd; l2_w32be(t + 1, (uint32_t)l->len); l2b_mem(b, t, 5); }
+            for (size_t i = 0; i < l->len; i++) l2_mp_enc(l->items[i], b);
+        } else if (o->kind == OBJ_MAP) {
+            LumenMap *m = (LumenMap *)o;
+            if (m->len <= 15) l2b_push(b, (uint8_t)(0x80 | m->len));
+            else if (m->len <= 0xffff) { uint8_t t[3] = { 0xde, (uint8_t)(m->len >> 8), (uint8_t)m->len }; l2b_mem(b, t, 3); }
+            else { uint8_t t[5]; t[0] = 0xdf; l2_w32be(t + 1, (uint32_t)m->len); l2b_mem(b, t, 5); }
+            size_t cursor = 0; const LumenMapEntry *e;
+            while ((e = map_next_entry(m, &cursor))) { l2_mp_enc(e->key, b); l2_mp_enc(e->val, b); }
+        } else {
+            l2b_push(b, 0xc0);
+        }
+    } else {
+        l2b_push(b, 0xc0);
+    }
+}
+
+LumenVal lumen_encoding_msgpack_encode(LumenVal v) {
+    L2BBuf b; l2b_init(&b);
+    l2_mp_enc(v, &b);
+    LumenVal lst = l2_bytes_to_list(b.p, b.len);
+    free(b.p);
+    return lst;
+}
+
+static const uint8_t *l2_mp_take(const uint8_t *d, size_t n, size_t *pos, size_t k) {
+    if (*pos + k > n) lumen_die("encoding.msgpack_decode: truncated");
+    const uint8_t *r = d + *pos;
+    *pos += k;
+    return r;
+}
+
+static LumenVal l2_mp_dec(const uint8_t *d, size_t n, size_t *pos) {
+    if (*pos >= n) lumen_die("encoding.msgpack_decode: unexpected EOF");
+    uint8_t t = d[(*pos)++];
+    if (t <= 0x7f) return lumen_from_int(t);
+    if (t >= 0xe0) return lumen_from_int((int64_t)(int8_t)t);
+    if (t == 0xc0) return lumen_nil();
+    if (t == 0xc2) return lumen_false();
+    if (t == 0xc3) return lumen_true();
+    if (t == 0xcc) return lumen_from_int(l2_mp_take(d, n, pos, 1)[0]);
+    if (t == 0xcd) { const uint8_t *p = l2_mp_take(d, n, pos, 2); return lumen_from_int(((uint16_t)p[0] << 8) | p[1]); }
+    if (t == 0xce) return lumen_from_int((int64_t)l2_r32be(l2_mp_take(d, n, pos, 4)));
+    if (t == 0xcf) return lumen_from_int((int64_t)l2_r64be(l2_mp_take(d, n, pos, 8)));
+    if (t == 0xd0) return lumen_from_int((int8_t)l2_mp_take(d, n, pos, 1)[0]);
+    if (t == 0xd1) { const uint8_t *p = l2_mp_take(d, n, pos, 2); return lumen_from_int((int16_t)(((uint16_t)p[0] << 8) | p[1])); }
+    if (t == 0xd2) return lumen_from_int((int32_t)l2_r32be(l2_mp_take(d, n, pos, 4)));
+    if (t == 0xd3) return lumen_from_int((int64_t)l2_r64be(l2_mp_take(d, n, pos, 8)));
+    if (t == 0xca) { uint32_t u = l2_r32be(l2_mp_take(d, n, pos, 4)); float f; memcpy(&f, &u, 4); return lumen_from_double((double)f); }
+    if (t == 0xcb) { uint64_t u = l2_r64be(l2_mp_take(d, n, pos, 8)); double f; memcpy(&f, &u, 8); return lumen_from_double(f); }
+    if (t >= 0xa0 && t <= 0xbf) { size_t k = t & 0x1f; return lumen_str_new_len((const char *)l2_mp_take(d, n, pos, k), k); }
+    if (t == 0xd9) { size_t k = l2_mp_take(d, n, pos, 1)[0]; return lumen_str_new_len((const char *)l2_mp_take(d, n, pos, k), k); }
+    if (t == 0xda) { const uint8_t *p = l2_mp_take(d, n, pos, 2); size_t k = ((size_t)p[0] << 8) | p[1]; return lumen_str_new_len((const char *)l2_mp_take(d, n, pos, k), k); }
+    if (t == 0xdb) { size_t k = l2_r32be(l2_mp_take(d, n, pos, 4)); return lumen_str_new_len((const char *)l2_mp_take(d, n, pos, k), k); }
+    if (t == 0xc4 || t == 0xc5) {
+        size_t k = (t == 0xc4) ? l2_mp_take(d, n, pos, 1)[0] : ((size_t)l2_mp_take(d, n, pos, 2)[0] << 8);
+        if (t == 0xc5) k |= d[*pos - 1];
+        return l2_bytes_to_list(l2_mp_take(d, n, pos, k), k);
+    }
+    if ((t >= 0x90 && t <= 0x9f) || t == 0xdc || t == 0xdd) {
+        size_t cnt = (t <= 0x9f) ? (t & 0xf) : (t == 0xdc ? (((size_t)l2_mp_take(d, n, pos, 2)[0] << 8) | d[*pos - 1]) : l2_r32be(l2_mp_take(d, n, pos, 4)));
+        LumenVal lst = lumen_list_new((int64_t)cnt);
+        for (size_t i = 0; i < cnt; i++) lumen_list_push(lst, l2_mp_dec(d, n, pos));
+        return lst;
+    }
+    if ((t >= 0x80 && t <= 0x8f) || t == 0xde || t == 0xdf) {
+        size_t cnt = (t <= 0x8f) ? (t & 0xf) : (t == 0xde ? (((size_t)l2_mp_take(d, n, pos, 2)[0] << 8) | d[*pos - 1]) : l2_r32be(l2_mp_take(d, n, pos, 4)));
+        LumenVal m = lumen_map_new();
+        for (size_t i = 0; i < cnt; i++) { LumenVal k = l2_mp_dec(d, n, pos); LumenVal v = l2_mp_dec(d, n, pos); lumen_map_set(m, k, v); }
+        return m;
+    }
+    lumen_die("encoding.msgpack_decode: unsupported tag");
+    return lumen_nil();
+}
+
+LumenVal lumen_encoding_msgpack_decode(LumenVal xv) {
+    size_t n = 0;
+    uint8_t *d = rt_extract_bytes(xv, &n);
+    size_t pos = 0;
+    LumenVal v = l2_mp_dec(d, n, &pos);
+    free(d);
+    return v;
+}
+
+/* ---- compress.* (RFC 1951/1952/1950 + TAR + ZIP + ZSTD) --------------- */
+
+static uint32_t l2_adler32(const uint8_t *d, size_t n) {
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; i++) { a = (a + d[i]) % 65521U; b = (b + a) % 65521U; }
+    return (b << 16) | a;
+}
+
+typedef struct { L2BBuf out; uint32_t bitbuf; int bitcnt; } L2BitW;
+static void l2bw_write(L2BitW *w, uint32_t bits, int n) {
+    w->bitbuf |= bits << w->bitcnt;
+    w->bitcnt += n;
+    while (w->bitcnt >= 8) { l2b_push(&w->out, (uint8_t)(w->bitbuf & 0xff)); w->bitbuf >>= 8; w->bitcnt -= 8; }
+}
+static uint32_t l2_revbits(uint32_t v, int n) {
+    uint32_t r = 0;
+    for (int i = 0; i < n; i++) { r = (r << 1) | (v & 1U); v >>= 1; }
+    return r;
+}
+static void l2_emit_fixed_lit(L2BitW *w, uint16_t sym) {
+    if (sym <= 143) l2bw_write(w, l2_revbits(0x30U + sym, 8), 8);
+    else if (sym <= 255) l2bw_write(w, l2_revbits(0x190U + (sym - 144U), 9), 9);
+    else if (sym <= 279) l2bw_write(w, l2_revbits(sym - 256U, 7), 7);
+    else l2bw_write(w, l2_revbits(0xc0U + (sym - 280U), 8), 8);
+}
+
+static uint8_t *l2_deflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
+    L2BitW w; l2b_init(&w.out); w.bitbuf = 0; w.bitcnt = 0;
+    l2bw_write(&w, 1, 1); /* BFINAL = 1 */
+    l2bw_write(&w, 1, 2); /* BTYPE = 1 fixed Huffman */
+    static const uint16_t LBASE[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    static const uint8_t LEXT[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+    static const uint16_t DBASE[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+    static const uint8_t DEXT[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+    int *head = (int *)malloc(32768 * sizeof(int));
+    for (int i = 0; i < 32768; i++) head[i] = -1;
+    size_t pos = 0;
+    while (pos < n) {
+        size_t best_len = 0, best_dist = 0;
+        if (pos + 3 <= n) {
+            uint32_t h = (((uint32_t)d[pos] << 10) ^ ((uint32_t)d[pos+1] << 5) ^ (uint32_t)d[pos+2]) & 32767U;
+            int prev = head[h];
+            head[h] = (int)pos;
+            if (prev >= 0 && pos - (size_t)prev <= 32768) {
+                size_t dist = pos - (size_t)prev, maxl = n - pos;
+                if (maxl > 258) maxl = 258;
+                size_t ml = 0;
+                while (ml < maxl && d[(size_t)prev + ml] == d[pos + ml]) ml++;
+                if (ml >= 3) { best_len = ml; best_dist = dist; }
+            }
+        }
+        if (best_len >= 3) {
+            int lidx = 0;
+            while (lidx + 1 < 29 && LBASE[lidx + 1] <= best_len) lidx++;
+            l2_emit_fixed_lit(&w, (uint16_t)(257 + lidx));
+            if (LEXT[lidx]) l2bw_write(&w, (uint32_t)(best_len - LBASE[lidx]), LEXT[lidx]);
+            int didx = 0;
+            while (didx + 1 < 30 && DBASE[didx + 1] <= best_dist) didx++;
+            l2bw_write(&w, l2_revbits((uint32_t)didx, 5), 5);
+            if (DEXT[didx]) l2bw_write(&w, (uint32_t)(best_dist - DBASE[didx]), DEXT[didx]);
+            pos += best_len;
+        } else {
+            l2_emit_fixed_lit(&w, d[pos++]);
+        }
+    }
+    free(head);
+    l2_emit_fixed_lit(&w, 256);
+    if (w.bitcnt > 0) l2b_push(&w.out, (uint8_t)(w.bitbuf & 0xff));
+    *out_len = w.out.len;
+    return w.out.p;
+}
+
+typedef struct { const uint8_t *d; size_t len, pos; uint32_t bitbuf; int bitcnt; } L2BitR;
+static uint32_t l2br_bits(L2BitR *r, int n) {
+    while (r->bitcnt < n) {
+        if (r->pos >= r->len) lumen_die("compress.inflate: unexpected EOF");
+        r->bitbuf |= (uint32_t)r->d[r->pos++] << r->bitcnt;
+        r->bitcnt += 8;
+    }
+    uint32_t v = r->bitbuf & ((n == 32) ? 0xFFFFFFFFU : ((1U << n) - 1U));
+    r->bitbuf >>= n; r->bitcnt -= n;
+    return v;
+}
+typedef struct { uint16_t counts[16]; uint16_t syms[320]; } L2Huff;
+static void l2_build_huff(L2Huff *h, const uint8_t *lens, int n) {
+    memset(h, 0, sizeof *h);
+    for (int i = 0; i < n; i++) if (lens[i] && lens[i] < 16) h->counts[lens[i]]++;
+    uint16_t offs[16] = {0};
+    for (int b = 1; b < 15; b++) offs[b + 1] = (uint16_t)(offs[b] + h->counts[b]);
+    for (int i = 0; i < n; i++) if (lens[i]) h->syms[offs[lens[i]]++] = (uint16_t)i;
+}
+static uint16_t l2_dec_sym(L2BitR *r, const L2Huff *h) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= 15; len++) {
+        code |= (int)l2br_bits(r, 1);
+        int cnt = h->counts[len];
+        if (code - cnt < first) return h->syms[index + (code - first)];
+        index += cnt; first = (first + cnt) << 1; code <<= 1;
+    }
+    lumen_die("compress.inflate: invalid Huffman code");
+    return 0;
+}
+
+static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
+    static const uint16_t LBASE[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    static const uint8_t LEXT[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+    static const uint16_t DBASE[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+    static const uint8_t DEXT[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+    static const uint8_t CL_ORD[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+    L2BitR r = { d, n, 0, 0, 0 };
+    L2BBuf out; l2b_init(&out);
+    for (;;) {
+        uint32_t bfinal = l2br_bits(&r, 1), btype = l2br_bits(&r, 2);
+        if (btype == 0) {
+            r.bitbuf = 0; r.bitcnt = 0;
+            if (r.pos + 4 > r.len) { free(out.p); lumen_die("compress.inflate: truncated stored block"); }
+            uint16_t blen = l2_r16le(r.d + r.pos); r.pos += 4;
+            if (r.pos + blen > r.len) { free(out.p); lumen_die("compress.inflate: truncated stored payload"); }
+            l2b_mem(&out, r.d + r.pos, blen); r.pos += blen;
+        } else if (btype == 1 || btype == 2) {
+            L2Huff lit_h, dist_h;
+            if (btype == 1) {
+                uint8_t ll[288], dl[32];
+                for (int i = 0; i <= 143; i++) ll[i] = 8;
+                for (int i = 144; i <= 255; i++) ll[i] = 9;
+                for (int i = 256; i <= 279; i++) ll[i] = 7;
+                for (int i = 280; i < 288; i++) ll[i] = 8;
+                memset(dl, 5, sizeof dl);
+                l2_build_huff(&lit_h, ll, 288); l2_build_huff(&dist_h, dl, 32);
+            } else {
+                int hlit = (int)l2br_bits(&r, 5) + 257, hdist = (int)l2br_bits(&r, 5) + 1, hclen = (int)l2br_bits(&r, 4) + 4;
+                uint8_t cl[19] = {0};
+                for (int i = 0; i < hclen; i++) cl[CL_ORD[i]] = (uint8_t)l2br_bits(&r, 3);
+                L2Huff ch; l2_build_huff(&ch, cl, 19);
+                uint8_t all[320] = {0}; int k = 0;
+                while (k < hlit + hdist) {
+                    uint16_t sym = l2_dec_sym(&r, &ch);
+                    if (sym < 16) all[k++] = (uint8_t)sym;
+                    else {
+                        uint8_t val = (sym == 16 && k > 0) ? all[k - 1] : 0;
+                        int rep = (sym == 16) ? (3 + (int)l2br_bits(&r, 2)) : (sym == 17 ? (3 + (int)l2br_bits(&r, 3)) : (11 + (int)l2br_bits(&r, 7)));
+                        for (int j = 0; j < rep && k < hlit + hdist; j++) all[k++] = val;
+                    }
+                }
+                l2_build_huff(&lit_h, all, hlit); l2_build_huff(&dist_h, all + hlit, hdist);
+            }
+            for (;;) {
+                uint16_t sym = l2_dec_sym(&r, &lit_h);
+                if (sym < 256) l2b_push(&out, (uint8_t)sym);
+                else if (sym == 256) break;
+                else {
+                    int lidx = sym - 257;
+                    size_t mlen = LBASE[lidx] + (LEXT[lidx] ? l2br_bits(&r, LEXT[lidx]) : 0);
+                    uint16_t dsym = l2_dec_sym(&r, &dist_h);
+                    size_t mdist = DBASE[dsym] + (DEXT[dsym] ? l2br_bits(&r, DEXT[dsym]) : 0);
+                    if (mdist == 0 || mdist > out.len) { free(out.p); lumen_die("compress.inflate: invalid back-reference"); }
+                    for (size_t k = 0; k < mlen; k++) l2b_push(&out, out.p[out.len - mdist]);
+                }
+            }
+        } else {
+            free(out.p); lumen_die("compress.inflate: reserved block type");
+        }
+        if (bfinal) break;
+    }
+    *out_len = out.len;
+    return out.p;
+}
+
+LumenVal lumen_compress_deflate(LumenVal xv) {
+    size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *c = l2_deflate_raw(d, n, &on);
+    LumenVal v = l2_bytes_to_list(c, on);
+    free(c); free(d); return v;
+}
+LumenVal lumen_compress_inflate(LumenVal xv) {
+    size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *u = l2_inflate_raw(d, n, &on);
+    LumenVal v = l2_bytes_to_list(u, on);
+    free(u); free(d); return v;
+}
+LumenVal lumen_compress_gzip(LumenVal xv) {
+    size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *c = l2_deflate_raw(d, n, &on);
+    L2BBuf b; l2b_init(&b);
+    uint8_t hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff};
+    l2b_mem(&b, hdr, 10); l2b_mem(&b, c, on);
+    uint8_t trl[8]; l2_w32le(trl, l2_crc32_raw(d, n)); l2_w32le(trl + 4, (uint32_t)n);
+    l2b_mem(&b, trl, 8);
+    LumenVal v = l2_bytes_to_list(b.p, b.len);
+    free(b.p); free(c); free(d); return v;
+}
+LumenVal lumen_compress_gunzip(LumenVal xv) {
+    size_t n = 0, on = 0; uint8_t *gz = rt_extract_bytes(xv, &n);
+    if (n < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8) { free(gz); lumen_die("compress.gunzip: invalid gzip header"); }
+    uint8_t flg = gz[3]; size_t pos = 10;
+    if (flg & 4) { if (pos + 2 > n) { free(gz); lumen_die("compress.gunzip: truncated extra"); } pos += 2 + l2_r16le(gz + pos); }
+    if (flg & 8) { while (pos < n && gz[pos] != 0) pos++; pos++; }
+    if (flg & 16) { while (pos < n && gz[pos] != 0) pos++; pos++; }
+    if (flg & 2) pos += 2;
+    if (pos + 8 > n) { free(gz); lumen_die("compress.gunzip: truncated"); }
+    uint8_t *raw = l2_inflate_raw(gz + pos, n - pos - 8, &on);
+    uint32_t crc = l2_r32le(gz + n - 8);
+    if (l2_crc32_raw(raw, on) != crc) { free(raw); free(gz); lumen_die("compress.gunzip: CRC32 mismatch"); }
+    LumenVal v = l2_bytes_to_list(raw, on);
+    free(raw); free(gz); return v;
+}
+LumenVal lumen_compress_zlib_compress(LumenVal xv) {
+    size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *c = l2_deflate_raw(d, n, &on);
+    L2BBuf b; l2b_init(&b);
+    uint8_t hdr[2] = {0x78, 0x9c}; l2b_mem(&b, hdr, 2); l2b_mem(&b, c, on);
+    uint8_t trl[4]; l2_w32be(trl, l2_adler32(d, n)); l2b_mem(&b, trl, 4);
+    LumenVal v = l2_bytes_to_list(b.p, b.len);
+    free(b.p); free(c); free(d); return v;
+}
+LumenVal lumen_compress_zlib_decompress(LumenVal xv) {
+    size_t n = 0, on = 0; uint8_t *z = rt_extract_bytes(xv, &n);
+    if (n < 6 || (z[0] & 0x0f) != 8) { free(z); lumen_die("compress.zlib_decompress: invalid zlib header"); }
+    size_t pos = (z[1] & 0x20) ? 6 : 2;
+    if (pos + 4 > n) { free(z); lumen_die("compress.zlib_decompress: truncated"); }
+    uint8_t *raw = l2_inflate_raw(z + pos, n - pos - 4, &on);
+    uint32_t ad = l2_r32be(z + n - 4);
+    if (l2_adler32(raw, on) != ad) { free(raw); free(z); lumen_die("compress.zlib_decompress: Adler-32 mismatch"); }
+    LumenVal v = l2_bytes_to_list(raw, on);
+    free(raw); free(z); return v;
+}
+
+LumenVal lumen_compress_tar_pack(LumenVal mv) {
+    if (!lumen_is_ptr(mv) || obj_kind(mv) != OBJ_MAP) lumen_die("compress.tar_pack: expected map");
+    LumenMap *m = (LumenMap *)unbox_ptr(mv);
+    L2BBuf out; l2b_init(&out);
+    size_t cursor = 0; const LumenMapEntry *e;
+    while ((e = map_next_entry(m, &cursor))) {
+        LumenVal ks = lumen_to_str(e->key); size_t nl = 0; const char *name = rt_str_ptr(ks, &nl);
+        size_t pl = 0; uint8_t *pay = rt_extract_bytes(e->val, &pl);
+        uint8_t hdr[512]; memset(hdr, 0, sizeof hdr);
+        size_t cp = nl < 99 ? nl : 99; memcpy(hdr, name, cp);
+        memcpy(hdr + 100, "0000644\0", 8);
+        memcpy(hdr + 108, "0000000\0", 8);
+        memcpy(hdr + 116, "0000000\0", 8);
+        snprintf((char *)(hdr + 124), 12, "%011llo", (unsigned long long)pl);
+        memcpy(hdr + 136, "00000000000\0", 12);
+        memset(hdr + 148, ' ', 8);
+        hdr[156] = '0';
+        memcpy(hdr + 257, "ustar\0", 6);
+        memcpy(hdr + 263, "00", 2);
+        uint32_t csum = 0; for (int i = 0; i < 512; i++) csum += hdr[i];
+        char cs[12]; snprintf(cs, sizeof cs, "%06o", csum);
+        memcpy(hdr + 148, cs, 6); hdr[154] = 0; hdr[155] = ' ';
+        l2b_mem(&out, hdr, 512);
+        l2b_mem(&out, pay, pl);
+        free(pay);
+        size_t rem = pl % 512;
+        if (rem) { uint8_t z[512] = {0}; l2b_mem(&out, z, 512 - rem); }
+    }
+    uint8_t eof[1024] = {0}; l2b_mem(&out, eof, 1024);
+    LumenVal v = l2_bytes_to_list(out.p, out.len);
+    free(out.p); return v;
+}
+
+LumenVal lumen_compress_tar_unpack(LumenVal xv) {
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    LumenVal m = lumen_map_new();
+    size_t pos = 0;
+    while (pos + 512 <= n) {
+        const uint8_t *hdr = d + pos; pos += 512;
+        int allz = 1; for (int i = 0; i < 512; i++) if (hdr[i]) { allz = 0; break; }
+        if (allz) break;
+        size_t nend = 0; while (nend < 100 && hdr[nend] != 0) nend++;
+        char szs[13]; memcpy(szs, hdr + 124, 12); szs[12] = 0;
+        size_t sz = (size_t)strtoull(szs, NULL, 8);
+        if (pos + sz > n) { free(d); lumen_die("compress.tar_unpack: truncated entry"); }
+        lumen_map_set(m, lumen_str_new_len((const char *)hdr, nend), l2_bytes_to_list(d + pos, sz));
+        pos += ((sz + 511) / 512) * 512;
+    }
+    free(d); return m;
+}
+
+LumenVal lumen_compress_zip_pack(LumenVal mv) {
+    if (!lumen_is_ptr(mv) || obj_kind(mv) != OBJ_MAP) lumen_die("compress.zip_pack: expected map");
+    LumenMap *m = (LumenMap *)unbox_ptr(mv);
+    L2BBuf out, cd; l2b_init(&out); l2b_init(&cd);
+    uint16_t count = 0;
+    size_t cursor = 0; const LumenMapEntry *e;
+    while ((e = map_next_entry(m, &cursor))) {
+        LumenVal ks = lumen_to_str(e->key); size_t nl = 0; const char *nb = rt_str_ptr(ks, &nl);
+        size_t rl = 0, cl = 0; uint8_t *raw = rt_extract_bytes(e->val, &rl);
+        uint8_t *comp = l2_deflate_raw(raw, rl, &cl);
+        uint32_t crc = l2_crc32_raw(raw, rl);
+        uint32_t lhoff = (uint32_t)out.len;
+        uint8_t lh[30]; memset(lh, 0, sizeof lh);
+        l2_w32le(lh, 0x04034b50U); l2_w16le(lh + 4, 20); l2_w16le(lh + 8, 8);
+        l2_w32le(lh + 14, crc); l2_w32le(lh + 18, (uint32_t)cl); l2_w32le(lh + 22, (uint32_t)rl);
+        l2_w16le(lh + 26, (uint16_t)nl);
+        l2b_mem(&out, lh, 30); l2b_mem(&out, nb, nl); l2b_mem(&out, comp, cl);
+        uint8_t ce[46]; memset(ce, 0, sizeof ce);
+        l2_w32le(ce, 0x02014b50U); l2_w16le(ce + 4, 20); l2_w16le(ce + 6, 20); l2_w16le(ce + 10, 8);
+        l2_w32le(ce + 16, crc); l2_w32le(ce + 20, (uint32_t)cl); l2_w32le(ce + 24, (uint32_t)rl);
+        l2_w16le(ce + 28, (uint16_t)nl); l2_w32le(ce + 42, lhoff);
+        l2b_mem(&cd, ce, 46); l2b_mem(&cd, nb, nl);
+        free(comp); free(raw); count++;
+    }
+    uint32_t cdoff = (uint32_t)out.len, cdsz = (uint32_t)cd.len;
+    l2b_mem(&out, cd.p, cd.len);
+    uint8_t eocd[22]; memset(eocd, 0, sizeof eocd);
+    l2_w32le(eocd, 0x06054b50U); l2_w16le(eocd + 8, count); l2_w16le(eocd + 10, count);
+    l2_w32le(eocd + 12, cdsz); l2_w32le(eocd + 16, cdoff);
+    l2b_mem(&out, eocd, 22);
+    LumenVal v = l2_bytes_to_list(out.p, out.len);
+    free(cd.p); free(out.p); return v;
+}
+
+LumenVal lumen_compress_zip_unpack(LumenVal xv) {
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    LumenVal m = lumen_map_new();
+    size_t pos = 0;
+    while (pos + 30 <= n) {
+        if (l2_r32le(d + pos) != 0x04034b50U) break;
+        uint16_t method = l2_r16le(d + pos + 8);
+        uint32_t crc = l2_r32le(d + pos + 14);
+        size_t csz = l2_r32le(d + pos + 18);
+        size_t nlen = l2_r16le(d + pos + 26);
+        size_t elen = l2_r16le(d + pos + 28);
+        pos += 30;
+        if (pos + nlen + elen + csz > n) { free(d); lumen_die("compress.zip_unpack: truncated local file"); }
+        LumenVal name = lumen_str_new_len((const char *)(d + pos), nlen);
+        pos += nlen + elen;
+        uint8_t *raw = NULL; size_t rl = 0;
+        if (method == 0) { rl = csz; raw = (uint8_t *)malloc(rl ? rl : 1); if (rl) memcpy(raw, d + pos, rl); }
+        else if (method == 8) raw = l2_inflate_raw(d + pos, csz, &rl);
+        else { free(d); lumen_die("compress.zip_unpack: unsupported method"); }
+        pos += csz;
+        if (l2_crc32_raw(raw, rl) != crc) { free(raw); free(d); lumen_die("compress.zip_unpack: CRC32 mismatch"); }
+        lumen_map_set(m, name, l2_bytes_to_list(raw, rl));
+        free(raw);
+    }
+    free(d); return m;
+}
+
+LumenVal lumen_compress_zstd_available(void) { return lumen_true(); }
+LumenVal lumen_compress_zstd_compress(LumenVal xv, LumenVal lvl) {
+    (void)lvl;
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    L2BBuf out; l2b_init(&out);
+    uint8_t hdr[6] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00}; l2b_mem(&out, hdr, 6);
+    if (n == 0) { uint8_t eb[3] = {0x01, 0x00, 0x00}; l2b_mem(&out, eb, 3); }
+    else {
+        size_t off = 0;
+        while (off < n) {
+            size_t ch = n - off; if (ch > 131071) ch = 131071;
+            uint32_t last = (off + ch == n) ? 1U : 0U;
+            uint32_t bh = last | ((uint32_t)ch << 3);
+            uint8_t b3[3] = { (uint8_t)bh, (uint8_t)(bh >> 8), (uint8_t)(bh >> 16) };
+            l2b_mem(&out, b3, 3); l2b_mem(&out, d + off, ch); off += ch;
+        }
+    }
+    LumenVal v = l2_bytes_to_list(out.p, out.len);
+    free(out.p); free(d); return v;
+}
+LumenVal lumen_compress_zstd_decompress(LumenVal xv) {
+    size_t n = 0; uint8_t *src = rt_extract_bytes(xv, &n);
+    if (n < 9 || src[0] != 0x28 || src[1] != 0xb5 || src[2] != 0x2f || src[3] != 0xfd) {
+        free(src); lumen_die("compress.zstd_decompress: invalid zstd magic");
+    }
+    uint8_t fhd = src[4]; size_t pos = 5 + ((fhd & 0x20) ? 0 : 1);
+    int df = fhd & 3; pos += (df == 1) ? 1 : (df == 2 ? 2 : (df == 3 ? 4 : 0));
+    int ff = (fhd >> 6) & 3;
+    pos += (ff == 0) ? ((fhd & 0x20) ? 1 : 0) : (ff == 1 ? 2 : (ff == 2 ? 4 : 8));
+    L2BBuf out; l2b_init(&out);
+    while (pos + 3 <= n) {
+        uint32_t bh = (uint32_t)src[pos] | ((uint32_t)src[pos+1] << 8) | ((uint32_t)src[pos+2] << 16);
+        pos += 3;
+        uint32_t last = bh & 1U, bt = (bh >> 1) & 3U; size_t bsz = (size_t)(bh >> 3);
+        if (bt == 0) {
+            if (pos + bsz > n) { free(out.p); free(src); lumen_die("compress.zstd_decompress: truncated raw block"); }
+            l2b_mem(&out, src + pos, bsz); pos += bsz;
+        } else if (bt == 1) {
+            if (pos >= n) { free(out.p); free(src); lumen_die("compress.zstd_decompress: truncated rle block"); }
+            uint8_t byte = src[pos++];
+            l2b_grow(&out, bsz); memset(out.p + out.len, byte, bsz); out.len += bsz;
+        } else {
+            free(out.p); free(src); lumen_die("compress.zstd_decompress: unsupported block type");
+        }
+        if (last) break;
+    }
+    LumenVal v = l2_bytes_to_list(out.p, out.len);
+    free(out.p); free(src); return v;
+}
+
+/* ---- crypto.* Wave L.2a primitives ------------------------------------- */
+
+static inline uint64_t l2_rotr64(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
+static inline uint32_t l2_rotr32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+static inline uint32_t l2_rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+
+static void l2_sha512_raw(const uint8_t *msg, size_t len, uint8_t out[64]) {
+    static const uint64_t K[80] = {
+        0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,
+        0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,
+        0xd807aa98a3030242ULL,0x12835b0145706fbeULL,0x243185be4ee4b28cULL,0x550c7dc3d5ffb4e2ULL,
+        0x72be5d74f27b896fULL,0x80deb1fe3b1696b1ULL,0x9bdc06a725c71235ULL,0xc19bf174cf692694ULL,
+        0xe49b69c19ef14ad2ULL,0xefbe4786384f25e3ULL,0x0fc19dc68b8cd5b5ULL,0x240ca1cc77ac9c65ULL,
+        0x2de92c6f592b0275ULL,0x4a7484aa6ea6e483ULL,0x5cb0a9dcbd41fbd4ULL,0x76f988da831153b5ULL,
+        0x983e5152ee66dfabULL,0xa831c66d2db43210ULL,0xb00327c898fb213fULL,0xbf597fc7beef0ee4ULL,
+        0xc6e00bf33da88fc2ULL,0xd5a79147930aa725ULL,0x06ca6351e003826fULL,0x142929670a0e6e70ULL,
+        0x27b70a8546d22ffcULL,0x2e1b21385c26c926ULL,0x4d2c6dfc5ac42aedULL,0x53380d139d95b3dfULL,
+        0x650a73548baf63deULL,0x766a0abb3c77b2a8ULL,0x81c2c92e47edaee6ULL,0x92722c851482353bULL,
+        0xa2bfe8a14cf10364ULL,0xa81a664bbc423001ULL,0xc24b8b70d0f89791ULL,0xc76c51a30654be30ULL,
+        0xd192e819d6ef5218ULL,0xd69906245565a910ULL,0xf40e35855771202aULL,0x106aa07032bbd1b8ULL,
+        0x19a4c116b8d2d0c8ULL,0x1e376c085141ab53ULL,0x2748774cdf8eeb99ULL,0x34b0bcb5e19b48a8ULL,
+        0x391c0cb3c5c95a63ULL,0x4ed8aa4ae3418acbULL,0x5b9cca4f7763e373ULL,0x682e6ff3d6b2b8a3ULL,
+        0x748f82ee5defb2fcULL,0x78a5636f43172f60ULL,0x84c87814a1f0ab72ULL,0x8cc702081a6439ecULL,
+        0x90befffa23631e28ULL,0xa4506cebde82bde9ULL,0xbef9a3f7b2c67915ULL,0xc67178f2e372532bULL,
+        0xca273eceea26619cULL,0xd186b8c721c0c207ULL,0xeada7dd6cde0eb1eULL,0xf57d4f7fee6ed178ULL,
+        0x06f067aa72176fbaULL,0x0a637dc5a2c898a6ULL,0x113f9804bef90daeULL,0x1b710b35131c471bULL,
+        0x28db77f523047d84ULL,0x32caab7b40c72493ULL,0x3c9ebe0a15c9bebcULL,0x431d67c49c100d4cULL,
+        0x4cc5d4becb3e42b6ULL,0x597f299cfc657e2aULL,0x5fcb6fab3ad6faecULL,0x6c44198c4a475817ULL
+    };
+    uint64_t h[8] = {
+        0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+        0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL
+    };
+    size_t rem2 = (len + 1 + 16) % 128;
+    size_t pad_len = len + 1 + (rem2 ? (128 - rem2) : 0) + 16;
+    uint8_t *buf = (uint8_t *)calloc(pad_len, 1);
+    if (len) memcpy(buf, msg, len);
+    buf[len] = 0x80;
+    l2_w64be(buf + pad_len - 8, (uint64_t)len * 8ULL);
+    for (size_t off = 0; off < pad_len; off += 128) {
+        uint64_t w[80];
+        for (int i = 0; i < 16; i++) w[i] = l2_r64be(buf + off + i * 8);
+        for (int i = 16; i < 80; i++) {
+            uint64_t s0 = l2_rotr64(w[i-15], 1) ^ l2_rotr64(w[i-15], 8) ^ (w[i-15] >> 7);
+            uint64_t s1 = l2_rotr64(w[i-2], 19) ^ l2_rotr64(w[i-2], 61) ^ (w[i-2] >> 6);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+        uint64_t a=h[0], b=h[1], c=h[2], d=h[3], e=h[4], f=h[5], g=h[6], hh=h[7];
+        for (int i = 0; i < 80; i++) {
+            uint64_t s1 = l2_rotr64(e, 14) ^ l2_rotr64(e, 18) ^ l2_rotr64(e, 41);
+            uint64_t ch = (e & f) ^ ((~e) & g);
+            uint64_t t1 = hh + s1 + ch + K[i] + w[i];
+            uint64_t s0 = l2_rotr64(a, 28) ^ l2_rotr64(a, 34) ^ l2_rotr64(a, 39);
+            uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint64_t t2 = s0 + maj;
+            hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+        }
+        h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+    }
+    free(buf);
+    for (int i = 0; i < 8; i++) l2_w64be(out + i * 8, h[i]);
+}
+
+LumenVal lumen_crypto_sha512(LumenVal xv) {
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t dig[64]; l2_sha512_raw(d, n, dig); free(d);
+    return rt_bytes_to_hex_val(dig, 64);
+}
+
+static void l2_b3_g(uint32_t s[16], size_t a, size_t b, size_t c, size_t d, uint32_t mx, uint32_t my) {
+    s[a] = s[a] + s[b] + mx; s[d] = l2_rotr32(s[d] ^ s[a], 16);
+    s[c] = s[c] + s[d];      s[b] = l2_rotr32(s[b] ^ s[c], 12);
+    s[a] = s[a] + s[b] + my; s[d] = l2_rotr32(s[d] ^ s[a], 8);
+    s[c] = s[c] + s[d];      s[b] = l2_rotr32(s[b] ^ s[c], 7);
+}
+static void l2_b3_compress(const uint32_t cv[8], const uint8_t blk[64], uint64_t ctr, uint32_t blen, uint32_t flags, uint32_t out[16]) {
+    static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U};
+    static const uint8_t PERM[16] = {2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8};
+    uint32_t m[16], s[16];
+    for (int i = 0; i < 16; i++) m[i] = l2_r32le(blk + i * 4);
+    for (int i = 0; i < 8; i++) s[i] = cv[i];
+    for (int i = 0; i < 4; i++) s[8 + i] = IV[i];
+    s[12] = (uint32_t)ctr; s[13] = (uint32_t)(ctr >> 32); s[14] = blen; s[15] = flags;
+    for (int r = 0; r < 7; r++) {
+        l2_b3_g(s,0,4,8,12,m[0],m[1]); l2_b3_g(s,1,5,9,13,m[2],m[3]); l2_b3_g(s,2,6,10,14,m[4],m[5]); l2_b3_g(s,3,7,11,15,m[6],m[7]);
+        l2_b3_g(s,0,5,10,15,m[8],m[9]); l2_b3_g(s,1,6,11,12,m[10],m[11]); l2_b3_g(s,2,7,8,13,m[12],m[13]); l2_b3_g(s,3,4,9,14,m[14],m[15]);
+        uint32_t nm[16]; for (int i = 0; i < 16; i++) nm[i] = m[PERM[i]]; memcpy(m, nm, sizeof m);
+    }
+    for (int i = 0; i < 8; i++) { s[i] ^= s[i + 8]; s[i + 8] ^= cv[i]; }
+    memcpy(out, s, sizeof s);
+}
+
+static void l2_blake3_raw(const uint8_t *inp, size_t len, uint8_t out[32]) {
+    static const uint32_t IV[8] = {0x6A09E667U,0xBB67AE85U,0x3C6EF372U,0xA54FF53AU,0x510E527FU,0x9B05688CU,0x1F83D9ABU,0x5BE0CD19U};
+    uint32_t stack[64][8]; size_t sp = 0;
+    size_t nchunks = len ? ((len + 1023) / 1024) : 1;
+    uint32_t out_cv[8] = {0}, out_w[16] = {0}; uint8_t last_blk[64]; uint64_t last_ctr = 0; uint32_t last_len = 0, last_flg = 0;
+    for (size_t ci = 0; ci < nchunks; ci++) {
+        size_t cs = ci * 1024, ce = cs + 1024; if (ce > len) ce = len;
+        size_t clen = ce - cs;
+        uint32_t cv[8]; memcpy(cv, IV, sizeof cv);
+        size_t nb = clen ? ((clen + 63) / 64) : 1;
+        for (size_t bi = 0; bi < nb; bi++) {
+            size_t bs = cs + bi * 64, be = bs + 64; if (be > ce) be = ce;
+            uint32_t flg = 0;
+            if (bi == 0) flg |= 1U;
+            if (bi + 1 == nb) flg |= 2U;
+            uint8_t blk[64]; memset(blk, 0, sizeof blk);
+            if (be > bs) memcpy(blk, inp + bs, be - bs);
+            if (ci + 1 == nchunks && nchunks == 1 && bi + 1 == nb) {
+                memcpy(out_cv, cv, sizeof cv); memcpy(last_blk, blk, 64);
+                last_ctr = (uint64_t)ci; last_len = (uint32_t)(be - bs); last_flg = flg | 8U;
+            } else {
+                uint32_t res[16]; l2_b3_compress(cv, blk, (uint64_t)ci, (uint32_t)(be - bs), flg, res);
+                memcpy(cv, res, sizeof cv);
+            }
+        }
+        if (nchunks == 1) break;
+        uint64_t total = (uint64_t)(ci + 1);
+        uint32_t cur[8]; memcpy(cur, cv, sizeof cur);
+        if (ci + 1 < nchunks) {
+            while ((total & 1ULL) == 0ULL) {
+                uint32_t left[8]; memcpy(left, stack[--sp], sizeof left);
+                uint8_t pblk[64];
+                for (int i = 0; i < 8; i++) { l2_w32le(pblk + i * 4, left[i]); l2_w32le(pblk + 32 + i * 4, cur[i]); }
+                uint32_t res[16]; l2_b3_compress(IV, pblk, 0, 64, 4U, res); memcpy(cur, res, sizeof cur);
+                total >>= 1;
+            }
+            memcpy(stack[sp++], cur, sizeof cur);
+        } else {
+            while (sp > 1) {
+                uint32_t left[8]; memcpy(left, stack[--sp], sizeof left);
+                uint8_t pblk[64];
+                for (int i = 0; i < 8; i++) { l2_w32le(pblk + i * 4, left[i]); l2_w32le(pblk + 32 + i * 4, cur[i]); }
+                uint32_t res[16]; l2_b3_compress(IV, pblk, 0, 64, 4U, res); memcpy(cur, res, sizeof cur);
+            }
+            uint32_t left[8]; memcpy(left, stack[--sp], sizeof left);
+            memcpy(out_cv, IV, sizeof IV);
+            for (int i = 0; i < 8; i++) { l2_w32le(last_blk + i * 4, left[i]); l2_w32le(last_blk + 32 + i * 4, cur[i]); }
+            last_ctr = 0; last_len = 64; last_flg = 4U | 8U;
+        }
+    }
+    l2_b3_compress(out_cv, last_blk, last_ctr, last_len, last_flg, out_w);
+    for (int i = 0; i < 8; i++) l2_w32le(out + i * 4, out_w[i]);
+}
+
+LumenVal lumen_crypto_blake3(LumenVal xv) {
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t dig[32]; l2_blake3_raw(d, n, dig); free(d);
+    return rt_bytes_to_hex_val(dig, 32);
+}
+
+LumenVal lumen_crypto_hkdf_sha256(LumenVal ikmv, LumenVal saltv, LumenVal infov, LumenVal lenv) {
+    size_t ikl=0, sl=0, il=0;
+    uint8_t *ikm = rt_extract_bytes(ikmv, &ikl);
+    uint8_t *salt = rt_extract_bytes(saltv, &sl);
+    uint8_t *info = rt_extract_bytes(infov, &il);
+    int64_t olen = lumen_to_int(lenv); if (olen < 0) olen = 0;
+    uint8_t zsalt[32] = {0}, prk[32];
+    l2_hmac_sha256_raw(sl ? salt : zsalt, sl ? sl : 32, ikm, ikl, prk);
+    uint8_t *okm = (uint8_t *)malloc((size_t)olen ? (size_t)olen : 1);
+    uint8_t t[32]; size_t tlen = 0, got = 0; uint8_t cnt = 1;
+    uint8_t *blk = (uint8_t *)malloc(32 + il + 1);
+    while (got < (size_t)olen) {
+        if (tlen) memcpy(blk, t, tlen);
+        if (il) memcpy(blk + tlen, info, il);
+        blk[tlen + il] = cnt++;
+        l2_hmac_sha256_raw(prk, 32, blk, tlen + il + 1, t);
+        tlen = 32;
+        size_t take = (size_t)olen - got; if (take > 32) take = 32;
+        memcpy(okm + got, t, take); got += take;
+    }
+    LumenVal v = l2_bytes_to_list(okm, (size_t)olen);
+    free(blk); free(okm); free(ikm); free(salt); free(info); return v;
+}
+
+LumenVal lumen_crypto_pbkdf2_sha256(LumenVal pv, LumenVal sv, LumenVal itv, LumenVal dklv) {
+    size_t pl=0, sl=0;
+    uint8_t *pass = rt_extract_bytes(pv, &pl);
+    uint8_t *salt = rt_extract_bytes(sv, &sl);
+    int64_t iters = lumen_to_int(itv); if (iters < 1) iters = 1;
+    int64_t dklen = lumen_to_int(dklv); if (dklen < 0) dklen = 0;
+    uint8_t *out = (uint8_t *)malloc((size_t)dklen ? (size_t)dklen : 1);
+    uint8_t *sb = (uint8_t *)malloc(sl + 4);
+    if (sl) memcpy(sb, salt, sl);
+    size_t blocks = ((size_t)dklen + 31) / 32, off = 0;
+    for (size_t b = 1; b <= blocks; b++) {
+        l2_w32be(sb + sl, (uint32_t)b);
+        uint8_t u[32], t[32];
+        l2_hmac_sha256_raw(pass, pl, sb, sl + 4, u);
+        memcpy(t, u, 32);
+        for (int64_t it = 1; it < iters; it++) {
+            l2_hmac_sha256_raw(pass, pl, u, 32, u);
+            for (int k = 0; k < 32; k++) t[k] ^= u[k];
+        }
+        size_t take = (size_t)dklen - off; if (take > 32) take = 32;
+        memcpy(out + off, t, take); off += take;
+    }
+    LumenVal v = l2_bytes_to_list(out, (size_t)dklen);
+    free(sb); free(out); free(pass); free(salt); return v;
+}
+
+/* BLAKE2b + RFC 9106 Argon2id */
+static void l2_b2b_g(uint64_t v[16], int a, int b, int c, int d, uint64_t x, uint64_t y) {
+    v[a] += v[b] + x; v[d] = l2_rotr64(v[d] ^ v[a], 32);
+    v[c] += v[d];     v[b] = l2_rotr64(v[b] ^ v[c], 24);
+    v[a] += v[b] + y; v[d] = l2_rotr64(v[d] ^ v[a], 16);
+    v[c] += v[d];     v[b] = l2_rotr64(v[b] ^ v[c], 63);
+}
+static void l2_blake2b(size_t out_len, const uint8_t *data, size_t len, uint8_t *out) {
+    static const uint64_t IV[8] = {
+        0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+        0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL
+    };
+    static const uint8_t SIG[12][16] = {
+        {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15},{14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3},
+        {11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4},{7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8},
+        {9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13},{2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9},
+        {12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11},{13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10},
+        {6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5},{10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0},
+        {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15},{14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3}
+    };
+    size_t ol = out_len < 1 ? 1 : (out_len > 64 ? 64 : out_len);
+    uint64_t h[8]; memcpy(h, IV, sizeof h);
+    h[0] ^= 0x01010000ULL ^ (uint64_t)ol;
+    size_t pos = 0; uint64_t t = 0;
+    while (len - pos > 128) {
+        t += 128;
+        uint64_t v[16], m[16];
+        for (int i = 0; i < 16; i++) m[i] = l2_r64le(data + pos + i * 8);
+        for (int i = 0; i < 8; i++) { v[i] = h[i]; v[8+i] = IV[i]; }
+        v[12] ^= t;
+        for (int r = 0; r < 12; r++) {
+            l2_b2b_g(v,0,4,8,12,m[SIG[r][0]],m[SIG[r][1]]); l2_b2b_g(v,1,5,9,13,m[SIG[r][2]],m[SIG[r][3]]);
+            l2_b2b_g(v,2,6,10,14,m[SIG[r][4]],m[SIG[r][5]]); l2_b2b_g(v,3,7,11,15,m[SIG[r][6]],m[SIG[r][7]]);
+            l2_b2b_g(v,0,5,10,15,m[SIG[r][8]],m[SIG[r][9]]); l2_b2b_g(v,1,6,11,12,m[SIG[r][10]],m[SIG[r][11]]);
+            l2_b2b_g(v,2,7,8,13,m[SIG[r][12]],m[SIG[r][13]]); l2_b2b_g(v,3,4,9,14,m[SIG[r][14]],m[SIG[r][15]]);
+        }
+        for (int i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i+8];
+        pos += 128;
+    }
+    uint8_t last[128] = {0}; size_t rem = len - pos;
+    if (rem) memcpy(last, data + pos, rem);
+    t += rem;
+    uint64_t v[16], m[16];
+    for (int i = 0; i < 16; i++) m[i] = l2_r64le(last + i * 8);
+    for (int i = 0; i < 8; i++) { v[i] = h[i]; v[8+i] = IV[i]; }
+    v[12] ^= t; v[14] = ~v[14];
+    for (int r = 0; r < 12; r++) {
+        l2_b2b_g(v,0,4,8,12,m[SIG[r][0]],m[SIG[r][1]]); l2_b2b_g(v,1,5,9,13,m[SIG[r][2]],m[SIG[r][3]]);
+        l2_b2b_g(v,2,6,10,14,m[SIG[r][4]],m[SIG[r][5]]); l2_b2b_g(v,3,7,11,15,m[SIG[r][6]],m[SIG[r][7]]);
+        l2_b2b_g(v,0,5,10,15,m[SIG[r][8]],m[SIG[r][9]]); l2_b2b_g(v,1,6,11,12,m[SIG[r][10]],m[SIG[r][11]]);
+        l2_b2b_g(v,2,7,8,13,m[SIG[r][12]],m[SIG[r][13]]); l2_b2b_g(v,3,4,9,14,m[SIG[r][14]],m[SIG[r][15]]);
+    }
+    for (int i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i+8];
+    uint8_t full[64];
+    for (int i = 0; i < 8; i++) l2_w64le(full + i * 8, h[i]);
+    memcpy(out, full, ol);
+}
+
+static void l2_argon2_h_prime(size_t out_len, const uint8_t *inp, size_t in_len, uint8_t *out) {
+    uint8_t *buf = (uint8_t *)malloc(4 + in_len);
+    l2_w32le(buf, (uint32_t)out_len);
+    if (in_len) memcpy(buf + 4, inp, in_len);
+    if (out_len <= 64) { l2_blake2b(out_len, buf, 4 + in_len, out); free(buf); return; }
+    uint8_t v[64]; l2_blake2b(64, buf, 4 + in_len, v); free(buf);
+    memcpy(out, v, 32);
+    size_t pos = 32, r = ((out_len + 31) / 32) - 2;
+    for (size_t i = 2; i <= r; i++) {
+        l2_blake2b(64, v, 64, v);
+        memcpy(out + pos, v, 32); pos += 32;
+    }
+    size_t last_len = out_len - 32 * r;
+    l2_blake2b(last_len, v, 64, out + pos);
+}
+
+static inline uint64_t l2_flamka(uint64_t x, uint64_t y) {
+    return x + y + 2ULL * ((x & 0xffffffffULL) * (y & 0xffffffffULL));
+}
+static void l2_a2_g(uint64_t r[128], int a, int b, int c, int d) {
+    r[a] = l2_flamka(r[a], r[b]); r[d] = l2_rotr64(r[d] ^ r[a], 32);
+    r[c] = l2_flamka(r[c], r[d]); r[b] = l2_rotr64(r[b] ^ r[c], 24);
+    r[a] = l2_flamka(r[a], r[b]); r[d] = l2_rotr64(r[d] ^ r[a], 16);
+    r[c] = l2_flamka(r[c], r[d]); r[b] = l2_rotr64(r[b] ^ r[c], 63);
+}
+static void l2_a2_perm16(uint64_t r[128], const int *idx) {
+    l2_a2_g(r,idx[0],idx[4],idx[8],idx[12]); l2_a2_g(r,idx[1],idx[5],idx[9],idx[13]);
+    l2_a2_g(r,idx[2],idx[6],idx[10],idx[14]); l2_a2_g(r,idx[3],idx[7],idx[11],idx[15]);
+    l2_a2_g(r,idx[0],idx[5],idx[10],idx[15]); l2_a2_g(r,idx[1],idx[6],idx[11],idx[12]);
+    l2_a2_g(r,idx[2],idx[7],idx[8],idx[13]); l2_a2_g(r,idx[3],idx[4],idx[9],idx[14]);
+}
+static void l2_a2_fill(const uint64_t prev[128], const uint64_t refb[128], uint64_t next[128], int with_xor) {
+    uint64_t r[128], z[128];
+    for (int i = 0; i < 128; i++) { r[i] = prev[i] ^ refb[i]; z[i] = r[i]; }
+    for (int row = 0; row < 8; row++) {
+        int s = row * 16;
+        int idx[16] = {s,s+1,s+2,s+3,s+4,s+5,s+6,s+7,s+8,s+9,s+10,s+11,s+12,s+13,s+14,s+15};
+        l2_a2_perm16(z, idx);
+    }
+    for (int col = 0; col < 8; col++) {
+        int s = col * 2;
+        int idx[16] = {s,s+1,s+16,s+17,s+32,s+33,s+48,s+49,s+64,s+65,s+80,s+81,s+96,s+97,s+112,s+113};
+        l2_a2_perm16(z, idx);
+    }
+    for (int i = 0; i < 128; i++) next[i] = with_xor ? (next[i] ^ r[i] ^ z[i]) : (r[i] ^ z[i]);
+}
+
+LumenVal lumen_crypto_argon2id(LumenVal pv, LumenVal sv, LumenVal mv, LumenVal itv, LumenVal olv) {
+    size_t pl = 0, sl = 0;
+    uint8_t *pwd = rt_extract_bytes(pv, &pl);
+    uint8_t *salt = rt_extract_bytes(sv, &sl);
+    int64_t m_req = lumen_to_int(mv); if (m_req < 8) m_req = 8;
+    size_t seg_len = (size_t)(m_req / 4), m_blocks = seg_len * 4;
+    int64_t t_cost = lumen_to_int(itv); if (t_cost < 1) t_cost = 1;
+    int64_t ol = lumen_to_int(olv); if (ol < 4) ol = 4; if (ol > 1024) ol = 1024;
+
+    uint8_t *h0_in = (uint8_t *)malloc(44 + pl + sl);
+    uint32_t hdr_w[7] = {1U, (uint32_t)ol, (uint32_t)m_blocks, (uint32_t)t_cost, 0x13U, 2U, (uint32_t)pl};
+    for (int i = 0; i < 7; i++) l2_w32le(h0_in + i * 4, hdr_w[i]);
+    if (pl) memcpy(h0_in + 28, pwd, pl);
+    l2_w32le(h0_in + 28 + pl, (uint32_t)sl);
+    if (sl) memcpy(h0_in + 32 + pl, salt, sl);
+    l2_w32le(h0_in + 32 + pl + sl, 0); l2_w32le(h0_in + 36 + pl + sl, 0);
+    uint8_t h0[64]; l2_blake2b(64, h0_in, 40 + pl + sl, h0); free(h0_in);
+
+    uint64_t (*mem)[128] = (uint64_t (*)[128])calloc(m_blocks, sizeof(uint64_t[128]));
+    for (int idx = 0; idx < 2; idx++) {
+        uint8_t seed[72] = {0}, blk[1024];
+        memcpy(seed, h0, 64); l2_w32le(seed + 64, (uint32_t)idx);
+        l2_argon2_h_prime(1024, seed, 72, blk);
+        for (int w = 0; w < 128; w++) mem[idx][w] = l2_r64le(blk + w * 8);
+    }
+    uint64_t zero_blk[128] = {0};
+    for (int64_t pass = 0; pass < t_cost; pass++) {
+        for (size_t slice = 0; slice < 4; slice++) {
+            int data_indep = (pass == 0 && slice < 2);
+            size_t start_idx = (pass == 0 && slice == 0) ? 2 : 0;
+            uint64_t addr_in[128] = {0}, addr_blk[128] = {0};
+            if (data_indep) {
+                addr_in[0] = (uint64_t)pass; addr_in[1] = 0; addr_in[2] = slice;
+                addr_in[3] = m_blocks; addr_in[4] = (uint64_t)t_cost; addr_in[5] = 2;
+            }
+            for (size_t idx = start_idx; idx < seg_len; idx++) {
+                size_t cur = slice * seg_len + idx;
+                size_t prev = (cur == 0) ? (m_blocks - 1) : (cur - 1);
+                uint64_t j1;
+                if (data_indep) {
+                    if (idx == start_idx || idx % 128 == 0) {
+                        addr_in[6]++;
+                        uint64_t tmp[128];
+                        l2_a2_fill(zero_blk, addr_in, tmp, 0);
+                        l2_a2_fill(zero_blk, tmp, addr_blk, 0);
+                    }
+                    j1 = addr_blk[idx % 128] & 0xffffffffULL;
+                } else {
+                    j1 = mem[prev][0] & 0xffffffffULL;
+                }
+                size_t area = (pass == 0) ? (slice * seg_len + idx - 1) : (m_blocks - seg_len + idx - 1);
+                size_t start_pos = (pass == 0) ? 0 : (((slice + 1) % 4) * seg_len);
+                uint64_t x = (j1 * j1) >> 32;
+                uint64_t y = ((uint64_t)area * x) >> 32;
+                uint64_t zz = (uint64_t)area - 1 - y;
+                size_t ref_pos = (start_pos + (size_t)zz) % m_blocks;
+                uint64_t prev_c[128], ref_c[128];
+                memcpy(prev_c, mem[prev], sizeof prev_c); memcpy(ref_c, mem[ref_pos], sizeof ref_c);
+                l2_a2_fill(prev_c, ref_c, mem[cur], pass > 0);
+            }
+        }
+    }
+    uint8_t fin[1024];
+    for (int i = 0; i < 128; i++) l2_w64le(fin + i * 8, mem[m_blocks - 1][i]);
+    free(mem); free(pwd); free(salt);
+    uint8_t *out = (uint8_t *)malloc((size_t)ol);
+    l2_argon2_h_prime((size_t)ol, fin, 1024, out);
+    LumenVal res = l2_bytes_to_list(out, (size_t)ol);
+    free(out);
+    return res;
+}
+
+/* AES-128/256-GCM */
+static void l2_aes_expand(const uint8_t *key, size_t klen, uint32_t rk[60], int *nr) {
+    static const uint8_t SB[256] = {
+        0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+        0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+        0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+        0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+        0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+        0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+        0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+        0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+        0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+        0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+        0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+        0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+        0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+        0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+        0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+        0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+    };
+    static const uint32_t RCON[11] = {0,0x01000000,0x02000000,0x04000000,0x08000000,0x10000000,0x20000000,0x40000000,0x80000000,0x1b000000,0x36000000};
+    int nk = (int)(klen / 4); *nr = nk + 6;
+    for (int i = 0; i < nk; i++) rk[i] = l2_r32be(key + i * 4);
+    for (int i = nk; i < 4 * (*nr + 1); i++) {
+        uint32_t tmp = rk[i - 1];
+        if (i % nk == 0) {
+            uint32_t r = (tmp << 8) | (tmp >> 24);
+            tmp = ((uint32_t)SB[r>>24]<<24) | ((uint32_t)SB[(r>>16)&0xff]<<16) | ((uint32_t)SB[(r>>8)&0xff]<<8) | SB[r&0xff];
+            tmp ^= RCON[i / nk];
+        } else if (nk > 6 && i % nk == 4) {
+            tmp = ((uint32_t)SB[tmp>>24]<<24) | ((uint32_t)SB[(tmp>>16)&0xff]<<16) | ((uint32_t)SB[(tmp>>8)&0xff]<<8) | SB[tmp&0xff];
+        }
+        rk[i] = rk[i - nk] ^ tmp;
+    }
+}
+static void l2_aes_encrypt_block(const uint32_t *rk, int nr, const uint8_t in[16], uint8_t out[16]) {
+    static const uint8_t SB[256] = {
+        0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+        0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+        0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+        0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+        0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+        0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+        0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+        0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+        0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+        0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+        0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+        0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+        0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+        0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+        0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+        0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+    };
+    uint8_t s[16]; memcpy(s, in, 16);
+    for (int i = 0; i < 4; i++) { uint32_t w = l2_r32be(s + i*4) ^ rk[i]; l2_w32be(s + i*4, w); }
+    for (int r = 1; r <= nr; r++) {
+        for (int i = 0; i < 16; i++) s[i] = SB[s[i]];
+        uint8_t t = s[1]; s[1]=s[5]; s[5]=s[9]; s[9]=s[13]; s[13]=t;
+        t = s[2]; s[2]=s[10]; s[10]=t; t = s[6]; s[6]=s[14]; s[14]=t;
+        t = s[15]; s[15]=s[11]; s[11]=s[7]; s[7]=s[3]; s[3]=t;
+        if (r < nr) {
+            for (int c = 0; c < 4; c++) {
+                uint8_t a0=s[c*4], a1=s[c*4+1], a2=s[c*4+2], a3=s[c*4+3];
+                #define XT(x) (uint8_t)(((x) << 1) ^ (((x) & 0x80) ? 0x1b : 0))
+                s[c*4]   = XT(a0)^XT(a1)^a1^a2^a3;
+                s[c*4+1] = a0^XT(a1)^XT(a2)^a2^a3;
+                s[c*4+2] = a0^a1^XT(a2)^XT(a3)^a3;
+                s[c*4+3] = XT(a0)^a0^a1^a2^XT(a3);
+                #undef XT
+            }
+        }
+        for (int i = 0; i < 4; i++) { uint32_t w = l2_r32be(s + i*4) ^ rk[r*4 + i]; l2_w32be(s + i*4, w); }
+    }
+    memcpy(out, s, 16);
+}
+static void l2_ghash_mul(uint8_t x[16], const uint8_t y[16]) {
+    uint64_t zh = 0, zl = 0;
+    uint64_t vh = l2_r64be(y), vl = l2_r64be(y + 8);
+    uint64_t xh = l2_r64be(x), xl = l2_r64be(x + 8);
+    for (int i = 0; i < 128; i++) {
+        uint64_t bit = (i < 64) ? ((xh >> (63 - i)) & 1ULL) : ((xl >> (127 - i)) & 1ULL);
+        if (bit) { zh ^= vh; zl ^= vl; }
+        uint64_t lsb = vl & 1ULL;
+        vl = (vl >> 1) | (vh << 63); vh >>= 1;
+        if (lsb) vh ^= 0xe100000000000000ULL;
+    }
+    l2_w64be(x, zh); l2_w64be(x + 8, zl);
+}
+static void l2_ghash_auth(const uint8_t h[16], const uint8_t *aad, size_t alen, const uint8_t *ct, size_t clen, uint8_t tag[16]) {
+    memset(tag, 0, 16);
+    for (size_t off = 0; off < alen; off += 16) {
+        size_t take = alen - off < 16 ? alen - off : 16;
+        for (size_t i = 0; i < take; i++) tag[i] ^= aad[off + i];
+        l2_ghash_mul(tag, h);
+    }
+    for (size_t off = 0; off < clen; off += 16) {
+        size_t take = clen - off < 16 ? clen - off : 16;
+        for (size_t i = 0; i < take; i++) tag[i] ^= ct[off + i];
+        l2_ghash_mul(tag, h);
+    }
+    uint8_t lens[16]; l2_w64be(lens, (uint64_t)alen * 8ULL); l2_w64be(lens + 8, (uint64_t)clen * 8ULL);
+    for (int i = 0; i < 16; i++) tag[i] ^= lens[i];
+    l2_ghash_mul(tag, h);
+}
+
+LumenVal lumen_crypto_aes_gcm_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, LumenVal av) {
+    size_t kl=0, nl=0, pl=0, al=0;
+    uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *pt=rt_extract_bytes(pv,&pl), *aad=rt_extract_bytes(av,&al);
+    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12) { free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.aes_gcm: key must be 16/24/32B and nonce 12B"); }
+    uint32_t rk[60]; int nr = 0; l2_aes_expand(key, kl, rk, &nr);
+    uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
+    memcpy(j0, nonce, 12); j0[15] = 1;
+    uint8_t *out = (uint8_t *)malloc(pl + 16);
+    for (size_t off = 0, ctr = 2; off < pl; off += 16, ctr++) {
+        uint8_t cb[16], ks[16]; memcpy(cb, j0, 12); l2_w32be(cb + 12, (uint32_t)ctr);
+        l2_aes_encrypt_block(rk, nr, cb, ks);
+        size_t take = pl - off < 16 ? pl - off : 16;
+        for (size_t i = 0; i < take; i++) out[off + i] = pt[off + i] ^ ks[i];
+    }
+    uint8_t s[16], e0[16]; l2_ghash_auth(h, aad, al, out, pl, s); l2_aes_encrypt_block(rk, nr, j0, e0);
+    for (int i = 0; i < 16; i++) out[pl + i] = s[i] ^ e0[i];
+    LumenVal v = l2_bytes_to_list(out, pl + 16);
+    free(out); free(key); free(nonce); free(pt); free(aad); return v;
+}
+
+LumenVal lumen_crypto_aes_gcm_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, LumenVal av) {
+    size_t kl=0, nl=0, ctl=0, al=0;
+    uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *ct_tag=rt_extract_bytes(ctv,&ctl), *aad=rt_extract_bytes(av,&al);
+    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12 || ctl < 16) { free(key); free(nonce); free(ct_tag); free(aad); lumen_die("crypto.aes_gcm: invalid key/nonce/ciphertext"); }
+    uint32_t rk[60]; int nr = 0; l2_aes_expand(key, kl, rk, &nr);
+    uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
+    memcpy(j0, nonce, 12); j0[15] = 1;
+    size_t clen = ctl - 16;
+    uint8_t exp[16], e0[16]; l2_ghash_auth(h, aad, al, ct_tag, clen, exp); l2_aes_encrypt_block(rk, nr, j0, e0);
+    uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)((exp[i] ^ e0[i]) ^ ct_tag[clen + i]);
+    if (diff != 0) { free(key); free(nonce); free(ct_tag); free(aad); return lumen_nil(); }
+    uint8_t *pt = (uint8_t *)malloc(clen ? clen : 1);
+    for (size_t off = 0, ctr = 2; off < clen; off += 16, ctr++) {
+        uint8_t cb[16], ks[16]; memcpy(cb, j0, 12); l2_w32be(cb + 12, (uint32_t)ctr);
+        l2_aes_encrypt_block(rk, nr, cb, ks);
+        size_t take = clen - off < 16 ? clen - off : 16;
+        for (size_t i = 0; i < take; i++) pt[off + i] = ct_tag[off + i] ^ ks[i];
+    }
+    LumenVal v = l2_bytes_to_list(pt, clen);
+    free(pt); free(key); free(nonce); free(ct_tag); free(aad); return v;
+}
+
+/* ChaCha20-Poly1305 RFC 8439 */
+static void l2_cc_qr(uint32_t s[16], int a, int b, int c, int d) {
+    s[a]+=s[b]; s[d]=l2_rotl32(s[d]^s[a],16); s[c]+=s[d]; s[b]=l2_rotl32(s[b]^s[c],12);
+    s[a]+=s[b]; s[d]=l2_rotl32(s[d]^s[a],8);  s[c]+=s[d]; s[b]=l2_rotl32(s[b]^s[c],7);
+}
+static void l2_chacha20_block(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], uint8_t out[64]) {
+    uint32_t st[16] = {0x61707865U,0x3320646eU,0x79622d32U,0x6b206574U,0,0,0,0,0,0,0,0,ctr,0,0,0}, w[16];
+    for (int i = 0; i < 8; i++) st[4 + i] = l2_r32le(key + i * 4);
+    for (int i = 0; i < 3; i++) st[13 + i] = l2_r32le(nonce + i * 4);
+    memcpy(w, st, sizeof st);
+    for (int r = 0; r < 10; r++) {
+        l2_cc_qr(w,0,4,8,12); l2_cc_qr(w,1,5,9,13); l2_cc_qr(w,2,6,10,14); l2_cc_qr(w,3,7,11,15);
+        l2_cc_qr(w,0,5,10,15); l2_cc_qr(w,1,6,11,12); l2_cc_qr(w,2,7,8,13); l2_cc_qr(w,3,4,9,14);
+    }
+    for (int i = 0; i < 16; i++) l2_w32le(out + i * 4, w[i] + st[i]);
+}
+static void l2_poly1305_mac(const uint8_t key[32], const uint8_t *aad, size_t alen, const uint8_t *ct, size_t clen, uint8_t tag[16]) {
+    uint32_t t0=l2_r32le(key)&0x0fffffffU, t1=l2_r32le(key+4)&0x0ffffffcU, t2=l2_r32le(key+8)&0x0ffffffcU, t3=l2_r32le(key+12)&0x0ffffffcU;
+    uint32_t r0=t0&0x3ffffffU, r1=((t0>>26)|(t1<<6))&0x3ffff03U, r2=((t1>>20)|(t2<<12))&0x3ffc0ffU, r3=((t2>>14)|(t3<<18))&0x3f03fffU, r4=(t3>>8)&0x00fffffU;
+    uint32_t s1=r1*5, s2=r2*5, s3=r3*5, s4=r4*5;
+    uint32_t h0=0, h1=0, h2=0, h3=0, h4=0;
+    size_t apad = (16 - (alen % 16)) % 16, cpad = (16 - (clen % 16)) % 16;
+    size_t tot = alen + apad + clen + cpad + 16;
+    uint8_t *buf = (uint8_t *)calloc(tot, 1);
+    if (alen) memcpy(buf, aad, alen);
+    if (clen) memcpy(buf + alen + apad, ct, clen);
+    l2_w64le(buf + alen + apad + clen + cpad, (uint64_t)alen);
+    l2_w64le(buf + alen + apad + clen + cpad + 8, (uint64_t)clen);
+    for (size_t off = 0; off < tot; off += 16) {
+        h0 += l2_r32le(buf + off) & 0x3ffffffU;
+        h1 += (l2_r32le(buf + off + 3) >> 2) & 0x3ffffffU;
+        h2 += (l2_r32le(buf + off + 6) >> 4) & 0x3ffffffU;
+        h3 += (l2_r32le(buf + off + 9) >> 6) & 0x3ffffffU;
+        h4 += (l2_r32le(buf + off + 12) >> 8) | (1U << 24);
+        uint64_t d0 = (uint64_t)h0*r0 + (uint64_t)h1*s4 + (uint64_t)h2*s3 + (uint64_t)h3*s2 + (uint64_t)h4*s1;
+        uint64_t d1 = (uint64_t)h0*r1 + (uint64_t)h1*r0 + (uint64_t)h2*s4 + (uint64_t)h3*s3 + (uint64_t)h4*s2;
+        uint64_t d2 = (uint64_t)h0*r2 + (uint64_t)h1*r1 + (uint64_t)h2*r0 + (uint64_t)h3*s4 + (uint64_t)h4*s3;
+        uint64_t d3 = (uint64_t)h0*r3 + (uint64_t)h1*r2 + (uint64_t)h2*r1 + (uint64_t)h3*r0 + (uint64_t)h4*s4;
+        uint64_t d4 = (uint64_t)h0*r4 + (uint64_t)h1*r3 + (uint64_t)h2*r2 + (uint64_t)h3*r1 + (uint64_t)h4*r0;
+        uint32_t c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffffU;
+        d1 += c; c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffffU;
+        d2 += c; c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffffU;
+        d3 += c; c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffffU;
+        d4 += c; c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffffU;
+        h0 += c * 5U; c = h0 >> 26; h0 &= 0x3ffffffU; h1 += c;
+    }
+    free(buf);
+    uint32_t c = h1 >> 26; h1 &= 0x3ffffffU; h2 += c; c = h2 >> 26; h2 &= 0x3ffffffU;
+    h3 += c; c = h3 >> 26; h3 &= 0x3ffffffU; h4 += c; c = h4 >> 26; h4 &= 0x3ffffffU;
+    h0 += c * 5U; c = h0 >> 26; h0 &= 0x3ffffffU; h1 += c;
+    uint32_t g0=h0+5U; c=g0>>26; g0&=0x3ffffffU; uint32_t g1=h1+c; c=g1>>26; g1&=0x3ffffffU;
+    uint32_t g2=h2+c; c=g2>>26; g2&=0x3ffffffU; uint32_t g3=h3+c; c=g3>>26; g3&=0x3ffffffU;
+    uint32_t g4=h4+c-(1U<<26), mask=(g4>>31)-1U;
+    h0=(h0&~mask)|(g0&mask); h1=(h1&~mask)|(g1&mask); h2=(h2&~mask)|(g2&mask); h3=(h3&~mask)|(g3&mask); h4=(h4&~mask)|(g4&mask);
+    uint64_t f0 = ((uint64_t)((h0)|(h1<<26))) + l2_r32le(key+16);
+    uint64_t f1 = ((uint64_t)((h1>>6)|(h2<<20))) + l2_r32le(key+20) + (f0>>32);
+    uint64_t f2 = ((uint64_t)((h2>>12)|(h3<<14))) + l2_r32le(key+24) + (f1>>32);
+    uint64_t f3 = ((uint64_t)((h3>>18)|(h4<<8))) + l2_r32le(key+28) + (f2>>32);
+    l2_w32le(tag,(uint32_t)f0); l2_w32le(tag+4,(uint32_t)f1); l2_w32le(tag+8,(uint32_t)f2); l2_w32le(tag+12,(uint32_t)f3);
+}
+
+LumenVal lumen_crypto_chacha20_poly1305_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, LumenVal av) {
+    size_t kl=0, nl=0, pl=0, al=0;
+    uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *pt=rt_extract_bytes(pv,&pl), *aad=rt_extract_bytes(av,&al);
+    if (kl != 32 || nl != 12) { free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.chacha20: key must be 32B and nonce 12B"); }
+    uint8_t otk[64]; l2_chacha20_block(key, 0, nonce, otk);
+    uint8_t *out = (uint8_t *)malloc(pl + 16);
+    for (size_t off = 0, ctr = 1; off < pl; off += 64, ctr++) {
+        uint8_t ks[64]; l2_chacha20_block(key, (uint32_t)ctr, nonce, ks);
+        size_t take = pl - off < 64 ? pl - off : 64;
+        for (size_t i = 0; i < take; i++) out[off + i] = pt[off + i] ^ ks[i];
+    }
+    l2_poly1305_mac(otk, aad, al, out, pl, out + pl);
+    LumenVal v = l2_bytes_to_list(out, pl + 16);
+    free(out); free(key); free(nonce); free(pt); free(aad); return v;
+}
+
+LumenVal lumen_crypto_chacha20_poly1305_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, LumenVal av) {
+    size_t kl=0, nl=0, ctl=0, al=0;
+    uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *ct=rt_extract_bytes(ctv,&ctl), *aad=rt_extract_bytes(av,&al);
+    if (kl != 32 || nl != 12 || ctl < 16) { free(key); free(nonce); free(ct); free(aad); lumen_die("crypto.chacha20: invalid key/nonce/ciphertext"); }
+    uint8_t otk[64], exp[16]; l2_chacha20_block(key, 0, nonce, otk);
+    size_t clen = ctl - 16; l2_poly1305_mac(otk, aad, al, ct, clen, exp);
+    uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)(exp[i] ^ ct[clen + i]);
+    if (diff != 0) { free(key); free(nonce); free(ct); free(aad); return lumen_nil(); }
+    uint8_t *pt = (uint8_t *)malloc(clen ? clen : 1);
+    for (size_t off = 0, ctr = 1; off < clen; off += 64, ctr++) {
+        uint8_t ks[64]; l2_chacha20_block(key, (uint32_t)ctr, nonce, ks);
+        size_t take = clen - off < 64 ? clen - off : 64;
+        for (size_t i = 0; i < take; i++) pt[off + i] = ct[off + i] ^ ks[i];
+    }
+    LumenVal v = l2_bytes_to_list(pt, clen);
+    free(pt); free(key); free(nonce); free(ct); free(aad); return v;
+}
+
+/* Curve25519 + Ed25519 (TweetNaCl 64-bit gf) */
+typedef int64_t l2_gf[16];
+static void l2_gf_car(l2_gf o) {
+    for (int i = 0; i < 16; i++) { o[i] += 65536LL; int64_t c = o[i] >> 16; o[(i+1)*(i<15)] += c - 1 + 37 * (c - 1) * (i == 15); o[i] -= c << 16; }
+}
+static void l2_gf_sel(l2_gf p, l2_gf q, int b) {
+    int64_t c = ~(b - 1);
+    for (int i = 0; i < 16; i++) { int64_t t = c & (p[i] ^ q[i]); p[i] ^= t; q[i] ^= t; }
+}
+static void l2_gf_add(l2_gf o, const l2_gf a, const l2_gf b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
+static void l2_gf_sub(l2_gf o, const l2_gf a, const l2_gf b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
+static void l2_gf_mul(l2_gf o, const l2_gf a, const l2_gf b) {
+    int64_t t[31] = {0};
+    for (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
+    for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
+    for (int i = 0; i < 16; i++) o[i] = t[i];
+    l2_gf_car(o); l2_gf_car(o);
+}
+static void l2_gf_unpack(l2_gf o, const uint8_t n[32]) {
+    for (int i = 0; i < 16; i++) o[i] = (int64_t)n[2*i] + ((int64_t)n[2*i+1] << 8);
+    o[15] &= 0x7fff;
+}
+static void l2_gf_pack(uint8_t o[32], const l2_gf n) {
+    l2_gf t, m; memcpy(t, n, sizeof t); l2_gf_car(t); l2_gf_car(t); l2_gf_car(t);
+    for (int j = 0; j < 2; j++) {
+        m[0] = t[0] - 0xffed;
+        for (int i = 1; i < 15; i++) { m[i] = t[i] - 0xffff - ((m[i-1] >> 16) & 1); m[i-1] &= 0xffff; }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+        int b = (int)((m[15] >> 16) & 1); m[14] &= 0xffff;
+        l2_gf_sel(t, m, 1 - b);
+    }
+    for (int i = 0; i < 16; i++) { o[2*i] = (uint8_t)(t[i] & 0xff); o[2*i+1] = (uint8_t)(t[i] >> 8); }
+}
+static void l2_gf_inv(l2_gf o, const l2_gf inp) {
+    l2_gf c; memcpy(c, inp, sizeof c);
+    for (int a = 253; a >= 0; a--) { l2_gf_mul(c, c, c); if (a != 2 && a != 4) l2_gf_mul(c, c, inp); }
+    memcpy(o, c, sizeof c);
+}
+static void l2_gf_pow2523(l2_gf o, const l2_gf inp) {
+    l2_gf c; memcpy(c, inp, sizeof c);
+    for (int a = 250; a >= 0; a--) { l2_gf_mul(c, c, c); if (a != 1) l2_gf_mul(c, c, inp); }
+    memcpy(o, c, sizeof c);
+}
+static int l2_gf_neq(const l2_gf a, const l2_gf b) {
+    uint8_t c[32], d[32]; l2_gf_pack(c, a); l2_gf_pack(d, b);
+    int r = 0; for (int i = 0; i < 32; i++) r |= (c[i] ^ d[i]); return r != 0;
+}
+
+static void l2_x25519_raw(const uint8_t n[32], const uint8_t p[32], uint8_t out[32]) {
+    uint8_t z[32]; memcpy(z, n, 32); z[0] &= 248; z[31] = (z[31] & 127) | 64;
+    l2_gf x, x2={1}, z2={0}, x3, z3={1}, e;
+    static const l2_gf C121665 = {0xdb41, 1};
+    l2_gf_unpack(x, p);
+    memcpy(x3, x, sizeof x);
+    for (int i = 254; i >= 0; i--) {
+        int r = (z[i >> 3] >> (i & 7)) & 1;
+        l2_gf_sel(x2, x3, r); l2_gf_sel(z2, z3, r);
+        l2_gf_add(e, x2, z2); l2_gf_sub(x2, x2, z2); l2_gf_add(z2, x3, z3); l2_gf_sub(z3, x3, z3);
+        l2_gf da, cb, aa2, bb2, ee;
+        l2_gf_mul(da, z3, e); l2_gf_mul(cb, z2, x2);
+        l2_gf_add(x3, da, cb); l2_gf_mul(x3, x3, x3);
+        l2_gf_sub(z3, da, cb); l2_gf_mul(z3, z3, z3); l2_gf_mul(z3, z3, x);
+        l2_gf_mul(aa2, e, e); l2_gf_mul(bb2, x2, x2);
+        l2_gf_mul(x2, aa2, bb2);
+        l2_gf_sub(ee, aa2, bb2);
+        l2_gf_mul(z2, ee, C121665); l2_gf_add(z2, z2, aa2); l2_gf_mul(z2, ee, z2);
+        l2_gf_sel(x2, x3, r); l2_gf_sel(z2, z3, r);
+    }
+    l2_gf_inv(z2, z2); l2_gf_mul(x2, x2, z2); l2_gf_pack(out, x2);
+}
+
+LumenVal lumen_crypto_x25519_keypair(void) {
+    uint8_t sk[32], pk[32], bp[32] = {9};
+    if (!rt_csprng(sk, 32)) lumen_die("crypto.x25519_keypair: OS CSPRNG failed");
+    sk[0] &= 248; sk[31] = (sk[31] & 127) | 64;
+    l2_x25519_raw(sk, bp, pk);
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("public"), l2_bytes_to_list(pk, 32));
+    lumen_map_set(m, lumen_str_new("secret"), l2_bytes_to_list(sk, 32));
+    return m;
+}
+LumenVal lumen_crypto_x25519_shared(LumenVal skv, LumenVal pkv) {
+    size_t skl=0, pkl=0;
+    uint8_t *sk = rt_extract_bytes(skv, &skl), *pk = rt_extract_bytes(pkv, &pkl);
+    if (skl != 32 || pkl != 32) { free(sk); free(pk); lumen_die("crypto.x25519_shared: keys must be 32 bytes"); }
+    uint8_t sh[32]; l2_x25519_raw(sk, pk, sh);
+    free(sk); free(pk);
+    return l2_bytes_to_list(sh, 32);
+}
+
+static const l2_gf L2_GF1 = {1};
+static const l2_gf L2_D  = {0x78a3,0x1359,0x4dca,0x75eb,0xd8ab,0x4141,0x0a4d,0x0070,0xe898,0x7779,0x4079,0x8cc7,0xfe73,0x2b6f,0x6cee,0x5203};
+static const l2_gf L2_D2 = {0xf159,0x26b2,0x9b94,0xebd6,0xb156,0x8283,0x149a,0x00e0,0xd130,0xeef3,0x80f2,0x198e,0xfce7,0x56df,0xd9dc,0x2406};
+static const l2_gf L2_X  = {0xd51a,0x8f25,0x2d60,0xc956,0xa7b2,0x9525,0xc760,0x692c,0xdc5c,0xfdd6,0xe231,0xc0a4,0x53fe,0xcd6e,0x36d3,0x2169};
+static const l2_gf L2_Y  = {0x6658,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666};
+static const l2_gf L2_I  = {0xa0b0,0x4a0e,0x1b27,0xc4ee,0xe478,0xad2f,0x1806,0x2f43,0xd7a7,0x3dfb,0x0099,0x2b4d,0xdf0b,0x4fc1,0x2480,0x2b83};
+
+static void l2_ed_cswap(l2_gf p[4], l2_gf q[4], int b) { for (int i=0;i<4;i++) l2_gf_sel(p[i],q[i],b); }
+static void l2_ed_add(l2_gf p[4], l2_gf q[4]) {
+    l2_gf a,b,c,d,t,e,f,g,h;
+    l2_gf_sub(a,p[1],p[0]); l2_gf_sub(t,q[1],q[0]); l2_gf_mul(a,a,t);
+    l2_gf_add(b,p[0],p[1]); l2_gf_add(t,q[0],q[1]); l2_gf_mul(b,b,t);
+    l2_gf_mul(c,p[3],q[3]); l2_gf_mul(c,c,L2_D2);
+    l2_gf_mul(d,p[2],q[2]); l2_gf_add(d,d,d);
+    l2_gf_sub(e,b,a); l2_gf_sub(f,d,c); l2_gf_add(g,d,c); l2_gf_add(h,b,a);
+    l2_gf_mul(p[0],e,f); l2_gf_mul(p[1],h,g); l2_gf_mul(p[2],g,f); l2_gf_mul(p[3],e,h);
+}
+static void l2_ed_scalarmult(l2_gf p[4], l2_gf q[4], const uint8_t s[32]) {
+    memset(p[0],0,sizeof(l2_gf)); memcpy(p[1],L2_GF1,sizeof(l2_gf));
+    memcpy(p[2],L2_GF1,sizeof(l2_gf)); memset(p[3],0,sizeof(l2_gf));
+    for (int i = 255; i >= 0; i--) {
+        int b = (s[i >> 3] >> (i & 7)) & 1;
+        l2_ed_cswap(p, q, b); l2_ed_add(q, p); l2_ed_add(p, p); l2_ed_cswap(p, q, b);
+    }
+}
+static void l2_ed_scalarbase(l2_gf p[4], const uint8_t s[32]) {
+    l2_gf q[4];
+    memcpy(q[0],L2_X,sizeof(l2_gf)); memcpy(q[1],L2_Y,sizeof(l2_gf));
+    memcpy(q[2],L2_GF1,sizeof(l2_gf)); l2_gf_mul(q[3],L2_X,L2_Y);
+    l2_ed_scalarmult(p, q, s);
+}
+static void l2_ed_pack(uint8_t r[32], l2_gf p[4]) {
+    l2_gf tx, ty, zi; l2_gf_inv(zi, p[2]); l2_gf_mul(tx, p[0], zi); l2_gf_mul(ty, p[1], zi);
+    l2_gf_pack(r, ty); uint8_t xb[32]; l2_gf_pack(xb, tx);
+    r[31] ^= (uint8_t)((xb[0] & 1) << 7);
+}
+static int l2_ed_unpackneg(l2_gf r[4], const uint8_t p[32]) {
+    l2_gf t, chk, num, den, den2, den4, den7, base;
+    memcpy(r[2], L2_GF1, sizeof(l2_gf)); l2_gf_unpack(r[1], p);
+    l2_gf_mul(num, r[1], r[1]); l2_gf_mul(den, num, L2_D);
+    l2_gf_sub(num, num, r[2]); l2_gf_add(den, r[2], den);
+    l2_gf_mul(den2, den, den); l2_gf_mul(den4, den2, den2);
+    l2_gf_mul(den7, den4, den2); l2_gf_mul(den7, den7, den);
+    l2_gf_mul(base, num, den7); l2_gf_pow2523(t, base);
+    l2_gf_mul(r[0], num, den2); l2_gf_mul(r[0], r[0], den); l2_gf_mul(r[0], r[0], t);
+    l2_gf_mul(chk, r[0], r[0]); l2_gf_mul(chk, chk, den);
+    if (l2_gf_neq(chk, num)) l2_gf_mul(r[0], r[0], L2_I);
+    l2_gf_mul(chk, r[0], r[0]); l2_gf_mul(chk, chk, den);
+    if (l2_gf_neq(chk, num)) return 0;
+    uint8_t parity[32]; l2_gf_pack(parity, r[0]);
+    if ((parity[0] & 1) == (p[31] >> 7)) { l2_gf z={0}; l2_gf_sub(r[0], z, r[0]); }
+    l2_gf_mul(r[3], r[0], r[1]);
+    return 1;
+}
+static void l2_ed_modl(uint8_t r[32], int64_t x[64]) {
+    static const uint8_t L[32] = {0xed,0xd3,0xf5,0x5c,0x1a,0x63,0x12,0x58,0xd6,0x9c,0xf7,0xa2,0xde,0xf9,0xde,0x14,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x10};
+    for (int i = 63; i >= 32; i--) {
+        int64_t carry = 0;
+        for (int j = i - 32; j < i - 12; j++) {
+            x[j] += carry - 16 * x[i] * (int64_t)L[j - (i - 32)];
+            carry = (x[j] + 128) >> 8; x[j] -= carry * 256;
+        }
+        x[i - 12] += carry; x[i] = 0;
+    }
+    int64_t carry = 0;
+    for (int j = 0; j < 32; j++) { x[j] += carry - (x[31] >> 4) * (int64_t)L[j]; carry = x[j] >> 8; x[j] &= 255; }
+    for (int j = 0; j < 32; j++) x[j] -= carry * (int64_t)L[j];
+    for (int i = 0; i < 32; i++) { x[i + 1] += x[i] >> 8; r[i] = (uint8_t)(x[i] & 255); }
+}
+static void l2_ed_reduce(uint8_t r[64]) {
+    int64_t x[64]; for (int i = 0; i < 64; i++) x[i] = r[i];
+    memset(r, 0, 64); l2_ed_modl(r, x);
+}
+
+LumenVal lumen_crypto_ed25519_keypair(void) {
+    uint8_t seed[32], h[64], pk[32], sk[64];
+    if (!rt_csprng(seed, 32)) lumen_die("crypto.ed25519_keypair: OS CSPRNG failed");
+    l2_sha512_raw(seed, 32, h);
+    h[0] &= 248; h[31] = (h[31] & 63) | 64;
+    l2_gf p[4]; l2_ed_scalarbase(p, h); l2_ed_pack(pk, p);
+    memcpy(sk, seed, 32); memcpy(sk + 32, pk, 32);
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("public"), l2_bytes_to_list(pk, 32));
+    lumen_map_set(m, lumen_str_new("secret"), l2_bytes_to_list(sk, 64));
+    return m;
+}
+
+LumenVal lumen_crypto_ed25519_sign(LumenVal skv, LumenVal mv) {
+    size_t skl=0, ml=0; uint8_t *sk=rt_extract_bytes(skv,&skl), *msg=rt_extract_bytes(mv,&ml);
+    if (skl != 32 && skl != 64) { free(sk); free(msg); lumen_die("crypto.ed25519_sign: secret key must be 32 or 64 bytes"); }
+    uint8_t d[64], pk[32]; l2_sha512_raw(sk, 32, d);
+    d[0] &= 248; d[31] = (d[31] & 63) | 64;
+    if (skl == 64) memcpy(pk, sk + 32, 32);
+    else { l2_gf bp[4]; l2_ed_scalarbase(bp, d); l2_ed_pack(pk, bp); }
+    uint8_t *rbuf = (uint8_t *)malloc(32 + ml);
+    memcpy(rbuf, d + 32, 32); if (ml) memcpy(rbuf + 32, msg, ml);
+    uint8_t r[64]; l2_sha512_raw(rbuf, 32 + ml, r); free(rbuf); l2_ed_reduce(r);
+    l2_gf p[4]; l2_ed_scalarbase(p, r); uint8_t sig[64]; l2_ed_pack(sig, p);
+    uint8_t *hbuf = (uint8_t *)malloc(64 + ml);
+    memcpy(hbuf, sig, 32); memcpy(hbuf + 32, pk, 32); if (ml) memcpy(hbuf + 64, msg, ml);
+    uint8_t h[64]; l2_sha512_raw(hbuf, 64 + ml, h); free(hbuf); l2_ed_reduce(h);
+    int64_t x[64] = {0};
+    for (int i = 0; i < 32; i++) x[i] = r[i];
+    for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) x[i + j] += (int64_t)h[i] * (int64_t)d[j];
+    l2_ed_modl(sig + 32, x);
+    free(sk); free(msg);
+    return l2_bytes_to_list(sig, 64);
+}
+
+LumenVal lumen_crypto_ed25519_verify(LumenVal pkv, LumenVal mv, LumenVal sigv) {
+    size_t pkl=0, ml=0, sigl=0;
+    uint8_t *pk=rt_extract_bytes(pkv,&pkl), *msg=rt_extract_bytes(mv,&ml), *sig=rt_extract_bytes(sigv,&sigl);
+    if (pkl != 32 || sigl != 64) { free(pk); free(msg); free(sig); return lumen_false(); }
+    l2_gf p[4], q[4];
+    if (!l2_ed_unpackneg(q, pk)) { free(pk); free(msg); free(sig); return lumen_false(); }
+    uint8_t *hbuf = (uint8_t *)malloc(64 + ml);
+    memcpy(hbuf, sig, 32); memcpy(hbuf + 32, pk, 32); if (ml) memcpy(hbuf + 64, msg, ml);
+    uint8_t h[64]; l2_sha512_raw(hbuf, 64 + ml, h); free(hbuf); l2_ed_reduce(h);
+    l2_ed_scalarmult(p, q, h);
+    l2_ed_scalarbase(q, sig + 32); l2_ed_add(p, q);
+    uint8_t t[32]; l2_ed_pack(t, p);
+    uint8_t diff = 0; for (int i = 0; i < 32; i++) diff |= (uint8_t)(t[i] ^ sig[i]);
+    free(pk); free(msg); free(sig);
+    return lumen_bool(diff == 0);
+}
+
+LumenVal lumen_crypto_zeroize(LumenVal xv) {
+    if (lumen_is_ptr(xv)) {
+        LumenObj *o = (LumenObj *)unbox_ptr(xv);
+        if (o->kind == OBJ_LIST) {
+            LumenList *l = (LumenList *)o;
+            for (size_t i = 0; i < l->len; i++) l->items[i] = lumen_from_int(0);
+        } else if (o->kind == OBJ_CBUF) {
+            LumenCBuf *cb = (LumenCBuf *)o;
+            volatile uint8_t *vp = (volatile uint8_t *)cb->data;
+            for (size_t i = 0; i < cb->len; i++) vp[i] = 0;
+        }
+    }
+    return lumen_nil();
+}
+
+/* ---- datetime.* --------------------------------------------------------- */
+
+static void l2_civil_from_days(int64_t z, int64_t *yr, int *mo, int *da) {
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    uint64_t doe = (uint64_t)(z - era * 146097);
+    uint64_t yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
+    int64_t y = (int64_t)yoe + era * 400;
+    uint64_t doy = doe - (365*yoe + yoe/4 - yoe/100);
+    uint64_t mp = (5*doy + 2) / 153;
+    int d = (int)(doy - (153*mp + 2)/5 + 1);
+    int m = (int)(mp < 10 ? mp + 3 : mp - 9);
+    *yr = y + (m <= 2); *mo = m; *da = d;
+}
+static int64_t l2_days_from_civil(int64_t y, int m, int d) {
+    y -= (m <= 2);
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    uint64_t yoe = (uint64_t)(y - era * 400);
+    uint64_t doy = (uint64_t)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+    uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+static void l2_split_unix(int64_t secs, int64_t *yr, int *mo, int *da, int *hr, int *mi, int *sc, int *wd) {
+    int64_t days = secs >= 0 ? (secs / 86400) : ((secs - 86399) / 86400);
+    int64_t rem = secs - days * 86400;
+    *hr = (int)(rem / 3600); *mi = (int)((rem % 3600) / 60); *sc = (int)(rem % 60);
+    int w = (int)((days + 4) % 7); if (w < 0) w += 7; *wd = w;
+    l2_civil_from_days(days, yr, mo, da);
+}
+
+LumenVal lumen_datetime_now_ms(void) { return lumen_time_now(); }
+LumenVal lumen_datetime_now_utc(void) { return lumen_from_int(lumen_to_int(lumen_time_now()) / 1000); }
+LumenVal lumen_datetime_monotonic_ns(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq = {{0}}, t0 = {{0}};
+    if (freq.QuadPart == 0) { QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&t0); }
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    int64_t dt = now.QuadPart - t0.QuadPart;
+    int64_t secs = dt / freq.QuadPart, rem = dt % freq.QuadPart;
+    return lumen_from_int(secs * INT64_C(1000000000) + (rem * INT64_C(1000000000)) / freq.QuadPart);
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return lumen_from_int((int64_t)ts.tv_sec * INT64_C(1000000000) + (int64_t)ts.tv_nsec);
+#endif
+}
+LumenVal lumen_datetime_format(LumenVal sv, LumenVal fv) {
+    int64_t secs = lumen_to_int(sv);
+    size_t fn = 0; const char *fmt = rt_str_ptr(fv, &fn);
+    int64_t yr=0; int mo=0, da=0, hr=0, mi=0, sc=0, wd=0;
+    l2_split_unix(secs, &yr, &mo, &da, &hr, &mi, &sc, &wd);
+    if (fn == 0 || (fn == 3 && memcmp(fmt, "iso", 3) == 0)) {
+        char buf[40]; snprintf(buf, sizeof buf, "%04lld-%02d-%02dT%02d:%02d:%02dZ", (long long)yr, mo, da, hr, mi, sc);
+        return lumen_str_new(buf);
+    }
+    JBuf out; jb_init(&out);
+    for (size_t i = 0; i < fn; i++) {
+        if (fmt[i] == '%' && i + 1 < fn) {
+            char c = fmt[++i]; char tmp[16];
+            if (c == 'Y') { snprintf(tmp, sizeof tmp, "%04lld", (long long)yr); jb_puts(&out, tmp); }
+            else if (c == 'm') { snprintf(tmp, sizeof tmp, "%02d", mo); jb_puts(&out, tmp); }
+            else if (c == 'd') { snprintf(tmp, sizeof tmp, "%02d", da); jb_puts(&out, tmp); }
+            else if (c == 'H') { snprintf(tmp, sizeof tmp, "%02d", hr); jb_puts(&out, tmp); }
+            else if (c == 'M') { snprintf(tmp, sizeof tmp, "%02d", mi); jb_puts(&out, tmp); }
+            else if (c == 'S') { snprintf(tmp, sizeof tmp, "%02d", sc); jb_puts(&out, tmp); }
+            else if (c == '%') jb_putc(&out, '%');
+            else { jb_putc(&out, '%'); jb_putc(&out, c); }
+        } else {
+            jb_putc(&out, fmt[i]);
+        }
+    }
+    LumenVal res = lumen_str_new_len(out.p, out.len);
+    xfree(out.p); return res;
+}
+static int l2_p2(const char *s) { return (s[0] - '0') * 10 + (s[1] - '0'); }
+static int l2_is2d(const char *s) { return l2_is_digit(s[0]) && l2_is_digit(s[1]); }
+LumenVal lumen_datetime_parse(LumenVal sv) {
+    size_t n = 0; const char *s = rt_str_ptr(sv, &n); l2_trim(&s, &n);
+    if (n < 10 || s[4] != '-' || s[7] != '-' || !l2_is2d(s) || !l2_is2d(s+2) || !l2_is2d(s+5) || !l2_is2d(s+8)) return lumen_nil();
+    int64_t y = l2_p2(s) * 100 + l2_p2(s+2); int mo = l2_p2(s+5), da = l2_p2(s+8);
+    int hr = 0, mi = 0, sc = 0; int64_t off_s = 0;
+    if (n >= 19 && (s[10] == 'T' || s[10] == ' ')) {
+        if (l2_is2d(s+11)) hr = l2_p2(s+11);
+        if (l2_is2d(s+14)) mi = l2_p2(s+14);
+        if (l2_is2d(s+17)) sc = l2_p2(s+17);
+        const char *tz = s + 19; size_t tzn = n - 19;
+        if (tzn >= 6 && (tz[0] == '+' || tz[0] == '-')) {
+            int64_t sign = (tz[0] == '-') ? -1 : 1;
+            int oh = l2_is2d(tz+1) ? l2_p2(tz+1) : 0, om = l2_is2d(tz+4) ? l2_p2(tz+4) : 0;
+            off_s = sign * (oh * 3600 + om * 60);
+        }
+    }
+    return lumen_from_int(l2_days_from_civil(y, mo, da) * 86400 + hr * 3600 + mi * 60 + sc - off_s);
+}
+LumenVal lumen_datetime_parts(LumenVal sv) {
+    int64_t yr=0; int mo=0, da=0, hr=0, mi=0, sc=0, wd=0;
+    l2_split_unix(lumen_to_int(sv), &yr, &mo, &da, &hr, &mi, &sc, &wd);
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("year"), lumen_from_int(yr));
+    lumen_map_set(m, lumen_str_new("month"), lumen_from_int(mo));
+    lumen_map_set(m, lumen_str_new("day"), lumen_from_int(da));
+    lumen_map_set(m, lumen_str_new("hour"), lumen_from_int(hr));
+    lumen_map_set(m, lumen_str_new("minute"), lumen_from_int(mi));
+    lumen_map_set(m, lumen_str_new("second"), lumen_from_int(sc));
+    lumen_map_set(m, lumen_str_new("weekday"), lumen_from_int(wd));
+    return m;
+}
+LumenVal lumen_datetime_from_parts(LumenVal yv, LumenVal mov, LumenVal dav, LumenVal hv, LumenVal miv, LumenVal sv) {
+    int64_t y = lumen_to_int(yv), mo = lumen_to_int(mov), da = lumen_to_int(dav);
+    if (mo < 1) mo = 1; if (mo > 12) mo = 12;
+    if (da < 1) da = 1; if (da > 31) da = 31;
+    return lumen_from_int(l2_days_from_civil(y, (int)mo, (int)da) * 86400 + lumen_to_int(hv)*3600 + lumen_to_int(miv)*60 + lumen_to_int(sv));
+}
+LumenVal lumen_datetime_tz_offset(void) {
+#ifdef _WIN32
+    long tz = 0; _get_timezone(&tz); return lumen_from_int(-(int64_t)tz);
+#else
+    return lumen_from_int(0);
+#endif
+}
+
+/* ---- math.* extras, log.*, cli.parse, uuid.* ---------------------------- */
+
+LumenVal lumen_math_erf(LumenVal xv) { return lumen_from_double(erf(as_num(xv))); }
+LumenVal lumen_math_erfc(LumenVal xv) { return lumen_from_double(erfc(as_num(xv))); }
+LumenVal lumen_math_tgamma(LumenVal xv) { return lumen_from_double(tgamma(as_num(xv))); }
+LumenVal lumen_math_lgamma(LumenVal xv) { return lumen_from_double(lgamma(as_num(xv))); }
+LumenVal lumen_math_complex(LumenVal rv, LumenVal iv) {
+    LumenVal l = lumen_list_new(2);
+    lumen_list_push(l, lumen_from_double(as_num(rv)));
+    lumen_list_push(l, lumen_from_double(as_num(iv)));
+    return l;
+}
+static void l2_c_pair(LumenVal v, double *re, double *im) {
+    if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_LIST) lumen_die("math.complex: expected [re, im]");
+    LumenList *l = (LumenList *)unbox_ptr(v);
+    if (l->len < 2) lumen_die("math.complex: expected [re, im]");
+    *re = as_num(l->items[0]); *im = as_num(l->items[1]);
+}
+LumenVal lumen_math_c_add(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar+br), lumen_from_double(ai+bi)); }
+LumenVal lumen_math_c_sub(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar-br), lumen_from_double(ai-bi)); }
+LumenVal lumen_math_c_mul(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar*br - ai*bi), lumen_from_double(ar*bi + ai*br)); }
+LumenVal lumen_math_c_div(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); double d = br*br + bi*bi; return lumen_math_complex(lumen_from_double((ar*br+ai*bi)/d), lumen_from_double((ai*br-ar*bi)/d)); }
+LumenVal lumen_math_c_abs(LumenVal a) { double ar,ai; l2_c_pair(a,&ar,&ai); return lumen_from_double(hypot(ar, ai)); }
+static int l2_cmp_dbl(const void *pa, const void *pb) {
+    double a = *(const double *)pa, b = *(const double *)pb;
+    return (a < b) ? -1 : ((a > b) ? 1 : 0);
+}
+static LumenVal l2_stats(LumenVal lv, int op) {
+    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("math: expected list of numbers");
+    LumenList *l = (LumenList *)unbox_ptr(lv);
+    if (l->len == 0) return lumen_from_double(0.0);
+    double *xs = (double *)malloc(l->len * sizeof(double));
+    double sum = 0.0;
+    for (size_t i = 0; i < l->len; i++) { xs[i] = as_num(l->items[i]); sum += xs[i]; }
+    double res = 0.0;
+    if (op == 1) {
+        qsort(xs, l->len, sizeof(double), l2_cmp_dbl);
+        size_t m = l->len / 2;
+        res = (l->len % 2 == 1) ? xs[m] : 0.5 * (xs[m - 1] + xs[m]);
+    } else {
+        double mean = sum / (double)l->len;
+        if (op == 0) res = mean;
+        else {
+            double var = 0.0;
+            for (size_t i = 0; i < l->len; i++) { double d = xs[i] - mean; var += d * d; }
+            var /= (double)l->len;
+            res = (op == 2) ? var : sqrt(var);
+        }
+    }
+    free(xs);
+    return lumen_from_double(res);
+}
+LumenVal lumen_math_mean(LumenVal lv) { return l2_stats(lv, 0); }
+LumenVal lumen_math_median(LumenVal lv) { return l2_stats(lv, 1); }
+LumenVal lumen_math_variance(LumenVal lv) { return l2_stats(lv, 2); }
+LumenVal lumen_math_stdev(LumenVal lv) { return l2_stats(lv, 3); }
+
+static volatile int64_t l2_log_level = 1;
+LumenVal lumen_log_set_level(LumenVal lv) { l2_log_level = lumen_to_int(lv); return lumen_nil(); }
+static LumenVal l2_log_emit(int64_t lvl, const char *tag, LumenVal mv) {
+    if (lvl >= l2_log_level) {
+        size_t n = 0; const char *s = rt_str_ptr(mv, &n);
+        fprintf(stderr, "[%s] %.*s\n", tag, (int)n, s);
+    }
+    return lumen_nil();
+}
+LumenVal lumen_log_debug(LumenVal mv) { return l2_log_emit(0, "DEBUG", mv); }
+LumenVal lumen_log_info(LumenVal mv) { return l2_log_emit(1, "INFO", mv); }
+LumenVal lumen_log_warn(LumenVal mv) { return l2_log_emit(2, "WARN", mv); }
+LumenVal lumen_log_error(LumenVal mv) { return l2_log_emit(3, "ERROR", mv); }
+
+LumenVal lumen_cli_parse(LumenVal av, LumenVal sv) {
+    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("cli.parse: arg 1 must be list<str>");
+    LumenList *al = (LumenList *)unbox_ptr(av);
+    LumenVal flag_names = lumen_list_new(0);
+    LumenVal opts = lumen_map_new();
+    if (lumen_is_ptr(sv) && obj_kind(sv) == OBJ_MAP) {
+        LumenVal fv = lumen_map_get(sv, lumen_str_new("flags"));
+        if (lumen_is_ptr(fv) && obj_kind(fv) == OBJ_LIST) {
+            LumenList *fl = (LumenList *)unbox_ptr(fv);
+            for (size_t i = 0; i < fl->len; i++) lumen_list_push(flag_names, lumen_to_str(fl->items[i]));
+        }
+        LumenVal dv = lumen_map_get(sv, lumen_str_new("defaults"));
+        if (lumen_is_ptr(dv) && obj_kind(dv) == OBJ_MAP) {
+            LumenMap *dm = (LumenMap *)unbox_ptr(dv);
+            size_t cursor = 0; const LumenMapEntry *e;
+            while ((e = map_next_entry(dm, &cursor))) lumen_map_set(opts, e->key, e->val);
+        }
+    } else if (lumen_is_ptr(sv) && obj_kind(sv) == OBJ_LIST) {
+        LumenList *fl = (LumenList *)unbox_ptr(sv);
+        for (size_t i = 0; i < fl->len; i++) lumen_list_push(flag_names, lumen_to_str(fl->items[i]));
+    }
+    LumenVal flags = lumen_map_new();
+    LumenList *fnl = (LumenList *)unbox_ptr(flag_names);
+    for (size_t i = 0; i < fnl->len; i++) lumen_map_set(flags, fnl->items[i], lumen_false());
+    LumenVal pos = lumen_list_new(0);
+    int stop = 0;
+    for (size_t i = 0; i < al->len; i++) {
+        LumenVal csv = lumen_to_str(al->items[i]);
+        size_t cl = 0; const char *cur = rt_str_ptr(csv, &cl);
+        if (!stop && cl == 2 && cur[0] == '-' && cur[1] == '-') { stop = 1; continue; }
+        if (!stop && cl > 2 && cur[0] == '-' && cur[1] == '-') {
+            const char *body = cur + 2; size_t bl = cl - 2;
+            const char *eq = (const char *)memchr(body, '=', bl);
+            if (eq) {
+                lumen_map_set(opts, lumen_str_new_len(body, (size_t)(eq - body)), lumen_str_new_len(eq + 1, bl - (size_t)(eq + 1 - body)));
+            } else {
+                int is_flag = 0;
+                for (size_t k = 0; k < fnl->len; k++) {
+                    size_t fkl = 0; const char *fk = rt_str_ptr(fnl->items[k], &fkl);
+                    if (fkl == bl && memcmp(fk, body, bl) == 0) { is_flag = 1; break; }
+                }
+                if (is_flag) lumen_map_set(flags, lumen_str_new_len(body, bl), lumen_true());
+                else if (i + 1 < al->len) lumen_map_set(opts, lumen_str_new_len(body, bl), lumen_to_str(al->items[++i]));
+                else lumen_map_set(flags, lumen_str_new_len(body, bl), lumen_true());
+            }
+        } else if (!stop && cl > 1 && cur[0] == '-') {
+            const char *body = cur + 1; size_t bl = cl - 1;
+            int is_flag = 0;
+            for (size_t k = 0; k < fnl->len; k++) {
+                size_t fkl = 0; const char *fk = rt_str_ptr(fnl->items[k], &fkl);
+                if (fkl == bl && memcmp(fk, body, bl) == 0) { is_flag = 1; break; }
+            }
+            int nxt_dash = (i + 1 >= al->len);
+            if (!nxt_dash) {
+                LumenVal nsv = lumen_to_str(al->items[i + 1]); size_t nl = 0; const char *np = rt_str_ptr(nsv, &nl);
+                nxt_dash = (nl > 0 && np[0] == '-');
+            }
+            if (is_flag || nxt_dash) lumen_map_set(flags, lumen_str_new_len(body, bl), lumen_true());
+            else lumen_map_set(opts, lumen_str_new_len(body, bl), lumen_to_str(al->items[++i]));
+        } else {
+            lumen_list_push(pos, csv);
+        }
+    }
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("flags"), flags);
+    lumen_map_set(m, lumen_str_new("options"), opts);
+    lumen_map_set(m, lumen_str_new("positionals"), pos);
+    return m;
+}
+LumenVal lumen_cli_args(void) { return lumen_os_args(); }
+
+static LumenVal l2_format_uuid(const uint8_t b[16]) {
+    static const char HEX[] = "0123456789abcdef";
+    char s[37]; int j = 0;
+    for (int i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) s[j++] = '-';
+        s[j++] = HEX[b[i] >> 4]; s[j++] = HEX[b[i] & 0xf];
+    }
+    s[36] = 0;
+    return lumen_str_new_len(s, 36);
+}
+LumenVal lumen_uuid_v4(void) {
+    uint8_t b[16]; if (!rt_csprng(b, 16)) lumen_die("uuid.v4: OS CSPRNG failed");
+    b[6] = (b[6] & 0x0fU) | 0x40U; b[8] = (b[8] & 0x3fU) | 0x80U;
+    return l2_format_uuid(b);
+}
+LumenVal lumen_uuid_v7(void) {
+    uint8_t b[16]; if (!rt_csprng(b, 16)) lumen_die("uuid.v7: OS CSPRNG failed");
+    uint64_t ms = (uint64_t)lumen_to_int(lumen_time_now());
+    b[0]=(uint8_t)(ms>>40); b[1]=(uint8_t)(ms>>32); b[2]=(uint8_t)(ms>>24);
+    b[3]=(uint8_t)(ms>>16); b[4]=(uint8_t)(ms>>8);  b[5]=(uint8_t)ms;
+    b[6] = (b[6] & 0x0fU) | 0x70U; b[8] = (b[8] & 0x3fU) | 0x80U;
+    return l2_format_uuid(b);
+}
+LumenVal lumen_uuid_is_valid(LumenVal sv) {
+    size_t n = 0; const char *s = rt_str_ptr(sv, &n);
+    if (n != 36) return lumen_false();
+    for (size_t i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) { if (s[i] != '-') return lumen_false(); }
+        else if (!l2_is_xdigit(s[i])) return lumen_false();
+    }
+    return lumen_true();
 }
 

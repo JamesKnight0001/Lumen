@@ -3624,6 +3624,244 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_l2a_stdlib_data_crypto_compress_and_utils() {
+    let dir = std::env::temp_dir().join("lumen_wave_l2a_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("l2a.lm");
+
+    let src = r##"import json
+import regex
+import encoding
+import compress
+import crypto
+import datetime
+import math
+import log
+import cli
+import uuid
+import bytes
+
+fn round4(x: f64) -> f64:
+    return math.floor(x * 10000.0 + 0.5) / 10000.0
+
+fn main():
+    # 1. json extras
+    let jp = json.pretty({"a": [1, 2]}, 2)
+    print(len(jp) > 10)
+    let pr_ok = json.parse_result("{\"k\":42}")
+    let pr_err = json.parse_result("{\n\"bad\":")
+    print(pr_ok["ok"], pr_ok["value"]["k"], pr_err["ok"], regex.is_match("^line 2", pr_err["error"]))
+
+    # 2. regex compiled handles, captures, flags, bounded/lazy, word boundary, unicode class
+    let caps = regex.captures("([a-z]{2,4})-(\\d+?);", "pre ab-123;xy-9;")
+    print(caps[0], caps[1], caps[2])
+    let rx = regex.compile("(?i)\\b(\\p{L}+)=([0-9]{2})")
+    print(regex.match_compiled(rx, "Key=42"), regex.find_compiled(rx, "..Foo=99.."))
+    let cc = regex.captures_compiled(rx, "Item=17")
+    print(cc[1], cc[2])
+    print(regex.replace_compiled(rx, "A=10 B=20", "$2:$1"))
+    let rxf = regex.compile_flags("^hello$", "i")
+    print(regex.match_compiled(rxf, "HeLLo"))
+    regex.free(rx)
+    regex.free(rxf)
+
+    # 3. encoding.*
+    let csv = encoding.csv_parse("a,b\n\"c,d\",2\n")
+    print(csv[1][0], csv[1][1])
+    print(encoding.csv_stringify([["x", "y,z"]]))
+    let bu = encoding.b64url_encode(bytes.from_str("hi+/?"))
+    print(bytes.to_str(encoding.b64url_decode(bu)))
+    let tm = encoding.toml_parse("name = \"lumen\"\n[net]\nport = 8080\n")
+    print(tm["name"], tm["net"]["port"])
+    let ym = encoding.yaml_parse("app: lum\nitems:\n  - 10\n  - 20\n")
+    print(ym["app"], ym["items"][1])
+    let xm = encoding.xml_parse("<root k=\"v\"><child>hello</child></root>")
+    print(xm["tag"], xm["attrs"]["k"], xm["children"][0]["text"])
+    let mp = encoding.msgpack_encode({"n": 7, "xs": [1, 2]})
+    let mpd = encoding.msgpack_decode(mp)
+    print(mpd["n"], mpd["xs"][1])
+
+    # 4. compress.*
+    let sample = bytes.from_str("Lumen compression test repeated repeated repeated data!")
+    print(bytes.to_str(compress.inflate(compress.deflate(sample))) == "Lumen compression test repeated repeated repeated data!")
+    print(bytes.to_str(compress.gunzip(compress.gzip(sample))) == "Lumen compression test repeated repeated repeated data!")
+    print(bytes.to_str(compress.zlib_decompress(compress.zlib_compress(sample))) == "Lumen compression test repeated repeated repeated data!")
+    let files = {"a.txt": "alpha", "b.txt": "beta"}
+    let utar = compress.tar_unpack(compress.tar_pack(files))
+    let uzip = compress.zip_unpack(compress.zip_pack(files))
+    print(bytes.to_str(utar["a.txt"]), bytes.to_str(uzip["b.txt"]))
+    print(compress.zstd_available(), bytes.to_str(compress.zstd_decompress(compress.zstd_compress(sample, 3))) == "Lumen compression test repeated repeated repeated data!")
+
+    # 5. crypto.* Wave L.2a
+    print(crypto.sha512("abc") == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+    print(crypto.blake3("") == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+    let hk = crypto.hkdf_sha256("ikm", "salt", "info", 16)
+    let pb = crypto.pbkdf2_sha256("pw", "sa", 10, 16)
+    let a2 = crypto.argon2id("pass", "saltsalt", 8, 1, 16)
+    print(len(hk), len(pb), len(a2), bytes.to_hex(a2) == bytes.to_hex(crypto.argon2id("pass", "saltsalt", 8, 1, 16)))
+    let k16 = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]
+    let n12 = [0,1,2,3,4,5,6,7,8,9,10,11]
+    let act = crypto.aes_gcm_encrypt(k16, n12, "secret", "aad")
+    let apt = crypto.aes_gcm_decrypt(k16, n12, act, "aad")
+    let abad = crypto.aes_gcm_decrypt(k16, n12, act, "bad")
+    print(bytes.to_str(apt), abad == nil)
+    let k32 = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32]
+    let cct = crypto.chacha20_poly1305_encrypt(k32, n12, "chacha", "h")
+    let cpt = crypto.chacha20_poly1305_decrypt(k32, n12, cct, "h")
+    let cbad = crypto.chacha20_poly1305_decrypt(k32, n12, cct, "x")
+    print(bytes.to_str(cpt), cbad == nil)
+    let xa = crypto.x25519_keypair()
+    let xb = crypto.x25519_keypair()
+    print(bytes.to_hex(crypto.x25519_shared(xa["secret"], xb["public"])) == bytes.to_hex(crypto.x25519_shared(xb["secret"], xa["public"])))
+    let ek = crypto.ed25519_keypair()
+    let sig = crypto.ed25519_sign(ek["secret"], "msg")
+    print(crypto.ed25519_verify(ek["public"], "msg", sig), crypto.ed25519_verify(ek["public"], "alt", sig))
+    let zbuf = [10, 20, 30]
+    crypto.zeroize(zbuf)
+    print(zbuf[0], zbuf[1], zbuf[2])
+
+    # 6. datetime.*
+    let ts = datetime.parse("2025-03-14T15:09:26Z")
+    let pts = datetime.parts(ts)
+    print(datetime.format(ts, "iso"), datetime.format(ts, "%Y/%m/%d"), pts["year"], pts["month"], pts["second"])
+    print(datetime.from_parts(2025, 3, 14, 15, 9, 26) == ts, datetime.now_utc() > 1700000000, datetime.now_ms() > 1700000000000, datetime.monotonic_ns() >= 0, datetime.tz_offset() > -90000)
+
+    # 7. math.* extras
+    print(round4(math.erf(1.0)), round4(math.erfc(1.0)), round4(math.tgamma(5.0)), round4(math.lgamma(5.0)))
+    let c1 = math.complex(3.0, 4.0)
+    let c2 = math.complex(1.0, -2.0)
+    let cs = math.c_add(c1, c2)
+    let cd = math.c_sub(c1, c2)
+    let cm = math.c_mul(c1, c2)
+    let cv = math.c_div(math.complex(2.0, 0.0), math.complex(0.0, 1.0))
+    print(round4(math.c_abs(c1)), round4(cs[0]), round4(cd[1]), round4(cm[0]), round4(cm[1]), round4(cv[1]))
+    print(round4(math.mean([2, 4, 4, 4, 5, 5, 7, 9])), round4(math.median([10, 2, 6, 4])), round4(math.variance([2, 4, 4, 4, 5, 5, 7, 9])), round4(math.stdev([2, 4, 4, 4, 5, 5, 7, 9])))
+
+    # 8. log.*, cli.*, uuid.*
+    log.set_level(4)
+    log.debug("d")
+    log.info("i")
+    log.warn("w")
+    log.error("e")
+    let parsed = cli.parse(["-v", "--port=9090", "--", "file.lm"], {"flags": ["v"], "defaults": {"host": "127.0.0.1"}})
+    print(parsed["flags"]["v"], parsed["options"]["port"], parsed["options"]["host"], parsed["positionals"][0])
+    print(len(cli.args()) >= 0)
+    let u4 = uuid.v4()
+    let u7 = uuid.v7()
+    print(uuid.is_valid(u4), uuid.is_valid(u7), uuid.is_valid("not-a-uuid"))
+"##;
+    std::fs::write(&src_path, src).unwrap();
+
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let mut outputs = Vec::new();
+    for eng in ["interp", "vm"] {
+        let out = std::process::Command::new(lumen)
+            .args([
+                "run",
+                &src_path.to_string_lossy(),
+                "--engine",
+                eng,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{eng} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            eng,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("l2a_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &src_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&bld.stdout),
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            backend,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    let expected = [
+        "true",
+        "true 42 false true",
+        "ab-123; ab 123",
+        "true Foo=99",
+        "Item 17",
+        "10:A 20:B",
+        "true",
+        "c,d 2",
+        "x,\"y,z\"",
+        "hi+/?",
+        "lumen 8080",
+        "lum 20",
+        "root v hello",
+        "7 2",
+        "true",
+        "true",
+        "true",
+        "alpha beta",
+        "true true",
+        "true",
+        "true",
+        "16 16 16 true",
+        "secret true",
+        "chacha true",
+        "true",
+        "true false",
+        "0 0 0",
+        "2025-03-14T15:09:26Z 2025/03/14 2025 3 26",
+        "true true true true true",
+        "0.8427 0.1573 24.0 3.1781",
+        "5.0 4.0 6.0 11.0 -2.0 -2.0",
+        "5.0 5.0 4.0 2.0",
+        "true 9090 127.0.0.1 file.lm",
+        "true",
+        "true true false",
+    ]
+    .join("\n");
+
+    for (eng, got) in &outputs {
+        assert_eq!(got, &expected, "{eng} output mismatch:\ngot:\n{got}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 
 

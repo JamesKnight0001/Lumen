@@ -42,6 +42,7 @@ pub mod pkg;
 pub mod refs;
 pub mod regex_engine;
 pub mod sha256;
+pub mod stdlib_l2;
 pub mod toolchain;
 pub mod typecheck;
 pub mod types;
