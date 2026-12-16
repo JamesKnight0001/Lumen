@@ -11,6 +11,7 @@
  */
 
 #include <stdint.h>
+#include <stddef.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -18,8 +19,6 @@
 #include <string.h>
 #include <math.h>
 #include <sys/stat.h>
-#include <dirent.h>
-#include <unistd.h>
 #include <time.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -36,13 +35,75 @@
 #include <malloc.h>
 #include <fcntl.h>
 #include <io.h>
+#include <direct.h>
+#define getcwd _getcwd
+#define mkdir _mkdir
+#define rmdir _rmdir
+#define getpid _getpid
+
+/* The shared directory walkers use this private Win32 adapter. */
+struct dirent { char d_name[MAX_PATH]; unsigned char d_type; };
+typedef struct {
+    HANDLE handle;
+    WIN32_FIND_DATAA data;
+    struct dirent entry;
+    int first;
+} DIR;
+#define DT_DIR 4
+#define DT_REG 8
+static DIR *lumen_opendir(const char *path) {
+    if (!path || !*path) return NULL;
+    size_t n = strlen(path);
+    char *pattern = (char *)malloc(n + 3);
+    if (!pattern) return NULL;
+    memcpy(pattern, path, n);
+    if (path[n - 1] != '/' && path[n - 1] != 0x5c) pattern[n++] = 0x5c;
+    pattern[n++] = '*'; pattern[n] = 0;
+    DIR *dir = (DIR *)malloc(sizeof(DIR));
+    if (!dir) { free(pattern); return NULL; }
+    dir->handle = FindFirstFileA(pattern, &dir->data);
+    free(pattern);
+    if (dir->handle == INVALID_HANDLE_VALUE) { free(dir); return NULL; }
+    dir->first = 1;
+    return dir;
+}
+static struct dirent *lumen_readdir(DIR *dir) {
+    if (!dir) return NULL;
+    if (!dir->first && !FindNextFileA(dir->handle, &dir->data)) return NULL;
+    dir->first = 0;
+    memcpy(dir->entry.d_name, dir->data.cFileName, MAX_PATH);
+    dir->entry.d_name[MAX_PATH - 1] = 0;
+    dir->entry.d_type = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+    return &dir->entry;
+}
+static int lumen_closedir(DIR *dir) {
+    if (!dir) return -1;
+    int ok = FindClose(dir->handle);
+    free(dir);
+    return ok ? 0 : -1;
+}
+#define opendir lumen_opendir
+#define readdir lumen_readdir
+#define closedir lumen_closedir
 #define popen _popen
 #define pclose _pclose
 #else
+#include <dirent.h>
+#include <unistd.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
+#include <spawn.h>
 #include <pthread.h>
 #include <sched.h>
+#include <fcntl.h>
+#include <dlfcn.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <poll.h>
+#include <errno.h>
 #endif
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__cplusplus)
@@ -316,11 +377,8 @@ static int64_t lumen_require_int(LumenVal v, const char *what) {
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-// Custom setjmp/longjmp for try/catch. We roll our own (instead of libc setjmp)
-// to control the exact save layout: ALL Win64 callee-saved regs (rbx, rbp,
-// r12-r15, rdi, rsi), the caller's rsp, the return address, and xmm6-15,
-// packed into LumenJmp. Naked + asm so the compiler adds no prologue that
-// would corrupt the saved frame. Win64 ABI: first arg (buf) arrives in rcx.
+// Custom setjmp/longjmp for try/catch. Naked functions keep the saved stack
+// frame exact. Each host saves the callee-saved registers required by its ABI.
 //
 // returns_twice is REQUIRED: it tells the compiler the function may return a
 // second time via lumen_longjmp. Without it, at -O1+ the compiler keeps live
@@ -333,6 +391,7 @@ static int64_t lumen_require_int(LumenVal v, const char *what) {
 // resume path relies on the registers the caller kept live across the setjmp
 // call being intact.
 __attribute__((naked, noinline, returns_twice)) int lumen_setjmp(LumenJmp *buf __attribute__((unused))) {
+#ifdef _WIN32
     __asm__ volatile(
         "movq %rbx, 0(%rcx)\n\t"
         "movq %rbp, 8(%rcx)\n\t"
@@ -358,13 +417,29 @@ __attribute__((naked, noinline, returns_twice)) int lumen_setjmp(LumenJmp *buf _
         "movups %xmm15, 224(%rcx)\n\t"
         "xorl %eax, %eax\n\t"
         "ret\n\t");
+#else
+    __asm__ volatile(
+        "movq %rbx, 0(%rdi)\n\t"
+        "movq %rbp, 8(%rdi)\n\t"
+        "movq %r12, 16(%rdi)\n\t"
+        "movq %r13, 24(%rdi)\n\t"
+        "movq %r14, 32(%rdi)\n\t"
+        "movq %r15, 40(%rdi)\n\t"
+        "leaq 8(%rsp), %rax\n\t"
+        "movq %rax, 64(%rdi)\n\t"
+        "movq (%rsp), %rax\n\t"
+        "movq %rax, 72(%rdi)\n\t"
+        "xorl %eax, %eax\n\t"
+        "ret\n\t");
+#endif
 }
 
 // Restore the frame saved by lumen_setjmp and resume there, returning `val`
 // (forced to 1 if zero, so the catch path always sees a nonzero result).
-// Win64 args: buf in rcx, val in edx.
+// Win64 args: buf in rcx, val in edx. System V AMD64: buf in rdi, val in esi.
 __attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __attribute__((unused)), int val __attribute__((unused))) {
     // IF YOU DON'T UNDERSTAND IT, DO NOT TOUCH IT.
+#ifdef _WIN32
     __asm__ volatile(
         "movq 0(%rcx), %rbx\n\t"
         "movq 8(%rcx), %rbp\n\t"
@@ -391,6 +466,23 @@ __attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __at
         "movl $1, %eax\n\t"
         "1:\n\t"
         "jmp *72(%rcx)\n\t");
+#else
+    __asm__ volatile(
+        "movq 72(%rdi), %r11\n\t"
+        "movq 0(%rdi), %rbx\n\t"
+        "movq 8(%rdi), %rbp\n\t"
+        "movq 16(%rdi), %r12\n\t"
+        "movq 24(%rdi), %r13\n\t"
+        "movq 32(%rdi), %r14\n\t"
+        "movq 40(%rdi), %r15\n\t"
+        "movq 64(%rdi), %rsp\n\t"
+        "movl %esi, %eax\n\t"
+        "testl %eax, %eax\n\t"
+        "jnz 1f\n\t"
+        "movl $1, %eax\n\t"
+        "1:\n\t"
+        "jmp *%r11\n\t");
+#endif
 }
 #else
 #error "Lumen runtime requires GCC/Clang for try/catch (naked asm setjmp)"
@@ -2872,27 +2964,86 @@ LumenVal lumen_net_local_port(LumenVal sock) {
 
 LumenVal lumen_net_errno(void) { return lumen_from_int((int64_t)WSAGetLastError()); }
 #else
-static LumenVal net_unsupported(void) {
-    lumen_raise(lumen_str_new("net: only supported on Windows"));
-    return lumen_nil();
+static int net_addr(const char *host, int port, struct sockaddr_in *sa) {
+    memset(sa, 0, sizeof(*sa)); sa->sin_family = AF_INET;
+    sa->sin_port = htons((unsigned short)port);
+    if (!host || !host[0]) { sa->sin_addr.s_addr = INADDR_ANY; return 1; }
+    struct addrinfo hints, *res = NULL; memset(&hints, 0, sizeof(hints)); hints.ai_family = AF_INET;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return 0;
+    sa->sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr; freeaddrinfo(res); return 1;
 }
-LumenVal lumen_net_listen(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_accept(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_connect(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_udp(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_send(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_recv(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_sendto(LumenVal a, LumenVal b, LumenVal c, LumenVal d) { (void)a; (void)b; (void)c; (void)d; return net_unsupported(); }
-LumenVal lumen_net_recvfrom(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_close(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_shutdown(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_set_timeout(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_set_blocking(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_set_opt(LumenVal a, LumenVal b, LumenVal c) { (void)a; (void)b; (void)c; return net_unsupported(); }
-LumenVal lumen_net_poll(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_resolve(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_local_port(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_errno(void) { return net_unsupported(); }
+static LumenVal net_ipstr(struct in_addr a) {
+    char buf[INET_ADDRSTRLEN];
+    return lumen_str_new(inet_ntop(AF_INET, &a, buf, sizeof(buf)) ? buf : "");
+}
+static int net_recv_max(LumenVal v) {
+    int64_t n = is_int(v) ? lumen_to_int(v) : 0;
+    if (n < 0) n = 0; if (n > 16 * 1024 * 1024) n = 16 * 1024 * 1024; return (int)n;
+}
+LumenVal lumen_net_listen(LumenVal hv, LumenVal pv) {
+    int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (s < 0) return lumen_from_int(-1);
+    int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a;
+    if (!net_addr(lumen_cstr(hv), (int)lumen_to_int(pv), &a) || bind(s,(void *)&a,sizeof(a)) || listen(s,128)) { close(s); return lumen_from_int(-1); }
+    return lumen_from_int(s);
+}
+LumenVal lumen_net_accept(LumenVal v) { int s=accept((int)lumen_to_int(v),NULL,NULL); return lumen_from_int(s<0?-1:s); }
+LumenVal lumen_net_connect(LumenVal hv,LumenVal pv) {
+    int s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP); if(s<0)return lumen_from_int(-1); struct sockaddr_in a;
+    if(!net_addr(lumen_cstr(hv),(int)lumen_to_int(pv),&a)||connect(s,(void*)&a,sizeof(a))){close(s);return lumen_from_int(-1);} return lumen_from_int(s);
+}
+LumenVal lumen_net_udp(LumenVal hv,LumenVal pv) {
+    int s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);if(s<0)return lumen_from_int(-1);const char*h=lumen_cstr(hv);int p=(int)lumen_to_int(pv);struct sockaddr_in a;
+    if(!net_addr(h,p,&a)||((h[0]||p)&&bind(s,(void*)&a,sizeof(a)))){close(s);return lumen_from_int(-1);}return lumen_from_int(s);
+}
+LumenVal lumen_net_send(LumenVal sv,LumenVal dv){size_t n=0;const char*p=str_bytes(dv,&n);if(n>INT_MAX)n=INT_MAX;return lumen_from_int(send((int)lumen_to_int(sv),p,n,MSG_NOSIGNAL));}
+LumenVal lumen_net_recv(LumenVal sv,LumenVal mv){int m=net_recv_max(mv);char*b=xalloc((size_t)m+1);ssize_t n=recv((int)lumen_to_int(sv),b,(size_t)m,0);if(n<0){xfree(b);return lumen_nil();}b[n]=0;LumenVal r=lumen_str_new_len(b,(size_t)n);xfree(b);return r;}
+LumenVal lumen_net_sendto(LumenVal sv,LumenVal dv,LumenVal hv,LumenVal pv){struct sockaddr_in a;if(!net_addr(lumen_cstr(hv),(int)lumen_to_int(pv),&a))return lumen_from_int(-1);size_t n=0;const char*p=str_bytes(dv,&n);if(n>INT_MAX)n=INT_MAX;return lumen_from_int(sendto((int)lumen_to_int(sv),p,n,MSG_NOSIGNAL,(void*)&a,sizeof(a)));}
+LumenVal lumen_net_recvfrom(LumenVal sv,LumenVal mv){int m=net_recv_max(mv);char*b=xalloc((size_t)m+1);struct sockaddr_in a;socklen_t z=sizeof(a);ssize_t n=recvfrom((int)lumen_to_int(sv),b,(size_t)m,0,(void*)&a,&z);if(n<0){xfree(b);return lumen_nil();}b[n]=0;LumenVal r=lumen_map_new();lumen_map_set(r,lumen_str_new("data"),lumen_str_new_len(b,(size_t)n));lumen_map_set(r,lumen_str_new("host"),net_ipstr(a.sin_addr));lumen_map_set(r,lumen_str_new("port"),lumen_from_int(ntohs(a.sin_port)));xfree(b);return r;}
+LumenVal lumen_net_close(LumenVal v){return lumen_from_int(close((int)lumen_to_int(v)));}
+LumenVal lumen_net_shutdown(LumenVal sv,LumenVal hv){return lumen_from_int(shutdown((int)lumen_to_int(sv),(int)lumen_to_int(hv)));}
+LumenVal lumen_net_set_timeout(LumenVal sv,LumenVal mv){int64_t ms=lumen_to_int(mv);if(ms<0)ms=0;struct timeval t={ms/1000,(ms%1000)*1000};int s=(int)lumen_to_int(sv);int a=setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof(t)),b=setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,&t,sizeof(t));return lumen_from_int(a||b?-1:0);}
+LumenVal lumen_net_set_blocking(LumenVal sv,LumenVal bv){int s=(int)lumen_to_int(sv),f=fcntl(s,F_GETFL,0);if(f<0)return lumen_from_int(-1);if(lumen_to_int(bv))f&=~O_NONBLOCK;else f|=O_NONBLOCK;return lumen_from_int(fcntl(s,F_SETFL,f));}
+LumenVal lumen_net_set_opt(LumenVal sv,LumenVal nv,LumenVal vv){const char*n=lumen_cstr(nv);int v=(int)lumen_to_int(vv),level=SOL_SOCKET,opt=-1;if(!strcmp(n,"reuseaddr"))opt=SO_REUSEADDR;else if(!strcmp(n,"keepalive"))opt=SO_KEEPALIVE;else if(!strcmp(n,"broadcast"))opt=SO_BROADCAST;else if(!strcmp(n,"sndbuf"))opt=SO_SNDBUF;else if(!strcmp(n,"rcvbuf"))opt=SO_RCVBUF;else if(!strcmp(n,"nodelay")){level=IPPROTO_TCP;opt=TCP_NODELAY;}else return lumen_from_int(-1);return lumen_from_int(setsockopt((int)lumen_to_int(sv),level,opt,&v,sizeof(v)));}
+LumenVal lumen_net_poll(LumenVal sv,LumenVal mv){
+    int64_t socket_id=lumen_to_int(sv);
+    int64_t requested_ms=lumen_to_int(mv);
+    if(socket_id<0||socket_id>INT_MAX)return lumen_from_int(-1);
+    int s=(int)socket_id;
+    struct timespec started;
+    int finite_timeout=requested_ms>=0;
+    if(finite_timeout&&clock_gettime(CLOCK_MONOTONIC,&started)!=0)return lumen_from_int(-1);
+    int first_poll=1;
+    for(;;){
+        int timeout=-1;
+        if(finite_timeout){
+            struct timespec now;
+            if(clock_gettime(CLOCK_MONOTONIC,&now)!=0)return lumen_from_int(-1);
+            int64_t elapsed_sec=(int64_t)now.tv_sec-(int64_t)started.tv_sec;
+            int64_t elapsed_nsec=(int64_t)now.tv_nsec-(int64_t)started.tv_nsec;
+            if(elapsed_nsec<0){elapsed_sec--;elapsed_nsec+=1000000000LL;}
+            if(elapsed_sec<0){elapsed_sec=0;elapsed_nsec=0;}
+            int64_t elapsed_ms=elapsed_sec>=INT64_MAX/1000?INT64_MAX:elapsed_sec*1000+elapsed_nsec/1000000LL;
+            if(elapsed_ms>=requested_ms){
+                if(!first_poll)return lumen_from_int(0);
+                timeout=0;
+            }else{
+                int64_t remaining_ms=requested_ms-elapsed_ms;
+                timeout=remaining_ms>INT_MAX?INT_MAX:(int)remaining_ms;
+            }
+        }
+        struct pollfd pfd={.fd=s,.events=POLLIN|POLLOUT,.revents=0};
+        int n=poll(&pfd,1,timeout);
+        first_poll=0;
+        if(n<0){if(errno==EINTR)continue;return lumen_from_int(-1);}
+        if(n==0)continue;
+        if(pfd.revents&POLLNVAL)return lumen_from_int(-1);
+        return lumen_from_int(((pfd.revents&(POLLIN|POLLHUP|POLLERR))?1:0)|((pfd.revents&POLLOUT)?2:0));
+    }
+}
+LumenVal lumen_net_resolve(LumenVal hv){struct sockaddr_in a;if(!net_addr(lumen_cstr(hv),0,&a)||!a.sin_addr.s_addr)return lumen_nil();return net_ipstr(a.sin_addr);}
+LumenVal lumen_net_local_port(LumenVal sv){struct sockaddr_in a;socklen_t z=sizeof(a);if(getsockname((int)lumen_to_int(sv),(void*)&a,&z))return lumen_from_int(-1);return lumen_from_int(ntohs(a.sin_port));}
+LumenVal lumen_net_errno(void){return lumen_from_int(errno);}
 #endif
 
 static LUMEN_TLS uint64_t lumen_rng_state = 0x9E3779B97F4A7C15ull;
@@ -6305,6 +6456,7 @@ static int lumen_gpu_load_driver(void) {
 #else
     return 0;
 #endif
+#ifdef _WIN32
     GPUSYM(cuInit, "cuInit", CuInitFn);
     GPUSYM(cuDeviceGetCount, "cuDeviceGetCount", CuDevCountFn);
     GPUSYM(cuDeviceGet, "cuDeviceGet", CuDevGetFn);
@@ -6334,6 +6486,7 @@ static int lumen_gpu_load_driver(void) {
     }
     if (lumen_cu.cuInit(0) != 0) return 0;
     lumen_cu.ok = 1;
+#endif
     return 1;
 }
 
@@ -8183,6 +8336,28 @@ static LumenVal rt_proc_map(int64_t status, const char *so, size_t sol, const ch
     return m;
 }
 
+#ifndef _WIN32
+static int rt_proc_append(char **buf, size_t *len, size_t *cap, const char *bytes, size_t count) {
+    if (count > SIZE_MAX - *len - 1) return -1;
+    size_t need = *len + count + 1;
+    if (need > *cap) {
+        size_t next = *cap ? *cap : 256;
+        while (next < need) {
+            if (next > SIZE_MAX / 2) { next = need; break; }
+            next *= 2;
+        }
+        char *grown = (char *)realloc(*buf, next);
+        if (!grown) return -1;
+        *buf = grown;
+        *cap = next;
+    }
+    if (count) memcpy(*buf + *len, bytes, count);
+    *len += count;
+    (*buf)[*len] = '\0';
+    return 0;
+}
+#endif
+
 #ifdef _WIN32
 typedef struct {
     HANDLE h;
@@ -8330,8 +8505,16 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     return m;
 #else
     int op[2], ep[2];
-    if (pipe(op) != 0 || pipe(ep) != 0) return rt_proc_map(-1, "", 0, "pipe failed", 11);
+    if (pipe(op) != 0) return rt_proc_map(-1, "", 0, "pipe failed", 11);
+    if (pipe(ep) != 0) {
+        close(op[0]); close(op[1]);
+        return rt_proc_map(-1, "", 0, "pipe failed", 11);
+    }
     pid_t pid = fork();
+    if (pid < 0) {
+        close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
+        return rt_proc_map(-1, "", 0, "fork failed", 11);
+    }
     if (pid == 0) {
         dup2(op[1], STDOUT_FILENO);
         dup2(ep[1], STDERR_FILENO);
@@ -8344,19 +8527,41 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     }
     close(op[1]); close(ep[1]);
     size_t ocap=256, olen=0, ecap=256, elen=0;
-    char *ob = (char *)malloc(ocap), *eb = (char *)malloc(ecap), tmp[4096];
-    ssize_t r;
-    while ((r = read(op[0], tmp, sizeof(tmp))) > 0) {
-        if (olen + r + 1 > ocap) { while (ocap < olen + r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
-        memcpy(ob + olen, tmp, (size_t)r); olen += (size_t)r;
+    char *ob = (char *)calloc(1, ocap), *eb = (char *)calloc(1, ecap), tmp[4096];
+    int out_open = 1, err_open = 1, read_failed = 0;
+    while (out_open || err_open) {
+        struct pollfd fds[2] = {
+            {out_open ? op[0] : -1, POLLIN | POLLHUP, 0},
+            {err_open ? ep[0] : -1, POLLIN | POLLHUP, 0},
+        };
+        int ready;
+        do { ready = poll(fds, 2, -1); } while (ready < 0 && errno == EINTR);
+        if (ready < 0) { read_failed = 1; break; }
+        for (int i = 0; i < 2; i++) {
+            if (!fds[i].events || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+            int *is_open = i == 0 ? &out_open : &err_open;
+            int fd = i == 0 ? op[0] : ep[0];
+            char **buf = i == 0 ? &ob : &eb;
+            size_t *len = i == 0 ? &olen : &elen;
+            size_t *cap = i == 0 ? &ocap : &ecap;
+            ssize_t n;
+            do { n = read(fd, tmp, sizeof(tmp)); } while (n < 0 && errno == EINTR);
+            if (n > 0) {
+                if (!*buf || rt_proc_append(buf, len, cap, tmp, (size_t)n) != 0) read_failed = 1;
+            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                if (n < 0) read_failed = 1;
+                close(fd);
+                *is_open = 0;
+            }
+        }
     }
-    while ((r = read(ep[0], tmp, sizeof(tmp))) > 0) {
-        if (elen + r + 1 > ecap) { while (ecap < elen + r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
-        memcpy(eb + elen, tmp, (size_t)r); elen += (size_t)r;
-    }
-    close(op[0]); close(ep[0]);
-    int wst = 0; waitpid(pid, &wst, 0);
-    int64_t code = WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
+    if (out_open) close(op[0]);
+    if (err_open) close(ep[0]);
+    int wst = 0;
+    pid_t waited;
+    do { waited = waitpid(pid, &wst, 0); } while (waited < 0 && errno == EINTR);
+    int64_t code = waited == pid && WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
+    if (read_failed) code = -1;
     LumenVal m = rt_proc_map(code, ob, olen, eb, elen);
     free(ob); free(eb);
     return m;
@@ -8677,6 +8882,101 @@ static LumenVal rt_winhttp_request(const char *method, const char *url, LumenVal
 }
 #endif
 
+#ifndef _WIN32
+extern char **environ;
+static LumenVal rt_linux_http_request(const char *method, const char *url, LumenVal headers_val, const char *body, size_t body_len) {
+    enum { MAX_HDRS = 128, MAX_HTTP_BODY = 8 * 1024 * 1024 };
+    char hp[] = "/tmp/lumen-http-h-XXXXXX", bp[] = "/tmp/lumen-http-b-XXXXXX", sp[] = "/tmp/lumen-http-s-XXXXXX";
+    char *header_values[MAX_HDRS] = {0}, *body_arg = NULL;
+    char *argv[MAX_HDRS * 2 + 40];
+    size_t hn = 0, an = 0;
+    int hfd = -1, bfd = -1, sfd = -1;
+    LumenVal result = lumen_nil();
+    if (!method || !*method || !url || !*url || body_len > MAX_HTTP_BODY) goto cleanup;
+    for (const char *p = method; *p; p++) if ((unsigned char)*p <= 32 || (unsigned char)*p >= 127) goto cleanup;
+    hfd = mkstemp(hp); if (hfd < 0) goto cleanup;
+    bfd = mkstemp(bp); if (bfd < 0) goto cleanup;
+    sfd = mkstemp(sp); if (sfd < 0) goto cleanup;
+    if (body_len && write(bfd, body, body_len) != (ssize_t)body_len) goto cleanup;
+    close(hfd); hfd = -1; close(bfd); bfd = -1; close(sfd); sfd = -1;
+    if (lumen_is_ptr(headers_val) && obj_kind(headers_val) == OBJ_MAP) {
+        LumenMap *map = (LumenMap *)unbox_ptr(headers_val); size_t cur = 0;
+        const LumenMapEntry *entry;
+        while ((entry = map_next_entry(map, &cur))) {
+            if (hn == MAX_HDRS || obj_kind(entry->key) != OBJ_STR || obj_kind(entry->val) != OBJ_STR) goto cleanup;
+            const char *key = lumen_cstr(entry->key), *val = lumen_cstr(entry->val);
+            if (strpbrk(key, "\r\n:") || strpbrk(val, "\r\n")) goto cleanup;
+            size_t n = strlen(key) + strlen(val) + 3;
+            header_values[hn] = malloc(n); if (!header_values[hn]) goto cleanup;
+            snprintf(header_values[hn++], n, "%s: %s", key, val);
+        }
+    } else if (!lumen_is_nil(headers_val)) goto cleanup;
+
+    argv[an++] = "curl"; argv[an++] = "--silent"; argv[an++] = "--show-error";
+    argv[an++] = "--location"; argv[an++] = "--max-redirs"; argv[an++] = "5";
+    argv[an++] = "--connect-timeout"; argv[an++] = "15"; argv[an++] = "--max-time"; argv[an++] = "30";
+    argv[an++] = "--max-filesize"; argv[an++] = "8388608";
+    argv[an++] = "--proto"; argv[an++] = "=http,https"; argv[an++] = "--proto-redir"; argv[an++] = "=http,https";
+    argv[an++] = "--dump-header"; argv[an++] = hp; argv[an++] = "--output"; argv[an++] = bp;
+    argv[an++] = "--write-out"; argv[an++] = "%{http_code}"; argv[an++] = "--request"; argv[an++] = (char *)method;
+    for (size_t i = 0; i < hn; i++) { argv[an++] = "--header"; argv[an++] = header_values[i]; }
+    if (body_len || !strcmp(method, "POST") || !strcmp(method, "PUT")) {
+        body_arg = malloc(strlen(bp) + 2); if (!body_arg) goto cleanup;
+        sprintf(body_arg, "@%s", bp); argv[an++] = "--data-binary"; argv[an++] = body_arg;
+    }
+    argv[an++] = "--"; argv[an++] = (char *)url; argv[an] = NULL;
+
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) goto cleanup;
+    int actions_ok = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, sp, O_WRONLY | O_TRUNC, 0600) == 0;
+    pid_t pid = -1;
+    int spawn_rc = actions_ok ? posix_spawnp(&pid, "curl", &actions, NULL, argv, environ) : -1;
+    posix_spawn_file_actions_destroy(&actions);
+    if (spawn_rc != 0) goto cleanup;
+    int child_status = 0;
+    while (waitpid(pid, &child_status, 0) < 0) if (errno != EINTR) goto cleanup;
+    if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) goto cleanup;
+
+    FILE *sf = fopen(sp, "rb"); char status_text[32] = {0};
+    if (!sf) goto cleanup;
+    size_t sn = fread(status_text, 1, sizeof(status_text)-1, sf); fclose(sf);
+    char *status_end = NULL; long status = strtol(status_text, &status_end, 10);
+    if (!sn || status_end == status_text || status < 100 || status > 599) goto cleanup;
+    FILE *bf = fopen(bp, "rb"); if (!bf || fseek(bf, 0, SEEK_END)) { if (bf) fclose(bf); goto cleanup; }
+    long body_n = ftell(bf); if (body_n < 0 || body_n > MAX_HTTP_BODY || fseek(bf, 0, SEEK_SET)) { fclose(bf); goto cleanup; }
+    char *body_data = malloc((size_t)body_n + 1); if (!body_data) { fclose(bf); goto cleanup; }
+    size_t body_got = fread(body_data, 1, (size_t)body_n, bf); fclose(bf);
+    if (body_got != (size_t)body_n) { free(body_data); goto cleanup; }
+    LumenVal response_headers = lumen_map_new();
+    FILE *hf = fopen(hp, "rb");
+    if (hf) {
+        char *line = NULL; size_t cap = 0; ssize_t n;
+        while ((n = getline(&line, &cap, hf)) >= 0) {
+            while (n > 0 && (line[n-1] == '\r' || line[n-1] == '\n')) line[--n] = 0;
+            if (!strncmp(line, "HTTP/", 5)) { response_headers = lumen_map_new(); continue; }
+            char *colon = strchr(line, ':'); if (!colon) continue;
+            *colon++ = 0; while (*colon == ' ' || *colon == '\t') colon++;
+            char *end = colon + strlen(colon); while (end > colon && (end[-1] == ' ' || end[-1] == '\t')) *--end = 0;
+            for (char *k = line; *k; k++) if (*k >= 'A' && *k <= 'Z') *k = (char)(*k + ('a' - 'A'));
+            lumen_map_set(response_headers, lumen_str_new(line), lumen_str_new(colon));
+        }
+        free(line); fclose(hf);
+    }
+    result = lumen_map_new();
+    lumen_map_set(result, lumen_str_new("status"), lumen_from_int(status));
+    lumen_map_set(result, lumen_str_new("body"), lumen_str_new_len(body_data, body_got));
+    lumen_map_set(result, lumen_str_new("headers"), response_headers);
+    lumen_map_set(result, lumen_str_new("ok"), lumen_bool(status >= 200 && status < 300));
+    free(body_data);
+cleanup:
+    if (hfd >= 0) close(hfd); if (bfd >= 0) close(bfd); if (sfd >= 0) close(sfd);
+    for (size_t i = 0; i < hn; i++) free(header_values[i]);
+    free(body_arg);
+    unlink(hp); unlink(bp); unlink(sp);
+    return result;
+}
+#endif
+
 LumenVal lumen_http_request(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv) {
 #ifdef _WIN32
     size_t bn = 0;
@@ -8685,8 +8985,9 @@ LumenVal lumen_http_request(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv) 
     const char *body = rt_str_ptr(bv, &bn);
     return rt_winhttp_request(method, url, hv, body, bn);
 #else
-    (void)mv; (void)uv; (void)hv; (void)bv;
-    return lumen_nil();
+    size_t bn = 0;
+    const char *method = lumen_cstr(mv), *url = lumen_cstr(uv), *body = rt_str_ptr(bv, &bn);
+    return rt_linux_http_request(method, url, hv, body, bn);
 #endif
 }
 
@@ -8980,9 +9281,15 @@ LumenVal lumen_cffi_dlopen(LumenVal path_v) {
     lumen_dl_err_buf[0] = '\0';
     return lumen_from_int((int64_t)(uintptr_t)h);
 #else
-    (void)p;
-    snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlopen unsupported");
-    return lumen_from_int(0);
+    dlerror();
+    void *h = dlopen(p, RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        const char *err = dlerror();
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlopen(\"%s\") failed: %s", p, err ? err : "unknown error");
+        return lumen_from_int(0);
+    }
+    lumen_dl_err_buf[0] = "\0"[0];
+    return lumen_from_int((int64_t)(uintptr_t)h);
 #endif
 }
 
@@ -9003,8 +9310,15 @@ LumenVal lumen_cffi_dlsym(LumenVal lib_v, LumenVal sym_v) {
     lumen_dl_err_buf[0] = '\0';
     return lumen_from_int((int64_t)(uintptr_t)p);
 #else
-    (void)s;
-    return lumen_from_int(0);
+    dlerror();
+    void *p = dlsym((void *)h, s);
+    const char *err = dlerror();
+    if (err) {
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlsym(\"%s\") failed: %s", s, err);
+        return lumen_from_int(0);
+    }
+    lumen_dl_err_buf[0] = "\0"[0];
+    return lumen_from_int((int64_t)(uintptr_t)p);
 #endif
 }
 
@@ -9014,7 +9328,13 @@ LumenVal lumen_cffi_dlclose(LumenVal lib_v) {
 #ifdef _WIN32
     return lumen_bool(FreeLibrary((HMODULE)h) != 0);
 #else
-    return lumen_bool(0);
+    if (dlclose((void *)h) != 0) {
+        const char *err = dlerror();
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlclose failed: %s", err ? err : "unknown error");
+        return lumen_bool(0);
+    }
+    lumen_dl_err_buf[0] = "\0"[0];
+    return lumen_bool(1);
 #endif
 }
 
@@ -9095,6 +9415,53 @@ __asm__(
 );
 #endif
 
+#if defined(__x86_64__) && defined(__linux__)
+extern int64_t rt_raw_sysv_call(void *fn, const int64_t *args, int64_t argc, int64_t *out_xmm);
+__asm__(
+    ".text\n"
+    ".globl rt_raw_sysv_call\n"
+    ".type rt_raw_sysv_call,@function\n"
+    "rt_raw_sysv_call:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    pushq %rbx\n"
+    "    pushq %r12\n"
+    "    pushq %r13\n"
+    "    pushq %r14\n"
+    "    movq %rdi, %r12\n"
+    "    movq %rsi, %r13\n"
+    "    movq %rcx, %r14\n"
+    // Six integer arguments use registers; the remaining ten use the stack.
+    // The caller provides sixteen padded words. Keep RSP aligned at the call.
+    "    subq $80, %rsp\n"
+    "    movq $6, %rbx\n"
+    "1:  movq (%r13,%rbx,8), %r10\n"
+    "    movq %r10, -48(%rsp,%rbx,8)\n"
+    "    incq %rbx\n"
+    "    cmpq $16, %rbx\n"
+    "    jl 1b\n"
+    "    movq 0(%r13), %rdi\n"
+    "    movq 8(%r13), %rsi\n"
+    "    movq 16(%r13), %rdx\n"
+    "    movq 24(%r13), %rcx\n"
+    "    movq 32(%r13), %r8\n"
+    "    movq 40(%r13), %r9\n"
+    // Raw words are integer/pointer arguments. SysV variadic callees require
+    // AL to contain the number of vector argument registers used (zero).
+    "    xorl %eax, %eax\n"
+    "    callq *%r12\n"
+    "    movq %xmm0, (%r14)\n"
+    "    leaq -32(%rbp), %rsp\n"
+    "    popq %r14\n"
+    "    popq %r13\n"
+    "    popq %r12\n"
+    "    popq %rbx\n"
+    "    popq %rbp\n"
+    "    retq\n"
+    ".size rt_raw_sysv_call, .-rt_raw_sysv_call\n"
+);
+#endif
+
 LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal buf_v, LumenVal argc_v, LumenVal ret_kind_v) {
     uintptr_t f = (uintptr_t)lumen_mem_addr(fn_v, "cffi.call_raw: fn_ptr must be int");
     if (!f) lumen_die("cffi.call_raw: null function pointer");
@@ -9118,6 +9485,8 @@ LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal buf_v, LumenVal argc_v, Lum
     int64_t out_xmm = 0;
 #if defined(__x86_64__) && defined(_WIN32)
     int64_t rax = rt_raw_win64_call((void *)f, words, argc, &out_xmm);
+#elif defined(__x86_64__) && defined(__linux__)
+    int64_t rax = rt_raw_sysv_call((void *)f, words, argc, &out_xmm);
 #else
     typedef int64_t (*RawFn16)(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t);
     int64_t rax = ((RawFn16)f)(words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7],words[8],words[9],words[10],words[11],words[12],words[13],words[14],words[15]);

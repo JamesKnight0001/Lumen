@@ -32,17 +32,19 @@ pub fn modules_dir() -> PathBuf {
 }
 
 fn cache_dir() -> PathBuf {
+    #[cfg(windows)]
     if let Ok(v) = std::env::var("LOCALAPPDATA") {
         if !v.trim().is_empty() {
             return PathBuf::from(v).join("Lumen").join("cache").join("pkgs");
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(v) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(v).join("lumen").join("pkgs");
+    }
     if let Ok(v) = std::env::var("HOME") {
         if !v.trim().is_empty() {
-            return PathBuf::from(v)
-                .join(".cache")
-                .join("lumen")
-                .join("pkgs");
+            return PathBuf::from(v).join(".cache").join("lumen").join("pkgs");
         }
     }
     PathBuf::from("lumen_modules").join(".cache")
@@ -223,15 +225,7 @@ pub fn install(args: &[String]) -> Result<(), String> {
             }
             let reg_base = manifest.resolve_registry()?;
             for (name, spec) in &manifest.dependencies {
-                install_dep_spec(
-                    name,
-                    spec,
-                    &reg_base,
-                    &root,
-                    &mut seen,
-                    &mut lock,
-                    0,
-                )?;
+                install_dep_spec(name, spec, &reg_base, &root, &mut seen, &mut lock, 0)?;
             }
             lock.save(Path::new("."))?;
             println!("done ({} package(s) in {})", seen.len(), root.display());
@@ -278,13 +272,8 @@ pub fn install(args: &[String]) -> Result<(), String> {
             install_one(&name, &url, None, &root, &mut seen, &mut lock, 0)?;
             if has_toml {
                 let mut m = Manifest::load(Path::new("."))?.unwrap_or_default();
-                m.dependencies.insert(
-                    name,
-                    DepSpec::Url {
-                        url,
-                        sha256: None,
-                    },
-                );
+                m.dependencies
+                    .insert(name, DepSpec::Url { url, sha256: None });
                 m.save(Path::new("."))?;
             } else {
                 add_dep(&name, &url)?;
@@ -488,7 +477,8 @@ pub fn search(args: &[String]) -> Result<(), String> {
     let base = registry()?;
     let idx_url = format!("{base}/index.json");
     let bytes = crate::http::fetch_limited(&idx_url, crate::http::MAX_PACKAGE_BYTES)?;
-    let text = String::from_utf8(bytes).map_err(|_| "registry index.json is not UTF-8".to_string())?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| "registry index.json is not UTF-8".to_string())?;
     let index = RegistryIndex::parse(&text)?;
 
     let matches: Vec<_> = index
@@ -523,7 +513,9 @@ pub fn search(args: &[String]) -> Result<(), String> {
 pub fn pkg_cmd(args: &[String]) -> Result<(), String> {
     let sub = args.first().map(String::as_str).unwrap_or("check");
     if sub != "check" {
-        return Err(format!("unknown `lumen pkg` subcommand '{sub}' (expected `check`)"));
+        return Err(format!(
+            "unknown `lumen pkg` subcommand '{sub}' (expected `check`)"
+        ));
     }
     let dir = args.get(1).map(Path::new).unwrap_or_else(|| Path::new("."));
     let m = Manifest::load(dir)?
@@ -545,9 +537,18 @@ pub fn pkg_cmd(args: &[String]) -> Result<(), String> {
         let full = dir.join(&clean);
         let bytes = fs::read(&full)
             .map_err(|e| format!("missing declared file {}: {e}", full.display()))?;
-        hashes.push((rel.clone(), sha256::to_hex(&sha256::digest(&bytes)), bytes.len()));
+        hashes.push((
+            rel.clone(),
+            sha256::to_hex(&sha256::digest(&bytes)),
+            bytes.len(),
+        ));
     }
-    println!("pkg {} v{}  OK ({} file(s))", m.name, m.version, hashes.len());
+    println!(
+        "pkg {} v{}  OK ({} file(s))",
+        m.name,
+        m.version,
+        hashes.len()
+    );
     println!("  entry: {}", m.entry_rel(dir));
     for (rel, digest, len) in hashes {
         println!("  {rel:<24} {len:>7} B  sha256={digest}");
@@ -668,7 +669,11 @@ fn install_registry_or_single(
         for rel in &files {
             let clean = validate_rel_path(rel)?;
             let file_url = format!("{reg_base}/{name}/{rel}");
-            let pin_for_file = if rel == &entry_rel { expected_sha } else { None };
+            let pin_for_file = if rel == &entry_rel {
+                expected_sha
+            } else {
+                None
+            };
             let (bytes, digest) = fetch_cached_or_remote(name, &file_url, pin_for_file)?;
             let out_path = pkg_dest.join(&clean);
             if let Some(parent) = out_path.parent() {
@@ -1052,6 +1057,11 @@ fn validate_compiler_image(bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn update() -> Result<(), String> {
+    if cfg!(target_os = "linux") {
+        return Err(
+            "automatic self-update is not available on Linux yet; install a newer version from the versioned Linux archive using its install-linux.sh script".into(),
+        );
+    }
     let spec = std::env::var("LUMEN_UPDATE_URL").unwrap_or_default();
     if spec.trim().is_empty() {
         return Err(
@@ -1081,7 +1091,10 @@ pub fn update() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current exe: {e}"))?;
     let old = exe.with_extension("old.exe");
     let staged = stage_bytes(&exe, &bytes, "update")?;
-    if std::env::var("LUMEN_UPDATE_SMOKE").map(|v| v.trim() == "1").unwrap_or(false) {
+    if std::env::var("LUMEN_UPDATE_SMOKE")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
+    {
         let probe = std::process::Command::new(&staged)
             .arg("--version")
             .output();
@@ -1273,7 +1286,11 @@ mod tests {
         let src2 = format!("x\n#!dep util util.lm sha256={hex}\n");
         assert_eq!(
             super::scan_deps(&src2).unwrap(),
-            vec![("util".to_string(), "util.lm".to_string(), Some(hex.to_string()))]
+            vec![(
+                "util".to_string(),
+                "util.lm".to_string(),
+                Some(hex.to_string())
+            )]
         );
         assert!(super::scan_deps("#!dep util util.lm sha256=zz\n").is_err());
         assert!(super::scan_deps("#!dep util util.lm junktoken\n").is_err());

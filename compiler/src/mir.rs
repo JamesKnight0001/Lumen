@@ -1792,14 +1792,14 @@ mod tests {
     #[test]
     fn numeric_corpus_remains_mir_eligible() {
         let sources = [
-            include_str!("../../tests/mir_corpus/01_fib.lm"),
-            include_str!("../../tests/mir_corpus/02_arith.lm"),
-            include_str!("../../tests/mir_corpus/03_control.lm"),
-            include_str!("../../tests/mir_corpus/04_float.lm"),
-            include_str!("../../tests/mir_corpus/05_regpressure.lm"),
-            include_str!("../../tests/mir_corpus/06_recur_loop.lm"),
-            include_str!("../../tests/mir_corpus/07_fib_heavy.lm"),
-            include_str!("../../tests/mir_corpus/08_loop_heavy.lm"),
+            "fn fib(n: i64) -> i64:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n",
+            "fn arith(a: i64, b: i64) -> i64:\n    return (a + b) * 3 - a / 2 + b % 5\n",
+            "fn control(n: i64) -> i64:\n    let i = 0\n    let total = 0\n    while i < n:\n        total = total + i\n        i = i + 1\n    return total\n",
+            "fn float_mix(x: f64) -> f64:\n    return (x * 1.5) + 2.25\n",
+            "fn regpressure(a: i64) -> i64:\n    let b = a + 1\n    let c = b + 2\n    let d = c + 3\n    let e = d + 4\n    return a + b + c + d + e\n",
+            "fn recur_loop(n: i64) -> i64:\n    if n <= 1:\n        return 1\n    let i = 1\n    let result = n\n    while i < n:\n        result = result * i\n        i = i + 1\n    return result\n",
+            "fn fib_pair(n: i64) -> i64:\n    if n < 2:\n        return n\n    let left = fib_pair(n - 1)\n    let right = fib_pair(n - 2)\n    return left + right\n",
+            "fn range_sum(n: i64) -> i64:\n    let total = 0\n    for i in 0..n:\n        total = total + i\n    return total\n",
         ];
         for src in sources {
             let prog = crate::parse_program(src).expect("parse corpus");

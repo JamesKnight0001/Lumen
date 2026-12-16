@@ -19,9 +19,13 @@ pub mod escape;
 pub mod exports;
 #[cfg(windows)]
 pub mod ffi;
+#[cfg(target_os = "linux")]
+#[path = "ffi_linux.rs"]
+pub mod ffi;
 pub mod fmt;
 pub mod freestanding;
 pub mod gpugen;
+pub mod hosted_target;
 pub mod http;
 pub mod imports;
 pub mod interp;
@@ -134,9 +138,7 @@ fn dedupe_fns(program: &mut ast::Program) {
     }
     for (name, lo) in &first {
         if last[name] != *lo {
-            eprintln!(
-                "warning: duplicate function '{name}' (last definition wins; LB-25)"
-            );
+            eprintln!("warning: duplicate function '{name}' (last definition wins; LB-25)");
         }
     }
     let mut i = 0;

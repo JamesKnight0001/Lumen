@@ -636,7 +636,7 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
     let Some(clang) = lumenc::llvm::find_clang() else {
         return;
     };
-    let Some(_lld) = lumenc::llvm::find_lld() else {
+    let Some(lld) = lumenc::llvm::find_lld() else {
         return;
     };
     let src = concat!(
@@ -675,9 +675,16 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
         ir.contains("llvm.vector.reduce.fadd.v8f32"),
         "expected vector.reduce.fadd.v8f32 in IR"
     );
-    assert!(ir.contains("{ ptr, i64 }"), "expected slice fat pointer in IR");
+    assert!(
+        ir.contains("{ ptr, i64 }"),
+        "expected slice fat pointer in IR"
+    );
 
-    let exe = std::env::temp_dir().join("lumen_test_slice_simd.exe");
+    let exe = std::env::temp_dir().join(if cfg!(windows) {
+        "lumen_test_slice_simd.exe"
+    } else {
+        "lumen_test_slice_simd"
+    });
     let ll = std::env::temp_dir().join("lumen_test_slice_simd.ll");
     let rt = std::env::temp_dir().join("lumen_test_slice_simd_rt.c");
     std::fs::write(&ll, &ir).unwrap();
@@ -688,14 +695,15 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
             "-march=native",
             "-ffast-math",
             "-fuse-ld=lld",
+            &format!("--ld-path={}", lld.program.display()),
             "-Wno-override-module",
             "-o",
             &exe.to_string_lossy(),
             &ll.to_string_lossy(),
             &rt.to_string_lossy(),
             "-lm",
-            "-lws2_32",
         ])
+        .arg(if cfg!(windows) { "-lws2_32" } else { "-ldl" })
         .status()
         .unwrap();
     assert!(status.success(), "clang link failed");
@@ -754,8 +762,14 @@ fn run_lumen_all_backends(tag: &str, src: &str) -> String {
         .trim()
         .to_string();
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("prog_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) {
+        &["llvm", "asm"]
+    } else {
+        &["llvm"]
+    };
+    for backend in backends {
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let exe_path = dir.join(format!("prog_{backend}{suffix}"));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -776,8 +790,9 @@ fn run_lumen_all_backends(tag: &str, src: &str) -> String {
         let exe_out = std::process::Command::new(&exe_path).output().unwrap();
         assert!(
             exe_out.status.success(),
-            "{backend} exec failed: {}",
-            String::from_utf8_lossy(&exe_out.stderr)
+            "{backend} exec failed: {}\nstdout: {}",
+            String::from_utf8_lossy(&exe_out.stderr),
+            String::from_utf8_lossy(&exe_out.stdout)
         );
         let native_s = String::from_utf8_lossy(&exe_out.stdout)
             .replace("\r\n", "\n")
@@ -899,7 +914,7 @@ fn wave_c_nogc_defer_llvm() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("prog.lm");
-    let exe_path = dir.join("prog.exe");
+    let exe_path = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
     std::fs::write(
         &src_path,
         "import mem\n@nogc\nfn nogc_defer_sum() -> int:\n    let p = mem.alloc(16)\n    defer mem.free(p)\n    unsafe:\n        mem.write_i64(p, 123)\n        return mem.read_i64(p)\nfn main():\n    print(nogc_defer_sum())\n",
@@ -916,7 +931,11 @@ fn wave_c_nogc_defer_llvm() {
         ])
         .output()
         .unwrap();
-    assert!(bld.status.success(), "{}", String::from_utf8_lossy(&bld.stderr));
+    assert!(
+        bld.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
     let out = std::process::Command::new(&exe_path).output().unwrap();
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "123");
@@ -936,7 +955,8 @@ fn wave_c_stdlib_all_backends() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let srv = thread::spawn(move || {
-        for _ in 0..6 {
+        let request_count = if cfg!(windows) { 6 } else { 4 };
+        for _ in 0..request_count {
             let (mut sock, _) = listener.accept().unwrap();
             let mut buf = Vec::new();
             let mut tmp = [0u8; 4096];
@@ -1175,7 +1195,11 @@ fn wave_c_cli_fmt_doc_bindgen() {
         String::from_utf8_lossy(&bg_ok.stderr)
     );
     let gen_txt = std::fs::read_to_string(&gen_lm).unwrap();
-    assert!(gen_txt.contains("FLAG_FAST") && gen_txt.contains("struct Rect:") && gen_txt.contains("fn rect_area("));
+    assert!(
+        gen_txt.contains("FLAG_FAST")
+            && gen_txt.contains("struct Rect:")
+            && gen_txt.contains("fn rect_area(")
+    );
 
     let chk_gen = std::process::Command::new(lumen)
         .args(["check", &gen_lm.to_string_lossy()])
@@ -1239,7 +1263,10 @@ fn reduce_kernel(out_ptr: restrict *f32, x_ptr: restrict *f32, cnt_ptr: restrict
     assert!(ir.contains("addrspace(3)"), "missing shared memory: {ir}");
     assert!(ir.contains("laneid"), "missing lane_id: {ir}");
     assert!(ir.contains("shfl.sync"), "missing warp shuffle: {ir}");
-    assert!(ir.contains("atomicrmw fadd"), "missing float atomic add: {ir}");
+    assert!(
+        ir.contains("atomicrmw fadd"),
+        "missing float atomic add: {ir}"
+    );
     assert!(
         ir.contains("exp") || ir.contains("ex2.approx.f32"),
         "missing gpu math exp: {ir}"
@@ -1373,7 +1400,9 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
         "interp failed: {}",
         String::from_utf8_lossy(&interp.stderr)
     );
-    let expected = String::from_utf8(interp.stdout).unwrap().replace("\r\n", "\n");
+    let expected = String::from_utf8(interp.stdout)
+        .unwrap()
+        .replace("\r\n", "\n");
 
     let vm = std::process::Command::new(lumen)
         .args(["run", "--vm", &lm_file.to_string_lossy()])
@@ -1390,35 +1419,39 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
         "vm mismatch"
     );
 
-    let llvm_exe = dir.join(format!("{stem}_llvm.exe"));
-    let build_llvm = std::process::Command::new(lumen)
-        .args([
-            "build",
-            &lm_file.to_string_lossy(),
-            "--backend",
-            "llvm",
-            "-o",
-            &llvm_exe.to_string_lossy(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build_llvm.status.success(),
-        "llvm build failed: {}",
-        String::from_utf8_lossy(&build_llvm.stderr)
-    );
-    let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
-    assert!(run_llvm.status.success(), "llvm exe failed");
-    assert_eq!(
-        String::from_utf8(run_llvm.stdout)
-            .unwrap()
-            .replace("\r\n", "\n"),
-        expected,
-        "llvm mismatch"
-    );
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    for opt in ["-O0", "-O3"] {
+        let llvm_exe = dir.join(format!("{stem}_llvm_{}{suffix}", &opt[2..]));
+        let build_llvm = std::process::Command::new(lumen)
+            .env("LUMEN_LLVM_OPT", opt)
+            .args([
+                "build",
+                &lm_file.to_string_lossy(),
+                "--backend",
+                "llvm",
+                "-o",
+                &llvm_exe.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build_llvm.status.success(),
+            "llvm build failed: {}",
+            String::from_utf8_lossy(&build_llvm.stderr)
+        );
+        let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
+        assert!(run_llvm.status.success(), "llvm exe failed");
+        assert_eq!(
+            String::from_utf8(run_llvm.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            expected,
+            "llvm mismatch"
+        );
+    }
 
-    if check_asm {
-        let asm_exe = dir.join(format!("{stem}_asm.exe"));
+    if check_asm && cfg!(windows) {
+        let asm_exe = dir.join(format!("{stem}_asm{suffix}"));
         let build_asm = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -1450,24 +1483,533 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
 }
 
 #[test]
+fn network_example_matches_native_runtime() {
+    let dir = std::env::temp_dir().join(format!("lumen_net_example_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let example = root.join("examples/19_net.lm");
+    let output = run_all_backends(&dir, &example, "net_example", true);
+    assert_eq!(
+        output.trim(),
+        concat!(
+            "tcp sent bytes: 9\n",
+            "tcp readable: true\n",
+            "tcp recv: hello tcp\n",
+            "tcp reply: ack\n",
+            "udp timeout nil: true\n",
+            "udp data: ping udp\n",
+            "udp from host: 127.0.0.1\n",
+            "localhost -> 127.0.0.1"
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_proc_run_drains_stdout_and_stderr_without_deadlock() {
+    let dir = std::env::temp_dir().join(format!("lumen_proc_pipes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("proc_pipes.lm");
+    std::fs::write(
+        &lm,
+        r#"fn main():
+    let r = proc.run("/usr/bin/timeout", ["5", "/bin/sh", "-c", "head -c 131072 /dev/zero >&2; printf done"])
+    print(r["status"], r["ok"], r["stdout"], len(r["stderr"]))
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "proc_pipes", false);
+    assert_eq!(output.trim(), "0 true done 131072");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_proc_run_retries_interrupted_io_and_waits_for_child_status() {
+    let dir = std::env::temp_dir().join(format!("lumen_proc_eintr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let harness = dir.join("proc_eintr.c");
+    let binary = dir.join("proc_eintr");
+    std::fs::write(
+        &harness,
+        r#"#include <signal.h>
+#include <sys/time.h>
+#include "lumen_rt.c"
+
+static volatile sig_atomic_t alarms;
+static void alarm_handler(int signo) {
+    (void)signo;
+    if (++alarms > 5000) _exit(99);
+}
+
+static LumenVal run_child(const char *path, const char *mode) {
+    LumenVal args = lumen_list_new(1);
+    lumen_list_push(args, lumen_str_new(mode));
+    return lumen_proc_run(lumen_str_new(path), args);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "pipes") == 0) {
+        char bytes[4096];
+        memset(bytes, 'e', sizeof(bytes));
+        usleep(40000);
+        for (int i = 0; i < 32; i++)
+            if (write(STDERR_FILENO, bytes, sizeof(bytes)) != sizeof(bytes)) return 2;
+        if (write(STDOUT_FILENO, "done", 4) != 4) return 3;
+        return 42;
+    }
+    if (argc == 2 && strcmp(argv[1], "wait") == 0) {
+        close(STDOUT_FILENO);
+        close(STDERR_FILENO);
+        usleep(200000);
+        return 7;
+    }
+    if (argc == 2 && strcmp(argv[1], "signal") == 0) {
+        raise(SIGTERM);
+        return 4;
+    }
+
+    volatile uint64_t stack_anchor = 0;
+    lumen_gc_init((void *)&stack_anchor);
+    struct sigaction action = {0};
+    action.sa_handler = alarm_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGALRM, &action, NULL) != 0) return 10;
+    struct itimerval timer = {{0, 1000}, {0, 1000}};
+    if (setitimer(ITIMER_REAL, &timer, NULL) != 0) return 11;
+
+    LumenVal result = run_child(argv[0], "pipes");
+    if (lumen_to_int(lumen_map_get(result, lumen_str_new("status"))) != 42) return 12;
+    size_t n = 0;
+    const char *out = rt_str_ptr(lumen_map_get(result, lumen_str_new("stdout")), &n);
+    if (n != 4 || memcmp(out, "done", 4) != 0) return 13;
+    rt_str_ptr(lumen_map_get(result, lumen_str_new("stderr")), &n);
+    if (n != 131072 || alarms == 0) return 14;
+
+    sig_atomic_t before_wait = alarms;
+    result = run_child(argv[0], "wait");
+    if (lumen_to_int(lumen_map_get(result, lumen_str_new("status"))) != 7) return 15;
+    if (alarms <= before_wait) return 16;
+    result = run_child(argv[0], "signal");
+    if (lumen_to_int(lumen_map_get(result, lumen_str_new("status"))) != -1) return 17;
+    struct itimerval stopped = {0};
+    if (setitimer(ITIMER_REAL, &stopped, NULL) != 0) return 18;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let compile = std::process::Command::new(
+        &lumenc::llvm::find_clang()
+            .expect("Clang 15 or newer for native tests")
+            .program,
+    )
+    .args(["-O2", "-pthread", "-I"])
+    .arg(runtime_dir)
+    .arg(&harness)
+    .arg("-o")
+    .arg(&binary)
+    .args(["-ldl", "-lm"])
+    .output()
+    .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    assert!(
+        output.status.success(),
+        "process EINTR harness exited {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn network_poll_zero_timeout_reports_writable_udp_socket() {
+    let dir = std::env::temp_dir().join(format!("lumen_net_poll_zero_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("poll_zero.lm");
+    std::fs::write(
+        &lm,
+        "import net\nfn main():\n    let socket = net.udp(\"127.0.0.1\", 0)\n    print(net.poll(socket, 0) != 0)\n    net.close(socket)\n",
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "poll_zero", false);
+    assert_eq!(output.trim(), "true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn typed_linux_ffi_runs_in_interpreter_vm_and_native_executable() {
+    let dir = std::env::temp_dir().join(format!("lumen_linux_ffi_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("typed_ffi.lm");
+    std::fs::write(
+        &lm,
+        r#"extern "C" from "libm.so.6":
+    fn ldexp(x: f64, exp: i64) -> f64
+fn main():
+    print(ldexp(1.5, 3))
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "typed_ffi", false);
+    assert_eq!(output.trim(), "12.0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_ffi_passes_c_strings_and_managed_buffers() {
+    let dir = std::env::temp_dir().join(format!("lumen_linux_ffi_buffers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("ffi_buffers.lm");
+    std::fs::write(
+        &lm,
+        r#"import cffi
+extern "C" from "libc.so.6":
+    fn strlen(s: str) -> u64
+    fn memset(p: ptr, byte: i32, size: u64) -> ptr
+    fn memmove(dst: ptr, src: ptr, size: u64) -> ptr
+fn main():
+    let buf = cffi.cbuf(8)
+    memset(buf, 65, 4)
+    memmove(buf, buf, 4)
+    print(str(strlen("hello")) + "|" + str(cffi.get_i8(buf, 0)))
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "ffi_buffers", false);
+    assert_eq!(output.trim(), "5|65");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_ffi_keeps_libraries_loaded_for_pointer_returns() {
+    let dir = std::env::temp_dir().join(format!("lumen_linux_ffi_lifetime_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c_file = dir.join("pointer.c");
+    let library = dir.join("liblumen_pointer.so");
+    std::fs::write(
+        &c_file,
+        r#"static const char message[] = "kept alive";
+const char *lumen_pointer(void) { return message; }
+"#,
+    )
+    .unwrap();
+    let compile = std::process::Command::new(
+        &lumenc::llvm::find_clang()
+            .expect("Clang 15 or newer for native tests")
+            .program,
+    )
+    .args(["-shared", "-fPIC", "-o"])
+    .arg(&library)
+    .arg(&c_file)
+    .output()
+    .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let lm = dir.join("ffi_lifetime.lm");
+    let source = format!(
+        r#"import cffi
+extern "C" from "{}":
+    fn lumen_pointer() -> ptr
+fn main():
+    print(cffi.cstr_read(lumen_pointer()))
+"#,
+        library.display()
+    );
+    std::fs::write(&lm, source).unwrap();
+    let output = run_all_backends(&dir, &lm, "ffi_lifetime", false);
+    assert_eq!(output.trim(), "kept alive");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_native_ffi_rejects_aggregate_by_value_signatures() {
+    for declaration in [
+        "    fn take(value: Record) -> i64\n",
+        "    fn give() -> Record\n",
+    ] {
+        let source = format!(
+            "repr(C) struct Record:\n    value: i64\nextern \"C\" from \"fixture\":\n{declaration}fn main():\n    print(1)\n"
+        );
+        let program = parse_program(&source).unwrap();
+        let error = lumenc::llvmgen::LlvmGen::new_for_target(
+            lumenc::hosted_target::HostedTarget::LinuxGnuX64,
+        )
+        .generate(&program)
+        .unwrap_err();
+        assert!(error.contains("aggregate-by-value"), "{error}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_ffi_raw_returns_struct_layout_and_native_callbacks() {
+    let dir = std::env::temp_dir().join(format!("lumen_linux_abi_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c_file = dir.join("fixture.c");
+    let library = dir.join("libfixture.so");
+    std::fs::write(
+        &c_file,
+        r#"
+#include <stdint.h>
+#include <stdarg.h>
+#include <stddef.h>
+typedef struct { int8_t tag; double score; int32_t count; } Record;
+double raw_double(int64_t n) { return n * 1.25; }
+float raw_float(int64_t n) { return n * 0.5f; }
+int64_t raw_sum(int64_t count, ...) {
+    va_list ap;
+    va_start(ap, count);
+    int64_t total = 0;
+    for (int64_t i = 0; i < count; ++i) total += va_arg(ap, int64_t);
+    va_end(ap);
+    return total;
+}
+int64_t check_record(const Record *p, int64_t size) {
+    return size == sizeof(Record) && p->tag == -7 && p->score == 2.5 && p->count == 123;
+}
+int64_t invoke_callback(void *p) {
+    typedef int64_t (*Callback)(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t);
+    return ((Callback)p)(1,2,3,4,5,6,7,8);
+}
+"#,
+    )
+    .unwrap();
+    let clang = lumenc::llvm::find_clang().expect("clang for Linux ABI fixture");
+    let compile = std::process::Command::new(&clang.program)
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(&c_file)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let source = format!(
+        r#"import cffi
+import mem
+repr(C) struct Record:
+    tag: i8
+    score: f64
+    count: i32
+extern "C" from "{}":
+    fn check_record(p: *Record, size: i64) -> i64
+fn main():
+    let lib = cffi.dlopen("{}")
+    let args = cffi.cbuf(80)
+    cffi.set_i64(args, 0, 6)
+    let d = cffi.call_raw(cffi.dlsym(lib, "raw_double"), args, 1, 1)
+    let f = cffi.call_raw(cffi.dlsym(lib, "raw_float"), args, 1, 2)
+    cffi.set_i64(args, 0, 9)
+    for i in 1..10:
+        cffi.set_i64(args, i * 8, i)
+    let total = cffi.call_raw(cffi.dlsym(lib, "raw_sum"), args, 10, 0)
+    let p: *Record = mem.alloc(sizeof(Record))
+    p.tag = -7
+    p.score = 2.5
+    p.count = 123
+    print(d, f, total, check_record(p, sizeof(Record)))
+    mem.free(p)
+    cffi.dlclose(lib)
+"#,
+        library.display(),
+        library.display()
+    );
+    let lm = dir.join("abi.lm");
+    std::fs::write(&lm, source).unwrap();
+    let output = run_all_backends(&dir, &lm, "abi", false);
+    assert_eq!(output.trim(), "7.5 3.0 45 1");
+
+    // Eight callback arguments exercise register and stack slots in SysV.
+    let callback_lm = dir.join("callback.lm");
+    std::fs::write(
+        &callback_lm,
+        format!(
+            r#"import cffi
+import gc
+extern "C" from "{}":
+    fn invoke_callback(cb: ptr) -> i64
+fn main():
+    let base = 100
+    let callback = cffi.callback(fn(a,b,c,d,e,f,g,h) = base + a+b+c+d+e+f+g+h)
+    gc.collect()
+    print(invoke_callback(callback), cffi.callback_free(callback))
+"#,
+            library.display()
+        ),
+    )
+    .unwrap();
+    for optimization in ["0", "2"] {
+        let executable = dir.join(format!("callback_o{optimization}"));
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+            .arg("build")
+            .arg(&callback_lm)
+            .args(["--backend", "llvm"])
+            .env("LUMEN_LLVM_OPT", format!("-O{optimization}"))
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = std::process::Command::new(executable).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "136 true");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_network_poll_rejects_invalid_fd_safely() {
+    let dir = std::env::temp_dir().join(format!("lumen_net_poll_invalid_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("poll_invalid.lm");
+    std::fs::write(
+        &lm,
+        "import net\nfn main():\n    print(net.poll(1024, 0))\n",
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "poll_invalid", false);
+    assert_eq!(output.trim(), "-1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_network_poll_retries_eintr_without_shortening_timeout() {
+    let dir = std::env::temp_dir().join(format!("lumen_net_poll_eintr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let harness = dir.join("poll_eintr.c");
+    let binary = dir.join("poll_eintr");
+    std::fs::write(
+        &harness,
+        r#"#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#include "lumen_rt.c"
+
+static void alarm_handler(int signo) { (void)signo; }
+
+static long elapsed_ms(struct timespec start, struct timespec end) {
+    return (end.tv_sec - start.tv_sec) * 1000L + (end.tv_nsec - start.tv_nsec) / 1000000L;
+}
+
+int main(void) {
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 2;
+    struct sigaction action = {0};
+    action.sa_handler = alarm_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGALRM, &action, NULL) != 0) return 3;
+
+    struct timespec start, end;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return 4;
+    ualarm(10000, 0);
+    LumenVal ready = lumen_net_poll(lumen_from_int(pipefd[0]), lumen_from_int(150));
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) return 5;
+    close(pipefd[0]);
+    close(pipefd[1]);
+    long elapsed = elapsed_ms(start, end);
+    if (lumen_to_int(ready) != 0) return 6;
+    if (elapsed < 125 || elapsed > 2000) return 7;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let compile = std::process::Command::new(
+        &lumenc::llvm::find_clang()
+            .expect("Clang 15 or newer for native tests")
+            .program,
+    )
+    .args(["-O2", "-pthread", "-I"])
+    .arg(runtime_dir)
+    .arg(&harness)
+    .arg("-o")
+    .arg(&binary)
+    .args(["-ldl", "-lm"])
+    .output()
+    .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    assert!(
+        output.status.success(),
+        "poll EINTR harness exited {:?}",
+        output.status.code()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn wave_e_dlopen_call_raw_and_6arg_closure() {
     let dir = std::env::temp_dir().join(format!("lumen_we_ffi_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("ffi_6arg.lm");
-    let src = concat!(
-        "import cffi\n",
-        "import mem\n",
-        "fn make_adder(base):\n",
-        "    return fn(a, b, c, d, e, f) = base + a + b + c + d + e + f\n",
-        "fn main():\n",
-        "    let add10 = make_adder(10)\n",
-        "    let s6 = add10(1, 2, 3, 4, 5, 6)\n",
-        "    let k32 = cffi.dlopen(\"kernel32.dll\")\n",
-        "    let getpid = cffi.dlsym(k32, \"GetCurrentProcessId\")\n",
-        "    let pid = cffi.call_raw(getpid, mem.null(), 0, 0)\n",
-        "    let ok_close = cffi.dlclose(k32)\n",
-        "    print(f\"{s6}|{pid > 0}|{ok_close}\")\n",
+    let (lib, symbol) = if cfg!(windows) {
+        ("kernel32.dll", "GetCurrentProcessId")
+    } else {
+        ("libc.so.6", "getpid")
+    };
+    let src = format!(
+        concat!(
+            "import cffi\n",
+            "import mem\n",
+            "fn make_adder(base):\n",
+            "    return fn(a, b, c, d, e, f) = base + a + b + c + d + e + f\n",
+            "fn main():\n",
+            "    let add10 = make_adder(10)\n",
+            "    let s6 = add10(1, 2, 3, 4, 5, 6)\n",
+            "    let k32 = cffi.dlopen(\"{lib}\")\n",
+            "    let getpid = cffi.dlsym(k32, \"{symbol}\")\n",
+            "    let pid = cffi.call_raw(getpid, mem.null(), 0, 0)\n",
+            "    let ok_close = cffi.dlclose(k32)\n",
+            "    print(f\"{{s6}}|{{pid > 0}}|{{ok_close}}\")\n",
+        ),
+        lib = lib,
+        symbol = symbol
     );
     std::fs::write(&lm, src).unwrap();
     let out = run_all_backends(&dir, &lm, "ffi_6arg", true);
@@ -1477,6 +2019,9 @@ fn wave_e_dlopen_call_raw_and_6arg_closure() {
 
 #[test]
 fn wave_e_export_abi_v3_f32_bool_and_extern_lm() {
+    if !cfg!(windows) {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("lumen_we_dll_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1531,7 +2076,11 @@ fn wave_e_systems_arena_mmap_bits_pub_import_and_lua_vm_mini() {
     std::fs::create_dir_all(&dir).unwrap();
     let mmap_file = dir.join("mapped.bin").to_string_lossy().replace('\\', "/");
 
-    std::fs::write(dir.join("leaf.lm"), "pub fn leaf_val() -> i64:\n    return 77\n").unwrap();
+    std::fs::write(
+        dir.join("leaf.lm"),
+        "pub fn leaf_val() -> i64:\n    return 77\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("reexp.lm"), "pub from .leaf import leaf_val\n").unwrap();
     let main_lm = dir.join("sys_main.lm");
     let src = [
@@ -1576,7 +2125,11 @@ fn wave_e_nogc_union_and_dispatch_table_llvm() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("nogc_dispatch.lm");
-    let exe = dir.join("nogc_dispatch.exe");
+    let exe = dir.join(if cfg!(windows) {
+        "nogc_dispatch.exe"
+    } else {
+        "nogc_dispatch"
+    });
     let src = concat!(
         "import bits\n",
         "repr(C) union Word:\n",
@@ -1641,7 +2194,11 @@ fn wave_f_nogc_f16_bf16_execution() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("f16_bf16.lm");
-    let exe = dir.join("f16_bf16.exe");
+    let exe = dir.join(if cfg!(windows) {
+        "f16_bf16.exe"
+    } else {
+        "f16_bf16"
+    });
     let src = concat!(
         "import mem\n",
         "repr(C) struct HalfPair:\n",
@@ -1696,7 +2253,11 @@ fn wave_f_flash_attention_rope_builds_and_verifies() {
     std::fs::create_dir_all(&dir).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let lm = root.join("examples/flash_attention_rope.lm");
-    let exe = dir.join("flash_attention_rope.exe");
+    let exe = dir.join(if cfg!(windows) {
+        "flash_attention_rope.exe"
+    } else {
+        "flash_attention_rope"
+    });
     let lumen = env!("CARGO_BIN_EXE_lumen");
     let b = std::process::Command::new(lumen)
         .args([
@@ -1910,7 +2471,10 @@ fn main():
 "#;
     let prog = compile(nogc_src, Path::new("."), true).unwrap();
     let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
-    assert!(ir.contains("add_vals__i64"), "missing monomorphized @nogc fn: {ir}");
+    assert!(
+        ir.contains("add_vals__i64"),
+        "missing monomorphized @nogc fn: {ir}"
+    );
 
     // Missing trait method error.
     let bad_trait = r#"
@@ -1949,5 +2513,42 @@ fn wave_g_transformer_layer_example() {
     assert_eq!(vm_out, expected);
 }
 
-
-
+#[test]
+fn core_language_matches_debug_and_optimized_native() {
+    let dir = std::env::temp_dir().join(format!("lumen_debug_optimized_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("core.lm");
+    std::fs::write(
+        &lm,
+        r#"fn fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+fn make(base):
+    return fn(delta) = base + delta
+fn main():
+    let xs = [3, 1, 2]
+    xs.sort()
+    let total = 0
+    for value in xs:
+        total = total + value
+    let m = {"a": 1, "b": 2}
+    let f = make(5)
+    print(fib(12), total, f(4), 1.25 * 2.0, m["a"] + m["b"])
+    try:
+        raise "boom"
+    catch e:
+        print(e)
+    print(xs)
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "core", true);
+    assert_eq!(
+        output.trim(),
+        "144 6 9 2.5 3
+boom
+[1, 2, 3]"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

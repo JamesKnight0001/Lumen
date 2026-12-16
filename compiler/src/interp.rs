@@ -122,7 +122,9 @@ impl LumenMap {
             None => self.linear_pos(&key).unwrap_or(end),
         };
         if slot == end {
-            if end == self.integer_prefix && matches!(&key, Value::Int(n) if usize::try_from(*n) == Ok(end)) {
+            if end == self.integer_prefix
+                && matches!(&key, Value::Int(n) if usize::try_from(*n) == Ok(end))
+            {
                 self.integer_prefix += 1;
             }
             self.entries.push(Some((key, val)));
@@ -484,7 +486,11 @@ impl Interp {
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    if self.funcs.insert(f.name.clone(), Rc::new(f.clone())).is_some() {
+                    if self
+                        .funcs
+                        .insert(f.name.clone(), Rc::new(f.clone()))
+                        .is_some()
+                    {
                         self.closure_free_names.clear();
                     }
                 }
@@ -558,7 +564,9 @@ impl Interp {
 
     fn exec_stmt(&mut self, s: &Stmt, env: &mut HashMap<String, Value>) -> Result<Flow, String> {
         match s {
-            Stmt::Let { name, ty, value, .. } => {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
                 let v = self.eval(value, env)?;
                 if !matches!(ty, crate::ast::Type::Unknown) {
                     self.cur_types.insert(name.clone(), ty.clone());
@@ -571,7 +579,9 @@ impl Interp {
             Stmt::DerefAssign { ptr, value } => {
                 let v = self.eval(value, env)?;
                 let deref_expr = Expr::Deref(Box::new(ptr.clone()));
-                if let Some(acc) = crate::cabi::resolve_access(&deref_expr, &self.cabi, &self.cur_types)? {
+                if let Some(acc) =
+                    crate::cabi::resolve_access(&deref_expr, &self.cabi, &self.cur_types)?
+                {
                     self.interp_write_caccess(&acc, v, env)?;
                     return Ok(Flow::Normal);
                 }
@@ -583,7 +593,9 @@ impl Interp {
             Stmt::Assign { target, value } => {
                 let v = self.eval(value, env)?;
                 if matches!(target, Expr::Field { .. } | Expr::Index { .. }) {
-                    if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &self.cur_types)? {
+                    if let Some(acc) =
+                        crate::cabi::resolve_access(target, &self.cabi, &self.cur_types)?
+                    {
                         self.interp_write_caccess(&acc, v, env)?;
                         return Ok(Flow::Normal);
                     }
@@ -627,7 +639,8 @@ impl Interp {
                                 entries.borrow_mut().set(key, v);
                             }
                             (s @ Value::Struct { .. }, key) => {
-                                if let Some(res) = self.call_dunder(s, "__setitem__", vec![key, v]) {
+                                if let Some(res) = self.call_dunder(s, "__setitem__", vec![key, v])
+                                {
                                     res?;
                                 } else {
                                     return Err("bad index assignment".into());
@@ -724,9 +737,7 @@ impl Interp {
                             let lo = self.eval(lo, env)?;
                             let hi = self.eval(hi, env)?;
                             match (lo, hi) {
-                                (Value::Int(a), Value::Int(b)) => {
-                                    Box::new((a..b).map(Value::Int))
-                                }
+                                (Value::Int(a), Value::Int(b)) => Box::new((a..b).map(Value::Int)),
                                 _ => return Err("range bounds must be ints".into()),
                             }
                         }
@@ -931,12 +942,24 @@ impl Interp {
                     {
                         Ok(Value::Int(wrap48(*f as i64)))
                     }
-                    (Value::Int(n), Type::Named(t)) if t == "u8" => Ok(Value::Int((*n as u8) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "i8" => Ok(Value::Int((*n as i8) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "u16" => Ok(Value::Int((*n as u16) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "i16" => Ok(Value::Int((*n as i16) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "u32" => Ok(Value::Int((*n as u32) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "i32" => Ok(Value::Int((*n as i32) as i64)),
+                    (Value::Int(n), Type::Named(t)) if t == "u8" => {
+                        Ok(Value::Int((*n as u8) as i64))
+                    }
+                    (Value::Int(n), Type::Named(t)) if t == "i8" => {
+                        Ok(Value::Int((*n as i8) as i64))
+                    }
+                    (Value::Int(n), Type::Named(t)) if t == "u16" => {
+                        Ok(Value::Int((*n as u16) as i64))
+                    }
+                    (Value::Int(n), Type::Named(t)) if t == "i16" => {
+                        Ok(Value::Int((*n as i16) as i64))
+                    }
+                    (Value::Int(n), Type::Named(t)) if t == "u32" => {
+                        Ok(Value::Int((*n as u32) as i64))
+                    }
+                    (Value::Int(n), Type::Named(t)) if t == "i32" => {
+                        Ok(Value::Int((*n as i32) as i64))
+                    }
                     _ => Ok(v),
                 }
             }
@@ -1797,7 +1820,9 @@ impl Interp {
                         _ => {}
                     },
                     "likely" | "unlikely" => {
-                        let v = argvals.first().ok_or_else(|| format!("{name}() expects 1 argument"))?;
+                        let v = argvals
+                            .first()
+                            .ok_or_else(|| format!("{name}() expects 1 argument"))?;
                         return Ok(Value::Bool(v.truthy()?));
                     }
                     "round" => match argvals.first() {
@@ -2498,9 +2523,13 @@ impl Interp {
     fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         crate::ffi::call_dll(self.externs.get(name).unwrap(), args)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        crate::ffi::call_dll(self.externs.get(name).unwrap(), args)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn call_extern(&mut self, _name: &str, _args: &[Value]) -> Result<Value, String> {
-        Err("FFI only implemented on Windows in this build".into())
+        Err("interpreted extern calls require a verified platform ABI trampoline; this build supports them only on Windows".into())
     }
 
     pub(crate) fn vm_index(o: Value, i: Value) -> Result<Value, String> {
@@ -2547,7 +2576,11 @@ impl Interp {
         }
     }
 
-    pub(crate) fn vm_slice(o: Value, lo: Option<Value>, hi: Option<Value>) -> Result<Value, String> {
+    pub(crate) fn vm_slice(
+        o: Value,
+        lo: Option<Value>,
+        hi: Option<Value>,
+    ) -> Result<Value, String> {
         let lo = match lo {
             None => None,
             Some(Value::Int(n)) => Some(n),
@@ -2626,7 +2659,9 @@ impl Interp {
                 _ => Ok(None),
             },
             "chr" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::Str(Rc::new(((*n as u8) as char).to_string())))),
+                Some(Value::Int(n)) => {
+                    Ok(Some(Value::Str(Rc::new(((*n as u8) as char).to_string()))))
+                }
                 _ => Ok(None),
             },
             "is_digit" => match argvals.first() {
@@ -2667,7 +2702,9 @@ impl Interp {
                 _ => Ok(None),
             },
             "likely" | "unlikely" => {
-                let v = argvals.first().ok_or_else(|| format!("{name}() expects 1 argument"))?;
+                let v = argvals
+                    .first()
+                    .ok_or_else(|| format!("{name}() expects 1 argument"))?;
                 Ok(Some(Value::Bool(v.truthy()?)))
             }
             "round" => match argvals.first() {
@@ -2906,7 +2943,9 @@ impl Interp {
                         let parts = if sep.is_empty() {
                             vec![Value::Str(Rc::new(s.to_string()))]
                         } else {
-                            s.split(sep).map(|p| Value::Str(Rc::new(p.to_string()))).collect()
+                            s.split(sep)
+                                .map(|p| Value::Str(Rc::new(p.to_string())))
+                                .collect()
                         };
                         Ok(Some(Value::List(Rc::new(RefCell::new(parts)))))
                     }
@@ -3082,9 +3121,9 @@ pub(crate) fn cmp_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, Str
     match (a, b) {
         (Int(x), Int(y)) => Ok(x.cmp(y)),
         (Str(x), Str(y)) => Ok(x.cmp(y)),
-        (Int(_) | Float(_), Int(_) | Float(_)) => {
-            Ok(num_of(a).partial_cmp(&num_of(b)).unwrap_or(std::cmp::Ordering::Equal))
-        }
+        (Int(_) | Float(_), Int(_) | Float(_)) => Ok(num_of(a)
+            .partial_cmp(&num_of(b))
+            .unwrap_or(std::cmp::Ordering::Equal)),
         _ => Err("sort requires all numbers or all strings".into()),
     }
 }

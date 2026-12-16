@@ -1,5 +1,20 @@
 # Running and building a program
 
+## Install and build on Linux
+
+The x86-64 GNU/Linux release is a versioned archive with user-local install and uninstall scripts. Follow the [Linux installation guide](../../README-linux.md). For a source checkout, install Rust, Clang, LLD, libffi and C runtime development files, and curl, then build and run the interpreter:
+
+    cargo build --release --manifest-path compiler/Cargo.toml
+    ./compiler/target/release/lumen run examples/01_hello.lm
+    ./compiler/target/release/lumen doctor
+
+Build a hosted Linux executable with LLVM. Linux output has no executable suffix by default:
+
+    ./compiler/target/release/lumen build examples/01_hello.lm -o hello
+    ./hello
+
+Linux native builds require Clang and LLD. GCC is optional because the Windows x64 assembly backend is unavailable on Linux. The hosted target defaults to x86_64-unknown-linux-gnu; library and object outputs remain Windows-only. [Linux toolchain details](toolchain.md)
+
 ## Install the compiler on Windows
 
 The graphical installer places Lumen under `%LOCALAPPDATA%\Lumen`. Open a new PowerShell window after installation and check which compiler is running. [Lumen Installer](https://github.com/JamesKnight0001/Lumen_installer)

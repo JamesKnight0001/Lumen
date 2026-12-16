@@ -12,6 +12,40 @@ use crate::exports::{AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan};
 use std::collections::HashMap;
 use std::fmt::Write;
 
+fn validate_linux_extern(ef: &ExternFn) -> Result<(), String> {
+    let scalar_or_pointer = |ty: &Type| match ty {
+        Type::Ptr(_) => true,
+        Type::Named(name) => matches!(
+            name.as_str(),
+            "bool"
+                | "i8"
+                | "u8"
+                | "i16"
+                | "u16"
+                | "i32"
+                | "u32"
+                | "i64"
+                | "u64"
+                | "int"
+                | "f32"
+                | "f64"
+                | "str"
+                | "ptr"
+        ),
+        _ => false,
+    };
+    let invalid_param = ef.params.iter().any(|param| !scalar_or_pointer(&param.ty));
+    let invalid_return =
+        !matches!(ef.ret, Type::Nil | Type::Unknown) && !scalar_or_pointer(&ef.ret);
+    if invalid_param || invalid_return {
+        return Err(format!(
+            "Linux native FFI: '{}' uses an unsupported C signature; scalar and pointer types are supported, aggregate-by-value calls are unavailable (pass repr(C) structs through *T pointers)",
+            ef.name
+        ));
+    }
+    Ok(())
+}
+
 pub struct LlvmGen {
     pub(crate) decls: String,   // declare lines (deduped via `declared`)
     pub(crate) globals: String, // private string/const globals
@@ -39,6 +73,7 @@ pub struct LlvmGen {
     // Static globals emitted at native precision (`name -> (llvm sym, ast ty, NativeTy)`).
     pub(crate) statics: HashMap<String, (String, Type, crate::llvm_nogc::NativeTy)>,
     pub(crate) gpu_arch: String,
+    target_triple: String,
 }
 
 // Statically known receiver kind used to disambiguate method dispatch. This is
@@ -111,7 +146,17 @@ impl LlvmGen {
             cabi: crate::cabi::CLayout::default(),
             statics: HashMap::new(),
             gpu_arch: "sm_75".into(),
+            target_triple: crate::hosted_target::HostedTarget::host()
+                .map(crate::hosted_target::HostedTarget::llvm_triple)
+                .unwrap_or("x86_64-w64-windows-gnu")
+                .into(),
         }
+    }
+
+    pub fn new_for_target(target: crate::hosted_target::HostedTarget) -> Self {
+        let mut generator = Self::new();
+        generator.target_triple = target.llvm_triple().into();
+        generator
     }
 
     pub(crate) fn sym(name: &str) -> String {
@@ -142,7 +187,7 @@ impl LlvmGen {
 
     // Record a `declare` once. sig is the full text after `declare `.
     // Pure value-conversion helpers (NaN-box ↔ raw int/double) are tagged
-    // `memory(none) willreturn nounwind`: they read/write no memory and always
+    // `readnone willreturn nounwind`: they read/write no memory and always
     // return, so LLVM may DCE dead boxes (e.g. a loop counter the body ignores),
     // hoist loop-invariant boxes, and fold box/unbox pairs. Sound: these are pure
     // bit-twiddling in lumen_rt.c. Only conversions are listed - never anything
@@ -159,7 +204,7 @@ impl LlvmGen {
                     | "lumen_nil"
             );
             if pure {
-                let _ = writeln!(self.decls, "declare {sig} memory(none) willreturn nounwind");
+                let _ = writeln!(self.decls, "declare {sig} readnone willreturn nounwind");
             } else {
                 let _ = writeln!(self.decls, "declare {sig}");
             }
@@ -220,9 +265,7 @@ impl LlvmGen {
         if !self.info.int_ret.contains(&f.name) {
             return false;
         }
-        f.params
-            .iter()
-            .all(|p| self.info.is_ivar(&f.name, &p.name))
+        f.params.iter().all(|p| self.info.is_ivar(&f.name, &p.name))
     }
 
     fn emit_raw_call_i48(
@@ -318,7 +361,11 @@ impl LlvmGen {
                 let Expr::Ident(n) = &**callee else {
                     unreachable!()
                 };
-                if self.fns.get(n).is_some_and(|f| f.params.len() == args.len()) {
+                if self
+                    .fns
+                    .get(n)
+                    .is_some_and(|f| f.params.len() == args.len())
+                {
                     return self.emit_raw_call_i48(n, args, ctx, out);
                 }
                 let v64 = self.eval_int(e, ctx, out)?;
@@ -441,6 +488,9 @@ impl LlvmGen {
                 }
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
+                        if self.target_triple == "x86_64-unknown-linux-gnu" {
+                            validate_linux_extern(ef)?;
+                        }
                         self.externs.insert(ef.name.clone(), ef.clone());
                     }
                 }
@@ -551,7 +601,8 @@ impl LlvmGen {
                 )?;
                 self.body.push_str(&wdef);
             } else {
-                let def = self.gen_fn(&Self::msym(sname, &f.name), f, Some(sname.clone()), false)?;
+                let def =
+                    self.gen_fn(&Self::msym(sname, &f.name), f, Some(sname.clone()), false)?;
                 self.body.push_str(&def);
             }
         }
@@ -583,9 +634,8 @@ impl LlvmGen {
                 "lumen_gpu_register_ptx",
                 "void @lumen_gpu_register_ptx(ptr, i64)",
             );
-            let reg_call = format!(
-                "  call void @lumen_gpu_register_ptx(ptr {ptx_glob}, i64 {ptx_len})\n"
-            );
+            let reg_call =
+                format!("  call void @lumen_gpu_register_ptx(ptr {ptx_glob}, i64 {ptx_len})\n");
             if let Some(pos) = edef.find("entry:\n") {
                 edef.insert_str(pos + "entry:\n".len(), &reg_call);
             }
@@ -658,7 +708,7 @@ impl LlvmGen {
         // assemble module
         let mut out = String::new();
         out.push_str("; Lumen LLVM backend output\n");
-        out.push_str("target triple = \"x86_64-w64-windows-gnu\"\n");
+        let _ = writeln!(out, "target triple = \"{}\"", self.target_triple);
         out.push_str("%LumenDynTable = type { i32, ptr, ptr, ptr, ptr, ptr }\n\n");
         out.push_str(&self.decls);
         out.push('\n');
@@ -746,10 +796,8 @@ impl LlvmGen {
                         let _ = writeln!(s, "  {b} = call i64 @lumen_from_double(double {d})");
                     }
                     AbiScalar::F64 => {
-                        let _ = writeln!(
-                            s,
-                            "  {b} = call i64 @lumen_from_double(double %p{start})"
-                        );
+                        let _ =
+                            writeln!(s, "  {b} = call i64 @lumen_from_double(double %p{start})");
                     }
                     AbiScalar::Bool => {
                         self.need("lumen_bool", "i64 @lumen_bool(i32)");
@@ -760,10 +808,7 @@ impl LlvmGen {
                         let _ = writeln!(s, "  {b} = call i64 @lumen_bool(i32 {z})");
                     }
                     AbiScalar::I64 | AbiScalar::U64 => {
-                        let _ = writeln!(
-                            s,
-                            "  {b} = call i64 @lumen_from_int(i64 %p{start})"
-                        );
+                        let _ = writeln!(s, "  {b} = call i64 @lumen_from_int(i64 %p{start})");
                     }
                     other => {
                         let ty = other.llvm_name();
@@ -786,21 +831,13 @@ impl LlvmGen {
                     let _ = writeln!(s, "  {b} = call i64 @lumen_from_int(i64 %q{i})");
                 }
                 AbiParamKind::Handle => {
-                    let _ = writeln!(
-                        s,
-                        "  {b} = call i64 @lumen_from_int(i64 %p{start})"
-                    );
+                    let _ = writeln!(s, "  {b} = call i64 @lumen_from_int(i64 %p{start})");
                 }
             }
             args.push(format!("i64 {b}"));
         }
 
-        let _ = writeln!(
-            s,
-            "  %r = call i64 @lm_{}({})",
-            f.name,
-            args.join(", ")
-        );
+        let _ = writeln!(s, "  %r = call i64 @lm_{}({})", f.name, args.join(", "));
 
         if f.fallible {
             let converted = self.gen_export_value(&f.ret, &mut s);
@@ -1018,7 +1055,11 @@ impl LlvmGen {
             }
             CType::F16 | CType::Bf16 => {
                 self.need("lumen_from_double", "i64 @lumen_from_double(double)");
-                let ht = if matches!(acc.ty, CType::F16) { "half" } else { "bfloat" };
+                let ht = if matches!(acc.ty, CType::F16) {
+                    "half"
+                } else {
+                    "bfloat"
+                };
                 let v = self.vreg();
                 let _ = writeln!(out, "  {v} = load{vol} {ht}, ptr {a}{align}");
                 let d = self.vreg();
@@ -1323,7 +1364,8 @@ impl LlvmGen {
         // `self` is always an instance of the enclosing struct, regardless of
         // the declared parameter type.
         if let Some(hint) = struct_hint {
-            ctx.local_kinds.insert("self".into(), RecvKind::Struct(hint));
+            ctx.local_kinds
+                .insert("self".into(), RecvKind::Struct(hint));
         }
 
         let sig = params.join(", ");
@@ -1430,7 +1472,9 @@ impl LlvmGen {
                     let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line");
                 }
             }
-            Stmt::Let { name, ty, value, .. } => {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
                 // Evaluate RHS before updating var_types so `let p = p.x` sees the old type.
                 if ctx.raw_slots.contains(name) {
                     let rv = self.eval_int(value, ctx, out)?;
@@ -1506,9 +1550,7 @@ impl LlvmGen {
                 match crate::cabi::resolve_access(&deref, &self.cabi, &ctx.var_types)? {
                     Some(acc) => self.gen_caccess_store_expr(&acc, value, ctx, out)?,
                     None => {
-                        return Err(
-                            "dereference assignment requires a typed pointer (*T)".into(),
-                        );
+                        return Err("dereference assignment requires a typed pointer (*T)".into());
                     }
                 }
             }
@@ -1936,7 +1978,8 @@ impl LlvmGen {
     }
 
     fn stmts_readonly_for_list(list_var: &str, body: &[Stmt]) -> bool {
-        body.iter().all(|s| Self::stmt_readonly_for_list(list_var, s))
+        body.iter()
+            .all(|s| Self::stmt_readonly_for_list(list_var, s))
     }
 
     fn stmt_readonly_for_list(list_var: &str, s: &Stmt) -> bool {
@@ -2110,7 +2153,10 @@ impl LlvmGen {
             let fast_prep = self.label("fprep");
             let slow_prep = self.label("sprep");
             let prep_join = self.label("pjoin");
-            let _ = writeln!(out, "  br i1 {is_lst}, label %{fast_prep}, label %{slow_prep}");
+            let _ = writeln!(
+                out,
+                "  br i1 {is_lst}, label %{fast_prep}, label %{slow_prep}"
+            );
 
             let _ = writeln!(out, "{fast_prep}:");
             let fptr = self.vreg();
@@ -2370,7 +2416,9 @@ impl LlvmGen {
                 } else if let Some((sym, _, nty)) = self.statics.get(n).cloned() {
                     use crate::llvm_nogc::NativeTy;
                     if nty.is_aggregate() {
-                        return Err(format!("cannot assign scalar value to static aggregate '{n}'"));
+                        return Err(format!(
+                            "cannot assign scalar value to static aggregate '{n}'"
+                        ));
                     }
                     let align = nty.align(&self.cabi);
                     match nty {
@@ -2393,7 +2441,8 @@ impl LlvmGen {
                             let h = self.vreg();
                             let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
                             let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
-                            let _ = writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                            let _ =
+                                writeln!(out, "  {u} = call i16 @lumen_raw_f32_to_bf16(float {f})");
                             let _ = writeln!(out, "  {h} = bitcast i16 {u} to bfloat");
                             let _ = writeln!(out, "  store bfloat {h}, ptr @{sym}, align {align}");
                         }
@@ -2443,7 +2492,8 @@ impl LlvmGen {
                                     nty.llty()
                                 );
                             } else {
-                                let _ = writeln!(out, "  store i64 {raw}, ptr @{sym}, align {align}");
+                                let _ =
+                                    writeln!(out, "  store i64 {raw}, ptr @{sym}, align {align}");
                             }
                         }
                     }
@@ -2455,7 +2505,8 @@ impl LlvmGen {
                 }
             }
             Expr::Index { obj, index } => {
-                if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)? {
+                if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)?
+                {
                     self.gen_caccess_store(&acc, v, ctx, out)?;
                     return Ok(());
                 }
@@ -2504,10 +2555,7 @@ impl LlvmGen {
                     self.need("lumen_map_set", "void @lumen_map_set(i64, i64, i64)");
                     let o = self.gen_expr(obj, ctx, out)?;
                     let k = self.gen_expr(index, ctx, out)?;
-                    let _ = writeln!(
-                        out,
-                        "  call void @lumen_map_set(i64 {o}, i64 {k}, i64 {v})"
-                    );
+                    let _ = writeln!(out, "  call void @lumen_map_set(i64 {o}, i64 {k}, i64 {v})");
                     return Ok(());
                 }
                 self.need("lumen_index_set", "void @lumen_index_set(i64, i64, i64)");
@@ -2519,7 +2567,8 @@ impl LlvmGen {
                 );
             }
             Expr::Field { obj, name } => {
-                if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)? {
+                if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)?
+                {
                     self.gen_caccess_store(&acc, v, ctx, out)?;
                     return Ok(());
                 }
@@ -2593,9 +2642,7 @@ impl LlvmGen {
             | Expr::AlignOf(_)
             | Expr::OffsetOf { .. } => false,
             Expr::Unary { expr, .. } | Expr::Deref(expr) => self.expr_allocs(expr, ctx),
-            Expr::Method { obj, args, .. }
-                if matches!(&**obj, Expr::Ident(m) if m == "mem") =>
-            {
+            Expr::Method { obj, args, .. } if matches!(&**obj, Expr::Ident(m) if m == "mem") => {
                 args.iter().any(|a| self.expr_allocs(a, ctx))
             }
             Expr::Binary { lhs, rhs, .. } => {
@@ -2751,11 +2798,7 @@ impl LlvmGen {
                             let i64v = if w > 0 && w < 64 {
                                 let ext = if nty.is_unsigned() { "zext" } else { "sext" };
                                 let ev = self.vreg();
-                                let _ = writeln!(
-                                    out,
-                                    "  {ev} = {ext} {} {lv} to i64",
-                                    nty.llty()
-                                );
+                                let _ = writeln!(out, "  {ev} = {ext} {} {lv} to i64", nty.llty());
                                 ev
                             } else {
                                 lv
@@ -2897,10 +2940,7 @@ impl LlvmGen {
                     return self.gen_caccess_load(&acc, ctx, out);
                 }
                 if self.infer_recv_kind(obj, ctx) == Some(RecvKind::Map) {
-                    self.need(
-                        "lumen_map_index_get",
-                        "i64 @lumen_map_index_get(i64, i64)",
-                    );
+                    self.need("lumen_map_index_get", "i64 @lumen_map_index_get(i64, i64)");
                     let o = self.gen_expr(obj, ctx, out)?;
                     let k = self.gen_expr(index, ctx, out)?;
                     let r = self.vreg();
@@ -3367,9 +3407,7 @@ impl LlvmGen {
                 let divmod = matches!(op, BinOp::Div | BinOp::Mod) && nonzero_lit(rhs);
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr)
                     && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0);
-                (arith || divmod || shift)
-                    && self.known_int(lhs, ctx)
-                    && self.known_int(rhs, ctx)
+                (arith || divmod || shift) && self.known_int(lhs, ctx) && self.known_int(rhs, ctx)
             }
             Expr::Call { callee, .. } => {
                 matches!(&**callee, Expr::Ident(n) if self.info.int_ret.contains(n))
@@ -3471,9 +3509,7 @@ impl LlvmGen {
                     && self.known_int(lhs, ctx) =>
             {
                 let a = self.eval_int(lhs, ctx, out)?;
-                let Expr::Int(k) = &**rhs else {
-                    unreachable!()
-                };
+                let Expr::Int(k) = &**rhs else { unreachable!() };
                 let sh = crate::ast::wrap48(*k);
                 if sh >= crate::ast::LUMEN_INT_BITS as i64 {
                     if *op == BinOp::Shl {
@@ -3644,8 +3680,7 @@ impl LlvmGen {
             // directly avoids a box-then-unbox round trip. Requires every arg
             // to be provably int (the variant's ABI); otherwise take the boxed
             // call below and unbox normally.
-            Expr::Call { callee, args }
-                if matches!(&**callee, Expr::Ident(n) if self.raw_syms.contains(n)) =>
+            Expr::Call { callee, args } if matches!(&**callee, Expr::Ident(n) if self.raw_syms.contains(n)) =>
             {
                 let Expr::Ident(n) = &**callee else {
                     unreachable!()
@@ -3761,9 +3796,9 @@ impl LlvmGen {
                 matches!(&**callee, Expr::Ident(n) if self.info.float_ret.contains(n))
             }
             Expr::Field { .. } | Expr::Deref(_)
-                if self
-                    .resolve_caccess_ty(e, ctx)
-                    .is_some_and(|t| matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)) =>
+                if self.resolve_caccess_ty(e, ctx).is_some_and(|t| {
+                    matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)
+                }) =>
             {
                 true
             }
@@ -3820,9 +3855,9 @@ impl LlvmGen {
                 Ok(r)
             }
             Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_)
-                if self
-                    .resolve_caccess_ty(e, ctx)
-                    .is_some_and(|t| matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)) =>
+                if self.resolve_caccess_ty(e, ctx).is_some_and(|t| {
+                    matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)
+                }) =>
             {
                 use crate::cabi::CType;
                 let acc = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)?
@@ -3891,7 +3926,10 @@ impl LlvmGen {
                 let _ = writeln!(out, "  br label %{end}");
                 let _ = writeln!(out, "{end}:");
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = phi double [ {fv}, %{fast} ], [ {sv}, %{slow} ]");
+                let _ = writeln!(
+                    out,
+                    "  {r} = phi double [ {fv}, %{fast} ], [ {sv}, %{slow} ]"
+                );
                 Ok(r)
             }
             // ident / call: eval boxed then bitcast i64 -> double
@@ -4002,10 +4040,7 @@ impl LlvmGen {
                 }
             };
             let slot = self.vreg();
-            let _ = writeln!(
-                out,
-                "  {slot} = getelementptr i64, ptr {arr}, i64 {i}"
-            );
+            let _ = writeln!(out, "  {slot} = getelementptr i64, ptr {arr}, i64 {i}");
             let _ = writeln!(out, "  store i64 {piece}, ptr {slot}");
         }
         let r = self.vreg();
@@ -4233,10 +4268,7 @@ impl LlvmGen {
                 );
                 let v = self.gen_expr(&args[0], ctx, out)?;
                 let r = self.vreg();
-                let _ = writeln!(
-                    out,
-                    "  {r} = call i64 @lumen_handle_release_val(i64 {v})"
-                );
+                let _ = writeln!(out, "  {r} = call i64 @lumen_handle_release_val(i64 {v})");
                 return Ok(r);
             }
             "drop" => {
@@ -4311,10 +4343,7 @@ impl LlvmGen {
             let _ = writeln!(out, "  {r} = call i64 @{sym}({})", parts.join(", "));
             return Ok(r);
         }
-        self.need(
-            "lumen_call_argv",
-            "i64 @lumen_call_argv(i64, ptr, i64)",
-        );
+        self.need("lumen_call_argv", "i64 @lumen_call_argv(i64, ptr, i64)");
         let arr = self.vreg();
         let _ = writeln!(out, "  {arr} = alloca [{n} x i64], align 8");
         for (i, v) in argvals.iter().enumerate() {
@@ -4382,10 +4411,7 @@ impl LlvmGen {
                 // A declared return type is a contract; reuse it for calls to
                 // ordinary functions. If the return is unannotated, stay
                 // unknown rather than guessing.
-                Expr::Ident(n) => self
-                    .fns
-                    .get(n)
-                    .and_then(|f| self.type_recv_kind(&f.ret)),
+                Expr::Ident(n) => self.fns.get(n).and_then(|f| self.type_recv_kind(&f.ret)),
                 _ => None,
             },
             Expr::Field { obj, name } => {
@@ -4452,12 +4478,7 @@ impl LlvmGen {
     }
 
     fn dyn_eligible(&self, name: &str, nargs: usize, candidates: &[String]) -> bool {
-        crate::dispatch::dyn_candidates_eligible(
-            &self.methods,
-            name,
-            nargs,
-            candidates,
-        )
+        crate::dispatch::dyn_candidates_eligible(&self.methods, name, nargs, candidates)
     }
 
     fn dyn_str(&mut self, s: &str) -> String {
@@ -4503,7 +4524,11 @@ impl LlvmGen {
         let _ = writeln!(
             self.globals,
             "@.dyn.names{idx} = private unnamed_addr constant [{n} x ptr] [{}]",
-            names.iter().map(|s| format!("ptr {s}")).collect::<Vec<_>>().join(", ")
+            names
+                .iter()
+                .map(|s| format!("ptr {s}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         let _ = writeln!(
             self.globals,
@@ -4649,7 +4674,12 @@ impl LlvmGen {
         Ok(r)
     }
 
-    fn gen_mem_ptr(&mut self, addr: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
+    fn gen_mem_ptr(
+        &mut self,
+        addr: &Expr,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
         let av = self.gen_expr(addr, ctx, out)?;
         let masked = self.vreg();
         let _ = writeln!(out, "  {masked} = and i64 {av}, 281474976710655");
@@ -4971,7 +5001,10 @@ impl LlvmGen {
         let p = self.gen_mem_ptr(&args[0], ctx, out)?;
         if name.starts_with("load_") {
             let v = self.vreg();
-            let _ = writeln!(out, "  {v} = load atomic {llty}, ptr {p} acquire, align {align}");
+            let _ = writeln!(
+                out,
+                "  {v} = load atomic {llty}, ptr {p} acquire, align {align}"
+            );
             let r64 = if is32 {
                 let x = self.vreg();
                 let ext = if is_unsigned { "zext" } else { "sext" };
@@ -4991,7 +5024,10 @@ impl LlvmGen {
             } else {
                 v64
             };
-            let _ = writeln!(out, "  store atomic {llty} {sv}, ptr {p} release, align {align}");
+            let _ = writeln!(
+                out,
+                "  store atomic {llty} {sv}, ptr {p} release, align {align}"
+            );
             self.need("lumen_nil", "i64 @lumen_nil()");
             let r = self.vreg();
             let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
@@ -5574,7 +5610,11 @@ impl LlvmGen {
         }
 
         let raw_ret = self.vreg();
-        let _ = writeln!(out, "  {raw_ret} = call {ret_llty} @{}({args_str})", ef.name);
+        let _ = writeln!(
+            out,
+            "  {raw_ret} = call {ret_llty} @{}({args_str})",
+            ef.name
+        );
         let r = self.vreg();
         match &ef.ret {
             Type::Named(n) if n == "f32" => {
@@ -5809,8 +5849,7 @@ fn stmt_infallible(
         Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue => true,
         Stmt::Let { value, .. } => expr_infallible(value, fname, raw_slots, raw_fslots),
         Stmt::Assign { target, value } => {
-            matches!(target, Expr::Ident(_))
-                && expr_infallible(value, fname, raw_slots, raw_fslots)
+            matches!(target, Expr::Ident(_)) && expr_infallible(value, fname, raw_slots, raw_fslots)
         }
         Stmt::ExprStmt(e) => expr_infallible(e, fname, raw_slots, raw_fslots),
         Stmt::Return(opt) => match opt {
@@ -5939,12 +5978,29 @@ fn fmt_double(f: f64) -> String {
 #[cfg(test)]
 mod backend_regression_tests {
     use super::LlvmGen;
+    use crate::hosted_target::HostedTarget;
     use crate::{lexer, parser};
 
     fn generate(src: &str) -> Result<String, String> {
         let toks = lexer::Lexer::new(src).tokenize().expect("lex");
         let prog = parser::Parser::new(toks).parse_program().expect("parse");
         LlvmGen::new().generate(&prog)
+    }
+
+    #[test]
+    fn hosted_target_selects_the_llvm_module_triple() {
+        let toks = lexer::Lexer::new("fn main():\n    print(1)\n")
+            .tokenize()
+            .expect("lex");
+        let prog = parser::Parser::new(toks).parse_program().expect("parse");
+        let linux = LlvmGen::new_for_target(HostedTarget::LinuxGnuX64)
+            .generate(&prog)
+            .expect("Linux IR");
+        let windows = LlvmGen::new_for_target(HostedTarget::WindowsGnuX64)
+            .generate(&prog)
+            .expect("Windows IR");
+        assert!(linux.contains("target triple = \"x86_64-unknown-linux-gnu\""));
+        assert!(windows.contains("target triple = \"x86_64-w64-windows-gnu\""));
     }
 
     #[test]
