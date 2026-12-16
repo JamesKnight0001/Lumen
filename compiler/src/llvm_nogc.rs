@@ -322,6 +322,9 @@ struct NogcCtx {
     var_types: HashMap<String, Type>,
     loops: Vec<(String, String)>, // (continue, break)
     allocated: HashSet<String>,   // allocas already emitted in entry/body
+    dbg_sp: Option<usize>,
+    dbg_line: usize,
+    dbg_vars: Vec<(String, String, usize)>,
 }
 
 impl LlvmGen {
@@ -674,10 +677,16 @@ impl LlvmGen {
                 }
             }
         }
+        let fn_line = crate::llvmgen::first_src_line(&f.body);
+        let dbg_sp = self.dbg.as_mut().map(|d| d.alloc_subprogram(sym, fn_line));
+        let dbg_attr = match dbg_sp {
+            Some(sp) => format!(" !dbg !{sp}"),
+            None => String::new(),
+        };
         let mut b = String::new();
         let _ = writeln!(
             b,
-            "define {cconv}{ir_ret} @{sym}({sig_str}){sec_attr}{inline_attr} {{",
+            "define {cconv}{ir_ret} @{sym}({sig_str}){sec_attr}{inline_attr}{dbg_attr} {{",
         );
         b.push_str("entry:\n");
 
@@ -694,6 +703,9 @@ impl LlvmGen {
                 .collect(),
             loops: Vec::new(),
             allocated: HashSet::new(),
+            dbg_sp,
+            dbg_line: fn_line,
+            dbg_vars: Vec::new(),
         };
 
         let mut prologue = String::new();
@@ -721,7 +733,8 @@ impl LlvmGen {
             }
             ctx.locals.insert(pname.clone(), (slot.clone(), nty.clone()));
             ctx.var_types.insert(pname.clone(), ast_ty.clone());
-            ctx.allocated.insert(slot);
+            ctx.allocated.insert(slot.clone());
+            ctx.dbg_vars.push((pname.clone(), slot, fn_line));
         }
 
         let mut bodytext = String::new();
@@ -747,6 +760,24 @@ impl LlvmGen {
         }
         b.push_str(&prologue);
         b.push_str(&hoisted);
+        if let Some(sp) = ctx.dbg_sp {
+            if !ctx.dbg_vars.is_empty() {
+                self.need("llvm.dbg.declare", "void @llvm.dbg.declare(metadata, metadata, metadata)");
+                for (vname, slot, vline) in &ctx.dbg_vars {
+                    if let Some(dbg) = &mut self.dbg {
+                        let var_id = dbg.local_var(vname, *vline, sp);
+                        let loc_id = dbg.loc(*vline, sp);
+                        let _ = writeln!(
+                            b,
+                            "  call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
+                        );
+                    }
+                }
+            }
+            if let Some(dbg) = &mut self.dbg {
+                rest = dbg.annotate_calls(&rest, fn_line, sp);
+            }
+        }
         b.push_str(&rest);
         if !terminated {
             if is_sret {
@@ -972,6 +1003,7 @@ impl LlvmGen {
         let _ = writeln!(out, "  {s} = alloca {slot_ty}, align {align}");
         ctx.locals.insert(name.to_string(), (s.clone(), nty.clone()));
         ctx.allocated.insert(s.clone());
+        ctx.dbg_vars.push((name.to_string(), s.clone(), ctx.dbg_line));
         s
     }
 
@@ -989,7 +1021,13 @@ impl LlvmGen {
         term: &mut bool,
     ) -> Result<(), String> {
         match s {
-            Stmt::SrcLine(_) => Ok(()), // zero SrcLine overhead in @nogc!
+            Stmt::SrcLine(n) => {
+                ctx.dbg_line = (*n).max(1) as usize;
+                if self.dbg.is_some() {
+                    let _ = writeln!(out, "  ; dbg_line: {}", ctx.dbg_line);
+                }
+                Ok(())
+            }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for bs in body {
                     self.ng_stmt(bs, ctx, out, term)?;

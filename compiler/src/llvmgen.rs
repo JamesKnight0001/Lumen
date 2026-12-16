@@ -37,6 +37,149 @@ pub fn target_datalayout(triple: &str) -> &'static str {
     }
 }
 
+pub fn first_src_line(stmts: &[Stmt]) -> usize {
+    for st in stmts {
+        match st {
+            Stmt::SrcLine(n) => return (*n).max(1) as usize,
+            Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
+                let l = first_src_line(b);
+                if l > 1 {
+                    return l;
+                }
+            }
+            _ => {}
+        }
+    }
+    1
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LlvmDbgBuilder {
+    pub(crate) is_windows: bool,
+    nodes: Vec<String>,
+    loc_cache: HashMap<(usize, usize), usize>,
+}
+
+impl LlvmDbgBuilder {
+    pub(crate) fn new(file_path: &str, is_windows: bool) -> Self {
+        let normalized = file_path.replace('\\', "/");
+        let (dir, fname) = match normalized.rsplit_once('/') {
+            Some((d, f)) if !d.is_empty() => (d, f),
+            Some((_, f)) => (".", f),
+            None => (".", normalized.as_str()),
+        };
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let nodes = vec![
+            // !0: compile unit
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"Lumen\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)".to_string(),
+            // !1: file
+            format!("!DIFile(filename: \"{}\", directory: \"{}\")", esc(fname), esc(dir)),
+            // !2: subroutine type
+            "!DISubroutineType(types: !3)".to_string(),
+            // !3: void return / empty types
+            "!{null}".to_string(),
+            // !4: generic 64-bit Lumen value / scalar type
+            "!DIBasicType(name: \"i64\", size: 64, encoding: DW_ATE_signed)".to_string(),
+            // !5: Dwarf Version
+            "!{i32 2, !\"Dwarf Version\", i32 4}".to_string(),
+            // !6: Debug Info Version
+            "!{i32 2, !\"Debug Info Version\", i32 3}".to_string(),
+            // !7: CodeView (used in module flags when Windows)
+            "!{i32 2, !\"CodeView\", i32 1}".to_string(),
+        ];
+        LlvmDbgBuilder {
+            is_windows,
+            nodes,
+            loc_cache: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn alloc_subprogram(&mut self, name: &str, line: usize) -> usize {
+        let id = self.nodes.len();
+        let l = line.max(1);
+        let esc = name.replace('\\', "\\\\").replace('"', "\\\"");
+        self.nodes.push(format!(
+            "distinct !DISubprogram(name: \"{esc}\", scope: !1, file: !1, line: {l}, type: !2, scopeLine: {l}, spFlags: DISPFlagDefinition, unit: !0)"
+        ));
+        id
+    }
+
+    pub(crate) fn local_var(&mut self, name: &str, line: usize, sp: usize) -> usize {
+        let id = self.nodes.len();
+        let l = line.max(1);
+        let esc = name.replace('\\', "\\\\").replace('"', "\\\"");
+        self.nodes.push(format!(
+            "!DILocalVariable(name: \"{esc}\", scope: !{sp}, file: !1, line: {l}, type: !4)"
+        ));
+        id
+    }
+
+    pub(crate) fn loc(&mut self, line: usize, sp: usize) -> usize {
+        let l = line.max(1);
+        if let Some(&id) = self.loc_cache.get(&(l, sp)) {
+            return id;
+        }
+        let id = self.nodes.len();
+        self.nodes.push(format!("!DILocation(line: {l}, column: 1, scope: !{sp})"));
+        self.loc_cache.insert((l, sp), id);
+        id
+    }
+
+    pub(crate) fn annotate_calls(&mut self, ir: &str, default_line: usize, sp: usize) -> String {
+        let mut out = String::with_capacity(ir.len() + 64);
+        let mut cur_line = default_line.max(1);
+        for line in ir.lines() {
+            let trimmed = line.trim_start();
+            if let Some(n_str) = trimmed
+                .strip_prefix("; dbg_line: ")
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                cur_line = n_str.max(1);
+                continue;
+            }
+            if let Some(n_str) = trimmed
+                .strip_prefix("store i32 ")
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                cur_line = n_str.max(1);
+            } else if let Some(n_str) = trimmed
+                .strip_prefix("call void @lumen_set_line(i32 ")
+                .and_then(|s| s.split(')').next())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            {
+                cur_line = n_str.max(1);
+            }
+            let is_call = trimmed.starts_with("call ")
+                || trimmed.starts_with("tail call ")
+                || trimmed.starts_with("musttail call ")
+                || trimmed.contains(" = call ")
+                || trimmed.contains(" = tail call ")
+                || trimmed.contains(" = musttail call ");
+            if is_call && !line.contains("!dbg ") {
+                let loc = self.loc(cur_line, sp);
+                let _ = writeln!(out, "{line}, !dbg !{loc}");
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    pub(crate) fn emit_footer(&self, out: &mut String) {
+        out.push_str("\n!llvm.dbg.cu = !{!0}\n");
+        if self.is_windows {
+            out.push_str("!llvm.module.flags = !{!5, !6, !7}\n");
+        } else {
+            out.push_str("!llvm.module.flags = !{!5, !6}\n");
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
+            let _ = writeln!(out, "!{i} = {n}");
+        }
+    }
+}
+
 pub struct LlvmGen {
     pub(crate) decls: String,   // declare lines (deduped via `declared`)
     pub(crate) globals: String, // private string/const globals
@@ -66,6 +209,7 @@ pub struct LlvmGen {
     pub(crate) extern_abis: HashMap<String, String>,
     pub(crate) gpu_arch: String,
     pub(crate) target_triple: String,
+    pub(crate) dbg: Option<LlvmDbgBuilder>,
 }
 
 // Statically known receiver kind used to disambiguate method dispatch. This is
@@ -108,6 +252,9 @@ struct Ctx {
     // True inside raw_var when the body cannot raise runtime errors, allowing
     // SrcLine stores to @lumen_current_line to be elided.
     infallible: bool,
+    dbg_sp: Option<usize>,
+    dbg_line: usize,
+    dbg_vars: Vec<(String, String, usize)>,
 }
 
 impl Default for LlvmGen {
@@ -140,18 +287,31 @@ impl LlvmGen {
             extern_abis: HashMap::new(),
             gpu_arch: "sm_75".into(),
             target_triple: "x86_64-w64-windows-gnu".into(),
+            dbg: None,
         }
     }
 
     pub fn with_target(mut self, triple: &str) -> Self {
         if !triple.is_empty() {
             self.target_triple = llvm_triple(triple).to_string();
+            if let Some(d) = &mut self.dbg {
+                d.is_windows = self.target_triple.contains("windows");
+            }
         }
+        self
+    }
+
+    pub fn with_debug_info(mut self, file_path: &str) -> Self {
+        let is_win = self.target_triple.contains("windows");
+        self.dbg = Some(LlvmDbgBuilder::new(file_path, is_win));
         self
     }
 
     pub fn generate_for_target(&mut self, prog: &Program, triple: &str) -> Result<String, String> {
         self.target_triple = llvm_triple(triple).to_string();
+        if let Some(d) = &mut self.dbg {
+            d.is_windows = self.target_triple.contains("windows");
+        }
         self.generate_impl(prog, None)
     }
 
@@ -165,6 +325,9 @@ impl LlvmGen {
             return Err("cdylib requires at least one `export fn`".to_string());
         }
         self.target_triple = llvm_triple(triple).to_string();
+        if let Some(d) = &mut self.dbg {
+            d.is_windows = self.target_triple.contains("windows");
+        }
         self.generate_impl(prog, Some(exports))
     }
 
@@ -637,6 +800,9 @@ impl LlvmGen {
         out.push_str(&self.globals);
         out.push('\n');
         out.push_str(&self.body);
+        if let Some(dbg) = &self.dbg {
+            dbg.emit_footer(&mut out);
+        }
         Ok(out)
     }
 
@@ -1425,9 +1591,12 @@ impl LlvmGen {
                 .filter(|n| !raw_slots.contains(n) && n != "self")
                 .collect()
         };
-        let infallible = raw_var
+        let infallible = self.dbg.is_none()
+            && raw_var
             && !has_trybody(&f.body)
             && stmts_infallible(&f.body, &f.name, &raw_slots, &raw_fslots);
+        let fn_line = first_src_line(&f.body);
+        let dbg_sp = self.dbg.as_mut().map(|d| d.alloc_subprogram(sym, fn_line));
         let mut ctx = Ctx {
             local_kinds: HashMap::new(),
             var_types: HashMap::new(),
@@ -1448,6 +1617,9 @@ impl LlvmGen {
             raw_fslots,
             raw_var,
             infallible,
+            dbg_sp,
+            dbg_line: fn_line,
+            dbg_vars: Vec::new(),
         };
 
         // signature: i64 (i64 %a0, ...). `self` is already a regular param named
@@ -1483,6 +1655,7 @@ impl LlvmGen {
                 }
             }
             ctx.locals.insert(p.name.clone(), slot.clone());
+            ctx.dbg_vars.push((p.name.clone(), slot.clone(), fn_line));
             if let Some(kind) = self.type_recv_kind(&p.ty) {
                 ctx.local_kinds.insert(p.name.clone(), kind);
             }
@@ -1501,21 +1674,33 @@ impl LlvmGen {
 
         let sig = params.join(", ");
         let fn_attrs = Self::llvm_fn_attrs(f);
+        let dbg_fn = match ctx.dbg_sp {
+            Some(sp) => format!(" !dbg !{sp}"),
+            None => String::new(),
+        };
         let mut b = String::new();
         if ctx.raw_var {
-            let _ = writeln!(b, "define internal fastcc i64 @{sym}({sig}){fn_attrs} {{");
+            let _ = writeln!(b, "define internal fastcc i64 @{sym}({sig}){fn_attrs}{dbg_fn} {{");
         } else {
-            let _ = writeln!(b, "define i64 @{sym}({sig}){fn_attrs} {{");
+            let _ = writeln!(b, "define i64 @{sym}({sig}){fn_attrs}{dbg_fn} {{");
         }
         b.push_str("entry:\n");
-        b.push_str(&prologue);
+        let annotated_prologue = match (ctx.dbg_sp, self.dbg.as_mut()) {
+            (Some(sp), Some(dbg)) => dbg.annotate_calls(&prologue, fn_line, sp),
+            _ => prologue,
+        };
+        b.push_str(&annotated_prologue);
         // Arena frame: mark on entry, reset before every ret. The token lives in
         // a fixed alloca so all rets can load it.
         if ctx.has_arena {
             self.need("lumen_arena_mark", "i64 @lumen_arena_mark()");
             self.need("lumen_arena_reset", "void @lumen_arena_reset(i64)");
             b.push_str("  %arena.tok = alloca i64\n");
-            b.push_str("  %arena.m = call i64 @lumen_arena_mark()\n");
+            let mdbg = match (ctx.dbg_sp, self.dbg.as_mut()) {
+                (Some(sp), Some(dbg)) => format!(", !dbg !{}", dbg.loc(fn_line, sp)),
+                _ => String::new(),
+            };
+            let _ = writeln!(b, "  %arena.m = call i64 @lumen_arena_mark(){mdbg}");
             b.push_str("  store i64 %arena.m, ptr %arena.tok\n");
         }
 
@@ -1554,6 +1739,24 @@ impl LlvmGen {
                 .replace(" = load i64, ptr ", " = load volatile i64, ptr ");
         }
         b.push_str(&hoisted);
+        if let Some(sp) = ctx.dbg_sp {
+            if !ctx.dbg_vars.is_empty() {
+                self.need("llvm.dbg.declare", "void @llvm.dbg.declare(metadata, metadata, metadata)");
+                for (vname, slot, vline) in &ctx.dbg_vars {
+                    if let Some(dbg) = &mut self.dbg {
+                        let var_id = dbg.local_var(vname, *vline, sp);
+                        let loc_id = dbg.loc(*vline, sp);
+                        let _ = writeln!(
+                            b,
+                            "  call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
+                        );
+                    }
+                }
+            }
+            if let Some(dbg) = &mut self.dbg {
+                rest = dbg.annotate_calls(&rest, fn_line, sp);
+            }
+        }
         b.push_str(&rest);
         if !terminated {
             if ctx.raw_var {
@@ -1583,9 +1786,14 @@ impl LlvmGen {
     ) -> Result<(), String> {
         match s {
             Stmt::SrcLine(n) => {
+                ctx.dbg_line = (*n).max(1) as usize;
                 if ctx.infallible {
                     return Ok(());
                 }
+                let dbg_suf = match (ctx.dbg_sp, self.dbg.as_mut()) {
+                    (Some(sp), Some(dbg)) => format!(", !dbg !{}", dbg.loc(ctx.dbg_line, sp)),
+                    _ => String::new(),
+                };
                 // store directly to the runtime's line global instead of calling
                 // lumen_set_line - a call is an optimization barrier on every
                 // statement. Matches the asm backend (mov [rip+lumen_current_line]).
@@ -1594,13 +1802,13 @@ impl LlvmGen {
                 // line a fault reports. The call is opaque, so it stays put.
                 if ctx.has_try {
                     self.need("lumen_set_line", "void @lumen_set_line(i32)");
-                    let _ = writeln!(out, "  call void @lumen_set_line(i32 {n})");
+                    let _ = writeln!(out, "  call void @lumen_set_line(i32 {n}){dbg_suf}");
                 } else {
                     if self.declared.insert("@lumen_current_line".into()) {
                         self.decls
                             .push_str("@lumen_current_line = external global i32\n");
                     }
-                    let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line");
+                    let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line{dbg_suf}");
                 }
             }
             Stmt::Let { name, ty, value, .. } => {
@@ -1618,6 +1826,7 @@ impl LlvmGen {
                             let s = format!("%l.{}", sanitize(name));
                             let _ = writeln!(out, "  {s} = alloca i64");
                             ctx.locals.insert(name.clone(), s.clone());
+                            ctx.dbg_vars.push((name.clone(), s.clone(), ctx.dbg_line));
                             s
                         }
                     };
@@ -1637,6 +1846,7 @@ impl LlvmGen {
                             let s = format!("%l.{}", sanitize(name));
                             let _ = writeln!(out, "  {s} = alloca double");
                             ctx.locals.insert(name.clone(), s.clone());
+                            ctx.dbg_vars.push((name.clone(), s.clone(), ctx.dbg_line));
                             s
                         }
                     };
@@ -1671,6 +1881,7 @@ impl LlvmGen {
                         let s = format!("%l.{}", sanitize(name));
                         let _ = writeln!(out, "  {s} = alloca i64");
                         ctx.locals.insert(name.clone(), s.clone());
+                        ctx.dbg_vars.push((name.clone(), s.clone(), ctx.dbg_line));
                         s
                     }
                 };

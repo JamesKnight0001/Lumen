@@ -4,23 +4,71 @@
 //! native .exe. Also handles project scaffolding and the --icon resource path.
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+mod cli_tools;
 
 use lumenc::exports::ExportPlan;
 use lumenc::{ast, codegen, interp, lexer, CompileError};
+
+static MESSAGE_FORMAT_JSON: AtomicBool = AtomicBool::new(false);
+static CURRENT_FILE: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn set_current_file(f: &str) {
+    let lock = CURRENT_FILE.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut g) = lock.lock() {
+        *g = f.to_string();
+    }
+}
+
+fn current_file() -> String {
+    CURRENT_FILE
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
 
 // The C runtime is baked into the binary at compile time; `build` writes it out
 // next to the generated asm so gcc can compile and link both together.
 const LUMEN_RUNTIME: &str = include_str!("../runtime/lumen_rt.c");
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let raw_args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut i = 0;
+    while i < raw_args.len() {
+        if raw_args[i] == "--message-format" {
+            if let Some(fmt) = raw_args.get(i + 1) {
+                if fmt.eq_ignore_ascii_case("json") {
+                    MESSAGE_FORMAT_JSON.store(true, Ordering::Relaxed);
+                }
+                i += 2;
+                continue;
+            }
+        } else if let Some(fmt) = raw_args[i].strip_prefix("--message-format=") {
+            if fmt.eq_ignore_ascii_case("json") {
+                MESSAGE_FORMAT_JSON.store(true, Ordering::Relaxed);
+            }
+            i += 1;
+            continue;
+        }
+        args.push(raw_args[i].clone());
+        i += 1;
+    }
     if args.len() < 2 {
         print_usage();
         std::process::exit(2);
     }
 
     match args[1].as_str() {
-        "repl" => return run_repl(),
+        "repl" => return cli_tools::run_repl_v2(),
+        "bench" => return cli_tools::run_bench(&args[2..]),
+        "cov" => return cli_tools::run_cov(&args[2..]),
+        "lint" => return cli_tools::run_lint(&args[2..]),
+        "watch" => return cli_tools::run_watch(&args[2..]),
+        "clean" => return cli_tools::run_clean(),
         "version" | "--version" | "-V" => {
             println!("Lumen {}", env!("CARGO_PKG_VERSION"));
             return;
@@ -50,7 +98,7 @@ fn main() {
             return scaffold(std::path::Path::new("."), &name, is_lib);
         }
 
-        "test" => return run_tests_cmd(&args[2..]),
+        "test" => return cli_tools::run_tests_cmd_v2(&args[2..], LUMEN_RUNTIME),
 
         "fmt" => {
             return match lumenc::fmt::run_fmt(&args[2..]) {
@@ -105,6 +153,30 @@ fn main() {
                 Err(e) => fatal(&format!("search error: {e}")),
             };
         }
+        "publish" => {
+            return match lumenc::pkg::publish(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("publish error: {e}")),
+            };
+        }
+        "tree" => {
+            return match lumenc::pkg::tree(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("tree error: {e}")),
+            };
+        }
+        "audit" => {
+            return match lumenc::pkg::audit(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("audit error: {e}")),
+            };
+        }
+        "outdated" => {
+            return match lumenc::pkg::outdated(&args[2..]) {
+                Ok(()) => {}
+                Err(e) => fatal(&format!("outdated error: {e}")),
+            };
+        }
         "pkg" => {
             return match lumenc::pkg::pkg_cmd(&args[2..]) {
                 Ok(()) => {}
@@ -127,17 +199,51 @@ fn main() {
         _ => {}
     }
 
-    let mut args = args;
     if matches!(
         args.get(1).map(String::as_str),
         Some("run" | "check" | "build" | "emit" | "ast")
     ) {
         if args.get(1).map(String::as_str) == Some("run")
-            && args.get(2).is_some_and(|a| a.starts_with('-'))
+            || args.get(2).is_some_and(|a| a.starts_with('-'))
         {
-            if let Some(pos) = args[2..].iter().position(|a| !a.starts_with('-')) {
-                let file_arg = args.remove(2 + pos);
-                args.insert(2, file_arg);
+            let mut k = 2usize;
+            let mut found_pos = None;
+            while k < args.len() {
+                let a = args[k].as_str();
+                if matches!(
+                    a,
+                    "-o" | "--kind"
+                        | "--backend"
+                        | "--target"
+                        | "--icon"
+                        | "--cpu"
+                        | "--pgo-use"
+                        | "--gpu-arch"
+                        | "--gpu-backend"
+                        | "--mcmodel"
+                        | "--boot-proto"
+                        | "--link-lib"
+                        | "--lib-path"
+                        | "--entry"
+                        | "-L"
+                        | "-l"
+                ) {
+                    k += 2;
+                    continue;
+                }
+                if !a.starts_with('-') && (a.ends_with(".lm") || found_pos.is_none()) {
+                    found_pos = Some(k);
+                    if a.ends_with(".lm") {
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            if let Some(pos) = found_pos {
+                if pos > 2 && args[2].starts_with('-') {
+                    let file_arg = args.remove(pos);
+                    args.insert(2, file_arg);
+                }
             }
         }
         let missing_file = args
@@ -161,6 +267,7 @@ fn main() {
 
     let cmd = args[1].as_str();
     let file = &args[2];
+    set_current_file(file);
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,
         Err(e) => fatal(&format!("cannot read {file}: {e}")),
@@ -320,6 +427,7 @@ fn main() {
                 return;
             }
             let emit_kind = build_kind(&args);
+            let flags = BuildFlags::parse(&args);
             let use_llvm = backend_choice(&args).as_deref() == Some("llvm");
             let target = opt_value(&args, "--target")
                 .unwrap_or_else(|| "x86_64-pc-windows-gnu".into());
@@ -329,7 +437,8 @@ fn main() {
             } else if emit_kind == BuildKind::Freestanding {
                 let fs_target = opt_value(&args, "--target")
                     .unwrap_or_else(|| lumenc::freestanding::TARGET.into());
-                match lumenc::freestanding::generate_ir_for_target(&prog, &fs_target) {
+                let dbg_f = if flags.debug { Some(file.as_str()) } else { None };
+                match lumenc::freestanding::generate_ir_for_target_with_debug(&prog, &fs_target, dbg_f) {
                     Ok(ir) => println!("{ir}"),
                     Err(e) => fatal_pretty("compile", &e, &src),
                 }
@@ -340,7 +449,11 @@ fn main() {
                         SUPPORTED_HOSTED_TARGETS.join(", ")
                     ));
                 }
-                match lumenc::llvmgen::LlvmGen::new().generate_for_target(&prog, &target) {
+                let mut gen = lumenc::llvmgen::LlvmGen::new().with_target(&target);
+                if flags.debug {
+                    gen = gen.with_debug_info(file);
+                }
+                match gen.generate_for_target(&prog, &target) {
                     Ok(ir) => println!("{ir}"),
                     Err(e) => fatal_pretty("compile", &e, &src),
                 }
@@ -506,11 +619,12 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         Err(e) => fatal_pretty("compile", &e, src),
     };
 
+    let flags = BuildFlags::parse(args);
     let mut out = format!(
         "{}.exe",
         Path::new(file).file_stem().unwrap().to_string_lossy()
     );
-    let mut icon: Option<String> = None;
+    let mut icon: Option<String> = flags.icon.clone();
     let mut native = false; // --native: add -march=native (non-portable, this box)
     let mut i = 3;
     while i < args.len() {
@@ -519,25 +633,21 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
                 out = args[i + 1].clone();
                 i += 2;
             }
-            "--icon" if i + 1 < args.len() => {
-                icon = Some(args[i + 1].clone());
-                i += 2;
-            }
+            "--icon" => i += 2,
+            a if a.starts_with("--icon=") => i += 1,
             "--native" => {
                 native = true;
                 i += 1;
             }
-            "--repro" => i += 1,
-            "--backend" => {
-                i += 2; // consume "--backend <x>" (already handled by backend_choice)
-            }
-            a if a.starts_with("--backend=") => {
-                i += 1;
-            }
-            "--kind" => {
-                i += 2; // consumed by build_kind
-            }
-            a if a.starts_with("--kind=") => {
+            "--repro" | "-g" | "--debug" | "--release" | "-O0" | "-O1" | "-O2" | "-O3"
+            | "--asan" | "--ubsan" | "--tsan" | "--no-cache" => i += 1,
+            "-L" | "-l" => i += 2,
+            a if a.starts_with("-L") || a.starts_with("-l") => i += 1,
+            "--backend" | "--kind" | "--target" => i += 2,
+            a if a.starts_with("--backend=")
+                || a.starts_with("--kind=")
+                || a.starts_with("--target=") =>
+            {
                 i += 1;
             }
             other => {
@@ -546,6 +656,7 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
             }
         }
     }
+    let _ = &mut icon;
 
     let stem = out.trim_end_matches(".exe");
     let asm_path = format!("{stem}.s");
@@ -570,16 +681,21 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     // Opt level: -O3 -flto by default; LUMEN_CC_OPT overrides (e.g. "-O2" or
     // "-O0 -g"). --native or LUMEN_MARCH=native adds -march=native, which bakes
     // in this box's ISA (faster, non-portable), so it stays opt-in.
-    let opt = std::env::var("LUMEN_CC_OPT").unwrap_or_else(|_| "-O3 -flto".into());
+    let opt = flags.opt_for_gcc();
     let want_native = native || std::env::var("LUMEN_MARCH").as_deref() == Ok("native");
     for f in opt.split_whitespace() {
         cmd.arg(f);
     }
+    if flags.debug {
+        cmd.arg("-g");
+    }
     if want_native {
         cmd.arg("-march=native");
     }
+    if !flags.debug {
+        cmd.arg("-s");
+    }
     cmd.args([
-        "-s",
         "-ffunction-sections",
         "-fdata-sections",
         "-Wl,--gc-sections",
@@ -594,6 +710,7 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         cmd.arg(obj);
     }
     apply_extlibs(&mut cmd, prog);
+    flags.apply_link_args(&mut cmd);
     apply_native_manifest_args(&mut cmd, file);
     match cmd.status() {
         Ok(s) if s.success() => {
@@ -696,7 +813,10 @@ fn build_cdylib(
                 native = true;
                 i += 1;
             }
-            "--repro" => i += 1,
+            "--repro" | "-g" | "--debug" | "--release" | "-O0" | "-O1" | "-O2" | "-O3"
+            | "--asan" | "--ubsan" | "--tsan" | "--no-cache" | "--lto" | "--fast-math" => i += 1,
+            "-L" | "-l" => i += 2,
+            a if a.starts_with("-L") || a.starts_with("-l") => i += 1,
             "--icon" => {
                 eprintln!("warning: --icon is ignored for a DLL (icons are executable resources)");
                 i += 2;
@@ -743,13 +863,18 @@ fn build_cdylib(
     if let Err(e) = std::fs::write(&extern_path, exports.emit_lumen_extern(&lib_name)) {
         fatal(&format!("error writing .extern.lm: {e}"));
     }
+    let flags = BuildFlags::parse(args);
     let want_lto = has_flag(args, "--lto");
     let cpu = opt_value(args, "--cpu");
     let fast_math = has_flag(args, "--fast-math");
     let mut temp_rt_path: Option<String> = None;
 
     let mut command = if use_llvm {
-        let ll = match lumenc::llvmgen::LlvmGen::new().generate_cdylib_for_target(prog, &exports, &target) {
+        let mut gen = lumenc::llvmgen::LlvmGen::new();
+        if flags.debug {
+            gen = gen.with_debug_info(file);
+        }
+        let ll = match gen.generate_cdylib_for_target(prog, &exports, &target) {
             Ok(s) => s,
             Err(e) => fatal_pretty("compile", &e, src),
         };
@@ -759,29 +884,37 @@ fn build_cdylib(
         }
         let clang = lumenc::llvm::find_clang()
             .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
-        let opt = std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into());
+        let opt = flags.opt_for_llvm();
         let march_flag = if native || std::env::var("LUMEN_MARCH").as_deref() == Ok("native") {
             Some("-march=native".to_string())
         } else {
             cpu.as_ref().map(|c| format!("-march={c}"))
         };
-        let rt_input = match cached_runtime_artifact(
-            &clang,
-            &target,
-            &opt,
-            march_flag.as_deref(),
-            fast_math,
-            want_lto,
-            None,
-        ) {
-            Ok(cached) => cached.to_string_lossy().into_owned(),
-            Err(_) => {
-                if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
-                    fatal(&format!("error writing runtime: {e}"));
+        let rt_input = if flags.sanitizers.is_empty() {
+            match cached_runtime_artifact(
+                &clang,
+                &target,
+                &opt,
+                march_flag.as_deref(),
+                fast_math,
+                want_lto,
+                None,
+            ) {
+                Ok(cached) => cached.to_string_lossy().into_owned(),
+                Err(_) => {
+                    if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+                        fatal(&format!("error writing runtime: {e}"));
+                    }
+                    temp_rt_path = Some(rt_path.clone());
+                    rt_path.clone()
                 }
-                temp_rt_path = Some(rt_path.clone());
-                rt_path.clone()
             }
+        } else {
+            if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+                fatal(&format!("error writing runtime: {e}"));
+            }
+            temp_rt_path = Some(rt_path.clone());
+            rt_path.clone()
         };
         let mut cmd = Command::new(&clang.program);
         prepend_path(&mut cmd, clang.bin_dir.as_deref());
@@ -789,6 +922,10 @@ fn build_cdylib(
         for f in opt.split_whitespace() {
             cmd.arg(f);
         }
+        if flags.debug {
+            cmd.arg("-g");
+        }
+        flags.apply_sanitizer_args(&mut cmd);
         if let Some(m) = &march_flag {
             cmd.arg(m);
         }
@@ -866,6 +1003,7 @@ fn build_cdylib(
         command.arg(format!("-Wl,--out-implib={implib_path}"));
     }
     apply_extlibs(&mut command, prog);
+    flags.apply_link_args(&mut command);
     apply_native_manifest_args(&mut command, file);
 
     match command.status() {
@@ -1260,6 +1398,8 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         || target == lumenc::freestanding::TARGET_AARCH64_WIN_DRIVER;
     let is_pe_uefi = target == lumenc::freestanding::TARGET_UEFI
         || target == lumenc::freestanding::TARGET_AARCH64_UEFI;
+    let flags = BuildFlags::parse(args);
+    let dbg_f = if flags.debug { Some(file) } else { None };
     let is_pe_arm64 = target == lumenc::freestanding::TARGET_AARCH64_WIN_DRIVER
         || target == lumenc::freestanding::TARGET_AARCH64_UEFI;
     if is_pe_drv || is_pe_uefi {
@@ -1277,7 +1417,7 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
             .with_extension("")
             .to_string_lossy()
             .into_owned();
-        let ir = match lumenc::freestanding::generate_ir_for_target(prog, &target) {
+        let ir = match lumenc::freestanding::generate_ir_for_target_with_debug(prog, &target, dbg_f) {
             Ok(ir) => ir,
             Err(e) => fatal_pretty("compile", &e, src),
         };
@@ -1394,7 +1534,7 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
         .to_string_lossy()
         .into_owned();
 
-    let ir = match lumenc::freestanding::generate_ir_for_target(prog, &target) {
+    let ir = match lumenc::freestanding::generate_ir_for_target_with_debug(prog, &target, dbg_f) {
         Ok(ir) => ir,
         Err(e) => fatal_pretty("compile", &e, src),
     };
@@ -1817,6 +1957,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     let is_windows = target.contains("windows");
     let is_darwin = target.contains("darwin");
     let is_wasm = target.starts_with("wasm32");
+    let flags = BuildFlags::parse(args);
     let gpu_arch = opt_value(args, "--gpu-arch").unwrap_or_else(|| "sm_75".into());
     let gpu_backend = opt_value(args, "--gpu-backend")
         .map(|s| lumenc::gpugen::GpuBackend::parse(&s).unwrap_or_else(|e| fatal(&format!("error: {e}"))));
@@ -1835,6 +1976,9 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     let pgo_use = opt_value(args, "--pgo-use");
 
     let mut gen = lumenc::llvmgen::LlvmGen::new().with_target(&target);
+    if flags.debug {
+        gen = gen.with_debug_info(file);
+    }
     let ll = match gen.generate_with_gpu_arch(prog, &gpu_arch) {
         Ok(s) => s,
         Err(e) => fatal_pretty("compile", &e, src),
@@ -1874,7 +2018,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     // clang drives the whole chain: .ll -> .o, links cached lumen_rt.o / lumen_rt.bc via lld.
     let clang = lumenc::llvm::find_clang()
         .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::llvm::install_hint())));
-    let opt = std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into());
+    let opt = flags.opt_for_llvm();
     let march_flag = if native {
         Some("-march=native".to_string())
     } else {
@@ -1882,24 +2026,84 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     };
 
     let mut fallback_rt: Option<String> = None;
-    let rt_input = match cached_runtime_artifact(
-        &clang,
-        &target,
-        &opt,
-        march_flag.as_deref(),
-        fast_math,
-        want_lto,
-        pgo_gen,
-    ) {
-        Ok(cached) => cached.to_string_lossy().into_owned(),
-        Err(_) => {
-            let rt_path = format!("{stem}_rt.c");
-            if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
-                fatal(&format!("error writing runtime: {e}"));
+    let rt_input = if flags.sanitizers.is_empty() {
+        match cached_runtime_artifact(
+            &clang,
+            &target,
+            &opt,
+            march_flag.as_deref(),
+            fast_math,
+            want_lto,
+            pgo_gen,
+        ) {
+            Ok(cached) => cached.to_string_lossy().into_owned(),
+            Err(_) => {
+                let rt_path = format!("{stem}_rt.c");
+                if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+                    fatal(&format!("error writing runtime: {e}"));
+                }
+                fallback_rt = Some(rt_path.clone());
+                rt_path
             }
-            fallback_rt = Some(rt_path.clone());
-            rt_path
         }
+    } else {
+        let rt_path = format!("{stem}_rt.c");
+        if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
+            fatal(&format!("error writing runtime: {e}"));
+        }
+        fallback_rt = Some(rt_path.clone());
+        rt_path
+    };
+
+    let icon_obj = if is_windows {
+        flags.icon.as_deref().and_then(|p| make_icon(p, stem))
+    } else {
+        None
+    };
+
+    // Per-module incremental object cache (.lumen_cache/<hash>.o).
+    let module_input = if !flags.no_cache && flags.sanitizers.is_empty() && !want_lto && pgo_gen.is_none() && pgo_use.is_none() {
+        let mut ckey = Vec::with_capacity(ll.len() + 128);
+        ckey.extend_from_slice(ll.as_bytes());
+        ckey.extend_from_slice(target.as_bytes());
+        ckey.extend_from_slice(opt.as_bytes());
+        ckey.extend_from_slice(march_flag.as_deref().unwrap_or("").as_bytes());
+        ckey.extend_from_slice(if flags.debug { b"|dbg=1" } else { b"|dbg=0" });
+        ckey.extend_from_slice(if fast_math { b"|fm=1" } else { b"|fm=0" });
+        ckey.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
+        let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&ckey));
+        let cdir = std::path::Path::new(".lumen_cache");
+        let cached_obj = cdir.join(format!("{}.o", &hex[..16]));
+        if cached_obj.is_file() {
+            cached_obj.to_string_lossy().into_owned()
+        } else if std::fs::create_dir_all(cdir).is_ok() {
+            let mut ocmd = Command::new(&clang.program);
+            prepend_path(&mut ocmd, clang.bin_dir.as_deref());
+            ocmd.arg(format!("--target={}", lumenc::llvmgen::llvm_triple(&target)));
+            for f in opt.split_whitespace() {
+                ocmd.arg(f);
+            }
+            if flags.debug {
+                ocmd.arg("-g");
+            }
+            if let Some(m) = &march_flag {
+                ocmd.arg(m);
+            }
+            if fast_math {
+                ocmd.arg("-ffast-math");
+            }
+            ocmd.args(["-Wno-override-module", "-c", &ll_path, "-o"]);
+            ocmd.arg(&cached_obj);
+            if ocmd.status().is_ok_and(|s| s.success()) && cached_obj.is_file() {
+                cached_obj.to_string_lossy().into_owned()
+            } else {
+                ll_path.clone()
+            }
+        } else {
+            ll_path.clone()
+        }
+    } else {
+        ll_path.clone()
     };
 
     let mut cmd = Command::new(&clang.program);
@@ -1908,6 +2112,10 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     for f in opt.split_whitespace() {
         cmd.arg(f);
     }
+    if flags.debug {
+        cmd.arg("-g");
+    }
+    flags.apply_sanitizer_args(&mut cmd);
     if let Some(m) = &march_flag {
         cmd.arg(m);
     }
@@ -1930,7 +2138,10 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     if is_windows {
         cmd.args(["-fuse-ld=lld", "-Wl,/Brepro"]);
     }
-    cmd.args(["-Wno-override-module", "-o", &out, &ll_path, &rt_input]);
+    cmd.args(["-Wno-override-module", "-o", &out, &module_input, &rt_input]);
+    if let Some(obj) = &icon_obj {
+        cmd.arg(obj);
+    }
     if is_windows {
         cmd.args(["-lm", "-lws2_32"]);
     } else if is_darwin || is_wasm {
@@ -1939,11 +2150,15 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         cmd.args(["-lm", "-lpthread", "-ldl"]);
     }
     apply_extlibs(&mut cmd, prog);
+    flags.apply_link_args(&mut cmd);
     apply_native_manifest_args(&mut cmd, file);
     match cmd.status() {
         Ok(s) if s.success() => {
             if let Some(rt_path) = &fallback_rt {
                 let _ = std::fs::remove_file(rt_path);
+            }
+            if let Some(obj) = &icon_obj {
+                let _ = std::fs::remove_file(obj);
             }
             if has_flag(args, "--repro") {
                 write_build_report(&out, &target, "llvm", src, args, &[&out]);
@@ -1954,6 +2169,115 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         Err(e) => fatal(&format!(
             "could not run clang (is the LLVM toolchain installed?): {e}"
         )),
+    }
+}
+
+struct BuildFlags {
+    debug: bool,
+    release: bool,
+    opt_level: Option<String>,
+    icon: Option<String>,
+    lib_dirs: Vec<String>,
+    libs: Vec<String>,
+    sanitizers: Vec<&'static str>,
+    no_cache: bool,
+}
+
+impl BuildFlags {
+    fn parse(args: &[String]) -> Self {
+        let mut f = BuildFlags {
+            debug: false,
+            release: false,
+            opt_level: None,
+            icon: opt_value(args, "--icon"),
+            lib_dirs: Vec::new(),
+            libs: Vec::new(),
+            sanitizers: Vec::new(),
+            no_cache: false,
+        };
+        let mut i = 2usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "-g" | "--debug" => f.debug = true,
+                "--release" => f.release = true,
+                "-O0" | "-O1" | "-O2" | "-O3" => f.opt_level = Some(args[i].clone()),
+                "--asan" => {
+                    if !f.sanitizers.contains(&"address") {
+                        f.sanitizers.push("address");
+                    }
+                }
+                "--ubsan" => {
+                    if !f.sanitizers.contains(&"undefined") {
+                        f.sanitizers.push("undefined");
+                    }
+                }
+                "--tsan" => {
+                    if !f.sanitizers.contains(&"thread") {
+                        f.sanitizers.push("thread");
+                    }
+                }
+                "--no-cache" => f.no_cache = true,
+                "-L" => {
+                    if let Some(d) = args.get(i + 1) {
+                        f.lib_dirs.push(d.clone());
+                    }
+                    i += 1;
+                }
+                a if a.starts_with("-L") && a.len() > 2 => f.lib_dirs.push(a[2..].to_string()),
+                "-l" => {
+                    if let Some(l) = args.get(i + 1) {
+                        f.libs.push(l.clone());
+                    }
+                    i += 1;
+                }
+                a if a.starts_with("-l") && a.len() > 2 => f.libs.push(a[2..].to_string()),
+                _ => {}
+            }
+            i += 1;
+        }
+        f
+    }
+
+    fn opt_for_llvm(&self) -> String {
+        if let Some(o) = &self.opt_level {
+            return o.clone();
+        }
+        if self.release {
+            return "-O3".into();
+        }
+        if self.debug {
+            return "-O0".into();
+        }
+        std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into())
+    }
+
+    fn opt_for_gcc(&self) -> String {
+        if let Some(o) = &self.opt_level {
+            return o.clone();
+        }
+        if self.release {
+            return "-O3 -flto".into();
+        }
+        if self.debug {
+            return "-O0".into();
+        }
+        std::env::var("LUMEN_CC_OPT").unwrap_or_else(|_| "-O3 -flto".into())
+    }
+
+    fn apply_link_args(&self, cmd: &mut Command) {
+        for d in &self.lib_dirs {
+            cmd.arg(format!("-L{d}"));
+        }
+        for l in &self.libs {
+            cmd.arg(format!("-l{l}"));
+        }
+    }
+
+    fn apply_sanitizer_args(&self, cmd: &mut Command) {
+        if !self.sanitizers.is_empty() {
+            cmd.arg(format!("-fsanitize={}", self.sanitizers.join(",")));
+            cmd.arg("-fno-omit-frame-pointer");
+        }
     }
 }
 
@@ -2139,33 +2463,90 @@ fn entry_dir(file: &str) -> std::path::PathBuf {
 }
 
 fn fatal(msg: &str) -> ! {
-    eprintln!("{msg}");
+    if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
+        let code = error_code_for("error", msg);
+        let file = current_file();
+        eprintln!(
+            "{{\"code\":\"{code}\",\"kind\":\"error\",\"message\":\"{}\",\"file\":\"{}\",\"line\":null,\"column\":null}}",
+            json_escape(msg),
+            json_escape(&file)
+        );
+    } else {
+        eprintln!("{msg}");
+    }
     std::process::exit(1);
 }
 
-fn print_pretty(kind: &str, msg: &str, src: &str) {
-    let (headline, line_no) = match find_lineno(msg) {
-        Some(n) => {
-            let trimmed = msg
-                .rfind(" (line ")
-                .map(|i| &msg[..i])
-                .unwrap_or(msg)
-                .trim_end();
-            (trimmed.to_string(), Some(n))
-        }
-        None => (msg.to_string(), None),
-    };
-    let tag = if kind.is_empty() {
-        "error".to_string()
+fn error_code_for(kind: &str, msg: &str) -> &'static str {
+    if kind.starts_with("lex") {
+        "E0001"
+    } else if kind.starts_with("parse") {
+        "E0002"
+    } else if kind.starts_with("import") {
+        "E0003"
+    } else if kind.starts_with("runtime") {
+        "E0006"
+    } else if msg.contains("type")
+        || msg.contains("immutable")
+        || msg.contains("mismatch")
+        || msg.contains("undefined")
+        || msg.contains("unknown")
+    {
+        "E0004"
     } else {
-        format!("{kind} error")
+        "E0005"
+    }
+}
+
+fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
+    let line = find_lineno(msg);
+    let col = if let Some(idx) = msg.find("col ") {
+        let d: String = msg[idx + 4..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        d.parse::<usize>().ok().filter(|&c| c > 0)
+    } else {
+        None
+    };
+    (line, col)
+}
+
+fn print_pretty(kind: &str, msg: &str, src: &str) {
+    let (line_no, col_no) = find_line_col(msg);
+    let headline = match line_no {
+        Some(_) => msg
+            .rfind(" (line ")
+            .map(|i| &msg[..i])
+            .unwrap_or(msg)
+            .trim_end()
+            .to_string(),
+        None => msg.to_string(),
+    };
+    let code = error_code_for(kind, msg);
+    if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
+        let file = current_file();
+        let line_j = line_no.map_or("null".to_string(), |n| n.to_string());
+        let col_j = col_no.map_or("null".to_string(), |c| c.to_string());
+        eprintln!(
+            "{{\"code\":\"{code}\",\"kind\":\"{}\",\"message\":\"{}\",\"file\":\"{}\",\"line\":{line_j},\"column\":{col_j}}}",
+            json_escape(kind),
+            json_escape(&headline),
+            json_escape(&file),
+        );
+        return;
+    }
+    let tag = if kind.is_empty() {
+        format!("error[{code}]")
+    } else {
+        format!("{kind} error[{code}]")
     };
     eprintln!("{tag}: {headline}");
     if let Some(n) = line_no {
         if let Some(text) = src.lines().nth(n - 1) {
             eprintln!("  {n:>4} | {text}");
-            let indent = text.len().saturating_sub(text.trim_start().len());
-            eprintln!("       | {}^", " ".repeat(indent));
+            let pad = match col_no {
+                Some(c) => c.saturating_sub(1).min(text.len()),
+                None => text.len().saturating_sub(text.trim_start().len()),
+            };
+            eprintln!("       | {}^", " ".repeat(pad));
         } else {
             eprintln!("  (at line {n})");
         }
@@ -2307,247 +2688,19 @@ fn scaffold(dir: &std::path::Path, name: &str, is_lib: bool) {
     );
 }
 
-fn discover_test_files(target: &Path) -> Vec<std::path::PathBuf> {
-    if target.is_file() {
-        return vec![target.to_path_buf()];
-    }
-    let mut found = Vec::new();
-    let search_dirs = if target == Path::new(".") {
-        let tests_dir = target.join("tests");
-        if tests_dir.is_dir() {
-            vec![tests_dir]
-        } else {
-            vec![target.to_path_buf()]
-        }
+fn host_target_triple() -> &'static str {
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "x86_64-pc-windows-gnu"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
     } else {
-        vec![target.to_path_buf()]
-    };
-
-    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut entries: Vec<_> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
-        entries.sort();
-        for p in entries {
-            if p.is_dir() {
-                if p.file_name().and_then(|s| s.to_str()) == Some("lumen_modules") {
-                    continue;
-                }
-                walk(&p, out);
-            } else if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.ends_with(".lm")
-                    && (name.starts_with("test_") || name.ends_with("_test.lm"))
-                {
-                    out.push(p);
-                }
-            }
-        }
-    }
-    for d in search_dirs {
-        walk(&d, &mut found);
-    }
-    found.sort();
-    found.dedup();
-    found
-}
-
-fn build_test_harness_source(src: &str, test_fns: &[String]) -> String {
-    if test_fns.is_empty() {
-        return src.to_string();
-    }
-    let mut out = src.to_string();
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("\nfn main():\n    let __passed = 0\n    let __failed = 0\n");
-    for name in test_fns {
-        out.push_str(&format!(
-            "    try:\n        {name}()\n        print(\"  ok   {name}\")\n        __passed += 1\n    catch __e:\n        print(f\"  FAIL {name}: {{__e}}\")\n        __failed += 1\n"
-        ));
-    }
-    out.push_str("    if __failed > 0:\n        raise f\"{__failed} test(s) failed\"\n");
-    out
-}
-
-fn run_tests_cmd(args: &[String]) {
-    let mut target: Option<String> = None;
-    let mut filter: Option<String> = None;
-    let mut all_backends = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--all-backends" => all_backends = true,
-            "--filter" => {
-                filter = args.get(i + 1).cloned();
-                i += 1;
-            }
-            a if a.starts_with("--filter=") => {
-                filter = a.strip_prefix("--filter=").map(String::from);
-            }
-            a if !a.starts_with('-') => target = Some(a.to_string()),
-            other => fatal(&format!("unknown `lumen test` flag '{other}'")),
-        }
-        i += 1;
-    }
-
-    let root = Path::new(target.as_deref().unwrap_or("."));
-    let files = discover_test_files(root);
-    if files.is_empty() {
-        fatal(&format!(
-            "no test files (*_test.lm / test_*.lm) found under {}",
-            root.display()
-        ));
-    }
-
-    let optimize = std::env::var("LUMEN_NO_OPT").as_deref() != Ok("1");
-    let start_all = std::time::Instant::now();
-    let mut passed_files = 0usize;
-    let mut failed_files = 0usize;
-    let self_exe = std::env::current_exe().ok();
-
-    for file_path in &files {
-        let src = match std::fs::read_to_string(file_path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("FAIL {}: {e}", file_path.display());
-                failed_files += 1;
-                continue;
-            }
-        };
-        let parsed = match lumenc::parse_program(&src) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("FAIL {}: {e}", file_path.display());
-                failed_files += 1;
-                continue;
-            }
-        };
-
-        let mut test_fns: Vec<String> = parsed
-            .iter()
-            .filter_map(|it| match it {
-                ast::Item::Fn(f) if f.has_attr("test") => Some(f.name.clone()),
-                _ => None,
-            })
-            .filter(|name| match &filter {
-                Some(pat) => name.contains(pat.as_str()),
-                None => true,
-            })
-            .collect();
-        let has_main = parsed
-            .iter()
-            .any(|it| matches!(it, ast::Item::Fn(f) if f.name == "main"));
-        if has_main {
-            test_fns.clear();
-        }
-        if test_fns.is_empty() && !has_main {
-            continue;
-        }
-
-        println!("running {}", file_path.display());
-        let wrapped = build_test_harness_source(&src, &test_fns);
-        let base_dir = entry_dir(&file_path.to_string_lossy());
-
-        let wrapped_c = wrapped.clone();
-        let base_c = base_dir.clone();
-        let interp_res = std::thread::Builder::new()
-            .stack_size(256 * 1024 * 1024)
-            .spawn(move || {
-                let prog = lumenc::compile(&wrapped_c, &base_c, optimize)
-                    .map_err(|e| e.to_string())?;
-                let mut it = interp::Interp::new();
-                it.run(&prog)
-            })
-            .expect("spawn test thread")
-            .join()
-            .expect("test thread panicked");
-
-        let mut ok = match interp_res {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("FAIL {} (interpreter): {e}", file_path.display());
-                false
-            }
-        };
-
-        if ok && all_backends {
-            if let Some(exe) = &self_exe {
-                let tmp_dir = std::env::temp_dir().join(format!(
-                    "lumen-test-{}-{}",
-                    std::process::id(),
-                    passed_files + failed_files
-                ));
-                let _ = std::fs::create_dir_all(&tmp_dir);
-                let tmp_src = base_dir.join(".lumen_test_tmp.lm");
-                let tmp_out = tmp_dir.join("runner.exe");
-                if std::fs::write(&tmp_src, &wrapped).is_ok() {
-                    let b = Command::new(exe)
-                        .args([
-                            "build",
-                            &tmp_src.to_string_lossy(),
-                            "-o",
-                            &tmp_out.to_string_lossy(),
-                        ])
-                        .output();
-                    match b {
-                        Ok(out) if out.status.success() => {
-                            let run_native = Command::new(&tmp_out).output();
-                            match run_native {
-                                Ok(ro) if ro.status.success() => {
-                                    println!("  ok   native (LLVM/ASM)");
-                                }
-                                Ok(ro) => {
-                                    eprintln!(
-                                        "FAIL {} (native exit {}): {}",
-                                        file_path.display(),
-                                        ro.status,
-                                        String::from_utf8_lossy(&ro.stderr)
-                                    );
-                                    ok = false;
-                                }
-                                Err(e) => {
-                                    eprintln!("FAIL {} (native run): {e}", file_path.display());
-                                    ok = false;
-                                }
-                            }
-                        }
-                        Ok(out) => {
-                            eprintln!(
-                                "FAIL {} (native build): {}",
-                                file_path.display(),
-                                String::from_utf8_lossy(&out.stderr)
-                            );
-                            ok = false;
-                        }
-                        Err(e) => {
-                            eprintln!("FAIL {} (spawn build): {e}", file_path.display());
-                            ok = false;
-                        }
-                    }
-                    let _ = std::fs::remove_file(&tmp_src);
-                }
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-            }
-        }
-
-        if ok {
-            passed_files += 1;
-        } else {
-            failed_files += 1;
-        }
-    }
-
-    let elapsed = start_all.elapsed();
-    println!(
-        "\ntest result: {}. {} file(s) passed; {} failed ({:.2?})",
-        if failed_files == 0 { "ok" } else { "FAILED" },
-        passed_files,
-        failed_files,
-        elapsed
-    );
-    if failed_files > 0 {
-        std::process::exit(1);
+        "x86_64-pc-windows-gnu"
     }
 }
 
@@ -2559,37 +2712,34 @@ fn print_usage() {
     eprintln!("USAGE:");
     eprintln!("  lumen run    [file.lm] [--vm]        run via Tier-0 interpreter or --vm register bytecode VM (uses lumen.toml entry if omitted)");
     eprintln!(
-        "  lumen build  [file.lm] [-o out.exe] [--kind exe|cdylib] [--icon <p>] [--native] [--lto] [--pgo-gen] [--pgo-use <p>] [--backend llvm|asm]"
+        "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--lto] [--backend llvm|asm] [--target <t>]"
     );
-    eprintln!(
-        "                                        exe: native executable (default); cdylib: Windows DLL with typed C exports"
-    );
-    eprintln!("  lumen test   [path] [--filter <pat>] [--all-backends]");
-    eprintln!("                                        run @test suites across interpreter or all native backends");
-    eprintln!("  lumen -c     \"<source>\"               run inline source");
+    eprintln!("  lumen test   [path] [--filter <pat>] [--all-backends] [--ignored] [--jobs N] [--format text|json|junit]");
+    eprintln!("  lumen bench  [path] [--filter <pat>] [--iters N]");
+    eprintln!("  lumen cov    <file.lm> [--format text|json]");
+    eprintln!("  lumen lint   [paths...] [--format text|json]");
+    eprintln!("  lumen watch  <file.lm> [--cmd check|run|test|build] [--once]");
+    eprintln!("  lumen clean                          remove target/, .lumen_cache/, and build temps");
+    eprintln!("  lumen -c     \"<source>\"              run inline source");
     eprintln!("  lumen new    [--lib] <name>          scaffold a new project or library package");
     eprintln!("  lumen init   [--lib]                 scaffold a project or package in the cwd");
-    eprintln!("  lumen check  [file.lm]               parse + compile-check, no output");
-    eprintln!("  lumen emit   [file.lm]               print generated x86-64 assembly");
-    eprintln!("  lumen fmt    [paths...] [--check]    format .lm sources (4-space indent)");
-    eprintln!("  lumen doc    [path] [-o d] [--format md|html]  generate API docs");
+    eprintln!("  lumen check  [file.lm] [--message-format json]  parse + compile-check, no output");
+    eprintln!("  lumen emit   [file.lm] [-g] [--backend llvm|asm] [--target <t>]  print IR or asm");
+    eprintln!("  lumen fmt    [paths...] [--check] [--stdin]     format .lm sources");
+    eprintln!("  lumen doc    [path] [-o d] [--format md|html] [--pub-only]  generate API docs");
     eprintln!("  lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>] [-I dir] [-D mac] [--data-model lp64|llp64]  C header to FFI");
     eprintln!("  lumen add    <pkg>[@ver]|--path <d>  add a dependency to lumen.toml + install");
     eprintln!("  lumen remove <pkg...>                remove dependency from lumen.toml & lumen_modules/");
-    eprintln!("  lumen install [pkg|url ...]          install dependencies from lumen.toml or lumen.pkg");
+    eprintln!("  lumen install [pkg|url ...] [--locked] [--offline]  install dependencies");
+    eprintln!("  lumen publish [--dry-run]            package & validate distribution");
+    eprintln!("  lumen tree | audit | outdated        inspect dependency tree, hashes, and updates");
     eprintln!("  lumen search [query]                 search the package registry index.json");
     eprintln!("  lumen pkg    check [dir]             validate lumen.toml & package files + SHA-256 digests");
     eprintln!("  lumen venv   <dir>                   create an isolated package environment");
     eprintln!("  lumen update                         download + install a newer compiler (LUMEN_UPDATE_URL=owner/repo)");
-    eprintln!("  lumen repl                           interactive read-eval-print loop");
-    eprintln!(
-        "  lumen doctor                         check the native-build toolchain (gcc, windres, clang, lld)"
-    );
-    eprintln!("  lumen tokens <file.lm>               dump tokens (debug)");
-    eprintln!("  lumen ast    <file.lm>               dump the AST (debug)");
-    eprintln!(
-        "  lumen decls  <file.lm>               dump declaration name spans as TSV (tooling)"
-    );
+    eprintln!("  lumen repl                           interactive REPL v2 (:type, :ast, :env, :load, :history, :complete)");
+    eprintln!("  lumen doctor [--json]                check the native-build toolchain (gcc, windres, clang, lld, ar, lldb/gdb)");
+    eprintln!("  lumen tokens | ast | decls <file.lm> debug inspection tools");
     eprintln!("  lumen version                        print the version");
 }
 
@@ -2599,18 +2749,15 @@ fn run_doctor(args: &[String]) {
     if args.iter().skip(2).any(|a| a == "--json") {
         return run_doctor_json();
     }
-    println!("Lumen {} - toolchain check\n", env!("CARGO_PKG_VERSION"));
-    let mut ok = true;
-    match lumenc::toolchain::find_cc() {
+    println!("Lumen {} - toolchain check ({})\n", env!("CARGO_PKG_VERSION"), host_target_triple());
+    let gcc = lumenc::toolchain::find_cc();
+    match &gcc {
         Some(t) => println!(
             "  gcc      found    {}  (via {})",
             t.program.display(),
             t.source
         ),
-        None => {
-            ok = false;
-            println!("  gcc      MISSING  (required for `lumen build`)");
-        }
+        None => println!("  gcc      missing  (optional if clang+lld are present)"),
     }
     match lumenc::toolchain::find_tool("windres", Some("LUMEN_WINDRES")) {
         Some(t) => println!(
@@ -2620,10 +2767,12 @@ fn run_doctor(args: &[String]) {
         ),
         None => println!("  windres  missing  (optional; only needed for --icon)"),
     }
-    // Clang/lld decide the default backend (RK-04): keep this in sync with the
-    // auto-selection in build_native().
     let clang = lumenc::llvm::find_clang();
     let lld = lumenc::llvm::find_lld();
+    let ar = lumenc::llvm::find("llvm-ar", Some("LUMEN_AR"))
+        .or_else(|| lumenc::toolchain::find_tool("ar", Some("LUMEN_AR")));
+    let dbg = lumenc::llvm::find("lldb", Some("LUMEN_DEBUGGER"))
+        .or_else(|| lumenc::toolchain::find_tool("gdb", Some("LUMEN_DEBUGGER")));
     match &clang {
         Some(t) => println!("  clang    found    {}  (via {})", t.program.display(), t.source),
         None => println!("  clang    missing  (optional; with lld, enables the LLVM backend)"),
@@ -2632,7 +2781,16 @@ fn run_doctor(args: &[String]) {
         Some(t) => println!("  lld      found    {}  (via {})", t.program.display(), t.source),
         None => println!("  lld      missing  (optional; with clang, enables the LLVM backend)"),
     }
+    match &ar {
+        Some(t) => println!("  ar       found    {}  (via {})", t.program.display(), t.source),
+        None => println!("  ar       missing  (optional; needed for --kind staticlib)"),
+    }
+    match &dbg {
+        Some(t) => println!("  debugger found    {}  (via {})", t.program.display(), t.source),
+        None => println!("  debugger missing  (optional; lldb/gdb for -g binaries)"),
+    }
     let auto_llvm = clang.is_some() && lld.is_some();
+    let ok = gcc.is_some() || auto_llvm;
     match std::env::var("LUMEN_BACKEND").ok().as_deref().map(str::trim) {
         Some(b @ ("llvm" | "asm" | "gcc")) => {
             println!("  backend  {}  (forced by LUMEN_BACKEND)", b);
@@ -2678,102 +2836,33 @@ fn run_doctor_json() {
     let windres = lumenc::toolchain::find_tool("windres", Some("LUMEN_WINDRES"));
     let clang = lumenc::llvm::find_clang();
     let lld = lumenc::llvm::find_lld();
+    let ar = lumenc::llvm::find("llvm-ar", Some("LUMEN_AR"))
+        .or_else(|| lumenc::toolchain::find_tool("ar", Some("LUMEN_AR")));
+    let dbg = lumenc::llvm::find("lldb", Some("LUMEN_DEBUGGER"))
+        .or_else(|| lumenc::toolchain::find_tool("gdb", Some("LUMEN_DEBUGGER")));
     let auto_llvm = clang.is_some() && lld.is_some();
     let backend = match std::env::var("LUMEN_BACKEND").ok().as_deref().map(str::trim) {
         Some(b @ ("llvm" | "asm" | "gcc")) => b.to_string(),
         _ if auto_llvm => "llvm".to_string(),
         _ => "asm".to_string(),
     };
-    let ready = gcc.is_some();
+    let ready = gcc.is_some() || auto_llvm;
     println!("{{");
     println!("  \"schema\": 1,");
     println!("  \"compiler\": \"{}\",", env!("CARGO_PKG_VERSION"));
-    println!("  \"target\": \"x86_64-pc-windows-gnu\",");
+    println!("  \"target\": \"{}\",", host_target_triple());
     println!("  \"backend\": \"{backend}\",");
     println!("  \"ready\": {ready},");
     println!("  \"tools\": {{");
     println!("    \"gcc\": {},", tool_json(gcc));
     println!("    \"windres\": {},", tool_json(windres));
     println!("    \"clang\": {},", tool_json(clang));
-    println!("    \"lld\": {}", tool_json(lld));
+    println!("    \"lld\": {},", tool_json(lld));
+    println!("    \"ar\": {},", tool_json(ar));
+    println!("    \"debugger\": {}", tool_json(dbg));
     println!("  }}");
     println!("}}");
     if !ready {
         std::process::exit(1);
     }
-}
-
-fn run_repl() {
-    use std::collections::HashMap;
-    use std::io::{self, Write};
-
-    println!(
-        "Lumen {} REPL - type :help for commands, :quit to exit",
-        env!("CARGO_PKG_VERSION")
-    );
-    let mut interp = interp::Interp::new();
-    let mut env: HashMap<String, interp::Value> = HashMap::new();
-    let mut lifter = lumenc::lift::ReplLifter::default();
-    let stdin = io::stdin();
-
-    loop {
-        print!("lumen> ");
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        if stdin.read_line(&mut line).unwrap_or(0) == 0 {
-            println!();
-            break;
-        }
-        let trimmed = line.trim_end();
-        match trimmed.trim() {
-            "" => continue,
-            ":quit" | ":q" | "exit" => break,
-            ":help" | ":h" => {
-                println!(":quit  exit   |   :help  this message");
-                println!("Enter any Lumen statement or expression. Multi-line blocks:");
-                println!(
-                    "end a header with ':' then keep typing indented lines, blank line to run."
-                );
-                continue;
-            }
-            _ => {}
-        }
-
-        let mut buf = line.clone();
-        // A line ending in `:` opens a block, so keep reading indented
-        // continuation lines until a blank line, then evaluate the whole thing.
-        if trimmed.ends_with(':') {
-            loop {
-                print!("  ... ");
-                let _ = io::stdout().flush();
-                let mut cont = String::new();
-                if stdin.read_line(&mut cont).unwrap_or(0) == 0 || cont.trim().is_empty() {
-                    break;
-                }
-                buf.push_str(&cont);
-            }
-        }
-
-        let mut prog = match lumenc::parse_program(&buf) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("{e}");
-                continue;
-            }
-        };
-        if let Err(e) = lumenc::desugar::desugar_program(&mut prog) {
-            eprintln!("{e}");
-            continue;
-        }
-        lifter.lift_submission(&mut prog, env.keys().cloned().collect());
-        let stmts = interp.register_decls(&prog);
-        for s in &stmts {
-            match interp.repl_exec(s, &mut env) {
-                Ok(Some(v)) if !matches!(v, interp::Value::Nil) => println!("{v}"),
-                Ok(_) => {}
-                Err(e) => eprintln!("runtime error: {e}"),
-            }
-        }
-    }
-    println!("bye.");
 }

@@ -124,6 +124,28 @@ pub fn compile_with_ptr_size(
     Ok(program)
 }
 
+/// Compile a single interactive REPL submission through the full front end
+/// (without global `typecheck::check_program`, which doesn't see prior REPL vars).
+pub fn compile_repl_submission(
+    src: &str,
+    base_dir: &Path,
+    extra_globals: std::collections::HashSet<String>,
+    lifter: &mut lift::ReplLifter,
+) -> Result<ast::Program, CompileError> {
+    let mut program = parse_program(src)?;
+    imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
+    mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
+    typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
+    consts::expand_program(&mut program).map_err(CompileError::Parse)?;
+    cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;
+    defaults::expand_program(&mut program)?;
+    desugar::desugar_program(&mut program)?;
+    async_lower::lower_program(&mut program)?;
+    lifter.lift_submission(&mut program, extra_globals);
+    Ok(program)
+}
+
 // Drop duplicate top-level functions, keeping the LAST definition of each name.
 // The interpreter registers decls into a map (last wins), so two modules that
 // both define `near` resolve to the later one; the compiled backends emit every

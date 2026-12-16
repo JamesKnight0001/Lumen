@@ -372,6 +372,7 @@ pub struct Interp {
     // boundary. Frames are popped during unwinding, so this must be recorded
     // at the point of failure, not after `run` returns.
     error_trace: Vec<String>,
+    covered_lines: Option<std::collections::HashSet<u32>>,
 }
 
 // Matches CPython's default recursion limit. Non-tail recursion deeper than
@@ -423,7 +424,16 @@ impl Interp {
             call_depth: 0,
             call_stack: Vec::new(),
             error_trace: Vec::new(),
+            covered_lines: None,
         }
+    }
+
+    pub fn enable_line_coverage(&mut self) {
+        self.covered_lines = Some(std::collections::HashSet::new());
+    }
+
+    pub fn take_covered_lines(&mut self) -> std::collections::HashSet<u32> {
+        self.covered_lines.take().unwrap_or_default()
     }
 
     pub fn current_line(&self) -> u32 {
@@ -936,6 +946,9 @@ impl Interp {
             Stmt::Yield(_) => Err("internal: unlowered yield in interpreter".into()),
             Stmt::SrcLine(n) => {
                 self.current_line = *n;
+                if let Some(cov) = &mut self.covered_lines {
+                    cov.insert(*n);
+                }
                 Ok(Flow::Normal)
             }
         }

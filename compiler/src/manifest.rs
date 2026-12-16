@@ -23,6 +23,12 @@ pub enum DepSpec {
         url: String,
         sha256: Option<String>,
     },
+    Git {
+        git: String,
+        rev: Option<String>,
+        tag: Option<String>,
+        branch: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,22 +45,43 @@ pub struct Manifest {
     pub description: String,
     pub license: String,
     pub entry: Option<String>,
+    pub build: Option<String>,
     pub repository: String,
     pub keywords: Vec<String>,
     pub files: Vec<String>,
     pub registry_url: Option<String>,
     pub dependencies: BTreeMap<String, DepSpec>,
+    pub dev_dependencies: BTreeMap<String, DepSpec>,
+    pub features: BTreeMap<String, Vec<String>>,
+    pub workspace_members: Vec<String>,
     pub native: NativeConfig,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LockPackage {
     pub name: String,
     pub version: String,
     pub source: String,
     pub entry: String,
     pub files: Vec<(String, String)>,
+    pub tree_sha256: String,
     pub deps: Vec<String>,
+}
+
+pub fn compute_tree_sha256(files: &[(String, String)]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut sorted = files.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut buf = String::new();
+    for (p, h) in &sorted {
+        buf.push_str(p);
+        buf.push(':');
+        buf.push_str(h);
+        buf.push('\n');
+    }
+    sha256::to_hex(&sha256::digest(buf.as_bytes()))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -207,6 +234,9 @@ impl Manifest {
         if let Some(e) = &self.entry {
             out.push_str(&format!("entry = {}\n", toml_quote(e)));
         }
+        if let Some(b) = &self.build {
+            out.push_str(&format!("build = {}\n", toml_quote(b)));
+        }
         if !self.repository.is_empty() {
             out.push_str(&format!("repository = {}\n", toml_quote(&self.repository)));
         }
@@ -225,42 +255,66 @@ impl Manifest {
             }
         }
 
-        out.push_str("\n[dependencies]\n");
-        for (name, spec) in &self.dependencies {
-            match spec {
-                DepSpec::Registry {
-                    version,
-                    sha256: None,
-                } => {
-                    out.push_str(&format!("{name} = {}\n", toml_quote(version)));
-                }
-                DepSpec::Registry {
-                    version,
-                    sha256: Some(pin),
-                } => {
-                    out.push_str(&format!(
-                        "{name} = {{ version = {}, sha256 = {} }}\n",
-                        toml_quote(version),
-                        toml_quote(pin)
-                    ));
-                }
-                DepSpec::Path { path } => {
-                    out.push_str(&format!("{name} = {{ path = {} }}\n", toml_quote(path)));
-                }
-                DepSpec::Url { url, sha256: None } => {
-                    out.push_str(&format!("{name} = {{ url = {} }}\n", toml_quote(url)));
-                }
-                DepSpec::Url {
-                    url,
-                    sha256: Some(pin),
-                } => {
-                    out.push_str(&format!(
-                        "{name} = {{ url = {}, sha256 = {} }}\n",
-                        toml_quote(url),
-                        toml_quote(pin)
-                    ));
+        let write_deps = |out: &mut String, deps: &BTreeMap<String, DepSpec>| {
+            for (name, spec) in deps {
+                match spec {
+                    DepSpec::Registry { version, sha256: None } => {
+                        out.push_str(&format!("{name} = {}\n", toml_quote(version)));
+                    }
+                    DepSpec::Registry { version, sha256: Some(pin) } => {
+                        out.push_str(&format!(
+                            "{name} = {{ version = {}, sha256 = {} }}\n",
+                            toml_quote(version),
+                            toml_quote(pin)
+                        ));
+                    }
+                    DepSpec::Path { path } => {
+                        out.push_str(&format!("{name} = {{ path = {} }}\n", toml_quote(path)));
+                    }
+                    DepSpec::Url { url, sha256: None } => {
+                        out.push_str(&format!("{name} = {{ url = {} }}\n", toml_quote(url)));
+                    }
+                    DepSpec::Url { url, sha256: Some(pin) } => {
+                        out.push_str(&format!(
+                            "{name} = {{ url = {}, sha256 = {} }}\n",
+                            toml_quote(url),
+                            toml_quote(pin)
+                        ));
+                    }
+                    DepSpec::Git { git, rev, tag, branch } => {
+                        let mut parts = vec![format!("git = {}", toml_quote(git))];
+                        if let Some(r) = rev {
+                            parts.push(format!("rev = {}", toml_quote(r)));
+                        }
+                        if let Some(t) = tag {
+                            parts.push(format!("tag = {}", toml_quote(t)));
+                        }
+                        if let Some(b) = branch {
+                            parts.push(format!("branch = {}", toml_quote(b)));
+                        }
+                        out.push_str(&format!("{name} = {{ {} }}\n", parts.join(", ")));
+                    }
                 }
             }
+        };
+
+        out.push_str("\n[dependencies]\n");
+        write_deps(&mut out, &self.dependencies);
+        if !self.dev_dependencies.is_empty() {
+            out.push_str("\n[dev-dependencies]\n");
+            write_deps(&mut out, &self.dev_dependencies);
+        }
+        if !self.features.is_empty() {
+            out.push_str("\n[features]\n");
+            for (feat, items) in &self.features {
+                let s: Vec<String> = items.iter().map(|v| toml_quote(v)).collect();
+                out.push_str(&format!("{feat} = [{}]\n", s.join(", ")));
+            }
+        }
+        if !self.workspace_members.is_empty() {
+            out.push_str("\n[workspace]\n");
+            let s: Vec<String> = self.workspace_members.iter().map(|v| toml_quote(v)).collect();
+            out.push_str(&format!("members = [{}]\n", s.join(", ")));
         }
         if !self.native.link_libs.is_empty()
             || !self.native.lib_dirs.is_empty()
@@ -290,17 +344,13 @@ impl Manifest {
             ..Manifest::default()
         };
         let mut section = String::new();
-        for (idx, raw) in text.lines().enumerate() {
-            let line = strip_toml_comment(raw).trim();
-            if line.is_empty() {
-                continue;
-            }
+        for (lineno, line) in logical_toml_lines(text)? {
             if line.starts_with('[') && line.ends_with(']') {
                 section = line[1..line.len() - 1].trim().to_string();
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
-                return Err(format!("line {}: expected key = value", idx + 1));
+                return Err(format!("line {lineno}: expected key = value"));
             };
             let key = k.trim();
             let val = v.trim();
@@ -311,6 +361,7 @@ impl Manifest {
                     "description" => m.description = unquote_toml(val)?,
                     "license" => m.license = unquote_toml(val)?,
                     "entry" => m.entry = Some(unquote_toml(val)?),
+                    "build" => m.build = Some(unquote_toml(val)?),
                     "repository" => m.repository = unquote_toml(val)?,
                     "keywords" => m.keywords = parse_toml_string_array(val)?,
                     "files" => m.files = parse_toml_string_array(val)?,
@@ -329,6 +380,20 @@ impl Manifest {
                     let spec = parse_dep_spec(val)
                         .map_err(|e| format!("dependency '{key}': {e}"))?;
                     m.dependencies.insert(key.to_string(), spec);
+                }
+                "dev-dependencies" | "dev_dependencies" => {
+                    let spec = parse_dep_spec(val)
+                        .map_err(|e| format!("dev-dependency '{key}': {e}"))?;
+                    m.dev_dependencies.insert(key.to_string(), spec);
+                }
+                "features" => {
+                    let feats = parse_toml_string_array(val)?;
+                    m.features.insert(key.to_string(), feats);
+                }
+                "workspace" => {
+                    if key == "members" {
+                        m.workspace_members = parse_toml_string_array(val)?;
+                    }
                 }
                 "native" => match key {
                     "link_libs" => m.native.link_libs = parse_toml_string_array(val)?,
@@ -376,6 +441,9 @@ impl Lockfile {
                 .map(|(rel, hash)| toml_quote(&format!("{rel}={hash}")))
                 .collect();
             out.push_str(&format!("files = [{}]\n", files.join(", ")));
+            if !pkg.tree_sha256.is_empty() {
+                out.push_str(&format!("tree_sha256 = {}\n", toml_quote(&pkg.tree_sha256)));
+            }
             let deps: Vec<String> = pkg.deps.iter().map(|d| toml_quote(d)).collect();
             out.push_str(&format!("deps = [{}]\n", deps.join(", ")));
         }
@@ -386,25 +454,14 @@ impl Lockfile {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut lock = Lockfile::default();
         let mut cur: Option<LockPackage> = None;
-        for raw in text.lines() {
-            let line = strip_toml_comment(raw).trim();
-            if line.is_empty() {
-                continue;
-            }
+        for (_lineno, line) in logical_toml_lines(text)? {
             if line == "[[package]]" {
                 if let Some(pkg) = cur.take() {
                     if !pkg.name.is_empty() {
                         lock.packages.insert(pkg.name.clone(), pkg);
                     }
                 }
-                cur = Some(LockPackage {
-                    name: String::new(),
-                    version: String::new(),
-                    source: String::new(),
-                    entry: String::new(),
-                    files: Vec::new(),
-                    deps: Vec::new(),
-                });
+                cur = Some(LockPackage::default());
                 continue;
             }
             if let (Some(pkg), Some((k, v))) = (cur.as_mut(), line.split_once('=')) {
@@ -415,6 +472,7 @@ impl Lockfile {
                     "version" => pkg.version = unquote_toml(val)?,
                     "source" => pkg.source = unquote_toml(val)?,
                     "entry" => pkg.entry = unquote_toml(val)?,
+                    "tree_sha256" => pkg.tree_sha256 = unquote_toml(val)?,
                     "files" => {
                         for item in parse_toml_string_array(val)? {
                             if let Some((rel, hash)) = item.split_once('=') {
@@ -495,6 +553,14 @@ fn toml_quote(s: &str) -> String {
 
 fn unquote_toml(v: &str) -> Result<String, String> {
     let v = v.trim();
+    if let Some(inner) = v.strip_prefix("\"\"\"").and_then(|s| s.strip_suffix("\"\"\"")) {
+        let trimmed = inner.strip_prefix('\n').unwrap_or(inner);
+        return Ok(trimmed.to_string());
+    }
+    if let Some(inner) = v.strip_prefix("'''").and_then(|s| s.strip_suffix("'''")) {
+        let trimmed = inner.strip_prefix('\n').unwrap_or(inner);
+        return Ok(trimmed.to_string());
+    }
     if let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         let mut out = String::with_capacity(inner.len());
         let mut chars = inner.chars();
@@ -561,6 +627,81 @@ fn split_top_level(s: &str, sep: char) -> Vec<String> {
     out
 }
 
+fn logical_toml_lines(text: &str) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw_line = lines[i];
+        let stripped = strip_toml_comment(raw_line).trim();
+        if stripped.is_empty() {
+            i += 1;
+            continue;
+        }
+        let start_lineno = i + 1;
+        let mut buf = stripped.to_string();
+        if let Some(pos) = buf.find("\"\"\"") {
+            let after_open = &buf[pos + 3..];
+            if !after_open.contains("\"\"\"") {
+                let mut acc = raw_line.to_string();
+                let mut closed = false;
+                while i + 1 < lines.len() {
+                    i += 1;
+                    acc.push('\n');
+                    acc.push_str(lines[i]);
+                    if lines[i].contains("\"\"\"") {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return Err(format!("line {start_lineno}: unterminated multiline string"));
+                }
+                out.push((start_lineno, acc.trim().to_string()));
+                i += 1;
+                continue;
+            }
+        }
+        let bracket_balance = |s: &str| -> i32 {
+            let mut bal = 0i32;
+            let mut in_s = false;
+            let mut esc = false;
+            for ch in s.chars() {
+                if esc {
+                    esc = false;
+                    continue;
+                }
+                if in_s {
+                    if ch == '\\' {
+                        esc = true;
+                    } else if ch == '"' {
+                        in_s = false;
+                    }
+                    continue;
+                }
+                match ch {
+                    '"' => in_s = true,
+                    '[' | '{' => bal += 1,
+                    ']' | '}' => bal -= 1,
+                    _ => {}
+                }
+            }
+            bal
+        };
+        while bracket_balance(&buf) > 0 && i + 1 < lines.len() {
+            i += 1;
+            let next_clean = strip_toml_comment(lines[i]).trim();
+            if !next_clean.is_empty() {
+                buf.push(' ');
+                buf.push_str(next_clean);
+            }
+        }
+        out.push((start_lineno, buf));
+        i += 1;
+    }
+    Ok(out)
+}
+
 fn parse_toml_string_array(v: &str) -> Result<Vec<String>, String> {
     let inner = v
         .trim()
@@ -583,6 +724,10 @@ fn parse_dep_spec(val: &str) -> Result<DepSpec, String> {
         let mut version: Option<String> = None;
         let mut path: Option<String> = None;
         let mut url: Option<String> = None;
+        let mut git: Option<String> = None;
+        let mut rev: Option<String> = None;
+        let mut tag: Option<String> = None;
+        let mut branch: Option<String> = None;
         let mut pin: Option<String> = None;
         for part in split_top_level(inner, ',') {
             let Some((k, v)) = part.split_once('=') else {
@@ -597,6 +742,13 @@ fn parse_dep_spec(val: &str) -> Result<DepSpec, String> {
                     crate::http::validate_https_url(&s)?;
                     url = Some(s);
                 }
+                "git" => {
+                    crate::http::validate_https_url(&s)?;
+                    git = Some(s);
+                }
+                "rev" => rev = Some(s),
+                "tag" => tag = Some(s),
+                "branch" => branch = Some(s),
                 "sha256" => {
                     let parsed = sha256::parse_expected(&s)?;
                     pin = Some(sha256::to_hex(&parsed));
@@ -609,6 +761,14 @@ fn parse_dep_spec(val: &str) -> Result<DepSpec, String> {
                 return Err("empty dependency path".into());
             }
             return Ok(DepSpec::Path { path: p });
+        }
+        if let Some(g) = git {
+            return Ok(DepSpec::Git {
+                git: g,
+                rev,
+                tag,
+                branch,
+            });
         }
         if let Some(u) = url {
             return Ok(DepSpec::Url { url: u, sha256: pin });
@@ -847,14 +1007,18 @@ fn parse_ver(s: &str) -> Option<(u64, u64, u64)> {
     Some((maj, min, pat))
 }
 
-pub fn semver_matches(version: &str, req: &str) -> bool {
-    let r = req.trim();
-    if r.is_empty() || r == "*" || r.eq_ignore_ascii_case("latest") {
+pub fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa = parse_ver(a).unwrap_or((0, 0, 0));
+    let pb = parse_ver(b).unwrap_or((0, 0, 0));
+    pa.cmp(&pb)
+}
+
+fn match_single_clause(ver: (u64, u64, u64), clause: &str) -> bool {
+    let r = clause.trim();
+    if r.is_empty() || r == "*" || r.eq_ignore_ascii_case("latest") || r == "x" {
         return true;
     }
-    let Some((vmaj, vmin, vpat)) = parse_ver(version) else {
-        return false;
-    };
+    let (vmaj, vmin, vpat) = ver;
     if let Some(rest) = r.strip_prefix('^') {
         let Some((rmaj, rmin, rpat)) = parse_ver(rest) else {
             return false;
@@ -872,15 +1036,85 @@ pub fn semver_matches(version: &str, req: &str) -> bool {
         };
         vmaj == rmaj && vmin == rmin && vpat >= rpat
     } else if let Some(rest) = r.strip_prefix(">=") {
-        let Some((rmaj, rmin, rpat)) = parse_ver(rest) else {
-            return false;
-        };
-        (vmaj, vmin, vpat) >= (rmaj, rmin, rpat)
+        parse_ver(rest).is_some_and(|rv| ver >= rv)
+    } else if let Some(rest) = r.strip_prefix("<=") {
+        parse_ver(rest).is_some_and(|rv| ver <= rv)
+    } else if let Some(rest) = r.strip_prefix('>') {
+        parse_ver(rest).is_some_and(|rv| ver > rv)
+    } else if let Some(rest) = r.strip_prefix('<') {
+        parse_ver(rest).is_some_and(|rv| ver < rv)
     } else if let Some(rest) = r.strip_prefix('=') {
-        parse_ver(rest) == Some((vmaj, vmin, vpat))
+        parse_ver(rest) == Some(ver)
+    } else if r.contains(".*") || r.contains(".x") || r.contains(".X") {
+        let parts: Vec<&str> = r.split('.').collect();
+        if let Some(Ok(maj)) = parts.first().map(|s| s.parse::<u64>()) {
+            if vmaj != maj {
+                return false;
+            }
+            if let Some(min_s) = parts.get(1) {
+                if !matches!(*min_s, "*" | "x" | "X") {
+                    if let Ok(min) = min_s.parse::<u64>() {
+                        return vmin == min;
+                    }
+                    return false;
+                }
+            }
+            true
+        } else {
+            false
+        }
     } else {
-        parse_ver(r) == Some((vmaj, vmin, vpat))
+        parse_ver(r) == Some(ver)
     }
+}
+
+pub fn semver_matches(version: &str, req: &str) -> bool {
+    let r = req.trim();
+    if r.is_empty() || r == "*" || r.eq_ignore_ascii_case("latest") {
+        return true;
+    }
+    let Some(ver) = parse_ver(version) else {
+        return false;
+    };
+    r.split(',').all(|c| match_single_clause(ver, c))
+}
+
+/// Deterministic multi-constraint version resolver: given `(package, req)`
+/// requirements and available candidate versions per package, picks the highest
+/// SemVer matching ALL constraints for each package, or explains the conflict.
+pub fn resolve_versions(
+    reqs: &[(String, String)],
+    available: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut grouped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (pkg, req) in reqs {
+        grouped.entry(pkg.as_str()).or_default().push(req.as_str());
+    }
+    let mut resolved = BTreeMap::new();
+    for (pkg, constraints) in grouped {
+        let candidates = available
+            .get(pkg)
+            .ok_or_else(|| format!("package '{pkg}' not found in registry index"))?;
+        let mut valid: Vec<String> = candidates
+            .iter()
+            .filter(|v| constraints.iter().all(|c| semver_matches(v, c)))
+            .cloned()
+            .collect();
+        valid.sort_by(|a, b| semver_cmp(a, b));
+        match valid.pop() {
+            Some(best) => {
+                resolved.insert(pkg.to_string(), best);
+            }
+            None => {
+                return Err(format!(
+                    "version conflict for '{pkg}': requirements [{}] have no mutually compatible version among [{}]",
+                    constraints.join(", "),
+                    candidates.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -925,6 +1159,8 @@ pinned = { url = "https://example.com/a.lm", sha256 = "e3b0c44298fc1c149afbf4c89
     #[test]
     fn lockfile_roundtrip() {
         let mut lock = Lockfile::default();
+        let files = vec![("src/lib.lm".into(), "abc123".into())];
+        let tree_sha256 = compute_tree_sha256(&files);
         lock.packages.insert(
             "strutil".into(),
             LockPackage {
@@ -932,7 +1168,8 @@ pinned = { url = "https://example.com/a.lm", sha256 = "e3b0c44298fc1c149afbf4c89
                 version: "0.1.0".into(),
                 source: "registry".into(),
                 entry: "src/lib.lm".into(),
-                files: vec![("src/lib.lm".into(), "abc123".into())],
+                files,
+                tree_sha256,
                 deps: vec!["core".into()],
             },
         );
@@ -974,5 +1211,60 @@ pinned = { url = "https://example.com/a.lm", sha256 = "e3b0c44298fc1c149afbf4c89
             m.registry_url = Some("https://example.com/reg/".into());
             assert_eq!(m.resolve_registry().unwrap(), "https://example.com/reg");
         }
+    }
+
+    #[test]
+    fn manifest_v2_multiline_workspace_features_and_semver_solver() {
+        let src = r#"
+[package]
+name = "ws_app"
+version = "0.2.0"
+description = """
+Multiline description line 1
+Line 2
+"""
+build = "build.lm"
+files = [
+  "src/main.lm",
+  "src/util.lm"
+]
+
+[workspace]
+members = ["crates/core", "crates/cli"]
+
+[dependencies]
+http = { git = "https://github.com/JamesKnight0001/lumen-http", tag = "v1.0.0" }
+
+[dev-dependencies]
+mock = ">=0.1.0, <0.3.0"
+
+[features]
+default = ["json"]
+json = []
+"#;
+        let m = Manifest::parse(src).unwrap();
+        assert_eq!(m.build.as_deref(), Some("build.lm"));
+        assert!(m.description.contains("Line 2"));
+        assert_eq!(m.files, vec!["src/main.lm", "src/util.lm"]);
+        assert_eq!(m.workspace_members, vec!["crates/core", "crates/cli"]);
+        assert!(matches!(m.dependencies.get("http"), Some(DepSpec::Git { tag: Some(t), .. }) if t == "v1.0.0"));
+        assert!(m.dev_dependencies.contains_key("mock"));
+        assert_eq!(m.features.get("default"), Some(&vec!["json".to_string()]));
+        let reparsed = Manifest::parse(&m.to_toml()).unwrap();
+        assert_eq!(reparsed.workspace_members, m.workspace_members);
+        assert_eq!(reparsed.features, m.features);
+        assert_eq!(reparsed.dependencies, m.dependencies);
+
+        assert!(semver_matches("1.5.2", ">=1.2.0, <2.0.0"));
+        assert!(!semver_matches("2.0.0", ">=1.2.0, <2.0.0"));
+        assert!(semver_matches("1.4.9", "1.*"));
+        assert!(!semver_matches("2.0.0", "1.*"));
+
+        let mut avail = BTreeMap::new();
+        avail.insert("foo".into(), vec!["1.0.0".into(), "1.3.0".into(), "2.0.0".into()]);
+        let ok = resolve_versions(&[("foo".into(), ">=1.0.0".into()), ("foo".into(), "<2.0.0".into())], &avail).unwrap();
+        assert_eq!(ok.get("foo").map(String::as_str), Some("1.3.0"));
+        let err = resolve_versions(&[("foo".into(), "^1.0.0".into()), ("foo".into(), "^2.0.0".into())], &avail).unwrap_err();
+        assert!(err.contains("version conflict for 'foo'"));
     }
 }

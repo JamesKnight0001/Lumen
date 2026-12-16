@@ -4658,6 +4658,266 @@ int main(void) {{
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_m_debug_cli_and_pkg_v2() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("lumen_wave_m_{pid}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. DWARF/CodeView debug metadata (`emit --backend llvm -g`, `emit --kind freestanding -g`)
+    //    and end-to-end `lumen build -g` compiling + running cleanly.
+    let dbg_src = dir.join("dbg_prog.lm");
+    std::fs::write(
+        &dbg_src,
+        "@nogc\nfn fast_add(a: i64, b: i64) -> i64:\n    let sum: i64 = a + b\n    return sum\n\nfn main():\n    let x = fast_add(20, 22)\n    print(x)\n",
+    )
+    .unwrap();
+    let em_llvm = std::process::Command::new(lumen)
+        .args(["emit", &dbg_src.to_string_lossy(), "--backend", "llvm", "-g"])
+        .output()
+        .unwrap();
+    assert!(em_llvm.status.success(), "emit llvm -g failed");
+    let ll_dbg = String::from_utf8_lossy(&em_llvm.stdout);
+    assert!(ll_dbg.contains("!DICompileUnit("), "missing DICompileUnit:\n{ll_dbg}");
+    assert!(ll_dbg.contains("!DISubprogram("), "missing DISubprogram");
+    assert!(ll_dbg.contains("!DILocalVariable("), "missing DILocalVariable");
+    assert!(ll_dbg.contains("!DILocation("), "missing DILocation");
+    assert!(ll_dbg.contains("Dwarf Version"), "missing Dwarf Version");
+    if cfg!(windows) {
+        assert!(ll_dbg.contains("CodeView"), "missing CodeView flag");
+    }
+
+    let fs_dbg_src = dir.join("fs_dbg.lm");
+    std::fs::write(
+        &fs_dbg_src,
+        "fn entry() -> i64:\n    let val: i64 = 7\n    return val\n",
+    )
+    .unwrap();
+    let em_fs = std::process::Command::new(lumen)
+        .args(["emit", &fs_dbg_src.to_string_lossy(), "--kind", "freestanding", "-g"])
+        .output()
+        .unwrap();
+    assert!(em_fs.status.success(), "emit freestanding -g failed");
+    let fs_ll = String::from_utf8_lossy(&em_fs.stdout);
+    assert!(fs_ll.contains("!DICompileUnit(") && fs_ll.contains("!DISubprogram("));
+
+    let dbg_exe = dir.join(if cfg!(windows) { "dbg_prog.exe" } else { "dbg_prog" });
+    let b_dbg = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &dbg_src.to_string_lossy(),
+            "-g",
+            "-O2",
+            "--backend",
+            "llvm",
+            "-o",
+            &dbg_exe.to_string_lossy(),
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        b_dbg.status.success(),
+        "lumen build -g failed:\n{}",
+        String::from_utf8_lossy(&b_dbg.stderr)
+    );
+    let b_err = String::from_utf8_lossy(&b_dbg.stderr);
+    assert!(
+        !b_err.contains("ignoring invalid debug info"),
+        "LLVM rejected debug info:\n{b_err}"
+    );
+    let r_dbg = std::process::Command::new(&dbg_exe).output().unwrap();
+    assert!(r_dbg.status.success());
+    assert_eq!(String::from_utf8_lossy(&r_dbg.stdout).trim(), "42");
+
+    // 2. Structured diagnostics (`--message-format json`) + `lumen doctor --json`
+    let bad_src = dir.join("bad_err.lm");
+    std::fs::write(&bad_src, "fn main(:\n    print(1)\n").unwrap();
+    let chk_json = std::process::Command::new(lumen)
+        .args(["check", &bad_src.to_string_lossy(), "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert!(!chk_json.status.success());
+    let err_j = String::from_utf8_lossy(&chk_json.stderr);
+    assert!(err_j.contains("\"code\":\"E0002\""), "expected E0002 JSON: {err_j}");
+
+    let doc_json = std::process::Command::new(lumen)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let doc_s = String::from_utf8_lossy(&doc_json.stdout);
+    assert!(doc_s.contains("\"tools\"") && doc_s.contains("\"debugger\""), "doctor json: {doc_s}");
+
+    // 3. `lumen cov`, `lumen lint`, `lumen bench`, `lumen watch --once`, `lumen test --format json|junit`, REPL v2
+    let cov_out = std::process::Command::new(lumen)
+        .args(["cov", &dbg_src.to_string_lossy(), "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(cov_out.status.success(), "cov failed: {}", String::from_utf8_lossy(&cov_out.stderr));
+    assert!(String::from_utf8_lossy(&cov_out.stdout).contains("\"percent\":"));
+
+    let lint_src = dir.join("lint_sample.lm");
+    std::fs::write(
+        &lint_src,
+        "fn helper():\n    let unused = 5\n    return 1\n",
+    )
+    .unwrap();
+    let lint_out = std::process::Command::new(lumen)
+        .args(["lint", &lint_src.to_string_lossy(), "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(lint_out.status.success());
+    assert!(String::from_utf8_lossy(&lint_out.stdout).contains("L0001"));
+
+    let bench_src = dir.join("math_bench.lm");
+    std::fs::write(
+        &bench_src,
+        "@bench\nfn bench_add():\n    let s = 1 + 2\n",
+    )
+    .unwrap();
+    let bench_out = std::process::Command::new(lumen)
+        .args(["bench", &bench_src.to_string_lossy(), "--iters", "5", "--warmup", "1"])
+        .output()
+        .unwrap();
+    assert!(bench_out.status.success(), "bench failed: {}", String::from_utf8_lossy(&bench_out.stderr));
+    assert!(String::from_utf8_lossy(&bench_out.stdout).contains("ns/iter"));
+
+    let watch_out = std::process::Command::new(lumen)
+        .args(["watch", &dbg_src.to_string_lossy(), "--cmd", "check", "--once"])
+        .output()
+        .unwrap();
+    assert!(watch_out.status.success());
+
+    let test_dir = dir.join("suite");
+    std::fs::create_dir_all(&test_dir).unwrap();
+    let test_file = test_dir.join("sample_test.lm");
+    std::fs::write(
+        &test_file,
+        "@test\nfn t_eq():\n    assert_eq(2 + 3, 5)\n\n@test\n@ignore\nfn t_ignored():\n    assert(false)\n\n@test\n@should_panic\nfn t_panic():\n    raise \"expected\"\n",
+    )
+    .unwrap();
+    let t_json = std::process::Command::new(lumen)
+        .args(["test", &test_dir.to_string_lossy(), "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(t_json.status.success(), "lumen test json failed: {}", String::from_utf8_lossy(&t_json.stderr));
+    let tj = String::from_utf8_lossy(&t_json.stdout);
+    assert!(tj.contains("\"ok\": true") && tj.contains("\"skipped\":1"), "json: {tj}");
+
+    let t_junit = std::process::Command::new(lumen)
+        .args(["test", &test_dir.to_string_lossy(), "--format", "junit"])
+        .output()
+        .unwrap();
+    assert!(t_junit.status.success());
+    assert!(String::from_utf8_lossy(&t_junit.stdout).contains("<testsuite "));
+
+    // REPL v2 interactive commands via stdin
+    use std::io::Write;
+    let mut repl = std::process::Command::new(lumen)
+        .arg("repl")
+        .env("LUMEN_HISTORY", dir.join("repl_hist.txt"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = repl.stdin.as_mut().unwrap();
+        writeln!(stdin, "let x = 42").unwrap();
+        writeln!(stdin, ":type x").unwrap();
+        writeln!(stdin, ":env").unwrap();
+        writeln!(stdin, ":complete math.sq").unwrap();
+        writeln!(stdin, ":quit").unwrap();
+    }
+    let repl_out = repl.wait_with_output().unwrap();
+    assert!(repl_out.status.success());
+    let ro = String::from_utf8_lossy(&repl_out.stdout);
+    assert!(ro.contains("int") && ro.contains("x: int = 42") && ro.contains("math.sqrt"), "repl out:\n{ro}");
+
+    // 4. Package Manager v2: install -> lockfile SHA-256 -> audit -> tamper -> audit fails
+    let ws = dir.join("pkg_proj");
+    let dep = dir.join("dep_lib");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::create_dir_all(dep.join("src")).unwrap();
+    std::fs::write(
+        dep.join("lumen.toml"),
+        "[package]\nname = \"dep_lib\"\nversion = \"0.1.0\"\nentry = \"src/lib.lm\"\n",
+    )
+    .unwrap();
+    std::fs::write(dep.join("src/lib.lm"), "pub fn val(): return 77\n").unwrap();
+    std::fs::write(
+        ws.join("lumen.toml"),
+        format!(
+            "[package]\nname = \"pkg_proj\"\nversion = \"0.1.0\"\nentry = \"src/main.lm\"\n\n[dependencies]\ndep_lib = {{ path = \"{}\" }}\n",
+            dep.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/main.lm"), "import dep_lib\nfn main():\n    print(dep_lib.val())\n").unwrap();
+
+    let inst = std::process::Command::new(lumen)
+        .arg("install")
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(inst.status.success(), "install failed: {}", String::from_utf8_lossy(&inst.stderr));
+    let lock_txt = std::fs::read_to_string(ws.join("lumen.lock")).unwrap();
+    assert!(lock_txt.contains("tree_sha256 = "), "missing tree_sha256 in lockfile:\n{lock_txt}");
+
+    let aud_ok = std::process::Command::new(lumen)
+        .arg("audit")
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(aud_ok.status.success(), "audit should pass: {}", String::from_utf8_lossy(&aud_ok.stderr));
+
+    let locked_ok = std::process::Command::new(lumen)
+        .args(["install", "--locked", "--offline"])
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(locked_ok.status.success());
+
+    let pub_dry = std::process::Command::new(lumen)
+        .args(["publish", "--dry-run"])
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(pub_dry.status.success());
+    let tree_out = std::process::Command::new(lumen)
+        .arg("tree")
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(tree_out.status.success());
+    assert!(String::from_utf8_lossy(&tree_out.stdout).contains("dep_lib"));
+
+    // Tamper dep file and confirm `lumen audit` + `lumen install --locked` reject it
+    std::fs::write(dep.join("src/lib.lm"), "pub fn val(): return 999\n").unwrap();
+    let aud_bad = std::process::Command::new(lumen)
+        .arg("audit")
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(!aud_bad.status.success(), "audit must reject tampered file");
+    let locked_bad = std::process::Command::new(lumen)
+        .args(["install", "--locked", "--offline"])
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert!(!locked_bad.status.success(), "locked install must reject tampered file");
+
+    let cln = std::process::Command::new(lumen)
+        .arg("clean")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(cln.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 
 

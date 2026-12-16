@@ -4,7 +4,8 @@
 //! caching, and backward-compatible single-file `lumen.pkg` / `#!dep` workflows.
 
 use crate::manifest::{
-    semver_matches, DepSpec, LockPackage, Lockfile, Manifest, RegistryIndex, MANIFEST_TOML,
+    compute_tree_sha256, semver_cmp, semver_matches, DepSpec, LockPackage, Lockfile, Manifest,
+    RegistryIndex, LOCKFILE_NAME, MANIFEST_TOML,
 };
 use crate::sha256;
 use std::collections::HashSet;
@@ -12,6 +13,12 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InstallOptions {
+    pub locked: bool,
+    pub offline: bool,
+}
 
 const MANIFEST: &str = "lumen.pkg";
 const VENV_MARK: &str = "lumen-venv.cfg";
@@ -180,10 +187,11 @@ fn split_pkg_ver(raw: &str) -> (&str, &str) {
     (raw, "*")
 }
 
-fn fetch_cached_or_remote(
+fn fetch_cached_or_remote_opt(
     pkg_name: &str,
     url: &str,
     expected_sha: Option<&str>,
+    offline: bool,
 ) -> Result<(Vec<u8>, String), String> {
     if let Some(pin) = expected_sha {
         let cached = cache_dir().join(pkg_name).join(format!("{pin}.blob"));
@@ -192,6 +200,11 @@ fn fetch_cached_or_remote(
                 return Ok((bytes, pin.to_string()));
             }
         }
+    }
+    if offline {
+        return Err(format!(
+            "offline mode: package '{pkg_name}' ({url}) not available in local cache"
+        ));
     }
     let bytes = crate::http::fetch_limited(url, crate::http::MAX_PACKAGE_BYTES)?;
     if let Some(pin) = expected_sha {
@@ -207,23 +220,162 @@ fn fetch_cached_or_remote(
     Ok((bytes, digest))
 }
 
-// `lumen install [pkg-or-url ...]`. No args = install everything in lumen.toml or lumen.pkg.
+fn collect_all_lm_rel(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if matches!(name, "lumen_modules" | "target" | ".git") {
+                continue;
+            }
+            collect_all_lm_rel(root, &p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("lm") {
+            if let Ok(rel) = p.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+/// Verify every file listed in `LockPackage` on disk + its aggregate `tree_sha256`,
+/// and reject untracked `.lm` files inside installed package directories.
+pub fn verify_lockfile_tree(_cwd: &Path, modules_root: &Path, lock: &Lockfile) -> Result<(), String> {
+    for (name, pkg) in &lock.packages {
+        if pkg.source.starts_with("url:") && pkg.entry == format!("{name}.lm") {
+            let dest = modules_root.join(&pkg.entry);
+            let bytes = fs::read(&dest)
+                .map_err(|e| format!("locked package '{name}' missing {}: {e}", dest.display()))?;
+            if let Some((_, expected)) = pkg.files.first() {
+                sha256::check_with(&bytes, expected)
+                    .map_err(|e| format!("locked package '{name}' file '{}' tampered: {e}", pkg.entry))?;
+            }
+            continue;
+        }
+        let base_dir = if let Some(p) = pkg.source.strip_prefix("path:") {
+            PathBuf::from(p)
+        } else {
+            modules_root.join(name)
+        };
+        if !base_dir.is_dir() {
+            return Err(format!(
+                "locked package '{name}' directory missing: {}",
+                base_dir.display()
+            ));
+        }
+        let mut actual_pairs = Vec::new();
+        for (rel, expected_sha) in &pkg.files {
+            let clean = validate_rel_path(rel)?;
+            let full = base_dir.join(&clean);
+            let bytes = fs::read(&full).map_err(|e| {
+                format!(
+                    "locked package '{name}' missing file '{}': {e}",
+                    full.display()
+                )
+            })?;
+            sha256::check_with(&bytes, expected_sha).map_err(|e| {
+                format!(
+                    "locked package '{name}' file '{rel}' failed SHA-256 verification: {e}"
+                )
+            })?;
+            actual_pairs.push((rel.clone(), sha256::to_hex(&sha256::digest(&bytes))));
+        }
+        let expected_tree = compute_tree_sha256(&actual_pairs);
+        if !pkg.tree_sha256.is_empty() && pkg.tree_sha256 != expected_tree {
+            return Err(format!(
+                "locked package '{name}' tree digest mismatch: expected {}, got {expected_tree}",
+                pkg.tree_sha256
+            ));
+        }
+        // Reject unexpected `.lm` files injected into installed registry/git packages.
+        if !pkg.source.starts_with("path:") && !pkg.files.is_empty() {
+            let mut on_disk = Vec::new();
+            collect_all_lm_rel(&base_dir, &base_dir, &mut on_disk);
+            let expected_set: HashSet<&str> = pkg.files.iter().map(|(r, _)| r.as_str()).collect();
+            for rel in on_disk {
+                if !expected_set.contains(rel.as_str()) {
+                    return Err(format!(
+                        "locked package '{name}' contains unexpected unverified file '{rel}'"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// `lumen install [pkg-or-url ...] [--locked] [--offline]`.
 pub fn install(args: &[String]) -> Result<(), String> {
+    let mut opts = InstallOptions::default();
+    let mut positional: Vec<String> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--locked" => opts.locked = true,
+            "--offline" => opts.offline = true,
+            _ => positional.push(a.clone()),
+        }
+    }
+
     let root = modules_dir();
     fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
 
     let mut seen = HashSet::new();
-    let mut lock = Lockfile::load(Path::new(".")).unwrap_or_default();
+    let cwd = Path::new(".");
+    let lock_exists = cwd.join(LOCKFILE_NAME).is_file();
+    if opts.locked && !lock_exists {
+        return Err(format!("--locked requires an existing {LOCKFILE_NAME}"));
+    }
+    let mut lock = Lockfile::load(cwd).unwrap_or_default();
 
-    if args.is_empty() {
-        if let Some(manifest) = Manifest::load(Path::new("."))? {
+    if positional.is_empty() {
+        if let Some(manifest) = Manifest::load(cwd)? {
             if manifest.dependencies.is_empty() {
+                if opts.locked && !lock.packages.is_empty() {
+                    verify_lockfile_tree(cwd, &root, &lock)?;
+                }
                 println!("no dependencies declared in {MANIFEST_TOML}");
+                return Ok(());
+            }
+            if opts.locked {
+                for name in manifest.dependencies.keys() {
+                    if !lock.packages.contains_key(name) {
+                        return Err(format!(
+                            "--locked: dependency '{name}' is missing from {LOCKFILE_NAME}"
+                        ));
+                    }
+                }
+                let orig_lock = lock.clone();
+                if verify_lockfile_tree(cwd, &root, &orig_lock).is_ok() {
+                    println!("locked install verified ({} package(s))", orig_lock.packages.len());
+                    return Ok(());
+                }
+                // Re-populate missing cache blobs/files if needed, but always verify against the original lockfile!
+                let reg_base = manifest.resolve_registry()?;
+                let mut scratch_lock = orig_lock.clone();
+                for (name, spec) in &manifest.dependencies {
+                    if !matches!(spec, DepSpec::Path { .. }) {
+                        install_dep_spec_opt(
+                            name,
+                            spec,
+                            &reg_base,
+                            &root,
+                            &mut seen,
+                            &mut scratch_lock,
+                            0,
+                            opts,
+                        )?;
+                    }
+                }
+                verify_lockfile_tree(cwd, &root, &orig_lock)?;
+                println!("locked install verified ({} package(s))", orig_lock.packages.len());
                 return Ok(());
             }
             let reg_base = manifest.resolve_registry()?;
             for (name, spec) in &manifest.dependencies {
-                install_dep_spec(
+                install_dep_spec_opt(
                     name,
                     spec,
                     &reg_base,
@@ -231,9 +383,13 @@ pub fn install(args: &[String]) -> Result<(), String> {
                     &mut seen,
                     &mut lock,
                     0,
+                    opts,
                 )?;
             }
-            lock.save(Path::new("."))?;
+            verify_lockfile_tree(cwd, &root, &lock)?;
+            if !opts.locked {
+                lock.save(cwd)?;
+            }
             println!("done ({} package(s) in {})", seen.len(), root.display());
             return Ok(());
         }
@@ -248,9 +404,9 @@ pub fn install(args: &[String]) -> Result<(), String> {
         for (_n, s, pin) in &deps {
             if s.contains("://") {
                 let (name, url) = resolve(s)?;
-                install_one(&name, &url, pin.as_deref(), &root, &mut seen, &mut lock, 0)?;
+                install_one_opt(&name, &url, pin.as_deref(), &root, &mut seen, &mut lock, 0, opts.offline)?;
             } else {
-                install_registry_or_single(
+                install_registry_or_single_opt(
                     s,
                     "*",
                     pin.as_deref(),
@@ -259,11 +415,12 @@ pub fn install(args: &[String]) -> Result<(), String> {
                     &mut seen,
                     &mut lock,
                     0,
+                    opts,
                 )?;
             }
         }
         if Path::new(MANIFEST_TOML).is_file() {
-            lock.save(Path::new("."))?;
+            lock.save(cwd)?;
         }
         println!("done ({} package(s) in {})", seen.len(), root.display());
         return Ok(());
@@ -271,13 +428,13 @@ pub fn install(args: &[String]) -> Result<(), String> {
 
     let reg_base = registry()?;
     let has_toml = Path::new(MANIFEST_TOML).is_file();
-    for raw in args {
+    for raw in &positional {
         let (name_or_url, ver_req) = split_pkg_ver(raw);
         if name_or_url.contains("://") {
             let (name, url) = resolve(name_or_url)?;
-            install_one(&name, &url, None, &root, &mut seen, &mut lock, 0)?;
+            install_one_opt(&name, &url, None, &root, &mut seen, &mut lock, 0, opts.offline)?;
             if has_toml {
-                let mut m = Manifest::load(Path::new("."))?.unwrap_or_default();
+                let mut m = Manifest::load(cwd)?.unwrap_or_default();
                 m.dependencies.insert(
                     name,
                     DepSpec::Url {
@@ -285,13 +442,13 @@ pub fn install(args: &[String]) -> Result<(), String> {
                         sha256: None,
                     },
                 );
-                m.save(Path::new("."))?;
+                m.save(cwd)?;
             } else {
                 add_dep(&name, &url)?;
             }
         } else {
             validate_package_name(name_or_url)?;
-            let installed_ver = install_registry_or_single(
+            let installed_ver = install_registry_or_single_opt(
                 name_or_url,
                 ver_req,
                 None,
@@ -300,9 +457,10 @@ pub fn install(args: &[String]) -> Result<(), String> {
                 &mut seen,
                 &mut lock,
                 0,
+                opts,
             )?;
             if has_toml {
-                let mut m = Manifest::load(Path::new("."))?.unwrap_or_default();
+                let mut m = Manifest::load(cwd)?.unwrap_or_default();
                 let req = if ver_req == "*" {
                     format!("^{installed_ver}")
                 } else {
@@ -315,14 +473,14 @@ pub fn install(args: &[String]) -> Result<(), String> {
                         sha256: None,
                     },
                 );
-                m.save(Path::new("."))?;
+                m.save(cwd)?;
             } else {
                 add_dep(name_or_url, name_or_url)?;
             }
         }
     }
     if has_toml {
-        lock.save(Path::new("."))?;
+        lock.save(cwd)?;
     }
     println!("done ({} package(s) in {})", seen.len(), root.display());
     Ok(())
@@ -402,7 +560,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
         let (name_or_url, ver_req) = split_pkg_ver(raw);
         if name_or_url.contains("://") {
             let (name, url) = resolve(name_or_url)?;
-            install_one(&name, &url, pin.as_deref(), &root, &mut seen, &mut lock, 0)?;
+            install_one_opt(&name, &url, pin.as_deref(), &root, &mut seen, &mut lock, 0, false)?;
             manifest.dependencies.insert(
                 name.clone(),
                 DepSpec::Url {
@@ -413,7 +571,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
             println!("added '{name}' to {MANIFEST_TOML}");
         } else {
             validate_package_name(name_or_url)?;
-            let installed_ver = install_registry_or_single(
+            let installed_ver = install_registry_or_single_opt(
                 name_or_url,
                 ver_req,
                 pin.as_deref(),
@@ -422,6 +580,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
                 &mut seen,
                 &mut lock,
                 0,
+                InstallOptions::default(),
             )?;
             let stored_req = if ver_req == "*" {
                 format!("^{installed_ver}")
@@ -555,7 +714,209 @@ pub fn pkg_cmd(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn install_dep_spec(
+fn maybe_run_build_script(pkg_dir: &Path, pkg_m: &Manifest) -> Result<(), String> {
+    let Some(script_rel) = &pkg_m.build else {
+        return Ok(());
+    };
+    let clean = validate_rel_path(script_rel)?;
+    let full = pkg_dir.join(&clean);
+    if !full.is_file() {
+        return Err(format!(
+            "package '{}' build script not found: {}",
+            pkg_m.name,
+            full.display()
+        ));
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lumen"));
+    let out = std::process::Command::new(exe)
+        .args(["run", &full.to_string_lossy()])
+        .current_dir(pkg_dir)
+        .output()
+        .map_err(|e| format!("failed to run build script '{}': {e}", full.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "build script '{}' failed: {}",
+            full.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// `lumen publish [--dry-run]`: validate package files, hashes, and write bundle manifest.
+pub fn publish(args: &[String]) -> Result<(), String> {
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let dir = Path::new(".");
+    let m = Manifest::load(dir)?
+        .ok_or_else(|| format!("no {MANIFEST_TOML} found in {}", dir.display()))?;
+    validate_package_name(&m.name)?;
+    let entry = m.entry_path(dir);
+    if !entry.is_file() {
+        return Err(format!("publish failed: entry '{}' not found", entry.display()));
+    }
+    let files = m.package_files(dir);
+    if files.is_empty() {
+        return Err("publish failed: no source files listed or found".into());
+    }
+    let mut hashes = Vec::new();
+    let mut total_bytes = 0usize;
+    for rel in &files {
+        let clean = validate_rel_path(rel)?;
+        let full = dir.join(&clean);
+        let bytes = fs::read(&full)
+            .map_err(|e| format!("publish failed: cannot read {}: {e}", full.display()))?;
+        total_bytes += bytes.len();
+        hashes.push((rel.clone(), sha256::to_hex(&sha256::digest(&bytes))));
+    }
+    let tree_sha = compute_tree_sha256(&hashes);
+    println!(
+        "{} {} v{} ({} file(s), {} B, tree_sha256={})",
+        if dry_run { "publish (dry-run):" } else { "packaged" },
+        m.name,
+        m.version,
+        hashes.len(),
+        total_bytes,
+        tree_sha
+    );
+    if !dry_run {
+        let out_dir = dir.join("target").join("publish");
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
+        let bundle_path = out_dir.join(format!("{}-{}.pkg.json", m.name, m.version));
+        let files_json: Vec<String> = hashes
+            .iter()
+            .map(|(r, h)| format!("{{\"path\":\"{r}\",\"sha256\":\"{h}\"}}"))
+            .collect();
+        let json = format!(
+            "{{\n  \"name\": \"{}\",\n  \"version\": \"{}\",\n  \"entry\": \"{}\",\n  \"tree_sha256\": \"{}\",\n  \"files\": [{}]\n}}\n",
+            m.name,
+            m.version,
+            m.entry_rel(dir),
+            tree_sha,
+            files_json.join(", ")
+        );
+        fs::write(&bundle_path, json)
+            .map_err(|e| format!("cannot write {}: {e}", bundle_path.display()))?;
+        println!("  wrote {}", bundle_path.display());
+    }
+    Ok(())
+}
+
+/// `lumen tree`: print workspace members, features, dependencies, and locked versions.
+pub fn tree(_args: &[String]) -> Result<(), String> {
+    let cwd = Path::new(".");
+    let m = Manifest::load(cwd)?
+        .ok_or_else(|| format!("no {MANIFEST_TOML} found in {}", cwd.display()))?;
+    let lock = Lockfile::load(cwd).unwrap_or_default();
+    println!("{} v{}", m.name, m.version);
+    if !m.workspace_members.is_empty() {
+        for (idx, mem) in m.workspace_members.iter().enumerate() {
+            let branch = if idx + 1 == m.workspace_members.len() && m.dependencies.is_empty() {
+                "└──"
+            } else {
+                "├──"
+            };
+            println!("{branch} [workspace] {mem}");
+        }
+    }
+    if !m.features.is_empty() {
+        let keys: Vec<_> = m.features.keys().cloned().collect();
+        println!("├── [features] {}", keys.join(", "));
+    }
+    let deps: Vec<_> = m.dependencies.iter().collect();
+    for (idx, (name, spec)) in deps.iter().enumerate() {
+        let last = idx + 1 == deps.len() && m.dev_dependencies.is_empty();
+        let prefix = if last { "└──" } else { "├──" };
+        let locked = lock.packages.get(*name);
+        let ver_s = locked
+            .map(|lp| format!("v{} ({})", lp.version, lp.source))
+            .unwrap_or_else(|| format!("{spec:?}"));
+        println!("{prefix} {name} {ver_s}");
+        if let Some(lp) = locked {
+            for d in &lp.deps {
+                let indent = if last { "    " } else { "│   " };
+                println!("{indent}└── {d}");
+            }
+        }
+    }
+    let dev: Vec<_> = m.dev_dependencies.iter().collect();
+    for (idx, (name, spec)) in dev.iter().enumerate() {
+        let prefix = if idx + 1 == dev.len() { "└──" } else { "├──" };
+        println!("{prefix} [dev] {name} {spec:?}");
+    }
+    Ok(())
+}
+
+/// `lumen audit`: verify all installed files against `lumen.lock` and flag insecure sources.
+pub fn audit(_args: &[String]) -> Result<(), String> {
+    let cwd = Path::new(".");
+    let root = modules_dir();
+    let manifest = Manifest::load(cwd)?;
+    let lock = Lockfile::load(cwd)?;
+    if let Some(m) = &manifest {
+        for (name, spec) in &m.dependencies {
+            if let DepSpec::Url { url, sha256: None } = spec {
+                println!("warning: dependency '{name}' uses unpinned URL '{url}' without sha256");
+            }
+        }
+    }
+    if lock.packages.is_empty() {
+        if manifest.as_ref().is_some_and(|m| !m.dependencies.is_empty()) {
+            return Err(format!("audit failed: dependencies exist in {MANIFEST_TOML} but {LOCKFILE_NAME} is empty or missing"));
+        }
+        println!("audit: 0 locked packages, nothing to verify");
+        return Ok(());
+    }
+    verify_lockfile_tree(cwd, &root, &lock)?;
+    println!("audit: OK ({} package(s) verified with SHA-256)", lock.packages.len());
+    Ok(())
+}
+
+/// `lumen outdated`: check dependency requirements against locked/registry versions.
+pub fn outdated(_args: &[String]) -> Result<(), String> {
+    let cwd = Path::new(".");
+    let m = Manifest::load(cwd)?
+        .ok_or_else(|| format!("no {MANIFEST_TOML} found in {}", cwd.display()))?;
+    let lock = Lockfile::load(cwd).unwrap_or_default();
+    let idx_opt = m
+        .resolve_registry()
+        .ok()
+        .and_then(|base| crate::http::fetch_limited(&format!("{base}/index.json"), crate::http::MAX_PACKAGE_BYTES).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|s| RegistryIndex::parse(&s).ok());
+    let mut rows = 0usize;
+    for (name, spec) in &m.dependencies {
+        if let DepSpec::Registry { version: req, .. } = spec {
+            let cur = lock
+                .packages
+                .get(name)
+                .map(|p| p.version.clone())
+                .unwrap_or_else(|| "uninstalled".into());
+            let mut latest = cur.clone();
+            if let Some(idx) = &idx_opt {
+                let mut vers: Vec<String> = idx
+                    .packages
+                    .iter()
+                    .filter(|p| &p.name == name)
+                    .map(|p| p.version.clone())
+                    .collect();
+                vers.sort_by(|a, b| semver_cmp(a, b));
+                if let Some(top) = vers.pop() {
+                    latest = top;
+                }
+            }
+            println!("{name:<20} req={req:<12} locked={cur:<12} latest={latest}");
+            rows += 1;
+        }
+    }
+    if rows == 0 {
+        println!("no registry dependencies in {MANIFEST_TOML}");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_dep_spec_opt(
     name: &str,
     spec: &DepSpec,
     reg_base: &str,
@@ -563,37 +924,88 @@ fn install_dep_spec(
     seen: &mut HashSet<String>,
     lock: &mut Lockfile,
     depth: usize,
+    opts: InstallOptions,
 ) -> Result<(), String> {
     validate_package_name(name)?;
     match spec {
         DepSpec::Path { path } => {
-            if !Path::new(path).is_dir() {
+            let dir = Path::new(path);
+            if !dir.is_dir() {
                 return Err(format!(
                     "path dependency '{name}' -> '{path}' does not exist"
                 ));
             }
             println!("using path dep {name} -> {path}");
             seen.insert(name.to_string());
+            let pkg_m = Manifest::load(dir)?;
+            if let Some(ref m) = pkg_m {
+                maybe_run_build_script(dir, m)?;
+            }
+            let entry = pkg_m
+                .as_ref()
+                .map(|m| m.entry_rel(dir))
+                .unwrap_or_else(|| "src/lib.lm".into());
+            let files_list = pkg_m
+                .as_ref()
+                .map(|m| m.package_files(dir))
+                .unwrap_or_default();
+            let mut file_hashes = Vec::new();
+            for rel in &files_list {
+                if let Ok(clean) = validate_rel_path(rel) {
+                    if let Ok(bytes) = fs::read(dir.join(&clean)) {
+                        file_hashes.push((rel.clone(), sha256::to_hex(&sha256::digest(&bytes))));
+                    }
+                }
+            }
+            let tree_sha256 = compute_tree_sha256(&file_hashes);
+            let deps: Vec<String> = pkg_m
+                .as_ref()
+                .map(|m| m.dependencies.keys().cloned().collect())
+                .unwrap_or_default();
             lock.packages.insert(
                 name.to_string(),
                 LockPackage {
                     name: name.to_string(),
-                    version: "path".into(),
+                    version: pkg_m.map(|m| m.version).unwrap_or_else(|| "path".into()),
                     source: format!("path:{path}"),
-                    entry: Manifest::load(Path::new(path))?
-                        .map(|m| m.entry_rel(Path::new(path)))
-                        .unwrap_or_else(|| "src/lib.lm".into()),
-                    files: Vec::new(),
-                    deps: Vec::new(),
+                    entry,
+                    files: file_hashes,
+                    tree_sha256,
+                    deps,
                 },
             );
             Ok(())
         }
-        DepSpec::Url { url, sha256 } => {
-            install_one(name, url, sha256.as_deref(), root, seen, lock, depth)
-        }
+        DepSpec::Git {
+            git,
+            rev,
+            tag,
+            branch,
+        } => install_git_dep(
+            name,
+            git,
+            rev.as_deref(),
+            tag.as_deref(),
+            branch.as_deref(),
+            reg_base,
+            root,
+            seen,
+            lock,
+            depth,
+            opts,
+        ),
+        DepSpec::Url { url, sha256 } => install_one_opt(
+            name,
+            url,
+            sha256.as_deref(),
+            root,
+            seen,
+            lock,
+            depth,
+            opts.offline,
+        ),
         DepSpec::Registry { version, sha256 } => {
-            install_registry_or_single(
+            install_registry_or_single_opt(
                 name,
                 version,
                 sha256.as_deref(),
@@ -602,6 +1014,7 @@ fn install_dep_spec(
                 seen,
                 lock,
                 depth,
+                opts,
             )?;
             Ok(())
         }
@@ -609,7 +1022,121 @@ fn install_dep_spec(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn install_registry_or_single(
+fn install_git_dep(
+    name: &str,
+    git_url: &str,
+    rev: Option<&str>,
+    tag: Option<&str>,
+    branch: Option<&str>,
+    reg_base: &str,
+    root: &Path,
+    seen: &mut HashSet<String>,
+    lock: &mut Lockfile,
+    depth: usize,
+    opts: InstallOptions,
+) -> Result<(), String> {
+    if seen.contains(name) {
+        return Ok(());
+    }
+    seen.insert(name.to_string());
+    let clone_dir = cache_dir().join("git").join(name);
+    if !clone_dir.join(".git").is_dir() {
+        if opts.offline {
+            return Err(format!("offline mode: git dependency '{name}' not cloned in cache"));
+        }
+        if let Some(parent) = clone_dir.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("cannot create git cache: {e}"))?;
+        }
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("clone");
+        if let Some(b) = branch.or(tag) {
+            cmd.args(["--branch", b]);
+        }
+        cmd.arg(git_url).arg(&clone_dir);
+        let out = cmd.output().map_err(|e| format!("git clone failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git clone '{git_url}' failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    if let Some(r) = rev.or(tag) {
+        let out = std::process::Command::new("git")
+            .args(["-C", &clone_dir.to_string_lossy(), "checkout", "--quiet", r])
+            .output()
+            .map_err(|e| format!("git checkout failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git checkout '{r}' failed"));
+        }
+    }
+    let head_out = std::process::Command::new("git")
+        .args(["-C", &clone_dir.to_string_lossy(), "rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "HEAD".into());
+
+    let pkg_m = Manifest::load(&clone_dir)?;
+    if let Some(ref m) = pkg_m {
+        maybe_run_build_script(&clone_dir, m)?;
+    }
+    let entry_rel = pkg_m
+        .as_ref()
+        .map(|m| m.entry_rel(&clone_dir))
+        .unwrap_or_else(|| "src/lib.lm".into());
+    let mut files = pkg_m
+        .as_ref()
+        .map(|m| m.package_files(&clone_dir))
+        .unwrap_or_default();
+    if files.is_empty() && clone_dir.join(&entry_rel).is_file() {
+        files.push(entry_rel.clone());
+    }
+    let pkg_dest = root.join(name);
+    fs::create_dir_all(&pkg_dest).map_err(|e| format!("cannot create {}: {e}", pkg_dest.display()))?;
+    if let Some(ref m) = pkg_m {
+        install_bytes(&pkg_dest.join(MANIFEST_TOML), m.to_toml().as_bytes())?;
+    }
+    let mut file_hashes = Vec::new();
+    for rel in &files {
+        let clean = validate_rel_path(rel)?;
+        let bytes = fs::read(clone_dir.join(&clean))
+            .map_err(|e| format!("git package '{name}' missing '{rel}': {e}"))?;
+        let out_path = pkg_dest.join(&clean);
+        if let Some(p) = out_path.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        install_bytes(&out_path, &bytes)?;
+        file_hashes.push((rel.clone(), sha256::to_hex(&sha256::digest(&bytes))));
+    }
+    let tree_sha256 = compute_tree_sha256(&file_hashes);
+    let dep_names: Vec<String> = pkg_m
+        .as_ref()
+        .map(|m| m.dependencies.keys().cloned().collect())
+        .unwrap_or_default();
+    let deps_map = pkg_m.as_ref().map(|m| m.dependencies.clone()).unwrap_or_default();
+    let ver = pkg_m.map(|m| m.version).unwrap_or_else(|| "0.1.0".into());
+    lock.packages.insert(
+        name.to_string(),
+        LockPackage {
+            name: name.to_string(),
+            version: ver,
+            source: format!("git:{git_url}#{head_out}"),
+            entry: entry_rel,
+            files: file_hashes,
+            tree_sha256,
+            deps: dep_names,
+        },
+    );
+    for (dn, dspec) in &deps_map {
+        install_dep_spec_opt(dn, dspec, reg_base, root, seen, lock, depth + 1, opts)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_registry_or_single_opt(
     name: &str,
     ver_req: &str,
     expected_sha: Option<&str>,
@@ -618,6 +1145,7 @@ fn install_registry_or_single(
     seen: &mut HashSet<String>,
     lock: &mut Lockfile,
     depth: usize,
+    opts: InstallOptions,
 ) -> Result<String, String> {
     validate_package_name(name)?;
     if seen.contains(name) {
@@ -638,75 +1166,107 @@ fn install_registry_or_single(
         ));
     }
 
-    let toml_url = format!("{reg_base}/{name}/{MANIFEST_TOML}");
-    if let Ok(toml_bytes) = crate::http::fetch_limited(&toml_url, crate::http::MAX_PACKAGE_BYTES) {
-        let toml_str = String::from_utf8(toml_bytes)
-            .map_err(|_| format!("package '{name}' lumen.toml is not UTF-8"))?;
-        let pkg_m = Manifest::parse(&toml_str)?;
-        if !semver_matches(&pkg_m.version, ver_req) {
-            return Err(format!(
-                "package '{name}' registry version '{}' does not match requirement '{ver_req}'",
-                pkg_m.version
-            ));
+    if !opts.offline {
+        let toml_url = format!("{reg_base}/{name}/{MANIFEST_TOML}");
+        if let Ok(toml_bytes) = crate::http::fetch_limited(&toml_url, crate::http::MAX_PACKAGE_BYTES) {
+            let toml_str = String::from_utf8(toml_bytes)
+                .map_err(|_| format!("package '{name}' lumen.toml is not UTF-8"))?;
+            let pkg_m = Manifest::parse(&toml_str)?;
+            if !semver_matches(&pkg_m.version, ver_req) {
+                return Err(format!(
+                    "package '{name}' registry version '{}' does not match requirement '{ver_req}'",
+                    pkg_m.version
+                ));
+            }
+
+            seen.insert(name.to_string());
+            println!("installing {name} v{}  <- {reg_base}/{name}", pkg_m.version);
+
+            let entry_rel = pkg_m.entry_rel(Path::new("."));
+            let mut files = pkg_m.files.clone();
+            if files.is_empty() {
+                files.push(entry_rel.clone());
+            }
+
+            let pkg_dest = root.join(name);
+            fs::create_dir_all(&pkg_dest)
+                .map_err(|e| format!("cannot create {}: {e}", pkg_dest.display()))?;
+            install_bytes(&pkg_dest.join(MANIFEST_TOML), toml_str.as_bytes())?;
+
+            let mut file_hashes = Vec::new();
+            for rel in &files {
+                let clean = validate_rel_path(rel)?;
+                let file_url = format!("{reg_base}/{name}/{rel}");
+                let pin_for_file = if rel == &entry_rel { expected_sha } else { None };
+                let (bytes, digest) =
+                    fetch_cached_or_remote_opt(name, &file_url, pin_for_file, opts.offline)?;
+                let out_path = pkg_dest.join(&clean);
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                install_bytes(&out_path, &bytes)?;
+                file_hashes.push((rel.clone(), digest));
+            }
+
+            maybe_run_build_script(&pkg_dest, &pkg_m)?;
+
+            let tree_sha256 = compute_tree_sha256(&file_hashes);
+            let dep_names: Vec<String> = pkg_m.dependencies.keys().cloned().collect();
+            lock.packages.insert(
+                name.to_string(),
+                LockPackage {
+                    name: name.to_string(),
+                    version: pkg_m.version.clone(),
+                    source: "registry".into(),
+                    entry: entry_rel,
+                    files: file_hashes,
+                    tree_sha256,
+                    deps: dep_names,
+                },
+            );
+
+            for (dn, dspec) in &pkg_m.dependencies {
+                install_dep_spec_opt(dn, dspec, reg_base, root, seen, lock, depth + 1, opts)?;
+            }
+            println!("  ok {name} v{}", pkg_m.version);
+            return Ok(pkg_m.version);
         }
-
-        seen.insert(name.to_string());
-        println!("installing {name} v{}  <- {reg_base}/{name}", pkg_m.version);
-
-        let entry_rel = pkg_m.entry_rel(Path::new("."));
-        let mut files = pkg_m.files.clone();
-        if files.is_empty() {
-            files.push(entry_rel.clone());
-        }
-
+    } else if let Some(lp) = lock.packages.get(name).cloned() {
+        // Offline install from locked cache
         let pkg_dest = root.join(name);
         fs::create_dir_all(&pkg_dest)
             .map_err(|e| format!("cannot create {}: {e}", pkg_dest.display()))?;
-        install_bytes(&pkg_dest.join(MANIFEST_TOML), toml_str.as_bytes())?;
-
-        let mut file_hashes = Vec::new();
-        for rel in &files {
+        for (rel, digest) in &lp.files {
             let clean = validate_rel_path(rel)?;
-            let file_url = format!("{reg_base}/{name}/{rel}");
-            let pin_for_file = if rel == &entry_rel { expected_sha } else { None };
-            let (bytes, digest) = fetch_cached_or_remote(name, &file_url, pin_for_file)?;
+            let cached = cache_dir().join(name).join(format!("{digest}.blob"));
             let out_path = pkg_dest.join(&clean);
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            if cached.is_file() {
+                let bytes = fs::read(&cached).map_err(|e| format!("cannot read cache: {e}"))?;
+                sha256::check_with(&bytes, digest)?;
+                if let Some(p) = out_path.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                install_bytes(&out_path, &bytes)?;
+            } else if !out_path.is_file() {
+                return Err(format!(
+                    "offline mode: cached blob missing for '{name}/{rel}' ({digest})"
+                ));
             }
-            install_bytes(&out_path, &bytes)?;
-            file_hashes.push((rel.clone(), digest));
         }
-
-        let dep_names: Vec<String> = pkg_m.dependencies.keys().cloned().collect();
-        lock.packages.insert(
-            name.to_string(),
-            LockPackage {
-                name: name.to_string(),
-                version: pkg_m.version.clone(),
-                source: "registry".into(),
-                entry: entry_rel,
-                files: file_hashes,
-                deps: dep_names,
-            },
-        );
-
-        for (dn, dspec) in &pkg_m.dependencies {
-            install_dep_spec(dn, dspec, reg_base, root, seen, lock, depth + 1)?;
-        }
-        println!("  ok {name} v{}", pkg_m.version);
-        return Ok(pkg_m.version);
+        seen.insert(name.to_string());
+        return Ok(lp.version);
     }
 
     // Legacy single-file fallback (<reg_base>/<name>/<name>.lm)
     let legacy_url = format!("{reg_base}/{name}/{name}.lm");
-    install_one(name, &legacy_url, expected_sha, root, seen, lock, depth)?;
+    install_one_opt(name, &legacy_url, expected_sha, root, seen, lock, depth, opts.offline)?;
     Ok("0.1.0".to_string())
 }
 
 // Fetch one single-file package + recurse into its embedded `#!dep` lines.
-fn install_one(
+#[allow(clippy::too_many_arguments)]
+fn install_one_opt(
     name: &str,
     url: &str,
     expected: Option<&str>,
@@ -714,6 +1274,7 @@ fn install_one(
     seen: &mut HashSet<String>,
     lock: &mut Lockfile,
     depth: usize,
+    offline: bool,
 ) -> Result<(), String> {
     validate_package_name(name)?;
     if seen.contains(name) {
@@ -731,13 +1292,15 @@ fn install_one(
     }
     seen.insert(name.to_string());
     println!("installing {name}  <- {url}");
-    let (bytes, digest) = fetch_cached_or_remote(name, url, expected)?;
+    let (bytes, digest) = fetch_cached_or_remote_opt(name, url, expected, offline)?;
     let src = String::from_utf8(bytes)
         .map_err(|_| format!("package '{name}' is not valid UTF-8 Lumen source"))?;
     let dest = root.join(format!("{name}.lm"));
     install_bytes(&dest, src.as_bytes())?;
 
     let deps = scan_deps(&src)?;
+    let files = vec![(format!("{name}.lm"), digest)];
+    let tree_sha256 = compute_tree_sha256(&files);
     lock.packages.insert(
         name.to_string(),
         LockPackage {
@@ -745,7 +1308,8 @@ fn install_one(
             version: "0.1.0".into(),
             source: format!("url:{url}"),
             entry: format!("{name}.lm"),
-            files: vec![(format!("{name}.lm"), digest)],
+            files,
+            tree_sha256,
             deps: deps.iter().map(|(d, _, _)| d.clone()).collect(),
         },
     );
@@ -753,7 +1317,7 @@ fn install_one(
     for (dn, ds, dpin) in deps {
         validate_package_name(&dn)?;
         let (rn, ru) = resolve(&ds)?;
-        install_one(&rn, &ru, dpin.as_deref(), root, seen, lock, depth + 1)?;
+        install_one_opt(&rn, &ru, dpin.as_deref(), root, seen, lock, depth + 1, offline)?;
     }
     println!("  ok {name} ({} bytes)", src.len());
     Ok(())
@@ -1031,22 +1595,66 @@ fn update_url(spec: &str) -> Result<String, String> {
     ))
 }
 
+pub fn release_asset_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "lumen.exe"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "lumen-macos-aarch64"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "lumen-macos-x86_64"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "lumen-linux-aarch64"
+    } else {
+        "lumen-linux-x86_64"
+    }
+}
+
+pub fn verify_release_sha256sums(sums_text: &str, asset_name: &str, bytes: &[u8]) -> Result<(), String> {
+    let expected = sums_text.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hex = parts.next()?;
+        let fname = parts.next()?.trim_start_matches('*');
+        if fname == asset_name {
+            Some(hex.to_string())
+        } else {
+            None
+        }
+    });
+    if let Some(pin) = expected {
+        sha256::check_with(bytes, &pin)
+            .map_err(|e| format!("release SHA256SUMS verification failed for {asset_name}: {e}"))?;
+        println!("sha256 ok (SHA256SUMS)");
+    }
+    Ok(())
+}
+
 fn validate_compiler_image(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
-        return Err("downloaded update is not a PE executable".into());
+    if cfg!(target_os = "windows") {
+        if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+            return Err("downloaded update is not a PE executable".into());
+        }
+        let pe_offset =
+            u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+        if pe_offset.checked_add(26).is_none()
+            || pe_offset + 26 > bytes.len()
+            || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0"
+        {
+            return Err("downloaded update has an invalid PE header".into());
+        }
+        let machine = u16::from_le_bytes([bytes[pe_offset + 4], bytes[pe_offset + 5]]);
+        let optional_magic = u16::from_le_bytes([bytes[pe_offset + 24], bytes[pe_offset + 25]]);
+        if machine != 0x8664 || optional_magic != 0x20b {
+            return Err("downloaded update is not an x86-64 Windows executable".into());
+        }
+        return Ok(());
     }
-    let pe_offset =
-        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
-    if pe_offset.checked_add(26).is_none()
-        || pe_offset + 26 > bytes.len()
-        || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0"
-    {
-        return Err("downloaded update has an invalid PE header".into());
+    if bytes.len() < 4 {
+        return Err("downloaded update is too short to be an executable".into());
     }
-    let machine = u16::from_le_bytes([bytes[pe_offset + 4], bytes[pe_offset + 5]]);
-    let optional_magic = u16::from_le_bytes([bytes[pe_offset + 24], bytes[pe_offset + 25]]);
-    if machine != 0x8664 || optional_magic != 0x20b {
-        return Err("downloaded update is not an x86-64 Windows executable".into());
+    let is_elf = &bytes[0..4] == b"\x7fELF";
+    let is_macho = matches!(&bytes[0..4], b"\xcf\xfa\xed\xfe" | b"\xfe\xed\xfa\xcf" | b"\xca\xfe\xba\xbe");
+    if !is_elf && !is_macho {
+        return Err("downloaded update is not a valid ELF or Mach-O binary".into());
     }
     Ok(())
 }
@@ -1056,13 +1664,17 @@ pub fn update() -> Result<(), String> {
     if spec.trim().is_empty() {
         return Err(
             "no update source: set LUMEN_UPDATE_URL to a GitHub release repo or a\n  \
-             direct lumen.exe URL, e.g.\n  \
+             direct binary URL, e.g.\n  \
              export LUMEN_UPDATE_URL=JamesKnight0001/Lumen\n  \
              export LUMEN_UPDATE_URL=https://example.com/lumen.exe"
                 .into(),
         );
     }
-    let url = update_url(&spec)?;
+    let mut url = update_url(&spec)?;
+    let asset_name = release_asset_name();
+    if !cfg!(windows) && url.ends_with("/lumen.exe") {
+        url = url.trim_end_matches("lumen.exe").to_string() + asset_name;
+    }
     println!("downloading compiler  <- {url}");
     let bytes = crate::http::fetch_limited(&url, crate::http::MAX_UPDATE_BYTES)?;
     validate_compiler_image(&bytes)?;
@@ -1072,11 +1684,13 @@ pub fn update() -> Result<(), String> {
             return Err(format!("staged update rejected: {e}"));
         }
         println!("sha256 ok (pinned)");
-    } else {
-        println!(
-            "note: no integrity pin set; verify with LUMEN_UPDATE_SHA256=<hex> \
-             (HTTPS alone is not integrity)"
-        );
+    } else if let Some((base, _)) = url.rsplit_once('/') {
+        let sums_url = format!("{base}/SHA256SUMS");
+        if let Ok(sums_bytes) = crate::http::fetch_limited(&sums_url, 64 * 1024) {
+            if let Ok(sums_str) = String::from_utf8(sums_bytes) {
+                verify_release_sha256sums(&sums_str, asset_name, &bytes)?;
+            }
+        }
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current exe: {e}"))?;
     let old = exe.with_extension("old.exe");
@@ -1298,5 +1912,44 @@ mod tests {
         image[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
         image[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
         assert!(super::validate_compiler_image(&image).is_ok());
+    }
+
+    #[test]
+    fn lockfile_tree_verification_catches_tamper_and_sha256sums_works() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("lumen_pkg_v2_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mod_dir = dir.join("lumen_modules").join("demo");
+        fs::create_dir_all(mod_dir.join("src")).unwrap();
+        let code = b"pub fn hi(): return 42\n";
+        fs::write(mod_dir.join("src/lib.lm"), code).unwrap();
+        let h = crate::sha256::to_hex(&crate::sha256::digest(code));
+        let files = vec![("src/lib.lm".to_string(), h.clone())];
+        let tree = crate::manifest::compute_tree_sha256(&files);
+        let mut lock = crate::manifest::Lockfile::default();
+        lock.packages.insert(
+            "demo".into(),
+            crate::manifest::LockPackage {
+                name: "demo".into(),
+                version: "0.1.0".into(),
+                source: "registry".into(),
+                entry: "src/lib.lm".into(),
+                files,
+                tree_sha256: tree,
+                deps: Vec::new(),
+            },
+        );
+        let mroot = dir.join("lumen_modules");
+        assert!(super::verify_lockfile_tree(&dir, &mroot, &lock).is_ok());
+        // Tamper installed file -> rejected
+        fs::write(mod_dir.join("src/lib.lm"), b"pub fn hi(): return 99\n").unwrap();
+        assert!(super::verify_lockfile_tree(&dir, &mroot, &lock).is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        let payload = b"hello release";
+        let digest = crate::sha256::to_hex(&crate::sha256::digest(payload));
+        let sums = format!("{digest}  lumen.exe\n");
+        assert!(super::verify_release_sha256sums(&sums, "lumen.exe", payload).is_ok());
+        assert!(super::verify_release_sha256sums(&sums, "lumen.exe", b"evil").is_err());
     }
 }

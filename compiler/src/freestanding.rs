@@ -96,6 +96,14 @@ struct FsCollect<'a> {
 }
 
 pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, String> {
+    generate_ir_for_target_with_debug(prog, target, None)
+}
+
+pub fn generate_ir_for_target_with_debug(
+    prog: &Program,
+    target: &str,
+    debug_file: Option<&str>,
+) -> Result<String, String> {
     let ptr_size = ptr_size_for_target(target)?;
 
     let mut expanded = prog.to_vec();
@@ -103,6 +111,9 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
     cabi::expand_layout_intrinsics_with_ptr_size(&mut expanded, ptr_size)?;
     let cabi = CLayout::from_program_with_ptr_size(&expanded, ptr_size)?;
     let collected = collect(&expanded, target)?;
+    let mut dbg = debug_file.map(|f| {
+        crate::llvmgen::LlvmDbgBuilder::new(f, target.contains("windows"))
+    });
 
     if target == TARGET && !collected.fns.contains_key("entry") {
         return Err(
@@ -204,6 +215,10 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
             label: 0,
             break_lbl: Vec::new(),
             cont_lbl: Vec::new(),
+            dbg: dbg.as_mut(),
+            dbg_sp: None,
+            dbg_line: 1,
+            dbg_vars: Vec::new(),
         };
         if f.has_attr("naked") {
             bodies.push_str(&gen_naked_fn(f, &mut ctx)?);
@@ -264,6 +279,10 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
             label: 0,
             break_lbl: Vec::new(),
             cont_lbl: Vec::new(),
+            dbg: dbg.as_mut(),
+            dbg_sp: None,
+            dbg_line: 1,
+            dbg_vars: Vec::new(),
         };
         bodies.push_str(&gen_fn(m, Some(sname.as_str()), &mut ctx)?);
         bodies.push('\n');
@@ -304,6 +323,9 @@ pub fn generate_ir_for_target(prog: &Program, target: &str) -> Result<String, St
         out.push('\n');
     }
     out.push_str(&bodies);
+    if let Some(d) = &dbg {
+        d.emit_footer(&mut out);
+    }
     Ok(out)
 }
 
@@ -690,6 +712,10 @@ struct Ctx<'a> {
     label: usize,
     break_lbl: Vec<String>,
     cont_lbl: Vec<String>,
+    dbg: Option<&'a mut crate::llvmgen::LlvmDbgBuilder>,
+    dbg_sp: Option<usize>,
+    dbg_line: usize,
+    dbg_vars: Vec<(String, String, usize)>,
 }
 
 impl<'a> Ctx<'a> {
@@ -752,6 +778,7 @@ impl<'a> Ctx<'a> {
         let s = format!("%v.{}", sanitize(name));
         let _ = writeln!(out, "  {s} = alloca i64");
         self.locals.insert(name.to_string(), s.clone());
+        self.dbg_vars.push((name.to_string(), s.clone(), self.dbg_line));
         s
     }
 
@@ -1137,9 +1164,17 @@ fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Result<String,
     } else {
         ""
     };
+    let fn_line = crate::llvmgen::first_src_line(&f.body);
+    ctx.dbg_line = fn_line;
+    ctx.dbg_vars.clear();
+    ctx.dbg_sp = ctx.dbg.as_mut().map(|d| d.alloc_subprogram(&fn_sym, fn_line));
+    let dbg_attr = match ctx.dbg_sp {
+        Some(sp) => format!(" !dbg !{sp}"),
+        None => String::new(),
+    };
     let _ = writeln!(
         head,
-        "define i64 @{fn_sym}({}){inline_attr} {{",
+        "define i64 @{fn_sym}({}){inline_attr}{dbg_attr} {{",
         params.join(", ")
     );
     head.push_str("entry:\n");
@@ -1189,6 +1224,25 @@ fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Result<String,
         }
     }
     head.push_str(&hoisted);
+    if let Some(sp) = ctx.dbg_sp {
+        if !ctx.dbg_vars.is_empty() {
+            ctx.need("llvm.dbg.declare", "void @llvm.dbg.declare(metadata, metadata, metadata)");
+            let vars = std::mem::take(&mut ctx.dbg_vars);
+            if let Some(dbg) = ctx.dbg.as_mut() {
+                for (vname, slot, vline) in vars {
+                    let var_id = dbg.local_var(&vname, vline, sp);
+                    let loc_id = dbg.loc(vline, sp);
+                    let _ = writeln!(
+                        head,
+                        "  call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
+                    );
+                }
+            }
+        }
+        if let Some(dbg) = ctx.dbg.as_mut() {
+            rest = dbg.annotate_calls(&rest, fn_line, sp);
+        }
+    }
     head.push_str(&rest);
     head.push_str("}\n");
     Ok(head)
@@ -1219,7 +1273,13 @@ fn is_aggregate_type(ty: &Type, cabi: &CLayout) -> Option<(usize, usize)> {
 
 fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
     match s {
-        Stmt::SrcLine(_) => Ok(false),
+        Stmt::SrcLine(n) => {
+            ctx.dbg_line = (*n).max(1) as usize;
+            if ctx.dbg.is_some() {
+                let _ = writeln!(out, "  ; dbg_line: {}", ctx.dbg_line);
+            }
+            Ok(false)
+        }
         Stmt::Let { name, ty, value, .. } => {
             require_fs_type(ty, ctx.cabi, &format!("local '{name}'"))?;
             if let Some((sz, align)) = is_aggregate_type(ty, ctx.cabi) {
