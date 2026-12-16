@@ -874,13 +874,30 @@ impl NvptxGen {
             }
             Expr::Binary { op, lhs, rhs } => {
                 if matches!(op, BinOp::And | BinOp::Or) {
+                    let slot = self.vreg();
+                    let rhs_bb = self.label("g.sc.rhs");
+                    let short_bb = self.label("g.sc.short");
+                    let end_bb = self.label("g.sc.end");
+                    let _ = writeln!(out, "  {slot} = alloca i1, align 1");
                     let (a, at) = self.gen_expr(lhs, Some(&NativeTy::Bool), ctx, out)?;
                     let a1 = self.coerce(&a, &at, &NativeTy::Bool, out)?;
+                    if *op == BinOp::And {
+                        let _ = writeln!(out, "  br i1 {a1}, label %{rhs_bb}, label %{short_bb}");
+                    } else {
+                        let _ = writeln!(out, "  br i1 {a1}, label %{short_bb}, label %{rhs_bb}");
+                    }
+                    let _ = writeln!(out, "{short_bb}:");
+                    let sv = if *op == BinOp::And { "0" } else { "1" };
+                    let _ = writeln!(out, "  store i1 {sv}, ptr {slot}, align 1");
+                    let _ = writeln!(out, "  br label %{end_bb}");
+                    let _ = writeln!(out, "{rhs_bb}:");
                     let (b, bt) = self.gen_expr(rhs, Some(&NativeTy::Bool), ctx, out)?;
                     let b1 = self.coerce(&b, &bt, &NativeTy::Bool, out)?;
+                    let _ = writeln!(out, "  store i1 {b1}, ptr {slot}, align 1");
+                    let _ = writeln!(out, "  br label %{end_bb}");
+                    let _ = writeln!(out, "{end_bb}:");
                     let r = self.vreg();
-                    let inst = if *op == BinOp::And { "and" } else { "or" };
-                    let _ = writeln!(out, "  {r} = {inst} i1 {a1}, {b1}");
+                    let _ = writeln!(out, "  {r} = load i1, ptr {slot}, align 1");
                     return Ok((r, NativeTy::Bool));
                 }
                 let wt = self.infer_ty(e, ctx)?;

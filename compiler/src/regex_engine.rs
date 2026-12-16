@@ -547,11 +547,11 @@ impl Regex {
             if e > s {
                 pos = e;
             } else if s < bytes.len() {
-                if s < bytes.len() {
-                    out.push(bytes[s] as char);
-                    last_emit = s + 1;
-                }
-                pos = s + 1;
+                let step = text[s..].chars().next().map_or(1, char::len_utf8);
+                let end = (s + step).min(bytes.len());
+                out.push_str(&text[s..end]);
+                last_emit = end;
+                pos = end;
             } else {
                 break;
             }

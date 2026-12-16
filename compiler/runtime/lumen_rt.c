@@ -43,6 +43,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include <sched.h>
+#include <poll.h>
 #endif
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__cplusplus)
@@ -315,8 +316,7 @@ static int64_t lumen_require_int(LumenVal v, const char *what) {
     return lumen_to_int(v);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-// Custom setjmp/longjmp for try/catch. We roll our own (instead of libc setjmp)
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 // to control the exact save layout: ALL Win64 callee-saved regs (rbx, rbp,
 // r12-r15, rdi, rsi), the caller's rsp, the return address, and xmm6-15,
 // packed into LumenJmp. Naked + asm so the compiler adds no prologue that
@@ -393,7 +393,12 @@ __attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __at
         "jmp *72(%rcx)\n\t");
 }
 #else
-#error "Lumen runtime requires GCC/Clang for try/catch (naked asm setjmp)"
+int lumen_setjmp(LumenJmp *buf) { (void)buf; return 0; }
+void lumen_longjmp(LumenJmp *buf, int val) {
+    (void)buf; (void)val;
+    lumen_die("try/catch is not yet supported on this host ABI");
+    abort();
+}
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -829,7 +834,7 @@ int64_t lumen_arena_mark(void) {
 // Free everything allocated since the matching mark. Frees whole chunks newer
 // than the marked one and rewinds the bump pointer + object list.
 void lumen_arena_reset(int64_t tok) {
-    if (tok < 0) return;
+    if (tok < 0 || tok >= (int64_t)arena_depth) return;
     arena_depth = (int)tok;                     // pop this frame and any leaked above it
     ArenaFrame *f = &arena_frames[tok];
     while (arena_head && arena_head != f->chunk) {
@@ -983,6 +988,46 @@ static LumenLock lumen_handles_lock = LUMEN_LOCK_INIT;
 static LumenHandle *lumen_handles = NULL;
 static size_t lumen_handles_len = 0, lumen_handles_cap = 0;
 
+static LUMEN_TLS int gc_is_main_thread = 0;
+static LumenLock gc_adopt_lock = LUMEN_LOCK_INIT;
+static void **gc_adopted = NULL;
+static size_t gc_adopted_count = 0, gc_adopted_cap = 0;
+
+static void gc_adopt_donate_tls(void) {
+    if (!gc_count) return;
+    lumen_lock_acq(&gc_adopt_lock);
+    size_t need = gc_adopted_count + gc_count;
+    if (need > gc_adopted_cap) {
+        size_t cap = gc_adopted_cap ? gc_adopted_cap : 256;
+        while (cap < need) cap *= 2;
+        gc_adopted = (void **)xrealloc(gc_adopted, cap * sizeof(void *));
+        gc_adopted_cap = cap;
+    }
+    memcpy(gc_adopted + gc_adopted_count, gc_objects, gc_count * sizeof(void *));
+    gc_adopted_count += gc_count;
+    lumen_lock_rel(&gc_adopt_lock);
+}
+
+static size_t gc_adopt_drain(void) {
+    if (!gc_is_main_thread) return 0;
+    lumen_lock_acq(&gc_adopt_lock);
+    size_t n = gc_adopted_count;
+    if (n == 0) {
+        lumen_lock_rel(&gc_adopt_lock);
+        return 0;
+    }
+    void **tmp = (void **)malloc(n * sizeof(void *));
+    if (!tmp) { lumen_lock_rel(&gc_adopt_lock); return 0; }
+    memcpy(tmp, gc_adopted, n * sizeof(void *));
+    gc_adopted_count = 0;
+    lumen_lock_rel(&gc_adopt_lock);
+    for (size_t i = 0; i < n; i++) gc_register(tmp[i]);
+    free(tmp);
+    return n;
+}
+
+static void gc_mark_thread_and_channel_roots(void);
+
 static void gc_mark_handle_roots(void) {
     lumen_lock_acq(&lumen_handles_lock);
     for (size_t i = 0; i < lumen_handles_len; i++)
@@ -1082,6 +1127,7 @@ void lumen_gc_collect(void) {
     // only). Roots are found by scanning the live C stack conservatively.
     // Stress mode runs a full major every time: maximizes the chance a missing
     // root turns into a visible crash instead of hiding in old-gen silence.
+    gc_adopt_drain();
     int major = gc_stress ? 1 : (++gc_minor_runs >= 8);
 
     for (size_t i = 0; i < gc_count; i++) ((LumenObj *)gc_objects[i])->gc_mark = 0;
@@ -1091,6 +1137,7 @@ void lumen_gc_collect(void) {
     arena_roots(); // keep heap objects that only an arena object references
     gc_mark_callback_roots();
     gc_mark_handle_roots();
+    gc_mark_thread_and_channel_roots();
 
     if (major) {
         // Sweep the entire object array, compacting survivors down. Everything
@@ -1188,6 +1235,7 @@ void lumen_gc_report(void) {
 // reporter. A DLL must not mutate its host's stdout mode or install host-wide
 // exit hooks, so it passes 0 and skips both.
 static void lumen_runtime_init(void *stack_bottom, int standalone) {
+    gc_is_main_thread = 1;
     gc_stack_bottom = stack_bottom;
     gc_enabled = 1;
     if (standalone) {
@@ -1212,6 +1260,7 @@ static void lumen_runtime_init(void *stack_bottom, int standalone) {
 }
 
 static void lumen_tls_thread_init(void *stack_anchor) {
+    gc_is_main_thread = 0;
     gc_stack_bottom = stack_anchor;
     gc_threshold = 512;
     gc_pause_depth = 0;
@@ -1222,9 +1271,7 @@ static void lumen_tls_thread_init(void *stack_anchor) {
 }
 
 static void lumen_tls_thread_cleanup(void) {
-    for (size_t i = 0; i < gc_count; i++) {
-        gc_free((LumenObj *)gc_objects[i]);
-    }
+    gc_adopt_donate_tls();
     xfree(gc_objects);
     gc_objects = NULL;
     gc_count = 0;
@@ -2568,7 +2615,10 @@ LumenVal lumen_os_time(void) {
 }
 
 LumenVal lumen_os_clock(void) {
-    return lumen_from_int((int64_t)clock() * 1000 / CLOCKS_PER_SEC);
+    static double t0 = -1.0;
+    double now = gc_now_ms();
+    if (t0 < 0.0) t0 = now;
+    return lumen_from_int((int64_t)(now - t0));
 }
 
 LumenVal lumen_os_getpid(void) {
@@ -3083,7 +3133,30 @@ typedef struct { const char *s; int ok; } JP;
 static void jp_ws(JP *p) {
     while (*p->s == ' ' || *p->s == '\t' || *p->s == '\n' || *p->s == (char)13) p->s++;
 }
-static LumenVal jp_value(JP *p);
+static LumenVal jp_value_d(JP *p, int depth);
+static LumenVal jp_value(JP *p) { return jp_value_d(p, 0); }
+
+static void jp_put_utf8(JBuf *b, unsigned cp) {
+    if (cp < 0x80) {
+        jb_putc(b, (char)cp);
+    } else if (cp < 0x800) {
+        jb_putc(b, (char)(0xC0 | (cp >> 6)));
+        jb_putc(b, (char)(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        jb_putc(b, (char)(0xE0 | (cp >> 12)));
+        jb_putc(b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+        jb_putc(b, (char)(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+        jb_putc(b, (char)(0xF0 | (cp >> 18)));
+        jb_putc(b, (char)(0x80 | ((cp >> 12) & 0x3F)));
+        jb_putc(b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+        jb_putc(b, (char)(0x80 | (cp & 0x3F)));
+    } else {
+        jb_putc(b, (char)0xEF);
+        jb_putc(b, (char)0xBF);
+        jb_putc(b, (char)0xBD);
+    }
+}
 
 static LumenVal jp_string(JP *p) {
 
@@ -3103,24 +3176,31 @@ static LumenVal jp_string(JP *p) {
                 case 'b': jb_putc(&b, '\b'); break;
                 case 'f': jb_putc(&b, '\f'); break;
                 case 'u': {
-
                     char hex[5] = {0};
                     for (int i = 0; i < 4; i++) {
-                        char c = p->s[i];
-                        if (!c) { p->ok = 0; xfree(b.p); return lumen_nil(); }
-                        hex[i] = c;
+                        char hc = p->s[i];
+                        if (!hc) { p->ok = 0; xfree(b.p); return lumen_nil(); }
+                        hex[i] = hc;
                     }
                     p->s += 4;
                     unsigned cp = (unsigned)strtoul(hex, NULL, 16);
-                    if (cp < 0x80) jb_putc(&b, (char)cp);
-                    else if (cp < 0x800) {
-                        jb_putc(&b, (char)(0xC0 | (cp >> 6)));
-                        jb_putc(&b, (char)(0x80 | (cp & 0x3F)));
-                    } else {
-                        jb_putc(&b, (char)(0xE0 | (cp >> 12)));
-                        jb_putc(&b, (char)(0x80 | ((cp >> 6) & 0x3F)));
-                        jb_putc(&b, (char)(0x80 | (cp & 0x3F)));
+                    if (cp >= 0xD800 && cp <= 0xDBFF && p->s[0] == '\\' && p->s[1] == 'u') {
+                        char lo_hex[5] = {0};
+                        int lo_ok = 1;
+                        for (int i = 0; i < 4; i++) {
+                            char hc = p->s[2 + i];
+                            if (!hc) { lo_ok = 0; break; }
+                            lo_hex[i] = hc;
+                        }
+                        if (lo_ok) {
+                            unsigned lo = (unsigned)strtoul(lo_hex, NULL, 16);
+                            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                                p->s += 6;
+                                cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                            }
+                        }
                     }
+                    jp_put_utf8(&b, cp);
                     break;
                 }
                 default: jb_putc(&b, e); break;
@@ -3155,13 +3235,13 @@ static LumenVal jp_number(JP *p) {
     return lumen_from_int((int64_t)strtoll(tmp, NULL, 10));
 }
 
-static LumenVal jp_array(JP *p) {
+static LumenVal jp_array(JP *p, int depth) {
     p->s++;
     LumenVal list = lumen_list_new(4);
     jp_ws(p);
     if (*p->s == ']') { p->s++; return list; }
     for (;;) {
-        LumenVal el = jp_value(p);
+        LumenVal el = jp_value_d(p, depth + 1);
         if (!p->ok) return lumen_nil();
         lumen_list_push(list, el);
         jp_ws(p);
@@ -3172,7 +3252,7 @@ static LumenVal jp_array(JP *p) {
     return list;
 }
 
-static LumenVal jp_object(JP *p) {
+static LumenVal jp_object(JP *p, int depth) {
     p->s++;
     LumenVal map = lumen_map_new();
     jp_ws(p);
@@ -3185,7 +3265,7 @@ static LumenVal jp_object(JP *p) {
         jp_ws(p);
         if (*p->s != ':') { p->ok = 0; return lumen_nil(); }
         p->s++;
-        LumenVal val = jp_value(p);
+        LumenVal val = jp_value_d(p, depth + 1);
         if (!p->ok) return lumen_nil();
         lumen_map_set(map, key, val);
         jp_ws(p);
@@ -3196,12 +3276,13 @@ static LumenVal jp_object(JP *p) {
     return map;
 }
 
-static LumenVal jp_value(JP *p) {
+static LumenVal jp_value_d(JP *p, int depth) {
+    if (depth > 128) { p->ok = 0; return lumen_nil(); }
     jp_ws(p);
     char c = *p->s;
     if (c == '"') return jp_string(p);
-    if (c == '{') return jp_object(p);
-    if (c == '[') return jp_array(p);
+    if (c == '{') return jp_object(p, depth);
+    if (c == '[') return jp_array(p, depth);
     if (c == '-' || (c >= '0' && c <= '9')) return jp_number(p);
     if (strncmp(p->s, "true", 4) == 0)  { p->s += 4; return lumen_bool(1); }
     if (strncmp(p->s, "false", 5) == 0) { p->s += 5; return lumen_bool(0); }
@@ -3258,8 +3339,7 @@ int64_t lumen_ffi_argf32(LumenVal v) {
     return (int64_t)bits;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-// Win64 COM call trampoline. Marshals a flat int64 arg array into the Microsoft
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 // x64 calling convention to invoke a virtual method by raw function pointer:
 //   - obj is passed as the implicit `this` in the first integer slot (rcx),
 //   - the first 3 user args go in rdx/r8/r9 (mirrored into xmm1-3 in case the
@@ -3329,6 +3409,13 @@ __asm__(
     "    popq %rbp\n"
     "    ret\n"
 );
+#else
+static int64_t lumen_com_trampoline(void *fnptr, void *obj, int64_t nargs,
+                                    const int64_t *args, int64_t *out_xmm) {
+    (void)fnptr; (void)obj; (void)nargs; (void)args; (void)out_xmm;
+    lumen_die("vcall: COM/vtable calls are only supported on Win64");
+    return 0;
+}
 #endif
 
 LumenVal lumen_com_vcall(LumenVal obj_v, LumenVal slot_v, LumenVal args_v, LumenVal retkind_v) {
@@ -5339,6 +5426,32 @@ typedef struct {
 #endif
 } LumenThread;
 
+static LumenLock gc_roots_lock = LUMEN_LOCK_INIT;
+static LumenThread **gc_thread_roots = NULL;
+static size_t gc_thread_roots_len = 0, gc_thread_roots_cap = 0;
+
+static void gc_register_thread_root(LumenThread *t) {
+    lumen_lock_acq(&gc_roots_lock);
+    if (gc_thread_roots_len == gc_thread_roots_cap) {
+        size_t cap = gc_thread_roots_cap ? gc_thread_roots_cap * 2 : 32;
+        gc_thread_roots = (LumenThread **)xrealloc(gc_thread_roots, cap * sizeof(LumenThread *));
+        gc_thread_roots_cap = cap;
+    }
+    gc_thread_roots[gc_thread_roots_len++] = t;
+    lumen_lock_rel(&gc_roots_lock);
+}
+
+static void gc_unregister_thread_root(LumenThread *t) {
+    lumen_lock_acq(&gc_roots_lock);
+    for (size_t i = 0; i < gc_thread_roots_len; i++) {
+        if (gc_thread_roots[i] == t) {
+            gc_thread_roots[i] = gc_thread_roots[--gc_thread_roots_len];
+            break;
+        }
+    }
+    lumen_lock_rel(&gc_roots_lock);
+}
+
 #ifdef _WIN32
 static unsigned __stdcall lumen_thread_trampoline(void *param) {
 #else
@@ -5351,11 +5464,12 @@ static void *lumen_thread_trampoline(void *param) {
         LumenFunc *fn = as_func(t->fn_val);
         LumenVal av[1] = { t->arg_val };
         int n = fn->arity > 0 ? 1 : 0;
-        t->result_val = call_closure(t->fn_val, av, n);
-        t->raw_res = lumen_to_int(t->result_val);
+        LumenVal res = call_closure(t->fn_val, av, n);
+        __atomic_store_n(&t->result_val, res, __ATOMIC_RELEASE);
+        t->raw_res = lumen_to_int(res);
     } else {
         t->raw_res = t->raw_fn(t->raw_arg);
-        t->result_val = lumen_from_int(t->raw_res);
+        __atomic_store_n(&t->result_val, lumen_from_int(t->raw_res), __ATOMIC_RELEASE);
     }
     lumen_tls_thread_cleanup();
 #ifdef _WIN32
@@ -5405,13 +5519,14 @@ LumenVal lumen_thread_spawn(LumenVal fn_val, LumenVal arg_val) {
         t->is_closure = 1;
         t->fn_val = fn_val;
         t->arg_val = arg_val;
+        gc_register_thread_root(t);
 #ifdef _WIN32
         uintptr_t h = _beginthreadex(NULL, 0, lumen_thread_trampoline, t, 0, NULL);
-        if (!h) { free(t); lumen_die("thread.spawn: failed to start thread"); }
+        if (!h) { gc_unregister_thread_root(t); free(t); lumen_die("thread.spawn: failed to start thread"); }
         t->handle = (HANDLE)h;
 #else
         if (pthread_create(&t->handle, NULL, lumen_thread_trampoline, t) != 0) {
-            free(t); lumen_die("thread.spawn: pthread_create failed");
+            gc_unregister_thread_root(t); free(t); lumen_die("thread.spawn: pthread_create failed");
         }
 #endif
         return lumen_from_int((int64_t)(uintptr_t)t);
@@ -5431,7 +5546,9 @@ LumenVal lumen_thread_join(LumenVal hv) {
 #else
     pthread_join(t->handle, NULL);
 #endif
-    LumenVal rv = t->is_closure ? t->result_val : lumen_from_int(t->raw_res);
+    gc_adopt_drain();
+    LumenVal rv = t->is_closure ? __atomic_load_n(&t->result_val, __ATOMIC_ACQUIRE) : lumen_from_int(t->raw_res);
+    gc_unregister_thread_root(t);
     free(t);
     return rv;
 }
@@ -5749,6 +5866,51 @@ typedef struct {
     int closed;
 } LumenChannel;
 
+static LumenChannel **gc_chan_roots = NULL;
+static size_t gc_chan_roots_len = 0, gc_chan_roots_cap = 0;
+
+static void gc_register_channel_root(LumenChannel *ch) {
+    lumen_lock_acq(&gc_roots_lock);
+    if (gc_chan_roots_len == gc_chan_roots_cap) {
+        size_t cap = gc_chan_roots_cap ? gc_chan_roots_cap * 2 : 32;
+        gc_chan_roots = (LumenChannel **)xrealloc(gc_chan_roots, cap * sizeof(LumenChannel *));
+        gc_chan_roots_cap = cap;
+    }
+    gc_chan_roots[gc_chan_roots_len++] = ch;
+    lumen_lock_rel(&gc_roots_lock);
+}
+
+static void gc_unregister_channel_root(LumenChannel *ch) {
+    lumen_lock_acq(&gc_roots_lock);
+    for (size_t i = 0; i < gc_chan_roots_len; i++) {
+        if (gc_chan_roots[i] == ch) {
+            gc_chan_roots[i] = gc_chan_roots[--gc_chan_roots_len];
+            break;
+        }
+    }
+    lumen_lock_rel(&gc_roots_lock);
+}
+
+static void gc_mark_thread_and_channel_roots(void) {
+    lumen_lock_acq(&gc_roots_lock);
+    for (size_t i = 0; i < gc_thread_roots_len; i++) {
+        LumenThread *t = gc_thread_roots[i];
+        gc_markval(t->fn_val);
+        gc_markval(t->arg_val);
+        gc_markval(__atomic_load_n(&t->result_val, __ATOMIC_ACQUIRE));
+    }
+    for (size_t i = 0; i < gc_chan_roots_len; i++) {
+        LumenChannel *ch = gc_chan_roots[i];
+        lumen_lock_acq(&ch->mu);
+        for (size_t j = 0; j < ch->len; j++) {
+            size_t idx = (ch->head + j) % ch->cap;
+            gc_markval(ch->buf[idx]);
+        }
+        lumen_lock_rel(&ch->mu);
+    }
+    lumen_lock_rel(&gc_roots_lock);
+}
+
 LumenVal lumen_sync_channel_new(LumenVal capv) {
     int64_t c = lumen_require_int(capv, "sync.channel_new: cap must be int");
     if (c < 1) c = 1;
@@ -5760,6 +5922,7 @@ LumenVal lumen_sync_channel_new(LumenVal capv) {
     lumen_cond_init(&ch->cv_ne);
     lumen_cond_init(&ch->cv_nf);
     ch->cap = (size_t)c;
+    gc_register_channel_root(ch);
     return lumen_from_int((int64_t)(uintptr_t)ch);
 }
 LumenVal lumen_sync_channel_send(LumenVal chv, LumenVal v) {
@@ -5812,7 +5975,7 @@ LumenVal lumen_sync_channel_close(LumenVal chv) {
 }
 LumenVal lumen_sync_channel_free(LumenVal chv) {
     LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_free: handle must be int");
-    if (ch) { free(ch->buf); free(ch); }
+    if (ch) { gc_unregister_channel_root(ch); free(ch->buf); free(ch); }
     return lumen_nil();
 }
 
@@ -6409,33 +6572,79 @@ LumenVal lumen_gpu_free(LumenVal hv) {
     if (dp && lumen_cu.cuMemFree) lumen_cu.cuMemFree(dp);
     return lumen_nil();
 }
+static int lumen_gpu_lookup_dptr(int h, uint64_t *out) {
+    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS) return 0;
+    lumen_lock_acq(&lumen_gpu_lock);
+    int ok = lumen_gpu_used[h] != 0;
+    if (ok) *out = lumen_gpu_dptrs[h];
+    lumen_lock_rel(&lumen_gpu_lock);
+    return ok;
+}
+
+#define LUMEN_GPU_FN_CACHE 64
+typedef struct { void *mod; char name[128]; void *fn; } LumenGpuFnCache;
+static LumenGpuFnCache lumen_gpu_fn_cache[LUMEN_GPU_FN_CACHE];
+static int lumen_gpu_fn_cache_len = 0;
+
+static void *lumen_gpu_get_fn(void *mod, const char *kname) {
+    if (!mod || !kname) return NULL;
+    lumen_lock_acq(&lumen_gpu_lock);
+    for (int i = 0; i < lumen_gpu_fn_cache_len; i++) {
+        if (lumen_gpu_fn_cache[i].mod == mod && strcmp(lumen_gpu_fn_cache[i].name, kname) == 0) {
+            void *cached = lumen_gpu_fn_cache[i].fn;
+            lumen_lock_rel(&lumen_gpu_lock);
+            return cached;
+        }
+    }
+    lumen_lock_rel(&lumen_gpu_lock);
+    void *fn = NULL;
+    int rc = lumen_cu.cuModuleGetFunction(&fn, mod, kname);
+    if (rc != 0 || !fn) {
+        fprintf(stderr, "lumen gpu.launch: cuModuleGetFunction('%s') failed (rc=%d)\n", kname, rc);
+        return NULL;
+    }
+    if (strlen(kname) < sizeof(lumen_gpu_fn_cache[0].name)) {
+        lumen_lock_acq(&lumen_gpu_lock);
+        int idx = lumen_gpu_fn_cache_len < LUMEN_GPU_FN_CACHE ? lumen_gpu_fn_cache_len++ : 0;
+        lumen_gpu_fn_cache[idx].mod = mod;
+        strcpy(lumen_gpu_fn_cache[idx].name, kname);
+        lumen_gpu_fn_cache[idx].fn = fn;
+        lumen_lock_rel(&lumen_gpu_lock);
+    }
+    return fn;
+}
+
 LumenVal lumen_gpu_copy_h2d(LumenVal hv, LumenVal pv, LumenVal szv) {
     int h = (int)lumen_require_int(hv, "gpu.copy_h2d: handle");
     void *hp = (void *)lumen_mem_addr(pv, "gpu.copy_h2d: host ptr");
     size_t sz = (size_t)lumen_require_int(szv, "gpu.copy_h2d: size");
-    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h]) return lumen_bool(0);
-    return lumen_bool(lumen_cu.cuMemcpyHtoD(lumen_gpu_dptrs[h], hp, sz) == 0);
+    uint64_t dp = 0;
+    if (!lumen_gpu_lookup_dptr(h, &dp)) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemcpyHtoD(dp, hp, sz) == 0);
 }
 LumenVal lumen_gpu_copy_d2h(LumenVal pv, LumenVal hv, LumenVal szv) {
     void *hp = (void *)lumen_mem_addr(pv, "gpu.copy_d2h: host ptr");
     int h = (int)lumen_require_int(hv, "gpu.copy_d2h: handle");
     size_t sz = (size_t)lumen_require_int(szv, "gpu.copy_d2h: size");
-    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h]) return lumen_bool(0);
-    return lumen_bool(lumen_cu.cuMemcpyDtoH(hp, lumen_gpu_dptrs[h], sz) == 0);
+    uint64_t dp = 0;
+    if (!lumen_gpu_lookup_dptr(h, &dp)) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemcpyDtoH(hp, dp, sz) == 0);
 }
 LumenVal lumen_gpu_memset(LumenVal hv, LumenVal vv, LumenVal szv) {
     int h = (int)lumen_require_int(hv, "gpu.memset: handle");
     unsigned char val = (unsigned char)lumen_require_int(vv, "gpu.memset: val");
     size_t sz = (size_t)lumen_require_int(szv, "gpu.memset: size");
-    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h]) return lumen_bool(0);
-    return lumen_bool(lumen_cu.cuMemsetD8(lumen_gpu_dptrs[h], val, sz) == 0);
+    uint64_t dp = 0;
+    if (!lumen_gpu_lookup_dptr(h, &dp)) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemsetD8(dp, val, sz) == 0);
 }
 LumenVal lumen_gpu_arg_clear(void) { lumen_gpu_nargs = 0; return lumen_nil(); }
 LumenVal lumen_gpu_arg_buf(LumenVal hv) {
     int h = (int)lumen_require_int(hv, "gpu.arg_buf: handle");
-    if (lumen_gpu_nargs < LUMEN_GPU_MAX_ARGS && h > 0 && h < LUMEN_GPU_MAX_BUFS && lumen_gpu_used[h]) {
+    uint64_t dp = 0;
+    if (lumen_gpu_nargs < LUMEN_GPU_MAX_ARGS && lumen_gpu_lookup_dptr(h, &dp)) {
         lumen_gpu_args[lumen_gpu_nargs].kind = 0;
-        lumen_gpu_args[lumen_gpu_nargs].u64 = lumen_gpu_dptrs[h];
+        lumen_gpu_args[lumen_gpu_nargs].u64 = dp;
         lumen_gpu_nargs++;
     }
     return lumen_nil();
@@ -6479,10 +6688,8 @@ LumenVal lumen_gpu_launch(
     const char *kname = lumen_cstr(namev);
     void *mod = lumen_gpu_cur_mod ? lumen_gpu_cur_mod : lumen_cu.mod;
     if (!lumen_cu.initialized || !mod) return lumen_bool(0);
-    void *fn = NULL;
-    int rc = lumen_cu.cuModuleGetFunction(&fn, mod, kname);
-    if (rc != 0 || !fn) {
-        fprintf(stderr, "lumen gpu.launch: cuModuleGetFunction('%s') failed (rc=%d)\n", kname, rc);
+    void *fn = lumen_gpu_get_fn(mod, kname);
+    if (!fn) {
         lumen_gpu_nargs = 0;
         return lumen_bool(0);
     }
@@ -6501,7 +6708,7 @@ LumenVal lumen_gpu_launch(
     unsigned bx = (unsigned)lumen_require_int(bxv, "gpu.launch: bx");
     unsigned by = (unsigned)lumen_require_int(byv, "gpu.launch: by");
     unsigned bz = (unsigned)lumen_require_int(bzv, "gpu.launch: bz");
-    rc = lumen_cu.cuLaunchKernel(fn, gx, gy, gz, bx, by, bz, lumen_gpu_cur_smem, lumen_gpu_cur_stream, ptrs, NULL);
+    int rc = lumen_cu.cuLaunchKernel(fn, gx, gy, gz, bx, by, bz, lumen_gpu_cur_smem, lumen_gpu_cur_stream, ptrs, NULL);
     lumen_gpu_nargs = 0;
     if (rc != 0) {
         fprintf(stderr, "lumen gpu.launch: cuLaunchKernel('%s') failed (rc=%d)\n", kname, rc);
@@ -6524,7 +6731,17 @@ LumenVal lumen_gpu_load_ptx(LumenVal ptxv) {
 }
 LumenVal lumen_gpu_unload_module(LumenVal mv) {
     void *m = (void *)(uintptr_t)lumen_require_int(mv, "gpu.unload_module");
-    if (m && lumen_cu.cuModuleUnload) lumen_cu.cuModuleUnload(m);
+    if (m) {
+        lumen_lock_acq(&lumen_gpu_lock);
+        for (int i = 0; i < lumen_gpu_fn_cache_len; i++) {
+            if (lumen_gpu_fn_cache[i].mod == m) {
+                lumen_gpu_fn_cache[i] = lumen_gpu_fn_cache[--lumen_gpu_fn_cache_len];
+                i--;
+            }
+        }
+        lumen_lock_rel(&lumen_gpu_lock);
+        if (lumen_cu.cuModuleUnload) lumen_cu.cuModuleUnload(m);
+    }
     if (m == lumen_gpu_cur_mod) lumen_gpu_cur_mod = NULL;
     return lumen_nil();
 }
@@ -6550,16 +6767,18 @@ LumenVal lumen_gpu_copy_h2d_async(LumenVal hv, LumenVal pv, LumenVal szv) {
     int h = (int)lumen_require_int(hv, "gpu.copy_h2d_async: handle");
     void *src = (void *)lumen_mem_addr(pv, "gpu.copy_h2d_async");
     int64_t sz = lumen_require_int(szv, "gpu.copy_h2d_async: size");
-    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h] || !src || sz <= 0) return lumen_bool(0);
-    return lumen_bool(lumen_cu.cuMemcpyHtoDAsync(lumen_gpu_dptrs[h], src, (size_t)sz, lumen_gpu_cur_stream) == 0);
+    uint64_t dp = 0;
+    if (!src || sz <= 0 || !lumen_gpu_lookup_dptr(h, &dp)) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemcpyHtoDAsync(dp, src, (size_t)sz, lumen_gpu_cur_stream) == 0);
 }
 LumenVal lumen_gpu_copy_d2h_async(LumenVal pv, LumenVal hv, LumenVal szv) {
     if (!lumen_cu.initialized || !lumen_cu.cuMemcpyDtoHAsync) return lumen_bool(0);
     void *dst = (void *)lumen_mem_addr(pv, "gpu.copy_d2h_async");
     int h = (int)lumen_require_int(hv, "gpu.copy_d2h_async: handle");
     int64_t sz = lumen_require_int(szv, "gpu.copy_d2h_async: size");
-    if (h <= 0 || h >= LUMEN_GPU_MAX_BUFS || !lumen_gpu_used[h] || !dst || sz <= 0) return lumen_bool(0);
-    return lumen_bool(lumen_cu.cuMemcpyDtoHAsync(dst, lumen_gpu_dptrs[h], (size_t)sz, lumen_gpu_cur_stream) == 0);
+    uint64_t dp = 0;
+    if (!dst || sz <= 0 || !lumen_gpu_lookup_dptr(h, &dp)) return lumen_bool(0);
+    return lumen_bool(lumen_cu.cuMemcpyDtoHAsync(dst, dp, (size_t)sz, lumen_gpu_cur_stream) == 0);
 }
 LumenVal lumen_gpu_sync(void) {
     if (!lumen_cu.initialized || !lumen_cu.cuCtxSynchronize) return lumen_bool(0);
@@ -8069,6 +8288,17 @@ LumenVal lumen_regex_find(LumenVal pv, LumenVal tv) {
     return ok ? lumen_str_new_len(t + s, e - s) : lumen_nil();
 }
 
+static size_t rx_utf8_step(const char *t, size_t tn, size_t s) {
+    if (s >= tn) return 0;
+    uint8_t b = (uint8_t)t[s];
+    size_t adv = 1;
+    if ((b & 0xE0) == 0xC0) adv = 2;
+    else if ((b & 0xF0) == 0xE0) adv = 3;
+    else if ((b & 0xF8) == 0xF0) adv = 4;
+    if (s + adv > tn) adv = tn - s;
+    return adv;
+}
+
 LumenVal lumen_regex_find_all(LumenVal pv, LumenVal tv) {
     size_t pn = 0, tn = 0;
     const char *p = rt_str_ptr(pv, &pn);
@@ -8082,7 +8312,7 @@ LumenVal lumen_regex_find_all(LumenVal pv, LumenVal tv) {
         if (!rx_find_from(&rx, (const uint8_t *)t, tn, pos, &s, &e)) break;
         lumen_list_push(lst, lumen_str_new_len(t + s, e - s));
         if (e > s) pos = e;
-        else if (s < tn) pos = s + 1;
+        else if (s < tn) pos = s + rx_utf8_step(t, tn, s);
         else break;
     }
     free(rx.prog);
@@ -8132,9 +8362,12 @@ LumenVal lumen_regex_replace_all(LumenVal pv, LumenVal tv, LumenVal rv) {
         last_emit = e;
         if (e > s) pos = e;
         else if (s < tn) {
-            buf[len++] = t[s];
-            last_emit = s + 1;
-            pos = s + 1;
+            size_t adv = rx_utf8_step(t, tn, s);
+            if (len + adv > cap) { while (cap < len + adv) cap *= 2; buf = (char *)realloc(buf, cap); }
+            memcpy(buf + len, t + s, adv);
+            len += adv;
+            last_emit = s + adv;
+            pos = s + adv;
         } else break;
     }
     if (last_emit < tn) {
@@ -8160,11 +8393,11 @@ LumenVal lumen_regex_split(LumenVal pv, LumenVal tv) {
     while (pos <= tn) {
         size_t s = 0, e = 0;
         if (!rx_find_from(&rx, (const uint8_t *)t, tn, pos, &s, &e)) break;
-        if (e == s && s == last && s < tn) { pos = s + 1; continue; }
+        if (e == s && s == last && s < tn) { pos = s + rx_utf8_step(t, tn, s); continue; }
         lumen_list_push(lst, lumen_str_new_len(t + last, s - last));
         last = e;
         if (e > s) pos = e;
-        else if (s < tn) pos = s + 1;
+        else if (s < tn) pos = s + rx_utf8_step(t, tn, s);
         else break;
     }
     lumen_list_push(lst, lumen_str_new_len(t + last, tn - last));
@@ -8345,16 +8578,31 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     close(op[1]); close(ep[1]);
     size_t ocap=256, olen=0, ecap=256, elen=0;
     char *ob = (char *)malloc(ocap), *eb = (char *)malloc(ecap), tmp[4096];
-    ssize_t r;
-    while ((r = read(op[0], tmp, sizeof(tmp))) > 0) {
-        if (olen + r + 1 > ocap) { while (ocap < olen + r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
-        memcpy(ob + olen, tmp, (size_t)r); olen += (size_t)r;
+    struct pollfd fds[2];
+    fds[0].fd = op[0]; fds[0].events = POLLIN;
+    fds[1].fd = ep[0]; fds[1].events = POLLIN;
+    int open_cnt = 2;
+    while (open_cnt > 0) {
+        if (poll(fds, 2, -1) < 0) break;
+        for (int k = 0; k < 2; k++) {
+            if (fds[k].fd >= 0 && (fds[k].revents & (POLLIN | POLLHUP | POLLERR))) {
+                ssize_t r = read(fds[k].fd, tmp, sizeof(tmp));
+                if (r > 0) {
+                    if (k == 0) {
+                        if (olen + r + 1 > ocap) { while (ocap < olen + r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
+                        memcpy(ob + olen, tmp, (size_t)r); olen += (size_t)r;
+                    } else {
+                        if (elen + r + 1 > ecap) { while (ecap < elen + r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
+                        memcpy(eb + elen, tmp, (size_t)r); elen += (size_t)r;
+                    }
+                } else {
+                    close(fds[k].fd);
+                    fds[k].fd = -1;
+                    open_cnt--;
+                }
+            }
+        }
     }
-    while ((r = read(ep[0], tmp, sizeof(tmp))) > 0) {
-        if (elen + r + 1 > ecap) { while (ecap < elen + r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
-        memcpy(eb + elen, tmp, (size_t)r); elen += (size_t)r;
-    }
-    close(op[0]); close(ep[0]);
     int wst = 0; waitpid(pid, &wst, 0);
     int64_t code = WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
     LumenVal m = rt_proc_map(code, ob, olen, eb, elen);

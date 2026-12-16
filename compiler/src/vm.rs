@@ -263,6 +263,9 @@ impl<'a> FnCompiler<'a> {
             Expr::InlineAsm { .. } => Err("unsupported in vm: inline assembly".into()),
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => Ok(()),
             Expr::Lambda { .. } => Err("unsupported in vm: unlifted lambda".into()),
+            Expr::TypeApp { .. } => {
+                Err("unsupported in vm: unmonomorphized type application".into())
+            }
             _ => Ok(()),
         }
     }
@@ -1282,7 +1285,6 @@ fn is_builtin_fn_name(name: &str) -> bool {
     matches!(
         name,
         "print"
-            | "println"
             | "len"
             | "str"
             | "int"
@@ -1817,9 +1819,7 @@ impl Vm {
                 } => match (&regs[*lo_reg as usize], &regs[*hi_reg as usize]) {
                     (Value::Int(lo), Value::Int(hi)) => {
                         let (lo, hi) = (*lo, *hi);
-                        if let Err(e) = check_range_size(lo, hi) {
-                            Err(e)
-                        } else if lo >= hi {
+                        if lo >= hi {
                             pc = *jump_end;
                             Ok(None)
                         } else {
@@ -2192,17 +2192,22 @@ impl Vm {
                     let sd = &self.prog.structs[*struct_id as usize];
                     let s = *arg_start as usize;
                     let n = *argc as usize;
-                    if n != sd.fields.len() {
+                    if n > sd.fields.len() {
                         Err(format!(
-                            "{}: expected {} fields, got {}",
+                            "too many fields for '{}': expected at most {}, got {}",
                             sd.name,
                             sd.fields.len(),
                             n
                         ))
                     } else {
-                        let mut fvec = Vec::with_capacity(n);
+                        let mut fvec = Vec::with_capacity(sd.fields.len());
                         for (i, f) in sd.fields.iter().enumerate() {
-                            fvec.push((f.name.clone(), regs[s + i].clone()));
+                            let val = if i < n {
+                                regs[s + i].clone()
+                            } else {
+                                Value::Nil
+                            };
+                            fvec.push((f.name.clone(), val));
                         }
                         regs[*dst as usize] = Value::Struct {
                             name: sd.name.clone(),
@@ -2507,9 +2512,20 @@ impl Vm {
         if let Value::Struct { ref name, .. } = recv {
             let key = (name.clone(), mname.to_string());
             if let Some(&fid) = self.prog.methods.get(&key) {
+                let mdef = self.prog.fn_defs[fid as usize].clone();
                 let mut full_args = Vec::with_capacity(1 + args.len());
                 full_args.push(recv);
                 full_args.extend(args);
+                if full_args.len() < mdef.params.len() {
+                    for p in &mdef.params[full_args.len()..] {
+                        if let Some(d) = &p.default {
+                            let mut tmp_env = HashMap::new();
+                            full_args.push(self.helper_interp.eval(d, &mut tmp_env)?);
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 return self.call_fn_id(fid as usize, full_args);
             }
             return Err(format!("no method '{}' on struct '{}'", mname, name));

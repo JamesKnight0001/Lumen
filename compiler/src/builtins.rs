@@ -320,15 +320,18 @@ fn json_ws(b: &[u8], pos: &mut usize) {
     }
 }
 
-fn json_val(b: &[u8], pos: &mut usize) -> Option<Value> {
+fn json_val(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
+    if depth > 128 {
+        return None;
+    }
     json_ws(b, pos);
     if *pos >= b.len() {
         return None;
     }
     match b[*pos] {
         b'"' => json_str(b, pos).map(str_val),
-        b'{' => parse_obj(b, pos),
-        b'[' => parse_arr(b, pos),
+        b'{' => parse_obj(b, pos, depth + 1),
+        b'[' => parse_arr(b, pos, depth + 1),
         b'-' | b'0'..=b'9' => parse_num(b, pos),
         b't' if b[*pos..].starts_with(b"true") => {
             *pos += 4;
@@ -348,7 +351,7 @@ fn json_val(b: &[u8], pos: &mut usize) -> Option<Value> {
 
 fn json_str(b: &[u8], pos: &mut usize) -> Option<String> {
     *pos += 1;
-    let mut s = String::new();
+    let mut buf: Vec<u8> = Vec::new();
     while *pos < b.len() && b[*pos] != b'"' {
         let c = b[*pos];
         *pos += 1;
@@ -359,34 +362,49 @@ fn json_str(b: &[u8], pos: &mut usize) -> Option<String> {
             let e = b[*pos];
             *pos += 1;
             match e {
-                b'"' => s.push('"'),
-                b'\\' => s.push('\\'),
-                b'/' => s.push('/'),
-                b'n' => s.push('\n'),
-                b't' => s.push('\t'),
-                b'r' => s.push('\u{0d}'),
-                b'b' => s.push('\u{08}'),
-                b'f' => s.push('\u{0c}'),
+                b'"' => buf.push(b'"'),
+                b'\\' => buf.push(b'\\'),
+                b'/' => buf.push(b'/'),
+                b'n' => buf.push(b'\n'),
+                b't' => buf.push(b'\t'),
+                b'r' => buf.push(b'\r'),
+                b'b' => buf.push(0x08),
+                b'f' => buf.push(0x0c),
                 b'u' => {
                     if *pos + 4 > b.len() {
                         return None;
                     }
                     let hex = std::str::from_utf8(&b[*pos..*pos + 4]).ok()?;
-                    let cp = u32::from_str_radix(hex, 16).ok()?;
+                    let mut cp = u32::from_str_radix(hex, 16).ok()?;
                     *pos += 4;
-                    s.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                    if (0xD800..=0xDBFF).contains(&cp)
+                        && *pos + 6 <= b.len()
+                        && b[*pos] == b'\\'
+                        && b[*pos + 1] == b'u'
+                    {
+                        let lo_hex = std::str::from_utf8(&b[*pos + 2..*pos + 6]).ok()?;
+                        if let Ok(lo) = u32::from_str_radix(lo_hex, 16) {
+                            if (0xDC00..=0xDFFF).contains(&lo) {
+                                *pos += 6;
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            }
+                        }
+                    }
+                    let ch = char::from_u32(cp).unwrap_or('\u{fffd}');
+                    let mut tmp = [0u8; 4];
+                    buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
                 }
-                other => s.push(other as char),
+                other => buf.push(other),
             }
         } else {
-            s.push(c as char);
+            buf.push(c);
         }
     }
     if *pos >= b.len() || b[*pos] != b'"' {
         return None;
     }
     *pos += 1;
-    Some(s)
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn parse_num(b: &[u8], pos: &mut usize) -> Option<Value> {
@@ -423,7 +441,7 @@ fn parse_num(b: &[u8], pos: &mut usize) -> Option<Value> {
     }
 }
 
-fn parse_arr(b: &[u8], pos: &mut usize) -> Option<Value> {
+fn parse_arr(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
     *pos += 1;
     let items: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = Default::default();
     json_ws(b, pos);
@@ -432,7 +450,7 @@ fn parse_arr(b: &[u8], pos: &mut usize) -> Option<Value> {
         return Some(Value::List(items));
     }
     loop {
-        let el = json_val(b, pos)?;
+        let el = json_val(b, pos, depth)?;
         items.borrow_mut().push(el);
         json_ws(b, pos);
         if *pos >= b.len() {
@@ -452,7 +470,7 @@ fn parse_arr(b: &[u8], pos: &mut usize) -> Option<Value> {
     Some(Value::List(items))
 }
 
-fn parse_obj(b: &[u8], pos: &mut usize) -> Option<Value> {
+fn parse_obj(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
     *pos += 1;
     let mut pairs: Vec<(Value, Value)> = Vec::new();
     json_ws(b, pos);
@@ -471,7 +489,7 @@ fn parse_obj(b: &[u8], pos: &mut usize) -> Option<Value> {
             return None;
         }
         *pos += 1;
-        let val = json_val(b, pos)?;
+        let val = json_val(b, pos, depth)?;
         // lumen_map dedups by key (last wins), matching object semantics.
         pairs.push((Value::Str(std::rc::Rc::new(key)), val));
         json_ws(b, pos);
@@ -1600,7 +1618,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let s = str_arg(a, 0);
             let bytes = s.as_bytes();
             let mut pos = 0usize;
-            match json_val(bytes, &mut pos) {
+            match json_val(bytes, &mut pos, 0) {
                 Some(v) => {
                     json_ws(bytes, &mut pos);
                     if pos == bytes.len() {

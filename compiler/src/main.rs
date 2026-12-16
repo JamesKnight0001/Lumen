@@ -2576,7 +2576,10 @@ fn run_repl() {
                 continue;
             }
         };
-        lumenc::desugar::desugar_program(&mut prog);
+        if let Err(e) = lumenc::desugar::desugar_program(&mut prog) {
+            eprintln!("{e}");
+            continue;
+        }
         lifter.lift_submission(&mut prog, env.keys().cloned().collect());
         let stmts = interp.register_decls(&prog);
         for s in &stmts {

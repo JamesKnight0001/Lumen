@@ -759,7 +759,7 @@ impl LlvmGen {
                         let _ = writeln!(s, "  {z} = zext i1 {c} to i32");
                         let _ = writeln!(s, "  {b} = call i64 @lumen_bool(i32 {z})");
                     }
-                    AbiScalar::I64 | AbiScalar::U64 => {
+                    AbiScalar::I64 | AbiScalar::Isize | AbiScalar::U64 | AbiScalar::Usize => {
                         let _ = writeln!(
                             s,
                             "  {b} = call i64 @lumen_from_int(i64 %p{start})"
@@ -1609,11 +1609,7 @@ impl LlvmGen {
                 elifs,
                 els,
             } => {
-                let before = ctx.local_kinds.clone();
-                let before_types = ctx.var_types.clone();
-                let res = self.gen_if(cond, then, elifs, els, ctx, out, term);
-                Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
-                res?;
+                self.gen_if(cond, then, elifs, els, ctx, out, term)?;
             }
             Stmt::While { cond, body } => {
                 let before = ctx.local_kinds.clone();
@@ -1712,11 +1708,7 @@ impl LlvmGen {
                 catch_var,
                 catch_body,
             } => {
-                let before = ctx.local_kinds.clone();
-                let before_types = ctx.var_types.clone();
-                let res = self.gen_try(body, catch_var, catch_body, ctx, out, term);
-                Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
-                res?;
+                self.gen_try(body, catch_var, catch_body, ctx, out, term)?;
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for st in body {
@@ -1749,6 +1741,8 @@ impl LlvmGen {
         let end = self.label("ifend");
         let base = ctx.local_kinds.clone();
         let base_types = ctx.var_types.clone();
+        let mut arm_kinds: Vec<HashMap<String, RecvKind>> = Vec::new();
+        let mut arm_types: Vec<HashMap<String, Type>> = Vec::new();
         let mut branches: Vec<(&Expr, &[Stmt])> = vec![(cond, then)];
         for (c, b) in elifs {
             branches.push((c, b));
@@ -1774,9 +1768,10 @@ impl LlvmGen {
             if !t {
                 let _ = writeln!(out, "  br label %{end}");
                 all_term = false;
+                arm_kinds.push(ctx.local_kinds.clone());
+                arm_types.push(ctx.var_types.clone());
             }
             let _ = writeln!(out, "{nextl}:");
-            let _ = i;
         }
         // else
         ctx.local_kinds = base.clone();
@@ -1793,16 +1788,20 @@ impl LlvmGen {
                 if !t {
                     let _ = writeln!(out, "  br label %{end}");
                     all_term = false;
+                    arm_kinds.push(ctx.local_kinds.clone());
+                    arm_types.push(ctx.var_types.clone());
                 }
             }
             None => {
                 let _ = writeln!(out, "  br label %{end}");
                 all_term = false;
+                arm_kinds.push(base);
+                arm_types.push(base_types);
             }
         }
         let _ = writeln!(out, "{end}:");
-        ctx.local_kinds = base;
-        ctx.var_types = base_types;
+        ctx.local_kinds = crate::dispatch::intersect_map(&arm_kinds);
+        ctx.var_types = crate::dispatch::intersect_map(&arm_types);
         // only mark terminated if every branch + else terminated AND there is no
         // fallthrough end use - we keep `end:` labeled so emit a no-op landing.
         // Conservatively never mark terminated (end: is reachable label).
@@ -2309,6 +2308,7 @@ impl LlvmGen {
         // body path
         let _ = writeln!(out, "{bodyl}:");
         let outer_try_depth = ctx.try_depth;
+        let pre_try_kinds = ctx.local_kinds.clone();
         let pre_try_types = ctx.var_types.clone();
         ctx.try_depth += 1;
         let mut t = false;
@@ -2319,11 +2319,15 @@ impl LlvmGen {
             }
         }
         ctx.try_depth = outer_try_depth;
+        let after_body_kinds = ctx.local_kinds.clone();
+        let after_body_types = ctx.var_types.clone();
         if !t {
             let _ = writeln!(out, "  call void @lumen_try_pop()");
             let _ = writeln!(out, "  br label %{end}");
         }
         // catch path: bind msg, run catch body
+        let _ = pre_try_kinds;
+        ctx.local_kinds.clear();
         ctx.var_types = pre_try_types;
         ctx.var_types.remove(catch_var);
         let _ = writeln!(out, "{catchl}:");
@@ -2348,10 +2352,24 @@ impl LlvmGen {
                 break;
             }
         }
+        let after_catch_kinds = ctx.local_kinds.clone();
+        let after_catch_types = ctx.var_types.clone();
         if !t2 {
             let _ = writeln!(out, "  br label %{end}");
         }
         let _ = writeln!(out, "{end}:");
+        let mut exit_kinds = Vec::new();
+        let mut exit_types = Vec::new();
+        if !t {
+            exit_kinds.push(after_body_kinds);
+            exit_types.push(after_body_types);
+        }
+        if !t2 {
+            exit_kinds.push(after_catch_kinds);
+            exit_types.push(after_catch_types);
+        }
+        ctx.local_kinds = crate::dispatch::intersect_map(&exit_kinds);
+        ctx.var_types = crate::dispatch::intersect_map(&exit_types);
         Ok(())
     }
 
@@ -4089,11 +4107,8 @@ impl LlvmGen {
             Expr::Ident(n) => n.clone(),
             other => return self.gen_indirect(other, args, ctx, out),
         };
-        // local var holding a callable -> indirect
-        if ctx.locals.contains_key(&name)
-            && !self.fns.contains_key(&name)
-            && !self.structs.contains_key(&name)
-        {
+        // local var holding a callable -> indirect (shadows global functions/structs)
+        if ctx.locals.contains_key(&name) {
             return self.gen_indirect(callee, args, ctx, out);
         }
 

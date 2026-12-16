@@ -41,10 +41,19 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
     let mut value_refs = ValueRefs::default();
     for item in prog.iter_mut() {
         match item {
-            Item::Fn(f) => value_refs.walk_block(&mut f.body, &defs),
+            Item::Fn(f) => {
+                value_refs.push_scope(f.params.iter().map(|p| p.name.clone()));
+                value_refs.walk_block(&mut f.body, &defs);
+                value_refs.pop_scope();
+            }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
+                    value_refs.push_scope(
+                        std::iter::once("self".to_string())
+                            .chain(m.params.iter().map(|p| p.name.clone())),
+                    );
                     value_refs.walk_block(&mut m.body, &defs);
+                    value_refs.pop_scope();
                 }
             }
             Item::Stmt(s) => value_refs.walk_stmt(s, &defs),
@@ -68,6 +77,7 @@ use std::collections::HashSet;
 #[derive(Default)]
 struct ValueRefs {
     refs: HashSet<String>,
+    scopes: Vec<HashSet<String>>,
 }
 // A defaulted param can't be followed by a required one (call padding is
 // trailing-only, so a gap would be unfillable).
@@ -101,11 +111,31 @@ fn pad(name: &str, args: &mut Vec<Expr>, defs: &Defaults) {
 }
 
 impl ValueRefs {
+    fn push_scope(&mut self, names: impl IntoIterator<Item = String>) {
+        self.scopes.push(names.into_iter().collect());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn define_local(&mut self, name: &str) {
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name.to_string());
+        } else {
+            self.scopes.push(HashSet::from([name.to_string()]));
+        }
+    }
+
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.scopes.iter().any(|s| s.contains(name))
+    }
+
     // Direct calls (`Ident("fn_name")` as a `Call` callee) are fine: the pad
     // pass filled them already. Any other mention of a defaulted function name
     // is a function *value* and loses its defaults.
     fn reflect_call_arg(&mut self, name: &str, defs: &Defaults) {
-        if defs.contains_key(name) {
+        if !self.is_shadowed(name) && defs.contains_key(name) {
             self.refs.insert(name.to_string());
         }
     }
@@ -118,7 +148,10 @@ impl ValueRefs {
 
     fn walk_stmt(&mut self, s: &mut Stmt, defs: &Defaults) {
         match s {
-            Stmt::Let { value, .. } => self.walk_expr(value, defs),
+            Stmt::Let { name, value, .. } => {
+                self.walk_expr(value, defs);
+                self.define_local(name);
+            }
             Stmt::Assign { target, value } => {
                 self.walk_expr(target, defs);
                 self.walk_expr(value, defs);
@@ -128,7 +161,9 @@ impl ValueRefs {
                 self.walk_expr(value, defs);
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
-                self.walk_block(body, defs)
+                self.push_scope(Vec::new());
+                self.walk_block(body, defs);
+                self.pop_scope();
             }
             Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => self.walk_expr(e, defs),
             Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
@@ -139,36 +174,55 @@ impl ValueRefs {
                 els,
             } => {
                 self.walk_expr(cond, defs);
+                self.push_scope(Vec::new());
                 self.walk_block(then, defs);
+                self.pop_scope();
                 for (c, b) in elifs.iter_mut() {
                     self.walk_expr(c, defs);
+                    self.push_scope(Vec::new());
                     self.walk_block(b, defs);
+                    self.pop_scope();
                 }
                 if let Some(b) = els {
+                    self.push_scope(Vec::new());
                     self.walk_block(b, defs);
+                    self.pop_scope();
                 }
             }
             Stmt::While { cond, body } => {
                 self.walk_expr(cond, defs);
+                self.push_scope(Vec::new());
                 self.walk_block(body, defs);
+                self.pop_scope();
             }
-            Stmt::For { iter, body, .. } => {
+            Stmt::For { var, iter, body } => {
                 self.walk_expr(iter, defs);
+                self.push_scope(std::iter::once(var.clone()));
                 self.walk_block(body, defs);
+                self.pop_scope();
             }
             Stmt::Try {
-                body, catch_body, ..
+                body,
+                catch_var,
+                catch_body,
             } => {
+                self.push_scope(Vec::new());
                 self.walk_block(body, defs);
+                self.pop_scope();
+                self.push_scope(std::iter::once(catch_var.clone()));
                 self.walk_block(catch_body, defs);
+                self.pop_scope();
             }
         }
     }
 
-    fn walk_expr(&mut self, e: &mut Expr, defs: &Defaults) {        match e {
+    fn walk_expr(&mut self, e: &mut Expr, defs: &Defaults) {
+        match e {
             Expr::Call { callee, args } => {
                 if let Expr::Ident(name) = callee.as_ref() {
-                    pad(name, args, defs);
+                    if !self.is_shadowed(name) {
+                        pad(name, args, defs);
+                    }
                     // direct call: no value-ref, keep walking its args
                 } else {
                     self.walk_expr(callee, defs);
@@ -242,15 +296,24 @@ impl ValueRefs {
                 self.walk_expr(els, defs);
             }
             Expr::ListComp {
-                elem, iter, cond, ..
+                var,
+                elem,
+                iter,
+                cond,
             } => {
-                self.walk_expr(elem, defs);
                 self.walk_expr(iter, defs);
+                self.push_scope(std::iter::once(var.clone()));
                 if let Some(c) = cond {
                     self.walk_expr(c, defs);
                 }
+                self.walk_expr(elem, defs);
+                self.pop_scope();
             }
-            Expr::Lambda { body, .. } => self.walk_block(body, defs),
+            Expr::Lambda { params, body } => {
+                self.push_scope(params.iter().cloned());
+                self.walk_block(body, defs);
+                self.pop_scope();
+            }
             Expr::FStr(parts) => {
                 for p in parts.iter_mut() {
                     if let FStrPart::Expr(pe) = p {

@@ -20,6 +20,18 @@ pub enum RecvKind {
     Str,
 }
 
+/// Keep only `(name, value)` pairs present with an identical value in every map.
+pub fn intersect_map<V: PartialEq + Clone>(maps: &[HashMap<String, V>]) -> HashMap<String, V> {
+    let Some((first, rest)) = maps.split_first() else {
+        return HashMap::new();
+    };
+    first
+        .iter()
+        .filter(|(k, v)| rest.iter().all(|m| m.get(*k) == Some(*v)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 pub struct Resolver<'a> {
     pub methods: &'a HashMap<(String, String), FnDef>,
     pub structs: &'a HashMap<String, StructDef>,

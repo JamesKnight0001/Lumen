@@ -17,6 +17,7 @@ use std::os::raw::{c_char, c_void};
 extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    #[allow(dead_code)]
     fn FreeLibrary(module: *mut c_void) -> i32;
     fn GetLastError() -> u32;
 }
@@ -27,6 +28,13 @@ fn last_dl_map() -> &'static std::sync::Mutex<std::collections::HashMap<std::thr
         std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>>,
     > = std::sync::OnceLock::new();
     MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn dll_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 fn set_dl_err(msg: String) {
@@ -259,40 +267,51 @@ pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, Stri
             args.len()
         ));
     }
-    let lib_c = CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
     let fn_c = CString::new(ef.name.as_str()).map_err(|_| "FFI: function name has interior NUL")?;
     unsafe {
-        let module = LoadLibraryA(lib_c.as_ptr());
+        let cached = dll_cache()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(lib).copied())
+            .unwrap_or(0);
+        let module = if cached != 0 {
+            cached as *mut c_void
+        } else {
+            let lib_c =
+                CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
+            let m = LoadLibraryA(lib_c.as_ptr());
+            if !m.is_null() {
+                if let Ok(mut map) = dll_cache().lock() {
+                    map.insert(lib.to_string(), m as usize);
+                }
+            }
+            m
+        };
         if module.is_null() {
             return Err(format!("FFI: could not load library '{lib}'"));
         }
         let proc = GetProcAddress(module, fn_c.as_ptr());
         if proc.is_null() {
-            FreeLibrary(module);
             return Err(format!("FFI: symbol '{}' not found in '{}'", ef.name, lib));
         }
 
-        let result = (|| -> Result<Value, String> {
-            let mut pin: Vec<CString> = Vec::new();
-            let mut words = [0i64; 16];
-            for (i, v) in args.iter().enumerate() {
-                let width = ef.params.get(i).and_then(|p| float_width(&p.ty));
-                words[i] = val_word(v, width, &mut pin)?;
-            }
+        let mut pin: Vec<CString> = Vec::new();
+        let mut words = [0i64; 16];
+        for (i, v) in args.iter().enumerate() {
+            let width = ef.params.get(i).and_then(|p| float_width(&p.ty));
+            words[i] = val_word(v, width, &mut pin)?;
+        }
 
-            let mut out_xmm: i64 = 0;
-            // The trampoline returns the integer result in rax and copies xmm0
-            // into out_xmm, so select the declared return representation.
-            let rax = lumen_ffi_trampoline(proc, words.as_ptr(), args.len() as i64, &mut out_xmm);
-            Ok(match &ef.ret {
-                Type::Nil => Value::Nil,
-                Type::Named(n) if n == "f32" => Value::Float(decode_float_return(out_xmm, 32)),
-                Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
-                _ => Value::Int(crate::ast::wrap48(rax)),
-            })
-        })();
-        FreeLibrary(module);
-        result
+        let mut out_xmm: i64 = 0;
+        // The trampoline returns the integer result in rax and copies xmm0
+        // into out_xmm, so select the declared return representation.
+        let rax = lumen_ffi_trampoline(proc, words.as_ptr(), args.len() as i64, &mut out_xmm);
+        Ok(match &ef.ret {
+            Type::Nil => Value::Nil,
+            Type::Named(n) if n == "f32" => Value::Float(decode_float_return(out_xmm, 32)),
+            Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
+            _ => Value::Int(crate::ast::wrap48(rax)),
+        })
     }
 }
 

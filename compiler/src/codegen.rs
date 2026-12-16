@@ -199,7 +199,7 @@ impl Codegen {
         format!("lm_{struct_name}__{method}")
     }
 
-    pub fn generate(&mut self, prog: &Program) -> Result<String, String> {
+    fn reject_unsupported_items(prog: &Program) -> Result<(), String> {
         for it in prog {
             match it {
                 Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") => {
@@ -214,6 +214,11 @@ impl Codegen {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    pub fn generate(&mut self, prog: &Program) -> Result<String, String> {
+        Self::reject_unsupported_items(prog)?;
         self.generate_impl(prog, None)
     }
 
@@ -227,6 +232,7 @@ impl Codegen {
         if exports.is_empty() {
             return Err("cdylib requires at least one `export fn`".to_string());
         }
+        Self::reject_unsupported_items(prog)?;
         self.generate_impl(prog, Some(exports))
     }
 
@@ -914,6 +920,9 @@ impl Codegen {
         if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
             return Err(self.err("cannot read C aggregate as scalar"));
         }
+        if matches!(acc.ty, CType::Slice(_)) {
+            return Err(self.err("slices require the LLVM backend (`--backend llvm`)"));
+        }
         let addr_slot = self.gen_caccess_addr(acc, ctx, out)?;
         let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
         if acc.is_volatile {
@@ -1001,6 +1010,9 @@ impl Codegen {
         use crate::cabi::CType;
         if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
             return Err(self.err("cannot write C aggregate as scalar"));
+        }
+        if matches!(acc.ty, CType::Slice(_)) {
+            return Err(self.err("slices require the LLVM backend (`--backend llvm`)"));
         }
         self.gen_expr(value, ctx, out)?;
         let v_slot = self.temp(ctx);
@@ -1184,7 +1196,7 @@ impl Codegen {
                         let _ = writeln!(out, "    movsxd rax, dword ptr [rbp{slot}]");
                         out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
                     }
-                    AbiScalar::I64 | AbiScalar::U64 => {
+                    AbiScalar::I64 | AbiScalar::Isize | AbiScalar::U64 | AbiScalar::Usize => {
                         let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
                         out.push_str("    call lumen_from_int\n");
                     }
@@ -1815,12 +1827,16 @@ impl Codegen {
             } => {
                 let before_kinds = ctx.local_kinds.clone();
                 let before_types = ctx.var_types.clone();
+                let mut arm_kinds: Vec<HashMap<String, RecvKind>> = Vec::new();
+                let mut arm_types: Vec<HashMap<String, Type>> = Vec::new();
                 let end = self.new_label("ifend");
                 let next = self.new_label("ifnext");
                 self.cond_false(cond, ctx, out, &next)?;
                 for st in then {
                     self.gen_stmt(st, ctx, out)?;
                 }
+                arm_kinds.push(ctx.local_kinds.clone());
+                arm_types.push(ctx.var_types.clone());
                 let _ = writeln!(out, "    jmp {end}\n{next}:");
                 for (c, body) in elifs {
                     // Sibling arms do not see each other's locals (P3-06 in the
@@ -1833,6 +1849,8 @@ impl Codegen {
                     for st in body {
                         self.gen_stmt(st, ctx, out)?;
                     }
+                    arm_kinds.push(ctx.local_kinds.clone());
+                    arm_types.push(ctx.var_types.clone());
                     let _ = writeln!(out, "    jmp {end}\n{n2}:");
                 }
                 if let Some(body) = els {
@@ -1841,10 +1859,15 @@ impl Codegen {
                     for st in body {
                         self.gen_stmt(st, ctx, out)?;
                     }
+                    arm_kinds.push(ctx.local_kinds.clone());
+                    arm_types.push(ctx.var_types.clone());
+                } else {
+                    arm_kinds.push(before_kinds);
+                    arm_types.push(before_types);
                 }
                 let _ = writeln!(out, "{end}:");
-                ctx.local_kinds = before_kinds;
-                ctx.var_types = before_types;
+                ctx.local_kinds = crate::dispatch::intersect_map(&arm_kinds);
+                ctx.var_types = crate::dispatch::intersect_map(&arm_types);
             }
             Stmt::While { cond, body } => {
                 let before_kinds = ctx.local_kinds.clone();
@@ -1984,12 +2007,16 @@ impl Codegen {
                     self.gen_stmt(st, ctx, out)?;
                 }
                 ctx.try_depth = outer_try_depth;
+                let after_body_kinds = ctx.local_kinds.clone();
+                let after_body_types = ctx.var_types.clone();
 
                 out.push_str("    call lumen_try_pop\n");
                 let _ = writeln!(out, "    jmp {end_lbl}");
 
                 let _ = writeln!(out, "{catch_lbl}:");
                 out.push_str("    call lumen_try_unwind_arena\n");
+                let _ = before_kinds;
+                ctx.local_kinds.clear();
                 ctx.var_types = before_types.clone();
                 ctx.var_types.remove(catch_var);
                 let off = self.slot(ctx, catch_var);
@@ -1999,10 +2026,10 @@ impl Codegen {
                     self.gen_stmt(st, ctx, out)?;
                 }
                 let _ = writeln!(out, "{end_lbl}:");
-                ctx.local_kinds
-                    .retain(|name, kind| before_kinds.get(name) == Some(kind));
-                ctx.var_types
-                    .retain(|name, ty| before_types.get(name) == Some(&*ty));
+                ctx.local_kinds =
+                    crate::dispatch::intersect_map(&[after_body_kinds, ctx.local_kinds.clone()]);
+                ctx.var_types =
+                    crate::dispatch::intersect_map(&[after_body_types, ctx.var_types.clone()]);
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 for st in body {
@@ -2353,8 +2380,47 @@ impl Codegen {
                     "this systems construct requires the LLVM backend (`--backend llvm`)",
                 ));
             }
-            Expr::Cast { expr, .. } => {
+            Expr::Cast { expr, ty } => {
                 self.gen_expr(expr, ctx, out)?;
+                match ty {
+                    Type::Named(tn) if tn == "f64" => {
+                        out.push_str(
+                            "    mov rcx, rax\n    call lumen_export_f64\n    call lumen_from_double\n",
+                        );
+                    }
+                    Type::Named(tn) if tn == "f32" => {
+                        out.push_str(
+                            "    mov rcx, rax\n    call lumen_export_f64\n    cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                        );
+                    }
+                    Type::Named(tn) if tn == "bool" => {
+                        out.push_str(
+                            "    mov rcx, rax\n    call lumen_truthy\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",
+                        );
+                    }
+                    Type::Ptr(_) | Type::FnPtr { .. } => {
+                        out.push_str(
+                            "    mov rcx, rax\n    call lumen_ffi_argint\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
+                        );
+                    }
+                    Type::Named(tn) => {
+                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
+                        match tn.as_str() {
+                            "i8" => out.push_str("    movsx rcx, al\n"),
+                            "u8" => out.push_str("    movzx rcx, al\n"),
+                            "i16" => out.push_str("    movsx rcx, ax\n"),
+                            "u16" => out.push_str("    movzx rcx, ax\n"),
+                            "i32" => out.push_str("    movsxd rcx, eax\n"),
+                            "u32" => out.push_str("    mov ecx, eax\n"),
+                            "ptr" => out.push_str(
+                                "    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n",
+                            ),
+                            _ => out.push_str("    mov rcx, rax\n"),
+                        }
+                        out.push_str("    call lumen_from_int\n");
+                    }
+                    _ => {}
+                }
             }
             Expr::Float(x) => {
                 let bits = x.to_bits();
@@ -3780,44 +3846,34 @@ impl Codegen {
                     .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
                 self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
 
-                if bf.arity == 1 {
-                    self.gen_expr(&args[0], ctx, out)?;
-                    out.push_str("    mov rcx, rax\n");
-                } else if bf.arity == 2 {
-                    self.gen_expr(&args[0], ctx, out)?;
+                let mut slots = Vec::with_capacity(args.len());
+                for a in args {
+                    self.gen_expr(a, ctx, out)?;
                     let t = self.temp(ctx);
                     let _ = writeln!(out, "    mov [rbp{t}], rax");
-                    self.gen_expr(&args[1], ctx, out)?;
-                    out.push_str("    mov rdx, rax\n");
-                    let _ = writeln!(out, "    mov rcx, [rbp{t}]");
-                } else if bf.arity == 3 {
-                    self.gen_expr(&args[0], ctx, out)?;
-                    let t0 = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{t0}], rax");
-                    self.gen_expr(&args[1], ctx, out)?;
-                    let t1 = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{t1}], rax");
-                    self.gen_expr(&args[2], ctx, out)?;
-                    out.push_str("    mov r8, rax\n");
-                    let _ = writeln!(out, "    mov rdx, [rbp{t1}]");
-                    let _ = writeln!(out, "    mov rcx, [rbp{t0}]");
-                } else if bf.arity == 4 {
-                    self.gen_expr(&args[0], ctx, out)?;
-                    let t0 = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{t0}], rax");
-                    self.gen_expr(&args[1], ctx, out)?;
-                    let t1 = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{t1}], rax");
-                    self.gen_expr(&args[2], ctx, out)?;
-                    let t2 = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{t2}], rax");
-                    self.gen_expr(&args[3], ctx, out)?;
-                    out.push_str("    mov r9, rax\n");
-                    let _ = writeln!(out, "    mov r8, [rbp{t2}]");
-                    let _ = writeln!(out, "    mov rdx, [rbp{t1}]");
-                    let _ = writeln!(out, "    mov rcx, [rbp{t0}]");
+                    slots.push(t);
                 }
-                let _ = writeln!(out, "    call {}", bf.symbol);
+                let gp = ["rcx", "rdx", "r8", "r9"];
+                let stack_args = slots.len().saturating_sub(4);
+                if stack_args > 0 {
+                    let bytes = (32 + stack_args * 8 + 15) & !15;
+                    let _ = writeln!(out, "    sub rsp, {bytes}");
+                    for (i, sl) in slots.iter().enumerate().skip(4) {
+                        let off = 32 + (i - 4) * 8;
+                        let _ = writeln!(out, "    mov rax, [rbp{sl}]");
+                        let _ = writeln!(out, "    mov [rsp+{off}], rax");
+                    }
+                    for (i, sl) in slots.iter().enumerate().take(4) {
+                        let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
+                    }
+                    let _ = writeln!(out, "    call {}", bf.symbol);
+                    let _ = writeln!(out, "    add rsp, {bytes}");
+                } else {
+                    for (i, sl) in slots.iter().enumerate() {
+                        let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
+                    }
+                    let _ = writeln!(out, "    call {}", bf.symbol);
+                }
                 return Ok(());
             }
         }
@@ -4048,10 +4104,7 @@ impl Codegen {
             other => return self.gen_icall(other, args, ctx, out),
         };
 
-        if ctx.locals.contains_key(&name)
-            && !self.fns.contains_key(&name)
-            && !self.structs.contains_key(&name)
-        {
+        if ctx.locals.contains_key(&name) {
             return self.gen_icall(callee, args, ctx, out);
         }
 
@@ -4831,16 +4884,20 @@ impl Codegen {
                 let fl = self.add_string(&f.name);
                 entries.push(fl);
             }
-            let _ = writeln!(
-                self.field_tables,
-                "{}: .quad {}",
-                table_lbl,
-                entries
-                    .iter()
-                    .map(|e| e.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
+            if entries.is_empty() {
+                let _ = writeln!(self.field_tables, "{}: .quad 0", table_lbl);
+            } else {
+                let _ = writeln!(
+                    self.field_tables,
+                    "{}: .quad {}",
+                    table_lbl,
+                    entries
+                        .iter()
+                        .map(|e| e.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
         }
         let _ = writeln!(out, "    lea rcx, [rip + {name_lbl}]");
         let _ = writeln!(out, "    mov rdx, {}", sd.fields.len());

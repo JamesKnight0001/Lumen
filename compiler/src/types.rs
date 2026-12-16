@@ -220,6 +220,7 @@ fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
 
 pub fn analyze(prog: &Program) -> IntInfo {
     let mut fns: Vec<FnView> = Vec::new();
+    let mut top_stmts: Vec<&Stmt> = Vec::new();
     for item in prog {
         if let Item::Fn(f) = item {
             fns.push(FnView {
@@ -229,6 +230,8 @@ pub fn analyze(prog: &Program) -> IntInfo {
                 ret: f.ret.clone(),
                 body: &f.body,
             });
+        } else if let Item::Stmt(s) = item {
+            top_stmts.push(s);
         }
     }
     let fn_names: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
@@ -269,7 +272,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
 
     // Same hazard for escaped functions (used as values/closures): an unseen
     // caller may pass non-int args, so their params lose the int guarantee.
-    let escaped = escaped_fns(&fns, &fn_names);
+    let escaped = escaped_fns(&fns, &top_stmts, &fn_names);
     for fname in escaped.iter().chain(method_reached.iter()) {
         if let Some(set) = int_vars.get_mut(fname) {
             if let Some(f) = fns.iter().find(|f| &f.name == fname) {
@@ -283,6 +286,9 @@ pub fn analyze(prog: &Program) -> IntInfo {
     let mut calls: Vec<CallSite> = Vec::new();
     for f in &fns {
         collect_calls(f.body, &f.name, &mut calls);
+    }
+    for st in &top_stmts {
+        collect_calls(std::slice::from_ref(*st), "<top>", &mut calls);
     }
     let params_of: HashMap<&str, &Vec<String>> =
         fns.iter().map(|f| (f.name.as_str(), &f.params)).collect();
@@ -1517,7 +1523,7 @@ fn assignments<'a>(body: &'a [Stmt], out: &mut Vec<(String, ValSrc<'a>)>) {
 
 // Functions whose name is used as a value (arg, closure capture) not directly
 // called: callable with unseen args, so their typed-param assumptions are unsound.
-fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
+fn escaped_fns(fns: &[FnView], top_stmts: &[&Stmt], fn_names: &HashSet<String>) -> HashSet<String> {
     let mut escaped: HashSet<String> = HashSet::new();
     fn ve(e: &Expr, fn_names: &HashSet<String>, out: &mut HashSet<String>) {
         match e {
@@ -1546,7 +1552,21 @@ fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
                 ve(lhs, fn_names, out);
                 ve(rhs, fn_names, out);
             }
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => ve(expr, fn_names, out),
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. } => ve(expr, fn_names, out),
+            Expr::InlineAsm { inputs, .. } => {
+                for a in inputs {
+                    ve(a, fn_names, out);
+                }
+            }
+            Expr::TypeApp { callee, .. } => ve(callee, fn_names, out),
+            Expr::Lambda { body, .. } => {
+                for s in body {
+                    vs(s, fn_names, out);
+                }
+            }
             Expr::IfElse { cond, then, els } => {
                 ve(cond, fn_names, out);
                 ve(then, fn_names, out);
@@ -1683,6 +1703,9 @@ fn escaped_fns(fns: &[FnView], fn_names: &HashSet<String>) -> HashSet<String> {
             vs(st, fn_names, &mut escaped);
         }
     }
+    for st in top_stmts {
+        vs(st, fn_names, &mut escaped);
+    }
     escaped
 }
 
@@ -1712,7 +1735,21 @@ fn fn_refs(body: &[Stmt], fn_names: &HashSet<String>, out: &mut HashSet<String>)
                 ve(lhs, fn_names, out);
                 ve(rhs, fn_names, out);
             }
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => ve(expr, fn_names, out),
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. } => ve(expr, fn_names, out),
+            Expr::InlineAsm { inputs, .. } => {
+                for a in inputs {
+                    ve(a, fn_names, out);
+                }
+            }
+            Expr::TypeApp { callee, .. } => ve(callee, fn_names, out),
+            Expr::Lambda { body, .. } => {
+                for s in body {
+                    vs(s, fn_names, out);
+                }
+            }
             Expr::IfElse { cond, then, els } => {
                 ve(cond, fn_names, out);
                 ve(then, fn_names, out);
@@ -1940,7 +1977,10 @@ fn collect_calls<'a>(body: &'a [Stmt], caller: &str, out: &mut Vec<CallSite<'a>>
             Stmt::Let { value, .. } | Stmt::ExprStmt(value) | Stmt::Return(Some(value)) => {
                 ve(value, caller, out)
             }
-            Stmt::Assign { value, .. } => ve(value, caller, out),
+            Stmt::Assign { target, value } => {
+                ve(target, caller, out);
+                ve(value, caller, out);
+            }
             Stmt::DerefAssign { ptr, value } => {
                 ve(ptr, caller, out);
                 ve(value, caller, out);

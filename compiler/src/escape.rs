@@ -13,7 +13,7 @@
 //! Safe positions: method receiver `x.m(..)`, index/field read or assign target,
 //! `len/print/str/..` arg, `for _ in x`, and plain reads in arithmetic/conditions.
 
-use crate::ast::{Expr, FStrPart, Item, Program, Stmt};
+use crate::ast::{BinOp, Expr, FStrPart, Item, Program, Stmt};
 use std::collections::HashSet;
 
 /// (function name, local name) pairs whose init collection may be arena-placed.
@@ -179,11 +179,23 @@ impl Escapes<'_> {
     fn walk_stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::Let { name, value, .. } => {
-                // `let y = x` aliases x -> escape.
-                if let Expr::Ident(n) = value {
-                    if n == self.name {
-                        self.escaped = true;
-                    }
+                // Any aliasing/wrapping RHS (`let y = x`, `let p = &x`, `let y = x as ptr`,
+                // `let y = x ?? nil`, etc.) escapes x. Wait until after walk_expr checks
+                // call args/expressions, while also catching direct/conditional forwarding.
+                let pure_read = matches!(
+                    value,
+                    Expr::Ident(_) | Expr::AddrOf(_) | Expr::Cast { .. } | Expr::Binary { .. } | Expr::IfElse { .. }
+                );
+                if pure_read
+                    && self.mentions(value)
+                    && !matches!(value, Expr::Binary { op, .. } if matches!(
+                        op,
+                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                        | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                        | BinOp::In | BinOp::NotIn
+                    ))
+                {
+                    self.escaped = true;
                 }
                 self.walk_expr(value);
                 // a later `let x = ...` rebinds our name; count it as an assign.
@@ -197,12 +209,23 @@ impl Escapes<'_> {
                         self.assigns += 1;
                     }
                 }
-                if let Expr::Ident(v) = value {
-                    if v == self.name {
-                        // x flows into another binding -> escape (x = x is a no-op).
-                        if !matches!(target, Expr::Ident(t) if t == self.name) {
-                            self.escaped = true;
-                        }
+                if !matches!(target, Expr::Ident(t) if t == self.name) && self.mentions(value) {
+                    let is_scalar_op = matches!(
+                        value,
+                        Expr::Binary { op, .. } if matches!(
+                            op,
+                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                            | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                            | BinOp::In | BinOp::NotIn
+                        )
+                    );
+                    if !is_scalar_op
+                        && matches!(
+                            value,
+                            Expr::Ident(_) | Expr::AddrOf(_) | Expr::Cast { .. } | Expr::Binary { .. } | Expr::IfElse { .. }
+                        )
+                    {
+                        self.escaped = true;
                     }
                 }
                 self.check_store(target, value);
@@ -327,6 +350,30 @@ impl Escapes<'_> {
             Expr::List(xs) => xs.iter().any(|x| self.mentions(x)),
             Expr::Map(kv) => kv.iter().any(|(k, v)| self.mentions(k) || self.mentions(v)),
             Expr::Range { lo, hi } => self.mentions(lo) || self.mentions(hi),
+            Expr::NamedCall { callee, args } => {
+                self.mentions(callee) || args.iter().any(|(_, a)| self.mentions(a))
+            }
+            Expr::ListComp {
+                var,
+                elem,
+                iter,
+                cond,
+            } => {
+                self.mentions(iter)
+                    || (var != self.name
+                        && (self.mentions(elem) || cond.as_ref().is_some_and(|c| self.mentions(c))))
+            }
+            Expr::FStr(parts) => parts.iter().any(|p| match p {
+                FStrPart::Expr(pe) => self.mentions(pe),
+                _ => false,
+            }),
+            Expr::Closure { fn_name, captures } => {
+                fn_name == self.name || captures.iter().any(|c| self.mentions(c))
+            }
+            Expr::Lambda { params, body } => {
+                !params.iter().any(|p| p == self.name) && body.iter().any(|_| true)
+            }
+            Expr::TypeApp { callee, .. } => self.mentions(callee),
             Expr::IfElse { cond, then, els } => {
                 self.mentions(cond) || self.mentions(then) || self.mentions(els)
             }
@@ -349,10 +396,13 @@ impl Escapes<'_> {
             | Expr::Zeroed
             | Expr::SelfExpr => {}
 
-            Expr::Unary { expr, .. }
-            | Expr::Deref(expr)
-            | Expr::AddrOf(expr)
-            | Expr::Cast { expr, .. } => self.walk_expr(expr),
+            Expr::AddrOf(expr) | Expr::Cast { expr, .. } => {
+                if self.mentions(expr) {
+                    self.escaped = true;
+                }
+                self.walk_expr(expr);
+            }
+            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.walk_expr(expr),
             Expr::InlineAsm { inputs, .. } => {
                 for a in inputs {
                     self.walk_expr(a);
@@ -366,13 +416,10 @@ impl Escapes<'_> {
             Expr::Call { callee, args } => {
                 let safe = matches!(&**callee, Expr::Ident(n) if safe_builtin(n));
                 for a in args {
-                    if matches!(a, Expr::Ident(n) if n == self.name) {
-                        if !safe {
-                            self.escaped = true;
-                        }
-                    } else {
-                        self.walk_expr(a);
+                    if !safe && self.mentions(a) {
+                        self.escaped = true;
                     }
+                    self.walk_expr(a);
                 }
                 self.walk_expr(callee);
             }
@@ -397,11 +444,10 @@ impl Escapes<'_> {
                     self.walk_expr(obj);
                 }
                 for a in args {
-                    if matches!(a, Expr::Ident(n) if n == self.name) {
+                    if self.mentions(a) {
                         self.escaped = true;
-                    } else {
-                        self.walk_expr(a);
                     }
+                    self.walk_expr(a);
                 }
             }
             Expr::Field { obj, .. } => {

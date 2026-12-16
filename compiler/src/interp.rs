@@ -892,7 +892,7 @@ impl Interp {
         Value::Func(def, Rc::new(values))
     }
 
-    fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
+    pub(crate) fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
         match e {
             Expr::Lambda { .. } => Err("internal: unlifted lambda in interpreter".into()),
             Expr::Closure { fn_name, captures } => {
@@ -1930,19 +1930,24 @@ impl Interp {
                     return self.call_extern(&name, &argvals);
                 }
 
+                if let Some(val) = env.get(&name).cloned() {
+                    if let Value::Func(def, captured) = val {
+                        return self.invoke_cap(&def, argvals, &captured);
+                    }
+                    if let Some(res) = self.call_dunder(val, "__call__", argvals.clone()) {
+                        return res;
+                    }
+                }
+
                 if let Some(f) = self.funcs.get(&name).cloned() {
                     return self.invoke(&f, argvals);
                 }
 
-                if let Some(val) = env
-                    .get(&name)
-                    .cloned()
-                    .or_else(|| self.globals.get(&name).cloned())
-                {
+                if let Some(val) = self.globals.get(&name).cloned() {
                     if let Value::Func(def, captured) = val {
                         return self.invoke_cap(&def, argvals, &captured);
                     }
-                    if let Some(res) = self.call_dunder(val, "__call__", argvals) {
+                    if let Some(res) = self.call_dunder(val, "__call__", argvals.clone()) {
                         return res;
                     }
                 }

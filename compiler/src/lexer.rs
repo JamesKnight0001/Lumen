@@ -452,7 +452,7 @@ impl<'a> Lexer<'a> {
                 Tok::LParen
             }
             b')' => {
-                self.paren_depth -= 1;
+                self.paren_depth = self.paren_depth.saturating_sub(1);
                 Tok::RParen
             }
             b'[' => {
@@ -460,7 +460,7 @@ impl<'a> Lexer<'a> {
                 Tok::LBracket
             }
             b']' => {
-                self.paren_depth -= 1;
+                self.paren_depth = self.paren_depth.saturating_sub(1);
                 Tok::RBracket
             }
             b'{' => {
@@ -468,7 +468,7 @@ impl<'a> Lexer<'a> {
                 Tok::LBrace
             }
             b'}' => {
-                self.paren_depth -= 1;
+                self.paren_depth = self.paren_depth.saturating_sub(1);
                 Tok::RBrace
             }
             b':' => Tok::Colon,
@@ -564,18 +564,28 @@ impl<'a> Lexer<'a> {
     // emit the layout token (Indent/Dedent/none) for this line.
     fn handle_line(&mut self) -> Result<Option<Token>, String> {
         let mut width = 0usize;
+        let mut has_space = false;
+        let mut has_tab = false;
         loop {
             match self.peek() {
                 b' ' => {
+                    has_space = true;
                     width += 1;
                     self.bump();
                 }
                 b'\t' => {
-                    width += 1;
+                    has_tab = true;
+                    width += 4;
                     self.bump();
                 }
                 _ => break,
             }
+        }
+        if has_space && has_tab {
+            return Err(format!(
+                "line {}: mixed tabs and spaces in indentation",
+                self.line
+            ));
         }
 
         let c = self.peek();

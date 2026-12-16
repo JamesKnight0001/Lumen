@@ -869,43 +869,65 @@ impl Parser {
                 elifs: Vec::new(),
                 els: None,
             },
-            Stmt::If {
-                cond: Expr::Binary {
-                    op: BinOp::Ne,
-                    lhs: Box::new(Expr::Field {
-                        obj: Box::new(Expr::SelfExpr),
-                        name: "_tag".into(),
-                    }),
-                    rhs: Box::new(Expr::Field {
-                        obj: Box::new(Expr::Ident("other".into())),
-                        name: "_tag".into(),
-                    }),
-                },
-                then: vec![Stmt::Return(Some(Expr::Bool(false)))],
-                elifs: Vec::new(),
-                els: None,
+            Stmt::Let {
+                name: "#enum_eq_ok".into(),
+                mutable: true,
+                ty: Type::Unknown,
+                value: Expr::Bool(false),
             },
         ];
-        for i in 0..max_arity {
-            let fname = format!("_{i}");
-            eq_body.push(Stmt::If {
-                cond: Expr::Binary {
-                    op: BinOp::Ne,
-                    lhs: Box::new(Expr::Field {
-                        obj: Box::new(Expr::SelfExpr),
-                        name: fname.clone(),
-                    }),
-                    rhs: Box::new(Expr::Field {
-                        obj: Box::new(Expr::Ident("other".into())),
-                        name: fname,
-                    }),
-                },
-                then: vec![Stmt::Return(Some(Expr::Bool(false)))],
-                elifs: Vec::new(),
-                els: None,
-            });
-        }
-        eq_body.push(Stmt::Return(Some(Expr::Bool(true))));
+        let mut try_body = vec![Stmt::If {
+            cond: Expr::Binary {
+                op: BinOp::Eq,
+                lhs: Box::new(Expr::Field {
+                    obj: Box::new(Expr::SelfExpr),
+                    name: "_tag".into(),
+                }),
+                rhs: Box::new(Expr::Field {
+                    obj: Box::new(Expr::Ident("other".into())),
+                    name: "_tag".into(),
+                }),
+            },
+            then: {
+                let mut inner = Vec::new();
+                let mut cur_then = vec![Stmt::Assign {
+                    target: Expr::Ident("#enum_eq_ok".into()),
+                    value: Expr::Bool(true),
+                }];
+                for i in (0..max_arity).rev() {
+                    let fname = format!("_{i}");
+                    cur_then = vec![Stmt::If {
+                        cond: Expr::Binary {
+                            op: BinOp::Eq,
+                            lhs: Box::new(Expr::Field {
+                                obj: Box::new(Expr::SelfExpr),
+                                name: fname.clone(),
+                            }),
+                            rhs: Box::new(Expr::Field {
+                                obj: Box::new(Expr::Ident("other".into())),
+                                name: fname,
+                            }),
+                        },
+                        then: cur_then,
+                        elifs: Vec::new(),
+                        els: None,
+                    }];
+                }
+                inner.extend(cur_then);
+                inner
+            },
+            elifs: Vec::new(),
+            els: None,
+        }];
+        eq_body.push(Stmt::Try {
+            body: std::mem::take(&mut try_body),
+            catch_var: "#enum_eq_err".into(),
+            catch_body: vec![Stmt::Assign {
+                target: Expr::Ident("#enum_eq_ok".into()),
+                value: Expr::Bool(false),
+            }],
+        });
+        eq_body.push(Stmt::Return(Some(Expr::Ident("#enum_eq_ok".into()))));
         let eq_fn = FnDef {
             name: "__eq__".into(),
             type_params: Vec::new(),
@@ -1405,7 +1427,9 @@ impl Parser {
                     }
                     self.expect(&Tok::Assign)?;
                     let value = self.parse_expr()?;
-                    return self.lower_destructure(names, value, mutable);
+                    let stmt = self.lower_destructure(names, value, mutable)?;
+                    self.end_stmt()?;
+                    return Ok(stmt);
                 }
                 let ty = if self.eat(&Tok::Colon) {
                     self.parse_type()?
@@ -1459,17 +1483,84 @@ impl Parser {
                     }
                 } else if let Some(op) = self.compound_op() {
                     let rhs = self.parse_expr()?;
+                    fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
+                        if matches!(
+                            expr,
+                            Expr::Ident(_)
+                                | Expr::SelfExpr
+                                | Expr::Int(_)
+                                | Expr::Float(_)
+                                | Expr::Str(_)
+                                | Expr::Bool(_)
+                                | Expr::Nil
+                        ) {
+                            return expr;
+                        }
+                        let tmp = format!("#ca{}", p.mtemp);
+                        p.mtemp += 1;
+                        p.mprelude.push(Stmt::Let {
+                            name: tmp.clone(),
+                            mutable: false,
+                            ty: Type::Unknown,
+                            value: expr,
+                        });
+                        Expr::Ident(tmp)
+                    }
+                    // Bind non-trivial subexpressions once while preserving syntactic
+                    // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
+                    fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
+                        match expr {
+                            Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
+                            Expr::Field { obj, name } => Expr::Field {
+                                obj: Box::new(bind_place(p, *obj)),
+                                name,
+                            },
+                            Expr::Index { obj, index } => Expr::Index {
+                                obj: Box::new(bind_place(p, *obj)),
+                                index: Box::new(bind_tmp(p, *index)),
+                            },
+                            other => bind_tmp(p, other),
+                        }
+                    }
                     match e {
                         Expr::Deref(inner) => {
-                            let read_expr = Expr::Deref(inner.clone());
+                            let ptr = bind_place(self, *inner);
+                            let read_expr = Expr::Deref(Box::new(ptr.clone()));
                             Stmt::DerefAssign {
-                                ptr: *inner,
+                                ptr,
                                 value: Expr::Binary {
                                     op,
                                     lhs: Box::new(read_expr),
                                     rhs: Box::new(rhs),
                                 },
                             }
+                        }
+                        Expr::Index { obj, index } => {
+                            let o = bind_place(self, *obj);
+                            let idx = bind_tmp(self, *index);
+                            let target = Expr::Index {
+                                obj: Box::new(o),
+                                index: Box::new(idx),
+                            };
+                            let value = Expr::Binary {
+                                op,
+                                lhs: Box::new(target.clone()),
+                                rhs: Box::new(rhs),
+                            };
+                            Stmt::Assign { target, value }
+                        }
+                        Expr::Field { obj, name } => {
+                            let o = bind_place(self, *obj);
+                            let target = Expr::Field {
+                                obj: Box::new(o),
+                                name,
+                            };
+                            let value = Expr::Binary {
+                                op,
+                                lhs: Box::new(target.clone()),
+                                rhs: Box::new(rhs),
+                            };
+                            Stmt::Assign { target, value }
                         }
                         target => {
                             let value = Expr::Binary {
@@ -1976,7 +2067,8 @@ impl Parser {
 
     fn prefix_bp(op: &Tok) -> Option<u8> {
         match op {
-            Tok::Minus | Tok::Not => Some(25),
+            Tok::Not => Some(8),
+            Tok::Minus => Some(25),
             Tok::Tilde => Some(27),
             Tok::Star | Tok::StarStar | Tok::Amp => Some(29),
             _ => None,

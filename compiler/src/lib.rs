@@ -107,7 +107,7 @@ pub fn compile_with_ptr_size(
         .map_err(CompileError::Parse)?;
 
     defaults::expand_program(&mut program)?;
-    desugar::desugar_program(&mut program);
+    desugar::desugar_program(&mut program)?;
     lift::lift_program(&mut program);
     if optimize {
         opt::optimize_program(&mut program);

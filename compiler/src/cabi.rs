@@ -91,7 +91,7 @@ impl CType {
                 CType::Ptr(_) => format!("{}*", inner.c_name()),
                 _ => format!("{} *", inner.c_name()),
             },
-            CType::Slice(_) => "void *".into(),
+            CType::Slice(elem) => format!("struct {{ {} *ptr; size_t len; }}", elem.c_name()),
             CType::Array(elem, _) => elem.c_name(),
             CType::Struct(s) => s.clone(),
         }
@@ -430,6 +430,8 @@ pub fn resolve_c_type_with_set(
             "f32" => Ok(CType::F32),
             "f64" | "float" => Ok(CType::F64),
             "bool" => Ok(CType::Bool),
+            "usize" => Ok(CType::U64),
+            "isize" => Ok(CType::I64),
             "ptr" => Ok(CType::Ptr(None)),
             other if repr_names.contains(other) => Ok(CType::Struct(other.to_string())),
             other => Err(format!(
@@ -507,31 +509,42 @@ pub fn expand_layout_intrinsics_with_ptr_size(
     ptr_size: usize,
 ) -> Result<(), String> {
     let layout = CLayout::from_program_with_ptr_size(prog, ptr_size)?;
-    let empty = HashMap::new();
+    let mut const_ints = HashMap::new();
+    for item in prog.iter() {
+        if let Item::Const {
+            name,
+            value: Expr::Int(v),
+            ..
+        } = item
+        {
+            const_ints.insert(name.clone(), *v);
+        }
+    }
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => {
                 for p in f.params.iter_mut() {
                     if let Some(d) = &mut p.default {
-                        expand_expr_intrinsics(d, &layout, &empty)?;
+                        expand_expr_intrinsics(d, &layout, &const_ints)?;
                     }
                 }
-                expand_block_intrinsics(&mut f.body, &layout, &empty)?;
+                expand_block_intrinsics(&mut f.body, &layout, &const_ints)?;
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
                     for p in m.params.iter_mut() {
                         if let Some(d) = &mut p.default {
-                            expand_expr_intrinsics(d, &layout, &empty)?;
+                            expand_expr_intrinsics(d, &layout, &const_ints)?;
                         }
                     }
-                    expand_block_intrinsics(&mut m.body, &layout, &empty)?;
+                    expand_block_intrinsics(&mut m.body, &layout, &const_ints)?;
                 }
             }
-            Item::Stmt(s) => expand_stmt_intrinsics(s, &layout, &empty)?,
-            Item::Const { .. }
-            | Item::Static { .. }
-            | Item::Trait(_)
+            Item::Stmt(s) => expand_stmt_intrinsics(s, &layout, &const_ints)?,
+            Item::Const { value, .. } | Item::Static { value, .. } => {
+                expand_expr_intrinsics(value, &layout, &const_ints)?;
+            }
+            Item::Trait(_)
             | Item::ExternBlock(_)
             | Item::Import(_) => {}
         }

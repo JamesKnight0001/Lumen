@@ -42,10 +42,12 @@ pub enum AbiScalar {
     I16,
     I32,
     I64,
+    Isize,
     U8,
     U16,
     U32,
     U64,
+    Usize,
     F32,
     F64,
     Bool,
@@ -58,10 +60,12 @@ impl AbiScalar {
             AbiScalar::I16 => "int16_t",
             AbiScalar::I32 => "int32_t",
             AbiScalar::I64 => "int64_t",
+            AbiScalar::Isize => "intptr_t",
             AbiScalar::U8 => "uint8_t",
             AbiScalar::U16 => "uint16_t",
             AbiScalar::U32 => "uint32_t",
             AbiScalar::U64 => "uint64_t",
+            AbiScalar::Usize => "size_t",
             AbiScalar::F32 => "float",
             AbiScalar::F64 => "double",
             AbiScalar::Bool => "bool",
@@ -73,11 +77,11 @@ impl AbiScalar {
             AbiScalar::I8 => "i8",
             AbiScalar::I16 => "i16",
             AbiScalar::I32 => "i32",
-            AbiScalar::I64 => "i64",
+            AbiScalar::I64 | AbiScalar::Isize => "i64",
             AbiScalar::U8 | AbiScalar::Bool => "i8",
             AbiScalar::U16 => "i16",
             AbiScalar::U32 => "i32",
-            AbiScalar::U64 => "i64",
+            AbiScalar::U64 | AbiScalar::Usize => "i64",
             AbiScalar::F32 => "float",
             AbiScalar::F64 => "double",
         }
@@ -89,10 +93,12 @@ impl AbiScalar {
             AbiScalar::I16 => "i16",
             AbiScalar::I32 => "i32",
             AbiScalar::I64 => "i64",
+            AbiScalar::Isize => "isize",
             AbiScalar::U8 => "u8",
             AbiScalar::U16 => "u16",
             AbiScalar::U32 => "u32",
             AbiScalar::U64 => "u64",
+            AbiScalar::Usize => "usize",
             AbiScalar::F32 => "f32",
             AbiScalar::F64 => "f64",
             AbiScalar::Bool => "bool",
@@ -104,14 +110,14 @@ impl AbiScalar {
             AbiScalar::I8 | AbiScalar::U8 | AbiScalar::Bool => 1,
             AbiScalar::I16 | AbiScalar::U16 => 2,
             AbiScalar::I32 | AbiScalar::U32 | AbiScalar::F32 => 4,
-            AbiScalar::I64 | AbiScalar::U64 | AbiScalar::F64 => 8,
+            AbiScalar::I64 | AbiScalar::Isize | AbiScalar::U64 | AbiScalar::Usize | AbiScalar::F64 => 8,
         }
     }
 
     pub fn is_signed(self) -> bool {
         matches!(
             self,
-            AbiScalar::I8 | AbiScalar::I16 | AbiScalar::I32 | AbiScalar::I64
+            AbiScalar::I8 | AbiScalar::I16 | AbiScalar::I32 | AbiScalar::I64 | AbiScalar::Isize
         )
     }
 
@@ -438,14 +444,23 @@ impl ExportPlan {
         s.push_str("#if defined(__cplusplus)\n");
         s.push_str("#define LUMEN_STATIC_ASSERT(c, m) static_assert(c, m)\n");
         s.push_str("#define LUMEN_ALIGNOF(T) alignof(T)\n");
+        s.push_str("#define LUMEN_ALIGNAS(N) alignas(N)\n");
         s.push_str("#else\n");
         s.push_str("#define LUMEN_STATIC_ASSERT(c, m) _Static_assert(c, m)\n");
         s.push_str("#define LUMEN_ALIGNOF(T) _Alignof(T)\n");
+        s.push_str("#define LUMEN_ALIGNAS(N) _Alignas(N)\n");
+        s.push_str("#endif\n");
+        s.push_str("#if defined(__GNUC__) || defined(__clang__)\n");
+        s.push_str("#define LUMEN_ALIGN_TYPE(N) __attribute__((aligned(N)))\n");
+        s.push_str("#elif defined(_MSC_VER)\n");
+        s.push_str("#define LUMEN_ALIGN_TYPE(N) __declspec(align(N))\n");
+        s.push_str("#else\n");
+        s.push_str("#define LUMEN_ALIGN_TYPE(N)\n");
         s.push_str("#endif\n\n");
         s.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
         for st in self.layout.ordered() {
-            s.push_str(&struct_definition(st));
+            s.push_str(&struct_definition(st, &self.layout));
         }
 
         s.push_str("typedef struct LumenAllocator {\n");
@@ -602,15 +617,35 @@ fn c_decl(c_type: &str, name: &str) -> String {
     }
 }
 
-fn struct_definition(st: &CStruct) -> String {
+fn struct_definition(st: &CStruct, layout: &CLayout) -> String {
     let mut s = String::new();
     if st.packed {
         s.push_str("#pragma pack(push, 1)\n");
     }
-    s.push_str(&format!("typedef struct {} {{\n", st.name));
-    for f in &st.fields {
+    let kind = if st.is_union { "union" } else { "struct" };
+    let natural_align = st
+        .fields
+        .iter()
+        .map(|f| f.ty.align(layout))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let need_align = !st.packed && st.align > natural_align;
+    if need_align && st.fields.is_empty() {
+        s.push_str(&format!(
+            "typedef {kind} LUMEN_ALIGN_TYPE({}) {} {{\n",
+            st.align, st.name
+        ));
+    } else {
+        s.push_str(&format!("typedef {kind} {} {{\n", st.name));
+    }
+    for (idx, f) in st.fields.iter().enumerate() {
         let decl = f.ty.c_field_decl(&f.name, f.is_volatile);
-        s.push_str(&format!("    {decl};\n"));
+        if need_align && idx == 0 {
+            s.push_str(&format!("    LUMEN_ALIGNAS({}) {decl};\n", st.align));
+        } else {
+            s.push_str(&format!("    {decl};\n"));
+        }
     }
     s.push_str(&format!("}} {};\n", st.name));
     if st.packed {
@@ -641,10 +676,12 @@ fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<A
             "i16" => Ok(AbiParamKind::Scalar(AbiScalar::I16)),
             "i32" => Ok(AbiParamKind::Scalar(AbiScalar::I32)),
             "i64" | "int" => Ok(AbiParamKind::Scalar(AbiScalar::I64)),
+            "isize" => Ok(AbiParamKind::Scalar(AbiScalar::Isize)),
             "u8" => Ok(AbiParamKind::Scalar(AbiScalar::U8)),
             "u16" => Ok(AbiParamKind::Scalar(AbiScalar::U16)),
             "u32" => Ok(AbiParamKind::Scalar(AbiScalar::U32)),
             "u64" => Ok(AbiParamKind::Scalar(AbiScalar::U64)),
+            "usize" => Ok(AbiParamKind::Scalar(AbiScalar::Usize)),
             "f32" => Ok(AbiParamKind::Scalar(AbiScalar::F32)),
             "f64" | "float" => Ok(AbiParamKind::Scalar(AbiScalar::F64)),
             "bool" => Ok(AbiParamKind::Scalar(AbiScalar::Bool)),
@@ -683,10 +720,12 @@ fn ret_kind(ty: &Type, layout: &CLayout, fname: &str) -> Result<AbiRet, String> 
             "i16" => Ok(AbiRet::Scalar(AbiScalar::I16)),
             "i32" => Ok(AbiRet::Scalar(AbiScalar::I32)),
             "i64" | "int" => Ok(AbiRet::Scalar(AbiScalar::I64)),
+            "isize" => Ok(AbiRet::Scalar(AbiScalar::Isize)),
             "u8" => Ok(AbiRet::Scalar(AbiScalar::U8)),
             "u16" => Ok(AbiRet::Scalar(AbiScalar::U16)),
             "u32" => Ok(AbiRet::Scalar(AbiScalar::U32)),
             "u64" => Ok(AbiRet::Scalar(AbiScalar::U64)),
+            "usize" => Ok(AbiRet::Scalar(AbiScalar::Usize)),
             "f32" => Ok(AbiRet::Scalar(AbiScalar::F32)),
             "f64" | "float" => Ok(AbiRet::Scalar(AbiScalar::F64)),
             "bool" => Ok(AbiRet::Scalar(AbiScalar::Bool)),

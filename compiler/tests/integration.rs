@@ -1949,5 +1949,278 @@ fn wave_g_transformer_layer_example() {
     assert_eq!(vm_out, expected);
 }
 
+#[test]
+fn wave_h_thread_gc_safety() {
+    let dir = std::env::temp_dir().join(format!("lumen_wh_thread_gc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("thread_gc.lm");
+    let exe = dir.join("thread_gc.exe");
+    let src = r#"
+import thread
+import sync
+import gc
+
+struct Msg:
+    tag: str
+    items: list
+
+fn worker(ch_id: i64, k: i64):
+    let acc = []
+    for i in 0..40:
+        acc.push(f"item-{k}-{i}")
+    gc.collect()
+    let sent = Msg(tag: f"chan-{k}", items: [k, k + 1, acc[39]])
+    sync.channel_send(ch_id, sent)
+    return Msg(tag: f"ret-{k}", items: [acc[0], acc[39], f"sum-{k * 10}"])
+
+fn main():
+    let ch = sync.channel_new(8)
+    let ts = []
+    for k in 0..4:
+        ts.push(thread.spawn(fn(arg) = worker(ch, arg), k))
+    let rets = []
+    for t in ts:
+        rets.push(thread.join(t))
+    gc.collect()
+    let chan_tags = []
+    for _ in 0..4:
+        let m = sync.channel_recv(ch)
+        chan_tags.push(m.tag)
+    sync.channel_free(ch)
+    gc.collect()
+    chan_tags.sort()
+    let ret_tags = [r.tag for r in rets]
+    let last_items = [r.items[2] for r in rets]
+    print(f"{chan_tags.join(\",\")}|{ret_tags.join(\",\")}|{last_items.join(\",\")}")
+"#;
+    std::fs::write(&lm, src).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let b = std::process::Command::new(lumen)
+        .args([
+            "build",
+            &lm.to_string_lossy(),
+            "--backend",
+            "llvm",
+            "-o",
+            &exe.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "llvm build failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let r = std::process::Command::new(&exe)
+        .env("LUMEN_GC_STRESS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "thread gc run failed: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&r.stdout).trim(),
+        "chan-0,chan-1,chan-2,chan-3|ret-0,ret-1,ret-2,ret-3|sum-0,sum-10,sum-20,sum-30"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_h_gpu_short_circuit_ptx() {
+    let src = r#"
+@gpu
+fn safe_mark(arr: *f32, n: i32):
+    let i = gpu.thread_x() as i32
+    if i >= 0 and i < n and arr[i] > 0.0:
+        arr[i] = 1.0
+    if i < 0 or i >= n:
+        return
+"#;
+    let prog = compile(src, Path::new("."), false).unwrap();
+    let ir = lumenc::gpugen::generate_nvptx_ir(&prog).unwrap();
+    assert!(
+        ir.contains("g.sc.rhs") && ir.contains("g.sc.short") && ir.contains("g.sc.end"),
+        "expected short-circuiting blocks in @gpu IR, got:\n{ir}"
+    );
+}
+
+#[test]
+fn wave_h_asm_multi_arg_and_cast() {
+    let src = r#"
+import cffi
+import simd
+
+fn main():
+    let a = cffi.cbuf(16)
+    let b = cffi.cbuf(16)
+    let c = cffi.cbuf(16)
+    cffi.set_f32(a, 0, 1.0)
+    cffi.set_f32(a, 4, 2.0)
+    cffi.set_f32(a, 8, 3.0)
+    cffi.set_f32(a, 12, 4.0)
+    cffi.set_f32(b, 0, 5.0)
+    cffi.set_f32(b, 4, 6.0)
+    cffi.set_f32(b, 8, 7.0)
+    cffi.set_f32(b, 12, 8.0)
+    simd.gemm_f32(2, 2, 2, cffi.addr(a), cffi.addr(b), cffi.addr(c))
+    let c0 = cffi.get_f32(c, 0)
+    let c3 = cffi.get_f32(c, 12)
+    let cast_str = f"{3.9 as i32}|{260 as u8}|{255 as i8}|{42 as f64}|{(42 != 0) as bool}|{(0 != 0) as bool}|{1.25 as f32}"
+    print(f"{c0},{c3}|{cast_str}")
+"#;
+    let native_out = run_lumen_all_backends("wave_h_asm_cast", src);
+    let vm_out = run_lumen_vm("asm_cast", src);
+    assert_eq!(native_out, "19.0,50.0|3|4|-1|42.0|true|false|1.25");
+    assert_eq!(vm_out, "19.0,50.0|3|4|-1|42.0|true|false|1.25");
+}
+
+#[test]
+fn wave_h_frontend_escape_desugar_top_level_and_cabi() {
+    let src = r#"
+import json
+import regex
+
+enum Color:
+    Red
+    Blue
+
+enum Opt:
+    None
+    Some(v: i64)
+
+struct BoxVal:
+    v: i64
+
+struct Pair:
+    a: i64
+    b: i64
+
+impl Pair:
+    fn get_sum(self, bonus = 5):
+        return (self.a ?? 0) + (self.b ?? 0) + bonus
+
+struct Mapper:
+    scale: i64
+
+impl Mapper:
+    fn map(self, v):
+        return self.scale + v
+
+fn endpoints(xs):
+    return [xs[0], xs[len(xs) - 1]]
+
+fn warmth(c):
+    match c:
+        case Color.Red:
+            return "warm"
+        case Color.Blue:
+            return "cool"
+        case _:
+            return "other"
+
+fn bump(hits: list) -> i64:
+    hits[0] += 1
+    return 0
+
+fn gdef(a, b = 10):
+    return a + b
+
+fn shadow_default_fn():
+    let gdef = fn(x) = x + 1
+    return gdef(4)
+
+fn println(x):
+    return f"user:{x}"
+
+fn check_branch_desugar(flag):
+    let xs = [1, 2]
+    if flag:
+        xs = Mapper(scale: 7)
+    else:
+        xs = Mapper(scale: 7)
+    return xs.map(3)
+
+fn make_non_escape_alias():
+    let xs = [10, 20]
+    let y = xs ?? nil
+    return y
+
+fn run_checks(top_e, top_w):
+    let p_not = f"{not 1 == 2}|{not 1 == 1}"
+    let arr = [10, 20]
+    let hits = [0]
+    arr[bump(hits)] += 5
+    let eq_mix = Opt.Some(1) == BoxVal(v: 1)
+    let p = Pair(10)
+    let sum_vm = p.get_sum()
+    let j = json.parse("{\"s\":\"café\\uD83D\\uDE00\"}")
+    let rx = regex.replace_all("", "hé", "!")
+    let big = 0
+    for i in 0..17000000:
+        if i >= 16999998:
+            big += 1
+    let aliased = make_non_escape_alias()
+    print(f"{p_not}|{hits[0]}:{arr[0]}|{eq_mix}|{top_e[0]}-{top_e[1]}:{top_w}|{sum_vm}|{println(9)}|{shadow_default_fn()}|{check_branch_desugar(true)}|{j[\"s\"]}|{rx}|{big}|{aliased[1]}")
+
+let top_e = endpoints([3, 7, 9])
+let top_w = warmth(Color.Blue)
+run_checks(top_e, top_w)
+"#;
+    let expected = "true|false|1:15|false|3-9:cool|15|user:9|5|10|café😀|!h!é!|2|20";
+    let native_out = run_lumen_all_backends("wave_h_fe", src);
+    let vm_out = run_lumen_vm("wh_fe", src);
+    assert_eq!(native_out, expected);
+    assert_eq!(vm_out, expected);
+
+    let bad_errdefer = r#"
+@nogc
+fn bad() -> i64:
+    errdefer:
+        let x = 1
+    return 0
+"#;
+    assert!(compile(bad_errdefer, Path::new("."), false).is_err());
+
+    let cabi_src = r#"
+repr(C) union WordBytes:
+    w: usize
+    s: isize
+
+repr(C, align(64)) struct Aligned64:
+    u: WordBytes
+    count: usize
+
+export unsafe fn touch(a: *Aligned64) -> usize:
+    return (*a).count
+"#;
+    let prog = compile(cabi_src, Path::new("."), false).unwrap();
+    let plan = lumenc::exports::ExportPlan::from_program(&prog).unwrap();
+    let hdr = plan.c_header("wh_abi");
+    assert!(hdr.contains("typedef union WordBytes {"));
+    assert!(hdr.contains("typedef struct Aligned64 {"));
+    assert!(hdr.contains("LUMEN_ALIGNAS(64) WordBytes u;"));
+
+    let dir = std::env::temp_dir().join(format!("lumen_wh_hdr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let hp = dir.join("wh_abi.h");
+    std::fs::write(&hp, &hdr).unwrap();
+    if let Ok(st) = std::process::Command::new("clang")
+        .args(["-fsyntax-only", "-x", "c", "-Wall", "-Wextra", &hp.to_string_lossy()])
+        .output()
+    {
+        assert!(
+            st.status.success(),
+            "generated C header failed clang check:\n{}\nheader:\n{}",
+            String::from_utf8_lossy(&st.stderr),
+            hdr
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 
