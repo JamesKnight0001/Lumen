@@ -1,15 +1,43 @@
-//! Compiler-native GPU compute backend targeting LLVM `nvptx64-nvidia-cuda`.
-//!
-//! Compiles `@gpu` functions into PTX assembly via `nvptx64` LLVM IR + `clang --target=nvptx64-nvidia-cuda`,
-//! allowing host executables to embed and launch GPU kernels directly on NVIDIA GPUs through `nvcuda.dll`.
+//! Compiler-native GPU compute backend targeting NVIDIA NVPTX (`nvptx64-nvidia-cuda`),
+//! AMD ROCm (`amdgcn-amd-amdhsa`), Vulkan compute GLSL 450, and Apple Metal MSL 3.0.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::{BinOp, Expr, FnDef, Item, Program, Stmt, Type, UnOp};
 use crate::cabi::CLayout;
 use crate::llvm_nogc::NativeTy;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuBackend {
+    Cuda,
+    Rocm,
+    Vulkan,
+    Metal,
+}
+
+impl GpuBackend {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "cuda" | "nvptx" | "ptx" => Ok(Self::Cuda),
+            "rocm" | "amd" | "amdgcn" | "hip" => Ok(Self::Rocm),
+            "vulkan" | "spirv" | "glsl" => Ok(Self::Vulkan),
+            "metal" | "msl" => Ok(Self::Metal),
+            other => Err(format!(
+                "unknown --gpu-backend '{other}' (expected cuda, rocm, vulkan, or metal)"
+            )),
+        }
+    }
+
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Cuda | Self::Rocm => "ll",
+            Self::Vulkan => "comp",
+            Self::Metal => "metal",
+        }
+    }
+}
 
 static GPU_TMP_SEQ: AtomicUsize = AtomicUsize::new(1);
 
@@ -18,27 +46,46 @@ pub fn has_gpu_kernels(prog: &Program) -> bool {
         .any(|it| matches!(it, Item::Fn(f) if f.has_attr("gpu")))
 }
 
-/// Generate raw LLVM IR targeting `nvptx64-nvidia-cuda` for all `@gpu` functions in `prog`.
+/// Generate backend code (LLVM IR / GLSL compute / Metal MSL) for `@gpu` + `@gpu_device` functions.
+pub fn generate_gpu_code(prog: &Program, backend: GpuBackend) -> Result<String, String> {
+    match backend {
+        GpuBackend::Cuda => generate_llvm_gpu_ir(prog, GpuBackend::Cuda),
+        GpuBackend::Rocm => generate_llvm_gpu_ir(prog, GpuBackend::Rocm),
+        GpuBackend::Vulkan => generate_vulkan_glsl(prog),
+        GpuBackend::Metal => generate_metal_msl(prog),
+    }
+}
+
+/// Generate raw LLVM IR targeting `nvptx64-nvidia-cuda` for all `@gpu` and `@gpu_device` functions.
 pub fn generate_nvptx_ir(prog: &Program) -> Result<String, String> {
+    generate_llvm_gpu_ir(prog, GpuBackend::Cuda)
+}
+
+fn generate_llvm_gpu_ir(prog: &Program, backend: GpuBackend) -> Result<String, String> {
     let mut expanded = prog.to_vec();
     crate::consts::expand_program_with_ptr_size(&mut expanded, 8)?;
     crate::cabi::expand_layout_intrinsics_with_ptr_size(&mut expanded, 8)?;
     let cabi = CLayout::from_program_with_ptr_size(&expanded, 8)?;
 
+    let mut device_fns: BTreeMap<String, FnDef> = BTreeMap::new();
     let mut kernels: Vec<&FnDef> = Vec::new();
     for it in &expanded {
         if let Item::Fn(f) = it {
-            if f.has_attr("gpu") {
+            if f.has_attr("gpu_device") {
+                device_fns.insert(f.name.clone(), f.clone());
+            } else if f.has_attr("gpu") {
                 kernels.push(f);
             }
         }
     }
-    if kernels.is_empty() {
+    if kernels.is_empty() && device_fns.is_empty() {
         return Ok(String::new());
     }
 
     let mut g = NvptxGen {
+        backend,
         cabi,
+        device_fns,
         decls: String::new(),
         shared_globals: String::new(),
         declared: std::collections::HashSet::new(),
@@ -49,15 +96,26 @@ pub fn generate_nvptx_ir(prog: &Program) -> Result<String, String> {
         has_dyn_shared: false,
     };
 
+    let dev_list: Vec<FnDef> = g.device_fns.values().cloned().collect();
+    for df in &dev_list {
+        g.gen_fn_inner(df, false)?;
+    }
     for k in &kernels {
-        g.gen_kernel(k)?;
+        g.gen_fn_inner(k, true)?;
     }
 
     let mut out = String::new();
-    out.push_str("; Lumen NVPTX64 GPU compute module\n");
-    out.push_str("source_filename = \"lumen-gpu\"\n");
-    out.push_str("target datalayout = \"e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v32:32:32-v64:64:64-v128:128:128-n16:32:64\"\n");
-    out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
+    if backend == GpuBackend::Rocm {
+        out.push_str("; Lumen AMDGCN ROCm GPU compute module\n");
+        out.push_str("source_filename = \"lumen-gpu-rocm\"\n");
+        out.push_str("target datalayout = \"e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9\"\n");
+        out.push_str("target triple = \"amdgcn-amd-amdhsa\"\n\n");
+    } else {
+        out.push_str("; Lumen NVPTX64 GPU compute module\n");
+        out.push_str("source_filename = \"lumen-gpu\"\n");
+        out.push_str("target datalayout = \"e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v32:32:32-v64:64:64-v128:128:128-n16:32:64\"\n");
+        out.push_str("target triple = \"nvptx64-nvidia-cuda\"\n\n");
+    }
     if !g.decls.is_empty() {
         out.push_str(&g.decls);
         out.push('\n');
@@ -67,16 +125,18 @@ pub fn generate_nvptx_ir(prog: &Program) -> Result<String, String> {
         out.push('\n');
     }
     out.push_str(&g.body);
-    out.push_str("!nvvm.annotations = !{");
-    for (i, _) in kernels.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
+    if backend == GpuBackend::Cuda && !kernels.is_empty() {
+        out.push_str("!nvvm.annotations = !{");
+        for (i, _) in kernels.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let _ = write!(out, "!{i}");
         }
-        let _ = write!(out, "!{i}");
-    }
-    out.push_str("}\n");
-    for (i, k) in kernels.iter().enumerate() {
-        let _ = writeln!(out, "!{i} = !{{ptr @{}, !\"kernel\", i32 1}}", k.name);
+        out.push_str("}\n");
+        for (i, k) in kernels.iter().enumerate() {
+            let _ = writeln!(out, "!{i} = !{{ptr @{}, !\"kernel\", i32 1}}", k.name);
+        }
     }
     Ok(out)
 }
@@ -139,7 +199,9 @@ pub fn compile_program_to_ptx(prog: &Program, gpu_arch: &str) -> Result<Option<S
 }
 
 struct NvptxGen {
+    backend: GpuBackend,
     cabi: CLayout,
+    device_fns: BTreeMap<String, FnDef>,
     decls: String,
     shared_globals: String,
     declared: std::collections::HashSet<String>,
@@ -155,6 +217,8 @@ struct GpuCtx {
     var_types: HashMap<String, Type>,
     loops: Vec<(String, String)>,
     fastmath: bool,
+    is_kernel: bool,
+    ret_ty: NativeTy,
 }
 
 impl NvptxGen {
@@ -174,22 +238,31 @@ impl NvptxGen {
         }
     }
 
-    fn gen_kernel(&mut self, f: &FnDef) -> Result<(), String> {
+    fn gen_fn_inner(&mut self, f: &FnDef, is_kernel: bool) -> Result<(), String> {
         self.tmp = 0;
         self.lbl = 0;
-        if !matches!(f.ret, Type::Unknown | Type::Nil) {
-            return Err(format!(
-                "@gpu kernel '{}' must return `void` / `nil`",
-                f.name
-            ));
-        }
+        let ret_ty = if is_kernel {
+            if !matches!(f.ret, Type::Unknown | Type::Nil) {
+                return Err(format!(
+                    "@gpu kernel '{}' must return `void` / `nil`",
+                    f.name
+                ));
+            }
+            NativeTy::Void
+        } else if matches!(f.ret, Type::Unknown | Type::Nil) || matches!(&f.ret, Type::Named(n) if n == "void") {
+            NativeTy::Void
+        } else {
+            NativeTy::from_ast(&f.ret, &self.cabi)?
+        };
         let mut params = Vec::with_capacity(f.params.len());
         for (i, p) in f.params.iter().enumerate() {
             let nty = NativeTy::from_ast(&p.ty, &self.cabi)?;
             if matches!(nty, NativeTy::Void) || nty.is_aggregate() {
                 return Err(format!(
-                    "@gpu kernel '{}': param '{}' must be a scalar or pointer (*T)",
-                    f.name, p.name
+                    "@gpu {} '{}': param '{}' must be a scalar or pointer (*T)",
+                    if is_kernel { "kernel" } else { "device fn" },
+                    f.name,
+                    p.name
                 ));
             }
             let attr = if p.is_restrict && nty.is_ptr() {
@@ -207,7 +280,21 @@ impl NvptxGen {
             .join(", ");
 
         let mut head = String::new();
-        let _ = writeln!(head, "define ptx_kernel void @{}({sig}) {{", f.name);
+        if is_kernel {
+            let cc = if self.backend == GpuBackend::Rocm {
+                "amdgpu_kernel "
+            } else {
+                "ptx_kernel "
+            };
+            let _ = writeln!(head, "define {cc}void @{}({sig}) {{", f.name);
+        } else {
+            let _ = writeln!(
+                head,
+                "define internal {} @{}({sig}) alwaysinline {{",
+                ret_ty.llty(),
+                f.name
+            );
+        }
         head.push_str("entry:\n");
 
         let mut ctx = GpuCtx {
@@ -215,6 +302,8 @@ impl NvptxGen {
             var_types: HashMap::new(),
             loops: Vec::new(),
             fastmath: f.has_attr("fastmath"),
+            is_kernel,
+            ret_ty: ret_ty.clone(),
         };
 
         let mut body = String::new();
@@ -235,7 +324,16 @@ impl NvptxGen {
             }
         }
         if !terminated {
-            body.push_str("  ret void\n");
+            if matches!(ret_ty, NativeTy::Void) {
+                body.push_str("  ret void\n");
+            } else {
+                let zero = match &ret_ty {
+                    NativeTy::F16 | NativeTy::Bf16 | NativeTy::F32 | NativeTy::F64 => "0.0",
+                    NativeTy::Ptr(_) => "null",
+                    _ => "0",
+                };
+                let _ = writeln!(body, "  ret {} {zero}", ret_ty.llty());
+            }
         }
 
         let mut hoisted = String::new();
@@ -410,7 +508,10 @@ impl NvptxGen {
                 if let Expr::Ident(m) = &**obj {
                     if m == "gpu" {
                         return Ok(match name.as_str() {
-                            "sync_threads" | "sync_warp" => NativeTy::Void,
+                            "sync_threads" | "sync_warp" | "wmma_load_a" | "wmma_load_b"
+                            | "wmma_load_c" | "wmma_mma" | "wmma_store" | "load_f32x4"
+                            | "store_f32x4" | "load_f16x2" | "store_f16x2" | "cp_async_ca"
+                            | "cp_async_cg" | "cp_async_commit" | "cp_async_wait" => NativeTy::Void,
                             "shared_f32" | "dynamic_shared_f32" => {
                                 NativeTy::Ptr(Some(Box::new(NativeTy::F32)))
                             }
@@ -426,10 +527,26 @@ impl NvptxGen {
                             "shared_bf16" | "dynamic_shared_bf16" => {
                                 NativeTy::Ptr(Some(Box::new(NativeTy::Bf16)))
                             }
-                            "dynamic_shared_u8" => {
+                            "shared_u8" | "dynamic_shared_u8" => {
                                 NativeTy::Ptr(Some(Box::new(NativeTy::U8)))
                             }
-                            "shfl_down_f32" | "shfl_xor_f32" | "atomic_add_f32" => NativeTy::F32,
+                            "shfl_down_f32" | "shfl_xor_f32" | "atomic_add_f32"
+                            | "mma_sync_m16n8k16_f16" | "mma_sync_m16n8k16_bf16"
+                            | "f8e4m3_to_f32" | "f8e5m2_to_f32" => NativeTy::F32,
+                            "atomic_add_f64" => NativeTy::F64,
+                            "shfl_sync" | "shfl_up_sync" | "shfl_down_sync" | "shfl_xor_sync" => {
+                                if let Some(a1) = args.get(1) {
+                                    self.infer_ty(a1, ctx).unwrap_or(NativeTy::I32)
+                                } else {
+                                    NativeTy::I32
+                                }
+                            }
+                            "ballot_sync" | "match_any_sync" | "activemask" => NativeTy::U32,
+                            "any_sync" | "all_sync" => NativeTy::Bool,
+                            "f32_to_f8e4m3" | "f32_to_f8e5m2" | "pack_i4" => NativeTy::U8,
+                            n if n.starts_with("atomic_") && n.ends_with("_u32") => NativeTy::U32,
+                            n if n.starts_with("atomic_") && n.ends_with("_i64") => NativeTy::I64,
+                            n if n.starts_with("atomic_") && n.ends_with("_u64") => NativeTy::U64,
                             _ => NativeTy::I32,
                         });
                     }
@@ -479,6 +596,19 @@ impl NvptxGen {
                 } else {
                     Ok(NativeTy::I32)
                 }
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident(name) = &**callee {
+                    if let Some(df) = self.device_fns.get(name) {
+                        if matches!(df.ret, Type::Unknown | Type::Nil)
+                            || matches!(&df.ret, Type::Named(n) if n == "void")
+                        {
+                            return Ok(NativeTy::Void);
+                        }
+                        return NativeTy::from_ast(&df.ret, &self.cabi);
+                    }
+                }
+                Ok(NativeTy::I32)
             }
             Expr::IfElse { then, .. } => self.infer_ty(then, ctx),
             _ => Ok(NativeTy::I32),
@@ -542,11 +672,25 @@ impl NvptxGen {
                 Ok(())
             }
             Stmt::Return(None) => {
-                out.push_str("  ret void\n");
+                if matches!(ctx.ret_ty, NativeTy::Void) {
+                    out.push_str("  ret void\n");
+                    *terminated = true;
+                    Ok(())
+                } else {
+                    Err("@gpu_device function must return a value matching its return type".into())
+                }
+            }
+            Stmt::Return(Some(val)) => {
+                if ctx.is_kernel || matches!(ctx.ret_ty, NativeTy::Void) {
+                    return Err("@gpu kernels cannot return a value".into());
+                }
+                let rty = ctx.ret_ty.clone();
+                let (rv, rt) = self.gen_expr(val, Some(&rty), ctx, out)?;
+                let cv = self.coerce(&rv, &rt, &rty, out)?;
+                let _ = writeln!(out, "  ret {} {cv}", rty.llty());
                 *terminated = true;
                 Ok(())
             }
-            Stmt::Return(Some(_)) => Err("@gpu kernels cannot return a value".into()),
             Stmt::If {
                 cond,
                 then,
@@ -1021,28 +1165,121 @@ impl NvptxGen {
                 inputs,
                 has_output,
             } => {
-                let mut arg_strs = Vec::with_capacity(inputs.len());
-                for a in inputs {
-                    let (v, ty) = self.gen_expr(a, None, ctx, out)?;
-                    arg_strs.push(format!("{} {v}", ty.llty()));
+                let out_tys: Vec<NativeTy> = constraints
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|c| c.starts_with('='))
+                    .map(Self::asm_ret_ty)
+                    .collect();
+                if *has_output && out_tys.len() > 1 {
+                    let extra = out_tys.len() - 1;
+                    if inputs.len() < extra {
+                        return Err(format!(
+                            "@gpu: multi-output asm has {} outputs but only {} args (pass trailing *T out pointers)",
+                            out_tys.len(),
+                            inputs.len()
+                        ));
+                    }
+                    let split = inputs.len() - extra;
+                    let mut arg_strs = Vec::with_capacity(split);
+                    for a in &inputs[..split] {
+                        let (v, ty) = self.gen_expr(a, None, ctx, out)?;
+                        arg_strs.push(format!("{} {v}", ty.llty()));
+                    }
+                    let ret_agg = format!(
+                        "{{ {} }}",
+                        out_tys.iter().map(|t| t.llty()).collect::<Vec<_>>().join(", ")
+                    );
+                    let agg = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {agg} = call {ret_agg} asm sideeffect \"{template}\", \"{constraints}\"({})",
+                        arg_strs.join(", ")
+                    );
+                    let r0 = self.vreg();
+                    let _ = writeln!(out, "  {r0} = extractvalue {ret_agg} {agg}, 0");
+                    for (idx, out_ptr) in inputs[split..].iter().enumerate() {
+                        let (pv, pt) = self.gen_expr(out_ptr, Some(&NativeTy::Ptr(None)), ctx, out)?;
+                        let p = self.coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;
+                        let rv = self.vreg();
+                        let ot = &out_tys[idx + 1];
+                        let _ = writeln!(out, "  {rv} = extractvalue {ret_agg} {agg}, {}", idx + 1);
+                        let _ = writeln!(
+                            out,
+                            "  store {} {rv}, ptr {p}, align {}",
+                            ot.llty(),
+                            ot.align(&self.cabi)
+                        );
+                    }
+                    Ok((r0, out_tys[0].clone()))
+                } else {
+                    let mut arg_strs = Vec::with_capacity(inputs.len());
+                    for a in inputs {
+                        let (v, ty) = self.gen_expr(a, None, ctx, out)?;
+                        arg_strs.push(format!("{} {v}", ty.llty()));
+                    }
+                    if *has_output {
+                        let ret_ty = out_tys.into_iter().next().unwrap_or(NativeTy::I32);
+                        let r = self.vreg();
+                        let _ = writeln!(
+                            out,
+                            "  {r} = call {} asm sideeffect \"{template}\", \"{constraints}\"({})",
+                            ret_ty.llty(),
+                            arg_strs.join(", ")
+                        );
+                        Ok((r, ret_ty))
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "  call void asm sideeffect \"{template}\", \"{constraints}\"({})",
+                            arg_strs.join(", ")
+                        );
+                        Ok(("0".into(), NativeTy::Void))
+                    }
                 }
-                if *has_output {
-                    let ret_ty = Self::asm_ret_ty(constraints);
+            }
+            Expr::Call { callee, args } => {
+                let Expr::Ident(fname) = &**callee else {
+                    return Err("@gpu: calls require a named @gpu_device function".into());
+                };
+                let df = self
+                    .device_fns
+                    .get(fname)
+                    .cloned()
+                    .ok_or_else(|| format!("@gpu: call to unknown or non-@gpu_device function '{fname}'"))?;
+                if df.params.len() != args.len() {
+                    return Err(format!(
+                        "@gpu_device '{fname}' expects {} arg(s), got {}",
+                        df.params.len(),
+                        args.len()
+                    ));
+                }
+                let mut call_args = Vec::with_capacity(args.len());
+                for (a, p) in args.iter().zip(df.params.iter()) {
+                    let pty = NativeTy::from_ast(&p.ty, &self.cabi)?;
+                    let (v, vt) = self.gen_expr(a, Some(&pty), ctx, out)?;
+                    let cv = self.coerce(&v, &vt, &pty, out)?;
+                    call_args.push(format!("{} {cv}", pty.llty()));
+                }
+                let ret_ty = if matches!(df.ret, Type::Unknown | Type::Nil)
+                    || matches!(&df.ret, Type::Named(n) if n == "void")
+                {
+                    NativeTy::Void
+                } else {
+                    NativeTy::from_ast(&df.ret, &self.cabi)?
+                };
+                if matches!(ret_ty, NativeTy::Void) {
+                    let _ = writeln!(out, "  call void @{fname}({})", call_args.join(", "));
+                    Ok(("0".into(), NativeTy::Void))
+                } else {
                     let r = self.vreg();
                     let _ = writeln!(
                         out,
-                        "  {r} = call {} asm sideeffect \"{template}\", \"{constraints}\"({})",
+                        "  {r} = call {} @{fname}({})",
                         ret_ty.llty(),
-                        arg_strs.join(", ")
+                        call_args.join(", ")
                     );
                     Ok((r, ret_ty))
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "  call void asm sideeffect \"{template}\", \"{constraints}\"({})",
-                        arg_strs.join(", ")
-                    );
-                    Ok(("0".into(), NativeTy::Void))
                 }
             }
             Expr::Method { obj, name, args } => {
@@ -1068,8 +1305,13 @@ impl NvptxGen {
         out: &mut String,
     ) -> Result<(String, NativeTy), String> {
         if name == "sync_threads" {
-            self.need("llvm.nvvm.barrier0", "void @llvm.nvvm.barrier0()");
-            out.push_str("  call void @llvm.nvvm.barrier0()\n");
+            if self.backend == GpuBackend::Rocm {
+                self.need("llvm.amdgcn.s.barrier", "void @llvm.amdgcn.s.barrier()");
+                out.push_str("  call void @llvm.amdgcn.s.barrier()\n");
+            } else {
+                self.need("llvm.nvvm.barrier0", "void @llvm.nvvm.barrier0()");
+                out.push_str("  call void @llvm.nvvm.barrier0()\n");
+            }
             return Ok(("0".into(), NativeTy::Void));
         }
         if let Some(elem_ty) = match name {
@@ -1104,6 +1346,7 @@ impl NvptxGen {
             "shared_f64" => Some(NativeTy::F64),
             "shared_f16" => Some(NativeTy::F16),
             "shared_bf16" => Some(NativeTy::Bf16),
+            "shared_u8" => Some(NativeTy::U8),
             _ => None,
         } {
             if args.len() != 1 {
@@ -1135,9 +1378,14 @@ impl NvptxGen {
             }
             let (m, mt) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
             let m32 = self.coerce(&m, &mt, &NativeTy::I32, out)?;
-            out.push_str(&format!(
-                "  call void asm sideeffect \"bar.warp.sync $0;\", \"r\"(i32 {m32})\n"
-            ));
+            if self.backend == GpuBackend::Rocm {
+                self.need("llvm.amdgcn.wave.barrier", "void @llvm.amdgcn.wave.barrier()");
+                out.push_str("  call void @llvm.amdgcn.wave.barrier()\n");
+            } else {
+                out.push_str(&format!(
+                    "  call void asm sideeffect \"bar.warp.sync $0;\", \"r\"(i32 {m32})\n"
+                ));
+            }
             return Ok(("0".into(), NativeTy::Void));
         }
         if name == "shfl_down_f32" || name == "shfl_xor_f32" {
@@ -1158,27 +1406,531 @@ impl NvptxGen {
             );
             return Ok((r, NativeTy::F32));
         }
-        if name == "atomic_add_f32" || name == "atomic_add_i32" {
-            if args.len() != 2 {
-                return Err(format!("@gpu: gpu.{name}(ptr, val) expects 2 args"));
+        if matches!(name, "shfl_sync" | "shfl_up_sync" | "shfl_down_sync" | "shfl_xor_sync") {
+            if args.len() != 3 {
+                return Err(format!("@gpu: gpu.{name}(mask, val, lane_or_delta) expects 3 args"));
             }
-            let elem = if name == "atomic_add_f32" {
-                NativeTy::F32
-            } else {
-                NativeTy::I32
+            let (m, mt) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
+            let m32 = self.coerce(&m, &mt, &NativeTy::I32, out)?;
+            let (v, vt) = self.gen_expr(&args[1], None, ctx, out)?;
+            let (d, dt) = self.gen_expr(&args[2], Some(&NativeTy::I32), ctx, out)?;
+            let d32 = self.coerce(&d, &dt, &NativeTy::I32, out)?;
+            let mode = match name {
+                "shfl_sync" => "idx",
+                "shfl_up_sync" => "up",
+                "shfl_down_sync" => "down",
+                _ => "bfly",
             };
-            let (p, pt) = self.gen_expr(&args[0], None, ctx, out)?;
-            let ptr = self.coerce(&p, &pt, &NativeTy::Ptr(Some(Box::new(elem.clone()))), out)?;
-            let (v, vt) = self.gen_expr(&args[1], Some(&elem), ctx, out)?;
-            let cv = self.coerce(&v, &vt, &elem, out)?;
+            let clamp = if mode == "up" { "0" } else { "31" };
             let r = self.vreg();
-            let op = if elem == NativeTy::F32 { "fadd" } else { "add" };
+            if matches!(vt, NativeTy::F32) {
+                let _ = writeln!(
+                    out,
+                    "  {r} = call float asm sideeffect \"shfl.sync.{mode}.b32 $0, $1, $2, {clamp}, $3;\", \"=f,f,r,r\"(float {v}, i32 {d32}, i32 {m32})"
+                );
+                return Ok((r, NativeTy::F32));
+            }
+            let v32 = self.coerce(&v, &vt, &NativeTy::I32, out)?;
             let _ = writeln!(
                 out,
-                "  {r} = atomicrmw {op} ptr {ptr}, {} {cv} monotonic",
-                elem.llty()
+                "  {r} = call i32 asm sideeffect \"shfl.sync.{mode}.b32 $0, $1, $2, {clamp}, $3;\", \"=r,r,r,r\"(i32 {v32}, i32 {d32}, i32 {m32})"
             );
-            return Ok((r, elem));
+            return Ok((r, NativeTy::I32));
+        }
+        if name == "ballot_sync" || name == "match_any_sync" {
+            if args.len() != 2 {
+                return Err(format!("@gpu: gpu.{name}(mask, val) expects 2 args"));
+            }
+            let (m, mt) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
+            let m32 = self.coerce(&m, &mt, &NativeTy::I32, out)?;
+            let r = self.vreg();
+            if name == "ballot_sync" {
+                let (p, pt) = self.gen_expr(&args[1], Some(&NativeTy::Bool), ctx, out)?;
+                let pb = self.coerce(&p, &pt, &NativeTy::Bool, out)?;
+                let p32 = self.vreg();
+                let _ = writeln!(out, "  {p32} = zext i1 {pb} to i32");
+                let _ = writeln!(
+                    out,
+                    "  {r} = call i32 asm sideeffect \"{{ .reg .pred %p; setp.ne.u32 %p, $1, 0; vote.sync.ballot.b32 $0, %p, $2; }}\", \"=r,r,r\"(i32 {p32}, i32 {m32})"
+                );
+            } else {
+                let (v, vt) = self.gen_expr(&args[1], Some(&NativeTy::I32), ctx, out)?;
+                let v32 = self.coerce(&v, &vt, &NativeTy::I32, out)?;
+                let _ = writeln!(
+                    out,
+                    "  {r} = call i32 asm sideeffect \"match.any.sync.b32 $0, $1, $2;\", \"=r,r,r\"(i32 {v32}, i32 {m32})"
+                );
+            }
+            return Ok((r, NativeTy::U32));
+        }
+        if name == "any_sync" || name == "all_sync" {
+            if args.len() != 2 {
+                return Err(format!("@gpu: gpu.{name}(mask, pred) expects 2 args"));
+            }
+            let (m, mt) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
+            let m32 = self.coerce(&m, &mt, &NativeTy::I32, out)?;
+            let (p, pt) = self.gen_expr(&args[1], Some(&NativeTy::Bool), ctx, out)?;
+            let pb = self.coerce(&p, &pt, &NativeTy::Bool, out)?;
+            let p32 = self.vreg();
+            let tmp32 = self.vreg();
+            let b = self.vreg();
+            let op = if name == "any_sync" { "any" } else { "all" };
+            let _ = writeln!(out, "  {p32} = zext i1 {pb} to i32");
+            let _ = writeln!(
+                out,
+                "  {tmp32} = call i32 asm sideeffect \"{{ .reg .pred %p, %q; setp.ne.u32 %p, $1, 0; vote.sync.{op}.pred %q, %p, $2; selp.b32 $0, 1, 0, %q; }}\", \"=r,r,r\"(i32 {p32}, i32 {m32})"
+            );
+            let _ = writeln!(out, "  {b} = icmp ne i32 {tmp32}, 0");
+            return Ok((b, NativeTy::Bool));
+        }
+        if name == "activemask" {
+            if !args.is_empty() {
+                return Err("@gpu: gpu.activemask() expects 0 args".into());
+            }
+            let r = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {r} = call i32 asm sideeffect \"activemask.b32 $0;\", \"=r\"()"
+            );
+            return Ok((r, NativeTy::U32));
+        }
+        if name == "mma_sync_m16n8k16_f16" || name == "mma_sync_m16n8k16_bf16" {
+            if args.len() != 11 {
+                return Err(format!("@gpu: gpu.{name}(d_ptr, a0..a3, b0, b1, c0..c3) expects 11 args"));
+            }
+            let (dp, dpt) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let d_ptr = self.coerce(&dp, &dpt, &NativeTy::Ptr(None), out)?;
+            let mut reg_args = Vec::with_capacity(10);
+            for (i, arg) in args[1..].iter().enumerate() {
+                let want = if i < 6 { NativeTy::U32 } else { NativeTy::F32 };
+                let (v, vt) = self.gen_expr(arg, Some(&want), ctx, out)?;
+                let cv = self.coerce(&v, &vt, &want, out)?;
+                reg_args.push(format!("{} {cv}", want.llty()));
+            }
+            let ty_tag = if name.ends_with("_bf16") { "bf16" } else { "f16" };
+            let agg = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {agg} = call {{ float, float, float, float }} asm sideeffect \"mma.sync.aligned.m16n8k16.row.col.f32.{ty_tag}.{ty_tag}.f32 {{$0,$1,$2,$3}}, {{$4,$5,$6,$7}}, {{$8,$9}}, {{$10,$11,$12,$13}};\", \"=f,=f,=f,=f,r,r,r,r,r,r,f,f,f,f\"({})",
+                reg_args.join(", ")
+            );
+            let mut d0 = String::new();
+            for k in 0..4 {
+                let dk = self.vreg();
+                let gp = self.vreg();
+                let _ = writeln!(out, "  {dk} = extractvalue {{ float, float, float, float }} {agg}, {k}");
+                let _ = writeln!(out, "  {gp} = getelementptr inbounds float, ptr {d_ptr}, i64 {k}");
+                let _ = writeln!(out, "  store float {dk}, ptr {gp}, align 4");
+                if k == 0 {
+                    d0 = dk;
+                }
+            }
+            return Ok((d0, NativeTy::F32));
+        }
+        if matches!(name, "wmma_load_a" | "wmma_load_b" | "wmma_load_c" | "wmma_store") {
+            if args.len() != 3 {
+                return Err(format!("@gpu: gpu.{name}(frag, mem_ptr, ldm) expects 3 args"));
+            }
+            let (fp, fpt) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let fptr = self.coerce(&fp, &fpt, &NativeTy::Ptr(None), out)?;
+            let (mp, mpt) = self.gen_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let mptr = self.coerce(&mp, &mpt, &NativeTy::Ptr(None), out)?;
+            let (lv, lvt) = self.gen_expr(&args[2], Some(&NativeTy::I32), ctx, out)?;
+            let ldm = self.coerce(&lv, &lvt, &NativeTy::I32, out)?;
+            let (ptx_op, reg_c, is_load) = match name {
+                "wmma_load_a" => ("wmma.load.a.sync.aligned.row.m16n16k16.f16", "r", true),
+                "wmma_load_b" => ("wmma.load.b.sync.aligned.col.m16n16k16.f16", "r", true),
+                "wmma_load_c" => ("wmma.load.c.sync.aligned.row.m16n16k16.f32", "f", true),
+                _ => ("wmma.store.d.sync.aligned.row.m16n16k16.f32", "f", false),
+            };
+            let ll = if reg_c == "f" { "float" } else { "i32" };
+            if is_load {
+                let agg = self.vreg();
+                let out_c = vec![format!("={reg_c}"); 8].join(",");
+                let agg_ty = format!("{{ {} }}", [ll; 8].join(", "));
+                let _ = writeln!(
+                    out,
+                    "  {agg} = call {agg_ty} asm sideeffect \"{ptx_op} {{$0,$1,$2,$3,$4,$5,$6,$7}}, [$8], $9;\", \"{out_c},l,r\"(ptr {mptr}, i32 {ldm})"
+                );
+                for k in 0..8 {
+                    let ek = self.vreg();
+                    let gp = self.vreg();
+                    let _ = writeln!(out, "  {ek} = extractvalue {agg_ty} {agg}, {k}");
+                    let _ = writeln!(out, "  {gp} = getelementptr inbounds {ll}, ptr {fptr}, i64 {k}");
+                    let _ = writeln!(out, "  store {ll} {ek}, ptr {gp}, align 4");
+                }
+            } else {
+                let mut fargs = vec![format!("ptr {mptr}")];
+                let mut cs = vec!["l".to_string()];
+                for k in 0..8 {
+                    let gp = self.vreg();
+                    let ev = self.vreg();
+                    let _ = writeln!(out, "  {gp} = getelementptr inbounds float, ptr {fptr}, i64 {k}");
+                    let _ = writeln!(out, "  {ev} = load float, ptr {gp}, align 4");
+                    fargs.push(format!("float {ev}"));
+                    cs.push("f".into());
+                }
+                fargs.push(format!("i32 {ldm}"));
+                cs.push("r".into());
+                let _ = writeln!(
+                    out,
+                    "  call void asm sideeffect \"{ptx_op} [$0], {{$1,$2,$3,$4,$5,$6,$7,$8}}, $9;\", \"{}\"({})",
+                    cs.join(","),
+                    fargs.join(", ")
+                );
+            }
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "wmma_mma" {
+            if args.len() != 4 {
+                return Err("@gpu: gpu.wmma_mma(d_frag, a_frag, b_frag, c_frag) expects 4 args".into());
+            }
+            let (dp, dpt) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let dptr = self.coerce(&dp, &dpt, &NativeTy::Ptr(None), out)?;
+            let (ap, apt) = self.gen_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let aptr = self.coerce(&ap, &apt, &NativeTy::Ptr(None), out)?;
+            let (bp, bpt) = self.gen_expr(&args[2], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let bptr = self.coerce(&bp, &bpt, &NativeTy::Ptr(None), out)?;
+            let (cp, cpt) = self.gen_expr(&args[3], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let cptr = self.coerce(&cp, &cpt, &NativeTy::Ptr(None), out)?;
+            let mut in_args = Vec::with_capacity(24);
+            let mut in_cs = Vec::with_capacity(24);
+            for (ptr_v, ll, c) in [(aptr, "i32", "r"), (bptr, "i32", "r"), (cptr, "float", "f")] {
+                for k in 0..8 {
+                    let gp = self.vreg();
+                    let ev = self.vreg();
+                    let _ = writeln!(out, "  {gp} = getelementptr inbounds {ll}, ptr {ptr_v}, i64 {k}");
+                    let _ = writeln!(out, "  {ev} = load {ll}, ptr {gp}, align 4");
+                    in_args.push(format!("{ll} {ev}"));
+                    in_cs.push(c);
+                }
+            }
+            let agg_ty = format!("{{ {} }}", ["float"; 8].join(", "));
+            let agg = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {agg} = call {agg_ty} asm sideeffect \"wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32 {{$0,$1,$2,$3,$4,$5,$6,$7}}, {{$8,$9,$10,$11,$12,$13,$14,$15}}, {{$16,$17,$18,$19,$20,$21,$22,$23}}, {{$24,$25,$26,$27,$28,$29,$30,$31}};\", \"=f,=f,=f,=f,=f,=f,=f,=f,{}\"({})",
+                in_cs.join(","),
+                in_args.join(", ")
+            );
+            for k in 0..8 {
+                let ek = self.vreg();
+                let gp = self.vreg();
+                let _ = writeln!(out, "  {ek} = extractvalue {agg_ty} {agg}, {k}");
+                let _ = writeln!(out, "  {gp} = getelementptr inbounds float, ptr {dptr}, i64 {k}");
+                let _ = writeln!(out, "  store float {ek}, ptr {gp}, align 4");
+            }
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "f32_to_f8e4m3" || name == "f32_to_f8e5m2" {
+            if args.len() != 1 {
+                return Err(format!("@gpu: gpu.{name}(x: f32) expects 1 arg"));
+            }
+            let (v, vt) = self.gen_expr(&args[0], Some(&NativeTy::F32), ctx, out)?;
+            let f = self.coerce(&v, &vt, &NativeTy::F32, out)?;
+            let bits = self.vreg();
+            let sign = self.vreg();
+            let exp32 = self.vreg();
+            let mant32 = self.vreg();
+            let _ = writeln!(out, "  {bits} = bitcast float {f} to i32");
+            let _ = writeln!(out, "  {sign} = lshr i32 {bits}, 24");
+            let s_bit = self.vreg();
+            let _ = writeln!(out, "  {s_bit} = and i32 {sign}, 128");
+            let e_raw = self.vreg();
+            let _ = writeln!(out, "  {e_raw} = lshr i32 {bits}, 23");
+            let _ = writeln!(out, "  {exp32} = and i32 {e_raw}, 255");
+            let (bias_diff, exp_max, mant_shift, mant_bits, sat_val) = if name == "f32_to_f8e4m3" {
+                (120, 15, 20, 7, 126) // bias 127 - 7 = 120
+            } else {
+                (112, 31, 21, 3, 127) // bias 127 - 15 = 112
+            };
+            let _ = writeln!(out, "  {mant32} = and i32 {bits}, 8388607");
+            let e_sub = self.vreg();
+            let e_zero = self.vreg();
+            let e_ovf = self.vreg();
+            let m_sh = self.vreg();
+            let _ = writeln!(out, "  {e_sub} = sub nsw i32 {exp32}, {bias_diff}");
+            let _ = writeln!(out, "  {e_zero} = icmp sle i32 {e_sub}, 0");
+            let _ = writeln!(out, "  {e_ovf} = icmp sge i32 {e_sub}, {exp_max}");
+            let _ = writeln!(out, "  {m_sh} = lshr i32 {mant32}, {mant_shift}");
+            let e_sh = self.vreg();
+            let norm = self.vreg();
+            let m_and = self.vreg();
+            let _ = writeln!(out, "  {m_and} = and i32 {m_sh}, {mant_bits}");
+            let e_shift_amt = if name == "f32_to_f8e4m3" { 3 } else { 2 };
+            let _ = writeln!(out, "  {e_sh} = shl i32 {e_sub}, {e_shift_amt}");
+            let _ = writeln!(out, "  {norm} = or i32 {e_sh}, {m_and}");
+            let b1 = self.vreg();
+            let b2 = self.vreg();
+            let out32 = self.vreg();
+            let out8 = self.vreg();
+            let _ = writeln!(out, "  {b1} = select i1 {e_zero}, i32 0, i32 {norm}");
+            let _ = writeln!(out, "  {b2} = select i1 {e_ovf}, i32 {sat_val}, i32 {b1}");
+            let _ = writeln!(out, "  {out32} = or i32 {b2}, {s_bit}");
+            let _ = writeln!(out, "  {out8} = trunc i32 {out32} to i8");
+            return Ok((out8, NativeTy::U8));
+        }
+        if name == "f8e4m3_to_f32" || name == "f8e5m2_to_f32" {
+            if args.len() != 1 {
+                return Err(format!("@gpu: gpu.{name}(b: u8) expects 1 arg"));
+            }
+            let (v, vt) = self.gen_expr(&args[0], Some(&NativeTy::U8), ctx, out)?;
+            let b8 = self.coerce(&v, &vt, &NativeTy::U8, out)?;
+            let b32 = self.vreg();
+            let _ = writeln!(out, "  {b32} = zext i8 {b8} to i32");
+            let sign = self.vreg();
+            let _ = writeln!(out, "  {sign} = shl i32 {b32}, 24");
+            let s32 = self.vreg();
+            let _ = writeln!(out, "  {s32} = and i32 {sign}, -2147483648");
+            let (e_shift, e_mask, bias_diff, m_mask, m_shift) = if name == "f8e4m3_to_f32" {
+                (3, 15, 120, 7, 20)
+            } else {
+                (2, 31, 112, 3, 21)
+            };
+            let es = self.vreg();
+            let eb = self.vreg();
+            let is_z = self.vreg();
+            let e_add = self.vreg();
+            let e_pos = self.vreg();
+            let m_raw = self.vreg();
+            let m_pos = self.vreg();
+            let body = self.vreg();
+            let full = self.vreg();
+            let z_full = self.vreg();
+            let f = self.vreg();
+            let _ = writeln!(out, "  {es} = lshr i32 {b32}, {e_shift}");
+            let _ = writeln!(out, "  {eb} = and i32 {es}, {e_mask}");
+            let _ = writeln!(out, "  {is_z} = icmp eq i32 {eb}, 0");
+            let _ = writeln!(out, "  {e_add} = add i32 {eb}, {bias_diff}");
+            let _ = writeln!(out, "  {e_pos} = shl i32 {e_add}, 23");
+            let _ = writeln!(out, "  {m_raw} = and i32 {b32}, {m_mask}");
+            let _ = writeln!(out, "  {m_pos} = shl i32 {m_raw}, {m_shift}");
+            let _ = writeln!(out, "  {body} = or i32 {e_pos}, {m_pos}");
+            let _ = writeln!(out, "  {full} = select i1 {is_z}, i32 0, i32 {body}");
+            let _ = writeln!(out, "  {z_full} = or i32 {full}, {s32}");
+            let _ = writeln!(out, "  {f} = bitcast i32 {z_full} to float");
+            return Ok((f, NativeTy::F32));
+        }
+        if name == "pack_i4" {
+            if args.len() != 2 {
+                return Err("@gpu: gpu.pack_i4(lo, hi) expects 2 args".into());
+            }
+            let (a, at) = self.gen_expr(&args[0], Some(&NativeTy::I32), ctx, out)?;
+            let a32 = self.coerce(&a, &at, &NativeTy::I32, out)?;
+            let (b, bt) = self.gen_expr(&args[1], Some(&NativeTy::I32), ctx, out)?;
+            let b32 = self.coerce(&b, &bt, &NativeTy::I32, out)?;
+            let lo = self.vreg();
+            let hi = self.vreg();
+            let hs = self.vreg();
+            let pk = self.vreg();
+            let res = self.vreg();
+            let _ = writeln!(out, "  {lo} = and i32 {a32}, 15");
+            let _ = writeln!(out, "  {hi} = and i32 {b32}, 15");
+            let _ = writeln!(out, "  {hs} = shl i32 {hi}, 4");
+            let _ = writeln!(out, "  {pk} = or i32 {lo}, {hs}");
+            let _ = writeln!(out, "  {res} = trunc i32 {pk} to i8");
+            return Ok((res, NativeTy::U8));
+        }
+        if name == "unpack_i4_lo" || name == "unpack_i4_hi" {
+            if args.len() != 1 {
+                return Err(format!("@gpu: gpu.{name}(packed: u8) expects 1 arg"));
+            }
+            let (v, vt) = self.gen_expr(&args[0], Some(&NativeTy::U8), ctx, out)?;
+            let b8 = self.coerce(&v, &vt, &NativeTy::U8, out)?;
+            let b32 = self.vreg();
+            let sh = self.vreg();
+            let res = self.vreg();
+            let sh_amt = if name == "unpack_i4_lo" { 28 } else { 24 };
+            let _ = writeln!(out, "  {b32} = zext i8 {b8} to i32");
+            let _ = writeln!(out, "  {sh} = shl i32 {b32}, {sh_amt}");
+            let _ = writeln!(out, "  {res} = ashr i32 {sh}, 28");
+            return Ok((res, NativeTy::I32));
+        }
+        if name == "load_f32x4" || name == "store_f32x4" {
+            if args.len() != 2 {
+                return Err(format!("@gpu: gpu.{name}(ptr_a, ptr_b) expects 2 args"));
+            }
+            let (a, at) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let pa = self.coerce(&a, &at, &NativeTy::Ptr(None), out)?;
+            let (b, bt) = self.gen_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let pb = self.coerce(&b, &bt, &NativeTy::Ptr(None), out)?;
+            let vec = self.vreg();
+            if name == "load_f32x4" {
+                let _ = writeln!(out, "  {vec} = load <4 x float>, ptr {pa}, align 16");
+                let _ = writeln!(out, "  store <4 x float> {vec}, ptr {pb}, align 16");
+            } else {
+                let _ = writeln!(out, "  {vec} = load <4 x float>, ptr {pb}, align 16");
+                let _ = writeln!(out, "  store <4 x float> {vec}, ptr {pa}, align 16");
+            }
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "load_f16x2" {
+            if args.len() != 2 {
+                return Err("@gpu: gpu.load_f16x2(src: *f16, dst2: *f32) expects 2 args".into());
+            }
+            let (s, st) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let ps = self.coerce(&s, &st, &NativeTy::Ptr(None), out)?;
+            let (d, dt) = self.gen_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let pd = self.coerce(&d, &dt, &NativeTy::Ptr(None), out)?;
+            let hv = self.vreg();
+            let fv = self.vreg();
+            let _ = writeln!(out, "  {hv} = load <2 x half>, ptr {ps}, align 4");
+            let _ = writeln!(out, "  {fv} = fpext <2 x half> {hv} to <2 x float>");
+            let _ = writeln!(out, "  store <2 x float> {fv}, ptr {pd}, align 8");
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "store_f16x2" {
+            if args.len() != 3 {
+                return Err("@gpu: gpu.store_f16x2(dst: *f16, a: f32, b: f32) expects 3 args".into());
+            }
+            let (d, dt) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let pd = self.coerce(&d, &dt, &NativeTy::Ptr(None), out)?;
+            let (a, at) = self.gen_expr(&args[1], Some(&NativeTy::F32), ctx, out)?;
+            let af = self.coerce(&a, &at, &NativeTy::F32, out)?;
+            let (b, bt) = self.gen_expr(&args[2], Some(&NativeTy::F32), ctx, out)?;
+            let bf = self.coerce(&b, &bt, &NativeTy::F32, out)?;
+            let ha = self.vreg();
+            let hb = self.vreg();
+            let v0 = self.vreg();
+            let v1 = self.vreg();
+            let _ = writeln!(out, "  {ha} = fptrunc float {af} to half");
+            let _ = writeln!(out, "  {hb} = fptrunc float {bf} to half");
+            let _ = writeln!(out, "  {v0} = insertelement <2 x half> undef, half {ha}, i32 0");
+            let _ = writeln!(out, "  {v1} = insertelement <2 x half> {v0}, half {hb}, i32 1");
+            let _ = writeln!(out, "  store <2 x half> {v1}, ptr {pd}, align 4");
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "cp_async_ca" || name == "cp_async_cg" {
+            if args.len() != 3 {
+                return Err(format!("@gpu: gpu.{name}(smem_dst, gmem_src, bytes) expects 3 args"));
+            }
+            let (dp, dpt) = self.gen_expr(&args[0], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let dst = self.coerce(&dp, &dpt, &NativeTy::Ptr(None), out)?;
+            let (sp, spt) = self.gen_expr(&args[1], Some(&NativeTy::Ptr(None)), ctx, out)?;
+            let src = self.coerce(&sp, &spt, &NativeTy::Ptr(None), out)?;
+            let nbytes = if let Expr::Int(n) = args[2] { n } else { 16 };
+            let cache = if name == "cp_async_cg" { "cg" } else { "ca" };
+            let sreg = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {sreg} = call i32 asm \"cvta.to.shared.u64 $0, $1;\", \"=l,l\"(ptr {dst})"
+            );
+            let _ = writeln!(
+                out,
+                "  call void asm sideeffect \"cp.async.{cache}.shared.global [$0], [$1], {nbytes};\", \"r,l\"(i32 {sreg}, ptr {src})"
+            );
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "cp_async_commit" {
+            if !args.is_empty() {
+                return Err("@gpu: gpu.cp_async_commit() expects 0 args".into());
+            }
+            out.push_str("  call void asm sideeffect \"cp.async.commit_group;\", \"\"()\n");
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if name == "cp_async_wait" {
+            if args.len() != 1 {
+                return Err("@gpu: gpu.cp_async_wait(n) expects 1 arg".into());
+            }
+            if let Expr::Int(0) = args[0] {
+                out.push_str("  call void asm sideeffect \"cp.async.wait_all;\", \"\"()\n");
+            } else if let Expr::Int(n) = args[0] {
+                let _ = writeln!(out, "  call void asm sideeffect \"cp.async.wait_group {n};\", \"\"()");
+            } else {
+                out.push_str("  call void asm sideeffect \"cp.async.wait_all;\", \"\"()\n");
+            }
+            return Ok(("0".into(), NativeTy::Void));
+        }
+        if let Some(rest) = name.strip_prefix("atomic_") {
+            if let Some((op_raw, ty_raw)) = rest.rsplit_once('_') {
+                let elem = match ty_raw {
+                    "i32" => NativeTy::I32,
+                    "u32" => NativeTy::U32,
+                    "i64" => NativeTy::I64,
+                    "u64" => NativeTy::U64,
+                    "f32" => NativeTy::F32,
+                    "f64" => NativeTy::F64,
+                    _ => return Err(format!("@gpu: unsupported atomic type '{ty_raw}' in gpu.{name}")),
+                };
+                if op_raw == "cas" {
+                    if args.len() != 3 {
+                        return Err(format!("@gpu: gpu.{name}(ptr, cmp, new) expects 3 args"));
+                    }
+                    let (p, pt) = self.gen_expr(&args[0], None, ctx, out)?;
+                    let ptr = self.coerce(&p, &pt, &NativeTy::Ptr(Some(Box::new(elem.clone()))), out)?;
+                    let (c, ct) = self.gen_expr(&args[1], Some(&elem), ctx, out)?;
+                    let cv = self.coerce(&c, &ct, &elem, out)?;
+                    let (n, nt) = self.gen_expr(&args[2], Some(&elem), ctx, out)?;
+                    let nv = self.coerce(&n, &nt, &elem, out)?;
+                    let pair = self.vreg();
+                    let old = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {pair} = cmpxchg ptr {ptr}, {} {cv}, {} {nv} monotonic monotonic",
+                        elem.llty(),
+                        elem.llty()
+                    );
+                    let _ = writeln!(out, "  {old} = extractvalue {{ {}, i1 }} {pair}, 0", elem.llty());
+                    return Ok((old, elem));
+                }
+                let llvm_op = match (op_raw, elem.is_float(), elem.is_unsigned()) {
+                    ("add", true, _) => "fadd",
+                    ("add", false, _) => "add",
+                    ("sub", true, _) => "fsub",
+                    ("sub", false, _) => "sub",
+                    ("min", false, false) => "min",
+                    ("min", false, true) => "umin",
+                    ("max", false, false) => "max",
+                    ("max", false, true) => "umax",
+                    ("and", false, _) => "and",
+                    ("or", false, _) => "or",
+                    ("xor", false, _) => "xor",
+                    ("xchg", false, _) => "xchg",
+                    _ => return Err(format!("@gpu: unsupported atomic intrinsic 'gpu.{name}'")),
+                };
+                if args.len() != 2 {
+                    return Err(format!("@gpu: gpu.{name}(ptr, val) expects 2 args"));
+                }
+                let (p, pt) = self.gen_expr(&args[0], None, ctx, out)?;
+                let ptr = self.coerce(&p, &pt, &NativeTy::Ptr(Some(Box::new(elem.clone()))), out)?;
+                let (v, vt) = self.gen_expr(&args[1], Some(&elem), ctx, out)?;
+                let cv = self.coerce(&v, &vt, &elem, out)?;
+                let r = self.vreg();
+                let _ = writeln!(
+                    out,
+                    "  {r} = atomicrmw {llvm_op} ptr {ptr}, {} {cv} monotonic",
+                    elem.llty()
+                );
+                return Ok((r, elem));
+            }
+        }
+        if self.backend == GpuBackend::Rocm {
+            let amd = match name {
+                "thread_x" => "llvm.amdgcn.workitem.id.x",
+                "thread_y" => "llvm.amdgcn.workitem.id.y",
+                "thread_z" => "llvm.amdgcn.workitem.id.z",
+                "block_x" => "llvm.amdgcn.workgroup.id.x",
+                "block_y" => "llvm.amdgcn.workgroup.id.y",
+                "block_z" => "llvm.amdgcn.workgroup.id.z",
+                "warp_size" => {
+                    return Ok(("64".into(), NativeTy::I32));
+                }
+                "lane_id" => {
+                    self.need("llvm.amdgcn.mbcnt.lo", "i32 @llvm.amdgcn.mbcnt.lo(i32, i32) readnone");
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)");
+                    return Ok((r, NativeTy::I32));
+                }
+                "block_dim_x" | "block_dim_y" | "block_dim_z" | "grid_dim_x" | "grid_dim_y"
+                | "grid_dim_z" => {
+                    return Ok(("1".into(), NativeTy::I32));
+                }
+                _ => return Err(format!("@gpu(rocm): unknown intrinsic gpu.{name}")),
+            };
+            self.need(amd, &format!("i32 @{amd}() readnone"));
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i32 @{amd}()");
+            return Ok((r, NativeTy::I32));
         }
         let sreg = match name {
             "thread_x" => "llvm.nvvm.read.ptx.sreg.tid.x",
@@ -1385,6 +2137,274 @@ impl NvptxGen {
     }
 }
 
+fn shader_ty(ty: &Type, is_metal: bool) -> String {
+    match ty {
+        Type::Nil | Type::Unknown => "void".into(),
+        Type::Named(n) => match n.as_str() {
+            "f32" => "float".into(),
+            "f64" | "float" => if is_metal { "float".into() } else { "double".into() },
+            "f16" => "half".into(),
+            "i32" | "int" => "int".into(),
+            "u32" => "uint".into(),
+            "i64" => if is_metal { "long".into() } else { "int64_t".into() },
+            "u64" => if is_metal { "ulong".into() } else { "uint64_t".into() },
+            "i8" | "u8" => if is_metal { "uchar".into() } else { "uint".into() },
+            "bool" => "bool".into(),
+            "void" => "void".into(),
+            other => other.to_string(),
+        },
+        Type::Ptr(inner) => {
+            if is_metal {
+                format!("device {}*", shader_ty(inner, true))
+            } else {
+                shader_ty(inner, false)
+            }
+        }
+        _ => "int".into(),
+    }
+}
+
+fn shader_expr(e: &Expr, is_metal: bool) -> Result<String, String> {
+    match e {
+        Expr::Int(n) => Ok(n.to_string()),
+        Expr::Float(f) => {
+            let s = format!("{f:?}");
+            Ok(if is_metal { format!("{s}f") } else { s })
+        }
+        Expr::Bool(b) => Ok(if *b { "true" } else { "false" }.into()),
+        Expr::Ident(n) => Ok(n.clone()),
+        Expr::Cast { expr, ty } => Ok(format!("({}({}))", shader_ty(ty, is_metal), shader_expr(expr, is_metal)?)),
+        Expr::Index { obj, index } => Ok(format!("{}[{}]", shader_expr(obj, is_metal)?, shader_expr(index, is_metal)?)),
+        Expr::Unary { op, expr } => {
+            let s = shader_expr(expr, is_metal)?;
+            let sym = match op { UnOp::Neg => "-", UnOp::Not => "!", UnOp::BitNot => "~" };
+            Ok(format!("({sym}{s})"))
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let l = shader_expr(lhs, is_metal)?;
+            let r = shader_expr(rhs, is_metal)?;
+            let sym = match op {
+                BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/",
+                BinOp::Mod => "%", BinOp::Eq => "==", BinOp::Ne => "!=", BinOp::Lt => "<",
+                BinOp::Le => "<=", BinOp::Gt => ">", BinOp::Ge => ">=", BinOp::And => "&&",
+                BinOp::Or => "||", BinOp::BitAnd => "&", BinOp::BitOr => "|", BinOp::BitXor => "^",
+                BinOp::Shl => "<<", BinOp::Shr => ">>",
+                _ => return Err(format!("@gpu shader: unsupported binary op {op:?}")),
+            };
+            Ok(format!("({l} {sym} {r})"))
+        }
+        Expr::Call { callee, args } => {
+            let Expr::Ident(name) = &**callee else {
+                return Err("@gpu shader: call requires identifier".into());
+            };
+            let sa: Result<Vec<String>, String> = args.iter().map(|a| shader_expr(a, is_metal)).collect();
+            Ok(format!("{name}({})", sa?.join(", ")))
+        }
+        Expr::Method { obj, name, args } => {
+            if let Expr::Ident(m) = &**obj {
+                if m == "gpu" {
+                    return Ok(match (name.as_str(), is_metal) {
+                        ("thread_x", false) => "int(gl_LocalInvocationID.x)".into(),
+                        ("thread_y", false) => "int(gl_LocalInvocationID.y)".into(),
+                        ("thread_z", false) => "int(gl_LocalInvocationID.z)".into(),
+                        ("block_x", false) => "int(gl_WorkGroupID.x)".into(),
+                        ("block_y", false) => "int(gl_WorkGroupID.y)".into(),
+                        ("block_z", false) => "int(gl_WorkGroupID.z)".into(),
+                        ("block_dim_x", false) => "int(gl_WorkGroupSize.x)".into(),
+                        ("block_dim_y", false) => "int(gl_WorkGroupSize.y)".into(),
+                        ("block_dim_z", false) => "int(gl_WorkGroupSize.z)".into(),
+                        ("grid_dim_x", false) => "int(gl_NumWorkGroups.x)".into(),
+                        ("grid_dim_y", false) => "int(gl_NumWorkGroups.y)".into(),
+                        ("grid_dim_z", false) => "int(gl_NumWorkGroups.z)".into(),
+                        ("lane_id", false) => "int(gl_SubgroupInvocationID)".into(),
+                        ("warp_size", false) => "int(gl_SubgroupSize)".into(),
+                        ("sync_threads", false) => "barrier()".into(),
+                        ("thread_x", true) => "int(__tid.x)".into(),
+                        ("thread_y", true) => "int(__tid.y)".into(),
+                        ("thread_z", true) => "int(__tid.z)".into(),
+                        ("block_x", true) => "int(__bid.x)".into(),
+                        ("block_y", true) => "int(__bid.y)".into(),
+                        ("block_z", true) => "int(__bid.z)".into(),
+                        ("block_dim_x", true) => "int(__bdim.x)".into(),
+                        ("block_dim_y", true) => "int(__bdim.y)".into(),
+                        ("block_dim_z", true) => "int(__bdim.z)".into(),
+                        ("grid_dim_x", true) => "int(__gdim.x)".into(),
+                        ("grid_dim_y", true) => "int(__gdim.y)".into(),
+                        ("grid_dim_z", true) => "int(__gdim.z)".into(),
+                        ("lane_id", true) => "int(__lane)".into(),
+                        ("warp_size", true) => "32".into(),
+                        ("sync_threads", true) => "threadgroup_barrier(mem_flags::mem_threadgroup)".into(),
+                        ("atomic_add_i32" | "atomic_add_f32", false) => {
+                            let p = shader_expr(&args[0], false)?;
+                            let v = shader_expr(&args[1], false)?;
+                            format!("atomicAdd({p}, {v})")
+                        }
+                        ("atomic_add_i32" | "atomic_add_f32", true) => {
+                            let p = shader_expr(&args[0], true)?;
+                            let v = shader_expr(&args[1], true)?;
+                            format!("atomic_fetch_add_explicit((device atomic_int*)({p}), {v}, memory_order_relaxed)")
+                        }
+                        _ => format!("/* gpu.{name} */ 0"),
+                    });
+                }
+                if m == "math" {
+                    let sa: Result<Vec<String>, String> = args.iter().map(|a| shader_expr(a, is_metal)).collect();
+                    return Ok(format!("{name}({})", sa?.join(", ")));
+                }
+            }
+            Err("@gpu shader: unsupported method expression".into())
+        }
+        _ => Err("@gpu shader: unsupported expression".into()),
+    }
+}
+
+fn shader_block(stmts: &[Stmt], indent: usize, is_metal: bool, shm_decls: &mut Vec<String>, out: &mut String) -> Result<(), String> {
+    let pad = " ".repeat(indent);
+    for st in stmts {
+        match st {
+            Stmt::SrcLine(_) => {}
+            Stmt::Let { name, ty, value, .. } => {
+                if let Expr::Method { obj, name: mn, args } = value {
+                    if matches!(&**obj, Expr::Ident(m) if m == "gpu") && mn.starts_with("shared_") {
+                        let el = match mn.as_str() {
+                            "shared_i32" => "int",
+                            "shared_f16" => "half",
+                            _ => "float",
+                        };
+                        let n = if let Some(Expr::Int(k)) = args.first() { *k } else { 64 };
+                        if is_metal {
+                            let _ = writeln!(out, "{pad}threadgroup {el} {name}[{n}];");
+                        } else {
+                            shm_decls.push(format!("shared {el} {name}[{n}];"));
+                        }
+                        continue;
+                    }
+                }
+                let ty_s = if matches!(ty, Type::Unknown) {
+                    if matches!(value, Expr::Float(_)) { "float".into() } else { "auto".into() }
+                } else {
+                    shader_ty(ty, is_metal)
+                };
+                let decl_ty = if !is_metal && ty_s == "auto" { "float" } else { ty_s.as_str() };
+                let _ = writeln!(out, "{pad}{decl_ty} {name} = {};", shader_expr(value, is_metal)?);
+            }
+            Stmt::Assign { target, value } => {
+                let _ = writeln!(out, "{pad}{} = {};", shader_expr(target, is_metal)?, shader_expr(value, is_metal)?);
+            }
+            Stmt::Return(None) => { let _ = writeln!(out, "{pad}return;"); }
+            Stmt::Return(Some(e)) => { let _ = writeln!(out, "{pad}return {};", shader_expr(e, is_metal)?); }
+            Stmt::ExprStmt(e) => { let _ = writeln!(out, "{pad}{};", shader_expr(e, is_metal)?); }
+            Stmt::Break => { let _ = writeln!(out, "{pad}break;"); }
+            Stmt::Continue => { let _ = writeln!(out, "{pad}continue;"); }
+            Stmt::If { cond, then, elifs, els } => {
+                let _ = writeln!(out, "{pad}if ({}) {{", shader_expr(cond, is_metal)?);
+                shader_block(then, indent + 4, is_metal, shm_decls, out)?;
+                for (c, b) in elifs {
+                    let _ = writeln!(out, "{pad}}} else if ({}) {{", shader_expr(c, is_metal)?);
+                    shader_block(b, indent + 4, is_metal, shm_decls, out)?;
+                }
+                if let Some(eb) = els {
+                    let _ = writeln!(out, "{pad}}} else {{");
+                    shader_block(eb, indent + 4, is_metal, shm_decls, out)?;
+                }
+                let _ = writeln!(out, "{pad}}}");
+            }
+            Stmt::While { cond, body } => {
+                let _ = writeln!(out, "{pad}while ({}) {{", shader_expr(cond, is_metal)?);
+                shader_block(body, indent + 4, is_metal, shm_decls, out)?;
+                let _ = writeln!(out, "{pad}}}");
+            }
+            Stmt::For { var, iter: Expr::Range { lo, hi }, body } => {
+                let lv = shader_expr(lo, is_metal)?;
+                let hv = shader_expr(hi, is_metal)?;
+                let _ = writeln!(out, "{pad}for (int {var} = {lv}; {var} < {hv}; {var}++) {{");
+                shader_block(body, indent + 4, is_metal, shm_decls, out)?;
+                let _ = writeln!(out, "{pad}}}");
+            }
+            Stmt::Unsafe(b) => shader_block(b, indent, is_metal, shm_decls, out)?,
+            _ => return Err("@gpu shader: unsupported statement".into()),
+        }
+    }
+    Ok(())
+}
+
+fn generate_vulkan_glsl(prog: &Program) -> Result<String, String> {
+    let mut out = String::from("// Lumen Vulkan GLSL 450 Compute Shader\n#version 450\nlayout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n\n");
+    let mut shm = Vec::new();
+    let mut dev_src = String::new();
+    let mut kern_src = String::new();
+    for it in prog {
+        if let Item::Fn(f) = it {
+            if f.has_attr("gpu_device") {
+                let ps: Vec<String> = f.params.iter().map(|p| format!("{} {}", shader_ty(&p.ty, false), p.name)).collect();
+                let _ = writeln!(dev_src, "{} {}({}) {{", shader_ty(&f.ret, false), f.name, ps.join(", "));
+                shader_block(&f.body, 4, false, &mut shm, &mut dev_src)?;
+                dev_src.push_str("}\n\n");
+            } else if f.has_attr("gpu") {
+                let mut binding = 0usize;
+                let mut push_fields = Vec::new();
+                for p in &f.params {
+                    if let Type::Ptr(inner) = &p.ty {
+                        let el = shader_ty(inner, false);
+                        let _ = writeln!(out, "layout(std430, binding = {binding}) buffer Buf_{name} {{ {el} {name}[]; }};", name = p.name);
+                        binding += 1;
+                    } else {
+                        push_fields.push(format!("{} {};", shader_ty(&p.ty, false), p.name));
+                    }
+                }
+                if !push_fields.is_empty() {
+                    let _ = writeln!(out, "layout(push_constant) uniform Params {{ {} }};", push_fields.join(" "));
+                }
+                let _ = writeln!(kern_src, "void main() {{ // kernel {}", f.name);
+                shader_block(&f.body, 4, false, &mut shm, &mut kern_src)?;
+                kern_src.push_str("}\n\n");
+            }
+        }
+    }
+    for s in &shm {
+        let _ = writeln!(out, "{s}");
+    }
+    out.push('\n');
+    out.push_str(&dev_src);
+    out.push_str(&kern_src);
+    Ok(out)
+}
+
+fn generate_metal_msl(prog: &Program) -> Result<String, String> {
+    let mut out = String::from("// Lumen Apple Metal MSL 3.0 Compute Shader\n#include <metal_stdlib>\nusing namespace metal;\n\n");
+    let mut shm = Vec::new();
+    for it in prog {
+        if let Item::Fn(f) = it {
+            if f.has_attr("gpu_device") {
+                let ps: Vec<String> = f.params.iter().map(|p| format!("{} {}", shader_ty(&p.ty, true), p.name)).collect();
+                let _ = writeln!(out, "{} {}({}) {{", shader_ty(&f.ret, true), f.name, ps.join(", "));
+                shader_block(&f.body, 4, true, &mut shm, &mut out)?;
+                out.push_str("}\n\n");
+            } else if f.has_attr("gpu") {
+                let mut ps = Vec::new();
+                for (idx, p) in f.params.iter().enumerate() {
+                    if matches!(p.ty, Type::Ptr(_)) {
+                        ps.push(format!("{} {} [[buffer({idx})]]", shader_ty(&p.ty, true), p.name));
+                    } else {
+                        ps.push(format!("constant {}& {} [[buffer({idx})]]", shader_ty(&p.ty, true), p.name));
+                    }
+                }
+                ps.extend([
+                    "uint3 __tid [[thread_position_in_threadgroup]]".into(),
+                    "uint3 __bid [[threadgroup_position_in_grid]]".into(),
+                    "uint3 __bdim [[threads_per_threadgroup]]".into(),
+                    "uint3 __gdim [[threadgroups_per_grid]]".into(),
+                    "uint __lane [[thread_index_in_simdgroup]]".into(),
+                ]);
+                let _ = writeln!(out, "kernel void {}(\n    {}\n) {{", f.name, ps.join(",\n    "));
+                shader_block(&f.body, 4, true, &mut shm, &mut out)?;
+                out.push_str("}\n\n");
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1420,5 +2440,73 @@ mod tests {
             assert!(ir.contains("half") && ir.contains("bfloat"), "{ir}");
             assert!(ir.contains("@__lumen_dyn_shm"), "{ir}");
         }
+    }
+
+    #[test]
+    fn wave_k3_gpu_device_tensor_fp8_warp_atomics_and_backends() {
+        let src = concat!(
+            "@gpu_device\n",
+            "fn silu(x: f32) -> f32:\n",
+            "    return x / (1.0 + math.exp(-x))\n",
+            "@gpu\n",
+            "fn k_all(out: *f32, dout: *f32, cnt: *u64, u32p: *u32, smem: *f32, gsrc: *f32):\n",
+            "    let tid = gpu.thread_x()\n",
+            "    let act = gpu.activemask()\n",
+            "    let a = silu(out[tid])\n",
+            "    let b = gpu.shfl_sync(-1, a, 0)\n",
+            "    let u = gpu.shfl_up_sync(-1, b, 1)\n",
+            "    let bal = gpu.ballot_sync(-1, u > 0.0)\n",
+            "    let has_any = gpu.any_sync(-1, bal != 0u32)\n",
+            "    let fp8 = gpu.f32_to_f8e4m3(u)\n",
+            "    let back = gpu.f8e4m3_to_f32(fp8)\n",
+            "    let pk = gpu.pack_i4(-3, 5)\n",
+            "    let u4 = gpu.unpack_i4_lo(pk) + gpu.unpack_i4_hi(pk)\n",
+            "    gpu.load_f32x4(gsrc, out)\n",
+            "    gpu.store_f32x4(out, gsrc)\n",
+            "    gpu.cp_async_ca(smem, gsrc, 16)\n",
+            "    gpu.cp_async_commit()\n",
+            "    gpu.cp_async_wait(0)\n",
+            "    let mma0 = gpu.mma_sync_m16n8k16_f16(out, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 0.0, 0.0, 0.0, 0.0)\n",
+            "    gpu.atomic_max_u32(u32p, 7u32)\n",
+            "    gpu.atomic_cas_u64(cnt, 0u64, 1u64)\n",
+            "    gpu.atomic_add_f64(dout, 1.0 as f64)\n",
+            "    if has_any:\n",
+            "        out[tid] = back + mma0 + (u4 as f32)\n",
+        );
+        let prog = crate::parse_program(src).expect("parse");
+        let ir = super::generate_nvptx_ir(&prog).expect("nvptx ir");
+        assert!(ir.contains("define internal float @silu(float %a0) alwaysinline"), "{ir}");
+        assert!(ir.contains("call float @silu("), "{ir}");
+        assert!(ir.contains("activemask.b32"), "{ir}");
+        assert!(ir.contains("shfl.sync.idx.b32") && ir.contains("shfl.sync.up.b32"), "{ir}");
+        assert!(ir.contains("vote.sync.ballot.b32") && ir.contains("vote.sync.any.pred"), "{ir}");
+        assert!(ir.contains("load <4 x float>") && ir.contains("store <4 x float>"), "{ir}");
+        assert!(ir.contains("cp.async.ca.shared.global") && ir.contains("cp.async.commit_group") && ir.contains("cp.async.wait_all"), "{ir}");
+        assert!(ir.contains("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32"), "{ir}");
+        assert!(ir.contains("atomicrmw umax ptr") && ir.contains("cmpxchg ptr") && ir.contains("atomicrmw fadd ptr"), "{ir}");
+
+        // Cross-vendor backends (ROCm, Vulkan, Metal)
+        let portable_src = concat!(
+            "@gpu_device\n",
+            "fn helper(x: f32) -> f32:\n",
+            "    return x * 2.0\n",
+            "@gpu\n",
+            "fn scale(buf: *f32, n: i32):\n",
+            "    let i = gpu.thread_x() + gpu.block_x() * gpu.block_dim_x()\n",
+            "    if i < n:\n",
+            "        buf[i] = helper(buf[i])\n",
+            "        gpu.sync_threads()\n",
+        );
+        let p2 = crate::parse_program(portable_src).expect("parse portable");
+        let rocm = super::generate_gpu_code(&p2, super::GpuBackend::Rocm).expect("rocm");
+        assert!(rocm.contains("target triple = \"amdgcn-amd-amdhsa\""), "{rocm}");
+        assert!(rocm.contains("define amdgpu_kernel void @scale("), "{rocm}");
+        assert!(rocm.contains("llvm.amdgcn.workitem.id.x") && rocm.contains("llvm.amdgcn.s.barrier"), "{rocm}");
+        let vulkan = super::generate_gpu_code(&p2, super::GpuBackend::Vulkan).expect("vulkan");
+        assert!(vulkan.contains("#version 450") && vulkan.contains("layout(std430, binding = 0) buffer Buf_buf"), "{vulkan}");
+        assert!(vulkan.contains("gl_LocalInvocationID") && vulkan.contains("barrier();"), "{vulkan}");
+        let metal = super::generate_gpu_code(&p2, super::GpuBackend::Metal).expect("metal");
+        assert!(metal.contains("#include <metal_stdlib>") && metal.contains("kernel void scale("), "{metal}");
+        assert!(metal.contains("threadgroup_barrier(mem_flags::mem_threadgroup)"), "{metal}");
     }
 }

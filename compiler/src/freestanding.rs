@@ -321,7 +321,7 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
     for item in prog {
         match item {
             Item::Fn(f) => {
-                if f.has_attr("gpu") || !f.type_params.is_empty() {
+                if f.has_attr("gpu") || f.has_attr("gpu_device") || !f.type_params.is_empty() {
                     continue;
                 }
                 if f.has_attr("panic_handler") {

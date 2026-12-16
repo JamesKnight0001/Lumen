@@ -39,7 +39,7 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
     for item in prog {
         match item {
             Item::Fn(f) => {
-                if f.has_attr("nogc") || f.has_attr("gpu") || f.abi.is_some() {
+                if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") || f.abi.is_some() {
                     nogc_fns.insert(f.name.clone());
                 }
             }
@@ -76,7 +76,7 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
 
     for item in prog {
         match item {
-            Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") => {
+            Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") => {
                 let mut local_fn_ptrs = env.static_fn_ptrs.clone();
                 for p in &f.params {
                     if matches!(p.ty, Type::FnPtr { .. }) {

@@ -314,7 +314,7 @@ impl LlvmGen {
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    if f.has_attr("gpu") {
+                    if f.has_attr("gpu") || f.has_attr("gpu_device") {
                         continue;
                     }
                     self.fns.insert(f.name.clone(), f.clone());
@@ -367,7 +367,7 @@ impl LlvmGen {
         // later need() never emits a colliding `declare` for them (a function
         // cannot be both declared and defined in one module).
         for f in prog.iter().filter_map(|it| match it {
-            Item::Fn(f) if !f.has_attr("gpu") => Some(f),
+            Item::Fn(f) if !f.has_attr("gpu") && !f.has_attr("gpu_device") => Some(f),
             _ => None,
         }) {
             self.declared.insert(Self::sym(&f.name));
@@ -411,7 +411,7 @@ impl LlvmGen {
         let fns: Vec<FnDef> = prog
             .iter()
             .filter_map(|it| match it {
-                Item::Fn(f) if !f.has_attr("gpu") => Some(f.clone()),
+                Item::Fn(f) if !f.has_attr("gpu") && !f.has_attr("gpu_device") => Some(f.clone()),
                 _ => None,
             })
             .collect();

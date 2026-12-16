@@ -19,7 +19,7 @@ pub fn optimize_program(prog: &mut Program) {
 }
 
 fn is_native_unboxed_fn(f: &FnDef) -> bool {
-    f.has_attr("nogc") || f.has_attr("gpu") || f.abi.is_some()
+    f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") || f.abi.is_some()
 }
 
 fn opt_round(prog: &mut Program) -> bool {
@@ -2496,6 +2496,7 @@ fn dce_functions(prog: &mut Program) -> bool {
                     || f.abi.is_some()
                     || f.has_attr("export")
                     || f.has_attr("gpu")
+                    || f.has_attr("gpu_device")
                     || f.has_attr("kernel")
                     || f.has_attr("interrupt")
                     || f.has_attr("naked")

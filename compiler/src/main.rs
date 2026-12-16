@@ -308,6 +308,17 @@ fn main() {
             println!("{file}: OK (parses and compiles)");
         }
         "emit" => {
+            if let Some(gb) = opt_value(&args, "--gpu-backend") {
+                let backend = match lumenc::gpugen::GpuBackend::parse(&gb) {
+                    Ok(b) => b,
+                    Err(e) => fatal_pretty("compile", &e, &src),
+                };
+                match lumenc::gpugen::generate_gpu_code(&prog, backend) {
+                    Ok(code) => println!("{code}"),
+                    Err(e) => fatal_pretty("compile", &e, &src),
+                }
+                return;
+            }
             let emit_kind = build_kind(&args);
             if emit_kind == BuildKind::Obj {
                 let llvm = choose_backend(&prog, &args);
@@ -1723,6 +1734,8 @@ fn cached_runtime_artifact(
 
 fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     let gpu_arch = opt_value(args, "--gpu-arch").unwrap_or_else(|| "sm_75".into());
+    let gpu_backend = opt_value(args, "--gpu-backend")
+        .map(|s| lumenc::gpugen::GpuBackend::parse(&s).unwrap_or_else(|e| fatal(&format!("error: {e}"))));
     let native = has_flag(args, "--native") || std::env::var("LUMEN_MARCH").as_deref() == Ok("native");
     let cpu = opt_value(args, "--cpu");
     let fast_math = has_flag(args, "--fast-math");
@@ -1749,6 +1762,19 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     }
 
     let stem = out.trim_end_matches(".exe");
+    if let Some(gb) = gpu_backend {
+        if gb != lumenc::gpugen::GpuBackend::Cuda && lumenc::gpugen::has_gpu_kernels(prog) {
+            let gpath = format!("{stem}.gpu.{}", gb.ext());
+            match lumenc::gpugen::generate_gpu_code(prog, gb) {
+                Ok(code) => {
+                    if let Err(e) = std::fs::write(&gpath, code) {
+                        fatal(&format!("error writing GPU shader/IR: {e}"));
+                    }
+                }
+                Err(e) => fatal_pretty("compile", &e, src),
+            }
+        }
+    }
     let ll_path = format!("{stem}.ll");
     if let Err(e) = std::fs::write(&ll_path, &ll) {
         fatal(&format!("error writing ir: {e}"));

@@ -230,7 +230,7 @@ impl Codegen {
     fn reject_unsupported_items(prog: &Program) -> Result<(), String> {
         for it in prog {
             match it {
-                Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") => {
+                Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") => {
                     return Err("@nogc/@gpu requires the LLVM backend".into());
                 }
                 Item::Static { .. } => {

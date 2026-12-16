@@ -1749,13 +1749,16 @@ impl LlvmGen {
                     }
                     if m == "gpu" {
                         return Ok(match name.as_str() {
-                            "available" | "init" | "copy_h2d" | "copy_d2h" | "copy_h2d_async"
-                            | "copy_d2h_async" | "memset" | "launch" | "sync"
-                            | "stream_sync" => NativeTy::Bool,
-                            "device_count" | "alloc" | "stream_create" | "load_ptx" => {
+                            "available" | "init" | "set_device" | "copy_h2d" | "copy_d2h"
+                            | "copy_h2d_async" | "copy_d2h_async" | "copy_d2d_async" | "memset"
+                            | "launch" | "sync" | "stream_sync" | "event_record" | "event_sync"
+                            | "graph_begin" | "graph_launch" => NativeTy::Bool,
+                            "device_count" | "alloc" | "alloc_managed" | "buf_ptr"
+                            | "stream_create" | "load_ptx" | "event_create" | "graph_end" => {
                                 NativeTy::I64
                             }
-                            "device_name" | "alloc_pinned" => NativeTy::Ptr(None),
+                            "event_elapsed_ms" => NativeTy::F64,
+                            "device_name" | "alloc_pinned" | "last_error" => NativeTy::Ptr(None),
                             _ => NativeTy::Void,
                         });
                     }

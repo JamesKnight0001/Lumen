@@ -26,14 +26,14 @@ pub fn desugar_program(prog: &mut Program) -> Result<(), crate::CompileError> {
         match item {
             Item::Fn(f) => {
                 let mut kinds = HashMap::new();
-                let no_try = f.has_attr("nogc") || f.has_attr("gpu");
+                let no_try = f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device");
                 desugar_block(&mut f.body, &mut n, &mut kinds);
                 lower_defers_block(&mut f.body, &mut n, no_try).map_err(crate::CompileError::Parse)?;
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
                     let mut kinds = HashMap::new();
-                    let no_try = m.has_attr("nogc") || m.has_attr("gpu");
+                    let no_try = m.has_attr("nogc") || m.has_attr("gpu") || m.has_attr("gpu_device");
                     desugar_block(&mut m.body, &mut n, &mut kinds);
                     lower_defers_block(&mut m.body, &mut n, no_try).map_err(crate::CompileError::Parse)?;
                 }
