@@ -1420,32 +1420,35 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
     );
 
     let suffix = if cfg!(windows) { ".exe" } else { "" };
-    let llvm_exe = dir.join(format!("{stem}_llvm{suffix}"));
-    let build_llvm = std::process::Command::new(lumen)
-        .args([
-            "build",
-            &lm_file.to_string_lossy(),
-            "--backend",
-            "llvm",
-            "-o",
-            &llvm_exe.to_string_lossy(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build_llvm.status.success(),
-        "llvm build failed: {}",
-        String::from_utf8_lossy(&build_llvm.stderr)
-    );
-    let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
-    assert!(run_llvm.status.success(), "llvm exe failed");
-    assert_eq!(
-        String::from_utf8(run_llvm.stdout)
-            .unwrap()
-            .replace("\r\n", "\n"),
-        expected,
-        "llvm mismatch"
-    );
+    for opt in ["-O0", "-O3"] {
+        let llvm_exe = dir.join(format!("{stem}_llvm_{}{suffix}", &opt[2..]));
+        let build_llvm = std::process::Command::new(lumen)
+            .env("LUMEN_LLVM_OPT", opt)
+            .args([
+                "build",
+                &lm_file.to_string_lossy(),
+                "--backend",
+                "llvm",
+                "-o",
+                &llvm_exe.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build_llvm.status.success(),
+            "llvm build failed: {}",
+            String::from_utf8_lossy(&build_llvm.stderr)
+        );
+        let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
+        assert!(run_llvm.status.success(), "llvm exe failed");
+        assert_eq!(
+            String::from_utf8(run_llvm.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            expected,
+            "llvm mismatch"
+        );
+    }
 
     if check_asm && cfg!(windows) {
         let asm_exe = dir.join(format!("{stem}_asm{suffix}"));
@@ -1869,7 +1872,7 @@ fn main():
             .arg("build")
             .arg(&callback_lm)
             .args(["--backend", "llvm"])
-            .arg(format!("-O{optimization}"))
+            .env("LUMEN_LLVM_OPT", format!("-O{optimization}"))
             .arg("-o")
             .arg(&executable)
             .output()
@@ -2508,4 +2511,44 @@ fn wave_g_transformer_layer_example() {
     let vm_out = run_lumen_vm("transformer", &src);
     assert_eq!(native_out, expected);
     assert_eq!(vm_out, expected);
+}
+
+#[test]
+fn core_language_matches_debug_and_optimized_native() {
+    let dir = std::env::temp_dir().join(format!("lumen_debug_optimized_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("core.lm");
+    std::fs::write(
+        &lm,
+        r#"fn fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+fn make(base):
+    return fn(delta) = base + delta
+fn main():
+    let xs = [3, 1, 2]
+    xs.sort()
+    let total = 0
+    for value in xs:
+        total = total + value
+    let m = {"a": 1, "b": 2}
+    let f = make(5)
+    print(fib(12), total, f(4), 1.25 * 2.0, m["a"] + m["b"])
+    try:
+        raise "boom"
+    catch e:
+        print(e)
+    print(xs)
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "core", true);
+    assert_eq!(
+        output.trim(),
+        "144 6 9 2.5 3
+boom
+[1, 2, 3]"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

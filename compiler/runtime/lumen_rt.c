@@ -19,8 +19,6 @@
 #include <string.h>
 #include <math.h>
 #include <sys/stat.h>
-#include <dirent.h>
-#include <unistd.h>
 #include <time.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -40,6 +38,8 @@
 #define popen _popen
 #define pclose _pclose
 #else
+#include <dirent.h>
+#include <unistd.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <spawn.h>
