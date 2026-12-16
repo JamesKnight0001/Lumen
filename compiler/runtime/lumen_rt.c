@@ -35,6 +35,56 @@
 #include <malloc.h>
 #include <fcntl.h>
 #include <io.h>
+#include <direct.h>
+#define getcwd _getcwd
+#define mkdir _mkdir
+#define rmdir _rmdir
+#define getpid _getpid
+
+/* The shared directory walkers use this private Win32 adapter. */
+struct dirent { char d_name[MAX_PATH]; unsigned char d_type; };
+typedef struct {
+    HANDLE handle;
+    WIN32_FIND_DATAA data;
+    struct dirent entry;
+    int first;
+} DIR;
+#define DT_DIR 4
+#define DT_REG 8
+static DIR *lumen_opendir(const char *path) {
+    if (!path || !*path) return NULL;
+    size_t n = strlen(path);
+    char *pattern = (char *)malloc(n + 3);
+    if (!pattern) return NULL;
+    memcpy(pattern, path, n);
+    if (path[n - 1] != '/' && path[n - 1] != 0x5c) pattern[n++] = 0x5c;
+    pattern[n++] = '*'; pattern[n] = 0;
+    DIR *dir = (DIR *)malloc(sizeof(DIR));
+    if (!dir) { free(pattern); return NULL; }
+    dir->handle = FindFirstFileA(pattern, &dir->data);
+    free(pattern);
+    if (dir->handle == INVALID_HANDLE_VALUE) { free(dir); return NULL; }
+    dir->first = 1;
+    return dir;
+}
+static struct dirent *lumen_readdir(DIR *dir) {
+    if (!dir) return NULL;
+    if (!dir->first && !FindNextFileA(dir->handle, &dir->data)) return NULL;
+    dir->first = 0;
+    memcpy(dir->entry.d_name, dir->data.cFileName, MAX_PATH);
+    dir->entry.d_name[MAX_PATH - 1] = 0;
+    dir->entry.d_type = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+    return &dir->entry;
+}
+static int lumen_closedir(DIR *dir) {
+    if (!dir) return -1;
+    int ok = FindClose(dir->handle);
+    free(dir);
+    return ok ? 0 : -1;
+}
+#define opendir lumen_opendir
+#define readdir lumen_readdir
+#define closedir lumen_closedir
 #define popen _popen
 #define pclose _pclose
 #else
