@@ -797,7 +797,77 @@ impl Interp {
                             };
                             Box::new((lo..hi).map(Value::Int))
                         }
-                        _ => Box::new(self.eval_iter(iter, env)?.into_iter()),
+                        _ => {
+                            let val = self.eval(iter, env)?;
+                            if matches!(val, Value::Struct { .. }) {
+                                let it = if let Some(res) =
+                                    self.call_dunder(val.clone(), "__iter__", Vec::new())
+                                {
+                                    res?
+                                } else {
+                                    val
+                                };
+                                let has_step = matches!(
+                                    &it,
+                                    Value::Struct { name, .. }
+                                        if self.methods.contains_key(&(name.clone(), "__lm_step".into()))
+                                );
+                                let has_next = matches!(
+                                    &it,
+                                    Value::Struct { name, .. }
+                                        if self.methods.contains_key(&(name.clone(), "__next__".into()))
+                                );
+                                if has_step || has_next {
+                                    loop {
+                                        let next_item = if has_step {
+                                            let res =
+                                                self.call_dunder(it.clone(), "__lm_step", Vec::new()).unwrap()?;
+                                            if !self.value_truthy(&res)? {
+                                                break;
+                                            }
+                                            match &it {
+                                                Value::Struct { fields, .. } => fields
+                                                    .borrow()
+                                                    .iter()
+                                                    .find(|(k, _)| k == "__val")
+                                                    .map(|(_, v)| v.clone())
+                                                    .unwrap_or(Value::Nil),
+                                                _ => unreachable!(),
+                                            }
+                                        } else {
+                                            let v =
+                                                self.call_dunder(it.clone(), "__next__", Vec::new()).unwrap()?;
+                                            if matches!(v, Value::Nil) {
+                                                break;
+                                            }
+                                            v
+                                        };
+                                        self.cur_types.remove(var);
+                                        store_var(env, var, next_item);
+                                        match self.exec_block(body, env)? {
+                                            Flow::Break => break,
+                                            Flow::Continue | Flow::Normal => {}
+                                            ret @ (Flow::Return(_) | Flow::TailCall(_)) => {
+                                                return Ok(ret)
+                                            }
+                                        }
+                                    }
+                                    return Ok(Flow::Normal);
+                                }
+                                return Err("for-loop target is not iterable".into());
+                            }
+                            let list_items = match val {
+                                Value::List(items) => items.borrow().clone(),
+                                Value::Map(entries) => entries.borrow().keys(),
+                                Value::Str(s) => s
+                                    .as_bytes()
+                                    .iter()
+                                    .map(|b| Value::Str(Rc::new((*b as char).to_string())))
+                                    .collect(),
+                                _ => return Err("for-loop target is not iterable".into()),
+                            };
+                            Box::new(list_items.into_iter())
+                        }
                     };
                     for item in items {
                         self.cur_types.remove(var);
@@ -839,9 +909,10 @@ impl Interp {
                     .retain(|k, v| before_types.get(k) == Some(&*v));
                 res
             }
-            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
-                self.exec_block(body, env)
+            Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
+                self.exec_block(b, env)
             }
+            Stmt::Yield(_) => Err("internal: unlowered yield in interpreter".into()),
             Stmt::SrcLine(n) => {
                 self.current_line = *n;
                 Ok(Flow::Normal)
@@ -943,6 +1014,7 @@ impl Interp {
     pub(crate) fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
         match e {
             Expr::Lambda { .. } => Err("internal: unlifted lambda in interpreter".into()),
+            Expr::Await(_) => Err("internal: unlowered await in interpreter".into()),
             Expr::Closure { fn_name, captures } => {
                 let def = self
                     .funcs

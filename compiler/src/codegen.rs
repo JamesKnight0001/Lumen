@@ -341,6 +341,7 @@ impl Codegen {
             fallible: false,
             attrs: Vec::new(),
             abi: None,
+            is_async: false,
         };
 
         let mut out = String::new();
@@ -557,6 +558,7 @@ impl Codegen {
                 body.iter().any(|s| Self::used_stmt(name, s))
             }
             Stmt::Raise(e) => Self::used_expr(name, e),
+            Stmt::Yield(opt) => opt.as_ref().is_some_and(|e| Self::used_expr(name, e)),
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
         }
     }
@@ -576,6 +578,7 @@ impl Codegen {
             Expr::Unary { expr, .. }
             | Expr::Deref(expr)
             | Expr::AddrOf(expr)
+            | Expr::Await(expr)
             | Expr::Cast { expr, .. } => Self::used_expr(name, expr),
             Expr::InlineAsm { inputs, .. } => inputs.iter().any(|a| Self::used_expr(name, a)),
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => false,
@@ -853,7 +856,7 @@ impl Codegen {
                 body.iter().all(Self::stmt_noalloc)
             }
 
-            Stmt::Raise(_) => false,
+            Stmt::Raise(_) | Stmt::Yield(_) => false,
             Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
         }
     }
@@ -2058,6 +2061,7 @@ impl Codegen {
                 self.cur_line = *n;
                 let _ = writeln!(out, "    mov dword ptr [rip + lumen_current_line], {n}");
             }
+            Stmt::Yield(_) => return Err(self.err("internal: unlowered yield in codegen")),
         }
         Ok(())
     }
@@ -2234,15 +2238,12 @@ impl Codegen {
     ) -> Result<(), String> {
         self.gen_expr(iter, ctx, out)?;
 
-        out.push_str("    mov rcx, rax\n    call lumen_iter_prep\n");
+        out.push_str("    mov rcx, rax\n    call lumen_iter_start\n");
         let listoff = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{listoff}], rax");
-        let _ = writeln!(out, "    mov rcx, [rbp{listoff}]");
-        out.push_str("    call lumen_len\n");
-        let lenoff = self.temp(ctx);
-        let _ = writeln!(out, "    mov [rbp{lenoff}], rax");
         let idxoff = self.temp(ctx);
         let _ = writeln!(out, "    mov qword ptr [rbp{idxoff}], 0");
+        let eloff = self.temp(ctx);
         let _ = self.slot(ctx, var);
         ctx.var_types.remove(var);
 
@@ -2251,13 +2252,12 @@ impl Codegen {
         let cont = self.new_label("lcont");
         let _ = writeln!(out, "{top}:");
 
-        let _ = writeln!(out, "    mov rax, [rbp{lenoff}]");
-        let _ = writeln!(out, "    mov rcx, [rbp{idxoff}]");
-        out.push_str("    cmp rcx, rax\n");
-        let _ = writeln!(out, "    jge {end}");
         let _ = writeln!(out, "    mov rcx, [rbp{listoff}]");
-        let _ = writeln!(out, "    mov rdx, [rbp{idxoff}]");
-        out.push_str("    call lumen_list_get\n");
+        let _ = writeln!(out, "    lea rdx, [rbp{idxoff}]");
+        let _ = writeln!(out, "    lea r8, [rbp{eloff}]");
+        out.push_str("    call lumen_iter_next\n    test rax, rax\n");
+        let _ = writeln!(out, "    jz {end}");
+        let _ = writeln!(out, "    mov rax, [rbp{eloff}]");
         let voff = *ctx.locals.get(var).unwrap();
         let _ = writeln!(out, "    mov [rbp{voff}], rax");
         self.emit_poll(out);
@@ -2268,9 +2268,6 @@ impl Codegen {
         }
         ctx.loop_stack.pop();
         let _ = writeln!(out, "{cont}:");
-        let _ = writeln!(out, "    mov rax, [rbp{idxoff}]");
-        out.push_str("    add rax, 1\n");
-        let _ = writeln!(out, "    mov [rbp{idxoff}], rax");
         let _ = writeln!(out, "    jmp {top}\n{end}:");
         Ok(())
     }
@@ -2352,8 +2349,8 @@ impl Codegen {
 
     fn gen_expr(&mut self, e: &Expr, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
         match e {
-            Expr::Lambda { .. } => {
-                return Err("internal: unlifted lambda in codegen".into());
+            Expr::Lambda { .. } | Expr::Await(_) => {
+                return Err("internal: unlifted lambda/await in codegen".into());
             }
             Expr::Closure { fn_name, captures } => {
                 let f = self

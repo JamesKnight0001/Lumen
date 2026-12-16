@@ -182,9 +182,8 @@ impl Lifter {
                 self.lift_expr(ptr, celled);
                 self.lift_expr(value, celled);
             }
-            Stmt::ExprStmt(e) => self.lift_expr(e, celled),
-            Stmt::Return(Some(e)) => self.lift_expr(e, celled),
-            Stmt::Return(None) => {}
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => self.lift_expr(e, celled),
+            Stmt::Return(None) | Stmt::Yield(None) => {}
             Stmt::If {
                 cond,
                 then,
@@ -238,7 +237,9 @@ impl Lifter {
 
     fn lift_expr(&mut self, e: &mut Expr, celled: &HashSet<String>) {
         match e {
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.lift_expr(expr, celled),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::Await(expr) => {
+                self.lift_expr(expr, celled)
+            }
             Expr::Binary { lhs, rhs, .. } => {
                 self.lift_expr(lhs, celled);
                 self.lift_expr(rhs, celled);
@@ -355,6 +356,7 @@ impl Lifter {
                     fallible: false,
                     attrs: Vec::new(),
                     abi: None,
+                    is_async: false,
                 };
                 self.generated.push(def);
 
@@ -467,9 +469,8 @@ fn cell_stmt(s: &mut Stmt, celled: &HashSet<String>) {
             cell_expr(ptr, celled);
             cell_expr(value, celled);
         }
-        Stmt::ExprStmt(e) => cell_expr(e, celled),
-        Stmt::Return(Some(e)) => cell_expr(e, celled),
-        Stmt::Return(None) => {}
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => cell_expr(e, celled),
+        Stmt::Return(None) | Stmt::Yield(None) => {}
         Stmt::If {
             cond,
             then,
@@ -535,6 +536,7 @@ fn cell_expr(e: &mut Expr, celled: &HashSet<String>) {
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
+        | Expr::Await(expr)
         | Expr::Cast { expr, .. } => cell_expr(expr, celled),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs.iter_mut() {
@@ -675,7 +677,9 @@ impl Scope {
                 self.expr(ptr);
                 self.expr(value);
             }
-            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => self.expr(e),
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
+                self.expr(e)
+            }
             Stmt::If {
                 cond,
                 then,
@@ -711,7 +715,7 @@ impl Scope {
                 self.block(catch_body);
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => self.block(body),
-            Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) | Stmt::Return(None) => {}
+            Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) | Stmt::Return(None) | Stmt::Yield(None) => {}
         }
     }
 
@@ -730,6 +734,7 @@ impl Scope {
             Expr::Unary { expr, .. }
             | Expr::Deref(expr)
             | Expr::AddrOf(expr)
+            | Expr::Await(expr)
             | Expr::Cast { expr, .. }
             | Expr::Field { obj: expr, .. } => self.expr(expr),
             Expr::InlineAsm { inputs, .. } => {
@@ -862,6 +867,7 @@ fn free_vars(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
+        | Expr::Await(expr)
         | Expr::Cast { expr, .. } => free_vars(expr, bound, out),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs {
@@ -982,8 +988,8 @@ fn fv_stmt(s: &Stmt, bound: &mut HashSet<String>, out: &mut Vec<String>) {
             free_vars(ptr, bound, out);
             free_vars(value, bound, out);
         }
-        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => free_vars(e, bound, out),
-        Stmt::Return(None) => {}
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => free_vars(e, bound, out),
+        Stmt::Return(None) | Stmt::Yield(None) => {}
         Stmt::If {
             cond,
             then,

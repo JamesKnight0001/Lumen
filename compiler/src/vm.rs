@@ -282,8 +282,8 @@ impl<'a> FnCompiler<'a> {
                 }
                 Ok(())
             }
-            Stmt::Defer(_) | Stmt::ErrDefer(_) => {
-                Err("unsupported in vm: unlowered defer".into())
+            Stmt::Defer(_) | Stmt::ErrDefer(_) | Stmt::Yield(_) => {
+                Err("unsupported in vm: unlowered defer/yield".into())
             }
             Stmt::DerefAssign { .. } => Err("unsupported in vm: pointer dereference write".into()),
             Stmt::Let { name, value, .. } => {
@@ -722,6 +722,7 @@ impl<'a> FnCompiler<'a> {
                 self.emit(Op::LoadInt { dst, val: *n });
                 Ok(dst)
             }
+            Expr::Await(_) => Err("unsupported in vm: unlowered await".into()),
             Expr::Float(x) => {
                 let idx = self.add_const(Value::Float(*x));
                 let dst = self.alloc_reg();
@@ -1897,22 +1898,45 @@ impl Vm {
                     vec_reg,
                     idx_reg,
                 } => {
-                    let items: Result<Vec<Value>, String> = match &regs[*iter_reg as usize] {
-                        Value::List(items) => Ok(items.borrow().clone()),
-                        Value::Map(m) => Ok(m.borrow().keys()),
-                        Value::Str(s) => Ok(s
-                            .chars()
-                            .map(|c| Value::Str(Rc::new(c.to_string())))
-                            .collect()),
-                        _ => Err("value is not iterable".into()),
-                    };
-                    match items {
-                        Ok(v) => {
-                            regs[*vec_reg as usize] = Value::List(Rc::new(RefCell::new(v)));
-                            regs[*idx_reg as usize] = Value::Int(0);
-                            Ok(None)
+                    let raw = regs[*iter_reg as usize].clone();
+                    if matches!(raw, Value::Struct { .. }) {
+                        let target = if let Some(res) =
+                            self.try_dunder(raw.clone(), "__iter__", Vec::new())
+                        {
+                            res?
+                        } else {
+                            raw
+                        };
+                        let is_lazy = matches!(
+                            &target,
+                            Value::Struct { name, .. }
+                                if self.prog.methods.contains_key(&(name.clone(), "__lm_step".into()))
+                                    || self.prog.methods.contains_key(&(name.clone(), "__next__".into()))
+                        );
+                        if !is_lazy {
+                            return Err("value is not iterable".into());
                         }
-                        Err(e) => Err(e),
+                        regs[*vec_reg as usize] = target;
+                        regs[*idx_reg as usize] = Value::Int(0);
+                        Ok(None)
+                    } else {
+                        let items: Result<Vec<Value>, String> = match &raw {
+                            Value::List(items) => Ok(items.borrow().clone()),
+                            Value::Map(m) => Ok(m.borrow().keys()),
+                            Value::Str(s) => Ok(s
+                                .chars()
+                                .map(|c| Value::Str(Rc::new(c.to_string())))
+                                .collect()),
+                            _ => Err("value is not iterable".into()),
+                        };
+                        match items {
+                            Ok(v) => {
+                                regs[*vec_reg as usize] = Value::List(Rc::new(RefCell::new(v)));
+                                regs[*idx_reg as usize] = Value::Int(0);
+                                Ok(None)
+                            }
+                            Err(e) => Err(e),
+                        }
                     }
                 }
                 Op::IterNext {
@@ -1921,22 +1945,57 @@ impl Vm {
                     var_reg,
                     jump_end,
                 } => {
-                    let idx = match regs[*idx_reg as usize] {
-                        Value::Int(n) => n as usize,
-                        _ => unreachable!(),
-                    };
-                    let next_item = match &regs[*vec_reg as usize] {
-                        Value::List(v) => v.borrow().get(idx).cloned(),
-                        _ => None,
-                    };
-                    if let Some(item) = next_item {
-                        regs[*var_reg as usize] = item;
-                        init[*var_reg as usize] = true;
-                        regs[*idx_reg as usize] = Value::Int((idx + 1) as i64);
+                    if let Value::Struct { name, .. } = &regs[*vec_reg as usize] {
+                        let it = regs[*vec_reg as usize].clone();
+                        let sname = name.clone();
+                        if self.prog.methods.contains_key(&(sname.clone(), "__lm_step".into())) {
+                            let res = self.try_dunder(it.clone(), "__lm_step", Vec::new()).unwrap()?;
+                            if !self.value_truthy(&res)? {
+                                pc = *jump_end;
+                            } else {
+                                let v = match &it {
+                                    Value::Struct { fields, .. } => fields
+                                        .borrow()
+                                        .iter()
+                                        .find(|(k, _)| k == "__val")
+                                        .map(|(_, v)| v.clone())
+                                        .unwrap_or(Value::Nil),
+                                    _ => unreachable!(),
+                                };
+                                regs[*var_reg as usize] = v;
+                                init[*var_reg as usize] = true;
+                            }
+                            Ok(None)
+                        } else if self.prog.methods.contains_key(&(sname, "__next__".into())) {
+                            let v = self.try_dunder(it, "__next__", Vec::new()).unwrap()?;
+                            if matches!(v, Value::Nil) {
+                                pc = *jump_end;
+                            } else {
+                                regs[*var_reg as usize] = v;
+                                init[*var_reg as usize] = true;
+                            }
+                            Ok(None)
+                        } else {
+                            Err("value is not iterable".into())
+                        }
                     } else {
-                        pc = *jump_end;
+                        let idx = match regs[*idx_reg as usize] {
+                            Value::Int(n) => n as usize,
+                            _ => unreachable!(),
+                        };
+                        let next_item = match &regs[*vec_reg as usize] {
+                            Value::List(v) => v.borrow().get(idx).cloned(),
+                            _ => None,
+                        };
+                        if let Some(item) = next_item {
+                            regs[*var_reg as usize] = item;
+                            init[*var_reg as usize] = true;
+                            regs[*idx_reg as usize] = Value::Int((idx + 1) as i64);
+                        } else {
+                            pc = *jump_end;
+                        }
+                        Ok(None)
                     }
-                    Ok(None)
                 }
                 Op::BuildList { dst, start, len } => {
                     let s = *start as usize;

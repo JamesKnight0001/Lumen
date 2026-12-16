@@ -2932,5 +2932,232 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_j2_async_and_generators() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join(format!("lumen_wave_j2_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let src = r#"
+import async
+import net
+
+fn gen_doubles(lo: i64, hi: i64):
+    for i in lo..hi:
+        yield i * 2
+
+fn inf_nats(start: i64):
+    let x = start
+    while true:
+        yield x
+        x += 1
+
+fn gen_with_nil():
+    yield 10
+    yield
+    yield 20
+
+struct CustomSeq:
+    cur: i64
+    limit: i64
+
+impl CustomSeq:
+    fn __iter__(self):
+        return self
+    fn __next__(self):
+        if self.cur >= self.limit:
+            return nil
+        let v = self.cur * 10
+        self.cur += 1
+        return v
+
+struct Worker:
+    base: i64
+
+impl Worker:
+    async fn work(self, d: i64) -> i64:
+        await async.yield_now()
+        return self.base + d * 2
+
+async fn mul2(x: i64) -> i64:
+    await async.yield_now()
+    return x * 2
+
+async fn chain(n: i64) -> i64:
+    let a = await mul2(n)
+    let b = await mul2(a)
+    return a + b
+
+async fn fail_if(bad: bool) -> i64:
+    await async.yield_now()
+    if bad:
+        raise "async-boom"
+    return 7
+
+async fn test_try(bad: bool) -> i64:
+    try:
+        return await fail_if(bad)
+    catch msg:
+        if msg == "async-boom":
+            return -99
+        return -1
+
+async fn echo_server(srv: i64, out_box: list):
+    let cli = await async.tcp_accept(srv)
+    let req = await async.tcp_read(cli, 64)
+    out_box.push(req)
+    await async.tcp_write(cli, f"echo:{req}")
+    net.close(cli)
+    net.close(srv)
+
+async fn run_all():
+    # Generators
+    let g1 = gen_doubles(1, 5)
+    let sum1 = 0
+    for v in g1:
+        sum1 += v
+    let g2 = inf_nats(10)
+    let inf_vals = []
+    for n in g2:
+        if n == 14:
+            break
+        inf_vals.push(n)
+
+    let g3 = gen_doubles(3, 5)
+    let n1 = g3.next()
+    let d_before = g3.done()
+    let n2 = g3.next()
+    let n3 = g3.next()
+    let d_after = g3.done()
+
+    let nil_cnt = 0
+    for _item in gen_with_nil():
+        nil_cnt += 1
+
+    let custom_sum = 0
+    for c in CustomSeq(1, 4):
+        custom_sum += c
+
+    print(sum1, inf_vals, n1, d_before, n2, n3, d_after, nil_cnt, custom_sum)
+
+    # Async / await expressions & methods
+    let c = await chain(5)
+    let w = Worker(100)
+    let wr = await w.work(12)
+    let ok_v = await test_try(false)
+    let err_v = await test_try(true)
+    print(c, wr, ok_v, err_v)
+
+    # Spawn, gather, sleep_ms, select
+    let j = async.spawn(mul2(21))
+    await async.sleep_ms(5)
+    let gathered = await async.gather([mul2(3), mul2(4), await_helper()])
+    let joined = await j
+    let winner = await async.select([async.sleep_ms(40), mul2(9)])
+    print(joined, gathered, winner)
+
+    # Async TCP loopback echo
+    let srv = async.tcp_listen("127.0.0.1", 0)
+    let port = net.local_port(srv)
+    let box = []
+    let srv_task = async.spawn(echo_server(srv, box))
+    let sock = await async.tcp_connect("127.0.0.1", port)
+    await async.tcp_write(sock, "ping")
+    let resp = await async.tcp_read(sock, 64)
+    net.close(sock)
+    await srv_task
+    print(box, resp)
+
+async fn await_helper() -> i64:
+    let x = await mul2(5)
+    return x + 1
+
+fn main():
+    await run_all()
+"#;
+
+    let expected = [
+        "20 [10, 11, 12, 13] 6 false 8 nil true 3 60",
+        "30 124 7 -99",
+        "42 [6, 8, 11] [1, 18]",
+        "[\"ping\"] echo:ping",
+    ]
+    .join("\n");
+
+    let main_path = dir.join("wave_j2.lm");
+    std::fs::write(&main_path, src).unwrap();
+
+    for engine in ["interp", "vm"] {
+        let out = std::process::Command::new(lumen)
+            .args([
+                "run",
+                &main_path.to_string_lossy(),
+                "--engine",
+                engine,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{engine} run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(stdout.trim(), expected, "{engine} output mismatch");
+    }
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("wave_j2_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &main_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed: {}",
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(stdout.trim(), expected, "{backend} output mismatch");
+    }
+
+    // Also verify `async fn main()` entry point + rejecting `yield` in `async fn`
+    let async_main_src = r#"
+async fn val(x: i64) -> i64:
+    return x + 5
+
+async fn main():
+    let r = await val(37)
+    print(r)
+"#;
+    let am_path = dir.join("wave_j2_am.lm");
+    std::fs::write(&am_path, async_main_src).unwrap();
+    let am_out = std::process::Command::new(lumen)
+        .args(["run", &am_path.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(am_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&am_out.stdout).trim(), "42");
+
+    let bad_src = "async fn bad():\n    yield 1\nfn main():\n    return\n";
+    assert!(lumenc::compile(bad_src, &dir, false).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

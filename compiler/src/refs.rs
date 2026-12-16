@@ -22,9 +22,12 @@ pub fn stmt_references_ident(s: &Stmt, name: &str) -> bool {
         Stmt::DerefAssign { ptr, value } => {
             expr_references_ident(ptr, name) || expr_references_ident(value, name)
         }
-        Stmt::ExprStmt(e) => expr_references_ident(e, name),
-        Stmt::Return(Some(e)) => expr_references_ident(e, name),
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => {
+            expr_references_ident(e, name)
+        }
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {
+            false
+        }
         Stmt::If {
             cond,
             then,
@@ -85,6 +88,7 @@ pub fn expr_references_ident(e: &Expr, name: &str) -> bool {
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
+        | Expr::Await(expr)
         | Expr::Cast { expr, .. } => expr_references_ident(expr, name),
         Expr::InlineAsm { inputs, .. } => {
             inputs.iter().any(|a| expr_references_ident(a, name))

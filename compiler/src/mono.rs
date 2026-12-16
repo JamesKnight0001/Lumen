@@ -397,6 +397,7 @@ fn validate_and_fill_trait_impl(
                 fallible: false,
                 attrs: tm.attrs.clone(),
                 abi: None,
+                is_async: false,
             });
             existing.insert(tm.name.clone());
         } else {
@@ -945,7 +946,9 @@ impl MonoCtx {
                 self.rewrite_expr(ptr, vtypes)?;
                 self.rewrite_expr(value, vtypes)?;
             }
-            Stmt::ExprStmt(e) | Stmt::Raise(e) => self.rewrite_expr(e, vtypes)?,
+            Stmt::ExprStmt(e) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
+                self.rewrite_expr(e, vtypes)?
+            }
             Stmt::Return(opt) => {
                 if let Some(e) = opt {
                     self.rewrite_expr(e, vtypes)?;
@@ -984,7 +987,7 @@ impl MonoCtx {
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 self.rewrite_block(body, vtypes)?;
             }
-            Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) | Stmt::Yield(None) => {}
         }
         Ok(())
     }
@@ -1044,6 +1047,9 @@ impl MonoCtx {
             Expr::Cast { expr, ty } => {
                 self.rewrite_expr(expr, vtypes)?;
                 self.rewrite_type(ty)?;
+            }
+            Expr::Await(expr) => {
+                self.rewrite_expr(expr, vtypes)?;
             }
             Expr::SizeOf(ty) | Expr::AlignOf(ty) => {
                 self.rewrite_type(ty)?;
@@ -1565,6 +1571,7 @@ fn subst_fn(f: &FnDef, new_name: String, env: &HashMap<String, Type>, is_method:
         fallible: f.fallible,
         attrs: f.attrs.clone(),
         abi: f.abi.clone(),
+        is_async: f.is_async,
     }
 }
 
@@ -1595,6 +1602,7 @@ fn subst_stmt(s: &Stmt, env: &HashMap<String, Type>) -> Stmt {
         },
         Stmt::ExprStmt(e) => Stmt::ExprStmt(subst_expr(e, env)),
         Stmt::Return(opt) => Stmt::Return(opt.as_ref().map(|e| subst_expr(e, env))),
+        Stmt::Yield(opt) => Stmt::Yield(opt.as_ref().map(|e| subst_expr(e, env))),
         Stmt::If {
             cond,
             then,

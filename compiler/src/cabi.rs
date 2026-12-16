@@ -580,10 +580,10 @@ fn expand_stmt_intrinsics(
             expand_expr_intrinsics(ptr, layout, const_ints)?;
             expand_expr_intrinsics(value, layout, const_ints)
         }
-        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
             expand_expr_intrinsics(e, layout, const_ints)
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => Ok(()),
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => Ok(()),
         Stmt::If {
             cond,
             then,

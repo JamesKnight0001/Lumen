@@ -931,7 +931,7 @@ fn can_fault(s: &Stmt) -> bool {
 
         Stmt::Try { body, catch_body, .. } => block_can_fault(body) || block_can_fault(catch_body),
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => block_can_fault(body),
-        Stmt::Raise(_) => true,
+        Stmt::Raise(_) | Stmt::Yield(_) => true,
         Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
     }
 }
@@ -1020,8 +1020,12 @@ fn opt_stmt(s: &mut Stmt) -> bool {
         Stmt::Let { value, .. } => fold_here(value),
         Stmt::Assign { target, value } => fold_here(target) | fold_here(value),
         Stmt::DerefAssign { ptr, value } => fold_here(ptr) | fold_here(value),
-        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => fold_here(e),
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
+            fold_here(e)
+        }
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {
+            false
+        }
         Stmt::If {
             cond,
             then,
@@ -1383,7 +1387,9 @@ fn collect_used(body: &[Stmt], used: &mut HashSet<String>) {
             Stmt::Let { value, .. }
             | Stmt::ExprStmt(value)
             | Stmt::Return(Some(value))
-            | Stmt::Raise(value) => expr(value, used),
+            | Stmt::Raise(value)
+            | Stmt::Yield(Some(value)) => expr(value, used),
+            Stmt::Yield(None) => {}
             Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
                 expr(target, used);
                 expr(value, used);
@@ -1960,11 +1966,14 @@ fn opt_native_stmt(s: &mut Stmt) -> bool {
         Stmt::Let { value, .. }
         | Stmt::ExprStmt(value)
         | Stmt::Return(Some(value))
-        | Stmt::Raise(value) => opt_native_expr(value),
+        | Stmt::Raise(value)
+        | Stmt::Yield(Some(value)) => opt_native_expr(value),
         Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
             opt_native_expr(target) | opt_native_expr(value)
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {
+            false
+        }
         Stmt::If {
             cond,
             then,
@@ -2162,7 +2171,7 @@ fn const_prop_fn(f: &mut FnDef) -> bool {
                     scan_expr_addrs(ptr, excluded);
                     scan_expr_addrs(value, excluded);
                 }
-                Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+                Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
                     scan_expr_addrs(e, excluded);
                 }
                 Stmt::If { cond, then, elifs, els } => {
@@ -2193,7 +2202,7 @@ fn const_prop_fn(f: &mut FnDef) -> bool {
                 Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
                     scan_stmts(b, let_counts, excluded);
                 }
-                Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+                Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
             }
         }
     }
@@ -2375,7 +2384,7 @@ fn const_prop_block(
                 subst_env_expr(ptr, &env, changed);
                 subst_env_expr(value, &env, changed);
             }
-            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
                 subst_env_expr(e, &env, changed);
             }
             Stmt::If { cond, then, elifs, els } => {
@@ -2404,7 +2413,7 @@ fn const_prop_block(
             Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
                 const_prop_block(b, immutable, &env, &defined, changed);
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
         }
     }
 }
@@ -2431,7 +2440,8 @@ fn dce_functions(prog: &mut Program) -> bool {
                 Stmt::Let { value, .. }
                 | Stmt::ExprStmt(value)
                 | Stmt::Return(Some(value))
-                | Stmt::Raise(value) => collect_expr_fn_refs(value, out),
+                | Stmt::Raise(value)
+                | Stmt::Yield(Some(value)) => collect_expr_fn_refs(value, out),
                 Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
                     collect_expr_fn_refs(target, out);
                     collect_expr_fn_refs(value, out);
@@ -2462,7 +2472,7 @@ fn dce_functions(prog: &mut Program) -> bool {
                 Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
                     collect_stmt_fn_refs(b, out);
                 }
-                Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+                Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
             }
         }
     }

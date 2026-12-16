@@ -264,6 +264,30 @@ impl Parser {
         )
     }
 
+    fn is_async_fn_at(&self, idx: usize) -> bool {
+        matches!(
+            self.toks.get(idx).map(|t| &t.tok),
+            Some(Tok::Ident(s)) if s == "async"
+        ) && matches!(
+            self.toks.get(idx + 1).map(|t| &t.tok),
+            Some(Tok::Fn | Tok::Export | Tok::Unsafe | Tok::Extern)
+        )
+    }
+
+    fn eat_async_kw(&mut self) -> bool {
+        if matches!(self.peek(), Tok::Ident(s) if s == "async")
+            && matches!(
+                self.toks.get(self.pos + 1).map(|t| &t.tok),
+                Some(Tok::Fn | Tok::Export | Tok::Unsafe | Tok::Extern)
+            )
+        {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
     fn eat_pub(&mut self) -> bool {
         let is_pub_tok = matches!(&self.peek(), Tok::Ident(s) if s == "pub");
         if !is_pub_tok {
@@ -287,7 +311,8 @@ impl Parser {
                     | Tok::Import
                     | Tok::From
             )
-        ) || self.is_type_alias_at(self.pos + 1);
+        ) || self.is_type_alias_at(self.pos + 1)
+            || self.is_async_fn_at(self.pos + 1);
         if next_is_decl {
             self.advance();
             true
@@ -302,7 +327,9 @@ impl Parser {
         if is_pub && attrs.is_empty() {
             attrs = self.parse_attrs()?;
         }
+        let is_async = self.eat_async_kw();
         if !attrs.is_empty()
+            && !is_async
             && !matches!(
                 self.peek(),
                 Tok::Fn
@@ -322,7 +349,7 @@ impl Parser {
                 self.peek()
             ));
         }
-        if attrs.is_empty() && self.is_type_alias_at(self.pos) {
+        if attrs.is_empty() && !is_async && self.is_type_alias_at(self.pos) {
             return self.parse_type_alias(is_pub);
         }
         match self.peek() {
@@ -412,7 +439,7 @@ impl Parser {
                 }
                 self.expect(&Tok::Fn)?;
                 Ok(Item::Fn(self.parse_fn(
-                    exported, is_pub, false, is_unsafe, fallible, attrs, abi,
+                    exported, is_pub, false, is_unsafe, fallible, attrs, abi, is_async,
                 )?))
             }
             Tok::Extern => {
@@ -432,6 +459,7 @@ impl Parser {
                         false,
                         attrs,
                         Some(abi),
+                        is_async,
                     )?))
                 } else {
                     Ok(Item::ExternBlock(self.parse_extern()?))
@@ -440,7 +468,7 @@ impl Parser {
             Tok::Fn if self.toks.get(self.pos + 1).map(|t| &t.tok) != Some(&Tok::LParen) => {
                 self.advance();
                 Ok(Item::Fn(self.parse_fn(
-                    false, is_pub, false, false, false, attrs, None,
+                    false, is_pub, false, false, false, attrs, None, is_async,
                 )?))
             }
             Tok::Repr => {
@@ -739,6 +767,7 @@ impl Parser {
         fallible: bool,
         attrs: Vec<Attr>,
         abi: Option<String>,
+        is_async: bool,
     ) -> PResult<FnDef> {
         let (name, nidx) = self.ident_idx()?;
         let kind = if in_impl {
@@ -788,6 +817,7 @@ impl Parser {
             fallible,
             attrs,
             abi,
+            is_async,
         })
     }
 
@@ -1026,9 +1056,10 @@ impl Parser {
             }
             let mattrs = self.parse_attrs()?;
             let mpub = self.eat_pub();
+            let is_async = self.eat_async_kw();
             let is_unsafe = self.eat(&Tok::Unsafe);
             self.expect(&Tok::Fn)?;
-            methods.push(self.parse_fn(false, mpub, true, is_unsafe, false, mattrs, None)?);
+            methods.push(self.parse_fn(false, mpub, true, is_unsafe, false, mattrs, None, is_async)?);
             self.skip_newlines();
         }
         self.cur_parent = prev;
@@ -1523,6 +1554,42 @@ impl Parser {
                 self.advance();
                 let e = self.parse_expr()?;
                 Stmt::Raise(e)
+            }
+            Tok::Ident(kw)
+                if kw == "yield"
+                    && !matches!(
+                        self.toks.get(self.pos + 1).map(|t| &t.tok),
+                        Some(
+                            Tok::Assign
+                                | Tok::PlusEq
+                                | Tok::MinusEq
+                                | Tok::StarEq
+                                | Tok::SlashEq
+                                | Tok::SlashSlashEq
+                                | Tok::PercentEq
+                                | Tok::StarStarEq
+                                | Tok::AtEq
+                                | Tok::AmpEq
+                                | Tok::PipeEq
+                                | Tok::CaretEq
+                                | Tok::ShlEq
+                                | Tok::ShrEq
+                                | Tok::QuestionQuestionEq
+                                | Tok::LParen
+                                | Tok::Dot
+                                | Tok::LBracket
+                        )
+                    ) =>
+            {
+                self.advance();
+                if matches!(
+                    self.peek(),
+                    Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof
+                ) {
+                    Stmt::Yield(None)
+                } else {
+                    Stmt::Yield(Some(self.parse_expr()?))
+                }
             }
             _ => {
                 let e = self.parse_expr()?;
@@ -2459,7 +2526,37 @@ impl Parser {
     }
 
     fn parse_bp_inner(&mut self, min_bp: u8) -> PResult<Expr> {
-        let mut lhs = if let Some(bp) = Self::prefix_bp(self.peek()) {
+        let is_await = matches!(self.peek(), Tok::Ident(s) if s == "await")
+            && matches!(
+                self.toks.get(self.pos + 1).map(|t| &t.tok),
+                Some(
+                    Tok::Ident(_)
+                        | Tok::Int(_)
+                        | Tok::Float(_)
+                        | Tok::Str(_)
+                        | Tok::FStr(_)
+                        | Tok::ByteStr(_)
+                        | Tok::Utf16Str(_)
+                        | Tok::True
+                        | Tok::False
+                        | Tok::Nil
+                        | Tok::SelfKw
+                        | Tok::LParen
+                        | Tok::LBracket
+                        | Tok::LBrace
+                        | Tok::Minus
+                        | Tok::Not
+                        | Tok::Tilde
+                        | Tok::Amp
+                        | Tok::Star
+                        | Tok::StarStar
+                )
+            );
+        let mut lhs = if is_await {
+            self.advance();
+            let rhs = self.parse_bp(27)?;
+            Expr::Await(Box::new(rhs))
+        } else if let Some(bp) = Self::prefix_bp(self.peek()) {
             let op = self.advance();
             let rhs = self.parse_bp(bp)?;
             match op {
@@ -3187,9 +3284,10 @@ fn rewrite_enum_stmt(s: &mut Stmt, enums: &EnumMap, err: &mut Option<String>) {
             rewrite_enum_expr(ptr, enums, err);
             rewrite_enum_expr(value, enums, err);
         }
-        Stmt::ExprStmt(e) => rewrite_enum_expr(e, enums, err),
-        Stmt::Return(Some(e)) => rewrite_enum_expr(e, enums, err),
-        Stmt::Return(None) => {}
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => {
+            rewrite_enum_expr(e, enums, err);
+        }
+        Stmt::Return(None) | Stmt::Yield(None) => {}
         Stmt::If {
             cond,
             then,

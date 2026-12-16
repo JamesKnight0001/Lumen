@@ -261,9 +261,10 @@ fn expand_stmt_aliases(s: &mut Stmt, aliases: &HashMap<String, AliasDef>) -> Res
             expand_expr_aliases(target, aliases)?;
             expand_expr_aliases(value, aliases)?;
         }
-        Stmt::ExprStmt(e) | Stmt::Raise(e) => expand_expr_aliases(e, aliases)?,
-        Stmt::Return(Some(e)) => expand_expr_aliases(e, aliases)?,
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        Stmt::ExprStmt(e) | Stmt::Raise(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => {
+            expand_expr_aliases(e, aliases)?;
+        }
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
         Stmt::If {
             cond,
             then,
@@ -320,7 +321,7 @@ fn expand_expr_aliases(e: &mut Expr, aliases: &HashMap<String, AliasDef>) -> Res
                 expand_ty(ta, aliases)?;
             }
         }
-        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) | Expr::Await(expr) => {
             expand_expr_aliases(expr, aliases)?;
         }
         Expr::InlineAsm { inputs, .. } => {
@@ -911,7 +912,10 @@ fn check_stmt(
         Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
             check_block(ctx, b, env, explicit, shadowed, ret_ty, fn_name)?;
         }
-        Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) | Stmt::Yield(None) => {}
+        Stmt::Yield(Some(e)) => {
+            infer_tc_expr(ctx, e, env)?;
+        }
     }
     Ok(())
 }
@@ -940,6 +944,10 @@ fn infer_tc_expr(ctx: &TcCtx<'_>, e: &Expr, env: &HashMap<String, Type>) -> Resu
                 UnOp::Not => Ok(Type::Named("bool".into())),
                 UnOp::Neg | UnOp::BitNot => Ok(t),
             }
+        }
+        Expr::Await(inner) => {
+            infer_tc_expr(ctx, inner, env)?;
+            Ok(Type::Unknown)
         }
         Expr::Deref(ptr) => {
             let t = infer_tc_expr(ctx, ptr, env)?;
@@ -1386,6 +1394,7 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
         fallible: false,
         attrs: Vec::new(),
         abi: None,
+        is_async: false,
     };
     StructDef {
         name: ed.name.clone(),
@@ -1586,9 +1595,10 @@ fn lower_stmt_enums(
             lower_expr_enums(target, enums)?;
             lower_expr_enums(value, enums)?;
         }
-        Stmt::ExprStmt(e) | Stmt::Raise(e) => lower_expr_enums(e, enums)?,
-        Stmt::Return(Some(e)) => lower_expr_enums(e, enums)?,
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        Stmt::ExprStmt(e) | Stmt::Raise(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => {
+            lower_expr_enums(e, enums)?;
+        }
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
         Stmt::If {
             cond,
             then,
@@ -1776,6 +1786,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
+        | Expr::Await(expr)
         | Expr::Cast { expr, .. }
         | Expr::TypeApp { callee: expr, .. } => lower_expr_enums(expr, enums)?,
         Expr::InlineAsm { inputs, .. } => {

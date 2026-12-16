@@ -167,8 +167,10 @@ impl ValueRefs {
                 self.walk_block(body, defs);
                 self.pop_scope();
             }
-            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => self.walk_expr(e, defs),
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
+                self.walk_expr(e, defs);
+            }
+            Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
             Stmt::If {
                 cond,
                 then,

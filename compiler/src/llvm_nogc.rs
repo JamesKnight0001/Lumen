@@ -1015,8 +1015,8 @@ impl LlvmGen {
                 *term = true;
                 Ok(())
             }
-            Stmt::Try { .. } | Stmt::Raise(_) => {
-                Err("@nogc: exceptions are forbidden in @nogc code".into())
+            Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => {
+                Err("@nogc: exceptions/generators are forbidden in @nogc code".into())
             }
         }
     }

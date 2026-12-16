@@ -621,10 +621,10 @@ fn subst_stmt(
             subst_expr(ptr, consts, const_ints, shadowed)?;
             subst_expr(value, consts, const_ints, shadowed)?;
         }
-        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
             subst_expr(e, consts, const_ints, shadowed)?;
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
         Stmt::If {
             cond,
             then,
@@ -730,7 +730,7 @@ fn subst_expr(
                 }
             }
         }
-        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) | Expr::Await(expr) => {
             subst_expr(expr, consts, const_ints, shadowed)?
         }
         Expr::Cast { expr, ty } => {

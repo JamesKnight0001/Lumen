@@ -106,7 +106,7 @@ fn stmt_ok_with_env(
         }
         Stmt::ExprStmt(e) => expr_kind(e, vars, sigs, current_fn, ret, params).is_some_and(numeric),
         Stmt::Return(Some(e)) => expr_kind(e, vars, sigs, current_fn, ret, params) == Some(ret),
-        Stmt::Return(None) => false,
+        Stmt::Return(None) | Stmt::Yield(_) => false,
         Stmt::If {
             cond,
             then,
@@ -1211,6 +1211,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
             },
+            Stmt::Yield(_) => unreachable!("MIR eligibility rejects Stmt::Yield"),
             Stmt::Let { name, value, .. } => {
                 let dom = self.expr_dom(value);
                 let v = self.lower_expr(value);

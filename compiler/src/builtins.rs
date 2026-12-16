@@ -1008,6 +1008,27 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| fmt_value_spec(arg(a, 0)?, &str_arg(a, 1)),
     },
     ModuleFn {
+        module: "#async",
+        name: "push_spawn",
+        arity: 1,
+        symbol: "lumen_async_push_spawn",
+        eval: |a| {
+            let fut = arg(a, 0)?.clone();
+            ASYNC_SPAWNS.with(|q| q.borrow_mut().push(fut));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "#async",
+        name: "take_spawns",
+        arity: 0,
+        symbol: "lumen_async_take_spawns",
+        eval: |_| {
+            let items = ASYNC_SPAWNS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+            Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(items))))
+        },
+    },
+    ModuleFn {
         module: "math",
         name: "sqrt",
         arity: 1,
@@ -5544,7 +5565,12 @@ fn interp_virtual_protect(_p: usize, _sz: i64, _prot: i64) -> bool {
 }
 
 pub fn is_module(name: &str) -> bool {
-    MODULE_FUNCS.iter().any(|f| f.module == name)
+    name == "async" || MODULE_FUNCS.iter().any(|f| f.module == name)
+}
+
+std::thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static ASYNC_SPAWNS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn lookup(module: &str, name: &str) -> Option<&'static ModuleFn> {

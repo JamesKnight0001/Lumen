@@ -478,6 +478,7 @@ impl LlvmGen {
             fallible: false,
             attrs: Vec::new(),
             abi: None,
+            is_async: false,
         };
         let mut edef = self.gen_fn(entry_sym, &entry, None, false)?;
         if let Some(ptx) = crate::gpugen::compile_program_to_ptx(prog, &self.gpu_arch.clone())? {
@@ -1611,6 +1612,7 @@ impl LlvmGen {
                     self.gen_stmt(st, ctx, out, term)?;
                 }
             }
+            Stmt::Yield(_) => return Err("internal: unlowered yield in llvmgen".into()),
         }
         Ok(())
     }
@@ -1857,7 +1859,8 @@ impl LlvmGen {
             | Stmt::Raise(_)
             | Stmt::Unsafe(_)
             | Stmt::Defer(_)
-            | Stmt::ErrDefer(_) => false,
+            | Stmt::ErrDefer(_)
+            | Stmt::Yield(_) => false,
             Stmt::ExprStmt(e) => Self::expr_readonly_for_list(list_var, e),
             Stmt::Return(Some(e)) => Self::expr_readonly_for_list(list_var, e),
             Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => true,
@@ -2091,23 +2094,19 @@ impl LlvmGen {
             return Ok(());
         }
 
-        self.need("lumen_iter_prep", "i64 @lumen_iter_prep(i64)");
-        self.need("lumen_len", "i64 @lumen_len(i64)");
-        self.need("lumen_list_get", "i64 @lumen_list_get(i64, i64)");
+        self.need("lumen_iter_start", "i64 @lumen_iter_start(i64)");
+        self.need("lumen_iter_next", "i64 @lumen_iter_next(i64, ptr, ptr)");
         let it = self.gen_expr(iter, ctx, out)?;
         let lst = self.vreg();
-        let _ = writeln!(out, "  {lst} = call i64 @lumen_iter_prep(i64 {it})");
+        let _ = writeln!(out, "  {lst} = call i64 @lumen_iter_start(i64 {it})");
         let lslot = self.vreg();
         let _ = writeln!(out, "  {lslot} = alloca i64");
         let _ = writeln!(out, "  store i64 {lst}, ptr {lslot}");
-        let len = self.vreg();
-        let _ = writeln!(out, "  {len} = call i64 @lumen_len(i64 {lst})");
-        let lenslot = self.vreg();
-        let _ = writeln!(out, "  {lenslot} = alloca i64");
-        let _ = writeln!(out, "  store i64 {len}, ptr {lenslot}");
         let islot = self.vreg();
         let _ = writeln!(out, "  {islot} = alloca i64");
         let _ = writeln!(out, "  store i64 0, ptr {islot}");
+        let elslot = self.vreg();
+        let _ = writeln!(out, "  {elslot} = alloca i64");
         ctx.var_types.remove(var);
         let vslot = match ctx.locals.get(var) {
             Some(s) => s.clone(),
@@ -2124,18 +2123,19 @@ impl LlvmGen {
         let end = self.label("lend");
         let _ = writeln!(out, "  br label %{top}");
         let _ = writeln!(out, "{top}:");
-        let i = self.vreg();
-        let _ = writeln!(out, "  {i} = load i64, ptr {islot}");
-        let ln = self.vreg();
-        let _ = writeln!(out, "  {ln} = load i64, ptr {lenslot}");
-        let cmp = self.vreg();
-        let _ = writeln!(out, "  {cmp} = icmp slt i64 {i}, {ln}");
-        let _ = writeln!(out, "  br i1 {cmp}, label %{bodyl}, label %{end}");
-        let _ = writeln!(out, "{bodyl}:");
         let l2 = self.vreg();
         let _ = writeln!(out, "  {l2} = load i64, ptr {lslot}");
+        let ok = self.vreg();
+        let _ = writeln!(
+            out,
+            "  {ok} = call i64 @lumen_iter_next(i64 {l2}, ptr {islot}, ptr {elslot})"
+        );
+        let cmp = self.vreg();
+        let _ = writeln!(out, "  {cmp} = icmp ne i64 {ok}, 0");
+        let _ = writeln!(out, "  br i1 {cmp}, label %{bodyl}, label %{end}");
+        let _ = writeln!(out, "{bodyl}:");
         let el = self.vreg();
-        let _ = writeln!(out, "  {el} = call i64 @lumen_list_get(i64 {l2}, i64 {i})");
+        let _ = writeln!(out, "  {el} = load i64, ptr {elslot}");
         // raw-int loop var: the element is a NaN-boxed int; unbox before storing
         // so the slot holds a plain i64 consistent with raw_slots reads.
         if ctx.raw_slots.contains(var) {
@@ -2160,11 +2160,6 @@ impl LlvmGen {
             let _ = writeln!(out, "  br label %{cont}");
         }
         let _ = writeln!(out, "{cont}:");
-        let i2 = self.vreg();
-        let _ = writeln!(out, "  {i2} = load i64, ptr {islot}");
-        let inc = self.vreg();
-        let _ = writeln!(out, "  {inc} = add i64 {i2}, 1");
-        let _ = writeln!(out, "  store i64 {inc}, ptr {islot}");
         let _ = writeln!(out, "  br label %{top}");
         let _ = writeln!(out, "{end}:");
         Ok(())
@@ -3046,6 +3041,7 @@ impl LlvmGen {
             Expr::Method { obj, name, args } => self.gen_method(obj, name, args, ctx, out),
             Expr::Closure { fn_name, captures } => self.gen_closure(fn_name, captures, ctx, out),
             Expr::Lambda { .. } => Err("internal: lambda should be lifted before codegen".into()),
+            Expr::Await(_) => Err("internal: await should be lowered before codegen".into()),
             Expr::NamedCall { callee, args } => self.gen_ncall(callee, args, ctx, out),
             Expr::ListComp {
                 elem,
@@ -5735,7 +5731,7 @@ fn stmt_infallible(
     raw_fslots: &std::collections::HashSet<String>,
 ) -> bool {
     match stmt {
-        Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue => true,
+        Stmt::SrcLine(_) | Stmt::Break | Stmt::Continue | Stmt::Yield(_) => true,
         Stmt::Let { value, .. } => expr_infallible(value, fname, raw_slots, raw_fslots),
         Stmt::Assign { target, value } => {
             matches!(target, Expr::Ident(_))

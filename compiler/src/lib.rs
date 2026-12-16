@@ -6,6 +6,7 @@
 #![allow(clippy::doc_overindented_list_items)]
 
 pub mod ast;
+pub mod async_lower;
 pub mod bindgen;
 pub mod builtins;
 pub mod cabi;
@@ -112,6 +113,7 @@ pub fn compile_with_ptr_size(
 
     defaults::expand_program(&mut program)?;
     desugar::desugar_program(&mut program)?;
+    async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
     if optimize {
         opt::optimize_program(&mut program);

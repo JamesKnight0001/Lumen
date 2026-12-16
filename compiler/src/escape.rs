@@ -246,7 +246,10 @@ impl Escapes<'_> {
                 }
                 self.walk_expr(e);
             }
-            Stmt::Return(None) => {}
+            Stmt::Yield(Some(e)) => {
+                self.walk_expr(e);
+            }
+            Stmt::Return(None) | Stmt::Yield(None) => {}
             Stmt::If {
                 cond,
                 then,
@@ -402,7 +405,9 @@ impl Escapes<'_> {
                 }
                 self.walk_expr(expr);
             }
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => self.walk_expr(expr),
+            Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::Await(expr) => {
+                self.walk_expr(expr);
+            }
             Expr::InlineAsm { inputs, .. } => {
                 for a in inputs {
                     self.walk_expr(a);

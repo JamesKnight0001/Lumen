@@ -109,9 +109,10 @@ fn desugar_stmt(s: &mut Stmt, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
             desugar_expr(ptr, n, kinds);
             desugar_expr(value, n, kinds);
         }
-        Stmt::ExprStmt(e) => desugar_expr(e, n, kinds),
-        Stmt::Return(Some(e)) => desugar_expr(e, n, kinds),
-        Stmt::Return(None) => {}
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Yield(Some(e)) => {
+            desugar_expr(e, n, kinds);
+        }
+        Stmt::Return(None) | Stmt::Yield(None) => {}
         Stmt::If {
             cond,
             then,
@@ -561,12 +562,14 @@ fn lower_defers_in_stmt(s: &mut Stmt, n: &mut usize, no_try: bool) -> Result<(),
         Stmt::Let { value, .. }
         | Stmt::ExprStmt(value)
         | Stmt::Return(Some(value))
-        | Stmt::Raise(value) => lower_defers_in_expr(value, n)?,
+        | Stmt::Raise(value)
+        | Stmt::Yield(Some(value)) => lower_defers_in_expr(value, n)?,
         Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
             lower_defers_in_expr(target, n)?;
             lower_defers_in_expr(value, n)?;
         }
         Stmt::Return(None)
+        | Stmt::Yield(None)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::SrcLine(_)

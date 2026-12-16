@@ -329,6 +329,7 @@ static LUMEN_TLS int *lumen_try_arena = NULL; // arena frame depth at each try e
 static LUMEN_TLS int lumen_try_cap = 0;
 static LUMEN_TLS int arena_depth = 0;                // current arena frame depth
 static LUMEN_TLS char lumen_err_buf[512];
+static LUMEN_TLS LumenVal async_spawn_q = 0;
 
 static void lumen_die(const char *msg);
 
@@ -1184,6 +1185,7 @@ void lumen_gc_collect(void) {
     gc_mark_callback_roots();
     gc_mark_handle_roots();
     gc_mark_thread_and_channel_roots();
+    if (async_spawn_q) gc_markval(async_spawn_q);
 
     size_t sweep_start = major ? 0 : gc_old;
     size_t end = gc_count;
@@ -1311,6 +1313,7 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     arena_depth = 0;
     tls_allocs_since_gc = 0;
     lumen_tls_line = 0;
+    async_spawn_q = 0;
 }
 
 static void lumen_tls_thread_cleanup(void) {
@@ -1345,6 +1348,7 @@ static void lumen_tls_thread_cleanup(void) {
     lumen_try_arena = NULL;
     lumen_try_depth = 0;
     lumen_try_cap = 0;
+    async_spawn_q = 0;
     gc_stack_bottom = NULL;
 }
 
@@ -1558,7 +1562,10 @@ enum {
     LUMEN_OP_REPR = 28,
     LUMEN_OP_HASH = 29,
     LUMEN_OP_DROP = 30,
-    LUMEN_OP_COUNT = 31
+    LUMEN_OP_ITER = 31,
+    LUMEN_OP_NEXT = 32,
+    LUMEN_OP_STEP = 33,
+    LUMEN_OP_COUNT = 34
 };
 
 typedef struct {
@@ -4530,6 +4537,66 @@ LumenVal lumen_iter_prep(LumenVal obj) {
         return out;
     }
     return obj;
+}
+
+LumenVal lumen_iter_start(LumenVal target) {
+    if (lumen_has_ops && obj_kind(target) == OBJ_STRUCT) {
+        void *iter_fn = lumen_find_op(target, LUMEN_OP_ITER);
+        if (iter_fn) {
+            target = ((LumenVal (*)(LumenVal))iter_fn)(target);
+        }
+        if (obj_kind(target) == OBJ_STRUCT) {
+            if (lumen_find_op(target, LUMEN_OP_STEP) || lumen_find_op(target, LUMEN_OP_NEXT)) {
+                return target;
+            }
+        }
+    }
+    return lumen_iter_prep(target);
+}
+
+int64_t lumen_iter_next(LumenVal it, int64_t *idx, LumenVal *out) {
+    int k = obj_kind(it);
+    if (k == OBJ_LIST) {
+        LumenList *l = (LumenList *)unbox_ptr(it);
+        if ((size_t)*idx >= l->len) return 0;
+        *out = l->items[(*idx)++];
+        return 1;
+    }
+    if (lumen_has_ops && k == OBJ_STRUCT) {
+        void *step_fn = lumen_find_op(it, LUMEN_OP_STEP);
+        if (step_fn) {
+            LumenVal ok = ((LumenVal (*)(LumenVal))step_fn)(it);
+            if (!lumen_truthy(ok)) return 0;
+            *out = lumen_struct_get(it, "__val");
+            return 1;
+        }
+        void *next_fn = lumen_find_op(it, LUMEN_OP_NEXT);
+        if (next_fn) {
+            LumenVal v = ((LumenVal (*)(LumenVal))next_fn)(it);
+            if (lumen_is_nil(v)) return 0;
+            *out = v;
+            return 1;
+        }
+    }
+    lumen_die("for-loop target is not iterable");
+    return 0;
+}
+
+LumenVal lumen_async_push_spawn(LumenVal fut) {
+    if (!async_spawn_q || obj_kind(async_spawn_q) != OBJ_LIST) {
+        async_spawn_q = lumen_list_new(4);
+    }
+    lumen_list_push(async_spawn_q, fut);
+    return lumen_nil();
+}
+
+LumenVal lumen_async_take_spawns(void) {
+    if (!async_spawn_q || obj_kind(async_spawn_q) != OBJ_LIST) {
+        return lumen_list_new(0);
+    }
+    LumenVal out = async_spawn_q;
+    async_spawn_q = 0;
+    return out;
 }
 
 static void slice_bounds(int64_t lo, int64_t hi, int64_t len, int64_t *pa, int64_t *pz) {

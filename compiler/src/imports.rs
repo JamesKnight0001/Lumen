@@ -886,10 +886,10 @@ impl<'a> Resolver<'a> {
                 self.rewrite_expr(bindings, scopes, ptr)?;
                 self.rewrite_expr(bindings, scopes, value)?;
             }
-            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
                 self.rewrite_expr(bindings, scopes, e)?;
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
             Stmt::If {
                 cond,
                 then,
@@ -1022,7 +1022,7 @@ impl<'a> Resolver<'a> {
                     }
                 }
             }
-            Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
+            Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) | Expr::Await(expr) => {
                 self.rewrite_expr(bindings, scopes, expr)?;
             }
             Expr::Cast { expr, ty } => {

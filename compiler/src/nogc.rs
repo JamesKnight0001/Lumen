@@ -185,8 +185,8 @@ fn check_stmt(
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             check_block(who, body, env, local_fn_ptrs)
         }
-        Stmt::Try { .. } | Stmt::Raise(_) => Err(format!(
-            "@nogc fn '{who}': `try`/`catch`/`raise` is not allowed in @nogc code"
+        Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => Err(format!(
+            "@nogc fn '{who}': `try`/`catch`/`raise`/`yield` is not allowed in @nogc code"
         )),
     }
 }
@@ -223,8 +223,8 @@ fn check_expr(
         Expr::Lambda { .. } | Expr::Closure { .. } => Err(format!(
             "@nogc fn '{who}': GC-managed closure not allowed; use &fn_name"
         )),
-        Expr::Slice { .. } => Err(format!(
-            "@nogc fn '{who}': GC-managed slice expression not allowed"
+        Expr::Slice { .. } | Expr::Await(_) => Err(format!(
+            "@nogc fn '{who}': GC-managed slice/await expression not allowed"
         )),
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)

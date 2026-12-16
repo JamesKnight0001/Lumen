@@ -965,8 +965,8 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             gen_block(body, ctx, out)
         }
-        Stmt::Try { .. } | Stmt::Raise(_) => {
-            Err("freestanding subset does not support exceptions".into())
+        Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => {
+            Err("freestanding subset does not support exceptions or generators".into())
         }
     }
 }

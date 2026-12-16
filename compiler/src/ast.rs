@@ -140,6 +140,7 @@ pub struct FnDef {
     pub fallible: bool,
     pub attrs: Vec<Attr>,
     pub abi: Option<String>,
+    pub is_async: bool,
 }
 
 impl FnDef {
@@ -246,6 +247,7 @@ pub enum Stmt {
     Defer(Vec<Stmt>),
     ErrDefer(Vec<Stmt>),
     Raise(Expr),
+    Yield(Option<Expr>),
 
     SrcLine(u32),
 }
@@ -350,6 +352,7 @@ pub enum Expr {
         fn_name: String,
         captures: Vec<Expr>,
     },
+    Await(Box<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -470,6 +473,9 @@ pub(crate) fn dunder_op_id(method_name: &str) -> Option<(i32, Option<usize>)> {
         "__repr__" => Some((28, Some(1))),
         "__hash__" => Some((29, Some(1))),
         "__drop__" => Some((30, Some(1))),
+        "__iter__" => Some((31, Some(1))),
+        "__next__" => Some((32, Some(1))),
+        "__lm_step" => Some((33, Some(1))),
         _ => None,
     }
 }
