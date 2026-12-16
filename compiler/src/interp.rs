@@ -604,6 +604,8 @@ impl Interp {
                 let v = self.eval(value, env)?;
                 if !matches!(ty, crate::ast::Type::Unknown) {
                     self.cur_types.insert(name.clone(), ty.clone());
+                } else if let Expr::Cast { ty: cast_ty, .. } = value {
+                    self.cur_types.insert(name.clone(), cast_ty.clone());
                 } else {
                     self.cur_types.remove(name);
                 }
@@ -1076,6 +1078,9 @@ impl Interp {
                     (Value::Int(n), Type::Named(t)) if t == "i16" => Ok(Value::Int((*n as i16) as i64)),
                     (Value::Int(n), Type::Named(t)) if t == "u32" => Ok(Value::Int((*n as u32) as i64)),
                     (Value::Int(n), Type::Named(t)) if t == "i32" => Ok(Value::Int((*n as i32) as i64)),
+                    (Value::CBuf(b), Type::Ptr(_) | Type::FnPtr { .. }) => {
+                        Ok(Value::Int(b.borrow().as_ptr() as i64))
+                    }
                     _ => Ok(v),
                 }
             }
@@ -1382,6 +1387,14 @@ impl Interp {
                                         f.arity,
                                         a.len()
                                     ));
+                                }
+                                #[cfg(windows)]
+                                if modname == "cffi" && name == "call_raw" {
+                                    let _cb_guard = crate::ffi::enter_interp_cb_scope(
+                                        self as *mut Self as *mut (),
+                                        Self::interp_cb_dispatch,
+                                    );
+                                    return (f.eval)(&a);
                                 }
                                 (f.eval)(&a)
                             }
@@ -2170,7 +2183,16 @@ impl Interp {
 
                 if self.externs.contains_key(&name) {
                     if let Some((_, ef)) = self.externs.get(&name) {
-                        if argvals.len() != ef.params.len() {
+                        if ef.is_variadic {
+                            if argvals.len() < ef.params.len() {
+                                return Err(format!(
+                                    "{}: arity mismatch: expected at least {}, got {}",
+                                    name,
+                                    ef.params.len(),
+                                    argvals.len()
+                                ));
+                            }
+                        } else if argvals.len() != ef.params.len() {
                             return Err(format!(
                                 "{}: arity mismatch: expected {}, got {}",
                                 name,
@@ -2432,6 +2454,35 @@ impl Interp {
                     }
                 };
             }
+            if let Some((bit_pos, width)) = acc.bit_offset {
+                let unit_bytes = if matches!(acc.ty, CType::Bool) {
+                    1
+                } else {
+                    acc.ty.int_bytes()
+                };
+                let raw: u64 = match unit_bytes {
+                    1 => rd!(u8) as u64,
+                    2 => rd!(u16) as u64,
+                    4 => rd!(u32) as u64,
+                    _ => rd!(u64),
+                };
+                let mask = if width >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << width) - 1
+                };
+                let extracted = (raw >> bit_pos) & mask;
+                if matches!(acc.ty, CType::Bool) {
+                    return Ok(Value::Bool(extracted != 0));
+                }
+                let signed_v = if acc.ty.is_signed() && width > 0 && width < 64 {
+                    let shift = 64 - width;
+                    ((extracted << shift) as i64) >> shift
+                } else {
+                    extracted as i64
+                };
+                return Ok(Value::Int(signed_v));
+            }
             Ok(match &acc.ty {
                 CType::I8 => Value::Int(rd!(i8) as i64),
                 CType::I16 => Value::Int(rd!(i16) as i64),
@@ -2474,6 +2525,66 @@ impl Interp {
                         std::ptr::write_unaligned(addr as *mut $t, $v);
                     }
                 };
+            }
+            if let Some((bit_pos, width)) = acc.bit_offset {
+                let unit_bytes = if matches!(acc.ty, CType::Bool) {
+                    1
+                } else {
+                    acc.ty.int_bytes()
+                };
+                let new_bits = if matches!(acc.ty, CType::Bool) {
+                    if val.truthy()? { 1u64 } else { 0u64 }
+                } else {
+                    match &val {
+                        Value::Int(n) => *n as u64,
+                        Value::Bool(b) => *b as u64,
+                        _ => return Err("expected int for C bitfield store".to_string()),
+                    }
+                };
+                let cur: u64 = match unit_bytes {
+                    1 => {
+                        if acc.is_volatile {
+                            std::ptr::read_volatile(addr as *const u8) as u64
+                        } else {
+                            std::ptr::read_unaligned(addr as *const u8) as u64
+                        }
+                    }
+                    2 => {
+                        if acc.is_volatile {
+                            std::ptr::read_volatile(addr as *const u16) as u64
+                        } else {
+                            std::ptr::read_unaligned(addr as *const u16) as u64
+                        }
+                    }
+                    4 => {
+                        if acc.is_volatile {
+                            std::ptr::read_volatile(addr as *const u32) as u64
+                        } else {
+                            std::ptr::read_unaligned(addr as *const u32) as u64
+                        }
+                    }
+                    _ => {
+                        if acc.is_volatile {
+                            std::ptr::read_volatile(addr as *const u64)
+                        } else {
+                            std::ptr::read_unaligned(addr as *const u64)
+                        }
+                    }
+                };
+                let mask = if width >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << width) - 1
+                };
+                let shifted_mask = mask.wrapping_shl(bit_pos as u32);
+                let updated = (cur & !shifted_mask) | ((new_bits & mask).wrapping_shl(bit_pos as u32));
+                match unit_bytes {
+                    1 => wr!(u8, updated as u8),
+                    2 => wr!(u16, updated as u16),
+                    4 => wr!(u32, updated as u32),
+                    _ => wr!(u64, updated),
+                }
+                return Ok(());
             }
             let int_v = || match &val {
                 Value::Int(n) => Ok(*n),
@@ -2933,11 +3044,31 @@ impl Interp {
 
     #[cfg(windows)]
     fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        crate::ffi::call_dll(self.externs.get(name).unwrap(), args)
+        let spec = self.externs.get(name).cloned().unwrap();
+        let _cb_guard = crate::ffi::enter_interp_cb_scope(
+            self as *mut Self as *mut (),
+            Self::interp_cb_dispatch,
+        );
+        crate::ffi::call_dll_with_cabi(&self.cabi, &spec, args)
     }
     #[cfg(not(windows))]
     fn call_extern(&mut self, _name: &str, _args: &[Value]) -> Result<Value, String> {
         Err("FFI only implemented on Windows in this build".into())
+    }
+
+    #[cfg(windows)]
+    fn interp_cb_dispatch(
+        ctx: *mut (),
+        fn_val: &Value,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let this = unsafe { &mut *(ctx as *mut Interp) };
+        this.eval_cb_value(fn_val, args)
+    }
+
+    #[cfg(windows)]
+    fn eval_cb_value(&mut self, fn_val: &Value, args: &[Value]) -> Result<Value, String> {
+        self.call_value(fn_val.clone(), args.to_vec())
     }
 
     pub(crate) fn vm_index(o: Value, i: Value) -> Result<Value, String> {

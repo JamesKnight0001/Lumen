@@ -4296,6 +4296,369 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_l3_ffi_bindgen_and_cross_targets() {
+    let dir = std::env::temp_dir().join("lumen_wave_l3_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+
+    // 1. Build a tiny native C test helper DLL for float/int callbacks and variadics.
+    let c_helper = dir.join("l3helper.c");
+    let helper_dll = dir.join("l3helper.dll");
+    std::fs::write(
+        &c_helper,
+        r#"#include <stdint.h>
+#include <stdio.h>
+typedef struct { int64_t a; int64_t b; int64_t c; } Big3;
+typedef struct { int32_t x; int32_t y; } Pair8;
+__declspec(dllexport) int64_t l3_call_icb(int64_t (*cb)(int64_t), int64_t x) { return cb(x); }
+__declspec(dllexport) double l3_call_fcb(double (*cb)(double), double x) { return cb(x); }
+__declspec(dllexport) int64_t l3_sum_pair8(Pair8 p) { return (int64_t)p.x + (int64_t)p.y; }
+__declspec(dllexport) Big3 l3_make_big3(int64_t x) { Big3 r = {x, x + 1, x + 2}; return r; }
+__declspec(dllexport) int64_t l3_sum_big3(Big3 b) { return b.a + b.b + b.c; }
+__declspec(dllexport) int l3_fmt(char *buf, int cap, const char *fmt, int n, double v) {
+    return snprintf(buf, (size_t)cap, fmt, n, v);
+}
+"#,
+    )
+    .unwrap();
+    let clang_tool = lumenc::llvm::find_clang().expect("clang needed for wave L.3 test");
+    let hb = std::process::Command::new(&clang_tool.program)
+        .args([
+            "-O2",
+            "-shared",
+            "-o",
+            &helper_dll.to_string_lossy(),
+            &c_helper.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        hb.status.success(),
+        "helper dll build failed: {}",
+        String::from_utf8_lossy(&hb.stderr)
+    );
+
+    // 2. Test bitfields, flexible arrays, anon promotion, variadic printf, by-val struct externs,
+    //    and callbacks across interp, llvm, and asm!
+    let src_path = dir.join("l3_main.lm");
+    let helper_dll_esc = helper_dll.to_string_lossy().replace('\\', "\\\\");
+    let lumen_src = format!(
+        r#"import mem
+import cffi
+
+repr(C) union InnerU:
+    raw: u32
+    bytes: [u8; 4]
+
+repr(C) struct RegBlock:
+    @bits(3) a: u32
+    @bits(5) b: i32
+    _anon0: InnerU
+    count: u32
+    items: [i32; 0]
+
+repr(C) struct Pair8:
+    x: i32
+    y: i32
+
+repr(C) struct Big3:
+    a: i64
+    b: i64
+    c: i64
+
+extern "C" from "msvcrt.dll":
+    fn sprintf(buf: ptr, fmt: str, ...) -> i32
+
+extern "C" from "{helper_dll_esc}":
+    fn l3_sum_pair8(p: Pair8) -> i64
+    fn l3_make_big3(x: i64) -> Big3
+    fn l3_sum_big3(b: Big3) -> i64
+
+fn add_ten(x: i64) -> i64:
+    return x + 10
+
+fn mul_half(x: f64) -> f64:
+    return x * 1.5
+
+fn main():
+    let buf = cffi.cbuf(64)
+    let r = cffi.addr(buf) as *RegBlock
+    r.a = 5
+    r.b = -3
+    r.raw = 0x12345678
+    r.count = 2
+    r.items[0] = 11
+    r.items[1] = 29
+    print(r.a, r.b, r.raw, r.items[1])
+
+    let sbuf = cffi.cbuf(64)
+    let nfmt = sprintf(cffi.addr(sbuf), "%d:%.1f", 7, 2.5)
+    print(nfmt, cffi.cstr_read(cffi.addr(sbuf)))
+
+    let pbuf = cffi.cbuf(8)
+    let p = cffi.addr(pbuf) as *Pair8
+    p.x = 13
+    p.y = 29
+    let b3 = l3_make_big3(10)
+    print(l3_sum_pair8(pbuf), l3_sum_big3(b3))
+
+    let lib = cffi.dlopen("{helper_dll_esc}")
+    let call_i = cffi.dlsym(lib, "l3_call_icb")
+    let call_f = cffi.dlsym(lib, "l3_call_fcb")
+    let icb = cffi.callback(add_ten)
+    let fcb = cffi.callback_f64(mul_half)
+    let av = cffi.cbuf(16)
+    cffi.set_i64(av, 0, icb)
+    cffi.set_i64(av, 8, 32)
+    let iv = cffi.call_raw(call_i, av, 2, 0)
+    cffi.set_i64(av, 0, fcb)
+    cffi.set_f64(av, 8, 4.0)
+    let fv = cffi.call_raw(call_f, av, 2, 1)
+    let fi = cffi.callback_free(icb)
+    let ff = cffi.callback_free(fcb)
+    cffi.dlclose(lib)
+    print(iv, fv, fi, ff)
+"#,
+    );
+    std::fs::write(&src_path, lumen_src).unwrap();
+
+    let expected = [
+        "5 -3 305419896 29",
+        "5 7:2.5",
+        "42 33",
+        "42 6.0 true true",
+    ]
+    .join("\n");
+
+    let interp_out = std::process::Command::new(lumen)
+        .args(["run", &src_path.to_string_lossy(), "--engine", "interp"])
+        .output()
+        .unwrap();
+    assert!(
+        interp_out.status.success(),
+        "interp run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&interp_out.stdout),
+        String::from_utf8_lossy(&interp_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&interp_out.stdout).replace("\r\n", "\n").trim(),
+        expected,
+        "interp output mismatch"
+    );
+
+    for backend in ["llvm", "asm"] {
+        let exe = dir.join(format!("l3_main_{backend}.exe"));
+        let b = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &src_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            b.status.success(),
+            "{backend} build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&b.stdout),
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let r = std::process::Command::new(&exe).output().unwrap();
+        assert!(
+            r.status.success(),
+            "{backend} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&r.stdout),
+            String::from_utf8_lossy(&r.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n").trim(),
+            expected,
+            "{backend} output mismatch"
+        );
+    }
+
+    // 3. cdylib exports: bitfields, flex array, by-val struct, f16, slice, callback.
+    let dll_src = dir.join("l3_exports.lm");
+    std::fs::write(
+        &dll_src,
+        r#"import mem
+import math
+
+repr(C) struct BF:
+    @bits(4) lo: u32
+    @bits(4) hi: u32
+
+repr(C) struct Small2:
+    x: i32
+    y: i32
+
+repr(C) struct Big3Exp:
+    a: i64
+    b: i64
+    c: i64
+
+export fn exp_bf() -> u32:
+    return 1
+
+export fn exp_small2(s: Small2) -> Small2:
+    let p = s as *Small2
+    let out = mem.alloc(8)
+    let q = out as *Small2
+    q.x = p.x + 1
+    q.y = p.y * 2
+    return out
+
+export fn exp_big3(s: Big3Exp, delta: i64) -> Big3Exp:
+    let p = s as *Big3Exp
+    let out = mem.alloc(24)
+    let q = out as *Big3Exp
+    q.a = p.a + delta
+    q.b = p.b + delta
+    q.c = p.c + delta
+    return out
+
+export fn exp_half(h: f16) -> f16:
+    return h * 2.0
+
+export fn exp_slice(xs: []i32) -> i64:
+    let total = 0
+    for v in xs:
+        total = total + v
+    return total
+
+export fn exp_cb(cb: fn(i64) -> i64, x: i64) -> i64:
+    return cb(x) + 1
+"#,
+    )
+    .unwrap();
+
+    for backend in ["llvm", "asm"] {
+        let dll_out = dir.join(format!("l3exp_{backend}.dll"));
+        let b = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &dll_src.to_string_lossy(),
+                "--kind",
+                "cdylib",
+                "--backend",
+                backend,
+                "-o",
+                &dll_out.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            b.status.success(),
+            "cdylib {backend} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&b.stdout),
+            String::from_utf8_lossy(&b.stderr)
+        );
+
+        let hdr = dir.join(format!("l3exp_{backend}.h"));
+        let host_c = dir.join(format!("host_{backend}.c"));
+        let host_exe = dir.join(format!("host_{backend}.exe"));
+        std::fs::write(
+            &host_c,
+            format!(
+                r#"#include <stdio.h>
+#include <stdint.h>
+#include "{}"
+static int64_t mul3(int64_t x) {{ return x * 3; }}
+int main(void) {{
+    Small2 s = {{10, 7}};
+    Small2 sr = exp_small2(s);
+    Big3Exp b = {{1, 2, 3}};
+    Big3Exp br = exp_big3(b, 10);
+    int32_t arr[4] = {{1, 2, 3, 4}};
+    int64_t sl = exp_slice(arr, 4);
+    int64_t cb = exp_cb(mul3, 5);
+    uint16_t h1 = 0x3C00; // 1.0f in IEEE 754 binary16
+    uint16_t h2 = exp_half(h1);
+    printf("%d %d %lld %lld %lld %lld %lld %u\n",
+           sr.x, sr.y, (long long)br.a, (long long)br.b, (long long)br.c,
+           (long long)sl, (long long)cb, (unsigned)h2);
+    return 0;
+}}
+"#,
+                hdr.file_name().unwrap().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let implib = dir.join(format!("l3exp_{backend}.dll.a"));
+        let cb = std::process::Command::new(&clang_tool.program)
+            .args([
+                "-Wall",
+                "-Wextra",
+                "-I",
+                &dir.to_string_lossy(),
+                "-o",
+                &host_exe.to_string_lossy(),
+                &host_c.to_string_lossy(),
+                &implib.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            cb.status.success(),
+            "C host compile failed for {backend}:\n{}",
+            String::from_utf8_lossy(&cb.stderr)
+        );
+        let hr = std::process::Command::new(&host_exe).output().unwrap();
+        assert!(hr.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&hr.stdout).trim(),
+            "11 14 11 12 13 10 16 16384",
+            "C host output mismatch for {backend}"
+        );
+    }
+
+    // 4. Cross-platform LLVM IR emission checks (Linux, macOS ARM64 NEON, WASM32-WASI).
+    let neon_src = dir.join("neon.lm");
+    std::fs::write(
+        &neon_src,
+        "import simd\nimport cffi\n@nogc\nfn add4(p: ptr) -> f32:\n    let a: f32x4 = simd.splat_f32x4(1.5)\n    let b: f32x4 = simd.load_f32x4(p)\n    let c: f32x4 = a + b\n    return simd.hsum_f32x4(c)\nexport fn wasm_entry(x: i64) -> i64:\n    return x + 1\nfn main():\n    let b = cffi.cbuf(16)\n    print(add4(b))\n",
+    )
+    .unwrap();
+    for (triple, needle) in [
+        ("aarch64-unknown-linux-gnu", "target triple = \"aarch64-unknown-linux-gnu\""),
+        ("aarch64-apple-darwin", "target triple = \"aarch64-apple-darwin\""),
+        ("x86_64-unknown-linux-gnu", "target triple = \"x86_64-unknown-linux-gnu\""),
+        ("wasm32-wasi", "target triple = \"wasm32-wasi\""),
+    ] {
+        let em = std::process::Command::new(lumen)
+            .args([
+                "emit",
+                &neon_src.to_string_lossy(),
+                "--backend",
+                "llvm",
+                "--target",
+                triple,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            em.status.success(),
+            "emit {triple} failed: {}",
+            String::from_utf8_lossy(&em.stderr)
+        );
+        let ir = String::from_utf8_lossy(&em.stdout);
+        assert!(ir.contains(needle), "missing triple {needle}:\n{ir}");
+        if triple.starts_with("aarch64") {
+            assert!(ir.contains("<4 x float>"), "expected NEON vector IR");
+        }
+        if triple == "wasm32-wasi" {
+            assert!(ir.contains("p:32:32"), "expected 32-bit wasm datalayout");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
 
 
 

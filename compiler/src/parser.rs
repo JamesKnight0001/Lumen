@@ -705,6 +705,46 @@ impl Parser {
         }
     }
 
+    fn parse_extern_params(&mut self) -> PResult<(Vec<Param>, bool)> {
+        self.expect(&Tok::LParen)?;
+        let mut params = Vec::new();
+        let mut is_variadic = false;
+        if !self.check(&Tok::RParen) {
+            loop {
+                if self.eat(&Tok::Ellipsis) {
+                    is_variadic = true;
+                    // C requires '...' to be the last parameter.
+                    self.eat(&Tok::Comma);
+                    break;
+                }
+                let (name, nidx) = self.ident_idx()?;
+                let parent = self.cur_parent.clone();
+                self.rec(&name, DeclKind::Param, nidx, parent);
+                let mut is_restrict = false;
+                let ty = if self.eat(&Tok::Colon) {
+                    if matches!(self.peek(), Tok::Ident(s) if s == "restrict") {
+                        self.advance();
+                        is_restrict = true;
+                    }
+                    self.parse_type()?
+                } else {
+                    Type::Unknown
+                };
+                params.push(Param {
+                    name,
+                    ty,
+                    default: None,
+                    is_restrict,
+                });
+                if !self.comma_continues(&Tok::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(&Tok::RParen)?;
+        Ok((params, is_variadic))
+    }
+
     fn parse_params(&mut self) -> PResult<(Vec<Param>, bool)> {
         self.expect(&Tok::LParen)?;
         let mut params = Vec::new();
@@ -876,6 +916,36 @@ impl Parser {
         self.expect(&Tok::Indent)?;
         let mut fields = Vec::new();
         while !self.check(&Tok::Dedent) {
+            let mut bit_width: Option<u8> = None;
+            let pre_attrs = self.parse_attrs()?;
+            for a in &pre_attrs {
+                if a.name == "bits" {
+                    let w: u8 = a
+                        .arg
+                        .as_deref()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|&w: &u8| w <= 64)
+                        .ok_or_else(|| {
+                            format!(
+                                "line {}: `@bits(N)` requires an integer width 0..=64",
+                                self.line()
+                            )
+                        })?;
+                    if !repr_c {
+                        return Err(format!(
+                            "line {}: `@bits` fields require a repr(C) struct",
+                            self.line()
+                        ));
+                    }
+                    bit_width = Some(w);
+                } else {
+                    return Err(format!(
+                        "line {}: unknown field attribute '@{}'",
+                        self.line(),
+                        a.name
+                    ));
+                }
+            }
             // `volatile field: T` is a field qualifier, not a field name. It is
             // only meaningful (and only accepted) on repr(C) structs, where it
             // marks MMIO-style memory that must not be cached or coalesced.
@@ -894,10 +964,42 @@ impl Parser {
             self.rec(&fname, DeclKind::Field, fidx, Some(name.clone()));
             self.expect(&Tok::Colon)?;
             let ty = self.parse_type()?;
+            if self.check(&Tok::At) {
+                let post_attrs = self.parse_attrs()?;
+                for a in &post_attrs {
+                    if a.name == "bits" {
+                        let w: u8 = a
+                            .arg
+                            .as_deref()
+                            .and_then(|s| s.parse().ok())
+                            .filter(|&w: &u8| w <= 64)
+                            .ok_or_else(|| {
+                                format!(
+                                    "line {}: `@bits(N)` requires an integer width 0..=64",
+                                    self.line()
+                                )
+                            })?;
+                        if !repr_c {
+                            return Err(format!(
+                                "line {}: `@bits` fields require a repr(C) struct",
+                                self.line()
+                            ));
+                        }
+                        bit_width = Some(w);
+                    } else {
+                        return Err(format!(
+                            "line {}: unknown field attribute '@{}'",
+                            self.line(),
+                            a.name
+                        ));
+                    }
+                }
+            }
             fields.push(Field {
                 name: fname,
                 ty,
                 is_volatile,
+                bit_width,
             });
             self.skip_newlines();
         }
@@ -950,6 +1052,7 @@ impl Parser {
                             name: fname,
                             ty: fty,
                             is_volatile: false,
+                            bit_width: None,
                         });
                         if !self.comma_continues(&Tok::RParen) {
                             break;
@@ -1170,14 +1273,19 @@ impl Parser {
             if self.decls.is_some() {
                 self.cur_parent = Some(name.clone());
             }
-            let (params, _) = self.parse_params()?;
+            let (params, is_variadic) = self.parse_extern_params()?;
             self.cur_parent = prev;
             let ret = if self.eat(&Tok::Arrow) {
                 self.parse_type()?
             } else {
                 Type::Nil
             };
-            fns.push(ExternFn { name, params, ret });
+            fns.push(ExternFn {
+                name,
+                params,
+                ret,
+                is_variadic,
+            });
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
@@ -1257,7 +1365,9 @@ impl Parser {
     fn leading_dots(&mut self) -> u8 {
         let mut n = 0u8;
         loop {
-            if self.eat(&Tok::DotDot) {
+            if self.eat(&Tok::Ellipsis) {
+                n += 3;
+            } else if self.eat(&Tok::DotDot) {
                 n += 2;
             } else if self.eat(&Tok::Dot) {
                 n += 1;

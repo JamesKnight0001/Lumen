@@ -210,6 +210,8 @@ extern "system" {
 
 fn float_width(t: &Type) -> Option<u8> {
     match t {
+        Type::Named(n) if n == "f16" => Some(16),
+        Type::Named(n) if n == "bf16" => Some(17),
         Type::Named(n) if n == "f32" => Some(32),
         Type::Named(n) if n == "f64" => Some(64),
         _ => None,
@@ -219,6 +221,10 @@ fn float_width(t: &Type) -> Option<u8> {
 fn decode_float_return(bits: i64, width: u8) -> f64 {
     if width == 32 {
         f32::from_bits(bits as u32) as f64
+    } else if width == 16 {
+        crate::builtins::f16_bits_to_f32(bits as u16) as f64
+    } else if width == 17 {
+        crate::builtins::bf16_bits_to_f32(bits as u16) as f64
     } else {
         f64::from_bits(bits as u64)
     }
@@ -237,6 +243,10 @@ fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64,
         };
         return Ok(if width == 32 {
             (d as f32).to_bits() as i64
+        } else if width == 16 {
+            crate::builtins::f32_to_f16_bits(d as f32) as i64
+        } else if width == 17 {
+            crate::builtins::f32_to_bf16_bits(d as f32) as i64
         } else {
             d.to_bits() as i64
         });
@@ -259,8 +269,22 @@ fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64,
 }
 
 pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, String> {
+    call_dll_with_cabi(&crate::cabi::CLayout::default(), spec, args)
+}
+
+pub fn call_dll_with_cabi(
+    cabi: &crate::cabi::CLayout,
+    spec: &(String, ExternFn),
+    args: &[Value],
+) -> Result<Value, String> {
     let (lib, ef) = spec;
-    if args.len() > 16 {
+    let ret_struct_sz = match &ef.ret {
+        Type::Named(n) => cabi.get(n).map(|cs| cs.size),
+        _ => None,
+    };
+    let sret_sz = ret_struct_sz.filter(|&sz| crate::exports::struct_uses_sret(sz));
+    let total_words = args.len() + usize::from(sret_sz.is_some());
+    if total_words > 16 {
         return Err(format!(
             "FFI: the interpreter supports at most 16 arguments (got {}); \
              compile with `lumen build` for more",
@@ -296,18 +320,91 @@ pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, Stri
         }
 
         let mut pin: Vec<CString> = Vec::new();
+        let mut struct_pins: Vec<Vec<u8>> = Vec::new();
+        let mut sret_buf = vec![0u8; sret_sz.unwrap_or(0)];
         let mut words = [0i64; 16];
+        let mut wi = 0usize;
+        if sret_sz.is_some() {
+            if sret_buf.is_empty() {
+                sret_buf.push(0);
+            }
+            words[wi] = sret_buf.as_mut_ptr() as i64;
+            wi += 1;
+        }
         for (i, v) in args.iter().enumerate() {
-            let width = ef.params.get(i).and_then(|p| float_width(&p.ty));
-            words[i] = val_word(v, width, &mut pin)?;
+            if let Some(p) = ef.params.get(i) {
+                if let Type::Named(sn) = &p.ty {
+                    if let Some(cst) = cabi.get(sn) {
+                        let sz = cst.size;
+                        let mut copy = vec![0u8; sz.max(8)];
+                        match v {
+                            Value::CBuf(b) => {
+                                let br = b.borrow();
+                                let n = br.len().min(sz);
+                                copy[..n].copy_from_slice(&br[..n]);
+                            }
+                            Value::Int(addr) => {
+                                if *addr != 0 && sz > 0 {
+                                    std::ptr::copy_nonoverlapping(
+                                        *addr as *const u8,
+                                        copy.as_mut_ptr(),
+                                        sz,
+                                    );
+                                }
+                            }
+                            _ => return Err(format!("FFI: struct parameter '{sn}' needs a CBuf or pointer")),
+                        }
+                        if !crate::exports::struct_uses_sret(sz) {
+                            let mut w = 0i64;
+                            std::ptr::copy_nonoverlapping(
+                                copy.as_ptr(),
+                                &mut w as *mut i64 as *mut u8,
+                                sz,
+                            );
+                            words[wi] = w;
+                        } else {
+                            let ptr_w = copy.as_ptr() as i64;
+                            struct_pins.push(copy);
+                            words[wi] = ptr_w;
+                        }
+                        wi += 1;
+                        continue;
+                    }
+                }
+                let width = float_width(&p.ty);
+                words[wi] = val_word(v, width, &mut pin)?;
+            } else {
+                // Variadic extra argument: float promotes to f64 bits for GP+XMM loading.
+                let width = match v {
+                    Value::Float(_) => Some(64),
+                    _ => None,
+                };
+                words[wi] = val_word(v, width, &mut pin)?;
+            }
+            wi += 1;
         }
 
         let mut out_xmm: i64 = 0;
         // The trampoline returns the integer result in rax and copies xmm0
         // into out_xmm, so select the declared return representation.
-        let rax = lumen_ffi_trampoline(proc, words.as_ptr(), args.len() as i64, &mut out_xmm);
+        let rax = lumen_ffi_trampoline(proc, words.as_ptr(), wi as i64, &mut out_xmm);
+        if let Some(sz) = ret_struct_sz {
+            let mut out_vec = vec![0u8; sz];
+            if sret_sz.is_some() {
+                out_vec.copy_from_slice(&sret_buf[..sz]);
+            } else if sz > 0 {
+                std::ptr::copy_nonoverlapping(
+                    &rax as *const i64 as *const u8,
+                    out_vec.as_mut_ptr(),
+                    sz.min(8),
+                );
+            }
+            return Ok(Value::CBuf(std::rc::Rc::new(std::cell::RefCell::new(out_vec))));
+        }
         Ok(match &ef.ret {
             Type::Nil => Value::Nil,
+            Type::Named(n) if n == "f16" => Value::Float(decode_float_return(rax, 16)),
+            Type::Named(n) if n == "bf16" => Value::Float(decode_float_return(rax, 17)),
             Type::Named(n) if n == "f32" => Value::Float(decode_float_return(out_xmm, 32)),
             Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
             _ => Value::Int(crate::ast::wrap48(rax)),
@@ -383,6 +480,179 @@ pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, 
         2 => Value::Float(decode_float_return(out_xmm, 32)),
         3 => Value::Nil,
         _ => Value::Int(crate::ast::wrap48(rax)),
+    })
+}
+
+pub type InterpRunnerFn = fn(*mut (), &Value, &[Value]) -> Result<Value, String>;
+
+const fn empty_cb_slots() -> [Option<Value>; 32] {
+    [const { None }; 32]
+}
+
+std::thread_local! {
+    static INTERP_HOOK: std::cell::Cell<Option<(*mut (), InterpRunnerFn)>> =
+        const { std::cell::Cell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static INTERP_CB_FNS: std::cell::RefCell<[Option<Value>; 32]> =
+        std::cell::RefCell::new(empty_cb_slots());
+    #[allow(clippy::missing_const_for_thread_local)]
+    static INTERP_CB_F64_FNS: std::cell::RefCell<[Option<Value>; 32]> =
+        std::cell::RefCell::new(empty_cb_slots());
+}
+
+pub struct InterpCbGuard {
+    prev: Option<(*mut (), InterpRunnerFn)>,
+}
+
+impl Drop for InterpCbGuard {
+    fn drop(&mut self) {
+        INTERP_HOOK.with(|h| h.set(self.prev));
+    }
+}
+
+pub fn enter_interp_cb_scope(ctx: *mut (), runner: InterpRunnerFn) -> InterpCbGuard {
+    let prev = INTERP_HOOK.with(|h| {
+        let p = h.get();
+        h.set(Some((ctx, runner)));
+        p
+    });
+    InterpCbGuard { prev }
+}
+
+fn dispatch_interp_i64_cb(idx: usize, args_i: &[i64; 8]) -> i64 {
+    let fn_val = INTERP_CB_FNS.with(|c| c.borrow()[idx].clone());
+    let Some(fv) = fn_val else { return 0; };
+    let hook = INTERP_HOOK.with(|h| h.get());
+    let Some((ctx, runner)) = hook else { return 0; };
+    let arity = match &fv {
+        Value::Func(def, _) => def.params.len().min(8),
+        _ => return 0,
+    };
+    let vals: Vec<Value> = args_i[..arity].iter().map(|&n| Value::Int(n)).collect();
+    match runner(ctx, &fv, &vals) {
+        Ok(Value::Int(n)) => n,
+        Ok(Value::Bool(b)) => i64::from(b),
+        Ok(Value::Float(x)) => x as i64,
+        _ => 0,
+    }
+}
+
+fn dispatch_interp_f64_cb(idx: usize, args_f: &[f64; 8]) -> f64 {
+    let fn_val = INTERP_CB_F64_FNS.with(|c| c.borrow()[idx].clone());
+    let Some(fv) = fn_val else { return 0.0; };
+    let hook = INTERP_HOOK.with(|h| h.get());
+    let Some((ctx, runner)) = hook else { return 0.0; };
+    let arity = match &fv {
+        Value::Func(def, _) => def.params.len().min(8),
+        _ => return 0.0,
+    };
+    let vals: Vec<Value> = args_f[..arity].iter().map(|&d| Value::Float(d)).collect();
+    match runner(ctx, &fv, &vals) {
+        Ok(Value::Float(x)) => x,
+        Ok(Value::Int(n)) => n as f64,
+        Ok(Value::Bool(true)) => 1.0,
+        _ => 0.0,
+    }
+}
+
+extern "C" fn interp_i64_thunk<const IDX: usize>(
+    a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64,
+) -> i64 {
+    dispatch_interp_i64_cb(IDX, &[a0, a1, a2, a3, a4, a5, a6, a7])
+}
+
+extern "C" fn interp_f64_thunk<const IDX: usize>(
+    a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64, a6: f64, a7: f64,
+) -> f64 {
+    dispatch_interp_f64_cb(IDX, &[a0, a1, a2, a3, a4, a5, a6, a7])
+}
+
+const I64_THUNKS: [extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64; 32] = [
+    interp_i64_thunk::<0>, interp_i64_thunk::<1>, interp_i64_thunk::<2>, interp_i64_thunk::<3>,
+    interp_i64_thunk::<4>, interp_i64_thunk::<5>, interp_i64_thunk::<6>, interp_i64_thunk::<7>,
+    interp_i64_thunk::<8>, interp_i64_thunk::<9>, interp_i64_thunk::<10>, interp_i64_thunk::<11>,
+    interp_i64_thunk::<12>, interp_i64_thunk::<13>, interp_i64_thunk::<14>, interp_i64_thunk::<15>,
+    interp_i64_thunk::<16>, interp_i64_thunk::<17>, interp_i64_thunk::<18>, interp_i64_thunk::<19>,
+    interp_i64_thunk::<20>, interp_i64_thunk::<21>, interp_i64_thunk::<22>, interp_i64_thunk::<23>,
+    interp_i64_thunk::<24>, interp_i64_thunk::<25>, interp_i64_thunk::<26>, interp_i64_thunk::<27>,
+    interp_i64_thunk::<28>, interp_i64_thunk::<29>, interp_i64_thunk::<30>, interp_i64_thunk::<31>,
+];
+
+const F64_THUNKS: [extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> f64; 32] = [
+    interp_f64_thunk::<0>, interp_f64_thunk::<1>, interp_f64_thunk::<2>, interp_f64_thunk::<3>,
+    interp_f64_thunk::<4>, interp_f64_thunk::<5>, interp_f64_thunk::<6>, interp_f64_thunk::<7>,
+    interp_f64_thunk::<8>, interp_f64_thunk::<9>, interp_f64_thunk::<10>, interp_f64_thunk::<11>,
+    interp_f64_thunk::<12>, interp_f64_thunk::<13>, interp_f64_thunk::<14>, interp_f64_thunk::<15>,
+    interp_f64_thunk::<16>, interp_f64_thunk::<17>, interp_f64_thunk::<18>, interp_f64_thunk::<19>,
+    interp_f64_thunk::<20>, interp_f64_thunk::<21>, interp_f64_thunk::<22>, interp_f64_thunk::<23>,
+    interp_f64_thunk::<24>, interp_f64_thunk::<25>, interp_f64_thunk::<26>, interp_f64_thunk::<27>,
+    interp_f64_thunk::<28>, interp_f64_thunk::<29>, interp_f64_thunk::<30>, interp_f64_thunk::<31>,
+];
+
+pub fn register_callback_i64(fn_val: Value) -> Result<Value, String> {
+    if let Value::Func(ref def, _) = fn_val {
+        if def.params.len() > 8 {
+            return Err("callback: functions must accept at most 8 arguments".into());
+        }
+    } else {
+        return Err("callback: argument must be a function".into());
+    }
+    INTERP_CB_FNS.with(|c| {
+        let mut arr = c.borrow_mut();
+        for (i, slot) in arr.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(fn_val);
+                return Ok(Value::Int(I64_THUNKS[i] as usize as i64));
+            }
+        }
+        Err("callback: too many live interpreter callbacks (max 32)".into())
+    })
+}
+
+pub fn register_callback_f64(fn_val: Value) -> Result<Value, String> {
+    if let Value::Func(ref def, _) = fn_val {
+        if def.params.len() > 8 {
+            return Err("callback_f64: functions must accept at most 8 arguments".into());
+        }
+    } else {
+        return Err("callback_f64: argument must be a function".into());
+    }
+    INTERP_CB_F64_FNS.with(|c| {
+        let mut arr = c.borrow_mut();
+        for (i, slot) in arr.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(fn_val);
+                return Ok(Value::Int(F64_THUNKS[i] as usize as i64));
+            }
+        }
+        Err("callback_f64: too many live interpreter callbacks (max 32)".into())
+    })
+}
+
+pub fn free_callback(ptr: i64) -> bool {
+    let target = ptr as usize;
+    let freed_i = INTERP_CB_FNS.with(|c| {
+        let mut arr = c.borrow_mut();
+        for (i, slot) in arr.iter_mut().enumerate() {
+            if slot.is_some() && I64_THUNKS[i] as usize == target {
+                *slot = None;
+                return true;
+            }
+        }
+        false
+    });
+    if freed_i {
+        return true;
+    }
+    INTERP_CB_F64_FNS.with(|c| {
+        let mut arr = c.borrow_mut();
+        for (i, slot) in arr.iter_mut().enumerate() {
+            if slot.is_some() && F64_THUNKS[i] as usize == target {
+                *slot = None;
+                return true;
+            }
+        }
+        false
     })
 }
 

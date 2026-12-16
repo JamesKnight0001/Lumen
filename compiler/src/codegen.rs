@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::dispatch::{DynPlan, RecvKind};
-use crate::exports::{AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan};
+use crate::exports::{struct_uses_sret, AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan};
 use crate::types::IntInfo;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -957,6 +957,41 @@ impl Codegen {
         if acc.is_volatile {
             out.push_str("    # volatile MMIO load (this backend emits no reordering passes)\n");
         }
+        if let Some((bit_pos, width)) = acc.bit_offset {
+            let ubytes = if matches!(acc.ty, CType::Bool) {
+                1
+            } else {
+                acc.ty.int_bytes().max(1)
+            };
+            match ubytes {
+                1 => out.push_str("    movzx eax, byte ptr [rdx]\n"),
+                2 => out.push_str("    movzx eax, word ptr [rdx]\n"),
+                4 => out.push_str("    mov eax, dword ptr [rdx]\n"),
+                _ => out.push_str("    mov rax, qword ptr [rdx]\n"),
+            }
+            if bit_pos != 0 {
+                let _ = writeln!(out, "    shr rax, {bit_pos}");
+            }
+            let mask: u64 = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            if width < 64 {
+                let _ = writeln!(out, "    mov rcx, {mask}");
+                out.push_str("    and rax, rcx\n");
+            }
+            if matches!(acc.ty, CType::Bool) {
+                out.push_str("    test rax, rax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n");
+                return Ok(());
+            }
+            if acc.ty.is_signed() && width > 0 && width < 64 {
+                let shift = 64 - width;
+                let _ = writeln!(out, "    shl rax, {shift}\n    sar rax, {shift}");
+            }
+            out.push_str("    mov rcx, rax\n    call lumen_from_int\n");
+            return Ok(());
+        }
         match &acc.ty {
             CType::I8 => {
                 out.push_str(
@@ -1046,6 +1081,49 @@ impl Codegen {
         if acc.is_volatile {
             out.push_str("    # volatile MMIO store (this backend emits no reordering passes)\n");
         }
+        if let Some((bit_pos, width)) = acc.bit_offset {
+            let ubytes = if matches!(acc.ty, CType::Bool) {
+                1
+            } else {
+                acc.ty.int_bytes().max(1)
+            };
+            let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
+            if matches!(acc.ty, CType::Bool) {
+                out.push_str("    call lumen_truthy\n    test eax, eax\n    setne cl\n    movzx rax, cl\n");
+            } else {
+                out.push_str("    call lumen_to_int\n");
+            }
+            let mask: u64 = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let clear_mask = !(mask.wrapping_shl(bit_pos as u32));
+            if width < 64 {
+                let _ = writeln!(out, "    mov rcx, {mask}");
+                out.push_str("    and rax, rcx\n");
+            }
+            if bit_pos != 0 {
+                let _ = writeln!(out, "    shl rax, {bit_pos}");
+            }
+            let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
+            let _ = writeln!(out, "    mov rcx, rax");
+            match ubytes {
+                1 => out.push_str("    movzx eax, byte ptr [rdx]\n"),
+                2 => out.push_str("    movzx eax, word ptr [rdx]\n"),
+                4 => out.push_str("    mov eax, dword ptr [rdx]\n"),
+                _ => out.push_str("    mov rax, qword ptr [rdx]\n"),
+            }
+            let _ = writeln!(out, "    mov r8, {}", clear_mask as i64);
+            out.push_str("    and rax, r8\n    or rax, rcx\n");
+            match ubytes {
+                1 => out.push_str("    mov [rdx], al\n"),
+                2 => out.push_str("    mov [rdx], ax\n"),
+                4 => out.push_str("    mov [rdx], eax\n"),
+                _ => out.push_str("    mov [rdx], rax\n"),
+            }
+            return Ok(());
+        }
         // Reload rdx after every conversion helper call (rdx is caller-saved).
         match &acc.ty {
             CType::F16 => {
@@ -1117,14 +1195,21 @@ impl Codegen {
 
         let ncomp = f.c_params.len();
         let n = f.params.len();
+        let has_sret = f.sret_size.is_some();
+        let sret_shift = usize::from(has_sret);
+        let sret_slot = -8 * (ncomp as i32 + 1);
         let out_stack = n.saturating_sub(4);
-        let frame = (32 + 8 * ncomp + 8 * out_stack).div_ceil(16) * 16;
+        let frame = (32 + 8 * (ncomp + sret_shift) + 8 * out_stack).div_ceil(16) * 16;
 
         let mut out = String::new();
         let _ = writeln!(out, "    .globl {}", f.symbol);
         let _ = writeln!(out, "{}:", f.symbol);
         out.push_str("    push rbp\n    mov rbp, rsp\n");
         let _ = writeln!(out, "    sub rsp, {frame}");
+
+        if has_sret {
+            let _ = writeln!(out, "    mov [rbp{sret_slot}], rcx");
+        }
 
         // Save every incoming C component before any call clobbers a register.
         // Win64 assigns GP and XMM registers by argument position, so each
@@ -1135,19 +1220,20 @@ impl Codegen {
             let is_f32 = matches!(p.kind, AbiParamKind::Scalar(AbiScalar::F32));
             for k in 0..f.slots[i].1 {
                 let comp = start + k;
+                let eff_comp = comp + sret_shift;
                 let slot = -8 * (comp as i32 + 1);
-                if comp < 4 {
+                if eff_comp < 4 {
                     if is_float && k == 0 {
                         if is_f32 {
-                            let _ = writeln!(out, "    movss [rbp{slot}], {}", XREGS[comp]);
+                            let _ = writeln!(out, "    movss [rbp{slot}], {}", XREGS[eff_comp]);
                         } else {
-                            let _ = writeln!(out, "    movsd [rbp{slot}], {}", XREGS[comp]);
+                            let _ = writeln!(out, "    movsd [rbp{slot}], {}", XREGS[eff_comp]);
                         }
                     } else {
-                        let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[comp]);
+                        let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[eff_comp]);
                     }
                 } else {
-                    let off = 48 + (comp as i32 - 4) * 8;
+                    let off = 48 + (eff_comp as i32 - 4) * 8;
                     let _ = writeln!(out, "    mov rax, [rbp+{off}]");
                     let _ = writeln!(out, "    mov [rbp{slot}], rax");
                 }
@@ -1157,10 +1243,11 @@ impl Codegen {
         // save it too, or the success path writes through a stale slot.
         if let Some(oi) = f.out_index {
             let slot = -8 * (oi as i32 + 1);
-            if oi < 4 {
-                let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[oi]);
+            let eff_oi = oi + sret_shift;
+            if eff_oi < 4 {
+                let _ = writeln!(out, "    mov [rbp{slot}], {}", IREGS[eff_oi]);
             } else {
-                let off = 48 + (oi as i32 - 4) * 8;
+                let off = 48 + (eff_oi as i32 - 4) * 8;
                 let _ = writeln!(out, "    mov rax, [rbp+{off}]");
                 let _ = writeln!(out, "    mov [rbp{slot}], rax");
             }
@@ -1195,6 +1282,18 @@ impl Codegen {
             let slot = -8 * (start as i32 + 1);
             match &p.kind {
                 AbiParamKind::Scalar(s) => match s {
+                    AbiScalar::F16 => {
+                        let _ = writeln!(out, "    movzx ecx, word ptr [rbp{slot}]");
+                        out.push_str(
+                            "    call lumen_raw_f16_to_f32\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                        );
+                    }
+                    AbiScalar::Bf16 => {
+                        let _ = writeln!(out, "    movzx ecx, word ptr [rbp{slot}]");
+                        out.push_str(
+                            "    call lumen_raw_bf16_to_f32\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                        );
+                    }
                     AbiScalar::F32 => {
                         let _ = writeln!(out, "    movss xmm0, dword ptr [rbp{slot}]");
                         out.push_str("    cvtss2sd xmm0, xmm0\n");
@@ -1247,6 +1346,30 @@ impl Codegen {
                     let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
                     out.push_str("    call lumen_from_int\n");
                 }
+                AbiParamKind::Struct(_, sz) => {
+                    if struct_uses_sret(*sz) {
+                        let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
+                    } else {
+                        let _ = writeln!(out, "    lea rcx, [rbp{slot}]");
+                    }
+                    let _ = writeln!(out, "    mov rdx, {sz}");
+                    out.push_str("    call lumen_cbuf_new_copy\n");
+                }
+                AbiParamKind::Slice { elem_size, elem_kind, .. } => {
+                    let len_slot = -8 * (start as i32 + 2);
+                    let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
+                    let _ = writeln!(out, "    mov rdx, [rbp{len_slot}]");
+                    let _ = writeln!(out, "    mov r8, {elem_size}");
+                    let _ = writeln!(out, "    mov r9, {elem_kind}");
+                    out.push_str("    call lumen_list_from_cbytes\n");
+                }
+                AbiParamKind::Callback { arity, float_mask, ret_kind, .. } => {
+                    let _ = writeln!(out, "    mov rcx, [rbp{slot}]");
+                    let _ = writeln!(out, "    mov rdx, {arity}");
+                    let _ = writeln!(out, "    mov r8, {}", *float_mask as i64);
+                    let _ = writeln!(out, "    mov r9, {ret_kind}");
+                    out.push_str("    call lumen_export_cb_wrap\n");
+                }
             }
             let _ = writeln!(out, "    mov [rbp{slot}], rax");
         }
@@ -1293,6 +1416,12 @@ impl Codegen {
                         let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
                         out.push_str("    mov [rdx], rax\n");
                     }
+                    AbiRet::Struct(_, sz) => {
+                        let _ = writeln!(out, "    mov rcx, rax");
+                        let _ = writeln!(out, "    mov rdx, [rbp{oslot}]");
+                        let _ = writeln!(out, "    mov r8, {sz}");
+                        out.push_str("    call lumen_export_struct_copy\n");
+                    }
                     AbiRet::Void => {}
                 }
             }
@@ -1302,6 +1431,12 @@ impl Codegen {
             out.push_str("    call lumen_caught_msg\n    mov rcx, rax\n    call lumen_store_last_error\n");
             out.push_str("    mov eax, 1\n");
             let _ = writeln!(out, "    jmp {}", Self::exp_done(f));
+        } else if let Some(sz) = f.sret_size {
+            let _ = writeln!(out, "    mov rcx, rax");
+            let _ = writeln!(out, "    mov rdx, [rbp{sret_slot}]");
+            let _ = writeln!(out, "    mov r8, {sz}");
+            out.push_str("    call lumen_export_struct_copy\n");
+            let _ = writeln!(out, "    mov rax, [rbp{sret_slot}]");
         } else {
             self.emit_export_convert(&mut out, &f.ret);
         }
@@ -1327,6 +1462,16 @@ impl Codegen {
     fn emit_export_convert(&self, out: &mut String, ret: &AbiRet) {
         match ret {
             AbiRet::Void => {}
+            AbiRet::Scalar(AbiScalar::F16) => {
+                out.push_str(
+                    "    mov rcx, rax\n    call lumen_export_f64\n    cvtsd2ss xmm0, xmm0\n    call lumen_raw_f32_to_f16\n    movzx eax, ax\n",
+                );
+            }
+            AbiRet::Scalar(AbiScalar::Bf16) => {
+                out.push_str(
+                    "    mov rcx, rax\n    call lumen_export_f64\n    cvtsd2ss xmm0, xmm0\n    call lumen_raw_f32_to_bf16\n    movzx eax, ax\n",
+                );
+            }
             AbiRet::Scalar(AbiScalar::F32) => {
                 out.push_str("    mov rcx, rax\n    call lumen_export_f64\n    cvtsd2ss xmm0, xmm0\n");
             }
@@ -1371,6 +1516,11 @@ impl Codegen {
             }
             AbiRet::Handle => {
                 out.push_str("    mov rcx, rax\n    call lumen_export_handle\n");
+            }
+            AbiRet::Struct(_, sz) => {
+                out.push_str("    sub rsp, 32\n    mov qword ptr [rsp], 0\n    mov rcx, rax\n    mov rdx, rsp\n");
+                let _ = writeln!(out, "    mov r8, {sz}");
+                out.push_str("    call lumen_export_struct_copy\n    mov rax, [rsp]\n    add rsp, 32\n");
             }
         }
     }
@@ -1686,6 +1836,8 @@ impl Codegen {
                 }
                 if !matches!(ty, Type::Unknown) {
                     ctx.var_types.insert(name.clone(), ty.clone());
+                } else if let Expr::Cast { ty: cast_ty, .. } = value {
+                    ctx.var_types.insert(name.clone(), cast_ty.clone());
                 } else {
                     ctx.var_types.remove(name);
                 }
@@ -5043,33 +5195,105 @@ impl Codegen {
         ctx: &mut FnCtx,
         out: &mut String,
     ) -> Result<(), String> {
-        self.check_arity(&ef.name, args.len(), ef.params.len())?;
-        if args.len() > 16 {
+        if ef.is_variadic {
+            if args.len() < ef.params.len() {
+                return Err(self.err(format!(
+                    "{} expects at least {} argument(s), got {}",
+                    ef.name,
+                    ef.params.len(),
+                    args.len()
+                )));
+            }
+        } else {
+            self.check_arity(&ef.name, args.len(), ef.params.len())?;
+        }
+        let ret_struct_sz = match &ef.ret {
+            Type::Named(n) => self.cabi.get(n).map(|cs| cs.size),
+            _ => None,
+        };
+        let ret_sret = ret_struct_sz.is_some_and(struct_uses_sret);
+        let total_abi_args = args.len() + usize::from(ret_sret);
+        if total_abi_args > 16 {
             return Err(self.err("FFI: at most 16 arguments are supported"));
         }
 
-        let float_width: Vec<u8> = (0..args.len())
-            .map(|i| {
-                ef.params
-                    .get(i)
-                    .map(|p| match &p.ty {
-                        Type::Named(n) if n == "f32" => 32,
-                        Type::Named(n) if n == "f64" => 64,
-                        _ => 0,
-                    })
-                    .unwrap_or(0)
-            })
-            .collect();
+        let mut arg_kind: Vec<u8> = Vec::with_capacity(total_abi_args); // 0=gp, 32=f32, 64=f64, 255=variadic both
+        let mut slots = Vec::with_capacity(total_abi_args);
+        let mut _pin_slots = Vec::new();
+        let sret_cbuf_slot = if let Some(sz) = ret_struct_sz.filter(|_| ret_sret) {
+            let _ = writeln!(out, "    mov rcx, {}", sz.max(1));
+            out.push_str("    call lumen_from_int\n    mov rcx, rax\n    call lumen_cbuf\n");
+            let cs = self.temp(ctx);
+            let _ = writeln!(out, "    mov [rbp{cs}], rax");
+            out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
+            let st = self.temp(ctx);
+            let _ = writeln!(out, "    mov [rbp{st}], rax");
+            arg_kind.push(0);
+            slots.push(st);
+            Some((cs, sz))
+        } else {
+            None
+        };
 
-        let mut slots = Vec::new();
         for (i, a) in args.iter().enumerate() {
             self.gen_expr(a, ctx, out)?;
-            if float_width[i] == 32 {
-                out.push_str("    mov rcx, rax\n    call lumen_ffi_argf32\n");
-            } else if float_width[i] == 64 {
-                out.push_str("    mov rcx, rax\n    call lumen_ffi_argdouble\n");
+            if let Some(p) = ef.params.get(i) {
+                match &p.ty {
+                    Type::Named(n) if n == "f16" => {
+                        out.push_str(
+                            "    mov rcx, rax\n    call lumen_ffi_argf32\n    movd xmm0, eax\n    call lumen_raw_f32_to_f16\n    movzx eax, ax\n",
+                        );
+                        arg_kind.push(0);
+                    }
+                    Type::Named(n) if n == "bf16" => {
+                        out.push_str(
+                            "    mov rcx, rax\n    call lumen_ffi_argf32\n    movd xmm0, eax\n    call lumen_raw_f32_to_bf16\n    movzx eax, ax\n",
+                        );
+                        arg_kind.push(0);
+                    }
+                    Type::Named(n) if n == "f32" => {
+                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argf32\n");
+                        arg_kind.push(32);
+                    }
+                    Type::Named(n) if n == "f64" => {
+                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argdouble\n");
+                        arg_kind.push(64);
+                    }
+                    Type::Named(n) if self.cabi.get(n).is_some() => {
+                        let sz = self.cabi.get(n).unwrap().size;
+                        let pin = self.temp(ctx);
+                        let src_slot = self.temp(ctx);
+                        let _ = writeln!(out, "    mov [rbp{src_slot}], rax");
+                        let _ = writeln!(
+                            out,
+                            "    mov rcx, {}\n    call lumen_from_int\n    mov rcx, rax\n    call lumen_cbuf\n    mov [rbp{pin}], rax",
+                            sz.max(8)
+                        );
+                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n    mov rdx, rax\n");
+                        let _ = writeln!(
+                            out,
+                            "    mov rcx, [rbp{src_slot}]\n    mov r8, {sz}\n    call lumen_export_struct_copy"
+                        );
+                        let _ = writeln!(out, "    mov rcx, [rbp{pin}]\n    call lumen_ffi_argint");
+                        _pin_slots.push(pin);
+                        if !struct_uses_sret(sz) {
+                            match sz {
+                                1 => out.push_str("    movzx eax, byte ptr [rax]\n"),
+                                2 => out.push_str("    movzx eax, word ptr [rax]\n"),
+                                4 => out.push_str("    mov eax, dword ptr [rax]\n"),
+                                _ => out.push_str("    mov rax, [rax]\n"),
+                            }
+                        }
+                        arg_kind.push(0);
+                    }
+                    _ => {
+                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
+                        arg_kind.push(0);
+                    }
+                }
             } else {
-                out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
+                out.push_str("    mov rcx, rax\n    call lumen_ffi_argvar\n");
+                arg_kind.push(255);
             }
             let t = self.temp(ctx);
             let _ = writeln!(out, "    mov [rbp{t}], rax");
@@ -5089,7 +5313,10 @@ impl Codegen {
                 let _ = writeln!(out, "    mov [rsp+{off}], rax");
             }
             for (i, sl) in slots.iter().enumerate().take(4) {
-                if float_width[i] != 0 {
+                if arg_kind[i] == 255 {
+                    let _ = writeln!(out, "    movq {}, [rbp{}]", xmm[i], sl);
+                    let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
+                } else if arg_kind[i] != 0 {
                     let _ = writeln!(out, "    movq {}, [rbp{}]", xmm[i], sl);
                 } else {
                     let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
@@ -5099,7 +5326,10 @@ impl Codegen {
             let _ = writeln!(out, "    add rsp, {bytes}");
         } else {
             for (i, sl) in slots.iter().enumerate() {
-                if float_width[i] != 0 {
+                if arg_kind[i] == 255 {
+                    let _ = writeln!(out, "    movq {}, [rbp{}]", xmm[i], sl);
+                    let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
+                } else if arg_kind[i] != 0 {
                     let _ = writeln!(out, "    movq {}, [rbp{}]", xmm[i], sl);
                 } else {
                     let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
@@ -5109,8 +5339,30 @@ impl Codegen {
             let _ = writeln!(out, "    call {}", ef.name);
         }
 
+        if let Some((cs, _)) = sret_cbuf_slot {
+            let _ = writeln!(out, "    mov rax, [rbp{cs}]");
+            return Ok(());
+        }
+        if let Some(sz) = ret_struct_sz {
+            let rtmp = self.temp(ctx);
+            let _ = writeln!(out, "    mov [rbp{rtmp}], rax");
+            let _ = writeln!(out, "    lea rcx, [rbp{rtmp}]");
+            let _ = writeln!(out, "    mov rdx, {sz}");
+            out.push_str("    call lumen_cbuf_new_copy\n");
+            return Ok(());
+        }
         match &ef.ret {
             Type::Nil => out.push_str("    call lumen_nil\n"),
+            Type::Named(n) if n == "f16" => {
+                out.push_str(
+                    "    movzx ecx, ax\n    call lumen_raw_f16_to_f32\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                );
+            }
+            Type::Named(n) if n == "bf16" => {
+                out.push_str(
+                    "    movzx ecx, ax\n    call lumen_raw_bf16_to_f32\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                );
+            }
             Type::Named(n) if n == "f32" => {
                 out.push_str("    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n");
             }

@@ -52,6 +52,8 @@ pub struct Field {
     /// `volatile name: T` in a `repr(C)` struct: every read/write from Lumen
     /// is a volatile access (MMIO). Layout is unchanged.
     pub is_volatile: bool,
+    /// Optional C bitfield width from `@bits(N)` on a `repr(C)` field.
+    pub bit_width: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +181,7 @@ pub struct ExternFn {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Type,
+    pub is_variadic: bool,
 }
 
 #[derive(Debug, Clone)]

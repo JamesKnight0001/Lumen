@@ -8,9 +8,34 @@
 
 use crate::ast::*;
 use crate::dispatch::DynPlan;
-use crate::exports::{AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan};
+use crate::exports::{
+    struct_int_llvm_ty, struct_uses_sret, AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan,
+};
 use std::collections::HashMap;
 use std::fmt::Write;
+
+pub fn llvm_triple(t: &str) -> &str {
+    match t {
+        "x86_64-pc-windows-gnu" => "x86_64-w64-windows-gnu",
+        other => other,
+    }
+}
+
+pub fn target_datalayout(triple: &str) -> &'static str {
+    if triple.starts_with("wasm32") {
+        "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20"
+    } else if triple.starts_with("aarch64") && triple.contains("darwin") {
+        "e-m:o-i64:64-i128:128-n32:64-S128"
+    } else if triple.starts_with("aarch64") {
+        "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+    } else if triple.contains("darwin") {
+        "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+    } else if triple.contains("linux") {
+        "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+    } else {
+        "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+    }
+}
 
 pub struct LlvmGen {
     pub(crate) decls: String,   // declare lines (deduped via `declared`)
@@ -40,6 +65,7 @@ pub struct LlvmGen {
     pub(crate) statics: HashMap<String, (String, Type, crate::llvm_nogc::NativeTy)>,
     pub(crate) extern_abis: HashMap<String, String>,
     pub(crate) gpu_arch: String,
+    pub(crate) target_triple: String,
 }
 
 // Statically known receiver kind used to disambiguate method dispatch. This is
@@ -113,7 +139,33 @@ impl LlvmGen {
             statics: HashMap::new(),
             extern_abis: HashMap::new(),
             gpu_arch: "sm_75".into(),
+            target_triple: "x86_64-w64-windows-gnu".into(),
         }
+    }
+
+    pub fn with_target(mut self, triple: &str) -> Self {
+        if !triple.is_empty() {
+            self.target_triple = llvm_triple(triple).to_string();
+        }
+        self
+    }
+
+    pub fn generate_for_target(&mut self, prog: &Program, triple: &str) -> Result<String, String> {
+        self.target_triple = llvm_triple(triple).to_string();
+        self.generate_impl(prog, None)
+    }
+
+    pub fn generate_cdylib_for_target(
+        &mut self,
+        prog: &Program,
+        exports: &ExportPlan,
+        triple: &str,
+    ) -> Result<String, String> {
+        if exports.is_empty() {
+            return Err("cdylib requires at least one `export fn`".to_string());
+        }
+        self.target_triple = llvm_triple(triple).to_string();
+        self.generate_impl(prog, Some(exports))
     }
 
     pub(crate) fn sym(name: &str) -> String {
@@ -305,7 +357,18 @@ impl LlvmGen {
         exports: Option<&ExportPlan>,
     ) -> Result<String, String> {
         let is_lib = exports.is_some();
-        self.cabi = crate::cabi::CLayout::from_program(prog)?;
+        let ptr_size = if self.target_triple.starts_with("wasm32") { 4 } else { 8 };
+        let data_model = if self.target_triple.contains("linux") || self.target_triple.contains("darwin") {
+            crate::cabi::DataModel::Lp64
+        } else {
+            crate::cabi::DataModel::Llp64
+        };
+        self.cabi = crate::cabi::CLayout::from_program_full(
+            prog,
+            &HashMap::new(),
+            ptr_size,
+            data_model,
+        )?;
         crate::nogc::check_program(prog)?;
         self.emit_statics(prog)?;
         self.info = crate::types::analyze(prog);
@@ -566,7 +629,8 @@ impl LlvmGen {
         // assemble module
         let mut out = String::new();
         out.push_str("; Lumen LLVM backend output\n");
-        out.push_str("target triple = \"x86_64-w64-windows-gnu\"\n");
+        let _ = writeln!(out, "target datalayout = \"{}\"", target_datalayout(&self.target_triple));
+        let _ = writeln!(out, "target triple = \"{}\"", self.target_triple);
         out.push_str("%LumenDynTable = type { i32, ptr, ptr, ptr, ptr, ptr }\n\n");
         out.push_str(&self.decls);
         out.push('\n');
@@ -590,14 +654,21 @@ impl LlvmGen {
         self.need("lumen_export_i64", "i64 @lumen_export_i64(i64)");
         self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
 
-        let params: Vec<String> = f
-            .c_params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| format!("{} %p{i}", p.llvm_type))
-            .collect();
+        let mut params: Vec<String> = Vec::new();
+        let mut alias_params: Vec<String> = Vec::new();
+        if let Some(sz) = f.sret_size {
+            let arr_sz = sz.max(1);
+            params.push(format!("ptr sret([{arr_sz} x i8]) %__sret"));
+            alias_params.push("ptr".to_string());
+        }
+        for (i, p) in f.c_params.iter().enumerate() {
+            params.push(format!("{} %p{i}", p.llvm_type));
+            alias_params.push(p.llvm_type.clone());
+        }
         let ret_ty = if f.fallible {
             "i32".to_string()
+        } else if f.sret_size.is_some() {
+            "void".to_string()
         } else {
             match &f.ret {
                 AbiRet::Void => "void".to_string(),
@@ -605,15 +676,22 @@ impl LlvmGen {
                 AbiRet::Str => "ptr".to_string(),
                 AbiRet::Ptr(_) => "ptr".to_string(),
                 AbiRet::Handle => "i64".to_string(),
+                AbiRet::Struct(_, sz) => struct_int_llvm_ty(*sz).to_string(),
             }
         };
         let mut s = String::new();
+        let export_attr = if self.target_triple.starts_with("wasm32") {
+            format!(" \"wasm-export-name\"=\"{}\"", f.name)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             s,
-            "define {} @{}({}) {{",
+            "define {} @{}({}){} {{",
             ret_ty,
             f.symbol,
-            params.join(", ")
+            params.join(", "),
+            export_attr
         );
         s.push_str("entry:\n");
         if f.fallible {
@@ -648,6 +726,22 @@ impl LlvmGen {
             let b = format!("%b{i}");
             match &p.kind {
                 AbiParamKind::Scalar(sc) => match sc {
+                    AbiScalar::F16 => {
+                        self.need("lumen_raw_f16_to_f32", "float @lumen_raw_f16_to_f32(i16)");
+                        let f32v = format!("%hf{i}");
+                        let f64v = format!("%hd{i}");
+                        let _ = writeln!(s, "  {f32v} = call float @lumen_raw_f16_to_f32(i16 %p{start})");
+                        let _ = writeln!(s, "  {f64v} = fpext float {f32v} to double");
+                        let _ = writeln!(s, "  {b} = call i64 @lumen_from_double(double {f64v})");
+                    }
+                    AbiScalar::Bf16 => {
+                        self.need("lumen_raw_bf16_to_f32", "float @lumen_raw_bf16_to_f32(i16)");
+                        let f32v = format!("%bf{i}");
+                        let f64v = format!("%bd{i}");
+                        let _ = writeln!(s, "  {f32v} = call float @lumen_raw_bf16_to_f32(i16 %p{start})");
+                        let _ = writeln!(s, "  {f64v} = fpext float {f32v} to double");
+                        let _ = writeln!(s, "  {b} = call i64 @lumen_from_double(double {f64v})");
+                    }
                     AbiScalar::F32 => {
                         let d = format!("%fd{i}");
                         let _ = writeln!(s, "  {d} = fpext float %p{start} to double");
@@ -699,6 +793,46 @@ impl LlvmGen {
                         "  {b} = call i64 @lumen_from_int(i64 %p{start})"
                     );
                 }
+                AbiParamKind::Struct(_, sz) => {
+                    self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
+                    if struct_uses_sret(*sz) {
+                        let _ = writeln!(
+                            s,
+                            "  {b} = call i64 @lumen_cbuf_new_copy(ptr %p{start}, i64 {sz})"
+                        );
+                    } else {
+                        let ity = struct_int_llvm_ty(*sz);
+                        let sb = format!("%sb{i}");
+                        let _ = writeln!(s, "  {sb} = alloca {ity}, align 8");
+                        let _ = writeln!(s, "  store {ity} %p{start}, ptr {sb}, align 8");
+                        let _ = writeln!(
+                            s,
+                            "  {b} = call i64 @lumen_cbuf_new_copy(ptr {sb}, i64 {sz})"
+                        );
+                    }
+                }
+                AbiParamKind::Slice { elem_size, elem_kind, .. } => {
+                    self.need(
+                        "lumen_list_from_cbytes",
+                        "i64 @lumen_list_from_cbytes(ptr, i64, i64, i64)",
+                    );
+                    let _ = writeln!(
+                        s,
+                        "  {b} = call i64 @lumen_list_from_cbytes(ptr %p{start}, i64 %p{}, i64 {elem_size}, i64 {elem_kind})",
+                        start + 1
+                    );
+                }
+                AbiParamKind::Callback { arity, float_mask, ret_kind, .. } => {
+                    self.need(
+                        "lumen_export_cb_wrap",
+                        "i64 @lumen_export_cb_wrap(ptr, i64, i64, i64)",
+                    );
+                    let _ = writeln!(
+                        s,
+                        "  {b} = call i64 @lumen_export_cb_wrap(ptr %p{start}, i64 {arity}, i64 {}, i64 {ret_kind})",
+                        *float_mask as i64
+                    );
+                }
             }
             args.push(format!("i64 {b}"));
         }
@@ -711,15 +845,30 @@ impl LlvmGen {
         );
 
         if f.fallible {
-            let converted = self.gen_export_value(&f.ret, &mut s);
-            if let (Some((val, ty)), Some(oi)) = (converted, f.out_index) {
-                let _ = writeln!(s, "  store {ty} {val}, ptr %p{oi}");
+            if let (AbiRet::Struct(_, sz), Some(oi)) = (&f.ret, f.out_index) {
+                self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
+                let _ = writeln!(
+                    s,
+                    "  call void @lumen_export_struct_copy(i64 %r, ptr %p{oi}, i64 {sz})"
+                );
+            } else {
+                let converted = self.gen_export_value(&f.ret, &mut s);
+                if let (Some((val, ty)), Some(oi)) = (converted, f.out_index) {
+                    let _ = writeln!(s, "  store {ty} {val}, ptr %p{oi}");
+                }
             }
             s.push_str("  call void @lumen_try_pop()\n  call void @lumen_clear_last_error()\n  ret i32 0\n");
             s.push_str("caught:\n");
             s.push_str("  %emsg = call i64 @lumen_caught_msg()\n");
             s.push_str("  call void @lumen_store_last_error(i64 %emsg)\n");
             s.push_str("  ret i32 1\n");
+        } else if let Some(sz) = f.sret_size {
+            self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
+            let _ = writeln!(
+                s,
+                "  call void @lumen_export_struct_copy(i64 %r, ptr %__sret, i64 {sz})"
+            );
+            s.push_str("  ret void\n");
         } else {
             match self.gen_export_value(&f.ret, &mut s) {
                 Some((val, ty)) => {
@@ -732,15 +881,7 @@ impl LlvmGen {
         // Static-library consumers link the public name directly. The DLL uses
         // the .def mapping (public -> lumen_export_<name>) instead, so the alias
         // is inert there.
-        let alias_sig = format!(
-            "{} ({})",
-            ret_ty,
-            f.c_params
-                .iter()
-                .map(|p| p.llvm_type.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let alias_sig = format!("{} ({})", ret_ty, alias_params.join(", "));
         let _ = writeln!(s, "@{0} = alias {1}, ptr @{2}", f.name, alias_sig, f.symbol);
         s
     }
@@ -750,6 +891,20 @@ impl LlvmGen {
     fn gen_export_value(&mut self, ret: &AbiRet, s: &mut String) -> Option<(String, String)> {
         match ret {
             AbiRet::Void => None,
+            AbiRet::Scalar(AbiScalar::F16) => {
+                self.need("lumen_raw_f32_to_f16", "i16 @lumen_raw_f32_to_f16(float)");
+                s.push_str("  %outd = call double @lumen_export_f64(i64 %r)\n");
+                s.push_str("  %outf = fptrunc double %outd to float\n");
+                s.push_str("  %out = call i16 @lumen_raw_f32_to_f16(float %outf)\n");
+                Some(("%out".into(), "i16".into()))
+            }
+            AbiRet::Scalar(AbiScalar::Bf16) => {
+                self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                s.push_str("  %outd = call double @lumen_export_f64(i64 %r)\n");
+                s.push_str("  %outf = fptrunc double %outd to float\n");
+                s.push_str("  %out = call i16 @lumen_raw_f32_to_bf16(float %outf)\n");
+                Some(("%out".into(), "i16".into()))
+            }
             AbiRet::Scalar(AbiScalar::F32) => {
                 s.push_str("  %outd = call double @lumen_export_f64(i64 %r)\n");
                 s.push_str("  %out = fptrunc double %outd to float\n");
@@ -789,6 +944,15 @@ impl LlvmGen {
                 self.need("lumen_export_handle", "i64 @lumen_export_handle(i64)");
                 s.push_str("  %out = call i64 @lumen_export_handle(i64 %r)\n");
                 Some(("%out".into(), "i64".into()))
+            }
+            AbiRet::Struct(_, sz) => {
+                self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
+                let ity = struct_int_llvm_ty(*sz);
+                s.push_str("  %sretb = alloca i64, align 8\n");
+                s.push_str("  store i64 0, ptr %sretb, align 8\n");
+                let _ = writeln!(s, "  call void @lumen_export_struct_copy(i64 %r, ptr %sretb, i64 {sz})");
+                let _ = writeln!(s, "  %out = load {ity}, ptr %sretb, align 8");
+                Some(("%out".into(), ity.into()))
             }
         }
     }
@@ -839,6 +1003,7 @@ impl LlvmGen {
         crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
             .ok()
             .flatten()
+            .filter(|acc| acc.bit_offset.is_none())
             .map(|acc| acc.ty)
     }
 
@@ -875,6 +1040,53 @@ impl LlvmGen {
         } else {
             format!(", align {}", acc.align.max(1))
         };
+        if let Some((bit_pos, width)) = acc.bit_offset {
+            let ubytes = if matches!(acc.ty, CType::Bool) {
+                1
+            } else {
+                acc.ty.int_bytes().max(1)
+            };
+            let llty = format!("i{}", ubytes * 8);
+            let raw = self.vreg();
+            let _ = writeln!(out, "  {raw} = load{vol} {llty}, ptr {a}{align}");
+            let z = if ubytes < 8 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = zext {llty} {raw} to i64");
+                r
+            } else {
+                raw
+            };
+            let sh = if bit_pos != 0 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = lshr i64 {z}, {bit_pos}");
+                r
+            } else {
+                z
+            };
+            let mask: u64 = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let masked = self.vreg();
+            let _ = writeln!(out, "  {masked} = and i64 {sh}, {mask}");
+            if matches!(acc.ty, CType::Bool) {
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i64 {masked}, 0");
+                return Ok(self.box_bool(&c, out));
+            }
+            let final_v = if acc.ty.is_signed() && width > 0 && width < 64 {
+                let shift = 64 - width;
+                let s1 = self.vreg();
+                let _ = writeln!(out, "  {s1} = shl i64 {masked}, {shift}");
+                let s2 = self.vreg();
+                let _ = writeln!(out, "  {s2} = ashr i64 {s1}, {shift}");
+                s2
+            } else {
+                masked
+            };
+            return Ok(self.box_int(&final_v, out));
+        }
         match &acc.ty {
             CType::I8 => {
                 let v = self.vreg();
@@ -981,6 +1193,66 @@ impl LlvmGen {
         } else {
             format!(", align {}", acc.align.max(1))
         };
+        if let Some((bit_pos, width)) = acc.bit_offset {
+            let ubytes = if matches!(acc.ty, CType::Bool) {
+                1
+            } else {
+                acc.ty.int_bytes().max(1)
+            };
+            let llty = format!("i{}", ubytes * 8);
+            let nval = if matches!(acc.ty, CType::Bool) {
+                self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
+                let t = self.vreg();
+                let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {v})");
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i32 {t}, 0");
+                let z = self.vreg();
+                let _ = writeln!(out, "  {z} = zext i1 {c} to i64");
+                z
+            } else {
+                self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                let n = self.vreg();
+                let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {v})");
+                n
+            };
+            let mask: u64 = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let clear_mask = !(mask.wrapping_shl(bit_pos as u32));
+            let mval = self.vreg();
+            let _ = writeln!(out, "  {mval} = and i64 {nval}, {mask}");
+            let sval = if bit_pos != 0 {
+                let s = self.vreg();
+                let _ = writeln!(out, "  {s} = shl i64 {mval}, {bit_pos}");
+                s
+            } else {
+                mval
+            };
+            let cur_raw = self.vreg();
+            let _ = writeln!(out, "  {cur_raw} = load{vol} {llty}, ptr {a}{align}");
+            let cur64 = if ubytes < 8 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = zext {llty} {cur_raw} to i64");
+                r
+            } else {
+                cur_raw
+            };
+            let cleared = self.vreg();
+            let _ = writeln!(out, "  {cleared} = and i64 {cur64}, {}", clear_mask as i64);
+            let combined = self.vreg();
+            let _ = writeln!(out, "  {combined} = or i64 {cleared}, {sval}");
+            let to_store = if ubytes < 8 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = trunc i64 {combined} to {llty}");
+                r
+            } else {
+                combined
+            };
+            let _ = writeln!(out, "  store{vol} {llty} {to_store}, ptr {a}{align}");
+            return Ok(());
+        }
         match &acc.ty {
             CType::F16 => {
                 self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
@@ -1069,6 +1341,10 @@ impl LlvmGen {
         use crate::cabi::CType;
         if matches!(acc.ty, CType::Struct(_) | CType::Array(_, _)) {
             return Err("cannot write C aggregate as scalar".into());
+        }
+        if acc.bit_offset.is_some() {
+            let v = self.gen_expr(value, ctx, out)?;
+            return self.gen_caccess_store(acc, &v, ctx, out);
         }
         let vol = if acc.is_volatile { " volatile" } else { "" };
         let align = if acc.is_volatile {
@@ -1376,6 +1652,8 @@ impl LlvmGen {
                 ctx.arena_now = was;
                 if !matches!(ty, Type::Unknown) {
                     ctx.var_types.insert(name.clone(), ty.clone());
+                } else if let Expr::Cast { ty: cast_ty, .. } = value {
+                    ctx.var_types.insert(name.clone(), cast_ty.clone());
                 } else {
                     ctx.var_types.remove(name);
                 }
@@ -5548,98 +5826,221 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<String, String> {
-        self.check_arity(&ef.name, args.len(), ef.params.len())?;
-        let mut param_lltys: Vec<&'static str> = Vec::with_capacity(args.len());
-        let mut call_args: Vec<String> = Vec::with_capacity(args.len());
-        for (a, p) in args.iter().zip(ef.params.iter()) {
+        if ef.is_variadic {
+            if args.len() < ef.params.len() {
+                return Err(format!(
+                    "{} expects at least {} argument(s), got {}",
+                    ef.name,
+                    ef.params.len(),
+                    args.len()
+                ));
+            }
+        } else {
+            self.check_arity(&ef.name, args.len(), ef.params.len())?;
+        }
+        let ret_struct_sz = match &ef.ret {
+            Type::Named(n) => self.cabi.get(n).map(|cs| cs.size),
+            _ => None,
+        };
+        let sret_sz = ret_struct_sz.filter(|&sz| struct_uses_sret(sz));
+        let mut param_lltys: Vec<String> = Vec::with_capacity(args.len() + 1);
+        let mut call_args: Vec<String> = Vec::with_capacity(args.len() + 1);
+        let sret_reg = if let Some(sz) = sret_sz {
+            let sr = self.vreg();
+            let arr_sz = sz.max(1);
+            let _ = writeln!(out, "  {sr} = alloca [{arr_sz} x i8], align 8");
+            param_lltys.push(format!("ptr sret([{arr_sz} x i8])"));
+            call_args.push(format!("ptr {sr}"));
+            Some((sr, sz))
+        } else {
+            None
+        };
+        for (i, a) in args.iter().enumerate() {
             let av = self.gen_expr(a, ctx, out)?;
-            let (llty, reg) = match &p.ty {
-                Type::Named(n) if n == "f32" => {
-                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
-                    let bits = self.vreg();
-                    let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
-                    let f = self.vreg();
-                    let _ = writeln!(out, "  {f} = bitcast i32 {bits} to float");
-                    ("float", f)
+            let (llty, reg): (String, String) = if let Some(p) = ef.params.get(i) {
+                match &p.ty {
+                    Type::Named(n) if n == "f16" => {
+                        self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
+                        self.need("lumen_raw_f32_to_f16", "i16 @lumen_raw_f32_to_f16(float)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                        let bits = self.vreg();
+                        let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
+                        let f = self.vreg();
+                        let _ = writeln!(out, "  {f} = bitcast i32 {bits} to float");
+                        let h = self.vreg();
+                        let _ = writeln!(out, "  {h} = call i16 @lumen_raw_f32_to_f16(float {f})");
+                        ("i16".into(), h)
+                    }
+                    Type::Named(n) if n == "bf16" => {
+                        self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
+                        self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                        let bits = self.vreg();
+                        let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
+                        let f = self.vreg();
+                        let _ = writeln!(out, "  {f} = bitcast i32 {bits} to float");
+                        let h = self.vreg();
+                        let _ = writeln!(out, "  {h} = call i16 @lumen_raw_f32_to_bf16(float {f})");
+                        ("i16".into(), h)
+                    }
+                    Type::Named(n) if n == "f32" => {
+                        self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                        let bits = self.vreg();
+                        let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
+                        let f = self.vreg();
+                        let _ = writeln!(out, "  {f} = bitcast i32 {bits} to float");
+                        ("float".into(), f)
+                    }
+                    Type::Named(n) if n == "f64" => {
+                        self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argdouble(i64 {av})");
+                        let d = self.vreg();
+                        let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
+                        ("double".into(), d)
+                    }
+                    Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => {
+                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = trunc i64 {raw} to i8");
+                        ("i8".into(), x)
+                    }
+                    Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => {
+                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = trunc i64 {raw} to i16");
+                        ("i16".into(), x)
+                    }
+                    Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => {
+                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let x = self.vreg();
+                        let _ = writeln!(out, "  {x} = trunc i64 {raw} to i32");
+                        ("i32".into(), x)
+                    }
+                    Type::Ptr(_) => {
+                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let ptr_r = self.vreg();
+                        let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
+                        ("ptr".into(), ptr_r)
+                    }
+                    Type::Named(n) if matches!(n.as_str(), "ptr" | "str") => {
+                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let ptr_r = self.vreg();
+                        let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
+                        ("ptr".into(), ptr_r)
+                    }
+                    Type::Named(n) if self.cabi.get(n).is_some() => {
+                        let sz = self.cabi.get(n).unwrap().size;
+                        self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
+                        let tmp = self.vreg();
+                        let arr_sz = sz.max(8);
+                        let _ = writeln!(out, "  {tmp} = alloca [{arr_sz} x i8], align 8");
+                        let _ = writeln!(
+                            out,
+                            "  call void @lumen_export_struct_copy(i64 {av}, ptr {tmp}, i64 {sz})"
+                        );
+                        if !struct_uses_sret(sz) {
+                            let ity = struct_int_llvm_ty(sz);
+                            let loaded = self.vreg();
+                            let _ = writeln!(out, "  {loaded} = load {ity}, ptr {tmp}, align 8");
+                            (ity.into(), loaded)
+                        } else {
+                            ("ptr".into(), tmp)
+                        }
+                    }
+                    _ => {
+                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                        let raw = self.vreg();
+                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        ("i64".into(), raw)
+                    }
                 }
-                Type::Named(n) if n == "f64" => {
-                    self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argdouble(i64 {av})");
-                    let d = self.vreg();
-                    let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
-                    ("double", d)
-                }
-                Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
-                    let x = self.vreg();
-                    let _ = writeln!(out, "  {x} = trunc i64 {raw} to i8");
-                    ("i8", x)
-                }
-                Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
-                    let x = self.vreg();
-                    let _ = writeln!(out, "  {x} = trunc i64 {raw} to i16");
-                    ("i16", x)
-                }
-                Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
-                    let x = self.vreg();
-                    let _ = writeln!(out, "  {x} = trunc i64 {raw} to i32");
-                    ("i32", x)
-                }
-                Type::Ptr(_) => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
-                    let ptr_r = self.vreg();
-                    let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
-                    ("ptr", ptr_r)
-                }
-                Type::Named(n) if matches!(n.as_str(), "ptr" | "str") => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
-                    let ptr_r = self.vreg();
-                    let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
-                    ("ptr", ptr_r)
-                }
-                _ => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                    let raw = self.vreg();
-                    let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
-                    ("i64", raw)
-                }
+            } else if self.known_float(a, ctx) {
+                self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
+                let raw = self.vreg();
+                let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argdouble(i64 {av})");
+                let d = self.vreg();
+                let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
+                ("double".into(), d)
+            } else if matches!(a, Expr::Str(_) | Expr::FStr(_)) {
+                self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                let raw = self.vreg();
+                let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                let ptr_r = self.vreg();
+                let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
+                ("ptr".into(), ptr_r)
+            } else {
+                self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
+                let raw = self.vreg();
+                let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                ("i64".into(), raw)
             };
             param_lltys.push(llty);
-            call_args.push(format!("{llty} {reg}"));
+            call_args.push(format!("{} {reg}", param_lltys.last().unwrap()));
         }
 
-        let ret_llty = match &ef.ret {
-            Type::Nil => "void",
-            Type::Named(n) if n == "f32" => "float",
-            Type::Named(n) if n == "f64" => "double",
-            Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => "i8",
-            Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => "i16",
-            Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => "i32",
-            Type::Ptr(_) => "ptr",
-            Type::Named(n) if n == "ptr" => "ptr",
-            _ => "i64",
+        let fixed_count = ef.params.len() + usize::from(sret_reg.is_some());
+        let ret_llty: String = if sret_reg.is_some() {
+            "void".into()
+        } else if let Some(sz) = ret_struct_sz {
+            struct_int_llvm_ty(sz).into()
+        } else {
+            match &ef.ret {
+                Type::Nil => "void",
+                Type::Named(n) if matches!(n.as_str(), "f16" | "bf16") => "i16",
+                Type::Named(n) if n == "f32" => "float",
+                Type::Named(n) if n == "f64" => "double",
+                Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => "i8",
+                Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => "i16",
+                Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => "i32",
+                Type::Ptr(_) => "ptr",
+                Type::Named(n) if n == "ptr" => "ptr",
+                _ => "i64",
+            }
+            .into()
         };
-        self.need(
-            &ef.name,
-            &format!("{ret_llty} @{}({})", ef.name, param_lltys.join(", ")),
-        );
+
+        let decl_sig = if ef.is_variadic {
+            let fixed_slice = &param_lltys[..fixed_count.min(param_lltys.len())];
+            if fixed_slice.is_empty() {
+                "...".to_string()
+            } else {
+                format!("{}, ...", fixed_slice.join(", "))
+            }
+        } else {
+            param_lltys.join(", ")
+        };
+        self.need(&ef.name, &format!("{ret_llty} @{}({decl_sig})", ef.name));
 
         let args_str = call_args.join(", ");
+        let call_head = if ef.is_variadic {
+            format!("{ret_llty} ({decl_sig})")
+        } else {
+            ret_llty.clone()
+        };
+
+        if let Some((sr, sz)) = sret_reg {
+            self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
+            let _ = writeln!(out, "  call {call_head} @{}({args_str})", ef.name);
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_cbuf_new_copy(ptr {sr}, i64 {sz})");
+            return Ok(r);
+        }
+
         if ret_llty == "void" {
             let _ = writeln!(out, "  call void @{}({args_str})", ef.name);
             self.need("lumen_nil", "i64 @lumen_nil()");
@@ -5649,9 +6050,36 @@ impl LlvmGen {
         }
 
         let raw_ret = self.vreg();
-        let _ = writeln!(out, "  {raw_ret} = call {ret_llty} @{}({args_str})", ef.name);
+        let _ = writeln!(out, "  {raw_ret} = call {call_head} @{}({args_str})", ef.name);
+        if let Some(sz) = ret_struct_sz {
+            self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
+            let tmp = self.vreg();
+            let _ = writeln!(out, "  {tmp} = alloca i64, align 8");
+            let _ = writeln!(out, "  store {ret_llty} {raw_ret}, ptr {tmp}, align 8");
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @lumen_cbuf_new_copy(ptr {tmp}, i64 {sz})");
+            return Ok(r);
+        }
         let r = self.vreg();
         match &ef.ret {
+            Type::Named(n) if n == "f16" => {
+                self.need("lumen_raw_f16_to_f32", "float @lumen_raw_f16_to_f32(i16)");
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let f = self.vreg();
+                let d = self.vreg();
+                let _ = writeln!(out, "  {f} = call float @lumen_raw_f16_to_f32(i16 {raw_ret})");
+                let _ = writeln!(out, "  {d} = fpext float {f} to double");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {d})");
+            }
+            Type::Named(n) if n == "bf16" => {
+                self.need("lumen_raw_bf16_to_f32", "float @lumen_raw_bf16_to_f32(i16)");
+                self.need("lumen_from_double", "i64 @lumen_from_double(double)");
+                let f = self.vreg();
+                let d = self.vreg();
+                let _ = writeln!(out, "  {f} = call float @lumen_raw_bf16_to_f32(i16 {raw_ret})");
+                let _ = writeln!(out, "  {d} = fpext float {f} to double");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_from_double(double {d})");
+            }
             Type::Named(n) if n == "f32" => {
                 self.need("lumen_from_double", "i64 @lumen_from_double(double)");
                 let d = self.vreg();

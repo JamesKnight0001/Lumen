@@ -1299,12 +1299,14 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
         name: "_tag".into(),
         ty: Type::Named("str".into()),
         is_volatile: false,
+        bit_width: None,
     });
     for i in 0..max_arity {
         fields.push(Field {
             name: format!("_{i}"),
             ty: Type::Dynamic,
             is_volatile: false,
+            bit_width: None,
         });
     }
     let mut eq_body = vec![

@@ -99,6 +99,16 @@ impl CType {
 
     /// Render a field declaration `type name[dim0][dim1]` in C syntax.
     pub fn c_field_decl(&self, name: &str, is_volatile: bool) -> String {
+        self.c_field_decl_full(name, is_volatile, None, false)
+    }
+
+    pub fn c_field_decl_full(
+        &self,
+        name: &str,
+        is_volatile: bool,
+        bit_offset: Option<(u8, u8)>,
+        is_flexible: bool,
+    ) -> String {
         let mut dims = Vec::new();
         let mut cur = self;
         while let CType::Array(elem, n) = cur {
@@ -115,8 +125,15 @@ impl CType {
         } else {
             format!("{base} {name}")
         };
-        for d in dims {
-            decl.push_str(&format!("[{d}]"));
+        for (i, d) in dims.iter().enumerate() {
+            if is_flexible && i == 0 && *d == 0 {
+                decl.push_str("[]");
+            } else {
+                decl.push_str(&format!("[{d}]"));
+            }
+        }
+        if let Some((_, bw)) = bit_offset {
+            decl.push_str(&format!(" : {bw}"));
         }
         decl
     }
@@ -154,6 +171,13 @@ impl CType {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DataModel {
+    #[default]
+    Llp64,
+    Lp64,
+}
+
 #[derive(Debug, Clone)]
 pub struct CField {
     pub name: String,
@@ -161,12 +185,16 @@ pub struct CField {
     pub offset: usize,
     /// Reads/writes through this field must be volatile (MMIO).
     pub is_volatile: bool,
+    /// Optional bitfield `(bit_offset_in_unit, bit_width)`.
+    pub bit_offset: Option<(u8, u8)>,
 }
 
 #[derive(Debug, Clone)]
 pub struct CStruct {
     pub name: String,
     pub fields: Vec<CField>,
+    /// Fields promoted from anonymous nested `_anon*` struct/union members.
+    pub promoted_fields: Vec<CField>,
     pub size: usize,
     pub align: usize,
     pub packed: bool,
@@ -175,7 +203,10 @@ pub struct CStruct {
 
 impl CStruct {
     pub fn field(&self, name: &str) -> Option<&CField> {
-        self.fields.iter().find(|f| f.name == name)
+        self.fields
+            .iter()
+            .find(|f| f.name == name)
+            .or_else(|| self.promoted_fields.iter().find(|f| f.name == name))
     }
 }
 
@@ -183,6 +214,7 @@ impl CStruct {
 pub struct CLayout {
     pub structs: BTreeMap<String, CStruct>,
     pub ptr_size: usize,
+    pub data_model: DataModel,
 }
 
 impl Default for CLayout {
@@ -190,6 +222,7 @@ impl Default for CLayout {
         Self {
             structs: BTreeMap::new(),
             ptr_size: 8,
+            data_model: DataModel::Llp64,
         }
     }
 }
@@ -215,6 +248,15 @@ impl CLayout {
         const_ints: &HashMap<String, i64>,
         ptr_size: usize,
     ) -> Result<Self, String> {
+        Self::from_program_full(prog, const_ints, ptr_size, DataModel::Llp64)
+    }
+
+    pub fn from_program_full(
+        prog: &Program,
+        const_ints: &HashMap<String, i64>,
+        ptr_size: usize,
+        data_model: DataModel,
+    ) -> Result<Self, String> {
         let defs: Vec<&StructDef> = prog
             .iter()
             .filter_map(|item| match item {
@@ -226,6 +268,7 @@ impl CLayout {
         let mut layout = CLayout {
             structs: BTreeMap::new(),
             ptr_size,
+            data_model,
         };
         for def in &defs {
             if !valid_c_name(&def.name) {
@@ -273,7 +316,7 @@ impl CLayout {
     /// Resolve an arbitrary C type using the structs defined in `self`.
     pub fn resolve_type(&self, ty: &Type) -> Result<CType, String> {
         let names: HashSet<&str> = self.structs.keys().map(|s| s.as_str()).collect();
-        resolve_c_type_with_set(ty, &names, &HashMap::new())
+        resolve_c_type_with_model(ty, &names, &HashMap::new(), self.data_model)
     }
 
     pub fn resolve_type_with_consts(
@@ -282,7 +325,7 @@ impl CLayout {
         const_ints: &HashMap<String, i64>,
     ) -> Result<CType, String> {
         let names: HashSet<&str> = self.structs.keys().map(|s| s.as_str()).collect();
-        resolve_c_type_with_set(ty, &names, const_ints)
+        resolve_c_type_with_model(ty, &names, const_ints, self.data_model)
     }
 
     /// Structs ordered so that an inline nested struct is emitted first.
@@ -343,8 +386,10 @@ fn resolve_struct(
     let mut max_size = 0usize;
     let mut align = 1usize;
     let mut fields = Vec::new();
+    let mut promoted_fields: Vec<CField> = Vec::new();
+    let mut bf_state: Option<(usize, usize, u8)> = None;
     for f in &def.fields {
-        let ty = resolve_c_type_with_set(&f.ty, &names, const_ints).map_err(|e| {
+        let ty = resolve_c_type_with_model(&f.ty, &names, const_ints, layout.data_model).map_err(|e| {
             format!("repr(C) struct '{name}': field '{}': {e}", f.name)
         })?;
         if f.is_volatile && ty.innermost_struct().is_some() {
@@ -357,28 +402,136 @@ fn resolve_struct(
             resolve_struct(n, defs, const_ints, layout, stack)?;
         }
         let a = if def.packed { 1 } else { ty.align(layout) };
+        if let Some(bw) = f.bit_width {
+            let is_int_bf = matches!(
+                ty,
+                CType::I8
+                    | CType::U8
+                    | CType::I16
+                    | CType::U16
+                    | CType::I32
+                    | CType::U32
+                    | CType::I64
+                    | CType::U64
+                    | CType::Bool
+            );
+            if !is_int_bf {
+                return Err(format!(
+                    "repr(C) struct '{}': bitfield '{}' must have an integer or bool type",
+                    def.name, f.name
+                ));
+            }
+            let unit_bytes = if matches!(ty, CType::Bool) { 1 } else { ty.int_bytes() };
+            let unit_bits = (unit_bytes * 8) as u8;
+            if bw > unit_bits {
+                return Err(format!(
+                    "repr(C) struct '{}': bitfield '{}' width {} exceeds type width {}",
+                    def.name, f.name, bw, unit_bits
+                ));
+            }
+            if bw == 0 {
+                bf_state = None;
+                if !def.is_union {
+                    offset = align_up(offset, a);
+                }
+                align = align.max(a);
+                continue;
+            }
+            if def.is_union {
+                fields.push(CField {
+                    name: f.name.clone(),
+                    ty,
+                    offset: 0,
+                    is_volatile: f.is_volatile,
+                    bit_offset: Some((0, bw)),
+                });
+                max_size = max_size.max(unit_bytes);
+                align = align.max(a);
+            } else {
+                let packed_into = match bf_state {
+                    Some((u_off, u_bytes, next_bit))
+                        if u_bytes == unit_bytes
+                            && (next_bit as u16 + bw as u16) <= (unit_bits as u16) =>
+                    {
+                        Some((u_off, u_bytes, next_bit))
+                    }
+                    _ => None,
+                };
+                if let Some((u_off, u_bytes, bit_pos)) = packed_into {
+                    bf_state = Some((u_off, u_bytes, next_bit_end(bit_pos, bw)));
+                    fields.push(CField {
+                        name: f.name.clone(),
+                        ty,
+                        offset: u_off,
+                        is_volatile: f.is_volatile,
+                        bit_offset: Some((bit_pos, bw)),
+                    });
+                } else {
+                    offset = align_up(offset, a);
+                    let u_off = offset;
+                    offset = offset
+                        .checked_add(unit_bytes)
+                        .ok_or_else(|| format!("repr(C) struct '{}' layout overflow", def.name))?;
+                    bf_state = Some((u_off, unit_bytes, bw));
+                    fields.push(CField {
+                        name: f.name.clone(),
+                        ty,
+                        offset: u_off,
+                        is_volatile: f.is_volatile,
+                        bit_offset: Some((0, bw)),
+                    });
+                }
+                align = align.max(a);
+            }
+            continue;
+        }
+        bf_state = None;
         let s = ty.size(layout);
-        if def.is_union {
+        let field_offset = if def.is_union {
             fields.push(CField {
                 name: f.name.clone(),
-                ty,
+                ty: ty.clone(),
                 offset: 0,
                 is_volatile: f.is_volatile,
+                bit_offset: None,
             });
             max_size = max_size.max(s);
             align = align.max(a);
+            0usize
         } else {
             offset = align_up(offset, a);
+            let fo = offset;
             fields.push(CField {
                 name: f.name.clone(),
-                ty,
-                offset,
+                ty: ty.clone(),
+                offset: fo,
                 is_volatile: f.is_volatile,
+                bit_offset: None,
             });
             offset = offset
                 .checked_add(s)
                 .ok_or_else(|| format!("repr(C) struct '{}' layout overflow", def.name))?;
             align = align.max(a);
+            fo
+        };
+        if f.name.starts_with("_anon") {
+            if let CType::Struct(sub_name) = &ty {
+                if let Some(sub) = layout.structs.get(sub_name) {
+                    for sf in sub.fields.iter().chain(sub.promoted_fields.iter()) {
+                        if !fields.iter().any(|x| x.name == sf.name)
+                            && !promoted_fields.iter().any(|x| x.name == sf.name)
+                        {
+                            promoted_fields.push(CField {
+                                name: sf.name.clone(),
+                                ty: sf.ty.clone(),
+                                offset: field_offset + sf.offset,
+                                is_volatile: f.is_volatile || sf.is_volatile,
+                                bit_offset: sf.bit_offset,
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
     if let Some(ea) = def.align {
@@ -401,6 +554,7 @@ fn resolve_struct(
         CStruct {
             name: name.to_string(),
             fields,
+            promoted_fields,
             size,
             align,
             packed: def.packed,
@@ -410,28 +564,52 @@ fn resolve_struct(
     Ok(())
 }
 
+#[inline]
+fn next_bit_end(bit_pos: u8, bw: u8) -> u8 {
+    bit_pos + bw
+}
+
 pub fn resolve_c_type_with_set(
     ty: &Type,
     repr_names: &HashSet<&str>,
     const_ints: &HashMap<String, i64>,
 ) -> Result<CType, String> {
+    resolve_c_type_with_model(ty, repr_names, const_ints, DataModel::Llp64)
+}
+
+pub fn resolve_c_type_with_model(
+    ty: &Type,
+    repr_names: &HashSet<&str>,
+    const_ints: &HashMap<String, i64>,
+    model: DataModel,
+) -> Result<CType, String> {
     match ty {
         Type::Named(n) => match n.as_str() {
-            "i8" => Ok(CType::I8),
-            "i16" => Ok(CType::I16),
-            "i32" => Ok(CType::I32),
+            "i8" | "c_char" | "c_schar" => Ok(CType::I8),
+            "i16" | "c_short" => Ok(CType::I16),
+            "i32" | "c_int" => Ok(CType::I32),
             "i64" | "int" => Ok(CType::I64),
-            "u8" => Ok(CType::U8),
-            "u16" => Ok(CType::U16),
-            "u32" => Ok(CType::U32),
+            "u8" | "c_uchar" => Ok(CType::U8),
+            "u16" | "c_ushort" => Ok(CType::U16),
+            "u32" | "c_uint" => Ok(CType::U32),
             "u64" => Ok(CType::U64),
+            "c_long" => Ok(if matches!(model, DataModel::Lp64) {
+                CType::I64
+            } else {
+                CType::I32
+            }),
+            "c_ulong" => Ok(if matches!(model, DataModel::Lp64) {
+                CType::U64
+            } else {
+                CType::U32
+            }),
             "f16" => Ok(CType::F16),
             "bf16" => Ok(CType::Bf16),
             "f32" => Ok(CType::F32),
             "f64" | "float" => Ok(CType::F64),
             "bool" => Ok(CType::Bool),
-            "usize" => Ok(CType::U64),
-            "isize" => Ok(CType::I64),
+            "usize" | "c_size_t" => Ok(CType::U64),
+            "isize" | "c_ssize_t" => Ok(CType::I64),
             "ptr" => Ok(CType::Ptr(None)),
             other if repr_names.contains(other) => Ok(CType::Struct(other.to_string())),
             other => Err(format!(
@@ -441,7 +619,7 @@ pub fn resolve_c_type_with_set(
         Type::Ptr(inner) => match &**inner {
             Type::Named(n) if n == "ptr" => Ok(CType::Ptr(None)),
             other => {
-                let pt = resolve_c_type_with_set(other, repr_names, const_ints)?;
+                let pt = resolve_c_type_with_model(other, repr_names, const_ints, model)?;
                 Ok(CType::Ptr(Some(Box::new(pt))))
             }
         },
@@ -459,11 +637,11 @@ pub fn resolve_c_type_with_set(
                     v as usize
                 }
             };
-            let el = resolve_c_type_with_set(elem, repr_names, const_ints)?;
+            let el = resolve_c_type_with_model(elem, repr_names, const_ints, model)?;
             Ok(CType::Array(Box::new(el), n))
         }
         Type::Slice(elem) => {
-            let el = resolve_c_type_with_set(elem, repr_names, const_ints)?;
+            let el = resolve_c_type_with_model(elem, repr_names, const_ints, model)?;
             Ok(CType::Slice(Box::new(el)))
         }
         Type::FnPtr { .. } => Ok(CType::FnPtr),
@@ -744,6 +922,7 @@ pub struct ResolvedCAccess {
     /// True when `base` is an inline stack/static repr(C) struct or [T; N] value
     /// (whose alloca/global pointer IS the base address rather than holding an integer address).
     pub is_stack_val: bool,
+    pub bit_offset: Option<(u8, u8)>,
 }
 
 #[derive(Debug, Clone)]
@@ -756,6 +935,7 @@ struct ChainState {
     step_done: bool,
     packed_ctx: bool,
     is_stack_val: bool,
+    bit_offset: Option<(u8, u8)>,
 }
 
 fn resolve_chain(
@@ -784,6 +964,7 @@ fn resolve_chain(
                         step_done: false,
                         packed_ctx: false,
                         is_stack_val: false,
+                        bit_offset: None,
                     })),
                     Err(_) => Ok(None),
                 },
@@ -796,6 +977,7 @@ fn resolve_chain(
                     step_done: false,
                     packed_ctx: false,
                     is_stack_val: false,
+                    bit_offset: None,
                 })),
                 Type::Named(n) if layout.get(n).is_some() => Ok(Some(ChainState {
                     base: expr.clone(),
@@ -806,6 +988,7 @@ fn resolve_chain(
                     step_done: true,
                     packed_ctx: layout.get(n).is_some_and(|s| s.packed),
                     is_stack_val: true,
+                    bit_offset: None,
                 })),
                 Type::Array(_, _) => match layout.resolve_type(ty) {
                     Ok(ct) => Ok(Some(ChainState {
@@ -817,6 +1000,7 @@ fn resolve_chain(
                         step_done: true,
                         packed_ctx: false,
                         is_stack_val: true,
+                        bit_offset: None,
                     })),
                     Err(_) => Ok(None),
                 },
@@ -834,6 +1018,7 @@ fn resolve_chain(
                     step_done: false,
                     packed_ctx: false,
                     is_stack_val: false,
+                    bit_offset: None,
                 })),
                 Err(_) => Ok(None),
             },
@@ -848,6 +1033,7 @@ fn resolve_chain(
                     step_done: false,
                     packed_ctx: false,
                     is_stack_val: false,
+                    bit_offset: None,
                 }))
             }
             _ => Ok(None),
@@ -878,6 +1064,7 @@ fn resolve_chain(
                     step_done: true,
                     packed_ctx: false,
                     is_stack_val: false,
+                    bit_offset: None,
                 })),
                 CType::Ptr(None) => Err(
                     "cannot dereference untyped 'ptr'; use '*T' or mem.read_*/write_*".into(),
@@ -905,6 +1092,7 @@ fn resolve_chain(
                         step_done: true,
                         packed_ctx: false,
                         is_stack_val: false,
+                        bit_offset: None,
                     };
                 }
             }
@@ -927,6 +1115,7 @@ fn resolve_chain(
             st.ty = f.ty.clone();
             st.is_volatile |= f.is_volatile;
             st.packed_ctx |= cst.packed;
+            st.bit_offset = f.bit_offset;
             st.step_done = true;
             Ok(Some(st))
         }
@@ -961,6 +1150,7 @@ fn resolve_chain(
                         step_done: true,
                         packed_ctx: false,
                         is_stack_val: false,
+                        bit_offset: None,
                     }))
                 }
                 CType::Ptr(None) => Err("cannot index untyped 'ptr'; use '*T' or mem.read_*".into()),
@@ -987,6 +1177,9 @@ pub fn resolve_addr(
     if !st.step_done {
         return Ok(None);
     }
+    if st.bit_offset.is_some() {
+        return Err("cannot take address of a C bitfield".into());
+    }
     let align = if st.packed_ctx { 1 } else { st.ty.align(layout) };
     Ok(Some(ResolvedCAccess {
         base: st.base,
@@ -996,6 +1189,7 @@ pub fn resolve_addr(
         is_volatile: st.is_volatile,
         align,
         is_stack_val: st.is_stack_val,
+        bit_offset: None,
     }))
 }
 
@@ -1035,6 +1229,7 @@ pub fn resolve_access(
         is_volatile: st.is_volatile,
         align,
         is_stack_val: st.is_stack_val,
+        bit_offset: st.bit_offset,
     }))
 }
 

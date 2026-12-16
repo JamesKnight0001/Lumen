@@ -1100,11 +1100,13 @@ impl Lowerer {
                 name: "__state".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
             Field {
                 name: "__val".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
         ];
         for v in &frame_vars {
@@ -1112,6 +1114,7 @@ impl Lowerer {
                 name: v.clone(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             });
         }
 
@@ -1260,26 +1263,31 @@ impl Lowerer {
                 name: "__state".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
             Field {
                 name: "__done".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
             Field {
                 name: "__result".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
             Field {
                 name: "__error".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
             Field {
                 name: "__sub".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             },
         ];
         for v in &frame_vars {
@@ -1287,6 +1295,7 @@ impl Lowerer {
                 name: v.clone(),
                 ty: Type::Unknown,
                 is_volatile: false,
+                bit_width: None,
             });
         }
 

@@ -92,6 +92,7 @@ pub enum Tok {
     RBrace,
     DotDot,
     DotDotEq,
+    Ellipsis,
     Semi,
     At,
     AtEq,
@@ -531,7 +532,10 @@ impl<'a> Lexer<'a> {
             b'.' => {
                 if self.peek() == b'.' {
                     self.bump();
-                    if self.peek() == b'=' {
+                    if self.peek() == b'.' {
+                        self.bump();
+                        Tok::Ellipsis
+                    } else if self.peek() == b'=' {
                         self.bump();
                         Tok::DotDotEq
                     } else {

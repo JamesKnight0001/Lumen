@@ -24,6 +24,8 @@
 #include <signal.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
 #endif
 
 #ifdef _WIN32
@@ -342,6 +344,12 @@ const char *lumen_cstr(LumenVal v);                  /* FFI boundary: NUL-termin
 int64_t lumen_ffi_argint(LumenVal v);
 int64_t lumen_ffi_argdouble(LumenVal v);
 int64_t lumen_ffi_argf32(LumenVal v);
+int64_t lumen_ffi_argvar(LumenVal v);
+LumenVal lumen_cbuf_new_copy(const void *src, int64_t len);
+void lumen_export_struct_copy(LumenVal v, void *dst, int64_t len);
+LumenVal lumen_list_from_cbytes(const void *src, int64_t count, int64_t elem_size, int64_t elem_kind);
+LumenVal lumen_export_cb_wrap(void *c_fnptr, int64_t arity, int64_t float_mask, int64_t ret_kind);
+LumenVal lumen_cb_register_f64(LumenVal fn);
 
 static int64_t lumen_require_int(LumenVal v, const char *what) {
     if (!is_int(v)) lumen_die(what);
@@ -517,7 +525,20 @@ static void lumen_print_stack_trace(void) {
     }
 }
 #else
+#if defined(__GLIBC__) || defined(__APPLE__)
+#include <execinfo.h>
+static void lumen_print_stack_trace(void) {
+    const char *off = getenv("LUMEN_NO_STACKTRACE");
+    if (off && off[0] == '1') return;
+    void *frames[32];
+    int n = backtrace(frames, 32);
+    if (n <= 0) return;
+    fprintf(stderr, "stack trace:\n");
+    backtrace_symbols_fd(frames, n, 2);
+}
+#else
 static void lumen_print_stack_trace(void) {}
+#endif
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -3544,6 +3565,83 @@ int64_t lumen_ffi_argf32(LumenVal v) {
     return (int64_t)bits;
 }
 
+int64_t lumen_ffi_argvar(LumenVal v) {
+    if (is_double(v)) {
+        double d = lumen_to_double(v);
+        int64_t bits;
+        memcpy(&bits, &d, 8);
+        return bits;
+    }
+    return lumen_ffi_argint(v);
+}
+
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+extern int64_t lumen_raw_ffi_call(void *fnptr, int64_t argc, const int64_t *args, int64_t *out_xmm);
+__asm__(
+    ".globl lumen_raw_ffi_call\n"
+    "lumen_raw_ffi_call:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    pushq %rsi\n"
+    "    pushq %rdi\n"
+    "    pushq %rbx\n"
+    "    movq %rcx, %rax\n"
+    "    movq %rdx, %rbx\n"
+    "    movq %r8, %rdi\n"
+    "    pushq %r9\n"
+    "    movq %rbx, %r11\n"
+    "    subq $4, %r11\n"
+    "    jg 1f\n"
+    "    xorq %r11, %r11\n"
+    "1:  leaq 32(,%r11,8), %rcx\n"
+    "    addq $15, %rcx\n"
+    "    andq $-16, %rcx\n"
+    "    subq %rcx, %rsp\n"
+    "    andq $-16, %rsp\n"
+    "    movq $4, %r10\n"
+    "2:  cmpq %rbx, %r10\n"
+    "    jge 3f\n"
+    "    movq (%rdi,%r10,8), %r11\n"
+    "    leaq -4(%r10), %rcx\n"
+    "    movq %r11, 32(%rsp,%rcx,8)\n"
+    "    incq %r10\n"
+    "    jmp 2b\n"
+    "3:  cmpq $1, %rbx\n"
+    "    jl 9f\n"
+    "    movq (%rdi), %rcx\n"
+    "    movq (%rdi), %xmm0\n"
+    "    cmpq $2, %rbx\n"
+    "    jl 9f\n"
+    "    movq 8(%rdi), %rdx\n"
+    "    movq 8(%rdi), %xmm1\n"
+    "    cmpq $3, %rbx\n"
+    "    jl 9f\n"
+    "    movq 16(%rdi), %r8\n"
+    "    movq 16(%rdi), %xmm2\n"
+    "    cmpq $4, %rbx\n"
+    "    jl 9f\n"
+    "    movq 24(%rdi), %r9\n"
+    "    movq 24(%rdi), %xmm3\n"
+    "9:  call *%rax\n"
+    "    leaq -32(%rbp), %rsp\n"
+    "    popq %r10\n"
+    "    movq %xmm0, (%r10)\n"
+    "    popq %rbx\n"
+    "    popq %rdi\n"
+    "    popq %rsi\n"
+    "    popq %rbp\n"
+    "    ret\n"
+);
+#else
+static int64_t lumen_raw_ffi_call(void *fnptr, int64_t argc, const int64_t *args, int64_t *out_xmm) {
+    typedef int64_t (*CFn)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+    int64_t a[8] = {0};
+    for (int64_t i = 0; i < argc && i < 8; i++) a[i] = args[i];
+    if (out_xmm) *out_xmm = 0;
+    return ((CFn)fnptr)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+}
+#endif
+
 #if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 // x64 calling convention to invoke a virtual method by raw function pointer:
 //   - obj is passed as the implicit `this` in the first integer slot (rcx),
@@ -5164,12 +5262,96 @@ LumenVal lumen_cb_register(LumenVal fn) {
     return lumen_nil();
 }
 
+static double cb_dispatch_f64(
+    int idx,
+    double a0, double a1, double a2, double a3,
+    double a4, double a5, double a6, double a7
+) {
+    lumen_lock_acq(&lumen_cb_lock);
+    if (idx < 0 || idx >= LUMEN_CB_POOL || !lumen_cb_used[idx]) {
+        lumen_lock_rel(&lumen_cb_lock);
+        return 0.0;
+    }
+    LumenVal f = lumen_cb_fns[idx];
+    lumen_lock_rel(&lumen_cb_lock);
+
+    LumenFunc *fn = as_func(f);
+    int n = fn->arity;
+    if (n > 8) n = 8;
+    LumenVal av[8] = {
+        lumen_from_double(a0), lumen_from_double(a1),
+        lumen_from_double(a2), lumen_from_double(a3),
+        lumen_from_double(a4), lumen_from_double(a5),
+        lumen_from_double(a6), lumen_from_double(a7),
+    };
+    LumenVal r = call_closure(f, av, n);
+    if (is_double(r)) return lumen_to_double(r);
+    if (is_int(r)) return (double)lumen_to_int(r);
+    return 0.0;
+}
+
+#define LUMEN_CB_F64_THUNK(H, L) \
+    static double lumen_cb_f64_thunk_##H##_##L( \
+        double a0, double a1, double a2, double a3, \
+        double a4, double a5, double a6, double a7 \
+    ) { \
+        return cb_dispatch_f64((0x##H * 16 + 0x##L), a0, a1, a2, a3, a4, a5, a6, a7); \
+    }
+
+#define LUMEN_CB_F64_ROW(H) \
+    LUMEN_CB_F64_THUNK(H, 0) LUMEN_CB_F64_THUNK(H, 1) LUMEN_CB_F64_THUNK(H, 2) LUMEN_CB_F64_THUNK(H, 3) \
+    LUMEN_CB_F64_THUNK(H, 4) LUMEN_CB_F64_THUNK(H, 5) LUMEN_CB_F64_THUNK(H, 6) LUMEN_CB_F64_THUNK(H, 7) \
+    LUMEN_CB_F64_THUNK(H, 8) LUMEN_CB_F64_THUNK(H, 9) LUMEN_CB_F64_THUNK(H, a) LUMEN_CB_F64_THUNK(H, b) \
+    LUMEN_CB_F64_THUNK(H, c) LUMEN_CB_F64_THUNK(H, d) LUMEN_CB_F64_THUNK(H, e) LUMEN_CB_F64_THUNK(H, f)
+
+LUMEN_CB_F64_ROW(0) LUMEN_CB_F64_ROW(1) LUMEN_CB_F64_ROW(2) LUMEN_CB_F64_ROW(3)
+LUMEN_CB_F64_ROW(4) LUMEN_CB_F64_ROW(5) LUMEN_CB_F64_ROW(6) LUMEN_CB_F64_ROW(7)
+LUMEN_CB_F64_ROW(8) LUMEN_CB_F64_ROW(9) LUMEN_CB_F64_ROW(a) LUMEN_CB_F64_ROW(b)
+LUMEN_CB_F64_ROW(c) LUMEN_CB_F64_ROW(d) LUMEN_CB_F64_ROW(e) LUMEN_CB_F64_ROW(f)
+#undef LUMEN_CB_F64_ROW
+#undef LUMEN_CB_F64_THUNK
+
+#define LUMEN_CB_F64_PTR_ROW(H) \
+    (void *)lumen_cb_f64_thunk_##H##_0, (void *)lumen_cb_f64_thunk_##H##_1, (void *)lumen_cb_f64_thunk_##H##_2, (void *)lumen_cb_f64_thunk_##H##_3, \
+    (void *)lumen_cb_f64_thunk_##H##_4, (void *)lumen_cb_f64_thunk_##H##_5, (void *)lumen_cb_f64_thunk_##H##_6, (void *)lumen_cb_f64_thunk_##H##_7, \
+    (void *)lumen_cb_f64_thunk_##H##_8, (void *)lumen_cb_f64_thunk_##H##_9, (void *)lumen_cb_f64_thunk_##H##_a, (void *)lumen_cb_f64_thunk_##H##_b, \
+    (void *)lumen_cb_f64_thunk_##H##_c, (void *)lumen_cb_f64_thunk_##H##_d, (void *)lumen_cb_f64_thunk_##H##_e, (void *)lumen_cb_f64_thunk_##H##_f,
+
+static void *const lumen_cb_f64_thunks[LUMEN_CB_POOL] = {
+    LUMEN_CB_F64_PTR_ROW(0) LUMEN_CB_F64_PTR_ROW(1) LUMEN_CB_F64_PTR_ROW(2) LUMEN_CB_F64_PTR_ROW(3)
+    LUMEN_CB_F64_PTR_ROW(4) LUMEN_CB_F64_PTR_ROW(5) LUMEN_CB_F64_PTR_ROW(6) LUMEN_CB_F64_PTR_ROW(7)
+    LUMEN_CB_F64_PTR_ROW(8) LUMEN_CB_F64_PTR_ROW(9) LUMEN_CB_F64_PTR_ROW(a) LUMEN_CB_F64_PTR_ROW(b)
+    LUMEN_CB_F64_PTR_ROW(c) LUMEN_CB_F64_PTR_ROW(d) LUMEN_CB_F64_PTR_ROW(e) LUMEN_CB_F64_PTR_ROW(f)
+};
+#undef LUMEN_CB_F64_PTR_ROW
+
+LumenVal lumen_cb_register_f64(LumenVal fn) {
+    if (obj_kind(fn) != OBJ_FUNC) lumen_die("callback_f64: argument must be a function");
+    LumenFunc *func = (LumenFunc *)unbox_ptr(fn);
+    if (func->arity < 0 || func->arity > 8)
+        lumen_die("callback_f64: functions must accept at most 8 arguments");
+    lumen_lock_acq(&lumen_cb_lock);
+    for (int i = 0; i < LUMEN_CB_POOL; i++) {
+        if (!lumen_cb_used[i]) {
+            lumen_cb_used[i] = 1;
+            lumen_cb_fns[i] = fn;
+            void *thunk = lumen_cb_f64_thunks[i];
+            lumen_lock_rel(&lumen_cb_lock);
+            return lumen_from_int((int64_t)(intptr_t)thunk);
+        }
+    }
+    lumen_lock_rel(&lumen_cb_lock);
+    lumen_die("callback_f64: too many live callbacks (max 256)");
+    return lumen_nil();
+}
+
 LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
     int64_t iv = lumen_require_int(ptr_val, "cffi.callback_free: pointer must be int");
     void *target = (void *)(uintptr_t)iv;
     lumen_lock_acq(&lumen_cb_lock);
     for (int i = 0; i < LUMEN_CB_POOL; i++) {
-        if (lumen_cb_used[i] && lumen_cb_thunks[i] == target) {
+        if (lumen_cb_used[i] &&
+            (lumen_cb_thunks[i] == target || lumen_cb_f64_thunks[i] == target)) {
             lumen_cb_used[i] = 0;
             lumen_cb_fns[i] = lumen_nil();
             lumen_lock_rel(&lumen_cb_lock);
@@ -5178,6 +5360,154 @@ LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
     }
     lumen_lock_rel(&lumen_cb_lock);
     return lumen_bool(0);
+}
+
+LumenVal lumen_cbuf_new_copy(const void *src, int64_t len) {
+    if (len < 0) len = 0;
+    LumenCBuf *b = xalloc(sizeof(LumenCBuf));
+    gc_register(b);
+    b->kind = OBJ_CBUF;
+    b->rc = 1;
+    b->len = (size_t)len;
+    b->data = xalloc((size_t)len ? (size_t)len : 1);
+    if (src && len > 0) memcpy(b->data, src, (size_t)len);
+    else if (len > 0) memset(b->data, 0, (size_t)len);
+    return box_ptr(b);
+}
+
+void lumen_export_struct_copy(LumenVal v, void *dst, int64_t len) {
+    if (!dst || len <= 0) return;
+    if (lumen_is_ptr(v) && obj_kind(v) == OBJ_CBUF) {
+        LumenCBuf *b = (LumenCBuf *)unbox_ptr(v);
+        size_t n = b->len < (size_t)len ? b->len : (size_t)len;
+        if (n < (size_t)len) memset(dst, 0, (size_t)len);
+        if (n > 0) memcpy(dst, b->data, n);
+        return;
+    }
+    int64_t addr = lumen_ffi_argint(v);
+    if (addr) memcpy(dst, (const void *)(intptr_t)addr, (size_t)len);
+    else memset(dst, 0, (size_t)len);
+}
+
+float lumen_raw_f16_to_f32(uint16_t h);
+float lumen_raw_bf16_to_f32(uint16_t b);
+
+LumenVal lumen_list_from_cbytes(const void *src, int64_t count, int64_t elem_size, int64_t elem_kind) {
+    if (count < 0) count = 0;
+    LumenVal out = lumen_list_new(count);
+    if (!src || count == 0 || elem_size <= 0) return out;
+    const uint8_t *p = (const uint8_t *)src;
+    for (int64_t i = 0; i < count; i++) {
+        const uint8_t *el = p + (size_t)i * (size_t)elem_size;
+        LumenVal item = lumen_nil();
+        if (elem_kind == 2) {
+            double d = 0.0;
+            if (elem_size == 8) { memcpy(&d, el, 8); }
+            else if (elem_size == 4) { float f; memcpy(&f, el, 4); d = (double)f; }
+            else if (elem_size == 2) { uint16_t u; memcpy(&u, el, 2); d = (double)lumen_raw_f16_to_f32(u); }
+            item = lumen_from_double(d);
+        } else if (elem_kind == 5) {
+            uint16_t u; memcpy(&u, el, 2);
+            item = lumen_from_double((double)lumen_raw_bf16_to_f32(u));
+        } else if (elem_kind == 3) {
+            item = lumen_bool(*el != 0);
+        } else if (elem_kind == 0) {
+            int64_t iv = 0;
+            if (elem_size == 1) { int8_t v; memcpy(&v, el, 1); iv = v; }
+            else if (elem_size == 2) { int16_t v; memcpy(&v, el, 2); iv = v; }
+            else if (elem_size == 4) { int32_t v; memcpy(&v, el, 4); iv = v; }
+            else { memcpy(&iv, el, 8); }
+            item = lumen_from_int(iv);
+        } else {
+            uint64_t uv = 0;
+            if (elem_size == 1) { uint8_t v; memcpy(&v, el, 1); uv = v; }
+            else if (elem_size == 2) { uint16_t v; memcpy(&v, el, 2); uv = v; }
+            else if (elem_size == 4) { uint32_t v; memcpy(&v, el, 4); uv = v; }
+            else { memcpy(&uv, el, 8); }
+            item = lumen_from_int((int64_t)uv);
+        }
+        lumen_list_push(out, item);
+    }
+    return out;
+}
+
+static LumenVal lumen_cfn_call(LumenVal fn_v, LumenVal fm_v, LumenVal rk_v, int n, LumenVal *av) {
+    void *fnptr = (void *)(intptr_t)lumen_to_int(fn_v);
+    int64_t fmask = lumen_to_int(fm_v);
+    int64_t rkind = lumen_to_int(rk_v);
+    if (!fnptr) lumen_die("null C function pointer call");
+    int64_t words[8] = {0};
+    for (int i = 0; i < n && i < 8; i++) {
+        if ((fmask >> i) & 1) {
+            words[i] = ((fmask >> (i + 16)) & 1) ? lumen_ffi_argf32(av[i]) : lumen_ffi_argdouble(av[i]);
+        } else {
+            words[i] = lumen_ffi_argint(av[i]);
+        }
+    }
+    int64_t out_xmm = 0;
+    int64_t rax = lumen_raw_ffi_call(fnptr, (int64_t)n, words, &out_xmm);
+    if (rkind == 3) return lumen_nil();
+    if (rkind == 1) {
+        double d; memcpy(&d, &out_xmm, 8);
+        return lumen_from_double(d);
+    }
+    if (rkind == 2) {
+        uint32_t u = (uint32_t)(uint64_t)out_xmm;
+        float f; memcpy(&f, &u, 4);
+        return lumen_from_double((double)f);
+    }
+    return lumen_from_int(rax);
+}
+
+static LumenVal lumen_cfn_d0(LumenVal fn, LumenVal fm, LumenVal rk) {
+    return lumen_cfn_call(fn, fm, rk, 0, NULL);
+}
+static LumenVal lumen_cfn_d1(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0) {
+    LumenVal av[1] = {a0};
+    return lumen_cfn_call(fn, fm, rk, 1, av);
+}
+static LumenVal lumen_cfn_d2(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1) {
+    LumenVal av[2] = {a0, a1};
+    return lumen_cfn_call(fn, fm, rk, 2, av);
+}
+static LumenVal lumen_cfn_d3(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1, LumenVal a2) {
+    LumenVal av[3] = {a0, a1, a2};
+    return lumen_cfn_call(fn, fm, rk, 3, av);
+}
+static LumenVal lumen_cfn_d4(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1, LumenVal a2, LumenVal a3) {
+    LumenVal av[4] = {a0, a1, a2, a3};
+    return lumen_cfn_call(fn, fm, rk, 4, av);
+}
+static LumenVal lumen_cfn_d5(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1, LumenVal a2, LumenVal a3, LumenVal a4) {
+    LumenVal av[5] = {a0, a1, a2, a3, a4};
+    return lumen_cfn_call(fn, fm, rk, 5, av);
+}
+static LumenVal lumen_cfn_d6(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1, LumenVal a2, LumenVal a3, LumenVal a4, LumenVal a5) {
+    LumenVal av[6] = {a0, a1, a2, a3, a4, a5};
+    return lumen_cfn_call(fn, fm, rk, 6, av);
+}
+static LumenVal lumen_cfn_d7(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1, LumenVal a2, LumenVal a3, LumenVal a4, LumenVal a5, LumenVal a6) {
+    LumenVal av[7] = {a0, a1, a2, a3, a4, a5, a6};
+    return lumen_cfn_call(fn, fm, rk, 7, av);
+}
+static LumenVal lumen_cfn_d8(LumenVal fn, LumenVal fm, LumenVal rk, LumenVal a0, LumenVal a1, LumenVal a2, LumenVal a3, LumenVal a4, LumenVal a5, LumenVal a6, LumenVal a7) {
+    LumenVal av[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    return lumen_cfn_call(fn, fm, rk, 8, av);
+}
+
+LumenVal lumen_export_cb_wrap(void *c_fnptr, int64_t arity, int64_t float_mask, int64_t ret_kind) {
+    if (!c_fnptr) return lumen_nil();
+    static void *const disp[9] = {
+        (void *)lumen_cfn_d0, (void *)lumen_cfn_d1, (void *)lumen_cfn_d2,
+        (void *)lumen_cfn_d3, (void *)lumen_cfn_d4, (void *)lumen_cfn_d5,
+        (void *)lumen_cfn_d6, (void *)lumen_cfn_d7, (void *)lumen_cfn_d8,
+    };
+    if (arity < 0 || arity > 8) lumen_die("export callback arity must be 0..=8");
+    LumenVal clo = lumen_closure_new(disp[arity], arity, 3);
+    lumen_closure_set_cap(clo, 0, lumen_from_int((int64_t)(intptr_t)c_fnptr));
+    lumen_closure_set_cap(clo, 1, lumen_from_int(float_mask));
+    lumen_closure_set_cap(clo, 2, lumen_from_int(ret_kind));
+    return clo;
 }
 
 LumenVal lumen_ord(LumenVal v) {
@@ -6983,6 +7313,59 @@ static void simd_gemm_rows_avx2(int64_t r0, int64_t r1, void *ctx_p) {
         }
     }
 }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+static double simd_dot_f32_neon(const float *a, const float *b, int64_t n) {
+    float32x4_t acc = vdupq_n_f32(0.0f);
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        acc = vfmaq_f32(acc, vld1q_f32(a + i), vld1q_f32(b + i));
+    }
+    double sum = (double)vaddvq_f32(acc);
+    for (; i < n; i++) sum += (double)a[i] * (double)b[i];
+    return sum;
+}
+static double simd_dot_f64_neon(const double *a, const double *b, int64_t n) {
+    float64x2_t acc = vdupq_n_f64(0.0);
+    int64_t i = 0;
+    for (; i + 2 <= n; i += 2) {
+        acc = vfmaq_f64(acc, vld1q_f64(a + i), vld1q_f64(b + i));
+    }
+    double sum = vaddvq_f64(acc);
+    for (; i < n; i++) sum += a[i] * b[i];
+    return sum;
+}
+static double simd_sum_f32_neon(const float *a, int64_t n) {
+    float32x4_t acc = vdupq_n_f32(0.0f);
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        acc = vaddq_f32(acc, vld1q_f32(a + i));
+    }
+    double sum = (double)vaddvq_f32(acc);
+    for (; i < n; i++) sum += (double)a[i];
+    return sum;
+}
+static void simd_axpy_f32_neon(float alpha, const float *x, float *y, int64_t n) {
+    float32x4_t va = vdupq_n_f32(alpha);
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        vst1q_f32(y + i, vfmaq_f32(vld1q_f32(y + i), va, vld1q_f32(x + i)));
+    }
+    for (; i < n; i++) y[i] += alpha * x[i];
+}
+static void simd_add_f32_neon(const float *a, const float *b, float *o, int64_t n) {
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        vst1q_f32(o + i, vaddq_f32(vld1q_f32(a + i), vld1q_f32(b + i)));
+    }
+    for (; i < n; i++) o[i] = a[i] + b[i];
+}
+static void simd_mul_f32_neon(const float *a, const float *b, float *o, int64_t n) {
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        vst1q_f32(o + i, vmulq_f32(vld1q_f32(a + i), vld1q_f32(b + i)));
+    }
+    for (; i < n; i++) o[i] = a[i] * b[i];
+}
 #endif
 
 static void simd_gemm_rows_scalar(int64_t r0, int64_t r1, void *ctx_p) {
@@ -7001,6 +7384,8 @@ double lumen_raw_simd_dot_f32(void *ap, void *bp, int64_t n) {
     if (!ap || !bp || n <= 0) return 0.0;
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     if (lumen_has_avx2_fma()) return simd_dot_f32_avx2((const float *)ap, (const float *)bp, n);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return simd_dot_f32_neon((const float *)ap, (const float *)bp, n);
 #endif
     const float *a = (const float *)ap, *b = (const float *)bp;
     double s = 0.0;
@@ -7012,6 +7397,8 @@ double lumen_raw_simd_dot_f64(void *ap, void *bp, int64_t n) {
     if (!ap || !bp || n <= 0) return 0.0;
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     if (lumen_has_avx2_fma()) return simd_dot_f64_avx2((const double *)ap, (const double *)bp, n);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return simd_dot_f64_neon((const double *)ap, (const double *)bp, n);
 #endif
     const double *a = (const double *)ap, *b = (const double *)bp;
     double s = 0.0;
@@ -7023,6 +7410,8 @@ double lumen_raw_simd_sum_f32(void *ap, int64_t n) {
     if (!ap || n <= 0) return 0.0;
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     if (lumen_has_avx2_fma()) return simd_sum_f32_avx2((const float *)ap, n);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return simd_sum_f32_neon((const float *)ap, n);
 #endif
     const float *a = (const float *)ap;
     double s = 0.0;
@@ -7035,6 +7424,8 @@ void lumen_raw_simd_axpy_f32(double alpha, void *xp, void *yp, int64_t n) {
     float fa = (float)alpha;
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     if (lumen_has_avx2_fma()) { simd_axpy_f32_avx2(fa, (const float *)xp, (float *)yp, n); return; }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    simd_axpy_f32_neon(fa, (const float *)xp, (float *)yp, n); return;
 #endif
     const float *x = (const float *)xp;
     float *y = (float *)yp;
@@ -7045,6 +7436,8 @@ void lumen_raw_simd_add_f32(void *ap, void *bp, void *op, int64_t n) {
     if (!ap || !bp || !op || n <= 0) return;
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     if (lumen_has_avx2_fma()) { simd_add_f32_avx2((const float *)ap, (const float *)bp, (float *)op, n); return; }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    simd_add_f32_neon((const float *)ap, (const float *)bp, (float *)op, n); return;
 #endif
     const float *a = (const float *)ap, *b = (const float *)bp;
     float *o = (float *)op;
@@ -7055,6 +7448,8 @@ void lumen_raw_simd_mul_f32(void *ap, void *bp, void *op, int64_t n) {
     if (!ap || !bp || !op || n <= 0) return;
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     if (lumen_has_avx2_fma()) { simd_mul_f32_avx2((const float *)ap, (const float *)bp, (float *)op, n); return; }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    simd_mul_f32_neon((const float *)ap, (const float *)bp, (float *)op, n); return;
 #endif
     const float *a = (const float *)ap, *b = (const float *)bp;
     float *o = (float *)op;
@@ -10592,6 +10987,15 @@ LumenVal lumen_cffi_dlopen(LumenVal path_v) {
     }
     lumen_dl_err_buf[0] = '\0';
     return lumen_from_int((int64_t)(uintptr_t)h);
+#elif !defined(__wasi__)
+    void *h = dlopen(p, RTLD_LAZY);
+    if (!h) {
+        const char *e = dlerror();
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "%s", e ? e : "dlopen failed");
+        return lumen_from_int(0);
+    }
+    lumen_dl_err_buf[0] = '\0';
+    return lumen_from_int((int64_t)(uintptr_t)h);
 #else
     (void)p;
     snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "dlopen unsupported");
@@ -10615,6 +11019,15 @@ LumenVal lumen_cffi_dlsym(LumenVal lib_v, LumenVal sym_v) {
     }
     lumen_dl_err_buf[0] = '\0';
     return lumen_from_int((int64_t)(uintptr_t)p);
+#elif !defined(__wasi__)
+    void *p = dlsym((void *)h, s);
+    if (!p) {
+        const char *e = dlerror();
+        snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf), "%s", e ? e : "dlsym failed");
+        return lumen_from_int(0);
+    }
+    lumen_dl_err_buf[0] = '\0';
+    return lumen_from_int((int64_t)(uintptr_t)p);
 #else
     (void)s;
     return lumen_from_int(0);
@@ -10626,6 +11039,8 @@ LumenVal lumen_cffi_dlclose(LumenVal lib_v) {
     if (!h) return lumen_bool(0);
 #ifdef _WIN32
     return lumen_bool(FreeLibrary((HMODULE)h) != 0);
+#elif !defined(__wasi__)
+    return lumen_bool(dlclose((void *)h) == 0);
 #else
     return lumen_bool(0);
 #endif

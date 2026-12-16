@@ -2054,6 +2054,60 @@ impl LlvmGen {
         } else {
             format!(", align {}", acc.align.max(1))
         };
+        if let Some((bit_pos, width)) = acc.bit_offset {
+            let ubytes = if matches!(nty, NativeTy::Bool) {
+                1
+            } else {
+                acc.ty.int_bytes().max(1)
+            };
+            let llty = format!("i{}", ubytes * 8);
+            let raw = self.vreg();
+            let _ = writeln!(out, "  {raw} = load{vol} {llty}, ptr {a}{align_str}");
+            let z = if ubytes < 8 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = zext {llty} {raw} to i64");
+                r
+            } else {
+                raw
+            };
+            let sh = if bit_pos != 0 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = lshr i64 {z}, {bit_pos}");
+                r
+            } else {
+                z
+            };
+            let mask: u64 = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let masked = self.vreg();
+            let _ = writeln!(out, "  {masked} = and i64 {sh}, {mask}");
+            if matches!(nty, NativeTy::Bool) {
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i64 {masked}, 0");
+                return Ok((c, NativeTy::Bool));
+            }
+            let signed_ext = if acc.ty.is_signed() && width > 0 && width < 64 {
+                let shift = 64 - width;
+                let s1 = self.vreg();
+                let _ = writeln!(out, "  {s1} = shl i64 {masked}, {shift}");
+                let s2 = self.vreg();
+                let _ = writeln!(out, "  {s2} = ashr i64 {s1}, {shift}");
+                s2
+            } else {
+                masked
+            };
+            let res = if nty.llty() == "i64" {
+                signed_ext
+            } else {
+                let tr = self.vreg();
+                let _ = writeln!(out, "  {tr} = trunc i64 {signed_ext} to {}", nty.llty());
+                tr
+            };
+            return Ok((res, nty));
+        }
         if matches!(nty, NativeTy::Bool) {
             let b = self.vreg();
             let _ = writeln!(out, "  {b} = load{vol} i8, ptr {a}{align_str}");
@@ -2086,6 +2140,66 @@ impl LlvmGen {
         } else {
             format!(", align {}", acc.align.max(1))
         };
+        if let Some((bit_pos, width)) = acc.bit_offset {
+            let ubytes = if matches!(target_ty, NativeTy::Bool) {
+                1
+            } else {
+                acc.ty.int_bytes().max(1)
+            };
+            let llty = format!("i{}", ubytes * 8);
+            let cv64 = if matches!(target_ty, NativeTy::Bool) {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = zext i1 {cv} to i64");
+                r
+            } else if target_ty.llty() == "i64" {
+                cv
+            } else if !target_ty.is_unsigned() {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = sext {} {cv} to i64", target_ty.llty());
+                r
+            } else {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = zext {} {cv} to i64", target_ty.llty());
+                r
+            };
+            let mask: u64 = if width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << width) - 1
+            };
+            let clear_mask = !(mask.wrapping_shl(bit_pos as u32));
+            let mval = self.vreg();
+            let _ = writeln!(out, "  {mval} = and i64 {cv64}, {mask}");
+            let sval = if bit_pos != 0 {
+                let s = self.vreg();
+                let _ = writeln!(out, "  {s} = shl i64 {mval}, {bit_pos}");
+                s
+            } else {
+                mval
+            };
+            let cur_raw = self.vreg();
+            let _ = writeln!(out, "  {cur_raw} = load{vol} {llty}, ptr {a}{align_str}");
+            let cur64 = if ubytes < 8 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = zext {llty} {cur_raw} to i64");
+                r
+            } else {
+                cur_raw
+            };
+            let cleared = self.vreg();
+            let _ = writeln!(out, "  {cleared} = and i64 {cur64}, {}", clear_mask as i64);
+            let combined = self.vreg();
+            let _ = writeln!(out, "  {combined} = or i64 {cleared}, {sval}");
+            let to_store = if ubytes < 8 {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = trunc i64 {combined} to {llty}");
+                r
+            } else {
+                combined
+            };
+            let _ = writeln!(out, "  store{vol} {llty} {to_store}, ptr {a}{align_str}");
+            return Ok(());
+        }
         if matches!(target_ty, NativeTy::Bool) {
             let b = self.vreg();
             let _ = writeln!(out, "  {b} = zext i1 {cv} to i8");

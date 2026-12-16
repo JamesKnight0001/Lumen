@@ -2067,12 +2067,38 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_cb_register",
         eval: |a| match arg(a, 0)? {
-            Value::Func(..) => Err(
-                "callback: C callbacks require a compiled program - use `lumen build` \
-                 (the interpreter has no native code pointer for a Lumen function)"
-                    .into(),
-            ),
+            v @ Value::Func(..) => {
+                #[cfg(windows)]
+                {
+                    crate::ffi::register_callback_i64(v.clone())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = v;
+                    Err("callback: C callbacks require Windows or a compiled program".into())
+                }
+            }
             _ => Err("callback: argument must be a function".into()),
+        },
+    },
+    ModuleFn {
+        module: "cffi",
+        name: "callback_f64",
+        arity: 1,
+        symbol: "lumen_cb_register_f64",
+        eval: |a| match arg(a, 0)? {
+            v @ Value::Func(..) => {
+                #[cfg(windows)]
+                {
+                    crate::ffi::register_callback_f64(v.clone())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = v;
+                    Err("callback_f64: C callbacks require Windows or a compiled program".into())
+                }
+            }
+            _ => Err("callback_f64: argument must be a function".into()),
         },
     },
     ModuleFn {
@@ -2080,7 +2106,20 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "callback_free",
         arity: 1,
         symbol: "lumen_cffi_callback_free",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| match arg(a, 0)? {
+            Value::Int(p) => {
+                #[cfg(windows)]
+                {
+                    Ok(Value::Bool(crate::ffi::free_callback(*p)))
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = p;
+                    Ok(Value::Bool(false))
+                }
+            }
+            _ => Err("callback_free: pointer must be int".into()),
+        },
     },
     ModuleFn {
         module: "cffi",

@@ -48,6 +48,8 @@ pub enum AbiScalar {
     U32,
     U64,
     Usize,
+    F16,
+    Bf16,
     F32,
     F64,
     Bool,
@@ -66,6 +68,7 @@ impl AbiScalar {
             AbiScalar::U32 => "uint32_t",
             AbiScalar::U64 => "uint64_t",
             AbiScalar::Usize => "size_t",
+            AbiScalar::F16 | AbiScalar::Bf16 => "uint16_t",
             AbiScalar::F32 => "float",
             AbiScalar::F64 => "double",
             AbiScalar::Bool => "bool",
@@ -75,7 +78,7 @@ impl AbiScalar {
     pub fn llvm_name(self) -> &'static str {
         match self {
             AbiScalar::I8 => "i8",
-            AbiScalar::I16 => "i16",
+            AbiScalar::I16 | AbiScalar::F16 | AbiScalar::Bf16 => "i16",
             AbiScalar::I32 => "i32",
             AbiScalar::I64 | AbiScalar::Isize => "i64",
             AbiScalar::U8 | AbiScalar::Bool => "i8",
@@ -99,6 +102,8 @@ impl AbiScalar {
             AbiScalar::U32 => "u32",
             AbiScalar::U64 => "u64",
             AbiScalar::Usize => "usize",
+            AbiScalar::F16 => "f16",
+            AbiScalar::Bf16 => "bf16",
             AbiScalar::F32 => "f32",
             AbiScalar::F64 => "f64",
             AbiScalar::Bool => "bool",
@@ -108,7 +113,7 @@ impl AbiScalar {
     pub fn int_bytes(self) -> usize {
         match self {
             AbiScalar::I8 | AbiScalar::U8 | AbiScalar::Bool => 1,
-            AbiScalar::I16 | AbiScalar::U16 => 2,
+            AbiScalar::I16 | AbiScalar::U16 | AbiScalar::F16 | AbiScalar::Bf16 => 2,
             AbiScalar::I32 | AbiScalar::U32 | AbiScalar::F32 => 4,
             AbiScalar::I64 | AbiScalar::Isize | AbiScalar::U64 | AbiScalar::Usize | AbiScalar::F64 => 8,
         }
@@ -135,18 +140,50 @@ pub enum AbiParamKind {
     Ptr(Option<String>),
     /// 48-bit token for a managed value.
     Handle,
+    /// By-value `repr(C)` struct or union (`size` bytes).
+    Struct(String, usize),
+    /// C slice `(const T *ptr, size_t len)`.
+    Slice {
+        c_elem: String,
+        elem_size: usize,
+        /// 0=signed int, 1=unsigned int, 2=float(f16/f32/f64), 3=bool, 4=ptr, 5=bf16
+        elem_kind: u8,
+    },
+    /// C function pointer callback `ret (*cb)(params...)`.
+    Callback {
+        c_ret: String,
+        c_params: Vec<String>,
+        arity: usize,
+        float_mask: u64,
+        /// 0=int/ptr, 1=f64, 2=f32, 3=void
+        ret_kind: u8,
+    },
 }
 
 impl AbiParamKind {
     pub fn c_components(&self) -> usize {
         match self {
-            AbiParamKind::Str => 2,
+            AbiParamKind::Str | AbiParamKind::Slice { .. } => 2,
             _ => 1,
         }
     }
 
     pub fn is_pointer(&self) -> bool {
         matches!(self, AbiParamKind::Ptr(_))
+    }
+}
+
+pub fn struct_uses_sret(size: usize) -> bool {
+    !matches!(size, 1 | 2 | 4 | 8)
+}
+
+pub fn struct_int_llvm_ty(size: usize) -> &'static str {
+    match size {
+        1 => "i8",
+        2 => "i16",
+        4 => "i32",
+        8 => "i64",
+        _ => "ptr",
     }
 }
 
@@ -163,6 +200,7 @@ pub enum AbiRet {
     Str,
     Ptr(Option<String>),
     Handle,
+    Struct(String, usize),
 }
 
 impl AbiRet {
@@ -174,6 +212,7 @@ impl AbiRet {
             AbiRet::Ptr(None) => "void *".into(),
             AbiRet::Ptr(Some(s)) => format!("{s} *"),
             AbiRet::Handle => "uint64_t".into(),
+            AbiRet::Struct(s, _) => s.clone(),
         }
     }
 
@@ -207,6 +246,8 @@ pub struct ExportFn {
     pub params: Vec<ExportParam>,
     pub ret: AbiRet,
     pub fallible: bool,
+    /// Non-None when returning a `repr(C)` struct by hidden Win64 `sret` pointer (`size` in bytes).
+    pub sret_size: Option<usize>,
     /// Flattened C signature (strings use two entries; fallible appends out).
     pub c_params: Vec<CParam>,
     /// For each logical parameter: (first C component, component count).
@@ -366,12 +407,21 @@ impl ExportPlan {
                 uses_handles = true;
             }
 
+            let sret_size = if !f.fallible {
+                match &ret {
+                    AbiRet::Struct(_, sz) if struct_uses_sret(*sz) => Some(*sz),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             fns.push(ExportFn {
                 name: f.name.clone(),
                 symbol: format!("lumen_export_{}", f.name),
                 params,
                 ret: ret.clone(),
                 fallible: f.fallible,
+                sret_size,
                 c_params,
                 slots,
                 out_index,
@@ -432,6 +482,7 @@ impl ExportPlan {
             f.params.iter().any(|p| {
                 matches!(&p.kind, AbiParamKind::Scalar(AbiScalar::Bool))
                     || matches!(&p.kind, AbiParamKind::Ptr(Some(s)) if s == "bool")
+                    || matches!(&p.kind, AbiParamKind::Slice { c_elem, .. } if c_elem == "bool")
             }) || matches!(&f.ret, AbiRet::Scalar(AbiScalar::Bool))
                 || matches!(&f.ret, AbiRet::Ptr(Some(s)) if s == "bool")
         });
@@ -583,6 +634,19 @@ impl ExportPlan {
                         used.insert(name.clone());
                         ps.push(format!("{name}: u64"));
                     }
+                    AbiParamKind::Struct(_, _) | AbiParamKind::Callback { .. } => {
+                        let name = unique_name(&base, &used);
+                        used.insert(name.clone());
+                        ps.push(format!("{name}: ptr"));
+                    }
+                    AbiParamKind::Slice { .. } => {
+                        let name = unique_name(&base, &used);
+                        used.insert(name.clone());
+                        let len = unique_name(&format!("{base}_len"), &used);
+                        used.insert(len.clone());
+                        ps.push(format!("{name}: ptr"));
+                        ps.push(format!("{len}: u64"));
+                    }
                 }
             }
             if f.out_index.is_some() {
@@ -595,7 +659,7 @@ impl ExportPlan {
                 match &f.ret {
                     AbiRet::Void => "nil",
                     AbiRet::Scalar(sc) => sc.lumen_name(),
-                    AbiRet::Str | AbiRet::Ptr(_) => "ptr",
+                    AbiRet::Str | AbiRet::Ptr(_) | AbiRet::Struct(_, _) => "ptr",
                     AbiRet::Handle => "u64",
                 }
             };
@@ -610,6 +674,11 @@ impl ExportPlan {
 }
 
 fn c_decl(c_type: &str, name: &str) -> String {
+    if let Some(rest) = c_type.strip_prefix("FNPTR:") {
+        if let Some((ret, params)) = rest.split_once('|') {
+            return format!("{ret} (*{name})({params})");
+        }
+    }
     if c_type.ends_with('*') {
         format!("{c_type}{name}")
     } else {
@@ -639,8 +708,13 @@ fn struct_definition(st: &CStruct, layout: &CLayout) -> String {
     } else {
         s.push_str(&format!("typedef {kind} {} {{\n", st.name));
     }
+    let last_idx = st.fields.len().saturating_sub(1);
     for (idx, f) in st.fields.iter().enumerate() {
-        let decl = f.ty.c_field_decl(&f.name, f.is_volatile);
+        let is_flexible = !st.is_union
+            && st.fields.len() > 1
+            && idx == last_idx
+            && matches!(&f.ty, crate::cabi::CType::Array(_, 0));
+        let decl = f.ty.c_field_decl_full(&f.name, f.is_volatile, f.bit_offset, is_flexible);
         if need_align && idx == 0 {
             s.push_str(&format!("    LUMEN_ALIGNAS({}) {decl};\n", st.align));
         } else {
@@ -660,40 +734,57 @@ fn struct_definition(st: &CStruct, layout: &CLayout) -> String {
         st.name, st.align
     ));
     for f in &st.fields {
-        s.push_str(&format!(
-            "LUMEN_STATIC_ASSERT(offsetof({0}, {1}) == {2}, \"{0}.{1} offset\");\n",
-            st.name, f.name, f.offset
-        ));
+        if f.bit_offset.is_none() {
+            s.push_str(&format!(
+                "LUMEN_STATIC_ASSERT(offsetof({0}, {1}) == {2}, \"{0}.{1} offset\");\n",
+                st.name, f.name, f.offset
+            ));
+        }
     }
     s.push('\n');
     s
 }
 
-fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<AbiParamKind, String> {
+fn c_scalar_to_abi(ty: &Type) -> Option<AbiScalar> {
     match ty {
         Type::Named(t) => match t.as_str() {
-            "i8" => Ok(AbiParamKind::Scalar(AbiScalar::I8)),
-            "i16" => Ok(AbiParamKind::Scalar(AbiScalar::I16)),
-            "i32" => Ok(AbiParamKind::Scalar(AbiScalar::I32)),
-            "i64" | "int" => Ok(AbiParamKind::Scalar(AbiScalar::I64)),
-            "isize" => Ok(AbiParamKind::Scalar(AbiScalar::Isize)),
-            "u8" => Ok(AbiParamKind::Scalar(AbiScalar::U8)),
-            "u16" => Ok(AbiParamKind::Scalar(AbiScalar::U16)),
-            "u32" => Ok(AbiParamKind::Scalar(AbiScalar::U32)),
-            "u64" => Ok(AbiParamKind::Scalar(AbiScalar::U64)),
-            "usize" => Ok(AbiParamKind::Scalar(AbiScalar::Usize)),
-            "f32" => Ok(AbiParamKind::Scalar(AbiScalar::F32)),
-            "f64" | "float" => Ok(AbiParamKind::Scalar(AbiScalar::F64)),
-            "bool" => Ok(AbiParamKind::Scalar(AbiScalar::Bool)),
+            "i8" => Some(AbiScalar::I8),
+            "i16" => Some(AbiScalar::I16),
+            "i32" => Some(AbiScalar::I32),
+            "i64" | "int" => Some(AbiScalar::I64),
+            "isize" => Some(AbiScalar::Isize),
+            "u8" => Some(AbiScalar::U8),
+            "u16" => Some(AbiScalar::U16),
+            "u32" => Some(AbiScalar::U32),
+            "u64" => Some(AbiScalar::U64),
+            "usize" => Some(AbiScalar::Usize),
+            "f16" => Some(AbiScalar::F16),
+            "bf16" => Some(AbiScalar::Bf16),
+            "f32" => Some(AbiScalar::F32),
+            "f64" | "float" => Some(AbiScalar::F64),
+            "bool" => Some(AbiScalar::Bool),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<AbiParamKind, String> {
+    if let Some(sc) = c_scalar_to_abi(ty) {
+        return Ok(AbiParamKind::Scalar(sc));
+    }
+    match ty {
+        Type::Named(t) => match t.as_str() {
             "str" => Ok(AbiParamKind::Str),
             "ptr" => Ok(AbiParamKind::Ptr(None)),
             "handle" => Ok(AbiParamKind::Handle),
-            other if layout.get(other).is_some() => Err(format!(
-                "export fn '{fname}': parameter '{pname}' is a repr(C) struct and must be passed as a pointer (`*{other}`)"
-            )),
+            other if layout.get(other).is_some() => {
+                let sz = layout.get(other).unwrap().size;
+                Ok(AbiParamKind::Struct(other.to_string(), sz))
+            }
             other => Err(format!(
                 "export fn '{fname}': parameter '{pname}' has type '{other}', which has no C ABI mapping \
-                 (use a fixed-width integer, f64, str, ptr, handle, or *ReprCStruct)"
+                 (use a fixed-width integer, f16/bf16/f32/f64, bool, str, []T, fn(...), ptr, handle, repr(C) struct, or *ReprCStruct)"
             )),
         },
         Type::Ptr(inner) => match layout.resolve_type(inner) {
@@ -705,6 +796,83 @@ fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<A
                 "export fn '{fname}': parameter '{pname}' must point to a repr(C) struct (`*Name`) or C scalar"
             )),
         },
+        Type::Slice(inner) => {
+            if let Some(sc) = c_scalar_to_abi(inner) {
+                let elem_kind = match sc {
+                    AbiScalar::I8 | AbiScalar::I16 | AbiScalar::I32 | AbiScalar::I64 | AbiScalar::Isize => 0,
+                    AbiScalar::U8 | AbiScalar::U16 | AbiScalar::U32 | AbiScalar::U64 | AbiScalar::Usize => 1,
+                    AbiScalar::F16 | AbiScalar::F32 | AbiScalar::F64 => 2,
+                    AbiScalar::Bf16 => 5,
+                    AbiScalar::Bool => 3,
+                };
+                Ok(AbiParamKind::Slice {
+                    c_elem: sc.c_name().to_string(),
+                    elem_size: sc.int_bytes(),
+                    elem_kind,
+                })
+            } else if matches!(&**inner, Type::Named(n) if n == "ptr") || matches!(&**inner, Type::Ptr(_)) {
+                Ok(AbiParamKind::Slice {
+                    c_elem: "void *".to_string(),
+                    elem_size: 8,
+                    elem_kind: 4,
+                })
+            } else {
+                Err(format!(
+                    "export fn '{fname}': slice parameter '{pname}' requires scalar or ptr elements"
+                ))
+            }
+        }
+        Type::FnPtr { params, ret, .. } => {
+            if params.len() > 8 {
+                return Err(format!(
+                    "export fn '{fname}': callback parameter '{pname}' supports at most 8 arguments"
+                ));
+            }
+            let mut c_params = Vec::with_capacity(params.len());
+            let mut float_mask = 0u64;
+            for (i, pt) in params.iter().enumerate() {
+                if let Some(sc) = c_scalar_to_abi(pt) {
+                    c_params.push(sc.c_name().to_string());
+                    if sc == AbiScalar::F64 {
+                        float_mask |= 1u64 << i;
+                    } else if sc == AbiScalar::F32 {
+                        float_mask |= (1u64 << i) | (1u64 << (i + 16));
+                    }
+                } else if matches!(pt, Type::Named(n) if n == "ptr") || matches!(pt, Type::Ptr(_)) {
+                    c_params.push("void *".to_string());
+                } else {
+                    return Err(format!(
+                        "export fn '{fname}': callback parameter '{pname}' has unsupported argument type"
+                    ));
+                }
+            }
+            let (c_ret, ret_kind) = match &**ret {
+                Type::Nil => ("void".to_string(), 3u8),
+                other if c_scalar_to_abi(other).is_some() => {
+                    let sc = c_scalar_to_abi(other).unwrap();
+                    let rk = match sc {
+                        AbiScalar::F64 => 1u8,
+                        AbiScalar::F32 => 2u8,
+                        _ => 0u8,
+                    };
+                    (sc.c_name().to_string(), rk)
+                }
+                Type::Named(n) if n == "ptr" => ("void *".to_string(), 0u8),
+                Type::Ptr(_) => ("void *".to_string(), 0u8),
+                _ => {
+                    return Err(format!(
+                        "export fn '{fname}': callback parameter '{pname}' has unsupported return type"
+                    ))
+                }
+            };
+            Ok(AbiParamKind::Callback {
+                c_ret,
+                c_params,
+                arity: params.len(),
+                float_mask,
+                ret_kind,
+            })
+        }
         _ => Err(format!(
             "export fn '{fname}': parameter '{pname}' must be declared with a concrete C ABI type \
              (managed and dynamic values cannot cross the C ABI)"
@@ -713,29 +881,19 @@ fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<A
 }
 
 fn ret_kind(ty: &Type, layout: &CLayout, fname: &str) -> Result<AbiRet, String> {
+    if let Some(sc) = c_scalar_to_abi(ty) {
+        return Ok(AbiRet::Scalar(sc));
+    }
     match ty {
         Type::Nil => Ok(AbiRet::Void),
         Type::Named(t) => match t.as_str() {
-            "i8" => Ok(AbiRet::Scalar(AbiScalar::I8)),
-            "i16" => Ok(AbiRet::Scalar(AbiScalar::I16)),
-            "i32" => Ok(AbiRet::Scalar(AbiScalar::I32)),
-            "i64" | "int" => Ok(AbiRet::Scalar(AbiScalar::I64)),
-            "isize" => Ok(AbiRet::Scalar(AbiScalar::Isize)),
-            "u8" => Ok(AbiRet::Scalar(AbiScalar::U8)),
-            "u16" => Ok(AbiRet::Scalar(AbiScalar::U16)),
-            "u32" => Ok(AbiRet::Scalar(AbiScalar::U32)),
-            "u64" => Ok(AbiRet::Scalar(AbiScalar::U64)),
-            "usize" => Ok(AbiRet::Scalar(AbiScalar::Usize)),
-            "f32" => Ok(AbiRet::Scalar(AbiScalar::F32)),
-            "f64" | "float" => Ok(AbiRet::Scalar(AbiScalar::F64)),
-            "bool" => Ok(AbiRet::Scalar(AbiScalar::Bool)),
             "str" => Ok(AbiRet::Str),
             "ptr" => Ok(AbiRet::Ptr(None)),
             "handle" => Ok(AbiRet::Handle),
-            other if layout.get(other).is_some() => Err(format!(
-                "export fn '{fname}': returning a repr(C) struct by value needs ABI aggregate lowering; \
-                 return a pointer or use an out-parameter"
-            )),
+            other if layout.get(other).is_some() => {
+                let sz = layout.get(other).unwrap().size;
+                Ok(AbiRet::Struct(other.to_string(), sz))
+            }
             other => Err(format!(
                 "export fn '{fname}': return type '{other}' has no C ABI mapping"
             )),
@@ -750,7 +908,7 @@ fn ret_kind(ty: &Type, layout: &CLayout, fname: &str) -> Result<AbiRet, String> 
             )),
         },
         Type::Unknown => Err(format!(
-            "export fn '{fname}': return type must be declared (nil, a fixed-width integer, f64, str, ptr, handle, or *ReprCStruct)"
+            "export fn '{fname}': return type must be declared (nil, a fixed-width integer, f16/bf16/f32/f64, str, ptr, handle, repr(C) struct, or *ReprCStruct)"
         )),
         _ => Err(format!(
             "export fn '{fname}': return type has no C ABI mapping"
@@ -820,6 +978,50 @@ fn flatten_signature(
                     name,
                     c_type: "uint64_t".into(),
                     llvm_type: "i64".into(),
+                });
+            }
+            AbiParamKind::Struct(sname, sz) => {
+                let name = unique_name(&base, &used);
+                used.insert(name.clone());
+                c_params.push(CParam {
+                    name,
+                    c_type: sname.clone(),
+                    llvm_type: struct_int_llvm_ty(*sz).into(),
+                });
+            }
+            AbiParamKind::Slice { c_elem, .. } => {
+                let name = unique_name(&base, &used);
+                used.insert(name.clone());
+                let len = unique_name(&format!("{base}_len"), &used);
+                used.insert(len.clone());
+                let c_ptr = if c_elem.ends_with('*') {
+                    c_elem.clone()
+                } else {
+                    format!("const {c_elem} *")
+                };
+                c_params.push(CParam {
+                    name,
+                    c_type: c_ptr,
+                    llvm_type: "ptr".into(),
+                });
+                c_params.push(CParam {
+                    name: len,
+                    c_type: "size_t".into(),
+                    llvm_type: "i64".into(),
+                });
+            }
+            AbiParamKind::Callback { c_ret, c_params: cb_ps, .. } => {
+                let name = unique_name(&base, &used);
+                used.insert(name.clone());
+                let plist = if cb_ps.is_empty() {
+                    "void".to_string()
+                } else {
+                    cb_ps.join(", ")
+                };
+                c_params.push(CParam {
+                    name,
+                    c_type: format!("FNPTR:{c_ret}|{plist}"),
+                    llvm_type: "ptr".into(),
                 });
             }
         }
@@ -1003,10 +1205,10 @@ mod tests {
     fn rejects_pointers_without_unsafe() {
         let err = plan("export fn f(p: ptr) -> i64:\n    return 0\n").unwrap_err();
         assert!(err.contains("unsafe"));
-        let err = plan("repr(C) struct S:\n    x: i64\n\
-                        export fn f(s: S) -> i64:\n    return 0\n")
-            .unwrap_err();
-        assert!(err.contains("must be passed as a pointer"));
+        let p = plan("repr(C) struct S:\n    x: i64\n\
+                      export fn f(s: S) -> i64:\n    return 0\n")
+            .unwrap();
+        assert!(p.c_header("s").contains("int64_t f(S s);"));
     }
 
     #[test]

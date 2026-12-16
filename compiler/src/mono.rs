@@ -546,6 +546,7 @@ impl MonoCtx {
                 name: f.name.clone(),
                 ty: subst_type(&f.ty, &env),
                 is_volatile: f.is_volatile,
+                bit_width: f.bit_width,
             })
             .collect();
 
@@ -694,6 +695,7 @@ impl MonoCtx {
                         name: f.name.clone(),
                         ty: subst_type(&f.ty, &env),
                         is_volatile: f.is_volatile,
+                        bit_width: f.bit_width,
                     })
                     .collect(),
             })
