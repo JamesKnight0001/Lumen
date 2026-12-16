@@ -53,6 +53,23 @@ enum Op {
         limit_reg: u16,
         jump_body: usize,
     },
+    ForRangeStepInit {
+        var_reg: u16,
+        cur_reg: u16,
+        limit_reg: u16,
+        step_reg: u16,
+        lo_reg: u16,
+        hi_reg: u16,
+        s_reg: u16,
+        jump_end: usize,
+    },
+    ForRangeStepNext {
+        var_reg: u16,
+        cur_reg: u16,
+        limit_reg: u16,
+        step_reg: u16,
+        jump_body: usize,
+    },
     IterInit {
         iter_reg: u16,
         vec_reg: u16,
@@ -596,6 +613,86 @@ impl<'a> FnCompiler<'a> {
         } else {
             None
         };
+
+        let step_range = match iter {
+            Expr::Call { callee, args } => match &**callee {
+                Expr::Ident(n) if n == "range" => match args.as_slice() {
+                    [lo, hi, st] => Some((lo, hi, st)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((lo, hi, st)) = step_range {
+            let cur_reg = self.alloc_reg();
+            let limit_reg = self.alloc_reg();
+            let step_reg = self.alloc_reg();
+            let saved = self.next_reg;
+            let lo_reg = self.compile_expr(lo)?;
+            let hi_reg = self.compile_expr(hi)?;
+            let s_reg = self.compile_expr(st)?;
+            let init_idx = self.emit(Op::ForRangeStepInit {
+                var_reg,
+                cur_reg,
+                limit_reg,
+                step_reg,
+                lo_reg,
+                hi_reg,
+                s_reg,
+                jump_end: 0,
+            });
+            self.next_reg = saved;
+
+            let body_pc = self.current_pc();
+            if let Some(gid) = top_gid {
+                self.emit(Op::StoreGlobal {
+                    global: gid,
+                    src: var_reg,
+                });
+            }
+            let break_base = self.break_patches.len();
+            let cont_base = self.continue_patches.len();
+            let loop_depth = self.loop_stack.len();
+            self.loop_stack.push(LoopCtx {
+                continue_pc: None,
+                try_depth: self.try_depth,
+            });
+            for s in body {
+                self.compile_stmt(s)?;
+            }
+            self.loop_stack.pop();
+
+            let step_pc = self.current_pc();
+            self.emit(Op::ForRangeStepNext {
+                var_reg,
+                cur_reg,
+                limit_reg,
+                step_reg,
+                jump_body: body_pc,
+            });
+            let end_pc = self.current_pc();
+            if let Op::ForRangeStepInit { jump_end, .. } = &mut self.ops[init_idx] {
+                *jump_end = end_pc;
+            }
+            for j in self.break_patches.drain(break_base..) {
+                if let Op::Jump(t) = &mut self.ops[j] {
+                    *t = end_pc;
+                }
+            }
+            let mut keep_cont = Vec::new();
+            for (j, d) in self.continue_patches.drain(cont_base..) {
+                if d == loop_depth {
+                    if let Op::Jump(t) = &mut self.ops[j] {
+                        *t = step_pc;
+                    }
+                } else {
+                    keep_cont.push((j, d));
+                }
+            }
+            self.continue_patches.extend(keep_cont);
+            return Ok(());
+        }
 
         if let Expr::Range { lo, hi } = iter {
             let cur_reg = self.alloc_reg();
@@ -1308,6 +1405,8 @@ fn is_builtin_fn_name(name: &str) -> bool {
             | "assert"
             | "type"
             | "range"
+            | "enumerate"
+            | "zip"
     )
 }
 
@@ -1887,6 +1986,63 @@ impl Vm {
                     };
                     let next = cur.wrapping_add(1);
                     if next < hi {
+                        regs[*cur_reg as usize] = Value::Int(next);
+                        regs[*var_reg as usize] = Value::Int(next);
+                        pc = *jump_body;
+                    }
+                    Ok(None)
+                }
+                Op::ForRangeStepInit {
+                    var_reg,
+                    cur_reg,
+                    limit_reg,
+                    step_reg,
+                    lo_reg,
+                    hi_reg,
+                    s_reg,
+                    jump_end,
+                } => match (
+                    &regs[*lo_reg as usize],
+                    &regs[*hi_reg as usize],
+                    &regs[*s_reg as usize],
+                ) {
+                    (Value::Int(lo), Value::Int(hi), Value::Int(st)) => {
+                        let (lo, hi, st) = (*lo, *hi, *st);
+                        if st == 0 {
+                            return Err("range(): step must not be zero".into());
+                        }
+                        if (st > 0 && lo >= hi) || (st < 0 && lo <= hi) {
+                            pc = *jump_end;
+                            Ok(None)
+                        } else {
+                            regs[*cur_reg as usize] = Value::Int(lo);
+                            regs[*limit_reg as usize] = Value::Int(hi);
+                            regs[*step_reg as usize] = Value::Int(st);
+                            regs[*var_reg as usize] = Value::Int(lo);
+                            init[*var_reg as usize] = true;
+                            Ok(None)
+                        }
+                    }
+                    _ => Err("range() takes 1, 2, or 3 ints".into()),
+                },
+                Op::ForRangeStepNext {
+                    var_reg,
+                    cur_reg,
+                    limit_reg,
+                    step_reg,
+                    jump_body,
+                } => {
+                    let Value::Int(cur) = regs[*cur_reg as usize] else {
+                        unreachable!()
+                    };
+                    let Value::Int(hi) = regs[*limit_reg as usize] else {
+                        unreachable!()
+                    };
+                    let Value::Int(st) = regs[*step_reg as usize] else {
+                        unreachable!()
+                    };
+                    let next = cur.wrapping_add(st);
+                    if (st > 0 && next < hi) || (st < 0 && next > hi) {
                         regs[*cur_reg as usize] = Value::Int(next);
                         regs[*var_reg as usize] = Value::Int(next);
                         pc = *jump_body;
@@ -2756,7 +2912,19 @@ impl Vm {
         args: Vec<Value>,
     ) -> Result<Value, String> {
         if let Value::List(ref items) = recv {
-            if mname == "map" || mname == "filter" {
+            let call_cb = |vm: &mut Self, cb: &Value, cb_args: Vec<Value>| -> Result<Value, String> {
+                match cb {
+                    Value::Func(d, c) => vm.call_func_value(d, c, cb_args),
+                    Value::Struct { .. } => vm
+                        .try_dunder(cb.clone(), "__call__", cb_args)
+                        .ok_or_else(|| format!("list.{}: callback must be fn, got {}", mname, cb))?,
+                    other => Err(format!("list.{}: callback must be fn, got {}", mname, other)),
+                }
+            };
+            if matches!(
+                mname,
+                "map" | "filter" | "flat_map" | "any" | "all" | "sort_by" | "group_by"
+            ) {
                 if args.len() != 1 {
                     return Err(format!(
                         "list.{}: expected 1 arg, got {}",
@@ -2766,29 +2934,96 @@ impl Vm {
                 }
                 let cb = args[0].clone();
                 let snapshot = items.borrow().clone();
-                let mut out = Vec::with_capacity(snapshot.len());
-                for item in snapshot {
-                    let res = match &cb {
-                        Value::Func(d, c) => self.call_func_value(d, c, vec![item.clone()])?,
-                        Value::Struct { .. } => self
-                            .try_dunder(cb.clone(), "__call__", vec![item.clone()])
-                            .ok_or_else(|| {
-                                format!("list.{}: callback must be fn, got {}", mname, cb)
-                            })??,
-                        other => {
-                            return Err(format!(
-                                "list.{}: callback must be fn, got {}",
-                                mname, other
-                            ))
+                match mname {
+                    "map" | "filter" => {
+                        let mut out = Vec::with_capacity(snapshot.len());
+                        for item in snapshot {
+                            let res = call_cb(self, &cb, vec![item.clone()])?;
+                            if mname == "map" {
+                                out.push(res);
+                            } else if self.value_truthy(&res)? {
+                                out.push(item);
+                            }
                         }
-                    };
-                    if mname == "map" {
-                        out.push(res);
-                    } else if self.value_truthy(&res)? {
-                        out.push(item);
+                        return Ok(Value::List(Rc::new(RefCell::new(out))));
                     }
+                    "flat_map" => {
+                        let mut out = Vec::new();
+                        for item in snapshot {
+                            let res = call_cb(self, &cb, vec![item])?;
+                            match res {
+                                Value::List(sub) => out.extend(sub.borrow().iter().cloned()),
+                                other => out.push(other),
+                            }
+                        }
+                        return Ok(Value::List(Rc::new(RefCell::new(out))));
+                    }
+                    "any" => {
+                        for item in snapshot {
+                            let res = call_cb(self, &cb, vec![item])?;
+                            if self.value_truthy(&res)? {
+                                return Ok(Value::Bool(true));
+                            }
+                        }
+                        return Ok(Value::Bool(false));
+                    }
+                    "all" => {
+                        for item in snapshot {
+                            let res = call_cb(self, &cb, vec![item])?;
+                            if !self.value_truthy(&res)? {
+                                return Ok(Value::Bool(false));
+                            }
+                        }
+                        return Ok(Value::Bool(true));
+                    }
+                    "sort_by" => {
+                        let mut keyed = Vec::with_capacity(snapshot.len());
+                        for item in snapshot {
+                            let k = call_cb(self, &cb, vec![item.clone()])?;
+                            keyed.push((k, item));
+                        }
+                        let mut sort_err: Option<String> = None;
+                        keyed.sort_by(|(ka, _), (kb, _)| match cmp_values(ka, kb) {
+                            Ok(o) => o,
+                            Err(e) => {
+                                if sort_err.is_none() {
+                                    sort_err = Some(e);
+                                }
+                                std::cmp::Ordering::Equal
+                            }
+                        });
+                        if let Some(e) = sort_err {
+                            return Err(e);
+                        }
+                        *items.borrow_mut() = keyed.into_iter().map(|(_, v)| v).collect();
+                        return Ok(Value::Nil);
+                    }
+                    "group_by" => {
+                        let mut map = LumenMap::default();
+                        for item in snapshot {
+                            let k = call_cb(self, &cb, vec![item.clone()])?;
+                            if let Some(Value::List(grp)) = map.get(&k) {
+                                grp.borrow_mut().push(item);
+                            } else {
+                                map.set(k, Value::List(Rc::new(RefCell::new(vec![item]))));
+                            }
+                        }
+                        return Ok(Value::Map(Rc::new(RefCell::new(map))));
+                    }
+                    _ => unreachable!(),
                 }
-                return Ok(Value::List(Rc::new(RefCell::new(out))));
+            }
+            if mname == "reduce" {
+                if args.len() != 2 {
+                    return Err(format!("list.reduce: expected 2 args, got {}", args.len()));
+                }
+                let mut acc = args[0].clone();
+                let cb = args[1].clone();
+                let snapshot = items.borrow().clone();
+                for item in snapshot {
+                    acc = call_cb(self, &cb, vec![acc, item])?;
+                }
+                return Ok(acc);
             }
         }
 

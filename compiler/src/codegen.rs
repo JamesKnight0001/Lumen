@@ -1959,23 +1959,36 @@ impl Codegen {
                 // `range(n)` / `range(lo, hi)` are the same counter loop as
                 // `lo..hi` (LB-07 step 1); only value-position range() needs a
                 // materialized list.
-                let bounds = match iter {
-                    Expr::Range { lo, hi } => Some((Some(lo.as_ref()), hi.as_ref())),
+                let step_bounds = match iter {
                     Expr::Call { callee, args } => match &**callee {
-                        Expr::Ident(n) if n == "range" => match args.as_slice() {
-                            [hi] => Some((None, hi)),
-                            [lo, hi] => Some((Some(lo), hi)),
-                            _ => None,
-                        },
+                        Expr::Ident(n) if n == "range" && args.len() == 3 => {
+                            Some((&args[0], &args[1], &args[2]))
+                        }
                         _ => None,
                     },
                     _ => None,
                 };
-                if let Some((lo, hi)) = bounds {
-                    let zero = Expr::Int(0);
-                    self.gen_range(var, lo.unwrap_or(&zero), hi, body, ctx, out)?;
+                if let Some((lo, hi, st)) = step_bounds {
+                    self.gen_range_step(var, lo, hi, st, body, ctx, out)?;
                 } else {
-                    self.gen_forlist(var, iter, body, ctx, out)?;
+                    let bounds = match iter {
+                        Expr::Range { lo, hi } => Some((Some(lo.as_ref()), hi.as_ref())),
+                        Expr::Call { callee, args } => match &**callee {
+                            Expr::Ident(n) if n == "range" => match args.as_slice() {
+                                [hi] => Some((None, hi)),
+                                [lo, hi] => Some((Some(lo), hi)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some((lo, hi)) = bounds {
+                        let zero = Expr::Int(0);
+                        self.gen_range(var, lo.unwrap_or(&zero), hi, body, ctx, out)?;
+                    } else {
+                        self.gen_forlist(var, iter, body, ctx, out)?;
+                    }
                 }
                 ctx.local_kinds
                     .retain(|name, kind| before_kinds.get(name) == Some(kind));
@@ -2225,6 +2238,71 @@ impl Codegen {
             let _ = writeln!(out, "    mov [rbp{off}], {reg}");
             ctx.int_loc.remove(v);
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gen_range_step(
+        &mut self,
+        var: &str,
+        lo: &Expr,
+        hi: &Expr,
+        st: &Expr,
+        body: &[Stmt],
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let rawi = self.temp(ctx);
+        let rawhi = self.temp(ctx);
+        let rawst = self.temp(ctx);
+        self.gen_expr(lo, ctx, out)?;
+        self.emit_unbox_val(out);
+        let _ = writeln!(out, "    mov [rbp{rawi}], rax");
+        self.gen_expr(hi, ctx, out)?;
+        self.emit_unbox_val(out);
+        let _ = writeln!(out, "    mov [rbp{rawhi}], rax");
+        self.gen_expr(st, ctx, out)?;
+        self.emit_unbox_val(out);
+        let _ = writeln!(out, "    mov [rbp{rawst}], rax");
+        let _ = writeln!(
+            out,
+            "    mov rcx, rax\n    call lumen_range_step_check"
+        );
+        let ioff = self.slot(ctx, var);
+        let var_raw = ctx.is_raw(var);
+        ctx.var_types.remove(var);
+
+        let top = self.new_label("fstop");
+        let pos = self.new_label("fspos");
+        let go = self.new_label("fsgo");
+        let end = self.new_label("fsend");
+        let cont = self.new_label("fscont");
+        let _ = writeln!(out, "{top}:");
+        let _ = writeln!(out, "    mov rax, [rbp{rawi}]");
+        let _ = writeln!(out, "    mov rcx, [rbp{rawhi}]");
+        let _ = writeln!(out, "    mov rdx, [rbp{rawst}]");
+        let _ = writeln!(out, "    cmp rdx, 0\n    jg {pos}");
+        let _ = writeln!(out, "    cmp rax, rcx\n    jle {end}\n    jmp {go}");
+        let _ = writeln!(out, "{pos}:");
+        let _ = writeln!(out, "    cmp rax, rcx\n    jge {end}");
+        let _ = writeln!(out, "{go}:");
+        if Self::used_body(var, body) {
+            if !var_raw {
+                self.emit_box_val(out);
+            }
+            let _ = writeln!(out, "    mov [rbp{ioff}], rax");
+        }
+        self.poll_cond(body, out);
+        ctx.loop_stack
+            .push((cont.clone(), end.clone(), ctx.try_depth));
+        for st_node in body {
+            self.gen_stmt(st_node, ctx, out)?;
+        }
+        ctx.loop_stack.pop();
+        let _ = writeln!(out, "{cont}:");
+        let _ = writeln!(out, "    mov rax, [rbp{rawi}]");
+        let _ = writeln!(out, "    add rax, [rbp{rawst}]");
+        let _ = writeln!(out, "    mov [rbp{rawi}], rax\n    jmp {top}\n{end}:");
         Ok(())
     }
 
@@ -3980,6 +4058,7 @@ impl Codegen {
             "lstrip" => Some("lumen_str_lstrip"),
             "rstrip" => Some("lumen_str_rstrip"),
             "pop" => Some("lumen_list_pop"),
+            "enumerate" => Some("lumen_list_enumerate"),
             "keys" => Some("lumen_map_keys"),
             "values" => Some("lumen_map_values"),
             "items" => Some("lumen_map_items"),
@@ -4039,12 +4118,23 @@ impl Codegen {
             "insert" => Some("lumen_list_insert"),
             "index" => Some("lumen_list_index"),
             "count" => Some("lumen_list_count"),
+            "reduce" => Some("lumen_list_reduce"),
+            "flat_map" => Some("lumen_list_flat_map"),
+            "any" => Some("lumen_list_any"),
+            "all" => Some("lumen_list_all"),
+            "sort_by" => Some("lumen_list_sort_by"),
+            "chunk" => Some("lumen_list_chunk"),
+            "group_by" => Some("lumen_list_group_by"),
+            "zip" => Some("lumen_list_zip"),
             _ => None,
         };
         let arg2_method = match arg2_method {
-            Some(rt) if name == "insert" && args.len() == 2 => Some(rt),
-            Some(rt) if name == "replace" && args.len() == 2 => Some(rt),
-            Some(rt) if name != "insert" && name != "replace" && args.len() == 1 => Some(rt),
+            Some(rt) if matches!(name, "insert" | "replace" | "reduce") && args.len() == 2 => {
+                Some(rt)
+            }
+            Some(rt) if !matches!(name, "insert" | "replace" | "reduce") && args.len() == 1 => {
+                Some(rt)
+            }
             _ => None,
         };
         if let Some(rt) = arg2_method {
@@ -4065,17 +4155,17 @@ impl Codegen {
                 out.push_str("    call lumen_list_insert\n    call lumen_nil\n");
                 return Ok(());
             }
-            if name == "replace" {
+            if name == "replace" || name == "reduce" {
                 self.gen_expr(&args[0], ctx, out)?;
-                let oldv = self.temp(ctx);
-                let _ = writeln!(out, "    mov [rbp{oldv}], rax");
+                let a0 = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{a0}], rax");
                 self.gen_expr(&args[1], ctx, out)?;
-                let newv = self.temp(ctx);
-                let _ = writeln!(out, "    mov [rbp{newv}], rax");
+                let a1 = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{a1}], rax");
                 let _ = writeln!(out, "    mov rcx, [rbp{r}]");
-                let _ = writeln!(out, "    mov rdx, [rbp{oldv}]");
-                let _ = writeln!(out, "    mov r8, [rbp{newv}]");
-                out.push_str("    call lumen_str_replace\n");
+                let _ = writeln!(out, "    mov rdx, [rbp{a0}]");
+                let _ = writeln!(out, "    mov r8, [rbp{a1}]");
+                let _ = writeln!(out, "    call {rt}");
                 return Ok(());
             }
             self.gen_expr(&args[0], ctx, out)?;
@@ -4225,8 +4315,38 @@ impl Codegen {
                     return self.gen_rangelist(&Expr::Int(0), &args[0], ctx, out);
                 } else if args.len() == 2 {
                     return self.gen_rangelist(&args[0], &args[1], ctx, out);
+                } else if args.len() == 3 {
+                    self.gen_expr(&args[0], ctx, out)?;
+                    let t0 = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{t0}], rax");
+                    self.gen_expr(&args[1], ctx, out)?;
+                    let t1 = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{t1}], rax");
+                    self.gen_expr(&args[2], ctx, out)?;
+                    let t2 = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{t2}], rax");
+                    self.win64_call("lumen_range_step", &[t0, t1, t2], out);
+                    return Ok(());
                 }
-                return Err("range() takes 1 or 2 args".into());
+                return Err("range() takes 1, 2, or 3 args".into());
+            }
+            "enumerate" => {
+                self.check_arity(&name, args.len(), 1)?;
+                self.gen_expr(&args[0], ctx, out)?;
+                out.push_str("    mov rcx, rax\n    call lumen_list_enumerate\n");
+                return Ok(());
+            }
+            "zip" => {
+                self.check_arity(&name, args.len(), 2)?;
+                self.gen_expr(&args[0], ctx, out)?;
+                let t0 = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{t0}], rax");
+                self.gen_expr(&args[1], ctx, out)?;
+                let _ = writeln!(
+                    out,
+                    "    mov rdx, rax\n    mov rcx, [rbp{t0}]\n    call lumen_list_zip"
+                );
+                return Ok(());
             }
             _ => {}
         }

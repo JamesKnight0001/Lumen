@@ -3349,5 +3349,281 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_l1_stdlib_collections_io_and_combinators() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join(format!("lumen_wave_l1_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let work_dir = dir.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let work_str = work_dir.to_string_lossy().replace('\\', "/");
+
+    let (spawn_cmd, spawn_args) = if cfg!(windows) {
+        ("cmd", r#"["/c", "echo", "spawn_ok"]"#)
+    } else {
+        ("sh", r#"["-c", "echo spawn_ok"]"#)
+    };
+    let (pipe_cmd, pipe_args) = if cfg!(windows) {
+        ("findstr", r#"["^"]"#)
+    } else {
+        ("cat", r#"[]"#)
+    };
+
+    let src = format!(
+        r###"import set
+import deque
+import heap
+import bytes
+import bigint
+import decimal
+import io
+import fs
+import os
+import proc
+
+fn main():
+    # 1. set
+    let s1 = set.new()
+    set.add(s1, "a")
+    set.add(s1, "b")
+    set.add(s1, "a")
+    let s2 = set.from_list(["b", "c"])
+    let su = set.union(s1, s2)
+    let si = set.intersect(s1, s2)
+    let sd = set.diff(s1, s2)
+    let sl = set.to_list(su)
+    sl.sort()
+    print(set.len(s1), set.has(s1, "a"), set.len(su), set.len(si), set.len(sd), ",".join(sl))
+    set.remove(s1, "a")
+    print(set.has(s1, "a"), set.len(s1))
+    set.clear(s1)
+    print(set.len(s1))
+
+    # 2. deque
+    let dq = deque.new()
+    deque.push_back(dq, 2)
+    deque.push_front(dq, 1)
+    deque.push_back(dq, 3)
+    print(deque.len(dq), deque.peek_front(dq), deque.peek_back(dq), deque.to_list(dq))
+    print(deque.pop_front(dq), deque.pop_back(dq), deque.len(dq))
+    deque.clear(dq)
+    print(deque.len(dq))
+    deque.free(dq)
+
+    # 3. heap (min-heap)
+    let hp = heap.new()
+    heap.push(hp, 5)
+    heap.push(hp, 1)
+    heap.push(hp, 3)
+    print(heap.len(hp), heap.peek(hp), heap.pop(hp), heap.pop(hp), heap.pop(hp), heap.len(hp))
+    heap.free(hp)
+
+    # 4. bytes.buf_*
+    let bb = bytes.buf_new()
+    bytes.buf_push(bb, 65)
+    bytes.buf_push_bytes(bb, [66, 67])
+    bytes.buf_set(bb, 1, 90)
+    print(bytes.buf_len(bb), bytes.buf_get(bb, 1), bytes.buf_to_str(bb), bytes.buf_to_bytes(bb))
+    bytes.buf_clear(bb)
+    print(bytes.buf_len(bb))
+    bytes.buf_free(bb)
+    let bb2 = bytes.buf_from([72, 105])
+    print(bytes.buf_to_str(bb2))
+    bytes.buf_free(bb2)
+
+    # 5. bigint
+    let big = bigint.pow("2", 100)
+    print(big)
+    print(bigint.add(big, "1"), bigint.sub(big, "1"))
+    let prod = bigint.mul("12345678901234567890", "98765432109876543210")
+    print(prod, bigint.div(prod, "12345678901234567890"), bigint.mod("17", "5"))
+    print(bigint.cmp(big, "42"), bigint.cmp("-5", "-5"), bigint.abs("-99"), bigint.neg("99"))
+    print(bigint.to_hex(bigint.from_hex("ff")), bigint.to_int(bigint.from_int(12345)))
+
+    # 6. decimal
+    print(decimal.add("0.1", "0.2"), decimal.sub("1.50", "0.25"), decimal.mul("1.25", "4"))
+    print(decimal.div("10", "4"), decimal.div_scale("1", "3", 4), decimal.round("3.456", 2))
+    print(decimal.cmp("1.2", "1.20"), decimal.abs("-7.5"), decimal.neg("7.5"), decimal.to_float("2.5"))
+
+    # 7. 3-arg range (lazy + materialized + error trap)
+    let acc_pos = []
+    for i in range(1, 10, 3):
+        acc_pos.push(i)
+    let acc_neg = []
+    for i in range(10, 0, -4):
+        acc_neg.push(i)
+    print(acc_pos, acc_neg, range(0, 6, 2), range(5, -1, -2))
+    mut step_err = ""
+    try:
+        let bad = range(0, 5, 0)
+    catch e:
+        step_err = e
+    print(step_err != "")
+
+    # 8. list combinators + enumerate/zip builtins & methods
+    let nums = [1, 2, 3, 4]
+    print(nums.reduce(0, fn(a, b) = a + b))
+    print(nums.flat_map(fn(x) = [x, x * 10]))
+    print(nums.any(fn(x) = x > 3), nums.any(fn(x) = x > 9), nums.all(fn(x) = x > 0), nums.all(fn(x) = x < 4))
+    let words = ["pear", "fig", "apple", "hi"]
+    words.sort_by(fn(w) = len(w))
+    print(words)
+    print([1, 2, 3, 4, 5].chunk(2))
+    let grp = ["ant", "bat", "ape", "bee"].group_by(fn(w) = w[0])
+    print(grp["a"], grp["b"])
+    print(nums.zip(["a", "b"]), zip([10, 20], [30, 40]))
+    print(nums.enumerate(), enumerate(["x", "y"]))
+
+    # 9. io.*, fs.*, os.*, proc.spawn
+    let tmpf = "{work_str}/io_test.txt"
+    let fh = io.open(tmpf, "w")
+    io.write(fh, "line1\nline2\n")
+    io.flush(fh)
+    print(io.tell(fh) > 0)
+    io.close(fh)
+    let rf = io.open(tmpf, "r")
+    let l1 = io.read_line(rf)
+    io.seek(rf, 0, 0)
+    let prefix = io.read(rf, 5)
+    let rest = io.read_all(rf)
+    io.close(rf)
+    print(l1.trim(), prefix, rest.trim().replace("\r\n", "|").replace("\n", "|"))
+    print(io.signal_trap(15), io.signal_poll(15))
+    let tty = io.isatty(0)
+    print(tty == true or tty == false)
+
+    let ms = fs.mkstemp("{work_str}/pre")
+    print(ms != "", fs.exists(ms))
+    let st = fs.stat(tmpf)
+    print(st["is_file"], st["size"] > 0)
+    let gl = fs.glob("{work_str}/*.txt")
+    print(len(gl) >= 1)
+    let env_map = os.environ()
+    print(type(env_map), os.homedir() != "")
+
+    let p1 = proc.spawn("{spawn_cmd}", {spawn_args})
+    let o1 = proc.read_stdout(p1, 256)
+    let rc1 = proc.wait(p1)
+    print(rc1, o1.trim())
+
+    let p2 = proc.spawn("{pipe_cmd}", {pipe_args})
+    proc.write_stdin(p2, "piped_msg\n")
+    proc.close_stdin(p2)
+    let o2 = proc.read_stdout(p2, 256)
+    let rc2 = proc.wait(p2)
+    print(rc2, o2.trim())
+"###
+    );
+
+    let main_path = dir.join("wave_l1.lm");
+    std::fs::write(&main_path, &src).unwrap();
+
+    let mut outputs: Vec<(&str, String)> = Vec::new();
+    for engine in ["interp", "vm"] {
+        let out = std::process::Command::new(lumen)
+            .args(["run", &main_path.to_string_lossy(), "--engine", engine])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{engine} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            engine,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("wave_l1_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &main_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&bld.stdout),
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            backend,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    let expected = [
+        "2 true 3 1 1 a,b,c",
+        "false 1",
+        "0",
+        "3 1 3 [1, 2, 3]",
+        "1 3 1",
+        "0",
+        "3 1 1 3 5 0",
+        "3 90 AZC [65, 90, 67]",
+        "0",
+        "Hi",
+        "1267650600228229401496703205376",
+        "1267650600228229401496703205377 1267650600228229401496703205375",
+        "1219326311370217952237463801111263526900 98765432109876543210 2",
+        "1 0 99 -99",
+        "ff 12345",
+        "0.3 1.25 5",
+        "2.5 0.3333 3.46",
+        "0 7.5 -7.5 2.5",
+        "[1, 4, 7] [10, 6, 2] [0, 2, 4] [5, 3, 1]",
+        "true",
+        "10",
+        "[1, 10, 2, 20, 3, 30, 4, 40]",
+        "true false true false",
+        "[\"hi\", \"fig\", \"pear\", \"apple\"]",
+        "[[1, 2], [3, 4], [5]]",
+        "[\"ant\", \"ape\"] [\"bat\", \"bee\"]",
+        "[[1, \"a\"], [2, \"b\"]] [[10, 30], [20, 40]]",
+        "[[0, 1], [1, 2], [2, 3], [3, 4]] [[0, \"x\"], [1, \"y\"]]",
+        "true",
+        "line1 line1 line2",
+        "true false",
+        "true",
+        "true true",
+        "true true",
+        "true",
+        "map true",
+        "0 spawn_ok",
+        "0 piped_msg",
+    ]
+    .join("\n");
+
+    for (eng, got) in &outputs {
+        assert_eq!(got, &expected, "{eng} output mismatch:\ngot:\n{got}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
 
 

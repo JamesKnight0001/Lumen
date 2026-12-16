@@ -2788,7 +2788,7 @@ impl Parser {
                 }
                 Tok::Dot => {
                     self.advance();
-                    let name = self.ident()?;
+                    let name = self.member_ident()?;
                     if self.check(&Tok::LParen) {
                         self.advance();
                         let mut args = Vec::new();
@@ -2815,7 +2815,7 @@ impl Parser {
                 }
                 Tok::QuestionDot => {
                     self.advance();
-                    let name = self.ident()?;
+                    let name = self.member_ident()?;
                     if self.check(&Tok::LParen) {
                         self.advance();
                         let mut margs = vec![e, Expr::Str(std::rc::Rc::new(name))];
@@ -3148,6 +3148,25 @@ impl Parser {
     fn ident(&mut self) -> PResult<String> {
         match self.advance() {
             Tok::Ident(s) => Ok(s),
+            other => Err(format!(
+                "line {}: expected identifier, found {:?}",
+                self.line(),
+                other
+            )),
+        }
+    }
+
+    fn member_ident(&mut self) -> PResult<String> {
+        match self.advance() {
+            Tok::Ident(s) => Ok(s),
+            Tok::Union => Ok("union".into()),
+            Tok::Match => Ok("match".into()),
+            Tok::From => Ok("from".into()),
+            Tok::Static => Ok("static".into()),
+            Tok::TypeKw => Ok("type".into()),
+            Tok::Dynamic => Ok("dynamic".into()),
+            Tok::Weak => Ok("weak".into()),
+            Tok::Repr => Ok("repr".into()),
             other => Err(format!(
                 "line {}: expected identifier, found {:?}",
                 self.line(),

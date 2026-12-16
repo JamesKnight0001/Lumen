@@ -780,22 +780,41 @@ impl Interp {
                         }
                         Expr::Call { callee, args }
                             if matches!(&**callee, Expr::Ident(n) if n == "range")
-                                && (args.len() == 1 || args.len() == 2) =>
+                                && (1..=3).contains(&args.len()) =>
                         {
-                            let first = self.eval(&args[0], env)?;
-                            let (lo, hi) = if args.len() == 1 {
-                                match first {
-                                    Value::Int(n) => (0i64, n),
-                                    _ => return Err("range() takes 1 or 2 ints".into()),
+                            let a0 = self.eval(&args[0], env)?;
+                            let (lo, hi, step) = if args.len() == 1 {
+                                match a0 {
+                                    Value::Int(n) => (0i64, n, 1i64),
+                                    _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                                }
+                            } else if args.len() == 2 {
+                                let a1 = self.eval(&args[1], env)?;
+                                match (a0, a1) {
+                                    (Value::Int(a), Value::Int(b)) => (a, b, 1i64),
+                                    _ => return Err("range() takes 1, 2, or 3 ints".into()),
                                 }
                             } else {
-                                let second = self.eval(&args[1], env)?;
-                                match (first, second) {
-                                    (Value::Int(a), Value::Int(b)) => (a, b),
-                                    _ => return Err("range() takes 1 or 2 ints".into()),
+                                let a1 = self.eval(&args[1], env)?;
+                                let a2 = self.eval(&args[2], env)?;
+                                match (a0, a1, a2) {
+                                    (Value::Int(a), Value::Int(b), Value::Int(s)) => (a, b, s),
+                                    _ => return Err("range() takes 1, 2, or 3 ints".into()),
                                 }
                             };
-                            Box::new((lo..hi).map(Value::Int))
+                            if step == 0 {
+                                return Err("range(): step must not be zero".into());
+                            }
+                            let mut cur = lo;
+                            Box::new(std::iter::from_fn(move || {
+                                if (step > 0 && cur < hi) || (step < 0 && cur > hi) {
+                                    let v = cur;
+                                    cur = cur.wrapping_add(step);
+                                    Some(Value::Int(v))
+                                } else {
+                                    None
+                                }
+                            }))
                         }
                         _ => {
                             let val = self.eval(iter, env)?;
@@ -1484,6 +1503,102 @@ impl Interp {
                             }
                             return Ok(Value::List(Rc::new(RefCell::new(out))));
                         }
+                        "reduce" => {
+                            let mut acc = self.eval(&args[0], env)?;
+                            let f = self.eval(&args[1], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            for v in snapshot {
+                                acc = self.call_value(f.clone(), vec![acc, v])?;
+                            }
+                            return Ok(acc);
+                        }
+                        "flat_map" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            let mut out = Vec::new();
+                            for v in snapshot {
+                                let r = self.call_value(f.clone(), vec![v])?;
+                                match r {
+                                    Value::List(sub) => out.extend(sub.borrow().iter().cloned()),
+                                    other => out.push(other),
+                                }
+                            }
+                            return Ok(Value::List(Rc::new(RefCell::new(out))));
+                        }
+                        "any" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            for v in snapshot {
+                                let b = self.call_value(f.clone(), vec![v])?;
+                                if self.value_truthy(&b)? {
+                                    return Ok(Value::Bool(true));
+                                }
+                            }
+                            return Ok(Value::Bool(false));
+                        }
+                        "all" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            for v in snapshot {
+                                let b = self.call_value(f.clone(), vec![v])?;
+                                if !self.value_truthy(&b)? {
+                                    return Ok(Value::Bool(false));
+                                }
+                            }
+                            return Ok(Value::Bool(true));
+                        }
+                        "sort_by" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            let mut keyed = Vec::with_capacity(snapshot.len());
+                            for v in snapshot {
+                                let k = self.call_value(f.clone(), vec![v.clone()])?;
+                                keyed.push((k, v));
+                            }
+                            let mut sort_err: Option<String> = None;
+                            keyed.sort_by(|(ka, _), (kb, _)| match cmp_values(ka, kb) {
+                                Ok(o) => o,
+                                Err(e) => {
+                                    if sort_err.is_none() {
+                                        sort_err = Some(e);
+                                    }
+                                    std::cmp::Ordering::Equal
+                                }
+                            });
+                            if let Some(e) = sort_err {
+                                return Err(e);
+                            }
+                            *items.borrow_mut() = keyed.into_iter().map(|(_, v)| v).collect();
+                            return Ok(Value::Nil);
+                        }
+                        "chunk" => {
+                            let sz = self.eval(&args[0], env)?;
+                            return Self::list_chunk(&items.borrow(), &sz);
+                        }
+                        "group_by" => {
+                            let f = self.eval(&args[0], env)?;
+                            let snapshot: Vec<Value> = items.borrow().clone();
+                            let mut map = LumenMap::default();
+                            for v in snapshot {
+                                let k = self.call_value(f.clone(), vec![v.clone()])?;
+                                if let Some(Value::List(grp)) = map.get(&k) {
+                                    grp.borrow_mut().push(v);
+                                } else {
+                                    map.set(k, Value::List(Rc::new(RefCell::new(vec![v]))));
+                                }
+                            }
+                            return Ok(Value::Map(Rc::new(RefCell::new(map))));
+                        }
+                        "zip" => {
+                            let other = match self.eval(&args[0], env)? {
+                                Value::List(o) => o,
+                                _ => return Err("zip() arg must be list".into()),
+                            };
+                            return Ok(Self::list_zip(&items.borrow(), &other.borrow()));
+                        }
+                        "enumerate" => {
+                            return Ok(Self::list_enumerate(&items.borrow()));
+                        }
                         _ => {}
                     }
                 }
@@ -2008,14 +2123,25 @@ impl Interp {
                         }
                     }
                     "range" => {
-                        let (lo, hi) = match (argvals.first(), argvals.get(1)) {
-                            (Some(Value::Int(n)), None) => (0i64, *n),
-                            (Some(Value::Int(a)), Some(Value::Int(b))) => (*a, *b),
-                            _ => return Err("range() takes 1 or 2 ints".into()),
+                        return Self::eval_range_list(&argvals);
+                    }
+                    "enumerate" => {
+                        if argvals.len() != 1 {
+                            return Err("enumerate() expects 1 argument".into());
+                        }
+                        let Value::List(items) = &argvals[0] else {
+                            return Err("enumerate() requires a list".into());
                         };
-                        check_range_size(lo, hi)?;
-                        let v: Vec<Value> = (lo..hi).map(Value::Int).collect();
-                        return Ok(Value::List(Rc::new(RefCell::new(v))));
+                        return Ok(Self::list_enumerate(&items.borrow()));
+                    }
+                    "zip" => {
+                        if argvals.len() != 2 {
+                            return Err("zip() expects 2 arguments".into());
+                        }
+                        let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
+                            return Err("zip() arguments must be lists".into());
+                        };
+                        return Ok(Self::list_zip(&a.borrow(), &b.borrow()));
                     }
                     _ => {}
                 }
@@ -3055,16 +3181,24 @@ impl Interp {
                 }
                 Ok(None)
             }
-            "range" => {
-                let (lo, hi) = match (argvals.first(), argvals.get(1)) {
-                    (Some(Value::Int(n)), None) => (0i64, *n),
-                    (Some(Value::Int(a)), Some(Value::Int(b))) => (*a, *b),
-                    _ => return Err("range() takes 1 or 2 ints".into()),
+            "range" => Ok(Some(Self::eval_range_list(argvals)?)),
+            "enumerate" => {
+                if argvals.len() != 1 {
+                    return Err("enumerate() expects 1 argument".into());
+                }
+                let Value::List(items) = &argvals[0] else {
+                    return Err("enumerate() requires a list".into());
                 };
-                check_range_size(lo, hi)?;
-                Ok(Some(Value::List(Rc::new(RefCell::new(
-                    (lo..hi).map(Value::Int).collect(),
-                )))))
+                Ok(Some(Self::list_enumerate(&items.borrow())))
+            }
+            "zip" => {
+                if argvals.len() != 2 {
+                    return Err("zip() expects 2 arguments".into());
+                }
+                let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
+                    return Err("zip() arguments must be lists".into());
+                };
+                Ok(Some(Self::list_zip(&a.borrow(), &b.borrow())))
             }
             _ => Ok(None),
         }
@@ -3154,6 +3288,14 @@ impl Interp {
                             items.borrow().iter().map(|v| format!("{}", v)).collect();
                         Ok(Some(Value::Str(Rc::new(parts.join(sep)))))
                     }
+                    "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
+                    "zip" => {
+                        let Value::List(other) = &args[0] else {
+                            return Err("zip() arg must be list".into());
+                        };
+                        Ok(Some(Self::list_zip(&items.borrow(), &other.borrow())))
+                    }
+                    "enumerate" => Ok(Some(Self::list_enumerate(&items.borrow()))),
                     _ => Ok(None),
                 }
             }
@@ -3406,15 +3548,85 @@ enum MethodArity {
     AtLeast(usize),
 }
 
+impl Interp {
+    pub(crate) fn eval_range_list(argvals: &[Value]) -> Result<Value, String> {
+        let (lo, hi, st) = match argvals {
+            [Value::Int(n)] => (0i64, *n, 1i64),
+            [Value::Int(a), Value::Int(b)] => (*a, *b, 1i64),
+            [Value::Int(a), Value::Int(b), Value::Int(s)] => (*a, *b, *s),
+            _ => return Err("range() takes 1, 2, or 3 ints".into()),
+        };
+        if st == 0 {
+            return Err("range(): step must not be zero".into());
+        }
+        let len: u64 = if st > 0 && lo < hi {
+            (lo.abs_diff(hi) - 1) / (st as u64) + 1
+        } else if st < 0 && lo > hi {
+            (lo.abs_diff(hi) - 1) / st.unsigned_abs() + 1
+        } else {
+            0
+        };
+        if len > MAX_RANGE_LEN as u64 {
+            return Err(format!(
+                "range too large ({len} elements; limit {MAX_RANGE_LEN}); use `for i in 0..n` for lazy iteration"
+            ));
+        }
+        let mut out = Vec::with_capacity(len as usize);
+        let mut cur = lo;
+        while (st > 0 && cur < hi) || (st < 0 && cur > hi) {
+            out.push(Value::Int(cur));
+            cur = cur.wrapping_add(st);
+        }
+        Ok(Value::List(Rc::new(RefCell::new(out))))
+    }
+
+    pub(crate) fn list_chunk(items: &[Value], sz: &Value) -> Result<Value, String> {
+        let Value::Int(n) = sz else {
+            return Err("chunk: size must be int".into());
+        };
+        if *n <= 0 {
+            return Err("chunk(): size must be > 0".into());
+        }
+        let step = *n as usize;
+        let out: Vec<Value> = items
+            .chunks(step)
+            .map(|c| Value::List(Rc::new(RefCell::new(c.to_vec()))))
+            .collect();
+        Ok(Value::List(Rc::new(RefCell::new(out))))
+    }
+
+    pub(crate) fn list_zip(a: &[Value], b: &[Value]) -> Value {
+        let out: Vec<Value> = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| Value::List(Rc::new(RefCell::new(vec![x.clone(), y.clone()]))))
+            .collect();
+        Value::List(Rc::new(RefCell::new(out)))
+    }
+
+    pub(crate) fn list_enumerate(items: &[Value]) -> Value {
+        let out: Vec<Value> = items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                Value::List(Rc::new(RefCell::new(vec![
+                    Value::Int(i as i64),
+                    v.clone(),
+                ])))
+            })
+            .collect();
+        Value::List(Rc::new(RefCell::new(out)))
+    }
+}
+
 pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {
     let expected = match receiver {
         "list" => match name {
-            "len" | "reverse" | "sort" | "pop" => Some(MethodArity::Exact(0)),
+            "len" | "reverse" | "sort" | "pop" | "enumerate" => Some(MethodArity::Exact(0)),
             "push" => Some(MethodArity::AtLeast(0)),
-            "insert" => Some(MethodArity::Exact(2)),
-            "contains" | "index" | "count" | "join" | "map" | "filter" => {
-                Some(MethodArity::Exact(1))
-            }
+            "insert" | "reduce" => Some(MethodArity::Exact(2)),
+            "contains" | "index" | "count" | "join" | "map" | "filter" | "flat_map" | "any"
+            | "all" | "sort_by" | "chunk" | "group_by" | "zip" => Some(MethodArity::Exact(1)),
             _ => None,
         },
         "map" => match name {

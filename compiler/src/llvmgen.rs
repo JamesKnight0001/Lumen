@@ -1540,23 +1540,37 @@ impl LlvmGen {
                 // iteration semantics as `lo..hi`. Lower them to the counter loop
                 // instead of materializing a boxed list and then copying it
                 // (LB-07 step 1). `range(...)` used as a value still allocates.
-                let bounds = match iter {
-                    Expr::Range { lo, hi } => Some((Some(lo.as_ref()), hi.as_ref())),
+                let step_bounds = match iter {
                     Expr::Call { callee, args } => match &**callee {
                         Expr::Ident(n) if n == "range" => match args.as_slice() {
-                            [hi] => Some((None, hi)),
-                            [lo, hi] => Some((Some(lo), hi)),
+                            [lo, hi, st] => Some((lo, hi, st)),
                             _ => None,
                         },
                         _ => None,
                     },
                     _ => None,
                 };
-                if let Some((lo, hi)) = bounds {
-                    let zero = Expr::Int(0);
-                    self.gen_range(var, lo.unwrap_or(&zero), hi, body, ctx, out)?;
+                if let Some((lo, hi, st)) = step_bounds {
+                    self.gen_range_step(var, lo, hi, st, body, ctx, out)?;
                 } else {
-                    self.gen_forlist(var, iter, body, ctx, out)?;
+                    let bounds = match iter {
+                        Expr::Range { lo, hi } => Some((Some(lo.as_ref()), hi.as_ref())),
+                        Expr::Call { callee, args } => match &**callee {
+                            Expr::Ident(n) if n == "range" => match args.as_slice() {
+                                [hi] => Some((None, hi)),
+                                [lo, hi] => Some((Some(lo), hi)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some((lo, hi)) = bounds {
+                        let zero = Expr::Int(0);
+                        self.gen_range(var, lo.unwrap_or(&zero), hi, body, ctx, out)?;
+                    } else {
+                        self.gen_forlist(var, iter, body, ctx, out)?;
+                    }
                 }
                 Self::keep_only_stable_local_kinds(&before, &before_types, ctx);
             }
@@ -1794,6 +1808,112 @@ impl LlvmGen {
         let _ = writeln!(out, "  {cur2} = load i64, ptr {cslot}");
         let inc = self.vreg();
         let _ = writeln!(out, "  {inc} = add i64 {cur2}, 1");
+        let _ = writeln!(out, "  store i64 {inc}, ptr {cslot}");
+        let _ = writeln!(out, "  br label %{top}");
+        let _ = writeln!(out, "{end}:");
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gen_range_step(
+        &mut self,
+        var: &str,
+        lo: &Expr,
+        hi: &Expr,
+        st: &Expr,
+        body: &[Stmt],
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let to_i64 = |this: &mut Self, e: &Expr, ctx: &mut Ctx, out: &mut String| -> Result<String, String> {
+            if this.known_int(e, ctx) {
+                this.eval_int(e, ctx, out)
+            } else {
+                this.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                let v = this.gen_expr(e, ctx, out)?;
+                let r = this.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {v})");
+                Ok(r)
+            }
+        };
+        let ci = to_i64(self, lo, ctx, out)?;
+        let hiu = to_i64(self, hi, ctx, out)?;
+        let sti = to_i64(self, st, ctx, out)?;
+        self.need(
+            "lumen_range_step_check",
+            "void @lumen_range_step_check(i64)",
+        );
+        let _ = writeln!(out, "  call void @lumen_range_step_check(i64 {sti})");
+
+        ctx.var_types.remove(var);
+        let cslot = self.vreg();
+        let _ = writeln!(out, "  {cslot} = alloca i64");
+        let _ = writeln!(out, "  store i64 {ci}, ptr {cslot}");
+        let lslot = self.vreg();
+        let _ = writeln!(out, "  {lslot} = alloca i64");
+        let _ = writeln!(out, "  store i64 {hiu}, ptr {lslot}");
+        let sslot = self.vreg();
+        let _ = writeln!(out, "  {sslot} = alloca i64");
+        let _ = writeln!(out, "  store i64 {sti}, ptr {sslot}");
+        let vslot = match ctx.locals.get(var) {
+            Some(s) => s.clone(),
+            None => {
+                let s = format!("%l.{}", sanitize(var));
+                let _ = writeln!(out, "  {s} = alloca i64");
+                ctx.locals.insert(var.into(), s.clone());
+                s
+            }
+        };
+        let top = self.label("fstop");
+        let bodyl = self.label("fsbody");
+        let cont = self.label("fscont");
+        let end = self.label("fsend");
+        let _ = writeln!(out, "  br label %{top}");
+        let _ = writeln!(out, "{top}:");
+        let curi = self.vreg();
+        let _ = writeln!(out, "  {curi} = load i64, ptr {cslot}");
+        let limi = self.vreg();
+        let _ = writeln!(out, "  {limi} = load i64, ptr {lslot}");
+        let stepi = self.vreg();
+        let _ = writeln!(out, "  {stepi} = load i64, ptr {sslot}");
+        let pos = self.vreg();
+        let _ = writeln!(out, "  {pos} = icmp sgt i64 {stepi}, 0");
+        let cmp_lt = self.vreg();
+        let _ = writeln!(out, "  {cmp_lt} = icmp slt i64 {curi}, {limi}");
+        let cmp_gt = self.vreg();
+        let _ = writeln!(out, "  {cmp_gt} = icmp sgt i64 {curi}, {limi}");
+        let cmp = self.vreg();
+        let _ = writeln!(out, "  {cmp} = select i1 {pos}, i1 {cmp_lt}, i1 {cmp_gt}");
+        let _ = writeln!(out, "  br i1 {cmp}, label %{bodyl}, label %{end}");
+        let _ = writeln!(out, "{bodyl}:");
+        if ctx.raw_slots.contains(var) {
+            let _ = writeln!(out, "  store i64 {curi}, ptr {vslot}");
+        } else {
+            let boxed = self.box_int(&curi, out);
+            let _ = writeln!(out, "  store i64 {boxed}, ptr {vslot}");
+        }
+        if self.stmts_alloc(body, ctx) || std::env::var("LUMEN_NO_POLLSKIP").is_ok() {
+            self.gc_poll(out);
+        }
+        ctx.loops.push((cont.clone(), end.clone(), ctx.try_depth));
+        let mut t = false;
+        for st_node in body {
+            self.gen_stmt(st_node, ctx, out, &mut t)?;
+            if t {
+                break;
+            }
+        }
+        ctx.loops.pop();
+        if !t {
+            let _ = writeln!(out, "  br label %{cont}");
+        }
+        let _ = writeln!(out, "{cont}:");
+        let cur2 = self.vreg();
+        let _ = writeln!(out, "  {cur2} = load i64, ptr {cslot}");
+        let step2 = self.vreg();
+        let _ = writeln!(out, "  {step2} = load i64, ptr {sslot}");
+        let inc = self.vreg();
+        let _ = writeln!(out, "  {inc} = add i64 {cur2}, {step2}");
         let _ = writeln!(out, "  store i64 {inc}, ptr {cslot}");
         let _ = writeln!(out, "  br label %{top}");
         let _ = writeln!(out, "{end}:");
@@ -4101,8 +4221,36 @@ impl LlvmGen {
                     return self.gen_rangelist(&Expr::Int(0), &args[0], ctx, out);
                 } else if args.len() == 2 {
                     return self.gen_rangelist(&args[0], &args[1], ctx, out);
+                } else if args.len() == 3 {
+                    self.need_call("lumen_range_step", 3);
+                    let lo = self.gen_expr(&args[0], ctx, out)?;
+                    let hi = self.gen_expr(&args[1], ctx, out)?;
+                    let st = self.gen_expr(&args[2], ctx, out)?;
+                    let r = self.vreg();
+                    let _ = writeln!(
+                        out,
+                        "  {r} = call i64 @lumen_range_step(i64 {lo}, i64 {hi}, i64 {st})"
+                    );
+                    return Ok(r);
                 }
-                return Err("range() takes 1 or 2 args".into());
+                return Err("range() takes 1, 2, or 3 args".into());
+            }
+            "enumerate" => {
+                self.check_arity(&name, args.len(), 1)?;
+                self.need_call("lumen_list_enumerate", 1);
+                let v = self.gen_expr(&args[0], ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_list_enumerate(i64 {v})");
+                return Ok(r);
+            }
+            "zip" => {
+                self.check_arity(&name, args.len(), 2)?;
+                self.need_call("lumen_list_zip", 2);
+                let a = self.gen_expr(&args[0], ctx, out)?;
+                let b = self.gen_expr(&args[1], ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call i64 @lumen_list_zip(i64 {a}, i64 {b})");
+                return Ok(r);
             }
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
             | "is_alpha" | "is_space" | "likely" | "unlikely" => {
@@ -5626,6 +5774,15 @@ fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
         "pop" => ("lumen_list_pop", 0),
         "map" => ("lumen_list_map", 1),
         "filter" => ("lumen_list_filter", 1),
+        "reduce" => ("lumen_list_reduce", 2),
+        "flat_map" => ("lumen_list_flat_map", 1),
+        "any" => ("lumen_list_any", 1),
+        "all" => ("lumen_list_all", 1),
+        "sort_by" => ("lumen_list_sort_by", 1),
+        "chunk" => ("lumen_list_chunk", 1),
+        "group_by" => ("lumen_list_group_by", 1),
+        "zip" => ("lumen_list_zip", 1),
+        "enumerate" => ("lumen_list_enumerate", 0),
         "index" | "count" | "contains" | "has" | "remove" => {
             let sym = match name {
                 "index" => "lumen_list_index",

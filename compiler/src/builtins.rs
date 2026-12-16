@@ -5134,6 +5134,507 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             }
         },
     },
+    // ---- set.* --------------------------------------------------------------
+    ModuleFn {
+        module: "set",
+        name: "new",
+        arity: 0,
+        symbol: "lumen_set_new",
+        eval: |_| Ok(Value::Map(crate::interp::lumen_map(Vec::new()))),
+    },
+    ModuleFn {
+        module: "set",
+        name: "from_list",
+        arity: 1,
+        symbol: "lumen_set_from_list",
+        eval: |a| {
+            let Value::List(l) = arg(a, 0)? else {
+                return Err("set.from_list: expected list".into());
+            };
+            let pairs = l.borrow().iter().cloned().map(|k| (k, Value::Bool(true))).collect();
+            Ok(Value::Map(crate::interp::lumen_map(pairs)))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "add",
+        arity: 2,
+        symbol: "lumen_set_add",
+        eval: |a| {
+            let Value::Map(m) = arg(a, 0)? else {
+                return Err("set.add: expected set".into());
+            };
+            m.borrow_mut().set(arg(a, 1)?.clone(), Value::Bool(true));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "has",
+        arity: 2,
+        symbol: "lumen_set_has",
+        eval: |a| {
+            let Value::Map(m) = arg(a, 0)? else {
+                return Err("set.has: expected set".into());
+            };
+            Ok(Value::Bool(m.borrow().get(arg(a, 1)?).is_some()))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "remove",
+        arity: 2,
+        symbol: "lumen_set_remove",
+        eval: |a| {
+            let Value::Map(m) = arg(a, 0)? else {
+                return Err("set.remove: expected set".into());
+            };
+            Ok(Value::Bool(m.borrow_mut().remove(arg(a, 1)?).is_some()))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "len",
+        arity: 1,
+        symbol: "lumen_set_len",
+        eval: |a| {
+            let Value::Map(m) = arg(a, 0)? else {
+                return Err("set.len: expected set".into());
+            };
+            Ok(Value::Int(m.borrow().len() as i64))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "to_list",
+        arity: 1,
+        symbol: "lumen_set_to_list",
+        eval: |a| {
+            let Value::Map(m) = arg(a, 0)? else {
+                return Err("set.to_list: expected set".into());
+            };
+            Ok(list_val(m.borrow().iter().map(|(k, _)| k.clone()).collect()))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "union",
+        arity: 2,
+        symbol: "lumen_set_union",
+        eval: |a| {
+            let (Value::Map(ma), Value::Map(mb)) = (arg(a, 0)?, arg(a, 1)?) else {
+                return Err("set.union: expected two sets".into());
+            };
+            let out = crate::interp::lumen_map(Vec::new());
+            {
+                let mut om = out.borrow_mut();
+                for (k, _) in ma.borrow().iter() {
+                    om.set(k.clone(), Value::Bool(true));
+                }
+                for (k, _) in mb.borrow().iter() {
+                    om.set(k.clone(), Value::Bool(true));
+                }
+            }
+            Ok(Value::Map(out))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "intersect",
+        arity: 2,
+        symbol: "lumen_set_intersect",
+        eval: |a| {
+            let (Value::Map(ma), Value::Map(mb)) = (arg(a, 0)?, arg(a, 1)?) else {
+                return Err("set.intersect: expected two sets".into());
+            };
+            let out = crate::interp::lumen_map(Vec::new());
+            let b = mb.borrow();
+            {
+                let mut om = out.borrow_mut();
+                for (k, _) in ma.borrow().iter() {
+                    if b.get(k).is_some() {
+                        om.set(k.clone(), Value::Bool(true));
+                    }
+                }
+            }
+            Ok(Value::Map(out))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "diff",
+        arity: 2,
+        symbol: "lumen_set_diff",
+        eval: |a| {
+            let (Value::Map(ma), Value::Map(mb)) = (arg(a, 0)?, arg(a, 1)?) else {
+                return Err("set.diff: expected two sets".into());
+            };
+            let out = crate::interp::lumen_map(Vec::new());
+            let b = mb.borrow();
+            {
+                let mut om = out.borrow_mut();
+                for (k, _) in ma.borrow().iter() {
+                    if b.get(k).is_none() {
+                        om.set(k.clone(), Value::Bool(true));
+                    }
+                }
+            }
+            Ok(Value::Map(out))
+        },
+    },
+    ModuleFn {
+        module: "set",
+        name: "clear",
+        arity: 1,
+        symbol: "lumen_set_clear",
+        eval: |a| {
+            let Value::Map(m) = arg(a, 0)? else {
+                return Err("set.clear: expected set".into());
+            };
+            let keys: Vec<Value> = m.borrow().iter().map(|(k, _)| k.clone()).collect();
+            let mut bm = m.borrow_mut();
+            for k in keys {
+                bm.remove(&k);
+            }
+            Ok(Value::Nil)
+        },
+    },
+    // ---- deque.* ------------------------------------------------------------
+    ModuleFn {
+        module: "deque",
+        name: "new",
+        arity: 0,
+        symbol: "lumen_deque_new",
+        eval: |_| Ok(Value::Int(l1_deque_new())),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "push_front",
+        arity: 2,
+        symbol: "lumen_deque_push_front",
+        eval: |a| {
+            let id = int_of(arg(a, 0)?);
+            let v = arg(a, 1)?.clone();
+            l1_deque_op(id, |dq| dq.push_front(v))?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "deque",
+        name: "push_back",
+        arity: 2,
+        symbol: "lumen_deque_push_back",
+        eval: |a| {
+            let id = int_of(arg(a, 0)?);
+            let v = arg(a, 1)?.clone();
+            l1_deque_op(id, |dq| dq.push_back(v))?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "deque",
+        name: "pop_front",
+        arity: 1,
+        symbol: "lumen_deque_pop_front",
+        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.pop_front().unwrap_or(Value::Nil)),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "pop_back",
+        arity: 1,
+        symbol: "lumen_deque_pop_back",
+        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.pop_back().unwrap_or(Value::Nil)),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "peek_front",
+        arity: 1,
+        symbol: "lumen_deque_peek_front",
+        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.front().cloned().unwrap_or(Value::Nil)),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "peek_back",
+        arity: 1,
+        symbol: "lumen_deque_peek_back",
+        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.back().cloned().unwrap_or(Value::Nil)),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "len",
+        arity: 1,
+        symbol: "lumen_deque_len",
+        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| Value::Int(dq.len() as i64)),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "to_list",
+        arity: 1,
+        symbol: "lumen_deque_to_list",
+        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| list_val(dq.iter().cloned().collect())),
+    },
+    ModuleFn {
+        module: "deque",
+        name: "clear",
+        arity: 1,
+        symbol: "lumen_deque_clear",
+        eval: |a| {
+            l1_deque_op(int_of(arg(a, 0)?), |dq| dq.clear())?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "deque",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_deque_free",
+        eval: |a| {
+            l1_deque_free(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    // ---- heap.* -------------------------------------------------------------
+    ModuleFn {
+        module: "heap",
+        name: "new",
+        arity: 0,
+        symbol: "lumen_heap_new",
+        eval: |_| Ok(Value::Int(l1_heap_new())),
+    },
+    ModuleFn {
+        module: "heap",
+        name: "push",
+        arity: 2,
+        symbol: "lumen_heap_push",
+        eval: |a| l1_heap_push(int_of(arg(a, 0)?), arg(a, 1)?.clone()),
+    },
+    ModuleFn {
+        module: "heap",
+        name: "pop",
+        arity: 1,
+        symbol: "lumen_heap_pop",
+        eval: |a| l1_heap_pop(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "heap",
+        name: "peek",
+        arity: 1,
+        symbol: "lumen_heap_peek",
+        eval: |a| l1_heap_op(int_of(arg(a, 0)?), |h| h.first().cloned().unwrap_or(Value::Nil)),
+    },
+    ModuleFn {
+        module: "heap",
+        name: "len",
+        arity: 1,
+        symbol: "lumen_heap_len",
+        eval: |a| l1_heap_op(int_of(arg(a, 0)?), |h| Value::Int(h.len() as i64)),
+    },
+    ModuleFn {
+        module: "heap",
+        name: "to_list",
+        arity: 1,
+        symbol: "lumen_heap_to_list",
+        eval: |a| l1_heap_to_list(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "heap",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_heap_free",
+        eval: |a| {
+            l1_heap_free(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    // ---- bytes.buf_* --------------------------------------------------------
+    ModuleFn { module: "bytes", name: "buf_new", arity: 0, symbol: "lumen_bytes_buf_new", eval: |_| Ok(Value::Int(l1_bb_new(Vec::new()))) },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_from",
+        arity: 1,
+        symbol: "lumen_bytes_buf_from",
+        eval: |a| Ok(Value::Int(l1_bb_new(val_bytes(arg(a, 0)?, "bytes.buf_from")?))),
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_push",
+        arity: 2,
+        symbol: "lumen_bytes_buf_push",
+        eval: |a| {
+            let b = (int_of(arg(a, 1)?) & 0xFF) as u8;
+            l1_bb_op(int_of(arg(a, 0)?), |v| v.push(b))?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_push_bytes",
+        arity: 2,
+        symbol: "lumen_bytes_buf_push_bytes",
+        eval: |a| {
+            let bs = val_bytes(arg(a, 1)?, "bytes.buf_push_bytes")?;
+            l1_bb_op(int_of(arg(a, 0)?), |v| v.extend_from_slice(&bs))?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_get",
+        arity: 2,
+        symbol: "lumen_bytes_buf_get",
+        eval: |a| {
+            let idx = int_of(arg(a, 1)?);
+            l1_bb_op(int_of(arg(a, 0)?), |v| {
+                if idx < 0 || (idx as usize) >= v.len() {
+                    Err("bytes.buf_get: index out of range".to_string())
+                } else {
+                    Ok(Value::Int(v[idx as usize] as i64))
+                }
+            })?
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_set",
+        arity: 3,
+        symbol: "lumen_bytes_buf_set",
+        eval: |a| {
+            let idx = int_of(arg(a, 1)?);
+            let b = (int_of(arg(a, 2)?) & 0xFF) as u8;
+            l1_bb_op(int_of(arg(a, 0)?), |v| {
+                if idx < 0 || (idx as usize) >= v.len() {
+                    Err("bytes.buf_set: index out of range".to_string())
+                } else {
+                    v[idx as usize] = b;
+                    Ok(())
+                }
+            })??;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn { module: "bytes", name: "buf_len", arity: 1, symbol: "lumen_bytes_buf_len", eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| Value::Int(v.len() as i64)) },
+    ModuleFn { module: "bytes", name: "buf_to_bytes", arity: 1, symbol: "lumen_bytes_buf_to_bytes", eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| list_val(v.iter().map(|&b| Value::Int(b as i64)).collect())) },
+    ModuleFn { module: "bytes", name: "buf_to_str", arity: 1, symbol: "lumen_bytes_buf_to_str", eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| str_val(String::from_utf8_lossy(v).into_owned())) },
+    ModuleFn { module: "bytes", name: "buf_clear", arity: 1, symbol: "lumen_bytes_buf_clear", eval: |a| { l1_bb_op(int_of(arg(a, 0)?), |v| v.clear())?; Ok(Value::Nil) } },
+    ModuleFn { module: "bytes", name: "buf_free", arity: 1, symbol: "lumen_bytes_buf_free", eval: |a| { l1_bb_free(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
+    // ---- bigint.* -----------------------------------------------------------
+    ModuleFn { module: "bigint", name: "from_int", arity: 1, symbol: "lumen_bigint_from_int", eval: |a| Ok(str_val(int_of(arg(a, 0)?).to_string())) },
+    ModuleFn { module: "bigint", name: "to_int", arity: 1, symbol: "lumen_bigint_to_int", eval: |a| Ok(Value::Int(str_arg(a, 0).trim().parse::<i64>().unwrap_or(0))) },
+    ModuleFn { module: "bigint", name: "from_hex", arity: 1, symbol: "lumen_bigint_from_hex", eval: |a| Ok(str_val(l1_big_from_hex(&str_arg(a, 0)))) },
+    ModuleFn { module: "bigint", name: "to_hex", arity: 1, symbol: "lumen_bigint_to_hex", eval: |a| Ok(str_val(l1_big_to_hex(&str_arg(a, 0)))) },
+    ModuleFn { module: "bigint", name: "add", arity: 2, symbol: "lumen_bigint_add", eval: |a| Ok(str_val(l1_big_add(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "bigint", name: "sub", arity: 2, symbol: "lumen_bigint_sub", eval: |a| Ok(str_val(l1_big_sub(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "bigint", name: "mul", arity: 2, symbol: "lumen_bigint_mul", eval: |a| Ok(str_val(l1_big_mul(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "bigint", name: "div", arity: 2, symbol: "lumen_bigint_div", eval: |a| l1_big_div(&str_arg(a, 0), &str_arg(a, 1)).map(str_val) },
+    ModuleFn { module: "bigint", name: "mod", arity: 2, symbol: "lumen_bigint_mod", eval: |a| l1_big_mod(&str_arg(a, 0), &str_arg(a, 1)).map(str_val) },
+    ModuleFn { module: "bigint", name: "pow", arity: 2, symbol: "lumen_bigint_pow", eval: |a| Ok(str_val(l1_big_pow(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
+    ModuleFn { module: "bigint", name: "cmp", arity: 2, symbol: "lumen_bigint_cmp", eval: |a| Ok(Value::Int(l1_big_cmp(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "bigint", name: "abs", arity: 1, symbol: "lumen_bigint_abs", eval: |a| Ok(str_val(l1_big_abs(&str_arg(a, 0)))) },
+    ModuleFn { module: "bigint", name: "neg", arity: 1, symbol: "lumen_bigint_neg", eval: |a| Ok(str_val(l1_big_neg(&str_arg(a, 0)))) },
+    // ---- decimal.* ----------------------------------------------------------
+    ModuleFn { module: "decimal", name: "add", arity: 2, symbol: "lumen_decimal_add", eval: |a| Ok(str_val(l1_dec_add(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "decimal", name: "sub", arity: 2, symbol: "lumen_decimal_sub", eval: |a| Ok(str_val(l1_dec_sub(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "decimal", name: "mul", arity: 2, symbol: "lumen_decimal_mul", eval: |a| Ok(str_val(l1_dec_mul(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "decimal", name: "div", arity: 2, symbol: "lumen_decimal_div", eval: |a| l1_dec_div(&str_arg(a, 0), &str_arg(a, 1), 28).map(str_val) },
+    ModuleFn { module: "decimal", name: "div_scale", arity: 3, symbol: "lumen_decimal_div_scale", eval: |a| l1_dec_div(&str_arg(a, 0), &str_arg(a, 1), int_of(arg(a, 2)?).max(0) as usize).map(str_val) },
+    ModuleFn { module: "decimal", name: "round", arity: 2, symbol: "lumen_decimal_round", eval: |a| Ok(str_val(l1_dec_round(&str_arg(a, 0), int_of(arg(a, 1)?).max(0) as usize))) },
+    ModuleFn { module: "decimal", name: "cmp", arity: 2, symbol: "lumen_decimal_cmp", eval: |a| Ok(Value::Int(l1_dec_cmp(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "decimal", name: "abs", arity: 1, symbol: "lumen_decimal_abs", eval: |a| Ok(str_val(l1_dec_abs(&str_arg(a, 0)))) },
+    ModuleFn { module: "decimal", name: "neg", arity: 1, symbol: "lumen_decimal_neg", eval: |a| Ok(str_val(l1_dec_neg(&str_arg(a, 0)))) },
+    ModuleFn { module: "decimal", name: "to_float", arity: 1, symbol: "lumen_decimal_to_float", eval: |a| Ok(Value::Float(str_arg(a, 0).trim().parse::<f64>().unwrap_or(0.0))) },
+    // ---- io.* ---------------------------------------------------------------
+    ModuleFn { module: "io", name: "open", arity: 2, symbol: "lumen_io_open", eval: |a| Ok(Value::Int(l1_io_open(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn { module: "io", name: "read", arity: 2, symbol: "lumen_io_read", eval: |a| l1_io_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?)) },
+    ModuleFn { module: "io", name: "read_bytes", arity: 2, symbol: "lumen_io_read_bytes", eval: |a| l1_io_read_bytes(int_of(arg(a, 0)?), int_of(arg(a, 1)?)) },
+    ModuleFn { module: "io", name: "read_line", arity: 1, symbol: "lumen_io_read_line", eval: |a| l1_io_read_line(int_of(arg(a, 0)?)) },
+    ModuleFn { module: "io", name: "read_all", arity: 1, symbol: "lumen_io_read_all", eval: |a| l1_io_read_all(int_of(arg(a, 0)?)) },
+    ModuleFn { module: "io", name: "write", arity: 2, symbol: "lumen_io_write", eval: |a| l1_io_write(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "io.write")?) },
+    ModuleFn { module: "io", name: "seek", arity: 3, symbol: "lumen_io_seek", eval: |a| l1_io_seek(int_of(arg(a, 0)?), int_of(arg(a, 1)?), int_of(arg(a, 2)?)) },
+    ModuleFn { module: "io", name: "tell", arity: 1, symbol: "lumen_io_tell", eval: |a| l1_io_tell(int_of(arg(a, 0)?)) },
+    ModuleFn { module: "io", name: "flush", arity: 1, symbol: "lumen_io_flush", eval: |a| l1_io_flush(int_of(arg(a, 0)?)) },
+    ModuleFn { module: "io", name: "close", arity: 1, symbol: "lumen_io_close", eval: |a| { l1_io_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn { module: "io", name: "eprint", arity: 1, symbol: "lumen_io_eprint", eval: |a| { eprint!("{}", as_str(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn { module: "io", name: "eprintln", arity: 1, symbol: "lumen_io_eprintln", eval: |a| { eprintln!("{}", as_str(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn {
+        module: "io",
+        name: "stdin_read",
+        arity: 1,
+        symbol: "lumen_io_stdin_read",
+        eval: |a| {
+            use std::io::Read;
+            let n = int_of(arg(a, 0)?).max(0) as usize;
+            let mut buf = vec![0u8; n];
+            let got = std::io::stdin().read(&mut buf).unwrap_or(0);
+            Ok(str_val(String::from_utf8_lossy(&buf[..got]).into_owned()))
+        },
+    },
+    ModuleFn {
+        module: "io",
+        name: "isatty",
+        arity: 1,
+        symbol: "lumen_io_isatty",
+        eval: |a| {
+            use std::io::IsTerminal;
+            let res = match int_of(arg(a, 0)?) {
+                0 => std::io::stdin().is_terminal(),
+                1 => std::io::stdout().is_terminal(),
+                2 => std::io::stderr().is_terminal(),
+                _ => false,
+            };
+            Ok(Value::Bool(res))
+        },
+    },
+    ModuleFn { module: "io", name: "signal_trap", arity: 1, symbol: "lumen_io_signal_trap", eval: |a| Ok(Value::Bool(l1_sig_trap(int_of(arg(a, 0)?)))) },
+    ModuleFn { module: "io", name: "signal_poll", arity: 1, symbol: "lumen_io_signal_poll", eval: |a| Ok(Value::Bool(l1_sig_poll(int_of(arg(a, 0)?)))) },
+    // ---- fs.* extras --------------------------------------------------------
+    ModuleFn { module: "fs", name: "glob", arity: 1, symbol: "lumen_fs_glob", eval: |a| Ok(l1_fs_glob(&str_arg(a, 0))) },
+    ModuleFn { module: "fs", name: "symlink", arity: 2, symbol: "lumen_fs_symlink", eval: |a| Ok(Value::Bool(l1_fs_symlink(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn {
+        module: "fs",
+        name: "readlink",
+        arity: 1,
+        symbol: "lumen_fs_readlink",
+        eval: |a| match std::fs::read_link(str_arg(a, 0)) {
+            Ok(p) => Ok(str_val(p.to_string_lossy().into_owned())),
+            Err(_) => Ok(Value::Nil),
+        },
+    },
+    ModuleFn { module: "fs", name: "stat", arity: 1, symbol: "lumen_fs_stat", eval: |a| Ok(l1_fs_stat(&str_arg(a, 0))) },
+    ModuleFn { module: "fs", name: "chmod", arity: 2, symbol: "lumen_fs_chmod", eval: |a| Ok(Value::Bool(l1_fs_chmod(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
+    ModuleFn { module: "fs", name: "mkstemp", arity: 1, symbol: "lumen_fs_mkstemp", eval: |a| Ok(l1_fs_mkstemp(&str_arg(a, 0))) },
+    ModuleFn { module: "fs", name: "flock", arity: 2, symbol: "lumen_fs_flock", eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), true))) },
+    ModuleFn { module: "fs", name: "funlock", arity: 1, symbol: "lumen_fs_funlock", eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), false))) },
+    // ---- os.* extras --------------------------------------------------------
+    ModuleFn { module: "os", name: "chdir", arity: 1, symbol: "lumen_os_chdir", eval: |a| Ok(Value::Bool(std::env::set_current_dir(str_arg(a, 0)).is_ok())) },
+    ModuleFn {
+        module: "os",
+        name: "environ",
+        arity: 0,
+        symbol: "lumen_os_environ",
+        eval: |_| {
+            let pairs: Vec<(Value, Value)> = std::env::vars().map(|(k, v)| (str_val(k), str_val(v))).collect();
+            Ok(Value::Map(crate::interp::lumen_map(pairs)))
+        },
+    },
+    ModuleFn {
+        module: "os",
+        name: "homedir",
+        arity: 0,
+        symbol: "lumen_os_homedir",
+        eval: |_| {
+            let h = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+            Ok(str_val(h))
+        },
+    },
+    // ---- proc.* spawn/pipe --------------------------------------------------
+    ModuleFn { module: "proc", name: "spawn", arity: 2, symbol: "lumen_proc_spawn", eval: |a| l1_proc_spawn(&str_arg(a, 0), arg(a, 1)?) },
+    ModuleFn { module: "proc", name: "write_stdin", arity: 2, symbol: "lumen_proc_write_stdin", eval: |a| l1_proc_write_stdin(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "proc.write_stdin")?) },
+    ModuleFn { module: "proc", name: "close_stdin", arity: 1, symbol: "lumen_proc_close_stdin", eval: |a| { l1_proc_close_stdin(int_of(arg(a, 0)?))?; Ok(Value::Nil) } },
+    ModuleFn { module: "proc", name: "read_stdout", arity: 2, symbol: "lumen_proc_read_stdout", eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), false) },
+    ModuleFn { module: "proc", name: "read_stderr", arity: 2, symbol: "lumen_proc_read_stderr", eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), true) },
+    ModuleFn { module: "proc", name: "try_wait", arity: 1, symbol: "lumen_proc_try_wait", eval: |a| l1_proc_try_wait(int_of(arg(a, 0)?)) },
+    ModuleFn { module: "proc", name: "wait", arity: 1, symbol: "lumen_proc_wait", eval: |a| l1_proc_wait(int_of(arg(a, 0)?)) },
+    ModuleFn { module: "proc", name: "kill", arity: 1, symbol: "lumen_proc_kill", eval: |a| l1_proc_kill(int_of(arg(a, 0)?)) },
 ];
 
 fn aligned_allocs() -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>
@@ -5576,6 +6077,599 @@ fn interp_virtual_protect(p: usize, sz: i64, prot: i64) -> bool {
 #[cfg(not(windows))]
 fn interp_virtual_protect(_p: usize, _sz: i64, _prot: i64) -> bool {
     false
+}
+
+// ---- Wave L.1 Pure-Rust Backend Helpers (for interp/vm) --------------------
+std::thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static L1_DEQUES: std::cell::RefCell<Vec<Option<std::collections::VecDeque<Value>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static L1_HEAPS: std::cell::RefCell<Vec<Option<Vec<Value>>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn l1_deque_new() -> i64 {
+    L1_DEQUES.with(|d| {
+        let mut v = d.borrow_mut();
+        if v.is_empty() { v.push(None); }
+        v.push(Some(std::collections::VecDeque::new()));
+        (v.len() - 1) as i64
+    })
+}
+fn l1_deque_op<R>(id: i64, f: impl FnOnce(&mut std::collections::VecDeque<Value>) -> R) -> Result<R, String> {
+    L1_DEQUES.with(|d| {
+        let mut v = d.borrow_mut();
+        let dq = v.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("deque: invalid handle")?;
+        Ok(f(dq))
+    })
+}
+fn l1_deque_free(id: i64) {
+    L1_DEQUES.with(|d| {
+        let mut v = d.borrow_mut();
+        if let Some(s) = v.get_mut(id.max(0) as usize) { *s = None; }
+    });
+}
+
+fn l1_heap_new() -> i64 {
+    L1_HEAPS.with(|h| {
+        let mut v = h.borrow_mut();
+        if v.is_empty() { v.push(None); }
+        v.push(Some(Vec::new()));
+        (v.len() - 1) as i64
+    })
+}
+fn l1_heap_op<R>(id: i64, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, String> {
+    L1_HEAPS.with(|h| {
+        let mut v = h.borrow_mut();
+        let hp = v.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("heap: invalid handle")?;
+        Ok(f(hp))
+    })
+}
+fn l1_heap_push(id: i64, val: Value) -> Result<Value, String> {
+    l1_heap_op(id, |hp| {
+        hp.push(val);
+        let mut i = hp.len() - 1;
+        while i > 0 {
+            let p = (i - 1) / 2;
+            if crate::interp::cmp_values(&hp[i], &hp[p]).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less {
+                hp.swap(i, p);
+                i = p;
+            } else { break; }
+        }
+        Value::Nil
+    })
+}
+fn l1_heap_pop(id: i64) -> Result<Value, String> {
+    l1_heap_op(id, |hp| {
+        if hp.is_empty() { return Value::Nil; }
+        let top = hp.swap_remove(0);
+        let mut i = 0;
+        loop {
+            let (l, r) = (2 * i + 1, 2 * i + 2);
+            let mut best = i;
+            if l < hp.len() && crate::interp::cmp_values(&hp[l], &hp[best]).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less { best = l; }
+            if r < hp.len() && crate::interp::cmp_values(&hp[r], &hp[best]).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less { best = r; }
+            if best == i { break; }
+            hp.swap(i, best);
+            i = best;
+        }
+        top
+    })
+}
+fn l1_heap_to_list(id: i64) -> Result<Value, String> {
+    l1_heap_op(id, |hp| {
+        let mut copy = hp.clone();
+        copy.sort_by(|a, b| crate::interp::cmp_values(a, b).unwrap_or(std::cmp::Ordering::Equal));
+        list_val(copy)
+    })
+}
+fn l1_heap_free(id: i64) {
+    L1_HEAPS.with(|h| {
+        let mut v = h.borrow_mut();
+        if let Some(s) = v.get_mut(id.max(0) as usize) { *s = None; }
+    });
+}
+
+fn l1_bb_table() -> &'static std::sync::Mutex<Vec<Option<Vec<u8>>>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<Vec<u8>>>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(vec![None]))
+}
+fn l1_bb_new(init: Vec<u8>) -> i64 {
+    let mut t = l1_bb_table().lock().unwrap();
+    for (i, s) in t.iter_mut().enumerate().skip(1) {
+        if s.is_none() { *s = Some(init); return i as i64; }
+    }
+    t.push(Some(init));
+    (t.len() - 1) as i64
+}
+fn l1_bb_op<R>(id: i64, f: impl FnOnce(&mut Vec<u8>) -> R) -> Result<R, String> {
+    let mut t = l1_bb_table().lock().unwrap();
+    let v = t.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("bytes.buf: invalid handle")?;
+    Ok(f(v))
+}
+fn l1_bb_free(id: i64) {
+    let mut t = l1_bb_table().lock().unwrap();
+    if let Some(s) = t.get_mut(id.max(0) as usize) { *s = None; }
+}
+
+// BigInt & Decimal in pure Rust (exact decimal digit representation matching lumen_rt.c)
+fn l1_mag_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+fn l1_mag_add(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let (mut ia, mut ib, mut carry) = (a.len(), b.len(), 0u8);
+    let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
+    while ia > 0 || ib > 0 || carry > 0 {
+        let da = if ia > 0 { ia -= 1; a[ia] } else { 0 };
+        let db = if ib > 0 { ib -= 1; b[ib] } else { 0 };
+        let s = da + db + carry;
+        out.push(s % 10);
+        carry = s / 10;
+    }
+    out.reverse();
+    while out.len() > 1 && out[0] == 0 { out.remove(0); }
+    out
+}
+fn l1_mag_sub(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let (mut ia, mut ib, mut borrow) = (a.len(), b.len(), 0i8);
+    let mut out = Vec::with_capacity(a.len());
+    while ia > 0 {
+        ia -= 1;
+        let da = a[ia] as i8 - borrow;
+        let db = if ib > 0 { ib -= 1; b[ib] as i8 } else { 0 };
+        let d = if da < db { borrow = 1; da + 10 - db } else { borrow = 0; da - db };
+        out.push(d as u8);
+    }
+    out.reverse();
+    while out.len() > 1 && out[0] == 0 { out.remove(0); }
+    out
+}
+fn l1_mag_mul(a: &[u8], b: &[u8]) -> Vec<u8> {
+    if a == [0] || b == [0] { return vec![0]; }
+    let mut acc = vec![0u32; a.len() + b.len()];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            acc[i + j + 1] += (a[i] as u32) * (b[j] as u32);
+        }
+    }
+    for i in (1..acc.len()).rev() { acc[i - 1] += acc[i] / 10; acc[i] %= 10; }
+    let z = acc.iter().position(|&d| d != 0).unwrap_or(acc.len() - 1);
+    acc[z..].iter().map(|&d| d as u8).collect()
+}
+fn l1_mag_divmod(a: &[u8], b: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    if b == [0] { return Err("bigint: division by zero".into()); }
+    let mut rem = Vec::new();
+    let mut q = Vec::with_capacity(a.len());
+    for &d in a {
+        if rem == [0] { rem.clear(); }
+        rem.push(d);
+        let mut digit = 0u8;
+        while l1_mag_cmp(&rem, b) != std::cmp::Ordering::Less {
+            rem = l1_mag_sub(&rem, b);
+            digit += 1;
+        }
+        if !q.is_empty() || digit > 0 { q.push(digit); }
+    }
+    if q.is_empty() { q.push(0); }
+    if rem.is_empty() { rem.push(0); }
+    Ok((q, rem))
+}
+fn l1_big_parse(s: &str) -> (i32, Vec<u8>) {
+    let t = s.trim();
+    let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r) } else if let Some(r) = t.strip_prefix('+') { (1, r) } else { (1, t) };
+    let mut digs: Vec<u8> = rest.bytes().filter(|b| b.is_ascii_digit()).map(|b| b - b'0').collect();
+    let z = digs.iter().position(|&d| d != 0).unwrap_or(digs.len());
+    if z >= digs.len() { return (1, vec![0]); }
+    digs.drain(..z);
+    (sign, digs)
+}
+fn l1_big_fmt(sign: i32, digs: &[u8]) -> String {
+    if digs == [0] { return "0".into(); }
+    let mut s = if sign < 0 { "-".to_string() } else { String::new() };
+    for &d in digs { s.push((b'0' + d) as char); }
+    s
+}
+fn l1_big_add_s((sa, da): (i32, Vec<u8>), (sb, db): (i32, Vec<u8>)) -> String {
+    if sa == sb {
+        l1_big_fmt(sa, &l1_mag_add(&da, &db))
+    } else {
+        match l1_mag_cmp(&da, &db) {
+            std::cmp::Ordering::Equal => "0".into(),
+            std::cmp::Ordering::Greater => l1_big_fmt(sa, &l1_mag_sub(&da, &db)),
+            std::cmp::Ordering::Less => l1_big_fmt(sb, &l1_mag_sub(&db, &da)),
+        }
+    }
+}
+fn l1_big_add(a: &str, b: &str) -> String { l1_big_add_s(l1_big_parse(a), l1_big_parse(b)) }
+fn l1_big_sub(a: &str, b: &str) -> String { let (sb, db) = l1_big_parse(b); l1_big_add_s(l1_big_parse(a), (-sb, db)) }
+fn l1_big_mul(a: &str, b: &str) -> String { let (sa, da) = l1_big_parse(a); let (sb, db) = l1_big_parse(b); l1_big_fmt(sa * sb, &l1_mag_mul(&da, &db)) }
+fn l1_big_div(a: &str, b: &str) -> Result<String, String> { let (sa, da) = l1_big_parse(a); let (sb, db) = l1_big_parse(b); Ok(l1_big_fmt(sa * sb, &l1_mag_divmod(&da, &db)?.0)) }
+fn l1_big_mod(a: &str, b: &str) -> Result<String, String> { let (sa, da) = l1_big_parse(a); let (_, db) = l1_big_parse(b); Ok(l1_big_fmt(sa, &l1_mag_divmod(&da, &db)?.1)) }
+fn l1_big_pow(a: &str, e: i64) -> String {
+    if e < 0 { return "0".into(); }
+    if e == 0 { return "1".into(); }
+    let (sa, mut cur) = l1_big_parse(a);
+    let rsign = if sa < 0 && (e & 1) != 0 { -1 } else { 1 };
+    let (mut res, mut ue) = (vec![1u8], e as u64);
+    while ue > 0 {
+        if ue & 1 != 0 { res = l1_mag_mul(&res, &cur); }
+        ue >>= 1;
+        if ue > 0 { cur = l1_mag_mul(&cur, &cur); }
+    }
+    l1_big_fmt(rsign, &res)
+}
+fn l1_big_cmp(a: &str, b: &str) -> i64 {
+    let (sa, da) = l1_big_parse(a); let (sb, db) = l1_big_parse(b);
+    if da == [0] && db == [0] { return 0; }
+    if sa != sb { return if sa < sb { -1 } else { 1 }; }
+    match l1_mag_cmp(&da, &db) { std::cmp::Ordering::Less => -sa as i64, std::cmp::Ordering::Greater => sa as i64, std::cmp::Ordering::Equal => 0 }
+}
+fn l1_big_abs(a: &str) -> String { let (_, da) = l1_big_parse(a); l1_big_fmt(1, &da) }
+fn l1_big_neg(a: &str) -> String { let (sa, da) = l1_big_parse(a); l1_big_fmt(-sa, &da) }
+fn l1_big_from_hex(s: &str) -> String {
+    let t = s.trim();
+    let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r) } else { (1, t) };
+    let hex = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")).unwrap_or(rest);
+    let mut acc = vec![0u8];
+    for c in hex.bytes() {
+        let Some(d) = (c as char).to_digit(16) else { continue; };
+        acc = l1_mag_mul(&acc, &[1, 6]);
+        let dd = if d >= 10 { vec![1, (d - 10) as u8] } else { vec![d as u8] };
+        acc = l1_mag_add(&acc, &dd);
+    }
+    l1_big_fmt(sign, &acc)
+}
+fn l1_big_to_hex(a: &str) -> String {
+    let (sa, mut cur) = l1_big_parse(a);
+    if cur == [0] { return "0".into(); }
+    let mut hx = Vec::new();
+    while cur != [0] {
+        let (q, r) = l1_mag_divmod(&cur, &[1, 6]).unwrap();
+        let rv = r.iter().fold(0usize, |acc, &d| acc * 10 + d as usize);
+        hx.push(b"0123456789abcdef"[rv & 15] as char);
+        cur = q;
+    }
+    hx.reverse();
+    let mut out = if sa < 0 { "-".to_string() } else { String::new() };
+    out.extend(hx);
+    out
+}
+
+fn l1_dec_parse(s: &str) -> (i32, Vec<u8>, usize) {
+    let t = s.trim();
+    let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r) } else if let Some(r) = t.strip_prefix('+') { (1, r) } else { (1, t) };
+    let (mut digs, mut scale, mut seen_dot) = (Vec::new(), 0usize, false);
+    for b in rest.bytes() {
+        if b == b'.' && !seen_dot { seen_dot = true; }
+        else if b.is_ascii_digit() { digs.push(b - b'0'); if seen_dot { scale += 1; } }
+    }
+    let z = digs.iter().position(|&d| d != 0).unwrap_or(digs.len());
+    if z >= digs.len() { return (1, vec![0], 0); }
+    digs.drain(..z);
+    (sign, digs, scale)
+}
+fn l1_scale_up(mut d: Vec<u8>, k: usize) -> Vec<u8> { if d != [0] { d.resize(d.len() + k, 0); } d }
+fn l1_dec_fmt(sign: i32, mut d: Vec<u8>, mut sc: usize) -> String {
+    if d == [0] { return "0".into(); }
+    while sc > 0 && d.last() == Some(&0) { d.pop(); sc -= 1; }
+    if d.is_empty() || d == [0] { return "0".into(); }
+    let mut out = if sign < 0 { "-".to_string() } else { String::new() };
+    if sc == 0 {
+        for x in d { out.push((b'0' + x) as char); }
+    } else if d.len() <= sc {
+        out.push_str("0.");
+        for _ in 0..(sc - d.len()) { out.push('0'); }
+        for x in d { out.push((b'0' + x) as char); }
+    } else {
+        let intp = d.len() - sc;
+        for &x in &d[..intp] { out.push((b'0' + x) as char); }
+        out.push('.');
+        for &x in &d[intp..] { out.push((b'0' + x) as char); }
+    }
+    out
+}
+fn l1_dec_add_s((sa, da, sca): (i32, Vec<u8>, usize), (sb, db, scb): (i32, Vec<u8>, usize)) -> String {
+    let sc = sca.max(scb);
+    let ad = l1_scale_up(da, sc - sca);
+    let bd = l1_scale_up(db, sc - scb);
+    if sa == sb {
+        l1_dec_fmt(sa, l1_mag_add(&ad, &bd), sc)
+    } else {
+        match l1_mag_cmp(&ad, &bd) {
+            std::cmp::Ordering::Equal => "0".into(),
+            std::cmp::Ordering::Greater => l1_dec_fmt(sa, l1_mag_sub(&ad, &bd), sc),
+            std::cmp::Ordering::Less => l1_dec_fmt(sb, l1_mag_sub(&bd, &ad), sc),
+        }
+    }
+}
+fn l1_dec_add(a: &str, b: &str) -> String { l1_dec_add_s(l1_dec_parse(a), l1_dec_parse(b)) }
+fn l1_dec_sub(a: &str, b: &str) -> String { let (sb, db, scb) = l1_dec_parse(b); l1_dec_add_s(l1_dec_parse(a), (-sb, db, scb)) }
+fn l1_dec_mul(a: &str, b: &str) -> String { let (sa, da, sca) = l1_dec_parse(a); let (sb, db, scb) = l1_dec_parse(b); l1_dec_fmt(sa * sb, l1_mag_mul(&da, &db), sca + scb) }
+fn l1_dec_div(a: &str, b: &str, sc: usize) -> Result<String, String> {
+    let (sa, da, sca) = l1_dec_parse(a); let (sb, db, scb) = l1_dec_parse(b);
+    let ad = l1_scale_up(da, scb + sc);
+    let bd = l1_scale_up(db, sca);
+    Ok(l1_dec_fmt(sa * sb, l1_mag_divmod(&ad, &bd)?.0, sc))
+}
+fn l1_dec_round(a: &str, sc: usize) -> String {
+    let (sa, da, sca) = l1_dec_parse(a);
+    if sca <= sc { return l1_dec_fmt(sa, da, sca); }
+    let drop = sca - sc;
+    let ql = da.len().saturating_sub(drop);
+    let up = da.len() >= drop && da[da.len() - drop] >= 5;
+    let mut q = if ql == 0 { vec![0] } else { da[..ql].to_vec() };
+    if up { q = l1_mag_add(&q, &[1]); }
+    l1_dec_fmt(sa, q, sc)
+}
+fn l1_dec_cmp(a: &str, b: &str) -> i64 {
+    let (sa, da, sca) = l1_dec_parse(a); let (sb, db, scb) = l1_dec_parse(b);
+    let sc = sca.max(scb);
+    let ad = l1_scale_up(da, sc - sca);
+    let bd = l1_scale_up(db, sc - scb);
+    if ad == [0] && bd == [0] { return 0; }
+    if sa != sb { return if sa < sb { -1 } else { 1 }; }
+    match l1_mag_cmp(&ad, &bd) { std::cmp::Ordering::Less => -sa as i64, std::cmp::Ordering::Greater => sa as i64, std::cmp::Ordering::Equal => 0 }
+}
+fn l1_dec_abs(a: &str) -> String { let (_, da, sca) = l1_dec_parse(a); l1_dec_fmt(1, da, sca) }
+fn l1_dec_neg(a: &str) -> String { let (sa, da, sca) = l1_dec_parse(a); l1_dec_fmt(-sa, da, sca) }
+
+fn l1_io_table() -> &'static std::sync::Mutex<Vec<Option<std::fs::File>>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<std::fs::File>>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(vec![None]))
+}
+fn l1_io_open(path: &str, mode: &str) -> i64 {
+    let mut oo = std::fs::OpenOptions::new();
+    let m = mode.replace('b', "");
+    match m.as_str() {
+        "r" => { oo.read(true); }
+        "r+" => { oo.read(true).write(true); }
+        "w" => { oo.write(true).create(true).truncate(true); }
+        "w+" => { oo.read(true).write(true).create(true).truncate(true); }
+        "a" => { oo.append(true).create(true); }
+        "a+" => { oo.read(true).append(true).create(true); }
+        _ => { oo.read(true); }
+    }
+    let Ok(f) = oo.open(path) else { return 0; };
+    let mut t = l1_io_table().lock().unwrap();
+    for (i, s) in t.iter_mut().enumerate().skip(1) { if s.is_none() { *s = Some(f); return i as i64; } }
+    t.push(Some(f)); (t.len() - 1) as i64
+}
+fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> Result<R, String> {
+    let mut t = l1_io_table().lock().unwrap();
+    let fp = t.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("io: invalid handle")?;
+    Ok(f(fp))
+}
+fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
+    use std::io::Read;
+    if n <= 0 { return Ok(str_val(String::new())); }
+    l1_io_op(id, |fp| { let mut buf = vec![0u8; n as usize]; let got = fp.read(&mut buf).unwrap_or(0); str_val(String::from_utf8_lossy(&buf[..got]).into_owned()) })
+}
+fn l1_io_read_bytes(id: i64, n: i64) -> Result<Value, String> {
+    use std::io::Read;
+    if n <= 0 { return Ok(list_val(Vec::new())); }
+    l1_io_op(id, |fp| { let mut buf = vec![0u8; n as usize]; let got = fp.read(&mut buf).unwrap_or(0); list_val(buf[..got].iter().map(|&b| Value::Int(b as i64)).collect()) })
+}
+fn l1_io_read_line(id: i64) -> Result<Value, String> {
+    use std::io::Read;
+    l1_io_op(id, |fp| {
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while fp.read(&mut byte).unwrap_or(0) == 1 {
+            buf.push(byte[0]);
+            if byte[0] == b'\n' { break; }
+        }
+        if buf.is_empty() { Value::Nil } else { str_val(String::from_utf8_lossy(&buf).into_owned()) }
+    })
+}
+fn l1_io_read_all(id: i64) -> Result<Value, String> {
+    use std::io::Read;
+    l1_io_op(id, |fp| { let mut buf = Vec::new(); let _ = fp.read_to_end(&mut buf); str_val(String::from_utf8_lossy(&buf).into_owned()) })
+}
+fn l1_io_write(id: i64, b: &[u8]) -> Result<Value, String> {
+    use std::io::Write;
+    l1_io_op(id, |fp| Value::Int(fp.write(b).unwrap_or(0) as i64))
+}
+fn l1_io_seek(id: i64, off: i64, whence: i64) -> Result<Value, String> {
+    use std::io::{Seek, SeekFrom};
+    let pos = match whence { 1 => SeekFrom::Current(off), 2 => SeekFrom::End(off), _ => SeekFrom::Start(off.max(0) as u64) };
+    l1_io_op(id, |fp| Value::Bool(fp.seek(pos).is_ok()))
+}
+fn l1_io_tell(id: i64) -> Result<Value, String> {
+    use std::io::Seek;
+    l1_io_op(id, |fp| Value::Int(fp.stream_position().unwrap_or(0) as i64))
+}
+fn l1_io_flush(id: i64) -> Result<Value, String> {
+    use std::io::Write;
+    l1_io_op(id, |fp| Value::Bool(fp.flush().is_ok()))
+}
+fn l1_io_close(id: i64) {
+    let mut t = l1_io_table().lock().unwrap();
+    if let Some(s) = t.get_mut(id.max(0) as usize) { *s = None; }
+}
+fn l1_io_flock(id: i64, lock: bool) -> bool {
+    let t = l1_io_table().lock().unwrap();
+    let Some(Some(_fp)) = t.get(id.max(0) as usize) else { return false; };
+    let _ = lock;
+    true
+}
+
+fn l1_sig_flags() -> &'static [std::sync::atomic::AtomicBool; 64] {
+    static FLAGS: [std::sync::atomic::AtomicBool; 64] = [const { std::sync::atomic::AtomicBool::new(false) }; 64];
+    &FLAGS
+}
+extern "C" fn l1_c_sig_handler(sig: std::ffi::c_int) {
+    if (0..64).contains(&sig) {
+        l1_sig_flags()[sig as usize].store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+extern "C" {
+    fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
+}
+fn l1_sig_trap(sig: i64) -> bool {
+    if !(1..64).contains(&sig) { return false; }
+    l1_sig_flags()[sig as usize].store(false, std::sync::atomic::Ordering::SeqCst);
+    unsafe { signal(sig as std::ffi::c_int, l1_c_sig_handler as *const () as usize) != usize::MAX }
+}
+fn l1_sig_poll(sig: i64) -> bool {
+    if !(1..64).contains(&sig) { return false; }
+    l1_sig_flags()[sig as usize].swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+fn l1_glob_match(p: &[u8], t: &[u8]) -> bool {
+    if p.is_empty() { return t.is_empty(); }
+    if p[0] == b'*' {
+        let mut i = 0; while i < p.len() && p[i] == b'*' { i += 1; }
+        let rest = &p[i..];
+        if rest.is_empty() { return true; }
+        for j in 0..=t.len() { if l1_glob_match(rest, &t[j..]) { return true; } }
+        return false;
+    }
+    if p[0] == b'?' && !t.is_empty() { return l1_glob_match(&p[1..], &t[1..]); }
+    !t.is_empty() && p[0] == t[0] && l1_glob_match(&p[1..], &t[1..])
+}
+fn l1_fs_glob(pat: &str) -> Value {
+    let p = std::path::Path::new(pat);
+    let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let fpat = p.file_name().and_then(|s| s.to_str()).unwrap_or(pat);
+    let has_dir = p.parent().is_some_and(|d| !d.as_os_str().is_empty());
+    let mut res = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if l1_glob_match(fpat.as_bytes(), name.as_bytes()) {
+                let s = if has_dir { format!("{}/{}", dir.to_string_lossy(), name) } else { name };
+                res.push(s);
+            }
+        }
+    }
+    res.sort();
+    list_val(res.into_iter().map(str_val).collect())
+}
+fn l1_fs_symlink(target: &str, link: &str) -> bool {
+    #[cfg(windows)]
+    {
+        if std::path::Path::new(target).is_dir() { std::os::windows::fs::symlink_dir(target, link).is_ok() }
+        else { std::os::windows::fs::symlink_file(target, link).is_ok() }
+    }
+    #[cfg(not(windows))]
+    { std::os::unix::fs::symlink(target, link).is_ok() }
+}
+fn l1_fs_stat(path: &str) -> Value {
+    let Ok(md) = std::fs::symlink_metadata(path) else { return Value::Nil; };
+    let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    #[cfg(unix)]
+    let mode = { use std::os::unix::fs::PermissionsExt; (md.permissions().mode() & 0o7777) as i64 };
+    #[cfg(not(unix))]
+    let mode = if md.permissions().readonly() { 0o444 } else { 0o644 };
+    Value::Map(crate::interp::lumen_map(vec![
+        (str_val("size".into()), Value::Int(md.len() as i64)),
+        (str_val("is_file".into()), Value::Bool(md.is_file())),
+        (str_val("is_dir".into()), Value::Bool(md.is_dir())),
+        (str_val("is_symlink".into()), Value::Bool(md.file_type().is_symlink())),
+        (str_val("mtime".into()), Value::Int(mtime)),
+        (str_val("mode".into()), Value::Int(mode)),
+    ]))
+}
+fn l1_fs_chmod(path: &str, mode: i64) -> bool {
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32)).is_ok() }
+    #[cfg(not(unix))]
+    {
+        let Ok(md) = std::fs::metadata(path) else { return false; };
+        let mut p = md.permissions();
+        p.set_readonly((mode & 0o200) == 0);
+        std::fs::set_permissions(path, p).is_ok()
+    }
+}
+fn l1_fs_mkstemp(prefix: &str) -> Value {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let td = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let s = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = td.join(format!("{prefix}{s}_{pid}.tmp"));
+        if std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&p).is_ok() {
+            return str_val(p.to_string_lossy().into_owned());
+        }
+    }
+    Value::Nil
+}
+
+struct L1Spawn {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+}
+fn l1_proc_table() -> &'static std::sync::Mutex<Vec<Option<L1Spawn>>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<L1Spawn>>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(vec![None]))
+}
+fn l1_proc_spawn(cmd: &str, args_v: &Value) -> Result<Value, String> {
+    let Value::List(al) = args_v else { return Err("proc.spawn: args must be list".into()); };
+    let args: Vec<String> = al.borrow().iter().map(as_str).collect();
+    let mut c = match std::process::Command::new(cmd)
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn() {
+        Ok(c) => c,
+        Err(_) => return Ok(Value::Int(0)),
+    };
+    let entry = L1Spawn {
+        stdin: c.stdin.take(),
+        stdout: c.stdout.take(),
+        stderr: c.stderr.take(),
+        child: c,
+    };
+    let mut t = l1_proc_table().lock().unwrap();
+    for (i, s) in t.iter_mut().enumerate().skip(1) { if s.is_none() { *s = Some(entry); return Ok(Value::Int(i as i64)); } }
+    t.push(Some(entry));
+    Ok(Value::Int((t.len() - 1) as i64))
+}
+fn l1_proc_write_stdin(id: i64, b: &[u8]) -> Result<Value, String> {
+    use std::io::Write;
+    let mut t = l1_proc_table().lock().unwrap();
+    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    let n = s.stdin.as_mut().and_then(|st| st.write(b).ok()).unwrap_or(0);
+    Ok(Value::Int(n as i64))
+}
+fn l1_proc_close_stdin(id: i64) -> Result<(), String> {
+    let mut t = l1_proc_table().lock().unwrap();
+    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    s.stdin = None;
+    Ok(())
+}
+fn l1_proc_read(id: i64, n: i64, is_err: bool) -> Result<Value, String> {
+    use std::io::Read;
+    if n <= 0 { return Ok(str_val(String::new())); }
+    let mut t = l1_proc_table().lock().unwrap();
+    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    let mut buf = vec![0u8; n as usize];
+    let got = if is_err { s.stderr.as_mut().and_then(|p| p.read(&mut buf).ok()).unwrap_or(0) }
+              else { s.stdout.as_mut().and_then(|p| p.read(&mut buf).ok()).unwrap_or(0) };
+    Ok(str_val(String::from_utf8_lossy(&buf[..got]).into_owned()))
+}
+fn l1_proc_try_wait(id: i64) -> Result<Value, String> {
+    let mut t = l1_proc_table().lock().unwrap();
+    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    match s.child.try_wait() {
+        Ok(Some(st)) => Ok(Value::Int(st.code().unwrap_or(-1) as i64)),
+        _ => Ok(Value::Int(-1)),
+    }
+}
+fn l1_proc_wait(id: i64) -> Result<Value, String> {
+    let mut s = {
+        let mut t = l1_proc_table().lock().unwrap();
+        t.get_mut(id.max(0) as usize).and_then(|x| x.take()).ok_or("proc: invalid handle")?
+    };
+    let code = s.child.wait().ok().and_then(|st| st.code()).unwrap_or(-1) as i64;
+    Ok(Value::Int(code))
+}
+fn l1_proc_kill(id: i64) -> Result<Value, String> {
+    let mut t = l1_proc_table().lock().unwrap();
+    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    Ok(Value::Bool(s.child.kill().is_ok()))
 }
 
 pub fn is_module(name: &str) -> bool {
