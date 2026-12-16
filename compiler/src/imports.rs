@@ -432,7 +432,13 @@ impl<'a> Resolver<'a> {
         for item in prog {
             let Item::Import(imp) = item else { continue };
             let module = &imp.module;
-            if imp.level == 0 && (self.is_builtin)(module) {
+            if imp.level == 0
+                && (self.is_builtin)(module)
+                && !matches!(
+                    mod_path(base_dir, self.root, self.project.as_ref(), module, 0),
+                    Ok((ref p, _)) if p.is_file()
+                )
+            {
                 continue;
             }
 
@@ -642,9 +648,6 @@ impl<'a> Resolver<'a> {
         alias: &str,
         sym: &str,
     ) -> Result<Option<String>, crate::CompileError> {
-        if (self.is_builtin)(alias) {
-            return Ok(None);
-        }
         let Some(target_key) = bindings.aliases.get(alias) else {
             return Ok(None);
         };

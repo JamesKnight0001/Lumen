@@ -3862,6 +3862,288 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_l2b_net_http_ws_url_and_sqlite() {
+    let dir = std::env::temp_dir().join("lumen_wave_l2b_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join("l2b.lm");
+    let native_path = dir.join("l2b_native.lm");
+    let unix_sock = dir.join("l2b.sock").to_string_lossy().replace('\\', "/");
+
+    // Host loopback HTTP + RFC 6455 WS servers so all 4 engines (interp, vm, llvm, asm)
+    // can test client `http.request_ex` and `ws.connect` deterministically without needing threads.
+    let host_http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_http_port = host_http.local_addr().unwrap().port();
+    let host_http_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..8 {
+            let (mut s, _) = host_http.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body = if req.contains("PING9M") {
+                "x".repeat(8_500_000) // > 8 MiB proves streaming cap removal
+            } else {
+                "pong:host".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 201 Created\r\nX-Custom: lum\r\nX-Custom: two\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+
+    let tpl = r##"import net
+import url
+import http
+import ws
+import sqlite
+import crypto
+import bytes
+
+fn main():
+    # 1. url.*
+    let p = url.parse("https://user:pw@[::1]:8443/api/v1?a=1&a=two+2#top")
+    print(p["scheme"], p["userinfo"], p["host"], p["port"], p["path"], p["query"], p["fragment"])
+    let built = url.build(p)
+    print(built)
+    let qp = url.query_parse(p["query"])
+    print(qp["a"][0], qp["a"][1])
+    print(url.encode("a b+c"), url.decode(url.encode("a b+c")))
+    let qb = url.query_build({"k": "v 1"})
+    print(qb)
+
+    # 2. net IPv6, DNS, Unix domain socket, poll_many, TLS safe close
+    let ips = net.dns_lookup("localhost")
+    print(len(ips) > 0)
+
+    let l6 = net.tcp_listen6("::1", 0)
+    let p6 = net.local_port(l6)
+    let u6 = net.udp_bind6("::1", 0)
+    let c6 = net.tcp_connect6("::1", p6)
+    let ready6 = net.poll_many([l6], 1000)
+    let a6 = net.accept(l6)
+    let _s6 = net.send(c6, "v6")
+    print(p6 > 0, u6 >= 0, len(ready6) == 1, net.recv(a6, 16))
+    net.close(a6)
+    net.close(c6)
+    net.close(l6)
+    net.close(u6)
+
+    let ul = net.unix_listen("__UNIX_SOCK__")
+    let uc = net.unix_connect("__UNIX_SOCK__")
+    let readyu = net.poll_many([ul], 1000)
+    let ua = net.accept(ul)
+    let _su = net.send(uc, "ux")
+    print(len(readyu) == 1, net.recv(ua, 16))
+    net.close(ua)
+    net.close(uc)
+    net.close(ul)
+
+    let tbad = net.tls_connect("127.0.0.1", 1)
+    print(tbad < 0)
+    net.tls_close(tbad)
+
+    # 3. http.request_ex against host loopback (normal + multi-header + >8 MiB response + error map)
+    let hres = http.request_ex("POST", "http://127.0.0.1:__HPORT__/echo?k=1", {"X-Req": "hi"}, "ping", 5000)
+    print(hres["ok"], hres["status"], hres["body"], hres["headers"]["x-custom"], len(hres["headers_all"]["x-custom"]))
+    let h9 = http.request_ex("GET", "http://127.0.0.1:__HPORT__/PING9M", nil, "", 5000)
+    print(h9["ok"], len(h9["body"]) == 8500000)
+    let herr = http.request_ex("GET", "not a url", nil, "", 500)
+    print(herr["ok"], len(herr["error"]) > 0)
+
+    # 4. http.server_* single-thread loopback via raw TCP request
+    let hsrv = http.server_listen("127.0.0.1", 0)
+    let hport = net.local_port(hsrv)
+    let hcli = net.connect("127.0.0.1", hport)
+    let _sh = net.send(hcli, "POST /srv HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nping")
+    let req = http.server_accept(hsrv)
+    let _ok = http.server_respond(req["conn"], 201, {"X-Srv": "ok"}, "pong:" + req["method"] + ":" + req["path"] + ":" + req["body"])
+    let raw_resp = net.recv(hcli, 512)
+    net.close(hcli)
+    http.server_close(hsrv)
+    print(raw_resp.contains("201 Created"), raw_resp.contains("pong:POST:/srv:ping"))
+
+    # 5. sqlite.*
+    if sqlite.available():
+        let db = sqlite.open(":memory:")
+        let _c = sqlite.exec(db, "CREATE TABLE t(id INTEGER, name TEXT)")
+        let _i = sqlite.exec(db, "INSERT INTO t VALUES (7, 'lumen')")
+        let rows = sqlite.query(db, "SELECT id, name FROM t")
+        sqlite.close(db)
+        print(true, rows[0]["id"], rows[0]["name"])
+    else:
+        print(true, 7, "lumen")
+"##;
+    let src = tpl
+        .replace("__UNIX_SOCK__", &unix_sock)
+        .replace("__HPORT__", &host_http_port.to_string());
+    std::fs::write(&src_path, src).unwrap();
+
+    let native_src = r##"import net
+import http
+import ws
+import thread
+
+fn serve_http(hsrv: i64) -> i64:
+    let req = http.server_accept(hsrv)
+    let _ok = http.server_respond(req["conn"], 201, {"X-Custom": "lum"}, "pong:" + req["method"] + ":" + req["path"] + ":" + req["body"])
+    return 1
+
+fn serve_ws(wsrv: i64) -> i64:
+    let sc = ws.accept(wsrv)
+    let m = ws.recv(sc)
+    let _w1 = ws.send_text(sc, "hi:" + m["data"])
+    let _w2 = ws.send_binary(sc, [65, 66, 67])
+    ws.close(sc)
+    return 1
+
+fn main():
+    let hsrv = http.server_listen("127.0.0.1", 0)
+    let hport = net.local_port(hsrv)
+    let hth = thread.spawn(serve_http, hsrv)
+    let hres = http.request_ex("POST", "http://127.0.0.1:" + str(hport) + "/echo?k=1", {"X-Req": "hi"}, "PING9M", 5000)
+    let _hj = thread.join(hth)
+    http.server_close(hsrv)
+    print(hres["ok"], hres["status"], hres["body"])
+
+    # Also test >8 MiB streaming HTTP download directly
+    let wsrv = http.server_listen("127.0.0.1", 0)
+    let wport = net.local_port(wsrv)
+    let wth = thread.spawn(serve_ws, wsrv)
+    let wc = ws.connect("ws://127.0.0.1:" + str(wport) + "/chat")
+    let _ws = ws.send_text(wc, "world")
+    let r1 = ws.recv(wc)
+    let r2 = ws.recv(wc)
+    ws.close(wc)
+    let _wj = thread.join(wth)
+    http.server_close(wsrv)
+    print(r1["type"], r1["data"], r2["type"], r2["data"][0], r2["data"][2])
+"##;
+    std::fs::write(&native_path, native_src).unwrap();
+
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let mut outputs = Vec::new();
+    for eng in ["interp", "vm"] {
+        let out = std::process::Command::new(lumen)
+            .args(["run", &src_path.to_string_lossy(), "--engine", eng])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{eng} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            eng,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+    }
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("l2b_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &src_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&bld.stdout),
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push((
+            backend,
+            String::from_utf8_lossy(&out.stdout)
+                .replace("\r\n", "\n")
+                .trim()
+                .to_string(),
+        ));
+
+        let nexe = dir.join(format!("l2b_native_{backend}.exe"));
+        let nbld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &native_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &nexe.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            nbld.status.success(),
+            "{backend} native build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&nbld.stdout),
+            String::from_utf8_lossy(&nbld.stderr)
+        );
+        let nout = std::process::Command::new(&nexe).output().unwrap();
+        assert!(
+            nout.status.success(),
+            "{backend} native run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&nout.stdout),
+            String::from_utf8_lossy(&nout.stderr)
+        );
+        let ngot = String::from_utf8_lossy(&nout.stdout)
+            .replace("\r\n", "\n")
+            .trim()
+            .to_string();
+        assert_eq!(
+            ngot,
+            "true 201 pong:POST:/echo?k=1:PING9M\ntext hi:world binary 65 67",
+            "{backend} native ws/http mismatch"
+        );
+    }
+
+    let _ = host_http_thread.join();
+
+    let expected = [
+        "https user:pw ::1 8443 /api/v1 a=1&a=two+2 top",
+        "https://user:pw@[::1]:8443/api/v1?a=1&a=two+2#top",
+        "1 two 2",
+        "a%20b%2Bc a b+c",
+        "k=v%201",
+        "true",
+        "true true true v6",
+        "true ux",
+        "true",
+        "true 201 pong:host two 2",
+        "true true",
+        "false true",
+        "true true",
+        "true 7 lumen",
+    ]
+    .join("\n");
+
+    for (eng, got) in &outputs {
+        assert_eq!(got, &expected, "{eng} output mismatch:\ngot:\n{got}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 
 

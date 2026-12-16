@@ -29,7 +29,7 @@ fn arg(a: &[Value], i: usize) -> &Value {
 }
 
 #[cfg(windows)]
-mod sys {
+pub(crate) mod sys {
     use std::os::raw::{c_char, c_int, c_void};
     use std::sync::Once;
 
@@ -504,12 +504,15 @@ pub fn local_port(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
     unsafe {
-        let mut sa: SockAddrIn = std::mem::zeroed();
-        let mut len: i32 = 16;
-        if c_getsockname(s, &mut sa, &mut len) == SOCKET_ERROR {
+        let mut buf = [0u8; 128];
+        let mut len: i32 = 128;
+        if c_getsockname(s, buf.as_mut_ptr() as *mut SockAddrIn, &mut len) == SOCKET_ERROR
+            || len < 4
+        {
             return Ok(Value::Int(-1));
         }
-        Ok(Value::Int(ntohs(sa.port) as i64))
+        let port_be = u16::from_ne_bytes([buf[2], buf[3]]);
+        Ok(Value::Int(u16::from_be(port_be) as i64))
     }
 }
 

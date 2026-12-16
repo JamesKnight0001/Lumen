@@ -57,10 +57,26 @@ pub fn request(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<HttpResponse, String> {
+    request_with_timeout(method, url, headers, body, None)
+}
+
+pub fn request_with_timeout(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    timeout_ms: Option<u32>,
+) -> Result<HttpResponse, String> {
     #[cfg(windows)]
     {
-        let (status, raw, resp_headers) =
-            win::request_raw(method, url, headers, body, MAX_PACKAGE_BYTES)?;
+        let (status, raw, resp_headers) = win::request_raw(
+            method,
+            url,
+            headers,
+            body,
+            usize::MAX,
+            timeout_ms.unwrap_or(30_000),
+        )?;
         Ok(HttpResponse {
             status,
             body: String::from_utf8_lossy(&raw).into_owned(),
@@ -69,7 +85,7 @@ pub fn request(
     }
     #[cfg(not(windows))]
     {
-        let _ = (method, url, headers, body);
+        let _ = (method, url, headers, body, timeout_ms);
         Err("http.request is currently supported on Windows".into())
     }
 }
@@ -164,7 +180,7 @@ mod win {
 
     // GET a URL; returns (status, body). Never panics - failures become errors.
     pub fn get(url: &str, max_bytes: usize) -> Result<(i64, Vec<u8>), String> {
-        let (status, data, _) = request_raw("GET", url, &[], &[], max_bytes)?;
+        let (status, data, _) = request_raw("GET", url, &[], &[], max_bytes, REQUEST_TIMEOUT_MS)?;
         Ok((status, data))
     }
 
@@ -176,6 +192,7 @@ mod win {
         headers: &[(String, String)],
         body: &[u8],
         max_bytes: usize,
+        timeout_ms: u32,
     ) -> Result<RawHttpResult, String> {
         unsafe {
             let wurl = wide(url);
@@ -226,6 +243,11 @@ mod win {
                 WinHttpCloseHandle(ses);
                 return Err(format!("could not create HTTP request for {url}"));
             }
+            let tmo = if timeout_ms == 0 {
+                REQUEST_TIMEOUT_MS
+            } else {
+                timeout_ms
+            };
             for option in [
                 OPTION_CONNECT_TIMEOUT,
                 OPTION_SEND_TIMEOUT,
@@ -234,8 +256,8 @@ mod win {
                 if WinHttpSetOption(
                     req,
                     option,
-                    &REQUEST_TIMEOUT_MS as *const u32 as *const c_void,
-                    std::mem::size_of_val(&REQUEST_TIMEOUT_MS) as u32,
+                    &tmo as *const u32 as *const c_void,
+                    std::mem::size_of_val(&tmo) as u32,
                 ) == 0
                 {
                     WinHttpCloseHandle(req);
