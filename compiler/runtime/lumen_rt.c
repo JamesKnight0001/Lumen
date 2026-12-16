@@ -156,6 +156,7 @@ typedef struct {
     int kind;
     int rc;
     int gc_mark;
+    int32_t op_table_id;
     const char *name;
     size_t nfields;
     const char **field_names;
@@ -313,7 +314,6 @@ void lumen_set_line(uint32_t n) {
 }
 
 #include <stdint.h>
-#define LUMEN_TRY_MAX 256
 // Win64 callee-saved state that a longjmp must restore: rbx, rbp, r12-r15,
 // rdi, rsi, the caller's rsp, and the return address (8 bytes each), then
 // xmm6-15 (16 bytes each). lumen_die and other callees clobber rsi/rdi/xmm,
@@ -323,9 +323,10 @@ typedef struct {
     void *slot[11];   // 0:rbx 1:rbp 2:r12 3:r13 4:r14 5:r15 6:rdi 7:rsi 8:rsp 9:ret
     char xmm[10][16]; // xmm6..xmm15
 } LumenJmp;
-static LUMEN_TLS LumenJmp lumen_try_stack[LUMEN_TRY_MAX];
+static LUMEN_TLS LumenJmp *lumen_try_stack = NULL;
 static LUMEN_TLS int lumen_try_depth = 0;
-static LUMEN_TLS int lumen_try_arena[LUMEN_TRY_MAX]; // arena frame depth at each try entry
+static LUMEN_TLS int *lumen_try_arena = NULL; // arena frame depth at each try entry
+static LUMEN_TLS int lumen_try_cap = 0;
 static LUMEN_TLS int arena_depth = 0;                // current arena frame depth
 static LUMEN_TLS char lumen_err_buf[512];
 
@@ -435,9 +436,21 @@ void lumen_longjmp(LumenJmp *buf, int val) {
 #endif
 
 LUMEN_NOINLINE LumenJmp *lumen_try_push(void) {
-    if (lumen_try_depth >= LUMEN_TRY_MAX) {
-        fprintf(stderr, "lumen: too many nested try blocks\n");
-        exit(1);
+    if (lumen_try_depth >= lumen_try_cap) {
+        int ncap = lumen_try_cap ? lumen_try_cap * 2 : 32;
+        LumenJmp *ns = realloc(lumen_try_stack, (size_t)ncap * sizeof(LumenJmp));
+        if (!ns) {
+            fprintf(stderr, "lumen: out of memory growing try stack\n");
+            exit(1);
+        }
+        lumen_try_stack = ns;
+        int *na = realloc(lumen_try_arena, (size_t)ncap * sizeof(int));
+        if (!na) {
+            fprintf(stderr, "lumen: out of memory growing try stack\n");
+            exit(1);
+        }
+        lumen_try_arena = na;
+        lumen_try_cap = ncap;
     }
     lumen_try_arena[lumen_try_depth] = arena_depth; // remember arena frame for unwind
     return &lumen_try_stack[lumen_try_depth++];
@@ -452,7 +465,9 @@ LUMEN_NOINLINE void lumen_try_pop(void) {
 // to where the catching try began so those frames' objects are bulk-freed.
 LUMEN_NOINLINE void lumen_try_unwind_arena(void) {
     extern void lumen_arena_reset(int64_t);
-    lumen_arena_reset((int64_t)lumen_try_arena[lumen_try_depth]);
+    if (lumen_try_arena && lumen_try_depth >= 0 && lumen_try_depth < lumen_try_cap) {
+        lumen_arena_reset((int64_t)lumen_try_arena[lumen_try_depth]);
+    }
 }
 
 LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
@@ -523,8 +538,11 @@ static void lumen_die(const char *msg) {
     exit(1);
 }
 
+LumenVal lumen_to_str(LumenVal v);
+
 LumenVal lumen_raise(LumenVal msg) {
-    lumen_die(lumen_cstr(msg));
+    LumenVal sv = lumen_to_str(msg);
+    lumen_die(lumen_cstr(sv));
     return lumen_nil();
 }
 
@@ -1102,6 +1120,8 @@ static void gc_scan(uintptr_t a, uintptr_t b) {
     }
 }
 
+static void gc_run_finalizers(size_t start, size_t end);
+
 static void gc_free(LumenObj *o) {
     switch (o->kind) {
         case OBJ_STR:    xfree(((LumenStr *)o)->data); break;
@@ -1165,34 +1185,28 @@ void lumen_gc_collect(void) {
     gc_mark_handle_roots();
     gc_mark_thread_and_channel_roots();
 
+    size_t sweep_start = major ? 0 : gc_old;
+    size_t end = gc_count;
+    gc_run_finalizers(sweep_start, end);
+    size_t w = sweep_start;
+    for (size_t i = sweep_start; i < end; i++) {
+        LumenObj *o = (LumenObj *)gc_objects[i];
+        if (o->gc_mark) gc_objects[w++] = o;
+        else gc_free(o);
+    }
+    // Preserve any heap objects allocated while running __drop__ finalizers.
+    for (size_t i = end; i < gc_count; i++) {
+        gc_objects[w++] = gc_objects[i];
+    }
+    gc_count = w;
+    gc_old = w;
     if (major) {
-        // Sweep the entire object array, compacting survivors down. Everything
-        // that survives becomes "old" (gc_old = w), and the minor counter resets.
-        size_t w = 0;
-        for (size_t i = 0; i < gc_count; i++) {
-            LumenObj *o = (LumenObj *)gc_objects[i];
-            if (o->gc_mark) gc_objects[w++] = o;
-            else gc_free(o);
-        }
-        gc_count = w;
-        gc_old = w;
         gc_minor_runs = 0;
         gcset_rebuild();
-    } else {
-        // Minor: only sweep from gc_old onward, leaving the old generation
-        // untouched. Old objects keep whatever mark they have without being freed.
-        size_t before = gc_count;
-        size_t w = gc_old;
-        for (size_t i = gc_old; i < gc_count; i++) {
-            LumenObj *o = (LumenObj *)gc_objects[i];
-            if (o->gc_mark) gc_objects[w++] = o;
-            else gc_free(o);
-        }
-        gc_count = w;
-        gc_old = w;
+    } else if (w != end) {
         // The mirror set only changes when the registry changed; skipping the
         // O(heap) rebuild when a minor freed nothing makes no-op minors cheap.
-        if (w != before) gcset_rebuild();
+        gcset_rebuild();
     }
 
     // Next collection waits until roughly half the surviving heap has been
@@ -1290,7 +1304,10 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     gc_stack_bottom = stack_anchor;
     gc_threshold = 512;
     gc_pause_depth = 0;
+    lumen_try_stack = NULL;
+    lumen_try_arena = NULL;
     lumen_try_depth = 0;
+    lumen_try_cap = 0;
     arena_depth = 0;
     tls_allocs_since_gc = 0;
     lumen_tls_line = 0;
@@ -1322,6 +1339,12 @@ static void lumen_tls_thread_cleanup(void) {
     arena_objs_len = 0;
     arena_objs_cap = 0;
     arena_depth = 0;
+    free(lumen_try_stack);
+    lumen_try_stack = NULL;
+    free(lumen_try_arena);
+    lumen_try_arena = NULL;
+    lumen_try_depth = 0;
+    lumen_try_cap = 0;
     gc_stack_bottom = NULL;
 }
 
@@ -1518,7 +1541,24 @@ enum {
     LUMEN_OP_GETITEM = 11,
     LUMEN_OP_SETITEM = 12,
     LUMEN_OP_CALL = 13,
-    LUMEN_OP_COUNT = 14
+    LUMEN_OP_NE = 14,
+    LUMEN_OP_LE = 15,
+    LUMEN_OP_GT = 16,
+    LUMEN_OP_GE = 17,
+    LUMEN_OP_POW = 18,
+    LUMEN_OP_FLOORDIV = 19,
+    LUMEN_OP_BITAND = 20,
+    LUMEN_OP_BITOR = 21,
+    LUMEN_OP_BITXOR = 22,
+    LUMEN_OP_SHL = 23,
+    LUMEN_OP_SHR = 24,
+    LUMEN_OP_BITNOT = 25,
+    LUMEN_OP_CONTAINS = 26,
+    LUMEN_OP_BOOL = 27,
+    LUMEN_OP_REPR = 28,
+    LUMEN_OP_HASH = 29,
+    LUMEN_OP_DROP = 30,
+    LUMEN_OP_COUNT = 31
 };
 
 typedef struct {
@@ -1545,13 +1585,40 @@ static LumenOpTable *lumen_find_op_table(LumenVal v) {
     if (!lumen_has_ops || !lumen_is_ptr(v)) return NULL;
     LumenObj *o = unbox_ptr(v);
     if (o->kind != OBJ_STRUCT) return NULL;
-    return lumen_find_op_table_by_name(((LumenStruct *)o)->name);
+    LumenStruct *s = (LumenStruct *)o;
+    if (s->op_table_id >= 0 && s->op_table_id < lumen_op_count) {
+        return &lumen_op_tables[s->op_table_id];
+    }
+    if (s->op_table_id == -1) return NULL;
+    LumenOpTable *t = lumen_find_op_table_by_name(s->name);
+    if (t) {
+        s->op_table_id = (int32_t)(t - lumen_op_tables);
+        return t;
+    }
+    s->op_table_id = -1;
+    return NULL;
 }
 
 static void *lumen_find_op(LumenVal v, int op_id) {
     LumenOpTable *t = lumen_find_op_table(v);
     if (!t || op_id < 0 || op_id >= LUMEN_OP_COUNT) return NULL;
     return t->ops[op_id];
+}
+
+static void gc_run_finalizers(size_t start, size_t end) {
+    if (!lumen_has_ops) return;
+    gc_pause_depth++;
+    for (size_t i = start; i < end; i++) {
+        LumenObj *o = (LumenObj *)gc_objects[i];
+        if (!o->gc_mark && o->kind == OBJ_STRUCT) {
+            LumenVal sv = box_ptr(o);
+            void *drop_fn = lumen_find_op(sv, LUMEN_OP_DROP);
+            if (drop_fn) {
+                ((LumenVal (*)(LumenVal))drop_fn)(sv);
+            }
+        }
+    }
+    gc_pause_depth--;
 }
 
 void lumen_register_op(const char *struct_name, int32_t op_id, void *fn_ptr, int32_t arity) {
@@ -1595,6 +1662,7 @@ LumenVal lumen_struct_new(const char *name, int64_t nfields, const char **field_
     gc_register(s);
     s->kind = OBJ_STRUCT;
     s->rc = 1;
+    s->op_table_id = -2;
     s->name = name;
     s->nfields = (size_t)nfields;
     s->field_names = field_names;
@@ -1608,11 +1676,16 @@ LumenVal lumen_struct_new(const char *name, int64_t nfields, const char **field_
 // grow, so no arena-aware mutation path is needed.
 LumenVal lumen_struct_new_arena(const char *name, int64_t nfields, const char **field_names) {
     if (!arena_enabled) return lumen_struct_new(name, nfields, field_names);
+    if (lumen_has_ops) {
+        LumenOpTable *t = lumen_find_op_table_by_name(name);
+        if (t && t->ops[LUMEN_OP_DROP]) return lumen_struct_new(name, nfields, field_names);
+    }
     if (nfields < 0) lumen_die("struct field count must be >= 0");
     LumenStruct *s = arena_alloc(sizeof(LumenStruct));
     arena_track(s);
     s->kind = OBJ_STRUCT;
     s->rc = ARENA_RC;
+    s->op_table_id = -2;
     s->name = name;
     s->nfields = (size_t)nfields;
     s->field_names = field_names;
@@ -1687,6 +1760,10 @@ LumenVal lumen_matmul(LumenVal a, LumenVal b) {
 }
 
 LumenVal lumen_pow(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_POW);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (both_int(a, b)) {
         int64_t base = lumen_to_int(a);
         int64_t exp = lumen_to_int(b);
@@ -1721,6 +1798,10 @@ LumenVal lumen_div(LumenVal a, LumenVal b) {
     return lumen_from_double(as_num(a) / as_num(b));
 }
 LumenVal lumen_floordiv(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_FLOORDIV);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (both_int(a, b)) {
         int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
@@ -1757,22 +1838,42 @@ LumenVal lumen_neg(LumenVal a) {
     return lumen_from_double(-as_num(a));
 }
 LumenVal lumen_bitnot(LumenVal a) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_BITNOT);
+        if (fn) return ((LumenVal (*)(LumenVal))fn)(a);
+    }
     int64_t ia = lumen_require_int(a, "bitwise '~' expects int");
     return lumen_from_int(~ia);
 }
 LumenVal lumen_bitand(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_BITAND);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (!both_int(a, b)) lumen_die("bitwise '&' expects int");
     return lumen_from_int(lumen_to_int(a) & lumen_to_int(b));
 }
 LumenVal lumen_bitor(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_BITOR);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (!both_int(a, b)) lumen_die("bitwise '|' expects int");
     return lumen_from_int(lumen_to_int(a) | lumen_to_int(b));
 }
 LumenVal lumen_bitxor(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_BITXOR);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (!both_int(a, b)) lumen_die("bitwise '^' expects int");
     return lumen_from_int(lumen_to_int(a) ^ lumen_to_int(b));
 }
 LumenVal lumen_shl(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_SHL);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (!both_int(a, b)) lumen_die("bitwise '<<' expects int");
     int64_t ia = lumen_to_int(a);
     int64_t ib = lumen_to_int(b);
@@ -1781,6 +1882,10 @@ LumenVal lumen_shl(LumenVal a, LumenVal b) {
     return lumen_from_int((int64_t)((uint64_t)ia << (unsigned)ib));
 }
 LumenVal lumen_shr(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_SHR);
+        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    }
     if (!both_int(a, b)) lumen_die("bitwise '>>' expects int");
     int64_t ia = lumen_to_int(a);
     int64_t ib = lumen_to_int(b);
@@ -1816,22 +1921,28 @@ LumenVal lumen_lt(LumenVal a, LumenVal b) {
 }
 LumenVal lumen_le(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
-        void *fn = lumen_find_op(b, LUMEN_OP_LT);
-        if (fn) return lumen_bool(!lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(b, a)));
+        void *fn = lumen_find_op(a, LUMEN_OP_LE);
+        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b)));
+        void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
+        if (lt_fn) return lumen_bool(!lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))lt_fn)(b, a)));
     }
     return lumen_bool(num_cmp(a, b) <= 0);
 }
 LumenVal lumen_gt(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
-        void *fn = lumen_find_op(b, LUMEN_OP_LT);
-        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(b, a)));
+        void *fn = lumen_find_op(a, LUMEN_OP_GT);
+        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b)));
+        void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
+        if (lt_fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))lt_fn)(b, a)));
     }
     return lumen_bool(num_cmp(a, b) > 0);
 }
 LumenVal lumen_ge(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
-        void *fn = lumen_find_op(a, LUMEN_OP_LT);
-        if (fn) return lumen_bool(!lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b)));
+        void *fn = lumen_find_op(a, LUMEN_OP_GE);
+        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b)));
+        void *lt_fn = lumen_find_op(a, LUMEN_OP_LT);
+        if (lt_fn) return lumen_bool(!lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))lt_fn)(a, b)));
     }
     return lumen_bool(num_cmp(a, b) >= 0);
 }
@@ -1839,6 +1950,14 @@ LumenVal lumen_ge(LumenVal a, LumenVal b) {
 int lumen_truthy(LumenVal v) {
     if (lumen_is_bool(v)) return (int)(v & 1);
     if (lumen_is_nil(v))  return 0;
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(v, LUMEN_OP_BOOL);
+        if (fn) {
+            LumenVal rv = ((LumenVal (*)(LumenVal))fn)(v);
+            if (!lumen_is_bool(rv)) lumen_die("__bool__ must return bool");
+            return (int)(rv & 1);
+        }
+    }
     lumen_die("condition must be a bool (strict truthiness)");
 }
 
@@ -1871,7 +1990,13 @@ static int vals_eq(LumenVal a, LumenVal b) {
     return 0;
 }
 LumenVal lumen_eq(LumenVal a, LumenVal b) { return lumen_bool(vals_eq(a, b)); }
-LumenVal lumen_ne(LumenVal a, LumenVal b) { return lumen_bool(!vals_eq(a, b)); }
+LumenVal lumen_ne(LumenVal a, LumenVal b) {
+    if (lumen_has_ops) {
+        void *fn = lumen_find_op(a, LUMEN_OP_NE);
+        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b)));
+    }
+    return lumen_bool(!vals_eq(a, b));
+}
 
 static inline size_t hash_word(uint64_t word) {
     return (size_t)(word * UINT64_C(0x9E3779B97F4A7C15));
@@ -1902,6 +2027,14 @@ static size_t nonint_hash(LumenVal v) {
             s->hash = f;   /* memoized; never 0 (see LumenStr comment) */
         }
         h = s->hash;
+    } else if (lumen_has_ops && lumen_is_ptr(v) && ((LumenObj *)unbox_ptr(v))->kind == OBJ_STRUCT) {
+        void *fn = lumen_find_op(v, LUMEN_OP_HASH);
+        if (fn) {
+            LumenVal hv = ((LumenVal (*)(LumenVal))fn)(v);
+            h = (uint64_t)lumen_require_int(hv, "__hash__ must return int");
+        } else {
+            h = (uint64_t)v;
+        }
     } else {
 
         h = (uint64_t)v;
@@ -1988,11 +2121,12 @@ static void print_val(LumenVal v, int top, int depth) {
             for (size_t i = 0; i < l->len; i++) { if (i) printf(", "); print_inner(l->items[i], depth + 1); }
             printf("]");
         } else if (o->kind == OBJ_STRUCT) {
-            void *str_fn = lumen_find_op(v, LUMEN_OP_STR);
+            void *repr_fn = !top ? lumen_find_op(v, LUMEN_OP_REPR) : NULL;
+            void *str_fn = repr_fn ? repr_fn : lumen_find_op(v, LUMEN_OP_STR);
             if (str_fn) {
                 LumenVal sv = ((LumenVal (*)(LumenVal))str_fn)(v);
                 if (!lumen_is_ptr(sv) || ((LumenObj *)unbox_ptr(sv))->kind != OBJ_STR)
-                    lumen_die("__str__ must return str");
+                    lumen_die(repr_fn ? "__repr__ must return str" : "__str__ must return str");
                 LumenStr *ss = (LumenStr *)unbox_ptr(sv);
                 fwrite(ss->data, 1, ss->len, stdout);
                 return;
@@ -2079,11 +2213,12 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
             for (size_t i = 0; i < l->len; i++) { if (i) sb_puts(b, ", "); sfmt_val(b, l->items[i], 0, depth + 1); }
             sb_puts(b, "]");
         } else if (o->kind == OBJ_STRUCT) {
-            void *str_fn = lumen_find_op(v, LUMEN_OP_STR);
+            void *repr_fn = !top ? lumen_find_op(v, LUMEN_OP_REPR) : NULL;
+            void *str_fn = repr_fn ? repr_fn : lumen_find_op(v, LUMEN_OP_STR);
             if (str_fn) {
                 LumenVal sv = ((LumenVal (*)(LumenVal))str_fn)(v);
                 if (!lumen_is_ptr(sv) || ((LumenObj *)unbox_ptr(sv))->kind != OBJ_STR)
-                    lumen_die("__str__ must return str");
+                    lumen_die(repr_fn ? "__repr__ must return str" : "__str__ must return str");
                 LumenStr *ss = (LumenStr *)unbox_ptr(sv);
                 sb_puts_len(b, ss->data, ss->len);
                 return;
@@ -4027,6 +4162,11 @@ LumenVal lumen_map_has(LumenVal mv, LumenVal key);
 LumenVal lumen_contains(LumenVal recv, LumenVal needle) {
     if (obj_kind(recv) == OBJ_LIST) return lumen_list_contains(recv, needle);
     if (obj_kind(recv) == OBJ_MAP) return lumen_map_has(recv, needle);
+    if (obj_kind(recv) == OBJ_STRUCT) {
+        void *fn = lumen_find_op(recv, LUMEN_OP_CONTAINS);
+        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(recv, needle)));
+        lumen_die("'in' requires a list, map, string, or __contains__ struct");
+    }
     return lumen_str_contains(recv, needle);
 }
 

@@ -90,7 +90,7 @@ impl LumenMap {
         (slot < self.integer_prefix).then_some(slot)
     }
 
-    fn pos(&self, key: &Value) -> Option<usize> {
+    pub(crate) fn pos(&self, key: &Value) -> Option<usize> {
         if let Some(slot) = self.prefix_slot(key) {
             return Some(slot);
         }
@@ -98,6 +98,53 @@ impl LumenMap {
             Some(k) => self.index.get(&k).copied(),
             None => self.linear_pos(key),
         }
+    }
+
+    pub(crate) fn struct_keys(&self) -> Vec<(usize, Value)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                Some((k @ Value::Struct { .. }, _)) => Some((i, k.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn get_slot(&self, slot: usize) -> Option<Value> {
+        Some(self.entries.get(slot)?.as_ref()?.1.clone())
+    }
+
+    pub(crate) fn set_slot_or_push(&mut self, slot: Option<usize>, key: Value, val: Value) {
+        self.ordered_pairs.take();
+        if let Some(i) = slot {
+            self.entries[i].as_mut().unwrap().1 = val;
+        } else {
+            self.entries.push(Some((key, val)));
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn remove_slot(&mut self, slot: usize) -> Option<Value> {
+        self.ordered_pairs.take();
+        let (key, value) = self.entries[slot].take()?;
+        if let Some(k) = map_key(&key) {
+            self.index.remove(&k);
+        }
+        self.integer_prefix = self.integer_prefix.min(slot);
+        self.len -= 1;
+        if self.len <= self.entries.len() / 2 {
+            let mut next = 0;
+            self.entries.retain(|entry| {
+                let Some((key, _)) = entry else { return false };
+                if let Some(k) = map_key(key) {
+                    *self.index.get_mut(&k).unwrap() = next;
+                }
+                next += 1;
+                true
+            });
+        }
+        Some(value)
     }
 
     pub(crate) fn get(&self, key: &Value) -> Option<Value> {
@@ -137,22 +184,7 @@ impl LumenMap {
             Some(k) => self.index.remove(&k),
             None => self.linear_pos(key),
         }?;
-        self.ordered_pairs.take();
-        let (_, value) = self.entries[slot].take()?;
-        self.integer_prefix = self.integer_prefix.min(slot);
-        self.len -= 1;
-        if self.len <= self.entries.len() / 2 {
-            let mut next = 0;
-            self.entries.retain(|entry| {
-                let Some((key, _)) = entry else { return false };
-                if let Some(k) = map_key(key) {
-                    *self.index.get_mut(&k).unwrap() = next;
-                }
-                next += 1;
-                true
-            });
-        }
-        Some(value)
+        self.remove_slot(slot)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
@@ -634,7 +666,7 @@ impl Interp {
                                 b[idx] = v;
                             }
                             (Value::Map(entries), key) => {
-                                entries.borrow_mut().set(key, v);
+                                self.map_set(&entries, key, v)?;
                             }
                             (s @ Value::Struct { .. }, key) => {
                                 if let Some(res) = self.call_dunder(s, "__setitem__", vec![key, v]) {
@@ -689,11 +721,13 @@ impl Interp {
             } => {
                 let before_types = self.cur_types.clone();
                 let res = (|| -> Result<Flow, String> {
-                    if self.eval(cond, env)?.truthy()? {
+                    let cond_v = self.eval(cond, env)?;
+                    if self.value_truthy(&cond_v)? {
                         return self.exec_block(then, env);
                     }
                     for (c, body) in elifs {
-                        if self.eval(c, env)?.truthy()? {
+                        let cv = self.eval(c, env)?;
+                        if self.value_truthy(&cv)? {
                             return self.exec_block(body, env);
                         }
                     }
@@ -709,7 +743,11 @@ impl Interp {
             Stmt::While { cond, body } => {
                 let before_types = self.cur_types.clone();
                 let res = (|| -> Result<Flow, String> {
-                    while self.eval(cond, env)?.truthy()? {
+                    loop {
+                        let cv = self.eval(cond, env)?;
+                        if !self.value_truthy(&cv)? {
+                            break;
+                        }
                         match self.exec_block(body, env)? {
                             Flow::Break => break,
                             Flow::Continue | Flow::Normal => {}
@@ -780,7 +818,7 @@ impl Interp {
             Stmt::Continue => Ok(Flow::Continue),
             Stmt::Raise(e) => {
                 let v = self.eval(e, env)?;
-                Err(format!("{}", v))
+                Err(self.format_val(&v, true, 0)?)
             }
             Stmt::Try {
                 body,
@@ -986,13 +1024,13 @@ impl Interp {
                 Ok(Value::List(Rc::new(RefCell::new(vs))))
             }
             Expr::Map(entries) => {
-                let mut pairs: Vec<(Value, Value)> = Vec::new();
+                let map = lumen_map(Vec::new());
                 for (k, v) in entries {
                     let kv = self.eval(k, env)?;
                     let vv = self.eval(v, env)?;
-                    pairs.push((kv, vv));
+                    self.map_set(&map, kv, vv)?;
                 }
-                Ok(Value::Map(lumen_map(pairs)))
+                Ok(Value::Map(map))
             }
             Expr::Range { .. } => {
                 let items = self.eval_iter(e, env)?;
@@ -1000,7 +1038,8 @@ impl Interp {
             }
 
             Expr::IfElse { cond, then, els } => {
-                if self.eval(cond, env)?.truthy()? {
+                let cv = self.eval(cond, env)?;
+                if self.value_truthy(&cv)? {
                     self.eval(then, env)
                 } else {
                     self.eval(els, env)
@@ -1019,7 +1058,10 @@ impl Interp {
                 for item in items {
                     store_var(env, var, item);
                     let keep = match cond {
-                        Some(c) => self.eval(c, env)?.truthy()?,
+                        Some(c) => {
+                            let cv = self.eval(c, env)?;
+                            self.value_truthy(&cv)?
+                        }
                         None => true,
                     };
                     if keep {
@@ -1058,6 +1100,14 @@ impl Interp {
                         return res;
                     }
                 }
+                if matches!(op, UnOp::BitNot) {
+                    if let Some(res) = self.call_dunder(v.clone(), "__bitnot__", Vec::new()) {
+                        return res;
+                    }
+                }
+                if matches!(op, UnOp::Not) && matches!(v, Value::Struct { .. }) {
+                    return Ok(Value::Bool(!self.value_truthy(&v)?));
+                }
                 match (op, v) {
                     (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(n.wrapping_neg())),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
@@ -1079,17 +1129,19 @@ impl Interp {
                 }
                 if *op == BinOp::And {
                     let l = self.eval(lhs, env)?;
-                    if !l.truthy()? {
+                    if !self.value_truthy(&l)? {
                         return Ok(Value::Bool(false));
                     }
-                    return Ok(Value::Bool(self.eval(rhs, env)?.truthy()?));
+                    let rv = self.eval(rhs, env)?;
+                    return Ok(Value::Bool(self.value_truthy(&rv)?));
                 }
                 if *op == BinOp::Or {
                     let l = self.eval(lhs, env)?;
-                    if l.truthy()? {
+                    if self.value_truthy(&l)? {
                         return Ok(Value::Bool(true));
                     }
-                    return Ok(Value::Bool(self.eval(rhs, env)?.truthy()?));
+                    let rv = self.eval(rhs, env)?;
+                    return Ok(Value::Bool(self.value_truthy(&rv)?));
                 }
                 let l = self.eval(lhs, env)?;
                 let r = self.eval(rhs, env)?;
@@ -1129,9 +1181,8 @@ impl Interp {
                             })
                             .ok_or_else(|| "index out of range".into())
                     }
-                    (Value::Map(entries), key) => entries
-                        .borrow()
-                        .get(&key)
+                    (Value::Map(entries), key) => self
+                        .map_get(&entries, &key)?
                         .ok_or_else(|| "key not found".into()),
                     (s @ Value::Struct { .. }, key) => {
                         if let Some(res) = self.call_dunder(s, "__getitem__", vec![key]) {
@@ -1355,7 +1406,7 @@ impl Interp {
                             let mut out = Vec::new();
                             for v in snapshot {
                                 let keep = self.call_value(f.clone(), vec![v.clone()])?;
-                                if keep.truthy()? {
+                                if self.value_truthy(&keep)? {
                                     out.push(v);
                                 }
                             }
@@ -1388,15 +1439,15 @@ impl Interp {
                         }
                         "has" => {
                             let key = self.eval(&args[0], env)?;
-                            return Ok(Value::Bool(entries.borrow().has(&key)));
+                            return Ok(Value::Bool(self.map_has(entries, &key)?));
                         }
                         "contains" => {
                             let key = self.eval(&args[0], env)?;
-                            return Ok(Value::Bool(entries.borrow().has(&key)));
+                            return Ok(Value::Bool(self.map_has(entries, &key)?));
                         }
                         "get" => {
                             let key = self.eval(&args[0], env)?;
-                            let hit = entries.borrow().get(&key);
+                            let hit = self.map_get(entries, &key)?;
                             return match hit {
                                 Some(v) => Ok(v),
                                 None => {
@@ -1410,7 +1461,7 @@ impl Interp {
                         }
                         "remove" => {
                             let key = self.eval(&args[0], env)?;
-                            let removed = entries.borrow_mut().remove(&key);
+                            let removed = self.map_remove(entries, &key)?;
                             return Ok(removed.unwrap_or(Value::Nil));
                         }
                         _ => {}
@@ -1805,7 +1856,7 @@ impl Interp {
                     },
                     "likely" | "unlikely" => {
                         let v = argvals.first().ok_or_else(|| format!("{name}() expects 1 argument"))?;
-                        return Ok(Value::Bool(v.truthy()?));
+                        return Ok(Value::Bool(self.value_truthy(v)?));
                     }
                     "round" => match argvals.first() {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
@@ -1840,7 +1891,7 @@ impl Interp {
                     }
                     "assert" => {
                         let ok = match argvals.first() {
-                            Some(v) => v.truthy()?,
+                            Some(v) => self.value_truthy(v)?,
                             None => false,
                         };
                         if !ok {
@@ -2261,7 +2312,8 @@ impl Interp {
         Ok(())
     }
 
-    /// Call a first-class function value (named fn, lifted lambda, or closure).
+    /// Call a first-class function value (named fn, lifted lambda, or closure,
+    /// or a struct implementing `__call__`).
     fn call_value(&mut self, f: Value, args: Vec<Value>) -> Result<Value, String> {
         match f {
             Value::Func(def, captured) => {
@@ -2271,8 +2323,99 @@ impl Interp {
                     self.invoke_cap(&def, args, &captured)
                 }
             }
+            s @ Value::Struct { .. } => {
+                if let Some(res) = self.call_dunder(s, "__call__", args) {
+                    res
+                } else {
+                    Err("expected a function value".into())
+                }
+            }
             _ => Err("expected a function value".into()),
         }
+    }
+
+    fn value_truthy(&mut self, v: &Value) -> Result<bool, String> {
+        match v {
+            Value::Bool(b) => Ok(*b),
+            Value::Nil => Ok(false),
+            Value::Struct { .. } => {
+                if let Some(res) = self.call_dunder(v.clone(), "__bool__", Vec::new()) {
+                    match res? {
+                        Value::Bool(b) => Ok(b),
+                        _ => Err("__bool__ must return bool".into()),
+                    }
+                } else {
+                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                }
+            }
+            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+        }
+    }
+
+    fn validate_map_key_hash(&mut self, k: &Value) -> Result<(), String> {
+        if matches!(k, Value::Struct { .. }) {
+            if let Some(res) = self.call_dunder(k.clone(), "__hash__", Vec::new()) {
+                if !matches!(res?, Value::Int(_)) {
+                    return Err("__hash__ must return int".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn map_keys_eq(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        if matches!(a, Value::Struct { .. }) {
+            if let Some(res) = self.call_dunder(a.clone(), "__eq__", vec![b.clone()]) {
+                let rv = res?;
+                return self.value_truthy(&rv);
+            }
+        }
+        Ok(values_eq(a, b))
+    }
+
+    fn map_find_slot(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<usize>, String> {
+        self.validate_map_key_hash(key)?;
+        if !matches!(key, Value::Struct { .. }) {
+            return Ok(m.borrow().pos(key));
+        }
+        let cands = m.borrow().struct_keys();
+        for (slot, k) in cands {
+            if self.map_keys_eq(&k, key)? {
+                return Ok(Some(slot));
+            }
+        }
+        Ok(None)
+    }
+
+    fn map_get(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
+        Ok(match self.map_find_slot(m, key)? {
+            Some(slot) => m.borrow().get_slot(slot),
+            None => None,
+        })
+    }
+
+    fn map_has(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<bool, String> {
+        Ok(self.map_find_slot(m, key)?.is_some())
+    }
+
+    fn map_set(&mut self, m: &Rc<RefCell<LumenMap>>, key: Value, val: Value) -> Result<(), String> {
+        if !matches!(key, Value::Struct { .. }) {
+            m.borrow_mut().set(key, val);
+            return Ok(());
+        }
+        let slot = self.map_find_slot(m, &key)?;
+        m.borrow_mut().set_slot_or_push(slot, key, val);
+        Ok(())
+    }
+
+    fn map_remove(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
+        if !matches!(key, Value::Struct { .. }) {
+            return Ok(m.borrow_mut().remove(key));
+        }
+        Ok(match self.map_find_slot(m, key)? {
+            Some(slot) => m.borrow_mut().remove_slot(slot),
+            None => None,
+        })
     }
 
     fn call_function(&mut self, name: &str, args: Vec<Value>) -> Result<Value, String> {
@@ -2284,14 +2427,22 @@ impl Interp {
         self.invoke(&f, args)
     }
 
-    fn value_in(&self, x: &Value, container: &Value) -> Result<bool, String> {
+    fn value_in(&mut self, x: &Value, container: &Value) -> Result<bool, String> {
         match container {
             Value::List(items) => Ok(items.borrow().iter().any(|e| values_eq(e, x))),
-            Value::Map(entries) => Ok(entries.borrow().has(x)),
+            Value::Map(entries) => self.map_has(entries, x),
             Value::Str(hay) => match x {
                 Value::Str(needle) => Ok(hay.contains(needle.as_str())),
                 _ => Err("'in' on a string requires a string on the left".into()),
             },
+            s @ Value::Struct { .. } => {
+                if let Some(res) = self.call_dunder(s.clone(), "__contains__", vec![x.clone()]) {
+                    let rv = res?;
+                    self.value_truthy(&rv)
+                } else {
+                    Err("'in' requires a list, map, string, or __contains__ struct".into())
+                }
+            }
             _ => Err("'in' requires a list, map, or string on the right".into()),
         }
     }
@@ -2324,26 +2475,87 @@ impl Interp {
             BinOp::Sub => self.call_dunder(l.clone(), "__sub__", vec![r.clone()]),
             BinOp::Mul => self.call_dunder(l.clone(), "__mul__", vec![r.clone()]),
             BinOp::Div => self.call_dunder(l.clone(), "__div__", vec![r.clone()]),
+            BinOp::FloorDiv => self.call_dunder(l.clone(), "__floordiv__", vec![r.clone()]),
             BinOp::Mod => self.call_dunder(l.clone(), "__mod__", vec![r.clone()]),
+            BinOp::Pow => self.call_dunder(l.clone(), "__pow__", vec![r.clone()]),
             BinOp::MatMul => self.call_dunder(l.clone(), "__matmul__", vec![r.clone()]),
-            BinOp::Eq => self
-                .call_dunder(l.clone(), "__eq__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(res?.truthy()?))),
-            BinOp::Ne => self
-                .call_dunder(l.clone(), "__eq__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
-            BinOp::Lt => self
-                .call_dunder(l.clone(), "__lt__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(res?.truthy()?))),
-            BinOp::Gt => self
-                .call_dunder(r.clone(), "__lt__", vec![l.clone()])
-                .map(|res| Ok(Value::Bool(res?.truthy()?))),
-            BinOp::Le => self
-                .call_dunder(r.clone(), "__lt__", vec![l.clone()])
-                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
-            BinOp::Ge => self
-                .call_dunder(l.clone(), "__lt__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            BinOp::BitAnd => self.call_dunder(l.clone(), "__bitand__", vec![r.clone()]),
+            BinOp::BitOr => self.call_dunder(l.clone(), "__bitor__", vec![r.clone()]),
+            BinOp::BitXor => self.call_dunder(l.clone(), "__bitxor__", vec![r.clone()]),
+            BinOp::Shl => self.call_dunder(l.clone(), "__shl__", vec![r.clone()]),
+            BinOp::Shr => self.call_dunder(l.clone(), "__shr__", vec![r.clone()]),
+            BinOp::Eq => self.call_dunder(l.clone(), "__eq__", vec![r.clone()]).map(|res| {
+                let rv = res?;
+                Ok(Value::Bool(self.value_truthy(&rv)?))
+            }),
+            BinOp::Ne => {
+                if let Some(res) = self.call_dunder(l.clone(), "__ne__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.call_dunder(l.clone(), "__eq__", vec![r.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(!self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::Lt => self.call_dunder(l.clone(), "__lt__", vec![r.clone()]).map(|res| {
+                let rv = res?;
+                Ok(Value::Bool(self.value_truthy(&rv)?))
+            }),
+            BinOp::Gt => {
+                if let Some(res) = self.call_dunder(l.clone(), "__gt__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.call_dunder(r.clone(), "__lt__", vec![l.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::Le => {
+                if let Some(res) = self.call_dunder(l.clone(), "__le__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.call_dunder(r.clone(), "__lt__", vec![l.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(!self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::Ge => {
+                if let Some(res) = self.call_dunder(l.clone(), "__ge__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.call_dunder(l.clone(), "__lt__", vec![r.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(!self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::In => self
+                .call_dunder(r.clone(), "__contains__", vec![l.clone()])
+                .map(|res| {
+                    let rv = res?;
+                    Ok(Value::Bool(self.value_truthy(&rv)?))
+                }),
+            BinOp::NotIn => self
+                .call_dunder(r.clone(), "__contains__", vec![l.clone()])
+                .map(|res| {
+                    let rv = res?;
+                    Ok(Value::Bool(!self.value_truthy(&rv)?))
+                }),
             _ => None,
         }
     }
@@ -2383,6 +2595,14 @@ impl Interp {
                 Ok(format!("{{{}}}", parts.join(", ")))
             }
             Value::Struct { name, fields } => {
+                if !top {
+                    if let Some(res) = self.call_dunder(v.clone(), "__repr__", Vec::new()) {
+                        return match res? {
+                            Value::Str(s) => Ok(s.as_ref().clone()),
+                            _ => Err("__repr__ must return str".into()),
+                        };
+                    }
+                }
                 if let Some(res) = self.call_dunder(v.clone(), "__str__", Vec::new()) {
                     return match res? {
                         Value::Str(s) => Ok(s.as_ref().clone()),
@@ -2401,7 +2621,7 @@ impl Interp {
         }
     }
 
-    pub(crate) fn binop(&self, op: BinOp, l: Value, r: Value) -> Result<Value, String> {
+    pub(crate) fn binop(&mut self, op: BinOp, l: Value, r: Value) -> Result<Value, String> {
         use Value::*;
         Ok(match (op, l, r) {
             // Integer arithmetic wraps to 48 bits (wrap48 after a 64-bit wrapping op).

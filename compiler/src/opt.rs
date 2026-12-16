@@ -5,26 +5,16 @@
 //! arithmetic (48-bit wrap) and CSE only hoists provably side-effect-free atoms.
 
 use crate::ast::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn optimize_program(prog: &mut Program) {
     // Run the pass pipeline to a fixpoint: folds expose new inlines, inlines
-    // expose new folds/CSE. One pass leaves some on the table. Cap rounds so a
-    // pathological input can't loop forever; in practice it converges in 2-3.
-    // Convergence is detected by a structural fingerprint (Debug) of the program;
-    // each pass is already semantics-preserving, so iterating can't change meaning.
-    // Carry the post-round fingerprint into the next round instead of formatting
-    // the program twice per round (P3-11; the Debug fingerprint is still the
-    // fallback until passes report change counts).
+    // expose new folds/const-prop/CSE/DCE. Each pass reports whether it mutated
+    // the AST so convergence needs no O(AST) Debug-formatting snapshot.
     const MAX_ROUNDS: usize = 5;
-    let mut before = format!("{prog:?}");
     for _ in 0..MAX_ROUNDS {
-        opt_round(prog);
-        let after = format!("{prog:?}");
-        if after == before {
+        if !opt_round(prog) {
             break;
         }
-        before = after;
     }
 }
 
@@ -32,37 +22,75 @@ fn is_native_unboxed_fn(f: &FnDef) -> bool {
     f.has_attr("nogc") || f.has_attr("gpu") || f.abi.is_some()
 }
 
-fn opt_round(prog: &mut Program) {
-    inline_program(prog);
+fn opt_round(prog: &mut Program) -> bool {
+    let mut changed = inline_program(prog);
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => {
+                if const_prop_fn(f) {
+                    changed = true;
+                }
                 if is_native_unboxed_fn(f) {
-                    opt_native_block(&mut f.body);
-                    dce_block(&mut f.body);
-                    strip_srclines(&mut f.body);
+                    if opt_native_block(&mut f.body) {
+                        changed = true;
+                    }
+                    if dce_block(&mut f.body) {
+                        changed = true;
+                    }
+                    if strip_srclines_changed(&mut f.body) {
+                        changed = true;
+                    }
                     continue;
                 }
-                opt_block(&mut f.body);
-                cse_function(f);
-                dce_block(&mut f.body);
-                strip_srclines(&mut f.body);
+                if opt_block(&mut f.body) {
+                    changed = true;
+                }
+                if cse_function(f) {
+                    changed = true;
+                }
+                if dce_block(&mut f.body) {
+                    changed = true;
+                }
+                if strip_srclines_changed(&mut f.body) {
+                    changed = true;
+                }
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
+                    if const_prop_fn(m) {
+                        changed = true;
+                    }
                     if is_native_unboxed_fn(m) || s.repr_c {
-                        opt_native_block(&mut m.body);
-                        dce_block(&mut m.body);
-                        strip_srclines(&mut m.body);
+                        if opt_native_block(&mut m.body) {
+                            changed = true;
+                        }
+                        if dce_block(&mut m.body) {
+                            changed = true;
+                        }
+                        if strip_srclines_changed(&mut m.body) {
+                            changed = true;
+                        }
                         continue;
                     }
-                    opt_block(&mut m.body);
-                    cse_function(m);
-                    dce_block(&mut m.body);
-                    strip_srclines(&mut m.body);
+                    if opt_block(&mut m.body) {
+                        changed = true;
+                    }
+                    if cse_function(m) {
+                        changed = true;
+                    }
+                    if dce_block(&mut m.body) {
+                        changed = true;
+                    }
+                    if strip_srclines_changed(&mut m.body) {
+                        changed = true;
+                    }
                 }
             }
-            Item::Stmt(s) => opt_stmt(s),
+            Item::Stmt(s) => {
+                if opt_stmt(s) {
+                    changed = true;
+                }
+            }
             Item::Const { .. }
             | Item::Static { .. }
             | Item::ExternBlock(_)
@@ -83,8 +111,8 @@ fn opt_round(prog: &mut Program) {
             }
         })
         .collect();
-    if top.len() > 1 {
-        dce_block(&mut top);
+    if top.len() > 1 && dce_block(&mut top) {
+        changed = true;
 
         // Rebuild the program instead of writing survivors back into the old
         // statement slots. The old loop left the slot count unchanged, so when
@@ -104,6 +132,11 @@ fn opt_round(prog: &mut Program) {
         }
         *prog = rebuilt;
     }
+
+    if dce_functions(prog) {
+        changed = true;
+    }
+    changed
 }
 
 struct Inlinable {
@@ -111,12 +144,7 @@ struct Inlinable {
     body: Expr,
 }
 
-// Growth guard: inlining can duplicate argument expressions, and repeated
-// rounds can compound that. A per-round cap keeps pathological mutual
-// recursion from expanding the AST without bound.
-static INLINE_BUDGET: AtomicUsize = AtomicUsize::new(0);
-
-fn inline_program(prog: &mut Program) {
+fn inline_program(prog: &mut Program) -> bool {
     let mut boxed_cands: HashMap<String, Inlinable> = HashMap::new();
     let mut native_cands: HashMap<String, Inlinable> = HashMap::new();
     for item in prog.iter() {
@@ -147,10 +175,13 @@ fn inline_program(prog: &mut Program) {
         }
     }
     if boxed_cands.is_empty() && native_cands.is_empty() {
-        return;
+        return false;
     }
 
-    INLINE_BUDGET.store(512, Ordering::Relaxed);
+    // Per-round expansion cap passed explicitly rather than via global atomics.
+    let mut budget = 512usize;
+    let mut alpha = 0usize;
+    let mut any_changed = false;
     for _ in 0..5 {
         let mut changed = false;
         for item in prog.iter_mut() {
@@ -167,7 +198,7 @@ fn inline_program(prog: &mut Program) {
                         continue;
                     }
                     for s in f.body.iter_mut() {
-                        inline_stmt(s, cands, &mut changed);
+                        inline_stmt(s, cands, &mut changed, &mut budget, &mut alpha);
                     }
                 }
                 Item::Struct(s) => {
@@ -183,12 +214,12 @@ fn inline_program(prog: &mut Program) {
                             continue;
                         }
                         for st in m.body.iter_mut() {
-                            inline_stmt(st, cands, &mut changed);
+                            inline_stmt(st, cands, &mut changed, &mut budget, &mut alpha);
                         }
                     }
                 }
                 Item::Stmt(s) if !boxed_cands.is_empty() => {
-                    inline_stmt(s, &boxed_cands, &mut changed);
+                    inline_stmt(s, &boxed_cands, &mut changed, &mut budget, &mut alpha);
                 }
                 _ => {}
             }
@@ -196,7 +227,9 @@ fn inline_program(prog: &mut Program) {
         if !changed {
             break;
         }
+        any_changed = true;
     }
+    any_changed
 }
 
 fn expr_calls(e: &Expr, name: &str) -> bool {
@@ -218,18 +251,24 @@ fn pure_arg(e: &Expr) -> bool {
     )
 }
 
-fn inline_stmt(s: &mut Stmt, cands: &HashMap<String, Inlinable>, changed: &mut bool) {
+fn inline_stmt(
+    s: &mut Stmt,
+    cands: &HashMap<String, Inlinable>,
+    changed: &mut bool,
+    budget: &mut usize,
+    alpha: &mut usize,
+) {
     match s {
         Stmt::Let { value, .. } | Stmt::ExprStmt(value) | Stmt::Return(Some(value)) => {
-            inline_expr(value, cands, changed)
+            inline_expr(value, cands, changed, budget, alpha)
         }
         Stmt::Assign { target, value } => {
-            inline_expr(target, cands, changed);
-            inline_expr(value, cands, changed);
+            inline_expr(target, cands, changed, budget, alpha);
+            inline_expr(value, cands, changed, budget, alpha);
         }
         Stmt::DerefAssign { ptr, value } => {
-            inline_expr(ptr, cands, changed);
-            inline_expr(value, cands, changed);
+            inline_expr(ptr, cands, changed, budget, alpha);
+            inline_expr(value, cands, changed, budget, alpha);
         }
         Stmt::If {
             cond,
@@ -237,127 +276,133 @@ fn inline_stmt(s: &mut Stmt, cands: &HashMap<String, Inlinable>, changed: &mut b
             elifs,
             els,
         } => {
-            inline_expr(cond, cands, changed);
+            inline_expr(cond, cands, changed, budget, alpha);
             for st in then.iter_mut() {
-                inline_stmt(st, cands, changed);
+                inline_stmt(st, cands, changed, budget, alpha);
             }
             for (c, b) in elifs.iter_mut() {
-                inline_expr(c, cands, changed);
+                inline_expr(c, cands, changed, budget, alpha);
                 for st in b.iter_mut() {
-                    inline_stmt(st, cands, changed);
+                    inline_stmt(st, cands, changed, budget, alpha);
                 }
             }
             if let Some(b) = els {
                 for st in b.iter_mut() {
-                    inline_stmt(st, cands, changed);
+                    inline_stmt(st, cands, changed, budget, alpha);
                 }
             }
         }
         Stmt::While { cond, body } => {
-            inline_expr(cond, cands, changed);
+            inline_expr(cond, cands, changed, budget, alpha);
             for st in body.iter_mut() {
-                inline_stmt(st, cands, changed);
+                inline_stmt(st, cands, changed, budget, alpha);
             }
         }
         Stmt::For { iter, body, .. } => {
-            inline_expr(iter, cands, changed);
+            inline_expr(iter, cands, changed, budget, alpha);
             for st in body.iter_mut() {
-                inline_stmt(st, cands, changed);
+                inline_stmt(st, cands, changed, budget, alpha);
             }
         }
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             for st in body.iter_mut() {
-                inline_stmt(st, cands, changed);
+                inline_stmt(st, cands, changed, budget, alpha);
             }
         }
         _ => {}
     }
 }
 
-fn inline_expr(e: &mut Expr, cands: &HashMap<String, Inlinable>, changed: &mut bool) {
-    if INLINE_BUDGET.load(Ordering::Relaxed) == 0 {
+fn inline_expr(
+    e: &mut Expr,
+    cands: &HashMap<String, Inlinable>,
+    changed: &mut bool,
+    budget: &mut usize,
+    alpha: &mut usize,
+) {
+    if *budget == 0 {
         return;
     }
     match e {
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
-        | Expr::Cast { expr, .. } => inline_expr(expr, cands, changed),
+        | Expr::Cast { expr, .. } => inline_expr(expr, cands, changed, budget, alpha),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs.iter_mut() {
-                inline_expr(a, cands, changed);
+                inline_expr(a, cands, changed, budget, alpha);
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            inline_expr(lhs, cands, changed);
-            inline_expr(rhs, cands, changed);
+            inline_expr(lhs, cands, changed, budget, alpha);
+            inline_expr(rhs, cands, changed, budget, alpha);
         }
         Expr::Call { callee, args } => {
-            inline_expr(callee, cands, changed);
+            inline_expr(callee, cands, changed, budget, alpha);
             for a in args.iter_mut() {
-                inline_expr(a, cands, changed);
+                inline_expr(a, cands, changed, budget, alpha);
             }
         }
         Expr::NamedCall { callee, args } => {
-            inline_expr(callee, cands, changed);
+            inline_expr(callee, cands, changed, budget, alpha);
             for (_, a) in args.iter_mut() {
-                inline_expr(a, cands, changed);
+                inline_expr(a, cands, changed, budget, alpha);
             }
         }
         Expr::Method { obj, args, .. } => {
-            inline_expr(obj, cands, changed);
+            inline_expr(obj, cands, changed, budget, alpha);
             for a in args.iter_mut() {
-                inline_expr(a, cands, changed);
+                inline_expr(a, cands, changed, budget, alpha);
             }
         }
-        Expr::Field { obj, .. } => inline_expr(obj, cands, changed),
+        Expr::Field { obj, .. } => inline_expr(obj, cands, changed, budget, alpha),
         Expr::Index { obj, index } => {
-            inline_expr(obj, cands, changed);
-            inline_expr(index, cands, changed);
+            inline_expr(obj, cands, changed, budget, alpha);
+            inline_expr(index, cands, changed, budget, alpha);
         }
         Expr::IfElse { cond, then, els } => {
-            inline_expr(cond, cands, changed);
-            inline_expr(then, cands, changed);
-            inline_expr(els, cands, changed);
+            inline_expr(cond, cands, changed, budget, alpha);
+            inline_expr(then, cands, changed, budget, alpha);
+            inline_expr(els, cands, changed, budget, alpha);
         }
         Expr::List(xs) => {
             for x in xs.iter_mut() {
-                inline_expr(x, cands, changed);
+                inline_expr(x, cands, changed, budget, alpha);
             }
         }
         Expr::Map(kvs) => {
             for (k, v) in kvs.iter_mut() {
-                inline_expr(k, cands, changed);
-                inline_expr(v, cands, changed);
+                inline_expr(k, cands, changed, budget, alpha);
+                inline_expr(v, cands, changed, budget, alpha);
             }
         }
         Expr::Range { lo, hi } => {
-            inline_expr(lo, cands, changed);
-            inline_expr(hi, cands, changed);
+            inline_expr(lo, cands, changed, budget, alpha);
+            inline_expr(hi, cands, changed, budget, alpha);
         }
         Expr::Slice { obj, lo, hi } => {
-            inline_expr(obj, cands, changed);
+            inline_expr(obj, cands, changed, budget, alpha);
             if let Some(lo) = lo {
-                inline_expr(lo, cands, changed);
+                inline_expr(lo, cands, changed, budget, alpha);
             }
             if let Some(hi) = hi {
-                inline_expr(hi, cands, changed);
+                inline_expr(hi, cands, changed, budget, alpha);
             }
         }
         Expr::FStr(parts) => {
             for p in parts.iter_mut() {
                 if let FStrPart::Expr(pe) = p {
-                    inline_expr(pe, cands, changed);
+                    inline_expr(pe, cands, changed, budget, alpha);
                 }
             }
         }
         Expr::ListComp {
             elem, iter, cond, ..
         } => {
-            inline_expr(elem, cands, changed);
-            inline_expr(iter, cands, changed);
+            inline_expr(elem, cands, changed, budget, alpha);
+            inline_expr(iter, cands, changed, budget, alpha);
             if let Some(c) = cond {
-                inline_expr(c, cands, changed);
+                inline_expr(c, cands, changed, budget, alpha);
             }
         }
         _ => {}
@@ -374,17 +419,15 @@ fn inline_expr(e: &mut Expr, cands: &HashMap<String, Inlinable>, changed: &mut b
                         .zip(args.iter())
                         .collect();
                     let mut inlined = c.body.clone();
-                    subst_params(&mut inlined, &map);
+                    subst_params(&mut inlined, &map, alpha);
                     *e = inlined;
                     *changed = true;
-                    INLINE_BUDGET.fetch_sub(1, Ordering::Relaxed);
+                    *budget = budget.saturating_sub(1);
                 }
             }
         }
     }
 }
-
-static INLINE_ALPHA: AtomicUsize = AtomicUsize::new(0);
 
 fn mentions_ident(e: &Expr, name: &str) -> bool {
     let mut found = false;
@@ -496,7 +539,7 @@ pub(crate) fn rename_binder(e: &mut Expr, from: &str, to: &str) {
     }
 }
 
-fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
+fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>, alpha: &mut usize) {
     match e {
         Expr::Ident(n) => {
             if let Some(replacement) = map.get(n.as_str()) {
@@ -506,72 +549,72 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
-        | Expr::Cast { expr, .. } => subst_params(expr, map),
+        | Expr::Cast { expr, .. } => subst_params(expr, map, alpha),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs.iter_mut() {
-                subst_params(a, map);
+                subst_params(a, map, alpha);
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            subst_params(lhs, map);
-            subst_params(rhs, map);
+            subst_params(lhs, map, alpha);
+            subst_params(rhs, map, alpha);
         }
         Expr::Call { callee, args } => {
-            subst_params(callee, map);
+            subst_params(callee, map, alpha);
             for a in args.iter_mut() {
-                subst_params(a, map);
+                subst_params(a, map, alpha);
             }
         }
         Expr::NamedCall { callee, args } => {
-            subst_params(callee, map);
+            subst_params(callee, map, alpha);
             for (_, a) in args.iter_mut() {
-                subst_params(a, map);
+                subst_params(a, map, alpha);
             }
         }
         Expr::Method { obj, args, .. } => {
-            subst_params(obj, map);
+            subst_params(obj, map, alpha);
             for a in args.iter_mut() {
-                subst_params(a, map);
+                subst_params(a, map, alpha);
             }
         }
-        Expr::Field { obj, .. } => subst_params(obj, map),
+        Expr::Field { obj, .. } => subst_params(obj, map, alpha),
         Expr::Index { obj, index } => {
-            subst_params(obj, map);
-            subst_params(index, map);
+            subst_params(obj, map, alpha);
+            subst_params(index, map, alpha);
         }
         Expr::IfElse { cond, then, els } => {
-            subst_params(cond, map);
-            subst_params(then, map);
-            subst_params(els, map);
+            subst_params(cond, map, alpha);
+            subst_params(then, map, alpha);
+            subst_params(els, map, alpha);
         }
         Expr::List(xs) => {
             for x in xs.iter_mut() {
-                subst_params(x, map);
+                subst_params(x, map, alpha);
             }
         }
         Expr::Map(kvs) => {
             for (k, v) in kvs.iter_mut() {
-                subst_params(k, map);
-                subst_params(v, map);
+                subst_params(k, map, alpha);
+                subst_params(v, map, alpha);
             }
         }
         Expr::Range { lo, hi } => {
-            subst_params(lo, map);
-            subst_params(hi, map);
+            subst_params(lo, map, alpha);
+            subst_params(hi, map, alpha);
         }
         Expr::Slice { obj, lo, hi } => {
-            subst_params(obj, map);
+            subst_params(obj, map, alpha);
             if let Some(lo) = lo {
-                subst_params(lo, map);
+                subst_params(lo, map, alpha);
             }
             if let Some(hi) = hi {
-                subst_params(hi, map);
+                subst_params(hi, map, alpha);
             }
         }
         Expr::FStr(parts) => {
             for p in parts.iter_mut() {
                 if let FStrPart::Expr(pe) = p {
-                    subst_params(pe, map);
+                    subst_params(pe, map, alpha);
                 }
             }
         }
@@ -582,7 +625,7 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
             cond,
         } => {
             // The iterable is outside the binder's scope.
-            subst_params(iter, map);
+            subst_params(iter, map, alpha);
             // A replacement atom whose name equals the binder would be captured
             // by the comprehension. Alpha-rename the binder first (the fresh
             // name starts with '#' so it is unspellable in source).
@@ -591,7 +634,8 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
                 .values()
                 .any(|repl| mentions_ident(repl, binder.as_str()))
             {
-                let n = INLINE_ALPHA.fetch_add(1, Ordering::Relaxed);
+                let n = *alpha;
+                *alpha += 1;
                 let fresh = format!("#inl{n}");
                 rename_binder(elem, binder.as_str(), &fresh);
                 if let Some(c) = cond {
@@ -602,15 +646,15 @@ fn subst_params(e: &mut Expr, map: &HashMap<&str, &Expr>) {
             }
             let mut sub = map.clone();
             sub.remove(binder.as_str());
-            subst_params(elem, &sub);
+            subst_params(elem, &sub, alpha);
             if let Some(c) = cond {
-                subst_params(c, &sub);
+                subst_params(c, &sub, alpha);
             }
         }
         // Lambdas are removed by lift before opt; Closure captures are atoms.
         Expr::Closure { captures, .. } => {
             for c in captures.iter_mut() {
-                subst_params(c, map);
+                subst_params(c, map, alpha);
             }
         }
         _ => {}
@@ -705,10 +749,13 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
-fn opt_block(body: &mut Vec<Stmt>) {
+fn opt_block(body: &mut Vec<Stmt>) -> bool {
+    let mut changed = false;
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     for mut s in body.drain(..) {
-        opt_stmt(&mut s);
+        if opt_stmt(&mut s) {
+            changed = true;
+        }
         match s {
             Stmt::If {
                 cond,
@@ -719,6 +766,7 @@ fn opt_block(body: &mut Vec<Stmt>) {
                 IfPick::Block(which) => {
                     let chosen = pick_block(which, then, elifs, els);
                     out.extend(chosen);
+                    changed = true;
                 }
 
                 IfPick::Unknown => out.push(Stmt::If {
@@ -730,6 +778,7 @@ fn opt_block(body: &mut Vec<Stmt>) {
             },
             Stmt::While { cond, body } => {
                 if matches!(cond, Expr::Bool(false)) {
+                    changed = true;
                 } else {
                     out.push(Stmt::While { cond, body });
                 }
@@ -738,6 +787,7 @@ fn opt_block(body: &mut Vec<Stmt>) {
         }
     }
     *body = out;
+    changed
 }
 
 // Track the line number of the first SrcLine in a block, for hoisting
@@ -752,6 +802,11 @@ fn first_srcline(body: &[Stmt]) -> Option<u32> {
 }
 
 pub fn strip_srclines(body: &mut Vec<Stmt>) {
+    strip_srclines_changed(body);
+}
+
+fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
+    let mut changed = false;
     // Phase 1: recursively process nested blocks.
     // For loops, capture the first SrcLine before stripping, strip, remove
     // all SrcLines from the loop body, then schedule a hoist insert.
@@ -762,12 +817,18 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
             Stmt::If {
                 then, elifs, els, ..
             } => {
-                strip_srclines(then);
+                if strip_srclines_changed(then) {
+                    changed = true;
+                }
                 for (_, b) in elifs.iter_mut() {
-                    strip_srclines(b);
+                    if strip_srclines_changed(b) {
+                        changed = true;
+                    }
                 }
                 if let Some(b) = els {
-                    strip_srclines(b);
+                    if strip_srclines_changed(b) {
+                        changed = true;
+                    }
                 }
             }
             // For loops: hoist the loop body's FIRST SrcLine out to before
@@ -776,20 +837,35 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
             // for any fault inside the loop body).
             Stmt::While { body: loop_body, .. } | Stmt::For { body: loop_body, .. } => {
                 let hoisted = first_srcline(loop_body);
-                strip_srclines(loop_body);
+                if strip_srclines_changed(loop_body) {
+                    changed = true;
+                }
+                let before_len = loop_body.len();
                 // Remove ALL SrcLines from the loop body.
                 loop_body.retain(|s| !matches!(s, Stmt::SrcLine(_)));
+                if loop_body.len() != before_len {
+                    changed = true;
+                }
                 if let Some(n) = hoisted {
                     loop_hoists.push((idx, n));
+                    changed = true;
                 }
             }
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                strip_srclines(body);
-                strip_srclines(catch_body);
+                if strip_srclines_changed(body) {
+                    changed = true;
+                }
+                if strip_srclines_changed(catch_body) {
+                    changed = true;
+                }
             }
-            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => strip_srclines(body),
+            Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
+                if strip_srclines_changed(body) {
+                    changed = true;
+                }
+            }
             _ => {}
         }
     }
@@ -807,6 +883,7 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
         if let Stmt::SrcLine(_) = &body[i] {
             if i + 1 < body.len() && !can_fault(&body[i + 1]) {
                 i += 1;
+                changed = true;
                 continue;
             }
         }
@@ -819,6 +896,7 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
         if let Stmt::SrcLine(n) = &s {
             if let Some(Stmt::SrcLine(m)) = deduped.last() {
                 if m == n {
+                    changed = true;
                     continue;
                 }
             }
@@ -826,6 +904,7 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
         deduped.push(s);
     }
     *body = deduped;
+    changed
 }
 
 fn can_fault(s: &Stmt) -> bool {
@@ -936,114 +1015,105 @@ fn pick_block(
     }
 }
 
-fn opt_stmt(s: &mut Stmt) {
+fn opt_stmt(s: &mut Stmt) -> bool {
     match s {
         Stmt::Let { value, .. } => fold_here(value),
-        Stmt::Assign { target, value } => {
-            fold_here(target);
-            fold_here(value);
-        }
-        Stmt::DerefAssign { ptr, value } => {
-            fold_here(ptr);
-            fold_here(value);
-        }
-        Stmt::ExprStmt(e) => fold_here(e),
-        Stmt::Return(Some(e)) => fold_here(e),
-        Stmt::Return(None) => {}
+        Stmt::Assign { target, value } => fold_here(target) | fold_here(value),
+        Stmt::DerefAssign { ptr, value } => fold_here(ptr) | fold_here(value),
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => fold_here(e),
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
         Stmt::If {
             cond,
             then,
             elifs,
             els,
         } => {
-            fold_here(cond);
-            opt_block(then);
+            let mut changed = fold_here(cond);
+            if opt_block(then) {
+                changed = true;
+            }
             for (c, b) in elifs.iter_mut() {
-                fold_here(c);
-                opt_block(b);
+                if fold_here(c) {
+                    changed = true;
+                }
+                if opt_block(b) {
+                    changed = true;
+                }
             }
             if let Some(b) = els {
-                opt_block(b);
+                if opt_block(b) {
+                    changed = true;
+                }
             }
+            changed
         }
-        Stmt::While { cond, body } => {
-            fold_here(cond);
-            opt_block(body);
-        }
-        Stmt::For { iter, body, .. } => {
-            fold_here(iter);
-            opt_block(body);
-        }
+        Stmt::While { cond, body } => fold_here(cond) | opt_block(body),
+        Stmt::For { iter, body, .. } => fold_here(iter) | opt_block(body),
         Stmt::Try {
             body, catch_body, ..
-        } => {
-            opt_block(body);
-            opt_block(catch_body);
-        }
+        } => opt_block(body) | opt_block(catch_body),
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => opt_block(body),
-        Stmt::Raise(e) => fold_here(e),
-        Stmt::Break | Stmt::Continue => {}
-        Stmt::SrcLine(_) => {}
     }
 }
 
-fn fold_here(e: &mut Expr) {
+fn fold_here(e: &mut Expr) -> bool {
+    let mut changed = false;
     match e {
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
-        | Expr::Cast { expr, .. } => fold_here(expr),
+        | Expr::Cast { expr, .. } => changed = fold_here(expr),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs.iter_mut() {
-                fold_here(a);
+                changed |= fold_here(a);
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            fold_here(lhs);
-            fold_here(rhs);
+            changed |= fold_here(lhs);
+            changed |= fold_here(rhs);
         }
         Expr::Call { callee, args } => {
-            fold_here(callee);
+            changed |= fold_here(callee);
             for a in args.iter_mut() {
-                fold_here(a);
+                changed |= fold_here(a);
             }
         }
         Expr::NamedCall { callee, args } => {
-            fold_here(callee);
+            changed |= fold_here(callee);
             for (_, a) in args.iter_mut() {
-                fold_here(a);
+                changed |= fold_here(a);
             }
         }
         Expr::Method { obj, args, .. } => {
-            fold_here(obj);
+            changed |= fold_here(obj);
             for a in args.iter_mut() {
-                fold_here(a);
+                changed |= fold_here(a);
             }
         }
-        Expr::Field { obj, .. } => fold_here(obj),
+        Expr::Field { obj, .. } => changed = fold_here(obj),
         Expr::Index { obj, index } => {
-            fold_here(obj);
-            fold_here(index);
+            changed |= fold_here(obj);
+            changed |= fold_here(index);
         }
         Expr::List(xs) => {
             for x in xs.iter_mut() {
-                fold_here(x);
+                changed |= fold_here(x);
             }
         }
         Expr::Map(kvs) => {
             for (k, v) in kvs.iter_mut() {
-                fold_here(k);
-                fold_here(v);
+                changed |= fold_here(k);
+                changed |= fold_here(v);
             }
         }
         Expr::Range { lo, hi } => {
-            fold_here(lo);
-            fold_here(hi);
+            changed |= fold_here(lo);
+            changed |= fold_here(hi);
         }
         Expr::FStr(parts) => {
             for p in parts.iter_mut() {
                 if let FStrPart::Expr(pe) = p {
-                    fold_here(pe);
+                    changed |= fold_here(pe);
                 }
             }
         }
@@ -1052,7 +1122,9 @@ fn fold_here(e: &mut Expr) {
 
     if let Some(folded) = try_fold(e) {
         *e = folded;
+        changed = true;
     }
+    changed
 }
 
 fn try_fold(e: &Expr) -> Option<Expr> {
@@ -1241,43 +1313,48 @@ fn lit_eq(a: &Expr, b: &Expr) -> Option<bool> {
     }
 }
 
-fn dce_block(body: &mut Vec<Stmt>) {
+fn dce_block(body: &mut Vec<Stmt>) -> bool {
     // All statement blocks share a function frame. A declaration in a branch
     // can be read or assigned after that branch, or on the next iteration.
     let mut used = HashSet::new();
     collect_used(body, &mut used);
-    remove_unused(body, &used);
+    remove_unused(body, &used)
 }
 
-fn remove_unused(body: &mut Vec<Stmt>, used: &HashSet<String>) {
+fn remove_unused(body: &mut Vec<Stmt>, used: &HashSet<String>) -> bool {
+    let mut changed = false;
     for s in body.iter_mut() {
         match s {
             Stmt::If {
                 then, elifs, els, ..
             } => {
-                remove_unused(then, used);
+                changed |= remove_unused(then, used);
                 for (_, b) in elifs.iter_mut() {
-                    remove_unused(b, used);
+                    changed |= remove_unused(b, used);
                 }
                 if let Some(b) = els {
-                    remove_unused(b, used);
+                    changed |= remove_unused(b, used);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => remove_unused(body, used),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                changed |= remove_unused(body, used);
+            }
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                remove_unused(body, used);
-                remove_unused(catch_body, used);
+                changed |= remove_unused(body, used);
+                changed |= remove_unused(catch_body, used);
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
-                remove_unused(body, used)
+                changed |= remove_unused(body, used);
             }
             _ => {}
         }
     }
 
+    let before = body.len();
     body.retain(|s| !matches!(s, Stmt::Let { name, value, .. } if !used.contains(name) && is_removable(value)));
+    changed || body.len() != before
 }
 
 fn is_removable(e: &Expr) -> bool {
@@ -1363,14 +1440,14 @@ fn backend_name(name: &str) -> String {
         .collect()
 }
 
-fn cse_function(f: &mut FnDef) {
+fn cse_function(f: &mut FnDef) -> bool {
     let mut used = HashSet::new();
     for p in &f.params {
         used.insert(backend_name(&p.name));
     }
     collect_backend_bindings(&f.body, &mut used);
     let mut counter = 0;
-    cse_block(&mut f.body, &mut used, &mut counter);
+    cse_block(&mut f.body, &mut used, &mut counter)
 }
 
 fn collect_backend_bindings(body: &[Stmt], used: &mut HashSet<String>) {
@@ -1419,29 +1496,32 @@ fn collect_backend_bindings(body: &[Stmt], used: &mut HashSet<String>) {
     }
 }
 
-fn cse_block(body: &mut Vec<Stmt>, used: &mut HashSet<String>, counter: &mut u32) {
+fn cse_block(body: &mut Vec<Stmt>, used: &mut HashSet<String>, counter: &mut u32) -> bool {
+    let mut changed = false;
     for s in body.iter_mut() {
         match s {
             Stmt::If {
                 then, elifs, els, ..
             } => {
-                cse_block(then, used, counter);
+                changed |= cse_block(then, used, counter);
                 for (_, b) in elifs.iter_mut() {
-                    cse_block(b, used, counter);
+                    changed |= cse_block(b, used, counter);
                 }
                 if let Some(b) = els {
-                    cse_block(b, used, counter);
+                    changed |= cse_block(b, used, counter);
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } => cse_block(body, used, counter),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                changed |= cse_block(body, used, counter);
+            }
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                cse_block(body, used, counter);
-                cse_block(catch_body, used, counter);
+                changed |= cse_block(body, used, counter);
+                changed |= cse_block(catch_body, used, counter);
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
-                cse_block(body, used, counter)
+                changed |= cse_block(body, used, counter);
             }
             _ => {}
         }
@@ -1455,10 +1535,14 @@ fn cse_block(body: &mut Vec<Stmt>, used: &mut HashSet<String>, counter: &mut u32
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     for mut s in std::mem::take(body) {
         let hoists = cse_stmt(&mut s, &assigned, used, counter);
+        if !hoists.is_empty() {
+            changed = true;
+        }
         out.extend(hoists);
         out.push(s);
     }
     *body = out;
+    changed
 }
 
 fn cse_stmt(
@@ -1794,9 +1878,10 @@ fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
     }
 }
 
-fn opt_native_block(body: &mut Vec<Stmt>) {
+fn opt_native_block(body: &mut Vec<Stmt>) -> bool {
+    let mut changed = false;
     for s in body.iter_mut() {
-        opt_native_stmt(s);
+        changed |= opt_native_stmt(s);
     }
     let mut i = 0;
     while i < body.len() {
@@ -1829,19 +1914,25 @@ fn opt_native_block(body: &mut Vec<Stmt>) {
                         *cond = nc;
                         *then = nt;
                         *elifs = rest_elifs;
+                        changed = true;
                         None
                     } else {
                         Some(els.take().unwrap_or_default())
                     }
                 }
                 _ => {
+                    let before_len = elifs.len();
                     elifs.retain(|(ec, _)| !matches!(ec, Expr::Bool(false)));
+                    if elifs.len() != before_len {
+                        changed = true;
+                    }
                     None
                 }
             },
             _ => None,
         };
         if let Some(mut rep) = replacement {
+            changed = true;
             opt_native_block(&mut rep);
             let n = rep.len();
             body.splice(i..=i, rep);
@@ -1857,50 +1948,45 @@ fn opt_native_block(body: &mut Vec<Stmt>) {
             break;
         }
     }
-    body.truncate(keep_until);
+    if keep_until < body.len() {
+        body.truncate(keep_until);
+        changed = true;
+    }
+    changed
 }
 
-fn opt_native_stmt(s: &mut Stmt) {
+fn opt_native_stmt(s: &mut Stmt) -> bool {
     match s {
         Stmt::Let { value, .. }
         | Stmt::ExprStmt(value)
         | Stmt::Return(Some(value))
         | Stmt::Raise(value) => opt_native_expr(value),
         Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
-            opt_native_expr(target);
-            opt_native_expr(value);
+            opt_native_expr(target) | opt_native_expr(value)
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => false,
         Stmt::If {
             cond,
             then,
             elifs,
             els,
         } => {
-            opt_native_expr(cond);
-            opt_native_block(then);
+            let mut changed = opt_native_expr(cond);
+            changed |= opt_native_block(then);
             for (c, b) in elifs.iter_mut() {
-                opt_native_expr(c);
-                opt_native_block(b);
+                changed |= opt_native_expr(c);
+                changed |= opt_native_block(b);
             }
             if let Some(b) = els {
-                opt_native_block(b);
+                changed |= opt_native_block(b);
             }
+            changed
         }
-        Stmt::While { cond, body } => {
-            opt_native_expr(cond);
-            opt_native_block(body);
-        }
-        Stmt::For { iter, body, .. } => {
-            opt_native_expr(iter);
-            opt_native_block(body);
-        }
+        Stmt::While { cond, body } => opt_native_expr(cond) | opt_native_block(body),
+        Stmt::For { iter, body, .. } => opt_native_expr(iter) | opt_native_block(body),
         Stmt::Try {
             body, catch_body, ..
-        } => {
-            opt_native_block(body);
-            opt_native_block(catch_body);
-        }
+        } => opt_native_block(body) | opt_native_block(catch_body),
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => opt_native_block(body),
     }
 }
@@ -1909,49 +1995,50 @@ fn is_pure_native_atom(e: &Expr) -> bool {
     matches!(e, Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Ident(_))
 }
 
-fn opt_native_expr(e: &mut Expr) {
+fn opt_native_expr(e: &mut Expr) -> bool {
+    let mut changed = false;
     match e {
         Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) => {
-            opt_native_expr(expr)
+            changed |= opt_native_expr(expr);
         }
-        Expr::Cast { expr, .. } => opt_native_expr(expr),
+        Expr::Cast { expr, .. } => changed |= opt_native_expr(expr),
         Expr::Binary { lhs, rhs, .. } | Expr::Range { lo: lhs, hi: rhs } => {
-            opt_native_expr(lhs);
-            opt_native_expr(rhs);
+            changed |= opt_native_expr(lhs);
+            changed |= opt_native_expr(rhs);
         }
         Expr::Call { callee, args } => {
-            opt_native_expr(callee);
+            changed |= opt_native_expr(callee);
             for a in args {
-                opt_native_expr(a);
+                changed |= opt_native_expr(a);
             }
         }
         Expr::NamedCall { callee, args } => {
-            opt_native_expr(callee);
+            changed |= opt_native_expr(callee);
             for (_, a) in args {
-                opt_native_expr(a);
+                changed |= opt_native_expr(a);
             }
         }
         Expr::Method { obj, args, .. } => {
-            opt_native_expr(obj);
+            changed |= opt_native_expr(obj);
             for a in args {
-                opt_native_expr(a);
+                changed |= opt_native_expr(a);
             }
         }
-        Expr::Field { obj, .. } => opt_native_expr(obj),
+        Expr::Field { obj, .. } => changed |= opt_native_expr(obj),
         Expr::Index { obj, index } => {
-            opt_native_expr(obj);
-            opt_native_expr(index);
+            changed |= opt_native_expr(obj);
+            changed |= opt_native_expr(index);
         }
         Expr::IfElse { cond, then, els } => {
-            opt_native_expr(cond);
-            opt_native_expr(then);
-            opt_native_expr(els);
+            changed |= opt_native_expr(cond);
+            changed |= opt_native_expr(then);
+            changed |= opt_native_expr(els);
             if let Expr::Bool(true) = **cond {
                 *e = std::mem::replace(then.as_mut(), Expr::Nil);
-                return;
+                return true;
             } else if let Expr::Bool(false) = **cond {
                 *e = std::mem::replace(els.as_mut(), Expr::Nil);
-                return;
+                return true;
             }
         }
         _ => {}
@@ -1959,29 +2046,504 @@ fn opt_native_expr(e: &mut Expr) {
 
     if let Some(folded) = try_fold_native(e) {
         *e = folded;
-        return;
+        return true;
     }
 
     if let Expr::Binary { op, lhs, rhs } = e {
         match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::Add, _, Expr::Int(0)) => *e = (**lhs).clone(),
-            (BinOp::Add, Expr::Int(0), _) => *e = (**rhs).clone(),
-            (BinOp::Sub, _, Expr::Int(0)) => *e = (**lhs).clone(),
-            (BinOp::Mul, _, Expr::Int(1)) => *e = (**lhs).clone(),
-            (BinOp::Mul, Expr::Int(1), _) => *e = (**rhs).clone(),
-            (BinOp::Mul, a, Expr::Int(0)) if is_pure_native_atom(a) => *e = Expr::Int(0),
-            (BinOp::Mul, Expr::Int(0), b) if is_pure_native_atom(b) => *e = Expr::Int(0),
-            (BinOp::And, Expr::Bool(true), _) => *e = (**rhs).clone(),
-            (BinOp::And, _, Expr::Bool(true)) => *e = (**lhs).clone(),
-            (BinOp::And, Expr::Bool(false), b) if is_pure_native_atom(b) => *e = Expr::Bool(false),
-            (BinOp::And, a, Expr::Bool(false)) if is_pure_native_atom(a) => *e = Expr::Bool(false),
-            (BinOp::Or, Expr::Bool(false), _) => *e = (**rhs).clone(),
-            (BinOp::Or, _, Expr::Bool(false)) => *e = (**lhs).clone(),
-            (BinOp::Or, Expr::Bool(true), b) if is_pure_native_atom(b) => *e = Expr::Bool(true),
-            (BinOp::Or, a, Expr::Bool(true)) if is_pure_native_atom(a) => *e = Expr::Bool(true),
+            (BinOp::Add, _, Expr::Int(0)) => {
+                *e = (**lhs).clone();
+                changed = true;
+            }
+            (BinOp::Add, Expr::Int(0), _) => {
+                *e = (**rhs).clone();
+                changed = true;
+            }
+            (BinOp::Sub, _, Expr::Int(0)) => {
+                *e = (**lhs).clone();
+                changed = true;
+            }
+            (BinOp::Mul, _, Expr::Int(1)) => {
+                *e = (**lhs).clone();
+                changed = true;
+            }
+            (BinOp::Mul, Expr::Int(1), _) => {
+                *e = (**rhs).clone();
+                changed = true;
+            }
+            (BinOp::Mul, a, Expr::Int(0)) if is_pure_native_atom(a) => {
+                *e = Expr::Int(0);
+                changed = true;
+            }
+            (BinOp::Mul, Expr::Int(0), b) if is_pure_native_atom(b) => {
+                *e = Expr::Int(0);
+                changed = true;
+            }
+            (BinOp::And, Expr::Bool(true), _) => {
+                *e = (**rhs).clone();
+                changed = true;
+            }
+            (BinOp::And, _, Expr::Bool(true)) => {
+                *e = (**lhs).clone();
+                changed = true;
+            }
+            (BinOp::And, Expr::Bool(false), b) if is_pure_native_atom(b) => {
+                *e = Expr::Bool(false);
+                changed = true;
+            }
+            (BinOp::And, a, Expr::Bool(false)) if is_pure_native_atom(a) => {
+                *e = Expr::Bool(false);
+                changed = true;
+            }
+            (BinOp::Or, Expr::Bool(false), _) => {
+                *e = (**rhs).clone();
+                changed = true;
+            }
+            (BinOp::Or, _, Expr::Bool(false)) => {
+                *e = (**lhs).clone();
+                changed = true;
+            }
+            (BinOp::Or, Expr::Bool(true), b) if is_pure_native_atom(b) => {
+                *e = Expr::Bool(true);
+                changed = true;
+            }
+            (BinOp::Or, a, Expr::Bool(true)) if is_pure_native_atom(a) => {
+                *e = Expr::Bool(true);
+                changed = true;
+            }
             _ => {}
         }
     }
+    changed
+}
+
+fn const_prop_fn(f: &mut FnDef) -> bool {
+    let mut let_counts: HashMap<String, usize> = HashMap::new();
+    let mut excluded: HashSet<String> = HashSet::new();
+    let mut param_set: HashSet<String> = HashSet::new();
+    for p in &f.params {
+        param_set.insert(p.name.clone());
+    }
+
+    fn scan_expr_addrs(e: &Expr, excluded: &mut HashSet<String>) {
+        walk_expr(e, &mut |sub| {
+            if let Expr::AddrOf(inner) = sub {
+                if let Expr::Ident(n) = &**inner {
+                    excluded.insert(n.clone());
+                }
+            }
+        });
+    }
+
+    fn scan_stmts(
+        stmts: &[Stmt],
+        let_counts: &mut HashMap<String, usize>,
+        excluded: &mut HashSet<String>,
+    ) {
+        for s in stmts {
+            collect_assigns(s, excluded);
+            match s {
+                Stmt::Let { name, mutable, value, .. } => {
+                    *let_counts.entry(name.clone()).or_insert(0) += 1;
+                    if *mutable {
+                        excluded.insert(name.clone());
+                    }
+                    scan_expr_addrs(value, excluded);
+                }
+                Stmt::Assign { target, value } => {
+                    if let Expr::Ident(n) = target {
+                        excluded.insert(n.clone());
+                    } else {
+                        scan_expr_addrs(target, excluded);
+                    }
+                    scan_expr_addrs(value, excluded);
+                }
+                Stmt::DerefAssign { ptr, value } => {
+                    scan_expr_addrs(ptr, excluded);
+                    scan_expr_addrs(value, excluded);
+                }
+                Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+                    scan_expr_addrs(e, excluded);
+                }
+                Stmt::If { cond, then, elifs, els } => {
+                    scan_expr_addrs(cond, excluded);
+                    scan_stmts(then, let_counts, excluded);
+                    for (c, b) in elifs {
+                        scan_expr_addrs(c, excluded);
+                        scan_stmts(b, let_counts, excluded);
+                    }
+                    if let Some(b) = els {
+                        scan_stmts(b, let_counts, excluded);
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    scan_expr_addrs(cond, excluded);
+                    scan_stmts(body, let_counts, excluded);
+                }
+                Stmt::For { var, iter, body } => {
+                    excluded.insert(var.clone());
+                    scan_expr_addrs(iter, excluded);
+                    scan_stmts(body, let_counts, excluded);
+                }
+                Stmt::Try { body, catch_var, catch_body } => {
+                    excluded.insert(catch_var.clone());
+                    scan_stmts(body, let_counts, excluded);
+                    scan_stmts(catch_body, let_counts, excluded);
+                }
+                Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
+                    scan_stmts(b, let_counts, excluded);
+                }
+                Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            }
+        }
+    }
+
+    scan_stmts(&f.body, &mut let_counts, &mut excluded);
+    for (name, &cnt) in &let_counts {
+        if cnt > 1 || param_set.contains(name) {
+            excluded.insert(name.clone());
+        }
+    }
+    let mut immutable: HashSet<String> = HashSet::new();
+    for name in let_counts.keys() {
+        if !excluded.contains(name) {
+            immutable.insert(name.clone());
+        }
+    }
+    for p in &param_set {
+        if !excluded.contains(p) {
+            immutable.insert(p.clone());
+        }
+    }
+    if immutable.is_empty() {
+        return false;
+    }
+
+    let mut changed = false;
+    let init_env: HashMap<String, Expr> = HashMap::new();
+    let init_def: HashSet<String> = param_set
+        .into_iter()
+        .filter(|p| immutable.contains(p))
+        .collect();
+    const_prop_block(&mut f.body, &immutable, &init_env, &init_def, &mut changed);
+    changed
+}
+
+fn is_const_prop_value(e: &Expr, immutable: &HashSet<String>, defined: &HashSet<String>) -> bool {
+    match e {
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil | Expr::Str(_) => true,
+        Expr::Ident(n) => immutable.contains(n) && defined.contains(n),
+        _ => false,
+    }
+}
+
+fn subst_env_expr(e: &mut Expr, env: &HashMap<String, Expr>, changed: &mut bool) {
+    if env.is_empty() {
+        return;
+    }
+    match e {
+        Expr::Ident(n) => {
+            if let Some(repl) = env.get(n) {
+                if matches!(repl, Expr::Ident(rn) if rn == n) {
+                    return;
+                }
+                *e = repl.clone();
+                *changed = true;
+            }
+        }
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::Cast { expr, .. } => {
+            subst_env_expr(expr, env, changed);
+        }
+        Expr::AddrOf(_) => {}
+        Expr::InlineAsm { inputs, .. } => {
+            for a in inputs.iter_mut() {
+                subst_env_expr(a, env, changed);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } | Expr::Range { lo: lhs, hi: rhs } => {
+            subst_env_expr(lhs, env, changed);
+            subst_env_expr(rhs, env, changed);
+        }
+        Expr::Call { callee, args } => {
+            subst_env_expr(callee, env, changed);
+            for a in args.iter_mut() {
+                subst_env_expr(a, env, changed);
+            }
+        }
+        Expr::NamedCall { callee, args } => {
+            subst_env_expr(callee, env, changed);
+            for (_, a) in args.iter_mut() {
+                subst_env_expr(a, env, changed);
+            }
+        }
+        Expr::Method { obj, args, .. } => {
+            subst_env_expr(obj, env, changed);
+            for a in args.iter_mut() {
+                subst_env_expr(a, env, changed);
+            }
+        }
+        Expr::Field { obj, .. } => subst_env_expr(obj, env, changed),
+        Expr::Index { obj, index } => {
+            subst_env_expr(obj, env, changed);
+            subst_env_expr(index, env, changed);
+        }
+        Expr::IfElse { cond, then, els } => {
+            subst_env_expr(cond, env, changed);
+            subst_env_expr(then, env, changed);
+            subst_env_expr(els, env, changed);
+        }
+        Expr::List(xs) => {
+            for x in xs.iter_mut() {
+                subst_env_expr(x, env, changed);
+            }
+        }
+        Expr::Map(kvs) => {
+            for (k, v) in kvs.iter_mut() {
+                subst_env_expr(k, env, changed);
+                subst_env_expr(v, env, changed);
+            }
+        }
+        Expr::Slice { obj, lo, hi } => {
+            subst_env_expr(obj, env, changed);
+            if let Some(lo) = lo {
+                subst_env_expr(lo, env, changed);
+            }
+            if let Some(hi) = hi {
+                subst_env_expr(hi, env, changed);
+            }
+        }
+        Expr::FStr(parts) => {
+            for p in parts.iter_mut() {
+                if let FStrPart::Expr(pe) = p {
+                    subst_env_expr(pe, env, changed);
+                }
+            }
+        }
+        Expr::ListComp { elem, var, iter, cond } => {
+            subst_env_expr(iter, env, changed);
+            let mut sub = env.clone();
+            sub.remove(var);
+            subst_env_expr(elem, &sub, changed);
+            if let Some(c) = cond {
+                subst_env_expr(c, &sub, changed);
+            }
+        }
+        Expr::Closure { captures, .. } => {
+            for c in captures.iter_mut() {
+                subst_env_expr(c, env, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn const_prop_block(
+    body: &mut [Stmt],
+    immutable: &HashSet<String>,
+    env_in: &HashMap<String, Expr>,
+    defined_in: &HashSet<String>,
+    changed: &mut bool,
+) {
+    let mut env = env_in.clone();
+    let mut defined = defined_in.clone();
+    for s in body.iter_mut() {
+        match s {
+            Stmt::Let { name, ty, value, .. } => {
+                subst_env_expr(value, &env, changed);
+                if immutable.contains(name) {
+                    if matches!(ty, Type::Unknown)
+                        && is_const_prop_value(value, immutable, &defined)
+                    {
+                        env.insert(name.clone(), value.clone());
+                    }
+                    defined.insert(name.clone());
+                }
+            }
+            Stmt::Assign { target, value } => {
+                subst_env_expr(value, &env, changed);
+                match target {
+                    Expr::Index { obj, index } => {
+                        subst_env_expr(obj, &env, changed);
+                        subst_env_expr(index, &env, changed);
+                    }
+                    Expr::Field { obj, .. } => subst_env_expr(obj, &env, changed),
+                    Expr::Deref(p) => subst_env_expr(p, &env, changed),
+                    _ => {}
+                }
+            }
+            Stmt::DerefAssign { ptr, value } => {
+                subst_env_expr(ptr, &env, changed);
+                subst_env_expr(value, &env, changed);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) => {
+                subst_env_expr(e, &env, changed);
+            }
+            Stmt::If { cond, then, elifs, els } => {
+                subst_env_expr(cond, &env, changed);
+                const_prop_block(then, immutable, &env, &defined, changed);
+                for (c, b) in elifs.iter_mut() {
+                    subst_env_expr(c, &env, changed);
+                    const_prop_block(b, immutable, &env, &defined, changed);
+                }
+                if let Some(b) = els {
+                    const_prop_block(b, immutable, &env, &defined, changed);
+                }
+            }
+            Stmt::While { cond, body } => {
+                subst_env_expr(cond, &env, changed);
+                const_prop_block(body, immutable, &env, &defined, changed);
+            }
+            Stmt::For { iter, body, .. } => {
+                subst_env_expr(iter, &env, changed);
+                const_prop_block(body, immutable, &env, &defined, changed);
+            }
+            Stmt::Try { body, catch_body, .. } => {
+                const_prop_block(body, immutable, &env, &defined, changed);
+                const_prop_block(catch_body, immutable, &env, &defined, changed);
+            }
+            Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
+                const_prop_block(b, immutable, &env, &defined, changed);
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+        }
+    }
+}
+
+fn dce_functions(prog: &mut Program) -> bool {
+    let has_main = prog
+        .iter()
+        .any(|it| matches!(it, Item::Fn(f) if f.name == "main"));
+    if !has_main {
+        return false;
+    }
+
+    fn collect_expr_fn_refs(e: &Expr, out: &mut Vec<String>) {
+        walk_expr(e, &mut |part| match part {
+            Expr::Ident(n) => out.push(n.clone()),
+            Expr::Closure { fn_name, .. } => out.push(fn_name.clone()),
+            _ => {}
+        });
+    }
+
+    fn collect_stmt_fn_refs(stmts: &[Stmt], out: &mut Vec<String>) {
+        for s in stmts {
+            match s {
+                Stmt::Let { value, .. }
+                | Stmt::ExprStmt(value)
+                | Stmt::Return(Some(value))
+                | Stmt::Raise(value) => collect_expr_fn_refs(value, out),
+                Stmt::Assign { target, value } | Stmt::DerefAssign { ptr: target, value } => {
+                    collect_expr_fn_refs(target, out);
+                    collect_expr_fn_refs(value, out);
+                }
+                Stmt::If { cond, then, elifs, els } => {
+                    collect_expr_fn_refs(cond, out);
+                    collect_stmt_fn_refs(then, out);
+                    for (c, b) in elifs {
+                        collect_expr_fn_refs(c, out);
+                        collect_stmt_fn_refs(b, out);
+                    }
+                    if let Some(b) = els {
+                        collect_stmt_fn_refs(b, out);
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    collect_expr_fn_refs(cond, out);
+                    collect_stmt_fn_refs(body, out);
+                }
+                Stmt::For { iter, body, .. } => {
+                    collect_expr_fn_refs(iter, out);
+                    collect_stmt_fn_refs(body, out);
+                }
+                Stmt::Try { body, catch_body, .. } => {
+                    collect_stmt_fn_refs(body, out);
+                    collect_stmt_fn_refs(catch_body, out);
+                }
+                Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
+                    collect_stmt_fn_refs(b, out);
+                }
+                Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            }
+        }
+    }
+
+    let mut fns_by_name: HashMap<String, usize> = HashMap::new();
+    for (idx, it) in prog.iter().enumerate() {
+        if let Item::Fn(f) = it {
+            fns_by_name.insert(f.name.clone(), idx);
+        }
+    }
+
+    let mut worklist: Vec<String> = Vec::new();
+    let mut reachable: HashSet<String> = HashSet::new();
+
+    for it in prog.iter() {
+        match it {
+            Item::Fn(f) => {
+                if (f.name == "main"
+                    || f.is_pub
+                    || f.is_method
+                    || f.abi.is_some()
+                    || f.has_attr("export")
+                    || f.has_attr("gpu")
+                    || f.has_attr("kernel")
+                    || f.has_attr("interrupt")
+                    || f.has_attr("naked")
+                    || f.has_attr("test"))
+                    && reachable.insert(f.name.clone())
+                {
+                    worklist.push(f.name.clone());
+                }
+            }
+            Item::Struct(s) => {
+                for m in &s.methods {
+                    for p in &m.params {
+                        if let Some(def) = &p.default {
+                            collect_expr_fn_refs(def, &mut worklist);
+                        }
+                    }
+                    collect_stmt_fn_refs(&m.body, &mut worklist);
+                }
+            }
+            Item::Stmt(s) => collect_stmt_fn_refs(std::slice::from_ref(s), &mut worklist),
+            Item::Const { value, .. } => collect_expr_fn_refs(value, &mut worklist),
+            Item::Static { value, .. } => collect_expr_fn_refs(value, &mut worklist),
+            Item::ExternBlock(_)
+            | Item::Trait(_)
+            | Item::Enum(_)
+            | Item::TypeAlias { .. }
+            | Item::Import(_) => {}
+        }
+    }
+
+    while let Some(name) = worklist.pop() {
+        let Some(&idx) = fns_by_name.get(&name) else {
+            continue;
+        };
+        let Item::Fn(ref f) = prog[idx] else {
+            continue;
+        };
+        reachable.insert(f.name.clone());
+        let mut refs = Vec::new();
+        for p in &f.params {
+            if let Some(def) = &p.default {
+                collect_expr_fn_refs(def, &mut refs);
+            }
+        }
+        collect_stmt_fn_refs(&f.body, &mut refs);
+        for r in refs {
+            if fns_by_name.contains_key(&r) && reachable.insert(r.clone()) {
+                worklist.push(r);
+            }
+        }
+    }
+
+    let before = prog.len();
+    prog.retain(|it| match it {
+        Item::Fn(f) => reachable.contains(&f.name),
+        _ => true,
+    });
+    prog.len() != before
 }
 
 fn try_fold_native(e: &Expr) -> Option<Expr> {
@@ -2082,7 +2644,7 @@ mod tests {
     #[test]
     fn cse_name_cannot_shadow_source_binding() {
         let mut prog = crate::parse_program(
-            "fn f(x):\n    let _cse_0 = 99\n    return (x + 1) + (x + 1) + _cse_0\n",
+            "fn f(x):\n    let _cse_0 = x + 99\n    return (x + 1) + (x + 1) + _cse_0\n",
         )
         .unwrap();
         optimize_program(&mut prog);

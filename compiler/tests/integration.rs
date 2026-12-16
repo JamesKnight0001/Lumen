@@ -2656,5 +2656,281 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn wave_j_dunders_parity_and_optimizer() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join(format!("lumen_wave_j1_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let src = r#"
+struct Vec1:
+    v: i64
+
+impl Vec1:
+    fn __ne__(self, other: Vec1) -> bool:
+        return self.v != other.v
+    fn __le__(self, other: Vec1) -> bool:
+        return self.v <= other.v
+    fn __gt__(self, other: Vec1) -> bool:
+        return self.v > other.v
+    fn __ge__(self, other: Vec1) -> bool:
+        return self.v >= other.v
+    fn __pow__(self, e: Vec1) -> Vec1:
+        return Vec1(self.v ** e.v)
+    fn __floordiv__(self, d: Vec1) -> Vec1:
+        return Vec1(self.v // d.v)
+    fn __bitand__(self, o: Vec1) -> Vec1:
+        return Vec1(self.v & o.v)
+    fn __bitor__(self, o: Vec1) -> Vec1:
+        return Vec1(self.v | o.v)
+    fn __bitxor__(self, o: Vec1) -> Vec1:
+        return Vec1(self.v ^ o.v)
+    fn __shl__(self, o: Vec1) -> Vec1:
+        return Vec1(self.v << o.v)
+    fn __shr__(self, o: Vec1) -> Vec1:
+        return Vec1(self.v >> o.v)
+    fn __bitnot__(self) -> Vec1:
+        return Vec1(~self.v)
+    fn __str__(self) -> str:
+        return f"S({self.v})"
+    fn __repr__(self) -> str:
+        return f"R({self.v})"
+    fn __bool__(self) -> bool:
+        return self.v != 0
+
+struct Bag:
+    items: list
+
+impl Bag:
+    fn __contains__(self, x: i64) -> bool:
+        return x in self.items
+
+struct Key:
+    k: i64
+    tag: str
+
+impl Key:
+    fn __eq__(self, o: Key) -> bool:
+        return self.k == o.k and self.tag == o.tag
+    fn __hash__(self) -> i64:
+        return self.k * 31
+
+struct Scale:
+    factor: i64
+
+impl Scale:
+    fn __call__(self, x: i64) -> i64:
+        return x * self.factor
+
+struct Pred:
+    min_v: i64
+
+impl Pred:
+    fn __call__(self, x: i64) -> Vec1:
+        if x >= self.min_v:
+            return Vec1(1)
+        return Vec1(0)
+
+struct ErrBox:
+    code: i64
+
+impl ErrBox:
+    fn __str__(self) -> str:
+        return f"err:{self.code}"
+
+fn deep_try(n: i64) -> i64:
+    if n <= 0:
+        raise ErrBox(77)
+    try:
+        let r = deep_try(n - 1)
+        return r
+    catch msg:
+        if n == 270:
+            return -1
+        raise msg
+
+fn dead_private_helper(z: i64) -> i64:
+    return z * 999
+
+fn main():
+    let a = Vec1(7)
+    let b = Vec1(3)
+    print(a != b, a <= a, a > b, a >= a)
+    print((a ** Vec1(2)).v, (Vec1(-7) // Vec1(2)).v)
+    print((a & b).v, (a | b).v, (a ^ b).v, (b << Vec1(2)).v, (a >> Vec1(1)).v, (~b).v)
+    print(str(a), str([a]))
+
+    let bag = Bag([2, 4, 6])
+    print(4 in bag, 5 not in bag)
+
+    assert(a)
+    let truth_cnt = 0
+    if a and not Vec1(0):
+        truth_cnt = truth_cnt + 1
+    let neg_f = 1 if Vec1(0) else 2
+    print(truth_cnt, neg_f)
+
+    let m = {Key(1, "x"): 10, Key(2, "y"): 20}
+    m[Key(1, "x")] = 99
+    print(m[Key(1, "x")], Key(2, "y") in m, m.has(Key(3, "z")), m.remove(Key(2, "y")))
+
+    let sc = Scale(3)
+    let pr = Pred(3)
+    print([1, 2, 3, 4].map(sc), [1, 2, 3, 4].filter(pr))
+
+    let caught = ""
+    try:
+        raise ErrBox(42)
+    catch e:
+        caught = e
+    print(caught, deep_try(270))
+"#;
+
+    let expected = [
+        "true true true true",
+        "49 -4",
+        "3 7 4 12 3 -4",
+        "S(7) [R(7)]",
+        "true true",
+        "1 2",
+        "99 true false 20",
+        "[3, 6, 9, 12] [3, 4]",
+        "err:42 -1",
+    ]
+    .join("\n");
+
+    let prog = lumenc::compile(src, &dir, true).expect("wave_j1 compile");
+    let main_path = dir.join("wave_j1.lm");
+    std::fs::write(&main_path, src).unwrap();
+
+    // Verify optimizer constant/copy propagation & dead private function elimination
+    let opt_src = r#"
+fn unused_dead_fn(a: i64) -> i64:
+    let t = a * 2
+    return t + 1
+
+fn live_fn(a: i64) -> i64:
+    let t = a * 2
+    return t + 2
+
+fn main(x: i64):
+    let c = 10
+    let k = c
+    let unused_var = 99
+    print(k + 5, live_fn(x))
+"#;
+    let opt_prog = lumenc::compile(opt_src, &dir, true).unwrap();
+    let opt_dbg = format!("{opt_prog:?}");
+    assert!(!opt_dbg.contains("unused_dead_fn"), "dead fn remained:\n{opt_dbg}");
+    assert!(!opt_dbg.contains("Int(99)"), "dead local remained:\n{opt_dbg}");
+    assert!(opt_dbg.contains("Int(15)"), "const/copy prop + fold failed:\n{opt_dbg}");
+    assert!(opt_dbg.contains("live_fn"), "live fn missing:\n{opt_dbg}");
+    let _ = prog;
+
+    for engine in ["interp", "vm"] {
+        let out = std::process::Command::new(lumen)
+            .args([
+                "run",
+                &main_path.to_string_lossy(),
+                "--engine",
+                engine,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{engine} run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(stdout.trim(), expected, "{engine} output mismatch");
+    }
+
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("wave_j1_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &main_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            bld.status.success(),
+            "{backend} build failed: {}",
+            String::from_utf8_lossy(&bld.stderr)
+        );
+        let out = std::process::Command::new(&exe_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(stdout.trim(), expected, "{backend} output mismatch");
+    }
+
+    // Native __drop__ finalizer test (arena auto-fallback to GC)
+    let drop_src = r#"
+import gc
+
+struct Resource:
+    id: i64
+
+impl Resource:
+    fn __drop__(self):
+        print(f"dropped:{self.id}")
+
+fn churn():
+    for i in 0..16:
+        let r = Resource(i)
+        if i == 15:
+            print("made")
+
+fn main():
+    churn()
+    gc.collect()
+    print("done")
+"#;
+    let drop_path = dir.join("wave_j1_drop.lm");
+    std::fs::write(&drop_path, drop_src).unwrap();
+    for backend in ["llvm", "asm"] {
+        let exe_path = dir.join(format!("wave_j1_drop_{backend}.exe"));
+        let bld = std::process::Command::new(lumen)
+            .args([
+                "build",
+                &drop_path.to_string_lossy(),
+                "--backend",
+                backend,
+                "-o",
+                &exe_path.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(bld.status.success(), "{backend} drop build failed");
+        let out = std::process::Command::new(&exe_path)
+            .env("LUMEN_GC_STRESS", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{backend} drop run failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("dropped:"),
+            "{backend} expected __drop__ output under GC stress, got:\n{stdout}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 

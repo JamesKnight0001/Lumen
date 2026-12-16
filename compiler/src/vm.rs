@@ -1680,20 +1680,36 @@ impl Vm {
                         }
                     }
                 }
-                Op::Not { dst, src } => match &regs[*src as usize] {
-                    Value::Bool(b) => {
-                        regs[*dst as usize] = Value::Bool(!*b);
-                        Ok(None)
+                Op::Not { dst, src } => {
+                    let v = regs[*src as usize].clone();
+                    match &v {
+                        Value::Bool(b) => {
+                            regs[*dst as usize] = Value::Bool(!*b);
+                            Ok(None)
+                        }
+                        Value::Struct { .. } => {
+                            let truth = self.value_truthy(&v)?;
+                            regs[*dst as usize] = Value::Bool(!truth);
+                            Ok(None)
+                        }
+                        _ => Err("bad operand to unary operator".into()),
                     }
-                    _ => Err("bad operand to unary operator".into()),
-                },
-                Op::BitNot { dst, src } => match &regs[*src as usize] {
-                    Value::Int(n) => {
-                        regs[*dst as usize] = Value::Int(!*n);
+                }
+                Op::BitNot { dst, src } => {
+                    let v = regs[*src as usize].clone();
+                    if let Some(res) = self.try_dunder(v.clone(), "__bitnot__", Vec::new()) {
+                        regs[*dst as usize] = res?;
                         Ok(None)
+                    } else {
+                        match &v {
+                            Value::Int(n) => {
+                                regs[*dst as usize] = Value::Int(!*n);
+                                Ok(None)
+                            }
+                            _ => Err("bad operand to unary operator".into()),
+                        }
                     }
-                    _ => Err("bad operand to unary operator".into()),
-                },
+                }
                 Op::Cast { dst, src, ty } => {
                     let v = &regs[*src as usize];
                     let out = match (v, ty) {
@@ -1770,6 +1786,14 @@ impl Vm {
                         if let Some(res) = self.try_binary_dunder(*op, &lv, &rv) {
                             regs[*dst as usize] = res?;
                             Ok(None)
+                        } else if matches!(*op, BinOp::In | BinOp::NotIn)
+                            && matches!(&rv, Value::Map(_))
+                        {
+                            let Value::Map(ref m) = rv else { unreachable!() };
+                            let has = self.map_has(m, &lv)?;
+                            regs[*dst as usize] =
+                                Value::Bool(if *op == BinOp::In { has } else { !has });
+                            Ok(None)
                         } else {
                             match self.helper_interp.binop(*op, lv, rv) {
                                 Ok(v) => {
@@ -1781,33 +1805,42 @@ impl Vm {
                         }
                     }
                 }
-                Op::IsTruthy { dst, src } => match regs[*src as usize].truthy() {
-                    Ok(b) => {
-                        regs[*dst as usize] = Value::Bool(b);
-                        Ok(None)
+                Op::IsTruthy { dst, src } => {
+                    let v = regs[*src as usize].clone();
+                    match self.value_truthy(&v) {
+                        Ok(b) => {
+                            regs[*dst as usize] = Value::Bool(b);
+                            Ok(None)
+                        }
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
-                },
+                }
                 Op::Jump(t) => {
                     pc = *t;
                     Ok(None)
                 }
-                Op::JumpIfFalse { cond, target } => match regs[*cond as usize].truthy() {
-                    Ok(false) => {
-                        pc = *target;
-                        Ok(None)
+                Op::JumpIfFalse { cond, target } => {
+                    let v = regs[*cond as usize].clone();
+                    match self.value_truthy(&v) {
+                        Ok(false) => {
+                            pc = *target;
+                            Ok(None)
+                        }
+                        Ok(true) => Ok(None),
+                        Err(e) => Err(e),
                     }
-                    Ok(true) => Ok(None),
-                    Err(e) => Err(e),
-                },
-                Op::JumpIfTrue { cond, target } => match regs[*cond as usize].truthy() {
-                    Ok(true) => {
-                        pc = *target;
-                        Ok(None)
+                }
+                Op::JumpIfTrue { cond, target } => {
+                    let v = regs[*cond as usize].clone();
+                    match self.value_truthy(&v) {
+                        Ok(true) => {
+                            pc = *target;
+                            Ok(None)
+                        }
+                        Ok(false) => Ok(None),
+                        Err(e) => Err(e),
                     }
-                    Ok(false) => Ok(None),
-                    Err(e) => Err(e),
-                },
+                }
                 Op::JumpIfNotNil { src, target } => {
                     if !matches!(regs[*src as usize], Value::Nil) {
                         pc = *target;
@@ -1922,11 +1955,11 @@ impl Vm {
                 Op::BuildMap { dst, start, pairs } => {
                     let s = *start as usize;
                     let n = *pairs as usize;
-                    let mut pvec = Vec::with_capacity(n);
+                    let map = lumen_map(Vec::new());
                     for i in 0..n {
-                        pvec.push((regs[s + i * 2].clone(), regs[s + i * 2 + 1].clone()));
+                        self.map_set(&map, regs[s + i * 2].clone(), regs[s + i * 2 + 1].clone())?;
                     }
-                    regs[*dst as usize] = Value::Map(lumen_map(pvec));
+                    regs[*dst as usize] = Value::Map(map);
                     Ok(None)
                 }
                 Op::BuildRange { dst, lo, hi } => {
@@ -1961,7 +1994,13 @@ impl Vm {
                 Op::GetIndex { dst, obj, idx } => {
                     let o = regs[*obj as usize].clone();
                     let i = regs[*idx as usize].clone();
-                    if let Some(res) = self.try_dunder(o.clone(), "__getitem__", vec![i.clone()]) {
+                    if let Value::Map(ref m) = o {
+                        let hit = self
+                            .map_get(m, &i)?
+                            .ok_or_else(|| "key not found".to_string())?;
+                        regs[*dst as usize] = hit;
+                        Ok(None)
+                    } else if let Some(res) = self.try_dunder(o.clone(), "__getitem__", vec![i.clone()]) {
                         regs[*dst as usize] = res?;
                         Ok(None)
                     } else {
@@ -1978,7 +2017,10 @@ impl Vm {
                     let o = regs[*obj as usize].clone();
                     let i = regs[*idx as usize].clone();
                     let v = regs[*val as usize].clone();
-                    if let Some(res) =
+                    if let Value::Map(ref m) = o {
+                        self.map_set(m, i, v)?;
+                        Ok(None)
+                    } else if let Some(res) =
                         self.try_dunder(o.clone(), "__setitem__", vec![i.clone(), v.clone()])
                     {
                         res?;
@@ -2134,6 +2176,27 @@ impl Vm {
                         } else {
                             Err("len(): invalid arguments".into())
                         }
+                    } else if bname == "likely" || bname == "unlikely" {
+                        let v = args
+                            .first()
+                            .ok_or_else(|| format!("{}(): invalid arguments", bname))?
+                            .clone();
+                        let truth = self.value_truthy(&v)?;
+                        regs[*dst as usize] = Value::Bool(truth);
+                        Ok(None)
+                    } else if bname == "assert" {
+                        let ok = match args.first() {
+                            Some(v) => {
+                                let cv = v.clone();
+                                self.value_truthy(&cv)?
+                            }
+                            None => false,
+                        };
+                        if !ok {
+                            return Err("assertion failed".into());
+                        }
+                        regs[*dst as usize] = Value::Nil;
+                        Ok(None)
                     } else {
                         match Interp::vm_builtin(&bname, &args) {
                             Ok(Some(v)) => {
@@ -2289,7 +2352,8 @@ impl Vm {
                     Ok(None)
                 }
                 Op::Raise(r) => {
-                    let msg = format!("{}", regs[*r as usize]);
+                    let v = regs[*r as usize].clone();
+                    let msg = self.format_val(&v, true, 0)?;
                     Err(msg)
                 }
                 Op::Return(r) => Ok(Some(regs[*r as usize].clone())),
@@ -2385,6 +2449,90 @@ impl Vm {
         Some(self.call_fn_id(fid as usize, full_args))
     }
 
+    fn value_truthy(&mut self, v: &Value) -> Result<bool, String> {
+        match v {
+            Value::Bool(b) => Ok(*b),
+            Value::Nil => Ok(false),
+            Value::Struct { .. } => {
+                if let Some(res) = self.try_dunder(v.clone(), "__bool__", Vec::new()) {
+                    match res? {
+                        Value::Bool(b) => Ok(b),
+                        _ => Err("__bool__ must return bool".into()),
+                    }
+                } else {
+                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                }
+            }
+            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+        }
+    }
+
+    fn validate_map_key_hash(&mut self, k: &Value) -> Result<(), String> {
+        if matches!(k, Value::Struct { .. }) {
+            if let Some(res) = self.try_dunder(k.clone(), "__hash__", Vec::new()) {
+                if !matches!(res?, Value::Int(_)) {
+                    return Err("__hash__ must return int".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn map_keys_eq(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        if matches!(a, Value::Struct { .. }) {
+            if let Some(res) = self.try_dunder(a.clone(), "__eq__", vec![b.clone()]) {
+                let rv = res?;
+                return self.value_truthy(&rv);
+            }
+        }
+        Ok(values_eq(a, b))
+    }
+
+    fn map_find_slot(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<usize>, String> {
+        self.validate_map_key_hash(key)?;
+        if !matches!(key, Value::Struct { .. }) {
+            return Ok(m.borrow().pos(key));
+        }
+        let cands = m.borrow().struct_keys();
+        for (slot, k) in cands {
+            if self.map_keys_eq(&k, key)? {
+                return Ok(Some(slot));
+            }
+        }
+        Ok(None)
+    }
+
+    fn map_get(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
+        Ok(match self.map_find_slot(m, key)? {
+            Some(slot) => m.borrow().get_slot(slot),
+            None => None,
+        })
+    }
+
+    fn map_has(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<bool, String> {
+        Ok(self.map_find_slot(m, key)?.is_some())
+    }
+
+    fn map_set(&mut self, m: &Rc<RefCell<LumenMap>>, key: Value, val: Value) -> Result<(), String> {
+        if !matches!(key, Value::Struct { .. }) {
+            m.borrow_mut().set(key, val);
+            return Ok(());
+        }
+        let slot = self.map_find_slot(m, &key)?;
+        m.borrow_mut().set_slot_or_push(slot, key, val);
+        Ok(())
+    }
+
+    fn map_remove(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
+        if !matches!(key, Value::Struct { .. }) {
+            return Ok(m.borrow_mut().remove(key));
+        }
+        Ok(match self.map_find_slot(m, key)? {
+            Some(slot) => m.borrow_mut().remove_slot(slot),
+            None => None,
+        })
+    }
+
     fn try_binary_dunder(
         &mut self,
         op: BinOp,
@@ -2396,26 +2544,87 @@ impl Vm {
             BinOp::Sub => self.try_dunder(l.clone(), "__sub__", vec![r.clone()]),
             BinOp::Mul => self.try_dunder(l.clone(), "__mul__", vec![r.clone()]),
             BinOp::Div => self.try_dunder(l.clone(), "__div__", vec![r.clone()]),
+            BinOp::FloorDiv => self.try_dunder(l.clone(), "__floordiv__", vec![r.clone()]),
             BinOp::Mod => self.try_dunder(l.clone(), "__mod__", vec![r.clone()]),
+            BinOp::Pow => self.try_dunder(l.clone(), "__pow__", vec![r.clone()]),
             BinOp::MatMul => self.try_dunder(l.clone(), "__matmul__", vec![r.clone()]),
-            BinOp::Eq => self
-                .try_dunder(l.clone(), "__eq__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(res?.truthy()?))),
-            BinOp::Ne => self
-                .try_dunder(l.clone(), "__eq__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
-            BinOp::Lt => self
-                .try_dunder(l.clone(), "__lt__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(res?.truthy()?))),
-            BinOp::Gt => self
-                .try_dunder(r.clone(), "__lt__", vec![l.clone()])
-                .map(|res| Ok(Value::Bool(res?.truthy()?))),
-            BinOp::Le => self
-                .try_dunder(r.clone(), "__lt__", vec![l.clone()])
-                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
-            BinOp::Ge => self
-                .try_dunder(l.clone(), "__lt__", vec![r.clone()])
-                .map(|res| Ok(Value::Bool(!res?.truthy()?))),
+            BinOp::BitAnd => self.try_dunder(l.clone(), "__bitand__", vec![r.clone()]),
+            BinOp::BitOr => self.try_dunder(l.clone(), "__bitor__", vec![r.clone()]),
+            BinOp::BitXor => self.try_dunder(l.clone(), "__bitxor__", vec![r.clone()]),
+            BinOp::Shl => self.try_dunder(l.clone(), "__shl__", vec![r.clone()]),
+            BinOp::Shr => self.try_dunder(l.clone(), "__shr__", vec![r.clone()]),
+            BinOp::Eq => self.try_dunder(l.clone(), "__eq__", vec![r.clone()]).map(|res| {
+                let rv = res?;
+                Ok(Value::Bool(self.value_truthy(&rv)?))
+            }),
+            BinOp::Ne => {
+                if let Some(res) = self.try_dunder(l.clone(), "__ne__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.try_dunder(l.clone(), "__eq__", vec![r.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(!self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::Lt => self.try_dunder(l.clone(), "__lt__", vec![r.clone()]).map(|res| {
+                let rv = res?;
+                Ok(Value::Bool(self.value_truthy(&rv)?))
+            }),
+            BinOp::Gt => {
+                if let Some(res) = self.try_dunder(l.clone(), "__gt__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.try_dunder(r.clone(), "__lt__", vec![l.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::Le => {
+                if let Some(res) = self.try_dunder(l.clone(), "__le__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.try_dunder(r.clone(), "__lt__", vec![l.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(!self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::Ge => {
+                if let Some(res) = self.try_dunder(l.clone(), "__ge__", vec![r.clone()]) {
+                    Some((|| {
+                        let rv = res?;
+                        Ok(Value::Bool(self.value_truthy(&rv)?))
+                    })())
+                } else {
+                    self.try_dunder(l.clone(), "__lt__", vec![r.clone()]).map(|res| {
+                        let rv = res?;
+                        Ok(Value::Bool(!self.value_truthy(&rv)?))
+                    })
+                }
+            }
+            BinOp::In => self
+                .try_dunder(r.clone(), "__contains__", vec![l.clone()])
+                .map(|res| {
+                    let rv = res?;
+                    Ok(Value::Bool(self.value_truthy(&rv)?))
+                }),
+            BinOp::NotIn => self
+                .try_dunder(r.clone(), "__contains__", vec![l.clone()])
+                .map(|res| {
+                    let rv = res?;
+                    Ok(Value::Bool(!self.value_truthy(&rv)?))
+                }),
             _ => None,
         }
     }
@@ -2455,6 +2664,14 @@ impl Vm {
                 Ok(format!("{{{}}}", parts.join(", ")))
             }
             Value::Struct { name, fields } => {
+                if !top {
+                    if let Some(res) = self.try_dunder(v.clone(), "__repr__", Vec::new()) {
+                        return match res? {
+                            Value::Str(s) => Ok(s.as_ref().clone()),
+                            _ => Err("__repr__ must return str".into()),
+                        };
+                    }
+                }
                 if let Some(res) = self.try_dunder(v.clone(), "__str__", Vec::new()) {
                     return match res? {
                         Value::Str(s) => Ok(s.as_ref().clone()),
@@ -2488,24 +2705,54 @@ impl Vm {
                         args.len()
                     ));
                 }
-                let callback = match args[0].clone() {
-                    Value::Func(d, c) => (d, c),
-                    other => {
-                        return Err(format!("list.{}: callback must be fn, got {}", mname, other))
-                    }
-                };
+                let cb = args[0].clone();
                 let snapshot = items.borrow().clone();
                 let mut out = Vec::with_capacity(snapshot.len());
                 for item in snapshot {
-                    let res =
-                        self.call_func_value(&callback.0, &callback.1, vec![item.clone()])?;
+                    let res = match &cb {
+                        Value::Func(d, c) => self.call_func_value(d, c, vec![item.clone()])?,
+                        Value::Struct { .. } => self
+                            .try_dunder(cb.clone(), "__call__", vec![item.clone()])
+                            .ok_or_else(|| {
+                                format!("list.{}: callback must be fn, got {}", mname, cb)
+                            })??,
+                        other => {
+                            return Err(format!(
+                                "list.{}: callback must be fn, got {}",
+                                mname, other
+                            ))
+                        }
+                    };
                     if mname == "map" {
                         out.push(res);
-                    } else if res.truthy()? {
+                    } else if self.value_truthy(&res)? {
                         out.push(item);
                     }
                 }
                 return Ok(Value::List(Rc::new(RefCell::new(out))));
+            }
+        }
+
+        if let Value::Map(ref entries) = recv {
+            if matches!(mname, "has" | "contains" | "get" | "remove") {
+                if let Some(key) = args.first() {
+                    match mname {
+                        "has" | "contains" => {
+                            return Ok(Value::Bool(self.map_has(entries, key)?));
+                        }
+                        "get" => {
+                            let hit = self.map_get(entries, key)?;
+                            return Ok(hit.unwrap_or_else(|| {
+                                args.get(1).cloned().unwrap_or(Value::Nil)
+                            }));
+                        }
+                        "remove" => {
+                            let removed = self.map_remove(entries, key)?;
+                            return Ok(removed.unwrap_or(Value::Nil));
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
 
