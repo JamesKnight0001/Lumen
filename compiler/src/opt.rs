@@ -1056,10 +1056,10 @@ fn fold_here(e: &mut Expr) {
 fn try_fold(e: &Expr) -> Option<Expr> {
     let folded = match e {
         Expr::Unary { op, expr } => match (op, &**expr) {
-            (UnOp::Neg, Expr::Int(n)) => Some(Expr::Int(wrap48(wrap48(*n).wrapping_neg()))),
+            (UnOp::Neg, Expr::Int(n)) => Some(Expr::Int(n.wrapping_neg())),
             (UnOp::Neg, Expr::Float(x)) => Some(Expr::Float(-x)),
             (UnOp::Not, Expr::Bool(b)) => Some(Expr::Bool(!b)),
-            (UnOp::BitNot, Expr::Int(n)) => Some(Expr::Int(wrap48(!wrap48(*n)))),
+            (UnOp::BitNot, Expr::Int(n)) => Some(Expr::Int(!*n)),
             _ => None,
         },
         Expr::Binary { op, lhs, rhs } => fold_binary(*op, lhs, rhs),
@@ -1082,83 +1082,69 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let as_floats = |a: &Expr, b: &Expr| -> Option<(f64, f64)> {
         match (a, b) {
             (Float(x), Float(y)) => Some((*x, *y)),
-            (Int(x), Float(y)) => Some((wrap48(*x) as f64, *y)),
-            (Float(x), Int(y)) => Some((*x, wrap48(*y) as f64)),
+            (Int(x), Float(y)) => Some((*x as f64, *y)),
+            (Float(x), Int(y)) => Some((*x, *y as f64)),
             _ => None,
         }
     };
 
     match (op, lhs, rhs) {
-        // Fold integer arithmetic with the SAME wrap48-after-wrapping-op that interp
-        // uses at runtime, so a folded constant equals what either backend would have
-        // computed. Div/Mod by zero is left unfolded (return None) so the fault still
-        // happens at runtime rather than being silently dropped here.
-        (Add, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a).wrapping_add(wrap48(*b))))),
-        (Sub, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a).wrapping_sub(wrap48(*b))))),
-        (Mul, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a).wrapping_mul(wrap48(*b))))),
+        (Add, Int(a), Int(b)) => Some(Int(a.wrapping_add(*b))),
+        (Sub, Int(a), Int(b)) => Some(Int(a.wrapping_sub(*b))),
+        (Mul, Int(a), Int(b)) => Some(Int(a.wrapping_mul(*b))),
         (Div, Int(a), Int(b)) => {
-            let a = wrap48(*a);
-            let b = wrap48(*b);
-            if b == 0 {
+            if *b == 0 {
                 None
             } else {
-                Some(Int(wrap48(a.wrapping_div(b))))
+                Some(Int(a.wrapping_div(*b)))
             }
         }
         (Mod, Int(a), Int(b)) => {
-            let a = wrap48(*a);
-            let b = wrap48(*b);
-            if b == 0 {
+            if *b == 0 {
                 None
             } else {
-                Some(Int(wrap48(a.wrapping_rem(b))))
+                Some(Int(a.wrapping_rem(*b)))
             }
         }
-        (BitAnd, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a) & wrap48(*b)))),
-        (BitOr, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a) | wrap48(*b)))),
-        (BitXor, Int(a), Int(b)) => Some(Int(wrap48(wrap48(*a) ^ wrap48(*b)))),
+        (BitAnd, Int(a), Int(b)) => Some(Int(a & b)),
+        (BitOr, Int(a), Int(b)) => Some(Int(a | b)),
+        (BitXor, Int(a), Int(b)) => Some(Int(a ^ b)),
         (Shl, Int(a), Int(b)) => {
-            let a = wrap48(*a);
-            let b = wrap48(*b);
-            if b < 0 {
+            if *b < 0 {
                 None
-            } else if b >= crate::ast::LUMEN_INT_BITS as i64 {
+            } else if *b >= 64 {
                 Some(Int(0))
             } else {
-                Some(Int(wrap48(((a as u64) << (b as u32)) as i64)))
+                Some(Int(((*a as u64) << (*b as u32)) as i64))
             }
         }
         (Shr, Int(a), Int(b)) => {
-            let a = wrap48(*a);
-            let b = wrap48(*b);
-            if b < 0 {
+            if *b < 0 {
                 None
-            } else if b >= crate::ast::LUMEN_INT_BITS as i64 {
-                Some(Int(if a < 0 { -1 } else { 0 }))
+            } else if *b >= 64 {
+                Some(Int(if *a < 0 { -1 } else { 0 }))
             } else {
-                Some(Int(wrap48(a >> (b as u32))))
+                Some(Int(a >> (*b as u32)))
             }
         }
 
         (Pow, Int(a), Int(b)) => {
-            let a = wrap48(*a);
-            let b = wrap48(*b);
-            if b >= 0 {
-                if b > (1 << 20) {
+            if *b >= 0 {
+                if *b > (1 << 20) {
                     // folding a huge exponent would hang the compiler; let the
                     // runtime loop instead
                     None
                 } else {
                     let mut acc: i64 = 1;
                     let mut i: i64 = 0;
-                    while i < b {
-                        acc = wrap48(acc.wrapping_mul(a));
+                    while i < *b {
+                        acc = acc.wrapping_mul(*a);
                         i += 1;
                     }
                     Some(Int(acc))
                 }
             } else {
-                Some(Float((a as f64).powf(b as f64)))
+                Some(Float((*a as f64).powf(*b as f64)))
             }
         }
         (Pow, _, _) if as_floats(lhs, rhs).is_some() => {
@@ -1192,10 +1178,10 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
         (Eq, _, _) => lit_eq(lhs, rhs).map(Bool),
         (Ne, _, _) => lit_eq(lhs, rhs).map(|b| Bool(!b)),
 
-        (Lt, Int(a), Int(b)) => Some(Bool(wrap48(*a) < wrap48(*b))),
-        (Le, Int(a), Int(b)) => Some(Bool(wrap48(*a) <= wrap48(*b))),
-        (Gt, Int(a), Int(b)) => Some(Bool(wrap48(*a) > wrap48(*b))),
-        (Ge, Int(a), Int(b)) => Some(Bool(wrap48(*a) >= wrap48(*b))),
+        (Lt, Int(a), Int(b)) => Some(Bool(a < b)),
+        (Le, Int(a), Int(b)) => Some(Bool(a <= b)),
+        (Gt, Int(a), Int(b)) => Some(Bool(a > b)),
+        (Ge, Int(a), Int(b)) => Some(Bool(a >= b)),
 
         (Lt, _, _) if as_floats(lhs, rhs).is_some() => {
             let (a, b) = as_floats(lhs, rhs).unwrap();
@@ -1234,7 +1220,7 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
 fn lit_eq(a: &Expr, b: &Expr) -> Option<bool> {
     use Expr::*;
     match (a, b) {
-        (Int(x), Int(y)) => Some(wrap48(*x) == wrap48(*y)),
+        (Int(x), Int(y)) => Some(x == y),
         (Float(x), Float(y)) => Some(x == y),
         (Str(x), Str(y)) => Some(x == y),
         (Bool(x), Bool(y)) => Some(x == y),
@@ -1243,8 +1229,8 @@ fn lit_eq(a: &Expr, b: &Expr) -> Option<bool> {
         // Mixed int/float equality must COERCE, matching the interpreter
         // (values_eq) and the runtime (lumen_rt.c vals_eq): 1 == 1.0 is true.
         // Folding it to false changed program semantics (see plan/ISSUES.md OPT-1).
-        (Int(x), Float(y)) => Some(wrap48(*x) as f64 == *y),
-        (Float(x), Int(y)) => Some(*x == wrap48(*y) as f64),
+        (Int(x), Float(y)) => Some((*x as f64) == *y),
+        (Float(x), Int(y)) => Some(*x == (*y as f64)),
         (
             Int(_) | Float(_) | Str(_) | Bool(_) | Nil,
             Int(_) | Float(_) | Str(_) | Bool(_) | Nil,
@@ -2116,7 +2102,7 @@ mod tests {
     }
 
     #[test]
-    fn constant_folding_uses_wrapped_operands_and_keeps_zero_divisors() {
+    fn constant_folding_uses_64bit_operands_and_keeps_zero_divisors() {
         let edge = 1i64 << 48;
         assert!(matches!(
             try_fold(&Expr::Binary {
@@ -2124,7 +2110,7 @@ mod tests {
                 lhs: Box::new(Expr::Int(edge + 4)),
                 rhs: Box::new(Expr::Int(2)),
             }),
-            Some(Expr::Int(2))
+            Some(Expr::Int(v)) if v == (1i64 << 47) + 2
         ));
         assert!(matches!(
             try_fold(&Expr::Binary {
@@ -2132,18 +2118,26 @@ mod tests {
                 lhs: Box::new(Expr::Int(edge + 4)),
                 rhs: Box::new(Expr::Int(3)),
             }),
-            Some(Expr::Int(1))
+            Some(Expr::Int(v)) if v == (edge + 4) % 3
+        ));
+        assert!(matches!(
+            try_fold(&Expr::Binary {
+                op: BinOp::Div,
+                lhs: Box::new(Expr::Int(1)),
+                rhs: Box::new(Expr::Int(edge)),
+            }),
+            Some(Expr::Int(0))
         ));
         assert!(try_fold(&Expr::Binary {
             op: BinOp::Div,
             lhs: Box::new(Expr::Int(1)),
-            rhs: Box::new(Expr::Int(edge)),
+            rhs: Box::new(Expr::Int(0)),
         })
         .is_none());
         assert!(try_fold(&Expr::Binary {
             op: BinOp::Mod,
             lhs: Box::new(Expr::Int(1)),
-            rhs: Box::new(Expr::Int(edge)),
+            rhs: Box::new(Expr::Int(0)),
         })
         .is_none());
         assert!(matches!(
@@ -2194,10 +2188,14 @@ mod tests {
             fold_ne(Expr::Int(1), Expr::Float(1.0)),
             Some(Expr::Bool(false))
         ));
-        // wrap48 applies before coercion, matching runtime lumen_to_int reads.
-        let edge = 1i64 << 48; // out of 48-bit range: wraps to 0 at runtime
+        // Full 64-bit integers no longer wrap at 48 bits.
+        let edge = 1i64 << 48;
         assert!(matches!(
             fold_eq(Expr::Int(edge), Expr::Float(0.0)),
+            Some(Expr::Bool(false))
+        ));
+        assert!(matches!(
+            fold_eq(Expr::Int(edge), Expr::Float(edge as f64)),
             Some(Expr::Bool(true))
         ));
     }

@@ -396,12 +396,11 @@ fn llvm_list_mutators_use_void_abi() {
 }
 
 #[test]
-fn native_raw_integer_results_wrap_at_48_bits() {
+fn native_raw_integer_results_use_full_64_bits() {
     let prog = parse_program("fn add1(x: i64) -> i64:\n    return x + 1\n").unwrap();
     let asm = lumenc::codegen::Codegen::new().generate(&prog).unwrap();
     let raw = asm.split_once("lm_add1.raw:").unwrap().1;
-    assert!(raw.contains("shl rax, 16"));
-    assert!(raw.contains("sar rax, 16"));
+    assert!(!raw.contains("sar rax, 16"));
 }
 
 #[test]
@@ -2220,6 +2219,70 @@ export unsafe fn touch(a: *Aligned64) -> usize:
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave_i_int64_full_range() {
+    let src = r#"
+import bits
+import gc
+
+fn add_big(a: i64, b: i64) -> i64:
+    return a + b
+
+fn step_loop(n: i64) -> i64:
+    let acc = 0
+    for i in n..(n + 3):
+        acc += i
+    return acc
+
+fn dyn_div(a, b):
+    return a / b
+
+fn dyn_mod(a, b):
+    return a % b
+
+fn main():
+    let a = 1 << 50
+    let b = 1 << 60
+    let imax = 9223372036854775807
+    let imin = -9223372036854775807 - 1
+    let d1 = -1
+    let sum = imin + imax
+    let neg_min = -imin
+    let min_div = dyn_div(imin, d1)
+    let min_mod = dyn_mod(imin, d1)
+    let cmp1 = b < (b + 1)
+    let cmp2 = (imax - 1) < imax
+    let cmp3 = (1 << 48) == 0
+
+    let k1 = (1 << 58) + 7
+    let k2 = (1 << 58) + 3 + 4
+    let m = {}
+    m[k1] = "ok64"
+    let got = m[k2]
+    let eq_box = k1 == k2
+
+    # GC stress with live OBJ_INT64 values
+    let keep = []
+    for i in 0..200:
+        keep.push((1 << 55) + i)
+    gc.collect()
+    let kept = keep[199] - (1 << 55)
+
+    # Full 64-bit IEEE-754 float bit roundtrip
+    let pi = 3.141592653589793
+    let raw_bits = bits.f64_to_u64(pi)
+    let pi2 = bits.u64_to_f64(raw_bits)
+    let b60 = bits.get(1 << 60, 60)
+
+    print(f"{a}|{b}|{imax}|{imin}|{sum}|{neg_min}|{min_div}|{min_mod}|{cmp1}|{cmp2}|{cmp3}|{got}|{eq_box}|{kept}|{add_big(1 << 50, 1 << 50)}|{step_loop(1 << 52)}|{pi == pi2}|{b60}")
+"#;
+    let expected = "1125899906842624|1152921504606846976|9223372036854775807|-9223372036854775808|-1|-9223372036854775808|-9223372036854775808|0|true|true|false|ok64|true|199|2251799813685248|13510798882111491|true|true";
+    let native_out = run_lumen_all_backends("wave_i_int64_full_range", src);
+    let vm_out = run_lumen_vm("int64_full_range", src);
+    assert_eq!(native_out, expected);
+    assert_eq!(vm_out, expected);
 }
 
 

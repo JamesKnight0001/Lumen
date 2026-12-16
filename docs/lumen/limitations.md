@@ -2,7 +2,7 @@
 
 ## Hosted integers and raw memory
 
-A hosted Lumen integer carries a signed 48-bit payload. Integer arithmetic wraps between `-140737488355328` and `140737488355327`. An `i64` declaration on a hosted function or C export still uses this range when a value enters Lumen. A `repr(C)` struct or byte buffer can have an eight-byte C integer field. The storage layout and the range of a boxed Lumen value are separate properties. [Numeric values](../syntax/values.md)
+A hosted Lumen integer carries a full signed 64-bit integer value (`-9223372036854775808` to `9223372036854775807`): values inside the 48-bit inline NaN-box range (`-140737488355328` to `140737488355327`) stay unallocated immediates and larger values promote transparently via `OBJ_INT64`. A `repr(C)` struct or byte buffer can also store eight-byte C integers directly. [Numeric values](../syntax/values.md)
 
 A raw pointer refers to memory owned by the caller, the OS, or an explicit allocator. Its declared type controls layout and access width. Mark raw operations with `unsafe:` to make these assumptions visible. A hosted C export that accepts or returns raw pointers requires `unsafe fn`. The caller supplies a valid allocation and keeps it alive while the pointer is used. [Systems and memory](../syntax/systems-and-memory.md)
 

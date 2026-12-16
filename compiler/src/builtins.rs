@@ -89,7 +89,7 @@ fn mem_float(v: &Value, who: &str) -> Result<f64, String> {
 
 fn mem_addr(v: &Value, who: &str) -> Result<usize, String> {
     let n = mem_int(v, who)?;
-    Ok(((n as u64) & 0x0000_FFFF_FFFF_FFFF) as usize)
+    Ok((n as u64) as usize)
 }
 
 fn mem_ptr(v: &Value, who: &str) -> Result<*mut u8, String> {
@@ -866,7 +866,7 @@ fn alloc_tensor(rows: usize, cols: usize, data: Vec<f32>) -> Result<Value, Strin
     }
     let ptr = Box::into_raw(Box::new(LumenTensor { rows, cols, data })) as usize;
     live_tensors().lock().unwrap().insert(ptr);
-    Ok(Value::Int(crate::ast::wrap48(ptr as i64)))
+    Ok(Value::Int(ptr as i64))
 }
 
 fn with_tensor<R>(
@@ -1167,14 +1167,20 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_math_gcd",
         eval: |a| {
-            let mut x = (as_f(arg(a, 0)?)? as i64).abs();
-            let mut y = (as_f(arg(a, 1)?)? as i64).abs();
-            while y != 0 {
-                let t = x % y;
-                x = y;
-                y = t;
+            let num = |v: &Value| -> Result<i64, String> {
+                match v {
+                    Value::Int(n) => Ok(*n),
+                    _ => Ok(as_f(v)? as i64),
+                }
+            };
+            let mut ux = num(arg(a, 0)?)?.unsigned_abs();
+            let mut uy = num(arg(a, 1)?)?.unsigned_abs();
+            while uy != 0 {
+                let t = ux % uy;
+                ux = uy;
+                uy = t;
             }
-            Ok(Value::Int(crate::ast::wrap48(x)))
+            Ok(Value::Int(ux as i64))
         },
     },
     ModuleFn {
@@ -1183,18 +1189,24 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_math_lcm",
         eval: |a| {
-            let x = (as_f(arg(a, 0)?)? as i64).abs();
-            let y = (as_f(arg(a, 1)?)? as i64).abs();
-            if x == 0 || y == 0 {
+            let num = |v: &Value| -> Result<i64, String> {
+                match v {
+                    Value::Int(n) => Ok(*n),
+                    _ => Ok(as_f(v)? as i64),
+                }
+            };
+            let ux = num(arg(a, 0)?)?.unsigned_abs();
+            let uy = num(arg(a, 1)?)?.unsigned_abs();
+            if ux == 0 || uy == 0 {
                 return Ok(Value::Int(0));
             }
-            let (mut g, mut h) = (x, y);
+            let (mut g, mut h) = (ux, uy);
             while h != 0 {
                 let t = g % h;
                 g = h;
                 h = t;
             }
-            Ok(Value::Int(crate::ast::wrap48((x / g).wrapping_mul(y))))
+            Ok(Value::Int(((ux / g).wrapping_mul(uy)) as i64))
         },
     },
     ModuleFn {
@@ -1203,15 +1215,18 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_factorial",
         eval: |a| {
-            let k = as_f(arg(a, 0)?)? as i64;
+            let k = match arg(a, 0)? {
+                Value::Int(n) => *n,
+                v => as_f(v)? as i64,
+            };
             if k < 0 {
                 return Ok(Value::Int(0));
             }
             let mut r: i64 = 1;
             for i in 2..=k {
-                r = crate::ast::wrap48(r.wrapping_mul(i));
+                r = r.wrapping_mul(i);
             }
-            Ok(Value::Int(crate::ast::wrap48(r)))
+            Ok(Value::Int(r))
         },
     },
     ModuleFn {
@@ -2217,7 +2232,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if p.is_null() {
                 return Err("mem.alloc: out of memory".into());
             }
-            Ok(Value::Int(crate::ast::wrap48((p as usize) as i64)))
+            Ok(Value::Int((p as usize) as i64))
         },
     },
     ModuleFn {
@@ -2236,7 +2251,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if q.is_null() {
                 return Err("mem.realloc: out of memory".into());
             }
-            Ok(Value::Int(crate::ast::wrap48((q as usize) as i64)))
+            Ok(Value::Int((q as usize) as i64))
         },
     },
     ModuleFn {
@@ -2366,18 +2381,18 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "read_i64",
         arity: 1,
         symbol: "lumen_mem_read_i64",
-        eval: |a| Ok(Value::Int(crate::ast::wrap48(unsafe {
+        eval: |a| Ok(Value::Int(unsafe {
             mem_read::<i64>(arg(a, 0)?, "read_i64")?
-        }))),
+        })),
     },
     ModuleFn {
         module: "mem",
         name: "read_u64",
         arity: 1,
         symbol: "lumen_mem_read_u64",
-        eval: |a| Ok(Value::Int(crate::ast::wrap48(unsafe {
+        eval: |a| Ok(Value::Int(unsafe {
             mem_read::<u64>(arg(a, 0)?, "read_u64")? as i64
-        }))),
+        })),
     },
     ModuleFn {
         module: "mem",
@@ -2400,7 +2415,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_read_ptr",
         eval: |a| {
             let p = unsafe { mem_read::<usize>(arg(a, 0)?, "read_ptr")? } as u64;
-            Ok(Value::Int(crate::ast::wrap48((p & 0x0000_FFFF_FFFF_FFFF) as i64)))
+            Ok(Value::Int(p as i64))
         },
     },
     ModuleFn {
@@ -2517,7 +2532,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_vread_u64",
         eval: |a| {
             let p = mem_ptr(arg(a, 0)?, "vread_u64")? as *const u64;
-            Ok(Value::Int(crate::ast::wrap48(unsafe { std::ptr::read_volatile(p) } as i64)))
+            Ok(Value::Int(unsafe { std::ptr::read_volatile(p) } as i64))
         },
     },
     ModuleFn {
@@ -2537,7 +2552,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_vread_i64",
         eval: |a| {
             let p = mem_ptr(arg(a, 0)?, "vread_i64")? as *const i64;
-            Ok(Value::Int(crate::ast::wrap48(unsafe { std::ptr::read_volatile(p) })))
+            Ok(Value::Int(unsafe { std::ptr::read_volatile(p) }))
         },
     },
     ModuleFn {
@@ -2636,7 +2651,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 .lock()
                 .unwrap()
                 .insert(p as usize, layout);
-            Ok(Value::Int(crate::ast::wrap48(p as usize as i64)))
+            Ok(Value::Int(p as usize as i64))
         },
     },
     ModuleFn {
@@ -2665,7 +2680,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let sz = mem_int(arg(a, 0)?, "virtual_alloc")?;
             let prot = mem_int(arg(a, 1)?, "virtual_alloc")?;
             let p = interp_virtual_alloc(sz, prot)?;
-            Ok(Value::Int(crate::ast::wrap48(p as i64)))
+            Ok(Value::Int(p as i64))
         },
     },
     ModuleFn {
@@ -2699,7 +2714,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_mem_mmap_ro",
         eval: |a| {
             let path = str_arg(a, 0);
-            Ok(Value::Int(crate::ast::wrap48(interp_mmap_ro(&path) as i64)))
+            Ok(Value::Int(interp_mmap_ro(&path) as i64))
         },
     },
     ModuleFn {
@@ -2710,7 +2725,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let path = str_arg(a, 0);
             let sz = mem_int(arg(a, 1)?, "mmap_rw")?;
-            Ok(Value::Int(crate::ast::wrap48(interp_mmap_rw(&path, sz) as i64)))
+            Ok(Value::Int(interp_mmap_rw(&path, sz) as i64))
         },
     },
     ModuleFn {
@@ -2742,7 +2757,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let sz = mem_int(arg(a, 0)?, "arena.new")?;
             let p = interp_arena_new(sz);
-            Ok(Value::Int(crate::ast::wrap48(p as i64)))
+            Ok(Value::Int(p as i64))
         },
     },
     ModuleFn {
@@ -2753,7 +2768,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let ap = mem_addr(arg(a, 0)?, "arena.alloc")?;
             let sz = mem_int(arg(a, 1)?, "arena.alloc")?;
-            Ok(Value::Int(crate::ast::wrap48(interp_arena_alloc(ap, sz) as i64)))
+            Ok(Value::Int(interp_arena_alloc(ap, sz) as i64))
         },
     },
     ModuleFn {
@@ -2810,7 +2825,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let p = mem_addr(arg(a, 0)?, "ptr_add")?;
             let off = mem_int(arg(a, 1)?, "ptr_add")?;
-            Ok(Value::Int(crate::ast::wrap48((p as i64).wrapping_add(off))))
+            Ok(Value::Int((p as i64).wrapping_add(off)))
         },
     },
     ModuleFn {
@@ -2821,7 +2836,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let a_p = mem_addr(arg(a, 0)?, "ptr_sub")?;
             let b_p = mem_addr(arg(a, 1)?, "ptr_sub")?;
-            Ok(Value::Int(crate::ast::wrap48((a_p as i64).wrapping_sub(b_p as i64))))
+            Ok(Value::Int((a_p as i64).wrapping_sub(b_p as i64)))
         },
     },
     ModuleFn {
@@ -3005,7 +3020,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let p = mem_addr(arg(a, 0)?, "atomic.load_u64")? as *const std::sync::atomic::AtomicU64;
             let v = unsafe { (*p).load(std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(v as i64)))
+            Ok(Value::Int(v as i64))
         },
     },
     ModuleFn {
@@ -3029,7 +3044,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.add_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.add_u64")? as u64;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old as i64)))
+            Ok(Value::Int(old as i64))
         },
     },
     ModuleFn {
@@ -3041,7 +3056,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u64")? as u64;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old as i64)))
+            Ok(Value::Int(old as i64))
         },
     },
     ModuleFn {
@@ -3053,7 +3068,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.sub_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.sub_u64")? as u64;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old as i64)))
+            Ok(Value::Int(old as i64))
         },
     },
     ModuleFn {
@@ -3065,7 +3080,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u64")? as u64;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old as i64)))
+            Ok(Value::Int(old as i64))
         },
     },
     ModuleFn {
@@ -3077,7 +3092,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.xchg_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.xchg_u64")? as u64;
             let old = unsafe { (*p).swap(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old as i64)))
+            Ok(Value::Int(old as i64))
         },
     },
     ModuleFn {
@@ -3109,7 +3124,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let p = mem_addr(arg(a, 0)?, "atomic.load_i64")? as *const std::sync::atomic::AtomicI64;
             let v = unsafe { (*p).load(std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(v)))
+            Ok(Value::Int(v))
         },
     },
     ModuleFn {
@@ -3133,7 +3148,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_i64")? as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_i64")?;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old)))
+            Ok(Value::Int(old))
         },
     },
     ModuleFn {
@@ -3145,7 +3160,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_i64")? as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_i64")?;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
-            Ok(Value::Int(crate::ast::wrap48(old)))
+            Ok(Value::Int(old))
         },
     },
     ModuleFn {
@@ -3261,7 +3276,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_sync_mutex_new",
         eval: |_| {
             let m = Box::into_raw(Box::new(std::sync::Mutex::new(()))) as usize;
-            Ok(Value::Int(crate::ast::wrap48(m as i64)))
+            Ok(Value::Int(m as i64))
         },
     },
     ModuleFn {
@@ -3298,7 +3313,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_sync_spinlock_new",
         eval: |_| {
             let s = Box::into_raw(Box::new(std::sync::atomic::AtomicBool::new(false))) as usize;
-            Ok(Value::Int(crate::ast::wrap48(s as i64)))
+            Ok(Value::Int(s as i64))
         },
     },
     ModuleFn {
@@ -3352,7 +3367,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let c = mem_int(arg(a, 0)?, "sync.barrier_new")?.max(1) as usize;
             let b = Box::into_raw(Box::new(std::sync::Barrier::new(c))) as usize;
-            Ok(Value::Int(crate::ast::wrap48(b as i64)))
+            Ok(Value::Int(b as i64))
         },
     },
     ModuleFn {
@@ -3393,7 +3408,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 cap,
                 false,
             )))) as usize;
-            Ok(Value::Int(crate::ast::wrap48(ch as i64)))
+            Ok(Value::Int(ch as i64))
         },
     },
     ModuleFn {
@@ -3741,7 +3756,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_data_ptr",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.data_ptr", |t| {
-                Ok(Value::Int(crate::ast::wrap48(t.data.as_ptr() as usize as i64)))
+                Ok(Value::Int(t.data.as_ptr() as usize as i64))
             })
         },
     },
@@ -4198,7 +4213,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_size",
         eval: |a| match std::fs::metadata(str_arg(a, 0)) {
-            Ok(m) if m.is_file() => Ok(Value::Int(crate::ast::wrap48(m.len() as i64))),
+            Ok(m) if m.is_file() => Ok(Value::Int(m.len() as i64)),
             _ => Ok(Value::Int(-1)),
         },
     },
@@ -4301,7 +4316,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_popcount",
         eval: |a| {
-            let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
+            let v = int_of(arg(a, 0)?) as u64;
             Ok(Value::Int(v.count_ones() as i64))
         },
     },
@@ -4354,7 +4369,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_bit_len",
         eval: |a| {
-            let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
+            let v = int_of(arg(a, 0)?) as u64;
             Ok(Value::Int((64 - v.leading_zeros()) as i64))
         },
     },
@@ -4364,9 +4379,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_bits_get",
         eval: |a| {
-            let v = (int_of(arg(a, 0)?) as u64) & 0x0000_FFFF_FFFF_FFFF;
+            let v = int_of(arg(a, 0)?) as u64;
             let i = int_of(arg(a, 1)?);
-            Ok(Value::Bool((0..48).contains(&i) && ((v >> (i as u32)) & 1) != 0))
+            Ok(Value::Bool((0..64).contains(&i) && ((v >> (i as u32)) & 1) != 0))
         },
     },
     ModuleFn {
@@ -4377,10 +4392,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let v = int_of(arg(a, 0)?);
             let i = int_of(arg(a, 1)?);
-            if !(0..48).contains(&i) {
-                return Ok(Value::Int(crate::ast::wrap48(v)));
+            if !(0..64).contains(&i) {
+                return Ok(Value::Int(v));
             }
-            Ok(Value::Int(crate::ast::wrap48(((v as u64) | (1u64 << (i as u32))) as i64)))
+            Ok(Value::Int(((v as u64) | (1u64 << (i as u32))) as i64))
         },
     },
     ModuleFn {
@@ -4391,10 +4406,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let v = int_of(arg(a, 0)?);
             let i = int_of(arg(a, 1)?);
-            if !(0..48).contains(&i) {
-                return Ok(Value::Int(crate::ast::wrap48(v)));
+            if !(0..64).contains(&i) {
+                return Ok(Value::Int(v));
             }
-            Ok(Value::Int(crate::ast::wrap48(((v as u64) & !(1u64 << (i as u32))) as i64)))
+            Ok(Value::Int(((v as u64) & !(1u64 << (i as u32))) as i64))
         },
     },
     ModuleFn {
@@ -4405,10 +4420,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let v = int_of(arg(a, 0)?);
             let i = int_of(arg(a, 1)?);
-            if !(0..48).contains(&i) {
-                return Ok(Value::Int(crate::ast::wrap48(v)));
+            if !(0..64).contains(&i) {
+                return Ok(Value::Int(v));
             }
-            Ok(Value::Int(crate::ast::wrap48(((v as u64) ^ (1u64 << (i as u32))) as i64)))
+            Ok(Value::Int(((v as u64) ^ (1u64 << (i as u32))) as i64))
         },
     },
     ModuleFn {
@@ -4418,7 +4433,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_bits_f64_to_u64",
         eval: |a| {
             let d = float_of(arg(a, 0)?);
-            Ok(Value::Int(crate::ast::wrap48(d.to_bits() as i64)))
+            Ok(Value::Int(d.to_bits() as i64))
         },
     },
     ModuleFn {

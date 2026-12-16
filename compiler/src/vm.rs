@@ -1664,7 +1664,7 @@ impl Vm {
                     } else {
                         match &v {
                             Value::Int(n) => {
-                                regs[*dst as usize] = Value::Int(wrap48(n.wrapping_neg()));
+                                regs[*dst as usize] = Value::Int(n.wrapping_neg());
                                 Ok(None)
                             }
                             Value::Float(x) => {
@@ -1684,7 +1684,7 @@ impl Vm {
                 },
                 Op::BitNot { dst, src } => match &regs[*src as usize] {
                     Value::Int(n) => {
-                        regs[*dst as usize] = Value::Int(wrap48(!*n));
+                        regs[*dst as usize] = Value::Int(!*n);
                         Ok(None)
                     }
                     _ => Err("bad operand to unary operator".into()),
@@ -1703,7 +1703,7 @@ impl Vm {
                                 "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "int"
                             ) =>
                         {
-                            Value::Int(wrap48(*f as i64))
+                            Value::Int(*f as i64)
                         }
                         (Value::Int(n), Type::Named(t)) if t == "u8" => {
                             Value::Int((*n as u8) as i64)
@@ -1733,13 +1733,13 @@ impl Vm {
                     let rv = &regs[*rhs as usize];
                     let fast = match (op, lv, rv) {
                         (BinOp::Add, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(wrap48(a.wrapping_add(*b))))
+                            Some(Value::Int(a.wrapping_add(*b)))
                         }
                         (BinOp::Sub, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(wrap48(a.wrapping_sub(*b))))
+                            Some(Value::Int(a.wrapping_sub(*b)))
                         }
                         (BinOp::Mul, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(wrap48(a.wrapping_mul(*b))))
+                            Some(Value::Int(a.wrapping_mul(*b)))
                         }
                         (BinOp::Eq, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a == b)),
                         (BinOp::Ne, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a != b)),
@@ -1848,9 +1848,8 @@ impl Vm {
                     };
                     let next = cur.wrapping_add(1);
                     if next < hi {
-                        let w = wrap48(next);
-                        regs[*cur_reg as usize] = Value::Int(w);
-                        regs[*var_reg as usize] = Value::Int(w);
+                        regs[*cur_reg as usize] = Value::Int(next);
+                        regs[*var_reg as usize] = Value::Int(next);
                         pc = *jump_body;
                     }
                     Ok(None)

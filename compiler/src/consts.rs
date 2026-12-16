@@ -6,8 +6,7 @@
 //! and removes `Item::Const` from the compiled AST.
 
 use crate::ast::{
-    wrap48, ArrayLen, BinOp, Expr, FStrPart, FnDef, Item, Program, Stmt, Type, UnOp,
-    LUMEN_INT_BITS,
+    ArrayLen, BinOp, Expr, FStrPart, FnDef, Item, Program, Stmt, Type, UnOp,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -297,7 +296,8 @@ fn eval_expr(
     ptr_size: usize,
     full64: bool,
 ) -> Result<ConstVal, String> {
-    let wrap = |n: i64| if full64 { n } else { wrap48(n) };
+    let _ = full64;
+    let wrap = |n: i64| n;
     match expr {
         Expr::Int(n) => Ok(ConstVal::Int(wrap(*n))),
         Expr::Float(f) => Ok(ConstVal::Float(*f)),
@@ -406,8 +406,8 @@ fn eval_expr(
 
 fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<ConstVal, String> {
     use ConstVal::{Bool, Float, Int, Nil, Str};
-    let wrap = |n: i64| if full64 { n } else { wrap48(n) };
-    let max_shift = if full64 { 64i64 } else { LUMEN_INT_BITS as i64 };
+    let wrap = |n: i64| n;
+    let max_shift = 64i64;
     match (op, lhs, rhs) {
         (BinOp::Add, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
         (BinOp::Sub, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_sub(b)))),

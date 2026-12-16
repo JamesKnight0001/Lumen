@@ -403,8 +403,8 @@ impl ExportPlan {
         ));
         s.push_str(" *\n");
         s.push_str(" * Integer parameters are narrowed to the declared width; results are\n");
-        s.push_str(" * truncated to it. `i64` still uses Lumen's 48-bit wrapping payload, so\n");
-        s.push_str(" * values outside that range wrap. Calls are single-threaded; the library\n");
+        s.push_str(" * truncated to it. `i64` carries a full 64-bit signed value across the\n");
+        s.push_str(" * boundary (promoting transparently past 48 bits). The library\n");
         s.push_str(" * initializes once, lazily, on the first export call (never in DllMain).\n");
         s.push_str(" *\n");
         s.push_str(" * String parameters: (const char *bytes, size_t len). The library copies\n");

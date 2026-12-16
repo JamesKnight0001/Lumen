@@ -151,17 +151,45 @@ impl Codegen {
         self.label_count
     }
 
-    // Ints live in the low 48 bits of a NaN-boxed word. Sign-extend to a full
-    // 64-bit value: shift up 16, then arithmetic-shift down.
-    fn emit_unbox(out: &mut String) {
+    // Unbox a LumenVal integer word in `rax` into raw signed `i64` in `rax`.
+    // Fast path handles inline 48-bit TAG_INT (0x7FF9); slow path preserves
+    // volatile regs + 16-byte stack alignment and calls `lumen_to_int` for OBJ_INT64.
+    fn emit_unbox_val(&mut self, out: &mut String) {
+        let fast = self.new_label("ub_fast");
+        let done = self.new_label("ub_done");
+        out.push_str("    mov rcx, rax\n    shr rcx, 48\n    cmp rcx, 0x7FF9\n");
+        let _ = writeln!(out, "    je {fast}");
+        out.push_str(
+            "    push rdx\n    push r8\n    push r9\n    push r10\n    push r11\n\
+             \x20   mov rcx, rsp\n    and rsp, -16\n    sub rsp, 48\n    mov [rsp+32], rcx\n\
+             \x20   mov rcx, rax\n    call lumen_to_int\n\
+             \x20   mov rsp, [rsp+32]\n\
+             \x20   pop r11\n    pop r10\n    pop r9\n    pop r8\n    pop rdx\n",
+        );
+        let _ = writeln!(out, "    jmp {done}\n{fast}:");
         out.push_str("    shl rax, 16\n    sar rax, 16\n");
+        let _ = writeln!(out, "{done}:");
     }
 
-    // Re-box a raw 64-bit int: mask to the low 48 bits (dropping garbage in
-    // 48-63), then OR in the int tag in the high 16.
-    fn emit_box(out: &mut String) {
+    // Box a raw signed `i64` in `rax` into a NaN-boxed `LumenVal` in `rax`.
+    // Fast path handles values fitting signed 48 bits; slow path preserves volatile
+    // regs + 16-byte stack alignment and calls `lumen_from_int` (OBJ_INT64).
+    fn emit_box_val(&mut self, out: &mut String) {
+        let fast = self.new_label("bx_fast");
+        let done = self.new_label("bx_done");
+        out.push_str("    mov rcx, rax\n    shl rcx, 16\n    sar rcx, 16\n    cmp rcx, rax\n");
+        let _ = writeln!(out, "    je {fast}");
+        out.push_str(
+            "    push rdx\n    push r8\n    push r9\n    push r10\n    push r11\n\
+             \x20   mov rcx, rsp\n    and rsp, -16\n    sub rsp, 48\n    mov [rsp+32], rcx\n\
+             \x20   mov rcx, rax\n    call lumen_from_int\n\
+             \x20   mov rsp, [rsp+32]\n\
+             \x20   pop r11\n    pop r10\n    pop r9\n    pop r8\n    pop rdx\n",
+        );
+        let _ = writeln!(out, "    jmp {done}\n{fast}:");
         out.push_str("    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n");
         out.push_str("    mov rcx, 0x7FF9000000000000\n    or rax, rcx\n");
+        let _ = writeln!(out, "{done}:");
     }
 
     // Canonicalize on the way out of raw SSE arithmetic and locals.
@@ -720,7 +748,6 @@ impl Codegen {
                     None => false,
                 },
                 Expr::Int(v) => {
-                    let v = crate::ast::wrap48(*v);
                     let _ = writeln!(out, "    mov rax, {v}");
                     true
                 }
@@ -740,8 +767,7 @@ impl Codegen {
 
         let rhs_str = match rhs {
             Expr::Int(v) => {
-                let v = crate::ast::wrap48(*v);
-                if v >= i32::MIN as i64 && v <= i32::MAX as i64 {
+                if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 {
                     format!("{v}")
                 } else {
                     return None;
@@ -887,7 +913,7 @@ impl Codegen {
         out: &mut String,
     ) -> Result<i32, String> {
         self.gen_expr(&acc.base, ctx, out)?;
-        out.push_str("    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n");
+        self.emit_unbox_val(out);
         let addr_slot = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{addr_slot}], rax");
         for (idx_expr, stride) in &acc.dyn_terms {
@@ -963,9 +989,7 @@ impl Codegen {
                 out.push_str("    mov rax, [rdx]\n    mov rcx, rax\n    call lumen_from_int\n");
             }
             CType::Ptr(_) => {
-                out.push_str(
-                    "    mov rax, [rdx]\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
-                );
+                out.push_str("    mov rax, [rdx]\n    mov rcx, rax\n    call lumen_from_int\n");
             }
             CType::F16 => {
                 out.push_str(
@@ -991,9 +1015,7 @@ impl Codegen {
                 );
             }
             CType::FnPtr => {
-                out.push_str(
-                    "    mov rax, [rdx]\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
-                );
+                out.push_str("    mov rax, [rdx]\n    mov rcx, rax\n    call lumen_from_int\n");
             }
             CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
         }
@@ -1074,7 +1096,6 @@ impl Codegen {
             CType::Ptr(_) | CType::FnPtr => {
                 let _ = writeln!(out, "    mov rcx, [rbp{v_slot}]");
                 out.push_str("    call lumen_to_int\n");
-                out.push_str("    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n");
                 let _ = writeln!(out, "    mov rdx, [rbp{addr_slot}]");
                 out.push_str("    mov [rdx], rax\n");
             }
@@ -1498,28 +1519,25 @@ impl Codegen {
                 ctx.var_types.insert(p.name.clone(), p.ty.clone());
             }
 
-            let raw = ctx.raw_int.contains(&p.name);
             if i < 4 {
-                // Boxed entry receiving a raw-int param: unbox the incoming NaN-boxed
-                // arg into a plain int once, here, so the body can use it raw. The
-                // .raw entry (raw_abi) already gets plain ints, so it skips this.
-                if raw && !raw_abi {
-                    let _ = writeln!(prologue, "    mov rax, {}", arg_regs[i]);
-                    prologue.push_str("    shl rax, 16\n    sar rax, 16\n");
-                    let _ = writeln!(prologue, "    mov [rbp{off}], rax");
-                } else {
-                    let _ = writeln!(prologue, "    mov [rbp{}], {}", off, arg_regs[i]);
-                }
+                let _ = writeln!(prologue, "    mov [rbp{}], {}", off, arg_regs[i]);
             } else {
                 // Args 5+ are passed on the caller's stack. After our push rbp
                 // (8) + return addr (8) + the 32-byte Win64 shadow space, the
                 // first stack arg sits at rbp+48.
                 let caller_off = 48 + (i as i32 - 4) * 8;
                 let _ = writeln!(prologue, "    mov rax, [rbp+{caller_off}]");
-                if raw && !raw_abi {
-                    prologue.push_str("    shl rax, 16\n    sar rax, 16\n");
-                }
                 let _ = writeln!(prologue, "    mov [rbp{off}], rax");
+            }
+        }
+        if !raw_abi {
+            for p in &f.params {
+                if ctx.raw_int.contains(&p.name) {
+                    let off = *ctx.locals.get(&p.name).unwrap();
+                    let _ = writeln!(prologue, "    mov rax, [rbp{off}]");
+                    self.emit_unbox_val(&mut prologue);
+                    let _ = writeln!(prologue, "    mov [rbp{off}], rax");
+                }
             }
         }
 
@@ -2066,10 +2084,10 @@ impl Codegen {
         };
 
         self.gen_expr(lo, ctx, out)?;
-        Self::emit_unbox(out);
+        self.emit_unbox_val(out);
         let _ = writeln!(out, "    mov {counter}, rax");
         self.gen_expr(hi, ctx, out)?;
-        Self::emit_unbox(out);
+        self.emit_unbox_val(out);
         let _ = writeln!(out, "    mov {limit}, rax");
         let ioff = self.slot(ctx, var);
         let var_raw = ctx.is_raw(var);
@@ -2170,7 +2188,7 @@ impl Codegen {
             ctx.int_loc.insert(var.to_string(), counter.clone());
         } else if Self::used_body(var, body) {
             if !var_raw {
-                Self::emit_box(out);
+                self.emit_box_val(out);
             }
             let _ = writeln!(out, "    mov [rbp{ioff}], rax");
         }
@@ -2188,13 +2206,9 @@ impl Codegen {
 
         if use_regs {
             let _ = writeln!(out, "    add {counter}, 1");
-            let _ = writeln!(out, "    mov rax, {counter}");
-            Self::emit_unbox(out);
-            let _ = writeln!(out, "    mov {counter}, rax");
         } else {
             let _ = writeln!(out, "    mov rax, {counter}");
             out.push_str("    add rax, 1\n");
-            Self::emit_unbox(out);
             let _ = writeln!(out, "    mov {counter}, rax");
         }
         let _ = writeln!(out, "    jmp {top}\n{end}:");
@@ -2368,8 +2382,13 @@ impl Codegen {
                 let _ = writeln!(out, "    mov rax, [rbp{coff}]");
             }
             Expr::Int(n) => {
-                let boxed: u64 = 0x7FF9_0000_0000_0000u64 | ((*n as u64) & 0xFFFF_FFFF_FFFF);
-                let _ = writeln!(out, "    mov rax, {boxed}");
+                if *n >= -(1i64 << 47) && *n < (1i64 << 47) {
+                    let boxed: u64 = 0x7FF9_0000_0000_0000u64 | ((*n as u64) & 0xFFFF_FFFF_FFFF);
+                    let _ = writeln!(out, "    mov rax, {boxed}");
+                } else {
+                    let _ = writeln!(out, "    mov rcx, {n}");
+                    out.push_str("    call lumen_from_int\n");
+                }
             }
             Expr::ByteStr(_)
             | Expr::Utf16Str(_)
@@ -2400,7 +2419,7 @@ impl Codegen {
                     }
                     Type::Ptr(_) | Type::FnPtr { .. } => {
                         out.push_str(
-                            "    mov rcx, rax\n    call lumen_ffi_argint\n    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n    call lumen_from_int\n",
+                            "    mov rcx, rax\n    call lumen_ffi_argint\n    mov rcx, rax\n    call lumen_from_int\n",
                         );
                     }
                     Type::Named(tn) => {
@@ -2412,9 +2431,6 @@ impl Codegen {
                             "u16" => out.push_str("    movzx rcx, ax\n"),
                             "i32" => out.push_str("    movsxd rcx, eax\n"),
                             "u32" => out.push_str("    mov ecx, eax\n"),
-                            "ptr" => out.push_str(
-                                "    mov rcx, 0xFFFFFFFFFFFF\n    and rax, rcx\n    mov rcx, rax\n",
-                            ),
                             _ => out.push_str("    mov rcx, rax\n"),
                         }
                         out.push_str("    call lumen_from_int\n");
@@ -2451,11 +2467,11 @@ impl Codegen {
                     self.box_float(out);
                 } else if let Some(reg) = ctx.int_loc.get(n) {
                     let _ = writeln!(out, "    mov rax, {reg}");
-                    Self::emit_box(out);
+                    self.emit_box_val(out);
                 } else if let Some(&off) = ctx.locals.get(n) {
                     let _ = writeln!(out, "    mov rax, [rbp{off}]");
                     if ctx.is_raw(n) {
-                        Self::emit_box(out);
+                        self.emit_box_val(out);
                     }
                 } else if let Some(f) = self.fns.get(n) {
                     let arity = f.params.len();
@@ -2621,7 +2637,7 @@ impl Codegen {
                 let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())
                     .map_err(|err| self.err(err))?
                     .ok_or_else(|| self.err("internal: failed to evaluate layout intrinsic"))?;
-                let _ = writeln!(out, "    mov rcx, {}", crate::ast::wrap48(n));
+                let _ = writeln!(out, "    mov rcx, {n}");
                 out.push_str("    call lumen_from_int\n");
             }
             Expr::Unary { op, expr } => {
@@ -2633,8 +2649,7 @@ impl Codegen {
                 if matches!(op, UnOp::BitNot) && self.is_kint(expr, ctx) {
                     self.eval_raw(expr, ctx, out)?;
                     out.push_str("    not rax\n");
-                    Self::emit_unbox(out);
-                    Self::emit_box(out);
+                    self.emit_box_val(out);
                     return Ok(());
                 }
                 self.gen_expr(expr, ctx, out)?;
@@ -2692,7 +2707,6 @@ impl Codegen {
         );
         let _ = writeln!(out, "    mov rcx, [rbp{ioff}]\n    call lumen_from_int\n    mov rdx, rax\n    mov rcx, [rbp{loff}]\n    call lumen_list_push");
         let _ = writeln!(out, "    mov rax, [rbp{ioff}]\n    add rax, 1");
-        Self::emit_unbox(out);
         let _ = writeln!(out, "    mov [rbp{ioff}], rax\n    jmp {top}");
         let _ = writeln!(out, "{end}:");
         let _ = writeln!(out, "    mov rax, [rbp{loff}]");
@@ -2755,7 +2769,7 @@ impl Codegen {
         }
 
         if matches!(op, BinOp::Shl | BinOp::Shr)
-            && matches!(rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0)
+            && matches!(rhs, Expr::Int(k) if *k >= 0)
             && self.is_kint(lhs, ctx)
         {
             self.eval_raw(
@@ -2767,7 +2781,7 @@ impl Codegen {
                 ctx,
                 out,
             )?;
-            Self::emit_box(out);
+            self.emit_box_val(out);
             return Ok(());
         }
         let fast_kind: Option<&str> = match op {
@@ -2825,7 +2839,7 @@ impl Codegen {
                 } else {
                     let _ = writeln!(out, "    {kind} r8, r9");
                     out.push_str("    mov rax, r8\n");
-                    Self::emit_box(out);
+                    self.emit_box_val(out);
                 }
                 return Ok(());
             }
@@ -2877,7 +2891,7 @@ impl Codegen {
             } else {
                 let _ = writeln!(out, "    {kind} r8, r9");
                 out.push_str("    mov rax, r8\n");
-                Self::emit_box(out);
+                self.emit_box_val(out);
             }
             let _ = writeln!(out, "    jmp {done}");
             let _ = writeln!(out, "{slow}:");
@@ -2915,7 +2929,7 @@ impl Codegen {
                         | BinOp::BitXor
                 );
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr)
-                    && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0);
+                    && matches!(&**rhs, Expr::Int(k) if *k >= 0);
                 (basic || shift) && self.is_kint(lhs, ctx) && self.is_kint(rhs, ctx)
             }
             Expr::Call { callee, .. } => {
@@ -2932,7 +2946,7 @@ impl Codegen {
 
     fn simple_rop(&self, e: &Expr, ctx: &FnCtx) -> Option<String> {
         match e {
-            Expr::Int(n) => Some(format!("{}", crate::ast::wrap48(*n))),
+            Expr::Int(n) => Some(format!("{n}")),
             Expr::Ident(n) if ctx.is_raw(n) => {
                 if let Some(reg) = ctx.int_loc.get(n) {
                     return Some(reg.clone());
@@ -3025,14 +3039,13 @@ impl Codegen {
     fn eval_raw(&mut self, e: &Expr, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
         match e {
             Expr::Int(n) => {
-                let n = crate::ast::wrap48(*n);
                 let _ = writeln!(out, "    mov rax, {n}");
             }
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
                 let n = crate::cabi::eval_layout_intrinsic(e, &self.cabi, &HashMap::new())
                     .map_err(|err| self.err(err))?
                     .ok_or_else(|| self.err("internal: failed to evaluate layout intrinsic"))?;
-                let _ = writeln!(out, "    mov rax, {}", crate::ast::wrap48(n));
+                let _ = writeln!(out, "    mov rax, {n}");
             }
 
             Expr::Ident(n) if ctx.is_raw(n) => {
@@ -3049,7 +3062,6 @@ impl Codegen {
             } if self.is_kint(expr, ctx) => {
                 self.eval_raw(expr, ctx, out)?;
                 out.push_str("    neg rax\n");
-                Self::emit_unbox(out);
             }
             Expr::Unary {
                 op: UnOp::BitNot,
@@ -3057,7 +3069,6 @@ impl Codegen {
             } if self.is_kint(expr, ctx) => {
                 self.eval_raw(expr, ctx, out)?;
                 out.push_str("    not rax\n");
-                Self::emit_unbox(out);
             }
             Expr::Binary { op, lhs, rhs }
                 if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
@@ -3075,19 +3086,18 @@ impl Codegen {
                     BinOp::BitXor => out.push_str("    xor rax, rcx\n"),
                     _ => unreachable!(),
                 }
-                Self::emit_unbox(out);
             }
             Expr::Binary { op, lhs, rhs }
                 if matches!(op, BinOp::Shl | BinOp::Shr)
-                    && matches!(&**rhs, Expr::Int(k) if crate::ast::wrap48(*k) >= 0)
+                    && matches!(&**rhs, Expr::Int(k) if *k >= 0)
                     && self.is_kint(lhs, ctx) =>
             {
                 self.eval_raw(lhs, ctx, out)?;
                 let Expr::Int(k) = &**rhs else {
                     unreachable!()
                 };
-                let sh = crate::ast::wrap48(*k);
-                if sh >= crate::ast::LUMEN_INT_BITS as i64 {
+                let sh = *k;
+                if sh >= 64 {
                     if *op == BinOp::Shl {
                         out.push_str("    xor eax, eax\n");
                     } else {
@@ -3096,7 +3106,6 @@ impl Codegen {
                 } else if sh > 0 {
                     let inst = if *op == BinOp::Shl { "shl" } else { "sar" };
                     let _ = writeln!(out, "    {inst} rax, {sh}");
-                    Self::emit_unbox(out);
                 }
             }
 
@@ -3109,7 +3118,7 @@ impl Codegen {
             {
                 if matches!(op, BinOp::Div | BinOp::Mod) {
                     if let Expr::Int(d) = &**rhs {
-                        let d = crate::ast::wrap48(*d);
+                        let d = *d;
                         if d != 0 {
                             self.eval_raw(lhs, ctx, out)?;
                             if matches!(op, BinOp::Mod) {
@@ -3127,7 +3136,6 @@ impl Codegen {
                                     out.push_str("    add rax, rcx\n");
                                     let _ = writeln!(out, "    and rax, {mask}");
                                     out.push_str("    sub rax, rcx\n");
-                                    Self::emit_unbox(out);
                                     return Ok(());
                                 }
                                 let nt = self.temp(ctx);
@@ -3139,10 +3147,8 @@ impl Codegen {
                                 out.push_str("    mov rcx, rax\n");
                                 let _ = writeln!(out, "    mov rax, [rbp{nt}]");
                                 out.push_str("    sub rax, rcx\n");
-                                Self::emit_unbox(out);
                             } else {
                                 self.const_div(d, out);
-                                Self::emit_unbox(out);
                             }
                             return Ok(());
                         }
@@ -3154,10 +3160,7 @@ impl Codegen {
                         self.eval_raw(lhs, ctx, out)?;
 
                         let imm32 = match &**rhs {
-                            Expr::Int(n) => {
-                                let n = crate::ast::wrap48(*n);
-                                i32::try_from(n).ok()
-                            }
+                            Expr::Int(n) => i32::try_from(*n).ok(),
                             _ => None,
                         };
                         match (op, imm32) {
@@ -3180,7 +3183,6 @@ impl Codegen {
                                 }
                             }
                         }
-                        Self::emit_unbox(out);
                         return Ok(());
                     }
 
@@ -3202,7 +3204,6 @@ impl Codegen {
                             }
                             _ => unreachable!(),
                         }
-                        Self::emit_unbox(out);
                         return Ok(());
                     }
                 }
@@ -3227,22 +3228,25 @@ impl Codegen {
                     }
 
                     BinOp::Div | BinOp::Mod => {
-                        // Variable divisor: branch on zero. The zero path re-boxes
-                        // and calls the runtime so it can raise the same error the
-                        // interpreter would; the nonzero path does a plain idiv.
+                        // Variable divisor: branch on 0 or -1 to runtime so division by
+                        // zero errors identically and INT64_MIN / -1 never triggers #DE.
                         let nz = self.new_label("divnz");
+                        let slow = self.new_label("divslow");
                         let done = self.new_label("divdone");
                         out.push_str("    test rax, rax\n");
+                        let _ = writeln!(out, "    jz {slow}");
+                        out.push_str("    cmp rax, -1\n");
                         let _ = writeln!(out, "    jne {nz}");
+                        let _ = writeln!(out, "{slow}:");
 
-                        Self::emit_box(out);
+                        self.emit_box_val(out);
                         out.push_str("    mov rdx, rax\n");
                         let _ = writeln!(out, "    mov rax, [rbp{lt}]");
-                        Self::emit_box(out);
+                        self.emit_box_val(out);
                         out.push_str("    mov rcx, rax\n");
                         let f = Self::op_name(*op);
                         let _ = writeln!(out, "    call {f}");
-                        Self::emit_unbox(out);
+                        self.emit_unbox_val(out);
                         let _ = writeln!(out, "    jmp {done}");
 
                         let _ = writeln!(out, "{nz}:");
@@ -3253,7 +3257,6 @@ impl Codegen {
                             out.push_str("    mov rax, rdx\n");
                         }
                         let _ = writeln!(out, "{done}:");
-                        Self::emit_unbox(out);
                     }
                     _ => unreachable!(),
                 }
@@ -3280,7 +3283,6 @@ impl Codegen {
                     for _ in 1..exp {
                         let _ = writeln!(out, "    mov rcx, [rbp{bt}]");
                         out.push_str("    imul rax, rcx\n");
-                        Self::emit_unbox(out);
                     }
                 }
             }
@@ -3318,16 +3320,16 @@ impl Codegen {
                 // items pointer at +32; element is a NaN-boxed int -> unbox into rax.
                 out.push_str("    mov r8, qword ptr [r8+32]\n");
                 out.push_str("    mov rax, qword ptr [r8+r9*8]\n");
-                Self::emit_unbox(out);
+                self.emit_unbox_val(out);
                 let _ = writeln!(out, "    jmp {done}");
 
                 let _ = writeln!(out, "{slow}:");
                 let _ = writeln!(out, "    mov rax, [rbp{idxt}]");
-                Self::emit_box(out);
+                self.emit_box_val(out);
                 out.push_str("    mov rdx, rax\n");
                 let _ = writeln!(out, "    mov rcx, [rbp{objt}]");
                 out.push_str("    call lumen_index_get\n");
-                Self::emit_unbox(out);
+                self.emit_unbox_val(out);
                 let _ = writeln!(out, "{done}:");
             }
 
@@ -3343,17 +3345,16 @@ impl Codegen {
                             .is_some_and(|f| f.params.len() == args.len())
                     {
                         self.raw_call(n, args, ctx, out)?;
-                        Self::emit_unbox(out);
                         return Ok(());
                     }
                 }
                 self.gen_expr(e, ctx, out)?;
-                Self::emit_unbox(out);
+                self.emit_unbox_val(out);
             }
 
             _ => {
                 self.gen_expr(e, ctx, out)?;
-                Self::emit_unbox(out);
+                self.emit_unbox_val(out);
             }
         }
         Ok(())
@@ -3548,7 +3549,7 @@ impl Codegen {
 
                 let _ = writeln!(out, "{slow}:");
                 let _ = writeln!(out, "    mov rax, [rbp{idxt}]");
-                Self::emit_box(out);
+                self.emit_box_val(out);
                 out.push_str("    mov rdx, rax\n");
                 let _ = writeln!(out, "    mov rcx, [rbp{objt}]");
                 out.push_str("    call lumen_index_get\n");
@@ -4502,13 +4503,11 @@ impl Codegen {
                         store_dst(ra, &mut vslot, ctx, &mut out, *dst);
                     }
                     Inst::Un { dst, op, a, wrap } => {
+                        let _ = wrap;
                         self.load_val(a, "rax", ra, &mut vslot, &pslot, ctx, &mut out);
                         match op {
                             UnKind::INeg => out.push_str("    neg rax\n"),
                             UnKind::FNeg => unreachable!("int-only MIR has no FNeg"),
-                        }
-                        if *wrap {
-                            Self::emit_unbox(&mut out);
                         }
                         store_dst(ra, &mut vslot, ctx, &mut out, *dst);
                     }
@@ -4745,15 +4744,12 @@ impl Codegen {
                     IMul => out.push_str("    imul rax, rcx\n"),
                     _ => unreachable!(),
                 }
-                if wrap {
-                    Self::emit_unbox(out);
-                }
+                let _ = wrap;
                 store(out, vslot, ctx);
             }
             DivConst(d) => {
                 self.load_val(a, "rax", ra, vslot, pslot, ctx, out);
                 self.const_div(d, out);
-                Self::emit_unbox(out);
                 store(out, vslot, ctx);
             }
             ModConst(d) => {
@@ -4766,7 +4762,6 @@ impl Codegen {
                 out.push_str("    mov rcx, rax\n");
                 let _ = writeln!(out, "    mov rax, [rbp{nt}]");
                 out.push_str("    sub rax, rcx\n");
-                Self::emit_unbox(out);
                 store(out, vslot, ctx);
             }
             IDiv | IMod => {
@@ -4778,14 +4773,18 @@ impl Codegen {
                     let _ = writeln!(out, "    mov dword ptr [rip + lumen_current_line], {line}");
                 }
                 let nz = self.new_label("mdivnz");
+                let slow = self.new_label("mdivslow");
                 let done = self.new_label("mdivdone");
                 out.push_str("    test rax, rax\n");
+                let _ = writeln!(out, "    jz {slow}");
+                out.push_str("    cmp rax, -1\n");
                 let _ = writeln!(out, "    jne {nz}");
+                let _ = writeln!(out, "{slow}:");
 
-                Self::emit_box(out);
+                self.emit_box_val(out);
                 out.push_str("    mov rdx, rax\n");
                 let _ = writeln!(out, "    mov rax, [rbp{nt}]");
-                Self::emit_box(out);
+                self.emit_box_val(out);
                 out.push_str("    mov rcx, rax\n");
                 let runtime = if matches!(op, IDiv) {
                     "lumen_div"
@@ -4793,7 +4792,7 @@ impl Codegen {
                     "lumen_mod"
                 };
                 let _ = writeln!(out, "    call {runtime}");
-                Self::emit_unbox(out);
+                self.emit_unbox_val(out);
                 let _ = writeln!(out, "    jmp {done}");
 
                 let _ = writeln!(out, "{nz}:");
@@ -4804,7 +4803,6 @@ impl Codegen {
                     out.push_str("    mov rax, rdx\n");
                 }
                 let _ = writeln!(out, "{done}:");
-                Self::emit_unbox(out);
                 store(out, vslot, ctx);
             }
             IEq | INe | ILt | ILe | IGt | IGe => {
@@ -5374,14 +5372,13 @@ mod backend_regression_tests {
     }
 
     #[test]
-    fn raw_integer_arithmetic_wraps_to_48_bits() {
+    fn raw_integer_arithmetic_uses_full_64_bits() {
         let asm = generate("fn add1(x: i64) -> i64:\n    return x + 1\n").expect("codegen");
         let raw = asm
             .split_once("lm_add1.raw:")
             .map(|(_, body)| body)
             .expect("raw entry point");
-        assert!(raw.contains("shl rax, 16"));
-        assert!(raw.contains("sar rax, 16"));
+        assert!(!raw.contains("sar rax, 16"));
     }
 
     #[test]

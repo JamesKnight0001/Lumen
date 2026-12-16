@@ -108,12 +108,20 @@ typedef uint64_t LumenVal;
 #define OBJ_MAP    4
 #define OBJ_FUNC   5
 #define OBJ_CBUF   6
+#define OBJ_INT64  7
 
 typedef struct {
     int kind;
     int rc;
     int gc_mark;
 } LumenObj;
+
+typedef struct {
+    int kind;
+    int rc;
+    int gc_mark;
+    int64_t val;
+} LumenInt64;
 
 typedef struct {
     int kind;
@@ -220,8 +228,27 @@ double lumen_to_double(LumenVal v) {
     memcpy(&d, &v, 8);
     return d;
 }
+static void *xalloc(size_t n);
+static void gc_register(void *o);
+static LumenVal box_ptr(void *p) {
+    return QNAN | SIGN | ((uint64_t)(uintptr_t)p & PAYLOAD_MASK);
+}
+static void *unbox_ptr(LumenVal v) {
+    return (void *)(uintptr_t)(v & PAYLOAD_MASK);
+}
+static int tag_of(LumenVal v) { return (int)((v >> TAG_SHIFT) & 0x7); }
+int lumen_is_ptr(LumenVal v)   { return is_boxed(v) && (v & SIGN); }
+
 LumenVal lumen_from_int(int64_t n) {
-    return QNAN | ((uint64_t)TAG_INT << TAG_SHIFT) | ((uint64_t)n & PAYLOAD_MASK);
+    if (n >= -(INT64_C(1) << 47) && n < (INT64_C(1) << 47)) {
+        return QNAN | ((uint64_t)TAG_INT << TAG_SHIFT) | ((uint64_t)n & PAYLOAD_MASK);
+    }
+    LumenInt64 *o = (LumenInt64 *)xalloc(sizeof(LumenInt64));
+    gc_register(o);
+    o->kind = OBJ_INT64;
+    o->rc = 1;
+    o->val = n;
+    return box_ptr(o);
 }
 
 static inline int64_t lumen_wrap48_bits(uint64_t bits) {
@@ -230,23 +257,28 @@ static inline int64_t lumen_wrap48_bits(uint64_t bits) {
     return (int64_t)bits;
 }
 
-static inline int64_t lumen_wrap48_add(int64_t a, int64_t b) {
-    return lumen_wrap48_bits((uint64_t)a + (uint64_t)b);
+static inline int64_t lumen_i64_add(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a + (uint64_t)b);
 }
 
-static inline int64_t lumen_wrap48_sub(int64_t a, int64_t b) {
-    return lumen_wrap48_bits((uint64_t)a - (uint64_t)b);
+static inline int64_t lumen_i64_sub(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a - (uint64_t)b);
 }
 
-static inline int64_t lumen_wrap48_mul(int64_t a, int64_t b) {
-    return lumen_wrap48_bits((uint64_t)a * (uint64_t)b);
+static inline int64_t lumen_i64_mul(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a * (uint64_t)b);
 }
 
-static inline int64_t lumen_wrap48_neg(int64_t a) {
-    return lumen_wrap48_bits(UINT64_C(0) - (uint64_t)a);
+static inline int64_t lumen_i64_neg(int64_t a) {
+    return (int64_t)(UINT64_C(0) - (uint64_t)a);
 }
 
 int64_t lumen_to_int(LumenVal v) {
+    if (lumen_is_ptr(v)) {
+        LumenObj *o = (LumenObj *)unbox_ptr(v);
+        if (o && o->kind == OBJ_INT64) return ((LumenInt64 *)o)->val;
+        return 0;
+    }
     uint64_t p = v & PAYLOAD_MASK;
     return lumen_wrap48_bits(p);
 }
@@ -256,19 +288,14 @@ LumenVal lumen_false(void) { return QNAN | ((uint64_t)TAG_BOOL << TAG_SHIFT) | 0
 LumenVal lumen_bool(int b) { return b ? lumen_true() : lumen_false(); }
 LumenVal lumen_nil(void)   { return QNAN | ((uint64_t)TAG_NIL << TAG_SHIFT); }
 
-static LumenVal box_ptr(void *p) {
-    return QNAN | SIGN | ((uint64_t)(uintptr_t)p & PAYLOAD_MASK);
+int is_int(LumenVal v) {
+    if (!is_boxed(v)) return 0;
+    if (!(v & SIGN)) return tag_of(v) == TAG_INT;
+    LumenObj *o = (LumenObj *)unbox_ptr(v);
+    return o && o->kind == OBJ_INT64;
 }
-static void *unbox_ptr(LumenVal v) {
-    return (void *)(uintptr_t)(v & PAYLOAD_MASK);
-}
-
-static int tag_of(LumenVal v) { return (int)((v >> TAG_SHIFT) & 0x7); }
-
-int is_int(LumenVal v)   { return is_boxed(v) && !(v & SIGN) && tag_of(v) == TAG_INT; }
 int lumen_is_bool(LumenVal v)  { return is_boxed(v) && !(v & SIGN) && tag_of(v) == TAG_BOOL; }
 int lumen_is_nil(LumenVal v)   { return is_boxed(v) && !(v & SIGN) && tag_of(v) == TAG_NIL; }
-int lumen_is_ptr(LumenVal v)   { return is_boxed(v) && (v & SIGN); }
 
 // volatile so the line update can't be reordered/elided across the custom
 // setjmp/longjmp. noinline so LTO can't inline it into a caller (which would
@@ -549,13 +576,12 @@ static int64_t lumen_double_to_i64(double d, const char *what) {
 }
 
 // Saturating variant for int()/round() builtins: clamps inf/NaN/out-of-range
-// doubles INTO Lumen's 48-bit int domain so the three backends agree and the
-// value fits the NaN-boxed int payload (lumen_from_int would otherwise wrap48
-// any i64 outside [-2^47, 2^47-1]). +inf -> 2^47-1, -inf -> -2^47, NaN -> 0.
+// doubles into full signed 64-bit i64 so all engines agree.
+// +inf -> INT64_MAX, -inf -> INT64_MIN, NaN -> 0.
 static int64_t lumen_double_to_i64_sat(double d) {
     if (d != d) return 0;                                   // NaN
-    if (d >= (double)((INT64_C(1) << 47) - 1)) return (INT64_C(1) << 47) - 1;
-    if (d <  (double)(-(INT64_C(1) << 47)))    return -(INT64_C(1) << 47);
+    if (d >= 9223372036854775808.0) return INT64_MAX;
+    if (d <= -9223372036854775808.0) return INT64_MIN;
     return (int64_t)d;
 }
 
@@ -1632,7 +1658,7 @@ LumenVal lumen_add(LumenVal a, LumenVal b) {
         LumenObj *o = unbox_ptr(a);
         if (o->kind == OBJ_STR) return lumen_str_concat(a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_wrap48_add(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b)));
     return lumen_from_double(as_num(a) + as_num(b));
 }
 LumenVal lumen_sub(LumenVal a, LumenVal b) {
@@ -1640,7 +1666,7 @@ LumenVal lumen_sub(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_SUB);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_wrap48_sub(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_sub(lumen_to_int(a), lumen_to_int(b)));
     return lumen_from_double(as_num(a) - as_num(b));
 }
 LumenVal lumen_mul(LumenVal a, LumenVal b) {
@@ -1648,7 +1674,7 @@ LumenVal lumen_mul(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_MUL);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_wrap48_mul(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b)));
     return lumen_from_double(as_num(a) * as_num(b));
 }
 LumenVal lumen_matmul(LumenVal a, LumenVal b) {
@@ -1665,15 +1691,14 @@ LumenVal lumen_pow(LumenVal a, LumenVal b) {
         int64_t base = lumen_to_int(a);
         int64_t exp = lumen_to_int(b);
         if (exp >= 0) {
-            // Exponentiation by squaring: O(log exp) instead of O(exp), with
-            // the same 48-bit wrapping at every multiply.
+            // Exponentiation by squaring with 64-bit wrapping multiply.
             int64_t acc = 1;
             int64_t b = base;
             int64_t e = exp;
             while (e > 0) {
-                if (e & 1) acc = lumen_wrap48_mul(acc, b);
+                if (e & 1) acc = lumen_i64_mul(acc, b);
                 e >>= 1;
-                if (e) b = lumen_wrap48_mul(b, b);
+                if (e) b = lumen_i64_mul(b, b);
             }
             return lumen_from_int(acc);
         }
@@ -1687,9 +1712,11 @@ LumenVal lumen_div(LumenVal a, LumenVal b) {
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
     if (both_int(a, b)) {
+        int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
         if (d == 0) { lumen_die("division by zero"); }
-        return lumen_from_int(lumen_to_int(a) / d);
+        if (av == INT64_MIN && d == -1) return lumen_from_int(INT64_MIN);
+        return lumen_from_int(av / d);
     }
     return lumen_from_double(as_num(a) / as_num(b));
 }
@@ -1699,9 +1726,11 @@ LumenVal lumen_mod(LumenVal a, LumenVal b) {
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
     if (both_int(a, b)) {
+        int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
         if (d == 0) { lumen_die("modulo by zero"); }
-        return lumen_from_int(lumen_to_int(a) % d);
+        if (av == INT64_MIN && d == -1) return lumen_from_int(0);
+        return lumen_from_int(av % d);
     }
     double bb = as_num(b);
     return lumen_from_double(fmod(as_num(a), bb));
@@ -1711,7 +1740,7 @@ LumenVal lumen_neg(LumenVal a) {
         void *fn = lumen_find_op(a, LUMEN_OP_NEG);
         if (fn) return ((LumenVal (*)(LumenVal))fn)(a);
     }
-    if (is_int(a)) return lumen_from_int(lumen_wrap48_neg(lumen_to_int(a)));
+    if (is_int(a)) return lumen_from_int(lumen_i64_neg(lumen_to_int(a)));
     return lumen_from_double(-as_num(a));
 }
 LumenVal lumen_bitnot(LumenVal a) {
@@ -1735,7 +1764,7 @@ LumenVal lumen_shl(LumenVal a, LumenVal b) {
     int64_t ia = lumen_to_int(a);
     int64_t ib = lumen_to_int(b);
     if (ib < 0) lumen_die("negative shift count");
-    if (ib >= 48) return lumen_from_int(0);
+    if (ib >= 64) return lumen_from_int(0);
     return lumen_from_int((int64_t)((uint64_t)ia << (unsigned)ib));
 }
 LumenVal lumen_shr(LumenVal a, LumenVal b) {
@@ -1743,7 +1772,7 @@ LumenVal lumen_shr(LumenVal a, LumenVal b) {
     int64_t ia = lumen_to_int(a);
     int64_t ib = lumen_to_int(b);
     if (ib < 0) lumen_die("negative shift count");
-    if (ib >= 48) return lumen_from_int(ia < 0 ? -1 : 0);
+    if (ib >= 64) return lumen_from_int(ia < 0 ? -1 : 0);
     return lumen_from_int(ia >> (unsigned)ib);
 }
 
@@ -1755,6 +1784,10 @@ static int num_cmp(LumenVal a, LumenVal b) {
         /* Length-aware compare: embedded NULs must not truncate (LB-09/LB-27). */
         int r = str_cmp((LumenStr *)unbox_ptr(a), (LumenStr *)unbox_ptr(b));
         return r;
+    }
+    if (both_int(a, b)) {
+        int64_t x = lumen_to_int(a), y = lumen_to_int(b);
+        return x < y ? -1 : (x > y ? 1 : 0);
     }
     double x = as_num(a), y = as_num(b);
     return x < y ? -1 : (x > y ? 1 : 0);
@@ -1806,7 +1839,7 @@ static int vals_eq(LumenVal a, LumenVal b) {
        only - raw double bit-patterns must fall through so NaN stays unequal
        to itself, matching the interpreter. */
     if (lumen_is_ptr(a) && a == b) return 1;
-    if (is_int(a) && is_int(b)) return a == b;
+    if (is_int(a) && is_int(b)) return lumen_to_int(a) == lumen_to_int(b);
     if (is_double(a) || is_double(b)) {
         if ((is_double(a) || is_int(a)) && (is_double(b) || is_int(b)))
             return as_num(a) == as_num(b);
@@ -2278,29 +2311,34 @@ LumenVal lumen_math_e(void){ return lumen_from_double(2.71828182845904509080); }
 LumenVal lumen_math_tau(void){ return lumen_from_double(6.28318530717958623200); }
 LumenVal lumen_math_inf(void){ return lumen_from_double(1.0/0.0); }
 
-static int64_t lumen_num_to_i48(LumenVal v, const char *what) {
-    return lumen_wrap48_bits((uint64_t)lumen_double_to_i64(as_num(v), what));
+static int64_t lumen_num_to_i64(LumenVal v, const char *what) {
+    if (is_int(v)) return lumen_to_int(v);
+    return lumen_double_to_i64(as_num(v), what);
 }
 
 LumenVal lumen_math_gcd(LumenVal a, LumenVal b){
-    int64_t x = lumen_num_to_i48(a, "gcd number out of range"); if (x < 0) x = -x;
-    int64_t y = lumen_num_to_i48(b, "gcd number out of range"); if (y < 0) y = -y;
-    while (y) { int64_t t = x % y; x = y; y = t; }
-    return lumen_from_int(x);
+    int64_t x = lumen_num_to_i64(a, "gcd number out of range");
+    int64_t y = lumen_num_to_i64(b, "gcd number out of range");
+    uint64_t ux = x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
+    uint64_t uy = y < 0 ? UINT64_C(0) - (uint64_t)y : (uint64_t)y;
+    while (uy) { uint64_t t = ux % uy; ux = uy; uy = t; }
+    return lumen_from_int((int64_t)ux);
 }
 
 LumenVal lumen_math_lcm(LumenVal a, LumenVal b){
-    int64_t x = lumen_num_to_i48(a, "lcm number out of range"); if (x < 0) x = -x;
-    int64_t y = lumen_num_to_i48(b, "lcm number out of range"); if (y < 0) y = -y;
+    int64_t x = lumen_num_to_i64(a, "lcm number out of range");
+    int64_t y = lumen_num_to_i64(b, "lcm number out of range");
     if (x == 0 || y == 0) return lumen_from_int(0);
-    int64_t g = x, h = y; while (h) { int64_t t = g % h; g = h; h = t; }
-    return lumen_from_int(lumen_wrap48_mul(x / g, y));
+    uint64_t ux = x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
+    uint64_t uy = y < 0 ? UINT64_C(0) - (uint64_t)y : (uint64_t)y;
+    uint64_t g = ux, h = uy; while (h) { uint64_t t = g % h; g = h; h = t; }
+    return lumen_from_int((int64_t)((ux / g) * uy));
 }
 
 LumenVal lumen_math_factorial(LumenVal n){
-    int64_t k = lumen_num_to_i48(n, "factorial number out of range");
+    int64_t k = lumen_num_to_i64(n, "factorial number out of range");
     if (k < 0) return lumen_from_int(0);
-    int64_t r = 1; for (int64_t i = 2; i <= k; i++) r = lumen_wrap48_mul(r, i);
+    int64_t r = 1; for (int64_t i = 2; i <= k; i++) r = lumen_i64_mul(r, i);
     return lumen_from_int(r);
 }
 
@@ -3486,7 +3524,7 @@ LumenVal lumen_sum(LumenVal lst) {
     for (size_t i = 0; i < l->len; i++) if (!is_int(l->items[i])) { all_int = 0; break; }
     if (all_int) {
         int64_t s = 0;
-        for (size_t i = 0; i < l->len; i++) s = lumen_wrap48_add(s, lumen_to_int(l->items[i]));
+        for (size_t i = 0; i < l->len; i++) s = lumen_i64_add(s, lumen_to_int(l->items[i]));
         return lumen_from_int(s);
     }
     double s = 0;
@@ -3512,7 +3550,7 @@ LumenVal lumen_max(LumenVal lst) {
 LumenVal lumen_abs(LumenVal v) {
     if (is_int(v)) {
         int64_t n = lumen_to_int(v);
-        return lumen_from_int(n < 0 ? lumen_wrap48_neg(n) : n);
+        return lumen_from_int(n < 0 ? lumen_i64_neg(n) : n);
     }
     return lumen_from_double(fabs(as_num(v)));
 }
@@ -3951,7 +3989,8 @@ static void idx_grow(LumenMap *m) {
 }
 
 static inline int map_key_eq(LumenVal stored, LumenVal key, int int_key) {
-    return (int_key && stored == key) || (!(int_key && is_int(stored)) && vals_eq(stored, key));
+    if (int_key && is_int(stored)) return lumen_to_int(stored) == lumen_to_int(key);
+    return !(int_key && is_int(stored)) && vals_eq(stored, key);
 }
 
 // Return the one-based order slot (zero on a miss). Writers also need its
@@ -4851,7 +4890,7 @@ LumenVal lumen_input(LumenVal prompt) {
 // --- mem module: raw memory allocation, typed reads/writes, volatile MMIO, fence ---
 static inline uintptr_t lumen_mem_addr(LumenVal v, const char *who) {
     if (!is_int(v)) lumen_die(who);
-    return (uintptr_t)(v & PAYLOAD_MASK);
+    return (uintptr_t)lumen_to_int(v);
 }
 static inline void *lumen_mem_ptr(LumenVal v, const char *who) {
     uintptr_t a = lumen_mem_addr(v, who);
@@ -4970,7 +5009,7 @@ LumenVal lumen_mem_read_f64(LumenVal a) {
 }
 LumenVal lumen_mem_read_ptr(LumenVal a) {
     uintptr_t p = 0; memcpy(&p, lumen_mem_ptr(a, "mem.read_ptr"), sizeof(p));
-    return lumen_from_int((int64_t)(p & PAYLOAD_MASK));
+    return lumen_from_int((int64_t)p);
 }
 LumenVal lumen_mem_write_f32(LumenVal a, LumenVal v) {
     float f = (float)lumen_export_f64(v);
@@ -7308,7 +7347,7 @@ LumenVal lumen_fs_temp_dir(void) {
 /* ---- bits.* ------------------------------------------------------------- */
 
 LumenVal lumen_bits_popcount(LumenVal xv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv) & PAYLOAD_MASK;
+    uint64_t v = (uint64_t)lumen_to_int(xv);
     int c = 0;
     while (v) { v &= (v - 1); c++; }
     return lumen_from_int(c);
@@ -7351,37 +7390,37 @@ LumenVal lumen_bits_bswap32(LumenVal xv) {
 }
 
 LumenVal lumen_bits_bit_len(LumenVal xv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv) & PAYLOAD_MASK;
+    uint64_t v = (uint64_t)lumen_to_int(xv);
     int c = 0;
     while (v) { v >>= 1; c++; }
     return lumen_from_int(c);
 }
 
 LumenVal lumen_bits_get(LumenVal xv, LumenVal iv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv) & PAYLOAD_MASK;
+    uint64_t v = (uint64_t)lumen_to_int(xv);
     int64_t idx = lumen_to_int(iv);
-    return lumen_bool(idx >= 0 && idx < 48 && ((v >> (unsigned)idx) & 1U) != 0);
+    return lumen_bool(idx >= 0 && idx < 64 && ((v >> (unsigned)idx) & 1U) != 0);
 }
 
 LumenVal lumen_bits_set(LumenVal xv, LumenVal iv) {
     uint64_t v = (uint64_t)lumen_to_int(xv);
     int64_t idx = lumen_to_int(iv);
-    if (idx >= 0 && idx < 48) v |= (UINT64_C(1) << (unsigned)idx);
-    return lumen_from_int(lumen_wrap48_bits(v));
+    if (idx >= 0 && idx < 64) v |= (UINT64_C(1) << (unsigned)idx);
+    return lumen_from_int((int64_t)v);
 }
 
 LumenVal lumen_bits_clear(LumenVal xv, LumenVal iv) {
     uint64_t v = (uint64_t)lumen_to_int(xv);
     int64_t idx = lumen_to_int(iv);
-    if (idx >= 0 && idx < 48) v &= ~(UINT64_C(1) << (unsigned)idx);
-    return lumen_from_int(lumen_wrap48_bits(v));
+    if (idx >= 0 && idx < 64) v &= ~(UINT64_C(1) << (unsigned)idx);
+    return lumen_from_int((int64_t)v);
 }
 
 LumenVal lumen_bits_toggle(LumenVal xv, LumenVal iv) {
     uint64_t v = (uint64_t)lumen_to_int(xv);
     int64_t idx = lumen_to_int(iv);
-    if (idx >= 0 && idx < 48) v ^= (UINT64_C(1) << (unsigned)idx);
-    return lumen_from_int(lumen_wrap48_bits(v));
+    if (idx >= 0 && idx < 64) v ^= (UINT64_C(1) << (unsigned)idx);
+    return lumen_from_int((int64_t)v);
 }
 
 uint16_t lumen_raw_f32_to_f16(float f) {
@@ -7464,7 +7503,7 @@ LumenVal lumen_bits_f64_to_u64(LumenVal xv) {
     double d = as_num(xv);
     uint64_t u;
     memcpy(&u, &d, 8);
-    return lumen_from_int(lumen_wrap48_bits(u));
+    return lumen_from_int((int64_t)u);
 }
 
 LumenVal lumen_bits_u64_to_f64(LumenVal uv) {
@@ -9032,7 +9071,7 @@ LumenVal lumen_tensor_to_list(LumenVal tv) {
 }
 
 LumenVal lumen_tensor_free(LumenVal tv) {
-    uint64_t addr = (uint64_t)lumen_to_int(tv) & PAYLOAD_MASK;
+    uint64_t addr = (uint64_t)lumen_to_int(tv);
     if (addr) {
         LumenTensor *t = (LumenTensor *)(uintptr_t)addr;
 #ifdef _WIN32

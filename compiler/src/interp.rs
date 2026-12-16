@@ -910,7 +910,7 @@ impl Interp {
                 }
                 Ok(self.function_value(def, caps, env))
             }
-            Expr::Int(n) => Ok(Value::Int(wrap48(*n))),
+            Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
             Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::ByteStr(b) => Ok(Value::Str(Rc::new(String::from_utf8_lossy(b).into_owned()))),
@@ -929,7 +929,7 @@ impl Interp {
                             "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "int"
                         ) =>
                     {
-                        Ok(Value::Int(wrap48(*f as i64)))
+                        Ok(Value::Int(*f as i64))
                     }
                     (Value::Int(n), Type::Named(t)) if t == "u8" => Ok(Value::Int((*n as u8) as i64)),
                     (Value::Int(n), Type::Named(t)) if t == "i8" => Ok(Value::Int((*n as i8) as i64)),
@@ -1049,10 +1049,10 @@ impl Interp {
                     }
                 }
                 match (op, v) {
-                    (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(wrap48(n.wrapping_neg()))),
+                    (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(n.wrapping_neg())),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-                    (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(wrap48(!n))),
+                    (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
                     _ => Err("bad operand to unary operator".into()),
                 }
             }
@@ -1695,17 +1695,14 @@ impl Interp {
                         return Ok(Value::Str(Rc::new(s)));
                     }
                     "int" => match argvals.first() {
-                        // Saturate into Lumen's 48-bit int domain so we agree
-                        // with the runtime's lumen_double_to_i64_sat. Without
-                        // this, interp stored i64::MAX (out of Lumen int range)
-                        // while asm/llvm stored wrap48(i64::MAX)=-1.
+                        // Saturate into full signed 64-bit i64 so all engines agree.
                         Some(Value::Float(x)) => {
                             let r = if x.is_nan() {
                                 0
-                            } else if *x >= ((1i64 << 47) - 1) as f64 {
-                                (1i64 << 47) - 1
-                            } else if *x <= -(1i64 << 47) as f64 {
-                                -(1i64 << 47)
+                            } else if *x >= 9223372036854775808.0 {
+                                i64::MAX
+                            } else if *x <= -9223372036854775808.0 {
+                                i64::MIN
                             } else {
                                 *x as i64
                             };
@@ -1792,7 +1789,7 @@ impl Interp {
                         return Ok(Value::Str(Rc::new(trimmed)));
                     }
                     "abs" => match argvals.first() {
-                        Some(Value::Int(n)) => return Ok(Value::Int(wrap48(n.wrapping_abs()))),
+                        Some(Value::Int(n)) => return Ok(Value::Int(n.wrapping_abs())),
                         Some(Value::Float(x)) => return Ok(Value::Float(x.abs())),
                         _ => {}
                     },
@@ -1803,16 +1800,12 @@ impl Interp {
                     "round" => match argvals.first() {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
                         Some(Value::Float(x)) => {
-                            // Saturate into Lumen's 48-bit int domain (matches
-                            // the runtime). +inf->2^47-1, -inf->-2^47, NaN->0.
-                            // (was wrap48(x.round() as i64), which folded inf's
-                            // wrap to -1 - a latent UB.)
                             let r = if x.is_nan() {
                                 0
-                            } else if *x >= ((1i64 << 47) - 1) as f64 {
-                                (1i64 << 47) - 1
-                            } else if *x <= -(1i64 << 47) as f64 {
-                                -(1i64 << 47)
+                            } else if *x >= 9223372036854775808.0 {
+                                i64::MAX
+                            } else if *x <= -9223372036854775808.0 {
+                                i64::MIN
                             } else {
                                 x.round() as i64
                             };
@@ -1857,7 +1850,7 @@ impl Interp {
                                 if all_int {
                                     let s = items.iter().fold(0i64, |sum, v| {
                                         let n = if let Value::Int(n) = v { *n } else { 0 };
-                                        wrap48(sum.wrapping_add(n))
+                                        sum.wrapping_add(n)
                                     });
                                     return Ok(Value::Int(s));
                                 }
@@ -2184,11 +2177,11 @@ impl Interp {
                 CType::I8 => Value::Int(rd!(i8) as i64),
                 CType::I16 => Value::Int(rd!(i16) as i64),
                 CType::I32 => Value::Int(rd!(i32) as i64),
-                CType::I64 => Value::Int(wrap48(rd!(i64))),
+                CType::I64 => Value::Int(rd!(i64)),
                 CType::U8 => Value::Int(rd!(u8) as i64),
                 CType::U16 => Value::Int(rd!(u16) as i64),
                 CType::U32 => Value::Int(rd!(u32) as i64),
-                CType::U64 => Value::Int(wrap48(rd!(u64) as i64)),
+                CType::U64 => Value::Int(rd!(u64) as i64),
                 CType::F16 => Value::Float(crate::builtins::f16_bits_to_f32(rd!(u16)) as f64),
                 CType::Bf16 => Value::Float(crate::builtins::bf16_bits_to_f32(rd!(u16)) as f64),
                 CType::F32 => Value::Float(rd!(f32) as f64),
@@ -2196,7 +2189,7 @@ impl Interp {
                 CType::Bool => Value::Bool(rd!(u8) != 0),
                 CType::Ptr(_) | CType::FnPtr => {
                     let p = rd!(usize) as u64;
-                    Value::Int(wrap48((p & 0x0000_FFFF_FFFF_FFFF) as i64))
+                    Value::Int(p as i64)
                 }
                 CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => {
                     return Err("cannot read C aggregate as scalar".into())
@@ -2404,27 +2397,25 @@ impl Interp {
             // Integer arithmetic wraps to 48 bits (wrap48 after a 64-bit wrapping op).
             // 48 bits is the NaN-box payload width, so every result must round-trip
             // through it identically on the native side. Never use checked/native +.
-            (BinOp::Add, Int(a), Int(b)) => Int(wrap48(a.wrapping_add(b))),
-            (BinOp::Sub, Int(a), Int(b)) => Int(wrap48(a.wrapping_sub(b))),
-            (BinOp::Mul, Int(a), Int(b)) => Int(wrap48(a.wrapping_mul(b))),
+            (BinOp::Add, Int(a), Int(b)) => Int(a.wrapping_add(b)),
+            (BinOp::Sub, Int(a), Int(b)) => Int(a.wrapping_sub(b)),
+            (BinOp::Mul, Int(a), Int(b)) => Int(a.wrapping_mul(b)),
             (BinOp::MatMul, _, _) => {
                 return Err("operator '@' requires a struct implementing __matmul__".into());
             }
 
             (BinOp::Pow, Int(a), Int(b)) => {
                 if b >= 0 {
-                    // Exponentiation by squaring, matching lumen_pow exactly:
-                    // O(log b) multiplies, wrap48 after each one.
                     let mut acc: i64 = 1;
                     let mut base = a;
                     let mut e = b;
                     while e > 0 {
                         if e & 1 == 1 {
-                            acc = wrap48(acc.wrapping_mul(base));
+                            acc = acc.wrapping_mul(base);
                         }
                         e >>= 1;
                         if e > 0 {
-                            base = wrap48(base.wrapping_mul(base));
+                            base = base.wrapping_mul(base);
                         }
                     }
                     Int(acc)
@@ -2436,13 +2427,13 @@ impl Interp {
                 if b == 0 {
                     return Err("division by zero".into());
                 }
-                Int(wrap48(a.wrapping_div(b)))
+                Int(a.wrapping_div(b))
             }
             (BinOp::Mod, Int(a), Int(b)) => {
                 if b == 0 {
                     return Err("modulo by zero".into());
                 }
-                Int(wrap48(a.wrapping_rem(b)))
+                Int(a.wrapping_rem(b))
             }
             (BinOp::Add, Float(a), Float(b)) => Float(a + b),
             (BinOp::Sub, Float(a), Float(b)) => Float(a - b),
@@ -2472,27 +2463,27 @@ impl Interp {
             (BinOp::Le, Str(a), Str(b)) => Bool(a <= b),
             (BinOp::Gt, Str(a), Str(b)) => Bool(a > b),
             (BinOp::Ge, Str(a), Str(b)) => Bool(a >= b),
-            (BinOp::BitAnd, Int(a), Int(b)) => Int(wrap48(a & b)),
-            (BinOp::BitOr, Int(a), Int(b)) => Int(wrap48(a | b)),
-            (BinOp::BitXor, Int(a), Int(b)) => Int(wrap48(a ^ b)),
+            (BinOp::BitAnd, Int(a), Int(b)) => Int(a & b),
+            (BinOp::BitOr, Int(a), Int(b)) => Int(a | b),
+            (BinOp::BitXor, Int(a), Int(b)) => Int(a ^ b),
             (BinOp::Shl, Int(a), Int(b)) => {
                 if b < 0 {
                     return Err("negative shift count".into());
                 }
-                if b >= crate::ast::LUMEN_INT_BITS as i64 {
+                if b >= 64 {
                     Int(0)
                 } else {
-                    Int(wrap48(((a as u64) << (b as u32)) as i64))
+                    Int(((a as u64) << (b as u32)) as i64)
                 }
             }
             (BinOp::Shr, Int(a), Int(b)) => {
                 if b < 0 {
                     return Err("negative shift count".into());
                 }
-                if b >= crate::ast::LUMEN_INT_BITS as i64 {
+                if b >= 64 {
                     Int(if a < 0 { -1 } else { 0 })
                 } else {
-                    Int(wrap48(a >> (b as u32)))
+                    Int(a >> (b as u32))
                 }
             }
             (op, _, _) => return Err(format!("unsupported operands for {:?}", op)),
@@ -2667,7 +2658,7 @@ impl Interp {
                 ))))
             }
             "abs" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::Int(wrap48(n.wrapping_abs())))),
+                Some(Value::Int(n)) => Ok(Some(Value::Int(n.wrapping_abs()))),
                 Some(Value::Float(x)) => Ok(Some(Value::Float(x.abs()))),
                 _ => Ok(None),
             },
@@ -2680,10 +2671,10 @@ impl Interp {
                 Some(Value::Float(x)) => {
                     let r = if x.is_nan() {
                         0
-                    } else if *x >= ((1i64 << 47) - 1) as f64 {
-                        (1i64 << 47) - 1
-                    } else if *x <= -(1i64 << 47) as f64 {
-                        -(1i64 << 47)
+                    } else if *x >= 9223372036854775808.0 {
+                        i64::MAX
+                    } else if *x <= -9223372036854775808.0 {
+                        i64::MIN
                     } else {
                         x.round() as i64
                     };
@@ -2724,7 +2715,7 @@ impl Interp {
                         if items.iter().all(|v| matches!(v, Value::Int(_))) {
                             let s = items.iter().fold(0i64, |acc, v| {
                                 let n = if let Value::Int(n) = v { *n } else { 0 };
-                                wrap48(acc.wrapping_add(n))
+                                acc.wrapping_add(n)
                             });
                             return Ok(Some(Value::Int(s)));
                         }
