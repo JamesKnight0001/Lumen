@@ -6,9 +6,12 @@ set -eu
 
 LUMEN_REPO="${LUMEN_REPO:-JamesKnight0001/Lumen}"
 EXT_REPO="${EXT_REPO:-JamesKnight0001/Lumen_lang}"
+LLVM_REPO="${LLVM_REPO:-JamesKnight0001/lumen-llvm}"
+LLVM_TAG="${LLVM_TAG:-llvm-21.1.6-lumen}"
 VERSION="latest"
 USE_LOCAL=0
 WITH_EXT=0
+WITH_LLVM=0
 
 usage() {
   cat <<'EOF'
@@ -19,6 +22,7 @@ Options:
   --tag <tag>       Alias for --version
   --local           Install binaries from a local workspace build
   --with-ext        Also install the Lumen VS Code extension if `code` is available
+  --with-llvm       Also install bundled Lumen LLVM toolchain (falls back to system clang)
   -h, --help        Show this help message
 EOF
 }
@@ -36,6 +40,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --with-ext)
       WITH_EXT=1
+      shift
+      ;;
+    --with-llvm)
+      WITH_LLVM=1
       shift
       ;;
     -h|--help)
@@ -122,13 +130,13 @@ verify_sha256_if_listed() {
   asset_name="$2"
   target_file="$3"
   [ -f "$sums_file" ] || return 0
-  expected="$(awk -v a="$asset_name" '{f=$2; sub(/^\*/, "", f); if (f == a) { print tolower($1); exit }}' "$sums_file")"
+  expected="$(awk -v a="$asset_name" '{f=$2; sub(/^\*/, "", f); sub(/^.*\//, "", f); if (f == a) { print tolower($1); exit }}' "$sums_file")"
   [ -n "$expected" ] || return 0
   if actual="$(sha256_of "$target_file")"; then
     actual_lower="$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')"
     if [ "$actual_lower" != "$expected" ]; then
       echo "error: SHA-256 verification failed for $asset_name (expected $expected, got $actual_lower)" >&2
-      exit 1
+      return 1
     fi
     echo "SHA-256 verified ($asset_name)."
   fi
@@ -150,6 +158,93 @@ find_local_bin() {
     done
   done
   return 1
+}
+
+find_clang() {
+  if [ -x "$ROOT_DIR/llvm/bin/clang" ]; then
+    printf '%s' "$ROOT_DIR/llvm/bin/clang"
+    return 0
+  fi
+  for name in clang clang-21 clang-20 clang-19 clang-18 clang-17 clang-16; do
+    if command -v "$name" >/dev/null 2>&1; then
+      command -v "$name"
+      return 0
+    fi
+  done
+  for ver in 21 20 19 18 17 16; do
+    cand="/usr/lib/llvm-$ver/bin/clang"
+    if [ -x "$cand" ]; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+install_llvm_bundle() {
+  LLVM_ASSET="lumen-llvm-$ARCH-linux-gnu.tar.gz"
+  LLVM_TGZ="$TMP_DIR/$LLVM_ASSET"
+  LLVM_STAGE="$TMP_DIR/llvm-extract"
+  LLVM_DEST="$ROOT_DIR/llvm"
+  HAVE_TGZ=0
+
+  if [ "$USE_LOCAL" -eq 1 ]; then
+    for base in "." ".." "$(dirname "$0")" "$(dirname "$0")/.."; do
+      cand="$base/lumen-llvm/dist/$LLVM_ASSET"
+      if [ -f "$cand" ]; then
+        cp -f "$cand" "$LLVM_TGZ"
+        HAVE_TGZ=1
+        echo "Using local LLVM bundle ($cand)..."
+        break
+      fi
+    done
+  fi
+
+  if [ "$HAVE_TGZ" -eq 0 ]; then
+    LLVM_URL="https://github.com/$LLVM_REPO/releases/download/$LLVM_TAG/$LLVM_ASSET"
+    echo "Downloading $LLVM_ASSET ($LLVM_TAG)..."
+    if fetch_file "$LLVM_URL" "$LLVM_TGZ" 2>/dev/null; then
+      if fetch_file "${LLVM_URL}.sha256" "${LLVM_TGZ}.sha256" 2>/dev/null; then
+        if ! verify_sha256_if_listed "${LLVM_TGZ}.sha256" "$LLVM_ASSET" "$LLVM_TGZ"; then
+          echo "warning: bundled LLVM checksum failed; falling back to system toolchain." >&2
+          rm -f "$LLVM_TGZ"
+          return 1
+        fi
+      fi
+      HAVE_TGZ=1
+    else
+      echo "warning: bundled LLVM archive unavailable at $LLVM_URL; falling back to system toolchain." >&2
+      return 1
+    fi
+  fi
+
+  mkdir -p "$LLVM_STAGE"
+  if ! tar -xzf "$LLVM_TGZ" -C "$LLVM_STAGE" 2>/dev/null; then
+    echo "warning: failed to extract $LLVM_ASSET; falling back to system toolchain." >&2
+    return 1
+  fi
+
+  LLVM_SRC=""
+  if [ -x "$LLVM_STAGE/bin/clang" ]; then
+    LLVM_SRC="$LLVM_STAGE"
+  else
+    for d in "$LLVM_STAGE"/*; do
+      if [ -d "$d" ] && [ -x "$d/bin/clang" ]; then
+        LLVM_SRC="$d"
+        break
+      fi
+    done
+  fi
+
+  if [ -z "$LLVM_SRC" ]; then
+    echo "warning: extracted LLVM bundle missing bin/clang; falling back to system toolchain." >&2
+    return 1
+  fi
+
+  rm -rf "$LLVM_DEST"
+  mv "$LLVM_SRC" "$LLVM_DEST"
+  echo "Installed bundled LLVM -> $LLVM_DEST"
+  return 0
 }
 
 mkdir -p "$BIN_DIR" "$LINK_DIR"
@@ -195,6 +290,16 @@ else
   fi
 fi
 
+if [ "$WITH_LLVM" -eq 1 ]; then
+  if ! install_llvm_bundle; then
+    if SYS_CLANG="$(find_clang 2>/dev/null)"; then
+      echo "Using system clang ($SYS_CLANG) for native builds."
+    else
+      echo "Note: install clang and lld (e.g. \`sudo apt install clang lld\`) for native builds."
+    fi
+  fi
+fi
+
 ln -sf "$BIN_DIR/lumen" "$LINK_DIR/lumen"
 if [ -f "$BIN_DIR/lumenlance" ]; then
   ln -sf "$BIN_DIR/lumenlance" "$LINK_DIR/lumenlance"
@@ -231,7 +336,7 @@ fi
 VER_OUT="$("$BIN_DIR/lumen" version 2>/dev/null || echo "installed")"
 echo "Installed Lumen ($VER_OUT) -> $BIN_DIR"
 echo "Symlinks: $LINK_DIR/lumen"
-if ! command -v clang >/dev/null 2>&1; then
-  echo "Note: clang not found. Install clang for native builds (\`sudo apt install clang\` or equivalent)."
+if ! find_clang >/dev/null 2>&1; then
+  echo "Note: clang not found. Install clang and lld for native builds (\`sudo apt install clang lld\` or equivalent), or re-run with --with-llvm."
 fi
 echo "Open a new login shell or run: export PATH=\"$LINK_DIR:\$PATH\""
