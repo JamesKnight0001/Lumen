@@ -1,0 +1,110 @@
+name: Release Linux Binaries
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to attach Linux binaries to (e.g. 0.88.0)'
+        required: true
+        type: string
+        default: '0.88.0'
+
+jobs:
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release compiler
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: Package binary and checksum
+        run: |
+          mkdir -p dist
+          cp compiler/target/release/lumen "dist/lumen-linux-${{ matrix.arch }}"
+          chmod 755 "dist/lumen-linux-${{ matrix.arch }}"
+          "./dist/lumen-linux-${{ matrix.arch }}" --version
+          (cd dist && sha256sum "lumen-linux-${{ matrix.arch }}" > "lumen-linux-${{ matrix.arch }}.sha256")
+
+      - name: Upload Linux binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-linux-${{ matrix.arch }}
+          path: |
+            dist/lumen-linux-${{ matrix.arch }}
+            dist/lumen-linux-${{ matrix.arch }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built Linux binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload binaries and update SHA256SUMS on GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_TAG:-0.88.0}"
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Lumen - V$TAG" --notes "Lumen $TAG"
+
+          FILES=()
+          for f in dist/lumen-linux-x86_64 dist/lumen-linux-x86_64.sha256 dist/lumen-linux-aarch64 dist/lumen-linux-aarch64.sha256; do
+            [ -f "$f" ] && FILES+=("$f")
+          done
+          [ "${#FILES[@]}" -gt 0 ] || { echo "No Linux artifacts found to upload" >&2; exit 1; }
+          gh release upload "$TAG" "${FILES[@]}" --clobber
+
+          gh release download "$TAG" -p SHA256SUMS -D dist --clobber >/dev/null 2>&1 || true
+          python3 - <<'PY'
+          import hashlib, pathlib
+
+          dist = pathlib.Path("dist")
+          sums_path = dist / "SHA256SUMS"
+          entries = {}
+          if sums_path.exists():
+              for line in sums_path.read_text(encoding="utf-8").splitlines():
+                  parts = line.strip().split(None, 1)
+                  if len(parts) == 2:
+                      fname = parts[1].lstrip("*")
+                      entries[fname] = parts[0].lower()
+
+          for name in ("lumen-linux-x86_64", "lumen-linux-aarch64"):
+              p = dist / name
+              if p.exists():
+                  entries[name] = hashlib.sha256(p.read_bytes()).hexdigest().lower()
+
+          out_lines = [f"{h}  {k}" for k, h in sorted(entries.items())]
+          sums_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+          PY
+          gh release upload "$TAG" dist/SHA256SUMS --clobber
