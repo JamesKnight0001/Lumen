@@ -1,0 +1,26 @@
+# arithmetic edge cases: const div/mod (magic numbers), negatives, 48-bit wrap
+fn divmod(a: i64, b: i64) -> i64:
+    return (a / b) * 1000 + (a % b)
+
+fn poly(x: i64) -> i64:
+    return x * x * x - 7 * x * x + 3 * x - 11
+
+fn wrap(n: i64) -> i64:
+    # force values near the 48-bit boundary to exercise wrap48
+    let acc = n
+    let i = 0
+    while i < 5:
+        acc = acc * 9973
+        i = i + 1
+    return acc
+
+fn main():
+    print(divmod(100, 7))
+    print(divmod(-100, 7))
+    print(divmod(100, -7))
+    print(divmod(-100, -7))
+    print(poly(5))
+    print(poly(-5))
+    print(poly(0))
+    print(wrap(123456789))
+    print(wrap(-987654321))

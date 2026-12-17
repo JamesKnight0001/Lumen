@@ -1,0 +1,25 @@
+# many locals + deep expression nesting to stress register allocation / spills
+fn mix(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64:
+    let p = a + b
+    let q = c + d
+    let r = p * q
+    let s = r - e
+    let t = s + a * c
+    let u = t - b * d
+    let v = u + p - q
+    let w = v * 2 - r
+    let x = w + s - t
+    let y = x - u + v
+    let z = y + w - x
+    return p + q + r + s + t + u + v + w + x + y + z
+
+fn manyargs(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64:
+    # 8 params: forces stack-passed args 5..8 through the MIR prologue
+    return a - b + c - d + e - f + g - h
+
+fn main():
+    print(mix(1, 2, 3, 4, 5))
+    print(mix(10, 20, 30, 40, 50))
+    print(mix(0 - 3, 7, 0 - 11, 13, 0 - 17))
+    print(manyargs(1, 2, 3, 4, 5, 6, 7, 8))
+    print(manyargs(100, 1, 100, 1, 100, 1, 100, 1))

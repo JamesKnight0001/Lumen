@@ -1,0 +1,39 @@
+# control flow: if/elif/else, for-range, nested loops, accumulation
+fn classify(n: i64) -> i64:
+    if n < 0:
+        return 0 - 1
+    elif n == 0:
+        return 0
+    elif n < 10:
+        return 1
+    elif n < 100:
+        return 2
+    else:
+        return 3
+
+fn sumgrid(rows: i64, cols: i64) -> i64:
+    let total = 0
+    for r in 0..rows:
+        for c in 0..cols:
+            total = total + r * cols + c
+    return total
+
+fn collatz(n: i64) -> i64:
+    let steps = 0
+    let x = n
+    while x > 1:
+        if x % 2 == 0:
+            x = x / 2
+        else:
+            x = 3 * x + 1
+        steps = steps + 1
+    return steps
+
+fn main():
+    let v = 0 - 5
+    while v < 200:
+        print(classify(v))
+        v = v + 37
+    print(sumgrid(10, 10))
+    print(collatz(27))
+    print(collatz(97))

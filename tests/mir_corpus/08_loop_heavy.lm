@@ -1,0 +1,11 @@
+# heavy tight-loop integer workload: ~5e8 iterations of arithmetic.
+fn churn(n: i64) -> i64:
+    let acc = 0
+    let i = 0
+    while i < n:
+        acc = acc + i * 3 - i / 2 + i % 7
+        i = i + 1
+    return acc
+
+fn main():
+    print(churn(50000000))

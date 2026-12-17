@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 720" role="img" aria-label="Lumen logo">
+<g transform="translate(0 -15)">
+<path fill="#fff" d="M438 145H515L439 370H641L614 439H340Z"/>
+<path fill="#7040F5" d="M387 300C287 350 245 398 292 409C355 434 564 378 648 326C719 282 704 250 620 255C582 256 548 262 518 270C609 257 659 268 633 299C586 355 382 413 324 389C294 376 329 337 387 300Z"/>
+<path fill="#7040F5" d="M600 150C608 193 619 204 662 212C619 220 608 231 600 274C592 231 581 220 538 212C581 204 592 193 600 150Z"/>
+</g>
+<g fill="none" stroke="#fff" stroke-width="14" stroke-linejoin="miter" stroke-linecap="square" transform="translate(184 485)">
+<path d="M0 0V77H65"/><path d="M106 0V48Q106 77 140 77Q174 77 174 48V0"/><path d="M218 77V0H222L265 53L308 0H312V77"/><path d="M420 0H356V77H420M356 38H412"/><path d="M464 77V0H468L532 77H536V0"/>
+</g>
+</svg>

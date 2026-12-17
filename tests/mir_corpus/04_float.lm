@@ -1,0 +1,23 @@
+# float math: f64 params/return, mixed ops, comparisons driving control flow
+fn area(r: f64) -> f64:
+    return 3.14159265358979 * r * r
+
+fn newton(x: f64) -> f64:
+    # sqrt via Newton's method, fixed iterations for determinism
+    let g = x / 2.0
+    let i = 0
+    while i < 20:
+        g = (g + x / g) / 2.0
+        i = i + 1
+    return g
+
+fn lerp(a: f64, b: f64, t: f64) -> f64:
+    return a + (b - a) * t
+
+fn main():
+    print(area(1.0))
+    print(area(2.5))
+    print(newton(2.0))
+    print(newton(144.0))
+    print(lerp(0.0, 10.0, 0.25))
+    print(lerp(0.0 - 5.0, 5.0, 0.5))

@@ -1,0 +1,25 @@
+# mutual recursion + a hot tight loop (the workload MIR should help most)
+fn is_even(n: i64) -> i64:
+    if n == 0:
+        return 1
+    return is_odd(n - 1)
+
+fn is_odd(n: i64) -> i64:
+    if n == 0:
+        return 0
+    return is_even(n - 1)
+
+fn hotsum(n: i64) -> i64:
+    let acc = 0
+    let i = 0
+    while i < n:
+        acc = acc + i * i - i
+        i = i + 1
+    return acc
+
+fn main():
+    print(is_even(100))
+    print(is_odd(100))
+    print(is_even(7))
+    print(hotsum(1000))
+    print(hotsum(100000))
