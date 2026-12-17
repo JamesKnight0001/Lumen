@@ -7,7 +7,7 @@ set -eu
 LUMEN_REPO="${LUMEN_REPO:-JamesKnight0001/Lumen}"
 EXT_REPO="${EXT_REPO:-JamesKnight0001/Lumen_lang}"
 LLVM_REPO="${LLVM_REPO:-JamesKnight0001/lumen-llvm}"
-LLVM_TAG="${LLVM_TAG:-llvm-21.1.6-lumen}"
+LLVM_TAG="${LLVM_TAG:-latest}"
 VERSION="latest"
 USE_LOCAL=0
 WITH_EXT=0
@@ -201,7 +201,11 @@ install_llvm_bundle() {
   fi
 
   if [ "$HAVE_TGZ" -eq 0 ]; then
-    LLVM_URL="https://github.com/$LLVM_REPO/releases/download/$LLVM_TAG/$LLVM_ASSET"
+    if [ "$LLVM_TAG" = "latest" ]; then
+      LLVM_URL="https://github.com/$LLVM_REPO/releases/latest/download/$LLVM_ASSET"
+    else
+      LLVM_URL="https://github.com/$LLVM_REPO/releases/download/$LLVM_TAG/$LLVM_ASSET"
+    fi
     echo "Downloading $LLVM_ASSET ($LLVM_TAG)..."
     if fetch_file "$LLVM_URL" "$LLVM_TGZ" 2>/dev/null; then
       if fetch_file "${LLVM_URL}.sha256" "${LLVM_TGZ}.sha256" 2>/dev/null; then
