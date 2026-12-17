@@ -3799,7 +3799,8 @@ fn main():
             .unwrap();
         assert!(
             out.status.success(),
-            "{eng} run failed:\nstdout: {}\nstderr: {}",
+            "{eng} run failed ({}):\nstdout: {}\nstderr: {}",
+            out.status,
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -4066,7 +4067,8 @@ fn main():
             .unwrap();
         assert!(
             out.status.success(),
-            "{eng} run failed:\nstdout: {}\nstderr: {}",
+            "{eng} run failed ({}):\nstdout: {}\nstderr: {}",
+            out.status,
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -4259,7 +4261,8 @@ fn main():
             .unwrap();
         assert!(
             out.status.success(),
-            "{eng} run failed:\nstdout: {}\nstderr: {}",
+            "{eng} run failed ({}):\nstdout: {}\nstderr: {}",
+            out.status,
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );

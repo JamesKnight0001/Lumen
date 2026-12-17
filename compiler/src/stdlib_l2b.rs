@@ -1996,9 +1996,9 @@ mod sqlite_sys {
         API.get_or_init(|| {
             #[cfg(windows)]
             let sym = {
-                let mut m = win::LoadLibraryA(b"sqlite3.dll\0".as_ptr() as *const c_char);
+                let mut m = win::LoadLibraryA(b"winsqlite3.dll\0".as_ptr() as *const c_char);
                 if m.is_null() {
-                    m = win::LoadLibraryA(b"winsqlite3.dll\0".as_ptr() as *const c_char);
+                    m = win::LoadLibraryA(b"sqlite3.dll\0".as_ptr() as *const c_char);
                 }
                 if m.is_null() {
                     return None;

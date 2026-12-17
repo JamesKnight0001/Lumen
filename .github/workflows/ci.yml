@@ -10,6 +10,7 @@ jobs:
   linux:
     name: Linux x86_64
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -26,7 +27,9 @@ jobs:
         run: cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
 
       - name: Compiler unit & integration tests
-        run: cargo test --manifest-path compiler/Cargo.toml
+        run: |
+          cargo test --manifest-path compiler/Cargo.toml --lib --bins
+          cargo test --manifest-path compiler/Cargo.toml --test integration -- --test-threads=4 --nocapture
 
       - name: Differential conformance suite
         run: |
@@ -58,6 +61,7 @@ jobs:
   windows:
     name: Windows x86_64
     runs-on: windows-latest
+    timeout-minutes: 15
     defaults:
       run:
         shell: pwsh
@@ -76,9 +80,15 @@ jobs:
           update: false
           install: mingw-w64-x86_64-gcc mingw-w64-x86_64-clang mingw-w64-x86_64-lld
 
+      - name: Export MSYS2 MINGW64 toolchain
+        shell: msys2 {0}
+        run: |
+          WIN_BIN="$(cygpath -w /mingw64/bin)"
+          echo "$WIN_BIN" >> "$GITHUB_PATH"
+          echo "LUMEN_LLVM_BIN=$WIN_BIN" >> "$GITHUB_ENV"
+
       - name: Clippy & tests
         run: |
-          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
           cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path compiler/Cargo.toml
           $env:PYTHONUTF8 = "0"
