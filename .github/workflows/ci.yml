@@ -58,7 +58,9 @@ jobs:
   windows:
     name: Windows x86_64
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
 
