@@ -66,9 +66,9 @@ pub(crate) fn int_of(v: &Value) -> i64 {
 }
 
 extern "C" {
-    fn malloc(size: usize) -> *mut u8;
-    fn realloc(p: *mut u8, size: usize) -> *mut u8;
-    fn free(p: *mut u8);
+    fn malloc(size: usize) -> *mut core::ffi::c_void;
+    fn realloc(p: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+    fn free(p: *mut core::ffi::c_void);
     fn memcmp(a: *const std::ffi::c_void, b: *const std::ffi::c_void, n: usize) -> std::ffi::c_int;
 }
 
@@ -149,7 +149,7 @@ fn cget_bytes(args: &[Value], width: usize, who: &str) -> Result<(Vec<u8>, ()), 
     Ok((data[o..o + width].to_vec(), ()))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn com_vcall(obj: i64, slot: i64, args: &[u8], ret_kind: i64) -> Result<Value, String> {
     if obj == 0 {
         return Err("vcall: null object".into());
@@ -188,9 +188,9 @@ fn com_vcall(obj: i64, slot: i64, args: &[u8], ret_kind: i64) -> Result<Value, S
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 fn com_vcall(_obj: i64, _slot: i64, _args: &[u8], _rkind: i64) -> Result<Value, String> {
-    Err("vcall: COM/vtable calls are only supported on Windows".into())
+    Err("vcall: COM/vtable calls are only supported on Windows and Unix".into())
 }
 
 // Format a Unix epoch as UTC "YYYY-MM-DD HH:MM:SS" using Howard Hinnant's
@@ -2068,14 +2068,14 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cb_register",
         eval: |a| match arg(a, 0)? {
             v @ Value::Func(..) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, unix))]
                 {
                     crate::ffi::register_callback_i64(v.clone())
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, unix)))]
                 {
                     let _ = v;
-                    Err("callback: C callbacks require Windows or a compiled program".into())
+                    Err("callback: C callbacks require Windows, Unix, or a compiled program".into())
                 }
             }
             _ => Err("callback: argument must be a function".into()),
@@ -2088,14 +2088,14 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cb_register_f64",
         eval: |a| match arg(a, 0)? {
             v @ Value::Func(..) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, unix))]
                 {
                     crate::ffi::register_callback_f64(v.clone())
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, unix)))]
                 {
                     let _ = v;
-                    Err("callback_f64: C callbacks require Windows or a compiled program".into())
+                    Err("callback_f64: C callbacks require Windows, Unix, or a compiled program".into())
                 }
             }
             _ => Err("callback_f64: argument must be a function".into()),
@@ -2108,11 +2108,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cffi_callback_free",
         eval: |a| match arg(a, 0)? {
             Value::Int(p) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, unix))]
                 {
                     Ok(Value::Bool(crate::ffi::free_callback(*p)))
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, unix)))]
                 {
                     let _ = p;
                     Ok(Value::Bool(false))
@@ -2128,11 +2128,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cffi_dlopen",
         eval: |a| {
             let _path = str_arg(a, 0);
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             {
                 Ok(Value::Int(crate::ffi::dlopen(&_path)))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             Ok(Value::Int(0))
         },
     },
@@ -2144,11 +2144,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let _lib = int_of(arg(a, 0)?);
             let _sym = str_arg(a, 1);
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             {
                 Ok(Value::Int(crate::ffi::dlsym(_lib, &_sym)))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             Ok(Value::Int(0))
         },
     },
@@ -2159,11 +2159,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cffi_dlclose",
         eval: |a| {
             let _lib = int_of(arg(a, 0)?);
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             {
                 Ok(Value::Bool(crate::ffi::dlclose(_lib)))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             Ok(Value::Bool(false))
         },
     },
@@ -2173,11 +2173,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 0,
         symbol: "lumen_cffi_dlerror",
         eval: |_| {
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             {
                 Ok(str_val(crate::ffi::last_dl_error()))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             Ok(str_val(String::new()))
         },
     },
@@ -2251,12 +2251,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                     }
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             {
                 crate::ffi::call_raw_ptr(_fn_ptr as i64, &words[..argc as usize], _ret_kind)
             }
-            #[cfg(not(windows))]
-            Err("cffi.call_raw unsupported on non-Windows interpreter".into())
+            #[cfg(not(any(windows, unix)))]
+            Err("cffi.call_raw unsupported on this interpreter platform".into())
         },
     },
     // net: Winsock2 TCP/UDP sockets. A socket is an int handle (-1 = error).
@@ -2391,7 +2391,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if sz <= 0 {
                 return Ok(Value::Int(0));
             }
-            let p = unsafe { malloc(sz as usize) };
+            let p = unsafe { malloc(sz as usize) as *mut u8 };
             if p.is_null() {
                 return Err("mem.alloc: out of memory".into());
             }
@@ -2404,13 +2404,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_mem_realloc",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "realloc")? as *mut u8;
+            let p = mem_addr(arg(a, 0)?, "realloc")? as *mut core::ffi::c_void;
             let sz = mem_int(arg(a, 1)?, "realloc")?;
             if sz <= 0 {
                 unsafe { free(p) };
                 return Ok(Value::Int(0));
             }
-            let q = unsafe { realloc(p, sz as usize) };
+            let q = unsafe { realloc(p, sz as usize) as *mut u8 };
             if q.is_null() {
                 return Err("mem.realloc: out of memory".into());
             }
@@ -2423,7 +2423,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_mem_free",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "free")? as *mut u8;
+            let p = mem_addr(arg(a, 0)?, "free")? as *mut core::ffi::c_void;
             unsafe { free(p) };
             Ok(Value::Nil)
         },
@@ -2828,7 +2828,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 if let Some(layout) = aligned_allocs().lock().unwrap().remove(&addr) {
                     unsafe { std::alloc::dealloc(addr as *mut u8, layout) };
                 } else {
-                    unsafe { free(addr as *mut u8) };
+                    unsafe { free(addr as *mut core::ffi::c_void) };
                 }
             }
             Ok(Value::Nil)
@@ -5079,9 +5079,23 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if name.is_empty() {
                 return Ok(Value::Nil);
             }
+            let is_exec = |p: &std::path::Path| -> bool {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    p.is_file()
+                        && p.metadata()
+                            .map(|m| (m.permissions().mode() & 0o111) != 0)
+                            .unwrap_or(false)
+                }
+                #[cfg(not(unix))]
+                {
+                    p.is_file()
+                }
+            };
             if name.contains(['/', '\\']) {
                 let p = std::path::Path::new(&name);
-                return Ok(if p.is_file() {
+                return Ok(if is_exec(p) {
                     str_val(path_normalize_str(&name))
                 } else {
                     Value::Nil
@@ -5090,7 +5104,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let path_env = std::env::var("PATH").unwrap_or_default();
             for dir in std::env::split_paths(&path_env) {
                 let cand = dir.join(&name);
-                if cand.is_file() {
+                if is_exec(&cand) {
                     return Ok(str_val(path_normalize_str(&cand.to_string_lossy())));
                 }
                 #[cfg(windows)]
@@ -6007,7 +6021,79 @@ fn interp_mmap_ro(path: &str) -> usize {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod unix_vm {
+    use std::ffi::{c_int, c_void};
+
+    pub const PROT_READ: c_int = 1;
+    pub const PROT_WRITE: c_int = 2;
+    pub const PROT_EXEC: c_int = 4;
+    pub const MAP_SHARED: c_int = 0x01;
+    pub const MAP_PRIVATE: c_int = 0x02;
+    #[cfg(target_os = "linux")]
+    pub const MAP_ANONYMOUS: c_int = 0x20;
+    #[cfg(not(target_os = "linux"))]
+    pub const MAP_ANONYMOUS: c_int = 0x1000;
+    pub const MAP_FAILED: *mut c_void = (!0usize) as *mut c_void;
+
+    extern "C" {
+        pub fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            offset: i64,
+        ) -> *mut c_void;
+        pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    }
+
+    pub fn prot_flags(prot: i64) -> c_int {
+        match prot {
+            1 => PROT_READ,
+            2 => PROT_READ | PROT_WRITE,
+            4 => PROT_READ | PROT_EXEC,
+            6 => PROT_READ | PROT_WRITE | PROT_EXEC,
+            _ => PROT_READ | PROT_WRITE,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn interp_mmap_ro(path: &str) -> usize {
+    use std::os::unix::io::AsRawFd;
+    let Ok(file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let Ok(md) = file.metadata() else {
+        return 0;
+    };
+    let sz = md.len() as usize;
+    if sz == 0 {
+        return 0;
+    }
+    let view = unsafe {
+        unix_vm::mmap(
+            std::ptr::null_mut(),
+            sz,
+            unix_vm::PROT_READ,
+            unix_vm::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if view == unix_vm::MAP_FAILED || view.is_null() {
+        return 0;
+    }
+    let addr = view as usize;
+    if let Ok(mut tbl) = mmap_table().lock() {
+        tbl.insert(addr, InterpMmapEntry { size: sz });
+    }
+    addr
+}
+
+#[cfg(not(any(windows, unix)))]
 fn interp_mmap_ro(_path: &str) -> usize {
     0
 }
@@ -6101,7 +6187,46 @@ fn interp_mmap_rw(path: &str, size: i64) -> usize {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn interp_mmap_rw(path: &str, size: i64) -> usize {
+    use std::os::unix::io::AsRawFd;
+    if size <= 0 {
+        return 0;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+    else {
+        return 0;
+    };
+    if file.set_len(size as u64).is_err() {
+        return 0;
+    }
+    let sz = size as usize;
+    let view = unsafe {
+        unix_vm::mmap(
+            std::ptr::null_mut(),
+            sz,
+            unix_vm::PROT_READ | unix_vm::PROT_WRITE,
+            unix_vm::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if view == unix_vm::MAP_FAILED || view.is_null() {
+        return 0;
+    }
+    let addr = view as usize;
+    if let Ok(mut tbl) = mmap_table().lock() {
+        tbl.insert(addr, InterpMmapEntry { size: sz });
+    }
+    addr
+}
+
+#[cfg(not(any(windows, unix)))]
 fn interp_mmap_rw(_path: &str, _size: i64) -> usize {
     0
 }
@@ -6132,7 +6257,18 @@ fn interp_munmap(addr: usize) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn interp_munmap(addr: usize) {
+    if let Ok(mut tbl) = mmap_table().lock() {
+        if let Some(entry) = tbl.remove(&addr) {
+            unsafe {
+                unix_vm::munmap(addr as *mut std::ffi::c_void, entry.size);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn interp_munmap(_addr: usize) {}
 
 struct InterpBumpArena {
@@ -6143,7 +6279,7 @@ struct InterpBumpArena {
 
 fn interp_arena_new(cap: i64) -> usize {
     let cap = if cap > 0 { cap as usize } else { 64 };
-    let base = unsafe { malloc(cap) };
+    let base = unsafe { malloc(cap) as *mut u8 };
     if base.is_null() {
         return 0;
     }
@@ -6187,7 +6323,7 @@ fn interp_arena_used(ap: usize) -> usize {
 fn interp_arena_free(ap: usize) {
     if ap != 0 {
         let b = unsafe { Box::from_raw(ap as *mut InterpBumpArena) };
-        unsafe { free(b.base) };
+        unsafe { free(b.base as *mut core::ffi::c_void) };
     }
 }
 
@@ -6213,7 +6349,28 @@ fn interp_virtual_alloc(sz: i64, prot: i64) -> Result<usize, String> {
     Ok(p as usize)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn interp_virtual_alloc(sz: i64, prot: i64) -> Result<usize, String> {
+    if sz <= 0 {
+        return Ok(0);
+    }
+    let p = unsafe {
+        unix_vm::mmap(
+            std::ptr::null_mut(),
+            sz as usize,
+            unix_vm::prot_flags(prot),
+            unix_vm::MAP_PRIVATE | unix_vm::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if p == unix_vm::MAP_FAILED || p.is_null() {
+        return Err("mem.virtual_alloc: mmap failed".into());
+    }
+    Ok(p as usize)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn interp_virtual_alloc(sz: i64, _prot: i64) -> Result<usize, String> {
     if sz <= 0 {
         return Ok(0);
@@ -6235,7 +6392,16 @@ fn interp_virtual_free(p: usize, _sz: i64) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn interp_virtual_free(p: usize, sz: i64) {
+    if p != 0 && sz > 0 {
+        unsafe {
+            unix_vm::munmap(p as *mut std::ffi::c_void, sz as usize);
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn interp_virtual_free(_p: usize, _sz: i64) {}
 
 #[cfg(windows)]
@@ -6257,7 +6423,18 @@ fn interp_virtual_protect(p: usize, sz: i64, prot: i64) -> bool {
     unsafe { VirtualProtect(p as *mut u8, sz as usize, fl_prot, &mut old) != 0 }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn interp_virtual_protect(p: usize, sz: i64, prot: i64) -> bool {
+    if p == 0 || sz <= 0 {
+        return false;
+    }
+    let page = 4096usize;
+    let base = p & !(page - 1);
+    let len = (sz as usize).saturating_add(p - base);
+    unsafe { unix_vm::mprotect(base as *mut std::ffi::c_void, len, unix_vm::prot_flags(prot)) == 0 }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn interp_virtual_protect(_p: usize, _sz: i64, _prot: i64) -> bool {
     false
 }
@@ -6670,9 +6847,21 @@ fn l1_io_close(id: i64) {
 }
 fn l1_io_flock(id: i64, lock: bool) -> bool {
     let t = l1_io_table().lock().unwrap();
-    let Some(Some(_fp)) = t.get(id.max(0) as usize) else { return false; };
-    let _ = lock;
-    true
+    let Some(Some(fp)) = t.get(id.max(0) as usize) else { return false; };
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn flock(fd: std::ffi::c_int, op: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        let op = if lock { 2 /* LOCK_EX */ } else { 8 /* LOCK_UN */ };
+        unsafe { flock(fp.as_raw_fd(), op) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (fp, lock);
+        true
+    }
 }
 
 fn l1_sig_flags() -> &'static [std::sync::atomic::AtomicBool; 64] {

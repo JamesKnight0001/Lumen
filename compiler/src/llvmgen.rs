@@ -9,7 +9,7 @@
 use crate::ast::*;
 use crate::dispatch::DynPlan;
 use crate::exports::{
-    struct_int_llvm_ty, struct_uses_sret, AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan,
+    struct_llvm_ty_for, struct_uses_sret_for, AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -329,6 +329,10 @@ impl LlvmGen {
             d.is_windows = self.target_triple.contains("windows");
         }
         self.generate_impl(prog, Some(exports))
+    }
+
+    pub fn is_windows_target(&self) -> bool {
+        self.target_triple.is_empty() || self.target_triple.contains("windows")
     }
 
     pub(crate) fn sym(name: &str) -> String {
@@ -820,6 +824,7 @@ impl LlvmGen {
         self.need("lumen_export_i64", "i64 @lumen_export_i64(i64)");
         self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
 
+        let is_win = self.is_windows_target();
         let mut params: Vec<String> = Vec::new();
         let mut alias_params: Vec<String> = Vec::new();
         if let Some(sz) = f.sret_size {
@@ -829,7 +834,11 @@ impl LlvmGen {
         }
         for (i, p) in f.c_params.iter().enumerate() {
             params.push(format!("{} %p{i}", p.llvm_type));
-            alias_params.push(p.llvm_type.clone());
+            if p.llvm_type.starts_with("ptr ") {
+                alias_params.push("ptr".to_string());
+            } else {
+                alias_params.push(p.llvm_type.clone());
+            }
         }
         let ret_ty = if f.fallible {
             "i32".to_string()
@@ -842,7 +851,7 @@ impl LlvmGen {
                 AbiRet::Str => "ptr".to_string(),
                 AbiRet::Ptr(_) => "ptr".to_string(),
                 AbiRet::Handle => "i64".to_string(),
-                AbiRet::Struct(_, sz) => struct_int_llvm_ty(*sz).to_string(),
+                AbiRet::Struct(_, sz) => struct_llvm_ty_for(*sz, is_win).to_string(),
             }
         };
         let mut s = String::new();
@@ -961,13 +970,13 @@ impl LlvmGen {
                 }
                 AbiParamKind::Struct(_, sz) => {
                     self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
-                    if struct_uses_sret(*sz) {
+                    if struct_uses_sret_for(*sz, is_win) {
                         let _ = writeln!(
                             s,
                             "  {b} = call i64 @lumen_cbuf_new_copy(ptr %p{start}, i64 {sz})"
                         );
                     } else {
-                        let ity = struct_int_llvm_ty(*sz);
+                        let ity = struct_llvm_ty_for(*sz, is_win);
                         let sb = format!("%sb{i}");
                         let _ = writeln!(s, "  {sb} = alloca {ity}, align 8");
                         let _ = writeln!(s, "  store {ity} %p{start}, ptr {sb}, align 8");
@@ -1113,9 +1122,12 @@ impl LlvmGen {
             }
             AbiRet::Struct(_, sz) => {
                 self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
-                let ity = struct_int_llvm_ty(*sz);
-                s.push_str("  %sretb = alloca i64, align 8\n");
-                s.push_str("  store i64 0, ptr %sretb, align 8\n");
+                let is_win = self.is_windows_target();
+                let ity = struct_llvm_ty_for(*sz, is_win);
+                let alloc_ty = if *sz > 8 && !is_win { "{ i64, i64 }" } else { "i64" };
+                let zero_val = if *sz > 8 && !is_win { "zeroinitializer" } else { "0" };
+                let _ = writeln!(s, "  %sretb = alloca {alloc_ty}, align 8");
+                let _ = writeln!(s, "  store {alloc_ty} {zero_val}, ptr %sretb, align 8");
                 let _ = writeln!(s, "  call void @lumen_export_struct_copy(i64 %r, ptr %sretb, i64 {sz})");
                 let _ = writeln!(s, "  %out = load {ity}, ptr %sretb, align 8");
                 Some(("%out".into(), ity.into()))
@@ -6049,11 +6061,12 @@ impl LlvmGen {
         } else {
             self.check_arity(&ef.name, args.len(), ef.params.len())?;
         }
+        let is_win = self.is_windows_target();
         let ret_struct_sz = match &ef.ret {
             Type::Named(n) => self.cabi.get(n).map(|cs| cs.size),
             _ => None,
         };
-        let sret_sz = ret_struct_sz.filter(|&sz| struct_uses_sret(sz));
+        let sret_sz = ret_struct_sz.filter(|&sz| struct_uses_sret_for(sz, is_win));
         let mut param_lltys: Vec<String> = Vec::with_capacity(args.len() + 1);
         let mut call_args: Vec<String> = Vec::with_capacity(args.len() + 1);
         let sret_reg = if let Some(sz) = sret_sz {
@@ -6061,7 +6074,7 @@ impl LlvmGen {
             let arr_sz = sz.max(1);
             let _ = writeln!(out, "  {sr} = alloca [{arr_sz} x i8], align 8");
             param_lltys.push(format!("ptr sret([{arr_sz} x i8])"));
-            call_args.push(format!("ptr {sr}"));
+            call_args.push(format!("ptr sret([{arr_sz} x i8]) {sr}"));
             Some((sr, sz))
         } else {
             None
@@ -6158,17 +6171,22 @@ impl LlvmGen {
                         let sz = self.cabi.get(n).unwrap().size;
                         self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
                         let tmp = self.vreg();
-                        let arr_sz = sz.max(8);
+                        let arr_sz = sz.max(16);
                         let _ = writeln!(out, "  {tmp} = alloca [{arr_sz} x i8], align 8");
+                        if !struct_uses_sret_for(sz, is_win) {
+                            let _ = writeln!(out, "  store {{ i64, i64 }} zeroinitializer, ptr {tmp}, align 8");
+                        }
                         let _ = writeln!(
                             out,
                             "  call void @lumen_export_struct_copy(i64 {av}, ptr {tmp}, i64 {sz})"
                         );
-                        if !struct_uses_sret(sz) {
-                            let ity = struct_int_llvm_ty(sz);
+                        if !struct_uses_sret_for(sz, is_win) {
+                            let ity = struct_llvm_ty_for(sz, is_win);
                             let loaded = self.vreg();
                             let _ = writeln!(out, "  {loaded} = load {ity}, ptr {tmp}, align 8");
                             (ity.into(), loaded)
+                        } else if !is_win {
+                            (format!("ptr byval([{sz} x i8])"), tmp)
                         } else {
                             ("ptr".into(), tmp)
                         }
@@ -6208,7 +6226,7 @@ impl LlvmGen {
         let ret_llty: String = if sret_reg.is_some() {
             "void".into()
         } else if let Some(sz) = ret_struct_sz {
-            struct_int_llvm_ty(sz).into()
+            struct_llvm_ty_for(sz, is_win).into()
         } else {
             match &ef.ret {
                 Type::Nil => "void",
@@ -6265,7 +6283,8 @@ impl LlvmGen {
         if let Some(sz) = ret_struct_sz {
             self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
             let tmp = self.vreg();
-            let _ = writeln!(out, "  {tmp} = alloca i64, align 8");
+            let alloc_ty = if sz > 8 && !is_win { "{ i64, i64 }" } else { "i64" };
+            let _ = writeln!(out, "  {tmp} = alloca {alloc_ty}, align 8");
             let _ = writeln!(out, "  store {ret_llty} {raw_ret}, ptr {tmp}, align 8");
             let r = self.vreg();
             let _ = writeln!(out, "  {r} = call i64 @lumen_cbuf_new_copy(ptr {tmp}, i64 {sz})");
@@ -6788,5 +6807,38 @@ mod backend_regression_tests {
         assert!(step_ir.contains("ui_fast"), "{step_ir}");
         assert!(!step_ir.contains("call i64 @lumen_from_"), "{step_ir}");
         assert!(!step_ir.contains("call double @lumen_"), "{step_ir}");
+    }
+
+    #[test]
+    fn linux_targets_emit_lp64_sysv_and_aapcs64_abi_ir() {
+        let src = concat!(
+            "repr(C) struct Small:\n    x: c_long\n    y: i32\n",
+            "repr(C) struct Big:\n    a: i64\n    b: i64\n    c: i64\n",
+            "extern \"C\" from \"libm.so.6\":\n",
+            "    fn take_big(b: Big) -> Big\n",
+            "    fn make_small() -> Small\n",
+            "fn helper(b: Big):\n",
+            "    unsafe:\n",
+            "        let s: Small = make_small()\n",
+            "        let b2: Big = take_big(b)\n",
+            "        let p: *Small = &s\n",
+            "        print(p.x)\n",
+            "        print(b2.a)\n",
+            "fn main():\n",
+            "    print(1)\n",
+        );
+        let prog = crate::compile(src, std::path::Path::new("."), false).expect("compile");
+        for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+            let ir = LlvmGen::new()
+                .generate_for_target(&prog, triple)
+                .expect("linux llvm ir");
+            assert!(ir.contains(&format!("target triple = \"{triple}\"")), "{ir}");
+            assert!(ir.contains("call { i64, i64 } @make_small()"), "{ir}");
+            assert!(
+                ir.contains("call void @take_big(ptr sret([24 x i8])")
+                    && ir.contains("ptr byval([24 x i8])"),
+                "{ir}"
+            );
+        }
     }
 }

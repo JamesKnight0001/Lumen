@@ -428,9 +428,13 @@ fn main() {
             }
             let emit_kind = build_kind(&args);
             let flags = BuildFlags::parse(&args);
-            let use_llvm = backend_choice(&args).as_deref() == Some("llvm");
             let target = opt_value(&args, "--target")
-                .unwrap_or_else(|| "x86_64-pc-windows-gnu".into());
+                .unwrap_or_else(|| host_target_triple().into());
+            let use_llvm = match backend_choice(&args).as_deref() {
+                Some("llvm") => true,
+                Some("asm") | Some("gcc") => false,
+                _ => target != "x86_64-pc-windows-gnu",
+            };
             if emit_kind == BuildKind::Obj {
                 let llvm = choose_backend(&prog, &args);
                 build_obj(&prog, file, &src, &args, llvm);
@@ -525,6 +529,9 @@ fn choose_backend(_prog: &ast::Program, args: &[String]) -> bool {
         Some("llvm") => true,
         Some("asm") | Some("gcc") => false,
         _ => {
+            if !cfg!(windows) {
+                return true;
+            }
             let ok = lumenc::llvm::find_clang().is_some() && lumenc::llvm::find_lld().is_some();
             if !ok {
                 eprintln!("note: LLVM toolchain not found, using the gcc backend");
@@ -577,7 +584,7 @@ fn is_supported_hosted_target(t: &str) -> bool {
 }
 
 fn hosted_target(args: &[String]) -> String {
-    let t = opt_value(args, "--target").unwrap_or_else(|| "x86_64-pc-windows-gnu".into());
+    let t = opt_value(args, "--target").unwrap_or_else(|| host_target_triple().into());
     if !is_supported_hosted_target(&t) {
         fatal(&format!(
             "error: unsupported target '{t}' (supported: {})",
@@ -758,8 +765,7 @@ fn prepend_path(cmd: &mut Command, dir: Option<&Path>) {
     }
 }
 
-/// Build a Windows DLL with an explicit, scalar C ABI. Both backends emit the
-/// same public wrapper contract; only the hidden internal implementation differs.
+/// Build a shared library (`.dll` / `.so` / `.dylib`) with an explicit C ABI.
 fn build_cdylib(
     prog: &ast::Program,
     file: &str,
@@ -767,7 +773,11 @@ fn build_cdylib(
     args: &[String],
     use_llvm: bool,
 ) {
-    let exports = match ExportPlan::from_program(prog) {
+    let target = hosted_target(args);
+    let is_windows = target.contains("windows");
+    let is_darwin = target.contains("darwin");
+    let is_wasm = target.starts_with("wasm32");
+    let exports = match ExportPlan::from_program_for_target(prog, &target) {
         Ok(p) => p,
         Err(e) => fatal(&format!("error: {e}")),
     };
@@ -776,11 +786,6 @@ fn build_cdylib(
             "error: --kind cdylib requires at least one `export fn` (nothing would be callable)",
         );
     }
-
-    let target = hosted_target(args);
-    let is_windows = target.contains("windows");
-    let is_darwin = target.contains("darwin");
-    let is_wasm = target.starts_with("wasm32");
     let default_ext = if is_wasm {
         "wasm"
     } else if is_darwin {
@@ -890,6 +895,7 @@ fn build_cdylib(
         } else {
             cpu.as_ref().map(|c| format!("-march={c}"))
         };
+        let pic = !is_windows && !is_wasm;
         let rt_input = if flags.sanitizers.is_empty() {
             match cached_runtime_artifact(
                 &clang,
@@ -899,6 +905,7 @@ fn build_cdylib(
                 fast_math,
                 want_lto,
                 None,
+                pic,
             ) {
                 Ok(cached) => cached.to_string_lossy().into_owned(),
                 Err(_) => {
@@ -1011,36 +1018,51 @@ fn build_cdylib(
             if let Some(p) = &temp_rt_path {
                 let _ = std::fs::remove_file(p);
             }
-            if !Path::new(&implib_path).exists() {
-                if let Some(dt) = lumenc::toolchain::find_tool("dlltool", Some("LUMEN_DLLTOOL")) {
-                    let status = Command::new(&dt.program)
-                        .args(["-d", &def_path, "-l", &implib_path, "-D", &out])
-                        .status();
-                    if !matches!(status, Ok(s) if s.success()) {
-                        eprintln!("warning: dlltool could not create {implib_path}");
+            if is_windows {
+                if !Path::new(&implib_path).exists() {
+                    if let Some(dt) = lumenc::toolchain::find_tool("dlltool", Some("LUMEN_DLLTOOL")) {
+                        let status = Command::new(&dt.program)
+                            .args(["-d", &def_path, "-l", &implib_path, "-D", &out])
+                            .status();
+                        if !matches!(status, Ok(s) if s.success()) {
+                            eprintln!("warning: dlltool could not create {implib_path}");
+                        }
                     }
                 }
-            }
-            if !Path::new(&implib_path).exists() {
-                fatal(&format!(
-                    "error: linkage succeeded but no import library was produced at {implib_path}"
-                ));
+                if !Path::new(&implib_path).exists() {
+                    fatal(&format!(
+                        "error: linkage succeeded but no import library was produced at {implib_path}"
+                    ));
+                }
             }
             if has_flag(args, "--repro") {
+                let inputs: Vec<&str> = if is_windows {
+                    vec![&out, &header_path, &def_path]
+                } else {
+                    vec![&out, &header_path]
+                };
                 write_build_report(
                     &out,
-                    "x86_64-pc-windows-gnu",
+                    &target,
                     if use_llvm { "llvm" } else { "asm" },
                     src,
                     args,
-                    &[&out, &header_path, &def_path],
+                    &inputs,
                 );
             }
-            println!(
-                "built {out}  (ABI v{}; header: {header_path}; import library: {implib_path}; exports: {})",
-                lumenc::exports::ABI_VERSION,
-                exports.public_names().collect::<Vec<_>>().join(", ")
-            );
+            if is_windows {
+                println!(
+                    "built {out}  (ABI v{}; header: {header_path}; import library: {implib_path}; exports: {})",
+                    lumenc::exports::ABI_VERSION,
+                    exports.public_names().collect::<Vec<_>>().join(", ")
+                );
+            } else {
+                println!(
+                    "built {out}  (ABI v{}; header: {header_path}; exports: {})",
+                    lumenc::exports::ABI_VERSION,
+                    exports.public_names().collect::<Vec<_>>().join(", ")
+                );
+            }
         }
         Ok(s) => fatal(&format!("linker failed with status {:?}", s.code())),
         Err(e) => fatal(&format!("could not run the linker: {e}")),
@@ -1081,16 +1103,22 @@ fn compile_lib_object(
     obj_path: &str,
     use_llvm: bool,
     exports: &ExportPlan,
+    target: &str,
 ) -> Result<(), String> {
     let _ = src;
     if use_llvm {
-        let ll = lumenc::llvmgen::LlvmGen::new().generate_cdylib(prog, exports)?;
+        let ll = lumenc::llvmgen::LlvmGen::new()
+            .generate_cdylib_for_target(prog, exports, target)?;
         let ll_path = replace_ext(obj_path, "ll");
         std::fs::write(&ll_path, &ll).map_err(|e| format!("error writing ir: {e}"))?;
         let clang = lumenc::llvm::find_clang()
             .ok_or_else(|| lumenc::llvm::install_hint().to_string())?;
         let mut cmd = Command::new(&clang.program);
         prepend_path(&mut cmd, clang.bin_dir.as_deref());
+        cmd.arg(format!("--target={}", lumenc::llvmgen::llvm_triple(target)));
+        if !target.contains("windows") && !target.starts_with("wasm32") {
+            cmd.arg("-fPIC");
+        }
         let opt = std::env::var("LUMEN_LLVM_OPT").unwrap_or_else(|_| "-O3".into());
         for f in opt.split_whitespace() {
             cmd.arg(f);
@@ -1131,7 +1159,7 @@ fn compile_lib_object(
 /// Compile the bundled runtime to an object for a static library. No LTO: an
 /// archive of LTO bitcode needs the linker plugin and is not portable to plain
 /// C build systems.
-fn compile_runtime_object(stem: &str, use_llvm: bool) -> Result<String, String> {
+fn compile_runtime_object(stem: &str, use_llvm: bool, target: &str) -> Result<String, String> {
     let c_path = format!("{stem}_rt.c");
     let obj_path = format!("{stem}_rt.o");
     std::fs::write(&c_path, LUMEN_RUNTIME).map_err(|e| format!("error writing runtime: {e}"))?;
@@ -1143,6 +1171,12 @@ fn compile_runtime_object(stem: &str, use_llvm: bool) -> Result<String, String> 
     .ok_or_else(|| "no C compiler found for the runtime".to_string())?;
     let mut cmd = Command::new(&tool.program);
     prepend_path(&mut cmd, tool.bin_dir.as_deref());
+    if use_llvm {
+        cmd.arg(format!("--target={}", lumenc::llvmgen::llvm_triple(target)));
+    }
+    if !target.contains("windows") && !target.starts_with("wasm32") {
+        cmd.arg("-fPIC");
+    }
     cmd.args(["-c", "-O2", "-o", &obj_path, &c_path]);
     let status = cmd.status();
     let _ = std::fs::remove_file(&c_path);
@@ -1188,12 +1222,18 @@ fn find_elf_lld() -> Option<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&toolchains) {
         for e in entries.flatten() {
-            for arch in ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
+            for (arch, lld_name) in [
+                ("x86_64-pc-windows-gnu", "rust-lld.exe"),
+                ("x86_64-pc-windows-msvc", "rust-lld.exe"),
+                ("x86_64-unknown-linux-gnu", "rust-lld"),
+                ("aarch64-unknown-linux-gnu", "rust-lld"),
+            ] {
                 let p = e
                     .path()
                     .join("lib/rustlib")
                     .join(arch)
-                    .join("bin/rust-lld.exe");
+                    .join("bin")
+                    .join(lld_name);
                 if p.is_file() {
                     candidates.push(p);
                 }
@@ -1751,7 +1791,8 @@ fn build_staticlib(
     args: &[String],
     use_llvm: bool,
 ) {
-    let exports = match ExportPlan::from_program(prog) {
+    let target = hosted_target(args);
+    let exports = match ExportPlan::from_program_for_target(prog, &target) {
         Ok(p) if !p.is_empty() => p,
         Ok(_) => fatal("error: --kind staticlib requires at least one `export fn`"),
         Err(e) => fatal(&format!("error: {e}")),
@@ -1778,10 +1819,10 @@ fn build_staticlib(
         fatal(&format!("error writing header: {e}"));
     }
     let obj = format!("{stem}.o");
-    if let Err(e) = compile_lib_object(prog, src, &obj, use_llvm, &exports) {
+    if let Err(e) = compile_lib_object(prog, src, &obj, use_llvm, &exports, &target) {
         fatal_pretty("compile", &e, src);
     }
-    let rt = match compile_runtime_object(&stem, use_llvm) {
+    let rt = match compile_runtime_object(&stem, use_llvm, &target) {
         Ok(p) => p,
         Err(e) => fatal(&format!("error: {e}")),
     };
@@ -1792,7 +1833,7 @@ fn build_staticlib(
             if has_flag(args, "--repro") {
                 write_build_report(
                     &out,
-                    "x86_64-pc-windows-gnu",
+                    &target,
                     if use_llvm { "llvm" } else { "asm" },
                     src,
                     args,
@@ -1816,7 +1857,8 @@ fn build_obj(
     args: &[String],
     use_llvm: bool,
 ) {
-    let exports = match ExportPlan::from_program(prog) {
+    let target = hosted_target(args);
+    let exports = match ExportPlan::from_program_for_target(prog, &target) {
         Ok(p) if !p.is_empty() => p,
         Ok(_) => fatal("error: --kind obj requires at least one `export fn`"),
         Err(e) => fatal(&format!("error: {e}")),
@@ -1834,13 +1876,13 @@ fn build_obj(
     ) {
         fatal("error: obj output must end in .o or .obj");
     }
-    if let Err(e) = compile_lib_object(prog, src, &out, use_llvm, &exports) {
+    if let Err(e) = compile_lib_object(prog, src, &out, use_llvm, &exports, &target) {
         fatal_pretty("compile", &e, src);
     }
     if has_flag(args, "--repro") {
         write_build_report(
             &out,
-            "x86_64-pc-windows-gnu",
+            &target,
             if use_llvm { "llvm" } else { "asm" },
             src,
             args,
@@ -1856,9 +1898,24 @@ fn rt_cache_dir() -> std::path::PathBuf {
             return std::path::PathBuf::from(v).join("Lumen").join("cache").join("rt");
         }
     }
+    if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
+        if !v.trim().is_empty() {
+            return std::path::PathBuf::from(v).join("lumen").join("cache").join("rt");
+        }
+    }
+    if let Ok(v) = std::env::var("HOME") {
+        if !v.trim().is_empty() {
+            return std::path::PathBuf::from(v)
+                .join(".cache")
+                .join("lumen")
+                .join("cache")
+                .join("rt");
+        }
+    }
     std::env::temp_dir().join("lumen_rt_cache")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cached_runtime_artifact(
     clang: &lumenc::toolchain::Tool,
     target: &str,
@@ -1867,6 +1924,7 @@ fn cached_runtime_artifact(
     fast_math: bool,
     want_lto: bool,
     pgo_gen: Option<&str>,
+    pic: bool,
 ) -> Result<std::path::PathBuf, String> {
     if std::env::var("LUMEN_NO_RT_CACHE").as_deref() == Ok("1") {
         return Err("cache disabled".into());
@@ -1887,6 +1945,7 @@ fn cached_runtime_artifact(
     key_buf.extend_from_slice(if want_lto { b"|lto=1" } else { b"|lto=0" });
     key_buf.extend_from_slice(b"|pgo=");
     key_buf.extend_from_slice(pgo_gen.unwrap_or("").as_bytes());
+    key_buf.extend_from_slice(if pic { b"|pic=1" } else { b"|pic=0" });
 
     let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&key_buf));
     let dir = rt_cache_dir();
@@ -1907,6 +1966,9 @@ fn cached_runtime_artifact(
     cmd.arg(format!("--target={llvm_tgt}"));
     for f in opt.split_whitespace() {
         cmd.arg(f);
+    }
+    if pic {
+        cmd.arg("-fPIC");
     }
     if let Some(m) = march_flag {
         cmd.arg(m);
@@ -2025,6 +2087,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         cpu.as_ref().map(|c| format!("-march={c}"))
     };
 
+    let pic = !is_windows && !is_wasm;
     let mut fallback_rt: Option<String> = None;
     let rt_input = if flags.sanitizers.is_empty() {
         match cached_runtime_artifact(
@@ -2035,6 +2098,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
             fast_math,
             want_lto,
             pgo_gen,
+            pic,
         ) {
             Ok(cached) => cached.to_string_lossy().into_owned(),
             Err(_) => {
@@ -2070,6 +2134,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         ckey.extend_from_slice(march_flag.as_deref().unwrap_or("").as_bytes());
         ckey.extend_from_slice(if flags.debug { b"|dbg=1" } else { b"|dbg=0" });
         ckey.extend_from_slice(if fast_math { b"|fm=1" } else { b"|fm=0" });
+        ckey.extend_from_slice(if pic { b"|pic=1" } else { b"|pic=0" });
         ckey.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
         let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&ckey));
         let cdir = std::path::Path::new(".lumen_cache");
@@ -2082,6 +2147,9 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
             ocmd.arg(format!("--target={}", lumenc::llvmgen::llvm_triple(&target)));
             for f in opt.split_whitespace() {
                 ocmd.arg(f);
+            }
+            if pic {
+                ocmd.arg("-fPIC");
             }
             if flags.debug {
                 ocmd.arg("-g");
@@ -2147,7 +2215,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     } else if is_darwin || is_wasm {
         cmd.arg("-lm");
     } else {
-        cmd.args(["-lm", "-lpthread", "-ldl"]);
+        cmd.args(["-rdynamic", "-lm", "-lpthread", "-ldl"]);
     }
     apply_extlibs(&mut cmd, prog);
     flags.apply_link_args(&mut cmd);
@@ -2440,10 +2508,24 @@ fn collect_extlibs(prog: &ast::Program) -> Vec<String> {
                 }
                 continue;
             }
+            if b.lib.ends_with(".so") || b.lib.contains(".so.") {
+                let mut stem = b.lib.as_str();
+                if let Some(pos) = stem.find(".so") {
+                    stem = &stem[..pos];
+                }
+                let flag = if let Some(rest) = stem.strip_prefix("lib") {
+                    rest.to_string()
+                } else {
+                    format!("-l:{}", b.lib)
+                };
+                if !flag.is_empty() && !libs.contains(&flag) {
+                    libs.push(flag);
+                }
+                continue;
+            }
             let base = b
                 .lib
                 .trim_end_matches(".dll")
-                .trim_end_matches(".so")
                 .trim_end_matches(".dylib")
                 .to_string();
             if !base.is_empty() && !libs.contains(&base) {
@@ -2789,8 +2871,16 @@ fn run_doctor(args: &[String]) {
         Some(t) => println!("  debugger found    {}  (via {})", t.program.display(), t.source),
         None => println!("  debugger missing  (optional; lldb/gdb for -g binaries)"),
     }
-    let auto_llvm = clang.is_some() && lld.is_some();
-    let ok = gcc.is_some() || auto_llvm;
+    let auto_llvm = if cfg!(windows) {
+        clang.is_some() && lld.is_some()
+    } else {
+        clang.is_some()
+    };
+    let ok = if cfg!(windows) {
+        gcc.is_some() || auto_llvm
+    } else {
+        auto_llvm
+    };
     match std::env::var("LUMEN_BACKEND").ok().as_deref().map(str::trim) {
         Some(b @ ("llvm" | "asm" | "gcc")) => {
             println!("  backend  {}  (forced by LUMEN_BACKEND)", b);
@@ -2798,8 +2888,12 @@ fn run_doctor(args: &[String]) {
         Some(_) => println!("  note: unrecognized LUMEN_BACKEND value; backend selection is automatic"),
         None => {
             if auto_llvm {
-                println!("  backend  llvm  (auto; clang+lld found)  [asm via --backend asm]");
-            } else {
+                if cfg!(windows) {
+                    println!("  backend  llvm  (auto; clang+lld found)  [asm via --backend asm]");
+                } else {
+                    println!("  backend  llvm  (auto; clang found)");
+                }
+            } else if cfg!(windows) {
                 println!("  backend  asm   (auto; clang/lld missing)");
                 if clang.is_none() {
                     println!(
@@ -2807,14 +2901,20 @@ fn run_doctor(args: &[String]) {
                          builds use the gcc (asm) backend until clang+lld are installed"
                     );
                 }
+            } else {
+                println!("  backend  llvm  (unavailable; install clang)");
             }
         }
     }
     println!();
     if ok {
-        println!("Native builds are ready: `lumen build file.lm -o file.exe`");
-    } else {
+        let ex_out = if cfg!(windows) { "file.exe" } else { "file" };
+        println!("Native builds are ready: `lumen build file.lm -o {ex_out}`");
+    } else if cfg!(windows) {
         println!("{}", lumenc::toolchain::install_hint());
+        std::process::exit(1);
+    } else {
+        println!("{}", lumenc::llvm::install_hint());
         std::process::exit(1);
     }
 }
@@ -2840,13 +2940,21 @@ fn run_doctor_json() {
         .or_else(|| lumenc::toolchain::find_tool("ar", Some("LUMEN_AR")));
     let dbg = lumenc::llvm::find("lldb", Some("LUMEN_DEBUGGER"))
         .or_else(|| lumenc::toolchain::find_tool("gdb", Some("LUMEN_DEBUGGER")));
-    let auto_llvm = clang.is_some() && lld.is_some();
+    let auto_llvm = if cfg!(windows) {
+        clang.is_some() && lld.is_some()
+    } else {
+        clang.is_some()
+    };
     let backend = match std::env::var("LUMEN_BACKEND").ok().as_deref().map(str::trim) {
         Some(b @ ("llvm" | "asm" | "gcc")) => b.to_string(),
-        _ if auto_llvm => "llvm".to_string(),
+        _ if auto_llvm || !cfg!(windows) => "llvm".to_string(),
         _ => "asm".to_string(),
     };
-    let ready = gcc.is_some() || auto_llvm;
+    let ready = if cfg!(windows) {
+        gcc.is_some() || auto_llvm
+    } else {
+        auto_llvm
+    };
     println!("{{");
     println!("  \"schema\": 1,");
     println!("  \"compiler\": \"{}\",", env!("CARGO_PKG_VERSION"));

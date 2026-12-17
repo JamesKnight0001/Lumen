@@ -18,7 +18,7 @@ pub mod dispatch;
 pub mod docgen;
 pub mod escape;
 pub mod exports;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod ffi;
 pub mod fmt;
 pub mod freestanding;

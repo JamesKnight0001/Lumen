@@ -178,6 +178,16 @@ pub enum DataModel {
     Lp64,
 }
 
+impl DataModel {
+    pub fn host_default() -> Self {
+        if cfg!(windows) {
+            Self::Llp64
+        } else {
+            Self::Lp64
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CField {
     pub name: String,

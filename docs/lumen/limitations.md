@@ -20,7 +20,7 @@ Integers, whole-valued float aliases, strings, booleans and `nil` make portable 
 
 Named functions, anonymous functions and captured variables work in the hosted engines. Native indirect calls through a function value accept up to four explicit arguments. The native closure-call runtime also limits the sum of explicit arguments and captures to eight. Direct calls to named Lumen functions use a different path.
 
-Windows DLL calls in the interpreter accept up to four arguments. Compile programs with wider signatures or programs that need a callback pointer for the OS. The native callback pool has 256 slots (reclaimable via `cffi.callback_free`), and a callback accepts up to eight integer or pointer arguments. [Calling C libraries](ffi.md)
+Native FFI calls (`extern "C"`) and `cffi.*` dynamic calls/callbacks work across both Windows (`x86_64`) and GNU/Linux (`x86_64` SysV AMD64 and `aarch64` AAPCS64). In the interpreter, direct `extern "C"` calls also run natively via platform trampolines, while programs needing native exports or static binaries use `lumen build --backend llvm`. The native callback pool has 256 slots (reclaimable via `cffi.callback_free`), and a callback accepts up to eight integer or pointer arguments. [Calling C libraries](ffi.md)
 
 ## Calls from top-level code
 

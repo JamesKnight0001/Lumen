@@ -83,10 +83,26 @@ pub fn request_with_timeout(
             headers: resp_headers,
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let (status, raw, resp_headers) = unix::request_raw(
+            method,
+            url,
+            headers,
+            body,
+            usize::MAX,
+            timeout_ms.unwrap_or(30_000),
+        )?;
+        Ok(HttpResponse {
+            status,
+            body: String::from_utf8_lossy(&raw).into_owned(),
+            headers: resp_headers,
+        })
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (method, url, headers, body, timeout_ms);
-        Err("http.request is currently supported on Windows".into())
+        Err("http.request is only supported on Windows and Unix".into())
     }
 }
 
@@ -401,6 +417,373 @@ mod win {
     }
 }
 
+#[cfg(unix)]
+mod unix {
+    use crate::net::sys::{set_timeout_raw, sock_recv};
+    use crate::stdlib_l2b::unix::{
+        closesocket, send_all, tcp_connect_any, tls_close, tls_open_fd, tls_recv_bytes,
+        tls_send, Socket,
+    };
+
+    type RawResponse = (i64, Vec<u8>, Vec<(String, String)>);
+
+    enum Transport {
+        Plain(Socket),
+        Tls(i64),
+    }
+
+    impl Transport {
+        fn send_all(&self, data: &[u8]) -> bool {
+            match *self {
+                Transport::Plain(s) => send_all(s, data),
+                Transport::Tls(h) => tls_send(h, data) >= 0,
+            }
+        }
+        fn recv(&self, buf: &mut [u8]) -> isize {
+            match *self {
+                Transport::Plain(s) => unsafe { sock_recv(s, buf.as_mut_ptr(), buf.len()) },
+                Transport::Tls(h) => tls_recv_bytes(h, buf),
+            }
+        }
+        fn close(self) {
+            match self {
+                Transport::Plain(s) => unsafe {
+                    closesocket(s);
+                },
+                Transport::Tls(h) => tls_close(h),
+            }
+        }
+    }
+
+    struct ParsedUrl {
+        https: bool,
+        host: String,
+        host_header: String,
+        port: u16,
+        target: String,
+    }
+
+    fn parse_url(url: &str) -> Result<ParsedUrl, String> {
+        if url.chars().any(|c| c.is_ascii_control() || c.is_whitespace()) {
+            return Err("invalid control or whitespace character in URL".into());
+        }
+        let (scheme, rest) = url
+            .split_once("://")
+            .ok_or_else(|| format!("URL missing scheme: {url}"))?;
+        let https = if scheme.eq_ignore_ascii_case("https") {
+            true
+        } else if scheme.eq_ignore_ascii_case("http") {
+            false
+        } else {
+            return Err(format!("unsupported URL scheme: {scheme}"));
+        };
+        let rest_no_frag = rest.split('#').next().unwrap_or(rest);
+        let (auth, path) = match rest_no_frag.find(['/', '?']) {
+            Some(i) => {
+                let tail = &rest_no_frag[i..];
+                let tgt = if tail.starts_with('?') {
+                    format!("/{tail}")
+                } else {
+                    tail.to_string()
+                };
+                (&rest_no_frag[..i], tgt)
+            }
+            None => (rest_no_frag, "/".to_string()),
+        };
+        let hostport = auth.rsplit_once('@').map(|(_, hp)| hp).unwrap_or(auth);
+        let default_port = if https { 443 } else { 80 };
+        let (host, host_hdr_name, port) = if let Some(after) = hostport.strip_prefix('[') {
+            let close = after
+                .find(']')
+                .ok_or_else(|| format!("unterminated IPv6 host in URL: {url}"))?;
+            let h = &after[..close];
+            let tail = &after[close + 1..];
+            let p = if let Some(ps) = tail.strip_prefix(':') {
+                ps.parse::<u16>()
+                    .map_err(|_| format!("invalid port in URL: {url}"))?
+            } else if tail.is_empty() {
+                default_port
+            } else {
+                return Err(format!("invalid authority in URL: {url}"));
+            };
+            (h.to_string(), format!("[{h}]"), p)
+        } else if let Some((h, ps)) = hostport.rsplit_once(':') {
+            let p = ps
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port in URL: {url}"))?;
+            (h.to_string(), h.to_string(), p)
+        } else {
+            (hostport.to_string(), hostport.to_string(), default_port)
+        };
+        if host.is_empty() {
+            return Err(format!("URL has empty host: {url}"));
+        }
+        let host_header = if port == default_port {
+            host_hdr_name
+        } else {
+            format!("{host_hdr_name}:{port}")
+        };
+        Ok(ParsedUrl {
+            https,
+            host,
+            host_header,
+            port,
+            target: path,
+        })
+    }
+
+    fn resolve_redirect(base: &ParsedUrl, location: &str) -> Result<String, String> {
+        let loc = location.trim();
+        let scheme = if base.https { "https" } else { "http" };
+        if loc.contains("://") {
+            return Ok(loc.to_string());
+        }
+        if loc.starts_with("//") {
+            return Ok(format!("{scheme}:{loc}"));
+        }
+        if loc.starts_with('/') {
+            return Ok(format!("{scheme}://{}{loc}", base.host_header));
+        }
+        Ok(format!("{scheme}://{}/{loc}", base.host_header))
+    }
+
+    fn ensure_bytes(
+        tr: &Transport,
+        buf: &mut Vec<u8>,
+        tmp: &mut [u8],
+        need: usize,
+    ) -> Result<bool, String> {
+        while buf.len() < need {
+            let n = tr.recv(tmp);
+            if n <= 0 {
+                return Ok(false);
+            }
+            buf.extend_from_slice(&tmp[..n as usize]);
+        }
+        Ok(true)
+    }
+
+    fn decode_chunked(
+        tr: &Transport,
+        initial: &[u8],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        let mut buf = initial.to_vec();
+        let mut out = Vec::new();
+        let mut tmp = [0u8; 8192];
+        loop {
+            let line_end = loop {
+                if let Some(p) = buf.windows(2).position(|w| w == b"\r\n") {
+                    break p;
+                }
+                if buf.len() > 4096 {
+                    return Err("http: malformed chunked header".into());
+                }
+                let n = tr.recv(&mut tmp);
+                if n <= 0 {
+                    return Ok(out);
+                }
+                buf.extend_from_slice(&tmp[..n as usize]);
+            };
+            let line = String::from_utf8_lossy(&buf[..line_end]);
+            let hex_part = line.split(';').next().unwrap_or("").trim();
+            let sz = usize::from_str_radix(hex_part, 16)
+                .map_err(|_| "http: invalid chunk size".to_string())?;
+            buf.drain(..line_end + 2);
+            if sz == 0 {
+                break;
+            }
+            if out.len().saturating_add(sz) > max_bytes {
+                return Err(format!("download exceeded {} MB limit", max_bytes / (1024 * 1024)));
+            }
+            if !ensure_bytes(tr, &mut buf, &mut tmp, sz + 2)? {
+                return Err("http: unexpected EOF in chunked body".into());
+            }
+            out.extend_from_slice(&buf[..sz]);
+            buf.drain(..sz + 2);
+        }
+        Ok(out)
+    }
+
+    fn single_request(
+        method: &str,
+        parsed: &ParsedUrl,
+        headers: &[(String, String)],
+        body: &[u8],
+        max_bytes: usize,
+        timeout_ms: u32,
+    ) -> Result<RawResponse, String> {
+        let sock = tcp_connect_any(&parsed.host, parsed.port)
+            .ok_or_else(|| format!("could not connect to {}:{}", parsed.host, parsed.port))?;
+        let tmo = timeout_ms.min(i32::MAX as u32) as i32;
+        unsafe {
+            let _ = set_timeout_raw(sock, tmo);
+        }
+        let tr = if parsed.https {
+            Transport::Tls(tls_open_fd(sock, &parsed.host)?)
+        } else {
+            Transport::Plain(sock)
+        };
+
+        let mut req = format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: lumen\r\nConnection: close\r\n",
+            method.to_ascii_uppercase(),
+            parsed.target,
+            parsed.host_header
+        );
+        let mut has_cl = false;
+        for (k, v) in headers {
+            if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+                tr.close();
+                return Err("http: header contains CR/LF".into());
+            }
+            if k.eq_ignore_ascii_case("content-length") {
+                has_cl = true;
+            }
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !body.is_empty() && !has_cl {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("\r\n");
+
+        if !tr.send_all(req.as_bytes()) || (!body.is_empty() && !tr.send_all(body)) {
+            tr.close();
+            return Err("http: failed sending request".into());
+        }
+
+        let mut raw = Vec::new();
+        let mut tmp = [0u8; 8192];
+        let hdr_end = loop {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            let n = tr.recv(&mut tmp);
+            if n <= 0 {
+                tr.close();
+                return Err("http: EOF before response headers".into());
+            }
+            raw.extend_from_slice(&tmp[..n as usize]);
+            if raw.len() > 262_144 {
+                tr.close();
+                return Err("http: response headers too large".into());
+            }
+        };
+
+        let head_str = String::from_utf8_lossy(&raw[..hdr_end]).into_owned();
+        let rest = raw[hdr_end + 4..].to_vec();
+        let mut lines = head_str.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or_else(|| format!("http: malformed status line: {status_line}"))?;
+
+        let mut resp_headers = Vec::new();
+        let mut content_len: Option<usize> = None;
+        let mut chunked = false;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let lk = k.trim().to_ascii_lowercase();
+                let lv = v.trim().to_string();
+                if lk == "content-length" {
+                    content_len = lv.parse::<usize>().ok();
+                } else if lk == "transfer-encoding"
+                    && lv.to_ascii_lowercase().contains("chunked")
+                {
+                    chunked = true;
+                }
+                resp_headers.push((lk, lv));
+            }
+        }
+
+        let data_res = if method.eq_ignore_ascii_case("HEAD") {
+            Ok(Vec::new())
+        } else if chunked {
+            decode_chunked(&tr, &rest, max_bytes)
+        } else if let Some(cl) = content_len {
+            if cl > max_bytes {
+                Err(format!("download exceeded {} MB limit", max_bytes / (1024 * 1024)))
+            } else {
+                let mut data = rest;
+                if data.len() > max_bytes {
+                    data.truncate(max_bytes);
+                }
+                while data.len() < cl {
+                    let want = (cl - data.len()).min(tmp.len());
+                    let n = tr.recv(&mut tmp[..want]);
+                    if n <= 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&tmp[..n as usize]);
+                }
+                data.truncate(cl);
+                Ok(data)
+            }
+        } else {
+            let mut data = rest;
+            if data.len() > max_bytes {
+                tr.close();
+                return Err(format!("download exceeded {} MB limit", max_bytes / (1024 * 1024)));
+            }
+            loop {
+                let n = tr.recv(&mut tmp);
+                if n <= 0 {
+                    break;
+                }
+                if data.len().saturating_add(n as usize) > max_bytes {
+                    tr.close();
+                    return Err(format!("download exceeded {} MB limit", max_bytes / (1024 * 1024)));
+                }
+                data.extend_from_slice(&tmp[..n as usize]);
+            }
+            Ok(data)
+        };
+        tr.close();
+        let data = data_res?;
+        Ok((status, data, resp_headers))
+    }
+
+    pub fn request_raw(
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        max_bytes: usize,
+        timeout_ms: u32,
+    ) -> Result<RawResponse, String> {
+        let mut cur_url = url.to_string();
+        let mut cur_method = method.to_string();
+        let mut cur_body = body.to_vec();
+        for _ in 0..=5 {
+            let parsed = parse_url(&cur_url)?;
+            let (status, data, hdrs) =
+                single_request(&cur_method, &parsed, headers, &cur_body, max_bytes, timeout_ms)?;
+            if matches!(status, 301..=303 | 307 | 308) {
+                if let Some((_, loc)) = hdrs.iter().find(|(k, _)| k == "location") {
+                    let next_url = resolve_redirect(&parsed, loc)?;
+                    let next_parsed = parse_url(&next_url)?;
+                    if parsed.https && !next_parsed.https {
+                        return Err(format!(
+                            "refused insecure HTTPS->HTTP redirect to {next_url}"
+                        ));
+                    }
+                    cur_url = next_url;
+                    if matches!(status, 301..=303) && !cur_method.eq_ignore_ascii_case("HEAD")
+                    {
+                        cur_method = "GET".to_string();
+                        cur_body.clear();
+                    }
+                    continue;
+                }
+            }
+            return Ok((status, data, hdrs));
+        }
+        Err("http: too many redirects".into())
+    }
+}
+
 pub const MAX_PACKAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_UPDATE_BYTES: usize = 128 * 1024 * 1024;
 
@@ -448,10 +831,20 @@ pub fn fetch_limited(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let (status, data, _) = unix::request_raw("GET", url, &[], &[], max_bytes, 30_000)?;
+        match status {
+            0 => Err(format!("could not reach {url}")),
+            s if (200..300).contains(&s) => Ok(data),
+            s => Err(format!("{url} returned HTTP {s}")),
+        }
+    }
+
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (url, max_bytes);
-        Err("package downloads are only supported on Windows".into())
+        Err("package downloads are only supported on Windows and Unix".into())
     }
 }
 

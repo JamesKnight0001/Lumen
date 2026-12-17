@@ -10,32 +10,58 @@ const EXE: &str = ".exe";
 #[cfg(not(windows))]
 const EXE: &str = "";
 
-// Standard LLVM/MSYS2 install roots to scan, in priority order.
+// Standard LLVM/MSYS2/Linux install roots to scan, in priority order.
 pub fn bins() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    let mut push = |p: &str| v.push(PathBuf::from(p));
+    #[cfg(windows)]
+    {
+        let mut push = |p: &str| v.push(PathBuf::from(p));
+        // The Lumen-tuned LLVM fork (built from github.com/JamesKnight0001/lumen-llvm:
+        // adds the gc "lumen" strategy + the lumen triple vendor). Preferred when
+        // present, so Lumen-aware features are available.
+        push("C:/llvm-build/bin");
+        // MSYS2 mingw clang (x86_64-pc-windows-gnu, matches Lumen's gcc target).
+        push("C:/msys64/mingw64/bin");
+        push("C:/msys64/ucrt64/bin");
+        push("C:/msys64/clang64/bin");
+        // Official LLVM Windows installer.
+        push("C:/Program Files/LLVM/bin");
+        push("C:/Program Files (x86)/LLVM/bin");
 
-    // The Lumen-tuned LLVM fork (built from github.com/JamesKnight0001/lumen-llvm:
-    // adds the gc "lumen" strategy + the lumen triple vendor). Preferred when
-    // present, so Lumen-aware features are available.
-    push("C:/llvm-build/bin");
-    // MSYS2 mingw clang (x86_64-pc-windows-gnu, matches Lumen's gcc target).
-    push("C:/msys64/mingw64/bin");
-    push("C:/msys64/ucrt64/bin");
-    push("C:/msys64/clang64/bin");
-    // Official LLVM Windows installer.
-    push("C:/Program Files/LLVM/bin");
-    push("C:/Program Files (x86)/LLVM/bin");
-
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        for rel in [
-            // Lumen ships its own LLVM fork bundle here (installer drops it).
-            "AppData/Local/Lumen/llvm/bin",
-            "scoop/apps/llvm/current/bin",
-            "scoop/shims",
-        ] {
-            v.push(PathBuf::from(format!("{home}/{rel}")));
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            for rel in [
+                // Lumen ships its own LLVM fork bundle here (installer drops it).
+                "AppData/Local/Lumen/llvm/bin",
+                "scoop/apps/llvm/current/bin",
+                "scoop/shims",
+            ] {
+                v.push(PathBuf::from(format!("{home}/{rel}")));
+            }
         }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(env_bin) = std::env::var("LUMEN_LLVM_BIN") {
+            let trimmed = env_bin.trim();
+            if !trimmed.is_empty() {
+                v.push(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                v.push(PathBuf::from(xdg.trim()).join("lumen/llvm/bin"));
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                v.push(PathBuf::from(home.trim()).join(".local/share/lumen/llvm/bin"));
+            }
+        }
+        for ver in [21, 20, 19, 18, 17, 16] {
+            v.push(PathBuf::from(format!("/usr/lib/llvm-{ver}/bin")));
+        }
+        v.push(PathBuf::from("/usr/local/bin"));
+        v.push(PathBuf::from("/usr/bin"));
     }
     v
 }
@@ -92,7 +118,18 @@ pub fn find(name: &str, env: Option<&str>) -> Option<Tool> {
 /// Locate clang, honoring `LUMEN_CLANG` then `CLANG`. clang drives the whole
 /// chain: .ll -> .o (via its built-in llc) and the C runtime -> .o, then links.
 pub fn find_clang() -> Option<Tool> {
-    find("clang", Some("LUMEN_CLANG")).or_else(|| find("clang", Some("CLANG")))
+    if let Some(t) = find("clang", Some("LUMEN_CLANG")).or_else(|| find("clang", Some("CLANG"))) {
+        return Some(t);
+    }
+    #[cfg(not(windows))]
+    for name in [
+        "clang-21", "clang-20", "clang-19", "clang-18", "clang-17", "clang-16",
+    ] {
+        if let Some(t) = find(name, None) {
+            return Some(t);
+        }
+    }
+    None
 }
 
 fn clang_supports_target(clang: &std::path::Path, keyword: &str) -> bool {
@@ -127,6 +164,18 @@ pub fn find_clang_for_target(keyword: &str) -> Option<Tool> {
             program: p,
             source: "PATH",
         });
+    }
+    #[cfg(not(windows))]
+    for name in [
+        "clang-21", "clang-20", "clang-19", "clang-18", "clang-17", "clang-16",
+    ] {
+        if let Some(p) = in_path(name) {
+            candidates.push(Tool {
+                bin_dir: p.parent().map(PathBuf::from),
+                program: p,
+                source: "PATH",
+            });
+        }
     }
     for dir in bins() {
         let p = dir.join(format!("clang{EXE}"));

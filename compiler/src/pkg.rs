@@ -44,6 +44,11 @@ fn cache_dir() -> PathBuf {
             return PathBuf::from(v).join("Lumen").join("cache").join("pkgs");
         }
     }
+    if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v).join("lumen").join("pkgs");
+        }
+    }
     if let Ok(v) = std::env::var("HOME") {
         if !v.trim().is_empty() {
             return PathBuf::from(v)
@@ -1562,7 +1567,14 @@ pub fn venv(dir: &str) -> Result<(), String> {
 
 fn update_url(spec: &str) -> Result<String, String> {
     let s = spec.trim().trim_end_matches('/');
-    if s.to_ascii_lowercase().ends_with(".exe") {
+    let lower_s = s.to_ascii_lowercase();
+    if lower_s.ends_with(".exe")
+        || (!cfg!(windows)
+            && s.contains("://")
+            && (lower_s.ends_with("/lumen")
+                || lower_s.contains("/lumen-linux-")
+                || lower_s.contains("/lumen-macos-")))
+    {
         crate::http::validate_https_url(s)?;
         return Ok(s.to_string());
     }
@@ -1693,8 +1705,17 @@ pub fn update() -> Result<(), String> {
         }
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current exe: {e}"))?;
-    let old = exe.with_extension("old.exe");
+    let old = if cfg!(windows) {
+        exe.with_extension("old.exe")
+    } else {
+        exe.with_extension("old")
+    };
     let staged = stage_bytes(&exe, &bytes, "update")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
+    }
     if std::env::var("LUMEN_UPDATE_SMOKE").map(|v| v.trim() == "1").unwrap_or(false) {
         let probe = std::process::Command::new(&staged)
             .arg("--version")

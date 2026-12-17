@@ -15,27 +15,35 @@ const EXE: &str = ".exe";
 #[cfg(not(windows))]
 const EXE: &str = "";
 
-// Standard MinGW/MSYS2 install roots to scan, in priority order.
+// Standard MinGW/MSYS2/POSIX install roots to scan, in priority order.
 fn bins() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    let mut push = |p: &str| v.push(PathBuf::from(p));
+    #[cfg(windows)]
+    {
+        let mut push = |p: &str| v.push(PathBuf::from(p));
 
-    push("C:/msys64/mingw64/bin");
-    push("C:/msys64/ucrt64/bin");
-    push("C:/msys64/clang64/bin");
-    push("C:/mingw64/bin");
-    push("C:/MinGW/bin");
-    push("C:/Program Files/mingw64/bin");
-    push("C:/Program Files (x86)/mingw64/bin");
+        push("C:/msys64/mingw64/bin");
+        push("C:/msys64/ucrt64/bin");
+        push("C:/msys64/clang64/bin");
+        push("C:/mingw64/bin");
+        push("C:/MinGW/bin");
+        push("C:/Program Files/mingw64/bin");
+        push("C:/Program Files (x86)/mingw64/bin");
 
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        for rel in [
-            "scoop/apps/mingw/current/bin",
-            "scoop/shims",
-            ".rustup/toolchains/stable-x86_64-pc-windows-gnu/bin",
-        ] {
-            v.push(PathBuf::from(format!("{home}/{rel}")));
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            for rel in [
+                "scoop/apps/mingw/current/bin",
+                "scoop/shims",
+                ".rustup/toolchains/stable-x86_64-pc-windows-gnu/bin",
+            ] {
+                v.push(PathBuf::from(format!("{home}/{rel}")));
+            }
         }
+    }
+    #[cfg(not(windows))]
+    {
+        v.push(PathBuf::from("/usr/local/bin"));
+        v.push(PathBuf::from("/usr/bin"));
     }
     v
 }

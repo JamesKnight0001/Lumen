@@ -1,11 +1,7 @@
-//! Windows-only FFI for the interpreter. Loads DLLs at runtime and calls into
-//! them through two hand-written asm trampolines. The tricky part is the Win64
-//! calling convention: a float arg can arrive in either a GP register or an XMM
-//! register depending on the callee's signature, which we can't know here, so we
-//! load every argument into BOTH and let the callee read whichever it expects.
-//! f32 values still need their single-precision bit pattern in the low 32 bits.
-//! The COM trampoline additionally threads `this` and indexes a vtable.
-#![cfg(windows)]
+//! Interpreter FFI for Windows (Win64) and Unix (SysV AMD64 & AAPCS64).
+//! Loads shared libraries at runtime and invokes foreign functions through
+//! zero-dependency hand-written `global_asm!` trampolines.
+#![cfg(any(windows, unix))]
 
 use crate::ast::{ExternFn, Type};
 use crate::interp::Value;
@@ -13,6 +9,7 @@ use std::arch::global_asm;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
@@ -20,6 +17,19 @@ extern "system" {
     #[allow(dead_code)]
     fn FreeLibrary(module: *mut c_void) -> i32;
     fn GetLastError() -> u32;
+}
+
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", link(name = "dl"))]
+extern "C" {
+    #[link_name = "dlopen"]
+    fn posix_dlopen(filename: *const c_char, flags: i32) -> *mut c_void;
+    #[link_name = "dlsym"]
+    fn posix_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    #[link_name = "dlclose"]
+    fn posix_dlclose(handle: *mut c_void) -> i32;
+    #[link_name = "dlerror"]
+    fn posix_dlerror() -> *const c_char;
 }
 
 fn last_dl_map() -> &'static std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>>
@@ -51,6 +61,7 @@ pub fn last_dl_error() -> String {
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
 global_asm!(
     r#"
     .globl lumen_ffi_trampoline
@@ -115,6 +126,7 @@ lumen_ffi_trampoline:
 "#
 );
 
+#[cfg(windows)]
 global_asm!(
     r#"
     .globl lumen_com_trampoline
@@ -175,6 +187,7 @@ lumen_com_trampoline:
 "#
 );
 
+#[cfg(windows)]
 extern "system" {
     fn lumen_com_trampoline(
         fnptr: *const core::ffi::c_void,
@@ -183,9 +196,147 @@ extern "system" {
         args: *const i64,
         out_xmm: *mut i64,
     ) -> i64;
+    fn lumen_ffi_trampoline(
+        target: *mut c_void,
+        args: *const i64,
+        argc: i64,
+        out_xmm: *mut i64,
+    ) -> i64;
 }
 
-// Safe-ish wrapper over the COM trampoline. Used for vtable calls where the
+#[cfg(all(unix, target_arch = "x86_64"))]
+global_asm!(
+    r#"
+    .globl lumen_ffi_sysv_regs
+lumen_ffi_sysv_regs:
+    // rdi=fnptr, rsi=gp[6], rdx=fp[8], rcx=nfp, r8=stk, r9=nstk, [rbp+16]=out_extra[3]
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov rbx, rsi
+    mov r13, rdx
+    mov r14, [rbp+16]
+    mov r10, rcx
+    mov r11, r9
+    test r11, r11
+    jle 2f
+    mov rcx, r11
+    shl rcx, 3
+    add rcx, 15
+    and rcx, -16
+    sub rsp, rcx
+    xor rcx, rcx
+1:  mov rax, [r8+rcx*8]
+    mov [rsp+rcx*8], rax
+    inc rcx
+    cmp rcx, r11
+    jl 1b
+2:  movq xmm0, [r13]
+    movq xmm1, [r13+8]
+    movq xmm2, [r13+16]
+    movq xmm3, [r13+24]
+    movq xmm4, [r13+32]
+    movq xmm5, [r13+40]
+    movq xmm6, [r13+48]
+    movq xmm7, [r13+56]
+    mov rdi, [rbx]
+    mov rsi, [rbx+8]
+    mov rdx, [rbx+16]
+    mov rcx, [rbx+24]
+    mov r8, [rbx+32]
+    mov r9, [rbx+40]
+    mov eax, r10d
+    call r12
+    mov [r14], rdx
+    movq [r14+8], xmm0
+    movq [r14+16], xmm1
+    lea rsp, [rbp-32]
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+"#
+);
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+extern "C" {
+    fn lumen_ffi_sysv_regs(
+        fnptr: *mut c_void,
+        gp: *const i64,
+        fp: *const i64,
+        nfp: i64,
+        stk: *const i64,
+        nstk: i64,
+        out_extra: *mut i64,
+    ) -> i64;
+}
+
+#[cfg(all(unix, target_arch = "aarch64"))]
+global_asm!(
+    r#"
+    .globl lumen_ffi_aapcs64_regs
+lumen_ffi_aapcs64_regs:
+    // x0=fnptr, x1=gp[8], x2=fp[8], x3=sret_ptr, x4=stk, x5=nstk, x6=out_extra[3]
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x6
+    mov x8, x3
+    cbz x5, 2f
+    add x9, x5, #1
+    lsr x9, x9, #1
+    lsl x9, x9, #4
+    sub sp, sp, x9
+    mov x10, #0
+1:  ldr x11, [x4, x10, lsl #3]
+    str x11, [sp, x10, lsl #3]
+    add x10, x10, #1
+    cmp x10, x5
+    blt 1b
+2:  ldp d0, d1, [x21, #0]
+    ldp d2, d3, [x21, #16]
+    ldp d4, d5, [x21, #32]
+    ldp d6, d7, [x21, #48]
+    ldp x0, x1, [x20, #0]
+    ldp x2, x3, [x20, #16]
+    ldp x4, x5, [x20, #32]
+    ldp x6, x7, [x20, #48]
+    blr x19
+    str x1, [x22, #0]
+    str d0, [x22, #8]
+    str d1, [x22, #16]
+    mov sp, x29
+    ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x29, x30, [sp], #48
+    ret
+"#
+);
+
+#[cfg(all(unix, target_arch = "aarch64"))]
+extern "C" {
+    fn lumen_ffi_aapcs64_regs(
+        fnptr: *mut c_void,
+        gp: *const i64,
+        fp: *const i64,
+        sret_ptr: *mut c_void,
+        stk: *const i64,
+        nstk: i64,
+        out_extra: *mut i64,
+    ) -> i64;
+}
+
+// Safe-ish wrapper over the COM/vtable trampoline. Used for vtable calls where the
 // first argument is the object pointer (`this`) and fnptr is resolved from the
 // object's vtable by the caller (see builtins::com_vcall).
 #[allow(clippy::missing_safety_doc)]
@@ -196,16 +347,83 @@ pub unsafe fn com_trampoline(
     args: *const i64,
     out_xmm: *mut i64,
 ) -> i64 {
-    lumen_com_trampoline(fnptr, obj, nargs, args, out_xmm)
-}
-
-extern "system" {
-    fn lumen_ffi_trampoline(
-        target: *mut c_void,
-        args: *const i64,
-        argc: i64,
-        out_xmm: *mut i64,
-    ) -> i64;
+    #[cfg(windows)]
+    {
+        lumen_com_trampoline(fnptr, obj, nargs, args, out_xmm)
+    }
+    #[cfg(all(unix, target_arch = "x86_64"))]
+    {
+        let n = nargs.clamp(0, 16) as usize;
+        let slice = if n > 0 { std::slice::from_raw_parts(args, n) } else { &[] };
+        let mut gp = [0i64; 6];
+        let mut fp = [0i64; 8];
+        let mut stk = [0i64; 16];
+        gp[0] = obj as i64;
+        for (i, &w) in slice.iter().take(5).enumerate() {
+            gp[i + 1] = w;
+        }
+        for (i, &w) in slice.iter().take(8).enumerate() {
+            fp[i] = w;
+        }
+        let mut nstk = 0usize;
+        for &w in slice.iter().skip(5) {
+            stk[nstk] = w;
+            nstk += 1;
+        }
+        let mut extra = [0i64; 3];
+        let rax = lumen_ffi_sysv_regs(
+            fnptr as *mut c_void,
+            gp.as_ptr(),
+            fp.as_ptr(),
+            slice.len().min(8) as i64,
+            stk.as_ptr(),
+            nstk as i64,
+            extra.as_mut_ptr(),
+        );
+        if !out_xmm.is_null() {
+            *out_xmm = extra[1];
+        }
+        rax
+    }
+    #[cfg(all(unix, target_arch = "aarch64"))]
+    {
+        let n = nargs.clamp(0, 16) as usize;
+        let slice = if n > 0 { std::slice::from_raw_parts(args, n) } else { &[] };
+        let mut gp = [0i64; 8];
+        let mut fp = [0i64; 8];
+        let mut stk = [0i64; 16];
+        gp[0] = obj as i64;
+        for (i, &w) in slice.iter().take(7).enumerate() {
+            gp[i + 1] = w;
+        }
+        for (i, &w) in slice.iter().take(8).enumerate() {
+            fp[i] = w;
+        }
+        let mut nstk = 0usize;
+        for &w in slice.iter().skip(7) {
+            stk[nstk] = w;
+            nstk += 1;
+        }
+        let mut extra = [0i64; 3];
+        let rax = lumen_ffi_aapcs64_regs(
+            fnptr as *mut c_void,
+            gp.as_ptr(),
+            fp.as_ptr(),
+            std::ptr::null_mut(),
+            stk.as_ptr(),
+            nstk as i64,
+            extra.as_mut_ptr(),
+        );
+        if !out_xmm.is_null() {
+            *out_xmm = extra[1];
+        }
+        rax
+    }
+    #[cfg(all(unix, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        let _ = (fnptr, obj, nargs, args, out_xmm);
+        0
+    }
 }
 
 fn float_width(t: &Type) -> Option<u8> {
@@ -282,7 +500,10 @@ pub fn call_dll_with_cabi(
         Type::Named(n) => cabi.get(n).map(|cs| cs.size),
         _ => None,
     };
+    #[cfg(windows)]
     let sret_sz = ret_struct_sz.filter(|&sz| crate::exports::struct_uses_sret(sz));
+    #[cfg(unix)]
+    let sret_sz = ret_struct_sz.filter(|&sz| sz > 16);
     let total_words = args.len() + usize::from(sret_sz.is_some());
     if total_words > 16 {
         return Err(format!(
@@ -303,7 +524,13 @@ pub fn call_dll_with_cabi(
         } else {
             let lib_c =
                 CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
+            #[cfg(windows)]
             let m = LoadLibraryA(lib_c.as_ptr());
+            #[cfg(unix)]
+            let m = {
+                posix_dlerror();
+                posix_dlopen(lib_c.as_ptr(), 2) // RTLD_NOW | RTLD_LOCAL
+            };
             if !m.is_null() {
                 if let Ok(mut map) = dll_cache().lock() {
                     map.insert(lib.to_string(), m as usize);
@@ -314,102 +541,272 @@ pub fn call_dll_with_cabi(
         if module.is_null() {
             return Err(format!("FFI: could not load library '{lib}'"));
         }
+        #[cfg(windows)]
         let proc = GetProcAddress(module, fn_c.as_ptr());
+        #[cfg(unix)]
+        let proc = {
+            posix_dlerror();
+            posix_dlopen_sym(module, fn_c.as_ptr())
+        };
         if proc.is_null() {
             return Err(format!("FFI: symbol '{}' not found in '{}'", ef.name, lib));
         }
 
         let mut pin: Vec<CString> = Vec::new();
-        let mut struct_pins: Vec<Vec<u8>> = Vec::new();
         let mut sret_buf = vec![0u8; sret_sz.unwrap_or(0)];
-        let mut words = [0i64; 16];
-        let mut wi = 0usize;
-        if sret_sz.is_some() {
-            if sret_buf.is_empty() {
-                sret_buf.push(0);
-            }
-            words[wi] = sret_buf.as_mut_ptr() as i64;
-            wi += 1;
-        }
-        for (i, v) in args.iter().enumerate() {
-            if let Some(p) = ef.params.get(i) {
-                if let Type::Named(sn) = &p.ty {
-                    if let Some(cst) = cabi.get(sn) {
-                        let sz = cst.size;
-                        let mut copy = vec![0u8; sz.max(8)];
-                        match v {
-                            Value::CBuf(b) => {
-                                let br = b.borrow();
-                                let n = br.len().min(sz);
-                                copy[..n].copy_from_slice(&br[..n]);
-                            }
-                            Value::Int(addr) => {
-                                if *addr != 0 && sz > 0 {
-                                    std::ptr::copy_nonoverlapping(
-                                        *addr as *const u8,
-                                        copy.as_mut_ptr(),
-                                        sz,
-                                    );
-                                }
-                            }
-                            _ => return Err(format!("FFI: struct parameter '{sn}' needs a CBuf or pointer")),
-                        }
-                        if !crate::exports::struct_uses_sret(sz) {
-                            let mut w = 0i64;
-                            std::ptr::copy_nonoverlapping(
-                                copy.as_ptr(),
-                                &mut w as *mut i64 as *mut u8,
-                                sz,
-                            );
-                            words[wi] = w;
-                        } else {
-                            let ptr_w = copy.as_ptr() as i64;
-                            struct_pins.push(copy);
-                            words[wi] = ptr_w;
-                        }
-                        wi += 1;
-                        continue;
-                    }
-                }
-                let width = float_width(&p.ty);
-                words[wi] = val_word(v, width, &mut pin)?;
-            } else {
-                // Variadic extra argument: float promotes to f64 bits for GP+XMM loading.
-                let width = match v {
-                    Value::Float(_) => Some(64),
-                    _ => None,
-                };
-                words[wi] = val_word(v, width, &mut pin)?;
-            }
-            wi += 1;
+        if sret_sz.is_some() && sret_buf.is_empty() {
+            sret_buf.push(0);
         }
 
-        let mut out_xmm: i64 = 0;
-        // The trampoline returns the integer result in rax and copies xmm0
-        // into out_xmm, so select the declared return representation.
-        let rax = lumen_ffi_trampoline(proc, words.as_ptr(), wi as i64, &mut out_xmm);
+        #[cfg(windows)]
+        let (rax, rdx_val, out_xmm, out_xmm1) = {
+            let mut struct_pins: Vec<Vec<u8>> = Vec::new();
+            let mut words = [0i64; 16];
+            let mut wi = 0usize;
+            if sret_sz.is_some() {
+                words[wi] = sret_buf.as_mut_ptr() as i64;
+                wi += 1;
+            }
+            for (i, v) in args.iter().enumerate() {
+                if let Some(p) = ef.params.get(i) {
+                    if let Type::Named(sn) = &p.ty {
+                        if let Some(cst) = cabi.get(sn) {
+                            let sz = cst.size;
+                            let mut copy = vec![0u8; sz.max(8)];
+                            match v {
+                                Value::CBuf(b) => {
+                                    let br = b.borrow();
+                                    let n = br.len().min(sz);
+                                    copy[..n].copy_from_slice(&br[..n]);
+                                }
+                                Value::Int(addr) => {
+                                    if *addr != 0 && sz > 0 {
+                                        std::ptr::copy_nonoverlapping(
+                                            *addr as *const u8,
+                                            copy.as_mut_ptr(),
+                                            sz,
+                                        );
+                                    }
+                                }
+                                _ => return Err(format!("FFI: struct parameter '{sn}' needs a CBuf or pointer")),
+                            }
+                            if !crate::exports::struct_uses_sret(sz) {
+                                let mut w = 0i64;
+                                std::ptr::copy_nonoverlapping(
+                                    copy.as_ptr(),
+                                    &mut w as *mut i64 as *mut u8,
+                                    sz,
+                                );
+                                words[wi] = w;
+                            } else {
+                                let ptr_w = copy.as_ptr() as i64;
+                                struct_pins.push(copy);
+                                words[wi] = ptr_w;
+                            }
+                            wi += 1;
+                            continue;
+                        }
+                    }
+                    let width = float_width(&p.ty);
+                    words[wi] = val_word(v, width, &mut pin)?;
+                } else {
+                    let width = match v {
+                        Value::Float(_) => Some(64),
+                        _ => None,
+                    };
+                    words[wi] = val_word(v, width, &mut pin)?;
+                }
+                wi += 1;
+            }
+            let mut out_xmm: i64 = 0;
+            let rax = lumen_ffi_trampoline(proc, words.as_ptr(), wi as i64, &mut out_xmm);
+            (rax, 0i64, out_xmm, 0i64)
+        };
+
+        #[cfg(unix)]
+        let (rax, rdx_val, out_xmm, out_xmm1) = {
+            let mut gp = [0i64; 8];
+            let mut fp = [0i64; 8];
+            let mut stk = [0i64; 32];
+            let max_gp = if cfg!(target_arch = "aarch64") { 8usize } else { 6usize };
+            let mut ngp = 0usize;
+            let mut nfp = 0usize;
+            let mut nstk = 0usize;
+            if sret_sz.is_some() && cfg!(target_arch = "x86_64") {
+                gp[ngp] = sret_buf.as_mut_ptr() as i64;
+                ngp += 1;
+            }
+            let push_stk = |stk: &mut [i64; 32], nstk: &mut usize, w: i64| -> Result<(), String> {
+                if *nstk >= stk.len() {
+                    return Err("FFI: stack argument overflow".into());
+                }
+                stk[*nstk] = w;
+                *nstk += 1;
+                Ok(())
+            };
+            for (i, v) in args.iter().enumerate() {
+                if let Some(p) = ef.params.get(i) {
+                    if let Type::Named(sn) = &p.ty {
+                        if let Some(cst) = cabi.get(sn) {
+                            let sz = cst.size;
+                            let mut copy = vec![0u8; sz.max(16)];
+                            match v {
+                                Value::CBuf(b) => {
+                                    let br = b.borrow();
+                                    let n = br.len().min(sz);
+                                    copy[..n].copy_from_slice(&br[..n]);
+                                }
+                                Value::Int(addr) => {
+                                    if *addr != 0 && sz > 0 {
+                                        std::ptr::copy_nonoverlapping(
+                                            *addr as *const u8,
+                                            copy.as_mut_ptr(),
+                                            sz,
+                                        );
+                                    }
+                                }
+                                _ => return Err(format!("FFI: struct parameter '{sn}' needs a CBuf or pointer")),
+                            }
+                            let nq = sz.div_ceil(8);
+                            if sz <= 16 && ngp + nq <= max_gp {
+                                for q in 0..nq {
+                                    let mut w = 0i64;
+                                    let take = (sz - q * 8).min(8);
+                                    std::ptr::copy_nonoverlapping(
+                                        copy.as_ptr().add(q * 8),
+                                        &mut w as *mut i64 as *mut u8,
+                                        take,
+                                    );
+                                    gp[ngp] = w;
+                                    ngp += 1;
+                                }
+                            } else {
+                                for q in 0..nq {
+                                    let mut w = 0i64;
+                                    let take = (sz - q * 8).min(8);
+                                    std::ptr::copy_nonoverlapping(
+                                        copy.as_ptr().add(q * 8),
+                                        &mut w as *mut i64 as *mut u8,
+                                        take,
+                                    );
+                                    push_stk(&mut stk, &mut nstk, w)?;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let width = float_width(&p.ty);
+                    let w = val_word(v, width, &mut pin)?;
+                    if width.is_some() {
+                        if nfp < 8 {
+                            fp[nfp] = w;
+                            nfp += 1;
+                        } else {
+                            push_stk(&mut stk, &mut nstk, w)?;
+                        }
+                    } else if ngp < max_gp {
+                        gp[ngp] = w;
+                        ngp += 1;
+                    } else {
+                        push_stk(&mut stk, &mut nstk, w)?;
+                    }
+                } else {
+                    let width = match v {
+                        Value::Float(_) => Some(64),
+                        _ => None,
+                    };
+                    let w = val_word(v, width, &mut pin)?;
+                    if width.is_some() {
+                        if nfp < 8 {
+                            fp[nfp] = w;
+                            nfp += 1;
+                        } else {
+                            push_stk(&mut stk, &mut nstk, w)?;
+                        }
+                    } else if ngp < max_gp {
+                        gp[ngp] = w;
+                        ngp += 1;
+                    } else {
+                        push_stk(&mut stk, &mut nstk, w)?;
+                    }
+                }
+            }
+            let mut extra = [0i64; 3];
+            #[cfg(target_arch = "x86_64")]
+            let rax = lumen_ffi_sysv_regs(
+                proc,
+                gp.as_ptr(),
+                fp.as_ptr(),
+                nfp as i64,
+                stk.as_ptr(),
+                nstk as i64,
+                extra.as_mut_ptr(),
+            );
+            #[cfg(target_arch = "aarch64")]
+            let rax = lumen_ffi_aapcs64_regs(
+                proc,
+                gp.as_ptr(),
+                fp.as_ptr(),
+                if sret_sz.is_some() {
+                    sret_buf.as_mut_ptr() as *mut c_void
+                } else {
+                    std::ptr::null_mut()
+                },
+                stk.as_ptr(),
+                nstk as i64,
+                extra.as_mut_ptr(),
+            );
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            let rax = 0i64;
+            (rax, extra[0], extra[1], extra[2])
+        };
+
         if let Some(sz) = ret_struct_sz {
             let mut out_vec = vec![0u8; sz];
             if sret_sz.is_some() {
                 out_vec.copy_from_slice(&sret_buf[..sz]);
             } else if sz > 0 {
+                let first = sz.min(8);
                 std::ptr::copy_nonoverlapping(
                     &rax as *const i64 as *const u8,
                     out_vec.as_mut_ptr(),
-                    sz.min(8),
+                    first,
                 );
+                if sz > 8 {
+                    let second = (sz - 8).min(8);
+                    std::ptr::copy_nonoverlapping(
+                        &rdx_val as *const i64 as *const u8,
+                        out_vec.as_mut_ptr().add(8),
+                        second,
+                    );
+                }
+                let _ = out_xmm;
+                let _ = out_xmm1;
             }
             return Ok(Value::CBuf(std::rc::Rc::new(std::cell::RefCell::new(out_vec))));
         }
         Ok(match &ef.ret {
             Type::Nil => Value::Nil,
-            Type::Named(n) if n == "f16" => Value::Float(decode_float_return(rax, 16)),
-            Type::Named(n) if n == "bf16" => Value::Float(decode_float_return(rax, 17)),
+            Type::Named(n) if n == "f16" => Value::Float(decode_float_return(
+                if cfg!(windows) { rax } else { out_xmm },
+                16,
+            )),
+            Type::Named(n) if n == "bf16" => Value::Float(decode_float_return(
+                if cfg!(windows) { rax } else { out_xmm },
+                17,
+            )),
             Type::Named(n) if n == "f32" => Value::Float(decode_float_return(out_xmm, 32)),
             Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
+            Type::Ptr(_) | Type::FnPtr { .. } => Value::Int(rax),
+            Type::Named(n) if matches!(n.as_str(), "ptr" | "i64" | "u64") => Value::Int(rax),
             _ => Value::Int(crate::ast::wrap48(rax)),
         })
     }
+}
+
+#[cfg(unix)]
+unsafe fn posix_dlopen_sym(module: *mut c_void, sym: *const c_char) -> *mut c_void {
+    posix_dlsym(module, sym)
 }
 
 pub fn dlopen(path: &str) -> i64 {
@@ -417,14 +814,35 @@ pub fn dlopen(path: &str) -> i64 {
         set_dl_err("dlopen: library path contains interior NUL".into());
         return 0;
     };
-    let h = unsafe { LoadLibraryA(c.as_ptr()) };
-    if h.is_null() {
-        let code = unsafe { GetLastError() };
-        set_dl_err(format!("LoadLibraryA('{path}') failed (Win32 error {code})"));
-        0
-    } else {
-        set_dl_err(String::new());
-        h as i64
+    #[cfg(windows)]
+    {
+        let h = unsafe { LoadLibraryA(c.as_ptr()) };
+        if h.is_null() {
+            let code = unsafe { GetLastError() };
+            set_dl_err(format!("LoadLibraryA('{path}') failed (Win32 error {code})"));
+            0
+        } else {
+            set_dl_err(String::new());
+            h as i64
+        }
+    }
+    #[cfg(unix)]
+    unsafe {
+        posix_dlerror();
+        let h = posix_dlopen(c.as_ptr(), 2); // RTLD_NOW | RTLD_LOCAL
+        if h.is_null() {
+            let err = posix_dlerror();
+            let detail = if err.is_null() {
+                "unknown error".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
+            };
+            set_dl_err(format!("dlopen('{path}') failed: {detail}"));
+            0
+        } else {
+            set_dl_err(String::new());
+            h as i64
+        }
     }
 }
 
@@ -437,14 +855,31 @@ pub fn dlsym(lib: i64, sym: &str) -> i64 {
         set_dl_err("dlsym: symbol name contains interior NUL".into());
         return 0;
     };
-    let p = unsafe { GetProcAddress(lib as *mut c_void, c.as_ptr()) };
-    if p.is_null() {
-        let code = unsafe { GetLastError() };
-        set_dl_err(format!("GetProcAddress('{sym}') failed (Win32 error {code})"));
-        0
-    } else {
-        set_dl_err(String::new());
-        p as i64
+    #[cfg(windows)]
+    {
+        let p = unsafe { GetProcAddress(lib as *mut c_void, c.as_ptr()) };
+        if p.is_null() {
+            let code = unsafe { GetLastError() };
+            set_dl_err(format!("GetProcAddress('{sym}') failed (Win32 error {code})"));
+            0
+        } else {
+            set_dl_err(String::new());
+            p as i64
+        }
+    }
+    #[cfg(unix)]
+    unsafe {
+        posix_dlerror();
+        let p = posix_dlsym(lib as *mut c_void, c.as_ptr());
+        let err = posix_dlerror();
+        if !err.is_null() {
+            let detail = std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned();
+            set_dl_err(format!("dlsym('{sym}') failed: {detail}"));
+            0
+        } else {
+            set_dl_err(String::new());
+            p as i64
+        }
     }
 }
 
@@ -452,7 +887,27 @@ pub fn dlclose(lib: i64) -> bool {
     if lib == 0 {
         return false;
     }
-    unsafe { FreeLibrary(lib as *mut c_void) != 0 }
+    #[cfg(windows)]
+    {
+        unsafe { FreeLibrary(lib as *mut c_void) != 0 }
+    }
+    #[cfg(unix)]
+    unsafe {
+        posix_dlerror();
+        if posix_dlclose(lib as *mut c_void) == 0 {
+            set_dl_err(String::new());
+            true
+        } else {
+            let err = posix_dlerror();
+            let detail = if err.is_null() {
+                "unknown error".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
+            };
+            set_dl_err(format!("dlclose failed: {detail}"));
+            false
+        }
+    }
 }
 
 pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, String> {
@@ -462,24 +917,74 @@ pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, 
     if words.len() > 16 {
         return Err("cffi.call_raw: max 16 arguments".into());
     }
-    let mut padded = [0i64; 16];
-    for (i, w) in words.iter().enumerate() {
-        padded[i] = *w;
-    }
-    let mut out_xmm: i64 = 0;
-    let rax = unsafe {
-        lumen_ffi_trampoline(
-            fn_ptr as *mut c_void,
-            padded.as_ptr(),
-            words.len() as i64,
-            &mut out_xmm,
-        )
+    #[cfg(windows)]
+    let (rax, out_xmm) = {
+        let mut padded = [0i64; 16];
+        for (i, w) in words.iter().enumerate() {
+            padded[i] = *w;
+        }
+        let mut out_xmm: i64 = 0;
+        let rax = unsafe {
+            lumen_ffi_trampoline(
+                fn_ptr as *mut c_void,
+                padded.as_ptr(),
+                words.len() as i64,
+                &mut out_xmm,
+            )
+        };
+        (rax, out_xmm)
+    };
+    #[cfg(unix)]
+    let (rax, out_xmm) = {
+        let mut gp = [0i64; 8];
+        let mut fp = [0i64; 8];
+        let mut stk = [0i64; 16];
+        let max_gp = if cfg!(target_arch = "aarch64") { 8 } else { 6 };
+        for (i, &w) in words.iter().take(max_gp).enumerate() {
+            gp[i] = w;
+        }
+        for (i, &w) in words.iter().take(8).enumerate() {
+            fp[i] = w;
+        }
+        let mut nstk = 0usize;
+        for &w in words.iter().skip(max_gp) {
+            stk[nstk] = w;
+            nstk += 1;
+        }
+        let mut extra = [0i64; 3];
+        #[cfg(target_arch = "x86_64")]
+        let rax = unsafe {
+            lumen_ffi_sysv_regs(
+                fn_ptr as *mut c_void,
+                gp.as_ptr(),
+                fp.as_ptr(),
+                words.len().min(8) as i64,
+                stk.as_ptr(),
+                nstk as i64,
+                extra.as_mut_ptr(),
+            )
+        };
+        #[cfg(target_arch = "aarch64")]
+        let rax = unsafe {
+            lumen_ffi_aapcs64_regs(
+                fn_ptr as *mut c_void,
+                gp.as_ptr(),
+                fp.as_ptr(),
+                std::ptr::null_mut(),
+                stk.as_ptr(),
+                nstk as i64,
+                extra.as_mut_ptr(),
+            )
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let rax = 0i64;
+        (rax, extra[1])
     };
     Ok(match ret_kind {
         1 => Value::Float(decode_float_return(out_xmm, 64)),
         2 => Value::Float(decode_float_return(out_xmm, 32)),
         3 => Value::Nil,
-        _ => Value::Int(crate::ast::wrap48(rax)),
+        _ => Value::Int(rax),
     })
 }
 

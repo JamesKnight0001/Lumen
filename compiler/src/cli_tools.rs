@@ -200,7 +200,21 @@ fn run_native_harness(
     if use_llvm {
         let clang = lumenc::llvm::find_clang()
             .ok_or_else(|| "clang not found".to_string())?;
+        let host_triple = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            "x86_64-pc-windows-gnu"
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            "x86_64-unknown-linux-gnu"
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            "aarch64-unknown-linux-gnu"
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            "x86_64-apple-darwin"
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-pc-windows-gnu"
+        };
         let ll = llvmgen::LlvmGen::new()
+            .with_target(host_triple)
             .generate(prog)
             .map_err(|e| format!("llvm compile: {e}"))?;
         let ll_path = tmp_dir.join("runner.ll");
@@ -226,7 +240,7 @@ fn run_native_harness(
         } else if cfg!(target_os = "macos") {
             cmd.arg("-lm");
         } else {
-            cmd.args(["-lm", "-lpthread", "-ldl"]);
+            cmd.args(["-rdynamic", "-lm", "-lpthread", "-ldl"]);
         }
         let out = cmd.output().map_err(|e| format!("spawn clang: {e}"))?;
         if !out.status.success() {

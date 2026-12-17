@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld sqlite3 libsqlite3-0 libssl3
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Clippy
+        run: cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+
+      - name: Compiler unit & integration tests
+        run: cargo test --manifest-path compiler/Cargo.toml
+
+      - name: Differential conformance suite
+        run: |
+          cargo build --manifest-path compiler/Cargo.toml
+          if [ -f tests/run_tests.py ]; then python3 -u tests/run_tests.py; fi
+
+      - name: Native smoke test (FFI, net, sqlite, cdylib)
+        run: |
+          LUMEN="$(pwd)/compiler/target/debug/lumen"
+          "$LUMEN" doctor --json
+          "$LUMEN" build examples/17_ffi_linux.lm --backend llvm -o /tmp/ffi_linux
+          /tmp/ffi_linux
+          cat > /tmp/smoke_sqlite.lm << 'EOF'
+          import sqlite
+          fn main():
+              if sqlite.available():
+                  let db = sqlite.open(":memory:")
+                  let _c = sqlite.exec(db, "CREATE TABLE t(x INT)")
+                  let _i = sqlite.exec(db, "INSERT INTO t VALUES (42)")
+                  let rows = sqlite.query(db, "SELECT x FROM t")
+                  print(rows[0]["x"])
+                  sqlite.close(db)
+          EOF
+          "$LUMEN" run /tmp/smoke_sqlite.lm
+          printf 'export fn add_i64(a: i64, b: i64) -> i64:\n    return a + b\n' > /tmp/cdylib_test.lm
+          "$LUMEN" build /tmp/cdylib_test.lm --kind cdylib -o /tmp/libcdylib_test.so
+          rm -f /tmp/ffi_linux /tmp/smoke_sqlite.lm /tmp/cdylib_test.lm /tmp/libcdylib_test.so /tmp/cdylib_test.h /tmp/cdylib_test.extern.lm /tmp/libcdylib_test.ll
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Setup MSYS2 MinGW-w64 & LLVM
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-clang mingw-w64-x86_64-lld
+
+      - name: Clippy & tests
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path compiler/Cargo.toml
+          $env:PYTHONUTF8 = "0"
+          if (Test-Path tests/run_tests.py) { python -u tests/run_tests.py }

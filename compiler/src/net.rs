@@ -1,13 +1,15 @@
-//! Windows networking (Winsock2) for the interpreter: the `net` builtin module.
+//! Cross-platform networking (Winsock2 on Windows, POSIX sockets on Unix) for
+//! the interpreter: the `net` builtin module.
 //! TCP + UDP sockets plus the options advanced code needs (timeouts, blocking
-//! mode, setsockopt, select-based poll, name resolution). The native backend
-//! mirrors every function in lumen_rt.c (lumen_net_*) so both are identical.
+//! mode, setsockopt, select/poll-based poll, name resolution). The native
+//! backend mirrors every function in lumen_rt.c (lumen_net_*) so both are identical.
 //!
-//! A socket is a Lumen int (the OS handle); -1 means error. Data is text
+//! A socket is a Lumen int (the OS handle / fd); -1 means error. Data is text
 //! (UTF-8, same convention as os.read - use cffi for raw binary). recvfrom
 //! returns a map {data, host, port}.
 
 use crate::interp::Value;
+#[cfg(any(windows, unix))]
 use std::rc::Rc;
 
 fn ival(v: &Value) -> i64 {
@@ -202,25 +204,436 @@ pub(crate) mod sys {
         format!("{}.{}.{}.{}", o[0], o[1], o[2], o[3])
     }
 
+    pub type SockLen = c_int;
+
     pub fn last_error() -> i64 {
         unsafe { WSAGetLastError() as i64 }
     }
+    pub unsafe fn set_timeout_raw(s: Socket, ms: i32) -> c_int {
+        let r1 = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &ms as *const i32 as *const _, 4);
+        let r2 = setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &ms as *const i32 as *const _, 4);
+        if r1 == 0 && r2 == 0 { 0 } else { -1 }
+    }
+    pub unsafe fn set_blocking_raw(s: Socket, blocking: bool) -> c_int {
+        let mut mode: u32 = if blocking { 0 } else { 1 };
+        ioctlsocket(s, FIONBIO, &mut mode)
+    }
+    pub unsafe fn poll_one(s: Socket, ms: i64) -> i64 {
+        let mk = || FdSet {
+            count: 1,
+            array: {
+                let mut arr = [0usize; 64];
+                arr[0] = s;
+                arr
+            },
+        };
+        let mut rd = mk();
+        let mut wr = mk();
+        let tv = TimeVal {
+            sec: (ms / 1000) as i32,
+            usec: ((ms % 1000) * 1000) as i32,
+        };
+        let tvp = if ms < 0 { std::ptr::null() } else { &tv as *const TimeVal };
+        let r = select(0, &mut rd, &mut wr, std::ptr::null_mut(), tvp);
+        if r < 0 {
+            return -1;
+        }
+        let mut mask = 0i64;
+        if (0..rd.count as usize).any(|i| rd.array[i] == s) {
+            mask |= 1;
+        }
+        if (0..wr.count as usize).any(|i| wr.array[i] == s) {
+            mask |= 2;
+        }
+        mask
+    }
+    pub unsafe fn sock_send(s: Socket, buf: *const u8, len: usize) -> isize {
+        send(s, buf as *const c_char, len.min(i32::MAX as usize) as c_int, 0) as isize
+    }
+    pub unsafe fn sock_recv(s: Socket, buf: *mut u8, len: usize) -> isize {
+        recv(s, buf as *mut c_char, len.min(i32::MAX as usize) as c_int, 0) as isize
+    }
+    pub unsafe fn sock_sendto(
+        s: Socket,
+        buf: *const u8,
+        len: usize,
+        to: *const SockAddrIn,
+    ) -> isize {
+        sendto(s, buf as *const c_char, len.min(i32::MAX as usize) as c_int, 0, to, 16) as isize
+    }
+    pub unsafe fn sock_recvfrom(
+        s: Socket,
+        buf: *mut u8,
+        len: usize,
+        from: *mut SockAddrIn,
+        flen: *mut SockLen,
+    ) -> isize {
+        recvfrom(s, buf as *mut c_char, len.min(i32::MAX as usize) as c_int, 0, from, flen) as isize
+    }
+    pub unsafe fn c_bind(s: Socket, addr: *const u8, len: SockLen) -> c_int {
+        bind(s, addr as *const SockAddrIn, len)
+    }
+    pub unsafe fn c_connect(s: Socket, addr: *const u8, len: SockLen) -> c_int {
+        connect(s, addr as *const SockAddrIn, len)
+    }
     pub use self::{
-        accept as c_accept, bind as c_bind, closesocket as c_close, connect as c_connect,
-        getsockname as c_getsockname, ioctlsocket as c_ioctl, listen as c_listen, recv as c_recv,
-        recvfrom as c_recvfrom, select as c_select, send as c_send, sendto as c_sendto,
-        setsockopt as c_setsockopt, shutdown as c_shutdown, socket as c_socket,
+        accept as c_accept, closesocket as c_close, getsockname as c_getsockname,
+        listen as c_listen, setsockopt as c_setsockopt, shutdown as c_shutdown,
+        socket as c_socket,
     };
 }
 
-#[cfg(windows)]
+#[cfg(unix)]
+pub(crate) mod sys {
+    use std::os::raw::{c_char, c_int, c_long, c_void};
+
+    pub type Socket = c_int;
+    pub type SockLen = u32;
+    pub const INVALID: Socket = -1;
+    pub const SOCKET_ERROR: c_int = -1;
+
+    pub const AF_UNIX: c_int = 1;
+    pub const AF_INET: c_int = 2;
+    #[cfg(target_os = "linux")]
+    pub const AF_INET6: c_int = 10;
+    #[cfg(not(target_os = "linux"))]
+    pub const AF_INET6: c_int = 30;
+    pub const SOCK_STREAM: c_int = 1;
+    pub const SOCK_DGRAM: c_int = 2;
+    pub const IPPROTO_TCP: c_int = 6;
+    pub const IPPROTO_UDP: c_int = 17;
+
+    #[cfg(target_os = "linux")]
+    pub const SOL_SOCKET: c_int = 1;
+    #[cfg(target_os = "linux")]
+    pub const SO_REUSEADDR: c_int = 2;
+    #[cfg(target_os = "linux")]
+    pub const SO_BROADCAST: c_int = 6;
+    #[cfg(target_os = "linux")]
+    pub const SO_SNDBUF: c_int = 7;
+    #[cfg(target_os = "linux")]
+    pub const SO_RCVBUF: c_int = 8;
+    #[cfg(target_os = "linux")]
+    pub const SO_KEEPALIVE: c_int = 9;
+    #[cfg(target_os = "linux")]
+    pub const SO_RCVTIMEO: c_int = 20;
+    #[cfg(target_os = "linux")]
+    pub const SO_SNDTIMEO: c_int = 21;
+    #[cfg(not(target_os = "linux"))]
+    pub const SOL_SOCKET: c_int = 0xffff;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_REUSEADDR: c_int = 0x0004;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_KEEPALIVE: c_int = 0x0008;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_BROADCAST: c_int = 0x0020;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_SNDBUF: c_int = 0x1001;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_RCVBUF: c_int = 0x1002;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_SNDTIMEO: c_int = 0x1005;
+    #[cfg(not(target_os = "linux"))]
+    pub const SO_RCVTIMEO: c_int = 0x1006;
+
+    pub const TCP_NODELAY: c_int = 1;
+    #[cfg(target_os = "linux")]
+    pub const MSG_NOSIGNAL: c_int = 0x4000;
+    #[cfg(not(target_os = "linux"))]
+    pub const MSG_NOSIGNAL: c_int = 0;
+
+    const F_GETFL: c_int = 3;
+    const F_SETFL: c_int = 4;
+    #[cfg(target_os = "linux")]
+    const O_NONBLOCK: c_int = 0x800;
+    #[cfg(not(target_os = "linux"))]
+    const O_NONBLOCK: c_int = 0x0004;
+
+    pub const POLLIN: i16 = 0x0001;
+    pub const POLLOUT: i16 = 0x0004;
+    pub const POLLERR: i16 = 0x0008;
+    pub const POLLHUP: i16 = 0x0010;
+
+    #[repr(C)]
+    pub struct SockAddrIn {
+        #[cfg(not(target_os = "linux"))]
+        pub len_family: u16,
+        #[cfg(target_os = "linux")]
+        pub family: u16,
+        pub port: u16, // network byte order
+        pub addr: u32, // network byte order
+        pub zero: [u8; 8],
+    }
+
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    pub struct AddrInfo {
+        pub flags: c_int,
+        pub family: c_int,
+        pub socktype: c_int,
+        pub protocol: c_int,
+        pub addrlen: SockLen,
+        pub addr: *mut SockAddrIn,
+        pub canonname: *mut c_char,
+        pub next: *mut AddrInfo,
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[repr(C)]
+    pub struct AddrInfo {
+        pub flags: c_int,
+        pub family: c_int,
+        pub socktype: c_int,
+        pub protocol: c_int,
+        pub addrlen: SockLen,
+        pub canonname: *mut c_char,
+        pub addr: *mut SockAddrIn,
+        pub next: *mut AddrInfo,
+    }
+
+    #[repr(C)]
+    pub struct TimeVal {
+        pub sec: c_long,
+        pub usec: c_long,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct PollFd {
+        pub fd: c_int,
+        pub events: i16,
+        pub revents: i16,
+    }
+
+    extern "C" {
+        pub fn socket(af: c_int, ty: c_int, proto: c_int) -> c_int;
+        pub fn bind(s: c_int, addr: *const c_void, len: SockLen) -> c_int;
+        pub fn listen(s: c_int, backlog: c_int) -> c_int;
+        pub fn accept(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
+        pub fn connect(s: c_int, addr: *const c_void, len: SockLen) -> c_int;
+        pub fn send(s: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
+        pub fn recv(s: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+        pub fn sendto(
+            s: c_int,
+            buf: *const c_void,
+            len: usize,
+            flags: c_int,
+            to: *const c_void,
+            tolen: SockLen,
+        ) -> isize;
+        pub fn recvfrom(
+            s: c_int,
+            buf: *mut c_void,
+            len: usize,
+            flags: c_int,
+            from: *mut c_void,
+            fromlen: *mut SockLen,
+        ) -> isize;
+        pub fn close(s: c_int) -> c_int;
+        pub fn shutdown(s: c_int, how: c_int) -> c_int;
+        pub fn setsockopt(
+            s: c_int,
+            level: c_int,
+            opt: c_int,
+            val: *const c_void,
+            len: SockLen,
+        ) -> c_int;
+        pub fn getsockname(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
+        pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        pub fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
+        pub fn getaddrinfo(
+            node: *const c_char,
+            svc: *const c_char,
+            hints: *const AddrInfo,
+            res: *mut *mut AddrInfo,
+        ) -> c_int;
+        pub fn freeaddrinfo(ai: *mut AddrInfo);
+        #[cfg(target_os = "linux")]
+        fn __errno_location() -> *mut c_int;
+        #[cfg(not(target_os = "linux"))]
+        fn __error() -> *mut c_int;
+    }
+
+    pub fn startup() {}
+    pub fn htons(p: u16) -> u16 {
+        p.to_be()
+    }
+    pub fn ntohs(p: u16) -> u16 {
+        u16::from_be(p)
+    }
+
+    fn cstr(s: &str) -> std::ffi::CString {
+        std::ffi::CString::new(s).unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
+    }
+
+    pub fn resolve_addr(host: &str, port: u16) -> Option<SockAddrIn> {
+        let mut sa = SockAddrIn {
+            #[cfg(target_os = "linux")]
+            family: AF_INET as u16,
+            #[cfg(not(target_os = "linux"))]
+            len_family: ((AF_INET as u16) << 8) | 16,
+            port: htons(port),
+            addr: 0,
+            zero: [0; 8],
+        };
+        if host.is_empty() {
+            return Some(sa);
+        }
+        unsafe {
+            let hints = AddrInfo {
+                flags: 0,
+                family: AF_INET,
+                socktype: 0,
+                protocol: 0,
+                addrlen: 0,
+                #[cfg(target_os = "linux")]
+                addr: std::ptr::null_mut(),
+                canonname: std::ptr::null_mut(),
+                #[cfg(not(target_os = "linux"))]
+                addr: std::ptr::null_mut(),
+                next: std::ptr::null_mut(),
+            };
+            let node = cstr(host);
+            let mut res: *mut AddrInfo = std::ptr::null_mut();
+            if getaddrinfo(node.as_ptr(), std::ptr::null(), &hints, &mut res) != 0 || res.is_null() {
+                return None;
+            }
+            let ai = &*res;
+            if !ai.addr.is_null() {
+                sa.addr = (*ai.addr).addr;
+            }
+            freeaddrinfo(res);
+            Some(sa)
+        }
+    }
+
+    pub fn ip_string(addr: u32) -> String {
+        let o = addr.to_ne_bytes();
+        format!("{}.{}.{}.{}", o[0], o[1], o[2], o[3])
+    }
+
+    pub fn last_error() -> i64 {
+        unsafe {
+            #[cfg(target_os = "linux")]
+            { *__errno_location() as i64 }
+            #[cfg(not(target_os = "linux"))]
+            { *__error() as i64 }
+        }
+    }
+
+    pub unsafe fn set_timeout_raw(s: Socket, ms: i32) -> c_int {
+        let tv = if ms > 0 {
+            TimeVal {
+                sec: (ms / 1000) as c_long,
+                usec: ((ms % 1000) * 1000) as c_long,
+            }
+        } else {
+            TimeVal { sec: 0, usec: 0 }
+        };
+        let sz = std::mem::size_of::<TimeVal>() as SockLen;
+        let r1 = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv as *const TimeVal as *const c_void, sz);
+        let r2 = setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv as *const TimeVal as *const c_void, sz);
+        if r1 == 0 && r2 == 0 { 0 } else { -1 }
+    }
+
+    pub unsafe fn set_blocking_raw(s: Socket, blocking: bool) -> c_int {
+        let flags = fcntl(s, F_GETFL, 0);
+        if flags < 0 {
+            return -1;
+        }
+        let next = if blocking {
+            flags & !O_NONBLOCK
+        } else {
+            flags | O_NONBLOCK
+        };
+        if fcntl(s, F_SETFL, next) < 0 { -1 } else { 0 }
+    }
+
+    pub unsafe fn poll_one(s: Socket, ms: i64) -> i64 {
+        let mut pfd = PollFd {
+            fd: s,
+            events: POLLIN | POLLOUT,
+            revents: 0,
+        };
+        let tmo = if ms < 0 { -1 } else { ms.min(i32::MAX as i64) as c_int };
+        let r = poll(&mut pfd, 1, tmo);
+        if r < 0 {
+            return -1;
+        }
+        let mut mask = 0i64;
+        if (pfd.revents & (POLLIN | POLLERR | POLLHUP)) != 0 {
+            mask |= 1;
+        }
+        if (pfd.revents & POLLOUT) != 0 {
+            mask |= 2;
+        }
+        mask
+    }
+
+    pub unsafe fn sock_send(s: Socket, buf: *const u8, len: usize) -> isize {
+        send(s, buf as *const c_void, len, MSG_NOSIGNAL)
+    }
+    pub unsafe fn sock_recv(s: Socket, buf: *mut u8, len: usize) -> isize {
+        recv(s, buf as *mut c_void, len, 0)
+    }
+    pub unsafe fn sock_sendto(
+        s: Socket,
+        buf: *const u8,
+        len: usize,
+        to: *const SockAddrIn,
+    ) -> isize {
+        sendto(
+            s,
+            buf as *const c_void,
+            len,
+            MSG_NOSIGNAL,
+            to as *const c_void,
+            std::mem::size_of::<SockAddrIn>() as SockLen,
+        )
+    }
+    pub unsafe fn sock_recvfrom(
+        s: Socket,
+        buf: *mut u8,
+        len: usize,
+        from: *mut SockAddrIn,
+        flen: *mut SockLen,
+    ) -> isize {
+        recvfrom(s, buf as *mut c_void, len, 0, from as *mut c_void, flen)
+    }
+    pub unsafe fn c_bind(s: Socket, addr: *const u8, len: SockLen) -> c_int {
+        bind(s, addr as *const c_void, len)
+    }
+    pub unsafe fn c_accept(s: Socket, addr: *mut SockAddrIn, len: *mut SockLen) -> Socket {
+        accept(s, addr as *mut c_void, len)
+    }
+    pub unsafe fn c_connect(s: Socket, addr: *const u8, len: SockLen) -> c_int {
+        connect(s, addr as *const c_void, len)
+    }
+    pub unsafe fn c_getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut SockLen) -> c_int {
+        getsockname(s, addr as *mut c_void, len)
+    }
+    pub unsafe fn c_setsockopt(
+        s: Socket,
+        level: c_int,
+        opt: c_int,
+        val: *const c_char,
+        len: c_int,
+    ) -> c_int {
+        setsockopt(s, level, opt, val as *const c_void, len as SockLen)
+    }
+    pub use self::{
+        close as c_close, listen as c_listen, shutdown as c_shutdown, socket as c_socket,
+    };
+}
+
+#[cfg(any(windows, unix))]
 fn sv(s: String) -> Value {
     Value::Str(Rc::new(s))
 }
 
 // ---- public API: one fn per net.* builtin (all also exist in lumen_rt.c) ----
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn listen(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
@@ -243,7 +656,13 @@ pub fn listen(a: &[Value]) -> Result<Value, String> {
             c_close(s);
             return Ok(Value::Int(-1));
         };
-        if c_bind(s, &sa, 16) == SOCKET_ERROR || c_listen(s, 128) == SOCKET_ERROR {
+        if c_bind(
+            s,
+            &sa as *const SockAddrIn as *const u8,
+            std::mem::size_of::<SockAddrIn>() as SockLen,
+        ) == SOCKET_ERROR
+            || c_listen(s, 128) == SOCKET_ERROR
+        {
             c_close(s);
             return Ok(Value::Int(-1));
         }
@@ -251,7 +670,7 @@ pub fn listen(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn accept(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -261,7 +680,7 @@ pub fn accept(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn connect(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
@@ -276,7 +695,12 @@ pub fn connect(a: &[Value]) -> Result<Value, String> {
             c_close(s);
             return Ok(Value::Int(-1));
         };
-        if c_connect(s, &sa, 16) == SOCKET_ERROR {
+        if c_connect(
+            s,
+            &sa as *const SockAddrIn as *const u8,
+            std::mem::size_of::<SockAddrIn>() as SockLen,
+        ) == SOCKET_ERROR
+        {
             c_close(s);
             return Ok(Value::Int(-1));
         }
@@ -284,7 +708,7 @@ pub fn connect(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn udp(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
@@ -300,7 +724,13 @@ pub fn udp(a: &[Value]) -> Result<Value, String> {
             return Ok(Value::Int(-1));
         };
         // bind only when a host or port was requested; "" + 0 = unbound client.
-        if (!host.is_empty() || port != 0) && c_bind(s, &sa, 16) == SOCKET_ERROR {
+        if (!host.is_empty() || port != 0)
+            && c_bind(
+                s,
+                &sa as *const SockAddrIn as *const u8,
+                std::mem::size_of::<SockAddrIn>() as SockLen,
+            ) == SOCKET_ERROR
+        {
             c_close(s);
             return Ok(Value::Int(-1));
         }
@@ -308,18 +738,18 @@ pub fn udp(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn send(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
     let data = sval(arg(a, 1));
     unsafe {
-        let n = c_send(s, data.as_ptr() as *const _, data.len() as i32, 0);
+        let n = sock_send(s, data.as_ptr(), data.len());
         Ok(Value::Int(n as i64))
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn recv(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -329,7 +759,7 @@ pub fn recv(a: &[Value]) -> Result<Value, String> {
     let max = ival(arg(a, 1)).clamp(0, i32::MAX as i64) as usize;
     let mut buf = vec![0u8; max];
     unsafe {
-        let n = c_recv(s, buf.as_mut_ptr() as *mut _, max as i32, 0);
+        let n = sock_recv(s, buf.as_mut_ptr(), max);
         if n < 0 {
             return Ok(Value::Nil);
         }
@@ -337,7 +767,7 @@ pub fn recv(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn sendto(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -348,12 +778,12 @@ pub fn sendto(a: &[Value]) -> Result<Value, String> {
         let Some(sa) = resolve_addr(&host, port) else {
             return Ok(Value::Int(-1));
         };
-        let n = c_sendto(s, data.as_ptr() as *const _, data.len() as i32, 0, &sa, 16);
+        let n = sock_sendto(s, data.as_ptr(), data.len(), &sa);
         Ok(Value::Int(n as i64))
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn recvfrom(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -363,15 +793,8 @@ pub fn recvfrom(a: &[Value]) -> Result<Value, String> {
     let mut buf = vec![0u8; max];
     unsafe {
         let mut from: SockAddrIn = std::mem::zeroed();
-        let mut flen: i32 = 16;
-        let n = c_recvfrom(
-            s,
-            buf.as_mut_ptr() as *mut _,
-            max as i32,
-            0,
-            &mut from,
-            &mut flen,
-        );
+        let mut flen: SockLen = std::mem::size_of::<SockAddrIn>() as SockLen;
+        let n = sock_recvfrom(s, buf.as_mut_ptr(), max, &mut from, &mut flen);
         if n < 0 {
             return Ok(Value::Nil);
         }
@@ -385,7 +808,7 @@ pub fn recvfrom(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn close(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -395,7 +818,7 @@ pub fn close(a: &[Value]) -> Result<Value, String> {
     Ok(Value::Nil)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn shutdown(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -403,30 +826,23 @@ pub fn shutdown(a: &[Value]) -> Result<Value, String> {
     unsafe { Ok(Value::Int(c_shutdown(s, how) as i64)) }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn set_timeout(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let ms = ival(arg(a, 1)) as i32;
-    unsafe {
-        let r1 = c_setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &ms as *const i32 as *const _, 4);
-        let r2 = c_setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &ms as *const i32 as *const _, 4);
-        Ok(Value::Int(if r1 == 0 && r2 == 0 { 0 } else { -1 }))
-    }
+    let ms = ival(arg(a, 1)).clamp(0, i32::MAX as i64) as i32;
+    unsafe { Ok(Value::Int(set_timeout_raw(s, ms) as i64)) }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn set_blocking(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
     let blocking = ival(arg(a, 1)) != 0;
-    unsafe {
-        let mut mode: u32 = if blocking { 0 } else { 1 };
-        Ok(Value::Int(c_ioctl(s, FIONBIO, &mut mode) as i64))
-    }
+    unsafe { Ok(Value::Int(set_blocking_raw(s, blocking) as i64)) }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn set_opt(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
@@ -442,53 +858,25 @@ pub fn set_opt(a: &[Value]) -> Result<Value, String> {
         _ => return Ok(Value::Int(-1)),
     };
     unsafe {
-        Ok(Value::Int(
-            c_setsockopt(s, level, opt, &val as *const i32 as *const _, 4) as i64,
-        ))
+        Ok(Value::Int(c_setsockopt(
+            s,
+            level,
+            opt,
+            &val as *const i32 as *const _,
+            4,
+        ) as i64))
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn poll(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
     let ms = ival(arg(a, 1));
-    unsafe {
-        let mk = || FdSet {
-            count: 1,
-            array: {
-                let mut arr = [0usize; 64];
-                arr[0] = s;
-                arr
-            },
-        };
-        let mut rd = mk();
-        let mut wr = mk();
-        let tv = TimeVal {
-            sec: (ms / 1000) as i32,
-            usec: ((ms % 1000) * 1000) as i32,
-        };
-        let tvp = if ms < 0 {
-            std::ptr::null()
-        } else {
-            &tv as *const TimeVal
-        };
-        let r = c_select(0, &mut rd, &mut wr, std::ptr::null_mut(), tvp);
-        if r < 0 {
-            return Ok(Value::Int(-1));
-        }
-        let mut mask = 0i64;
-        if (0..rd.count as usize).any(|i| rd.array[i] == s) {
-            mask |= 1;
-        }
-        if (0..wr.count as usize).any(|i| wr.array[i] == s) {
-            mask |= 2;
-        }
-        Ok(Value::Int(mask))
-    }
+    unsafe { Ok(Value::Int(poll_one(s, ms))) }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn resolve(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
@@ -499,13 +887,13 @@ pub fn resolve(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn local_port(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
     unsafe {
         let mut buf = [0u8; 128];
-        let mut len: i32 = 128;
+        let mut len: SockLen = 128;
         if c_getsockname(s, buf.as_mut_ptr() as *mut SockAddrIn, &mut len) == SOCKET_ERROR
             || len < 4
         {
@@ -516,25 +904,24 @@ pub fn local_port(a: &[Value]) -> Result<Value, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub fn errno(_a: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(sys::last_error()))
 }
 
-// Non-Windows: every entry errors (net is Windows-only, like cffi).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 mod stub {
     use super::Value;
     pub fn err() -> Result<Value, String> {
-        Err("net: only supported on Windows".into())
+        Err("net: not supported on this platform".into())
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 macro_rules! stubs {
     ($($name:ident),*) => { $( pub fn $name(_a: &[Value]) -> Result<Value, String> { stub::err() } )* };
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 stubs!(
     listen,
     accept,

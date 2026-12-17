@@ -6,13 +6,25 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct BindgenOptions {
     pub lib_name: Option<String>,
     pub prefix: Option<String>,
     pub include_dirs: Vec<String>,
     pub defines: Vec<String>,
     pub data_model: DataModel,
+}
+
+impl Default for BindgenOptions {
+    fn default() -> Self {
+        Self {
+            lib_name: None,
+            prefix: None,
+            include_dirs: Vec::new(),
+            defines: Vec::new(),
+            data_model: DataModel::host_default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1175,10 +1187,18 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
     let mut used_clang = false;
     let mut macro_dump_str: Option<String> = None;
     let target_triple = match opts.data_model {
-        DataModel::Lp64 => "x86_64-unknown-linux-gnu",
+        DataModel::Lp64 => {
+            if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+                "aarch64-unknown-linux-gnu"
+            } else {
+                "x86_64-unknown-linux-gnu"
+            }
+        }
         DataModel::Llp64 => "x86_64-w64-windows-gnu",
     };
-    if let Some(clang) = crate::toolchain::find_tool("clang", Some("LUMEN_CLANG")) {
+    if let Some(clang) = crate::llvm::find_clang()
+        .or_else(|| crate::toolchain::find_tool("clang", Some("LUMEN_CLANG")))
+    {
         let mut common_args: Vec<String> = vec!["-target".into(), target_triple.into()];
         for inc in &opts.include_dirs {
             common_args.push("-I".into());

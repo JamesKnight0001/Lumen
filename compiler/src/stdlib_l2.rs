@@ -2478,7 +2478,38 @@ pub(crate) fn dt_tz_offset() -> i64 {
         unsafe { _get_timezone(&mut tz); }
         -(tz as i64)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::raw::{c_char, c_int, c_long};
+        #[repr(C)]
+        struct Tm {
+            tm_sec: c_int,
+            tm_min: c_int,
+            tm_hour: c_int,
+            tm_mday: c_int,
+            tm_mon: c_int,
+            tm_year: c_int,
+            tm_wday: c_int,
+            tm_yday: c_int,
+            tm_isdst: c_int,
+            tm_gmtoff: c_long,
+            tm_zone: *const c_char,
+        }
+        extern "C" {
+            fn time(t: *mut c_long) -> c_long;
+            fn localtime_r(timep: *const c_long, result: *mut Tm) -> *mut Tm;
+        }
+        unsafe {
+            let now = time(std::ptr::null_mut());
+            let mut tm: Tm = std::mem::zeroed();
+            if localtime_r(&now, &mut tm).is_null() {
+                0
+            } else {
+                tm.tm_gmtoff as i64
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         0
     }

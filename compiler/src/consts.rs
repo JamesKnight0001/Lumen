@@ -345,10 +345,11 @@ fn eval_expr(
                     _ => None,
                 })
                 .collect();
-            let layout = crate::cabi::CLayout::from_program_with_consts_and_ptr_size(
+            let layout = crate::cabi::CLayout::from_program_full(
                 program,
                 &const_ints,
                 ptr_size,
+                crate::cabi::DataModel::host_default(),
             )?;
             let val = crate::cabi::eval_layout_intrinsic(expr, &layout, &const_ints)?
                 .ok_or_else(|| "invalid layout intrinsic in const".to_string())?;
@@ -363,10 +364,11 @@ fn eval_expr(
                     _ => None,
                 })
                 .collect();
-            let layout = crate::cabi::CLayout::from_program_with_consts_and_ptr_size(
+            let layout = crate::cabi::CLayout::from_program_full(
                 program,
                 &const_ints,
                 ptr_size,
+                crate::cabi::DataModel::host_default(),
             )?;
             let val = crate::cabi::eval_layout_intrinsic(expr, &layout, &const_ints)?
                 .ok_or_else(|| "invalid offsetof in const".to_string())?;

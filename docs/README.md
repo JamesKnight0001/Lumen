@@ -1,6 +1,6 @@
 # Lumen documentation
 
-Start with a program you can run in both hosted modes. From the Lumen repository root, `lumen run examples/01_hello.lm` prints `Hello from Lumen!`. On Windows, `lumen build examples/01_hello.lm -o hello.exe` builds an executable that prints the same line. If you are building the compiler from source, the project README gives the PowerShell commands for the local binary. [Build the compiler](../README.md#run-your-first-program) · [Run a program](lumen/running.md)
+Start with a program you can run in both hosted modes. From the Lumen repository root, `lumen run examples/01_hello.lm` prints `Hello from Lumen!`. On Windows, `lumen build examples/01_hello.lm -o hello.exe` builds an executable that prints the same line; on Linux, `lumen build examples/01_hello.lm -o hello` builds a native ELF executable via `--backend llvm`. If you are building the compiler from source, see the project README and the Linux guide. [Build the compiler](../README.md#run-your-first-program) · [Linux guide](../README-linux.md) · [Run a program](lumen/running.md)
 
 ## Learn by running a program
 
@@ -22,7 +22,7 @@ Start with a program you can run in both hosted modes. From the Lumen repository
 ## Execution and interop
 
 - **Running and diagnosing code** — [Overview](lumen/overview.md) · [CLI commands](lumen/running.md) · [Diagnostics and stack traces](lumen/diagnostics.md)
-- **Choosing a target** — [Interpreter and native backends](lumen/two-backends.md) · [Toolchain selection and reproducible builds](lumen/toolchain.md) · [Current limitations](lumen/limitations.md)
+- **Choosing a target** — [Interpreter and native backends](lumen/two-backends.md) · [Toolchain selection and reproducible builds](lumen/toolchain.md) · [Linux support](../README-linux.md) · [Current limitations](lumen/limitations.md)
 - **Understanding runtime behavior** — [Memory management](lumen/memory.md) · [Performance measurements](lumen/performance.md)
 - **Crossing the native boundary** — [Calling C](lumen/ffi.md) · [Exporting a Windows library](lumen/dlls.md) · [Freestanding kernels and drivers](lumen/drivers-and-kernels.md)
 

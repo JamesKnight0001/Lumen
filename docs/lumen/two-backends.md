@@ -6,10 +6,10 @@ Use `lumen run` (tree-walking interpreter) or `lumen run --vm` (register bytecod
 |---|---|---|
 | `lumen run app.lm` | Rust walks the processed syntax tree. | `lumen ast app.lm` displays that tree. |
 | `lumen run --vm app.lm` | Register-based bytecode VM (`--vm` or `LUMEN_VM=1`). | Bytecode execution of functions, loops, collections, and closures. |
-| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and links with LLD (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt` / `~/.cache/lumen/rt`; override with `LUMEN_NO_RT_CACHE=1`). Supports `-g`, `-O0..O3`, `--lto`, `--native`, `--fast-math`, `--asan`/`--ubsan`/`--tsan`, `--pgo-gen`/`--pgo-use`, and `--target <triple>`. | `app.ll` (`lumen emit --backend llvm app.lm`) |
-| `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime. | `app.s` (`lumen emit app.lm`) |
+| `lumen build app.lm --backend llvm -o app` | Clang compiles textual LLVM IR and links (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt` / `${XDG_CACHE_HOME:-~/.cache}/lumen/cache/rt`; override with `LUMEN_NO_RT_CACHE=1`). Default native backend on Linux; supports `-g`, `-O0..O3`, `--lto`, `--native`, `--fast-math`, `--asan`/`--ubsan`/`--tsan`, `--pgo-gen`/`--pgo-use`, and `--target <triple>`. | `app.ll` (`lumen emit --backend llvm app.lm`) |
+| `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime (Windows x86-64 only). | `app.s` (`lumen emit app.lm`) |
 
-Automatic selection prefers LLVM when Clang and LLD are both detected. The assembly backend uses GCC. Run `lumen doctor --json` to see which tools the CLI found. [Toolchain discovery](toolchain.md)
+Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. On Linux and macOS, `--backend llvm` is the default native backend and requires only `clang`. Run `lumen doctor --json` to see which tools the CLI found. [Toolchain discovery](toolchain.md)
 
 ## Which path supports a feature?
 

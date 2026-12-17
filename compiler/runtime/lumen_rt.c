@@ -10,7 +10,12 @@
  * TO IDENTICAL TO EXISTING C LIBRARY FUNCTIONS!
  */
 
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <stdint.h>
+#include <ctype.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -41,14 +46,40 @@
 #include <io.h>
 #define popen _popen
 #define pclose _pclose
+typedef SOCKET LumenSock;
+#define LUMEN_BAD_SOCK INVALID_SOCKET
+#define lumen_sock_close(s) closesocket(s)
+#define LUMEN_SEND_FLAGS 0
+static inline int64_t lumen_sock_errno(void) { return (int64_t)WSAGetLastError(); }
 #else
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
+#include <sys/time.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <netdb.h>
 #include <pthread.h>
 #include <sched.h>
 #include <poll.h>
 #include <dlfcn.h>
 #include <sys/file.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+typedef int LumenSock;
+#define LUMEN_BAD_SOCK (-1)
+#define lumen_sock_close(s) close(s)
+#ifdef MSG_NOSIGNAL
+#define LUMEN_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define LUMEN_SEND_FLAGS 0
+#endif
+static inline int64_t lumen_sock_errno(void) { return (int64_t)errno; }
 #endif
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__cplusplus)
@@ -431,6 +462,79 @@ __attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __at
         "movl $1, %eax\n\t"
         "1:\n\t"
         "jmp *72(%rcx)\n\t");
+}
+#elif !defined(_WIN32) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+// System V AMD64 ABI: buf arrives in rdi, val in esi; callee-saved regs are rbx, rbp, r12-r15.
+__attribute__((naked, noinline, returns_twice)) int lumen_setjmp(LumenJmp *buf __attribute__((unused))) {
+    __asm__ volatile(
+        "movq %rbx, 0(%rdi)\n\t"
+        "movq %rbp, 8(%rdi)\n\t"
+        "movq %r12, 16(%rdi)\n\t"
+        "movq %r13, 24(%rdi)\n\t"
+        "movq %r14, 32(%rdi)\n\t"
+        "movq %r15, 40(%rdi)\n\t"
+        "leaq 8(%rsp), %rax\n\t"
+        "movq %rax, 64(%rdi)\n\t"
+        "movq (%rsp), %rax\n\t"
+        "movq %rax, 72(%rdi)\n\t"
+        "xorl %eax, %eax\n\t"
+        "ret\n\t");
+}
+
+__attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __attribute__((unused)), int val __attribute__((unused))) {
+    __asm__ volatile(
+        "movq 72(%rdi), %r11\n\t"
+        "movq 0(%rdi), %rbx\n\t"
+        "movq 8(%rdi), %rbp\n\t"
+        "movq 16(%rdi), %r12\n\t"
+        "movq 24(%rdi), %r13\n\t"
+        "movq 32(%rdi), %r14\n\t"
+        "movq 40(%rdi), %r15\n\t"
+        "movq 64(%rdi), %rsp\n\t"
+        "movl %esi, %eax\n\t"
+        "testl %eax, %eax\n\t"
+        "jnz 1f\n\t"
+        "movl $1, %eax\n\t"
+        "1:\n\t"
+        "jmp *%r11\n\t");
+}
+#elif !defined(_WIN32) && defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+// AAPCS64 ABI: buf in x0, val in w1; callee-saved x19-x30, sp, d8-d15 (all within 248B LumenJmp).
+__attribute__((naked, noinline, returns_twice)) int lumen_setjmp(LumenJmp *buf __attribute__((unused))) {
+    __asm__ volatile(
+        "stp x19, x20, [x0, #0]\n\t"
+        "stp x21, x22, [x0, #16]\n\t"
+        "stp x23, x24, [x0, #32]\n\t"
+        "stp x25, x26, [x0, #48]\n\t"
+        "stp x27, x28, [x0, #64]\n\t"
+        "stp x29, x30, [x0, #80]\n\t"
+        "mov x2, sp\n\t"
+        "str x2, [x0, #96]\n\t"
+        "stp d8, d9, [x0, #104]\n\t"
+        "stp d10, d11, [x0, #120]\n\t"
+        "stp d12, d13, [x0, #136]\n\t"
+        "stp d14, d15, [x0, #152]\n\t"
+        "mov w0, #0\n\t"
+        "ret\n\t");
+}
+
+__attribute__((naked, noinline, noreturn)) void lumen_longjmp(LumenJmp *buf __attribute__((unused)), int val __attribute__((unused))) {
+    __asm__ volatile(
+        "ldp x19, x20, [x0, #0]\n\t"
+        "ldp x21, x22, [x0, #16]\n\t"
+        "ldp x23, x24, [x0, #32]\n\t"
+        "ldp x25, x26, [x0, #48]\n\t"
+        "ldp x27, x28, [x0, #64]\n\t"
+        "ldp x29, x30, [x0, #80]\n\t"
+        "ldr x2, [x0, #96]\n\t"
+        "mov sp, x2\n\t"
+        "ldp d8, d9, [x0, #104]\n\t"
+        "ldp d10, d11, [x0, #120]\n\t"
+        "ldp d12, d13, [x0, #136]\n\t"
+        "ldp d14, d15, [x0, #152]\n\t"
+        "cmp w1, #0\n\t"
+        "csinc w0, w1, wzr, ne\n\t"
+        "ret\n\t");
 }
 #else
 int lumen_setjmp(LumenJmp *buf) { (void)buf; return 0; }
@@ -2812,15 +2916,17 @@ LumenVal lumen_os_getenv(LumenVal name) {
 LumenVal lumen_os_setenv(LumenVal name, LumenVal val) {
     const char *k = lumen_cstr(name);
     const char *v = lumen_cstr(val);
+#ifdef _WIN32
     size_t n = lumen_size_add(lumen_size_add(strlen(k), strlen(v), "environment value too large"),
                               2, "environment value too large");
     char *buf = xalloc(n);
     snprintf(buf, n, "%s=%s", k, v);
     int rc = putenv(buf);
-#ifdef _WIN32
     xfree(buf);
-#endif
     return lumen_bool(rc == 0);
+#else
+    return lumen_bool(setenv(k, v, 1) == 0);
+#endif
 }
 
 LumenVal lumen_os_cwd(void) {
@@ -2927,9 +3033,6 @@ LumenVal lumen_map_new(void);
 void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val);
 
 #ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-
 static int net_started = 0;
 static void net_start(void) {
     if (!net_started) {
@@ -2938,6 +3041,9 @@ static void net_start(void) {
         net_started = 1;
     }
 }
+#else
+static void net_start(void) {}
+#endif
 
 /* Fill a sockaddr_in for host:port. host "" = INADDR_ANY. Returns 1 on success. */
 static int net_addr(const char *host, int port, struct sockaddr_in *sa) {
@@ -2967,33 +3073,33 @@ static LumenVal net_ipstr(struct in_addr a) {
 
 LumenVal lumen_net_listen(LumenVal host, LumenVal port) {
     net_start();
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int one = 1;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
     struct sockaddr_in sa;
     if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)
-        || bind(s, (struct sockaddr *)&sa, sizeof sa) == SOCKET_ERROR
-        || listen(s, 128) == SOCKET_ERROR) {
-        closesocket(s);
+        || bind(s, (struct sockaddr *)&sa, sizeof sa) != 0
+        || listen(s, 128) != 0) {
+        lumen_sock_close(s);
         return lumen_from_int(-1);
     }
     return lumen_from_int((int64_t)s);
 }
 
 LumenVal lumen_net_accept(LumenVal sock) {
-    SOCKET c = accept((SOCKET)lumen_to_int(sock), NULL, NULL);
-    return lumen_from_int(c == INVALID_SOCKET ? -1 : (int64_t)c);
+    LumenSock c = accept((LumenSock)lumen_to_int(sock), NULL, NULL);
+    return lumen_from_int(c == LUMEN_BAD_SOCK ? -1 : (int64_t)c);
 }
 
 LumenVal lumen_net_connect(LumenVal host, LumenVal port) {
     net_start();
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     struct sockaddr_in sa;
     if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)
-        || connect(s, (struct sockaddr *)&sa, sizeof sa) == SOCKET_ERROR) {
-        closesocket(s);
+        || connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        lumen_sock_close(s);
         return lumen_from_int(-1);
     }
     return lumen_from_int((int64_t)s);
@@ -3001,14 +3107,14 @@ LumenVal lumen_net_connect(LumenVal host, LumenVal port) {
 
 LumenVal lumen_net_udp(LumenVal host, LumenVal port) {
     net_start();
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     const char *h = lumen_cstr(host);
     int p = (int)lumen_to_int(port);
     struct sockaddr_in sa;
-    if (!net_addr(h, p, &sa)) { closesocket(s); return lumen_from_int(-1); }
-    if ((h[0] || p != 0) && bind(s, (struct sockaddr *)&sa, sizeof sa) == SOCKET_ERROR) {
-        closesocket(s);
+    if (!net_addr(h, p, &sa)) { lumen_sock_close(s); return lumen_from_int(-1); }
+    if ((h[0] || p != 0) && bind(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        lumen_sock_close(s);
         return lumen_from_int(-1);
     }
     return lumen_from_int((int64_t)s);
@@ -3020,7 +3126,7 @@ LumenVal lumen_net_send(LumenVal sock, LumenVal data) {
     size_t slen = 0;
     const char *p = str_bytes(data, &slen);
     int chunk = slen > INT_MAX ? INT_MAX : (int)slen;
-    int n = send((SOCKET)lumen_to_int(sock), p, chunk, 0);
+    int n = (int)send((LumenSock)lumen_to_int(sock), p, (size_t)chunk, LUMEN_SEND_FLAGS);
     return lumen_from_int((int64_t)n);
 }
 
@@ -3034,7 +3140,7 @@ static int net_recv_max(LumenVal max) {
 LumenVal lumen_net_recv(LumenVal sock, LumenVal max) {
     int m = net_recv_max(max);
     char *buf = xalloc(lumen_size_add((size_t)m, 1, "network buffer too large"));
-    int n = recv((SOCKET)lumen_to_int(sock), buf, m, 0);
+    int n = (int)recv((LumenSock)lumen_to_int(sock), buf, (size_t)m, 0);
     if (n < 0) { xfree(buf); return lumen_nil(); }
     buf[n] = '\0';
     LumenVal r = lumen_str_new_len(buf, (size_t)n);
@@ -3048,8 +3154,8 @@ LumenVal lumen_net_sendto(LumenVal sock, LumenVal data, LumenVal host, LumenVal 
     size_t slen = 0;
     const char *p = str_bytes(data, &slen);
     int chunk = slen > INT_MAX ? INT_MAX : (int)slen;
-    int n = sendto((SOCKET)lumen_to_int(sock), p, chunk, 0,
-                   (struct sockaddr *)&sa, sizeof sa);
+    int n = (int)sendto((LumenSock)lumen_to_int(sock), p, (size_t)chunk, LUMEN_SEND_FLAGS,
+                        (struct sockaddr *)&sa, sizeof sa);
     return lumen_from_int((int64_t)n);
 }
 
@@ -3057,9 +3163,9 @@ LumenVal lumen_net_recvfrom(LumenVal sock, LumenVal max) {
     int m = net_recv_max(max);
     char *buf = xalloc(lumen_size_add((size_t)m, 1, "network buffer too large"));
     struct sockaddr_in from;
-    int flen = sizeof from;
+    socklen_t flen = (socklen_t)sizeof from;
     memset(&from, 0, sizeof from);
-    int n = recvfrom((SOCKET)lumen_to_int(sock), buf, m, 0, (struct sockaddr *)&from, &flen);
+    int n = (int)recvfrom((LumenSock)lumen_to_int(sock), buf, (size_t)m, 0, (struct sockaddr *)&from, &flen);
     if (n < 0) { xfree(buf); return lumen_nil(); }
     buf[n] = '\0';
     LumenVal mp = lumen_map_new();
@@ -3071,29 +3177,53 @@ LumenVal lumen_net_recvfrom(LumenVal sock, LumenVal max) {
 }
 
 LumenVal lumen_net_close(LumenVal sock) {
-    closesocket((SOCKET)lumen_to_int(sock));
+    lumen_sock_close((LumenSock)lumen_to_int(sock));
     return lumen_nil();
 }
 
 LumenVal lumen_net_shutdown(LumenVal sock, LumenVal how) {
-    return lumen_from_int((int64_t)shutdown((SOCKET)lumen_to_int(sock), (int)lumen_to_int(how)));
+    int h = (int)lumen_to_int(how);
+#ifndef _WIN32
+    if (h == 0) h = SHUT_RD;
+    else if (h == 1) h = SHUT_WR;
+    else if (h == 2) h = SHUT_RDWR;
+#endif
+    return lumen_from_int((int64_t)shutdown((LumenSock)lumen_to_int(sock), h));
 }
 
 LumenVal lumen_net_set_timeout(LumenVal sock, LumenVal ms) {
-    SOCKET s = (SOCKET)lumen_to_int(sock);
-    DWORD t = (DWORD)lumen_to_int(ms);
+    LumenSock s = (LumenSock)lumen_to_int(sock);
+    int64_t raw_ms = lumen_to_int(ms);
+    if (raw_ms < 0) raw_ms = 0;
+#ifdef _WIN32
+    DWORD t = (DWORD)raw_ms;
     int r1 = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&t, sizeof t);
     int r2 = setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&t, sizeof t);
+#else
+    struct timeval tv;
+    tv.tv_sec = (long)(raw_ms / 1000);
+    tv.tv_usec = (long)((raw_ms % 1000) * 1000);
+    int r1 = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    int r2 = setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
     return lumen_from_int((r1 == 0 && r2 == 0) ? 0 : -1);
 }
 
 LumenVal lumen_net_set_blocking(LumenVal sock, LumenVal blocking) {
+#ifdef _WIN32
     u_long mode = lumen_to_int(blocking) ? 0 : 1;
     return lumen_from_int((int64_t)ioctlsocket((SOCKET)lumen_to_int(sock), (long)FIONBIO, &mode));
+#else
+    int fd = (int)lumen_to_int(sock);
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return lumen_from_int(-1);
+    if (lumen_to_int(blocking)) flags &= ~O_NONBLOCK; else flags |= O_NONBLOCK;
+    return lumen_from_int(fcntl(fd, F_SETFL, flags) == 0 ? 0 : -1);
+#endif
 }
 
 LumenVal lumen_net_set_opt(LumenVal sock, LumenVal name, LumenVal val) {
-    SOCKET s = (SOCKET)lumen_to_int(sock);
+    LumenSock s = (LumenSock)lumen_to_int(sock);
     const char *n = lumen_cstr(name);
     int v = (int)lumen_to_int(val);
     int level = SOL_SOCKET, opt = -1;
@@ -3104,12 +3234,13 @@ LumenVal lumen_net_set_opt(LumenVal sock, LumenVal name, LumenVal val) {
     else if (!strcmp(n, "rcvbuf")) opt = SO_RCVBUF;
     else if (!strcmp(n, "nodelay")) { level = IPPROTO_TCP; opt = TCP_NODELAY; }
     else return lumen_from_int(-1);
-    return lumen_from_int((int64_t)setsockopt(s, level, opt, (char *)&v, sizeof v));
+    return lumen_from_int((int64_t)setsockopt(s, level, opt, (const char *)&v, sizeof v));
 }
 
 LumenVal lumen_net_poll(LumenVal sock, LumenVal ms) {
-    SOCKET s = (SOCKET)lumen_to_int(sock);
+    LumenSock s = (LumenSock)lumen_to_int(sock);
     int64_t t = lumen_to_int(ms);
+#ifdef _WIN32
     fd_set rd, wr;
     FD_ZERO(&rd); FD_ZERO(&wr);
     FD_SET(s, &rd); FD_SET(s, &wr);
@@ -3122,6 +3253,18 @@ LumenVal lumen_net_poll(LumenVal sock, LumenVal ms) {
     if (FD_ISSET(s, &rd)) mask |= 1;
     if (FD_ISSET(s, &wr)) mask |= 2;
     return lumen_from_int(mask);
+#else
+    struct pollfd pfd;
+    pfd.fd = s;
+    pfd.events = POLLIN | POLLOUT;
+    pfd.revents = 0;
+    int r = poll(&pfd, 1, t < 0 ? -1 : (t > INT_MAX ? INT_MAX : (int)t));
+    if (r < 0) return lumen_from_int(-1);
+    int64_t mask = 0;
+    if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) mask |= 1;
+    if (pfd.revents & POLLOUT) mask |= 2;
+    return lumen_from_int(mask);
+#endif
 }
 
 LumenVal lumen_net_resolve(LumenVal host) {
@@ -3133,9 +3276,9 @@ LumenVal lumen_net_resolve(LumenVal host) {
 
 LumenVal lumen_net_local_port(LumenVal sock) {
     struct sockaddr_storage ss;
-    int len = (int)sizeof ss;
+    socklen_t len = (socklen_t)sizeof ss;
     memset(&ss, 0, sizeof ss);
-    if (getsockname((SOCKET)lumen_to_int(sock), (struct sockaddr *)&ss, &len) == SOCKET_ERROR)
+    if (getsockname((LumenSock)lumen_to_int(sock), (struct sockaddr *)&ss, &len) != 0)
         return lumen_from_int(-1);
     if (ss.ss_family == AF_INET) {
         return lumen_from_int((int64_t)ntohs(((struct sockaddr_in *)&ss)->sin_port));
@@ -3146,30 +3289,7 @@ LumenVal lumen_net_local_port(LumenVal sock) {
     return lumen_from_int(-1);
 }
 
-LumenVal lumen_net_errno(void) { return lumen_from_int((int64_t)WSAGetLastError()); }
-#else
-static LumenVal net_unsupported(void) {
-    lumen_raise(lumen_str_new("net: only supported on Windows"));
-    return lumen_nil();
-}
-LumenVal lumen_net_listen(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_accept(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_connect(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_udp(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_send(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_recv(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_sendto(LumenVal a, LumenVal b, LumenVal c, LumenVal d) { (void)a; (void)b; (void)c; (void)d; return net_unsupported(); }
-LumenVal lumen_net_recvfrom(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_close(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_shutdown(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_set_timeout(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_set_blocking(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_set_opt(LumenVal a, LumenVal b, LumenVal c) { (void)a; (void)b; (void)c; return net_unsupported(); }
-LumenVal lumen_net_poll(LumenVal a, LumenVal b) { (void)a; (void)b; return net_unsupported(); }
-LumenVal lumen_net_resolve(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_local_port(LumenVal a) { (void)a; return net_unsupported(); }
-LumenVal lumen_net_errno(void) { return net_unsupported(); }
-#endif
+LumenVal lumen_net_errno(void) { return lumen_from_int(lumen_sock_errno()); }
 
 static LUMEN_TLS uint64_t lumen_rng_state = 0x9E3779B97F4A7C15ull;
 static uint64_t lumen_splitmix64(void) {
@@ -3632,6 +3752,159 @@ __asm__(
     "    popq %rbp\n"
     "    ret\n"
 );
+#elif !defined(_WIN32) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+extern int64_t rt_sysv_call_regs(void *fn, const int64_t *gp, const int64_t *fp, int64_t nfp,
+                                 const int64_t *stk, int64_t nstk, int64_t *out_xmm);
+__asm__(
+    ".text\n"
+    ".globl rt_sysv_call_regs\n"
+    "rt_sysv_call_regs:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    pushq %rbx\n"
+    "    pushq %r12\n"
+    "    pushq %r13\n"
+    "    pushq %r14\n"
+    "    movq %rdi, %r12\n"       /* r12 = fn */
+    "    movq %rsi, %rbx\n"       /* rbx = gp */
+    "    movq %rdx, %r13\n"       /* r13 = fp */
+    "    movq 16(%rbp), %r14\n"   /* r14 = out_xmm */
+    "    movq %rcx, %rax\n"       /* rax = nfp (preserved cleanly in %r10) */
+    "    movq %rcx, %r10\n"
+    "    movq %r9, %r11\n"        /* r11 = nstk */
+    "    testq %r11, %r11\n"
+    "    jle 2f\n"
+    "    movq %r11, %rcx\n"
+    "    shlq $3, %rcx\n"
+    "    addq $15, %rcx\n"
+    "    andq $-16, %rcx\n"
+    "    subq %rcx, %rsp\n"
+    "    xorq %rcx, %rcx\n"
+    "1:  movq (%r8,%rcx,8), %rax\n"
+    "    movq %rax, (%rsp,%rcx,8)\n"
+    "    incq %rcx\n"
+    "    cmpq %r11, %rcx\n"
+    "    jl 1b\n"
+    "2:  movq 0(%r13), %xmm0\n"
+    "    movq 8(%r13), %xmm1\n"
+    "    movq 16(%r13), %xmm2\n"
+    "    movq 24(%r13), %xmm3\n"
+    "    movq 32(%r13), %xmm4\n"
+    "    movq 40(%r13), %xmm5\n"
+    "    movq 48(%r13), %xmm6\n"
+    "    movq 56(%r13), %xmm7\n"
+    "    movq 0(%rbx), %rdi\n"
+    "    movq 8(%rbx), %rsi\n"
+    "    movq 16(%rbx), %rdx\n"
+    "    movq 24(%rbx), %rcx\n"
+    "    movq 32(%rbx), %r8\n"
+    "    movq 40(%rbx), %r9\n"
+    "    movl %r10d, %eax\n"
+    "    call *%r12\n"
+    "    movq %xmm0, (%r14)\n"
+    "    leaq -32(%rbp), %rsp\n"
+    "    popq %r14\n"
+    "    popq %r13\n"
+    "    popq %r12\n"
+    "    popq %rbx\n"
+    "    popq %rbp\n"
+    "    ret\n"
+);
+
+static int64_t lumen_raw_ffi_call_masked(void *fnptr, int64_t argc, const int64_t *args,
+                                         int64_t fmask, int64_t *out_xmm) {
+    int64_t gp[6] = {0}, fp[8] = {0}, stk[16] = {0};
+    int ngp = 0, nfp = 0, nstk = 0;
+    for (int64_t i = 0; i < argc && i < 16; i++) {
+        if ((fmask >> i) & 1) {
+            if (nfp < 8) fp[nfp++] = args[i];
+            else if (nstk < 16) stk[nstk++] = args[i];
+        } else {
+            if (ngp < 6) gp[ngp++] = args[i];
+            else if (nstk < 16) stk[nstk++] = args[i];
+        }
+    }
+    int64_t dummy = 0;
+    return rt_sysv_call_regs(fnptr, gp, fp, nfp, stk, nstk, out_xmm ? out_xmm : &dummy);
+}
+
+static int64_t lumen_raw_ffi_call(void *fnptr, int64_t argc, const int64_t *args, int64_t *out_xmm) {
+    int64_t gp[6] = {0}, fp[8] = {0}, stk[16] = {0};
+    for (int64_t i = 0; i < argc && i < 6; i++) gp[i] = args[i];
+    for (int64_t i = 0; i < argc && i < 8; i++) fp[i] = args[i];
+    int64_t nstk = 0;
+    for (int64_t i = 6; i < argc && nstk < 16; i++) stk[nstk++] = args[i];
+    int64_t dummy = 0;
+    return rt_sysv_call_regs(fnptr, gp, fp, argc > 8 ? 8 : argc, stk, nstk, out_xmm ? out_xmm : &dummy);
+}
+#elif !defined(_WIN32) && defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+extern int64_t rt_aapcs64_call_regs(void *fn, const int64_t *gp, const int64_t *fp,
+                                    const int64_t *stk, int64_t nstk, int64_t *out_xmm);
+__asm__(
+    ".text\n"
+    ".globl rt_aapcs64_call_regs\n"
+    "rt_aapcs64_call_regs:\n"
+    "    stp x29, x30, [sp, #-48]!\n"
+    "    mov x29, sp\n"
+    "    stp x19, x20, [sp, #16]\n"
+    "    stp x21, x22, [sp, #32]\n"
+    "    mov x19, x0\n"
+    "    mov x20, x1\n"
+    "    mov x21, x2\n"
+    "    mov x22, x5\n"
+    "    cbz x4, 2f\n"
+    "    add x9, x4, #1\n"
+    "    lsr x9, x9, #1\n"
+    "    lsl x9, x9, #4\n"
+    "    sub sp, sp, x9\n"
+    "    mov x10, #0\n"
+    "1:  ldr x11, [x3, x10, lsl #3]\n"
+    "    str x11, [sp, x10, lsl #3]\n"
+    "    add x10, x10, #1\n"
+    "    cmp x10, x4\n"
+    "    blt 1b\n"
+    "2:  ldp d0, d1, [x21, #0]\n"
+    "    ldp d2, d3, [x21, #16]\n"
+    "    ldp d4, d5, [x21, #32]\n"
+    "    ldp d6, d7, [x21, #48]\n"
+    "    ldp x0, x1, [x20, #0]\n"
+    "    ldp x2, x3, [x20, #16]\n"
+    "    ldp x4, x5, [x20, #32]\n"
+    "    ldp x6, x7, [x20, #48]\n"
+    "    blr x19\n"
+    "    str d0, [x22]\n"
+    "    mov sp, x29\n"
+    "    ldp x19, x20, [sp, #16]\n"
+    "    ldp x21, x22, [sp, #32]\n"
+    "    ldp x29, x30, [sp], #48\n"
+    "    ret\n"
+);
+
+static int64_t lumen_raw_ffi_call_masked(void *fnptr, int64_t argc, const int64_t *args,
+                                         int64_t fmask, int64_t *out_xmm) {
+    int64_t gp[8] = {0}, fp[8] = {0}, stk[16] = {0};
+    int ngp = 0, nfp = 0, nstk = 0;
+    for (int64_t i = 0; i < argc && i < 16; i++) {
+        if ((fmask >> i) & 1) {
+            if (nfp < 8) fp[nfp++] = args[i];
+            else if (nstk < 16) stk[nstk++] = args[i];
+        } else {
+            if (ngp < 8) gp[ngp++] = args[i];
+            else if (nstk < 16) stk[nstk++] = args[i];
+        }
+    }
+    int64_t dummy = 0;
+    return rt_aapcs64_call_regs(fnptr, gp, fp, stk, nstk, out_xmm ? out_xmm : &dummy);
+}
+
+static int64_t lumen_raw_ffi_call(void *fnptr, int64_t argc, const int64_t *args, int64_t *out_xmm) {
+    int64_t gp[8] = {0}, fp[8] = {0}, stk[16] = {0};
+    for (int64_t i = 0; i < argc && i < 8; i++) { gp[i] = args[i]; fp[i] = args[i]; }
+    int64_t nstk = 0;
+    for (int64_t i = 8; i < argc && nstk < 16; i++) stk[nstk++] = args[i];
+    int64_t dummy = 0;
+    return rt_aapcs64_call_regs(fnptr, gp, fp, stk, nstk, out_xmm ? out_xmm : &dummy);
+}
 #else
 static int64_t lumen_raw_ffi_call(void *fnptr, int64_t argc, const int64_t *args, int64_t *out_xmm) {
     typedef int64_t (*CFn)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
@@ -3712,6 +3985,30 @@ __asm__(
     "    popq %rbp\n"
     "    ret\n"
 );
+#elif !defined(_WIN32) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+static int64_t lumen_com_trampoline(void *fnptr, void *obj, int64_t nargs,
+                                    const int64_t *args, int64_t *out_xmm) {
+    int64_t gp[6] = {0}, fp[8] = {0}, stk[16] = {0};
+    gp[0] = (int64_t)(uintptr_t)obj;
+    for (int64_t i = 0; i < nargs && i < 5; i++) gp[i + 1] = args[i];
+    for (int64_t i = 0; i < nargs && i < 8; i++) fp[i] = args[i];
+    int64_t nstk = 0;
+    for (int64_t i = 5; i < nargs && nstk < 16; i++) stk[nstk++] = args[i];
+    int64_t dummy = 0;
+    return rt_sysv_call_regs(fnptr, gp, fp, nargs > 8 ? 8 : nargs, stk, nstk, out_xmm ? out_xmm : &dummy);
+}
+#elif !defined(_WIN32) && defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+static int64_t lumen_com_trampoline(void *fnptr, void *obj, int64_t nargs,
+                                    const int64_t *args, int64_t *out_xmm) {
+    int64_t gp[8] = {0}, fp[8] = {0}, stk[16] = {0};
+    gp[0] = (int64_t)(uintptr_t)obj;
+    for (int64_t i = 0; i < nargs && i < 7; i++) gp[i + 1] = args[i];
+    for (int64_t i = 0; i < nargs && i < 8; i++) fp[i] = args[i];
+    int64_t nstk = 0;
+    for (int64_t i = 7; i < nargs && nstk < 16; i++) stk[nstk++] = args[i];
+    int64_t dummy = 0;
+    return rt_aapcs64_call_regs(fnptr, gp, fp, stk, nstk, out_xmm ? out_xmm : &dummy);
+}
 #else
 static int64_t lumen_com_trampoline(void *fnptr, void *obj, int64_t nargs,
                                     const int64_t *args, int64_t *out_xmm) {
@@ -5445,7 +5742,11 @@ static LumenVal lumen_cfn_call(LumenVal fn_v, LumenVal fm_v, LumenVal rk_v, int 
         }
     }
     int64_t out_xmm = 0;
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__))
+    int64_t rax = lumen_raw_ffi_call_masked(fnptr, (int64_t)n, words, fmask, &out_xmm);
+#else
     int64_t rax = lumen_raw_ffi_call(fnptr, (int64_t)n, words, &out_xmm);
+#endif
     if (rkind == 3) return lumen_nil();
     if (rkind == 1) {
         double d; memcpy(&d, &out_xmm, 8);
@@ -6233,13 +6534,18 @@ void lumen_raw_thread_sleep_ms(int64_t ms) {
 #ifdef _WIN32
         Sleep((DWORD)ms);
 #else
-        usleep((useconds_t)(ms * 1000));
+        struct timespec ts;
+        ts.tv_sec = (time_t)(ms / 1000);
+        ts.tv_nsec = (long)((ms % 1000) * 1000000L);
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
 #endif
     }
 }
 int64_t lumen_raw_thread_current_id(void) {
 #ifdef _WIN32
     return (int64_t)GetCurrentThreadId();
+#elif defined(__linux__)
+    return (int64_t)syscall(SYS_gettid);
 #else
     return (int64_t)(uintptr_t)pthread_self();
 #endif
@@ -6592,11 +6898,7 @@ LumenVal lumen_thread_join(LumenVal hv) {
 
 LumenVal lumen_thread_cpu_count(void) { return lumen_from_int(lumen_hw_cpu_count()); }
 LumenVal lumen_thread_current_id(void) {
-#ifdef _WIN32
-    return lumen_from_int((int64_t)GetCurrentThreadId());
-#else
-    return lumen_from_int((int64_t)(uintptr_t)pthread_self());
-#endif
+    return lumen_from_int(lumen_raw_thread_current_id());
 }
 LumenVal lumen_thread_yield(void) {
 #ifdef _WIN32
@@ -6608,13 +6910,7 @@ LumenVal lumen_thread_yield(void) {
 }
 LumenVal lumen_thread_sleep_ms(LumenVal msv) {
     int64_t ms = lumen_require_int(msv, "thread.sleep_ms: ms must be int");
-    if (ms > 0) {
-#ifdef _WIN32
-        Sleep((DWORD)ms);
-#else
-        usleep((useconds_t)(ms * 1000));
-#endif
-    }
+    lumen_raw_thread_sleep_ms(ms);
     return lumen_nil();
 }
 
@@ -6819,6 +7115,9 @@ LumenVal lumen_sync_mutex_unlock(LumenVal mv) {
 }
 LumenVal lumen_sync_mutex_free(LumenVal mv) {
     LumenSyncMutex *m = (LumenSyncMutex *)lumen_mem_addr(mv, "sync.mutex_free: handle must be int");
+#ifndef _WIN32
+    if (m) pthread_mutex_destroy(&m->lk);
+#endif
     free(m);
     return lumen_nil();
 }
@@ -6836,6 +7135,8 @@ LumenVal lumen_sync_spinlock_lock(LumenVal sv) {
         while (__atomic_load_n(&s->state, __ATOMIC_RELAXED) != 0) {
 #if defined(__x86_64__) || defined(_M_X64)
             __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            __asm__ volatile("yield" ::: "memory");
 #endif
         }
     }
@@ -6887,6 +7188,9 @@ LumenVal lumen_sync_barrier_wait(LumenVal bv) {
 }
 LumenVal lumen_sync_barrier_free(LumenVal bv) {
     LumenBarrier *b = (LumenBarrier *)lumen_mem_addr(bv, "sync.barrier_free: handle must be int");
+#ifndef _WIN32
+    if (b) { pthread_cond_destroy(&b->cv); pthread_mutex_destroy(&b->mu); }
+#endif
     free(b);
     return lumen_nil();
 }
@@ -7012,7 +7316,15 @@ LumenVal lumen_sync_channel_close(LumenVal chv) {
 }
 LumenVal lumen_sync_channel_free(LumenVal chv) {
     LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_free: handle must be int");
-    if (ch) { gc_unregister_channel_root(ch); free(ch->buf); free(ch); }
+    if (ch) {
+        gc_unregister_channel_root(ch);
+#ifndef _WIN32
+        pthread_cond_destroy(&ch->cv_ne);
+        pthread_cond_destroy(&ch->cv_nf);
+        pthread_mutex_destroy(&ch->mu);
+#endif
+        free(ch->buf); free(ch);
+    }
     return lumen_nil();
 }
 
@@ -7028,6 +7340,9 @@ void lumen_raw_sync_mutex_unlock(void *mv) {
     if (mv) lumen_lock_rel(&((LumenSyncMutex *)mv)->lk);
 }
 void lumen_raw_sync_mutex_free(void *mv) {
+#ifndef _WIN32
+    if (mv) pthread_mutex_destroy(&((LumenSyncMutex *)mv)->lk);
+#endif
     free(mv);
 }
 void *lumen_raw_sync_spinlock_new(void) {
@@ -7040,6 +7355,8 @@ void lumen_raw_sync_spinlock_lock(void *sv) {
         while (__atomic_load_n(&s->state, __ATOMIC_RELAXED) != 0) {
 #if defined(__x86_64__) || defined(_M_X64)
             __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            __asm__ volatile("yield" ::: "memory");
 #endif
         }
     }
@@ -10298,20 +10615,27 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     free(so); free(se);
     return m;
 #else
+    char **argv = (char **)calloc(args->len + 2, sizeof(char *));
+    if (!argv) return rt_proc_map(-1, "", 0, "out of memory", 13);
+    argv[0] = (char *)cmd;
+    for (size_t i = 0; i < args->len; i++) argv[i + 1] = (char *)lumen_cstr(args->items[i]);
     int op[2], ep[2];
-    if (pipe(op) != 0 || pipe(ep) != 0) return rt_proc_map(-1, "", 0, "pipe failed", 11);
+    if (pipe(op) != 0) { free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
+    if (pipe(ep) != 0) { close(op[0]); close(op[1]); free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
     pid_t pid = fork();
     if (pid == 0) {
         dup2(op[1], STDOUT_FILENO);
         dup2(ep[1], STDERR_FILENO);
         close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
-        char **argv = (char **)calloc(args->len + 2, sizeof(char *));
-        argv[0] = (char *)cmd;
-        for (size_t i = 0; i < args->len; i++) argv[i + 1] = (char *)lumen_cstr(args->items[i]);
         execvp(cmd, argv);
         _exit(127);
     }
+    free(argv);
     close(op[1]); close(ep[1]);
+    if (pid < 0) {
+        close(op[0]); close(ep[0]);
+        return rt_proc_map(-1, "", 0, "fork failed", 11);
+    }
     size_t ocap=256, olen=0, ecap=256, elen=0;
     char *ob = (char *)malloc(ocap), *eb = (char *)malloc(ecap), tmp[4096];
     struct pollfd fds[2];
@@ -10319,16 +10643,21 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     fds[1].fd = ep[0]; fds[1].events = POLLIN;
     int open_cnt = 2;
     while (open_cnt > 0) {
-        if (poll(fds, 2, -1) < 0) break;
+        int pr = poll(fds, 2, -1);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         for (int k = 0; k < 2; k++) {
             if (fds[k].fd >= 0 && (fds[k].revents & (POLLIN | POLLHUP | POLLERR))) {
                 ssize_t r = read(fds[k].fd, tmp, sizeof(tmp));
+                if (r < 0 && errno == EINTR) continue;
                 if (r > 0) {
                     if (k == 0) {
-                        if (olen + r + 1 > ocap) { while (ocap < olen + r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
+                        if (olen + (size_t)r + 1 > ocap) { while (ocap < olen + (size_t)r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
                         memcpy(ob + olen, tmp, (size_t)r); olen += (size_t)r;
                     } else {
-                        if (elen + r + 1 > ecap) { while (ecap < elen + r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
+                        if (elen + (size_t)r + 1 > ecap) { while (ecap < elen + (size_t)r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
                         memcpy(eb + elen, tmp, (size_t)r); elen += (size_t)r;
                     }
                 } else {
@@ -10339,8 +10668,11 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
             }
         }
     }
-    int wst = 0; waitpid(pid, &wst, 0);
-    int64_t code = WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
+    if (fds[0].fd >= 0) close(fds[0].fd);
+    if (fds[1].fd >= 0) close(fds[1].fd);
+    int wst = 0;
+    while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+    int64_t code = WIFEXITED(wst) ? WEXITSTATUS(wst) : (WIFSIGNALED(wst) ? (128 + WTERMSIG(wst)) : -1);
     LumenVal m = rt_proc_map(code, ob, olen, eb, elen);
     free(ob); free(eb);
     return m;
@@ -10384,7 +10716,11 @@ LumenVal lumen_proc_which(LumenVal nv) {
     for (size_t i = 0; i < nn; i++) {
         if (name[i] == '/' || name[i] == '\\') {
             struct stat st;
-            if (stat(name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG) return lumen_path_normalize(nv);
+            if (stat(name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
+#ifndef _WIN32
+                && access(name, X_OK) == 0
+#endif
+            ) return lumen_path_normalize(nv);
             return lumen_nil();
         }
     }
@@ -10414,7 +10750,11 @@ LumenVal lumen_proc_which(LumenVal nv) {
             char *cand = (char *)malloc(dl + nn + el + 4);
             snprintf(cand, dl + nn + el + 4, "%s/%s%s", dir, name, exts[ei]);
             struct stat st;
-            if (stat(cand, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG) {
+            if (stat(cand, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
+#ifndef _WIN32
+                && access(cand, X_OK) == 0
+#endif
+            ) {
                 size_t on = 0;
                 char *norm = rt_path_normalize_cstr(cand, strlen(cand), &on);
                 LumenVal out = lumen_str_new_len(norm, on);
@@ -10683,18 +11023,19 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
 static LumenVal rt_winhttp_request(const char *method, const char *url, LumenVal headers_val, const char *body, size_t body_len) {
     return rt_winhttp_request_ex_impl(method, url, headers_val, body, body_len, 0, 0);
 }
+#else
+static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *url, LumenVal headers_val, const char *body, size_t body_len, int64_t timeout_ms, int wrap_result);
 #endif
 
 LumenVal lumen_http_request(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv) {
-#ifdef _WIN32
     size_t bn = 0;
     const char *method = lumen_cstr(mv);
     const char *url = lumen_cstr(uv);
     const char *body = rt_str_ptr(bv, &bn);
+#ifdef _WIN32
     return rt_winhttp_request(method, url, hv, body, bn);
 #else
-    (void)mv; (void)uv; (void)hv; (void)bv;
-    return lumen_nil();
+    return rt_posix_http_request_ex_impl(method, url, hv, body, bn, 0, 0);
 #endif
 }
 
@@ -11146,6 +11487,8 @@ LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal buf_v, LumenVal argc_v, Lum
     int64_t out_xmm = 0;
 #if defined(__x86_64__) && defined(_WIN32)
     int64_t rax = rt_raw_win64_call((void *)f, words, argc, &out_xmm);
+#elif !defined(_WIN32) && (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__))
+    int64_t rax = lumen_raw_ffi_call((void *)f, argc, words, &out_xmm);
 #else
     typedef int64_t (*RawFn16)(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t);
     int64_t rax = ((RawFn16)f)(words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7],words[8],words[9],words[10],words[11],words[12],words[13],words[14],words[15]);
@@ -12222,7 +12565,16 @@ LumenVal lumen_io_signal_trap(LumenVal sv) {
     int s = (int)lumen_require_int(sv, "io.signal_trap");
     if (s <= 0 || s >= 64) return lumen_bool(0);
     lumen_sig_flags[s] = 0;
+#ifdef _WIN32
     return lumen_bool(signal(s, lumen_sig_handler) != SIG_ERR);
+#else
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = lumen_sig_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    return lumen_bool(sigaction(s, &sa, NULL) == 0);
+#endif
 }
 LumenVal lumen_io_signal_poll(LumenVal sv) {
     int s = (int)lumen_require_int(sv, "io.signal_poll");
@@ -12490,19 +12842,23 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     if (!ok) { CloseHandle(in_w); CloseHandle(out_r); CloseHandle(err_r); return lumen_from_int(0); }
     CloseHandle(pi.hThread);
 #else
+    char **argv = (char **)malloc((al->len + 2) * sizeof(char *));
+    if (!argv) return lumen_from_int(0);
+    argv[0] = (char *)cmd;
+    for (size_t i = 0; i < al->len; i++) argv[i + 1] = (char *)lumen_cstr(al->items[i]);
+    argv[al->len + 1] = NULL;
     int p_in[2], p_out[2], p_err[2];
-    if (pipe(p_in) != 0 || pipe(p_out) != 0 || pipe(p_err) != 0) return lumen_from_int(0);
+    if (pipe(p_in) != 0) { free(argv); return lumen_from_int(0); }
+    if (pipe(p_out) != 0) { close(p_in[0]); close(p_in[1]); free(argv); return lumen_from_int(0); }
+    if (pipe(p_err) != 0) { close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]); free(argv); return lumen_from_int(0); }
     pid_t pid = fork();
     if (pid == 0) {
         dup2(p_in[0], STDIN_FILENO); dup2(p_out[1], STDOUT_FILENO); dup2(p_err[1], STDERR_FILENO);
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]); close(p_err[0]); close(p_err[1]);
-        char **argv = (char **)malloc((al->len + 2) * sizeof(char *));
-        argv[0] = (char *)cmd;
-        for (size_t i = 0; i < al->len; i++) argv[i + 1] = (char *)lumen_cstr(al->items[i]);
-        argv[al->len + 1] = NULL;
         execvp(cmd, argv);
         _exit(127);
     }
+    free(argv);
     close(p_in[0]); close(p_out[1]); close(p_err[1]);
     if (pid < 0) { close(p_in[1]); close(p_out[0]); close(p_err[0]); return lumen_from_int(0); }
 #endif
@@ -14763,7 +15119,10 @@ LumenVal lumen_datetime_tz_offset(void) {
 #ifdef _WIN32
     long tz = 0; _get_timezone(&tz); return lumen_from_int(-(int64_t)tz);
 #else
-    return lumen_from_int(0);
+    time_t now = time(NULL);
+    struct tm lt;
+    if (!localtime_r(&now, &lt)) return lumen_from_int(0);
+    return lumen_from_int((int64_t)lt.tm_gmtoff);
 #endif
 }
 
@@ -15026,6 +15385,7 @@ static void l2b_fmt_ipv6(const uint8_t a[16], char out[64]) {
 
 #ifdef _WIN32
 typedef struct { unsigned short sun_family; char sun_path[108]; } L2SockAddrUn;
+#endif
 
 static int l2b_addr6(const char *host, int port, struct sockaddr_in6 *sa) {
     net_start();
@@ -15052,41 +15412,51 @@ static int l2b_addr6(const char *host, int port, struct sockaddr_in6 *sa) {
     return 1;
 }
 
-static int l2b_send_all(SOCKET s, const uint8_t *d, size_t n) {
+static int l2b_send_all(LumenSock s, const uint8_t *d, size_t n) {
     size_t off = 0;
     while (off < n) {
         int chunk = (n - off) > 65536 ? 65536 : (int)(n - off);
-        int w = send(s, (const char *)(d + off), chunk, 0);
-        if (w <= 0) return 0;
+        int w = (int)send(s, (const char *)(d + off), (size_t)chunk, LUMEN_SEND_FLAGS);
+        if (w <= 0) {
+#ifndef _WIN32
+            if (w < 0 && errno == EINTR) continue;
+#endif
+            return 0;
+        }
         off += (size_t)w;
     }
     return 1;
 }
 
-static int l2b_recv_exact(SOCKET s, uint8_t *out, size_t need) {
+static int l2b_recv_exact(LumenSock s, uint8_t *out, size_t need) {
     size_t got = 0;
     while (got < need) {
         int chunk = (need - got) > 65536 ? 65536 : (int)(need - got);
-        int r = recv(s, (char *)(out + got), chunk, 0);
-        if (r <= 0) return 0;
+        int r = (int)recv(s, (char *)(out + got), (size_t)chunk, 0);
+        if (r <= 0) {
+#ifndef _WIN32
+            if (r < 0 && errno == EINTR) continue;
+#endif
+            return 0;
+        }
         got += (size_t)r;
     }
     return 1;
 }
 
-static SOCKET l2b_tcp_connect_any(const char *host, uint16_t port) {
+static LumenSock l2b_tcp_connect_any(const char *host, uint16_t port) {
     net_start();
     char pbuf[16]; snprintf(pbuf, sizeof pbuf, "%u", (unsigned)port);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_protocol = IPPROTO_TCP;
-    if (getaddrinfo(host, pbuf, &hints, &res) != 0 || !res) return INVALID_SOCKET;
-    SOCKET ok = INVALID_SOCKET;
+    if (getaddrinfo(host, pbuf, &hints, &res) != 0 || !res) return LUMEN_BAD_SOCK;
+    LumenSock ok = LUMEN_BAD_SOCK;
     for (struct addrinfo *cur = res; cur; cur = cur->ai_next) {
-        SOCKET s = socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
-        if (s != INVALID_SOCKET) {
-            if (connect(s, cur->ai_addr, (int)cur->ai_addrlen) != SOCKET_ERROR) { ok = s; break; }
-            closesocket(s);
+        LumenSock s = socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
+        if (s != LUMEN_BAD_SOCK) {
+            if (connect(s, cur->ai_addr, (socklen_t)cur->ai_addrlen) == 0) { ok = s; break; }
+            lumen_sock_close(s);
         }
     }
     freeaddrinfo(res);
@@ -15096,30 +15466,30 @@ static SOCKET l2b_tcp_connect_any(const char *host, uint16_t port) {
 LumenVal lumen_net_tcp_listen6(LumenVal hv, LumenVal pv) {
     struct sockaddr_in6 sa;
     if (!l2b_addr6(lumen_cstr(hv), (int)lumen_to_int(pv), &sa)) return lumen_from_int(-1);
-    SOCKET s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
-    if (bind(s, (const struct sockaddr *)&sa, sizeof sa) == SOCKET_ERROR || listen(s, 128) == SOCKET_ERROR) {
-        closesocket(s); return lumen_from_int(-1);
+    if (bind(s, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(s, 128) != 0) {
+        lumen_sock_close(s); return lumen_from_int(-1);
     }
     return lumen_from_int((int64_t)s);
 }
 LumenVal lumen_net_tcp_connect6(LumenVal hv, LumenVal pv) {
     struct sockaddr_in6 sa;
     if (!l2b_addr6(lumen_cstr(hv), (int)lumen_to_int(pv), &sa)) return lumen_from_int(-1);
-    SOCKET s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
-    if (connect(s, (const struct sockaddr *)&sa, sizeof sa) == SOCKET_ERROR) { closesocket(s); return lumen_from_int(-1); }
+    LumenSock s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
+    if (connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) { lumen_sock_close(s); return lumen_from_int(-1); }
     return lumen_from_int((int64_t)s);
 }
 LumenVal lumen_net_udp_bind6(LumenVal hv, LumenVal pv) {
     const char *h = lumen_cstr(hv); int p = (int)lumen_to_int(pv);
     struct sockaddr_in6 sa;
     if (!l2b_addr6(h, p, &sa)) return lumen_from_int(-1);
-    SOCKET s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
-    if ((h[0] || p != 0) && bind(s, (const struct sockaddr *)&sa, sizeof sa) == SOCKET_ERROR) {
-        closesocket(s); return lumen_from_int(-1);
+    LumenSock s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
+    if ((h[0] || p != 0) && bind(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        lumen_sock_close(s); return lumen_from_int(-1);
     }
     return lumen_from_int((int64_t)s);
 }
@@ -15154,27 +15524,48 @@ LumenVal lumen_net_unix_listen(LumenVal pv) {
     net_start();
     size_t pn = 0; const char *path = rt_str_ptr(pv, &pn);
     if (pn == 0 || pn >= 107) return lumen_from_int(-1);
+#ifdef _WIN32
     _unlink(path);
     L2SockAddrUn sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = 1; memcpy(sa.sun_path, path, pn);
-    SOCKET s = socket(1, SOCK_STREAM, 0);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock s = socket(1, SOCK_STREAM, 0);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int alen = (int)(2 + pn + 1);
-    if (bind(s, (const struct sockaddr *)&sa, alen) == SOCKET_ERROR || listen(s, 128) == SOCKET_ERROR) {
-        closesocket(s); return lumen_from_int(-1);
+    if (bind(s, (const struct sockaddr *)&sa, alen) != 0 || listen(s, 128) != 0) {
+        lumen_sock_close(s); return lumen_from_int(-1);
     }
+#else
+    unlink(path);
+    struct sockaddr_un sa; memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX; memcpy(sa.sun_path, path, pn);
+    LumenSock s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
+    socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + pn + 1);
+    if (bind(s, (struct sockaddr *)&sa, alen) != 0 || listen(s, 128) != 0) {
+        lumen_sock_close(s); return lumen_from_int(-1);
+    }
+#endif
     return lumen_from_int((int64_t)s);
 }
 LumenVal lumen_net_unix_connect(LumenVal pv) {
     net_start();
     size_t pn = 0; const char *path = rt_str_ptr(pv, &pn);
     if (pn == 0 || pn >= 107) return lumen_from_int(-1);
+#ifdef _WIN32
     L2SockAddrUn sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = 1; memcpy(sa.sun_path, path, pn);
-    SOCKET s = socket(1, SOCK_STREAM, 0);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock s = socket(1, SOCK_STREAM, 0);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int alen = (int)(2 + pn + 1);
-    if (connect(s, (const struct sockaddr *)&sa, alen) == SOCKET_ERROR) { closesocket(s); return lumen_from_int(-1); }
+    if (connect(s, (const struct sockaddr *)&sa, alen) != 0) { lumen_sock_close(s); return lumen_from_int(-1); }
+#else
+    struct sockaddr_un sa; memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX; memcpy(sa.sun_path, path, pn);
+    LumenSock s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
+    socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + pn + 1);
+    if (connect(s, (struct sockaddr *)&sa, alen) != 0) { lumen_sock_close(s); return lumen_from_int(-1); }
+#endif
     return lumen_from_int((int64_t)s);
 }
 LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
@@ -15182,10 +15573,11 @@ LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
     if (!lumen_is_ptr(fv) || obj_kind(fv) != OBJ_LIST) return out;
     LumenList *fl = (LumenList *)unbox_ptr(fv);
     if (fl->len == 0) return out;
+    int64_t ms = lumen_to_int(tv);
+#ifdef _WIN32
     fd_set rd; FD_ZERO(&rd);
     size_t n = fl->len > 64 ? 64 : fl->len;
     for (size_t i = 0; i < n; i++) FD_SET((SOCKET)lumen_to_int(fl->items[i]), &rd);
-    int64_t ms = lumen_to_int(tv);
     struct timeval to;
     to.tv_sec = (long)(ms > 0 ? ms / 1000 : 0);
     to.tv_usec = (long)(ms > 0 ? (ms % 1000) * 1000 : 0);
@@ -15195,8 +15587,27 @@ LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
         SOCKET s = (SOCKET)lumen_to_int(fl->items[i]);
         if (FD_ISSET(s, &rd)) lumen_list_push(out, lumen_from_int((int64_t)s));
     }
+#else
+    struct pollfd *pfds = (struct pollfd *)calloc(fl->len, sizeof(struct pollfd));
+    if (!pfds) return out;
+    for (size_t i = 0; i < fl->len; i++) {
+        pfds[i].fd = (int)lumen_to_int(fl->items[i]);
+        pfds[i].events = POLLIN;
+    }
+    int r = poll(pfds, (nfds_t)fl->len, ms < 0 ? -1 : (ms > INT_MAX ? INT_MAX : (int)ms));
+    if (r > 0) {
+        for (size_t i = 0; i < fl->len; i++) {
+            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                lumen_list_push(out, lumen_from_int((int64_t)pfds[i].fd));
+            }
+        }
+    }
+    free(pfds);
+#endif
     return out;
 }
+
+#ifdef _WIN32
 
 /* Minimal Schannel TLS client over runtime-loaded secur32.dll */
 typedef struct { uintptr_t dwLower, dwUpper; } L2SecHandle;
@@ -15385,17 +15796,155 @@ LumenVal lumen_net_tls_close(LumenVal hv) {
     return lumen_nil();
 }
 #else
-LumenVal lumen_net_tcp_listen6(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_from_int(-1); }
-LumenVal lumen_net_tcp_connect6(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_from_int(-1); }
-LumenVal lumen_net_udp_bind6(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_from_int(-1); }
-LumenVal lumen_net_dns_lookup(LumenVal a) { (void)a; return lumen_list_new(0); }
-LumenVal lumen_net_unix_listen(LumenVal a) { (void)a; return lumen_from_int(-1); }
-LumenVal lumen_net_unix_connect(LumenVal a) { (void)a; return lumen_from_int(-1); }
-LumenVal lumen_net_poll_many(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_list_new(0); }
-LumenVal lumen_net_tls_connect(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_from_int(-1); }
-LumenVal lumen_net_tls_send(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_from_int(-1); }
-LumenVal lumen_net_tls_recv(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_str_new(""); }
-LumenVal lumen_net_tls_close(LumenVal a) { (void)a; return lumen_nil(); }
+/* Runtime-loaded OpenSSL TLS client for POSIX (zero link-time external deps). */
+typedef const void *(*L2SslMethodFn)(void);
+typedef void *(*L2SslCtxNewFn)(const void *);
+typedef void (*L2SslCtxFreeFn)(void *);
+typedef int (*L2SslCtxSetPathsFn)(void *);
+typedef void (*L2SslCtxSetVerifyFn)(void *, int, void *);
+typedef void *(*L2SslNewFn)(void *);
+typedef void (*L2SslFreeFn)(void *);
+typedef int (*L2SslSetFdFn)(void *, int);
+typedef int (*L2SslConnectFn)(void *);
+typedef int (*L2SslReadFn)(void *, void *, int);
+typedef int (*L2SslWriteFn)(void *, const void *, int);
+typedef int (*L2SslShutdownFn)(void *);
+typedef long (*L2SslCtrlFn)(void *, int, long, void *);
+typedef int (*L2SslSet1HostFn)(void *, const char *);
+typedef struct {
+    int loaded;
+    L2SslMethodFn tls_client_method;
+    L2SslCtxNewFn ctx_new;
+    L2SslCtxFreeFn ctx_free;
+    L2SslCtxSetPathsFn ctx_default_paths;
+    L2SslCtxSetVerifyFn ctx_set_verify;
+    L2SslNewFn ssl_new;
+    L2SslFreeFn ssl_free;
+    L2SslSetFdFn ssl_set_fd;
+    L2SslConnectFn ssl_connect;
+    L2SslReadFn ssl_read;
+    L2SslWriteFn ssl_write;
+    L2SslShutdownFn ssl_shutdown;
+    L2SslCtrlFn ssl_ctrl;
+    L2SslSet1HostFn ssl_set1_host;
+} L2OpenSslApi;
+static L2OpenSslApi l2b_ossl = {0};
+static int l2b_load_openssl(void) {
+    if (l2b_ossl.loaded) return l2b_ossl.ssl_new != NULL;
+    l2b_ossl.loaded = 1;
+    static const char *CANDS[] = { "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.dylib" };
+    void *h = NULL;
+    for (size_t i = 0; i < sizeof(CANDS)/sizeof(CANDS[0]); i++) {
+        h = dlopen(CANDS[i], RTLD_LAZY);
+        if (h) break;
+    }
+    if (!h) return 0;
+    typedef int (*L2OsslInitFn)(uint64_t, const void *);
+    L2OsslInitFn init_fn = (L2OsslInitFn)(uintptr_t)dlsym(h, "OPENSSL_init_ssl");
+    if (init_fn) init_fn(0, NULL);
+    l2b_ossl.tls_client_method = (L2SslMethodFn)(uintptr_t)dlsym(h, "TLS_client_method");
+    if (!l2b_ossl.tls_client_method) l2b_ossl.tls_client_method = (L2SslMethodFn)(uintptr_t)dlsym(h, "SSLv23_client_method");
+    l2b_ossl.ctx_new = (L2SslCtxNewFn)(uintptr_t)dlsym(h, "SSL_CTX_new");
+    l2b_ossl.ctx_free = (L2SslCtxFreeFn)(uintptr_t)dlsym(h, "SSL_CTX_free");
+    l2b_ossl.ctx_default_paths = (L2SslCtxSetPathsFn)(uintptr_t)dlsym(h, "SSL_CTX_set_default_verify_paths");
+    l2b_ossl.ctx_set_verify = (L2SslCtxSetVerifyFn)(uintptr_t)dlsym(h, "SSL_CTX_set_verify");
+    l2b_ossl.ssl_new = (L2SslNewFn)(uintptr_t)dlsym(h, "SSL_new");
+    l2b_ossl.ssl_free = (L2SslFreeFn)(uintptr_t)dlsym(h, "SSL_free");
+    l2b_ossl.ssl_set_fd = (L2SslSetFdFn)(uintptr_t)dlsym(h, "SSL_set_fd");
+    l2b_ossl.ssl_connect = (L2SslConnectFn)(uintptr_t)dlsym(h, "SSL_connect");
+    l2b_ossl.ssl_read = (L2SslReadFn)(uintptr_t)dlsym(h, "SSL_read");
+    l2b_ossl.ssl_write = (L2SslWriteFn)(uintptr_t)dlsym(h, "SSL_write");
+    l2b_ossl.ssl_shutdown = (L2SslShutdownFn)(uintptr_t)dlsym(h, "SSL_shutdown");
+    l2b_ossl.ssl_ctrl = (L2SslCtrlFn)(uintptr_t)dlsym(h, "SSL_ctrl");
+    l2b_ossl.ssl_set1_host = (L2SslSet1HostFn)(uintptr_t)dlsym(h, "SSL_set1_host");
+    if (!l2b_ossl.tls_client_method || !l2b_ossl.ctx_new || !l2b_ossl.ctx_free ||
+        !l2b_ossl.ssl_new || !l2b_ossl.ssl_free || !l2b_ossl.ssl_set_fd ||
+        !l2b_ossl.ssl_connect || !l2b_ossl.ssl_read || !l2b_ossl.ssl_write) {
+        l2b_ossl.ssl_new = NULL;
+        return 0;
+    }
+    return 1;
+}
+typedef struct { int active; int sock; void *ctx; void *ssl; } L2PosixTlsSlot;
+static L2PosixTlsSlot *l2b_ptls = NULL; static size_t l2b_ptls_cap = 0;
+static int l2b_posix_tls_open(const char *host, uint16_t port, int64_t timeout_ms, int *out_fd, void **out_ctx, void **out_ssl) {
+    if (!l2b_load_openssl()) return 0;
+    LumenSock fd = l2b_tcp_connect_any(host, port);
+    if (fd == LUMEN_BAD_SOCK) return 0;
+    if (timeout_ms > 0) {
+        struct timeval tv;
+        tv.tv_sec = (long)(timeout_ms / 1000);
+        tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    }
+    void *ctx = l2b_ossl.ctx_new(l2b_ossl.tls_client_method());
+    if (!ctx) { lumen_sock_close(fd); return 0; }
+    if (l2b_ossl.ctx_default_paths) l2b_ossl.ctx_default_paths(ctx);
+    if (l2b_ossl.ctx_set_verify) l2b_ossl.ctx_set_verify(ctx, 1, NULL);
+    void *ssl = l2b_ossl.ssl_new(ctx);
+    if (!ssl) { l2b_ossl.ctx_free(ctx); lumen_sock_close(fd); return 0; }
+    l2b_ossl.ssl_set_fd(ssl, fd);
+    if (l2b_ossl.ssl_ctrl) l2b_ossl.ssl_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)(uintptr_t)host);
+    if (l2b_ossl.ssl_set1_host) l2b_ossl.ssl_set1_host(ssl, host);
+    if (l2b_ossl.ssl_connect(ssl) != 1) {
+        l2b_ossl.ssl_free(ssl); l2b_ossl.ctx_free(ctx); lumen_sock_close(fd); return 0;
+    }
+    *out_fd = fd; *out_ctx = ctx; *out_ssl = ssl;
+    return 1;
+}
+LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
+    const char *host = lumen_cstr(hv); uint16_t port = (uint16_t)lumen_to_int(pv);
+    int fd = -1; void *ctx = NULL, *ssl = NULL;
+    if (!l2b_posix_tls_open(host, port, 0, &fd, &ctx, &ssl)) return lumen_from_int(-1);
+    size_t idx = 0;
+    for (size_t i = 1; i < l2b_ptls_cap; i++) if (!l2b_ptls[i].active) { idx = i; break; }
+    if (!idx) {
+        size_t nc = l2b_ptls_cap ? l2b_ptls_cap * 2 : 16;
+        l2b_ptls = (L2PosixTlsSlot *)realloc(l2b_ptls, nc * sizeof(L2PosixTlsSlot));
+        for (size_t i = l2b_ptls_cap; i < nc; i++) memset(&l2b_ptls[i], 0, sizeof(L2PosixTlsSlot));
+        idx = l2b_ptls_cap ? l2b_ptls_cap : 1; l2b_ptls_cap = nc;
+    }
+    l2b_ptls[idx].active = 1; l2b_ptls[idx].sock = fd; l2b_ptls[idx].ctx = ctx; l2b_ptls[idx].ssl = ssl;
+    return lumen_from_int((int64_t)idx);
+}
+LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
+    int64_t h = lumen_to_int(hv);
+    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h].active || !l2b_load_openssl()) return lumen_from_int(-1);
+    size_t dn = 0; const char *d = rt_str_ptr(dv, &dn);
+    size_t off = 0;
+    while (off < dn) {
+        int ch = (dn - off) > 16384 ? 16384 : (int)(dn - off);
+        int w = l2b_ossl.ssl_write(l2b_ptls[h].ssl, d + off, ch);
+        if (w <= 0) return lumen_from_int(-1);
+        off += (size_t)w;
+    }
+    return lumen_from_int((int64_t)dn);
+}
+LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
+    int64_t h = lumen_to_int(hv);
+    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h].active || !l2b_load_openssl()) return lumen_str_new("");
+    int64_t maxb = lumen_to_int(mv);
+    if (maxb <= 0) return lumen_str_new("");
+    if (maxb > 1048576) maxb = 1048576;
+    char *buf = (char *)malloc((size_t)maxb);
+    if (!buf) return lumen_str_new("");
+    int r = l2b_ossl.ssl_read(l2b_ptls[h].ssl, buf, (int)maxb);
+    LumenVal v = r > 0 ? lumen_str_new_len(buf, (size_t)r) : lumen_str_new("");
+    free(buf);
+    return v;
+}
+LumenVal lumen_net_tls_close(LumenVal hv) {
+    int64_t h = lumen_to_int(hv);
+    if (h > 0 && (size_t)h < l2b_ptls_cap && l2b_ptls[h].active) {
+        if (l2b_ossl.ssl_shutdown && l2b_ptls[h].ssl) l2b_ossl.ssl_shutdown(l2b_ptls[h].ssl);
+        if (l2b_ossl.ssl_free && l2b_ptls[h].ssl) l2b_ossl.ssl_free(l2b_ptls[h].ssl);
+        if (l2b_ossl.ctx_free && l2b_ptls[h].ctx) l2b_ossl.ctx_free(l2b_ptls[h].ctx);
+        lumen_sock_close(l2b_ptls[h].sock);
+        memset(&l2b_ptls[h], 0, sizeof(L2PosixTlsSlot));
+    }
+    return lumen_nil();
+}
 #endif
 
 /* ---- url.* -------------------------------------------------------------- */
@@ -15546,28 +16095,257 @@ LumenVal lumen_url_query_build(LumenVal mv) {
 
 /* ---- http.* Wave L.2b extensions & ws.* -------------------------------- */
 
+#ifndef _WIN32
+static LumenVal rt_posix_http_err(const char *msg, int wrap_result) {
+    if (!wrap_result) return lumen_nil();
+    LumenVal m = lumen_map_new();
+    lumen_map_set(m, lumen_str_new("ok"), lumen_false());
+    lumen_map_set(m, lumen_str_new("error"), lumen_str_new(msg ? msg : "http error"));
+    return m;
+}
+static int rt_posix_http_io_send(int fd, void *ssl, const char *p, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        int ch = (n - off) > 32768 ? 32768 : (int)(n - off);
+        int w = ssl ? l2b_ossl.ssl_write(ssl, p + off, ch)
+                    : (int)send(fd, p + off, (size_t)ch, LUMEN_SEND_FLAGS);
+        if (w <= 0) {
+            if (!ssl && w < 0 && errno == EINTR) continue;
+            return 0;
+        }
+        off += (size_t)w;
+    }
+    return 1;
+}
+static int rt_posix_http_io_recv(int fd, void *ssl, char *buf, int cap) {
+    for (;;) {
+        int r = ssl ? l2b_ossl.ssl_read(ssl, buf, cap)
+                    : (int)recv(fd, buf, (size_t)cap, 0);
+        if (!ssl && r < 0 && errno == EINTR) continue;
+        return r;
+    }
+}
+static int rt_posix_decode_chunked(const char *in, size_t len, L2BBuf *out) {
+    size_t pos = 0;
+    while (pos < len) {
+        size_t le = pos;
+        while (le + 1 < len && !(in[le] == '\r' && in[le + 1] == '\n')) le++;
+        if (le + 1 >= len) return 0;
+        size_t clen = 0; int any = 0;
+        for (size_t k = pos; k < le; k++) {
+            char c = in[k];
+            if (c == ';') break;
+            int d = -1;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+            else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+            else if (c == ' ' || c == '\t') continue;
+            else return 0;
+            any = 1; clen = (clen << 4) | (size_t)d;
+        }
+        if (!any) return 0;
+        pos = le + 2;
+        if (clen == 0) return 1;
+        if (pos + clen + 2 > len) return 0;
+        l2b_mem(out, in + pos, clen);
+        pos += clen + 2;
+    }
+    return 1;
+}
+static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *url, LumenVal headers_val,
+                                              const char *body, size_t body_len, int64_t timeout_ms, int wrap_result) {
+    char *cur_url = strdup(url ? url : "");
+    char *cur_method = strdup(method ? method : "GET");
+    const char *cur_body = body;
+    size_t cur_blen = body_len;
+    for (int hop = 0; hop <= 5; hop++) {
+        LumenVal pm = lumen_url_parse(lumen_str_new(cur_url));
+        const char *scheme = lumen_cstr(lumen_map_get(pm, lumen_str_new("scheme")));
+        const char *host = lumen_cstr(lumen_map_get(pm, lumen_str_new("host")));
+        LumenVal pv = lumen_map_get(pm, lumen_str_new("port"));
+        const char *path = lumen_cstr(lumen_map_get(pm, lumen_str_new("path")));
+        const char *query = lumen_cstr(lumen_map_get(pm, lumen_str_new("query")));
+        int is_https = strcmp(scheme, "https") == 0;
+        int is_http = strcmp(scheme, "http") == 0;
+        if ((!is_https && !is_http) || !host[0]) {
+            free(cur_url); free(cur_method);
+            return rt_posix_http_err("unsupported or invalid URL scheme", wrap_result);
+        }
+        uint16_t port = (is_int(pv) && lumen_to_int(pv) > 0) ? (uint16_t)lumen_to_int(pv) : (is_https ? 443 : 80);
+        int fd = LUMEN_BAD_SOCK; void *ctx = NULL, *ssl = NULL;
+        if (is_https) {
+            if (!l2b_posix_tls_open(host, port, timeout_ms, &fd, &ctx, &ssl)) {
+                free(cur_url); free(cur_method);
+                return rt_posix_http_err("TLS handshake or connect failed", wrap_result);
+            }
+        } else {
+            fd = l2b_tcp_connect_any(host, port);
+            if (fd == LUMEN_BAD_SOCK) {
+                free(cur_url); free(cur_method);
+                return rt_posix_http_err("TCP connect failed", wrap_result);
+            }
+            if (timeout_ms > 0) {
+                struct timeval tv;
+                tv.tv_sec = (long)(timeout_ms / 1000);
+                tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+            }
+        }
+        JBuf req; jb_init(&req);
+        jb_puts(&req, cur_method); jb_putc(&req, ' ');
+        jb_puts(&req, path[0] ? path : "/");
+        if (query[0]) { jb_putc(&req, '?'); jb_puts(&req, query); }
+        jb_puts(&req, " HTTP/1.1\r\nHost: "); jb_puts(&req, host);
+        if ((is_https && port != 443) || (!is_https && port != 80)) {
+            char pb[16]; snprintf(pb, sizeof pb, ":%u", (unsigned)port); jb_puts(&req, pb);
+        }
+        jb_puts(&req, "\r\nUser-Agent: Lumen-HTTP/1.0\r\nConnection: close\r\n");
+        int has_cl = 0;
+        if (lumen_is_ptr(headers_val) && obj_kind(headers_val) == OBJ_MAP) {
+            LumenMap *hm = (LumenMap *)unbox_ptr(headers_val);
+            size_t cur = 0; const LumenMapEntry *e;
+            while ((e = map_next_entry(hm, &cur))) {
+                LumenVal ks = lumen_to_str(e->key), vs = lumen_to_str(e->val);
+                size_t kn = 0, vn = 0; const char *kp = rt_str_ptr(ks, &kn), *vp = rt_str_ptr(vs, &vn);
+                if (l2b_ci_eq(kp, kn, "content-length")) has_cl = 1;
+                if (l2b_ci_eq(kp, kn, "host") || l2b_ci_eq(kp, kn, "connection")) continue;
+                jb_put_mem(&req, kp, kn); jb_puts(&req, ": "); jb_put_mem(&req, vp, vn); jb_puts(&req, "\r\n");
+            }
+        }
+        if (cur_blen > 0 && !has_cl) {
+            char cl[48]; snprintf(cl, sizeof cl, "Content-Length: %zu\r\n", cur_blen); jb_puts(&req, cl);
+        }
+        jb_puts(&req, "\r\n");
+        int ok = rt_posix_http_io_send(fd, ssl, req.p, req.len) &&
+                 (cur_blen == 0 || rt_posix_http_io_send(fd, ssl, cur_body, cur_blen));
+        xfree(req.p);
+        L2BBuf raw; l2b_init(&raw);
+        if (ok) {
+            char tmp[8192];
+            for (;;) {
+                int r = rt_posix_http_io_recv(fd, ssl, tmp, sizeof tmp);
+                if (r > 0) l2b_mem(&raw, tmp, (size_t)r);
+                else { if (r < 0 && raw.len == 0) ok = 0; break; }
+            }
+        }
+        if (ssl) {
+            if (l2b_ossl.ssl_shutdown) l2b_ossl.ssl_shutdown(ssl);
+            l2b_ossl.ssl_free(ssl); l2b_ossl.ctx_free(ctx);
+        }
+        lumen_sock_close(fd);
+        if (!ok || raw.len == 0) {
+            free(raw.p); free(cur_url); free(cur_method);
+            return rt_posix_http_err("HTTP transport error", wrap_result);
+        }
+        size_t hdr_end = (size_t)-1;
+        for (size_t i = 0; i + 4 <= raw.len; i++) {
+            if (raw.p[i] == '\r' && raw.p[i+1] == '\n' && raw.p[i+2] == '\r' && raw.p[i+3] == '\n') { hdr_end = i; break; }
+        }
+        if (hdr_end == (size_t)-1) {
+            free(raw.p); free(cur_url); free(cur_method);
+            return rt_posix_http_err("malformed HTTP response", wrap_result);
+        }
+        char *head = (char *)malloc(hdr_end + 1);
+        memcpy(head, raw.p, hdr_end); head[hdr_end] = 0;
+        const char *sp = strchr(head, ' ');
+        int status = sp ? atoi(sp + 1) : 0;
+        LumenVal resp_hdrs = lumen_map_new();
+        LumenVal resp_hdrs_all = lumen_map_new();
+        int is_chunked = 0;
+        char *location = NULL;
+        char *crlf = strstr(head, "\r\n");
+        char *cur_h = crlf ? crlf + 2 : NULL;
+        while (cur_h && *cur_h) {
+            char *nxt = strstr(cur_h, "\r\n");
+            size_t ll = nxt ? (size_t)(nxt - cur_h) : strlen(cur_h);
+            char *col = (char *)memchr(cur_h, ':', ll);
+            if (col) {
+                size_t kl = (size_t)(col - cur_h);
+                while (kl > 0 && (cur_h[kl - 1] == ' ' || cur_h[kl - 1] == '\t')) kl--;
+                const char *vp = col + 1; size_t vl = ll - (size_t)(col + 1 - cur_h);
+                l2_trim(&vp, &vl);
+                char *lk = (char *)malloc(kl + 1);
+                for (size_t i = 0; i < kl; i++) lk[i] = (cur_h[i] >= 'A' && cur_h[i] <= 'Z') ? (char)(cur_h[i] + 32) : cur_h[i];
+                lk[kl] = 0;
+                LumenVal ks = lumen_str_new_len(lk, kl);
+                LumenVal vs = lumen_str_new_len(vp, vl);
+                lumen_map_set(resp_hdrs, ks, vs);
+                LumenVal lst = lumen_map_get(resp_hdrs_all, ks);
+                if (!lumen_is_ptr(lst) || obj_kind(lst) != OBJ_LIST) {
+                    lst = lumen_list_new(1); lumen_map_set(resp_hdrs_all, ks, lst);
+                }
+                lumen_list_push(lst, vs);
+                if (strcmp(lk, "transfer-encoding") == 0 && strstr(lumen_cstr(vs), "chunked")) is_chunked = 1;
+                if (strcmp(lk, "location") == 0 && !location) {
+                    location = (char *)malloc(vl + 1); memcpy(location, vp, vl); location[vl] = 0;
+                }
+                free(lk);
+            }
+            cur_h = nxt ? (nxt + 2) : NULL;
+        }
+        free(head);
+        if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && location && hop < 5) {
+            if (is_https && strncmp(location, "http://", 7) == 0) {
+                free(location); free(raw.p); free(cur_url); free(cur_method);
+                return rt_posix_http_err("blocked https->http redirect downgrade", wrap_result);
+            }
+            free(cur_url); cur_url = location;
+            if (status == 301 || status == 302 || status == 303) {
+                free(cur_method); cur_method = strdup("GET"); cur_body = ""; cur_blen = 0;
+            }
+            free(raw.p);
+            continue;
+        }
+        free(location);
+        const char *rb = (const char *)(raw.p + hdr_end + 4);
+        size_t rblen = raw.len - (hdr_end + 4);
+        L2BBuf dec; l2b_init(&dec);
+        const char *out_p = rb; size_t out_n = rblen;
+        if (is_chunked && rt_posix_decode_chunked(rb, rblen, &dec)) {
+            out_p = (const char *)dec.p; out_n = dec.len;
+        }
+        LumenVal res = lumen_map_new();
+        lumen_map_set(res, lumen_str_new("status"), lumen_from_int((int64_t)status));
+        lumen_map_set(res, lumen_str_new("body"), lumen_str_new_len(out_p, out_n));
+        lumen_map_set(res, lumen_str_new("headers"), resp_hdrs);
+        if (wrap_result) {
+            lumen_map_set(res, lumen_str_new("headers_all"), resp_hdrs_all);
+            lumen_map_set(res, lumen_str_new("ok"), lumen_true());
+        } else {
+            lumen_map_set(res, lumen_str_new("ok"), lumen_bool(status >= 200 && status < 300));
+        }
+        free(dec.p); free(raw.p); free(cur_url); free(cur_method);
+        return res;
+    }
+    free(cur_url); free(cur_method);
+    return rt_posix_http_err("too many redirects", wrap_result);
+}
+#endif
+
 LumenVal lumen_http_request_ex(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv, LumenVal tv) {
-#ifdef _WIN32
     const char *method = lumen_cstr(mv);
     const char *url = lumen_cstr(uv);
     int64_t tmo = lumen_to_int(tv);
+    const char *bp = NULL; size_t bn = 0; uint8_t *alloc_bp = NULL;
     if (lumen_is_ptr(bv) && obj_kind(bv) == OBJ_STR) {
-        size_t bn = 0; const char *bp = rt_str_ptr(bv, &bn);
-        return rt_winhttp_request_ex_impl(method, url, hv, bp, bn, tmo, 1);
+        bp = rt_str_ptr(bv, &bn);
+    } else {
+        alloc_bp = rt_extract_bytes(bv, &bn);
+        bp = (const char *)alloc_bp;
     }
-    size_t bn = 0; uint8_t *bp = rt_extract_bytes(bv, &bn);
-    LumenVal r = rt_winhttp_request_ex_impl(method, url, hv, (const char *)bp, bn, tmo, 1);
-    free(bp); return r;
+#ifdef _WIN32
+    LumenVal r = rt_winhttp_request_ex_impl(method, url, hv, bp, bn, tmo, 1);
 #else
-    (void)mv;(void)uv;(void)hv;(void)bv;(void)tv;
-    return rt_winhttp_err("unsupported platform", 1);
+    LumenVal r = rt_posix_http_request_ex_impl(method, url, hv, bp, bn, tmo, 1);
 #endif
+    free(alloc_bp);
+    return r;
 }
 
 LumenVal lumen_http_server_listen(LumenVal hv, LumenVal pv) { return lumen_net_listen(hv, pv); }
 
-#ifdef _WIN32
-static int l2b_read_http_msg(SOCKET s, char **out_first, LumenVal *out_hdrs, char **out_sec_ws_key, char **out_body, size_t *out_blen) {
+static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, char **out_sec_ws_key, char **out_body, size_t *out_blen) {
     L2BBuf raw; l2b_init(&raw);
     char tmp[4096]; size_t hdr_end = (size_t)-1;
     for (;;) {
@@ -15575,7 +16353,7 @@ static int l2b_read_http_msg(SOCKET s, char **out_first, LumenVal *out_hdrs, cha
             if (raw.p[i] == '\r' && raw.p[i+1] == '\n' && raw.p[i+2] == '\r' && raw.p[i+3] == '\n') { hdr_end = i; break; }
         }
         if (hdr_end != (size_t)-1) break;
-        int r = recv(s, tmp, sizeof tmp, 0);
+        int r = (int)recv(s, tmp, sizeof tmp, 0);
         if (r <= 0 || raw.len + (size_t)r > 262144) { free(raw.p); return 0; }
         l2b_mem(&raw, tmp, (size_t)r);
     }
@@ -15619,7 +16397,7 @@ static int l2b_read_http_msg(SOCKET s, char **out_first, LumenVal *out_hdrs, cha
     free(head);
     while (body.len < clen) {
         size_t want = clen - body.len; if (want > sizeof tmp) want = sizeof tmp;
-        int r = recv(s, tmp, (int)want, 0);
+        int r = (int)recv(s, tmp, (size_t)want, 0);
         if (r <= 0) break;
         l2b_mem(&body, tmp, (size_t)r);
     }
@@ -15632,10 +16410,10 @@ static int l2b_read_http_msg(SOCKET s, char **out_first, LumenVal *out_hdrs, cha
 }
 
 LumenVal lumen_http_server_accept(LumenVal lv) {
-    SOCKET c = accept((SOCKET)lumen_to_int(lv), NULL, NULL);
-    if (c == INVALID_SOCKET) return lumen_nil();
+    LumenSock c = accept((LumenSock)lumen_to_int(lv), NULL, NULL);
+    if (c == LUMEN_BAD_SOCK) return lumen_nil();
     char *first = NULL, *body = NULL; size_t blen = 0; LumenVal hdrs = lumen_nil();
-    if (!l2b_read_http_msg(c, &first, &hdrs, NULL, &body, &blen)) { closesocket(c); return lumen_nil(); }
+    if (!l2b_read_http_msg(c, &first, &hdrs, NULL, &body, &blen)) { lumen_sock_close(c); return lumen_nil(); }
     char *sp1 = strchr(first, ' ');
     char *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
     LumenVal m = lumen_map_new();
@@ -15649,7 +16427,7 @@ LumenVal lumen_http_server_accept(LumenVal lv) {
 }
 
 LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenVal bv) {
-    SOCKET conn = (SOCKET)lumen_to_int(cv);
+    LumenSock conn = (LumenSock)lumen_to_int(cv);
     int64_t st = lumen_to_int(sv);
     uint8_t *bd = NULL; size_t bl = 0; int free_bd = 0;
     if (lumen_is_ptr(bv) && obj_kind(bv) == OBJ_STR) { bd = (uint8_t *)(uintptr_t)rt_str_ptr(bv, &bl); }
@@ -15674,16 +16452,16 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
     if (!keep) jb_puts(&hdr, "Connection: close\r\n");
     jb_put_mem(&hdr, hl.p, hl.len); jb_puts(&hdr, "\r\n");
     int ok = l2b_send_all(conn, (const uint8_t *)hdr.p, hdr.len) && (bl == 0 || l2b_send_all(conn, bd, bl));
-    if (!keep) closesocket(conn);
+    if (!keep) lumen_sock_close(conn);
     xfree(hl.p); xfree(hdr.p); if (free_bd) free(bd);
     return lumen_bool(ok);
 }
 
-LumenVal lumen_http_server_close(LumenVal lv) { closesocket((SOCKET)lumen_to_int(lv)); return lumen_nil(); }
+LumenVal lumen_http_server_close(LumenVal lv) { lumen_sock_close((LumenSock)lumen_to_int(lv)); return lumen_nil(); }
 
-typedef struct { int active, is_client; SOCKET sock; } L2WsSlot;
+typedef struct { int active, is_client; LumenSock sock; } L2WsSlot;
 static L2WsSlot *l2b_ws = NULL; static size_t l2b_ws_cap = 0;
-static int64_t l2b_ws_alloc(SOCKET s, int is_client) {
+static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
     size_t idx = 0;
     for (size_t i = 1; i < l2b_ws_cap; i++) if (!l2b_ws[i].active) { idx = i; break; }
     if (!idx) {
@@ -15714,10 +16492,10 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     size_t hn = 0; const char *host = rt_str_ptr(hv, &hn);
     if (hn == 0) return lumen_from_int(-1);
     uint16_t port = (is_int(pv) && lumen_to_int(pv) > 0) ? (uint16_t)lumen_to_int(pv) : 80;
-    SOCKET sock = l2b_tcp_connect_any(host, port);
-    if (sock == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock sock = l2b_tcp_connect_any(host, port);
+    if (sock == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     uint8_t nonce[16];
-    if (!rt_csprng(nonce, 16)) { closesocket(sock); return lumen_from_int(-1); }
+    if (!rt_csprng(nonce, 16)) { lumen_sock_close(sock); return lumen_from_int(-1); }
     LumenVal kv = l2b_b64_encode_str(nonce, 16);
     size_t kn = 0; const char *ks = rt_str_ptr(kv, &kn);
     LumenVal exp_acc = l2b_ws_accept_str(ks);
@@ -15731,22 +16509,22 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     jb_put_mem(&req, ks, kn); jb_puts(&req, "\r\nSec-WebSocket-Version: 13\r\n\r\n");
     int sent = l2b_send_all(sock, (const uint8_t *)req.p, req.len);
     xfree(req.p);
-    if (!sent) { closesocket(sock); return lumen_from_int(-1); }
+    if (!sent) { lumen_sock_close(sock); return lumen_from_int(-1); }
     char *first = NULL; LumenVal hdrs = lumen_nil();
-    if (!l2b_read_http_msg(sock, &first, &hdrs, NULL, NULL, NULL)) { closesocket(sock); return lumen_from_int(-1); }
+    if (!l2b_read_http_msg(sock, &first, &hdrs, NULL, NULL, NULL)) { lumen_sock_close(sock); return lumen_from_int(-1); }
     LumenVal got_acc = lumen_map_get(hdrs, lumen_str_new("sec-websocket-accept"));
     int ok = (strstr(first, "101") != NULL) && !lumen_is_nil(got_acc) && strcmp(lumen_cstr(got_acc), lumen_cstr(exp_acc)) == 0;
     free(first);
-    if (!ok) { closesocket(sock); return lumen_from_int(-1); }
+    if (!ok) { lumen_sock_close(sock); return lumen_from_int(-1); }
     return lumen_from_int(l2b_ws_alloc(sock, 1));
 }
 
 LumenVal lumen_ws_accept(LumenVal lv) {
-    SOCKET sock = accept((SOCKET)lumen_to_int(lv), NULL, NULL);
-    if (sock == INVALID_SOCKET) return lumen_from_int(-1);
+    LumenSock sock = accept((LumenSock)lumen_to_int(lv), NULL, NULL);
+    if (sock == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     char *first = NULL, *wskey = NULL; LumenVal hdrs = lumen_nil();
     if (!l2b_read_http_msg(sock, &first, &hdrs, &wskey, NULL, NULL) || !wskey) {
-        free(first); free(wskey); closesocket(sock); return lumen_from_int(-1);
+        free(first); free(wskey); lumen_sock_close(sock); return lumen_from_int(-1);
     }
     free(first);
     LumenVal acc = l2b_ws_accept_str(wskey); free(wskey);
@@ -15756,13 +16534,13 @@ LumenVal lumen_ws_accept(LumenVal lv) {
     jb_put_mem(&resp, as, an); jb_puts(&resp, "\r\n\r\n");
     int ok = l2b_send_all(sock, (const uint8_t *)resp.p, resp.len);
     xfree(resp.p);
-    if (!ok) { closesocket(sock); return lumen_from_int(-1); }
+    if (!ok) { lumen_sock_close(sock); return lumen_from_int(-1); }
     return lumen_from_int(l2b_ws_alloc(sock, 0));
 }
 
 static int l2b_ws_send_frame(int64_t h, uint8_t opcode, const uint8_t *pay, size_t len) {
     if (h <= 0 || (size_t)h >= l2b_ws_cap || !l2b_ws[h].active) return 0;
-    SOCKET sock = l2b_ws[h].sock; int is_cli = l2b_ws[h].is_client;
+    LumenSock sock = l2b_ws[h].sock; int is_cli = l2b_ws[h].is_client;
     L2BBuf f; l2b_init(&f);
     l2b_push(&f, (uint8_t)(0x80U | (opcode & 0x0fU)));
     uint8_t mb = is_cli ? 0x80U : 0U;
@@ -15789,7 +16567,7 @@ LumenVal lumen_ws_send_binary(LumenVal hv, LumenVal dv) {
 LumenVal lumen_ws_recv(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
     if (h <= 0 || (size_t)h >= l2b_ws_cap || !l2b_ws[h].active) return lumen_nil();
-    SOCKET sock = l2b_ws[h].sock;
+    LumenSock sock = l2b_ws[h].sock;
     uint8_t h2[2];
     if (!l2b_recv_exact(sock, h2, 2)) return lumen_nil();
     uint8_t op = h2[0] & 0x0fU; int masked = (h2[1] & 0x80U) != 0; size_t plen = h2[1] & 0x7fU;
@@ -15812,22 +16590,11 @@ LumenVal lumen_ws_close(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
     if (h > 0 && (size_t)h < l2b_ws_cap && l2b_ws[h].active) {
         l2b_ws_send_frame(h, 8, (const uint8_t *)"", 0);
-        closesocket(l2b_ws[h].sock);
+        lumen_sock_close(l2b_ws[h].sock);
         l2b_ws[h].active = 0;
     }
     return lumen_nil();
 }
-#else
-LumenVal lumen_http_server_accept(LumenVal a) { (void)a; return lumen_nil(); }
-LumenVal lumen_http_server_respond(LumenVal a, LumenVal b, LumenVal c, LumenVal d) { (void)a;(void)b;(void)c;(void)d; return lumen_false(); }
-LumenVal lumen_http_server_close(LumenVal a) { (void)a; return lumen_nil(); }
-LumenVal lumen_ws_connect(LumenVal a) { (void)a; return lumen_from_int(-1); }
-LumenVal lumen_ws_accept(LumenVal a) { (void)a; return lumen_from_int(-1); }
-LumenVal lumen_ws_send_text(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_false(); }
-LumenVal lumen_ws_send_binary(LumenVal a, LumenVal b) { (void)a;(void)b; return lumen_false(); }
-LumenVal lumen_ws_recv(LumenVal a) { (void)a; return lumen_nil(); }
-LumenVal lumen_ws_close(LumenVal a) { (void)a; return lumen_nil(); }
-#endif
 
 /* ---- sqlite.* (runtime LoadLibraryA / dlopen) --------------------------- */
 

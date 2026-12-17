@@ -688,22 +688,525 @@ mod win {
     }
 }
 
+#[cfg(unix)]
+pub(crate) mod unix {
+    use super::*;
+    pub(crate) use crate::net::sys::{
+        self, AddrInfo, PollFd, SockLen, c_accept, c_bind, c_close as closesocket,
+        c_connect, c_setsockopt, c_socket as socket, poll, AF_INET, AF_INET6, AF_UNIX, INVALID,
+        IPPROTO_TCP, IPPROTO_UDP, POLLIN, SOCKET_ERROR, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+        SO_REUSEADDR,
+    };
+    use std::ffi::CString;
+    pub(crate) use std::os::raw::{c_char, c_int, c_long, c_void};
+
+    pub type Socket = crate::net::sys::Socket;
+    pub const INVALID_SOCKET: Socket = INVALID;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SockAddrIn6 {
+        pub sin6_family: u16,
+        pub sin6_port: u16,
+        pub sin6_flowinfo: u32,
+        pub sin6_addr: [u8; 16],
+        pub sin6_scope_id: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SockAddrUn {
+        pub sun_family: u16,
+        pub sun_path: [u8; 108],
+    }
+
+    pub unsafe fn bind_raw(s: Socket, addr: *const u8, len: c_int) -> c_int {
+        c_bind(s, addr, len as SockLen)
+    }
+    pub unsafe fn accept_raw(s: Socket) -> Socket {
+        c_accept(s, std::ptr::null_mut(), std::ptr::null_mut())
+    }
+    pub unsafe fn connect_raw(s: Socket, addr: *const u8, len: c_int) -> c_int {
+        c_connect(s, addr, len as SockLen)
+    }
+    pub unsafe fn recv_raw(s: Socket, buf: *mut u8, len: c_int) -> c_int {
+        sys::sock_recv(s, buf, len.max(0) as usize) as c_int
+    }
+    pub unsafe fn setsockopt_i32(
+        s: Socket,
+        level: c_int,
+        opt: c_int,
+        val: *const i32,
+        len: c_int,
+    ) -> c_int {
+        c_setsockopt(s, level, opt, val as *const c_char, len)
+    }
+
+    fn make_hints(family: c_int, socktype: c_int, protocol: c_int) -> AddrInfo {
+        AddrInfo {
+            flags: 0,
+            family,
+            socktype,
+            protocol,
+            addrlen: 0,
+            #[cfg(target_os = "linux")]
+            addr: std::ptr::null_mut(),
+            canonname: std::ptr::null_mut(),
+            #[cfg(not(target_os = "linux"))]
+            addr: std::ptr::null_mut(),
+            next: std::ptr::null_mut(),
+        }
+    }
+
+    pub fn resolve_v6(host: &str, port: u16) -> Option<SockAddrIn6> {
+        let mut sa = SockAddrIn6 {
+            sin6_family: AF_INET6 as u16,
+            sin6_port: port.to_be(),
+            sin6_flowinfo: 0,
+            sin6_addr: [0u8; 16],
+            sin6_scope_id: 0,
+        };
+        if host.is_empty() {
+            return Some(sa);
+        }
+        let clean = host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = clean.parse::<std::net::Ipv6Addr>() {
+            sa.sin6_addr = ip.octets();
+            return Some(sa);
+        }
+        let ch = CString::new(clean).ok()?;
+        unsafe {
+            let hints = make_hints(AF_INET6, 0, 0);
+            let mut res: *mut AddrInfo = std::ptr::null_mut();
+            if sys::getaddrinfo(ch.as_ptr(), std::ptr::null(), &hints, &mut res) != 0
+                || res.is_null()
+            {
+                return None;
+            }
+            if ((*res).addrlen as usize) >= std::mem::size_of::<SockAddrIn6>()
+                && !(*res).addr.is_null()
+            {
+                std::ptr::copy_nonoverlapping(
+                    (*res).addr as *const u8,
+                    &mut sa as *mut SockAddrIn6 as *mut u8,
+                    std::mem::size_of::<SockAddrIn6>(),
+                );
+                sa.sin6_port = port.to_be();
+            }
+            sys::freeaddrinfo(res);
+            Some(sa)
+        }
+    }
+
+    pub fn dns_lookup(host: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let Ok(ch) = CString::new(host) else {
+            return out;
+        };
+        unsafe {
+            let hints = make_hints(0, SOCK_STREAM, 0);
+            let mut res: *mut AddrInfo = std::ptr::null_mut();
+            if sys::getaddrinfo(ch.as_ptr(), std::ptr::null(), &hints, &mut res) != 0
+                || res.is_null()
+            {
+                return out;
+            }
+            let mut cur = res;
+            while !cur.is_null() {
+                let ai = &*cur;
+                if ai.family == AF_INET && ai.addrlen >= 8 && !ai.addr.is_null() {
+                    let b = std::slice::from_raw_parts(ai.addr as *const u8, 8);
+                    let ip = std::net::Ipv4Addr::new(b[4], b[5], b[6], b[7]).to_string();
+                    if !out.contains(&ip) {
+                        out.push(ip);
+                    }
+                } else if ai.family == AF_INET6 && ai.addrlen >= 24 && !ai.addr.is_null() {
+                    let b = std::slice::from_raw_parts(ai.addr as *const u8, 24);
+                    let octs: [u8; 16] = b[8..24].try_into().unwrap();
+                    let ip = std::net::Ipv6Addr::from(octs).to_string();
+                    if !out.contains(&ip) {
+                        out.push(ip);
+                    }
+                }
+                cur = ai.next;
+            }
+            sys::freeaddrinfo(res);
+        }
+        out
+    }
+
+    pub fn tcp_connect_any(host: &str, port: u16) -> Option<Socket> {
+        let clean = host.trim_start_matches('[').trim_end_matches(']');
+        let ch = CString::new(clean).ok()?;
+        let cp = CString::new(port.to_string()).ok()?;
+        unsafe {
+            let hints = make_hints(0, SOCK_STREAM, IPPROTO_TCP);
+            let mut res: *mut AddrInfo = std::ptr::null_mut();
+            if sys::getaddrinfo(ch.as_ptr(), cp.as_ptr(), &hints, &mut res) != 0 || res.is_null() {
+                return None;
+            }
+            let mut cur = res;
+            let mut sock_ok = None;
+            while !cur.is_null() {
+                let ai = &*cur;
+                let s = socket(ai.family, ai.socktype, ai.protocol);
+                if s != INVALID_SOCKET {
+                    if connect_raw(s, ai.addr as *const u8, ai.addrlen as c_int) != SOCKET_ERROR {
+                        sock_ok = Some(s);
+                        break;
+                    }
+                    closesocket(s);
+                }
+                cur = ai.next;
+            }
+            sys::freeaddrinfo(res);
+            sock_ok
+        }
+    }
+
+    pub fn send_all(s: Socket, mut data: &[u8]) -> bool {
+        while !data.is_empty() {
+            let chunk = data.len().min(65536);
+            let n = unsafe { sys::sock_send(s, data.as_ptr(), chunk) };
+            if n <= 0 {
+                return false;
+            }
+            data = &data[n as usize..];
+        }
+        true
+    }
+
+    pub fn recv_exact(s: Socket, need: usize) -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; need];
+        let mut got = 0usize;
+        while got < need {
+            let n = unsafe { sys::sock_recv(s, buf[got..].as_mut_ptr(), (need - got).min(65536)) };
+            if n <= 0 {
+                return None;
+            }
+            got += n as usize;
+        }
+        Some(buf)
+    }
+
+    pub fn poll_many_list(fds_v: &Value, timeout_ms: i64) -> Value {
+        let Value::List(xs) = fds_v else {
+            return list_val(Vec::new());
+        };
+        let mut pfds: Vec<PollFd> = xs
+            .borrow()
+            .iter()
+            .take(1024)
+            .map(|v| PollFd {
+                fd: int_of(v) as Socket,
+                events: POLLIN,
+                revents: 0,
+            })
+            .collect();
+        if pfds.is_empty() {
+            return list_val(Vec::new());
+        }
+        let tmo = if timeout_ms < 0 {
+            -1
+        } else {
+            timeout_ms.min(i32::MAX as i64) as c_int
+        };
+        let r = unsafe { poll(pfds.as_mut_ptr(), pfds.len(), tmo) };
+        if r <= 0 {
+            return list_val(Vec::new());
+        }
+        let ready: Vec<Value> = pfds
+            .iter()
+            .filter(|p| (p.revents & POLLIN) != 0)
+            .map(|p| Value::Int(p.fd as i64))
+            .collect();
+        list_val(ready)
+    }
+
+    // ---- OpenSSL TLS (runtime-loaded libssl.so.3 / libssl.so.1.1 / libssl.so)
+
+    type FnTlsMethod = unsafe extern "C" fn() -> *const c_void;
+    type FnCtxNew = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+    type FnCtxFree = unsafe extern "C" fn(*mut c_void);
+    type FnCtxPaths = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnCtxVerify = unsafe extern "C" fn(*mut c_void, c_int, *const c_void);
+    type FnSslNew = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type FnSslFree = unsafe extern "C" fn(*mut c_void);
+    type FnSslSetFd = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type FnSslCtrl = unsafe extern "C" fn(*mut c_void, c_int, c_long, *mut c_void) -> c_long;
+    type FnSslSet1Host = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
+    type FnSslConnect = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnSslWrite = unsafe extern "C" fn(*mut c_void, *const c_void, c_int) -> c_int;
+    type FnSslRead = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int;
+    type FnSslShutdown = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+    struct SslApi {
+        tls_client_method: FnTlsMethod,
+        ctx_new: FnCtxNew,
+        ctx_free: FnCtxFree,
+        ctx_set_default_verify_paths: FnCtxPaths,
+        ctx_set_verify: FnCtxVerify,
+        ssl_new: FnSslNew,
+        ssl_free: FnSslFree,
+        ssl_set_fd: FnSslSetFd,
+        ssl_ctrl: Option<FnSslCtrl>,
+        ssl_set1_host: Option<FnSslSet1Host>,
+        ssl_connect: FnSslConnect,
+        ssl_write: FnSslWrite,
+        ssl_read: FnSslRead,
+        ssl_shutdown: Option<FnSslShutdown>,
+    }
+
+    fn ssl_api() -> Option<&'static SslApi> {
+        static API: OnceLock<Option<SslApi>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let candidates = ["libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.dylib"];
+            let mut h = 0i64;
+            for name in candidates {
+                h = crate::ffi::dlopen(name);
+                if h != 0 {
+                    break;
+                }
+            }
+            if h == 0 {
+                return None;
+            }
+            let sym = |n: &str| crate::ffi::dlsym(h, n) as usize as *mut c_void;
+            let mut method_p = sym("TLS_client_method");
+            if method_p.is_null() {
+                method_p = sym("SSLv23_client_method");
+            }
+            let ctx_new = sym("SSL_CTX_new");
+            let ctx_free = sym("SSL_CTX_free");
+            let ctx_paths = sym("SSL_CTX_set_default_verify_paths");
+            let ctx_verify = sym("SSL_CTX_set_verify");
+            let ssl_new = sym("SSL_new");
+            let ssl_free = sym("SSL_free");
+            let ssl_set_fd = sym("SSL_set_fd");
+            let ssl_connect = sym("SSL_connect");
+            let ssl_write = sym("SSL_write");
+            let ssl_read = sym("SSL_read");
+            if [
+                method_p,
+                ctx_new,
+                ctx_free,
+                ctx_paths,
+                ctx_verify,
+                ssl_new,
+                ssl_free,
+                ssl_set_fd,
+                ssl_connect,
+                ssl_write,
+                ssl_read,
+            ]
+            .iter()
+            .any(|p| p.is_null())
+            {
+                return None;
+            }
+            let opt_ctrl = {
+                let p = sym("SSL_ctrl");
+                if p.is_null() { None } else { Some(std::mem::transmute::<*mut c_void, FnSslCtrl>(p)) }
+            };
+            let opt_host = {
+                let p = sym("SSL_set1_host");
+                if p.is_null() { None } else { Some(std::mem::transmute::<*mut c_void, FnSslSet1Host>(p)) }
+            };
+            let opt_shut = {
+                let p = sym("SSL_shutdown");
+                if p.is_null() { None } else { Some(std::mem::transmute::<*mut c_void, FnSslShutdown>(p)) }
+            };
+            Some(SslApi {
+                tls_client_method: std::mem::transmute::<*mut c_void, FnTlsMethod>(method_p),
+                ctx_new: std::mem::transmute::<*mut c_void, FnCtxNew>(ctx_new),
+                ctx_free: std::mem::transmute::<*mut c_void, FnCtxFree>(ctx_free),
+                ctx_set_default_verify_paths: std::mem::transmute::<*mut c_void, FnCtxPaths>(ctx_paths),
+                ctx_set_verify: std::mem::transmute::<*mut c_void, FnCtxVerify>(ctx_verify),
+                ssl_new: std::mem::transmute::<*mut c_void, FnSslNew>(ssl_new),
+                ssl_free: std::mem::transmute::<*mut c_void, FnSslFree>(ssl_free),
+                ssl_set_fd: std::mem::transmute::<*mut c_void, FnSslSetFd>(ssl_set_fd),
+                ssl_ctrl: opt_ctrl,
+                ssl_set1_host: opt_host,
+                ssl_connect: std::mem::transmute::<*mut c_void, FnSslConnect>(ssl_connect),
+                ssl_write: std::mem::transmute::<*mut c_void, FnSslWrite>(ssl_write),
+                ssl_read: std::mem::transmute::<*mut c_void, FnSslRead>(ssl_read),
+                ssl_shutdown: opt_shut,
+            })
+        })
+        .as_ref()
+    }
+
+    struct TlsSess {
+        sock: Socket,
+        ctx: *mut c_void,
+        ssl: *mut c_void,
+    }
+    unsafe impl Send for TlsSess {}
+
+    fn tls_table() -> &'static Mutex<Vec<Option<TlsSess>>> {
+        static T: OnceLock<Mutex<Vec<Option<TlsSess>>>> = OnceLock::new();
+        T.get_or_init(|| Mutex::new(vec![None]))
+    }
+
+    pub fn tls_open_fd(sock: Socket, host: &str) -> Result<i64, String> {
+        let Some(api) = ssl_api() else {
+            unsafe { closesocket(sock); }
+            return Err("TLS unavailable: libssl.so could not be loaded".into());
+        };
+        let Ok(chost) = CString::new(host) else {
+            unsafe { closesocket(sock); }
+            return Err("TLS: invalid host".into());
+        };
+        unsafe {
+            let method = (api.tls_client_method)();
+            let ctx = (api.ctx_new)(method);
+            if ctx.is_null() {
+                closesocket(sock);
+                return Err("TLS: SSL_CTX_new failed".into());
+            }
+            let _ = (api.ctx_set_default_verify_paths)(ctx);
+            (api.ctx_set_verify)(ctx, 1 /* SSL_VERIFY_PEER */, std::ptr::null());
+            let ssl = (api.ssl_new)(ctx);
+            if ssl.is_null() {
+                (api.ctx_free)(ctx);
+                closesocket(sock);
+                return Err("TLS: SSL_new failed".into());
+            }
+            if (api.ssl_set_fd)(ssl, sock) != 1 {
+                (api.ssl_free)(ssl);
+                (api.ctx_free)(ctx);
+                closesocket(sock);
+                return Err("TLS: SSL_set_fd failed".into());
+            }
+            // SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0
+            if let Some(ctrl) = api.ssl_ctrl {
+                let _ = ctrl(ssl, 55, 0, chost.as_ptr() as *mut c_void);
+            }
+            if let Some(set_host) = api.ssl_set1_host {
+                let _ = set_host(ssl, chost.as_ptr());
+            }
+            if (api.ssl_connect)(ssl) != 1 {
+                (api.ssl_free)(ssl);
+                (api.ctx_free)(ctx);
+                closesocket(sock);
+                return Err(format!("TLS handshake/verification failed for {host}"));
+            }
+            let mut t = tls_table().lock().unwrap();
+            for (i, slot) in t.iter_mut().enumerate().skip(1) {
+                if slot.is_none() {
+                    *slot = Some(TlsSess { sock, ctx, ssl });
+                    return Ok(i as i64);
+                }
+            }
+            t.push(Some(TlsSess { sock, ctx, ssl }));
+            Ok((t.len() - 1) as i64)
+        }
+    }
+
+    pub fn tls_connect(host: &str, port: u16) -> i64 {
+        let Some(sock) = tcp_connect_any(host, port) else {
+            return -1;
+        };
+        tls_open_fd(sock, host).unwrap_or(-1)
+    }
+
+    pub fn tls_send(h: i64, data: &[u8]) -> i64 {
+        let Some(api) = ssl_api() else {
+            return -1;
+        };
+        let mut t = tls_table().lock().unwrap();
+        let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else {
+            return -1;
+        };
+        let mut sent = 0usize;
+        while sent < data.len() {
+            let chunk = (data.len() - sent).min(16384) as c_int;
+            let n = unsafe { (api.ssl_write)(sess.ssl, data[sent..].as_ptr() as *const c_void, chunk) };
+            if n <= 0 {
+                return -1;
+            }
+            sent += n as usize;
+        }
+        sent as i64
+    }
+
+    pub fn tls_recv_bytes(h: i64, out: &mut [u8]) -> isize {
+        let Some(api) = ssl_api() else {
+            return -1;
+        };
+        let mut t = tls_table().lock().unwrap();
+        let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else {
+            return -1;
+        };
+        if out.is_empty() {
+            return 0;
+        }
+        let n = unsafe {
+            (api.ssl_read)(
+                sess.ssl,
+                out.as_mut_ptr() as *mut c_void,
+                out.len().min(i32::MAX as usize) as c_int,
+            )
+        };
+        n as isize
+    }
+
+    pub fn tls_recv(h: i64, max_bytes: usize) -> String {
+        if max_bytes == 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u8; max_bytes.min(65536)];
+        let n = tls_recv_bytes(h, &mut buf);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+    }
+
+    pub fn tls_close(h: i64) {
+        let mut t = tls_table().lock().unwrap();
+        if let Some(slot) = t.get_mut(h as usize) {
+            if let Some(sess) = slot.take() {
+                unsafe {
+                    if let Some(api) = ssl_api() {
+                        if let Some(shut) = api.ssl_shutdown {
+                            let _ = shut(sess.ssl);
+                        }
+                        (api.ssl_free)(sess.ssl);
+                        (api.ctx_free)(sess.ctx);
+                    }
+                    closesocket(sess.sock);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+use win as os_net;
+#[cfg(unix)]
+use unix as os_net;
+
 // ============================================================================
 // net.* Wave L.2b extensions
 // ============================================================================
 
 pub(crate) fn net_tcp_listen6(host: &str, port: i64) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        use win::*;
+        use os_net::*;
+        #[cfg(windows)]
+        let set_reuse = |s, p: *const i32| unsafe { setsockopt(s, SOL_SOCKET, SO_REUSEADDR, p as *const c_char, 4) };
+        #[cfg(unix)]
+        let set_reuse = |s, p: *const i32| unsafe { setsockopt_i32(s, SOL_SOCKET, SO_REUSEADDR, p, 4) };
         let Some(sa) = resolve_v6(host, port as u16) else { return -1 };
         unsafe {
             let s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
             if s == INVALID_SOCKET { return -1; }
             let one = 1i32;
-            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const c_char, 4);
-            if bind_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as i32) == SOCKET_ERROR
-                || sys::listen(s, 128) == SOCKET_ERROR
+            set_reuse(s, &one);
+            if bind_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as c_int) == SOCKET_ERROR
+                || sys::c_listen(s, 128) == SOCKET_ERROR
             {
                 closesocket(s);
                 return -1;
@@ -711,39 +1214,39 @@ pub(crate) fn net_tcp_listen6(host: &str, port: i64) -> i64 {
             s as i64
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (host, port); -1 }
 }
 
 pub(crate) fn net_tcp_connect6(host: &str, port: i64) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        use win::*;
+        use os_net::*;
         let Some(sa) = resolve_v6(host, port as u16) else { return -1 };
         unsafe {
             let s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
             if s == INVALID_SOCKET { return -1; }
-            if connect_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as i32) == SOCKET_ERROR {
+            if connect_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as c_int) == SOCKET_ERROR {
                 closesocket(s);
                 return -1;
             }
             s as i64
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (host, port); -1 }
 }
 
 pub(crate) fn net_udp_bind6(host: &str, port: i64) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        use win::*;
+        use os_net::*;
         let Some(sa) = resolve_v6(host, port as u16) else { return -1 };
         unsafe {
             let s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
             if s == INVALID_SOCKET { return -1; }
             if (!host.is_empty() || port != 0)
-                && bind_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as i32) == SOCKET_ERROR
+                && bind_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as c_int) == SOCKET_ERROR
             {
                 closesocket(s);
                 return -1;
@@ -751,22 +1254,22 @@ pub(crate) fn net_udp_bind6(host: &str, port: i64) -> i64 {
             s as i64
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (host, port); -1 }
 }
 
 pub(crate) fn net_dns_lookup(host: &str) -> Value {
-    #[cfg(windows)]
-    { list_val(win::dns_lookup(host).into_iter().map(str_val).collect()) }
-    #[cfg(not(windows))]
+    #[cfg(any(windows, unix))]
+    { list_val(os_net::dns_lookup(host).into_iter().map(str_val).collect()) }
+    #[cfg(not(any(windows, unix)))]
     { let _ = host; list_val(Vec::new()) }
 }
 
 pub(crate) fn net_unix_listen(path: &str) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        use win::*;
-        startup();
+        use os_net::*;
+        sys::startup();
         let pb = path.as_bytes();
         if pb.len() >= 107 { return -1; }
         let _ = std::fs::remove_file(path);
@@ -775,9 +1278,9 @@ pub(crate) fn net_unix_listen(path: &str) -> i64 {
         unsafe {
             let s = socket(AF_UNIX, SOCK_STREAM, 0);
             if s == INVALID_SOCKET { return -1; }
-            let alen = (2 + pb.len() + 1) as i32;
+            let alen = (2 + pb.len() + 1) as c_int;
             if bind_raw(s, &sa as *const SockAddrUn as *const u8, alen) == SOCKET_ERROR
-                || sys::listen(s, 128) == SOCKET_ERROR
+                || sys::c_listen(s, 128) == SOCKET_ERROR
             {
                 closesocket(s);
                 return -1;
@@ -785,15 +1288,15 @@ pub(crate) fn net_unix_listen(path: &str) -> i64 {
             s as i64
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = path; -1 }
 }
 
 pub(crate) fn net_unix_connect(path: &str) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        use win::*;
-        startup();
+        use os_net::*;
+        sys::startup();
         let pb = path.as_bytes();
         if pb.len() >= 107 { return -1; }
         let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
@@ -801,7 +1304,7 @@ pub(crate) fn net_unix_connect(path: &str) -> i64 {
         unsafe {
             let s = socket(AF_UNIX, SOCK_STREAM, 0);
             if s == INVALID_SOCKET { return -1; }
-            let alen = (2 + pb.len() + 1) as i32;
+            let alen = (2 + pb.len() + 1) as c_int;
             if connect_raw(s, &sa as *const SockAddrUn as *const u8, alen) == SOCKET_ERROR {
                 closesocket(s);
                 return -1;
@@ -809,7 +1312,7 @@ pub(crate) fn net_unix_connect(path: &str) -> i64 {
             s as i64
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = path; -1 }
 }
 
@@ -840,32 +1343,34 @@ pub(crate) fn net_poll_many(fds_v: &Value, timeout_ms: i64) -> Value {
             .collect();
         list_val(ready)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    { unix::poll_many_list(fds_v, timeout_ms) }
+    #[cfg(not(any(windows, unix)))]
     { let _ = (fds_v, timeout_ms); list_val(Vec::new()) }
 }
 
 pub(crate) fn net_tls_connect(host: &str, port: i64) -> i64 {
-    #[cfg(windows)]
-    { win::tls_connect(host, port as u16) }
-    #[cfg(not(windows))]
+    #[cfg(any(windows, unix))]
+    { os_net::tls_connect(host, port as u16) }
+    #[cfg(not(any(windows, unix)))]
     { let _ = (host, port); -1 }
 }
 pub(crate) fn net_tls_send(h: i64, data: &str) -> i64 {
-    #[cfg(windows)]
-    { win::tls_send(h, data.as_bytes()) }
-    #[cfg(not(windows))]
+    #[cfg(any(windows, unix))]
+    { os_net::tls_send(h, data.as_bytes()) }
+    #[cfg(not(any(windows, unix)))]
     { let _ = (h, data); -1 }
 }
 pub(crate) fn net_tls_recv(h: i64, max_bytes: i64) -> String {
-    #[cfg(windows)]
-    { win::tls_recv(h, max_bytes.max(0) as usize) }
-    #[cfg(not(windows))]
+    #[cfg(any(windows, unix))]
+    { os_net::tls_recv(h, max_bytes.max(0) as usize) }
+    #[cfg(not(any(windows, unix)))]
     { let _ = (h, max_bytes); String::new() }
 }
 pub(crate) fn net_tls_close(h: i64) {
-    #[cfg(windows)]
-    { win::tls_close(h); }
-    #[cfg(not(windows))]
+    #[cfg(any(windows, unix))]
+    { os_net::tls_close(h); }
+    #[cfg(not(any(windows, unix)))]
     { let _ = h; }
 }
 
@@ -1091,15 +1596,15 @@ pub(crate) fn http_server_listen(a: &[Value]) -> Result<Value, String> {
     crate::net::listen(a)
 }
 
-#[cfg(windows)]
-fn read_http_message(sock: win::Socket) -> Option<(String, HashMap<String, String>, String)> {
+#[cfg(any(windows, unix))]
+fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, String>, String)> {
     let mut raw = Vec::new();
     let mut tmp = [0u8; 4096];
     let hdr_end = loop {
         if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
-        let n = unsafe { win::recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as i32) };
+        let n = unsafe { os_net::recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as i32) };
         if n <= 0 {
             return None;
         }
@@ -1126,7 +1631,7 @@ fn read_http_message(sock: win::Socket) -> Option<(String, HashMap<String, Strin
     }
     while body.len() < content_len {
         let want = (content_len - body.len()).min(tmp.len());
-        let n = unsafe { win::recv_raw(sock, tmp.as_mut_ptr(), want as i32) };
+        let n = unsafe { os_net::recv_raw(sock, tmp.as_mut_ptr(), want as i32) };
         if n <= 0 {
             break;
         }
@@ -1137,14 +1642,14 @@ fn read_http_message(sock: win::Socket) -> Option<(String, HashMap<String, Strin
 }
 
 pub(crate) fn http_server_accept(listener: i64) -> Value {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        let c = unsafe { win::accept_raw(listener as win::Socket) };
-        if c == win::INVALID_SOCKET {
+        let c = unsafe { os_net::accept_raw(listener as os_net::Socket) };
+        if c == os_net::INVALID_SOCKET {
             return Value::Nil;
         }
         let Some((first, hdrs, body)) = read_http_message(c) else {
-            unsafe { win::closesocket(c); }
+            unsafe { os_net::closesocket(c); }
             return Value::Nil;
         };
         let mut parts = first.split_whitespace();
@@ -1164,14 +1669,14 @@ pub(crate) fn http_server_accept(listener: i64) -> Value {
             ("body", str_val(body)),
         ])
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = listener; Value::Nil }
 }
 
 pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        let conn = int_of(arg(a, 0)?) as win::Socket;
+        let conn = int_of(arg(a, 0)?) as os_net::Socket;
         let status = int_of(arg(a, 1)?);
         let body = val_bytes(arg(a, 3)?, "http.server_respond")?;
         let mut keep_alive = false;
@@ -1208,20 +1713,20 @@ pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
         }
         head.push_str(&hdr_lines);
         head.push_str("\r\n");
-        let ok = win::send_all(conn, head.as_bytes()) && win::send_all(conn, &body);
+        let ok = os_net::send_all(conn, head.as_bytes()) && os_net::send_all(conn, &body);
         if !keep_alive {
-            unsafe { win::closesocket(conn); }
+            unsafe { os_net::closesocket(conn); }
         }
         Ok(Value::Bool(ok))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = a; Ok(Value::Bool(false)) }
 }
 
 pub(crate) fn http_server_close(listener: i64) {
-    #[cfg(windows)]
-    unsafe { win::closesocket(listener as win::Socket); }
-    #[cfg(not(windows))]
+    #[cfg(any(windows, unix))]
+    unsafe { os_net::closesocket(listener as os_net::Socket); }
+    #[cfg(not(any(windows, unix)))]
     { let _ = listener; }
 }
 
@@ -1229,19 +1734,19 @@ pub(crate) fn http_server_close(listener: i64) {
 // ws.* (RFC 6455 client + server)
 // ============================================================================
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 struct WsConn {
-    sock: win::Socket,
+    sock: os_net::Socket,
     is_client: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn ws_table() -> &'static Mutex<Vec<Option<WsConn>>> {
     static T: OnceLock<Mutex<Vec<Option<WsConn>>>> = OnceLock::new();
     T.get_or_init(|| Mutex::new(vec![None]))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn ws_alloc(conn: WsConn) -> i64 {
     let mut t = ws_table().lock().unwrap();
     for (i, slot) in t.iter_mut().enumerate().skip(1) {
@@ -1255,7 +1760,7 @@ fn ws_alloc(conn: WsConn) -> i64 {
 }
 
 pub(crate) fn ws_connect(url: &str) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         let parsed = url_parse(url);
         let Value::Map(m) = parsed else { return -1 };
@@ -1273,10 +1778,10 @@ pub(crate) fn ws_connect(url: &str) -> i64 {
             path.push('?');
             path.push_str(&query);
         }
-        let Some(sock) = win::tcp_connect_any(&host, port) else { return -1 };
+        let Some(sock) = os_net::tcp_connect_any(&host, port) else { return -1 };
         let mut nonce = [0u8; 16];
         if fill_csprng(&mut nonce).is_err() {
-            unsafe { win::closesocket(sock); }
+            unsafe { os_net::closesocket(sock); }
             return -1;
         }
         let key = b64_encode_bytes(&nonce);
@@ -1284,56 +1789,56 @@ pub(crate) fn ws_connect(url: &str) -> i64 {
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
-        if !win::send_all(sock, req.as_bytes()) {
-            unsafe { win::closesocket(sock); }
+        if !os_net::send_all(sock, req.as_bytes()) {
+            unsafe { os_net::closesocket(sock); }
             return -1;
         }
         let Some((first, hdrs, _)) = read_http_message(sock) else {
-            unsafe { win::closesocket(sock); }
+            unsafe { os_net::closesocket(sock); }
             return -1;
         };
         if !first.contains("101")
             || hdrs.get("sec-websocket-accept").map(|s| s.trim()) != Some(expected_acc.as_str())
         {
-            unsafe { win::closesocket(sock); }
+            unsafe { os_net::closesocket(sock); }
             return -1;
         }
         ws_alloc(WsConn { sock, is_client: true })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = url; -1 }
 }
 
 pub(crate) fn ws_accept(listener: i64) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        let sock = unsafe { win::accept_raw(listener as win::Socket) };
-        if sock == win::INVALID_SOCKET {
+        let sock = unsafe { os_net::accept_raw(listener as os_net::Socket) };
+        if sock == os_net::INVALID_SOCKET {
             return -1;
         }
         let Some((_, hdrs, _)) = read_http_message(sock) else {
-            unsafe { win::closesocket(sock); }
+            unsafe { os_net::closesocket(sock); }
             return -1;
         };
         let Some(key) = hdrs.get("sec-websocket-key") else {
-            unsafe { win::closesocket(sock); }
+            unsafe { os_net::closesocket(sock); }
             return -1;
         };
         let acc = ws_accept_key(key);
         let resp = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {acc}\r\n\r\n"
         );
-        if !win::send_all(sock, resp.as_bytes()) {
-            unsafe { win::closesocket(sock); }
+        if !os_net::send_all(sock, resp.as_bytes()) {
+            unsafe { os_net::closesocket(sock); }
             return -1;
         }
         ws_alloc(WsConn { sock, is_client: false })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = listener; -1 }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn ws_send_frame(h: i64, opcode: u8, payload: &[u8]) -> bool {
     let t = ws_table().lock().unwrap();
     let Some(conn) = t.get(h as usize).and_then(|s| s.as_ref()) else { return false };
@@ -1362,49 +1867,49 @@ fn ws_send_frame(h: i64, opcode: u8, payload: &[u8]) -> bool {
     } else {
         frame.extend_from_slice(payload);
     }
-    win::send_all(sock, &frame)
+    os_net::send_all(sock, &frame)
 }
 
 pub(crate) fn ws_send_text(h: i64, text: &str) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { ws_send_frame(h, 1, text.as_bytes()) }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (h, text); false }
 }
 pub(crate) fn ws_send_binary(h: i64, data: &[u8]) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { ws_send_frame(h, 2, data) }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (h, data); false }
 }
 
 pub(crate) fn ws_recv(h: i64) -> Value {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         let sock = {
             let t = ws_table().lock().unwrap();
             let Some(conn) = t.get(h as usize).and_then(|s| s.as_ref()) else { return Value::Nil };
             conn.sock
         };
-        let Some(h2) = win::recv_exact(sock, 2) else { return Value::Nil };
+        let Some(h2) = os_net::recv_exact(sock, 2) else { return Value::Nil };
         let opcode = h2[0] & 0x0f;
         let masked = (h2[1] & 0x80) != 0;
         let mut plen = (h2[1] & 0x7f) as usize;
         if plen == 126 {
-            let Some(b2) = win::recv_exact(sock, 2) else { return Value::Nil };
+            let Some(b2) = os_net::recv_exact(sock, 2) else { return Value::Nil };
             plen = u16::from_be_bytes([b2[0], b2[1]]) as usize;
         } else if plen == 127 {
-            let Some(b8) = win::recv_exact(sock, 8) else { return Value::Nil };
+            let Some(b8) = os_net::recv_exact(sock, 8) else { return Value::Nil };
             plen = u64::from_be_bytes(b8.try_into().unwrap()) as usize;
         }
         let mkey = if masked {
-            let Some(mk) = win::recv_exact(sock, 4) else { return Value::Nil };
+            let Some(mk) = os_net::recv_exact(sock, 4) else { return Value::Nil };
             [mk[0], mk[1], mk[2], mk[3]]
         } else {
             [0u8; 4]
         };
         let mut payload = if plen > 0 {
-            let Some(p) = win::recv_exact(sock, plen) else { return Value::Nil };
+            let Some(p) = os_net::recv_exact(sock, plen) else { return Value::Nil };
             p
         } else {
             Vec::new()
@@ -1423,22 +1928,22 @@ pub(crate) fn ws_recv(h: i64) -> Value {
         };
         map_val(vec![("type", str_val(kind.into())), ("data", data_v)])
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = h; Value::Nil }
 }
 
 pub(crate) fn ws_close(h: i64) {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         let _ = ws_send_frame(h, 8, &[]);
         let mut t = ws_table().lock().unwrap();
         if let Some(slot) = t.get_mut(h as usize) {
             if let Some(conn) = slot.take() {
-                unsafe { win::closesocket(conn.sock); }
+                unsafe { os_net::closesocket(conn.sock); }
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = h; }
 }
 
@@ -1446,7 +1951,7 @@ pub(crate) fn ws_close(h: i64) {
 // sqlite.* (runtime-loaded sqlite3.dll / winsqlite3.dll via LoadLibraryA)
 // ============================================================================
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 mod sqlite_sys {
     use super::*;
     use std::ffi::{CStr, CString};
@@ -1489,27 +1994,50 @@ mod sqlite_sys {
     unsafe fn api() -> Option<&'static SqlApi> {
         static API: OnceLock<Option<SqlApi>> = OnceLock::new();
         API.get_or_init(|| {
-            let mut m = win::LoadLibraryA(b"sqlite3.dll\0".as_ptr() as *const c_char);
-            if m.is_null() {
-                m = win::LoadLibraryA(b"winsqlite3.dll\0".as_ptr() as *const c_char);
-            }
-            if m.is_null() {
-                return None;
-            }
-            let sym = |name: &[u8]| win::GetProcAddress(m, name.as_ptr() as *const c_char);
-            let open = sym(b"sqlite3_open\0");
-            let close = sym(b"sqlite3_close\0");
-            let exec = sym(b"sqlite3_exec\0");
-            let prep = sym(b"sqlite3_prepare_v2\0");
-            let step = sym(b"sqlite3_step\0");
-            let col_cnt = sym(b"sqlite3_column_count\0");
-            let col_name = sym(b"sqlite3_column_name\0");
-            let col_type = sym(b"sqlite3_column_type\0");
-            let col_i64 = sym(b"sqlite3_column_int64\0");
-            let col_f64 = sym(b"sqlite3_column_double\0");
-            let col_txt = sym(b"sqlite3_column_text\0");
-            let fin = sym(b"sqlite3_finalize\0");
-            let free = sym(b"sqlite3_free\0");
+            #[cfg(windows)]
+            let sym = {
+                let mut m = win::LoadLibraryA(b"sqlite3.dll\0".as_ptr() as *const c_char);
+                if m.is_null() {
+                    m = win::LoadLibraryA(b"winsqlite3.dll\0".as_ptr() as *const c_char);
+                }
+                if m.is_null() {
+                    return None;
+                }
+                move |name: &str| -> *mut c_void {
+                    let Ok(cs) = CString::new(name) else { return std::ptr::null_mut(); };
+                    win::GetProcAddress(m, cs.as_ptr())
+                }
+            };
+            #[cfg(unix)]
+            let sym = {
+                let candidates = ["libsqlite3.so.0", "libsqlite3.so", "libsqlite3.dylib"];
+                let mut h = 0i64;
+                for name in candidates {
+                    h = crate::ffi::dlopen(name);
+                    if h != 0 {
+                        break;
+                    }
+                }
+                if h == 0 {
+                    return None;
+                }
+                move |name: &str| -> *mut c_void {
+                    crate::ffi::dlsym(h, name) as usize as *mut c_void
+                }
+            };
+            let open = sym("sqlite3_open");
+            let close = sym("sqlite3_close");
+            let exec = sym("sqlite3_exec");
+            let prep = sym("sqlite3_prepare_v2");
+            let step = sym("sqlite3_step");
+            let col_cnt = sym("sqlite3_column_count");
+            let col_name = sym("sqlite3_column_name");
+            let col_type = sym("sqlite3_column_type");
+            let col_i64 = sym("sqlite3_column_int64");
+            let col_f64 = sym("sqlite3_column_double");
+            let col_txt = sym("sqlite3_column_text");
+            let fin = sym("sqlite3_finalize");
+            let free = sym("sqlite3_free");
             if [open, close, exec, prep, step, col_cnt, col_name, col_type, col_i64, col_f64, col_txt, fin, free]
                 .iter()
                 .any(|p| p.is_null())
@@ -1642,32 +2170,32 @@ mod sqlite_sys {
 }
 
 pub(crate) fn sqlite_available() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { sqlite_sys::available() }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { false }
 }
 pub(crate) fn sqlite_open(path: &str) -> i64 {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { sqlite_sys::open(path) }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = path; -1 }
 }
 pub(crate) fn sqlite_exec(h: i64, sql: &str) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { sqlite_sys::exec(h, sql) }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (h, sql); false }
 }
 pub(crate) fn sqlite_query(h: i64, sql: &str) -> Result<Value, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { sqlite_sys::query(h, sql) }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = (h, sql); Err("sqlite.query: unsupported on this platform".into()) }
 }
 pub(crate) fn sqlite_close(h: i64) {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     { sqlite_sys::close(h); }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     { let _ = h; }
 }

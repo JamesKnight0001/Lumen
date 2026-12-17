@@ -597,13 +597,17 @@ fn nogc_fastmath_autovectorizes_to_avx2_fma() {
         "    print(0)\n",
     );
     let prog = parse_program(src).unwrap();
-    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    let ir = lumenc::llvmgen::LlvmGen::new()
+        .generate_for_target(&prog, "x86_64-unknown-linux-gnu")
+        .unwrap();
     let dir = std::env::temp_dir();
     let ll = dir.join("lumen_test_saxpy_avx2.ll");
     let asm = dir.join("lumen_test_saxpy_avx2.s");
     std::fs::write(&ll, &ir).unwrap();
     let out = std::process::Command::new(&clang.program)
         .args([
+            "-target",
+            "x86_64-unknown-linux-gnu",
             "-x",
             "ir",
             &ll.to_string_lossy(),
@@ -753,8 +757,9 @@ fn run_lumen_all_backends(tag: &str, src: &str) -> String {
         .trim()
         .to_string();
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("prog_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("prog_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -1389,7 +1394,10 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
         "vm mismatch"
     );
 
-    let llvm_exe = dir.join(format!("{stem}_llvm.exe"));
+    let exe_dir = &dir;
+    let _ = exe_dir;
+    let check_asm = check_asm && cfg!(windows);
+    let llvm_exe = dir.join(format!("{stem}_llvm{}", if cfg!(windows) { ".exe" } else { "" }));
     let build_llvm = std::process::Command::new(lumen)
         .args([
             "build",
@@ -1454,23 +1462,34 @@ fn wave_e_dlopen_call_raw_and_6arg_closure() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("ffi_6arg.lm");
-    let src = concat!(
-        "import cffi\n",
-        "import mem\n",
-        "fn make_adder(base):\n",
-        "    return fn(a, b, c, d, e, f) = base + a + b + c + d + e + f\n",
-        "fn main():\n",
-        "    let add10 = make_adder(10)\n",
-        "    let s6 = add10(1, 2, 3, 4, 5, 6)\n",
-        "    let k32 = cffi.dlopen(\"kernel32.dll\")\n",
-        "    let getpid = cffi.dlsym(k32, \"GetCurrentProcessId\")\n",
-        "    let pid = cffi.call_raw(getpid, mem.null(), 0, 0)\n",
-        "    let ok_close = cffi.dlclose(k32)\n",
-        "    print(f\"{s6}|{pid > 0}|{ok_close}\")\n",
+    let (lib_name, sym_name, expected_out) = if cfg!(windows) {
+        ("kernel32.dll", "GetCurrentProcessId", "31|true|true")
+    } else if cfg!(target_os = "macos") {
+        ("libSystem.B.dylib", "getpid", "31|true|true")
+    } else {
+        ("libc.so.6", "getpid", "31|true|true")
+    };
+    let src = format!(
+        concat!(
+            "import cffi\n",
+            "import mem\n",
+            "fn make_adder(base):\n",
+            "    return fn(a, b, c, d, e, f) = base + a + b + c + d + e + f\n",
+            "fn main():\n",
+            "    let add10 = make_adder(10)\n",
+            "    let s6 = add10(1, 2, 3, 4, 5, 6)\n",
+            "    let k32 = cffi.dlopen(\"{lib}\")\n",
+            "    let getpid = cffi.dlsym(k32, \"{sym}\")\n",
+            "    let pid = cffi.call_raw(getpid, mem.null(), 0, 0)\n",
+            "    let ok_close = cffi.dlclose(k32)\n",
+            "    print(f\"{{s6}}|{{pid > 0}}|{{ok_close}}\")\n",
+        ),
+        lib = lib_name,
+        sym = sym_name
     );
     std::fs::write(&lm, src).unwrap();
-    let out = run_all_backends(&dir, &lm, "ffi_6arg", true);
-    assert_eq!(out.trim(), "31|true|true");
+    let out = run_all_backends(&dir, &lm, "ffi_6arg", cfg!(windows));
+    assert_eq!(out.trim(), expected_out);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1480,7 +1499,13 @@ fn wave_e_export_abi_v3_f32_bool_and_extern_lm() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("vecmath.lm");
-    let dll = dir.join("vecmath.dll");
+    let dll = dir.join(if cfg!(windows) {
+        "vecmath.dll"
+    } else if cfg!(target_os = "macos") {
+        "vecmath.dylib"
+    } else {
+        "vecmath.so"
+    });
     let src = concat!(
         "export fn mix(a: f32, flag: bool) -> f32:\n",
         "    if flag:\n",
@@ -2395,8 +2420,9 @@ fn match_box(b: Boxed[i64]) -> i64:
     );
     assert_eq!(String::from_utf8_lossy(&run_vm.stdout).trim(), expected);
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = exe_dir.join(format!("wave_i2_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = exe_dir.join(format!("wave_i2_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -2612,8 +2638,9 @@ line2"""
     );
     assert_eq!(String::from_utf8_lossy(&run_vm.stdout).trim(), expected);
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = exe_dir.join(format!("wave_i3_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = exe_dir.join(format!("wave_i3_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -2847,8 +2874,9 @@ fn main(x: i64):
         assert_eq!(stdout.trim(), expected, "{engine} output mismatch");
     }
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("wave_j1_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("wave_j1_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -2899,8 +2927,9 @@ fn main():
 "#;
     let drop_path = dir.join("wave_j1_drop.lm");
     std::fs::write(&drop_path, drop_src).unwrap();
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("wave_j1_drop_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("wave_j1_drop_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -3107,8 +3136,9 @@ fn main():
         assert_eq!(stdout.trim(), expected, "{engine} output mismatch");
     }
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("wave_j2_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("wave_j2_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -3540,8 +3570,9 @@ fn main():
         ));
     }
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("wave_l1_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("wave_l1_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -3781,8 +3812,9 @@ fn main():
         ));
     }
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("l2a_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("l2a_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -4047,8 +4079,9 @@ fn main():
         ));
     }
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("l2b_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("l2b_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -4081,7 +4114,7 @@ fn main():
                 .to_string(),
         ));
 
-        let nexe = dir.join(format!("l2b_native_{backend}.exe"));
+        let nexe = dir.join(format!("l2b_native_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let nbld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -4239,8 +4272,9 @@ fn main():
         ));
     }
 
-    for backend in ["llvm", "asm"] {
-        let exe_path = dir.join(format!("l2c_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe_path = dir.join(format!("l2c_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let bld = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -4303,31 +4337,45 @@ fn wave_l3_ffi_bindgen_and_cross_targets() {
     std::fs::create_dir_all(&dir).unwrap();
     let lumen = env!("CARGO_BIN_EXE_lumen");
 
-    // 1. Build a tiny native C test helper DLL for float/int callbacks and variadics.
+    // 1. Build a tiny native C test helper shared library for float/int callbacks and variadics.
     let c_helper = dir.join("l3helper.c");
-    let helper_dll = dir.join("l3helper.dll");
+    let helper_dll = dir.join(if cfg!(windows) {
+        "l3helper.dll"
+    } else if cfg!(target_os = "macos") {
+        "libl3helper.dylib"
+    } else {
+        "libl3helper.so"
+    });
     std::fs::write(
         &c_helper,
         r#"#include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#define L3_EXP __declspec(dllexport)
+#else
+#define L3_EXP __attribute__((visibility("default")))
+#endif
 typedef struct { int64_t a; int64_t b; int64_t c; } Big3;
 typedef struct { int32_t x; int32_t y; } Pair8;
-__declspec(dllexport) int64_t l3_call_icb(int64_t (*cb)(int64_t), int64_t x) { return cb(x); }
-__declspec(dllexport) double l3_call_fcb(double (*cb)(double), double x) { return cb(x); }
-__declspec(dllexport) int64_t l3_sum_pair8(Pair8 p) { return (int64_t)p.x + (int64_t)p.y; }
-__declspec(dllexport) Big3 l3_make_big3(int64_t x) { Big3 r = {x, x + 1, x + 2}; return r; }
-__declspec(dllexport) int64_t l3_sum_big3(Big3 b) { return b.a + b.b + b.c; }
-__declspec(dllexport) int l3_fmt(char *buf, int cap, const char *fmt, int n, double v) {
+L3_EXP int64_t l3_call_icb(int64_t (*cb)(int64_t), int64_t x) { return cb(x); }
+L3_EXP double l3_call_fcb(double (*cb)(double), double x) { return cb(x); }
+L3_EXP int64_t l3_sum_pair8(Pair8 p) { return (int64_t)p.x + (int64_t)p.y; }
+L3_EXP Big3 l3_make_big3(int64_t x) { Big3 r = {x, x + 1, x + 2}; return r; }
+L3_EXP int64_t l3_sum_big3(Big3 b) { return b.a + b.b + b.c; }
+L3_EXP int l3_fmt(char *buf, int cap, const char *fmt, int n, double v) {
     return snprintf(buf, (size_t)cap, fmt, n, v);
 }
 "#,
     )
     .unwrap();
     let clang_tool = lumenc::llvm::find_clang().expect("clang needed for wave L.3 test");
-    let hb = std::process::Command::new(&clang_tool.program)
+    let mut hcmd = std::process::Command::new(&clang_tool.program);
+    hcmd.args(["-O2", "-shared"]);
+    if !cfg!(windows) {
+        hcmd.arg("-fPIC");
+    }
+    let hb = hcmd
         .args([
-            "-O2",
-            "-shared",
             "-o",
             &helper_dll.to_string_lossy(),
             &c_helper.to_string_lossy(),
@@ -4336,14 +4384,21 @@ __declspec(dllexport) int l3_fmt(char *buf, int cap, const char *fmt, int n, dou
         .unwrap();
     assert!(
         hb.status.success(),
-        "helper dll build failed: {}",
+        "helper shared lib build failed: {}",
         String::from_utf8_lossy(&hb.stderr)
     );
 
     // 2. Test bitfields, flexible arrays, anon promotion, variadic printf, by-val struct externs,
-    //    and callbacks across interp, llvm, and asm!
+    //    and callbacks across interp, llvm, (and asm on Windows)!
     let src_path = dir.join("l3_main.lm");
     let helper_dll_esc = helper_dll.to_string_lossy().replace('\\', "\\\\");
+    let libc_name = if cfg!(windows) {
+        "msvcrt.dll"
+    } else if cfg!(target_os = "macos") {
+        "libSystem.B.dylib"
+    } else {
+        "libc.so.6"
+    };
     let lumen_src = format!(
         r#"import mem
 import cffi
@@ -4368,7 +4423,7 @@ repr(C) struct Big3:
     b: i64
     c: i64
 
-extern "C" from "msvcrt.dll":
+extern "C" from "{libc_name}":
     fn sprintf(buf: ptr, fmt: str, ...) -> i32
 
 extern "C" from "{helper_dll_esc}":
@@ -4448,8 +4503,9 @@ fn main():
         "interp output mismatch"
     );
 
-    for backend in ["llvm", "asm"] {
-        let exe = dir.join(format!("l3_main_{backend}.exe"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        let exe = dir.join(format!("l3_main_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         let b = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -4536,8 +4592,10 @@ export fn exp_cb(cb: fn(i64) -> i64, x: i64) -> i64:
     )
     .unwrap();
 
-    for backend in ["llvm", "asm"] {
-        let dll_out = dir.join(format!("l3exp_{backend}.dll"));
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    let sh_ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    for &backend in backends {
+        let dll_out = dir.join(format!("l3exp_{backend}.{sh_ext}"));
         let b = std::process::Command::new(lumen)
             .args([
                 "build",
@@ -4560,7 +4618,7 @@ export fn exp_cb(cb: fn(i64) -> i64, x: i64) -> i64:
 
         let hdr = dir.join(format!("l3exp_{backend}.h"));
         let host_c = dir.join(format!("host_{backend}.c"));
-        let host_exe = dir.join(format!("host_{backend}.exe"));
+        let host_exe = dir.join(format!("host_{backend}{}", if cfg!(windows) { ".exe" } else { "" }));
         std::fs::write(
             &host_c,
             format!(
@@ -4589,19 +4647,24 @@ int main(void) {{
         )
         .unwrap();
         let implib = dir.join(format!("l3exp_{backend}.dll.a"));
-        let cb = std::process::Command::new(&clang_tool.program)
-            .args([
-                "-Wall",
-                "-Wextra",
-                "-I",
-                &dir.to_string_lossy(),
-                "-o",
-                &host_exe.to_string_lossy(),
-                &host_c.to_string_lossy(),
-                &implib.to_string_lossy(),
-            ])
-            .output()
-            .unwrap();
+        let mut ccmd = std::process::Command::new(&clang_tool.program);
+        ccmd.args([
+            "-Wall",
+            "-Wextra",
+            "-I",
+            &dir.to_string_lossy(),
+            "-o",
+            &host_exe.to_string_lossy(),
+            &host_c.to_string_lossy(),
+        ]);
+        if cfg!(windows) {
+            ccmd.arg(&implib);
+        } else {
+            ccmd.arg(&dll_out);
+            ccmd.arg(format!("-Wl,-rpath,{}", dir.to_string_lossy()));
+            ccmd.args(["-lm", "-lpthread", "-ldl"]);
+        }
+        let cb = ccmd.output().unwrap();
         assert!(
             cb.status.success(),
             "C host compile failed for {backend}:\n{}",

@@ -1401,7 +1401,7 @@ impl Interp {
                                         a.len()
                                     ));
                                 }
-                                #[cfg(windows)]
+                                #[cfg(any(windows, unix))]
                                 if modname == "cffi" && name == "call_raw" {
                                     let _cb_guard = crate::ffi::enter_interp_cb_scope(
                                         self as *mut Self as *mut (),
@@ -3055,7 +3055,7 @@ impl Interp {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         let spec = self.externs.get(name).cloned().unwrap();
         let _cb_guard = crate::ffi::enter_interp_cb_scope(
@@ -3064,12 +3064,12 @@ impl Interp {
         );
         crate::ffi::call_dll_with_cabi(&self.cabi, &spec, args)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     fn call_extern(&mut self, _name: &str, _args: &[Value]) -> Result<Value, String> {
-        Err("FFI only implemented on Windows in this build".into())
+        Err("FFI is not supported on this platform".into())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn interp_cb_dispatch(
         ctx: *mut (),
         fn_val: &Value,
@@ -3079,7 +3079,7 @@ impl Interp {
         this.eval_cb_value(fn_val, args)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn eval_cb_value(&mut self, fn_val: &Value, args: &[Value]) -> Result<Value, String> {
         self.call_value(fn_val.clone(), args.to_vec())
     }
