@@ -1926,13 +1926,34 @@ mod tests {
     #[test]
     fn compiler_update_requires_x64_pe_image() {
         assert!(super::validate_compiler_image(b"not-an-exe").is_err());
-        let mut image = vec![0u8; 0x40 + 26];
-        image[0..2].copy_from_slice(b"MZ");
-        image[0x3c..0x40].copy_from_slice(&(0x40u32).to_le_bytes());
-        image[0x40..0x44].copy_from_slice(b"PE\0\0");
-        image[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
-        image[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
-        assert!(super::validate_compiler_image(&image).is_ok());
+
+        #[cfg(windows)]
+        {
+            let mut image = vec![0u8; 0x40 + 26];
+            image[0..2].copy_from_slice(b"MZ");
+            image[0x3c..0x40].copy_from_slice(&(0x40u32).to_le_bytes());
+            image[0x40..0x44].copy_from_slice(b"PE\0\0");
+            image[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
+            image[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
+            assert!(super::validate_compiler_image(&image).is_ok());
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let mut image = vec![0u8; 64];
+            image[0..4].copy_from_slice(b"\x7fELF");
+            image[4] = 2;
+            image[5] = 1;
+            let machine: u16 = if cfg!(target_arch = "aarch64") { 183 } else { 62 };
+            image[18..20].copy_from_slice(&machine.to_le_bytes());
+            assert!(super::validate_compiler_image(&image).is_ok());
+
+            let mut pe = vec![0u8; 0x40 + 26];
+            pe[0..2].copy_from_slice(b"MZ");
+            pe[0x3c..0x40].copy_from_slice(&(0x40u32).to_le_bytes());
+            pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+            assert!(super::validate_compiler_image(&pe).is_err());
+        }
     }
 
     #[test]
