@@ -92,16 +92,22 @@ cd mypkg
 lumen test --all-backends
 ```
 
-Manage dependencies with:
+Manage dependencies and workspaces with:
 
 ```powershell
 lumen add strutil              # adds from registry + updates lumen.toml & lumen.lock
 lumen add mylib --path ..\mylib # local path dependency
 lumen remove strutil           # removes from lumen.toml, lumen.lock & lumen_modules/
-lumen install                  # restores all dependencies in lumen.toml or lumen.pkg
+lumen install                  # restores all dependencies (--locked / --offline supported)
 lumen search csv               # searches the registry index.json
 lumen pkg check                # validates lumen.toml, package files & SHA-256 digests
+lumen tree                     # prints the resolved dependency tree
+lumen outdated                 # checks newer SemVer versions in the registry
+lumen audit                    # verifies installed packages match lumen.lock tree_sha256
+lumen publish                  # validates and builds a distributable package archive
 ```
+
+`lumen.toml` supports `[workspace]` members, `[dev-dependencies]`, `[features]`, `build = "build.lm"` pre-build scripts, SemVer version constraints (`^`, `~`, `>=`, `<`, `*`, comma ranges), path dependencies, and Git dependencies (`git = "..."`, `tag`/`branch`/`rev`). `lumen.lock` records both download checksums and deterministic content `tree_sha256` hashes verified by `--locked` and `lumen audit`.
 
 ### Registry
 

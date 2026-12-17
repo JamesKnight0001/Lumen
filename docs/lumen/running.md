@@ -49,11 +49,18 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 |---|---|
 | `-o path` | Choose the artifact’s name and directory. Use an existing output directory. |
 | `--kind exe` | Build a hosted executable. This is the default. |
-| `--kind cdylib`, `--kind staticlib`, `--kind obj` | Build a Windows DLL, static archive or relocatable object from typed exports. [C libraries](dlls.md) |
-| `--kind freestanding --target …` | Select the i686 Multiboot ELF or x86-64 Windows driver image generator. [Targets and entry points](drivers-and-kernels.md) |
-| `--icon image.ico` | Embed a Windows icon in an assembly-backend executable with `windres`. The CLI also accepts a PNG and wraps it in an ICO container. |
-| `--native` | Add `-march=native` to the GCC step for an assembly-backend executable or DLL. Equivalent to `LUMEN_MARCH=native` there. |
-| `--repro` | Write a JSON report next to the output. [Build reports](toolchain.md) |
+| `--kind cdylib`, `--kind staticlib`, `--kind obj` | Build a shared library (DLL/`.so`/`.dylib`), static archive or relocatable object from typed exports. [C libraries](dlls.md) |
+| `--kind freestanding --target …` | Select a bare-metal or driver target (`i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`, `x86_64-pc-windows-msvc`, `x86_64-unknown-uefi`). [Targets and entry points](drivers-and-kernels.md) |
+| `--target <triple>` | Target hosted Linux, macOS, Windows, or Emscripten WASM (`--target wasm32-unknown-emscripten` emits `.html`/`.js`/`.wasm`). |
+| `-g`, `--debug` | Emit DWARF / CodeView debug metadata (`!dbg` locations & variables) for `lldb`, `gdb`, or WinDbg. |
+| `--release`, `-O0`..`-O3` | Control Clang/GCC optimization level (`--release` selects `-O3`). |
+| `--asan`, `--ubsan`, `--tsan` | Link Clang Address, UndefinedBehavior, or Thread Sanitizer into native executables. |
+| `--no-cache` | Bypass the incremental `.lumen_cache/<hash>.o` object cache. |
+| `-L dir`, `-l lib` | Pass native library search directories and libraries to the linker. |
+| `--icon image.ico` | Embed a Windows executable icon (supports `.ico` or `.png` wrapped into ICO) in LLVM or assembly builds. |
+| `--native` | Enable `-march=native` on native builds (equivalent to `LUMEN_MARCH=native`). |
+| `--message-format json` | Emit structured JSON diagnostics with `E0001`–`E0006` error codes, lines, and columns. |
+| `--repro` | Write a JSON build report next to the output. [Build reports](toolchain.md) |
 
 The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto` to GCC by default, configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)
 
@@ -83,20 +90,25 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 | Command | Output |
 |---|---|
 | `lumen check file.lm` | Runs both hosted code generators without writing an artifact. With `--kind freestanding`, checks the selected freestanding target instead. |
-| `lumen emit file.lm` | Prints hosted x86-64 assembly. To inspect hosted LLVM IR, use `build --backend llvm` and open the generated `.ll` file. |
-| `lumen emit file.lm --kind freestanding --target i686-unknown-none` | Prints the target’s freestanding LLVM IR. |
+| `lumen emit file.lm --backend llvm` | Prints hosted LLVM IR (`--kind freestanding --target ...` prints freestanding LLVM IR). |
 | `lumen tokens file.lm` | Prints lexical tokens for the file. |
 | `lumen ast file.lm` | Prints the processed program, after front-end passes such as import resolution and closure lifting. |
 | `lumen decls file.lm` | Parses one file and prints declaration spans as TSV, before resolving imports. |
-| `lumen fmt [paths...] [--check]` | Formats `.lm` sources cleanly with 4-space indentation, preserving comments and raw/f-strings. |
-| `lumen doc [path] [-o dir] [--format md\|html]` | Extracts API signatures and `#` doc comments into Markdown or searchable dark-mode HTML. |
+| `lumen fmt [paths...] [--check\|--stdin]` | Formats `.lm` sources with `.lumenfmt.toml` config support, preserving comments and raw/f-strings. |
+| `lumen doc [path] [-o dir] [--format md\|html] [--pub-only]` | Extracts API signatures (`trait`, `enum`, `struct`, `impl`, `extern`) and doc comments into Markdown or searchable HTML. |
+| `lumen test [path] [--filter name] [--ignored] [--all-backends] [--format text\|json\|junit]` | Discovers `@test` functions (`@ignore`, `@should_panic`, `assert_eq`) and runs them in parallel. |
+| `lumen bench [path]` | Runs `@bench` microbenchmarks with warmup, iteration counts, and `ns/iter` stats. |
+| `lumen cov <file.lm> [--format text\|json]` | Measures executed source line coverage in the interpreter. |
+| `lumen lint [path] [--format text\|json]` | Runs static lint checks (unused locals, unmutated `mut`, shadowing, missing export types). |
+| `lumen watch <file.lm> [-- cmd]` | Watches `.lm` files and re-runs `check`, `test`, or a command on save. |
+| `lumen clean` | Removes cached `.lumen_cache` and temporary build artifacts. |
 | `lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>]` | Generates Lumen `repr(C)` structs, constants, and `extern "C"` declarations from a C header. |
-| `lumen doctor --json` | Prints machine-readable tool paths, versions, backend selection and GCC readiness. |
+| `lumen doctor --json` | Prints machine-readable tool paths (Clang, LLD, GCC, `llvm-rc`), versions, and target readiness. |
 
-`decls` returns `kind`, `name`, `line`, `col`, `end_col` and `parent`. Lines and columns start at one and `end_col` is exclusive. A field or method names its enclosing struct and a parameter names its function.
+`decls` returns `kind`, `name`, `line`, `col`, `end_col` and `parent`. Lines and columns start at one and `end_col` is exclusive. A field or method names its enclosing struct and a parameter names its function. The REPL (`lumen repl`) also supports persistent history (`~/.lumen_history`), Tab completion, and `:clear` / `:reset` / `:type` commands.
 
 ## Projects, packages and updates
 
-`lumen new myproject` creates a directory containing `main.lm`, `README.md` and `.gitignore`. Use `lumen init` in an empty directory to write those files there. `lumen install` installs manifest dependencies, and `lumen install <package-or-URL>` installs an individual package. `lumen venv <dir>` creates an isolated package environment. [Packages and environments](../syntax/imports.md)
+`lumen new myproject` creates a directory containing `main.lm`, `README.md` and `.gitignore`. Use `lumen init` in an empty directory to write those files there. `lumen install` restores manifest dependencies (`--locked` / `--offline`), `lumen add` / `lumen remove` manage dependencies, `lumen tree` / `lumen outdated` / `lumen audit` inspect dependency graphs and lockfile `tree_sha256` integrity, `lumen publish` packages for distribution, `lumen upgrade` checks release `SHA256SUMS`, and `lumen venv <dir>` creates an isolated package environment. [Packages and environments](../syntax/imports.md)
 
 `lumen update` obtains its download source from `LUMEN_UPDATE_URL`, which takes a GitHub release repository or a direct compiler URL. `LUMEN_UPDATE_SHA256` pins the expected digest. `LUMEN_UPDATE_SMOKE=1` also runs a version check on the staged executable before replacement. The previous compiler is retained as `lumen.old.exe`. [Toolchains and integrity](toolchain.md)

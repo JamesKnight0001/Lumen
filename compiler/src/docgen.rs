@@ -1,6 +1,11 @@
 //! API documentation generator (`lumen doc`) producing Markdown or standalone HTML.
-use crate::ast::{DeclKind, ExternBlock, FnDef, Item, Param, Type};
+use crate::ast::{DeclKind, ExternBlock, FnDef, Item, Param, Type, TypeParam};
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DocOptions {
+    pub pub_only: bool,
+}
 
 #[derive(Clone, Debug)]
 struct DocEntry {
@@ -10,6 +15,7 @@ struct DocEntry {
     doc: String,
     badges: Vec<String>,
     children: Vec<DocEntry>,
+    is_pub: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +83,23 @@ fn fmt_expr_brief(e: &crate::ast::Expr) -> String {
     }
 }
 
+fn fmt_type_params(tps: &[TypeParam]) -> String {
+    if tps.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = tps
+        .iter()
+        .map(|tp| {
+            if tp.bounds.is_empty() {
+                tp.name.clone()
+            } else {
+                format!("{}: {}", tp.name, tp.bounds.join(" + "))
+            }
+        })
+        .collect();
+    format!("[{}]", parts.join(", "))
+}
+
 fn fmt_fn_sig(f: &FnDef, is_method: bool) -> String {
     let mut out = String::new();
     for a in &f.attrs {
@@ -92,8 +115,15 @@ fn fmt_fn_sig(f: &FnDef, is_method: bool) -> String {
     if f.exported {
         out.push_str("export ");
     }
+    if f.is_unsafe {
+        out.push_str("unsafe ");
+    }
+    if f.is_async {
+        out.push_str("async ");
+    }
     out.push_str("fn ");
     out.push_str(&f.name);
+    out.push_str(&fmt_type_params(&f.type_params));
     let ps: Vec<String> = f.params.iter().map(fmt_param).collect();
     out.push('(');
     out.push_str(&ps.join(", "));
@@ -111,6 +141,26 @@ fn leading_comment(lines: &[&str], one_based_line: usize) -> String {
     }
     let mut acc = Vec::new();
     let mut idx = (one_based_line - 2) as isize;
+    if idx >= 0 && lines[idx as usize].trim().ends_with("]#") {
+        let mut block = Vec::new();
+        while idx >= 0 {
+            let t = lines[idx as usize].trim();
+            let clean = t
+                .trim_start_matches("#[")
+                .trim_end_matches("]#")
+                .trim()
+                .to_string();
+            if !clean.is_empty() {
+                block.push(clean);
+            }
+            if t.starts_with("#[") {
+                break;
+            }
+            idx -= 1;
+        }
+        block.reverse();
+        return block.join("\n");
+    }
     while idx >= 0 {
         let t = lines[idx as usize].trim();
         if let Some(rest) = t.strip_prefix('#') {
@@ -124,6 +174,16 @@ fn leading_comment(lines: &[&str], one_based_line: usize) -> String {
     }
     acc.reverse();
     acc.join("\n")
+}
+
+fn find_header_line(lines: &[&str], kind_kw: &str, name: &str) -> Option<usize> {
+    for (idx, raw) in lines.iter().enumerate() {
+        let t = raw.trim();
+        if t.contains(kind_kw) && t.contains(name) {
+            return Some(idx + 1);
+        }
+    }
+    None
 }
 
 fn find_item_line(
@@ -141,7 +201,7 @@ fn find_item_line(
     })
 }
 
-fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
+fn collect_module_docs(path: &Path, root: &Path, opts: DocOptions) -> Result<ModuleDocs, String> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (prog, decls) = crate::parse_spanned(&src).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -161,27 +221,74 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
         rel
     };
 
-    let mut entries = Vec::new();
+    let mut entries: Vec<DocEntry> = Vec::new();
 
     for item in &prog {
         match item {
             Item::Struct(s) => {
-                let line = find_item_line(&decls, DeclKind::Struct, &s.name, None).unwrap_or(0);
+                // Separate `impl Type:` block merges into existing struct/enum entry if present.
+                let is_bare_impl = s.fields.is_empty() && s.trait_name.is_none() && !s.repr_c;
+                let mut method_children = Vec::new();
+                for m in &s.methods {
+                    let ml = find_item_line(&decls, DeclKind::Method, &m.name, Some(&s.name))
+                        .unwrap_or(0);
+                    let mut mbadges: Vec<String> = m.attrs.iter().map(|a| format!("@{}", a.name)).collect();
+                    if m.is_async {
+                        mbadges.push("async".into());
+                    }
+                    if m.is_unsafe {
+                        mbadges.push("unsafe".into());
+                    }
+                    method_children.push(DocEntry {
+                        kind: "method",
+                        name: format!("{}.{}", s.name, m.name),
+                        signature: fmt_fn_sig(m, true),
+                        doc: leading_comment(&lines, ml),
+                        badges: mbadges,
+                        children: Vec::new(),
+                        is_pub: s.is_pub || m.is_pub,
+                    });
+                }
+                if is_bare_impl {
+                    if let Some(parent) = entries
+                        .iter_mut()
+                        .find(|e| e.name == s.name && matches!(e.kind, "struct" | "union" | "enum"))
+                    {
+                        parent.children.extend(method_children);
+                        continue;
+                    }
+                }
+
+                let line = find_item_line(&decls, DeclKind::Struct, &s.name, None)
+                    .or_else(|| find_header_line(&lines, "impl ", &s.name))
+                    .unwrap_or(0);
                 let mut sig = String::new();
                 if s.is_pub {
                     sig.push_str("pub ");
                 }
                 if s.repr_c {
-                    sig.push_str("repr(C) ");
+                    sig.push_str(if s.packed { "repr(C, packed) " } else { "repr(C) " });
                 }
-                sig.push_str(if s.is_union { "union " } else { "struct " });
-                sig.push_str(&s.name);
+                if let Some(tr) = &s.trait_name {
+                    let tps = fmt_type_params(&s.type_params);
+                    sig.push_str(&format!("impl{tps} {tr} for {}", s.name));
+                } else if is_bare_impl {
+                    let tps = fmt_type_params(&s.type_params);
+                    sig.push_str(&format!("impl{tps} {}", s.name));
+                } else {
+                    sig.push_str(if s.is_union { "union " } else { "struct " });
+                    sig.push_str(&s.name);
+                    sig.push_str(&fmt_type_params(&s.type_params));
+                }
                 let mut badges = Vec::new();
                 if s.is_pub {
                     badges.push("pub".into());
                 }
                 if s.repr_c {
                     badges.push("repr(C)".into());
+                }
+                if s.trait_name.is_some() {
+                    badges.push("impl trait".into());
                 }
                 let mut children = Vec::new();
                 for f in &s.fields {
@@ -204,28 +311,28 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                             Vec::new()
                         },
                         children: Vec::new(),
+                        is_pub: s.is_pub,
                     });
                 }
-                for m in &s.methods {
-                    let ml = find_item_line(&decls, DeclKind::Method, &m.name, Some(&s.name))
-                        .unwrap_or(0);
-                    let mbadges = m.attrs.iter().map(|a| format!("@{}", a.name)).collect();
-                    children.push(DocEntry {
-                        kind: "method",
-                        name: format!("{}.{}", s.name, m.name),
-                        signature: fmt_fn_sig(m, true),
-                        doc: leading_comment(&lines, ml),
-                        badges: mbadges,
-                        children: Vec::new(),
-                    });
-                }
+                children.extend(method_children);
                 entries.push(DocEntry {
-                    kind: if s.is_union { "union" } else { "struct" },
-                    name: s.name.clone(),
+                    kind: if s.trait_name.is_some() || is_bare_impl {
+                        "impl"
+                    } else if s.is_union {
+                        "union"
+                    } else {
+                        "struct"
+                    },
+                    name: if let Some(tr) = &s.trait_name {
+                        format!("{tr} for {}", s.name)
+                    } else {
+                        s.name.clone()
+                    },
                     signature: sig,
                     doc: leading_comment(&lines, line),
                     badges,
                     children,
+                    is_pub: s.is_pub || s.trait_name.is_some(),
                 });
             }
             Item::Fn(f) => {
@@ -233,6 +340,15 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                 let mut badges: Vec<String> = Vec::new();
                 if f.is_pub {
                     badges.push("pub".into());
+                }
+                if f.exported {
+                    badges.push("export".into());
+                }
+                if f.is_async {
+                    badges.push("async".into());
+                }
+                if f.is_unsafe {
+                    badges.push("unsafe".into());
                 }
                 for a in &f.attrs {
                     badges.push(format!("@{}", a.name));
@@ -244,6 +360,7 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                     doc: leading_comment(&lines, line),
                     badges,
                     children: Vec::new(),
+                    is_pub: f.is_pub || f.exported,
                 });
             }
             Item::Const {
@@ -264,6 +381,7 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                     doc: leading_comment(&lines, line),
                     badges: if *is_pub { vec!["pub".into()] } else { Vec::new() },
                     children: Vec::new(),
+                    is_pub: *is_pub,
                 });
             }
             Item::Static {
@@ -285,6 +403,7 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                     doc: leading_comment(&lines, line),
                     badges: if *is_pub { vec!["pub".into()] } else { Vec::new() },
                     children: Vec::new(),
+                    is_pub: *is_pub,
                 });
             }
             Item::ExternBlock(ExternBlock {
@@ -296,72 +415,167 @@ fn collect_module_docs(path: &Path, root: &Path) -> Result<ModuleDocs, String> {
                 for es in ext_statics {
                     let kw = if es.mutable { "static mut" } else { "static" };
                     let t = fmt_type(&es.ty);
+                    let line = find_header_line(&lines, &es.name, ":").unwrap_or(0);
                     entries.push(DocEntry {
                         kind: "static",
                         name: es.name.clone(),
                         signature: format!("extern \"{abi}\" {kw} {}: {t}", es.name),
-                        doc: String::new(),
+                        doc: leading_comment(&lines, line),
                         badges: if lib.is_empty() {
                             Vec::new()
                         } else {
                             vec![format!("from {lib}")]
                         },
                         children: Vec::new(),
+                        is_pub: true,
                     });
                 }
                 for ef in fns {
                     let ps: Vec<String> = ef.params.iter().map(fmt_param).collect();
                     let rt = fmt_type(&ef.ret);
-                    let sig = if rt.is_empty() {
-                        format!("extern \"{abi}\" fn {}({})", ef.name, ps.join(", "))
+                    let var_sfx = if ef.is_variadic {
+                        if ps.is_empty() { "..." } else { ", ..." }
                     } else {
-                        format!("extern \"{abi}\" fn {}({}) -> {rt}", ef.name, ps.join(", "))
+                        ""
                     };
+                    let sig = if rt.is_empty() {
+                        format!("extern \"{abi}\" fn {}({}{var_sfx})", ef.name, ps.join(", "))
+                    } else {
+                        format!("extern \"{abi}\" fn {}({}{var_sfx}) -> {rt}", ef.name, ps.join(", "))
+                    };
+                    let line = find_header_line(&lines, "fn ", &ef.name).unwrap_or(0);
                     entries.push(DocEntry {
                         kind: "extern",
                         name: ef.name.clone(),
                         signature: sig,
-                        doc: String::new(),
-                        badges: vec![format!("from {lib}")],
+                        doc: leading_comment(&lines, line),
+                        badges: if lib.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![format!("from {lib}")]
+                        },
                         children: Vec::new(),
+                        is_pub: true,
                     });
                 }
             }
             Item::Enum(e) => {
-                let vs: Vec<&str> = e.variants.iter().map(|v| v.name.as_str()).collect();
-                let tps = if e.type_params.is_empty() {
-                    String::new()
-                } else {
-                    let ns: Vec<&str> = e.type_params.iter().map(|tp| tp.name.as_str()).collect();
-                    format!("[{}]", ns.join(", "))
-                };
+                let line = find_header_line(&lines, "enum ", &e.name).unwrap_or(0);
+                let vs: Vec<String> = e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        if v.fields.is_empty() {
+                            v.name.clone()
+                        } else {
+                            let fs: Vec<String> = v
+                                .fields
+                                .iter()
+                                .map(|f| {
+                                    let ft = fmt_type(&f.ty);
+                                    if ft.is_empty() {
+                                        f.name.clone()
+                                    } else {
+                                        format!("{}: {ft}", f.name)
+                                    }
+                                })
+                                .collect();
+                            format!("{}({})", v.name, fs.join(", "))
+                        }
+                    })
+                    .collect();
+                let tps = fmt_type_params(&e.type_params);
+                let pub_p = if e.is_pub { "pub " } else { "" };
+                let children = e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        let v_sig = if v.fields.is_empty() {
+                            v.name.clone()
+                        } else {
+                            let fs: Vec<String> = v
+                                .fields
+                                .iter()
+                                .map(|f| format!("{}: {}", f.name, fmt_type(&f.ty)))
+                                .collect();
+                            format!("{}({})", v.name, fs.join(", "))
+                        };
+                        DocEntry {
+                            kind: "variant",
+                            name: format!("{}.{}", e.name, v.name),
+                            signature: v_sig,
+                            doc: String::new(),
+                            badges: Vec::new(),
+                            children: Vec::new(),
+                            is_pub: e.is_pub,
+                        }
+                    })
+                    .collect();
                 entries.push(DocEntry {
                     kind: "enum",
                     name: e.name.clone(),
-                    signature: format!("enum {}{tps}: {}", e.name, vs.join(" | ")),
-                    doc: String::new(),
-                    badges: Vec::new(),
-                    children: Vec::new(),
+                    signature: format!("{pub_p}enum {}{tps}: {}", e.name, vs.join(" | ")),
+                    doc: leading_comment(&lines, line),
+                    badges: if e.is_pub { vec!["pub".into()] } else { Vec::new() },
+                    children,
+                    is_pub: e.is_pub,
                 });
             }
-            Item::TypeAlias { name, type_params, ty, .. } => {
-                let tps = if type_params.is_empty() {
-                    String::new()
-                } else {
-                    let ns: Vec<&str> = type_params.iter().map(|tp| tp.name.as_str()).collect();
-                    format!("[{}]", ns.join(", "))
-                };
+            Item::Trait(tr) => {
+                let line = find_header_line(&lines, "trait ", &tr.name).unwrap_or(0);
+                let tps = fmt_type_params(&tr.type_params);
+                let pub_p = if tr.is_pub { "pub " } else { "" };
+                let children = tr
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let ps: Vec<String> = m.params.iter().map(fmt_param).collect();
+                        let rt = fmt_type(&m.ret);
+                        let msig = if rt.is_empty() {
+                            format!("fn {}({})", m.name, ps.join(", "))
+                        } else {
+                            format!("fn {}({}) -> {rt}", m.name, ps.join(", "))
+                        };
+                        DocEntry {
+                            kind: "method",
+                            name: format!("{}.{}", tr.name, m.name),
+                            signature: msig,
+                            doc: String::new(),
+                            badges: Vec::new(),
+                            children: Vec::new(),
+                            is_pub: tr.is_pub,
+                        }
+                    })
+                    .collect();
+                entries.push(DocEntry {
+                    kind: "trait",
+                    name: tr.name.clone(),
+                    signature: format!("{pub_p}trait {}{tps}", tr.name),
+                    doc: leading_comment(&lines, line),
+                    badges: if tr.is_pub { vec!["pub".into()] } else { Vec::new() },
+                    children,
+                    is_pub: tr.is_pub,
+                });
+            }
+            Item::TypeAlias { name, type_params, ty, is_pub } => {
+                let tps = fmt_type_params(type_params);
+                let pub_p = if *is_pub { "pub " } else { "" };
+                let line = find_header_line(&lines, "type ", name).unwrap_or(0);
                 entries.push(DocEntry {
                     kind: "type",
                     name: name.clone(),
-                    signature: format!("type {name}{tps} = {}", fmt_type(ty)),
-                    doc: String::new(),
-                    badges: Vec::new(),
+                    signature: format!("{pub_p}type {name}{tps} = {}", fmt_type(ty)),
+                    doc: leading_comment(&lines, line),
+                    badges: if *is_pub { vec!["pub".into()] } else { Vec::new() },
                     children: Vec::new(),
+                    is_pub: *is_pub,
                 });
             }
-            Item::Trait(_) | Item::Import(_) | Item::Stmt(_) => {}
+            Item::Import(_) | Item::Stmt(_) => {}
         }
+    }
+    if opts.pub_only {
+        entries.retain(|e| e.is_pub);
     }
     Ok(ModuleDocs { title, entries })
 }
@@ -417,8 +631,18 @@ fn render_html(mods: &[ModuleDocs]) -> String {
             "<section class=\"mod-sec\"><h2>{}</h2>",
             html_esc(&m.title)
         ));
+        let mod_slug: String = m
+            .title
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
         for e in &m.entries {
-            let id = format!("sym-{}", html_esc(&e.name).replace('.', "_"));
+            let sym_slug: String = e
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let id = format!("mod_{mod_slug}_sym_{sym_slug}");
             sidebar.push_str(&format!(
                 "<a class=\"nav-item\" href=\"#{id}\"><span class=\"kind k-{0}\">{0}</span> {1}</a>",
                 e.kind,
@@ -512,6 +736,10 @@ fn collect_files(target: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 pub fn generate_docs(input: &Path, format: &str) -> Result<String, String> {
+    generate_docs_with_options(input, format, DocOptions::default())
+}
+
+pub fn generate_docs_with_options(input: &Path, format: &str, opts: DocOptions) -> Result<String, String> {
     let effective = if input == Path::new(".") && Path::new("src").is_dir() {
         PathBuf::from("src")
     } else {
@@ -529,7 +757,7 @@ pub fn generate_docs(input: &Path, format: &str) -> Result<String, String> {
     }
     let mut mods = Vec::new();
     for f in &files {
-        mods.push(collect_module_docs(f, &root)?);
+        mods.push(collect_module_docs(f, &root, opts)?);
     }
     match format {
         "md" | "markdown" => Ok(render_markdown(&mods)),
@@ -542,9 +770,11 @@ pub fn run_doc(args: &[String]) -> Result<(), String> {
     let mut input: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut format = "md".to_string();
+    let mut opts = DocOptions::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--pub-only" => opts.pub_only = true,
             "-o" | "--out" => {
                 i += 1;
                 if i >= args.len() {
@@ -560,7 +790,7 @@ pub fn run_doc(args: &[String]) -> Result<(), String> {
                 format = args[i].clone();
             }
             "--help" | "-h" => {
-                println!("usage: lumen doc [file_or_dir] [-o out_dir] [--format md|html]");
+                println!("usage: lumen doc [file_or_dir] [-o out_dir] [--format md|html] [--pub-only]");
                 return Ok(());
             }
             a if a.starts_with('-') => return Err(format!("unknown flag `{a}`")),
@@ -575,7 +805,7 @@ pub fn run_doc(args: &[String]) -> Result<(), String> {
     }
 
     let target = input.unwrap_or_else(|| PathBuf::from("."));
-    let rendered = generate_docs(&target, &format)?;
+    let rendered = generate_docs_with_options(&target, &format, opts)?;
     if let Some(dir) = out_dir {
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -624,6 +854,52 @@ impl Vec2:
         let html = generate_docs(&file, "html").unwrap();
         assert!(html.contains("<html"));
         assert!(html.contains("Adds two integers cleanly."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn docs_cover_traits_payload_enums_generics_pub_only_and_anchors() {
+        let dir = std::env::temp_dir().join("lumen_doc_v2_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rich.lm");
+        std::fs::write(
+            &file,
+            "\
+#[ Trait for stringifyable values. ]#
+pub trait Show:
+    fn show(self) -> str
+
+pub enum Maybe[T]:
+    Some(val: T)
+    None
+
+pub async fn fetch[T](x: T) -> T:
+    return x
+
+fn helper_priv() -> int:
+    return 1
+
+impl Maybe:
+    pub fn is_some(self) -> bool:
+        return true
+",
+        )
+        .unwrap();
+        let md_all = super::generate_docs_with_options(&file, "md", super::DocOptions { pub_only: false }).unwrap();
+        assert!(md_all.contains("pub trait Show"), "{md_all}");
+        assert!(md_all.contains("Trait for stringifyable values."));
+        assert!(md_all.contains("Some(val: T)"));
+        assert!(md_all.contains("pub async fn fetch[T](x: T) -> T"));
+        assert!(md_all.contains("helper_priv"));
+        assert!(md_all.contains("fn is_some"));
+
+        let md_pub = super::generate_docs_with_options(&file, "md", super::DocOptions { pub_only: true }).unwrap();
+        assert!(!md_pub.contains("helper_priv"));
+        assert!(md_pub.contains("pub trait Show"));
+
+        let html = super::generate_docs_with_options(&file, "html", super::DocOptions { pub_only: true }).unwrap();
+        assert!(html.contains("id=\"mod_"), "{html}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

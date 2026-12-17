@@ -34,10 +34,15 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `is_space(c)` | test the first byte for ASCII whitespace | `is_space(" ")` -> `true` |
 | `input(prompt?)` | read a line, strip its newline, and return `nil` at EOF | `input("name? ")` -> `"Ada"` when the user enters Ada |
 | `round(x)` | round to the nearest integer | `round(3.6)` -> `4` |
+| `enumerate(xs)` | `[index, value]` pairs for a list | `enumerate(["a","b"])` -> `[[0,"a"],[1,"b"]]` |
+| `zip(a, b)` | pair elements of two lists up to shorter length | `zip([1,2], ["a","b"])` -> `[[1,"a"],[2,"b"]]` |
+| `likely(cond)` / `unlikely(cond)` | branch-prediction hints for `@nogc` native LLVM | `if likely(ok): ...` |
 | `sizeof(T)` | compile-time byte size of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `sizeof(i64)` -> `8` |
 | `alignof(T)` | compile-time byte alignment of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `alignof(f32)` -> `4` |
 | `offsetof(S, f)` | compile-time byte offset of field `f` in `repr(C)` struct `S` | `offsetof(Vec2, y)` -> `8` |
-| `drop(x)` | compatibility hint for a managed value | `drop([1, 2])` |
+| `zeroed()` | zero-initialize a `repr(C)` struct, union, or fixed array | `let z: Vec2 = zeroed()` |
+| `asm(template, ...)` | emit inline assembly in `@nogc` or freestanding functions | `asm("pause")` |
+| `drop(x)` | compatibility hint / cleanup for a managed value | `drop([1, 2])` |
 
 ## String methods
 
@@ -83,6 +88,14 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.count(v)` | how many equal `v` | `[1,2,2,3].count(2)` -> `2` |
 | `xs.map(f)` | new list of `f(x)` | `[1,2,3].map(fn(x) = x * 2)` -> `[2,4,6]` |
 | `xs.filter(p)` | new list keeping items for which `p(x)` succeeds | `[1,2,3,4].filter(fn(x) = x % 2 == 0)` -> `[2,4]` |
+| `xs.reduce(init, f)` | fold elements left-to-right from `init` | `[1,2,3].reduce(0, fn(a,b) = a + b)` -> `6` |
+| `xs.flat_map(f)` | map and flatten one level of nested lists | `[[1],[2,3]].flat_map(fn(x) = x)` -> `[1,2,3]` |
+| `xs.any(p)` / `xs.all(p)` | true if any / every element matches predicate `p` | `[2,4].all(fn(x) = x % 2 == 0)` -> `true` |
+| `xs.sort_by(key_fn)` | sort in place using comparator/key function | `xs.sort_by(fn(x) = -x)` |
+| `xs.chunk(n)` | split list into chunks of size `n` | `[1,2,3,4].chunk(2)` -> `[[1,2],[3,4]]` |
+| `xs.group_by(key_fn)` | group elements into a map keyed by `key_fn(x)` | `xs.group_by(fn(s) = s.len())` |
+| `xs.zip(other)` / `xs.enumerate()` | pair elements or attach indices as `[idx, val]` | `["a","b"].enumerate()` |
+| `xs.repeat(n)` | repeat list contents `n` times | `[1,2].repeat(2)` -> `[1,2,1,2]` |
 | `xs.join(sep)` | join string elements | `["a","b"].join("-")` -> `"a-b"` |
 | `xs.sort()` | sort numbers numerically or strings by byte order, in place | `xs.sort()` |
 | `xs.reverse()` | reverse in place | `xs.reverse()` |
@@ -326,29 +339,33 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 [callbacks](../../examples/callback/callback_demo.lm), and
 [Direct2D](../../examples/DirectX/d2d_demo.lm).
 
-## Modern built-in modules (`path`, `fs`, `bits`, `bytes`, `crypto`, `regex`, `proc`, `http`)
+## Modern built-in modules
 
 | Module | Functions |
 |---|---|
-| `path` | `join(a,b)`, `dirname(p)`, `basename(p)`, `stem(p)`, `ext(p)`, `normalize(p)`, `is_abs(p)`, `with_ext(p, ext)`, `abs(p)` |
-| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename`, `list`, `walk`, `temp_dir` |
-| `bits` | `popcount`, `clz32`, `ctz32`, `rotl32`, `rotr32`, `bswap32`, `bit_len`, `get`, `set`, `clear`, `toggle` |
-| `bytes` | `from_str`, `to_str`, `to_hex`, `from_hex`, `b64_encode`, `b64_decode`, `b64_decode_bytes`, `pack_u32_le`, `pack_u32_be`, `unpack_u32_le`, `unpack_u32_be` |
-| `crypto` | `sha256`, `hmac_sha256`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq` |
-| `regex` | Linear-time Thompson NFA: `is_valid`, `is_match`, `find`, `find_all`, `replace`, `replace_all`, `split` |
-| `proc` | `run(cmd, args)`, `shell(cmd)`, `output(cmd, args)`, `which(name)` |
-| `http` | `url_encode`, `url_decode`, `get(url)`, `post(url, body, content_type)`, `request(method, url, headers, body)` |
+| `path` | `join`, `dirname`, `basename`, `stem`, `ext`, `normalize`, `is_abs`, `with_ext`, `abs` |
+| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `funlock` |
+| `bits` | `popcount`, `clz32`, `ctz32`, `rotl32`, `rotr32`, `bswap32`, `bit_len`, `get`, `set`, `clear`, `toggle`, `f64_to_u64`/`u64_to_f64`, `f32_to_u32`/`u32_to_f32`, `f16`/`bf16` conversions |
+| `bytes` | `from_str`, `to_str`, `to_hex`, `from_hex`, `b64_encode`, `b64_decode`, `b64_decode_bytes`, `pack_u32_le/be`, `unpack_u32_le/be`, mutable `buf_new`/`buf_from`/`buf_push`/`buf_to_bytes`/`buf_free` |
+| `crypto` | `sha256`, `sha512`, `blake3`, `hmac_sha256`, `hkdf_sha256`, `pbkdf2_sha256`, `argon2id`, `aes_gcm_encrypt`/`decrypt`, `chacha20_poly1305_encrypt`/`decrypt`, `x25519_*`, `ed25519_*`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq`, `zeroize` |
+| `regex` | Linear-time Thompson NFA: `is_valid`, `is_match`, `find`, `find_all`, `replace`, `replace_all`, `split`, compiled handles (`compile`, `compile_flags`, `captures`, `*_compiled`, `free`) |
+| `proc` | `run`, `shell`, `output`, `which`, streaming `spawn`/`write_stdin`/`close_stdin`/`read_stdout`/`read_stderr`/`try_wait`/`wait`/`kill` |
+| `http` | `url_encode`, `url_decode`, `get`, `post`, `request`, `request_ex`, HTTP server (`server_listen`, `server_accept`, `server_respond`, `server_close`) |
+| `tensor` | 2D tensors (`zeros`, `ones`, `matmul`, `softmax`, …) and N-D tensors with autograd (`nd_zeros`, `nd_reshape`, `nd_transpose`, `nd_slice`, `nd_matmul`, `nd_set_requires_grad`, `nd_backward`, `nd_grad`) |
+| `set` / `deque` / `heap` | Hash set (`new`, `from_list`, `add`, `has`, `union`, `intersect`, `diff`), double-ended queue (`push_front/back`, `pop_front/back`), and binary min-heap (`push`, `pop`, `peek`) |
+| `bigint` / `decimal` | Arbitrary-precision integers (`from_int`, `from_hex`, `add`, `mul`, `pow`, …) and fixed-scale decimal arithmetic (`add`, `sub`, `mul`, `div`, `round`, `to_float`) |
+| `io` / `encoding` / `compress` | Buffered file/stdin streams (`open`, `read_line`, `write`, `signal_trap`), `csv`/`toml`/`yaml`/`xml`/`msgpack`/`b64url`, `deflate`/`inflate`/`gzip`/`zlib`/`tar`/`zip`/`zstd` |
+| `datetime` / `log` / `cli` / `uuid` | UTC & monotonic clocks + date formatting/parsing, leveled logging, CLI flag parser, `v4`/`v7` UUIDs |
+| `url` / `ws` / `sqlite` | URL parser/builder/query strings, WebSocket client/server (`connect`, `accept`, `send_text`, `recv`), embedded SQLite (`open`, `exec`, `query`, `close`) |
+| `atomic` / `thread` / `parallel` / `sync` / `simd` / `gpu` / `arena` | Lock-free atomics, OS threads, work pool, mutexes/barriers/channels, AVX2+FMA SIMD kernels, CUDA GPU compute, and bump arenas |
 
 `proc.run` and `proc.shell` return `{"status": int, "stdout": str, "stderr": str, "ok": bool}`. `http.get/post/request` return `{"status": int, "body": str, "headers": map, "ok": bool}` (or `nil` on transport failure).
 
 ## The `mem`, `io`, and `cpu` modules (systems & freestanding)
 
-Hosted programs can allocate, resize, and free raw memory through `mem`.
-It also provides typed reads and writes, byte copying and comparison,
-volatile access, and a memory fence. See [systems programming, raw memory, and pointers](systems-and-memory.md).
+Hosted programs can allocate, resize, and free raw memory through `mem` (`alloc`, `virtual_alloc`, `mmap_ro`, `mmap_rw`, volatile reads/writes, memory fences). See [systems programming, raw memory, and pointers](systems-and-memory.md).
 
-Freestanding targets provide x86 port I/O through `io` and processor
-instructions through `cpu`. See [bare-metal kernels and Windows drivers](../lumen/drivers-and-kernels.md).
+Freestanding targets provide x86 port I/O through `io` (`in8..32`, `out8..32`) and processor instructions through `cpu`. See [bare-metal kernels and Windows drivers](../lumen/drivers-and-kernels.md).
 
 ---
 
@@ -360,4 +377,4 @@ instructions through `cpu`. See [bare-metal kernels and Windows drivers](../lume
   element is an integer, otherwise it promotes to float.
 - Comparisons and equality cross the int/float line freely (`1 == 1.0` is `true`).
 - Strings compare lexicographically by byte, and uppercase sorts before lowercase.
-- Integers are [48-bit and wrap on overflow](values.md#integers-are-48-bit).
+- Integers carry a full signed 64-bit value (`i64`), keeping inline 48-bit values allocation-free in the NaN-boxed fast path and promoting larger values transparently. See [numeric values](values.md).

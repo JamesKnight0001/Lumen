@@ -1,27 +1,29 @@
 # The interpreter and native backends
 
-Use `lumen run` while writing a program. For a hosted Windows x86-64 executable, use `lumen build`. The interpreter and both native backends consume the same front end. They share the language’s rules for core operations such as integer wrapping, closure capture and map insertion order.
+Use `lumen run` (tree-walking interpreter) or `lumen run --vm` (register bytecode VM) while writing a program. For native executables, libraries, or WASM, use `lumen build`. All four execution engines consume the same front end and share the language’s rules for integer semantics, closure capture, algebraic enums, traits, and map insertion order.
 
 | Execution path | How it runs | What you can inspect |
 |---|---|---|
 | `lumen run app.lm` | Rust walks the processed syntax tree. | `lumen ast app.lm` displays that tree. |
-| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and links with LLD (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt`; override with `LUMEN_NO_RT_CACHE=1`). Supports `--lto`, `--native`, `--fast-math`, `--pgo-gen`, and `--pgo-use`. | `app.ll` |
-| `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime. | `app.s` |
+| `lumen run --vm app.lm` | Register-based bytecode VM (`--vm` or `LUMEN_VM=1`). | Bytecode execution of functions, loops, collections, and closures. |
+| `lumen build app.lm --backend llvm -o app.exe` | Clang compiles textual LLVM IR and links with LLD (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt` / `~/.cache/lumen/rt`; override with `LUMEN_NO_RT_CACHE=1`). Supports `-g`, `-O0..O3`, `--lto`, `--native`, `--fast-math`, `--asan`/`--ubsan`/`--tsan`, `--pgo-gen`/`--pgo-use`, and `--target <triple>`. | `app.ll` (`lumen emit --backend llvm app.lm`) |
+| `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime. | `app.s` (`lumen emit app.lm`) |
 
 Automatic selection prefers LLVM when Clang and LLD are both detected. The assembly backend uses GCC. Run `lumen doctor --json` to see which tools the CLI found. [Toolchain discovery](toolchain.md)
 
 ## Which path supports a feature?
 
-| Feature | Interpreter | Hosted LLVM | Hosted assembly |
-|---|---|---|---|
-| Lists, maps, structs, enums, closures, `match` and `try`/`catch` | Yes | Yes | Yes |
-| C-layout struct access and typed pointers | Yes, through the interpreter’s C-layout resolver | Yes | Yes |
-| Direct Windows DLL calls | Up to four arguments | Typed native calls | Up to 16 arguments |
-| Native callback pointers from `cffi.callback` | Requires a native build | Yes | Yes |
-| Build a DLL, archive or relocatable object | Requires a native build | Yes | Yes |
-| Embed a Windows executable icon with `--icon` | Applies to executable builds | Use the assembly backend for this option | Yes, with `windres` |
+| Feature | Interpreter | Bytecode VM (`--vm`) | Hosted LLVM | Hosted assembly |
+|---|---|---|---|---|
+| Lists, maps, structs, enums, traits, closures, `match` and `try`/`catch` | Yes | Yes | Yes | Yes |
+| C-layout struct access and typed pointers | Yes | Auto-delegates low-level constructs unless `LUMEN_VM_STRICT=1` | Yes | Yes |
+| Direct C/DLL calls (`extern "C"`) | Up to four arguments | Auto-delegates unless `LUMEN_VM_STRICT=1` | Typed native calls | Up to 16 arguments |
+| Native callback pointers from `cffi.callback` | Requires a native build | Requires a native build | Yes | Yes |
+| Build a DLL/`.so`/`.dylib`, static archive, object, or WASM | Requires a native build | Requires a native build | Yes | Yes (x86-64) |
+| Debug info (`-g`) & sanitizers (`--asan`/`--ubsan`/`--tsan`) | Source errors | Source errors | Yes (DWARF / CodeView) | Basic |
+| Embed a Windows executable icon with `--icon` | Applies to executable builds | Applies to executable builds | Yes, with `llvm-rc` or `windres` | Yes, with `windres` |
 
-Freestanding builds use a separate LLVM generator for a limited language subset. It targets i686 ELF or a Windows x64 native-subsystem image with a `DriverEntry` symbol. [Freestanding targets](drivers-and-kernels.md)
+Freestanding builds use a separate LLVM generator targeting `i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`, `x86_64-pc-windows-msvc` (`DriverEntry`), and `x86_64-unknown-uefi` (`efi_main`). [Freestanding targets](drivers-and-kernels.md)
 
 ## Compare the same program
 
