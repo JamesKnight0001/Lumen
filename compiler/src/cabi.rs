@@ -211,7 +211,47 @@ pub struct CStruct {
     pub is_union: bool,
 }
 
+/// Kind code of a field that an extern call can fill from a plain Lumen
+/// value, or None. `lumen_ffi_struct_arg` in `lumen_rt.c` and
+/// `ffi::pack_struct_value` use the same numbers.
+pub fn pack_kind(t: &CType) -> Option<u8> {
+    Some(match t {
+        CType::I8 => 1,
+        CType::U8 => 2,
+        CType::I16 => 3,
+        CType::U16 => 4,
+        CType::I32 => 5,
+        CType::U32 => 6,
+        CType::I64 => 7,
+        CType::U64 => 8,
+        CType::F32 => 9,
+        CType::F64 => 10,
+        CType::Bool => 11,
+        CType::Ptr(_) | CType::FnPtr => 12,
+        _ => return None,
+    })
+}
+
 impl CStruct {
+    /// `(name, offset, kind)` of every field, for passing a Lumen struct value
+    /// where C takes this struct by value. None when a field has no plain
+    /// Lumen value (a nested struct, array, slice, bitfield or half float) or
+    /// the type is a union: such a value must be passed as a `cffi.cbuf`.
+    pub fn pack_fields(&self) -> Option<Vec<(&str, usize, u8)>> {
+        if self.is_union || !self.promoted_fields.is_empty() {
+            return None;
+        }
+        self.fields
+            .iter()
+            .map(|f| {
+                if f.bit_offset.is_some() {
+                    return None;
+                }
+                Some((f.name.as_str(), f.offset, pack_kind(&f.ty)?))
+            })
+            .collect()
+    }
+
     pub fn field(&self, name: &str) -> Option<&CField> {
         self.fields
             .iter()

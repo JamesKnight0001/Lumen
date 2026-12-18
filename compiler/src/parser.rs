@@ -95,6 +95,10 @@ impl Parser {
     fn line(&self) -> usize {
         self.toks[self.pos].line
     }
+    /// Line of the token `advance` just returned, for errors about it.
+    fn prev_line(&self) -> usize {
+        self.toks[self.pos.saturating_sub(1)].line
+    }
     fn advance(&mut self) -> Tok {
         let t = self.toks[self.pos].tok.clone();
         if self.pos < self.toks.len() - 1 {
@@ -605,6 +609,9 @@ impl Parser {
                     }
                     self.expect(&Tok::RBracket)?;
                     Ok(Type::Generic(s, args))
+                } else if s == "any" {
+                    // `any` is the familiar spelling of `dynamic` (LANG-04).
+                    Ok(Type::Dynamic)
                 } else {
                     Ok(Type::Named(s))
                 }
@@ -699,7 +706,7 @@ impl Parser {
             Tok::SelfKw => Ok(Type::Named("Self".into())),
             other => Err(format!(
                 "line {}: expected type, found {:?}",
-                self.line(),
+                self.prev_line(),
                 other
             )),
         }
@@ -3249,7 +3256,7 @@ impl Parser {
             }
             other => Err(format!(
                 "line {}: unexpected token in expression: {:?}",
-                self.line(),
+                self.prev_line(),
                 other
             )),
         }
@@ -3258,11 +3265,7 @@ impl Parser {
     fn ident(&mut self) -> PResult<String> {
         match self.advance() {
             Tok::Ident(s) => Ok(s),
-            other => Err(format!(
-                "line {}: expected identifier, found {:?}",
-                self.line(),
-                other
-            )),
+            other => Err(ident_error(self.prev_line(), &other)),
         }
     }
 
@@ -3277,11 +3280,7 @@ impl Parser {
             Tok::Dynamic => Ok("dynamic".into()),
             Tok::Weak => Ok("weak".into()),
             Tok::Repr => Ok("repr".into()),
-            other => Err(format!(
-                "line {}: expected identifier, found {:?}",
-                self.line(),
-                other
-            )),
+            other => Err(ident_error(self.prev_line(), &other)),
         }
     }
 
@@ -4461,5 +4460,14 @@ fn main():
         assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "helper" && f.is_pub && f.has_attr("inline"))));
         assert!(prog.iter().any(|it| matches!(it, Item::Struct(s) if s.name == "Boxed" && s.is_pub)));
         assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "main" && !f.is_pub)));
+    }
+}
+
+/// "expected identifier" for `found`, naming a keyword by its spelling: a
+/// parameter called `end` reads "`end` is a keyword" rather than "found End".
+fn ident_error(line: usize, found: &Tok) -> String {
+    match crate::lexer::keyword_spelling(found) {
+        Some(k) => format!("line {line}: `{k}` is a keyword and cannot be used as a name"),
+        None => format!("line {line}: expected identifier, found {found:?}"),
     }
 }

@@ -524,7 +524,18 @@ impl LlvmGen {
                     is_pub,
                 } => {
                     let sym = Self::static_sym(name, attrs);
-                    let nty = NativeTy::from_ast(ty, &self.cabi)?;
+                    // A static of a hosted type (list, map, str, a plain
+                    // struct, ...) holds a Lumen value in a boxed slot.
+                    let machine = NativeTy::from_ast(ty, &self.cabi);
+                    if machine.is_err()
+                        && !matches!(ty, Type::Ptr(_) | Type::Array(..) | Type::FnPtr { .. })
+                        && !attrs.iter().any(|a| a.name == "extern" || a.name == "section")
+                    {
+                        let _ = writeln!(self.globals, "@{sym} = internal global i64 0, align 8");
+                        self.value_statics.push((name.clone(), sym));
+                        continue;
+                    }
+                    let nty = machine?;
                     let align = nty.align(&self.cabi);
                     let sec = attrs
                         .iter()

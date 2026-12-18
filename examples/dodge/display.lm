@@ -54,6 +54,7 @@ struct DodgeDisplay:
     restart: bool
     repaint: bool
     focused: bool
+    vsync: bool
 
 fn counter_value(scratch):
     QueryPerformanceCounter(cffi.addr(scratch))
@@ -148,6 +149,10 @@ fn create_target(view):
     cffi.set_ptr(hwnd_props, 0, view.hwnd)
     cffi.set_i32(hwnd_props, 8, VIEW_WIDTH)
     cffi.set_i32(hwnd_props, 12, VIEW_HEIGHT)
+    if not view.vsync:
+        # Hidden (profiling) windows present immediately, so --profile measures
+        # drawing work instead of waiting for the display's refresh.
+        cffi.set_i32(hwnd_props, 16, 2)  # D2D1_PRESENT_OPTIONS_IMMEDIATELY
     let args = cffi.cbuf(24)
     let out = cffi.cbuf(8)
     cffi.set_ptr(args, 0, cffi.addr(props))
@@ -164,7 +169,8 @@ fn open_display(visible):
     let view = DodgeDisplay(hwnd: 0, instance: 0, registered: false, factory: 0, writer: 0, heading: 0, body: 0, target: 0, brushes: {},
                             rect: cffi.cbuf(16), fill_args: cffi.cbuf(16), text: cffi.cbuf(256),
                             text_args: cffi.cbuf(56), end_args: cffi.cbuf(16), msg: cffi.cbuf(48),
-                            left: false, right: false, restart: false, repaint: true, focused: false)
+                            left: false, right: false, restart: false, repaint: true, focused: false,
+                            vsync: visible)
     try:
         game_window(view)
         let out = cffi.cbuf(8)

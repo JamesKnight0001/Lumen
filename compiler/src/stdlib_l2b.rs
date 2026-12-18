@@ -6,9 +6,7 @@ use crate::builtins::{
     arg, as_str, b64_encode_bytes, fill_csprng, int_of, list_val, str_arg, str_val, val_bytes,
 };
 use crate::interp::{LumenMap, Value};
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 fn map_val(pairs: Vec<(&str, Value)>) -> Value {
@@ -16,7 +14,7 @@ fn map_val(pairs: Vec<(&str, Value)>) -> Value {
     for (k, v) in pairs {
         m.set(str_val(k.to_string()), v);
     }
-    Value::Map(Rc::new(RefCell::new(m)))
+    Value::new_map(m)
 }
 
 fn bytes_to_list(b: &[u8]) -> Value {
@@ -92,8 +90,8 @@ fn ws_accept_key(key: &str) -> String {
 mod win {
     use super::*;
     pub(crate) use crate::net::sys::{
-        self, AddrInfo, FdSet, SockAddrIn, TimeVal, closesocket, freeaddrinfo, getaddrinfo,
-        select, setsockopt, socket, startup,
+        self, AddrInfo, SockAddrIn, closesocket, freeaddrinfo, getaddrinfo,
+        setsockopt, socket, startup,
     };
     use std::ffi::CString;
     pub(crate) use std::os::raw::{c_char, c_int, c_void};
@@ -896,7 +894,6 @@ pub(crate) mod unix {
         let mut pfds: Vec<PollFd> = xs
             .borrow()
             .iter()
-            .take(1024)
             .map(|v| PollFd {
                 fd: int_of(v) as Socket,
                 events: POLLIN,
@@ -1206,7 +1203,7 @@ pub(crate) fn net_tcp_listen6(host: &str, port: i64) -> i64 {
             let one = 1i32;
             set_reuse(s, &one);
             if bind_raw(s, &sa as *const SockAddrIn6 as *const u8, std::mem::size_of::<SockAddrIn6>() as c_int) == SOCKET_ERROR
-                || sys::c_listen(s, 128) == SOCKET_ERROR
+                || sys::c_listen(s, sys::BACKLOG) == SOCKET_ERROR
             {
                 closesocket(s);
                 return -1;
@@ -1280,7 +1277,7 @@ pub(crate) fn net_unix_listen(path: &str) -> i64 {
             if s == INVALID_SOCKET { return -1; }
             let alen = (2 + pb.len() + 1) as c_int;
             if bind_raw(s, &sa as *const SockAddrUn as *const u8, alen) == SOCKET_ERROR
-                || sys::c_listen(s, 128) == SOCKET_ERROR
+                || sys::c_listen(s, sys::BACKLOG) == SOCKET_ERROR
             {
                 closesocket(s);
                 return -1;
@@ -1320,26 +1317,29 @@ pub(crate) fn net_poll_many(fds_v: &Value, timeout_ms: i64) -> Value {
     #[cfg(windows)]
     {
         use win::*;
+        use crate::net::sys::{WSAPoll, WsaPollFd, POLLERR, POLLHUP, POLLRDNORM};
         let Value::List(xs) = fds_v else { return list_val(Vec::new()); };
-        let fds: Vec<Socket> = xs.borrow().iter().take(64).map(|v| int_of(v) as Socket).collect();
-        if fds.is_empty() {
+        // WSAPoll, not select: select's FdSet holds 64 sockets, and a server
+        // with more clients would never see the rest become readable.
+        let mut pfds: Vec<WsaPollFd> = xs
+            .borrow()
+            .iter()
+            .map(|v| WsaPollFd { fd: int_of(v) as Socket, events: POLLRDNORM, revents: 0 })
+            .collect();
+        if pfds.is_empty() {
             return list_val(Vec::new());
         }
-        let mut rd = FdSet { count: fds.len() as u32, array: [0; 64] };
-        for (i, &s) in fds.iter().enumerate() {
-            rd.array[i] = s;
-        }
-        let tv = TimeVal {
-            sec: (timeout_ms.max(0) / 1000) as i32,
-            usec: ((timeout_ms.max(0) % 1000) * 1000) as i32,
-        };
-        let tvp = if timeout_ms < 0 { std::ptr::null() } else { &tv as *const TimeVal };
-        let r = unsafe { select(0, &mut rd, std::ptr::null_mut(), std::ptr::null_mut(), tvp) };
+        let tmo = if timeout_ms < 0 { -1 } else { timeout_ms.min(i32::MAX as i64) as c_int };
+        let r = unsafe { WSAPoll(pfds.as_mut_ptr(), pfds.len() as u32, tmo) };
         if r <= 0 {
             return list_val(Vec::new());
         }
-        let ready: Vec<Value> = (0..rd.count as usize)
-            .map(|i| Value::Int(rd.array[i] as i64))
+        // Like poll on POSIX: a hang-up or error counts as readable, so the
+        // next recv reports it.
+        let ready: Vec<Value> = pfds
+            .iter()
+            .filter(|p| p.revents & (POLLRDNORM | POLLHUP | POLLERR) != 0)
+            .map(|p| Value::Int(p.fd as i64))
             .collect();
         list_val(ready)
     }
@@ -1517,7 +1517,7 @@ pub(crate) fn url_query_parse(qs: &str) -> Value {
         let vals = map.remove(&k).unwrap_or_default();
         lm.set(str_val(k), list_val(vals));
     }
-    Value::Map(Rc::new(RefCell::new(lm)))
+    Value::new_map(lm)
 }
 
 pub(crate) fn url_query_build(params_v: &Value) -> Result<Value, String> {
@@ -1581,8 +1581,8 @@ pub(crate) fn http_request_ex(a: &[Value]) -> Result<Value, String> {
                 ("ok", Value::Bool(true)),
                 ("status", Value::Int(resp.status)),
                 ("body", str_val(resp.body)),
-                ("headers", Value::Map(Rc::new(RefCell::new(single)))),
-                ("headers_all", Value::Map(Rc::new(RefCell::new(multi_map)))),
+                ("headers", Value::new_map(single)),
+                ("headers_all", Value::new_map(multi_map)),
             ]))
         }
         Err(e) => Ok(map_val(vec![
@@ -1597,6 +1597,27 @@ pub(crate) fn http_server_listen(a: &[Value]) -> Result<Value, String> {
 }
 
 #[cfg(any(windows, unix))]
+/// Largest request body the HTTP server reads; a larger declared length is
+/// refused before reading, so a client cannot make it buffer without bound.
+const HTTP_MAX_BODY: usize = 64 << 20;
+
+/// Standard reason phrase for an HTTP status; empty for unlisted codes.
+fn http_reason(status: i64) -> &'static str {
+    match status {
+        100 => "Continue", 101 => "Switching Protocols",
+        200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content",
+        301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
+        307 => "Temporary Redirect", 308 => "Permanent Redirect",
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
+        405 => "Method Not Allowed", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone",
+        413 => "Content Too Large", 415 => "Unsupported Media Type", 422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
+        503 => "Service Unavailable", 504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
 fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, String>, String)> {
     let mut raw = Vec::new();
     let mut tmp = [0u8; 4096];
@@ -1629,6 +1650,9 @@ fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, St
             hdrs.insert(lk, lv);
         }
     }
+    if content_len > HTTP_MAX_BODY {
+        return None;
+    }
     while body.len() < content_len {
         let want = (content_len - body.len()).min(tmp.len());
         let n = unsafe { os_net::recv_raw(sock, tmp.as_mut_ptr(), want as i32) };
@@ -1648,6 +1672,25 @@ pub(crate) fn http_server_accept(listener: i64) -> Value {
         if c == os_net::INVALID_SOCKET {
             return Value::Nil;
         }
+        http_request(c)
+    }
+    #[cfg(not(any(windows, unix)))]
+    { let _ = listener; Value::Nil }
+}
+
+/// Next request on a kept-alive connection; requests must not be pipelined.
+pub(crate) fn http_server_next(conn: i64) -> Value {
+    #[cfg(any(windows, unix))]
+    { http_request(conn as os_net::Socket) }
+    #[cfg(not(any(windows, unix)))]
+    { let _ = conn; Value::Nil }
+}
+
+/// Read one request from `c` as a request map; on EOF or a malformed or
+/// oversized request, close `c` and return nil.
+#[cfg(any(windows, unix))]
+fn http_request(c: os_net::Socket) -> Value {
+    {
         let Some((first, hdrs, body)) = read_http_message(c) else {
             unsafe { os_net::closesocket(c); }
             return Value::Nil;
@@ -1665,12 +1708,10 @@ pub(crate) fn http_server_accept(listener: i64) -> Value {
             ("method", str_val(method)),
             ("path", str_val(path)),
             ("version", str_val(version)),
-            ("headers", Value::Map(Rc::new(RefCell::new(hm)))),
+            ("headers", Value::new_map(hm)),
             ("body", str_val(body)),
         ])
     }
-    #[cfg(not(any(windows, unix)))]
-    { let _ = listener; Value::Nil }
 }
 
 pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
@@ -1686,6 +1727,10 @@ pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
             for (k, v) in m.borrow().iter() {
                 let ks = as_str(k);
                 let vs = as_str(v);
+                // CR or LF would let a value inject headers (response splitting).
+                if ks.contains(['\r', '\n']) || vs.contains(['\r', '\n']) {
+                    return Err("http.server_respond: header name or value contains CR or LF".into());
+                }
                 if ks.eq_ignore_ascii_case("content-length") {
                     has_cl = true;
                 }
@@ -1695,15 +1740,7 @@ pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
                 hdr_lines.push_str(&format!("{ks}: {vs}\r\n"));
             }
         }
-        let reason = match status {
-            200 => "OK",
-            201 => "Created",
-            204 => "No Content",
-            400 => "Bad Request",
-            404 => "Not Found",
-            500 => "Internal Server Error",
-            _ => "OK",
-        };
+        let reason = http_reason(status);
         let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
         if !has_cl {
             head.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -1713,7 +1750,16 @@ pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
         }
         head.push_str(&hdr_lines);
         head.push_str("\r\n");
-        let ok = os_net::send_all(conn, head.as_bytes()) && os_net::send_all(conn, &body);
+        // One send for a small response: separate header and body writes
+        // arrive as two segments, so a client's single recv could see only
+        // the headers, and each response costs an extra system call.
+        let ok = if body.len() <= 65536 {
+            let mut msg = head.into_bytes();
+            msg.extend_from_slice(&body);
+            os_net::send_all(conn, &msg)
+        } else {
+            os_net::send_all(conn, head.as_bytes()) && os_net::send_all(conn, &body)
+        };
         if !keep_alive {
             unsafe { os_net::closesocket(conn); }
         }
@@ -1974,6 +2020,11 @@ mod sqlite_sys {
     type FnColTxt = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
     type FnFin = unsafe extern "C" fn(*mut c_void) -> c_int;
     type FnFree = unsafe extern "C" fn(*mut c_void);
+    type FnBindI64 = unsafe extern "C" fn(*mut c_void, c_int, i64) -> c_int;
+    type FnBindF64 = unsafe extern "C" fn(*mut c_void, c_int, f64) -> c_int;
+    type FnBindTxt = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, isize) -> c_int;
+    type FnBindNull = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type FnErrMsg = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 
     struct SqlApi {
         open: FnOpen,
@@ -1989,6 +2040,13 @@ mod sqlite_sys {
         col_txt: FnColTxt,
         fin: FnFin,
         free: FnFree,
+        // Parameter binding and error text; optional so an old library
+        // still serves exec/query.
+        bind_i64: Option<FnBindI64>,
+        bind_f64: Option<FnBindF64>,
+        bind_txt: Option<FnBindTxt>,
+        bind_null: Option<FnBindNull>,
+        errmsg: Option<FnErrMsg>,
     }
 
     unsafe fn api() -> Option<&'static SqlApi> {
@@ -2058,9 +2116,23 @@ mod sqlite_sys {
                 col_txt: std::mem::transmute::<*mut c_void, FnColTxt>(col_txt),
                 fin: std::mem::transmute::<*mut c_void, FnFin>(fin),
                 free: std::mem::transmute::<*mut c_void, FnFree>(free),
+                bind_i64: opt_fn(sym("sqlite3_bind_int64")),
+                bind_f64: opt_fn(sym("sqlite3_bind_double")),
+                bind_txt: opt_fn(sym("sqlite3_bind_text")),
+                bind_null: opt_fn(sym("sqlite3_bind_null")),
+                errmsg: opt_fn(sym("sqlite3_errmsg")),
             })
         })
         .as_ref()
+    }
+
+    /// A symbol as an optional function pointer of type `F`.
+    unsafe fn opt_fn<F: Copy>(p: *mut c_void) -> Option<F> {
+        if p.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute_copy::<*mut c_void, F>(&p))
+        }
     }
 
     struct DbSlot(usize);
@@ -2125,6 +2197,93 @@ mod sqlite_sys {
         if unsafe { (a.prep)(db, cs.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) } != 0 || stmt.is_null() {
             return Err("sqlite.query: sqlite3_prepare_v2 failed".into());
         }
+        Ok(rows_of(a, stmt))
+    }
+
+    fn handle(h: i64) -> Option<*mut c_void> {
+        let t = db_table().lock().unwrap();
+        t.get(h as usize).and_then(|s| s.as_ref()).map(|DbSlot(p)| *p as *mut c_void)
+    }
+
+    fn errmsg(a: &SqlApi, db: *mut c_void) -> String {
+        match a.errmsg {
+            Some(f) => unsafe {
+                let p = f(db);
+                if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            },
+            None => String::new(),
+        }
+    }
+
+    /// Prepare `sql` and bind `params` to its `?` placeholders in order. The
+    /// values go to SQLite as data, never into the SQL text.
+    fn prepare_bound(a: &SqlApi, db: *mut c_void, sql: &str, params: &Value) -> Result<*mut c_void, String> {
+        let (Some(bi), Some(bf), Some(bt), Some(bn)) = (a.bind_i64, a.bind_f64, a.bind_txt, a.bind_null) else {
+            return Err("sqlite library has no parameter binding".into());
+        };
+        let Value::List(items) = params else { return Err("params must be a list".into()) };
+        let cs = CString::new(sql).map_err(|_| "interior NUL in SQL".to_string())?;
+        let mut stmt: *mut c_void = std::ptr::null_mut();
+        if unsafe { (a.prep)(db, cs.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) } != 0 || stmt.is_null() {
+            return Err(errmsg(a, db));
+        }
+        for (i, v) in items.borrow().iter().enumerate() {
+            let idx = (i + 1) as c_int;
+            let rc = unsafe {
+                match v {
+                    Value::Nil => bn(stmt, idx),
+                    Value::Bool(b) => bi(stmt, idx, *b as i64),
+                    Value::Int(n) => bi(stmt, idx, *n),
+                    Value::Float(x) => bf(stmt, idx, *x),
+                    // -1 is SQLITE_TRANSIENT: SQLite copies the bytes.
+                    Value::Str(st) => bt(stmt, idx, st.as_ptr() as *const c_char, st.len() as c_int, -1),
+                    _ => {
+                        (a.fin)(stmt);
+                        return Err("params may hold only int, float, str, bool or nil".into());
+                    }
+                }
+            };
+            if rc != 0 {
+                let m = errmsg(a, db);
+                unsafe { (a.fin)(stmt) };
+                return Err(m);
+            }
+        }
+        Ok(stmt)
+    }
+
+    pub fn query_params(h: i64, sql: &str, params: &Value) -> Result<Value, String> {
+        let Some(a) = (unsafe { api() }) else {
+            return Err("sqlite.query_params: sqlite3/winsqlite3 library not available".into());
+        };
+        let Some(db) = handle(h) else { return Err("sqlite.query_params: invalid database handle".into()) };
+        let stmt = prepare_bound(a, db, sql, params).map_err(|e| format!("sqlite.query_params: {e}"))?;
+        Ok(rows_of(a, stmt))
+    }
+
+    pub fn exec_params(h: i64, sql: &str, params: &Value) -> bool {
+        let Some(a) = (unsafe { api() }) else { return false };
+        let Some(db) = handle(h) else { return false };
+        let Ok(stmt) = prepare_bound(a, db, sql, params) else { return false };
+        let mut rc;
+        loop {
+            rc = unsafe { (a.step)(stmt) };
+            if rc != 100 {
+                break;
+            }
+        }
+        unsafe { (a.fin)(stmt) };
+        rc == 101 // SQLITE_DONE
+    }
+
+    pub fn error(h: i64) -> String {
+        let Some(a) = (unsafe { api() }) else { return String::new() };
+        let Some(db) = handle(h) else { return String::new() };
+        errmsg(a, db)
+    }
+
+    /// Every result row of a prepared statement as a list of maps; finalizes it.
+    fn rows_of(a: &SqlApi, stmt: *mut c_void) -> Value {
         let ncols = unsafe { (a.col_cnt)(stmt) };
         let mut rows = Vec::new();
         loop {
@@ -2148,13 +2307,13 @@ mod sqlite_sys {
                     };
                     row.set(str_val(cname), val);
                 }
-                rows.push(Value::Map(Rc::new(RefCell::new(row))));
+                rows.push(Value::new_map(row));
             } else {
                 break;
             }
         }
         unsafe { (a.fin)(stmt); }
-        Ok(list_val(rows))
+        list_val(rows)
     }
 
     pub fn close(h: i64) {
@@ -2192,6 +2351,24 @@ pub(crate) fn sqlite_query(h: i64, sql: &str) -> Result<Value, String> {
     { sqlite_sys::query(h, sql) }
     #[cfg(not(any(windows, unix)))]
     { let _ = (h, sql); Err("sqlite.query: unsupported on this platform".into()) }
+}
+pub(crate) fn sqlite_query_params(h: i64, sql: &str, params: &Value) -> Result<Value, String> {
+    #[cfg(any(windows, unix))]
+    { sqlite_sys::query_params(h, sql, params) }
+    #[cfg(not(any(windows, unix)))]
+    { let _ = (h, sql, params); Err("sqlite.query_params: unsupported on this platform".into()) }
+}
+pub(crate) fn sqlite_exec_params(h: i64, sql: &str, params: &Value) -> bool {
+    #[cfg(any(windows, unix))]
+    { sqlite_sys::exec_params(h, sql, params) }
+    #[cfg(not(any(windows, unix)))]
+    { let _ = (h, sql, params); false }
+}
+pub(crate) fn sqlite_error(h: i64) -> String {
+    #[cfg(any(windows, unix))]
+    { sqlite_sys::error(h) }
+    #[cfg(not(any(windows, unix)))]
+    { let _ = h; String::new() }
 }
 pub(crate) fn sqlite_close(h: i64) {
     #[cfg(any(windows, unix))]

@@ -22,7 +22,7 @@ fn map_val(pairs: Vec<(&str, Value)>) -> Value {
     for (k, v) in pairs {
         m.set(str_val(k.to_string()), v);
     }
-    Value::Map(Rc::new(RefCell::new(m)))
+    Value::new_map(m)
 }
 
 // ============================================================================
@@ -422,6 +422,7 @@ fn map_set_path(root: &Rc<RefCell<LumenMap>>, path: &[&str], key: &str, val: Val
             Some(Value::Map(m)) => m,
             _ => {
                 let m = Rc::new(RefCell::new(LumenMap::default()));
+                crate::cycles::track_map(&m);
                 cur.borrow_mut().set(k, Value::Map(m.clone()));
                 m
             }
@@ -433,6 +434,7 @@ fn map_set_path(root: &Rc<RefCell<LumenMap>>, path: &[&str], key: &str, val: Val
 
 pub(crate) fn toml_parse(text: &str) -> Result<Value, String> {
     let root = Rc::new(RefCell::new(LumenMap::default()));
+    crate::cycles::track_map(&root);
     let mut section: Vec<String> = Vec::new();
     for raw in text.lines() {
         let line = strip_hash_comment(raw).trim();
@@ -523,7 +525,7 @@ fn parse_yaml_block(lines: &[&str], idx: &mut usize, min_indent: usize) -> Value
                         break;
                     }
                 }
-                arr.push(Value::Map(Rc::new(RefCell::new(m))));
+                arr.push(Value::new_map(m));
             } else {
                 arr.push(parse_scalar_val(rest));
             }
@@ -559,7 +561,7 @@ fn parse_yaml_block(lines: &[&str], idx: &mut usize, min_indent: usize) -> Value
         };
         map.set(str_val(k.trim().trim_matches(['"', '\'']).to_string()), val);
     }
-    Value::Map(Rc::new(RefCell::new(map)))
+    Value::new_map(map)
 }
 
 pub(crate) fn yaml_parse(text: &str) -> Value {
@@ -616,7 +618,7 @@ fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String> {
             *pos += 2;
             return Ok(map_val(vec![
                 ("tag", str_val(tag)),
-                ("attrs", Value::Map(Rc::new(RefCell::new(attrs)))),
+                ("attrs", Value::new_map(attrs)),
                 ("text", str_val(String::new())),
                 ("children", list_val(Vec::new())),
             ]));
@@ -683,7 +685,7 @@ fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String> {
     }
     Ok(map_val(vec![
         ("tag", str_val(tag)),
-        ("attrs", Value::Map(Rc::new(RefCell::new(attrs)))),
+        ("attrs", Value::new_map(attrs)),
         ("text", str_val(text)),
         ("children", list_val(children)),
     ]))
@@ -865,7 +867,7 @@ fn mp_decode_val(b: &[u8], pos: &mut usize) -> Result<Value, String> {
                 let val = mp_decode_val(b, pos)?;
                 m.set(k, val);
             }
-            Ok(Value::Map(Rc::new(RefCell::new(m))))
+            Ok(Value::new_map(m))
         }
         _ => Err(format!("encoding.msgpack_decode: unsupported tag 0x{tag:02x}")),
     }
@@ -1378,7 +1380,7 @@ pub(crate) fn tar_unpack(data: &[u8]) -> Result<Value, String> {
         let blocks = sz.div_ceil(512) * 512;
         pos += blocks;
     }
-    Ok(Value::Map(Rc::new(RefCell::new(m))))
+    Ok(Value::new_map(m))
 }
 
 pub(crate) fn zip_pack(entries: &Value) -> Result<Value, String> {
@@ -1472,7 +1474,7 @@ pub(crate) fn zip_unpack(data: &[u8]) -> Result<Value, String> {
         }
         m.set(str_val(name), bytes_to_list(&raw));
     }
-    Ok(Value::Map(Rc::new(RefCell::new(m))))
+    Ok(Value::new_map(m))
 }
 
 pub(crate) fn zstd_compress(data: &[u8]) -> Vec<u8> {
@@ -2679,8 +2681,8 @@ pub(crate) fn cli_parse(args_v: &Value, spec_v: &Value) -> Result<Value, String>
         i += 1;
     }
     Ok(map_val(vec![
-        ("flags", Value::Map(Rc::new(RefCell::new(flags)))),
-        ("options", Value::Map(Rc::new(RefCell::new(opts)))),
+        ("flags", Value::new_map(flags)),
+        ("options", Value::new_map(opts)),
         ("positionals", list_val(pos)),
     ]))
 }

@@ -25,7 +25,22 @@ The CLI identifies lexer, parser, import and code-generation errors. When the di
 
 The interpreter lists active Lumen function frames, innermost first. Its tail-call optimization reuses the current frame, so many tail calls can appear as one frame.
 
-An uncaught error in a hosted Windows executable prints `error: …` and, when known, `--> line N`. The runtime can add a trace containing native module names and offsets. Use a debugger and matching symbols to resolve them to function names. Set `LUMEN_NO_STACKTRACE=1` to suppress the native trace.
+An error raised inside an imported module names that module. `lumen run` prints `--> helper.lm:5` and the line from `helper.lm`. A built executable prints `--> helper.lm:5` with the path relative to the directory the build ran in. Lines in the entry file keep the plain `line N` form.
+
+An uncaught error in a hosted Windows executable prints `error: …` and, when known, `--> line N`, followed by the active Lumen functions, innermost first:
+
+```text
+error: division by zero
+  --> line 5
+stack trace:
+  #0 main
+```
+
+The compiler stores each function's name just before its entry point, and the runtime finds a frame's function through the executable's unwind table. Executables therefore stay stripped of symbols. Frames in the runtime, the C library and Windows are left out. The assembly backend lists every call, like `lumen run`. LLVM builds omit functions that the optimizer inlined into their callers, so a trace can show fewer frames.
+
+Set `LUMEN_BACKTRACE=full` to list every frame as module+offset, with the function name where known; a debugger with matching symbols can resolve the rest. Set `LUMEN_NO_STACKTRACE=1` to suppress the trace.
+
+Both backends emit Windows x64 unwind data for every function. Debuggers, profilers, crash reporters and `longjmp` in C code can therefore walk through Lumen frames.
 
 `try`/`catch` lets a Lumen program handle a runtime error itself. At a C-library boundary, an `export fallible fn` can return an error status to the caller. An uncaught error in an ordinary export terminates the host process. [Library error handling](dlls.md)
 

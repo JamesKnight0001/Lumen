@@ -1307,7 +1307,7 @@ fn value_type_label(v: &interp::Value) -> String {
         interp::Value::Nil => "nil".into(),
         interp::Value::List(rc) => format!("list[len={}]", rc.borrow().len()),
         interp::Value::Map(rc) => format!("map[len={}]", rc.borrow().pairs().len()),
-        interp::Value::Struct { name, .. } => name.clone(),
+        interp::Value::Struct { name, .. } => name.to_string(),
         interp::Value::Func(f, _) => format!("fn({})", f.name),
         interp::Value::CBuf(_) => "cbuf".into(),
     }

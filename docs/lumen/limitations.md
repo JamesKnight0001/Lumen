@@ -14,11 +14,11 @@ Modules using contextual `pub` (`pub fn`, `pub struct`, `pub const`, `pub static
 
 Use `let` to declare new names. A bare assignment to an undeclared name creates a global in the interpreter and a slot in the current function in native builds. This affects which functions can see the name. [Variables](../syntax/variables.md)
 
-Integers, whole-valued float aliases, strings, booleans and `nil` make portable map keys. A list used as a key has an observable difference. Looking up the same list object again matches by identity in native code and misses in the interpreter. Use a scalar ID when a collection needs to be identified across engines. [Maps](../syntax/maps.md)
+Integers, whole-valued float aliases, strings, booleans and `nil` compare by value and make portable map keys. Lists, maps, functions, byte buffers and structs without an `__eq__` method compare by identity in every engine: `a == a` is true, and two separately built lists with the same items are different keys. Use a scalar ID when two equal collections need to find the same entry. [Maps](../syntax/maps.md)
 
 ## Functions and native calls
 
-Named functions, anonymous functions and captured variables work in the hosted engines. Native indirect calls through a function value accept up to four explicit arguments. The native closure-call runtime also limits the sum of explicit arguments and captures to eight. Direct calls to named Lumen functions use a different path.
+Named functions, anonymous functions and captured variables work in the hosted engines. Indirect calls through a function value and closures with captured variables work in the interpreter and both native backends; a nine-argument call through a function value and a six-argument closure with five captures give the same results in all three.
 
 Native FFI calls (`extern "C"`) and `cffi.*` dynamic calls/callbacks work across both Windows (`x86_64`) and GNU/Linux (`x86_64` SysV AMD64 and `aarch64` AAPCS64). In the interpreter, direct `extern "C"` calls also run natively via platform trampolines, while programs needing native exports or static binaries use `lumen build --backend llvm`. The native callback pool has 256 slots (reclaimable via `cffi.callback_free`), and a callback accepts up to eight integer or pointer arguments. [Calling C libraries](ffi.md)
 
@@ -26,14 +26,11 @@ A Lumen error raised inside a native callback is caught at the callback boundary
 
 ## Calls from top-level code
 
-Two examples in the syntax reference depend on where a call is made. Both work in the interpreter and both native backends when called from `fn main():`.
-
-- The destructuring example calls `endpoints(xs)` to read the first and last entries of a list. Moving `let first, last = endpoints([3, 7, 9])` to file scope raises `cannot index this value` in native builds. Declaring the parameter as `xs: list` also makes that top-level call work. [Destructuring example](../syntax/variables.md#destructuring)
-- The enum example calls `warmth(c)` to match `Color.Blue`. With the binding and call at file scope, the interpreter returns `"cool"` and both native builds return `nil`. [Enum example](../syntax/structs.md)
+Calls made at file scope behave as they do inside `fn main():` in the interpreter and both native backends, including destructuring a returned list and matching an enum value. [Destructuring example](../syntax/variables.md#destructuring) · [Enum example](../syntax/structs.md)
 
 ## Managed memory and concurrency
 
-The native runtime supports multi-threaded OS threads (`thread.spawn` / `join` with closures or raw `@nogc` functions), persistent fork-join (`parallel.for_range`), and synchronization primitives (`sync.mutex_*`, `spinlock_*`, `barrier_*`, `channel_*`), using thread-local (`LUMEN_TLS`) GC/arena/exception state with global table locks and `atomic.*` operations. Note that threads spawned directly from external C code (not via `thread.spawn`) should avoid calling into GC-allocating Lumen code without calling thread init; the Rust interpreter supports OS-thread execution of native sync/atomics only in compiled native builds. [Memory management](memory.md) · [Systems and memory](../syntax/systems-and-memory.md)
+The native runtime supports multi-threaded OS threads (`thread.spawn` / `join` with closures or raw `@nogc` functions), persistent fork-join (`parallel.for_range`), and synchronization primitives (`sync.mutex_*`, `spinlock_*`, `barrier_*`, `channel_*`), using thread-local (`LUMEN_TLS`) GC/arena/exception state with global table locks and `atomic.*` operations. Note that threads spawned directly from external C code (not via `thread.spawn`) should avoid calling into GC-allocating Lumen code without calling thread init; the interpreter and VM values are single-threaded, so `lumen run` executes a program that imports `thread` and calls `spawn` as a temporary native LLVM build (it needs the native toolchain; `LUMEN_RUN_NATIVE=0` keeps it in-process, where `thread.spawn` reports an error). [Memory management](memory.md) · [Systems and memory](../syntax/systems-and-memory.md)
 
 ## Target-specific behavior
 

@@ -18,7 +18,30 @@ let last = xs.pop()   # last == 1; xs is back to [3, 1, 4]
 xs.insert(0, 99)      # [99, 3, 1, 4]
 xs.sort()             # ascending order, in place
 xs.reverse()          # reverse, in place
+xs.extend([5, 9])     # append every item of another list
+xs.remove(99)         # delete the first item equal to 99
+xs.clear()            # remove every item; xs is now []
 ```
+
+`remove` takes the value, not its position, and raises
+`list.remove: value not in list` when no item matches. `xs.extend(xs)`
+doubles the list, because it reads the length before appending.
+
+Lists are shared by reference: `let ys = xs` makes `ys` a second name for the
+same list. `xs.copy()` returns a new list with the same items (a shallow copy:
+nested lists and maps are still shared).
+
+```lumen
+let a = [1, 2]
+let b = a.copy()
+b.push(3)
+print(a, b)           # [1, 2] [1, 2, 3]
+```
+
+`xs.append(v)` is accepted as another spelling of `xs.push(v)`. The rewrite
+happens before types are known, so if any struct or trait in the program
+defines its own `append` method, `append` keeps that meaning everywhere and
+lists need `push`.
 
 ## Asking questions
 

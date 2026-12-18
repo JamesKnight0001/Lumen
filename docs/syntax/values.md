@@ -45,6 +45,19 @@ print(2 ** 10)      # 1024   (int ** non-negative int stays an integer)
 print(2 ** -1)      # 0.5    (negative exponent, or any float, gives a float)
 ```
 
+`print`, `str` and f-strings spell a float the same way on every engine. A
+whole number gets `.0`. Any other value gets the fewest digits that read back
+as the same float. When two spellings are equally short and equally close,
+the last digit rounds up. Floats are written out in full, never with an
+exponent, so very large and very small values produce long strings.
+
+```lumen
+print(0.1 + 0.2)    # 0.30000000000000004
+print(1e15 + 0.25)  # 1000000000000000.3   (the tie rounds up)
+print(1e-7)         # 0.0000001
+print(1e21)         # 1000000000000000000000.0
+```
+
 ### Radix literals and visual separators
 
 Integers can be written in decimal, hexadecimal (`0x`), binary (`0b`), or octal (`0o`), with optional `_` separators for readability:
@@ -110,6 +123,56 @@ by byte, so `"apple" < "banana"`, and uppercase sorts before lowercase:
 print(1 == 1.0)         # true
 print("Dog" < "dog")    # true   (uppercase 'D' sorts before lowercase 'd')
 ```
+
+Lists, maps, functions, byte buffers, and structs without an `__eq__` method
+compare by identity: `==` is true only when both sides are the same object. Two
+separately built lists with equal items are not `==`. The same rule applies when
+one of these values is a map key or the left side of `in`. Every engine follows
+it.
+
+```lumen
+let a = [1, 2]
+print(a == a)             # true   (same list)
+print([1, 2] == [1, 2])   # false  (two different lists)
+print(a in [a])           # true
+```
+
+To compare contents, compare the parts, or give a struct an `__eq__` method.
+
+## Type annotations and `any`
+
+Annotations are optional. Write `T?` for a value that may be `nil`, and `any`
+(or `dynamic`) for a value of any type:
+
+```lumen
+struct Node:
+    value: int
+    next: Node?           # another Node, or nil
+
+fn describe(x: any) -> str:
+    return f"{x}"
+```
+
+`list[T]` names a list's element type. A list literal or a list built with
+`push` has the plain type `list`, and it is accepted where `list[T]` is
+expected when `T` is a struct or another non-numeric type:
+
+```lumen
+struct Body:
+    x: f64
+
+fn total(bs: list[Body]) -> f64:
+    let t = 0.0
+    for b in bs:
+        t += b.x
+    return t
+
+fn main():
+    print(total([Body(1.0), Body(2.5)]))   # 3.5
+```
+
+Numeric element types (`list[int]`, `list[f64]`) stay strict: native builds may
+store such elements unboxed, so pass a value already typed that way.
 
 ## Membership: `in` / `not in`
 

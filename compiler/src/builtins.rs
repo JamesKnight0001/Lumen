@@ -46,7 +46,7 @@ pub(crate) fn str_val(s: String) -> Value {
 }
 
 pub(crate) fn list_val(items: Vec<Value>) -> Value {
-    Value::List(std::rc::Rc::new(std::cell::RefCell::new(items)))
+    Value::new_list(items)
 }
 
 pub(crate) fn cbuf_of(v: &Value) -> Result<std::rc::Rc<std::cell::RefCell<Vec<u8>>>, String> {
@@ -1025,7 +1025,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_async_take_spawns",
         eval: |_| {
             let items = ASYNC_SPAWNS.with(|q| std::mem::take(&mut *q.borrow_mut()));
-            Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(items))))
+            Ok(Value::new_list(items))
         },
     },
     ModuleFn {
@@ -3034,28 +3034,37 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "pause",
         arity: 0,
         symbol: "lumen_gc_pause",
-        eval: |_| Ok(Value::Nil),
+        eval: |_| {
+            crate::cycles::pause();
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gc",
         name: "resume",
         arity: 0,
         symbol: "lumen_gc_resume",
-        eval: |_| Ok(Value::Nil),
+        eval: |_| {
+            crate::cycles::resume();
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gc",
         name: "collect",
         arity: 0,
         symbol: "lumen_gc_force",
-        eval: |_| Ok(Value::Nil),
+        eval: |_| {
+            crate::cycles::collect();
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gc",
         name: "live",
         arity: 0,
         symbol: "lumen_gc_live_val",
-        eval: |_| Ok(Value::Int(0)),
+        eval: |_| Ok(Value::Int(crate::cycles::live() as i64)),
     },
     // ---- atomic.* ----------------------------------------------------------
     ModuleFn {
@@ -3388,6 +3397,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_thread_join",
         eval: |_| Err("thread.join requires native LLVM compilation".into()),
+    },
+    ModuleFn {
+        module: "thread",
+        name: "detach",
+        arity: 1,
+        symbol: "lumen_thread_detach_handle",
+        eval: |_| Err("thread.detach requires native LLVM compilation".into()),
     },
     ModuleFn {
         module: "thread",
@@ -5635,6 +5651,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "io", name: "close", arity: 1, symbol: "lumen_io_close", eval: |a| { l1_io_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
     ModuleFn { module: "io", name: "eprint", arity: 1, symbol: "lumen_io_eprint", eval: |a| { eprint!("{}", as_str(arg(a, 0)?)); Ok(Value::Nil) } },
     ModuleFn { module: "io", name: "eprintln", arity: 1, symbol: "lumen_io_eprintln", eval: |a| { eprintln!("{}", as_str(arg(a, 0)?)); Ok(Value::Nil) } },
+    // Native stdout is fully buffered when it is a pipe or file; a server that
+    // prints its port, or a log line, calls this so a reader sees it now.
+    ModuleFn { module: "io", name: "flush_stdout", arity: 0, symbol: "lumen_io_flush_stdout", eval: |_| { use std::io::Write; let _ = std::io::stdout().flush(); Ok(Value::Nil) } },
     ModuleFn {
         module: "io",
         name: "stdin_read",
@@ -5757,9 +5776,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "crypto", name: "aes_gcm_decrypt", arity: 4, symbol: "lumen_crypto_aes_gcm_decrypt", eval: |a| Ok(match crate::stdlib_l2::aes_gcm_decrypt(&val_bytes(arg(a, 0)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?)? { Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()), None => Value::Nil }) },
     ModuleFn { module: "crypto", name: "chacha20_poly1305_encrypt", arity: 4, symbol: "lumen_crypto_chacha20_poly1305_encrypt", eval: |a| crate::stdlib_l2::chacha20_poly1305_encrypt(&val_bytes(arg(a, 0)?, "crypto.chacha20")?, &val_bytes(arg(a, 1)?, "crypto.chacha20")?, &val_bytes(arg(a, 2)?, "crypto.chacha20")?, &val_bytes(arg(a, 3)?, "crypto.chacha20")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
     ModuleFn { module: "crypto", name: "chacha20_poly1305_decrypt", arity: 4, symbol: "lumen_crypto_chacha20_poly1305_decrypt", eval: |a| Ok(match crate::stdlib_l2::chacha20_poly1305_decrypt(&val_bytes(arg(a, 0)?, "crypto.chacha20")?, &val_bytes(arg(a, 1)?, "crypto.chacha20")?, &val_bytes(arg(a, 2)?, "crypto.chacha20")?, &val_bytes(arg(a, 3)?, "crypto.chacha20")?)? { Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()), None => Value::Nil }) },
-    ModuleFn { module: "crypto", name: "x25519_keypair", arity: 0, symbol: "lumen_crypto_x25519_keypair", eval: |_| { let mut sk = [0u8; 32]; fill_csprng(&mut sk)?; sk[0] &= 248; sk[31] = (sk[31] & 127) | 64; let mut bp = [0u8; 32]; bp[0] = 9; let pk = crate::stdlib_l2::x25519_scalarmult(&sk, &bp); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m)))) } },
+    ModuleFn { module: "crypto", name: "x25519_keypair", arity: 0, symbol: "lumen_crypto_x25519_keypair", eval: |_| { let mut sk = [0u8; 32]; fill_csprng(&mut sk)?; sk[0] &= 248; sk[31] = (sk[31] & 127) | 64; let mut bp = [0u8; 32]; bp[0] = 9; let pk = crate::stdlib_l2::x25519_scalarmult(&sk, &bp); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::new_map(m)) } },
     ModuleFn { module: "crypto", name: "x25519_shared", arity: 2, symbol: "lumen_crypto_x25519_shared", eval: |a| { let sk = val_bytes(arg(a, 0)?, "crypto.x25519_shared")?; let pk = val_bytes(arg(a, 1)?, "crypto.x25519_shared")?; if sk.len() != 32 || pk.len() != 32 { return Err("crypto.x25519_shared: keys must be 32 bytes".into()); } let sh = crate::stdlib_l2::x25519_scalarmult(&sk.try_into().unwrap(), &pk.try_into().unwrap()); Ok(list_val(sh.iter().map(|&b| Value::Int(b as i64)).collect())) } },
-    ModuleFn { module: "crypto", name: "ed25519_keypair", arity: 0, symbol: "lumen_crypto_ed25519_keypair", eval: |_| { let mut seed = [0u8; 32]; fill_csprng(&mut seed)?; let (pk, sk) = crate::stdlib_l2::ed25519_keypair_from_seed(&seed); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(m)))) } },
+    ModuleFn { module: "crypto", name: "ed25519_keypair", arity: 0, symbol: "lumen_crypto_ed25519_keypair", eval: |_| { let mut seed = [0u8; 32]; fill_csprng(&mut seed)?; let (pk, sk) = crate::stdlib_l2::ed25519_keypair_from_seed(&seed); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::new_map(m)) } },
     ModuleFn { module: "crypto", name: "ed25519_sign", arity: 2, symbol: "lumen_crypto_ed25519_sign", eval: |a| { let sk = val_bytes(arg(a, 0)?, "crypto.ed25519_sign")?; let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_sign")?; let sig = crate::stdlib_l2::ed25519_sign(&sk, &msg)?; Ok(list_val(sig.iter().map(|&b| Value::Int(b as i64)).collect())) } },
     ModuleFn { module: "crypto", name: "ed25519_verify", arity: 3, symbol: "lumen_crypto_ed25519_verify", eval: |a| { let pk = val_bytes(arg(a, 0)?, "crypto.ed25519_verify")?; let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_verify")?; let sig = val_bytes(arg(a, 2)?, "crypto.ed25519_verify")?; Ok(Value::Bool(crate::stdlib_l2::ed25519_verify(&pk, &msg, &sig))) } },
     ModuleFn { module: "crypto", name: "zeroize", arity: 1, symbol: "lumen_crypto_zeroize", eval: |a| { match arg(a, 0)? { Value::List(xs) => { for e in xs.borrow_mut().iter_mut() { *e = Value::Int(0); } } Value::CBuf(b) => { for x in b.borrow_mut().iter_mut() { *x = 0; } } _ => {} } Ok(Value::Nil) } },
@@ -5816,6 +5835,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "http", name: "request_ex", arity: 5, symbol: "lumen_http_request_ex", eval: |a| crate::stdlib_l2b::http_request_ex(a) },
     ModuleFn { module: "http", name: "server_listen", arity: 2, symbol: "lumen_http_server_listen", eval: |a| crate::stdlib_l2b::http_server_listen(a) },
     ModuleFn { module: "http", name: "server_accept", arity: 1, symbol: "lumen_http_server_accept", eval: |a| Ok(crate::stdlib_l2b::http_server_accept(int_of(arg(a, 0)?))) },
+    ModuleFn { module: "http", name: "server_next", arity: 1, symbol: "lumen_http_server_next", eval: |a| Ok(crate::stdlib_l2b::http_server_next(int_of(arg(a, 0)?))) },
     ModuleFn { module: "http", name: "server_respond", arity: 4, symbol: "lumen_http_server_respond", eval: |a| crate::stdlib_l2b::http_server_respond(a) },
     ModuleFn { module: "http", name: "server_close", arity: 1, symbol: "lumen_http_server_close", eval: |a| { crate::stdlib_l2b::http_server_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
     ModuleFn { module: "ws", name: "connect", arity: 1, symbol: "lumen_ws_connect", eval: |a| Ok(Value::Int(crate::stdlib_l2b::ws_connect(&str_arg(a, 0)))) },
@@ -5828,6 +5848,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn { module: "sqlite", name: "open", arity: 1, symbol: "lumen_sqlite_open", eval: |a| Ok(Value::Int(crate::stdlib_l2b::sqlite_open(&str_arg(a, 0)))) },
     ModuleFn { module: "sqlite", name: "exec", arity: 2, symbol: "lumen_sqlite_exec", eval: |a| Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec(int_of(arg(a, 0)?), &str_arg(a, 1)))) },
     ModuleFn { module: "sqlite", name: "query", arity: 2, symbol: "lumen_sqlite_query", eval: |a| crate::stdlib_l2b::sqlite_query(int_of(arg(a, 0)?), &str_arg(a, 1)) },
+    ModuleFn { module: "sqlite", name: "query_params", arity: 3, symbol: "lumen_sqlite_query_params", eval: |a| crate::stdlib_l2b::sqlite_query_params(int_of(arg(a, 0)?), &str_arg(a, 1), arg(a, 2)?) },
+    ModuleFn { module: "sqlite", name: "exec_params", arity: 3, symbol: "lumen_sqlite_exec_params", eval: |a| Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec_params(int_of(arg(a, 0)?), &str_arg(a, 1), arg(a, 2)?))) },
+    ModuleFn { module: "sqlite", name: "error", arity: 1, symbol: "lumen_sqlite_error", eval: |a| Ok(str_val(crate::stdlib_l2b::sqlite_error(int_of(arg(a, 0)?)))) },
     ModuleFn { module: "sqlite", name: "close", arity: 1, symbol: "lumen_sqlite_close", eval: |a| { crate::stdlib_l2b::sqlite_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
     // ---- Wave L.2c: tensor.nd_* multi-dtype N-D autograd engine ----
     ModuleFn { module: "tensor", name: "nd_zeros", arity: 2, symbol: "lumen_tensor_nd_zeros", eval: |a| crate::tensor_nd::nd_zeros(a) },
@@ -7071,8 +7094,20 @@ fn l1_proc_kill(id: i64) -> Result<Value, String> {
     Ok(Value::Bool(s.child.kill().is_ok()))
 }
 
+/// Error for a call to a function the module does not have, with the closest
+/// existing name when one is near.
+pub fn unknown_module_fn(module: &str, name: &str) -> String {
+    let hint = module_index()
+        .get(module)
+        .and_then(|fns| crate::interp::closest_name(name, fns.keys().copied()));
+    match hint {
+        Some(h) => format!("{module}: no function '{name}'; did you mean '{h}'?"),
+        None => format!("{module}: no function '{name}'"),
+    }
+}
+
 pub fn is_module(name: &str) -> bool {
-    name == "async" || MODULE_FUNCS.iter().any(|f| f.module == name)
+    name == "async" || module_index().contains_key(name)
 }
 
 std::thread_local! {
@@ -7080,10 +7115,26 @@ std::thread_local! {
     static ASYNC_SPAWNS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+// Index of MODULE_FUNCS by module, then name, built on first use. Method
+// calls on any variable ask `is_module` first, and module calls go through
+// `lookup`; both were linear scans of ~700 entries (PERF-03). The first entry
+// for a name wins, matching the old `find`.
+fn module_index() -> &'static std::collections::HashMap<&'static str, std::collections::HashMap<&'static str, &'static ModuleFn>> {
+    static INDEX: std::sync::OnceLock<
+        std::collections::HashMap<&'static str, std::collections::HashMap<&'static str, &'static ModuleFn>>,
+    > = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut m: std::collections::HashMap<&'static str, std::collections::HashMap<&'static str, &'static ModuleFn>> =
+            std::collections::HashMap::new();
+        for f in MODULE_FUNCS.iter() {
+            m.entry(f.module).or_default().entry(f.name).or_insert(f);
+        }
+        m
+    })
+}
+
 pub fn lookup(module: &str, name: &str) -> Option<&'static ModuleFn> {
-    MODULE_FUNCS
-        .iter()
-        .find(|f| f.module == module && f.name == name)
+    module_index().get(module)?.get(name).copied()
 }
 
 #[cfg(test)]
@@ -7197,16 +7248,15 @@ mod tests {
 
     #[test]
     fn json_roundtrip() {
-        use std::cell::RefCell;
         use std::rc::Rc;
         let strn = lookup("json", "stringify").expect("json.stringify missing");
         let parse = lookup("json", "parse").expect("json.parse missing");
 
-        let list = Value::List(Rc::new(RefCell::new(vec![
+        let list = Value::new_list(vec![
             Value::Int(1),
             Value::Int(2),
             Value::Int(3),
-        ])));
+        ]);
         let out = (strn.eval)(&[list]).unwrap();
         assert!(matches!(&out, Value::Str(s) if s.as_str() == "[1,2,3]"));
 

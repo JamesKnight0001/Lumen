@@ -9,13 +9,47 @@ use crate::interp::{
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
+
+/// Multiply-rotate hasher (the Fx scheme) for the VM's caches, whose keys
+/// are addresses and small ids. SipHash's DoS resistance buys nothing there,
+/// and it cost a measurable share of every method call.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FxHasher(u64);
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..chunk.len()].copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(w));
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, x: u32) {
+        self.add(x as u64);
+    }
+    #[inline]
+    fn write_usize(&mut self, x: usize) {
+        self.add(x as u64);
+    }
+}
+pub(crate) type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 use std::rc::Rc;
 
 const VM_CALL_DEPTH_LIMIT: usize = 1000;
 
 #[derive(Clone, Debug)]
 enum Op {
-    Line(u32),
     Move { dst: u16, src: u16 },
     LoadConst { dst: u16, idx: u32 },
     LoadInt { dst: u16, val: i64 },
@@ -29,7 +63,8 @@ enum Op {
     Neg { dst: u16, src: u16 },
     Not { dst: u16, src: u16 },
     BitNot { dst: u16, src: u16 },
-    Cast { dst: u16, src: u16, ty: Type },
+    // Boxed: `Type` is 56 bytes and would make every op 64 bytes.
+    Cast { dst: u16, src: u16, ty: Box<Type> },
 
     BinOp { dst: u16, op: BinOp, lhs: u16, rhs: u16 },
     IsTruthy { dst: u16, src: u16 },
@@ -86,7 +121,7 @@ enum Op {
     ListPush { list_reg: u16, val_reg: u16 },
     BuildMap { dst: u16, start: u16, pairs: u16 },
     BuildRange { dst: u16, lo: u16, hi: u16 },
-    FormatStr { dst: u16, parts: Vec<FPartCompiled> },
+    FormatStr { dst: u16, parts: Box<[FPartCompiled]> },
 
     GetIndex { dst: u16, obj: u16, idx: u16 },
     SetIndex { obj: u16, idx: u16, val: u16 },
@@ -94,12 +129,16 @@ enum Op {
 
     GetField { dst: u16, obj: u16, field: u32 },
     SetField { obj: u16, field: u32, val: u16 },
+    // `local.field` read and write straight from a local slot, without
+    // copying the struct reference into a scratch register first.
+    GetFieldLocal { dst: u16, slot: u16, name: u32, field: u32 },
+    SetFieldLocal { slot: u16, name: u32, field: u32, val: u16 },
 
     CallDirect { dst: u16, fn_id: u32, arg_start: u16, argc: u16 },
     TailCallDirect { fn_id: u32, arg_start: u16, argc: u16 },
     CallValue { dst: u16, callee: u16, arg_start: u16, argc: u16 },
     CallBuiltin { dst: u16, name: u32, arg_start: u16, argc: u16 },
-    CallNamedStruct { dst: u16, struct_id: u32, fields: Vec<(u32, u16)> },
+    CallNamedStruct { dst: u16, struct_id: u32, fields: Box<[(u32, u16)]> },
     NewStructPositional { dst: u16, struct_id: u32, arg_start: u16, argc: u16 },
     MakeClosure { dst: u16, fn_id: u32, cap_start: u16, cap_count: u16 },
 
@@ -121,6 +160,10 @@ enum Op {
     Return(u16),
 }
 
+// Ops are copied and matched in the dispatch loop: keep them small. A large
+// payload belongs behind a Box.
+const _: () = assert!(std::mem::size_of::<Op>() <= 32);
+
 #[derive(Clone, Debug)]
 enum FPartCompiled {
     Lit(String),
@@ -130,9 +173,13 @@ enum FPartCompiled {
 #[derive(Clone, Debug)]
 struct Chunk {
     ops: Vec<Op>,
+    /// `(first op index, source line)`, sorted by op index. Errors look up
+    /// the faulting op here, so tracking lines costs nothing while running.
+    lines: Vec<(u32, u32)>,
     num_regs: usize,
     param_count: usize,
-    name: String,
+    // Shared so the call stack kept for error traces costs a refcount bump.
+    name: Rc<str>,
 }
 
 #[derive(Clone, Copy)]
@@ -148,10 +195,19 @@ struct CompiledProgram {
     fn_ids: HashMap<String, u32>,
     chunks: Vec<Rc<Chunk>>,
     structs: Vec<Rc<StructDef>>,
-    methods: HashMap<(String, String), u32>,
+    // struct name -> method name -> function id; nested so lookups borrow.
+    methods: HashMap<String, HashMap<String, u32>>,
     global_ids: HashMap<String, u32>,
+    // Narrow `static` names and the machine type their stores wrap to.
+    static_narrow: Vec<(String, &'static str)>,
     top_chunk: Rc<Chunk>,
     call_main: bool,
+}
+
+impl CompiledProgram {
+    fn method_id(&self, sname: &str, mname: &str) -> Option<u32> {
+        self.methods.get(sname)?.get(mname).copied()
+    }
 }
 
 impl CompiledProgram {
@@ -187,12 +243,18 @@ struct SharedTables<'a> {
 struct FnCompiler<'a> {
     shared: SharedTables<'a>,
     ops: Vec<Op>,
+    lines: Vec<(u32, u32)>,
     is_top_level: bool,
     self_tail_fn: Option<(u32, usize)>,
     locals: HashMap<String, u16>,
     next_reg: u16,
     max_regs: u16,
     loop_stack: Vec<LoopCtx>,
+    /// Local slots certainly assigned at the current point of compilation:
+    /// parameters, then locals after their `let` or assignment in this block
+    /// or an enclosing one. Arithmetic reads these registers in place instead
+    /// of copying them through `LoadLocal` (which checks the init flag).
+    def_init: std::collections::HashSet<u16>,
     break_patches: Vec<usize>,
     continue_patches: Vec<(usize, usize)>, // (op_idx, loop_depth)
     try_depth: usize,
@@ -216,16 +278,47 @@ impl<'a> FnCompiler<'a> {
         Self {
             shared,
             ops: Vec::new(),
+            lines: Vec::new(),
             is_top_level,
             self_tail_fn,
             locals,
             next_reg,
             max_regs: next_reg,
             loop_stack: Vec::new(),
+            def_init: (0..next_reg).collect(),
             break_patches: Vec::new(),
             continue_patches: Vec::new(),
             try_depth: 0,
         }
+    }
+
+    /// Compile a nested block. Assignments inside it may not run (a branch,
+    /// a loop that runs zero times, a `try` body cut short), so the set of
+    /// certainly-assigned locals is restored afterwards. `bound` is a loop
+    /// variable, assigned before each pass through the body.
+    fn compile_block(&mut self, body: &[Stmt], bound: Option<u16>) -> Result<(), String> {
+        let saved = self.def_init.clone();
+        if let Some(b) = bound {
+            self.def_init.insert(b);
+        }
+        let res = body.iter().try_for_each(|s| self.compile_stmt(s));
+        self.def_init = saved;
+        res
+    }
+
+    /// Register holding operand `e`: a certainly-assigned local's own slot,
+    /// else a fresh register with the value compiled into it.
+    fn operand(&mut self, e: &Expr) -> Result<u16, String> {
+        if let Expr::Ident(n) = e {
+            if !self.is_top_level {
+                if let Some(&slot) = self.locals.get(n) {
+                    if self.def_init.contains(&slot) {
+                        return Ok(slot);
+                    }
+                }
+            }
+        }
+        self.compile_expr(e)
     }
 
     fn alloc_reg(&mut self) -> u16 {
@@ -267,6 +360,60 @@ impl<'a> FnCompiler<'a> {
         idx
     }
 
+    /// Put the value of `expr`, just compiled into scratch register `r`,
+    /// into `dst`. When `expr` ends in one instruction that unconditionally
+    /// writes `r` (no branch can skip it), that instruction writes `dst`
+    /// instead and no `Move` is emitted.
+    fn move_result(&mut self, expr: &Expr, r: u16, dst: u16) {
+        let straight = match expr {
+            Expr::Ident(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => true,
+            Expr::Field { .. } | Expr::Call { .. } | Expr::Method { .. } => true,
+            Expr::Binary { op, .. } => !matches!(op, BinOp::And | BinOp::Or | BinOp::Coalesce),
+            _ => false,
+        };
+        if straight && r != dst {
+            if let Some(last) = self.ops.last_mut() {
+                let slot = match last {
+                    Op::LoadConst { dst: d, .. }
+                    | Op::LoadInt { dst: d, .. }
+                    | Op::LoadBool { dst: d, .. }
+                    | Op::LoadLocal { dst: d, .. }
+                    | Op::LoadName { dst: d, .. }
+                    | Op::BinOp { dst: d, .. }
+                    | Op::GetField { dst: d, .. }
+                    | Op::GetFieldLocal { dst: d, .. }
+                    | Op::CallDirect { dst: d, .. }
+                    | Op::CallValue { dst: d, .. }
+                    | Op::CallBuiltin { dst: d, .. }
+                    | Op::NewStructPositional { dst: d, .. }
+                    | Op::CallModuleOrMethod { dst: d, .. } => Some(d),
+                    _ => None,
+                };
+                if let Some(d) = slot {
+                    if *d == r {
+                        *d = dst;
+                        return;
+                    }
+                }
+            }
+        }
+        self.emit(Op::Move { dst, src: r });
+    }
+
+    /// Store `expr`'s result (in scratch register `r`) into local `slot`:
+    /// retarget the final instruction as `move_result` does, else emit
+    /// `StoreLocal`. Every retargetable instruction marks its destination
+    /// initialised, as `StoreLocal` does.
+    fn store_result(&mut self, expr: &Expr, r: u16, slot: u16) {
+        let before = self.ops.len();
+        self.move_result(expr, r, slot);
+        if self.ops.len() > before {
+            // move_result emitted a Move: use StoreLocal instead.
+            self.ops.pop();
+            self.emit(Op::StoreLocal { slot, src: r });
+        }
+    }
+
     fn current_pc(&self) -> usize {
         self.ops.len()
     }
@@ -290,13 +437,15 @@ impl<'a> FnCompiler<'a> {
     fn compile_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::SrcLine(line) => {
-                self.emit(Op::Line(*line));
+                let pc = self.ops.len() as u32;
+                match self.lines.last_mut() {
+                    Some(last) if last.0 == pc => last.1 = *line,
+                    _ => self.lines.push((pc, *line)),
+                }
                 Ok(())
             }
             Stmt::Unsafe(stmts) => {
-                for s in stmts {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block(stmts, None)?;
                 Ok(())
             }
             Stmt::Defer(_) | Stmt::ErrDefer(_) | Stmt::Yield(_) => {
@@ -314,8 +463,9 @@ impl<'a> FnCompiler<'a> {
                     let slot = self.bind_local(name);
                     let saved_top = self.next_reg;
                     let r = self.compile_expr(value)?;
-                    self.emit(Op::StoreLocal { slot, src: r });
+                    self.store_result(value, r, slot);
                     self.next_reg = saved_top;
+                    self.def_init.insert(slot);
                 }
                 Ok(())
             }
@@ -326,8 +476,9 @@ impl<'a> FnCompiler<'a> {
                         let r = self.compile_expr(value)?;
                         if !self.is_top_level {
                             if let Some(&slot) = self.locals.get(name) {
-                                self.emit(Op::StoreLocal { slot, src: r });
+                                self.store_result(value, r, slot);
                                 self.next_reg = saved_top;
+                                self.def_init.insert(slot);
                                 return Ok(());
                             }
                         }
@@ -337,6 +488,18 @@ impl<'a> FnCompiler<'a> {
                         Ok(())
                     }
                     Expr::Field { obj, name } => {
+                        if let Some((slot, vname)) = self.local_slot_of(obj) {
+                            let val_r = self.compile_expr(value)?;
+                            let field = self.intern_name(name);
+                            self.emit(Op::SetFieldLocal {
+                                slot,
+                                name: vname,
+                                field,
+                                val: val_r,
+                            });
+                            self.next_reg = saved_top;
+                            return Ok(());
+                        }
                         let obj_r = self.compile_expr(obj)?;
                         let val_r = self.compile_expr(value)?;
                         let field = self.intern_name(name);
@@ -349,9 +512,18 @@ impl<'a> FnCompiler<'a> {
                         Ok(())
                     }
                     Expr::Index { obj, index } => {
-                        let obj_r = self.compile_expr(obj)?;
-                        let idx_r = self.compile_expr(index)?;
-                        let val_r = self.compile_expr(value)?;
+                        let later_pure = writes_no_locals(index) && writes_no_locals(value);
+                        let obj_r = if later_pure {
+                            self.operand(obj)?
+                        } else {
+                            self.compile_expr(obj)?
+                        };
+                        let idx_r = if writes_no_locals(value) {
+                            self.operand(index)?
+                        } else {
+                            self.compile_expr(index)?
+                        };
+                        let val_r = self.operand(value)?;
                         self.emit(Op::SetIndex {
                             obj: obj_r,
                             idx: idx_r,
@@ -427,9 +599,7 @@ impl<'a> FnCompiler<'a> {
                     target: 0,
                 });
                 self.next_reg = saved;
-                for s in then {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block(then, None)?;
                 if !elifs.is_empty() || els.is_some() {
                     end_jumps.push(self.emit(Op::Jump(0)));
                 }
@@ -446,9 +616,7 @@ impl<'a> FnCompiler<'a> {
                         target: 0,
                     });
                     self.next_reg = saved_e;
-                    for s in ebody {
-                        self.compile_stmt(s)?;
-                    }
+                    self.compile_block(ebody, None)?;
                     end_jumps.push(self.emit(Op::Jump(0)));
                     let after = self.current_pc();
                     if let Op::JumpIfFalse { target, .. } = &mut self.ops[next_branch_jump] {
@@ -456,9 +624,7 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 if let Some(ebody) = els {
-                    for s in ebody {
-                        self.compile_stmt(s)?;
-                    }
+                    self.compile_block(ebody, None)?;
                 }
                 let end_pc = self.current_pc();
                 for j in end_jumps {
@@ -484,9 +650,7 @@ impl<'a> FnCompiler<'a> {
                     continue_pc: Some(start_pc),
                     try_depth: self.try_depth,
                 });
-                for s in body {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block(body, None)?;
                 self.loop_stack.pop();
                 self.emit(Op::Jump(start_pc));
                 let end_pc = self.current_pc();
@@ -556,9 +720,7 @@ impl<'a> FnCompiler<'a> {
                     catch_pc: 0,
                 });
                 self.try_depth += 1;
-                for s in body {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block(body, None)?;
                 self.try_depth -= 1;
                 self.emit(Op::PopHandler);
                 let skip_catch = self.emit(Op::Jump(0));
@@ -579,9 +741,7 @@ impl<'a> FnCompiler<'a> {
                         src: catch_slot,
                     });
                 }
-                for s in catch_body {
-                    self.compile_stmt(s)?;
-                }
+                self.compile_block(catch_body, None)?;
                 let after = self.current_pc();
                 if let Op::Jump(t) = &mut self.ops[skip_catch] {
                     *t = after;
@@ -658,9 +818,7 @@ impl<'a> FnCompiler<'a> {
                 continue_pc: None,
                 try_depth: self.try_depth,
             });
-            for s in body {
-                self.compile_stmt(s)?;
-            }
+            self.compile_block(body, (!is_top).then_some(var_reg))?;
             self.loop_stack.pop();
 
             let step_pc = self.current_pc();
@@ -724,9 +882,7 @@ impl<'a> FnCompiler<'a> {
                 continue_pc: None,
                 try_depth: self.try_depth,
             });
-            for s in body {
-                self.compile_stmt(s)?;
-            }
+            self.compile_block(body, (!is_top).then_some(var_reg))?;
             self.loop_stack.pop();
 
             let step_pc = self.current_pc();
@@ -789,9 +945,7 @@ impl<'a> FnCompiler<'a> {
             continue_pc: Some(head_pc),
             try_depth: self.try_depth,
         });
-        for s in body {
-            self.compile_stmt(s)?;
-        }
+        self.compile_block(body, (!is_top).then_some(var_reg))?;
         self.loop_stack.pop();
         self.emit(Op::Jump(head_pc));
         let end_pc = self.current_pc();
@@ -809,6 +963,21 @@ impl<'a> FnCompiler<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Local slot and interned name when `expr` is `self` or a local
+    /// variable, as compile_expr would load with LoadLocal.
+    fn local_slot_of(&mut self, expr: &Expr) -> Option<(u16, u32)> {
+        if self.is_top_level {
+            return None;
+        }
+        let n = match expr {
+            Expr::SelfExpr => "self",
+            Expr::Ident(n) => n.as_str(),
+            _ => return None,
+        };
+        let slot = *self.locals.get(n)?;
+        Some((slot, self.intern_name(n)))
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<u16, String> {
@@ -901,7 +1070,7 @@ impl<'a> FnCompiler<'a> {
                 self.emit(Op::Cast {
                     dst,
                     src,
-                    ty: ty.clone(),
+                    ty: Box::new(ty.clone()),
                 });
                 Ok(dst)
             }
@@ -979,8 +1148,15 @@ impl<'a> FnCompiler<'a> {
                     Ok(dst)
                 }
                 _ => {
-                    let l = self.compile_expr(lhs)?;
-                    let r = self.compile_expr(rhs)?;
+                    // The left operand is read when the op runs, after the
+                    // right one is evaluated, so it may be read in place only
+                    // if evaluating the right one cannot assign locals.
+                    let l = if writes_no_locals(rhs) {
+                        self.operand(lhs)?
+                    } else {
+                        self.compile_expr(lhs)?
+                    };
+                    let r = self.operand(rhs)?;
                     let dst = self.alloc_reg();
                     self.emit(Op::BinOp {
                         dst,
@@ -1027,7 +1203,7 @@ impl<'a> FnCompiler<'a> {
                 let dst = self.alloc_reg();
                 self.emit(Op::FormatStr {
                     dst,
-                    parts: compiled,
+                    parts: compiled.into_boxed_slice(),
                 });
                 Ok(dst)
             }
@@ -1040,10 +1216,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 for (i, ex) in elems.iter().enumerate() {
                     let r = self.compile_expr(ex)?;
-                    self.emit(Op::Move {
-                        dst: start + i as u16,
-                        src: r,
-                    });
+                    self.move_result(ex, r, start + i as u16);
                 }
                 let dst = self.alloc_reg();
                 self.emit(Op::BuildList { dst, start, len });
@@ -1150,8 +1323,12 @@ impl<'a> FnCompiler<'a> {
                 Ok(dst)
             }
             Expr::Index { obj, index } => {
-                let o = self.compile_expr(obj)?;
-                let i = self.compile_expr(index)?;
+                let o = if writes_no_locals(index) {
+                    self.operand(obj)?
+                } else {
+                    self.compile_expr(obj)?
+                };
+                let i = self.operand(index)?;
                 let dst = self.alloc_reg();
                 self.emit(Op::GetIndex {
                     dst,
@@ -1180,6 +1357,17 @@ impl<'a> FnCompiler<'a> {
                 Ok(dst)
             }
             Expr::Field { obj, name } => {
+                if let Some((slot, vname)) = self.local_slot_of(obj) {
+                    let field = self.intern_name(name);
+                    let dst = self.alloc_reg();
+                    self.emit(Op::GetFieldLocal {
+                        dst,
+                        slot,
+                        name: vname,
+                        field,
+                    });
+                    return Ok(dst);
+                }
                 let o = self.compile_expr(obj)?;
                 let field = self.intern_name(name);
                 let dst = self.alloc_reg();
@@ -1207,7 +1395,7 @@ impl<'a> FnCompiler<'a> {
                 self.emit(Op::CallNamedStruct {
                     dst,
                     struct_id,
-                    fields: fregs,
+                    fields: fregs.into_boxed_slice(),
                 });
                 Ok(dst)
             }
@@ -1226,10 +1414,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 for (i, c) in captures.iter().enumerate() {
                     let r = self.compile_expr(c)?;
-                    self.emit(Op::Move {
-                        dst: cap_start + i as u16,
-                        src: r,
-                    });
+                    self.move_result(c, r, cap_start + i as u16);
                 }
                 let dst = self.alloc_reg();
                 self.emit(Op::MakeClosure {
@@ -1249,10 +1434,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 for (i, a) in args.iter().enumerate() {
                     let r = self.compile_expr(a)?;
-                    self.emit(Op::Move {
-                        dst: arg_start + i as u16,
-                        src: r,
-                    });
+                    self.move_result(a, r, arg_start + i as u16);
                 }
                 let dst = self.alloc_reg();
                 if let Expr::Ident(cname) = &**callee {
@@ -1309,18 +1491,18 @@ impl<'a> FnCompiler<'a> {
                 }
                 for (i, a) in args.iter().enumerate() {
                     let r = self.compile_expr(a)?;
-                    self.emit(Op::Move {
-                        dst: arg_start + i as u16,
-                        src: r,
-                    });
+                    self.move_result(a, r, arg_start + i as u16);
                 }
                 let method = self.intern_name(name);
                 let dst = self.alloc_reg();
 
                 if let Expr::Ident(m) = &**obj {
-                    let may_be_mod =
-                        crate::builtins::lookup(m, name).is_some()
-                            || (m == "parallel" && name == "for_range");
+                    // Any stdlib module name may be a module call: an
+                    // unknown function then reports "math: no function ..."
+                    // at run time, as the interpreter does, instead of
+                    // "undefined variable: math".
+                    let may_be_mod = crate::builtins::is_module(m)
+                        || (m == "parallel" && name == "for_range");
                     if may_be_mod {
                         let local_slot = if !self.is_top_level {
                             self.locals.get(m).copied()
@@ -1372,10 +1554,71 @@ impl<'a> FnCompiler<'a> {
     fn finish(self, param_count: usize, name: String) -> Chunk {
         Chunk {
             ops: self.ops,
+            lines: self.lines,
             num_regs: (self.max_regs as usize).max(param_count).max(1),
             param_count,
-            name,
+            name: Rc::from(name),
         }
+    }
+}
+
+/// True when evaluating `e` cannot assign a local variable of the
+/// enclosing function. Conservative: only plain value expressions qualify.
+/// Number operators the VM's inline fast path leaves out, with Interp::binop's
+/// results. None: the generic path decides (including zero divisors, which
+/// raise there).
+#[inline(never)]
+fn numeric_binop(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
+    match (op, l, r) {
+        (BinOp::Div, Value::Int(a), Value::Int(b)) if *b != 0 => Some(Value::Int(a.wrapping_div(*b))),
+        (BinOp::Mod, Value::Int(a), Value::Int(b)) if *b != 0 => Some(Value::Int(a.wrapping_rem(*b))),
+        (BinOp::BitAnd, Value::Int(a), Value::Int(b)) => Some(Value::Int(a & b)),
+        (BinOp::BitOr, Value::Int(a), Value::Int(b)) => Some(Value::Int(a | b)),
+        (BinOp::BitXor, Value::Int(a), Value::Int(b)) => Some(Value::Int(a ^ b)),
+        // Interp::binop converts a mixed pair to floats first.
+        (op, Value::Float(a), Value::Float(b)) => float_fast(op, *a, *b),
+        (op, Value::Int(a), Value::Float(b)) => float_fast(op, *a as f64, *b),
+        (op, Value::Float(a), Value::Int(b)) => float_fast(op, *a, *b as f64),
+        _ => None,
+    }
+}
+
+/// Float arithmetic and comparison with Interp::binop's results (Rust `%`
+/// on f64 is C `fmod`, like the native runtime). None: not handled here.
+#[inline]
+fn float_fast(op: BinOp, a: f64, b: f64) -> Option<Value> {
+    Some(match op {
+        BinOp::Add => Value::Float(a + b),
+        BinOp::Sub => Value::Float(a - b),
+        BinOp::Mul => Value::Float(a * b),
+        BinOp::Div => Value::Float(a / b),
+        BinOp::Mod => Value::Float(a % b),
+        BinOp::Lt => Value::Bool(a < b),
+        BinOp::Le => Value::Bool(a <= b),
+        BinOp::Gt => Value::Bool(a > b),
+        BinOp::Ge => Value::Bool(a >= b),
+        BinOp::Eq => Value::Bool(a == b),
+        BinOp::Ne => Value::Bool(a != b),
+        _ => return None,
+    })
+}
+
+fn writes_no_locals(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::SelfExpr => true,
+        Expr::Field { obj, .. } => writes_no_locals(obj),
+        Expr::Index { obj, index } => writes_no_locals(obj) && writes_no_locals(index),
+        Expr::Binary { lhs, rhs, .. } => writes_no_locals(lhs) && writes_no_locals(rhs),
+        Expr::Unary { expr, .. } => writes_no_locals(expr),
+        Expr::Call { callee, args } => writes_no_locals(callee) && args.iter().all(writes_no_locals),
+        Expr::Method { obj, args, .. } => writes_no_locals(obj) && args.iter().all(writes_no_locals),
+        _ => false,
     }
 }
 
@@ -1426,6 +1669,8 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
     let mut struct_ids: HashMap<String, u32> = HashMap::new();
     let mut method_defs: Vec<((String, String), Rc<FnDef>)> = Vec::new();
     let mut top_stmts: Vec<Stmt> = Vec::new();
+    let mut static_inits: Vec<Stmt> = Vec::new();
+    let mut static_narrow: Vec<(String, &'static str)> = Vec::new();
 
     for item in prog {
         match item {
@@ -1463,9 +1708,19 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                     method_defs.push(((s.name.clone(), m.name.clone()), Rc::new(m.clone())));
                 }
             }
+            // A `static` is a VM global that functions read and assign by
+            // name; it is set before the other top-level statements run.
+            Item::Static { name, value, ty, .. } => {
+                if let Some(t) = crate::interp::static_narrow_type(ty) {
+                    static_narrow.push((name.clone(), t));
+                }
+                static_inits.push(Stmt::Assign {
+                    target: Expr::Ident(name.clone()),
+                    value: value.clone(),
+                })
+            }
             Item::Import(_)
             | Item::Const { .. }
-            | Item::Static { .. }
             | Item::Trait(_)
             | Item::Enum(_)
             | Item::TypeAlias { .. } => {}
@@ -1474,16 +1729,22 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
         }
     }
 
-    let mut methods: HashMap<(String, String), u32> = HashMap::new();
+    if !static_inits.is_empty() {
+        static_inits.append(&mut top_stmts);
+        top_stmts = static_inits;
+    }
+    let mut methods: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let method_count = method_defs.len();
     for ((sname, mname), mdef) in method_defs {
         let id = fn_defs.len() as u32;
         fn_defs.push(mdef);
-        methods.insert((sname, mname), id);
+        methods.entry(sname).or_default().insert(mname, id);
     }
 
     let mut global_ids: HashMap<String, u32> = HashMap::new();
     let fn_count = fn_defs.len();
-    let method_start = fn_count - methods.len();
+    // Methods were appended after every free function.
+    let method_start = fn_count - method_count;
 
     let mut chunks = Vec::with_capacity(fn_count);
     for (idx, fdef) in fn_defs.iter().enumerate() {
@@ -1548,6 +1809,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
         structs,
         methods,
         global_ids,
+        static_narrow,
         top_chunk,
         call_main,
     })
@@ -1556,22 +1818,109 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
 pub struct Vm {
     prog: CompiledProgram,
     globals: Vec<Option<Value>>,
+    // Per global id: the machine type a narrow `static` wraps stores to.
+    global_narrow: Vec<Option<&'static str>>,
     call_depth: usize,
     current_line: u32,
     helper_interp: Interp,
+    // Per struct id: the shared type name and field-name strings, so a
+    // construction clones reference counts instead of allocating strings.
+    /// Name, field names, and whether values may join a cycle
+    /// (`crate::cycles::struct_may_hold_containers`).
+    struct_meta: Vec<(Rc<str>, Rc<[Rc<str>]>, bool)>,
+    // Spare register-initialised flag vectors, reused across calls so a call
+    // does not allocate one.
+    init_pool: Vec<Vec<bool>>,
+    // Register files returned by finished calls, reused by the next calls.
+    reg_pool: Vec<Vec<Value>>,
+    closure_ids: FxMap<usize, (Rc<str>, usize)>,
+    // Struct method lookups by (struct-name allocation, method name id).
+    // The cached Rc keeps that allocation alive, so its address cannot be
+    // reused by another name while the entry exists.
+    method_cache: FxMap<(usize, u32), (Rc<str>, Option<u32>)>,
+    /// Builtin module functions by (module name id, function name id), for
+    /// calls such as `math.sqrt(x)` that no local or global shadows.
+    module_fn_cache: FxMap<(u32, u32), Option<&'static crate::builtins::ModuleFn>>,
+    // Names of active functions, outermost first, and the line and frames
+    // captured when an error was first raised. A caught error clears them.
+    call_stack: Vec<Rc<str>>,
+    error_line: u32,
+    error_trace: Vec<String>,
 }
 
 pub fn run(prog: &Program) -> Result<(), String> {
-    let compiled = compile_program(prog)?;
+    run_with_diagnostics(prog).0
+}
+
+/// Run a program and also return, for an uncaught runtime error, the source
+/// line where it was raised and the active functions, innermost first, in the
+/// same form the tree-walking interpreter reports them.
+pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<String>) {
+    let compiled = match compile_program(prog) {
+        Ok(c) => c,
+        Err(e) => return (Err(e), 0, Vec::new()),
+    };
+    // LUMEN_VM_DUMP=1 prints each function's bytecode to stderr before the
+    // program runs (for investigating VM code generation and performance).
+    if std::env::var_os("LUMEN_VM_DUMP").is_some_and(|v| v != "0") {
+        for c in compiled.chunks.iter().chain(std::iter::once(&compiled.top_chunk)) {
+            eprintln!("== {} (params {}, regs {})", c.name, c.param_count, c.num_regs);
+            for (i, op) in c.ops.iter().enumerate() {
+                eprintln!("  {i:4} {op:?}");
+            }
+        }
+    }
     let num_globals = compiled.global_ids.len();
+    let helper_interp = Interp::new();
+    let struct_meta = compiled
+        .structs
+        .iter()
+        .map(|sd| {
+            (
+                helper_interp.rc_name(&sd.name),
+                helper_interp.field_names(sd),
+                crate::cycles::struct_may_hold_containers(sd),
+            )
+        })
+        .collect();
+    let mut global_narrow: Vec<Option<&'static str>> = vec![None; num_globals];
+    for (name, ty) in &compiled.static_narrow {
+        if let Some(&g) = compiled.global_ids.get(name) {
+            if let Some(slot) = global_narrow.get_mut(g as usize) {
+                *slot = Some(ty);
+            }
+        }
+    }
     let mut vm = Vm {
         prog: compiled,
         globals: vec![None; num_globals],
+        global_narrow,
         call_depth: 0,
         current_line: 0,
-        helper_interp: Interp::new(),
+        helper_interp,
+        struct_meta,
+        init_pool: Vec::new(),
+        reg_pool: Vec::new(),
+        closure_ids: FxMap::default(),
+        method_cache: FxMap::default(),
+        module_fn_cache: FxMap::default(),
+        call_stack: Vec::new(),
+        error_line: 0,
+        error_trace: Vec::new(),
     };
-    vm.execute_program()
+    let r = vm.execute_program();
+    if r.is_err() && vm.error_line == 0 {
+        vm.error_line = vm.current_line;
+    }
+    (r, vm.error_line, std::mem::take(&mut vm.error_trace))
+}
+
+impl Chunk {
+    /// Source line of op `pc`: the last table entry at or before it.
+    fn line_at(&self, pc: usize) -> Option<u32> {
+        let i = self.lines.partition_point(|&(p, _)| p as usize <= pc);
+        (i > 0).then(|| self.lines[i - 1].1)
+    }
 }
 
 impl Vm {
@@ -1580,6 +1929,13 @@ impl Vm {
     }
 
     fn execute_program(&mut self) -> Result<(), String> {
+        // Native code may call back into Lumen during `cffi.call_raw` or a C
+        // call (a `cffi.callback` pointer). Route those calls to this VM for
+        // the whole run; extern calls the interpreter performs install their
+        // own scope and restore this one afterwards.
+        #[cfg(any(windows, unix))]
+        let _cb_guard =
+            crate::ffi::enter_interp_cb_scope(self as *mut Self as *mut (), Self::native_callback);
         let top = self.prog.top_chunk.clone();
         self.exec_chunk(&top, Vec::new(), None)?;
         if self.prog.call_main {
@@ -1590,6 +1946,28 @@ impl Vm {
         Ok(())
     }
 
+    /// Run a Lumen function that native code called through a callback
+    /// pointer while this VM was executing (see `execute_program`).
+    #[cfg(any(windows, unix))]
+    fn native_callback(ctx: *mut (), fn_val: &Value, args: &[Value]) -> Result<Value, String> {
+        // SAFETY: the scope is installed by `execute_program` on this thread
+        // and removed before it returns, so `ctx` is the running VM; the call
+        // is synchronous, nested inside the VM's own native call.
+        let vm = unsafe { &mut *(ctx as *mut Vm) };
+        let Value::Func(def, caps) = fn_val else {
+            return Err("callback: value is not a function".into());
+        };
+        let had_trace = !vm.error_trace.is_empty();
+        let res = vm.call_func_slice(def, caps, args);
+        if res.is_err() && !had_trace {
+            // The callback boundary consumes this error, so a later failure
+            // must not report the callback's stack.
+            vm.error_trace.clear();
+        }
+        res
+    }
+
+    #[inline]
     fn call_chunk(
         &mut self,
         chunk: &Chunk,
@@ -1602,8 +1980,15 @@ impl Vm {
                 VM_CALL_DEPTH_LIMIT, chunk.name
             ));
         }
+        crate::cycles::safepoint();
         self.call_depth += 1;
+        self.call_stack.push(chunk.name.clone());
         let res = self.exec_chunk(chunk, args, tail_fn_id);
+        if res.is_err() && self.error_trace.is_empty() {
+            self.error_line = self.current_line;
+            self.error_trace = self.call_stack.iter().rev().map(|n| n.to_string()).collect();
+        }
+        self.call_stack.pop();
         self.call_depth -= 1;
         res
     }
@@ -1627,6 +2012,34 @@ impl Vm {
         captured: &[Value],
         args: Vec<Value>,
     ) -> Result<Value, String> {
+        self.call_func_slice(def, captured, &args)
+    }
+
+    /// Function id for a closure's definition, cached by the definition's
+    /// address. The cached name is compared, so a reused address can only
+    /// map to the id that name lookup would also return.
+    fn closure_fn_id(&mut self, def: &FnDef) -> Result<usize, String> {
+        let key = def as *const FnDef as usize;
+        if let Some((name, id)) = self.closure_ids.get(&key) {
+            if **name == *def.name {
+                return Ok(*id);
+            }
+        }
+        let id = *self
+            .prog
+            .fn_ids
+            .get(&def.name)
+            .ok_or_else(|| format!("undefined function: {}", def.name))? as usize;
+        self.closure_ids.insert(key, (Rc::from(def.name.as_str()), id));
+        Ok(id)
+    }
+
+    fn call_func_slice(
+        &mut self,
+        def: &FnDef,
+        captured: &[Value],
+        args: &[Value],
+    ) -> Result<Value, String> {
         let expected = def.params.len().saturating_sub(captured.len());
         if args.len() != expected {
             return Err(format!(
@@ -1636,68 +2049,116 @@ impl Vm {
                 args.len()
             ));
         }
-        let fn_id = *self
-            .prog
-            .fn_ids
-            .get(&def.name)
-            .ok_or_else(|| format!("undefined function: {}", def.name))? as usize;
-        let mut full_args = Vec::with_capacity(captured.len() + args.len());
-        full_args.extend_from_slice(captured);
-        full_args.extend(args);
+        let fn_id = self.closure_fn_id(def)?;
         let chunk = self.prog.chunks[fn_id].clone();
+        // Sized for the callee's registers: exec_chunk reuses it as the
+        // register file.
+        let mut full_args = Vec::with_capacity(chunk.num_regs.max(captured.len() + args.len()));
+        full_args.extend_from_slice(captured);
+        full_args.extend_from_slice(args);
         self.call_chunk(&chunk, full_args, None)
     }
 
-    #[inline(never)]
+    /// An empty argument vector with room for `cap` values, taken from the
+    /// pool of finished register files when one is available.
+    #[inline]
+    fn take_regs(&mut self, cap: usize) -> Vec<Value> {
+        match self.reg_pool.pop() {
+            Some(mut v) => {
+                v.reserve(cap);
+                v
+            }
+            None => Vec::with_capacity(cap),
+        }
+    }
+
+    #[inline(always)]
     fn exec_chunk(
         &mut self,
         chunk: &Chunk,
-        args: Vec<Value>,
+        mut args: Vec<Value>,
+        tail_fn_id: Option<usize>,
+    ) -> Result<Value, String> {
+        let mut init = self.init_pool.pop().unwrap_or_default();
+        let r = self.exec_chunk_body(chunk, &mut args, &mut init, tail_fn_id);
+        if self.init_pool.len() < 64 {
+            self.init_pool.push(init);
+        }
+        // Drop the frame's values now (releasing what they reference), then
+        // keep the buffer for the next call.
+        args.clear();
+        if self.reg_pool.len() < 64 && args.capacity() <= 4096 {
+            self.reg_pool.push(args);
+        }
+        r
+    }
+
+    #[inline(never)]
+    fn exec_chunk_body(
+        &mut self,
+        chunk: &Chunk,
+        regs: &mut Vec<Value>,
+        init: &mut Vec<bool>,
         _tail_fn_id: Option<usize>,
     ) -> Result<Value, String> {
-        let mut regs = vec![Value::Nil; chunk.num_regs];
-        let mut init = vec![false; chunk.num_regs];
-        for (i, v) in args.into_iter().enumerate() {
-            regs[i] = v;
-            init[i] = true;
-        }
+        // The argument vector becomes the register file (callers on hot
+        // paths allocate it with the callee's register count), and the
+        // init flags come from a pool: a call makes at most one allocation.
+        let nargs = regs.len();
+        let nregs = chunk.num_regs.max(nargs);
+        regs.resize(nregs, Value::Nil);
+        // A slice keeps the data pointer and length in locals: indexing
+        // through `&mut Vec` would reload them on every register access.
+        let regs = &mut regs[..];
+        init.clear();
+        init.resize(nregs, false);
+        init[..nargs].fill(true);
+        let init = &mut init[..];
         let mut handlers: Vec<(u16, usize)> = Vec::new();
         let mut pc: usize = 0;
 
-        loop {
+        'dispatch: loop {
             let op = match chunk.ops.get(pc) {
                 Some(op) => op,
                 None => return Ok(Value::Nil),
             };
             pc += 1;
 
-            let step_res: Result<Option<Value>, String> = match op {
-                Op::Line(l) => {
-                    self.current_line = *l;
-                    Ok(None)
+            let step_res: Result<Option<Value>, String> = 'op: {
+                // `?` would return from exec_chunk_body and skip the try
+                // handlers below; vm_try! hands the error to them instead.
+                macro_rules! vm_try {
+                    ($l:lifetime, $e:expr) => {
+                        match $e {
+                            Ok(v) => v,
+                            Err(err) => break $l Err(err),
+                        }
+                    };
                 }
+                match op {
                 Op::Move { dst, src } => {
-                    regs[*dst as usize] = regs[*src as usize].clone();
+                    let v__ = regs[*src as usize].clone();
+                    Value::store(&mut regs[*dst as usize], v__);
                     init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::LoadConst { dst, idx } => {
-                    regs[*dst as usize] = self.prog.consts[*idx as usize].clone();
+                    Value::store(&mut regs[*dst as usize], self.prog.consts[*idx as usize].clone());
                     init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::LoadInt { dst, val } => {
-                    regs[*dst as usize] = Value::Int(*val);
+                    Value::store(&mut regs[*dst as usize], Value::Int(*val));
                     init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::LoadBool { dst, val } => {
-                    regs[*dst as usize] = Value::Bool(*val);
+                    Value::store(&mut regs[*dst as usize], Value::Bool(*val));
                     init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::LoadNil { dst } => {
-                    regs[*dst as usize] = Value::Nil;
+                    Value::store(&mut regs[*dst as usize], Value::Nil);
                     init[*dst as usize] = true;
                     Ok(None)
                 }
@@ -1705,13 +2166,15 @@ impl Vm {
                     if !init[*slot as usize] {
                         Err(format!("undefined variable: {}", self.prog.names[*name as usize]))
                     } else {
-                        regs[*dst as usize] = regs[*slot as usize].clone();
+                        let v__ = regs[*slot as usize].clone();
+                        Value::store(&mut regs[*dst as usize], v__);
                         init[*dst as usize] = true;
                         Ok(None)
                     }
                 }
                 Op::StoreLocal { slot, src } => {
-                    regs[*slot as usize] = regs[*src as usize].clone();
+                    let v__ = regs[*src as usize].clone();
+                    Value::store(&mut regs[*slot as usize], v__);
                     init[*slot as usize] = true;
                     Ok(None)
                 }
@@ -1723,14 +2186,14 @@ impl Vm {
                 } => {
                     if let Some(gid) = global {
                         if let Some(v) = &self.globals[*gid as usize] {
-                            regs[*dst as usize] = v.clone();
+                            Value::store(&mut regs[*dst as usize], v.clone());
                             init[*dst as usize] = true;
                             Ok(None)
                         } else if let Some(fid) = fn_id {
-                            regs[*dst as usize] = Value::Func(
+                            Value::store(&mut regs[*dst as usize], Value::Func(
                                 Rc::clone(&self.prog.fn_defs[*fid as usize]),
                                 Rc::new(Vec::new()),
-                            );
+                            ));
                             init[*dst as usize] = true;
                             Ok(None)
                         } else {
@@ -1740,10 +2203,10 @@ impl Vm {
                             ))
                         }
                     } else if let Some(fid) = fn_id {
-                        regs[*dst as usize] = Value::Func(
+                        Value::store(&mut regs[*dst as usize], Value::Func(
                             Rc::clone(&self.prog.fn_defs[*fid as usize]),
                             Rc::new(Vec::new()),
-                        );
+                        ));
                         init[*dst as usize] = true;
                         Ok(None)
                     } else {
@@ -1758,22 +2221,29 @@ impl Vm {
                     if g >= self.globals.len() {
                         self.globals.resize(g + 1, None);
                     }
-                    self.globals[g] = Some(regs[*src as usize].clone());
+                    let v = regs[*src as usize].clone();
+                    self.globals[g] = Some(match self.global_narrow.get(g) {
+                        Some(Some(ty)) => crate::interp::narrow_static(ty, v),
+                        _ => v,
+                    });
                     Ok(None)
                 }
                 Op::Neg { dst, src } => {
                     let v = regs[*src as usize].clone();
                     if let Some(res) = self.try_dunder(v.clone(), "__neg__", Vec::new()) {
-                        regs[*dst as usize] = res?;
+                        Value::store(&mut regs[*dst as usize], vm_try!('op, res));
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else {
                         match &v {
                             Value::Int(n) => {
-                                regs[*dst as usize] = Value::Int(n.wrapping_neg());
+                                Value::store(&mut regs[*dst as usize], Value::Int(n.wrapping_neg()));
+                                init[*dst as usize] = true;
                                 Ok(None)
                             }
                             Value::Float(x) => {
-                                regs[*dst as usize] = Value::Float(-*x);
+                                Value::store(&mut regs[*dst as usize], Value::Float(-*x));
+                                init[*dst as usize] = true;
                                 Ok(None)
                             }
                             _ => Err("bad operand to unary operator".into()),
@@ -1784,12 +2254,14 @@ impl Vm {
                     let v = regs[*src as usize].clone();
                     match &v {
                         Value::Bool(b) => {
-                            regs[*dst as usize] = Value::Bool(!*b);
+                            Value::store(&mut regs[*dst as usize], Value::Bool(!*b));
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Value::Struct { .. } => {
-                            let truth = self.value_truthy(&v)?;
-                            regs[*dst as usize] = Value::Bool(!truth);
+                            let truth = vm_try!('op, self.value_truthy(&v));
+                            Value::store(&mut regs[*dst as usize], Value::Bool(!truth));
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         _ => Err("bad operand to unary operator".into()),
@@ -1798,12 +2270,14 @@ impl Vm {
                 Op::BitNot { dst, src } => {
                     let v = regs[*src as usize].clone();
                     if let Some(res) = self.try_dunder(v.clone(), "__bitnot__", Vec::new()) {
-                        regs[*dst as usize] = res?;
+                        Value::store(&mut regs[*dst as usize], vm_try!('op, res));
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else {
                         match &v {
                             Value::Int(n) => {
-                                regs[*dst as usize] = Value::Int(!*n);
+                                Value::store(&mut regs[*dst as usize], Value::Int(!*n));
+                                init[*dst as usize] = true;
                                 Ok(None)
                             }
                             _ => Err("bad operand to unary operator".into()),
@@ -1812,7 +2286,7 @@ impl Vm {
                 }
                 Op::Cast { dst, src, ty } => {
                     let v = &regs[*src as usize];
-                    let out = match (v, ty) {
+                    let out = match (v, &**ty) {
                         (Value::Int(n), Type::Named(t))
                             if t == "f32" || t == "f64" || t == "float" =>
                         {
@@ -1846,7 +2320,8 @@ impl Vm {
                         }
                         _ => v.clone(),
                     };
-                    regs[*dst as usize] = out;
+                    Value::store(&mut regs[*dst as usize], out);
+                    init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::BinOp { dst, op, lhs, rhs } => {
@@ -1877,27 +2352,37 @@ impl Vm {
                         (BinOp::Ge, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a >= b)),
                         _ => None,
                     };
+                    // Out of line so the arms above keep their code: the other
+                    // number operators before the generic path's clones.
+                    let fast = match fast {
+                        Some(v) => Some(v),
+                        None => numeric_binop(*op, lv, rv),
+                    };
                     if let Some(v) = fast {
-                        regs[*dst as usize] = v;
+                        Value::store(&mut regs[*dst as usize], v);
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else {
                         let lv = lv.clone();
                         let rv = rv.clone();
                         if let Some(res) = self.try_binary_dunder(*op, &lv, &rv) {
-                            regs[*dst as usize] = res?;
+                            Value::store(&mut regs[*dst as usize], vm_try!('op, res));
+                            init[*dst as usize] = true;
                             Ok(None)
                         } else if matches!(*op, BinOp::In | BinOp::NotIn)
                             && matches!(&rv, Value::Map(_))
                         {
                             let Value::Map(ref m) = rv else { unreachable!() };
-                            let has = self.map_has(m, &lv)?;
+                            let has = vm_try!('op, self.map_has(m, &lv));
                             regs[*dst as usize] =
                                 Value::Bool(if *op == BinOp::In { has } else { !has });
+                            init[*dst as usize] = true;
                             Ok(None)
                         } else {
                             match self.helper_interp.binop(*op, lv, rv) {
                                 Ok(v) => {
-                                    regs[*dst as usize] = v;
+                                    Value::store(&mut regs[*dst as usize], v);
+                                    init[*dst as usize] = true;
                                     Ok(None)
                                 }
                                 Err(e) => Err(e),
@@ -1909,13 +2394,17 @@ impl Vm {
                     let v = regs[*src as usize].clone();
                     match self.value_truthy(&v) {
                         Ok(b) => {
-                            regs[*dst as usize] = Value::Bool(b);
+                            Value::store(&mut regs[*dst as usize], Value::Bool(b));
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Err(e) => Err(e),
                     }
                 }
                 Op::Jump(t) => {
+                    // Loop back-edges (and if/else exits): no container is
+                    // borrowed here, so the cycle collector may run.
+                    crate::cycles::safepoint();
                     pc = *t;
                     Ok(None)
                 }
@@ -1961,9 +2450,9 @@ impl Vm {
                             pc = *jump_end;
                             Ok(None)
                         } else {
-                            regs[*cur_reg as usize] = Value::Int(lo);
-                            regs[*limit_reg as usize] = Value::Int(hi);
-                            regs[*var_reg as usize] = Value::Int(lo);
+                            Value::store(&mut regs[*cur_reg as usize], Value::Int(lo));
+                            Value::store(&mut regs[*limit_reg as usize], Value::Int(hi));
+                            Value::store(&mut regs[*var_reg as usize], Value::Int(lo));
                             init[*var_reg as usize] = true;
                             Ok(None)
                         }
@@ -1986,8 +2475,9 @@ impl Vm {
                     };
                     let next = cur.wrapping_add(1);
                     if next < hi {
-                        regs[*cur_reg as usize] = Value::Int(next);
-                        regs[*var_reg as usize] = Value::Int(next);
+                        Value::store(&mut regs[*cur_reg as usize], Value::Int(next));
+                        Value::store(&mut regs[*var_reg as usize], Value::Int(next));
+                        crate::cycles::safepoint();
                         pc = *jump_body;
                     }
                     Ok(None)
@@ -2009,16 +2499,16 @@ impl Vm {
                     (Value::Int(lo), Value::Int(hi), Value::Int(st)) => {
                         let (lo, hi, st) = (*lo, *hi, *st);
                         if st == 0 {
-                            return Err("range(): step must not be zero".into());
+                            break 'op Err("range(): step must not be zero".into());
                         }
                         if (st > 0 && lo >= hi) || (st < 0 && lo <= hi) {
                             pc = *jump_end;
                             Ok(None)
                         } else {
-                            regs[*cur_reg as usize] = Value::Int(lo);
-                            regs[*limit_reg as usize] = Value::Int(hi);
-                            regs[*step_reg as usize] = Value::Int(st);
-                            regs[*var_reg as usize] = Value::Int(lo);
+                            Value::store(&mut regs[*cur_reg as usize], Value::Int(lo));
+                            Value::store(&mut regs[*limit_reg as usize], Value::Int(hi));
+                            Value::store(&mut regs[*step_reg as usize], Value::Int(st));
+                            Value::store(&mut regs[*var_reg as usize], Value::Int(lo));
                             init[*var_reg as usize] = true;
                             Ok(None)
                         }
@@ -2043,8 +2533,9 @@ impl Vm {
                     };
                     let next = cur.wrapping_add(st);
                     if (st > 0 && next < hi) || (st < 0 && next > hi) {
-                        regs[*cur_reg as usize] = Value::Int(next);
-                        regs[*var_reg as usize] = Value::Int(next);
+                        Value::store(&mut regs[*cur_reg as usize], Value::Int(next));
+                        Value::store(&mut regs[*var_reg as usize], Value::Int(next));
+                        crate::cycles::safepoint();
                         pc = *jump_body;
                     }
                     Ok(None)
@@ -2059,21 +2550,21 @@ impl Vm {
                         let target = if let Some(res) =
                             self.try_dunder(raw.clone(), "__iter__", Vec::new())
                         {
-                            res?
+                            vm_try!('op, res)
                         } else {
                             raw
                         };
                         let is_lazy = matches!(
                             &target,
                             Value::Struct { name, .. }
-                                if self.prog.methods.contains_key(&(name.clone(), "__lm_step".into()))
-                                    || self.prog.methods.contains_key(&(name.clone(), "__next__".into()))
+                                if self.prog.method_id(name, "__lm_step").is_some()
+                                    || self.prog.method_id(name, "__next__").is_some()
                         );
                         if !is_lazy {
-                            return Err("value is not iterable".into());
+                            break 'op Err("for-loop target is not iterable".into());
                         }
-                        regs[*vec_reg as usize] = target;
-                        regs[*idx_reg as usize] = Value::Int(0);
+                        Value::store(&mut regs[*vec_reg as usize], target);
+                        Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
                         Ok(None)
                     } else {
                         let items: Result<Vec<Value>, String> = match &raw {
@@ -2083,12 +2574,12 @@ impl Vm {
                                 .chars()
                                 .map(|c| Value::Str(Rc::new(c.to_string())))
                                 .collect()),
-                            _ => Err("value is not iterable".into()),
+                            _ => Err("for-loop target is not iterable".into()),
                         };
                         match items {
                             Ok(v) => {
-                                regs[*vec_reg as usize] = Value::List(Rc::new(RefCell::new(v)));
-                                regs[*idx_reg as usize] = Value::Int(0);
+                                Value::store(&mut regs[*vec_reg as usize], Value::new_list(v));
+                                Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
                                 Ok(None)
                             }
                             Err(e) => Err(e),
@@ -2104,35 +2595,35 @@ impl Vm {
                     if let Value::Struct { name, .. } = &regs[*vec_reg as usize] {
                         let it = regs[*vec_reg as usize].clone();
                         let sname = name.clone();
-                        if self.prog.methods.contains_key(&(sname.clone(), "__lm_step".into())) {
-                            let res = self.try_dunder(it.clone(), "__lm_step", Vec::new()).unwrap()?;
-                            if !self.value_truthy(&res)? {
+                        if self.prog.method_id(&sname, "__lm_step").is_some() {
+                            let res = vm_try!('op, self.try_dunder(it.clone(), "__lm_step", Vec::new()).unwrap());
+                            if !vm_try!('op, self.value_truthy(&res)) {
                                 pc = *jump_end;
                             } else {
                                 let v = match &it {
                                     Value::Struct { fields, .. } => fields
                                         .borrow()
                                         .iter()
-                                        .find(|(k, _)| k == "__val")
+                                        .find(|(k, _)| &**k == "__val")
                                         .map(|(_, v)| v.clone())
                                         .unwrap_or(Value::Nil),
                                     _ => unreachable!(),
                                 };
-                                regs[*var_reg as usize] = v;
+                                Value::store(&mut regs[*var_reg as usize], v);
                                 init[*var_reg as usize] = true;
                             }
                             Ok(None)
-                        } else if self.prog.methods.contains_key(&(sname, "__next__".into())) {
-                            let v = self.try_dunder(it, "__next__", Vec::new()).unwrap()?;
+                        } else if self.prog.method_id(&sname, "__next__").is_some() {
+                            let v = vm_try!('op, self.try_dunder(it, "__next__", Vec::new()).unwrap());
                             if matches!(v, Value::Nil) {
                                 pc = *jump_end;
                             } else {
-                                regs[*var_reg as usize] = v;
+                                Value::store(&mut regs[*var_reg as usize], v);
                                 init[*var_reg as usize] = true;
                             }
                             Ok(None)
                         } else {
-                            Err("value is not iterable".into())
+                            Err("for-loop target is not iterable".into())
                         }
                     } else {
                         let idx = match regs[*idx_reg as usize] {
@@ -2144,9 +2635,9 @@ impl Vm {
                             _ => None,
                         };
                         if let Some(item) = next_item {
-                            regs[*var_reg as usize] = item;
+                            Value::store(&mut regs[*var_reg as usize], item);
                             init[*var_reg as usize] = true;
-                            regs[*idx_reg as usize] = Value::Int((idx + 1) as i64);
+                            Value::store(&mut regs[*idx_reg as usize], Value::Int((idx + 1) as i64));
                         } else {
                             pc = *jump_end;
                         }
@@ -2157,7 +2648,8 @@ impl Vm {
                     let s = *start as usize;
                     let n = *len as usize;
                     let vec = regs[s..s + n].to_vec();
-                    regs[*dst as usize] = Value::List(Rc::new(RefCell::new(vec)));
+                    Value::store(&mut regs[*dst as usize], Value::new_list(vec));
+                    init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::ListPush { list_reg, val_reg } => {
@@ -2172,9 +2664,10 @@ impl Vm {
                     let n = *pairs as usize;
                     let map = lumen_map(Vec::new());
                     for i in 0..n {
-                        self.map_set(&map, regs[s + i * 2].clone(), regs[s + i * 2 + 1].clone())?;
+                        vm_try!('op, self.map_set(&map, regs[s + i * 2].clone(), regs[s + i * 2 + 1].clone()));
                     }
-                    regs[*dst as usize] = Value::Map(map);
+                    Value::store(&mut regs[*dst as usize], Value::Map(map));
+                    init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::BuildRange { dst, lo, hi } => {
@@ -2185,7 +2678,8 @@ impl Vm {
                                 Err(e)
                             } else {
                                 let v: Vec<Value> = (a..b).map(Value::Int).collect();
-                                regs[*dst as usize] = Value::List(Rc::new(RefCell::new(v)));
+                                Value::store(&mut regs[*dst as usize], Value::new_list(v));
+                                init[*dst as usize] = true;
                                 Ok(None)
                             }
                         }
@@ -2194,34 +2688,37 @@ impl Vm {
                 }
                 Op::FormatStr { dst, parts } => {
                     let mut out = String::new();
-                    for p in parts {
+                    for p in parts.iter() {
                         match p {
                             FPartCompiled::Lit(s) => out.push_str(s),
                             FPartCompiled::Reg(r) => {
                                 let v = regs[*r as usize].clone();
-                                out.push_str(&self.format_val(&v, true, 0)?);
+                                out.push_str(&vm_try!('op, self.format_val(&v, true, 0)));
                             }
                         }
                     }
-                    regs[*dst as usize] = Value::Str(Rc::new(out));
+                    Value::store(&mut regs[*dst as usize], Value::Str(Rc::new(out)));
+                    init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::GetIndex { dst, obj, idx } => {
                     let o = regs[*obj as usize].clone();
                     let i = regs[*idx as usize].clone();
                     if let Value::Map(ref m) = o {
-                        let hit = self
-                            .map_get(m, &i)?
-                            .ok_or_else(|| "key not found".to_string())?;
-                        regs[*dst as usize] = hit;
+                        let found = vm_try!('op, self.map_get(m, &i));
+                        let hit = vm_try!('op, found.ok_or_else(|| crate::interp::key_not_found(&i)));
+                        Value::store(&mut regs[*dst as usize], hit);
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else if let Some(res) = self.try_dunder(o.clone(), "__getitem__", vec![i.clone()]) {
-                        regs[*dst as usize] = res?;
+                        Value::store(&mut regs[*dst as usize], vm_try!('op, res));
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else {
                         match Interp::vm_index(o, i) {
                             Ok(v) => {
-                                regs[*dst as usize] = v;
+                                Value::store(&mut regs[*dst as usize], v);
+                                init[*dst as usize] = true;
                                 Ok(None)
                             }
                             Err(e) => Err(e),
@@ -2233,12 +2730,12 @@ impl Vm {
                     let i = regs[*idx as usize].clone();
                     let v = regs[*val as usize].clone();
                     if let Value::Map(ref m) = o {
-                        self.map_set(m, i, v)?;
+                        vm_try!('op, self.map_set(m, i, v));
                         Ok(None)
                     } else if let Some(res) =
                         self.try_dunder(o.clone(), "__setitem__", vec![i.clone(), v.clone()])
                     {
-                        res?;
+                        vm_try!('op, res);
                         Ok(None)
                     } else {
                         Interp::vm_set_index(o, i, v).map(|_| None)
@@ -2249,7 +2746,8 @@ impl Vm {
                     let hv = hi.map(|r| regs[r as usize].clone());
                     match Interp::vm_slice(regs[*obj as usize].clone(), lv, hv) {
                         Ok(v) => {
-                            regs[*dst as usize] = v;
+                            Value::store(&mut regs[*dst as usize], v);
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Err(e) => Err(e),
@@ -2258,20 +2756,77 @@ impl Vm {
                 Op::GetField { dst, obj, field } => {
                     let fname = &self.prog.names[*field as usize];
                     let found = match &regs[*obj as usize] {
-                        Value::Struct { name, fields } => fields
-                            .borrow()
-                            .iter()
-                            .find(|(k, _)| k == fname)
-                            .map(|(_, val)| val.clone())
-                            .ok_or_else(|| format!("struct '{}' has no field '{}'", name, fname)),
+                        Value::Struct { name, fields } => {
+                            let fs = fields.borrow();
+                            fs.iter()
+                                .find(|(k, _)| &**k == fname.as_str())
+                                .map(|(_, val)| val.clone())
+                                .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
+                        }
                         other => Err(format!("cannot read field '{}' on {}", fname, other)),
                     };
                     match found {
                         Ok(val) => {
-                            regs[*dst as usize] = val;
+                            Value::store(&mut regs[*dst as usize], val);
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Err(e) => Err(e),
+                    }
+                }
+                Op::GetFieldLocal {
+                    dst,
+                    slot,
+                    name,
+                    field,
+                } => {
+                    if !init[*slot as usize] {
+                        Err(format!("undefined variable: {}", self.prog.names[*name as usize]))
+                    } else {
+                        let fname = &self.prog.names[*field as usize];
+                        let found = match &regs[*slot as usize] {
+                            Value::Struct { name, fields } => {
+                                let fs = fields.borrow();
+                                fs.iter()
+                                    .find(|(k, _)| &**k == fname.as_str())
+                                    .map(|(_, val)| val.clone())
+                                    .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
+                            }
+                            other => Err(format!("cannot read field '{}' on {}", fname, other)),
+                        };
+                        match found {
+                            Ok(val) => {
+                                Value::store(&mut regs[*dst as usize], val);
+                                init[*dst as usize] = true;
+                                Ok(None)
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+                Op::SetFieldLocal {
+                    slot,
+                    name,
+                    field,
+                    val,
+                } => {
+                    if !init[*slot as usize] {
+                        Err(format!("undefined variable: {}", self.prog.names[*name as usize]))
+                    } else {
+                        let fname = &self.prog.names[*field as usize];
+                        let new_v = regs[*val as usize].clone();
+                        match &regs[*slot as usize] {
+                            Value::Struct { name, fields } => {
+                                let mut b = fields.borrow_mut();
+                                if let Some((_, s)) = b.iter_mut().find(|(k, _)| &**k == fname.as_str()) {
+                                    *s = new_v;
+                                    Ok(None)
+                                } else {
+                                    Err(crate::interp::no_field_error(name, &b, fname))
+                                }
+                            }
+                            other => Err(format!("cannot set field '{}' on {}", fname, other)),
+                        }
                     }
                 }
                 Op::SetField { obj, field, val } => {
@@ -2280,11 +2835,11 @@ impl Vm {
                     match &regs[*obj as usize] {
                         Value::Struct { name, fields } => {
                             let mut b = fields.borrow_mut();
-                            if let Some((_, slot)) = b.iter_mut().find(|(k, _)| k == fname) {
+                            if let Some((_, slot)) = b.iter_mut().find(|(k, _)| &**k == fname.as_str()) {
                                 *slot = new_v;
                                 Ok(None)
                             } else {
-                                Err(format!("struct '{}' has no field '{}'", name, fname))
+                                Err(crate::interp::no_field_error(name, &b, fname))
                             }
                         }
                         other => Err(format!("cannot set field '{}' on {}", fname, other)),
@@ -2298,10 +2853,13 @@ impl Vm {
                 } => {
                     let s = *arg_start as usize;
                     let n = *argc as usize;
-                    let args = regs[s..s + n].to_vec();
+                    let cap = self.prog.chunks[*fn_id as usize].num_regs.max(n);
+                    let mut args = self.take_regs(cap);
+                    args.extend_from_slice(&regs[s..s + n]);
                     match self.call_fn_id(*fn_id as usize, args) {
                         Ok(v) => {
-                            regs[*dst as usize] = v;
+                            Value::store(&mut regs[*dst as usize], v);
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Err(e) => Err(e),
@@ -2317,13 +2875,15 @@ impl Vm {
                     debug_assert_eq!(chunk.param_count, n);
                     let _ = fn_id;
                     for i in 0..n {
-                        regs[i] = regs[s + i].clone();
+                        let v__ = regs[s + i].clone();
+                        Value::store(&mut regs[i], v__);
                         init[i] = true;
                     }
                     init[n..].fill(false);
                     handlers.clear();
+                    crate::cycles::safepoint();
                     pc = 0;
-                    continue;
+                    continue 'dispatch;
                 }
                 Op::CallValue {
                     dst,
@@ -2333,11 +2893,11 @@ impl Vm {
                 } => {
                     let s = *arg_start as usize;
                     let n = *argc as usize;
-                    let args = regs[s..s + n].to_vec();
                     let cv = regs[*callee as usize].clone();
                     let res = match cv {
-                        Value::Func(def, cap) => self.call_func_value(&def, &cap, args),
+                        Value::Func(def, cap) => self.call_func_slice(&def, &cap, &regs[s..s + n]),
                         other => {
+                            let args = regs[s..s + n].to_vec();
                             if let Some(res) = self.try_dunder(other.clone(), "__call__", args) {
                                 res
                             } else {
@@ -2347,7 +2907,8 @@ impl Vm {
                     };
                     match res {
                         Ok(v) => {
-                            regs[*dst as usize] = v;
+                            Value::store(&mut regs[*dst as usize], v);
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Err(e) => Err(e),
@@ -2366,24 +2927,27 @@ impl Vm {
                     if bname == "print" {
                         let mut parts = Vec::with_capacity(args.len());
                         for v in &args {
-                            parts.push(self.format_val(v, true, 0)?);
+                            parts.push(vm_try!('op, self.format_val(v, true, 0)));
                         }
                         println!("{}", parts.join(" "));
-                        regs[*dst as usize] = Value::Nil;
+                        Value::store(&mut regs[*dst as usize], Value::Nil);
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else if bname == "str" {
                         let v = args.first().cloned().unwrap_or(Value::Nil);
-                        let s = self.format_val(&v, true, 0)?;
-                        regs[*dst as usize] = Value::Str(Rc::new(s));
+                        let s = vm_try!('op, self.format_val(&v, true, 0));
+                        Value::store(&mut regs[*dst as usize], Value::Str(Rc::new(s)));
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else if bname == "len"
                         && matches!(args.first(), Some(Value::Struct { .. }))
                     {
                         let recv = args[0].clone();
                         if let Some(res) = self.try_dunder(recv, "__len__", Vec::new()) {
-                            match res? {
+                            match vm_try!('op, res) {
                                 Value::Int(lv) => {
-                                    regs[*dst as usize] = Value::Int(lv);
+                                    Value::store(&mut regs[*dst as usize], Value::Int(lv));
+                                    init[*dst as usize] = true;
                                     Ok(None)
                                 }
                                 _ => Err("__len__ must return int".into()),
@@ -2392,30 +2956,31 @@ impl Vm {
                             Err("len(): invalid arguments".into())
                         }
                     } else if bname == "likely" || bname == "unlikely" {
-                        let v = args
-                            .first()
-                            .ok_or_else(|| format!("{}(): invalid arguments", bname))?
-                            .clone();
-                        let truth = self.value_truthy(&v)?;
-                        regs[*dst as usize] = Value::Bool(truth);
+                        let first = args.first().ok_or_else(|| format!("{}(): invalid arguments", bname));
+                        let v = vm_try!('op, first).clone();
+                        let truth = vm_try!('op, self.value_truthy(&v));
+                        Value::store(&mut regs[*dst as usize], Value::Bool(truth));
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else if bname == "assert" {
                         let ok = match args.first() {
                             Some(v) => {
                                 let cv = v.clone();
-                                self.value_truthy(&cv)?
+                                vm_try!('op, self.value_truthy(&cv))
                             }
                             None => false,
                         };
                         if !ok {
-                            return Err("assertion failed".into());
+                            break 'op Err("assertion failed".into());
                         }
-                        regs[*dst as usize] = Value::Nil;
+                        Value::store(&mut regs[*dst as usize], Value::Nil);
+                        init[*dst as usize] = true;
                         Ok(None)
                     } else {
                         match Interp::vm_builtin(&bname, &args) {
                             Ok(Some(v)) => {
-                                regs[*dst as usize] = v;
+                                Value::store(&mut regs[*dst as usize], v);
+                                init[*dst as usize] = true;
                                 Ok(None)
                             }
                             Ok(None) => Err(format!("{}(): invalid arguments", bname)),
@@ -2431,7 +2996,7 @@ impl Vm {
                     let sd = &self.prog.structs[*struct_id as usize];
                     let mut provided: Vec<(String, Value)> = Vec::with_capacity(fields.len());
                     let mut err = None;
-                    for (fid, reg) in fields {
+                    for (fid, reg) in fields.iter() {
                         let fname = &self.prog.names[*fid as usize];
                         if !sd.fields.iter().any(|f| f.name == *fname) {
                             err = Some(format!("no field '{}' on struct '{}'", fname, sd.name));
@@ -2449,19 +3014,18 @@ impl Vm {
                     if let Some(e) = err {
                         Err(e)
                     } else {
-                        let mut fvec = Vec::with_capacity(sd.fields.len());
-                        for f in &sd.fields {
+                        let (sname, names, track) = &self.struct_meta[*struct_id as usize];
+                        let mut fvec = Vec::with_capacity(names.len());
+                        for f in names.iter() {
                             let v = provided
                                 .iter()
-                                .find(|(k, _)| k == &f.name)
+                                .find(|(k, _)| k.as_str() == &**f)
                                 .map(|(_, v)| v.clone())
                                 .unwrap_or(Value::Nil);
-                            fvec.push((f.name.clone(), v));
+                            fvec.push((f.clone(), v));
                         }
-                        regs[*dst as usize] = Value::Struct {
-                            name: sd.name.clone(),
-                            fields: Rc::new(RefCell::new(fvec)),
-                        };
+                        Value::store(&mut regs[*dst as usize], Value::new_struct(sname.clone(), fvec, *track));
+                        init[*dst as usize] = true;
                         Ok(None)
                     }
                 }
@@ -2482,19 +3046,18 @@ impl Vm {
                             n
                         ))
                     } else {
-                        let mut fvec = Vec::with_capacity(sd.fields.len());
-                        for (i, f) in sd.fields.iter().enumerate() {
+                        let (sname, names, track) = &self.struct_meta[*struct_id as usize];
+                        let mut fvec = Vec::with_capacity(names.len());
+                        for (i, f) in names.iter().enumerate() {
                             let val = if i < n {
                                 regs[s + i].clone()
                             } else {
                                 Value::Nil
                             };
-                            fvec.push((f.name.clone(), val));
+                            fvec.push((f.clone(), val));
                         }
-                        regs[*dst as usize] = Value::Struct {
-                            name: sd.name.clone(),
-                            fields: Rc::new(RefCell::new(fvec)),
-                        };
+                        Value::store(&mut regs[*dst as usize], Value::new_struct(sname.clone(), fvec, *track));
+                        init[*dst as usize] = true;
                         Ok(None)
                     }
                 }
@@ -2508,7 +3071,8 @@ impl Vm {
                     let n = *cap_count as usize;
                     let caps = regs[s..s + n].to_vec();
                     let fdef = Rc::clone(&self.prog.fn_defs[*fn_id as usize]);
-                    regs[*dst as usize] = Value::Func(fdef, Rc::new(caps));
+                    Value::store(&mut regs[*dst as usize], Value::new_func(fdef, caps));
+                    init[*dst as usize] = true;
                     Ok(None)
                 }
                 Op::CallModuleOrMethod {
@@ -2521,10 +3085,71 @@ impl Vm {
                     arg_start,
                     argc,
                     may_be_module,
-                } => {
-                    let mname = self.prog.names[*method as usize].clone();
+                } => 'call: {
                     let s = *arg_start as usize;
                     let n = *argc as usize;
+                    // Fast path: a user method on a struct receiver with all
+                    // arguments supplied. Skips the name clone, the builtin
+                    // collection checks and the two string-keyed lookups.
+                    if let (Some(or), None, None) = (obj, local_slot, global_slot) {
+                        if let Value::Struct { name, .. } = &regs[*or as usize] {
+                            let key = (Rc::as_ptr(name) as *const u8 as usize, *method);
+                            let fid = match self.method_cache.get(&key) {
+                                Some((_, f)) => *f,
+                                None => {
+                                    let f = self.prog.method_id(name, &self.prog.names[*method as usize]);
+                                    self.method_cache.insert(key, (name.clone(), f));
+                                    f
+                                }
+                            };
+                            if let Some(fid) = fid {
+                                let fid = fid as usize;
+                                if self.prog.chunks[fid].param_count == n + 1 {
+                                    // Sized for the callee's registers: exec_chunk
+                                    // reuses this vector as its register file.
+                                    let cap = self.prog.chunks[fid].num_regs.max(n + 1);
+                                    let mut full = self.take_regs(cap);
+                                    full.push(regs[*or as usize].clone());
+                                    full.extend_from_slice(&regs[s..s + n]);
+                                    break 'call match self.call_fn_id(fid, full) {
+                                        Ok(v) => {
+                                            Value::store(&mut regs[*dst as usize], v);
+                                            init[*dst as usize] = true;
+                                            Ok(None)
+                                        }
+                                        Err(e) => Err(e),
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    // Fast path: a builtin module function (`math.sqrt(x)`)
+                    // with no receiver that could shadow the module name.
+                    if let (None, None, None, true) = (obj, local_slot, global_slot, *may_be_module) {
+                        let key = (*module_name, *method);
+                        let spec = match self.module_fn_cache.get(&key) {
+                            Some(f) => *f,
+                            None => {
+                                let m = &self.prog.names[*module_name as usize];
+                                let f = if m == "parallel" {
+                                    None
+                                } else {
+                                    crate::builtins::lookup(m, &self.prog.names[*method as usize])
+                                };
+                                self.module_fn_cache.insert(key, f);
+                                f
+                            }
+                        };
+                        if let Some(spec) = spec {
+                            if spec.arity as usize == n {
+                                let v = vm_try!('op, (spec.eval)(&regs[s..s + n]));
+                                Value::store(&mut regs[*dst as usize], v);
+                                init[*dst as usize] = true;
+                                break 'call Ok(None);
+                            }
+                        }
+                    }
+                    let mname = self.prog.names[*method as usize].clone();
                     let args = regs[s..s + n].to_vec();
 
                     let shadowed_recv = if let Some(ls) = local_slot {
@@ -2549,7 +3174,8 @@ impl Vm {
                     };
                     match res {
                         Ok(v) => {
-                            regs[*dst as usize] = v;
+                            Value::store(&mut regs[*dst as usize], v);
+                            init[*dst as usize] = true;
                             Ok(None)
                         }
                         Err(e) => Err(e),
@@ -2568,18 +3194,32 @@ impl Vm {
                 }
                 Op::Raise(r) => {
                     let v = regs[*r as usize].clone();
-                    let msg = self.format_val(&v, true, 0)?;
+                    let msg = vm_try!('op, self.format_val(&v, true, 0));
                     Err(msg)
                 }
                 Op::Return(r) => Ok(Some(regs[*r as usize].clone())),
+            }
             };
 
             match step_res {
                 Ok(Some(ret_val)) => return Ok(ret_val),
                 Ok(None) => {}
                 Err(err_msg) => {
+                    // The innermost frame names the line: callers see a
+                    // trace already recorded and leave it alone.
+                    if self.error_trace.is_empty() {
+                        self.current_line = chunk.line_at(pc - 1).unwrap_or(0);
+                    } else if self.error_line == 0 {
+                        // The callee had no line of its own (a lifted lambda,
+                        // say): report the call site.
+                        if let Some(l) = chunk.line_at(pc - 1) {
+                            self.error_line = l;
+                        }
+                    }
                     if let Some((catch_reg, catch_pc)) = handlers.pop() {
-                        regs[catch_reg as usize] = Value::Str(Rc::new(err_msg));
+                        self.error_trace.clear();
+                        self.error_line = 0;
+                        Value::store(&mut regs[catch_reg as usize], Value::Str(Rc::new(err_msg)));
                         init[catch_reg as usize] = true;
                         pc = catch_pc;
                     } else {
@@ -2634,7 +3274,7 @@ impl Vm {
         }
 
         let spec = crate::builtins::lookup(mod_name, fn_name)
-            .ok_or_else(|| format!("unknown module function '{}.{}'", mod_name, fn_name))?;
+            .ok_or_else(|| crate::builtins::unknown_module_fn(mod_name, fn_name))?;
         if args.len() != spec.arity as usize {
             return Err(format!(
                 "{}.{}: expected {} args, got {}",
@@ -2657,7 +3297,7 @@ impl Vm {
             Value::Struct { name, .. } => name.clone(),
             _ => return None,
         };
-        let fid = *self.prog.methods.get(&(sname, method.to_string()))?;
+        let fid = self.prog.method_id(&sname, method)?;
         let mut full_args = Vec::with_capacity(1 + args.len());
         full_args.push(recv);
         full_args.extend(args);
@@ -2945,7 +3585,7 @@ impl Vm {
                                 out.push(item);
                             }
                         }
-                        return Ok(Value::List(Rc::new(RefCell::new(out))));
+                        return Ok(Value::new_list(out));
                     }
                     "flat_map" => {
                         let mut out = Vec::new();
@@ -2956,7 +3596,7 @@ impl Vm {
                                 other => out.push(other),
                             }
                         }
-                        return Ok(Value::List(Rc::new(RefCell::new(out))));
+                        return Ok(Value::new_list(out));
                     }
                     "any" => {
                         for item in snapshot {
@@ -3005,10 +3645,10 @@ impl Vm {
                             if let Some(Value::List(grp)) = map.get(&k) {
                                 grp.borrow_mut().push(item);
                             } else {
-                                map.set(k, Value::List(Rc::new(RefCell::new(vec![item]))));
+                                map.set(k, Value::new_list(vec![item]));
                             }
                         }
-                        return Ok(Value::Map(Rc::new(RefCell::new(map))));
+                        return Ok(Value::new_map(map));
                     }
                     _ => unreachable!(),
                 }
@@ -3055,8 +3695,7 @@ impl Vm {
         }
 
         if let Value::Struct { ref name, .. } = recv {
-            let key = (name.clone(), mname.to_string());
-            if let Some(&fid) = self.prog.methods.get(&key) {
+            if let Some(fid) = self.prog.method_id(name, mname) {
                 let mdef = self.prog.fn_defs[fid as usize].clone();
                 let mut full_args = Vec::with_capacity(1 + args.len());
                 full_args.push(recv);
@@ -3073,11 +3712,33 @@ impl Vm {
                 }
                 return self.call_fn_id(fid as usize, full_args);
             }
-            return Err(format!("no method '{}' on struct '{}'", mname, name));
+            let mut msg = format!("no method '{}' on struct '{}'", mname, name);
+            let known = self.prog.methods.get(&**name);
+            if let Some(hint) = known.and_then(|m| {
+                crate::interp::closest_name(mname, m.keys().map(|k| k.as_str()))
+            }) {
+                msg.push_str(&format!("; did you mean '{}'?", hint));
+            }
+            return Err(msg);
         }
 
         let _ = (values_eq, num_of, cmp_values, LumenMap::default);
-        Err(format!("unknown method '{}'", mname))
+        let kind = match &recv {
+            Value::List(_) => "list",
+            Value::Map(_) => "map",
+            Value::Str(_) => "str",
+            Value::Int(_) => "int",
+            Value::Float(_) => "float",
+            Value::Bool(_) => "bool",
+            Value::Nil => "nil",
+            Value::Func(..) => "function",
+            Value::CBuf(_) => "byte buffer",
+            Value::Struct { .. } => "struct",
+        };
+        match crate::interp::builtin_method_hint(&recv, mname) {
+            Some(h) => Err(format!("no method '{}' on {}; did you mean '{}'?", mname, kind, h)),
+            None => Err(format!("no method '{}' on {}", mname, kind)),
+        }
     }
 }
 

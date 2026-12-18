@@ -25,12 +25,12 @@ The following examples use `lumen` from `PATH` and the repository root as their 
 
 ```powershell
 lumen run examples/01_hello.lm
-lumen run --vm examples/01_hello.lm
+lumen run --interp examples/01_hello.lm
 lumen -c 'let double = fn(x) = x * 2; print(double(21))'
 lumen run examples/project/main.lm
 ```
 
-The snippet prints `42`. Pass `--vm` (or set `LUMEN_VM=1`) to execute via the faster register bytecode VM (`LUMEN_VM_STRICT=1` disables automatic fallback to the tree-walking interpreter for low-level pointer/extern constructs). `-e` is an alias for `-c`. Give `run` or `build` the project entry file and the compiler follows its imports. A file can contain top-level statements, a `main` function, or both. [Imports](../syntax/imports.md)
+The snippet prints `42`. `lumen run` executes with the register bytecode VM. Pass `--interp` (or set `LUMEN_VM=0`) to use the tree-walking interpreter instead. The VM compiles the whole program before running it; a program that uses low-level pointer or `extern` constructs it cannot compile runs on the interpreter automatically (`LUMEN_VM_STRICT=1` turns that fallback into an error). A program that imports `thread` and calls `spawn` runs as a temporary native build instead, because OS threads need the native runtime; it receives the arguments after the source file. `LUMEN_VM_DUMP=1` prints each function's VM bytecode to stderr before the program runs, which shows, for example, whether the optimizer inlined a call. `-e` is an alias for `-c`. Give `run` or `build` the project entry file and the compiler follows its imports. A file can contain top-level statements, a `main` function, or both. [Imports](../syntax/imports.md)
 
 ## Build a Windows executable
 
@@ -63,7 +63,7 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 | `--message-format json` | Emit structured JSON diagnostics with `E0001`–`E0006` error codes, lines, and columns. |
 | `--repro` | Write a JSON build report next to the output. [Build reports](toolchain.md) |
 
-The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto` to GCC by default, configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)
+The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto=auto` to GCC by default (link-time optimization in parallel jobs), configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)
 
 ## The REPL
 

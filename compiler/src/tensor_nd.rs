@@ -678,13 +678,21 @@ pub(crate) fn nd_matmul(a: &[Value]) -> Result<Value, String> {
         let aoff = ba * m * k;
         let boff = bb * k * n;
         let ooff = bi * m * n;
+        // i-p-j order: the inner loop walks a row of B and a row of the
+        // output contiguously (cache-friendly, vectorizable) instead of a
+        // column of B. Each output element still sums its products in
+        // ascending p, so results are bit-identical to the i-j-p order.
         for i in 0..m {
-            for j in 0..n {
-                let mut acc = 0.0;
-                for p in 0..k {
-                    acc += ta.data[aoff + i * k + p] * tb_t.data[boff + p * n + j];
+            let row = &mut out_data[ooff + i * n..ooff + (i + 1) * n];
+            for p in 0..k {
+                let a = ta.data[aoff + i * k + p];
+                let brow = &tb_t.data[boff + p * n..boff + (p + 1) * n];
+                for (o, b) in row.iter_mut().zip(brow) {
+                    *o += a * b;
                 }
-                out_data[ooff + i * n + j] = dtype.quantize(acc);
+            }
+            for o in row.iter_mut() {
+                *o = dtype.quantize(*o);
             }
         }
     }

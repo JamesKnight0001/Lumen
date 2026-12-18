@@ -1059,11 +1059,24 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
         .map(|s| format!(" section \"{s}\""))
         .unwrap_or_default();
 
+    // LLVM's x86_intrcc requires the first parameter (the pointer to the
+    // interrupt frame the CPU pushed) to carry `byval`; without it clang
+    // rejects the module. The frame is RIP, CS, RFLAGS, RSP, SS on x86-64
+    // and EIP, CS, EFLAGS on i686. A second parameter is the error code.
+    let x86_intr = is_intr && cc == "x86_intrcc ";
+    let frame_ty = if target == TARGET_X86_64 { "[5 x i64]" } else { "[3 x i32]" };
     let params: Vec<String> = f
         .params
         .iter()
         .enumerate()
-        .map(|(i, p)| format!("{} %a{i}", c_abi_llty(&p.ty)))
+        .map(|(i, p)| {
+            let ty = c_abi_llty(&p.ty);
+            if x86_intr && i == 0 && ty == "ptr" {
+                format!("ptr byval({frame_ty}) %a{i}")
+            } else {
+                format!("{ty} %a{i}")
+            }
+        })
         .collect();
 
     let mut out = String::new();
@@ -3696,9 +3709,11 @@ _start:
     movl $p4_table, %eax
     movl %eax, %cr3
 
-    /* Enable PAE (CR4 bit 5) */
+    /* Enable PAE (CR4 bit 5) and SSE: OSFXSR (bit 9) and OSXMMEXCPT
+       (bit 10). Compiled x86_64 code uses SSE registers, so without
+       them the first SSE instruction raises #UD. */
     movl %cr4, %eax
-    orl $(1 << 5), %eax
+    orl $((1 << 5) | (1 << 9) | (1 << 10)), %eax
     movl %eax, %cr4
 
     /* Enable Long Mode in IA32_EFER (MSR 0xC0000080, bit 8) */
@@ -3709,7 +3724,8 @@ _start:
 
     /* Enable paging + PE */
     movl %cr0, %eax
-    orl $0x80000001, %eax
+    andl $~(1 << 2), %eax      /* CR0.EM off: no x87/SSE emulation trap */
+    orl $0x80000003, %eax      /* PG, PE and MP */
     movl %eax, %cr0
 
     lgdt gdt64_ptr
@@ -3806,15 +3822,17 @@ _start:
     jne 1b
     movl $p4_table, %eax
     movl %eax, %cr3
+    /* PAE plus SSE (OSFXSR, OSXMMEXCPT); see the Multiboot1 stub. */
     movl %cr4, %eax
-    orl $(1 << 5), %eax
+    orl $((1 << 5) | (1 << 9) | (1 << 10)), %eax
     movl %eax, %cr4
     movl $0xC0000080, %ecx
     rdmsr
     orl $(1 << 8), %eax
     wrmsr
     movl %cr0, %eax
-    orl $0x80000001, %eax
+    andl $~(1 << 2), %eax      /* CR0.EM off: no x87/SSE emulation trap */
+    orl $0x80000003, %eax      /* PG, PE and MP */
     movl %eax, %cr0
     lgdt gdt64_ptr
     ljmp $0x08, $long_mode_start
@@ -4098,7 +4116,7 @@ mod tests {
         // 2. Target-aware @interrupt (x86_64 vs aarch64 vs thumbv7em)
         let irq_src = "@interrupt\nfn isr(frame: ptr) -> void:\n    return\nfn kmain() -> i64:\n    return 0\n";
         let irq_x64 = ir_target(irq_src, TARGET_X86_64).unwrap();
-        assert!(irq_x64.contains("define x86_intrcc void @isr(ptr %a0)"));
+        assert!(irq_x64.contains("define x86_intrcc void @isr(ptr byval([5 x i64]) %a0)"));
         let irq_arm64 = ir_target(irq_src, TARGET_AARCH64).unwrap();
         assert!(irq_arm64.contains("define void @isr(ptr %a0)"));
         assert!(!irq_arm64.contains("x86_intrcc"));
@@ -4200,6 +4218,11 @@ mod tests {
 
         // 5. Boot shims & linker scripts checks
         assert!(start_asm_x86_64().contains("__bss_start") && start_asm_x86_64().contains("movl %ebp, %edi"));
+        // Long-mode stubs must enable SSE: compiled code uses SSE registers.
+        for stub in [start_asm_x86_64(), start_asm_x86_64_multiboot2()] {
+            assert!(stub.contains("(1 << 9) | (1 << 10)"));
+            assert!(stub.contains("andl $~(1 << 2), %eax"));
+        }
         assert!(start_asm_x86_64_multiboot2().contains("0xE85250D6"));
         assert!(linker_script_x86_64_higher_half().contains("0xFFFFFFFF80000000"));
         assert!(start_asm_aarch64().contains("mpidr_el1") && start_asm_aarch64().contains("eret"));

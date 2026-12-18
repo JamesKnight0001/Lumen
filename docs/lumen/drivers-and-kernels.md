@@ -75,4 +75,25 @@ Use full-width 64-bit (and fixed-width `i8..i64`, `u8..u64`, `f32`, `f64`) integ
 - `atomic.*` lowers to LLVM hardware atomic instructions (`atomicrmw` / `cmpxchg` / `fence`).
 - Typed memory reads and writes, volatile fields, `as` casts, and byte pointer math work on caller-supplied storage; managed heap objects, lists, maps, closures, and `try`/`catch` remain rejected in freestanding mode.
 
+## Interrupt handlers
+
+Mark a handler `@interrupt` and give it a `frame: ptr` parameter; add a second integer parameter for CPU exceptions that push an error code. On x86 the handler uses the interrupt calling convention, saves every register it touches, and returns with `iretq` (`iret` on i686). Put its address in an IDT gate and load the table with `cpu.lidt`:
+
+```lumen
+static mut TICKS: u64 = 0u64
+
+@interrupt
+fn on_timer(frame: ptr) -> void:
+    TICKS = TICKS + 1u64
+    io.out8(0x20, 0x20)    # end of interrupt for the PIC
+```
+
+[`tests/freestanding/os64_interrupts.lm`](../../tests/freestanding/os64_interrupts.lm) builds a 256-entry IDT, handles three `int3` breakpoints, remaps the PIC, programs the PIT and counts 20 timer interrupts under QEMU. `run_os64_test.py` boots it.
+
 To inspect the lowered IR without linking, run `lumen emit kernel.lm --kind freestanding --target i686-unknown-none`.
+
+### Preemptive multitasking
+
+A `@naked` timer handler can save every general register on the interrupted task's stack, pass the stack pointer to an `export fn schedule(sp: u64) -> u64`, load the stack pointer it returns, restore the registers and `iretq`. Each new task gets a stack whose top looks like an interrupted task: 15 zeroed registers, then `rip`, `cs`, `rflags` (`0x202`, interrupts on), `rsp` and `ss`. Data that tasks and the scheduler share must be `volatile` fields, or the compiler may keep a task's updates in registers. [`tests/freestanding/os64_tasks.lm`](../../tests/freestanding/os64_tasks.lm) switches between `kmain` and two tasks 60 times in QEMU.
+
+The x86_64 boot stubs enable SSE (CR4.OSFXSR and OSXMMEXCPT, CR0.MP, CR0.EM clear) before `kmain`, because compiled code uses SSE registers. A handler that interrupts code using SSE must save those registers too (`fxsave`/`fxrstor`) if it uses them itself.

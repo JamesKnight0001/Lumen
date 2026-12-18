@@ -50,9 +50,9 @@ print("hi there".title())          # Hi There
 print("hello".contains("ell"))     # true
 print("hello".find("ll"))          # 2     (byte index, or -1 if absent)
 print("hello".starts_with("he"))   # true
-print("hello".ends_with("lo"))     # true
+print("hello".ends_with("lo"))     # true  (startswith / endswith also work)
 print("a,b".replace(",", ";"))     # a;b   (replaces every occurrence)
-print("  hi  ".trim())             # "hi"  (also: lstrip / rstrip)
+print("  hi  ".trim())             # "hi"  (also: lstrip / rstrip; strip() = trim())
 print("hello".capitalize())        # Hello (first char up, rest down)
 print("Hi There".swapcase())       # hI tHERE
 print("banana".count("a"))         # 3     (non-overlapping)

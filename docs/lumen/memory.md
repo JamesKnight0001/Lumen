@@ -10,7 +10,11 @@ A hosted integer overflows by wrapping at 48 bits. Floating-point numbers have a
 
 ## Reclaiming managed storage
 
-**Interpreter.** A Rust `Rc` releases an object when its last strong reference goes away. A cycle made of lists, maps, structs or captured values can retain unreachable objects until the process ends.
+**Interpreter and bytecode VM.** A Rust `Rc` releases an object when its last strong reference goes away. A cycle collector frees what reference counting cannot, such as a struct whose field holds itself, two nodes that hold each other, or a map stored in itself. Every list and map registers with the collector. So does every struct with a field that can hold a container, and every closure that captures one. A struct whose fields are all declared as numbers, `bool` or `str` is left out, because it can never be part of a cycle.
+
+At loop back-edges and calls, the collector periodically examines the objects created since its last pass. It keeps any object that something outside the examined set still refers to, along with everything that object reaches. It empties the rest, which breaks their cycles. Objects that survive become old. Cycles among old objects are freed by a full pass, which runs when the old generation has tripled. A missed registration can only delay freeing; the collector never empties an object that a variable can still reach.
+
+`gc.collect()` runs a full pass. `gc.live()` counts the registered objects that are still alive, and `gc.pause()` and `gc.resume()` stop and restart automatic passes. `LUMEN_CYCLE_STRESS=1` collects at every safe point after a registration, which is useful for testing.
 
 **Native executables and hosted libraries.** The C runtime uses a non-moving, generational mark-and-sweep collector backed by thread-local GC, arena, exception, and PRNG state (`LUMEN_TLS`) with mutex-protected global symbol/handle/callback tables (`256`-slot CFFI callback pool with `cffi.callback_free`). At collection points each OS thread scans its own stack, arenas, and global roots under stop-the-world coordination, traces live collections, and sweeps unreachable objects. Minor collections sweep the young generation; major collections sweep older survivors. Use `gc.pause()`, `gc.resume()`, `gc.collect()`, and `gc.live()` to control collections around real-time frames, or annotate latency-critical routines with `@nogc` so they never touch managed storage.
 

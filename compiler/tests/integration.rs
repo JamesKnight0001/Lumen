@@ -1543,6 +1543,213 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
 }
 
 #[test]
+fn unreachable_cycles_are_collected_on_every_engine() {
+    // Self-referencing structs, a struct pair linked through a list, and a
+    // map that holds itself: reference counting alone never frees these in
+    // the interpreter or the VM (crate::cycles), and the native runtime
+    // traces them. Reachable cycles must survive, and gc.live() must count
+    // live objects.
+    let dir = std::env::temp_dir().join(format!("lumen_gc_cycles_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("gc_cycles.lm");
+    std::fs::write(&lm, r#"import gc
+
+struct Node:
+    val: int
+    next: any
+    items: list
+
+fn make_garbage(n):
+    for i in range(n):
+        let a = Node(i, nil, [])
+        let b = Node(i + 1, a, [a])
+        a.next = b
+        a.items.push(b)
+        let m = {"self": nil}
+        m["self"] = m
+
+fn main():
+    let keep = Node(7, nil, [1, 2])
+    keep.next = keep
+    let held = [keep]
+    gc.collect()
+    let base = gc.live()
+    make_garbage(20000)
+    gc.collect()
+    let grown = gc.live() - base
+    print("garbage freed:", grown < 100)
+    print("kept:", keep.next.next.val, len(held), keep.items)
+    gc.pause()
+    make_garbage(10)
+    gc.resume()
+    gc.collect()
+    print("after pause:", gc.live() - base < 100)
+    let live_nodes = []
+    for i in range(1000):
+        live_nodes.push(Node(i, nil, []))
+    print("live counted:", gc.live() - base >= 1000)
+"#).unwrap();
+    let output = run_all_backends(&dir, &lm, "gc_cycles", true);
+    assert_eq!(
+        output.trim(),
+        "garbage freed: true\nkept: 7 1 [1, 2]\nafter pause: true\nlive counted: true"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cffi_callback_errors_stop_at_the_callback_boundary() {
+    // A raise inside a callback returns 0 to the C caller instead of
+    // unwinding through C frames; the first message waits for
+    // cffi.callback_error(). 300 calls also check the try stack is popped.
+    let dir = std::env::temp_dir().join(format!("lumen_cb_error_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("cb_error.lm");
+    std::fs::write(
+        &lm,
+        r#"import cffi
+import mem
+
+fn fail_callback():
+    raise "expected callback failure"
+
+fn add_one(x):
+    return x + 1
+
+fn main():
+    let bad = cffi.callback(fail_callback)
+    let good = cffi.callback(add_one)
+    let args = cffi.cbuf(8)
+    cffi.set_i64(args, 0, 41)
+    let total = 0
+    for i in range(300):
+        total = total + cffi.call_raw(bad, mem.null(), 0, 0)
+    print(total, cffi.callback_error(), cffi.callback_error())
+    print(cffi.call_raw(good, args, 1, 0))
+    print(cffi.callback_free(bad), cffi.callback_free(good))
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "cb_error", true);
+    assert_eq!(
+        output.trim(),
+        "0 expected callback failure nil\n42\ntrue true"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn extern_narrow_returns_extend_from_the_declared_width() {
+    // Win64 leaves the bits above a narrow C result undefined. The
+    // interpreter, VM and assembly backend used all 64 bits of RAX, so an
+    // `-> i32` of -7 read as 4294967289 and `-> bool` printed an integer.
+    let dir = std::env::temp_dir().join(format!("lumen_narrow_ret_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("narrow.lm");
+    std::fs::write(&lm, r#"extern "C" from "msvcrt.dll":
+    fn atoi(s: str) -> i32
+    fn atol(s: str) -> i16
+    fn strtoul(s: str, endp: ptr, base: i64) -> u8
+    fn strtol(s: str, endp: ptr, base: i64) -> bool
+
+fn main():
+    print(atoi("-7"), atol("40000"), strtoul("511", 0, 10))
+    print(strtol("256", 0, 10), strtol("1", 0, 10))
+"#).unwrap();
+    let out = run_all_backends(&dir, &lm, "narrow", true);
+    assert_eq!(out.trim(), "-7 -25536 255\nfalse true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn float_spelling_and_utf8_title_match_on_every_engine() {
+    // Found by differential fuzzing. Native printing kept 17 significant
+    // digits where Rust rounds a tie up (1e15 + 0.3 printed ...0.2, Rust ...0.3), and cut
+    // floats wider than 64 bytes (1e300, subnormals). The interpreter's
+    // title() pushed each UTF-8 byte as its own character.
+    let dir = std::env::temp_dir().join(format!("lumen_float_fmt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("ff.lm");
+    std::fs::write(&lm, r#"fn main():
+    print(1e15 + 0.3, 1e15 + 0.75, -(1e15 + 0.25), 0.1 + 0.2, 1.0 / 3.0)
+    print(1e-7, 2.5e-3, 123456789.125, 1e21)
+    let big = -1.5e300 * 10.0
+    let tiny = 3.0 * 1e-320
+    print(len(str(big)), str(big)[0:6], len(str(tiny)), str(tiny)[-3:])
+    print(f"{big}" == str(big), f"{tiny}" == str(tiny))
+    print("é,ü ab".title(), "àb cD".title())
+"#).unwrap();
+    let out = run_all_backends(&dir, &lm, "ff", true);
+    assert_eq!(
+        out.trim(),
+        "1000000000000000.3 1000000000000000.8 -1000000000000000.3 0.30000000000000004 0.3333333333333333\n\
+         0.0000001 0.0025 123456789.125 1000000000000000000000.0\n\
+         305 -15000 322 003\n\
+         true true\n\
+         é,ü Ab àb Cd"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dll_export_declared_handle_returns_a_struct() {
+    // `-> handle` accepts any managed value, as docs/lumen/dlls.md shows;
+    // the type checker rejected a struct.
+    let dir = std::env::temp_dir().join(format!("lumen_handle_ret_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("h.lm");
+    std::fs::write(&lm, "struct Counter:\n    n: i64\n\nexport fn counter_new(start: i64) -> handle:\n    return Counter(start)\n\nexport fallible fn counter_get(h: handle) -> i64:\n    let c = handle_get(h)\n    return c.n\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["check", &lm.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "check failed: {}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn net_poll_many_watches_more_than_64_sockets() {
+    // Windows poll_many used select, whose fd_set holds 64 sockets: the 70th
+    // connection was never reported readable, so an event-loop server with
+    // many idle clients starved every later one. It now uses WSAPoll.
+    let dir = std::env::temp_dir().join(format!("lumen_poll_many_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("pm70.lm");
+    std::fs::write(&lm, r#"import io
+import net
+
+fn main():
+    let srv = net.listen("127.0.0.1", 0)
+    let port = net.local_port(srv)
+    let clients = []
+    let conns = []
+    for i in 0..70:
+        clients.push(net.connect("127.0.0.1", port))
+        conns.push(net.accept(srv))
+    net.send(clients[69], "x")
+    let ready = net.poll_many(conns, 2000)
+    print(len(ready), ready[0] == conns[69])
+    print(net.recv(conns[69], 10))
+    io.flush_stdout()
+    for c in clients:
+        net.close(c)
+    for c in conns:
+        net.close(c)
+    net.close(srv)
+"#).unwrap();
+    let out = run_all_backends(&dir, &lm, "pm70", true);
+    assert_eq!(out.trim(), "1 true\nx");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cffi_peek_i16_reads_signed_raw_pointer() {
     let dir = std::env::temp_dir().join(format!("lumen_peek_i16_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4569,6 +4776,9 @@ fn main():
     p.y = 29
     let b3 = l3_make_big3(10)
     print(l3_sum_pair8(pbuf), l3_sum_big3(b3))
+    # A Lumen struct value is packed into the C layout (registers for 8
+    # bytes, a copy by reference for 24).
+    print(l3_sum_pair8(Pair8(-5, 47)), l3_sum_big3(Big3(1, 2, 3)))
 
     let lib = cffi.dlopen("{helper_dll_esc}")
     let call_i = cffi.dlsym(lib, "l3_call_icb")
@@ -4594,6 +4804,7 @@ fn main():
         "5 -3 305419896 29",
         "5 7:2.5",
         "42 33",
+        "42 6",
         "42 6.0 true true",
     ]
     .join("\n");
@@ -5129,5 +5340,173 @@ fn main():
 boom
 [1, 2, 3]"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `lumen run` executes a program that starts OS threads as a temporary
+/// native build, since interpreter and VM values are single-threaded.
+#[test]
+fn run_executes_thread_spawn_programs_natively() {
+    let src = "import thread\n\nfn work(n):\n    return n * n\n\nfn main():\n    let hs = [thread.spawn(work, i) for i in 0..8]\n    let total = 0\n    for h in hs:\n        total += thread.join(h)\n    print(\"total\", total)\n";
+    let path = std::env::temp_dir().join(format!("lumen_run_threads_{}.lm", std::process::id()));
+    std::fs::write(&path, src).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let out = std::process::Command::new(lumen)
+        .args(["run", &path.to_string_lossy()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "total 140");
+}
+
+/// Runtime handle tables are shared by threads. Concurrent opens once picked
+/// the same slot or moved the table under a reader: threaded regex use failed
+/// with "regex: invalid handle" or crashed, and a WebSocket client and server
+/// on two threads could share one socket and hang.
+#[test]
+fn handle_tables_are_thread_safe() {
+    let src = "import regex\nimport thread\n\nfn worker(k: int) -> int:\n    let ok = 0\n    for i in 0..400:\n        let r = regex.compile(f\"k{k}x+y\")\n        let hit = regex.match_compiled(r, f\"zzk{k}xxy\")\n        let miss = regex.match_compiled(r, f\"k{(k + 1) % 8}xy\")\n        if hit and not miss:\n            ok += 1\n        regex.free(r)\n    return ok\n\nfn main():\n    let hs = [thread.spawn(worker, k) for k in 0..8]\n    let total = 0\n    for h in hs:\n        total += thread.join(h)\n    print(total)\n";
+    let path = std::env::temp_dir().join(format!("lumen_handle_tables_{}.lm", std::process::id()));
+    std::fs::write(&path, src).unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    for _ in 0..3 {
+        let out = std::process::Command::new(lumen)
+            .args(["run", &path.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3200");
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Errors inside an imported module name that module's file and line on
+/// every engine. They once showed the entry file's line with the same
+/// number (or, natively after a `try`, a stale line from the caller).
+#[test]
+fn module_errors_name_their_file() {
+    let dir = std::env::temp_dir().join(format!("lumen_modline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("helper.lm"),
+        "# helper\n\nfn check(n: int) -> int:\n    if n > 2:\n        raise f\"too big: {n}\"\n    return n\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.lm"),
+        "import helper\n\nfn safe(n: int):\n    try:\n        print(helper.check(n))\n    catch e:\n        print(\"caught\", e)\n\nfn main():\n    safe(9)\n    print(helper.check(5))\n",
+    )
+    .unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    for args in [vec!["run", "main.lm"], vec!["run", "--interp", "main.lm"]] {
+        let out = std::process::Command::new(lumen).args(&args).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("helper.lm:5"), "{args:?}: {err}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("caught too big: 9"));
+    }
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &b in backends {
+        let exe = dir.join(format!("m_{b}{}", if cfg!(windows) { ".exe" } else { "" }));
+        let bld = std::process::Command::new(lumen)
+            .args(["build", "main.lm", "--backend", b, "-o"])
+            .arg(&exe)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(bld.status.success(), "{b}: {}", String::from_utf8_lossy(&bld.stderr));
+        let out = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("helper.lm:5"), "{b}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fault inside a loop body names its own line on every engine. The
+/// optimizer once hoisted loop bodies' line markers out of the loop, so
+/// every fault in a loop reported the loop's first line.
+#[test]
+fn loop_faults_report_their_own_line() {
+    let dir = std::env::temp_dir().join(format!("lumen_loopline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.lm"),
+        "fn main():\n    let xs = [1, 2, 3]\n    for i in 0..5:\n        let a = i * 2\n        print(xs[i])\n",
+    )
+    .unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    for args in [vec!["run", "main.lm"], vec!["run", "--interp", "main.lm"]] {
+        let out = std::process::Command::new(lumen).args(&args).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("5 |         print(xs[i])"), "{args:?}: {err}");
+    }
+    let exe = dir.join(if cfg!(windows) { "m.exe" } else { "m" });
+    let bld = std::process::Command::new(lumen)
+        .args(["build", "main.lm", "-o"])
+        .arg(&exe)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "{}", String::from_utf8_lossy(&bld.stderr));
+    let out = std::process::Command::new(&exe).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--> line 5"), "llvm: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Field assignments are checked against the field's declared type when the
+/// receiver's struct is known, as constructor arguments already were.
+/// Compatible values (int into f64, nil or a struct into `T?`) still pass.
+#[test]
+fn field_assignment_is_type_checked() {
+    let dir = std::env::temp_dir();
+    let bad = "struct P:\n    x: f64\n\nfn main():\n    let p = P(1.0)\n    p.x = \"s\"\n";
+    let err = lumenc::compile(bad, &dir, false).err().expect("must be rejected").to_string();
+    assert!(err.contains("assignment to 'P.x'") && err.contains("expected 'f64', found 'str'"), "{err}");
+    let ok = "struct P:\n    x: f64\n    n: P?\n\nfn main():\n    let p = P(1.0, nil)\n    p.x = 2\n    p.n = P(3.0, nil)\n    p.n = nil\n";
+    assert!(lumenc::compile(ok, &dir, false).is_ok());
+}
+
+/// `lumen run` on a program whose extern library exists beside it only as a
+/// static archive builds it natively and links the archive (the interpreter
+/// and VM can only load libraries dynamically). Skipped without gcc and ar.
+#[test]
+fn run_links_static_archives_natively() {
+    let have = |t: &str| std::process::Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !have("gcc") || !have("ar") {
+        eprintln!("skipping: gcc or ar not found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lumen_statlib_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("twice.c"), "long long tw_twice(long long n) { return 2 * n; }\n").unwrap();
+    let cc = std::process::Command::new("gcc").args(["-O2", "-c", "twice.c", "-o", "twice.o"]).current_dir(&dir).status().unwrap();
+    assert!(cc.success());
+    let ar = std::process::Command::new("ar").args(["rcs", "libtwice.a", "twice.o"]).current_dir(&dir).status().unwrap();
+    assert!(ar.success());
+    std::fs::write(
+        dir.join("main.lm"),
+        "extern \"C\" from \"twice\":\n    fn tw_twice(n: i64) -> i64\n\nfn main():\n    print(tw_twice(21))\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["run", "main.lm"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42", "{}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }

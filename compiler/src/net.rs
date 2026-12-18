@@ -37,6 +37,10 @@ pub(crate) mod sys {
 
     pub type Socket = usize;
     pub const INVALID: Socket = usize::MAX;
+    /// Winsock's `SOMAXCONN`: the largest pending-connection queue the
+    /// system allows, so a burst of new clients waits instead of being
+    /// refused while the server is busy (Go also asks for the maximum).
+    pub const BACKLOG: c_int = 0x7fff_ffff;
 
     pub const AF_INET: c_int = 2;
     pub const SOCK_STREAM: c_int = 1;
@@ -87,6 +91,18 @@ pub(crate) mod sys {
         pub array: [Socket; 64],
     }
 
+    /// `WSAPOLLFD`. `WSAPoll` has no socket-count limit, unlike `select`
+    /// with its 64-entry `FdSet`.
+    #[repr(C)]
+    pub struct WsaPollFd {
+        pub fd: Socket,
+        pub events: i16,
+        pub revents: i16,
+    }
+    pub const POLLRDNORM: i16 = 0x0100;
+    pub const POLLERR: i16 = 0x0001;
+    pub const POLLHUP: i16 = 0x0002;
+
     #[link(name = "ws2_32")]
     extern "system" {
         pub fn WSAStartup(ver: u16, data: *mut c_void) -> c_int;
@@ -125,6 +141,7 @@ pub(crate) mod sys {
         ) -> c_int;
         pub fn getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut c_int) -> c_int;
         pub fn ioctlsocket(s: Socket, cmd: i32, arg: *mut u32) -> c_int;
+        pub fn WSAPoll(fds: *mut WsaPollFd, nfds: u32, timeout: c_int) -> c_int;
         pub fn select(
             nfds: c_int,
             rd: *mut FdSet,
@@ -290,6 +307,9 @@ pub(crate) mod sys {
     pub type Socket = c_int;
     pub type SockLen = u32;
     pub const INVALID: Socket = -1;
+    /// The largest pending-connection queue; the kernel caps it at its own
+    /// limit (`net.core.somaxconn` on Linux). Was 128.
+    pub const BACKLOG: c_int = 4096;
     pub const SOCKET_ERROR: c_int = -1;
 
     pub const AF_UNIX: c_int = 1;
@@ -661,7 +681,7 @@ pub fn listen(a: &[Value]) -> Result<Value, String> {
             &sa as *const SockAddrIn as *const u8,
             std::mem::size_of::<SockAddrIn>() as SockLen,
         ) == SOCKET_ERROR
-            || c_listen(s, 128) == SOCKET_ERROR
+            || c_listen(s, sys::BACKLOG) == SOCKET_ERROR
         {
             c_close(s);
             return Ok(Value::Int(-1));

@@ -1,11 +1,11 @@
 # The interpreter and native backends
 
-Use `lumen run` (tree-walking interpreter) or `lumen run --vm` (register bytecode VM) while writing a program. For native executables, libraries, or WASM, use `lumen build`. All four execution engines consume the same front end and share the language’s rules for integer semantics, closure capture, algebraic enums, traits, and map insertion order.
+Use `lumen run` (register bytecode VM) or `lumen run --interp` (tree-walking interpreter) while writing a program. For native executables, libraries, or WASM, use `lumen build`. All four execution engines consume the same front end and share the language’s rules for integer semantics, closure capture, algebraic enums, traits, and map insertion order.
 
 | Execution path | How it runs | What you can inspect |
 |---|---|---|
-| `lumen run app.lm` | Rust walks the processed syntax tree. | `lumen ast app.lm` displays that tree. |
-| `lumen run --vm app.lm` | Register-based bytecode VM (`--vm` or `LUMEN_VM=1`). | Bytecode execution of functions, loops, collections, and closures. |
+| `lumen run app.lm` | Register-based bytecode VM, the default. Programs it cannot compile fall back to the interpreter before any code runs. | Bytecode execution of functions, loops, collections, and closures. |
+| `lumen run --interp app.lm` | Rust walks the processed syntax tree (`--interp` or `LUMEN_VM=0`). | `lumen ast app.lm` displays that tree. |
 | `lumen build app.lm --backend llvm -o app` | Clang compiles textual LLVM IR and links (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt` / `${XDG_CACHE_HOME:-~/.cache}/lumen/cache/rt`; override with `LUMEN_NO_RT_CACHE=1`). Default native backend on Linux; supports `-g`, `-O0..O3`, `--lto`, `--native`, `--fast-math`, `--asan`/`--ubsan`/`--tsan`, `--pgo-gen`/`--pgo-use`, and `--target <triple>`. | `app.ll` (`lumen emit --backend llvm app.lm`) |
 | `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime (Windows x86-64 only). | `app.s` (`lumen emit app.lm`) |
 | `lumen build app.lm --windows-gui -o app.exe` (Windows desktop) | Either backend links the executable for the Windows GUI subsystem, so a desktop app opens no console window. Other targets ignore the flag. | `app.exe` |
@@ -14,11 +14,14 @@ Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. O
 
 ## Which path supports a feature?
 
-| Feature | Interpreter | Bytecode VM (`--vm`) | Hosted LLVM | Hosted assembly |
+| Feature | Interpreter (`--interp`) | Bytecode VM (default for `run`) | Hosted LLVM | Hosted assembly |
 |---|---|---|---|---|
 | Lists, maps, structs, enums, traits, closures, `match` and `try`/`catch` | Yes | Yes | Yes | Yes |
 | C-layout struct access and typed pointers | Yes | Auto-delegates low-level constructs unless `LUMEN_VM_STRICT=1` | Yes | Yes |
 | Direct C/DLL calls (`extern "C"`) | Up to four arguments | Auto-delegates unless `LUMEN_VM_STRICT=1` | Typed native calls | Up to 16 arguments |
+| OS threads (`thread.spawn`) | `lumen run` builds and runs the program natively | `lumen run` builds and runs the program natively | Yes | Yes |
+| `static` declarations (module-level state) | Yes | Yes | Yes | No: use `--backend llvm` |
+| `&x`, `zeroed()`, inline `asm(...)`, byte strings | Requires a native build | Requires a native build | Yes | No: use `--backend llvm` |
 | Native callback pointers from `cffi.callback` | Requires a native build | Requires a native build | Yes | Yes |
 | Build a DLL/`.so`/`.dylib`, static archive, object, or WASM | Requires a native build | Requires a native build | Yes | Yes (x86-64) |
 | Debug info (`-g`) & sanitizers (`--asan`/`--ubsan`/`--tsan`) | Source errors | Source errors | Yes (DWARF / CodeView) | Basic |

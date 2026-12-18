@@ -8,7 +8,53 @@
 //! methods unreachable (LB-04). Only receivers we can prove are list-like are
 //! rewritten here. Everything else stays a method call for normal dispatch.
 use crate::ast::*;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+// Python spellings accepted as aliases for the built-in method of the same
+// meaning (LANG-03). A call is renamed only when no user struct or trait in
+// the program declares a method with the alias name, and the receiver is not
+// a stdlib module (for example `os.append` stays a file append).
+const METHOD_ALIASES: &[(&str, &str)] = &[
+    ("append", "push"),
+    ("startswith", "starts_with"),
+    ("endswith", "ends_with"),
+    ("strip", "trim"),
+];
+
+std::thread_local! {
+    // Method names declared by user code seen on this thread. Names only
+    // accumulate, so later REPL submissions still see earlier declarations.
+    static USER_METHODS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+fn record_user_methods(prog: &Program) {
+    USER_METHODS.with(|u| {
+        let mut u = u.borrow_mut();
+        for item in prog.iter() {
+            match item {
+                Item::Struct(s) => u.extend(s.methods.iter().map(|m| m.name.clone())),
+                Item::Trait(t) => u.extend(t.methods.iter().map(|m| m.name.clone())),
+                _ => {}
+            }
+        }
+    });
+}
+
+fn alias_method(obj: &Expr, name: &mut String) {
+    let Some(&(_, target)) = METHOD_ALIASES.iter().find(|(a, _)| *a == name.as_str()) else {
+        return;
+    };
+    if let Expr::Ident(m) = obj {
+        if crate::builtins::is_module(m) {
+            return;
+        }
+    }
+    if USER_METHODS.with(|u| u.borrow().contains(name.as_str())) {
+        return;
+    }
+    *name = target.to_string();
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
@@ -20,6 +66,7 @@ enum Kind {
 }
 
 pub fn desugar_program(prog: &mut Program) -> Result<(), crate::CompileError> {
+    record_user_methods(prog);
     let mut n: usize = 0;
     let mut top_kinds = HashMap::new();
     for item in prog.iter_mut() {
@@ -391,16 +438,46 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
     // [#mf for #mf in xs if f(#mf)], but only when xs is provably list-like.
     // The `#mf{n}` name is unspellable in source, so it can't collide with a
     // user variable. Children are desugared first so nested map/filter compose.
+    if let Expr::Method { obj, name, .. } = e {
+        alias_method(obj, name);
+    }
+
     if let Expr::Method { obj, name, args } = e {
         if args.len() == 1
             && (name == "map" || name == "filter")
             && infer_kind(obj, kinds) == Kind::List
         {
             let is_map = name == "map";
-            *n += 1;
-            let var = format!("#mf{}", *n);
             let f = args.pop().unwrap();
             let iter = std::mem::replace(obj.as_mut(), Expr::Nil);
+            // A one-parameter expression lambda is inlined: `xs.map(fn(x): e)`
+            // becomes `[e for x in xs]`. Comprehension variables are scoped
+            // to the comprehension in every engine, so this matches the
+            // closure's binding without allocating a closure per element
+            // (PERF-01: a capturing lambda here cost 1M allocations).
+            if let Expr::Lambda { params, body } = &f {
+                if let ([param], [Stmt::Return(Some(ex))]) = (params.as_slice(), body.as_slice()) {
+                    let var = param.clone();
+                    *e = if is_map {
+                        Expr::ListComp {
+                            elem: Box::new(ex.clone()),
+                            var,
+                            iter: Box::new(iter),
+                            cond: None,
+                        }
+                    } else {
+                        Expr::ListComp {
+                            elem: Box::new(Expr::Ident(var.clone())),
+                            var,
+                            iter: Box::new(iter),
+                            cond: Some(Box::new(ex.clone())),
+                        }
+                    };
+                    return;
+                }
+            }
+            *n += 1;
+            let var = format!("#mf{}", *n);
             let call_f = Expr::Call {
                 callee: Box::new(f),
                 args: vec![Expr::Ident(var.clone())],

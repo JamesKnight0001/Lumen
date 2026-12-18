@@ -20,6 +20,11 @@ fields in any order. Omitted fields start as `nil` on a managed struct.
 Duplicate and unknown field names are errors. Printing a struct shows its
 fields in declaration order.
 
+Field types are checked when the compiler can see them: a constructor
+argument, or an assignment such as `p.x = v` when `p` is known to be a `P`.
+A value whose type is only known at run time is not converted or checked,
+so an `f64` field given the integer `1` holds `1`.
+
 ## Methods: `impl`
 
 Behavior goes in an `impl` block. Methods take `self` as the first parameter

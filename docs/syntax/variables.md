@@ -94,6 +94,30 @@ Top-level `let` binds a name for the file's top-level statements. Pass that
 value as an argument when a named function needs it. An anonymous function can
 capture it directly.
 
+For state that every function shares, declare a `static`. Functions read it and
+assign it by name. `static mut` allows assignment; a plain `static` is
+read-only by convention.
+
+```lumen
+static mut HITS: int = 0
+static mut SEEN: map = {}
+
+fn visit(page: str):
+    HITS += 1
+    SEEN[page] = true
+
+fn main():
+    visit("/")
+    visit("/about")
+    print(HITS, len(SEEN))   # 2 2
+```
+
+A static with a machine type (`u8`, `i32`, `f32`, ...) behaves like native
+storage on every engine: a store wraps or rounds to the type, so `u8` 255 plus 1
+is 0. A static of any other type (`int`, `float`, `str`, `list`, `map`, a struct)
+holds an ordinary Lumen value. The hosted assembly backend does not support
+`static`; use the default LLVM backend for native builds.
+
 ## A note for the curious
 
 The compiler can keep numeric locals in machine registers or unboxed slots

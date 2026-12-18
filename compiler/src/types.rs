@@ -24,6 +24,16 @@ pub struct IntInfo {
     pub ilvars: HashMap<String, HashSet<String>>,
 
     pub ilret: HashSet<String>,
+
+    /// Struct field names whose every value is a float: each struct that
+    /// declares the field types it `f64`, and every write to it (constructor
+    /// argument or `x.f = v`) is provably a float. Reading `x.f` therefore
+    /// yields a float or raises (when `x` is not a struct with field `f`).
+    pub float_fields: HashSet<String>,
+
+    /// Struct and enum names: `S.f` on one of these is a static member, not a
+    /// field read.
+    pub type_names: HashSet<String>,
 }
 
 impl IntInfo {
@@ -39,6 +49,16 @@ impl IntInfo {
     pub fn is_ilist(&self, func: &str, name: &str) -> bool {
         self.ilvars.get(func).is_some_and(|s| s.contains(name))
     }
+    /// `obj.name` reads a proven float field (see `float_fields`).
+    pub fn is_float_field_read(&self, obj: &Expr, name: &str) -> bool {
+        self.float_fields.contains(name) && !names_static_scope(obj, &self.type_names)
+    }
+}
+
+/// `X` in `X.f` names a builtin module or a type, so `X.f` is not a read of
+/// a struct value's field.
+fn names_static_scope(obj: &Expr, type_names: &HashSet<String>) -> bool {
+    matches!(obj, Expr::Ident(n) if type_names.contains(n) || crate::builtins::is_module(n))
 }
 
 struct FnView<'a> {
@@ -153,6 +173,15 @@ struct TypeEnv<'a> {
     fns: &'a HashSet<String>,
     cabi: Option<&'a crate::cabi::CLayout>,
     ptr_vars: &'a HashMap<String, HashMap<String, Type>>,
+    /// Field names still assumed float (`IntInfo::float_fields`); the float
+    /// fixpoint only removes names from it.
+    ffields: std::cell::RefCell<HashSet<String>>,
+    type_names: HashSet<String>,
+    /// No binding anywhere in the program is named `math` / `float`, so
+    /// `math.f(...)` is always the builtin module and `float(x)` always the
+    /// builtin conversion, on both native backends.
+    math_free: bool,
+    float_free: bool,
 }
 
 fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
@@ -240,10 +269,30 @@ pub fn analyze(prog: &Program) -> IntInfo {
     for f in &fns {
         fn_var_types.insert(f.name.clone(), collect_ptr_vars(f));
     }
+    let mut type_names: HashSet<String> = HashSet::new();
+    let mut struct_defs: HashMap<&str, &crate::ast::StructDef> = HashMap::new();
+    for item in prog {
+        match item {
+            Item::Struct(s) => {
+                type_names.insert(s.name.clone());
+                struct_defs.insert(s.name.as_str(), s);
+            }
+            Item::Enum(e) => {
+                type_names.insert(e.name.clone());
+            }
+            _ => {}
+        }
+    }
+    let field_writes = collect_field_writes(prog, &struct_defs);
+    let binders = program_binders(prog);
     let env = TypeEnv {
         fns: &fn_names,
         cabi: cabi.as_ref(),
         ptr_vars: &fn_var_types,
+        ffields: std::cell::RefCell::new(float_field_seed(prog)),
+        type_names,
+        math_free: !binders.contains("math"),
+        float_free: !binders.contains("float"),
     };
 
     // Seed optimistically: assume every param and assigned var is int, then let
@@ -687,6 +736,27 @@ pub fn analyze(prog: &Program) -> IntInfo {
             }
         }
 
+        // A field stays float only if every write to it stores a float.
+        let mut bad_fields: Vec<String> = Vec::new();
+        for w in &field_writes {
+            if !env.ffields.borrow().contains(&w.field) || bad_fields.contains(&w.field) {
+                continue;
+            }
+            let ok = w
+                .value
+                .is_some_and(|v| is_fexpr(v, &w.func, &vsnap, &rsnap, &lsnap, &env));
+            if !ok {
+                bad_fields.push(w.field.clone());
+            }
+        }
+        if !bad_fields.is_empty() {
+            let mut ff = env.ffields.borrow_mut();
+            for f in bad_fields {
+                ff.remove(&f);
+            }
+            changed = true;
+        }
+
         if !changed {
             break;
         }
@@ -704,6 +774,8 @@ pub fn analyze(prog: &Program) -> IntInfo {
         }
     }
 
+    let float_fields = env.ffields.take();
+    let type_names = env.type_names.clone();
     IntInfo {
         int_vars,
         int_ret,
@@ -713,6 +785,311 @@ pub fn analyze(prog: &Program) -> IntInfo {
         flret,
         ilvars,
         ilret,
+        float_fields,
+        type_names,
+    }
+}
+
+/// Function context for code whose locals the analysis does not track
+/// (methods, top-level statements, comprehension bodies, lambdas): no
+/// identifier there is assumed float.
+const UNTRACKED: &str = "\u{0}untracked";
+
+/// One write to a struct field: a constructor argument (`None` when the
+/// constructor leaves the field out, so it starts as `nil`), or `x.f = v`.
+struct FieldWrite<'a> {
+    field: String,
+    value: Option<&'a Expr>,
+    func: String,
+}
+
+/// Field names that every declaration types as a float. Fields of `repr(C)`,
+/// packed, union and generic structs, and every enum payload field, are
+/// excluded: their values are not built by the constructors scanned below.
+fn float_field_seed(prog: &Program) -> HashSet<String> {
+    let mut all_float: HashMap<String, bool> = HashMap::new();
+    let mut note = |name: &str, float: bool| {
+        let e = all_float.entry(name.to_string()).or_insert(true);
+        *e = *e && float;
+    };
+    for item in prog {
+        match item {
+            Item::Struct(s) => {
+                let plain = !s.repr_c && !s.packed && !s.is_union && s.type_params.is_empty();
+                for f in &s.fields {
+                    note(&f.name, plain && f.bit_width.is_none() && decl_num(&f.ty) == DeclNum::Float);
+                }
+            }
+            Item::Enum(e) => {
+                for v in &e.variants {
+                    for f in &v.fields {
+                        note(&f.name, false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    all_float.into_iter().filter(|(_, ok)| *ok).map(|(n, _)| n).collect()
+}
+
+/// Every write to a struct field in the program, in every body: functions,
+/// methods, trait default methods, top-level statements and initializers.
+fn collect_field_writes<'a>(
+    prog: &'a Program,
+    structs: &HashMap<&'a str, &'a crate::ast::StructDef>,
+) -> Vec<FieldWrite<'a>> {
+    let mut out = Vec::new();
+    for item in prog {
+        match item {
+            Item::Fn(f) => fw_stmts(&f.body, &f.name, structs, &mut out),
+            Item::Struct(s) => {
+                for m in &s.methods {
+                    fw_stmts(&m.body, UNTRACKED, structs, &mut out);
+                }
+            }
+            Item::Trait(t) => {
+                for m in &t.methods {
+                    if let Some(b) = &m.default_body {
+                        fw_stmts(b, UNTRACKED, structs, &mut out);
+                    }
+                }
+            }
+            Item::Stmt(st) => fw_stmt(st, UNTRACKED, structs, &mut out),
+            Item::Const { value, .. } | Item::Static { value, .. } => {
+                fw_expr(value, UNTRACKED, structs, &mut out)
+            }
+            Item::Enum(_)
+            | Item::TypeAlias { .. }
+            | Item::ExternBlock(_)
+            | Item::Import(_) => {}
+        }
+    }
+    out
+}
+
+type StructDefs<'a> = HashMap<&'a str, &'a crate::ast::StructDef>;
+
+fn fw_stmts<'a>(body: &'a [Stmt], func: &str, sd: &StructDefs<'a>, out: &mut Vec<FieldWrite<'a>>) {
+    for st in body {
+        fw_stmt(st, func, sd, out);
+    }
+}
+
+fn fw_stmt<'a>(st: &'a Stmt, func: &str, sd: &StructDefs<'a>, out: &mut Vec<FieldWrite<'a>>) {
+    match st {
+        Stmt::Let { value, .. } | Stmt::ExprStmt(value) | Stmt::Raise(value) => {
+            fw_expr(value, func, sd, out)
+        }
+        Stmt::Return(v) | Stmt::Yield(v) => {
+            if let Some(v) = v {
+                fw_expr(v, func, sd, out);
+            }
+        }
+        Stmt::Assign { target, value } => {
+            if let Expr::Field { name, .. } = target {
+                out.push(FieldWrite {
+                    field: name.clone(),
+                    value: Some(value),
+                    func: func.to_string(),
+                });
+            }
+            fw_expr(target, func, sd, out);
+            fw_expr(value, func, sd, out);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            fw_expr(ptr, func, sd, out);
+            fw_expr(value, func, sd, out);
+        }
+        Stmt::If {
+            cond,
+            then,
+            elifs,
+            els,
+        } => {
+            fw_expr(cond, func, sd, out);
+            fw_stmts(then, func, sd, out);
+            for (c, b) in elifs {
+                fw_expr(c, func, sd, out);
+                fw_stmts(b, func, sd, out);
+            }
+            if let Some(b) = els {
+                fw_stmts(b, func, sd, out);
+            }
+        }
+        Stmt::While { cond, body } => {
+            fw_expr(cond, func, sd, out);
+            fw_stmts(body, func, sd, out);
+        }
+        Stmt::For { iter, body, .. } => {
+            fw_expr(iter, func, sd, out);
+            fw_stmts(body, func, sd, out);
+        }
+        Stmt::Try {
+            body, catch_body, ..
+        } => {
+            fw_stmts(body, func, sd, out);
+            fw_stmts(catch_body, func, sd, out);
+        }
+        Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => fw_stmts(b, func, sd, out),
+        Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+    }
+}
+
+/// Record that every field of struct `s` may receive an unseen value.
+fn fw_all_unknown<'a>(s: &crate::ast::StructDef, func: &str, out: &mut Vec<FieldWrite<'a>>) {
+    for f in &s.fields {
+        out.push(FieldWrite {
+            field: f.name.clone(),
+            value: None,
+            func: func.to_string(),
+        });
+    }
+}
+
+// Exhaustive on purpose: a new expression kind must decide here whether it
+// can construct a struct, or a field could be proven float unsoundly.
+fn fw_expr<'a>(e: &'a Expr, func: &str, sd: &StructDefs<'a>, out: &mut Vec<FieldWrite<'a>>) {
+    let is_type = |x: &Expr| matches!(x, Expr::Ident(n) if sd.contains_key(n.as_str()));
+    match e {
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::ByteStr(_)
+        | Expr::Utf16Str(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::Zeroed
+        | Expr::SelfExpr
+        | Expr::SizeOf(_)
+        | Expr::AlignOf(_)
+        | Expr::OffsetOf { .. } => {}
+        // A struct name used as a value could construct it out of sight.
+        Expr::Ident(n) => {
+            if let Some(s) = sd.get(n.as_str()) {
+                fw_all_unknown(s, func, out);
+            }
+        }
+        Expr::FStr(parts) => {
+            for p in parts {
+                if let FStrPart::Expr(x) = p {
+                    fw_expr(x, func, sd, out);
+                }
+            }
+        }
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Await(expr)
+        | Expr::Cast { expr, .. } => fw_expr(expr, func, sd, out),
+        Expr::InlineAsm { inputs, .. } => {
+            for x in inputs {
+                fw_expr(x, func, sd, out);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            fw_expr(lhs, func, sd, out);
+            fw_expr(rhs, func, sd, out);
+        }
+        Expr::Call { callee, args } => {
+            match &**callee {
+                Expr::Ident(n) if sd.contains_key(n.as_str()) => {
+                    for (i, f) in sd[n.as_str()].fields.iter().enumerate() {
+                        out.push(FieldWrite {
+                            field: f.name.clone(),
+                            value: args.get(i),
+                            func: func.to_string(),
+                        });
+                    }
+                }
+                other => fw_expr(other, func, sd, out),
+            }
+            for a in args {
+                fw_expr(a, func, sd, out);
+            }
+        }
+        Expr::NamedCall { callee, args } => {
+            match &**callee {
+                Expr::Ident(n) if sd.contains_key(n.as_str()) => {
+                    for f in &sd[n.as_str()].fields {
+                        out.push(FieldWrite {
+                            field: f.name.clone(),
+                            value: args.iter().find(|(k, _)| k == &f.name).map(|(_, v)| v),
+                            func: func.to_string(),
+                        });
+                    }
+                }
+                other => fw_expr(other, func, sd, out),
+            }
+            for (_, a) in args {
+                fw_expr(a, func, sd, out);
+            }
+        }
+        // `S[T](...)` and other type applications: unproven construction.
+        Expr::TypeApp { callee, .. } => fw_expr(callee, func, sd, out),
+        // `S.x` and `S.m(...)` name static members, not a construction.
+        Expr::Field { obj, .. } => {
+            if !is_type(obj) {
+                fw_expr(obj, func, sd, out);
+            }
+        }
+        Expr::Method { obj, args, .. } => {
+            if !is_type(obj) {
+                fw_expr(obj, func, sd, out);
+            }
+            for a in args {
+                fw_expr(a, func, sd, out);
+            }
+        }
+        Expr::List(xs) => {
+            for x in xs {
+                fw_expr(x, func, sd, out);
+            }
+        }
+        Expr::Map(kvs) => {
+            for (k, v) in kvs {
+                fw_expr(k, func, sd, out);
+                fw_expr(v, func, sd, out);
+            }
+        }
+        Expr::Range { lo, hi } => {
+            fw_expr(lo, func, sd, out);
+            fw_expr(hi, func, sd, out);
+        }
+        Expr::IfElse { cond, then, els } => {
+            fw_expr(cond, func, sd, out);
+            fw_expr(then, func, sd, out);
+            fw_expr(els, func, sd, out);
+        }
+        // The comprehension variable may shadow a float local of `func`.
+        Expr::ListComp {
+            elem, iter, cond, ..
+        } => {
+            fw_expr(iter, func, sd, out);
+            fw_expr(elem, UNTRACKED, sd, out);
+            if let Some(c) = cond {
+                fw_expr(c, UNTRACKED, sd, out);
+            }
+        }
+        Expr::Index { obj, index } => {
+            fw_expr(obj, func, sd, out);
+            fw_expr(index, func, sd, out);
+        }
+        Expr::Slice { obj, lo, hi } => {
+            fw_expr(obj, func, sd, out);
+            if let Some(x) = lo {
+                fw_expr(x, func, sd, out);
+            }
+            if let Some(x) = hi {
+                fw_expr(x, func, sd, out);
+            }
+        }
+        Expr::Lambda { body, .. } => fw_stmts(body, UNTRACKED, sd, out),
+        Expr::Closure { captures, .. } => {
+            for x in captures {
+                fw_expr(x, func, sd, out);
+            }
+        }
     }
 }
 
@@ -881,10 +1258,24 @@ fn is_fexpr(
                 && is_fexpr(lhs, func, vars, ret, flist, env)
                 && is_fexpr(rhs, func, vars, ret, flist, env)
         }
-        Expr::Call { callee, .. } => {
-            matches!(&**callee, Expr::Ident(n) if env.fns.contains(n) && ret.contains(n))
+        Expr::Call { callee, args } => match &**callee {
+            // The builtin conversion returns a float or raises.
+            Expr::Ident(n) if n == "float" => env.float_free && args.len() == 1,
+            Expr::Ident(n) => env.fns.contains(n) && ret.contains(n),
+            _ => false,
+        },
+        Expr::Method { obj, name, args } => {
+            env.math_free
+                && matches!(&**obj, Expr::Ident(m) if m == "math")
+                && is_float_math(name, args.len())
         }
-        Expr::Field { .. } | Expr::Deref(_) => matches!(
+        Expr::Field { obj, name } => match resolve_caccess_ty(e, func, env) {
+            Some(t) => matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64),
+            None => {
+                env.ffields.borrow().contains(name) && !names_static_scope(obj, &env.type_names)
+            }
+        },
+        Expr::Deref(_) => matches!(
             resolve_caccess_ty(e, func, env),
             Some(crate::cabi::CType::F32 | crate::cabi::CType::F64)
         ),
@@ -924,6 +1315,285 @@ fn idx_intish(
             }
             _ => false,
         }
+}
+
+/// `math` functions, with their arity, that return a float for every numeric
+/// argument and raise for anything else on the native backends: each runtime
+/// body is `return lumen_from_double(...)` (a test below checks this).
+pub const FLOAT_MATH: &[(&str, usize)] = &[
+    ("sqrt", 1),
+    ("sin", 1),
+    ("cos", 1),
+    ("tan", 1),
+    ("abs", 1),
+    ("floor", 1),
+    ("ceil", 1),
+    ("pow", 2),
+    ("log", 1),
+    ("log10", 1),
+    ("exp", 1),
+    ("log2", 1),
+    ("cbrt", 1),
+    ("asin", 1),
+    ("acos", 1),
+    ("atan", 1),
+    ("atan2", 2),
+    ("sinh", 1),
+    ("cosh", 1),
+    ("tanh", 1),
+    ("hypot", 2),
+    ("round", 1),
+    ("trunc", 1),
+    ("min", 2),
+    ("max", 2),
+    ("sign", 1),
+    ("fmod", 2),
+    ("copysign", 2),
+    ("log1p", 1),
+    ("expm1", 1),
+    ("deg", 1),
+    ("rad", 1),
+];
+
+pub fn is_float_math(name: &str, arity: usize) -> bool {
+    FLOAT_MATH.contains(&(name, arity))
+}
+
+/// Every name the program binds: functions, types, statics, constants,
+/// externs, import aliases, parameters, `let`, loop and catch variables,
+/// assignment targets, and comprehension and lambda variables. A builtin
+/// whose name is absent cannot be shadowed anywhere.
+fn program_binders(prog: &Program) -> HashSet<String> {
+    let mut b = HashSet::new();
+    let fn_def = |f: &crate::ast::FnDef, b: &mut HashSet<String>| {
+        b.insert(f.name.clone());
+        for p in &f.params {
+            b.insert(p.name.clone());
+            if let Some(d) = &p.default {
+                binders_expr(d, b);
+            }
+        }
+        binders_stmts(&f.body, b);
+    };
+    for item in prog {
+        match item {
+            Item::Fn(f) => fn_def(f, &mut b),
+            Item::Struct(s) => {
+                b.insert(s.name.clone());
+                for m in &s.methods {
+                    fn_def(m, &mut b);
+                }
+            }
+            Item::Enum(e) => {
+                b.insert(e.name.clone());
+            }
+            Item::TypeAlias { name, .. } => {
+                b.insert(name.clone());
+            }
+            Item::Trait(t) => {
+                b.insert(t.name.clone());
+                for m in &t.methods {
+                    b.insert(m.name.clone());
+                    for p in &m.params {
+                        b.insert(p.name.clone());
+                    }
+                    if let Some(body) = &m.default_body {
+                        binders_stmts(body, &mut b);
+                    }
+                }
+            }
+            Item::Const { name, value, .. } | Item::Static { name, value, .. } => {
+                b.insert(name.clone());
+                binders_expr(value, &mut b);
+            }
+            Item::ExternBlock(x) => {
+                for f in &x.fns {
+                    b.insert(f.name.clone());
+                }
+                for s in &x.statics {
+                    b.insert(s.name.clone());
+                }
+            }
+            Item::Import(i) => {
+                if let Some(a) = &i.alias {
+                    b.insert(a.clone());
+                }
+                for n in &i.names {
+                    b.insert(n.clone());
+                }
+                for (n, a) in &i.name_aliases {
+                    b.insert(n.clone());
+                    b.insert(a.clone());
+                }
+            }
+            Item::Stmt(st) => binders_stmt(st, &mut b),
+        }
+    }
+    b
+}
+
+fn binders_stmts(body: &[Stmt], b: &mut HashSet<String>) {
+    for st in body {
+        binders_stmt(st, b);
+    }
+}
+
+fn binders_stmt(st: &Stmt, b: &mut HashSet<String>) {
+    match st {
+        Stmt::Let { name, value, .. } => {
+            b.insert(name.clone());
+            binders_expr(value, b);
+        }
+        Stmt::Assign { target, value } => {
+            if let Expr::Ident(n) = target {
+                b.insert(n.clone());
+            }
+            binders_expr(target, b);
+            binders_expr(value, b);
+        }
+        Stmt::DerefAssign { ptr, value } => {
+            binders_expr(ptr, b);
+            binders_expr(value, b);
+        }
+        Stmt::ExprStmt(e) | Stmt::Raise(e) => binders_expr(e, b),
+        Stmt::Return(v) | Stmt::Yield(v) => {
+            if let Some(e) = v {
+                binders_expr(e, b);
+            }
+        }
+        Stmt::If {
+            cond,
+            then,
+            elifs,
+            els,
+        } => {
+            binders_expr(cond, b);
+            binders_stmts(then, b);
+            for (c, body) in elifs {
+                binders_expr(c, b);
+                binders_stmts(body, b);
+            }
+            if let Some(body) = els {
+                binders_stmts(body, b);
+            }
+        }
+        Stmt::While { cond, body } => {
+            binders_expr(cond, b);
+            binders_stmts(body, b);
+        }
+        Stmt::For { var, iter, body } => {
+            b.insert(var.clone());
+            binders_expr(iter, b);
+            binders_stmts(body, b);
+        }
+        Stmt::Try {
+            body,
+            catch_var,
+            catch_body,
+        } => {
+            b.insert(catch_var.clone());
+            binders_stmts(body, b);
+            binders_stmts(catch_body, b);
+        }
+        Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => binders_stmts(body, b),
+        Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+    }
+}
+
+// Exhaustive on purpose: a new expression kind that binds a name must add it.
+fn binders_expr(e: &Expr, b: &mut HashSet<String>) {
+    match e {
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::ByteStr(_)
+        | Expr::Utf16Str(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::Zeroed
+        | Expr::Ident(_)
+        | Expr::SelfExpr
+        | Expr::SizeOf(_)
+        | Expr::AlignOf(_)
+        | Expr::OffsetOf { .. } => {}
+        Expr::FStr(parts) => {
+            for p in parts {
+                if let FStrPart::Expr(x) = p {
+                    binders_expr(x, b);
+                }
+            }
+        }
+        Expr::Unary { expr, .. }
+        | Expr::Deref(expr)
+        | Expr::AddrOf(expr)
+        | Expr::Await(expr)
+        | Expr::Cast { expr, .. } => binders_expr(expr, b),
+        Expr::TypeApp { callee, .. } => binders_expr(callee, b),
+        Expr::Field { obj, .. } => binders_expr(obj, b),
+        Expr::InlineAsm { inputs: xs, .. }
+        | Expr::List(xs)
+        | Expr::Closure { captures: xs, .. } => {
+            for x in xs {
+                binders_expr(x, b);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } | Expr::Range { lo: lhs, hi: rhs } => {
+            binders_expr(lhs, b);
+            binders_expr(rhs, b);
+        }
+        Expr::Index { obj, index } => {
+            binders_expr(obj, b);
+            binders_expr(index, b);
+        }
+        Expr::Call { callee: f, args } | Expr::Method { obj: f, args, .. } => {
+            binders_expr(f, b);
+            for a in args {
+                binders_expr(a, b);
+            }
+        }
+        Expr::NamedCall { callee, args } => {
+            binders_expr(callee, b);
+            for (_, a) in args {
+                binders_expr(a, b);
+            }
+        }
+        Expr::Map(kvs) => {
+            for (k, v) in kvs {
+                binders_expr(k, b);
+                binders_expr(v, b);
+            }
+        }
+        Expr::IfElse { cond, then, els } => {
+            binders_expr(cond, b);
+            binders_expr(then, b);
+            binders_expr(els, b);
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            cond,
+        } => {
+            b.insert(var.clone());
+            binders_expr(elem, b);
+            binders_expr(iter, b);
+            if let Some(c) = cond {
+                binders_expr(c, b);
+            }
+        }
+        Expr::Slice { obj, lo, hi } => {
+            binders_expr(obj, b);
+            for x in [lo, hi].into_iter().flatten() {
+                binders_expr(x, b);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            for p in params {
+                b.insert(p.clone());
+            }
+            binders_stmts(body, b);
+        }
+    }
 }
 
 fn float_arith(op: BinOp) -> bool {
@@ -2050,6 +2720,78 @@ mod tests {
     fn info(src: &str) -> super::IntInfo {
         let prog = crate::parse_program(src).expect("parse");
         analyze(&prog)
+    }
+
+    const BODY: &str = "struct B:\n    x: f64\n    m: f64\n";
+
+    #[test]
+    fn float_field_needs_float_writes_everywhere() {
+        let i = info(&format!(
+            "{BODY}fn step(b: B, dt: f64):\n    b.x += dt * b.m\nfn main():\n    let b = B(0.5, 2.0)\n    step(b, 0.1)\n    print(b.x)\n"
+        ));
+        assert!(i.float_fields.contains("x") && i.float_fields.contains("m"));
+
+        let i = info(&format!("{BODY}fn main():\n    let b = B(1, 2.0)\n    print(b.x)\n"));
+        assert!(!i.float_fields.contains("x"), "an int constructor argument");
+        assert!(i.float_fields.contains("m"));
+
+        let i = info(&format!("{BODY}fn main():\n    let b = B(m: 2.0)\n    print(b.x)\n"));
+        assert!(!i.float_fields.contains("x"), "an omitted field starts as nil");
+
+        let i = info(&format!(
+            "{BODY}fn main():\n    let b = B(1.0, 2.0)\n    b.x = \"s\"\n    print(b.x)\n"
+        ));
+        assert!(!i.float_fields.contains("x"), "a string assignment");
+
+        let i = info(&format!(
+            "{BODY}struct C:\n    x: int\nfn main():\n    let b = B(1.0, 2.0)\n    print(b.x)\n"
+        ));
+        assert!(!i.float_fields.contains("x"), "another struct declares x as int");
+    }
+
+    #[test]
+    fn float_field_writes_inside_comprehensions_and_methods_count() {
+        let i = info(&format!(
+            "{BODY}fn main():\n    let xs = [B(k, 1.0) for k in [1, 2]]\n    print(xs[0].x)\n"
+        ));
+        assert!(!i.float_fields.contains("x"), "comprehension constructor argument");
+
+        let i = info(
+            "struct B:\n    x: f64\nimpl B:\n    fn reset(self, v):\n        self.x = v\nfn main():\n    let b = B(1.0)\n    b.reset(1)\n    print(b.x)\n",
+        );
+        assert!(!i.float_fields.contains("x"), "method writes are not proven float");
+    }
+
+    #[test]
+    fn math_calls_are_floats_unless_math_is_rebound() {
+        let i = info("import math\nfn main():\n    let r = math.sqrt(2.0) * 3.0\n    let k = float(3)\n    print(r, k)\n");
+        assert!(i.is_fvar("main", "r") && i.is_fvar("main", "k"));
+
+        let i = info("import math\nfn f(math):\n    return math\nfn main():\n    let r = math.sqrt(2.0)\n    print(r)\n");
+        assert!(!i.is_fvar("main", "r"), "a parameter named math anywhere");
+
+        let i = info("fn main():\n    let float = 1\n    let k = float(3)\n    print(k)\n");
+        assert!(!i.is_fvar("main", "k"), "a local named float");
+    }
+
+    #[test]
+    fn float_math_functions_box_a_double_natively() {
+        let rt = include_str!("../runtime/lumen_rt.c");
+        for &(name, arity) in super::FLOAT_MATH {
+            let bf = crate::builtins::lookup("math", name)
+                .unwrap_or_else(|| panic!("math.{name} is not a builtin"));
+            assert_eq!(bf.arity as usize, arity, "math.{name} arity");
+            let head = format!("LumenVal {}(", bf.symbol);
+            let def = rt
+                .lines()
+                .find(|l| l.starts_with(&head))
+                .unwrap_or_else(|| panic!("{} is not defined in the runtime", bf.symbol));
+            assert!(
+                def.contains("return lumen_from_double(") && def.trim_end().ends_with('}'),
+                "{} must return lumen_from_double(...) in a one-line body: {def}",
+                bf.symbol
+            );
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod builtins;
 pub mod cabi;
 pub mod codegen;
 pub mod consts;
+pub mod cycles;
 pub mod defaults;
 pub mod desugar;
 pub mod dispatch;
@@ -73,6 +74,60 @@ impl std::fmt::Display for CompileError {
 }
 
 impl std::error::Error for CompileError {}
+
+/// Source files of imported modules, so a line number can name its file.
+/// An imported module's lines are numbered from `id << LINE_BITS`; the entry
+/// file keeps plain line numbers (id 0). Every engine carries these encoded
+/// numbers unchanged, and error reporting decodes them.
+pub mod srcmap {
+    use std::sync::Mutex;
+    pub const LINE_BITS: u32 = 20;
+    static FILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Id (from 1) for `path`, registering it on first use.
+    pub fn register(path: &str) -> u32 {
+        let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = files.iter().position(|f| f == path) {
+            return i as u32 + 1;
+        }
+        files.push(path.to_string());
+        files.len() as u32
+    }
+
+    /// First line number of file `id`.
+    pub fn line_base(id: u32) -> usize {
+        (id as usize) << LINE_BITS
+    }
+
+    /// `(Some(path), line)` for an imported file's line, `(None, line)` otherwise.
+    pub fn decode(n: usize) -> (Option<String>, usize) {
+        let id = n >> LINE_BITS;
+        if id == 0 {
+            return (None, n);
+        }
+        let files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        match files.get(id - 1) {
+            Some(p) => (Some(p.clone()), n & ((1usize << LINE_BITS) - 1)),
+            None => (None, n),
+        }
+    }
+
+    /// Registered paths, in id order (id 1 first).
+    pub fn files() -> Vec<String> {
+        FILES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Parse an imported module whose lines are numbered from `line_base`.
+pub fn parse_program_at(src: &str, line_base: usize) -> Result<ast::Program, CompileError> {
+    let toks = lexer::Lexer::new(src)
+        .with_line_base(line_base)
+        .tokenize()
+        .map_err(CompileError::Lex)?;
+    parser::Parser::new(toks)
+        .parse_program()
+        .map_err(CompileError::Parse)
+}
 
 pub fn parse_program(src: &str) -> Result<ast::Program, CompileError> {
     let toks = lexer::Lexer::new(src)

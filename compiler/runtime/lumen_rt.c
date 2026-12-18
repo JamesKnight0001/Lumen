@@ -391,6 +391,10 @@ int lumen_is_nil(LumenVal v)   { return is_boxed(v) && !(v & SIGN) && tag_of(v) 
 // while worker threads also update lumen_tls_line via lumen_set_line.
 volatile uint32_t lumen_current_line = 0;
 static LUMEN_TLS uint32_t lumen_tls_line = 0;
+/* Set on threads started by thread.spawn. Only they report lumen_tls_line:
+   on the main thread, functions without `try` update lumen_current_line
+   alone, so the thread-local copy would name a stale line. */
+static LUMEN_TLS int lumen_tls_worker = 0;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -428,6 +432,7 @@ static void lumen_die(const char *msg);
 
 LumenVal lumen_str_new(const char *cstr);           /* NUL-terminated (FFI) */
 LumenVal lumen_str_new_len(const char *p, size_t n); /* exact bytes, NUL-safe */
+LumenVal lumen_str_lit(const char *p, size_t n, LumenVal *slot); /* cached literal */
 const char *lumen_cstr(LumenVal v);                  /* FFI boundary: NUL-terminated */
 int64_t lumen_ffi_argint(LumenVal v);
 int64_t lumen_ffi_argdouble(LumenVal v);
@@ -645,11 +650,45 @@ LUMEN_NOINLINE void lumen_try_unwind_arena(void) {
 
 LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
 
-// Best-effort native stack trace for an uncaught runtime error. Addresses are
-// resolved to module+offset with kernel32 only (no dbghelp dependency); PDB
-// symbolization is a debugger concern. Set LUMEN_NO_STACKTRACE=1 to suppress.
+// Native stack trace for an uncaught runtime error. Lumen functions are named
+// from the record before their entry point; other frames are left out, as
+// `lumen run` shows only Lumen functions. LUMEN_BACKTRACE=full prints every
+// frame as module+offset (and the name where known), the form used when no
+// frame has a name. Only kernel32 is used (no dbghelp dependency).
+// Set LUMEN_NO_STACKTRACE=1 to suppress.
 #ifdef _WIN32
 typedef USHORT(WINAPI *LumenCaptureStackBackTrace)(ULONG, ULONG, PVOID *, PULONG);
+typedef PRUNTIME_FUNCTION(WINAPI *LumenLookupFunctionEntry)(DWORD64, PDWORD64, PVOID);
+
+/* The bytes "LUMENFN1" that end the name record codegen.rs (fn_name_record)
+   and llvmgen.rs (fn_name_prefix) place before a function's entry:
+   [zero padding][name][u16 length][u64 magic]. */
+#define LUMEN_FN_NAME_MAGIC 0x314E464E454D554CULL
+
+static int lumen_frame_name(LumenLookupFunctionEntry lookup, void *ret, const char **name,
+                            unsigned *len) {
+    static HMODULE self;
+    if (!self && !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                     (LPCSTR)(void *)&lumen_frame_name, &self))
+        return 0;
+    DWORD64 base = 0;
+    /* ret - 1: a call that ends a function returns past its last byte. */
+    PRUNTIME_FUNCTION fe = lookup((DWORD64)(uintptr_t)ret - 1, &base, NULL);
+    /* Read only this module's code. Code starts at least a page into the
+       image, so the record bytes before an entry are mapped. */
+    if (!fe || base != (DWORD64)(uintptr_t)self || fe->BeginAddress < 4096) return 0;
+    const unsigned char *entry = (const unsigned char *)(uintptr_t)(base + fe->BeginAddress);
+    uint64_t magic;
+    memcpy(&magic, entry - 8, 8);
+    if (magic != LUMEN_FN_NAME_MAGIC) return 0;
+    uint16_t n;
+    memcpy(&n, entry - 10, 2);
+    if (n == 0 || n > 200) return 0;
+    *name = (const char *)(entry - 10 - n);
+    *len = n;
+    return 1;
+}
 
 static void lumen_print_stack_trace(void) {
     const char *off = getenv("LUMEN_NO_STACKTRACE");
@@ -658,31 +697,49 @@ static void lumen_print_stack_trace(void) {
     if (!k32) return;
     LumenCaptureStackBackTrace capture =
         (LumenCaptureStackBackTrace)(void *)GetProcAddress(k32, "RtlCaptureStackBackTrace");
+    LumenLookupFunctionEntry lookup =
+        (LumenLookupFunctionEntry)(void *)GetProcAddress(k32, "RtlLookupFunctionEntry");
     if (!capture) return;
 
-    void *frames[32];
-    USHORT n = capture(0, 32, frames, NULL);
+    void *frames[64];
+    USHORT n = capture(0, 64, frames, NULL);
     if (n == 0) return;
+    const char *bt = getenv("LUMEN_BACKTRACE");
+    int full = bt && strcmp(bt, "full") == 0;
+    const char *name;
+    unsigned len;
+    if (!full && lookup) {
+        unsigned named = 0;
+        for (USHORT i = 0; i < n; i++) {
+            if (!lumen_frame_name(lookup, frames[i], &name, &len)) continue;
+            if (named == 0) fprintf(stderr, "stack trace:\n");
+            fprintf(stderr, "  #%u %.*s\n", named++, (int)len, name);
+        }
+        if (named > 0) return;
+    }
     fprintf(stderr, "stack trace:\n");
-    for (USHORT i = 0; i < n && i < 24; i++) {
+    for (USHORT i = 0; i < n && (full || i < 24); i++) {
         HMODULE mod = NULL;
         char path[MAX_PATH];
         path[0] = '\0';
+        int has_name = lookup && lumen_frame_name(lookup, frames[i], &name, &len);
         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                (LPCSTR)(uintptr_t)frames[i], &mod) &&
             mod) {
-            DWORD len = GetModuleFileNameA(mod, path, (DWORD)sizeof path);
-            if (len >= sizeof path) path[sizeof path - 1] = '\0';
+            DWORD plen = GetModuleFileNameA(mod, path, (DWORD)sizeof path);
+            if (plen >= sizeof path) path[sizeof path - 1] = '\0';
             const char *base = strrchr(path, '\\');
             base = base ? base + 1 : path;
             unsigned long long rel =
                 (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)mod);
-            fprintf(stderr, "  #%u %p  %s+0x%llx\n", (unsigned)i, frames[i],
+            fprintf(stderr, "  #%u %p  %s+0x%llx", (unsigned)i, frames[i],
                     base[0] ? base : "?", rel);
         } else {
-            fprintf(stderr, "  #%u %p\n", (unsigned)i, frames[i]);
+            fprintf(stderr, "  #%u %p", (unsigned)i, frames[i]);
         }
+        if (has_name) fprintf(stderr, "  %.*s", (int)len, name);
+        fputc('\n', stderr);
     }
 }
 #else
@@ -702,6 +759,24 @@ static void lumen_print_stack_trace(void) {}
 #endif
 #endif
 
+/* Imported modules' source paths. Their line numbers carry the file id in
+   the bits above LUMEN_LINE_BITS (the compiler's srcmap); id 0 is the
+   entry file, whose lines are plain. */
+#define LUMEN_LINE_BITS 20
+static const char *const *lumen_src_files;
+static uint32_t lumen_src_nfiles;
+void lumen_set_src_files(const char *const *files, int32_t n) {
+    lumen_src_files = files;
+    lumen_src_nfiles = n > 0 ? (uint32_t)n : 0;
+}
+static void lumen_print_err_line(const char *msg, uint32_t line) {
+    uint32_t id = line >> LUMEN_LINE_BITS;
+    if (id && id <= lumen_src_nfiles)
+        fprintf(stderr, "error: %s\n  --> %s:%u\n", msg, lumen_src_files[id - 1], line & ((1u << LUMEN_LINE_BITS) - 1));
+    else
+        fprintf(stderr, "error: %s\n  --> line %u\n", msg, line);
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noreturn, noinline))
 #endif
@@ -715,9 +790,12 @@ static void lumen_die(const char *msg) {
         lumen_try_depth--;
         lumen_longjmp(&lumen_try_stack[lumen_try_depth], 1);
     }
-    uint32_t line = lumen_tls_line ? lumen_tls_line : lumen_current_line;
+    // Output printed before the fault comes first even when stdout is a pipe
+    // (fully buffered) and stderr is not, as on the interpreter and VM.
+    fflush(stdout);
+    uint32_t line = (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
     if (line)
-        fprintf(stderr, "error: %s\n  --> line %u\n", msg, line);
+        lumen_print_err_line(msg, line);
     else
         fprintf(stderr, "error: %s\n", msg);
     lumen_print_stack_trace();
@@ -742,8 +820,16 @@ static size_t lumen_size_add(size_t a, size_t b, const char *what) {
    Callers handle the empty-needle case themselves (Python semantics). */
 static size_t sfind(const char *h, size_t hn, size_t from, const char *n, size_t nn) {
     if (nn == 0 || nn > hn || from > hn - nn) return (size_t)-1;
-    for (size_t i = from; i + nn <= hn; i++) {
-        if (memcmp(h + i, n, nn) == 0) return i;
+    /* memchr jumps to each candidate first byte (vectorized in libc), so a
+       one-byte separator, the common split/find case, never runs memcmp
+       (PERF-07). */
+    const char *last = h + (hn - nn);
+    const char *p = h + from;
+    while (p <= last) {
+        p = (const char *)memchr(p, (unsigned char)n[0], (size_t)(last - p) + 1);
+        if (!p) return (size_t)-1;
+        if (nn == 1 || memcmp(p + 1, n + 1, nn - 1) == 0) return (size_t)(p - h);
+        p++;
     }
     return (size_t)-1;
 }
@@ -841,6 +927,20 @@ static void *xalloc(size_t n) {
     return p;
 }
 
+/* xalloc without zeroing, for objects whose every byte the caller writes. A
+   custom allocator is used as-is (it may or may not zero). */
+static void *xalloc_uninit(size_t n) {
+    void *p = lumen_allocator_set
+                  ? lumen_allocator.alloc(lumen_allocator.ctx, n)
+                  : malloc(n);
+    if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    __atomic_add_fetch(&lumen_live_allocs, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&lumen_total_allocs, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&lumen_allocs_since_gc, 1, __ATOMIC_RELAXED);
+    tls_allocs_since_gc++;
+    return p;
+}
+
 static void *xrealloc(void *p, size_t n) {
     /* realloc(p, 0) is impl-defined: MSVC frees p and may return NULL, leaving
        callers (l->items, b->p, ...) with a dangling NULL. Pin a 1-byte
@@ -853,6 +953,11 @@ static void *xrealloc(void *p, size_t n) {
     return q;
 }
 
+/* Memory from xalloc, xalloc_uninit or xrealloc goes back through xfree or
+   xrealloc, never the C library's free or realloc: a host can install its own
+   allocator (lumen_set_allocator), and handing one of its blocks to the C
+   library heap corrupts it. Memory from malloc, calloc, realloc or strdup
+   goes back to the C library. */
 static void xfree(void *p) {
     if (p) {
         if (lumen_allocator_set) lumen_allocator.free(lumen_allocator.ctx, p);
@@ -1075,6 +1180,11 @@ void lumen_arena_reset(int64_t tok) {
     arena_objs_len = f->objs_len;
 }
 
+// Slots visited by the last mark phase (list items, map entries, struct
+// fields, captures). A list of a million integers is one object but a million
+// slots of tracing work, so the budget must scale with this too (PERF-01).
+static LUMEN_TLS size_t gc_trace_work = 0;
+
 // Mark phase hook: every live arena object's direct referents are roots, so the
 // heap objects an arena object uniquely holds survive a mid-function collection.
 // We do NOT recurse into arena objects here (they aren't gc_objects); iterating
@@ -1085,17 +1195,20 @@ static void arena_roots(void) {
         LumenObj *o = (LumenObj *)arena_objs[i];
         switch (o->kind) {
             case OBJ_LIST: { LumenList *l = (LumenList *)o;
+                gc_trace_work += l->len;
                 for (size_t k = 0; k < l->len; k++) gc_markval(l->items[k]);
                 break; }
             case OBJ_MAP: { LumenMap *m = (LumenMap *)o;
                 size_t cursor = 0;
                 const LumenMapEntry *entry;
                 while ((entry = map_next_entry(m, &cursor))) {
+                    gc_trace_work += 2;
                     gc_markval(entry->key);
                     gc_markval(entry->val);
                 }
                 break; }
             case OBJ_STRUCT: { LumenStruct *s = (LumenStruct *)o;
+                gc_trace_work += s->nfields;
                 for (size_t k = 0; k < s->nfields; k++) gc_markval(s->field_vals[k]);
                 break; }
             default: break;
@@ -1149,6 +1262,7 @@ static void gc_drain(void) {
         switch (o->kind) {
             case OBJ_LIST: {
                 LumenList *l = (LumenList *)o;
+                gc_trace_work += l->len;
                 for (size_t i = 0; i < l->len; i++) gc_visit(l->items[i]);
                 break;
             }
@@ -1157,6 +1271,7 @@ static void gc_drain(void) {
                 size_t cursor = 0;
                 const LumenMapEntry *entry;
                 while ((entry = map_next_entry(m, &cursor))) {
+                    gc_trace_work += 2;
                     gc_visit(entry->key);
                     gc_visit(entry->val);
                 }
@@ -1164,11 +1279,13 @@ static void gc_drain(void) {
             }
             case OBJ_STRUCT: {
                 LumenStruct *s = (LumenStruct *)o;
+                gc_trace_work += s->nfields;
                 for (size_t i = 0; i < s->nfields; i++) gc_visit(s->field_vals[i]);
                 break;
             }
             case OBJ_FUNC: {
                 LumenFunc *f = (LumenFunc *)o;
+                gc_trace_work += (size_t)f->ncap;
                 for (int i = 0; i < f->ncap; i++) gc_visit(f->caps[i]);
                 break;
             }
@@ -1266,6 +1383,30 @@ static void gc_mark_handle_roots(void) {
     lumen_lock_rel(&lumen_handles_lock);
 }
 
+/* Module-level `static` slots holding Lumen values (lists, maps, strings,
+   structs). Compiled programs register each slot once at startup; every
+   collection marks what the slots hold. */
+static LumenVal **lumen_static_roots;
+static size_t lumen_static_roots_len, lumen_static_roots_cap;
+static LumenLock lumen_static_roots_lock = LUMEN_LOCK_INIT;
+void lumen_gc_add_global_root(LumenVal *slot) {
+    lumen_lock_acq(&lumen_static_roots_lock);
+    if (lumen_static_roots_len == lumen_static_roots_cap) {
+        size_t cap = lumen_static_roots_cap ? lumen_static_roots_cap * 2 : 16;
+        LumenVal **grown = realloc(lumen_static_roots, cap * sizeof *grown);
+        if (!grown) { lumen_lock_rel(&lumen_static_roots_lock); lumen_die("out of memory registering a static"); }
+        lumen_static_roots = grown;
+        lumen_static_roots_cap = cap;
+    }
+    lumen_static_roots[lumen_static_roots_len++] = slot;
+    lumen_lock_rel(&lumen_static_roots_lock);
+}
+static void gc_mark_static_roots(void) {
+    lumen_lock_acq(&lumen_static_roots_lock);
+    for (size_t i = 0; i < lumen_static_roots_len; i++) gc_markval(*lumen_static_roots[i]);
+    lumen_lock_rel(&lumen_static_roots_lock);
+}
+
 static uint64_t lumen_handle_token(size_t idx, uint32_t gen) {
     return ((uint64_t)(gen + 1) << LUMEN_HANDLE_IDX_BITS) | (uint64_t)idx;
 }
@@ -1307,11 +1448,45 @@ static void gc_scan(uintptr_t a, uintptr_t b) {
     }
 }
 
+/* A NaN-boxed LumenVal is also a valid double, so optimized code may keep
+ * one in a vector register. Win64 treats xmm6-xmm15 as callee-saved and
+ * AArch64 treats d8-d15 the same way: a value parked there by a caller
+ * frame is in no stack slot, and __builtin_unwind_init does not spill
+ * vector registers. Copy them into a local buffer and scan it as a root.
+ * Without this, a list or map held only in such a register was freed while
+ * still in use (a 20,000-map loop segfaulted at -O1 and above). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void gc_scan_vector_registers(void) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    uint64_t xs[16];
+    __asm__ volatile(
+        "movq %%xmm0, 0(%0)\n\tmovq %%xmm1, 8(%0)\n\tmovq %%xmm2, 16(%0)\n\tmovq %%xmm3, 24(%0)\n\t"
+        "movq %%xmm4, 32(%0)\n\tmovq %%xmm5, 40(%0)\n\tmovq %%xmm6, 48(%0)\n\tmovq %%xmm7, 56(%0)\n\t"
+        "movq %%xmm8, 64(%0)\n\tmovq %%xmm9, 72(%0)\n\tmovq %%xmm10, 80(%0)\n\tmovq %%xmm11, 88(%0)\n\t"
+        "movq %%xmm12, 96(%0)\n\tmovq %%xmm13, 104(%0)\n\tmovq %%xmm14, 112(%0)\n\tmovq %%xmm15, 120(%0)"
+        : : "r"(xs) : "memory");
+    gc_scan((uintptr_t)xs, (uintptr_t)(xs + 16));
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+    uint64_t ds[8];
+    __asm__ volatile(
+        "str d8, [%0, #0]\n\tstr d9, [%0, #8]\n\tstr d10, [%0, #16]\n\tstr d11, [%0, #24]\n\t"
+        "str d12, [%0, #32]\n\tstr d13, [%0, #40]\n\tstr d14, [%0, #48]\n\tstr d15, [%0, #56]"
+        : : "r"(ds) : "memory");
+    gc_scan((uintptr_t)ds, (uintptr_t)(ds + 8));
+#endif
+}
+
 static void gc_run_finalizers(size_t start, size_t end);
 
 static void gc_free(LumenObj *o) {
     switch (o->kind) {
-        case OBJ_STR:    xfree(((LumenStr *)o)->data); break;
+        case OBJ_STR: {
+            LumenStr *s = (LumenStr *)o;
+            if (s->data != (char *)(s + 1)) xfree(s->data);
+            break;
+        }
         case OBJ_LIST:   xfree(((LumenList *)o)->items); break;
         case OBJ_MAP:    xfree(((LumenMap *)o)->entries); xfree(((LumenMap *)o)->buckets); break;
         case OBJ_STRUCT: xfree(((LumenStruct *)o)->field_vals); break;
@@ -1365,11 +1540,14 @@ void lumen_gc_collect(void) {
 
     for (size_t i = 0; i < gc_count; i++) ((LumenObj *)gc_objects[i])->gc_mark = 0;
     gc_gray_len = 0;
+    gc_trace_work = 0;
 
     gc_scan(lo, hi);
+    gc_scan_vector_registers();
     arena_roots(); // keep heap objects that only an arena object references
     gc_mark_callback_roots();
     gc_mark_handle_roots();
+    gc_mark_static_roots();
     gc_mark_thread_and_channel_roots();
     gc_mark_collection_roots();
     if (async_spawn_q) gc_markval(async_spawn_q);
@@ -1399,8 +1577,12 @@ void lumen_gc_collect(void) {
     }
 
     // Next collection waits until roughly half the surviving heap has been
-    // allocated again (floor 512 keeps tiny heaps responsive).
-    gc_threshold = 512 + gc_count / 2;
+    // allocated again (floor 512 keeps tiny heaps responsive). The trace-work
+    // term keeps total marking proportional to allocation when a few large
+    // collections hold many slots: visiting a slot costs about a nanosecond
+    // and an allocation tens, so one allocation per 16 traced slots bounds
+    // marking to a small multiple of allocation cost (PERF-01).
+    gc_threshold = 512 + gc_count / 2 + gc_trace_work / 16;
 
     if (gc_stats_enabled) {
         double dt = gc_now_ms() - stat_t0;
@@ -1500,6 +1682,7 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     arena_depth = 0;
     tls_allocs_since_gc = 0;
     lumen_tls_line = 0;
+    lumen_tls_worker = 1;
     async_spawn_q = 0;
 }
 
@@ -1556,6 +1739,36 @@ int lumen_dll_begin(void *stack_bottom) {
     return 1;
 }
 
+/* Every generated export wrapper brackets its work with these two calls.
+   The outermost export frame on a thread is that thread's scanned stack
+   bottom for the length of the call: keeping the first call's frame would
+   leave a later call made from a shallower host frame unscanned, so the
+   collector could free objects that call still uses. After the result has
+   been converted to its C form, no Lumen value of the call is live, and the
+   runtime collects if enough has been allocated; otherwise an export
+   without loops never reaches a safepoint and its garbage accumulates.
+   Nested exports (Lumen calls C, which calls another export) leave both
+   steps to the outer call. Keying on the frame instead of a depth counter
+   stays correct when an error unwinds an inner export with longjmp. */
+static LUMEN_TLS void *lumen_export_outer = NULL;
+static LUMEN_TLS void *lumen_export_saved_bottom = NULL;
+int lumen_export_enter(void *frame) {
+    int first = lumen_dll_begin(frame);
+    if (!lumen_export_outer) {
+        lumen_export_outer = frame;
+        lumen_export_saved_bottom = gc_stack_bottom;
+        // A thread that never attached has no bottom: it does not collect.
+        if (gc_stack_bottom) gc_stack_bottom = frame;
+    }
+    return first;
+}
+void lumen_export_leave(void *frame) {
+    if (frame != lumen_export_outer) return;
+    if (gc_stack_bottom) lumen_gc_collect();
+    gc_stack_bottom = lumen_export_saved_bottom;
+    lumen_export_outer = NULL;
+}
+
 int32_t lumen_thread_attach(void) {
     void *anchor = __builtin_frame_address(0);
     if (!anchor) {
@@ -1595,17 +1808,59 @@ void lumen_release(LumenVal v) {
     (void)v;
 }
 
-LumenVal lumen_str_new_len(const char *p, size_t n) {
-    LumenStr *s = xalloc(sizeof(LumenStr));
+/* Allocate a GC-registered string of n bytes with the bytes stored right
+ * after the header, so one allocation (and one free) serves both (PERF-04).
+ * The caller fills data[0..n) and data[n] = '\0'. gc_free() skips the
+ * separate free for strings whose data is inline. */
+static LumenStr *str_alloc(size_t n) {
+    size_t bytes = lumen_size_add(sizeof(LumenStr),
+                                  lumen_size_add(n, 1, "string too large"),
+                                  "string too large");
+    /* Not zeroed: every header field is set below and the caller writes all
+       n + 1 bytes, so calloc's clearing was wasted work (PERF-07). */
+    LumenStr *s = xalloc_uninit(bytes);
     gc_register(s);
     s->kind = OBJ_STR;
     s->rc = 1;
+    s->gc_mark = 0;
     s->hash = 0;
     s->len = n;
-    s->data = xalloc(lumen_size_add(n, 1, "string too large"));
+    s->data = (char *)(s + 1);
+    return s;
+}
+
+LumenVal lumen_str_new_len(const char *p, size_t n) {
+    LumenStr *s = str_alloc(n);
     if (n) memcpy(s->data, p, n);
     s->data[n] = '\0';
     return box_ptr(s);
+}
+
+/* A string literal, created once per literal site and shared by every later
+ * evaluation (PERF-04). `slot` is a zero-initialised global the compiler
+ * emits for each literal. The string is never registered with the GC:
+ * gc_isobj() ignores it, so it is never swept and nothing frees it. This is
+ * sound because no runtime operation mutates a string's bytes in place;
+ * every string operation builds a new string. Two threads that race on the
+ * first use each build a copy and one copy is leaked, which is harmless. */
+LumenVal lumen_str_lit(const char *p, size_t n, LumenVal *slot) {
+    LumenVal v = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (v) return v;
+    /* Plain malloc: the string is immortal, so it stays out of the live
+       allocation count that leak checks read (lumen_live_count). */
+    LumenStr *s = malloc(sizeof(LumenStr) + n + 1);
+    if (!s) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    s->kind = OBJ_STR;
+    s->rc = 1;
+    s->gc_mark = 0;
+    s->hash = 0;
+    s->len = n;
+    s->data = (char *)(s + 1);
+    if (n) memcpy(s->data, p, n);
+    s->data[n] = '\0';
+    v = box_ptr(s);
+    __atomic_store_n(slot, v, __ATOMIC_RELEASE);
+    return v;
 }
 
 LumenVal lumen_str_new(const char *cstr) {
@@ -1617,13 +1872,7 @@ LumenVal lumen_str_new(const char *cstr) {
 LumenVal lumen_str_concat(LumenVal a, LumenVal b) {
     LumenStr *sa = unbox_ptr(a);
     LumenStr *sb = unbox_ptr(b);
-    LumenStr *r = xalloc(sizeof(LumenStr));
-    gc_register(r);
-    r->kind = OBJ_STR;
-    r->rc = 1;
-    r->len = lumen_size_add(sa->len, sb->len, "string too large");
-    size_t bytes = lumen_size_add(r->len, 1, "string too large");
-    r->data = xalloc(bytes);
+    LumenStr *r = str_alloc(lumen_size_add(sa->len, sb->len, "string too large"));
     memcpy(r->data, sa->data, sa->len);
     memcpy(r->data + sa->len, sb->data, lumen_size_add(sb->len, 1, "string too large"));
     return box_ptr(r);
@@ -1641,12 +1890,7 @@ LumenVal lumen_str_concat_n(LumenVal *parts, int64_t n) {
         LumenStr *s = unbox_ptr(parts[i]);
         total = lumen_size_add(total, s->len, "string too large");
     }
-    LumenStr *r = xalloc(sizeof(LumenStr));
-    gc_register(r);
-    r->kind = OBJ_STR;
-    r->rc = 1;
-    r->len = total;
-    r->data = xalloc(lumen_size_add(total, 1, "string too large"));
+    LumenStr *r = str_alloc(total);
     size_t off = 0;
     for (int64_t i = 0; i < n; i++) {
         LumenStr *s = unbox_ptr(parts[i]);
@@ -1895,17 +2139,87 @@ static int field_index(LumenStruct *s, const char *fname) {
         if (strcmp(s->field_names[i], fname) == 0) return (int)i;
     return -1;
 }
+/* Levenshtein distance over bytes, for "did you mean" hints. */
+static size_t lumen_edit_distance(const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    if (lb > 63) return (size_t)-1;
+    size_t prev[64], cur[64];
+    for (size_t j = 0; j <= lb; j++) prev[j] = j;
+    for (size_t i = 1; i <= la; i++) {
+        cur[0] = i;
+        for (size_t j = 1; j <= lb; j++) {
+            size_t sub = prev[j - 1] + (a[i - 1] != b[j - 1]);
+            size_t del = prev[j] + 1, ins = cur[j - 1] + 1;
+            cur[j] = sub < del ? (sub < ins ? sub : ins) : (del < ins ? del : ins);
+        }
+        memcpy(prev, cur, (lb + 1) * sizeof(size_t));
+    }
+    return prev[lb];
+}
+
+/* Missing-field error worded as the interpreter and VM word it:
+   struct 'P' has no field 'y'; did you mean 'x'? */
+static void lumen_die_no_field(LumenStruct *s, const char *fname) {
+    size_t limit = strlen(fname) <= 4 ? 1 : 2, best_d = (size_t)-1;
+    const char *best = NULL;
+    for (size_t i = 0; i < s->nfields; i++) {
+        size_t d = lumen_edit_distance(fname, s->field_names[i]);
+        if (d <= limit && (d < best_d || (d == best_d && strcmp(s->field_names[i], best) < 0))) {
+            best_d = d;
+            best = s->field_names[i];
+        }
+    }
+    char b[256];
+    const char *sn = s->name ? s->name : "?";
+    if (best) snprintf(b, sizeof b, "struct '%s' has no field '%s'; did you mean '%s'?", sn, fname, best);
+    else snprintf(b, sizeof b, "struct '%s' has no field '%s'", sn, fname);
+    lumen_die(b);
+}
+/* `.field` on a value that is not a struct: worded as the interpreter and
+   VM word it. Reading the value as a struct would follow garbage. */
+static void lumen_die_not_struct(const char *verb, LumenVal sv, const char *fname) {
+    char msg[200];
+    const char *r = lumen_cstr(lumen_to_str(sv));
+    snprintf(msg, sizeof msg, "cannot %s field '%s' on %.120s", verb, fname, r);
+    lumen_die(msg);
+}
+static inline LumenStruct *lumen_as_struct(const char *verb, LumenVal sv, const char *fname) {
+    if (!lumen_is_ptr(sv) || ((LumenObj *)unbox_ptr(sv))->kind != OBJ_STRUCT)
+        lumen_die_not_struct(verb, sv, fname);
+    return unbox_ptr(sv);
+}
 void lumen_struct_set(LumenVal sv, const char *fname, LumenVal v) {
-    LumenStruct *s = unbox_ptr(sv);
+    LumenStruct *s = lumen_as_struct("set", sv, fname);
     int i = field_index(s, fname);
-    if (i < 0) { char b[128]; snprintf(b, sizeof b, "no field '%s'", fname); lumen_die(b); }
+    if (i < 0) lumen_die_no_field(s, fname);
     s->field_vals[i] = v;
 }
 LumenVal lumen_struct_get(LumenVal sv, const char *fname) {
-    LumenStruct *s = unbox_ptr(sv);
+    LumenStruct *s = lumen_as_struct("read", sv, fname);
     int i = field_index(s, fname);
-    if (i < 0) { char b[128]; snprintf(b, sizeof b, "no field '%s'", fname); lumen_die(b); }
+    if (i < 0) lumen_die_no_field(s, fname);
     return s->field_vals[i];
+}
+/* Field access with the compiler's guess at the field's position (every
+   struct declaring the field puts it there). A hit is one compare of the
+   interned name pointer; anything else takes the general path. */
+LumenVal lumen_struct_get_at(LumenVal sv, const char *fname, int64_t idx) {
+    if (lumen_is_ptr(sv)) {
+        LumenStruct *s = unbox_ptr(sv);
+        if (s->kind == OBJ_STRUCT && (uint64_t)idx < s->nfields && s->field_names[idx] == fname)
+            return s->field_vals[idx];
+    }
+    return lumen_struct_get(sv, fname);
+}
+void lumen_struct_set_at(LumenVal sv, const char *fname, int64_t idx, LumenVal v) {
+    if (lumen_is_ptr(sv)) {
+        LumenStruct *s = unbox_ptr(sv);
+        if (s->kind == OBJ_STRUCT && (uint64_t)idx < s->nfields && s->field_names[idx] == fname) {
+            s->field_vals[idx] = v;
+            return;
+        }
+    }
+    lumen_struct_set(sv, fname, v);
 }
 
 static double as_num(LumenVal v) {
@@ -2176,9 +2490,9 @@ static int vals_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
-        // Lists, maps, structs, functions, and buffers do not have value
-        // equality in the interpreter. Pointer identity must not leak into
-        // native equality or map/list membership.
+        // Lists, maps, structs, functions, and buffers compare by identity:
+        // the same object matched the pointer check above, and distinct
+        // objects are unequal. The interpreter's values_eq does the same.
         return 0;
     }
     return 0;
@@ -2243,40 +2557,70 @@ static inline size_t val_hash(LumenVal v) {
     return nonint_hash(v);
 }
 
+#define LUMEN_FLOAT_BUF 400
+
+/* The first p digits of the 60-digit expansion `all` (exponent exp10),
+   rounded at digit p with a tie rounding up. Returns the exponent. */
+static int lumen_round_digits(const char *all, int p, int exp10, char *dig) {
+    memcpy(dig, all, (size_t)p);
+    if (all[p] >= '5') {
+        int i = p - 1;
+        while (i >= 0 && dig[i] == '9') dig[i--] = '0';
+        if (i >= 0) dig[i]++;
+        else { dig[0] = '1'; for (int k = 1; k < p; k++) dig[k] = '0'; exp10++; }
+    }
+    return exp10;
+}
+
+static int lumen_digits_read_back(const char *dig, int p, int ex, double ad) {
+    char c[48];
+    snprintf(c, sizeof c, "%c.%.*se%d", dig[0], p - 1, dig + 1, ex);
+    return strtod(c, NULL) == ad;
+}
+
+/* Rust's `{}`, which the interpreter and VM print: an integral value with
+   ".0", otherwise the shortest digits that read back as the same double
+   (a tie at the last digit rounds up), written out positionally and never
+   with an exponent. `cap` must hold LUMEN_FLOAT_BUF bytes for the longest
+   values (1.8e308 has 309 integer digits; 5e-324 has 324 decimals). */
 static void fmt_double(double d, char *out, size_t cap) {
-    // match the interpreter's spelling for non-finite values
     if (d != d) { snprintf(out, cap, "NaN"); return; }
     if (isinf(d)) { snprintf(out, cap, d < 0 ? "-inf" : "inf"); return; }
-
-    if (isfinite(d) && floor(d) == d) {
-        snprintf(out, cap, "%.1f", d);
-        return;
+    if (floor(d) == d) { snprintf(out, cap, "%.1f", d); return; }
+    double ad = fabs(d);
+    char e[96];
+    snprintf(e, sizeof e, "%.59e", ad);
+    char all[64]; int n = 0;
+    for (const char *p = e; *p && *p != 'e' && n < 60; p++) if (*p != '.') all[n++] = *p;
+    all[n] = 0;
+    int exp10 = atoi(strchr(e, 'e') + 1);
+    /* Reading back succeeds for every count from the shortest one up, so
+       binary-search it; 17 digits always succeed. */
+    char dig[24];
+    int lo = 1, hi = 17;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        int ex = lumen_round_digits(all, mid, exp10, dig);
+        if (lumen_digits_read_back(dig, mid, ex, ad)) hi = mid; else lo = mid + 1;
     }
-
-    char tmp[64];
-    int prec = 17;
-    for (int p = 1; p <= 17; p++) {
-        snprintf(tmp, sizeof tmp, "%.*g", p, d);
-        if (strtod(tmp, NULL) == d) { prec = p; break; }
-    }
-
-    if (strchr(tmp, 'e') || strchr(tmp, 'E')) {
-
-        double ad = d < 0 ? -d : d;
-        int exp10 = ad > 0.0 ? lumen_double_to_int(floor(log10(ad)), "float exponent out of range") : 0;
-        int decimals = prec - 1 - exp10;
-        if (decimals < 0) decimals = 0;
-        if (decimals > 330) decimals = 330;
-        snprintf(out, cap, "%.*f", decimals, d);
-
-        char *dot = strchr(out, '.');
-        if (dot) {
-            char *end = out + strlen(out) - 1;
-            while (end > dot + 1 && *end == '0') *end-- = 0;
-        }
+    int nd = hi;
+    int ex = lumen_round_digits(all, nd, exp10, dig);
+    while (nd > 1 && dig[nd - 1] == '0') nd--;
+    size_t o = 0;
+#define LUMEN_PUT(ch) do { if (o + 1 < cap) out[o++] = (ch); } while (0)
+    if (d < 0) LUMEN_PUT('-');
+    if (ex < 0) {
+        LUMEN_PUT('0'); LUMEN_PUT('.');
+        for (int i = 0; i < -ex - 1; i++) LUMEN_PUT('0');
+        for (int i = 0; i < nd; i++) LUMEN_PUT(dig[i]);
     } else {
-        snprintf(out, cap, "%s", tmp);
+        for (int i = 0; i <= ex; i++) LUMEN_PUT(i < nd ? dig[i] : '0');
+        LUMEN_PUT('.');
+        if (nd > ex + 1) { for (int i = ex + 1; i < nd; i++) LUMEN_PUT(dig[i]); }
+        else LUMEN_PUT('0');
     }
+#undef LUMEN_PUT
+    out[o] = 0;
 }
 
 // Matches the interpreter's Value::REPR_DEPTH_LIMIT: deeper containers render
@@ -2291,7 +2635,7 @@ static void print_inner(LumenVal v, int depth) { print_val(v, 0, depth); }
 static void print_val(LumenVal v, int top, int depth) {
     if (depth >= LUMEN_REPR_DEPTH_LIMIT) { printf("..."); return; }
     if (is_double(v) || v == LUMEN_CANON_NAN) {
-        char nb[64];
+        char nb[LUMEN_FLOAT_BUF];
         fmt_double(lumen_to_double(v), nb, sizeof nb);
         printf("%s", nb);
     } else if (is_int(v)) {
@@ -2383,7 +2727,7 @@ static void sb_puts(SBuf *b, const char *s) {
 }
 static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
     if (depth >= LUMEN_REPR_DEPTH_LIMIT) { sb_puts(b, "..."); return; }
-    char nb[64];
+    char nb[LUMEN_FLOAT_BUF];
     if (is_double(v) || v == LUMEN_CANON_NAN) {
         fmt_double(lumen_to_double(v), nb, sizeof nb);
         sb_puts(b, nb);
@@ -2451,7 +2795,7 @@ static LumenVal sfmt_str(LumenVal v) {
     b.p[0] = 0;
     sfmt_val(&b, v, 1, 0);
     LumenVal r = lumen_str_new_len(b.p, b.len);
-    free(b.p);
+    xfree(b.p);
     return r;
 }
 
@@ -2460,7 +2804,14 @@ LumenVal lumen_to_str(LumenVal v) {
     if (is_double(v) || v == LUMEN_CANON_NAN) {
         fmt_double(lumen_to_double(v), buf, sizeof buf);
     } else if (is_int(v)) {
-        snprintf(buf, sizeof buf, "%lld", (long long)lumen_to_int(v));
+        /* Digits by hand: snprintf dominated int-to-string in f-strings
+           (PERF-07). The unsigned magnitude also covers INT64_MIN. */
+        int64_t n = lumen_to_int(v);
+        uint64_t m = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
+        char *end = buf + 24, *p = end;
+        do { *--p = (char)('0' + (int)(m % 10)); m /= 10; } while (m);
+        if (n < 0) *--p = '-';
+        return lumen_str_new_len(p, (size_t)(end - p));
     } else if (lumen_is_bool(v)) {
         snprintf(buf, sizeof buf, "%s", (v & 1) ? "true" : "false");
     } else if (lumen_is_nil(v)) {
@@ -2965,7 +3316,7 @@ LumenVal lumen_os_listdir(LumenVal path) {
     if (n > 1) qsort(names, n, sizeof(char *), os_cmpstr);
     LumenVal list = lumen_list_new((int64_t)n);
     for (size_t i = 0; i < n; i++) { lumen_list_push(list, lumen_str_new(names[i])); xfree(names[i]); }
-    free(names);
+    xfree(names);
     return list;
 }
 
@@ -3132,6 +3483,12 @@ static LumenVal net_ipstr(struct in_addr a) {
     return lumen_str_new(buf);
 }
 
+/* Pending-connection queue for listeners: the system maximum, which the kernel
+   caps at its own limit, so a burst of new clients waits instead of being
+   refused while the server is busy. Was 128. */
+#ifndef LUMEN_LISTEN_BACKLOG
+#define LUMEN_LISTEN_BACKLOG SOMAXCONN
+#endif
 LumenVal lumen_net_listen(LumenVal host, LumenVal port) {
     net_start();
     LumenSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -3141,7 +3498,7 @@ LumenVal lumen_net_listen(LumenVal host, LumenVal port) {
     struct sockaddr_in sa;
     if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)
         || bind(s, (struct sockaddr *)&sa, sizeof sa) != 0
-        || listen(s, 128) != 0) {
+        || listen(s, LUMEN_LISTEN_BACKLOG) != 0) {
         lumen_sock_close(s);
         return lumen_from_int(-1);
     }
@@ -4856,7 +5213,15 @@ LumenVal lumen_map_get(LumenVal mv, LumenVal key) {
 LumenVal lumen_map_index_get(LumenVal mv, LumenVal key) {
     LumenMap *m = as_map(mv);
     ptrdiff_t found = map_find(m, key);
-    if (found < 0) lumen_die("key not found");
+    if (found < 0) {
+        /* Name the key, quoting strings, as the interpreter and VM do. */
+        char msg[160];
+        LumenVal ks = lumen_to_str(key);
+        const char *k = lumen_cstr(ks);
+        if (obj_kind(key) == OBJ_STR) snprintf(msg, sizeof msg, "key not found: \"%.120s\"", k);
+        else snprintf(msg, sizeof msg, "key not found: %.120s", k);
+        lumen_die(msg);
+    }
     return m->entries[found].val;
 }
 
@@ -4903,7 +5268,50 @@ LumenVal lumen_map_items(LumenVal mv) {
     return out;
 }
 
+/* list.copy / extend / clear / remove(value). */
+static LumenList *lumen_require_list(LumenVal v, const char *what) {
+    if (!lumen_is_ptr(v) || ((LumenObj *)unbox_ptr(v))->kind != OBJ_LIST) lumen_die(what);
+    return unbox_ptr(v);
+}
+LumenVal lumen_list_copy(LumenVal lv) {
+    LumenList *l = lumen_require_list(lv, "copy() requires a list");
+    LumenVal out = lumen_list_new((int64_t)(l->len ? l->len : 4));
+    LumenList *o = unbox_ptr(out);
+    if (l->len) memcpy(o->items, l->items, l->len * sizeof(LumenVal));
+    o->len = l->len;
+    return out;
+}
+LumenVal lumen_list_extend(LumenVal lv, LumenVal ov) {
+    LumenList *l = lumen_require_list(lv, "extend() requires a list");
+    LumenList *o = lumen_require_list(ov, "list.extend expects a list");
+    size_t n = o->len; /* fixed first: xs.extend(xs) grows the same list */
+    for (size_t i = 0; i < n; i++) lumen_list_push(lv, o->items[i]);
+    (void)l;
+    return lumen_nil();
+}
+LumenVal lumen_list_clear(LumenVal lv) {
+    if (lumen_is_ptr(lv) && ((LumenObj *)unbox_ptr(lv))->kind == OBJ_MAP) {
+        lumen_die("clear() requires a list");
+    }
+    lumen_require_list(lv, "clear() requires a list")->len = 0;
+    return lumen_nil();
+}
+static LumenVal lumen_list_remove_value(LumenVal lv, LumenVal v) {
+    LumenList *l = unbox_ptr(lv);
+    for (size_t i = 0; i < l->len; i++) {
+        if (vals_eq(l->items[i], v)) {
+            memmove(&l->items[i], &l->items[i + 1], (l->len - i - 1) * sizeof(LumenVal));
+            l->len--;
+            return lumen_nil();
+        }
+    }
+    lumen_die("list.remove: value not in list");
+    return lumen_nil();
+}
+
 LumenVal lumen_map_remove(LumenVal mv, LumenVal key) {
+    /* `remove` on a list removes the first equal element. */
+    if (lumen_is_ptr(mv) && ((LumenObj *)unbox_ptr(mv))->kind == OBJ_LIST) return lumen_list_remove_value(mv, key);
     LumenMap *m = as_map(mv);
     size_t i;
     uint32_t slot = idx_probe(m, key, val_hash(key), &i);
@@ -5760,6 +6168,49 @@ void lumen_export_struct_copy(LumenVal v, void *dst, int64_t len) {
     int64_t addr = lumen_ffi_argint(v);
     if (addr) memcpy(dst, (const void *)(intptr_t)addr, (size_t)len);
     else memset(dst, 0, (size_t)len);
+}
+
+/* A Lumen struct value passed where C takes a repr(C) struct by value: write
+   each field at its C offset. desc[0].name is the struct's name and
+   desc[0].offset its field count; desc[1..] are the fields, with kinds from
+   cabi::pack_kind. desc is NULL when a field has no plain Lumen value (nested
+   struct, array, bitfield). A cbuf or pointer is copied as before. */
+typedef struct { const char *name; int64_t offset; int64_t kind; } LumenCFieldDesc;
+void lumen_ffi_struct_arg(LumenVal v, void *dst, int64_t len, const LumenCFieldDesc *desc) {
+    if (!dst || len <= 0 || !lumen_is_ptr(v) || obj_kind(v) != OBJ_STRUCT) {
+        lumen_export_struct_copy(v, dst, len);
+        return;
+    }
+    LumenStruct *s = (LumenStruct *)unbox_ptr(v);
+    char msg[256];
+    if (!desc) lumen_die("FFI: this repr(C) struct has nested, array or bitfield fields; pass it as a cffi.cbuf or pointer");
+    if (s->name && desc[0].name && strcmp(s->name, desc[0].name) != 0) {
+        snprintf(msg, sizeof msg, "FFI: expected struct '%s', got '%s'", desc[0].name, s->name);
+        lumen_die(msg);
+    }
+    memset(dst, 0, (size_t)len);
+    for (int64_t i = 1; i <= desc[0].offset; i++) {
+        const LumenCFieldDesc *d = &desc[i];
+        LumenVal fv = 0;
+        size_t j = 0;
+        for (; j < s->nfields; j++) {
+            if (s->field_names[j] && strcmp(s->field_names[j], d->name) == 0) { fv = s->field_vals[j]; break; }
+        }
+        if (j == s->nfields) {
+            snprintf(msg, sizeof msg, "FFI: struct '%s' has no field '%s'", desc[0].name, d->name);
+            lumen_die(msg);
+        }
+        uint8_t *p = (uint8_t *)dst + d->offset;
+        switch (d->kind) {
+        case 1: case 2: { uint8_t x = (uint8_t)lumen_ffi_argint(fv); memcpy(p, &x, 1); break; }
+        case 3: case 4: { uint16_t x = (uint16_t)lumen_ffi_argint(fv); memcpy(p, &x, 2); break; }
+        case 5: case 6: { uint32_t x = (uint32_t)lumen_ffi_argint(fv); memcpy(p, &x, 4); break; }
+        case 9: { uint32_t x = (uint32_t)lumen_ffi_argf32(fv); memcpy(p, &x, 4); break; }
+        case 10: { int64_t x = lumen_ffi_argdouble(fv); memcpy(p, &x, 8); break; }
+        case 11: { uint8_t x = lumen_ffi_argint(fv) != 0; memcpy(p, &x, 1); break; }
+        default: { int64_t x = lumen_ffi_argint(fv); memcpy(p, &x, sizeof(void *)); break; }
+        }
+    }
 }
 
 float lumen_raw_f16_to_f32(uint16_t h);
@@ -6846,12 +7297,18 @@ typedef struct {
     int64_t (*raw_fn)(int64_t);
     int64_t raw_arg;
     int64_t raw_res;
+    /* LUMEN_THREAD_RUNNING, then FINISHED (set by the thread) or DETACHED
+       (set by thread.detach); whichever side moves second frees the record. */
+    int state;
 #ifdef _WIN32
     HANDLE handle;
 #else
     pthread_t handle;
 #endif
 } LumenThread;
+#define LUMEN_THREAD_RUNNING 0
+#define LUMEN_THREAD_FINISHED 1
+#define LUMEN_THREAD_DETACHED 2
 
 static LumenLock gc_roots_lock = LUMEN_LOCK_INIT;
 static LumenThread **gc_thread_roots = NULL;
@@ -6899,6 +7356,14 @@ static void *lumen_thread_trampoline(void *param) {
         __atomic_store_n(&t->result_val, lumen_from_int(t->raw_res), __ATOMIC_RELEASE);
     }
     lumen_tls_thread_cleanup();
+    int expected = LUMEN_THREAD_RUNNING;
+    if (!__atomic_compare_exchange_n(&t->state, &expected, LUMEN_THREAD_FINISHED, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* Detached: nobody will join, so release the record here. The OS
+           handle was already closed (Windows) or detached (pthreads). */
+        if (t->is_closure) gc_unregister_thread_root(t);
+        free(t);
+    }
 #ifdef _WIN32
     return 0;
 #else
@@ -6978,6 +7443,30 @@ LumenVal lumen_thread_join(LumenVal hv) {
     gc_unregister_thread_root(t);
     free(t);
     return rv;
+}
+
+/* thread.detach(h): the thread keeps running and frees its own record when it
+   finishes, so a server that starts one thread per connection does not keep
+   a handle per connection forever. The handle must not be joined after this.
+   Objects the thread allocated are adopted by the main thread's collector. */
+LumenVal lumen_thread_detach_handle(LumenVal hv) {
+    int64_t h = lumen_require_int(hv, "thread.detach: handle must be int");
+    if (!h) return lumen_nil();
+    LumenThread *t = (LumenThread *)(uintptr_t)h;
+#ifdef _WIN32
+    CloseHandle(t->handle);
+#else
+    pthread_detach(t->handle);
+#endif
+    int expected = LUMEN_THREAD_RUNNING;
+    if (!__atomic_compare_exchange_n(&t->state, &expected, LUMEN_THREAD_DETACHED, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* Already finished: release the record now. */
+        gc_adopt_drain();
+        if (t->is_closure) gc_unregister_thread_root(t);
+        free(t);
+    }
+    return lumen_nil();
 }
 
 LumenVal lumen_thread_cpu_count(void) { return lumen_from_int(lumen_hw_cpu_count()); }
@@ -10398,7 +10887,13 @@ static void rx_expand_repl(const char *t, const ptrdiff_t caps[RX_MAX_CAPS * 2],
 }
 
 typedef struct { int active; RxProg rx; } LumenRxSlot;
-static LumenRxSlot *lumen_rx_handles = NULL;
+/* Handle tables (regex, process spawns, TLS) are shared by every thread. Slots
+   are allocated one by one and the directory of pointers never moves, so a
+   slot pointer stays valid while another thread opens a handle; allocation
+   and release hold lumen_slot_tables_lock (spawns use lumen_l1_lock). */
+#define LUMEN_HANDLE_SLOTS 65536
+static LumenLock lumen_slot_tables_lock = LUMEN_LOCK_INIT;
+static LumenRxSlot *lumen_rx_handles[LUMEN_HANDLE_SLOTS];
 static size_t lumen_rx_cap = 0;
 
 LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
@@ -10407,29 +10902,32 @@ LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
     const char *f = rt_str_ptr(fv, &fn);
     RxProg rx;
     if (!rx_compile_flags(p, pn, f, &rx)) return lumen_from_int(0);
+    lumen_lock_acq(&lumen_slot_tables_lock);
     size_t id = 0;
-    for (size_t i = 1; i < lumen_rx_cap; i++) if (!lumen_rx_handles[i].active) { id = i; break; }
+    for (size_t i = 1; i < lumen_rx_cap; i++) if (!lumen_rx_handles[i]->active) { id = i; break; }
     if (id == 0) {
         size_t old = lumen_rx_cap, ncap = old == 0 ? 16 : old * 2;
-        lumen_rx_handles = (LumenRxSlot *)realloc(lumen_rx_handles, ncap * sizeof(LumenRxSlot));
-        memset(lumen_rx_handles + old, 0, (ncap - old) * sizeof(LumenRxSlot));
+        if (ncap > LUMEN_HANDLE_SLOTS) ncap = LUMEN_HANDLE_SLOTS;
+        if (old >= ncap) lumen_die("too many open handles");
+        for (size_t j = old; j < ncap; j++) { lumen_rx_handles[j] = (LumenRxSlot *)calloc(1, sizeof(LumenRxSlot)); if (!lumen_rx_handles[j]) lumen_die("out of memory"); }
         lumen_rx_cap = ncap; id = old == 0 ? 1 : old;
     }
-    lumen_rx_handles[id].active = 1; lumen_rx_handles[id].rx = rx;
+    lumen_rx_handles[id]->active = 1; lumen_rx_handles[id]->rx = rx;
+    lumen_lock_rel(&lumen_slot_tables_lock);
     return lumen_from_int((int64_t)id);
 }
 LumenVal lumen_regex_compile(LumenVal pv) { return lumen_regex_compile_flags(pv, lumen_str_new("")); }
 LumenVal lumen_regex_free(LumenVal hv) {
     int64_t id = lumen_require_int(hv, "regex.free");
-    if (id > 0 && (size_t)id < lumen_rx_cap && lumen_rx_handles[id].active) {
-        free(lumen_rx_handles[id].rx.prog); lumen_rx_handles[id].rx.prog = NULL; lumen_rx_handles[id].active = 0;
+    if (id > 0 && (size_t)id < lumen_rx_cap && lumen_rx_handles[id]->active) {
+        free(lumen_rx_handles[id]->rx.prog); lumen_rx_handles[id]->rx.prog = NULL; lumen_rx_handles[id]->active = 0;
     }
     return lumen_nil();
 }
 static const RxProg *rx_get_handle(LumenVal hv) {
     int64_t id = lumen_require_int(hv, "regex: invalid handle");
-    if (id <= 0 || (size_t)id >= lumen_rx_cap || !lumen_rx_handles[id].active) lumen_die("regex: invalid handle");
-    return &lumen_rx_handles[id].rx;
+    if (id <= 0 || (size_t)id >= lumen_rx_cap || !lumen_rx_handles[id]->active) lumen_die("regex: invalid handle");
+    return &lumen_rx_handles[id]->rx;
 }
 
 static LumenVal rx_caps_list(const RxProg *rx, const char *t, size_t tn) {
@@ -10458,7 +10956,7 @@ static LumenVal rx_replace_all_prog(const RxProg *rx, const char *t, size_t tn, 
         else break;
     }
     if (last_emit < tn) jb_put_mem(&out, t + last_emit, tn - last_emit);
-    LumenVal v = lumen_str_new_len(out.p, out.len); free(out.p); return v;
+    LumenVal v = lumen_str_new_len(out.p, out.len); xfree(out.p); return v;
 }
 
 LumenVal lumen_regex_captures(LumenVal pv, LumenVal tv) {
@@ -10503,7 +11001,7 @@ LumenVal lumen_regex_replace(LumenVal pv, LumenVal tv, LumenVal rv) {
     rx_expand_repl(t, caps, r, rn, &out);
     if (tn > e) jb_put_mem(&out, t + e, tn - e);
     LumenVal v = lumen_str_new_len(out.p, out.len);
-    free(out.p);
+    xfree(out.p);
     return v;
 }
 
@@ -12630,6 +13128,10 @@ LumenVal lumen_io_eprintln(LumenVal v) {
     fputc('\n', stderr);
     return lumen_nil();
 }
+LumenVal lumen_io_flush_stdout(void) {
+    fflush(stdout);
+    return lumen_nil();
+}
 LumenVal lumen_io_stdin_read(LumenVal nv) {
     int64_t n = lumen_require_int(nv, "io.stdin_read");
     if (n <= 0) return lumen_str_new("");
@@ -12887,7 +13389,7 @@ typedef struct {
     int err_r;
 #endif
 } LumenSpawnSlot;
-static LumenSpawnSlot *lumen_spawns = NULL;
+static LumenSpawnSlot *lumen_spawns[LUMEN_HANDLE_SLOTS];
 static size_t lumen_spawns_cap = 0;
 
 LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
@@ -12948,26 +13450,27 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
 #endif
     lumen_lock_acq(&lumen_l1_lock);
     size_t id = 0;
-    for (size_t i = 1; i < lumen_spawns_cap; i++) { if (!lumen_spawns[i].active) { id = i; break; } }
+    for (size_t i = 1; i < lumen_spawns_cap; i++) { if (!lumen_spawns[i]->active) { id = i; break; } }
     if (id == 0) {
         size_t old = lumen_spawns_cap, ncap = old == 0 ? 16 : old * 2;
-        lumen_spawns = (LumenSpawnSlot *)realloc(lumen_spawns, ncap * sizeof(LumenSpawnSlot));
-        memset(lumen_spawns + old, 0, (ncap - old) * sizeof(LumenSpawnSlot));
+        if (ncap > LUMEN_HANDLE_SLOTS) ncap = LUMEN_HANDLE_SLOTS;
+        if (old >= ncap) lumen_die("too many open handles");
+        for (size_t j = old; j < ncap; j++) { lumen_spawns[j] = (LumenSpawnSlot *)calloc(1, sizeof(LumenSpawnSlot)); if (!lumen_spawns[j]) lumen_die("out of memory"); }
         lumen_spawns_cap = ncap; id = old == 0 ? 1 : old;
     }
-    lumen_spawns[id].active = 1; lumen_spawns[id].done = 0; lumen_spawns[id].exit_code = -1;
+    lumen_spawns[id]->active = 1; lumen_spawns[id]->done = 0; lumen_spawns[id]->exit_code = -1;
 #ifdef _WIN32
-    lumen_spawns[id].proc = pi.hProcess; lumen_spawns[id].in_w = in_w; lumen_spawns[id].out_r = out_r; lumen_spawns[id].err_r = err_r;
+    lumen_spawns[id]->proc = pi.hProcess; lumen_spawns[id]->in_w = in_w; lumen_spawns[id]->out_r = out_r; lumen_spawns[id]->err_r = err_r;
 #else
-    lumen_spawns[id].pid = pid; lumen_spawns[id].in_w = p_in[1]; lumen_spawns[id].out_r = p_out[0]; lumen_spawns[id].err_r = p_err[0];
+    lumen_spawns[id]->pid = pid; lumen_spawns[id]->in_w = p_in[1]; lumen_spawns[id]->out_r = p_out[0]; lumen_spawns[id]->err_r = p_err[0];
 #endif
     lumen_lock_rel(&lumen_l1_lock);
     return lumen_from_int((int64_t)id);
 }
 static LumenSpawnSlot *sp_get(LumenVal hv) {
     int64_t id = lumen_require_int(hv, "proc: invalid spawn handle");
-    if (id <= 0 || (size_t)id >= lumen_spawns_cap || !lumen_spawns[id].active) lumen_die("proc: invalid spawn handle");
-    return &lumen_spawns[id];
+    if (id <= 0 || (size_t)id >= lumen_spawns_cap || !lumen_spawns[id]->active) lumen_die("proc: invalid spawn handle");
+    return lumen_spawns[id];
 }
 LumenVal lumen_proc_write_stdin(LumenVal hv, LumenVal dv) {
     LumenSpawnSlot *s = sp_get(hv);
@@ -15553,7 +16056,7 @@ LumenVal lumen_net_tcp_listen6(LumenVal hv, LumenVal pv) {
     LumenSock s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
-    if (bind(s, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(s, 128) != 0) {
+    if (bind(s, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(s, LUMEN_LISTEN_BACKLOG) != 0) {
         lumen_sock_close(s); return lumen_from_int(-1);
     }
     return lumen_from_int((int64_t)s);
@@ -15615,7 +16118,7 @@ LumenVal lumen_net_unix_listen(LumenVal pv) {
     LumenSock s = socket(1, SOCK_STREAM, 0);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int alen = (int)(2 + pn + 1);
-    if (bind(s, (const struct sockaddr *)&sa, alen) != 0 || listen(s, 128) != 0) {
+    if (bind(s, (const struct sockaddr *)&sa, alen) != 0 || listen(s, LUMEN_LISTEN_BACKLOG) != 0) {
         lumen_sock_close(s); return lumen_from_int(-1);
     }
 #else
@@ -15625,7 +16128,7 @@ LumenVal lumen_net_unix_listen(LumenVal pv) {
     LumenSock s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + pn + 1);
-    if (bind(s, (struct sockaddr *)&sa, alen) != 0 || listen(s, 128) != 0) {
+    if (bind(s, (struct sockaddr *)&sa, alen) != 0 || listen(s, LUMEN_LISTEN_BACKLOG) != 0) {
         lumen_sock_close(s); return lumen_from_int(-1);
     }
 #endif
@@ -15659,18 +16162,23 @@ LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
     if (fl->len == 0) return out;
     int64_t ms = lumen_to_int(tv);
 #ifdef _WIN32
-    fd_set rd; FD_ZERO(&rd);
-    size_t n = fl->len > 64 ? 64 : fl->len;
-    for (size_t i = 0; i < n; i++) FD_SET((SOCKET)lumen_to_int(fl->items[i]), &rd);
-    struct timeval to;
-    to.tv_sec = (long)(ms > 0 ? ms / 1000 : 0);
-    to.tv_usec = (long)(ms > 0 ? (ms % 1000) * 1000 : 0);
-    int r = select(0, &rd, NULL, NULL, ms < 0 ? NULL : &to);
-    if (r <= 0) return out;
-    for (size_t i = 0; i < n; i++) {
-        SOCKET s = (SOCKET)lumen_to_int(fl->items[i]);
-        if (FD_ISSET(s, &rd)) lumen_list_push(out, lumen_from_int((int64_t)s));
+    /* WSAPoll, not select: an fd_set holds 64 sockets, and a server with more
+       clients would never see the rest become readable. */
+    WSAPOLLFD *pfds = (WSAPOLLFD *)calloc(fl->len, sizeof(WSAPOLLFD));
+    if (!pfds) return out;
+    for (size_t i = 0; i < fl->len; i++) {
+        pfds[i].fd = (SOCKET)lumen_to_int(fl->items[i]);
+        pfds[i].events = POLLRDNORM;
     }
+    int r = WSAPoll(pfds, (ULONG)fl->len, ms < 0 ? -1 : (ms > INT_MAX ? INT_MAX : (int)ms));
+    if (r > 0) {
+        for (size_t i = 0; i < fl->len; i++) {
+            if (pfds[i].revents & (POLLRDNORM | POLLHUP | POLLERR)) {
+                lumen_list_push(out, lumen_from_int((int64_t)pfds[i].fd));
+            }
+        }
+    }
+    free(pfds);
 #else
     struct pollfd *pfds = (struct pollfd *)calloc(fl->len, sizeof(struct pollfd));
     if (!pfds) return out;
@@ -15740,7 +16248,7 @@ typedef struct {
     int active; SOCKET sock; L2SecHandle cred; L2SecHandle ctx; L2StreamSizes sizes;
     uint8_t *extra; size_t extra_len, extra_cap;
 } L2TlsSlot;
-static L2TlsSlot *l2b_tls = NULL; static size_t l2b_tls_cap = 0;
+static L2TlsSlot *l2b_tls[LUMEN_HANDLE_SLOTS]; static size_t l2b_tls_cap = 0;
 
 LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     if (!l2b_load_sec()) return lumen_from_int(-1);
@@ -15791,24 +16299,27 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     }
     L2StreamSizes sizes; memset(&sizes, 0, sizeof sizes);
     l2b_sec.qry(&ctx, 4, &sizes);
+    lumen_lock_acq(&lumen_slot_tables_lock);
     size_t idx = 0;
-    for (size_t i = 1; i < l2b_tls_cap; i++) if (!l2b_tls[i].active) { idx = i; break; }
+    for (size_t i = 1; i < l2b_tls_cap; i++) if (!l2b_tls[i]->active) { idx = i; break; }
     if (!idx) {
         size_t nc = l2b_tls_cap ? l2b_tls_cap * 2 : 16;
-        l2b_tls = (L2TlsSlot *)realloc(l2b_tls, nc * sizeof(L2TlsSlot));
-        for (size_t i = l2b_tls_cap; i < nc; i++) memset(&l2b_tls[i], 0, sizeof(L2TlsSlot));
+        if (nc > LUMEN_HANDLE_SLOTS) nc = LUMEN_HANDLE_SLOTS;
+        if (l2b_tls_cap >= nc) lumen_die("too many open handles");
+        for (size_t j = l2b_tls_cap; j < nc; j++) { l2b_tls[j] = (L2TlsSlot *)calloc(1, sizeof(L2TlsSlot)); if (!l2b_tls[j]) lumen_die("out of memory"); }
         idx = l2b_tls_cap ? l2b_tls_cap : 1; l2b_tls_cap = nc;
     }
-    l2b_tls[idx].active = 1; l2b_tls[idx].sock = s; l2b_tls[idx].cred = cred;
-    l2b_tls[idx].ctx = ctx; l2b_tls[idx].sizes = sizes;
-    l2b_tls[idx].extra = inb.p; l2b_tls[idx].extra_len = inb.len; l2b_tls[idx].extra_cap = inb.cap;
+    l2b_tls[idx]->active = 1; l2b_tls[idx]->sock = s; l2b_tls[idx]->cred = cred;
+    l2b_tls[idx]->ctx = ctx; l2b_tls[idx]->sizes = sizes;
+    l2b_tls[idx]->extra = inb.p; l2b_tls[idx]->extra_len = inb.len; l2b_tls[idx]->extra_cap = inb.cap;
+    lumen_lock_rel(&lumen_slot_tables_lock);
     return lumen_from_int((int64_t)idx);
 }
 
 LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
     int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_tls_cap || !l2b_tls[h].active || !l2b_load_sec()) return lumen_from_int(-1);
-    L2TlsSlot *sl = &l2b_tls[h];
+    if (h <= 0 || (size_t)h >= l2b_tls_cap || !l2b_tls[h]->active || !l2b_load_sec()) return lumen_from_int(-1);
+    L2TlsSlot *sl = l2b_tls[h];
     size_t dn = 0; const uint8_t *d = (const uint8_t *)rt_str_ptr(dv, &dn);
     size_t maxm = sl->sizes.cbMaximumMessage > 1024 ? sl->sizes.cbMaximumMessage : 1024;
     size_t off = 0;
@@ -15834,8 +16345,8 @@ LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
 
 LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
     int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_tls_cap || !l2b_tls[h].active || !l2b_load_sec()) return lumen_str_new("");
-    L2TlsSlot *sl = &l2b_tls[h];
+    if (h <= 0 || (size_t)h >= l2b_tls_cap || !l2b_tls[h]->active || !l2b_load_sec()) return lumen_str_new("");
+    L2TlsSlot *sl = l2b_tls[h];
     int64_t maxb = lumen_to_int(mv); if (maxb < 0) maxb = 0;
     for (;;) {
         if (sl->extra_len > 0) {
@@ -15870,12 +16381,12 @@ LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
 
 LumenVal lumen_net_tls_close(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
-    if (h > 0 && (size_t)h < l2b_tls_cap && l2b_tls[h].active && l2b_load_sec()) {
-        l2b_sec.del_ctx(&l2b_tls[h].ctx);
-        l2b_sec.free_cred(&l2b_tls[h].cred);
-        closesocket(l2b_tls[h].sock);
-        free(l2b_tls[h].extra);
-        memset(&l2b_tls[h], 0, sizeof(L2TlsSlot));
+    if (h > 0 && (size_t)h < l2b_tls_cap && l2b_tls[h]->active && l2b_load_sec()) {
+        l2b_sec.del_ctx(&l2b_tls[h]->ctx);
+        l2b_sec.free_cred(&l2b_tls[h]->cred);
+        closesocket(l2b_tls[h]->sock);
+        free(l2b_tls[h]->extra);
+        memset(l2b_tls[h], 0, sizeof(L2TlsSlot));
     }
     return lumen_nil();
 }
@@ -15950,7 +16461,7 @@ static int l2b_load_openssl(void) {
     return 1;
 }
 typedef struct { int active; int sock; void *ctx; void *ssl; } L2PosixTlsSlot;
-static L2PosixTlsSlot *l2b_ptls = NULL; static size_t l2b_ptls_cap = 0;
+static L2PosixTlsSlot *l2b_ptls[LUMEN_HANDLE_SLOTS]; static size_t l2b_ptls_cap = 0;
 static int l2b_posix_tls_open(const char *host, uint16_t port, int64_t timeout_ms, int *out_fd, void **out_ctx, void **out_ssl) {
     if (!l2b_load_openssl()) return 0;
     LumenSock fd = l2b_tcp_connect_any(host, port);
@@ -15981,25 +16492,28 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     const char *host = lumen_cstr(hv); uint16_t port = (uint16_t)lumen_to_int(pv);
     int fd = -1; void *ctx = NULL, *ssl = NULL;
     if (!l2b_posix_tls_open(host, port, 0, &fd, &ctx, &ssl)) return lumen_from_int(-1);
+    lumen_lock_acq(&lumen_slot_tables_lock);
     size_t idx = 0;
-    for (size_t i = 1; i < l2b_ptls_cap; i++) if (!l2b_ptls[i].active) { idx = i; break; }
+    for (size_t i = 1; i < l2b_ptls_cap; i++) if (!l2b_ptls[i]->active) { idx = i; break; }
     if (!idx) {
         size_t nc = l2b_ptls_cap ? l2b_ptls_cap * 2 : 16;
-        l2b_ptls = (L2PosixTlsSlot *)realloc(l2b_ptls, nc * sizeof(L2PosixTlsSlot));
-        for (size_t i = l2b_ptls_cap; i < nc; i++) memset(&l2b_ptls[i], 0, sizeof(L2PosixTlsSlot));
+        if (nc > LUMEN_HANDLE_SLOTS) nc = LUMEN_HANDLE_SLOTS;
+        if (l2b_ptls_cap >= nc) lumen_die("too many open handles");
+        for (size_t j = l2b_ptls_cap; j < nc; j++) { l2b_ptls[j] = (L2PosixTlsSlot *)calloc(1, sizeof(L2PosixTlsSlot)); if (!l2b_ptls[j]) lumen_die("out of memory"); }
         idx = l2b_ptls_cap ? l2b_ptls_cap : 1; l2b_ptls_cap = nc;
     }
-    l2b_ptls[idx].active = 1; l2b_ptls[idx].sock = fd; l2b_ptls[idx].ctx = ctx; l2b_ptls[idx].ssl = ssl;
+    l2b_ptls[idx]->active = 1; l2b_ptls[idx]->sock = fd; l2b_ptls[idx]->ctx = ctx; l2b_ptls[idx]->ssl = ssl;
+    lumen_lock_rel(&lumen_slot_tables_lock);
     return lumen_from_int((int64_t)idx);
 }
 LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
     int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h].active || !l2b_load_openssl()) return lumen_from_int(-1);
+    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h]->active || !l2b_load_openssl()) return lumen_from_int(-1);
     size_t dn = 0; const char *d = rt_str_ptr(dv, &dn);
     size_t off = 0;
     while (off < dn) {
         int ch = (dn - off) > 16384 ? 16384 : (int)(dn - off);
-        int w = l2b_ossl.ssl_write(l2b_ptls[h].ssl, d + off, ch);
+        int w = l2b_ossl.ssl_write(l2b_ptls[h]->ssl, d + off, ch);
         if (w <= 0) return lumen_from_int(-1);
         off += (size_t)w;
     }
@@ -16007,25 +16521,25 @@ LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
 }
 LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
     int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h].active || !l2b_load_openssl()) return lumen_str_new("");
+    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h]->active || !l2b_load_openssl()) return lumen_str_new("");
     int64_t maxb = lumen_to_int(mv);
     if (maxb <= 0) return lumen_str_new("");
     if (maxb > 1048576) maxb = 1048576;
     char *buf = (char *)malloc((size_t)maxb);
     if (!buf) return lumen_str_new("");
-    int r = l2b_ossl.ssl_read(l2b_ptls[h].ssl, buf, (int)maxb);
+    int r = l2b_ossl.ssl_read(l2b_ptls[h]->ssl, buf, (int)maxb);
     LumenVal v = r > 0 ? lumen_str_new_len(buf, (size_t)r) : lumen_str_new("");
     free(buf);
     return v;
 }
 LumenVal lumen_net_tls_close(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
-    if (h > 0 && (size_t)h < l2b_ptls_cap && l2b_ptls[h].active) {
-        if (l2b_ossl.ssl_shutdown && l2b_ptls[h].ssl) l2b_ossl.ssl_shutdown(l2b_ptls[h].ssl);
-        if (l2b_ossl.ssl_free && l2b_ptls[h].ssl) l2b_ossl.ssl_free(l2b_ptls[h].ssl);
-        if (l2b_ossl.ctx_free && l2b_ptls[h].ctx) l2b_ossl.ctx_free(l2b_ptls[h].ctx);
-        lumen_sock_close(l2b_ptls[h].sock);
-        memset(&l2b_ptls[h], 0, sizeof(L2PosixTlsSlot));
+    if (h > 0 && (size_t)h < l2b_ptls_cap && l2b_ptls[h]->active) {
+        if (l2b_ossl.ssl_shutdown && l2b_ptls[h]->ssl) l2b_ossl.ssl_shutdown(l2b_ptls[h]->ssl);
+        if (l2b_ossl.ssl_free && l2b_ptls[h]->ssl) l2b_ossl.ssl_free(l2b_ptls[h]->ssl);
+        if (l2b_ossl.ctx_free && l2b_ptls[h]->ctx) l2b_ossl.ctx_free(l2b_ptls[h]->ctx);
+        lumen_sock_close(l2b_ptls[h]->sock);
+        memset(l2b_ptls[h], 0, sizeof(L2PosixTlsSlot));
     }
     return lumen_nil();
 }
@@ -16429,6 +16943,28 @@ LumenVal lumen_http_request_ex(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal b
 
 LumenVal lumen_http_server_listen(LumenVal hv, LumenVal pv) { return lumen_net_listen(hv, pv); }
 
+#define L2B_HTTP_MAX_BODY ((size_t)64 << 20) /* 64 MiB request body cap */
+
+/* Standard reason phrase for an HTTP status; empty (allowed by HTTP/1.1)
+   for codes not listed. */
+static const char *l2b_http_reason(int64_t st) {
+    switch (st) {
+        case 100: return "Continue"; case 101: return "Switching Protocols";
+        case 200: return "OK"; case 201: return "Created"; case 202: return "Accepted";
+        case 204: return "No Content"; case 206: return "Partial Content";
+        case 301: return "Moved Permanently"; case 302: return "Found"; case 303: return "See Other";
+        case 304: return "Not Modified"; case 307: return "Temporary Redirect"; case 308: return "Permanent Redirect";
+        case 400: return "Bad Request"; case 401: return "Unauthorized"; case 403: return "Forbidden";
+        case 404: return "Not Found"; case 405: return "Method Not Allowed"; case 408: return "Request Timeout";
+        case 409: return "Conflict"; case 410: return "Gone"; case 413: return "Content Too Large";
+        case 415: return "Unsupported Media Type"; case 422: return "Unprocessable Content";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error"; case 501: return "Not Implemented"; case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable"; case 504: return "Gateway Timeout";
+        default: return "";
+    }
+}
+
 static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, char **out_sec_ws_key, char **out_body, size_t *out_blen) {
     L2BBuf raw; l2b_init(&raw);
     char tmp[4096]; size_t hdr_end = (size_t)-1;
@@ -16479,6 +17015,12 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
         cur = nxt ? (nxt + 2) : NULL;
     }
     free(head);
+    /* A declared body larger than the cap is refused before reading it, so a
+       client cannot make the server buffer an unbounded body. */
+    if (clen > L2B_HTTP_MAX_BODY) {
+        free(first); free(wskey); free(body.p);
+        return 0;
+    }
     while (body.len < clen) {
         size_t want = clen - body.len; if (want > sizeof tmp) want = sizeof tmp;
         int r = (int)recv(s, tmp, (size_t)want, 0);
@@ -16493,9 +17035,9 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     return 1;
 }
 
-LumenVal lumen_http_server_accept(LumenVal lv) {
-    LumenSock c = accept((LumenSock)lumen_to_int(lv), NULL, NULL);
-    if (c == LUMEN_BAD_SOCK) return lumen_nil();
+/* Read one request from connection c and return it as a request map; on EOF
+   or a malformed or oversized request, close c and return nil. */
+static LumenVal l2b_http_request(LumenSock c) {
     char *first = NULL, *body = NULL; size_t blen = 0; LumenVal hdrs = lumen_nil();
     if (!l2b_read_http_msg(c, &first, &hdrs, NULL, &body, &blen)) { lumen_sock_close(c); return lumen_nil(); }
     char *sp1 = strchr(first, ' ');
@@ -16508,6 +17050,17 @@ LumenVal lumen_http_server_accept(LumenVal lv) {
     lumen_map_set(m, lumen_str_new("headers"), hdrs);
     lumen_map_set(m, lumen_str_new("body"), lumen_str_new_len(body, blen));
     free(first); free(body); return m;
+}
+LumenVal lumen_http_server_accept(LumenVal lv) {
+    LumenSock c = accept((LumenSock)lumen_to_int(lv), NULL, NULL);
+    if (c == LUMEN_BAD_SOCK) return lumen_nil();
+    return l2b_http_request(c);
+}
+/* Next request on a kept-alive connection (the response to the previous one
+   sent `Connection: keep-alive`). Requests must not be pipelined: bytes past
+   the current request are not kept. */
+LumenVal lumen_http_server_next(LumenVal cv) {
+    return l2b_http_request((LumenSock)lumen_to_int(cv));
 }
 
 LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenVal bv) {
@@ -16524,18 +17077,34 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
         while ((e = map_next_entry(mp, &cur))) {
             LumenVal ks = lumen_to_str(e->key), vs = lumen_to_str(e->val);
             size_t kn = 0, vn = 0; const char *kp = rt_str_ptr(ks, &kn), *vp = rt_str_ptr(vs, &vn);
+            /* A CR or LF in a header would end the header early and let the
+               value inject headers or a body (response splitting). */
+            if (memchr(kp, '\r', kn) || memchr(kp, '\n', kn) || memchr(vp, '\r', vn) || memchr(vp, '\n', vn)) {
+                xfree(hl.p);
+                if (free_bd) free(bd);
+                lumen_die("http.server_respond: header name or value contains CR or LF");
+            }
             if (l2b_ci_eq(kp, kn, "content-length")) has_cl = 1;
             if (l2b_ci_eq(kp, kn, "connection") && l2b_ci_eq(vp, vn, "keep-alive")) keep = 1;
             jb_put_mem(&hl, kp, kn); jb_puts(&hl, ": "); jb_put_mem(&hl, vp, vn); jb_puts(&hl, "\r\n");
         }
     }
-    const char *rsn = (st==200)?"OK":(st==201)?"Created":(st==204)?"No Content":(st==400)?"Bad Request":(st==404)?"Not Found":(st==500)?"Internal Server Error":"OK";
+    const char *rsn = l2b_http_reason(st);
     JBuf hdr; jb_init(&hdr);
     char sl[96]; snprintf(sl, sizeof sl, "HTTP/1.1 %lld %s\r\n", (long long)st, rsn); jb_puts(&hdr, sl);
     if (!has_cl) { char cl[64]; snprintf(cl, sizeof cl, "Content-Length: %zu\r\n", bl); jb_puts(&hdr, cl); }
     if (!keep) jb_puts(&hdr, "Connection: close\r\n");
     jb_put_mem(&hdr, hl.p, hl.len); jb_puts(&hdr, "\r\n");
-    int ok = l2b_send_all(conn, (const uint8_t *)hdr.p, hdr.len) && (bl == 0 || l2b_send_all(conn, bd, bl));
+    /* One send for a small response: separate header and body writes arrive
+       as two segments, so a client's single recv could see only the headers,
+       and each response costs an extra system call. */
+    int ok;
+    if (bl <= 65536) {
+        jb_put_mem(&hdr, (const char *)bd, bl);
+        ok = l2b_send_all(conn, (const uint8_t *)hdr.p, hdr.len);
+    } else {
+        ok = l2b_send_all(conn, (const uint8_t *)hdr.p, hdr.len) && l2b_send_all(conn, bd, bl);
+    }
     if (!keep) lumen_sock_close(conn);
     xfree(hl.p); xfree(hdr.p); if (free_bd) free(bd);
     return lumen_bool(ok);
@@ -16544,8 +17113,21 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
 LumenVal lumen_http_server_close(LumenVal lv) { lumen_sock_close((LumenSock)lumen_to_int(lv)); return lumen_nil(); }
 
 typedef struct { int active, is_client; LumenSock sock; } L2WsSlot;
+/* Handle table shared by every thread: ws.accept on a server thread and
+   ws.connect on another once picked the same free slot, so both ends used
+   one socket and ws.recv waited forever. Every access holds the lock, and
+   readers copy the slot out, because growing the table moves it. */
 static L2WsSlot *l2b_ws = NULL; static size_t l2b_ws_cap = 0;
+static LumenLock l2b_ws_lock = LUMEN_LOCK_INIT;
+static int l2b_ws_get(int64_t h, LumenSock *sock, int *is_client) {
+    lumen_lock_acq(&l2b_ws_lock);
+    int ok = h > 0 && (size_t)h < l2b_ws_cap && l2b_ws[h].active;
+    if (ok) { *sock = l2b_ws[h].sock; if (is_client) *is_client = l2b_ws[h].is_client; }
+    lumen_lock_rel(&l2b_ws_lock);
+    return ok;
+}
 static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
+    lumen_lock_acq(&l2b_ws_lock);
     size_t idx = 0;
     for (size_t i = 1; i < l2b_ws_cap; i++) if (!l2b_ws[i].active) { idx = i; break; }
     if (!idx) {
@@ -16555,6 +17137,7 @@ static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
         idx = l2b_ws_cap ? l2b_ws_cap : 1; l2b_ws_cap = nc;
     }
     l2b_ws[idx].active = 1; l2b_ws[idx].sock = s; l2b_ws[idx].is_client = is_client;
+    lumen_lock_rel(&l2b_ws_lock);
     return (int64_t)idx;
 }
 static LumenVal l2b_ws_accept_str(const char *k) {
@@ -16623,8 +17206,8 @@ LumenVal lumen_ws_accept(LumenVal lv) {
 }
 
 static int l2b_ws_send_frame(int64_t h, uint8_t opcode, const uint8_t *pay, size_t len) {
-    if (h <= 0 || (size_t)h >= l2b_ws_cap || !l2b_ws[h].active) return 0;
-    LumenSock sock = l2b_ws[h].sock; int is_cli = l2b_ws[h].is_client;
+    LumenSock sock; int is_cli = 0;
+    if (!l2b_ws_get(h, &sock, &is_cli)) return 0;
     L2BBuf f; l2b_init(&f);
     l2b_push(&f, (uint8_t)(0x80U | (opcode & 0x0fU)));
     uint8_t mb = is_cli ? 0x80U : 0U;
@@ -16650,8 +17233,8 @@ LumenVal lumen_ws_send_binary(LumenVal hv, LumenVal dv) {
 }
 LumenVal lumen_ws_recv(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_ws_cap || !l2b_ws[h].active) return lumen_nil();
-    LumenSock sock = l2b_ws[h].sock;
+    LumenSock sock;
+    if (!l2b_ws_get(h, &sock, NULL)) return lumen_nil();
     uint8_t h2[2];
     if (!l2b_recv_exact(sock, h2, 2)) return lumen_nil();
     uint8_t op = h2[0] & 0x0fU; int masked = (h2[1] & 0x80U) != 0; size_t plen = h2[1] & 0x7fU;
@@ -16672,10 +17255,13 @@ LumenVal lumen_ws_recv(LumenVal hv) {
 }
 LumenVal lumen_ws_close(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
-    if (h > 0 && (size_t)h < l2b_ws_cap && l2b_ws[h].active) {
+    LumenSock sock;
+    if (l2b_ws_get(h, &sock, NULL)) {
         l2b_ws_send_frame(h, 8, (const uint8_t *)"", 0);
-        lumen_sock_close(l2b_ws[h].sock);
+        lumen_lock_acq(&l2b_ws_lock);
         l2b_ws[h].active = 0;
+        lumen_lock_rel(&l2b_ws_lock);
+        lumen_sock_close(sock);
     }
     return lumen_nil();
 }
@@ -16695,11 +17281,20 @@ typedef double (*L2SqColF64)(void*, int);
 typedef const unsigned char* (*L2SqColTxt)(void*, int);
 typedef int (*L2SqFin)(void*);
 typedef void (*L2SqFree)(void*);
+typedef int (*L2SqBindI64)(void*, int, int64_t);
+typedef int (*L2SqBindF64)(void*, int, double);
+typedef int (*L2SqBindTxt)(void*, int, const char*, int, void*);
+typedef int (*L2SqBindNull)(void*, int);
+typedef const char* (*L2SqErrMsg)(void*);
 static struct {
     int tried, ok;
     L2SqOpen open; L2SqClose close; L2SqExec exec; L2SqPrep prep; L2SqStep step;
     L2SqColCnt col_cnt; L2SqColName col_name; L2SqColType col_type;
     L2SqColI64 col_i64; L2SqColF64 col_f64; L2SqColTxt col_txt; L2SqFin fin; L2SqFree sfree;
+    /* Parameter binding and error text; optional so an old library still
+       serves exec/query. */
+    L2SqBindI64 bind_i64; L2SqBindF64 bind_f64; L2SqBindTxt bind_txt; L2SqBindNull bind_null;
+    L2SqErrMsg errmsg;
 } l2b_sq = {0};
 
 static int l2b_load_sqlite(void) {
@@ -16730,6 +17325,11 @@ static int l2b_load_sqlite(void) {
     l2b_sq.col_txt = (L2SqColTxt)SQ_SYM("sqlite3_column_text");
     l2b_sq.fin = (L2SqFin)SQ_SYM("sqlite3_finalize");
     l2b_sq.sfree = (L2SqFree)SQ_SYM("sqlite3_free");
+    l2b_sq.bind_i64 = (L2SqBindI64)SQ_SYM("sqlite3_bind_int64");
+    l2b_sq.bind_f64 = (L2SqBindF64)SQ_SYM("sqlite3_bind_double");
+    l2b_sq.bind_txt = (L2SqBindTxt)SQ_SYM("sqlite3_bind_text");
+    l2b_sq.bind_null = (L2SqBindNull)SQ_SYM("sqlite3_bind_null");
+    l2b_sq.errmsg = (L2SqErrMsg)SQ_SYM("sqlite3_errmsg");
     #undef SQ_SYM
     l2b_sq.ok = (l2b_sq.open && l2b_sq.close && l2b_sq.exec && l2b_sq.prep && l2b_sq.step &&
                  l2b_sq.col_cnt && l2b_sq.col_name && l2b_sq.col_type && l2b_sq.col_i64 &&
@@ -16761,11 +17361,9 @@ LumenVal lumen_sqlite_exec(LumenVal dv, LumenVal sv) {
     if (err) l2b_sq.sfree(err);
     return lumen_bool(rc == 0);
 }
-LumenVal lumen_sqlite_query(LumenVal dv, LumenVal sv) {
-    int64_t h = lumen_to_int(dv);
-    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query: unavailable or invalid handle");
-    void *stmt = NULL;
-    if (l2b_sq.prep(l2b_dbs[h], lumen_cstr(sv), -1, &stmt, NULL) != 0 || !stmt) lumen_die("sqlite.query: prepare failed");
+/* Collect every result row of a prepared statement as a list of maps, then
+   finalize it. */
+static LumenVal l2b_sq_rows(void *stmt) {
     int ncols = l2b_sq.col_cnt(stmt);
     LumenVal rows = lumen_list_new(0);
     while (l2b_sq.step(stmt) == 100) {
@@ -16783,6 +17381,84 @@ LumenVal lumen_sqlite_query(LumenVal dv, LumenVal sv) {
     }
     l2b_sq.fin(stmt);
     return rows;
+}
+LumenVal lumen_sqlite_query(LumenVal dv, LumenVal sv) {
+    int64_t h = lumen_to_int(dv);
+    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query: unavailable or invalid handle");
+    void *stmt = NULL;
+    if (l2b_sq.prep(l2b_dbs[h], lumen_cstr(sv), -1, &stmt, NULL) != 0 || !stmt) lumen_die("sqlite.query: prepare failed");
+    return l2b_sq_rows(stmt);
+}
+
+/* Prepare `sql` and bind `params` (a list) to its `?` placeholders in order.
+   Values are passed to SQLite as data, never spliced into the SQL text, so a
+   parameter cannot change the statement. Returns NULL with a message in
+   *err (static or library-owned) on failure. */
+static void *l2b_sq_prepare_bound(void *db, LumenVal sv, LumenVal params, const char **err) {
+    if (!l2b_sq.bind_i64 || !l2b_sq.bind_f64 || !l2b_sq.bind_txt || !l2b_sq.bind_null) {
+        *err = "sqlite library has no parameter binding";
+        return NULL;
+    }
+    if (obj_kind(params) != OBJ_LIST) { *err = "params must be a list"; return NULL; }
+    void *stmt = NULL;
+    if (l2b_sq.prep(db, lumen_cstr(sv), -1, &stmt, NULL) != 0 || !stmt) {
+        *err = l2b_sq.errmsg ? l2b_sq.errmsg(db) : "prepare failed";
+        return NULL;
+    }
+    LumenList *l = (LumenList *)unbox_ptr(params);
+    for (size_t i = 0; i < l->len; i++) {
+        LumenVal v = l->items[i];
+        int idx = (int)i + 1, rc;
+        if (lumen_is_nil(v)) rc = l2b_sq.bind_null(stmt, idx);
+        else if (lumen_is_bool(v)) rc = l2b_sq.bind_i64(stmt, idx, (v & 1) ? 1 : 0);
+        else if (is_int(v)) rc = l2b_sq.bind_i64(stmt, idx, lumen_to_int(v));
+        else if (!is_boxed(v)) rc = l2b_sq.bind_f64(stmt, idx, lumen_to_double(v));
+        else if (obj_kind(v) == OBJ_STR) {
+            LumenStr *st = (LumenStr *)unbox_ptr(v);
+            /* (void *)-1 is SQLITE_TRANSIENT: SQLite copies the bytes. */
+            rc = l2b_sq.bind_txt(stmt, idx, st->data, (int)st->len, (void *)(intptr_t)-1);
+        } else {
+            l2b_sq.fin(stmt);
+            *err = "params may hold only int, float, str, bool or nil";
+            return NULL;
+        }
+        if (rc != 0) {
+            *err = l2b_sq.errmsg ? l2b_sq.errmsg(db) : "bind failed";
+            l2b_sq.fin(stmt);
+            return NULL;
+        }
+    }
+    return stmt;
+}
+LumenVal lumen_sqlite_query_params(LumenVal dv, LumenVal sv, LumenVal params) {
+    int64_t h = lumen_to_int(dv);
+    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query_params: unavailable or invalid handle");
+    const char *err = NULL;
+    void *stmt = l2b_sq_prepare_bound(l2b_dbs[h], sv, params, &err);
+    if (!stmt) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "sqlite.query_params: %s", err ? err : "failed");
+        lumen_die(msg);
+    }
+    return l2b_sq_rows(stmt);
+}
+LumenVal lumen_sqlite_exec_params(LumenVal dv, LumenVal sv, LumenVal params) {
+    int64_t h = lumen_to_int(dv);
+    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) return lumen_false();
+    const char *err = NULL;
+    void *stmt = l2b_sq_prepare_bound(l2b_dbs[h], sv, params, &err);
+    if (!stmt) return lumen_false();
+    int rc;
+    while ((rc = l2b_sq.step(stmt)) == 100) {}
+    l2b_sq.fin(stmt);
+    return lumen_bool(rc == 101); /* SQLITE_DONE */
+}
+LumenVal lumen_sqlite_error(LumenVal dv) {
+    int64_t h = lumen_to_int(dv);
+    if (!l2b_load_sqlite() || !l2b_sq.errmsg || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h])
+        return lumen_str_new("");
+    const char *m = l2b_sq.errmsg(l2b_dbs[h]);
+    return lumen_str_new(m ? m : "");
 }
 LumenVal lumen_sqlite_close(LumenVal dv) {
     int64_t h = lumen_to_int(dv);
@@ -17199,6 +17875,31 @@ static LumenVal l2c_reduce_impl(L2CTapeOp op, LumenVal hv) {
 LumenVal lumen_tensor_nd_sum(LumenVal h) { return l2c_reduce_impl(OP_SUM, h); }
 LumenVal lumen_tensor_nd_mean(LumenVal h) { return l2c_reduce_impl(OP_MEAN, h); }
 
+typedef struct {
+    const double *a, *b;
+    double *out;
+    size_t k, n;
+    L2CDType dt;
+} L2CMatmulJob;
+
+/* Rows [lo, hi) of out = a * b, i-p-j order: the inner loop walks a row of B
+   and of the output contiguously (cache-friendly, vectorizable) instead of a
+   column of B. Each element still sums its products in ascending p, so
+   results are bit-identical to the old i-j-p loop. `out` starts zeroed. */
+static void l2c_matmul_rows(int64_t lo, int64_t hi, void *ctx) {
+    const L2CMatmulJob *jb = (const L2CMatmulJob *)ctx;
+    size_t k = jb->k, n = jb->n;
+    for (int64_t i = lo; i < hi; i++) {
+        double *restrict row = jb->out + (size_t)i * n;
+        for (size_t p = 0; p < k; p++) {
+            double a = jb->a[(size_t)i * k + p];
+            const double *restrict brow = jb->b + p * n;
+            for (size_t j = 0; j < n; j++) row[j] += a * brow[j];
+        }
+        for (size_t j = 0; j < n; j++) row[j] = l2c_quantize(jb->dt, row[j]);
+    }
+}
+
 LumenVal lumen_tensor_nd_matmul(LumenVal av, LumenVal bv) {
     int64_t ah = lumen_to_int(av), bh = lumen_to_int(bv);
     L2CNdTensor *ta = l2c_get(ah, "tensor.nd_matmul"), *tb = l2c_get(bh, "tensor.nd_matmul");
@@ -17212,14 +17913,18 @@ LumenVal lumen_tensor_nd_matmul(LumenVal av, LumenVal bv) {
     size_t *ib = (size_t *)malloc((bn ? bn : 1) * sizeof(size_t));
     l2c_bcast_pair(bsh, bnd, ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, ia, ib);
     L2CDType dt = l2c_promote(ta->dtype, tb->dtype);
-    double *data = (double *)malloc((bn * m * n ? bn * m * n : 1) * sizeof(double));
+    double *data = (double *)calloc((bn * m * n ? bn * m * n : 1), sizeof(double));
+    if (!data) lumen_die("tensor.nd_matmul: out of memory");
     for (size_t bi = 0; bi < bn; bi++) {
         size_t aoff = ia[bi] * m * k, boff = ib[bi] * k * n, ooff = bi * m * n;
-        for (size_t i = 0; i < m; i++) for (size_t j = 0; j < n; j++) {
-            double acc = 0.0;
-            for (size_t p = 0; p < k; p++) acc += ta->data[aoff + i * k + p] * tb->data[boff + p * n + j];
-            data[ooff + i * n + j] = l2c_quantize(dt, acc);
-        }
+        L2CMatmulJob job = { ta->data + aoff, tb->data + boff, data + ooff, k, n, dt };
+        /* Rows are independent, so large products split them across the
+           runtime's worker pool; each row is computed exactly as in the
+           serial loop, so the result does not depend on the thread count. */
+        if ((double)m * (double)n * (double)k >= 2097152.0 && m > 1)
+            lumen_raw_parallel_for(0, (int64_t)m, (void *)l2c_matmul_rows, &job);
+        else
+            l2c_matmul_rows(0, (int64_t)m, &job);
     }
     size_t ond = bnd + 2;
     size_t *osh = (size_t *)malloc(ond * sizeof(size_t));

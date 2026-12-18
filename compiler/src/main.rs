@@ -34,6 +34,87 @@ fn current_file() -> String {
 // next to the generated asm so gcc can compile and link both together.
 const LUMEN_RUNTIME: &str = include_str!("../runtime/lumen_rt.c");
 
+/// Marker returned by the run thread when the program must run natively.
+const NATIVE_RUN: &str = "\u{0}lumen-native-run";
+
+/// True when the program imports `thread` and calls `spawn`: OS threads need
+/// the native runtime, which the interpreter and VM cannot provide.
+fn program_spawns_threads(prog: &ast::Program) -> bool {
+    let imports_thread = prog
+        .iter()
+        .any(|it| matches!(it, ast::Item::Import(d) if d.module == "thread"));
+    imports_thread && format!("{prog:?}").contains("\"spawn\"")
+}
+
+/// Libraries named by `extern ... from "<lib>"` that exist beside the
+/// program only as static archives (`lib<lib>.a`, `<lib>.a`, `<lib>.lib`
+/// with no `<lib>.dll`). The interpreter and VM load libraries
+/// dynamically, so `lumen run` builds such a program natively and links
+/// them. Returns `(directory, library)` pairs.
+fn static_only_libs(prog: &ast::Program, base_dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for it in prog {
+        let ast::Item::ExternBlock(b) = it else { continue };
+        let lib = b.lib.trim_end_matches(".dll").trim_end_matches(".so");
+        if lib.is_empty() || lib.contains('/') || lib.contains('\\') || out.iter().any(|(_, l)| l == lib) {
+            continue;
+        }
+        let has = |n: String| base_dir.join(n).is_file();
+        let dynamic = has(format!("{lib}.dll")) || has(format!("lib{lib}.dll")) || has(format!("lib{lib}.so"));
+        let archive = has(format!("lib{lib}.a")) || has(format!("{lib}.a")) || has(format!("{lib}.lib"));
+        if archive && !dynamic {
+            out.push((base_dir.to_string_lossy().into_owned(), lib.to_string()));
+        }
+    }
+    out
+}
+
+/// Extra `lumen build` arguments and the reason for a native run, set by the
+/// run thread before it returns NATIVE_RUN.
+static NATIVE_RUN_PLAN: OnceLock<(Vec<String>, String)> = OnceLock::new();
+
+/// `lumen run` for a program that starts threads: build it with the LLVM
+/// backend into a temporary executable, run that with the program's
+/// arguments (those after the source file, minus engine flags), and exit
+/// with its status.
+fn run_native_build(file: &str, args: &[String]) -> ! {
+    let exe_self = std::env::current_exe().unwrap_or_else(|e| fatal(&format!("cannot find lumen: {e}")));
+    let dir = std::env::temp_dir().join(format!("lumen-run-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let stem = std::path::Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "program".into());
+    let exe = dir.join(if cfg!(windows) { format!("{stem}.exe") } else { stem });
+    let (extra, reason) = NATIVE_RUN_PLAN
+        .get()
+        .cloned()
+        .unwrap_or_else(|| (Vec::new(), "uses thread.spawn".to_string()));
+    let built = Command::new(&exe_self)
+        .args(["build", file, "-o"])
+        .arg(&exe)
+        .args(&extra)
+        .output()
+        .unwrap_or_else(|e| fatal(&format!("cannot start lumen build: {e}")));
+    if !built.status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
+        eprint!("{}", String::from_utf8_lossy(&built.stdout));
+        eprint!("{}", String::from_utf8_lossy(&built.stderr));
+        fatal(&format!("error: this program {reason}, so `lumen run` executes it as a native build, and the build failed (see above)"));
+    }
+    let prog_args: Vec<&String> = args
+        .iter()
+        .skip(3)
+        .filter(|a| a.as_str() != "--interp" && a.as_str() != "--vm")
+        .collect();
+    let status = Command::new(&exe).args(&prog_args).status();
+    let _ = std::fs::remove_dir_all(&dir);
+    match status {
+        Ok(st) => std::process::exit(st.code().unwrap_or(1)),
+        Err(e) => fatal(&format!("cannot run native build: {e}")),
+    }
+}
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
@@ -355,9 +436,18 @@ fn main() {
     // compile has to happen on that thread. Compiling on the CLI thread first
     // was pure duplicate work (P3-09).
     if cmd == "run" {
+        // The register bytecode VM is the default engine for `run`: it is
+        // 1.5-2x faster than the tree-walking interpreter and passes the same
+        // test suites with the same output and error reports (PERF-06).
+        // `--interp` or LUMEN_VM=0 selects the tree-walking interpreter.
         let use_vm = args.iter().any(|a| a == "--vm")
-            || std::env::var("LUMEN_VM").as_deref() == Ok("1");
+            || (!args.iter().any(|a| a == "--interp")
+                && std::env::var("LUMEN_VM").as_deref() != Ok("0"));
         let vm_strict = std::env::var("LUMEN_VM_STRICT").as_deref() == Ok("1");
+        // Interpreter and VM values are single-threaded (Rc), so a program
+        // that starts OS threads is compiled natively and run instead.
+        // LUMEN_RUN_NATIVE=0 keeps it in-process (thread.spawn then errors).
+        let native_threads = std::env::var("LUMEN_RUN_NATIVE").as_deref() != Ok("0");
         let run_src = src.clone();
         let run_base = base_dir.clone();
         let result = std::thread::Builder::new()
@@ -365,11 +455,26 @@ fn main() {
             .spawn(move || match lumenc::compile(&run_src, &run_base, optimize) {
                 Err(e) => Err(e),
                 Ok(prog) => {
+                    if native_threads && program_spawns_threads(&prog) {
+                        return Ok((Err(NATIVE_RUN.to_string()), 0, Vec::new()));
+                    }
+                    let archives = static_only_libs(&prog, &run_base);
+                    if native_threads && !archives.is_empty() {
+                        let mut extra = Vec::new();
+                        for (dir, lib) in &archives {
+                            extra.extend(["-L".to_string(), dir.clone(), "-l".to_string(), lib.clone()]);
+                        }
+                        let names: Vec<&str> = archives.iter().map(|(_, l)| l.as_str()).collect();
+                        let reason = format!("links the static library '{}'", names.join("', '"));
+                        let _ = NATIVE_RUN_PLAN.set((extra, reason));
+                        return Ok((Err(NATIVE_RUN.to_string()), 0, Vec::new()));
+                    }
                     if use_vm {
-                        match lumenc::vm::run(&prog) {
-                            Ok(()) => return Ok((Ok(()), 0, Vec::new())),
-                            Err(ref e) if !vm_strict && e.starts_with("unsupported in vm:") => {}
-                            Err(e) => return Ok((Err(e), 0, Vec::new())),
+                        match lumenc::vm::run_with_diagnostics(&prog) {
+                            (Ok(()), _, _) => return Ok((Ok(()), 0, Vec::new())),
+                            (Err(ref e), _, _)
+                                if !vm_strict && e.starts_with("unsupported in vm:") => {}
+                            (Err(e), line, trace) => return Ok((Err(e), line, trace)),
                         }
                     }
                     let mut it = interp::Interp::new();
@@ -382,6 +487,7 @@ fn main() {
             .expect("interp thread panicked");
         match result {
             Err(e) => fatal_compile(e, &src),
+            Ok((Err(e), _, _)) if e == NATIVE_RUN => run_native_build(file, &args),
             Ok((Err(e), line, trace)) => {
                 if line != 0 {
                     fatal_runtime(&format!("{e} (line {line})"), &src, &trace);
@@ -631,6 +737,11 @@ fn selected_hosted_target(args: &[String]) -> Option<lumenc::hosted_target::Host
 
 fn hosted_target(args: &[String]) -> String {
     let t = opt_value(args, "--target").unwrap_or_else(|| host_target_triple().into());
+    if !is_supported_hosted_target(&t) && lumenc::freestanding::is_supported_target(&t) {
+        fatal(&format!(
+            "error: target '{t}' has no hosted runtime; it requires --kind freestanding"
+        ));
+    }
     if !is_supported_hosted_target(&t) {
         fatal(&format!(
             "error: unsupported target '{t}' (supported: {})",
@@ -718,11 +829,6 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     if let Err(e) = std::fs::write(&asm_path, &asm) {
         fatal(&format!("error writing asm: {e}"));
     }
-    let rt_path = format!("{stem}_rt.c");
-    if let Err(e) = std::fs::write(&rt_path, LUMEN_RUNTIME) {
-        fatal(&format!("error writing runtime: {e}"));
-    }
-
     let icon_obj = icon.as_deref().and_then(|p| make_icon(p, stem));
 
     // Find gcc ourselves (env override / PATH / known roots) so builds work from
@@ -730,14 +836,37 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     // drop unused code; extern blocks add their own -l flags below.
     let cc = lumenc::toolchain::find_cc()
         .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::toolchain::install_hint())));
-    let mut cmd = Command::new(&cc.program);
-    // Put gcc's own bin on the child PATH so it finds its as/ld.
-    prepend_path(&mut cmd, cc.bin_dir.as_deref());
-    // Opt level: -O3 -flto by default; LUMEN_CC_OPT overrides (e.g. "-O2" or
+    // Opt level: -O3 -flto=auto by default (=auto: parallel LTRANS jobs, and no
+    // "using serial compilation" warning from lto-wrapper); LUMEN_CC_OPT overrides (e.g. "-O2" or
     // "-O0 -g"). --native or LUMEN_MARCH=native adds -march=native, which bakes
     // in this box's ISA (faster, non-portable), so it stays opt-in.
     let opt = flags.opt_for_gcc();
     let want_native = native || std::env::var("LUMEN_MARCH").as_deref() == Ok("native");
+
+    // The C runtime is the same for every program, so compile it once per
+    // compiler/gcc/flag combination and reuse the object (TOOL-01). With the
+    // default -flto the cached object carries GIMPLE, so the final link still
+    // optimizes across the program and the runtime. Fall back to compiling the
+    // source in the link step if caching is off or fails.
+    let cached_rt = if flags.no_cache {
+        None
+    } else {
+        cached_gcc_runtime(&cc, &opt, flags.debug, want_native).ok()
+    };
+    let rt_path = match &cached_rt {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => {
+            let p = format!("{stem}_rt.c");
+            if let Err(e) = std::fs::write(&p, LUMEN_RUNTIME) {
+                fatal(&format!("error writing runtime: {e}"));
+            }
+            p
+        }
+    };
+
+    let mut cmd = Command::new(&cc.program);
+    // Put gcc's own bin on the child PATH so it finds its as/ld.
+    prepend_path(&mut cmd, cc.bin_dir.as_deref());
     for f in opt.split_whitespace() {
         cmd.arg(f);
     }
@@ -773,7 +902,9 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     apply_native_manifest_args(&mut cmd, file);
     match cmd.status() {
         Ok(s) if s.success() => {
-            let _ = std::fs::remove_file(&rt_path);
+            if cached_rt.is_none() {
+                let _ = std::fs::remove_file(&rt_path);
+            }
             if let Some(obj) = &icon_obj {
                 let _ = std::fs::remove_file(obj);
             }
@@ -1035,7 +1166,7 @@ fn build_cdylib(
             .unwrap_or_else(|| fatal(&format!("error: {}", lumenc::toolchain::install_hint())));
         let mut cmd = Command::new(&cc.program);
         prepend_path(&mut cmd, cc.bin_dir.as_deref());
-        let opt = std::env::var("LUMEN_CC_OPT").unwrap_or_else(|_| "-O3 -flto".into());
+        let opt = std::env::var("LUMEN_CC_OPT").unwrap_or_else(|_| "-O3 -flto=auto".into());
         for f in opt.split_whitespace() {
             cmd.arg(f);
         }
@@ -1967,6 +2098,93 @@ fn rt_cache_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("lumen_rt_cache")
 }
 
+// Publish a freshly built cache file without ever replacing an existing one.
+// Concurrent builds each compile their own copy; a GCC LTO object carries a
+// per-compile ID, so replacing a file another link has already opened makes
+// that link fail ("resolution sub id ... not in object file"). A hard link
+// creates the target only if it is absent; the first writer wins and later
+// copies are discarded. Falls back to an exclusive-create copy where hard
+// links are unavailable.
+fn publish_cache_file(tmp: &Path, target: &Path) -> bool {
+    if !target.is_file() && std::fs::hard_link(tmp, target).is_err() && !target.is_file() {
+        if let Ok(mut out) = std::fs::OpenOptions::new().write(true).create_new(true).open(target) {
+            let ok = std::fs::File::open(tmp)
+                .and_then(|mut inp| std::io::copy(&mut inp, &mut out))
+                .is_ok();
+            drop(out);
+            if !ok {
+                let _ = std::fs::remove_file(target);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(tmp);
+    target.is_file()
+}
+
+// Compile the embedded runtime with gcc into the shared runtime cache and
+// return the object path. The key covers the runtime source, the gcc version
+// line, and every flag that changes the object.
+fn cached_gcc_runtime(
+    cc: &lumenc::toolchain::Tool,
+    opt: &str,
+    debug: bool,
+    native: bool,
+) -> Result<std::path::PathBuf, String> {
+    if std::env::var("LUMEN_NO_RT_CACHE").as_deref() == Ok("1") {
+        return Err("cache disabled".into());
+    }
+    let ver = tool_version(&cc.program);
+    let mut key_buf = Vec::with_capacity(LUMEN_RUNTIME.len() + 256);
+    key_buf.extend_from_slice(LUMEN_RUNTIME.as_bytes());
+    key_buf.extend_from_slice(b"|gcc=");
+    key_buf.extend_from_slice(ver.as_bytes());
+    key_buf.extend_from_slice(b"|opt=");
+    key_buf.extend_from_slice(opt.as_bytes());
+    key_buf.extend_from_slice(if debug { b"|g=1" } else { b"|g=0" });
+    key_buf.extend_from_slice(if native { b"|native=1" } else { b"|native=0" });
+    let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&key_buf));
+    let dir = rt_cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create rt cache dir: {e}"))?;
+    let target = dir.join(format!("lumen_rt_gcc-{}.o", &hex[..16]));
+    if target.is_file() {
+        return Ok(target);
+    }
+
+    let pid = std::process::id();
+    let tmp_c = dir.join(format!(".rtg_{pid}_{}.c", &hex[..8]));
+    let tmp_out = dir.join(format!(".rtg_{pid}_{}.o", &hex[..8]));
+    std::fs::write(&tmp_c, LUMEN_RUNTIME).map_err(|e| format!("cannot write tmp rt: {e}"))?;
+    let mut cmd = Command::new(&cc.program);
+    prepend_path(&mut cmd, cc.bin_dir.as_deref());
+    for f in opt.split_whitespace() {
+        cmd.arg(f);
+    }
+    if debug {
+        cmd.arg("-g");
+    }
+    if native {
+        cmd.arg("-march=native");
+    }
+    cmd.args(["-ffunction-sections", "-fdata-sections", "-c", "-o"]);
+    cmd.arg(&tmp_out);
+    cmd.arg(&tmp_c);
+    let status = cmd.status();
+    let _ = std::fs::remove_file(&tmp_c);
+    match status {
+        Ok(s) if s.success() && tmp_out.is_file() => {
+            if publish_cache_file(&tmp_out, &target) {
+                Ok(target)
+            } else {
+                Err("cached gcc runtime missing after build".into())
+            }
+        }
+        _ => {
+            let _ = std::fs::remove_file(&tmp_out);
+            Err("failed to compile cached gcc runtime".into())
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cached_runtime_artifact(
     clang: &lumenc::toolchain::Tool,
@@ -1998,6 +2216,7 @@ fn cached_runtime_artifact(
     key_buf.extend_from_slice(b"|pgo=");
     key_buf.extend_from_slice(pgo_gen.unwrap_or("").as_bytes());
     key_buf.extend_from_slice(if pic { b"|pic=1" } else { b"|pic=0" });
+    key_buf.extend_from_slice(b"|sections=1");
 
     let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&key_buf));
     let dir = rt_cache_dir();
@@ -2019,6 +2238,9 @@ fn cached_runtime_artifact(
     for f in opt.split_whitespace() {
         cmd.arg(f);
     }
+    // One section per function and datum, so the final link can drop the
+    // parts of the runtime a program never calls (TOOL-02).
+    cmd.args(["-ffunction-sections", "-fdata-sections"]);
     if pic {
         cmd.arg("-fPIC");
     }
@@ -2045,15 +2267,7 @@ fn cached_runtime_artifact(
     let _ = std::fs::remove_file(&tmp_c);
     match status {
         Ok(s) if s.success() && tmp_out.is_file() => {
-            if std::fs::rename(&tmp_out, &target).is_err() {
-                if target.is_file() {
-                    let _ = std::fs::remove_file(&tmp_out);
-                    return Ok(target);
-                }
-                let _ = std::fs::copy(&tmp_out, &target);
-                let _ = std::fs::remove_file(&tmp_out);
-            }
-            if target.is_file() {
+            if publish_cache_file(&tmp_out, &target) {
                 Ok(target)
             } else {
                 Err("cached runtime artifact missing after build".into())
@@ -2262,6 +2476,17 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
             cmd.arg("-Wl,/subsystem:windows");
         }
     }
+    // Drop unreferenced runtime sections, and strip the symbol table from
+    // builds without debug info or sanitizers, as the assembly backend does.
+    // A hello-world shrinks from 1.2 MB to about 100 KB on Windows (TOOL-02).
+    // MinGW and ELF linkers only; an MSVC-style link uses different flags.
+    let gnu_linker = target.contains("windows-gnu") || (!is_windows && !is_darwin && !is_wasm);
+    if gnu_linker {
+        cmd.arg("-Wl,--gc-sections");
+        if !flags.debug && flags.sanitizers.is_empty() && pgo_gen.is_none() {
+            cmd.arg("-s");
+        }
+    }
     cmd.args(["-Wno-override-module", "-o", &out, &module_input, &rt_input]);
     if let Some(obj) = &icon_obj {
         cmd.arg(obj);
@@ -2380,12 +2605,12 @@ impl BuildFlags {
             return o.clone();
         }
         if self.release {
-            return "-O3 -flto".into();
+            return "-O3 -flto=auto".into();
         }
         if self.debug {
             return "-O0".into();
         }
-        std::env::var("LUMEN_CC_OPT").unwrap_or_else(|_| "-O3 -flto".into())
+        std::env::var("LUMEN_CC_OPT").unwrap_or_else(|_| "-O3 -flto=auto".into())
     }
 
     fn apply_link_args(&self, cmd: &mut Command) {
@@ -2648,8 +2873,19 @@ fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
 }
 
 fn print_pretty(kind: &str, msg: &str, src: &str) {
-    let (line_no, col_no) = find_line_col(msg);
-    let headline = match line_no {
+    let (raw_line, col_no) = find_line_col(msg);
+    // A line inside an imported module is encoded with its file (srcmap):
+    // name that file and show its source instead of the entry file's.
+    let (module_file, line_no) = match raw_line {
+        Some(n) => {
+            let (f, l) = lumenc::srcmap::decode(n);
+            (f, Some(l))
+        }
+        None => (None, None),
+    };
+    let module_src = module_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+    let src: &str = module_src.as_deref().unwrap_or(src);
+    let mut headline = match line_no {
         Some(_) => msg
             .rfind(" (line ")
             .map(|i| &msg[..i])
@@ -2658,9 +2894,13 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
             .to_string(),
         None => msg.to_string(),
     };
+    if let (Some(f), Some(raw), Some(l)) = (&module_file, raw_line, line_no) {
+        let shown = display_path(f);
+        headline = headline.replace(&format!("line {raw}"), &format!("{shown} line {l}"));
+    }
     let code = error_code_for(kind, msg);
     if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
-        let file = current_file();
+        let file = module_file.clone().unwrap_or_else(current_file);
         let line_j = line_no.map_or("null".to_string(), |n| n.to_string());
         let col_j = col_no.map_or("null".to_string(), |c| c.to_string());
         eprintln!(
@@ -2677,6 +2917,9 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
         format!("{kind} error[{code}]")
     };
     eprintln!("{tag}: {headline}");
+    if let (Some(f), Some(l)) = (&module_file, line_no) {
+        eprintln!("  --> {}:{l}", display_path(f));
+    }
     if let Some(n) = line_no {
         if let Some(text) = src.lines().nth(n - 1) {
             eprintln!("  {n:>4} | {text}");
@@ -2716,6 +2959,22 @@ fn fatal_compile(err: CompileError, src: &str) -> ! {
         CompileError::Import(m) => ("import", m.clone()),
     };
     fatal_pretty(kind, &msg, src);
+}
+
+/// A module path as the user would type it: relative to the working
+/// directory when possible, without Windows' `\\?\` prefix.
+fn display_path(p: &str) -> String {
+    let p = p.strip_prefix(r"\\?\").unwrap_or(p);
+    let path = std::path::Path::new(p);
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let cwd_s = cwd.to_string_lossy().to_string();
+        let cwd_s = cwd_s.strip_prefix(r"\\?\").unwrap_or(&cwd_s).to_string();
+        if let Ok(rel) = path.strip_prefix(&cwd_s) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    p.replace('\\', "/")
 }
 
 fn find_lineno(msg: &str) -> Option<usize> {
@@ -2977,7 +3236,7 @@ fn print_usage() {
         env!("CARGO_PKG_VERSION")
     );
     eprintln!("USAGE:");
-    eprintln!("  lumen run    [file.lm] [--vm]        run via Tier-0 interpreter or --vm register bytecode VM (uses lumen.toml entry if omitted)");
+    eprintln!("  lumen run    [file.lm] [--interp]    run via the register bytecode VM, or --interp for the tree-walking interpreter (uses lumen.toml entry if omitted)");
     eprintln!(
         "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--windows-gui] [--lto] [--backend llvm|asm] [--target <t>]"
     );

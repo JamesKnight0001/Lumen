@@ -29,9 +29,9 @@ pub(crate) fn check_range_size(lo: i64, hi: i64) -> Result<(), String> {
 // A hashable projection of a scalar key. Mirrors the native runtime's val_hash
 // (lumen_rt.c): a whole-valued finite float folds to its int form, so 1 and 1.0
 // are the SAME key - matching `==` (which coerces int/float) and the native
-// backend. Non-integral / non-finite floats hash by bits. NaN and non-scalars
-// aren't indexable (NaN != NaN; lists/maps never compare equal), so they're
-// excluded and fall back to a linear scan, which stays correct.
+// backend. Non-integral / non-finite floats hash by bits. Lists, maps and byte
+// buffers hash by address because they compare by identity. NaN, structs and
+// functions aren't indexed and fall back to a linear scan, which stays correct.
 #[derive(PartialEq, Eq, Hash)]
 enum MapKey {
     Int(i64),
@@ -39,6 +39,10 @@ enum MapKey {
     Str(Rc<String>),
     Bool(bool),
     Nil,
+    // Address of a list, map, or byte buffer. Such keys match by identity,
+    // like `==` and the native runtime. The map entry holds the key value,
+    // so the address cannot be reused while the key is present (LANG-01).
+    Ref(usize),
 }
 
 fn map_key(v: &Value) -> Option<MapKey> {
@@ -56,7 +60,12 @@ fn map_key(v: &Value) -> Option<MapKey> {
                 Some(MapKey::Float(x.to_bits()))
             }
         }
-        _ => None, // lists/maps/etc: never compare equal, so never indexed
+        Value::List(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
+        Value::Map(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
+        Value::CBuf(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
+        // Structs may define __eq__/__hash__; functions are rare keys. Both
+        // use the linear scan, which applies the same equality as `==`.
+        _ => None,
     }
 }
 
@@ -203,6 +212,21 @@ impl LumenMap {
         values
     }
 
+    /// Every key and value the map holds, including the copies in the
+    /// cached pair list (the cycle collector counts them all as references).
+    pub(crate) fn for_each_value(&self, f: &mut impl FnMut(&Value)) {
+        for (k, v) in self.iter() {
+            f(k);
+            f(v);
+        }
+        if let Some(pairs) = self.ordered_pairs.get() {
+            for (k, v) in pairs {
+                f(k);
+                f(v);
+            }
+        }
+    }
+
     /// The live pairs in insertion order, materialized on the first request
     /// after a change.
     pub fn pairs(&self) -> &[(Value, Value)] {
@@ -218,10 +242,43 @@ pub fn lumen_map(pairs: Vec<(Value, Value)>) -> Rc<RefCell<LumenMap>> {
     for (k, v) in pairs {
         m.set(k, v);
     }
-    Rc::new(RefCell::new(m))
+    let rc = Rc::new(RefCell::new(m));
+    crate::cycles::track_map(&rc);
+    rc
 }
 
-#[derive(Clone)]
+// Containers are created through these so the cycle collector can find
+// cycles among them (crate::cycles).
+impl Value {
+    pub(crate) fn new_list(items: Vec<Value>) -> Value {
+        let rc = Rc::new(RefCell::new(items));
+        crate::cycles::track_list(&rc);
+        Value::List(rc)
+    }
+
+    pub(crate) fn new_map(m: LumenMap) -> Value {
+        let rc = Rc::new(RefCell::new(m));
+        crate::cycles::track_map(&rc);
+        Value::Map(rc)
+    }
+
+    /// `track` is `crate::cycles::struct_may_hold_containers` for the
+    /// struct's definition.
+    pub(crate) fn new_struct(name: Rc<str>, fields: Vec<(Rc<str>, Value)>, track: bool) -> Value {
+        let rc = Rc::new(RefCell::new(fields));
+        if track {
+            crate::cycles::track_fields(&rc);
+        }
+        Value::Struct { name, fields: rc }
+    }
+
+    pub(crate) fn new_func(def: Rc<FnDef>, captured: Vec<Value>) -> Value {
+        let rc = Rc::new(captured);
+        crate::cycles::track_caps(&rc);
+        Value::Func(def, rc)
+    }
+}
+
 pub enum Value {
     Int(i64),
     Float(f64),
@@ -233,11 +290,65 @@ pub enum Value {
 
     Func(Rc<FnDef>, Rc<Vec<Value>>),
     Struct {
-        name: String,
-        fields: Rc<RefCell<Vec<(String, Value)>>>,
+        // Shared so cloning a struct value is a reference-count bump, not a
+        // heap allocation (PERF-05).
+        name: Rc<str>,
+        fields: Rc<RefCell<Vec<(Rc<str>, Value)>>>,
     },
 
     CBuf(Rc<RefCell<Vec<u8>>>),
+}
+
+// Clone is written out so copying a scalar inlines at every call site; the
+// derived impl compiled to an out-of-line call, about 5% of a call-heavy VM
+// run (PERF-10).
+impl Clone for Value {
+    #[inline(always)]
+    fn clone(&self) -> Value {
+        match *self {
+            Value::Int(n) => Value::Int(n),
+            Value::Float(x) => Value::Float(x),
+            Value::Bool(b) => Value::Bool(b),
+            Value::Nil => Value::Nil,
+            _ => self.clone_heap(),
+        }
+    }
+}
+
+impl Value {
+    #[inline(never)]
+    fn clone_heap(&self) -> Value {
+        match self {
+            Value::Str(s) => Value::Str(s.clone()),
+            Value::List(l) => Value::List(l.clone()),
+            Value::Map(m) => Value::Map(m.clone()),
+            Value::Func(d, c) => Value::Func(d.clone(), c.clone()),
+            Value::Struct { name, fields } => Value::Struct {
+                name: name.clone(),
+                fields: fields.clone(),
+            },
+            Value::CBuf(b) => Value::CBuf(b.clone()),
+            Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Nil => unreachable!(),
+        }
+    }
+
+    /// True for values that own no heap data, which need no drop.
+    #[inline(always)]
+    pub(crate) fn is_scalar(&self) -> bool {
+        matches!(self, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Nil)
+    }
+
+    /// Store `v` in `slot`. Overwriting a scalar skips the out-of-line drop
+    /// call that a plain assignment makes (PERF-10).
+    #[inline(always)]
+    pub(crate) fn store(slot: &mut Value, v: Value) {
+        if slot.is_scalar() {
+            // SAFETY: a scalar owns nothing, so not dropping it leaks nothing.
+            unsafe { std::ptr::write(slot, v) }
+        } else {
+            *slot = v;
+        }
+    }
 }
 
 impl fmt::Display for Value {
@@ -347,9 +458,19 @@ impl Value {
 pub struct Interp {
     funcs: HashMap<String, Rc<FnDef>>,
     structs: HashMap<String, Rc<StructDef>>,
-    methods: HashMap<(String, String), Rc<FnDef>>,
+    // One shared copy of each struct name, handed to every value of that
+    // struct so construction does not allocate the name (PERF-05).
+    struct_names: RefCell<HashMap<String, Rc<str>>>,
+    // Shared field-name strings per struct, so constructing a struct value
+    // bumps reference counts instead of allocating a String per field.
+    struct_fields: RefCell<HashMap<String, Rc<[Rc<str>]>>>,
+    // struct name -> method name -> definition. Nested so lookups borrow
+    // both names instead of cloning them on every call (PERF-03).
+    methods: HashMap<String, HashMap<String, Rc<FnDef>>>,
     externs: HashMap<String, (String, ExternFn)>,
     globals: HashMap<String, Value>,
+    // Narrow `static` globals (name -> machine type) that stores wrap to.
+    static_narrow: HashMap<String, &'static str>,
     closure_free_names: HashMap<String, Vec<String>>,
 
     current_line: u32,
@@ -413,9 +534,12 @@ impl Interp {
         Interp {
             funcs: HashMap::new(),
             structs: HashMap::new(),
+            struct_names: RefCell::new(HashMap::new()),
+            struct_fields: RefCell::new(HashMap::new()),
             methods: HashMap::new(),
             externs: HashMap::new(),
             globals: HashMap::new(),
+            static_narrow: HashMap::new(),
             closure_free_names: HashMap::new(),
             current_line: 0,
             cabi: crate::cabi::CLayout::default(),
@@ -455,6 +579,9 @@ impl Interp {
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.cur_types.clear();
         let mut top_stmts: Vec<Stmt> = Vec::new();
+        // `static` items become interpreter globals, initialised in source
+        // order before the top-level statements run.
+        let mut statics: Vec<(String, Expr)> = Vec::new();
 
         for item in prog {
             match item {
@@ -485,7 +612,9 @@ impl Interp {
                     merged.repr_c = merged.repr_c || s.repr_c;
                     for m in &s.methods {
                         self.methods
-                            .insert((s.name.clone(), m.name.clone()), Rc::new(m.clone()));
+                            .entry(s.name.clone())
+                            .or_default()
+                            .insert(m.name.clone(), Rc::new(m.clone()));
                     }
                     *entry = Rc::new(merged);
                 }
@@ -495,9 +624,14 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
+                Item::Static { name, value, ty, .. } => {
+                    if let Some(t) = static_narrow_type(ty) {
+                        self.static_narrow.insert(name.clone(), t);
+                    }
+                    statics.push((name.clone(), value.clone()));
+                }
                 Item::Import(_)
                 | Item::Const { .. }
-                | Item::Static { .. }
                 | Item::Trait(_)
                 | Item::Enum(_)
                 | Item::TypeAlias { .. } => {}
@@ -510,6 +644,14 @@ impl Interp {
         // exact statement `main()`. Suppress the automatic call if it does.
         let called_main = crate::refs::program_references_main(prog);
         let mut env: HashMap<String, Value> = HashMap::new();
+        for (name, value) in &statics {
+            let v = self.eval(value, &mut env)?;
+            let v = match self.static_narrow.get(name.as_str()) {
+                Some(ty) => narrow_static(ty, v),
+                None => v,
+            };
+            self.globals.insert(name.clone(), v);
+        }
         for s in &top_stmts {
             match self.exec_stmt(s, &mut env)? {
                 Flow::Normal => {}
@@ -528,6 +670,7 @@ impl Interp {
 
     pub fn register_decls(&mut self, prog: &Program) -> Vec<Stmt> {
         let mut stmts = Vec::new();
+        let mut statics: Vec<(String, Expr)> = Vec::new();
         for item in prog {
             match item {
                 Item::Fn(f) => {
@@ -559,7 +702,9 @@ impl Interp {
                     merged.repr_c = merged.repr_c || s.repr_c;
                     for m in &s.methods {
                         self.methods
-                            .insert((s.name.clone(), m.name.clone()), Rc::new(m.clone()));
+                            .entry(s.name.clone())
+                            .or_default()
+                            .insert(m.name.clone(), Rc::new(m.clone()));
                     }
                     *entry = Rc::new(merged);
                 }
@@ -569,16 +714,28 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
                     }
                 }
+                Item::Static { name, value, ty, .. } => {
+                    if let Some(t) = static_narrow_type(ty) {
+                        self.static_narrow.insert(name.clone(), t);
+                    }
+                    statics.push((name.clone(), value.clone()));
+                }
                 Item::Import(_)
                 | Item::Const { .. }
-                | Item::Static { .. }
                 | Item::Trait(_)
                 | Item::Enum(_)
                 | Item::TypeAlias { .. } => {}
                 Item::Stmt(s) => stmts.push(s.clone()),
             }
         }
-        stmts
+        // Each declared `static` is (re)initialised before the submission's
+        // statements, through a global assignment.
+        let mut out: Vec<Stmt> = statics
+            .into_iter()
+            .map(|(name, value)| Stmt::Assign { target: Expr::Ident(name), value })
+            .collect();
+        out.extend(stmts);
+        out
     }
 
     pub fn repl_exec(
@@ -599,6 +756,9 @@ impl Interp {
         stmts: &[Stmt],
         env: &mut HashMap<String, Value>,
     ) -> Result<Flow, String> {
+        // Loop iterations and function bodies pass through here with no
+        // container borrowed, so the cycle collector may run.
+        crate::cycles::safepoint();
         for s in stmts {
             match self.exec_stmt(s, env)? {
                 Flow::Normal => {}
@@ -646,23 +806,29 @@ impl Interp {
                     Expr::Ident(n) => {
                         if let Some(slot) = env.get_mut(n) {
                             *slot = v;
-                        } else if let Some(slot) = self.globals.get_mut(n) {
-                            *slot = v;
                         } else {
-                            self.globals.insert(n.clone(), v);
+                            let v = match self.static_narrow.get(n.as_str()) {
+                                Some(ty) => narrow_static(ty, v),
+                                None => v,
+                            };
+                            if let Some(slot) = self.globals.get_mut(n) {
+                                *slot = v;
+                            } else {
+                                self.globals.insert(n.clone(), v);
+                            }
                         }
                     }
                     Expr::Field { obj, name } => {
                         let o = self.eval(obj, env)?;
-                        if let Value::Struct { fields, .. } = o {
+                        if let Value::Struct { name: sname, fields } = o {
                             let mut fs = fields.borrow_mut();
-                            if let Some(slot) = fs.iter_mut().find(|(k, _)| k == name) {
+                            if let Some(slot) = fs.iter_mut().find(|(k, _)| &**k == name.as_str()) {
                                 slot.1 = v;
                             } else {
-                                return Err(format!("no field '{}'", name));
+                                return Err(no_field_error(&sname, &fs, name));
                             }
                         } else {
-                            return Err("field assignment on non-struct".into());
+                            return Err(format!("cannot set field '{}' on {}", name, o));
                         }
                     }
                     Expr::Index { obj, index } => {
@@ -841,12 +1007,12 @@ impl Interp {
                                 let has_step = matches!(
                                     &it,
                                     Value::Struct { name, .. }
-                                        if self.methods.contains_key(&(name.clone(), "__lm_step".into()))
+                                        if self.has_method(name, "__lm_step")
                                 );
                                 let has_next = matches!(
                                     &it,
                                     Value::Struct { name, .. }
-                                        if self.methods.contains_key(&(name.clone(), "__next__".into()))
+                                        if self.has_method(name, "__next__")
                                 );
                                 if has_step || has_next {
                                     loop {
@@ -860,7 +1026,7 @@ impl Interp {
                                                 Value::Struct { fields, .. } => fields
                                                     .borrow()
                                                     .iter()
-                                                    .find(|(k, _)| k == "__val")
+                                                    .find(|(k, _)| &**k == "__val")
                                                     .map(|(_, v)| v.clone())
                                                     .unwrap_or(Value::Nil),
                                                 _ => unreachable!(),
@@ -1042,7 +1208,7 @@ impl Interp {
                 values = implicit;
             }
         }
-        Value::Func(def, Rc::new(values))
+        Value::new_func(def, values)
     }
 
     pub(crate) fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
@@ -1130,7 +1296,7 @@ impl Interp {
                 for el in elems {
                     vs.push(self.eval(el, env)?);
                 }
-                Ok(Value::List(Rc::new(RefCell::new(vs))))
+                Ok(Value::new_list(vs))
             }
             Expr::Map(entries) => {
                 let map = lumen_map(Vec::new());
@@ -1143,7 +1309,7 @@ impl Interp {
             }
             Expr::Range { .. } => {
                 let items = self.eval_iter(e, env)?;
-                Ok(Value::List(Rc::new(RefCell::new(items))))
+                Ok(Value::new_list(items))
             }
 
             Expr::IfElse { cond, then, els } => {
@@ -1186,7 +1352,7 @@ impl Interp {
                         env.remove(var);
                     }
                 }
-                Ok(Value::List(Rc::new(RefCell::new(out))))
+                Ok(Value::new_list(out))
             }
             Expr::Deref(_) => {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &self.cur_types)? {
@@ -1292,7 +1458,7 @@ impl Interp {
                     }
                     (Value::Map(entries), key) => self
                         .map_get(&entries, &key)?
-                        .ok_or_else(|| "key not found".into()),
+                        .ok_or_else(|| key_not_found(&key)),
                     (s @ Value::Struct { .. }, key) => {
                         if let Some(res) = self.call_dunder(s, "__getitem__", vec![key]) {
                             res
@@ -1327,7 +1493,7 @@ impl Interp {
                         let b = items.borrow();
                         let len = b.len();
                         let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::List(Rc::new(RefCell::new(b[a..z].to_vec()))))
+                        Ok(Value::new_list(b[a..z].to_vec()))
                     }
 
                     Value::Str(s) => {
@@ -1346,13 +1512,14 @@ impl Interp {
                 }
                 let o = self.eval(obj, env)?;
                 match o {
-                    Value::Struct { fields, .. } => fields
-                        .borrow()
-                        .iter()
-                        .find(|(k, _)| k == name)
-                        .map(|(_, v)| v.clone())
-                        .ok_or_else(|| format!("no field '{}'", name)),
-                    _ => Err(format!("cannot access field '{}' of non-struct", name)),
+                    Value::Struct { name: sname, fields } => {
+                        let fs = fields.borrow();
+                        fs.iter()
+                            .find(|(k, _)| &**k == name.as_str())
+                            .map(|(_, v)| v.clone())
+                            .ok_or_else(|| no_field_error(&sname, &fs, name))
+                    }
+                    other => Err(format!("cannot read field '{}' on {}", name, other)),
                 }
             }
             Expr::Method { obj, name, args } => {
@@ -1411,7 +1578,7 @@ impl Interp {
                                 }
                                 (f.eval)(&a)
                             }
-                            None => Err(format!("{}: no function '{}'", modname, name)),
+                            None => Err(crate::builtins::unknown_module_fn(modname, name)),
                         };
                     }
                 }
@@ -1515,7 +1682,7 @@ impl Interp {
                             for v in snapshot {
                                 out.push(self.call_value(f.clone(), vec![v])?);
                             }
-                            return Ok(Value::List(Rc::new(RefCell::new(out))));
+                            return Ok(Value::new_list(out));
                         }
                         "filter" => {
                             let f = self.eval(&args[0], env)?;
@@ -1527,7 +1694,7 @@ impl Interp {
                                     out.push(v);
                                 }
                             }
-                            return Ok(Value::List(Rc::new(RefCell::new(out))));
+                            return Ok(Value::new_list(out));
                         }
                         "reduce" => {
                             let mut acc = self.eval(&args[0], env)?;
@@ -1549,7 +1716,7 @@ impl Interp {
                                     other => out.push(other),
                                 }
                             }
-                            return Ok(Value::List(Rc::new(RefCell::new(out))));
+                            return Ok(Value::new_list(out));
                         }
                         "any" => {
                             let f = self.eval(&args[0], env)?;
@@ -1610,10 +1777,10 @@ impl Interp {
                                 if let Some(Value::List(grp)) = map.get(&k) {
                                     grp.borrow_mut().push(v);
                                 } else {
-                                    map.set(k, Value::List(Rc::new(RefCell::new(vec![v]))));
+                                    map.set(k, Value::new_list(vec![v]));
                                 }
                             }
-                            return Ok(Value::Map(Rc::new(RefCell::new(map))));
+                            return Ok(Value::new_map(map));
                         }
                         "zip" => {
                             let other = match self.eval(&args[0], env)? {
@@ -1625,6 +1792,15 @@ impl Interp {
                         "enumerate" => {
                             return Ok(Self::list_enumerate(&items.borrow()));
                         }
+                        "copy" | "extend" | "clear" | "remove" => {
+                            let mut vals = Vec::with_capacity(args.len());
+                            for a in args {
+                                vals.push(self.eval(a, env)?);
+                            }
+                            if let Some(v) = Self::vm_collection_method(&recv, name, &vals)? {
+                                return Ok(v);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1634,21 +1810,21 @@ impl Interp {
                         "len" => return Ok(Value::Int(entries.borrow().len() as i64)),
                         "keys" => {
                             let ks = entries.borrow().keys();
-                            return Ok(Value::List(Rc::new(RefCell::new(ks))));
+                            return Ok(Value::new_list(ks));
                         }
                         "values" => {
                             let vs = entries.borrow().values();
-                            return Ok(Value::List(Rc::new(RefCell::new(vs))));
+                            return Ok(Value::new_list(vs));
                         }
                         "items" => {
                             let pairs: Vec<Value> = entries
                                 .borrow()
                                 .iter()
                                 .map(|(k, v)| {
-                                    Value::List(Rc::new(RefCell::new(vec![k.clone(), v.clone()])))
+                                    Value::new_list(vec![k.clone(), v.clone()])
                                 })
                                 .collect();
-                            return Ok(Value::List(Rc::new(RefCell::new(pairs))));
+                            return Ok(Value::new_list(pairs));
                         }
                         "has" => {
                             let key = self.eval(&args[0], env)?;
@@ -1727,7 +1903,7 @@ impl Interp {
                                     .map(|p| Value::Str(Rc::new(p.to_string())))
                                     .collect()
                             };
-                            return Ok(Value::List(Rc::new(RefCell::new(parts))));
+                            return Ok(Value::new_list(parts));
                         }
                         "find" => {
                             let sub = match self.eval(&args[0], env)? {
@@ -1868,7 +2044,9 @@ impl Interp {
                         }
                         "title" => {
                             let bytes = s.as_bytes();
-                            let mut out = String::with_capacity(s.len());
+                            // Bytes, not chars: only ASCII letters change, so
+                            // the UTF-8 of other characters passes through.
+                            let mut out: Vec<u8> = Vec::with_capacity(s.len());
                             let mut at_wstart = true;
                             for &b in bytes {
                                 let is_ws = b == b' ' || b == b'\t' || b == b'\n' || b == b'\r';
@@ -1883,9 +2061,10 @@ impl Interp {
                                 } else {
                                     b
                                 };
-                                out.push(c as char);
+                                out.push(c);
                                 at_wstart = is_ws;
                             }
+                            let out = String::from_utf8(out).expect("ASCII case change keeps UTF-8 valid");
                             return Ok(Value::Str(Rc::new(out)));
                         }
                         _ => {}
@@ -1893,7 +2072,7 @@ impl Interp {
                 }
 
                 if let Value::Struct { name: sname, .. } = &recv {
-                    if let Some(m) = self.methods.get(&(sname.clone(), name.clone())).cloned() {
+                    if let Some(m) = self.method(sname, name) {
                         let mut argvals = vec![recv.clone()];
                         for a in args {
                             argvals.push(self.eval(a, env)?);
@@ -1910,7 +2089,7 @@ impl Interp {
                         return self.invoke(&m, argvals);
                     }
                 }
-                Err(format!("no method '{}' on value", name))
+                Err(self.no_method_error(&recv, name))
             }
             Expr::Call { callee, args } => {
                 let name = match &**callee {
@@ -2181,17 +2360,16 @@ impl Interp {
                             argvals.len()
                         ));
                     }
-                    let mut fields_vec: Vec<(String, Value)> = Vec::new();
-                    for (i, f) in sd.fields.iter().enumerate() {
-                        fields_vec.push((
-                            f.name.clone(),
-                            argvals.get(i).cloned().unwrap_or(Value::Nil),
-                        ));
+                    let names = self.field_names(&sd);
+                    let mut fields_vec: Vec<(Rc<str>, Value)> = Vec::with_capacity(names.len());
+                    for (i, f) in names.iter().enumerate() {
+                        fields_vec.push((f.clone(), argvals.get(i).cloned().unwrap_or(Value::Nil)));
                     }
-                    return Ok(Value::Struct {
-                        name: name.clone(),
-                        fields: Rc::new(RefCell::new(fields_vec)),
-                    });
+                    return Ok(Value::new_struct(
+                        self.rc_name(&name),
+                        fields_vec,
+                        crate::cycles::struct_may_hold_containers(&sd),
+                    ));
                 }
 
                 if self.externs.contains_key(&name) {
@@ -2262,24 +2440,59 @@ impl Interp {
                     provided.push((fname.clone(), v));
                 }
 
-                let mut fields_vec: Vec<(String, Value)> = Vec::new();
-                for f in &sd.fields {
+                let names = self.field_names(&sd);
+                let mut fields_vec: Vec<(Rc<str>, Value)> = Vec::with_capacity(names.len());
+                for f in names.iter() {
                     let v = provided
                         .iter()
-                        .find(|(k, _)| k == &f.name)
+                        .find(|(k, _)| k.as_str() == &**f)
                         .map(|(_, v)| v.clone())
                         .unwrap_or(Value::Nil);
-                    fields_vec.push((f.name.clone(), v));
+                    fields_vec.push((f.clone(), v));
                 }
-                Ok(Value::Struct {
-                    name: name.clone(),
-                    fields: Rc::new(RefCell::new(fields_vec)),
-                })
+                Ok(Value::new_struct(
+                    self.rc_name(&name),
+                    fields_vec,
+                    crate::cycles::struct_may_hold_containers(&sd),
+                ))
             }
             Expr::TypeApp { .. } => {
                 Err("internal: unmonomorphized type application reached interpreter".into())
             }
         }
+    }
+
+    /// Field names of `sd` as shared strings, cached by struct name. A
+    /// redefinition with different fields (a later REPL submission)
+    /// replaces the cached entry.
+    pub(crate) fn field_names(&self, sd: &StructDef) -> Rc<[Rc<str>]> {
+        if let Some(f) = self.struct_fields.borrow().get(&sd.name) {
+            if f.len() == sd.fields.len()
+                && f.iter().zip(&sd.fields).all(|(a, b)| &**a == b.name.as_str())
+            {
+                return f.clone();
+            }
+        }
+        let f: Rc<[Rc<str>]> = sd.fields.iter().map(|x| Rc::from(x.name.as_str())).collect();
+        self.struct_fields.borrow_mut().insert(sd.name.clone(), f.clone());
+        f
+    }
+
+    pub(crate) fn rc_name(&self, name: &str) -> Rc<str> {
+        if let Some(n) = self.struct_names.borrow().get(name) {
+            return n.clone();
+        }
+        let n: Rc<str> = Rc::from(name);
+        self.struct_names.borrow_mut().insert(name.to_string(), n.clone());
+        n
+    }
+
+    fn method(&self, sname: &str, mname: &str) -> Option<Rc<FnDef>> {
+        self.methods.get(sname)?.get(mname).cloned()
+    }
+
+    fn has_method(&self, sname: &str, mname: &str) -> bool {
+        self.methods.get(sname).is_some_and(|m| m.contains_key(mname))
     }
 
     fn invoke(&mut self, f: &FnDef, args: Vec<Value>) -> Result<Value, String> {
@@ -2775,11 +2988,10 @@ impl Interp {
         method: &str,
         args: Vec<Value>,
     ) -> Option<Result<Value, String>> {
-        let sname = match &recv {
-            Value::Struct { name, .. } => name.clone(),
+        let m = match &recv {
+            Value::Struct { name, .. } => self.method(name, method)?,
             _ => return None,
         };
-        let m = self.methods.get(&(sname, method.to_string())).cloned()?;
         let mut full = Vec::with_capacity(1 + args.len());
         full.push(recv);
         full.extend(args);
@@ -3101,7 +3313,7 @@ impl Interp {
             (Value::Map(entries), key) => entries
                 .borrow()
                 .get(&key)
-                .ok_or_else(|| "key not found".into()),
+                .ok_or_else(|| key_not_found(&key)),
             (Value::List(_), _) => Err("list index must be int".into()),
             (Value::Str(_), _) => Err("string index must be int".into()),
             _ => Err("bad index operation".into()),
@@ -3144,7 +3356,7 @@ impl Interp {
                 let b = items.borrow();
                 let len = b.len();
                 let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                Ok(Value::List(Rc::new(RefCell::new(b[a..z].to_vec()))))
+                Ok(Value::new_list(b[a..z].to_vec()))
             }
             Value::Str(s) => {
                 let bytes = s.as_bytes();
@@ -3177,12 +3389,15 @@ impl Interp {
             ))))),
             "int" => match argvals.first() {
                 Some(Value::Float(x)) => {
+                    // Same full-i64 saturation as the interpreter's own
+                    // `int` (the VM calls this path); it used a stale 48-bit
+                    // range and disagreed with every other engine.
                     let r = if x.is_nan() {
                         0
-                    } else if *x >= ((1i64 << 47) - 1) as f64 {
-                        (1i64 << 47) - 1
-                    } else if *x <= -(1i64 << 47) as f64 {
-                        -(1i64 << 47)
+                    } else if *x >= 9223372036854775808.0 {
+                        i64::MAX
+                    } else if *x <= -9223372036854775808.0 {
+                        i64::MIN
                     } else {
                         *x as i64
                     };
@@ -3415,6 +3630,30 @@ impl Interp {
                             .unwrap_or(-1);
                         Ok(Some(Value::Int(idx)))
                     }
+                    "copy" => Ok(Some(crate::builtins::list_val(items.borrow().clone()))),
+                    "extend" => {
+                        let Value::List(other) = &args[0] else {
+                            return Err("list.extend expects a list".into());
+                        };
+                        // Copy first: `xs.extend(xs)` borrows the same list.
+                        let more = other.borrow().clone();
+                        items.borrow_mut().extend(more);
+                        Ok(Some(Value::Nil))
+                    }
+                    "clear" => {
+                        items.borrow_mut().clear();
+                        Ok(Some(Value::Nil))
+                    }
+                    "remove" => {
+                        let pos = items.borrow().iter().position(|v| values_eq(v, &args[0]));
+                        match pos {
+                            Some(p) => {
+                                items.borrow_mut().remove(p);
+                                Ok(Some(Value::Nil))
+                            }
+                            None => Err("list.remove: value not in list".into()),
+                        }
+                    }
                     "count" => {
                         let n = items
                             .borrow()
@@ -3447,21 +3686,21 @@ impl Interp {
                 check_method_arity("map", name, args.len())?;
                 match name {
                     "len" => Ok(Some(Value::Int(entries.borrow().len() as i64))),
-                    "keys" => Ok(Some(Value::List(Rc::new(RefCell::new(
+                    "keys" => Ok(Some(Value::new_list(
                         entries.borrow().keys(),
-                    ))))),
-                    "values" => Ok(Some(Value::List(Rc::new(RefCell::new(
+                    ))),
+                    "values" => Ok(Some(Value::new_list(
                         entries.borrow().values(),
-                    ))))),
+                    ))),
                     "items" => {
                         let pairs: Vec<Value> = entries
                             .borrow()
                             .iter()
                             .map(|(k, v)| {
-                                Value::List(Rc::new(RefCell::new(vec![k.clone(), v.clone()])))
+                                Value::new_list(vec![k.clone(), v.clone()])
                             })
                             .collect();
-                        Ok(Some(Value::List(Rc::new(RefCell::new(pairs)))))
+                        Ok(Some(Value::new_list(pairs)))
                     }
                     "has" | "contains" => Ok(Some(Value::Bool(entries.borrow().has(&args[0])))),
                     "get" => Ok(Some(match entries.borrow().get(&args[0]) {
@@ -3505,7 +3744,7 @@ impl Interp {
                         } else {
                             s.split(sep).map(|p| Value::Str(Rc::new(p.to_string()))).collect()
                         };
-                        Ok(Some(Value::List(Rc::new(RefCell::new(parts)))))
+                        Ok(Some(Value::new_list(parts)))
                     }
                     "find" => {
                         let sub = sarg(0, "find")?;
@@ -3611,7 +3850,9 @@ impl Interp {
                         Ok(Some(Value::Str(Rc::new(out))))
                     }
                     "title" => {
-                        let mut out = String::with_capacity(s.len());
+                        // Bytes, not chars: only ASCII letters change, so the
+                        // UTF-8 of other characters passes through.
+                        let mut out: Vec<u8> = Vec::with_capacity(s.len());
                         let mut at_wstart = true;
                         for &b in s.as_bytes() {
                             let is_ws = matches!(b, b' ' | b'\t' | b'\n' | b'\r');
@@ -3619,9 +3860,10 @@ impl Interp {
                                 b.to_ascii_uppercase()
                             } else {
                                 b.to_ascii_lowercase()
-                            } as char);
+                            });
                             at_wstart = is_ws;
                         }
+                        let out = String::from_utf8(out).expect("ASCII case change keeps UTF-8 valid");
                         Ok(Some(Value::Str(Rc::new(out))))
                     }
                     _ => Ok(None),
@@ -3660,6 +3902,14 @@ pub(crate) fn values_eq(a: &Value, b: &Value) -> bool {
         (Str(x), Str(y)) => x == y,
         (Bool(x), Bool(y)) => x == y,
         (Nil, Nil) => true,
+        // Reference values compare by identity, like the native runtime's
+        // vals_eq pointer check: `a == a` holds, and two separately built
+        // lists with the same items are different values (LANG-01).
+        (List(x), List(y)) => Rc::ptr_eq(x, y),
+        (Map(x), Map(y)) => Rc::ptr_eq(x, y),
+        (CBuf(x), CBuf(y)) => Rc::ptr_eq(x, y),
+        (Struct { fields: x, .. }, Struct { fields: y, .. }) => Rc::ptr_eq(x, y),
+        (Func(fx, cx), Func(fy, cy)) => Rc::ptr_eq(fx, fy) && Rc::ptr_eq(cx, cy),
         _ => false,
     }
 }
@@ -3721,7 +3971,7 @@ impl Interp {
             out.push(Value::Int(cur));
             cur = cur.wrapping_add(st);
         }
-        Ok(Value::List(Rc::new(RefCell::new(out))))
+        Ok(Value::new_list(out))
     }
 
     pub(crate) fn list_chunk(items: &[Value], sz: &Value) -> Result<Value, String> {
@@ -3734,18 +3984,18 @@ impl Interp {
         let step = *n as usize;
         let out: Vec<Value> = items
             .chunks(step)
-            .map(|c| Value::List(Rc::new(RefCell::new(c.to_vec()))))
+            .map(|c| Value::new_list(c.to_vec()))
             .collect();
-        Ok(Value::List(Rc::new(RefCell::new(out))))
+        Ok(Value::new_list(out))
     }
 
     pub(crate) fn list_zip(a: &[Value], b: &[Value]) -> Value {
         let out: Vec<Value> = a
             .iter()
             .zip(b.iter())
-            .map(|(x, y)| Value::List(Rc::new(RefCell::new(vec![x.clone(), y.clone()]))))
+            .map(|(x, y)| Value::new_list(vec![x.clone(), y.clone()]))
             .collect();
-        Value::List(Rc::new(RefCell::new(out)))
+        Value::new_list(out)
     }
 
     pub(crate) fn list_enumerate(items: &[Value]) -> Value {
@@ -3753,24 +4003,155 @@ impl Interp {
             .iter()
             .enumerate()
             .map(|(i, v)| {
-                Value::List(Rc::new(RefCell::new(vec![
+                Value::new_list(vec![
                     Value::Int(i as i64),
                     v.clone(),
-                ])))
+                ])
             })
             .collect();
-        Value::List(Rc::new(RefCell::new(out)))
+        Value::new_list(out)
+    }
+}
+
+const LIST_METHODS: &[&str] = &[
+    "all", "any", "chunk", "clear", "contains", "copy", "count", "enumerate", "extend", "filter",
+    "flat_map", "group_by", "index", "insert", "join", "len", "map", "pop", "push", "reduce",
+    "remove", "reverse", "sort", "sort_by", "zip",
+];
+const MAP_METHODS: &[&str] = &["contains", "get", "has", "items", "keys", "len", "remove", "values"];
+const STR_METHODS: &[&str] = &[
+    "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
+    "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
+    "swapcase", "title", "trim", "upper", "zfill",
+];
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != *cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The closest name within a small edit distance, for "did you mean" hints.
+/// Error for reading a missing map key: `key not found: "name"`. String
+/// keys are quoted so `"1"` and `1` read differently. Shared with the VM and
+/// matched by the native runtime.
+pub(crate) fn key_not_found(key: &Value) -> String {
+    match key {
+        Value::Str(s) => format!("key not found: \"{}\"", s),
+        other => format!("key not found: {}", other),
+    }
+}
+
+/// Error for a missing struct field, naming the struct and the closest
+/// existing field when one is near. Shared by the interpreter and the VM.
+pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &str) -> String {
+    match closest_name(fname, fields.iter().map(|(k, _)| &**k)) {
+        Some(h) => format!("struct '{sname}' has no field '{fname}'; did you mean '{h}'?"),
+        None => format!("struct '{sname}' has no field '{fname}'"),
+    }
+}
+
+/// Machine type of a `static` whose native storage is narrower than the
+/// hosted engines' i64/f64: stores wrap or round to it, as in native builds.
+pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::Named(n) => match n.as_str() {
+            "u8" => Some("u8"),
+            "u16" => Some("u16"),
+            "u32" => Some("u32"),
+            "i8" => Some("i8"),
+            "i16" => Some("i16"),
+            "i32" => Some("i32"),
+            "f32" => Some("f32"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A value stored into a narrow `static`, wrapped or rounded to its type.
+pub(crate) fn narrow_static(ty: &str, v: Value) -> Value {
+    match (ty, v) {
+        ("u8", Value::Int(i)) => Value::Int(i as u8 as i64),
+        ("u16", Value::Int(i)) => Value::Int(i as u16 as i64),
+        ("u32", Value::Int(i)) => Value::Int(i as u32 as i64),
+        ("i8", Value::Int(i)) => Value::Int(i as i8 as i64),
+        ("i16", Value::Int(i)) => Value::Int(i as i16 as i64),
+        ("i32", Value::Int(i)) => Value::Int(i as i32 as i64),
+        ("f32", Value::Float(f)) => Value::Float(f as f32 as f64),
+        (_, v) => v,
+    }
+}
+
+pub(crate) fn closest_name<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let limit = if name.len() <= 4 { 1 } else { 2 };
+    candidates
+        .into_iter()
+        .map(|c| (edit_distance(name, c), c))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+        .map(|(_, c)| c)
+}
+
+/// Hint for a misspelled built-in list, map or string method.
+pub(crate) fn builtin_method_hint(recv: &Value, name: &str) -> Option<&'static str> {
+    let known: &[&'static str] = match recv {
+        Value::List(_) => LIST_METHODS,
+        Value::Map(_) => MAP_METHODS,
+        Value::Str(_) => STR_METHODS,
+        _ => return None,
+    };
+    closest_name(name, known.iter().copied())
+}
+
+impl Interp {
+    /// "no method" error that names the receiver's type and, when one is
+    /// close, the method the program probably meant (LANG-05).
+    fn no_method_error(&self, recv: &Value, name: &str) -> String {
+        let (kind, known): (String, Vec<&str>) = match recv {
+            Value::List(_) => ("list".into(), LIST_METHODS.to_vec()),
+            Value::Map(_) => ("map".into(), MAP_METHODS.to_vec()),
+            Value::Str(_) => ("str".into(), STR_METHODS.to_vec()),
+            Value::Struct { name: sname, .. } => (
+                format!("struct '{}'", sname),
+                self.methods
+                    .get(&**sname)
+                    .map(|m| m.keys().map(|k| k.as_str()).collect())
+                    .unwrap_or_default(),
+            ),
+            Value::Int(_) => ("int".into(), Vec::new()),
+            Value::Float(_) => ("float".into(), Vec::new()),
+            Value::Bool(_) => ("bool".into(), Vec::new()),
+            Value::Nil => ("nil".into(), Vec::new()),
+            Value::Func(..) => ("function".into(), Vec::new()),
+            Value::CBuf(_) => ("byte buffer".into(), Vec::new()),
+        };
+        let mut msg = format!("no method '{}' on {}", name, kind);
+        if let Some(hint) = closest_name(name, known.iter().copied()) {
+            msg.push_str(&format!("; did you mean '{}'?", hint));
+        } else if matches!(recv, Value::Nil) {
+            msg.push_str("; the value is nil (check an optional or a missing return)");
+        }
+        msg
     }
 }
 
 pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {
     let expected = match receiver {
         "list" => match name {
-            "len" | "reverse" | "sort" | "pop" | "enumerate" => Some(MethodArity::Exact(0)),
+            "len" | "reverse" | "sort" | "pop" | "enumerate" | "copy" | "clear" => Some(MethodArity::Exact(0)),
             "push" => Some(MethodArity::AtLeast(0)),
             "insert" | "reduce" => Some(MethodArity::Exact(2)),
             "contains" | "index" | "count" | "join" | "map" | "filter" | "flat_map" | "any"
-            | "all" | "sort_by" | "chunk" | "group_by" | "zip" => Some(MethodArity::Exact(1)),
+            | "all" | "sort_by" | "chunk" | "group_by" | "zip" | "extend" | "remove" => Some(MethodArity::Exact(1)),
             _ => None,
         },
         "map" => match name {

@@ -20,6 +20,16 @@ pub struct Codegen {
     structs: HashMap<String, StructDef>,
     methods: HashMap<(String, String), FnDef>,
     field_tables: String,
+    /// Label of each string constant, so equal strings share one address
+    /// (struct field names are matched by pointer before by text).
+    str_labels: HashMap<String, String>,
+    /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
+    /// the struct has fields a Lumen value cannot fill).
+    struct_descs: HashMap<String, Option<String>>,
+    // Literal text -> writable 8-byte slot caching the runtime string
+    // (PERF-04), and the .data lines that define those slots.
+    lit_slots: std::collections::HashMap<String, String>,
+    lit_data: String,
     // Per-call-site dynamic dispatch tables (P3-02 Stage B).
     dyn_tables: String,
     dyn_count: usize,
@@ -59,6 +69,8 @@ struct FnCtx {
     float_loc: std::collections::HashMap<String, &'static str>,
     xmm_saves: Vec<(&'static str, i32)>,
     next_xmm: usize,
+    // gen_impl reserved the XMM_POOL save slots at the top of the frame.
+    xmm_region: bool,
 
     int_loc: std::collections::HashMap<String, String>,
 }
@@ -96,6 +108,10 @@ impl Codegen {
             structs: HashMap::new(),
             methods: HashMap::new(),
             field_tables: String::new(),
+            str_labels: HashMap::new(),
+            struct_descs: HashMap::new(),
+            lit_slots: std::collections::HashMap::new(),
+            lit_data: String::new(),
             dyn_tables: String::new(),
             dyn_count: 0,
             int_info: IntInfo::default(),
@@ -203,10 +219,74 @@ impl Codegen {
     }
 
     fn add_string(&mut self, s: &str) -> String {
+        if let Some(l) = self.str_labels.get(s) {
+            return l.clone();
+        }
         let label = format!(".str{}", self.str_count);
         self.str_count += 1;
         let _ = writeln!(self.rodata, "{}: .asciz \"{}\"", label, escape(s));
+        self.str_labels.insert(s.to_string(), label.clone());
         label
+    }
+
+    /// Position of field `name` when every struct that declares it puts it
+    /// at the same index; -1 when they disagree or none declares it.
+    fn field_hint(&self, name: &str) -> i64 {
+        let mut pos: Option<usize> = None;
+        for sd in self.structs.values() {
+            if let Some(i) = sd.fields.iter().position(|f| f.name == name) {
+                match pos {
+                    None => pos = Some(i),
+                    Some(p) if p == i => {}
+                    Some(_) => return -1,
+                }
+            }
+        }
+        pos.map_or(-1, |p| p as i64)
+    }
+
+    // Load a string literal into rax. The runtime builds the string on first
+    // use and caches it in a per-literal slot (PERF-04).
+    /// Label of the `lumen_ffi_struct_arg` descriptor for repr(C) struct
+    /// `name`, emitted once; None when a field cannot be filled from a Lumen
+    /// value.
+    fn struct_desc(&mut self, name: &str) -> Option<String> {
+        if let Some(l) = self.struct_descs.get(name) {
+            return l.clone();
+        }
+        let fields: Option<Vec<(String, usize, u8)>> = self.cabi.structs.get(name).and_then(|cs| {
+            cs.pack_fields()
+                .map(|fs| fs.into_iter().map(|(n, o, k)| (n.to_string(), o, k)).collect())
+        });
+        let label = fields.map(|fields| {
+            let label = format!(".sdesc{}", self.struct_descs.len());
+            let name_lbl = self.add_string(name);
+            let mut rows = vec![format!("    .quad {name_lbl}, {}, 0", fields.len())];
+            for (f, off, kind) in &fields {
+                let fl = self.add_string(f);
+                rows.push(format!("    .quad {fl}, {off}, {kind}"));
+            }
+            let _ = writeln!(self.rodata, "    .p2align 3\n{label}:\n{}", rows.join("\n"));
+            label
+        });
+        self.struct_descs.insert(name.to_string(), label.clone());
+        label
+    }
+
+    fn emit_str_lit(&mut self, s: &str, out: &mut String) {
+        let lbl = self.add_string(s);
+        let slot = if let Some(slot) = self.lit_slots.get(s) {
+            slot.clone()
+        } else {
+            let slot = format!(".strlit{}", self.lit_slots.len());
+            let _ = writeln!(self.lit_data, "    .p2align 3\n{slot}: .quad 0");
+            self.lit_slots.insert(s.to_string(), slot.clone());
+            slot
+        };
+        let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
+        let _ = writeln!(out, "    mov rdx, {}", s.len());
+        let _ = writeln!(out, "    lea r8, [rip + {slot}]");
+        out.push_str("    call lumen_str_lit\n");
     }
 
     fn add_double(&mut self, bits: u64) -> String {
@@ -433,7 +513,7 @@ impl Codegen {
         op_regs.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         let has_op_regs = !op_regs.is_empty();
         if has_op_regs {
-            out.push_str("lumen_register_all_ops:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n");
+            out.push_str(&seh_prologue("lumen_register_all_ops", "", 32, &[], &[]));
             for (sname, msym, op_id, arity) in &op_regs {
                 let lbl = self.add_string(sname);
                 let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
@@ -442,7 +522,7 @@ impl Codegen {
                 let _ = writeln!(out, "    mov r9d, {arity}");
                 out.push_str("    call lumen_register_op\n");
             }
-            out.push_str("    add rsp, 32\n    pop rbp\n    ret\n\n");
+            out.push_str("    add rsp, 32\n    pop rbp\n    ret\n    .seh_endproc\n\n");
         }
 
         if let Some(plan) = exports {
@@ -451,7 +531,7 @@ impl Codegen {
                 out.push('\n');
             }
         } else {
-            out.push_str("main:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n");
+            out.push_str(&seh_prologue("main", "", 32, &[], &[]));
 
             out.push_str("    call lumen_set_args\n");
 
@@ -461,14 +541,28 @@ impl Codegen {
             if has_op_regs {
                 out.push_str("    call lumen_register_all_ops\n");
             }
+            let files = crate::srcmap::files();
+            if !files.is_empty() {
+                // Imported module paths, for runtime errors (`file:line`).
+                let labels: Vec<String> = files
+                    .iter()
+                    .map(|f| self.add_string(&crate::llvmgen::src_display_path(f)))
+                    .collect();
+                let _ = writeln!(self.rodata, "    .p2align 3\n.lumen_srcfiles: .quad {}", labels.join(", "));
+                let _ = writeln!(out, "    lea rcx, [rip + .lumen_srcfiles]\n    mov edx, {}\n    call lumen_set_src_files", labels.len());
+            }
             out.push_str("    call lumen_user_main\n    xor eax, eax\n");
-            out.push_str("    add rsp, 32\n    pop rbp\n    ret\n\n");
+            out.push_str("    add rsp, 32\n    pop rbp\n    ret\n    .seh_endproc\n\n");
         }
 
         out.push_str("\n    .section .rodata\n");
         out.push_str(&self.field_tables);
         out.push_str(&self.rodata);
         out.push_str(&self.dyn_tables);
+        if !self.lit_data.is_empty() {
+            out.push_str("\n    .data\n");
+            out.push_str(&self.lit_data);
+        }
         Ok(peephole(&out))
     }
 
@@ -687,16 +781,43 @@ impl Codegen {
     }
 
     fn take_xmm(&self, ctx: &mut FnCtx) -> Option<&'static str> {
-        if ctx.next_xmm >= XMM_POOL.len() {
+        if !ctx.xmm_region || ctx.next_xmm >= XMM_POOL.len() {
             return None;
         }
         let reg = XMM_POOL[ctx.next_xmm];
+        // The slots gen_impl reserved: rbp-16, rbp-32, ...
+        let slot = -16 * (ctx.next_xmm as i32 + 1);
         ctx.next_xmm += 1;
-
-        ctx.stack_size += 16;
-        let slot = -ctx.stack_size;
         ctx.xmm_saves.push((reg, slot));
         Some(reg)
+    }
+
+    /// Whether `body` contains a `while` or `for` loop at any depth.
+    fn stmts_have_loop(body: &[Stmt]) -> bool {
+        body.iter().any(|s| match s {
+            Stmt::While { .. } | Stmt::For { .. } => true,
+            Stmt::If {
+                then, elifs, els, ..
+            } => {
+                Self::stmts_have_loop(then)
+                    || elifs.iter().any(|(_, b)| Self::stmts_have_loop(b))
+                    || els.as_deref().is_some_and(Self::stmts_have_loop)
+            }
+            Stmt::Try {
+                body, catch_body, ..
+            } => Self::stmts_have_loop(body) || Self::stmts_have_loop(catch_body),
+            Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => Self::stmts_have_loop(b),
+            Stmt::Let { .. }
+            | Stmt::Assign { .. }
+            | Stmt::DerefAssign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue
+            | Stmt::Raise(_)
+            | Stmt::Yield(_)
+            | Stmt::SrcLine(_) => false,
+        })
     }
 
     fn has_tailcall(body: &[Stmt], fname: &str) -> bool {
@@ -1199,13 +1320,15 @@ impl Codegen {
         let sret_shift = usize::from(has_sret);
         let sret_slot = -8 * (ncomp as i32 + 1);
         let out_stack = n.saturating_sub(4);
-        let frame = (32 + 8 * (ncomp + sret_shift) + 8 * out_stack).div_ceil(16) * 16;
+        // Two more slots below the parameters hold the C result (rax, xmm0)
+        // across the lumen_export_leave call on the way out.
+        let save_rax = -8 * (ncomp as i32 + 2);
+        let save_xmm = -8 * (ncomp as i32 + 3);
+        let frame = (32 + 8 * (ncomp + 3) + 8 * out_stack).div_ceil(16) * 16;
 
         let mut out = String::new();
         let _ = writeln!(out, "    .globl {}", f.symbol);
-        let _ = writeln!(out, "{}:", f.symbol);
-        out.push_str("    push rbp\n    mov rbp, rsp\n");
-        let _ = writeln!(out, "    sub rsp, {frame}");
+        out.push_str(&seh_prologue(&f.symbol, "", frame as i32, &[], &[]));
 
         if has_sret {
             let _ = writeln!(out, "    mov [rbp{sret_slot}], rcx");
@@ -1263,7 +1386,7 @@ impl Codegen {
 
         // Lazy initialization: first call initializes the collector and runs
         // top-level library statements exactly once. Never DllMain.
-        out.push_str("    mov rcx, rbp\n    call lumen_dll_begin\n    test eax, eax\n");
+        out.push_str("    mov rcx, rbp\n    call lumen_export_enter\n    test eax, eax\n");
         let ready = format!(".Lexp_{}_ready", f.name);
         let _ = writeln!(out, "    je {ready}");
         if self
@@ -1442,7 +1565,12 @@ impl Codegen {
         }
 
         let _ = writeln!(out, "{}:", Self::exp_done(f));
-        out.push_str("    mov rsp, rbp\n    pop rbp\n    ret\n");
+        let _ = writeln!(out, "    mov [rbp{save_rax}], rax");
+        let _ = writeln!(out, "    movsd [rbp{save_xmm}], xmm0");
+        out.push_str("    mov rcx, rbp\n    call lumen_export_leave\n");
+        let _ = writeln!(out, "    mov rax, [rbp{save_rax}]");
+        let _ = writeln!(out, "    movsd xmm0, [rbp{save_xmm}]");
+        out.push_str("    mov rsp, rbp\n    pop rbp\n    ret\n    .seh_endproc\n");
         // Static-library consumers link the public name directly; a DLL uses
         // the .def mapping instead, so this alias is inert there.
         let _ = writeln!(out, "    .globl {}", f.name);
@@ -1568,9 +1696,17 @@ impl Codegen {
                         float_loc: std::collections::HashMap::new(),
                         xmm_saves: Vec::new(),
                         next_xmm: 0,
+                        xmm_region: false,
                         int_loc: std::collections::HashMap::new(),
                     };
 
+                    // Save slots first, at the top of the frame, where Win64
+                    // unwind data can describe them (see seh_prologue).
+                    let mut saves: Vec<(&'static str, i32)> = Vec::new();
+                    for reg in &ra.saved_regs {
+                        mctx.stack_size += 8;
+                        saves.push((reg, -mctx.stack_size));
+                    }
                     let arg_regs = ["rcx", "rdx", "r8", "r9"];
                     let mut mprologue = String::new();
                     for (i, p) in f.params.iter().enumerate() {
@@ -1586,20 +1722,14 @@ impl Codegen {
                         }
                     }
                     if let Ok(body) = self.gen_mirbody(&mir, &ra, f, &mut mctx) {
-                        let mut save = String::new();
                         let mut restore = String::new();
-                        for reg in &ra.saved_regs {
-                            mctx.stack_size += 8;
-                            let slot = -mctx.stack_size;
-                            let _ = writeln!(save, "    mov [rbp{slot}], {reg}");
-                            let _ = writeln!(restore, "    mov {reg}, [rbp{slot}]");
+                        for (reg, slot) in &saves {
+                            let _ = writeln!(restore, "    mov {reg}, {}", rbp_mem(*slot));
                         }
                         let frame = ((mctx.stack_size + 32 + 15) / 16) * 16;
                         let mut out = String::new();
-                        let _ = writeln!(out, "{sym}:");
-                        out.push_str("    push rbp\n    mov rbp, rsp\n");
-                        let _ = writeln!(out, "    sub rsp, {frame}");
-                        out.push_str(&save);
+                        fn_name_record(&mut out, &f.name);
+                        out.push_str(&seh_prologue(sym, "", frame, &saves, &[]));
                         out.push_str(&mprologue);
                         out.push_str(&body);
 
@@ -1610,6 +1740,7 @@ impl Codegen {
                             let replacement = format!("{restore}{ret_seq}");
                             out = out.replace(ret_seq, &replacement);
                         }
+                        out.push_str("    .seh_endproc\n");
                         mir_body = Some(out);
                     }
                 }
@@ -1651,8 +1782,18 @@ impl Codegen {
             float_loc: std::collections::HashMap::new(),
             xmm_saves: Vec::new(),
             next_xmm: 0,
+            xmm_region: false,
             int_loc: std::collections::HashMap::new(),
         };
+        // Callee-saved registers are saved where Win64 unwind data can
+        // describe them (see seh_prologue): r12-r15 in the home space, xmm6-9
+        // in 16-byte slots at the top of the frame, reserved here before any
+        // local gets a slot. The XMM pool only holds raw-float loop
+        // accumulators, so other functions do not pay for the slots.
+        if !ctx.raw_float.is_empty() && Self::stmts_have_loop(&f.body) {
+            ctx.xmm_region = true;
+            ctx.stack_size = 16 * XMM_POOL.len() as i32;
+        }
         let arg_regs = ["rcx", "rdx", "r8", "r9"];
         let mut prologue = String::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -1735,18 +1876,8 @@ impl Codegen {
         // an ABI requirement (movaps and friends fault otherwise).
         let frame = ((ctx.stack_size + 32 + 15) / 16) * 16;
         let mut out = String::new();
-        let _ = writeln!(out, "{sym}:");
-        out.push_str(&fastpath);
-        out.push_str("    push rbp\n    mov rbp, rsp\n");
-        let _ = writeln!(out, "    sub rsp, {frame}");
-
-        for (reg, slot) in &ctx.callee_saves {
-            let _ = writeln!(out, "    mov [rbp{slot}], {reg}");
-        }
-
-        for (reg, slot) in &ctx.xmm_saves {
-            let _ = writeln!(out, "    movdqu [rbp{slot}], {reg}");
-        }
+        fn_name_record(&mut out, &f.name);
+        out.push_str(&seh_prologue(sym, &fastpath, frame, &ctx.callee_saves, &ctx.xmm_saves));
         out.push_str(&prologue);
         out.push_str(&body);
 
@@ -1759,16 +1890,17 @@ impl Codegen {
         if !ctx.callee_saves.is_empty() || !ctx.xmm_saves.is_empty() {
             let mut restore = String::new();
             for (reg, slot) in ctx.callee_saves.iter().rev() {
-                let _ = writeln!(restore, "    mov {reg}, [rbp{slot}]");
+                let _ = writeln!(restore, "    mov {reg}, {}", rbp_mem(*slot));
             }
 
             for (reg, slot) in ctx.xmm_saves.iter().rev() {
-                let _ = writeln!(restore, "    movdqu {reg}, [rbp{slot}]");
+                let _ = writeln!(restore, "    movdqu {reg}, {}", rbp_mem(*slot));
             }
             let ret_seq = "    mov rsp, rbp\n    pop rbp\n    ret\n";
             let replacement = format!("{restore}{ret_seq}");
             out = out.replace(ret_seq, &replacement);
         }
+        out.push_str("    .seh_endproc\n");
         Ok(out)
     }
 
@@ -1798,9 +1930,10 @@ impl Codegen {
             return None;
         }
         let reg = CALLEE_POOL[ctx.next_callee];
+        // The caller-allocated home space above the return address
+        // (rbp+16..rbp+48); this backend keeps nothing else there.
+        let slot = 16 + 8 * ctx.next_callee as i32;
         ctx.next_callee += 1;
-        ctx.stack_size += 8;
-        let slot = -ctx.stack_size;
         ctx.callee_saves.push((reg, slot));
         Some(reg)
     }
@@ -1905,8 +2038,15 @@ impl Codegen {
                     let lbl = self.add_string(name);
                     let _ = writeln!(out, "    mov rcx, [rbp{o}]");
                     let _ = writeln!(out, "    lea rdx, [rip + {lbl}]");
-                    let _ = writeln!(out, "    mov r8, [rbp{v}]");
-                    out.push_str("    call lumen_struct_set\n");
+                    let hint = self.field_hint(name);
+                    if hint >= 0 {
+                        let _ = writeln!(out, "    mov r8, {hint}");
+                        let _ = writeln!(out, "    mov r9, [rbp{v}]");
+                        out.push_str("    call lumen_struct_set_at\n");
+                    } else {
+                        let _ = writeln!(out, "    mov r8, [rbp{v}]");
+                        out.push_str("    call lumen_struct_set\n");
+                    }
                 }
                 Expr::Index { obj, index } => {
                     if let Some(acc) =
@@ -2681,12 +2821,7 @@ impl Codegen {
             Expr::Nil => {
                 let _ = writeln!(out, "    mov rax, {}", 0x7FFB_0000_0000_0000u64);
             }
-            Expr::Str(s) => {
-                let lbl = self.add_string(s);
-                let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
-                let _ = writeln!(out, "    mov rdx, {}", s.len());
-                out.push_str("    call lumen_str_new_len\n");
-            }
+            Expr::Str(s) => self.emit_str_lit(s, out),
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out)?,
             Expr::Ident(n) => {
                 if ctx.raw_fval(n) && ctx.locals.contains_key(n) {
@@ -2850,7 +2985,12 @@ impl Codegen {
                 let lbl = self.add_string(name);
                 out.push_str("    mov rcx, rax\n");
                 let _ = writeln!(out, "    lea rdx, [rip + {lbl}]");
-                out.push_str("    call lumen_struct_get\n");
+                let hint = self.field_hint(name);
+                if hint >= 0 {
+                    let _ = writeln!(out, "    mov r8, {hint}\n    call lumen_struct_get_at");
+                } else {
+                    out.push_str("    call lumen_struct_get\n");
+                }
             }
             Expr::Deref(_) => {
                 match crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
@@ -3602,9 +3742,21 @@ impl Codegen {
                 ) && self.is_kfloat(lhs, ctx)
                     && self.is_kfloat(rhs, ctx)
             }
-            Expr::Call { callee, .. } => {
-                matches!(&**callee, Expr::Ident(n) if self.int_info.float_ret.contains(n))
+            Expr::Call { callee, args } => match &**callee {
+                // gen_call reaches the builtin conversion whenever no local
+                // shadows it; it returns a float or raises.
+                Expr::Ident(n) if n == "float" => args.len() == 1 && !ctx.locals.contains_key(n),
+                Expr::Ident(n) => self.int_info.float_ret.contains(n),
+                _ => false,
+            },
+            // types::FLOAT_MATH functions return a float or raise; the guard is
+            // gen_method's test for a module call.
+            Expr::Method { obj, name, args } => {
+                matches!(&**obj, Expr::Ident(m) if m == "math" && !ctx.locals.contains_key(m))
+                    && crate::types::is_float_math(name, args.len())
             }
+            // A field whose every write stores a float (types::float_fields).
+            Expr::Field { obj, name } => self.int_info.is_float_field_read(obj, name),
 
             Expr::Index { obj, index } => {
                 matches!(&**obj, Expr::Ident(n)
@@ -3792,6 +3944,30 @@ impl Codegen {
                 out.push_str("    movq xmm0, rax\n");
             }
 
+            // sqrt, min and max of proven floats in one instruction. minsd and
+            // maxsd return the second operand unless the first compares less
+            // (greater), which is the runtime's `x < y ? x : y`, NaN included.
+            Expr::Method { obj, name, args }
+                if matches!(&**obj, Expr::Ident(m) if m == "math")
+                    && self.is_kfloat(e, ctx)
+                    && matches!((name.as_str(), args.len()), ("sqrt", 1) | ("min", 2) | ("max", 2))
+                    && args.iter().all(|a| self.is_kfloat(a, ctx)) =>
+            {
+                if name == "sqrt" {
+                    self.eval_rfloat(&args[0], ctx, out)?;
+                    out.push_str("    sqrtsd xmm0, xmm0\n");
+                } else {
+                    self.eval_rfloat(&args[0], ctx, out)?;
+                    let lt = self.temp(ctx);
+                    let _ = writeln!(out, "    movsd qword ptr [rbp{lt}], xmm0");
+                    self.eval_rfloat(&args[1], ctx, out)?;
+                    out.push_str("    movapd xmm1, xmm0\n");
+                    let _ = writeln!(out, "    movsd xmm0, qword ptr [rbp{lt}]");
+                    let ins = if name == "min" { "minsd" } else { "maxsd" };
+                    let _ = writeln!(out, "    {ins} xmm0, xmm1");
+                }
+            }
+
             _ => {
                 self.gen_expr(e, ctx, out)?;
                 out.push_str("    movq xmm0, rax\n");
@@ -3848,12 +4024,7 @@ impl Codegen {
         let base = -ctx.stack_size;
         for (i, p) in parts.iter().enumerate() {
             match p {
-                FStrPart::Lit(l) => {
-                    let lbl = self.add_string(l);
-                    let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
-                    let _ = writeln!(out, "    mov rdx, {}", l.len());
-                    out.push_str("    call lumen_str_new_len\n");
-                }
+                FStrPart::Lit(l) => self.emit_str_lit(l, out),
                 FStrPart::Expr(e) => {
                     self.gen_expr(e, ctx, out)?;
                     out.push_str("    mov rcx, rax\n    call lumen_to_str\n");
@@ -4072,7 +4243,7 @@ impl Codegen {
         if let Expr::Ident(m) = obj {
             if crate::builtins::is_module(m) && !ctx.locals.contains_key(m) {
                 let bf = crate::builtins::lookup(m, name)
-                    .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
+                    .ok_or_else(|| crate::builtins::unknown_module_fn(m, name))?;
                 self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
 
                 let mut slots = Vec::with_capacity(args.len());
@@ -4211,6 +4382,8 @@ impl Codegen {
             "rstrip" => Some("lumen_str_rstrip"),
             "pop" => Some("lumen_list_pop"),
             "enumerate" => Some("lumen_list_enumerate"),
+            "copy" => Some("lumen_list_copy"),
+            "clear" => Some("lumen_list_clear"),
             "keys" => Some("lumen_map_keys"),
             "values" => Some("lumen_map_values"),
             "items" => Some("lumen_map_items"),
@@ -4278,6 +4451,7 @@ impl Codegen {
             "chunk" => Some("lumen_list_chunk"),
             "group_by" => Some("lumen_list_group_by"),
             "zip" => Some("lumen_list_zip"),
+            "extend" => Some("lumen_list_extend"),
             _ => None,
         };
         let arg2_method = match arg2_method {
@@ -4363,12 +4537,20 @@ impl Codegen {
                 }
                 // N args: each value, space-separated, then one newline
                 // matches the interpreter's parts.join(" ") + newline.
-                for (i, a) in args.iter().enumerate() {
+                // Evaluate every argument before writing any: an argument
+                // that raises must not leave the earlier ones printed.
+                let mut slots = Vec::with_capacity(args.len());
+                for a in args {
+                    self.gen_expr(a, ctx, out)?;
+                    let r = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{r}], rax");
+                    slots.push(r);
+                }
+                for (i, r) in slots.iter().enumerate() {
                     if i > 0 {
                         out.push_str("    call lumen_print_space\n");
                     }
-                    self.gen_expr(a, ctx, out)?;
-                    out.push_str("    mov rcx, rax\n    call lumen_print_part\n");
+                    let _ = writeln!(out, "    mov rcx, [rbp{r}]\n    call lumen_print_part");
                 }
                 out.push_str("    call lumen_print_nl\n    call lumen_nil\n");
                 return Ok(());
@@ -5270,9 +5452,15 @@ impl Codegen {
                             sz.max(8)
                         );
                         out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n    mov rdx, rax\n");
+                        // A Lumen struct value is packed field by field; a cbuf
+                        // or pointer is copied.
+                        let desc = match self.struct_desc(n) {
+                            Some(l) => format!("lea r9, [rip + {l}]"),
+                            None => "xor r9d, r9d".to_string(),
+                        };
                         let _ = writeln!(
                             out,
-                            "    mov rcx, [rbp{src_slot}]\n    mov r8, {sz}\n    call lumen_export_struct_copy"
+                            "    mov rcx, [rbp{src_slot}]\n    mov r8, {sz}\n    {desc}\n    call lumen_ffi_struct_arg"
                         );
                         let _ = writeln!(out, "    mov rcx, [rbp{pin}]\n    call lumen_ffi_argint");
                         _pin_slots.push(pin);
@@ -5369,6 +5557,22 @@ impl Codegen {
             Type::Named(n) if n == "f64" => {
                 out.push_str("    call lumen_from_double\n");
             }
+            // Win64 leaves the bits above a narrow result undefined: extend
+            // from the declared width, as the LLVM backend does.
+            Type::Named(n) if n == "bool" => {
+                out.push_str("    test al, al\n    setne cl\n    movzx ecx, cl\n    call lumen_bool\n");
+            }
+            Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "i16" | "u16" | "i32" | "u32") => {
+                out.push_str(match n.as_str() {
+                    "i8" => "    movsx rcx, al\n",
+                    "u8" => "    movzx ecx, al\n",
+                    "i16" => "    movsx rcx, ax\n",
+                    "u16" => "    movzx ecx, ax\n",
+                    "i32" => "    movsxd rcx, eax\n",
+                    _ => "    mov ecx, eax\n",
+                });
+                out.push_str("    call lumen_from_int\n");
+            }
             _ => out.push_str("    mov rcx, rax\n    call lumen_from_int\n"),
         }
         Ok(())
@@ -5457,6 +5661,113 @@ fn magic_signed(d_abs: u64) -> (i64, u32) {
 // Peephole pass: collapse "store rax to slot; reload that same slot" into a single
 // store (plus a reg move if the reload targeted a different register). We emit many
 // such pairs naively, so this is a cheap cleanup.
+/// `[rbp-24]` or `[rbp+16]`.
+fn rbp_mem(off: i32) -> String {
+    if off < 0 {
+        format!("[rbp{off}]")
+    } else {
+        format!("[rbp+{off}]")
+    }
+}
+
+/// The start of a function with an rbp frame, through `.seh_endprologue`.
+///
+/// The `.seh_*` directives make the assembler write Win64 unwind data
+/// (`.pdata`/`.xdata`), without which stack walkers (the runtime's error
+/// trace, debuggers, profilers, crash reporters, and `longjmp` in C code
+/// called from Lumen) cannot get past this function. `entry` runs before the
+/// frame exists and must leave rsp alone. `gpr` and `xmm` are callee-saved
+/// registers stored at rbp offsets; the unwind data measures those offsets
+/// upward from a frame base at most 240 bytes below rbp, so each must lie
+/// within 240 bytes below rbp or in the home space (rbp+16..rbp+48), and an
+/// xmm offset must be a multiple of 16. rbp ends up at the return address
+/// minus 8 and rsp at rbp - `frame`, as with a plain `push rbp; mov rbp, rsp;
+/// sub rsp, frame`.
+fn seh_prologue(
+    sym: &str,
+    entry: &str,
+    frame: i32,
+    gpr: &[(&'static str, i32)],
+    xmm: &[(&'static str, i32)],
+) -> String {
+    let lowest = gpr.iter().chain(xmm).map(|&(_, o)| o).min().unwrap_or(0).min(0);
+    let base = (-lowest + 15) / 16 * 16;
+    assert!(
+        base <= 240 && frame >= base && frame % 16 == 0,
+        "seh_prologue: {sym}: save slots {lowest} / frame {frame} not describable"
+    );
+    let mut s = String::new();
+    let _ = writeln!(s, "    .seh_proc {sym}\n{sym}:");
+    s.push_str(entry);
+    s.push_str("    push rbp\n    .seh_pushreg rbp\n");
+    if base == 0 {
+        s.push_str("    mov rbp, rsp\n    .seh_setframe rbp, 0\n");
+        if frame > 0 {
+            let _ = writeln!(s, "    sub rsp, {frame}\n    .seh_stackalloc {frame}");
+        }
+    } else {
+        let _ = writeln!(s, "    sub rsp, {base}\n    .seh_stackalloc {base}");
+        let _ = writeln!(s, "    lea rbp, [rsp+{base}]\n    .seh_setframe rbp, {base}");
+        if frame > base {
+            let rest = frame - base;
+            let _ = writeln!(s, "    sub rsp, {rest}\n    .seh_stackalloc {rest}");
+        }
+    }
+    for &(reg, off) in gpr {
+        assert!(off < 0 || (16..48).contains(&off), "seh_prologue: {reg} at rbp{off:+}");
+        let _ = writeln!(s, "    mov {}, {reg}\n    .seh_savereg {reg}, {}", rbp_mem(off), off + base);
+    }
+    for &(reg, off) in xmm {
+        assert!(off < 0 && off % 16 == 0, "seh_prologue: {reg} at rbp{off:+}");
+        let _ = writeln!(s, "    movdqu {}, {reg}\n    .seh_savexmm {reg}, {}", rbp_mem(off), off + base);
+    }
+    s.push_str("    .seh_endprologue\n");
+    s
+}
+
+/// Marks the record of a function's source name that precedes its entry
+/// point: `[zero padding][name bytes][u16 length][u64 FN_NAME_MAGIC]`, sized
+/// to a multiple of 16 so the entry stays 16-byte aligned. On Windows the
+/// runtime finds the entry of each frame's function in the unwind table and
+/// reads the name from the bytes before it (`lumen_frame_name` in
+/// lumen_rt.c), so native error traces name functions without a symbol
+/// table. The bytes are "LUMENFN1" in memory.
+pub(crate) const FN_NAME_MAGIC: u64 = 0x314E_464E_454D_554C;
+
+/// The name a trace shows for a function, or None for compiler-generated
+/// entry code. Long names are cut at a character boundary.
+pub(crate) fn trace_name(name: &str) -> Option<&str> {
+    if name.is_empty() || name.starts_with("__lumen") {
+        return None;
+    }
+    let mut end = name.len().min(200);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(&name[..end])
+}
+
+/// Bytes of zero padding before a name of `len` bytes in its record.
+pub(crate) fn fn_name_padding(len: usize) -> usize {
+    (16 - (len + 10) % 16) % 16
+}
+
+/// Write the name record for `name` (see FN_NAME_MAGIC) into `.text`.
+fn fn_name_record(out: &mut String, name: &str) {
+    let Some(name) = trace_name(name) else {
+        return;
+    };
+    let bytes: Vec<String> = name.bytes().map(|b| b.to_string()).collect();
+    out.push_str("    .p2align 4\n");
+    let pad = fn_name_padding(name.len());
+    if pad > 0 {
+        let _ = writeln!(out, "    .zero {pad}");
+    }
+    let _ = writeln!(out, "    .byte {}", bytes.join(","));
+    let _ = writeln!(out, "    .short {}", name.len());
+    let _ = writeln!(out, "    .quad {FN_NAME_MAGIC:#x}");
+}
+
 fn peephole(asm: &str) -> String {
     let lines: Vec<&str> = asm.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());

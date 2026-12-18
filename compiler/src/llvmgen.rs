@@ -188,6 +188,11 @@ pub struct LlvmGen {
     pub(crate) declared: std::collections::HashSet<String>,
     pub(crate) str_count: usize,
     str_cache: HashMap<String, String>,
+    /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
+    /// the struct has fields a Lumen value cannot fill).
+    struct_descs: HashMap<String, Option<String>>,
+    // Literal text -> global i64 slot caching the runtime string (PERF-04).
+    lit_slots: HashMap<String, String>,
     pub(crate) tmp: usize, // SSA value counter, per fn (reset in gen_fn)
     pub(crate) lbl: usize, // label counter, per fn
 
@@ -206,6 +211,9 @@ pub struct LlvmGen {
     pub(crate) cabi: crate::cabi::CLayout,
     // Static globals emitted at native precision (`name -> (llvm sym, ast ty, NativeTy)`).
     pub(crate) statics: HashMap<String, (String, Type, crate::llvm_nogc::NativeTy)>,
+    /// `static` items whose type is not a machine type: a NaN-boxed slot
+    /// (name -> symbol), registered as a GC root and set at startup.
+    pub(crate) value_statics: Vec<(String, String)>,
     pub(crate) extern_abis: HashMap<String, String>,
     pub(crate) gpu_arch: String,
     pub(crate) target_triple: String,
@@ -272,6 +280,8 @@ impl LlvmGen {
             declared: std::collections::HashSet::new(),
             str_count: 0,
             str_cache: HashMap::new(),
+            struct_descs: HashMap::new(),
+            lit_slots: HashMap::new(),
             tmp: 0,
             lbl: 0,
             fns: HashMap::new(),
@@ -284,6 +294,7 @@ impl LlvmGen {
             dyn_count: 0,
             cabi: crate::cabi::CLayout::default(),
             statics: HashMap::new(),
+            value_statics: Vec::new(),
             extern_abis: HashMap::new(),
             gpu_arch: "sm_75".into(),
             target_triple: "x86_64-w64-windows-gnu".into(),
@@ -394,6 +405,61 @@ impl LlvmGen {
     }
 
     // Add a NUL-terminated string constant, return its ptr getelementptr expr (deduped).
+    /// The global (`@.strN`) behind `add_str(s)`, for constant initializers.
+    fn str_global(&mut self, s: &str) -> String {
+        let gep = self.add_str(s);
+        gep.find('@')
+            .map(|i| gep[i..].split(',').next().unwrap_or("null").to_string())
+            .unwrap_or_else(|| "null".to_string())
+    }
+
+    /// Position of field `name` when every struct that declares it puts it
+    /// at the same index; -1 when they disagree or none declares it.
+    fn field_hint(&self, name: &str) -> i64 {
+        let mut pos: Option<usize> = None;
+        for sd in self.structs.values() {
+            if let Some(i) = sd.fields.iter().position(|f| f.name == name) {
+                match pos {
+                    None => pos = Some(i),
+                    Some(p) if p == i => {}
+                    Some(_) => return -1,
+                }
+            }
+        }
+        pos.map_or(-1, |p| p as i64)
+    }
+
+    /// The `lumen_ffi_struct_arg` descriptor global for repr(C) struct
+    /// `name`, emitted once; None when a field cannot be filled from a Lumen
+    /// value.
+    fn struct_desc(&mut self, name: &str) -> Option<String> {
+        if let Some(g) = self.struct_descs.get(name) {
+            return g.clone();
+        }
+        let fields: Option<Vec<(String, usize, u8)>> = self.cabi.get(name).and_then(|cs| {
+            cs.pack_fields()
+                .map(|fs| fs.into_iter().map(|(n, o, k)| (n.to_string(), o, k)).collect())
+        });
+        let g = fields.map(|fields| {
+            let g = format!("@.sdesc{}", self.struct_descs.len());
+            let name_g = self.str_global(name);
+            let mut rows = vec![format!("{{ ptr, i64, i64 }} {{ ptr {name_g}, i64 {}, i64 0 }}", fields.len())];
+            for (f, off, kind) in &fields {
+                let fg = self.str_global(f);
+                rows.push(format!("{{ ptr, i64, i64 }} {{ ptr {fg}, i64 {off}, i64 {kind} }}"));
+            }
+            let _ = writeln!(
+                self.globals,
+                "{g} = private unnamed_addr constant [{} x {{ ptr, i64, i64 }}] [{}], align 8",
+                rows.len(),
+                rows.join(", ")
+            );
+            g
+        });
+        self.struct_descs.insert(name.to_string(), g.clone());
+        g
+    }
+
     fn add_str(&mut self, s: &str) -> String {
         if let Some(cached) = self.str_cache.get(s) {
             return cached.clone();
@@ -408,6 +474,31 @@ impl LlvmGen {
         let gep = format!("getelementptr inbounds [{n} x i8], ptr {g}, i64 0, i64 0");
         self.str_cache.insert(s.to_string(), gep.clone());
         gep
+    }
+
+    // Emit a string literal value. The runtime builds the string on first
+    // use and caches it in a per-literal global, so a literal inside a loop
+    // costs one load instead of two allocations per evaluation (PERF-04).
+    fn emit_str_lit(&mut self, s: &str, out: &mut String) -> String {
+        self.need("lumen_str_lit", "i64 @lumen_str_lit(ptr, i64, ptr)");
+        let g = self.add_str(s);
+        let slot = if let Some(slot) = self.lit_slots.get(s) {
+            slot.clone()
+        } else {
+            let slot = format!("@.strlit{}", self.lit_slots.len());
+            let _ = writeln!(self.globals, "{slot} = internal global i64 0");
+            self.lit_slots.insert(s.to_string(), slot.clone());
+            slot
+        };
+        let p = self.vreg();
+        let _ = writeln!(out, "  {p} = {g}");
+        let r = self.vreg();
+        let _ = writeln!(
+            out,
+            "  {r} = call i64 @lumen_str_lit(ptr {p}, i64 {}, ptr {slot})",
+            s.len()
+        );
+        r
     }
 
     // Raw-int pair eligibility (FINAL_PLAN 7.1 O1 step 2). Sound because the
@@ -587,6 +678,18 @@ impl LlvmGen {
 
         // top-level stmts become the entry fn body
         let mut top: Vec<Stmt> = Vec::new();
+        for item in prog {
+            match item {
+                // Value statics are set, in source order, before the other
+                // top-level statements.
+                Item::Static { name, value, .. }
+                    if self.value_static_sym(name).is_some() =>
+                {
+                    top.push(Stmt::Assign { target: Expr::Ident(name.clone()), value: value.clone() });
+                }
+                _ => {}
+            }
+        }
         for item in prog {
             if let Item::Stmt(s) = item {
                 top.push(s.clone());
@@ -770,6 +873,16 @@ impl LlvmGen {
                 edef.insert_str(pos + "entry:\n".len(), &reg_ops);
             }
         }
+        if !self.value_statics.is_empty() {
+            self.need("lumen_gc_add_global_root", "void @lumen_gc_add_global_root(ptr)");
+            let mut roots = String::new();
+            for (_, sym) in self.value_statics.clone() {
+                let _ = writeln!(roots, "  call void @lumen_gc_add_global_root(ptr @{sym})");
+            }
+            if let Some(pos) = edef.find("entry:\n") {
+                edef.insert_str(pos + "entry:\n".len(), &roots);
+            }
+        }
         self.body.push_str(&edef);
 
         if let Some(plan) = exports {
@@ -784,10 +897,27 @@ impl LlvmGen {
             self.need("lumen_user_main", "i64 @lumen_user_main()");
             self.need("llvm.frameaddress.p0", "ptr @llvm.frameaddress.p0(i32)");
             let mut m = String::new();
-            m.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+            let unwind = if self.target_triple.contains("windows") { " uwtable" } else { "" };
+            let _ = write!(m, "define i32 @main(i32 %argc, ptr %argv){unwind} {{\nentry:\n");
             m.push_str("  call void @lumen_set_args(i32 %argc, ptr %argv)\n");
             m.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");
             m.push_str("  call void @lumen_gc_init(ptr %fb)\n");
+            let files = crate::srcmap::files();
+            if !files.is_empty() {
+                // Imported module paths, for runtime errors (`file:line`).
+                self.need("lumen_set_src_files", "void @lumen_set_src_files(ptr, i32)");
+                let ptrs: Vec<String> = files
+                    .iter()
+                    .map(|f| format!("ptr {}", self.str_global(&src_display_path(f))))
+                    .collect();
+                let _ = writeln!(
+                    self.globals,
+                    "@lumen_srcfiles = private constant [{} x ptr] [{}]",
+                    ptrs.len(),
+                    ptrs.join(", ")
+                );
+                let _ = writeln!(m, "  call void @lumen_set_src_files(ptr @lumen_srcfiles, i32 {})", ptrs.len());
+            }
             m.push_str("  %_r = call i64 @lumen_user_main()\n");
             m.push_str("  ret i32 0\n}\n");
             self.body.push_str(&m);
@@ -815,9 +945,14 @@ impl LlvmGen {
     /// initialization as the assembly backend. Fallible exports get a per-call
     /// `setjmp` guard, so a Lumen error becomes a status code rather than an
     /// unwind into C.
+    fn value_static_sym(&self, name: &str) -> Option<String> {
+        self.value_statics.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
+    }
+
     fn gen_export_wrapper(&mut self, f: &ExportFn) -> String {
         self.need("llvm.frameaddress.p0", "ptr @llvm.frameaddress.p0(i32)");
-        self.need("lumen_dll_begin", "i32 @lumen_dll_begin(ptr)");
+        self.need("lumen_export_enter", "i32 @lumen_export_enter(ptr)");
+        self.need("lumen_export_leave", "void @lumen_export_leave(ptr)");
         self.need("lumen_library_init", "i64 @lumen_library_init()");
         self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
         self.need("lumen_from_double", "i64 @lumen_from_double(double)");
@@ -857,6 +992,8 @@ impl LlvmGen {
         let mut s = String::new();
         let export_attr = if self.target_triple.starts_with("wasm32") {
             format!(" \"wasm-export-name\"=\"{}\"", f.name)
+        } else if self.target_triple.contains("windows") {
+            " uwtable".to_string()
         } else {
             String::new()
         };
@@ -887,7 +1024,7 @@ impl LlvmGen {
             s.push_str("guarded:\n");
         }
         s.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");
-        s.push_str("  %first = call i32 @lumen_dll_begin(ptr %fb)\n");
+        s.push_str("  %first = call i32 @lumen_export_enter(ptr %fb)\n");
         s.push_str("  %needs_init = icmp ne i32 %first, 0\n");
         s.push_str("  br i1 %needs_init, label %init, label %ready\n");
         s.push_str("init:\n");
@@ -1032,10 +1169,14 @@ impl LlvmGen {
                     let _ = writeln!(s, "  store {ty} {val}, ptr %p{oi}");
                 }
             }
-            s.push_str("  call void @lumen_try_pop()\n  call void @lumen_clear_last_error()\n  ret i32 0\n");
+            s.push_str("  call void @lumen_try_pop()\n  call void @lumen_clear_last_error()\n");
+            s.push_str("  call void @lumen_export_leave(ptr %fb)\n  ret i32 0\n");
             s.push_str("caught:\n");
             s.push_str("  %emsg = call i64 @lumen_caught_msg()\n");
             s.push_str("  call void @lumen_store_last_error(i64 %emsg)\n");
+            // %fb is defined after the guard; the frame address is the same.
+            s.push_str("  %fb_caught = call ptr @llvm.frameaddress.p0(i32 0)\n");
+            s.push_str("  call void @lumen_export_leave(ptr %fb_caught)\n");
             s.push_str("  ret i32 1\n");
         } else if let Some(sz) = f.sret_size {
             self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
@@ -1043,13 +1184,14 @@ impl LlvmGen {
                 s,
                 "  call void @lumen_export_struct_copy(i64 %r, ptr %__sret, i64 {sz})"
             );
-            s.push_str("  ret void\n");
+            s.push_str("  call void @lumen_export_leave(ptr %fb)\n  ret void\n");
         } else {
             match self.gen_export_value(&f.ret, &mut s) {
                 Some((val, ty)) => {
+                    s.push_str("  call void @lumen_export_leave(ptr %fb)\n");
                     let _ = writeln!(s, "  ret {ty} {val}");
                 }
-                None => s.push_str("  ret void\n"),
+                None => s.push_str("  call void @lumen_export_leave(ptr %fb)\n  ret void\n"),
             }
         }
         s.push_str("}\n");
@@ -1686,15 +1828,30 @@ impl LlvmGen {
 
         let sig = params.join(", ");
         let fn_attrs = Self::llvm_fn_attrs(f);
+        // Windows: unwind tables on every function, as Clang emits them, so
+        // stack walkers can get through functions LLVM proves cannot throw;
+        // and the function's name before its entry for error traces
+        // (codegen::FN_NAME_MAGIC). An explicit alignment would move the
+        // entry off the aligned address, so those functions go unnamed.
+        let (unwind, name_prefix) = if self.target_triple.contains("windows") {
+            let prefix = if f.attr_arg("align").is_none() {
+                fn_name_prefix(&f.name)
+            } else {
+                String::new()
+            };
+            (" uwtable", prefix)
+        } else {
+            ("", String::new())
+        };
         let dbg_fn = match ctx.dbg_sp {
             Some(sp) => format!(" !dbg !{sp}"),
             None => String::new(),
         };
         let mut b = String::new();
         if ctx.raw_var {
-            let _ = writeln!(b, "define internal fastcc i64 @{sym}({sig}){fn_attrs}{dbg_fn} {{");
+            let _ = writeln!(b, "define internal fastcc i64 @{sym}({sig}){unwind}{fn_attrs}{name_prefix}{dbg_fn} {{");
         } else {
-            let _ = writeln!(b, "define i64 @{sym}({sig}){fn_attrs}{dbg_fn} {{");
+            let _ = writeln!(b, "define i64 @{sym}({sig}){unwind}{fn_attrs}{name_prefix}{dbg_fn} {{");
         }
         b.push_str("entry:\n");
         let annotated_prologue = match (ctx.dbg_sp, self.dbg.as_mut()) {
@@ -1912,8 +2069,16 @@ impl LlvmGen {
             }
             Stmt::Assign { target, value } => {
                 // Raw-int or raw-float slot target: store the unboxed value directly.
-                if let Expr::Ident(n) = target {
-                    if ctx.raw_slots.contains(n) {
+                // A `static` that no local shadows is not a slot: the type
+                // analysis may still call it an int, but the store must reach
+                // the global through the general path below.
+                let static_target = matches!(target, Expr::Ident(n)
+                    if !ctx.locals.contains_key(n)
+                        && (self.statics.contains_key(n) || self.value_static_sym(n).is_some()));
+                if let Expr::Ident(n) = target.clone() {
+                    let n = &n;
+                    if static_target {
+                    } else if ctx.raw_slots.contains(n) {
                         let rv = self.eval_int(value, ctx, out)?;
                         let slot = match ctx.locals.get(n) {
                             Some(s) => s.clone(),
@@ -1927,7 +2092,7 @@ impl LlvmGen {
                         let _ = writeln!(out, "  store i64 {rv}, ptr {slot}");
                         return Ok(());
                     }
-                    if ctx.raw_fslots.contains(n) {
+                    if !static_target && ctx.raw_fslots.contains(n) {
                         let fv = self.eval_float(value, ctx, out)?;
                         let slot = match ctx.locals.get(n) {
                             Some(s) => s.clone(),
@@ -2627,7 +2792,19 @@ impl LlvmGen {
             let prep_join = self.label("pjoin");
             let _ = writeln!(out, "  br i1 {is_lst}, label %{fast_prep}, label %{slow_prep}");
 
+            // The loop below reads elements through the raw items pointer
+            // only, so after this point LLVM treats the list value itself as
+            // dead and may keep it in no register or stack slot. The
+            // conservative GC would then free the list (and its items) at a
+            // safepoint inside the loop. A volatile store into a stack slot
+            // keeps a NaN-boxed reference visible to the stack scan for the
+            // whole loop. The slow path's prepared copy has no other owner
+            // at all, so it is pinned the same way.
+            let keep = self.vreg();
+            let _ = writeln!(out, "  {keep} = alloca i64");
+
             let _ = writeln!(out, "{fast_prep}:");
+            let _ = writeln!(out, "  store volatile i64 {it}, ptr {keep}");
             let fptr = self.vreg();
             let _ = writeln!(out, "  {fptr} = call ptr @lumen_list_items_ptr(i64 {it})");
             let _ = writeln!(out, "  br label %{prep_join}");
@@ -2635,6 +2812,7 @@ impl LlvmGen {
             let _ = writeln!(out, "{slow_prep}:");
             let slst = self.vreg();
             let _ = writeln!(out, "  {slst} = call i64 @lumen_iter_prep(i64 {it})");
+            let _ = writeln!(out, "  store volatile i64 {slst}, ptr {keep}");
             let slen = self.vreg();
             let _ = writeln!(out, "  {slen} = call i64 @lumen_len(i64 {slst})");
             let sptr = self.vreg();
@@ -2893,6 +3071,8 @@ impl LlvmGen {
             Expr::Ident(n) => {
                 if let Some(slot) = ctx.locals.get(n) {
                     let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
+                } else if let Some(sym) = self.value_static_sym(n) {
+                    let _ = writeln!(out, "  store i64 {v}, ptr @{sym}, align 8");
                 } else if let Some((sym, _, nty)) = self.statics.get(n).cloned() {
                     use crate::llvm_nogc::NativeTy;
                     if nty.is_aggregate() {
@@ -3047,15 +3227,24 @@ impl LlvmGen {
                     self.gen_caccess_store(&acc, v, ctx, out)?;
                     return Ok(());
                 }
-                self.need("lumen_struct_set", "void @lumen_struct_set(i64, ptr, i64)");
                 let o = self.gen_expr(obj, ctx, out)?;
                 let nm = self.add_str(name);
                 let p = self.vreg();
                 let _ = writeln!(out, "  {p} = {nm}");
-                let _ = writeln!(
-                    out,
-                    "  call void @lumen_struct_set(i64 {o}, ptr {p}, i64 {v})"
-                );
+                let hint = self.field_hint(name);
+                if hint >= 0 {
+                    self.need("lumen_struct_set_at", "void @lumen_struct_set_at(i64, ptr, i64, i64)");
+                    let _ = writeln!(
+                        out,
+                        "  call void @lumen_struct_set_at(i64 {o}, ptr {p}, i64 {hint}, i64 {v})"
+                    );
+                } else {
+                    self.need("lumen_struct_set", "void @lumen_struct_set(i64, ptr, i64)");
+                    let _ = writeln!(
+                        out,
+                        "  call void @lumen_struct_set(i64 {o}, ptr {p}, i64 {v})"
+                    );
+                }
             }
             _ => return Err("invalid assignment target".into()),
         }
@@ -3191,19 +3380,7 @@ impl LlvmGen {
                 "9221683186994511872".into()
             }),
             Expr::Nil => Ok("9221964661971222528".into()),
-            Expr::Str(s) => {
-                self.need("lumen_str_new_len", "i64 @lumen_str_new_len(ptr, i64)");
-                let g = self.add_str(s);
-                let p = self.vreg();
-                let _ = writeln!(out, "  {p} = {g}");
-                let r = self.vreg();
-                let _ = writeln!(
-                    out,
-                    "  {r} = call i64 @lumen_str_new_len(ptr {p}, i64 {})",
-                    s.len()
-                );
-                Ok(r)
-            }
+            Expr::Str(s) => Ok(self.emit_str_lit(s, out)),
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out),
             Expr::Ident(n) => {
                 if let Some(slot) = ctx.locals.get(n) {
@@ -3222,6 +3399,10 @@ impl LlvmGen {
                     } else {
                         Ok(r)
                     }
+                } else if let Some(sym) = self.value_static_sym(n) {
+                    let r = self.vreg();
+                    let _ = writeln!(out, "  {r} = load i64, ptr @{sym}, align 8");
+                    Ok(r)
                 } else if let Some((sym, _, nty)) = self.statics.get(n).cloned() {
                     use crate::llvm_nogc::NativeTy;
                     let align = nty.align(&self.cabi);
@@ -3481,13 +3662,19 @@ impl LlvmGen {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
                     return self.gen_caccess_load(&acc, ctx, out);
                 }
-                self.need("lumen_struct_get", "i64 @lumen_struct_get(i64, ptr)");
                 let o = self.gen_expr(obj, ctx, out)?;
                 let nm = self.add_str(name);
                 let p = self.vreg();
                 let _ = writeln!(out, "  {p} = {nm}");
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_struct_get(i64 {o}, ptr {p})");
+                let hint = self.field_hint(name);
+                if hint >= 0 {
+                    self.need("lumen_struct_get_at", "i64 @lumen_struct_get_at(i64, ptr, i64)");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_struct_get_at(i64 {o}, ptr {p}, i64 {hint})");
+                } else {
+                    self.need("lumen_struct_get", "i64 @lumen_struct_get(i64, ptr)");
+                    let _ = writeln!(out, "  {r} = call i64 @lumen_struct_get(i64 {o}, ptr {p})");
+                }
                 Ok(r)
             }
             Expr::Deref(_) => match crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
@@ -4318,8 +4505,18 @@ impl LlvmGen {
                     && self.known_float(lhs, ctx)
                     && self.known_float(rhs, ctx)
             }
-            Expr::Call { callee, .. } => {
-                matches!(&**callee, Expr::Ident(n) if self.info.float_ret.contains(n))
+            Expr::Call { callee, args } => match &**callee {
+                // gen_call reaches the builtin conversion whenever no local
+                // shadows it; it returns a float or raises.
+                Expr::Ident(n) if n == "float" => args.len() == 1 && !ctx.locals.contains_key(n),
+                Expr::Ident(n) => self.info.float_ret.contains(n),
+                _ => false,
+            },
+            // The builtin math functions in types::FLOAT_MATH return a float or
+            // raise; the guard is gen_method's test for a module call.
+            Expr::Method { obj, name, args } => {
+                matches!(&**obj, Expr::Ident(m) if m == "math" && self.math_is_module(ctx))
+                    && crate::types::is_float_math(name, args.len())
             }
             Expr::Field { .. } | Expr::Deref(_)
                 if self
@@ -4327,6 +4524,12 @@ impl LlvmGen {
                     .is_some_and(|t| matches!(t, crate::cabi::CType::F32 | crate::cabi::CType::F64)) =>
             {
                 true
+            }
+            // A field every write of which stores a float (types::float_fields):
+            // the read yields a float or raises. eval_float reads it boxed and
+            // reinterprets the bits.
+            Expr::Field { obj, name } if self.resolve_caccess_ty(e, ctx).is_none() => {
+                self.info.is_float_field_read(obj, name)
             }
             // Reading a proven C float access or float-list at an index yields a float.
             Expr::Index { obj, index } => {
@@ -4341,6 +4544,15 @@ impl LlvmGen {
             }
             _ => false,
         }
+    }
+
+    /// `math` resolves to the builtin module in this function (the same test
+    /// gen_method applies before it emits a module call).
+    fn math_is_module(&self, ctx: &Ctx) -> bool {
+        crate::builtins::is_module("math")
+            && !ctx.locals.contains_key("math")
+            && !ctx.raw_slots.contains("math")
+            && !self.statics.contains_key("math")
     }
 
     // A boxed float, including canonical NaN, has a valid f64 bit pattern.
@@ -4457,6 +4669,38 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = phi double [ {fv}, %{fast} ], [ {sv}, %{slow} ]");
                 Ok(r)
             }
+            // Exact math on proven floats: one LLVM operation with the same IEEE
+            // result as the runtime's libm call. min/max keep the runtime's
+            // `x < y ? x : y` NaN behaviour.
+            Expr::Method { obj, name, args }
+                if matches!(&**obj, Expr::Ident(m) if m == "math")
+                    && self.known_float(e, ctx)
+                    && args.iter().all(|a| self.known_float(a, ctx))
+                    && (float_intrinsic(name, args.len()).is_some()
+                        || matches!(name.as_str(), "min" | "max")) =>
+            {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval_float(a, ctx, out)?);
+                }
+                let r = self.vreg();
+                if let Some(f) = float_intrinsic(name, args.len()) {
+                    let params = vec!["double"; args.len()].join(", ");
+                    self.need(f, &format!("double @{f}({params})"));
+                    let a = vals
+                        .iter()
+                        .map(|v| format!("double {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(out, "  {r} = call double @{f}({a})");
+                } else {
+                    let c = self.vreg();
+                    let cmp = if name == "min" { "olt" } else { "ogt" };
+                    let _ = writeln!(out, "  {c} = fcmp {cmp} double {}, {}", vals[0], vals[1]);
+                    let _ = writeln!(out, "  {r} = select i1 {c}, double {}, double {}", vals[0], vals[1]);
+                }
+                Ok(r)
+            }
             // ident / call: eval boxed then bitcast i64 -> double
             _ => {
                 let v = self.gen_expr(e, ctx, out)?;
@@ -4544,19 +4788,7 @@ impl LlvmGen {
         let _ = writeln!(out, "  {arr} = alloca i64, i64 {}", parts.len());
         for (i, p) in parts.iter().enumerate() {
             let piece = match p {
-                FStrPart::Lit(l) => {
-                    self.need("lumen_str_new_len", "i64 @lumen_str_new_len(ptr, i64)");
-                    let g = self.add_str(l);
-                    let pp = self.vreg();
-                    let _ = writeln!(out, "  {pp} = {g}");
-                    let s = self.vreg();
-                    let _ = writeln!(
-                        out,
-                        "  {s} = call i64 @lumen_str_new_len(ptr {pp}, i64 {})",
-                        l.len()
-                    );
-                    s
-                }
+                FStrPart::Lit(l) => self.emit_str_lit(l, out),
                 FStrPart::Expr(e) => {
                     let v = self.gen_expr(e, ctx, out)?;
                     let s = self.vreg();
@@ -4681,11 +4913,16 @@ impl LlvmGen {
                 self.need("lumen_print_space", "void @lumen_print_space()");
                 self.need("lumen_print_nl", "void @lumen_print_nl()");
                 self.need("lumen_nil", "i64 @lumen_nil()");
-                for (i, a) in args.iter().enumerate() {
+                // Evaluate every argument before writing any: an argument
+                // that raises must not leave the earlier ones printed.
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.gen_expr(a, ctx, out)?);
+                }
+                for (i, v) in vals.iter().enumerate() {
                     if i > 0 {
                         let _ = writeln!(out, "  call void @lumen_print_space()");
                     }
-                    let v = self.gen_expr(a, ctx, out)?;
                     let _ = writeln!(out, "  call void @lumen_print_part(i64 {v})");
                 }
                 let _ = writeln!(out, "  call void @lumen_print_nl()");
@@ -5649,7 +5886,7 @@ impl LlvmGen {
                 && !self.statics.contains_key(m)
             {
                 let bf = crate::builtins::lookup(m, name)
-                    .ok_or_else(|| format!("native {m}: no fn '{name}'"))?;
+                    .ok_or_else(|| crate::builtins::unknown_module_fn(m, name))?;
                 self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
                 if m == "mem" {
                     return self.gen_mem_call(name, args, ctx, out);
@@ -5703,7 +5940,17 @@ impl LlvmGen {
                 {
                     Some(sname.clone())
                 } else {
-                    return Err(format!("struct '{sname}' has no method '{name}'"));
+                    let hint = crate::interp::closest_name(
+                        name,
+                        self.methods
+                            .keys()
+                            .filter(|(s, _)| s == sname)
+                            .map(|(_, m)| m.as_str()),
+                    );
+                    return Err(match hint {
+                        Some(h) => format!("struct '{sname}' has no method '{name}'; did you mean '{h}'?"),
+                        None => format!("struct '{sname}' has no method '{name}'"),
+                    });
                 }
             }
             Some(RecvKind::List | RecvKind::Map | RecvKind::Str) => None,
@@ -5974,15 +6221,11 @@ impl LlvmGen {
         let gsym = format!("@.fields.{}", sanitize(sname));
         if self.declared.insert(gsym.clone()) {
             // each name needs a private string constant
+            // The same string globals that field reads and writes pass:
+            // the runtime matches names by pointer before it compares text.
             let mut elems = Vec::new();
             for nm in names {
-                let (enc, n) = encode_cstr(nm);
-                let sg = format!("@.fstr{}", self.str_count);
-                self.str_count += 1;
-                let _ = writeln!(
-                    self.globals,
-                    "{sg} = private unnamed_addr constant [{n} x i8] c\"{enc}\""
-                );
+                let sg = self.str_global(nm);
                 elems.push(format!("ptr {sg}"));
             }
             let n = names.len();
@@ -6169,7 +6412,10 @@ impl LlvmGen {
                     }
                     Type::Named(n) if self.cabi.get(n).is_some() => {
                         let sz = self.cabi.get(n).unwrap().size;
-                        self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
+                        self.need("lumen_ffi_struct_arg", "void @lumen_ffi_struct_arg(i64, ptr, i64, ptr)");
+                        // A Lumen struct value is packed field by field; a cbuf
+                        // or pointer is copied.
+                        let desc = self.struct_desc(n).unwrap_or_else(|| "null".to_string());
                         let tmp = self.vreg();
                         let arr_sz = sz.max(16);
                         let _ = writeln!(out, "  {tmp} = alloca [{arr_sz} x i8], align 8");
@@ -6178,7 +6424,7 @@ impl LlvmGen {
                         }
                         let _ = writeln!(
                             out,
-                            "  call void @lumen_export_struct_copy(i64 {av}, ptr {tmp}, i64 {sz})"
+                            "  call void @lumen_ffi_struct_arg(i64 {av}, ptr {tmp}, i64 {sz}, ptr {desc})"
                         );
                         if !struct_uses_sret_for(sz, is_win) {
                             let ity = struct_llvm_ty_for(sz, is_win);
@@ -6441,6 +6687,9 @@ fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
         "group_by" => ("lumen_list_group_by", 1),
         "zip" => ("lumen_list_zip", 1),
         "enumerate" => ("lumen_list_enumerate", 0),
+        "copy" => ("lumen_list_copy", 0),
+        "extend" => ("lumen_list_extend", 1),
+        "clear" => ("lumen_list_clear", 0),
         "index" | "count" | "contains" | "has" | "remove" => {
             let sym = match name {
                 "index" => "lumen_list_index",
@@ -6478,6 +6727,22 @@ fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
         _ => return None,
     };
     (nargs == want).then_some((sym, nargs + 1))
+}
+
+/// A module path as shown in runtime errors: without Windows' `\\?\` prefix
+/// and with forward slashes.
+pub(crate) fn src_display_path(p: &str) -> String {
+    let p = p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/");
+    // Relative to the directory the build ran in, when the module is inside it.
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        let c = cwd.to_string_lossy();
+        let c = c.strip_prefix(r"\\?\").unwrap_or(&c).replace('\\', "/");
+        if let Some(rest) = p.strip_prefix(&format!("{}/", c.trim_end_matches('/'))) {
+            return rest.to_string();
+        }
+    }
+    p
 }
 
 // Encode a Rust string into an LLVM c"..." byte literal (with trailing NUL).
@@ -6671,6 +6936,43 @@ fn fcmp_cc(op: BinOp) -> &'static str {
 // Print a double in LLVM hex form when it isn't exactly representable as a
 // short decimal, so the bit pattern is preserved exactly (matches the asm
 // backend's .quad bits approach -> byte-identical float behavior).
+/// The LLVM intrinsic computing `math.<name>` exactly as the runtime's libm
+/// call does, for float arguments.
+/// LLVM `prefix` data holding the name record for `name`, laid out as
+/// codegen::fn_name_record writes it; empty for compiler-generated entry code.
+fn fn_name_prefix(name: &str) -> String {
+    let Some(name) = crate::codegen::trace_name(name) else {
+        return String::new();
+    };
+    let pad = crate::codegen::fn_name_padding(name.len());
+    let n = name.len();
+    let mut lit = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'.' {
+            lit.push(b as char);
+        } else {
+            let _ = write!(lit, "\\{b:02X}");
+        }
+    }
+    format!(
+        " prefix <{{ [{pad} x i8], [{n} x i8], i16, i64 }}> <{{ [{pad} x i8] zeroinitializer, [{n} x i8] c\"{lit}\", i16 {n}, i64 {} }}>",
+        crate::codegen::FN_NAME_MAGIC as i64
+    )
+}
+
+fn float_intrinsic(name: &str, arity: usize) -> Option<&'static str> {
+    Some(match (name, arity) {
+        ("sqrt", 1) => "llvm.sqrt.f64",
+        ("abs", 1) => "llvm.fabs.f64",
+        ("floor", 1) => "llvm.floor.f64",
+        ("ceil", 1) => "llvm.ceil.f64",
+        ("trunc", 1) => "llvm.trunc.f64",
+        ("round", 1) => "llvm.round.f64",
+        ("copysign", 2) => "llvm.copysign.f64",
+        _ => return None,
+    })
+}
+
 fn fmt_double(f: f64) -> String {
     format!("0x{:016X}", f.to_bits())
 }

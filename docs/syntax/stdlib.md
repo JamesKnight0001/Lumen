@@ -83,6 +83,10 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.push(v)` | append in place | `xs.push(4)` |
 | `xs.pop()` | remove + return the last | `xs.pop()` -> last element |
 | `xs.insert(i,v)` | insert at index `i` in place | `xs.insert(0,9)` |
+| `xs.extend(ys)` | append every item of `ys` in place | `xs.extend([4,5])` |
+| `xs.remove(v)` | delete the first item equal to `v`; raises if none | `[1,2,1].remove(1)` -> list is `[2,1]` |
+| `xs.clear()` | remove every item in place | `xs.clear()` -> list is `[]` |
+| `xs.copy()` | new list with the same items (shallow) | `[1,2].copy()` -> `[1,2]` |
 | `xs.contains(v)` | membership test | `[1,2].contains(2)` -> `true` |
 | `xs.index(v)` | index of first match, or `-1` | `[10,20,30].index(20)` -> `1` |
 | `xs.count(v)` | how many equal `v` | `[1,2,2,3].count(2)` -> `2` |
@@ -255,6 +259,7 @@ protocols.
 | `net.set_blocking(sock, on)` | Set blocking (`1`) or non-blocking (`0`) mode | `0`, or `-1` |
 | `net.set_opt(sock, name, val)` | Set a socket option (see below) | `0`, or `-1` |
 | `net.poll(sock, ms)` | Wait up to `ms` (`-1` = forever) for readiness; bit `1`=readable, bit `2`=writable | bitmask, or `-1` |
+| `net.poll_many(socks, ms)` | Wait up to `ms` (`-1` = forever) until any socket in the list is readable (a pending connection on a listener, data, or a closed peer) | list of ready sockets, empty on timeout |
 | `net.resolve(host)` | Resolve a hostname to a dotted IPv4 string | IP string, or `nil` |
 | `net.local_port(sock)` | The local port a socket is bound to (useful after `port=0`) | port, or `-1` |
 | `net.errno()` | The last socket error code (Winsock `WSAGetLastError`) | int |
@@ -351,16 +356,98 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | `crypto` | `sha256`, `sha512`, `blake3`, `hmac_sha256`, `hkdf_sha256`, `pbkdf2_sha256`, `argon2id`, `aes_gcm_encrypt`/`decrypt`, `chacha20_poly1305_encrypt`/`decrypt`, `x25519_*`, `ed25519_*`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq`, `zeroize` |
 | `regex` | Linear-time Thompson NFA: `is_valid`, `is_match`, `find`, `find_all`, `replace`, `replace_all`, `split`, compiled handles (`compile`, `compile_flags`, `captures`, `*_compiled`, `free`) |
 | `proc` | `run`, `shell`, `output`, `which`, streaming `spawn`/`write_stdin`/`close_stdin`/`read_stdout`/`read_stderr`/`try_wait`/`wait`/`kill` |
-| `http` | `url_encode`, `url_decode`, `get`, `post`, `request`, `request_ex`, HTTP server (`server_listen`, `server_accept`, `server_respond`, `server_close`) |
+| `http` | `url_encode`, `url_decode`, `get`, `post`, `request`, `request_ex`, HTTP server (`server_listen`, `server_accept`, `server_next`, `server_respond`, `server_close`) |
 | `tensor` | 2D tensors (`zeros`, `ones`, `matmul`, `softmax`, …) and N-D tensors with autograd (`nd_zeros`, `nd_reshape`, `nd_transpose`, `nd_slice`, `nd_matmul`, `nd_set_requires_grad`, `nd_backward`, `nd_grad`) |
 | `set` / `deque` / `heap` | Hash set (`new`, `from_list`, `add`, `has`, `union`, `intersect`, `diff`), double-ended queue (`push_front/back`, `pop_front/back`), and binary min-heap (`push`, `pop`, `peek`) |
 | `bigint` / `decimal` | Arbitrary-precision integers (`from_int`, `from_hex`, `add`, `mul`, `pow`, …) and fixed-scale decimal arithmetic (`add`, `sub`, `mul`, `div`, `round`, `to_float`) |
-| `io` / `encoding` / `compress` | Buffered file/stdin streams (`open`, `read_line`, `write`, `signal_trap`), `csv`/`toml`/`yaml`/`xml`/`msgpack`/`b64url`, `deflate`/`inflate`/`gzip`/`zlib`/`tar`/`zip`/`zstd` |
+| `io` / `encoding` / `compress` | Buffered file/stdin streams (`open`, `read_line`, `write`, `flush_stdout`, `signal_trap`), `csv`/`toml`/`yaml`/`xml`/`msgpack`/`b64url`, `deflate`/`inflate`/`gzip`/`zlib`/`tar`/`zip`/`zstd` |
 | `datetime` / `log` / `cli` / `uuid` | UTC & monotonic clocks + date formatting/parsing, leveled logging, CLI flag parser, `v4`/`v7` UUIDs |
-| `url` / `ws` / `sqlite` | URL parser/builder/query strings, WebSocket client/server (`connect`, `accept`, `send_text`, `recv`), embedded SQLite (`open`, `exec`, `query`, `close`) |
+| `url` / `ws` / `sqlite` | URL parser/builder/query strings, WebSocket client/server (`connect`, `accept`, `send_text`, `recv`), embedded SQLite (`open`, `exec`, `query`, `exec_params`, `query_params`, `error`, `close`) |
 | `atomic` / `thread` / `parallel` / `sync` / `simd` / `gpu` / `arena` | Lock-free atomics, OS threads, work pool, mutexes/barriers/channels, AVX2+FMA SIMD kernels, CUDA GPU compute, and bump arenas |
 
+To serve several requests on one connection, respond with a `Connection: keep-alive` header and read the next request with `http.server_next(conn)`, which returns `nil` (and closes the connection) when the client is done. Clients must wait for each response before sending the next request; pipelined requests are not supported.
+
+```lumen
+import http
+
+fn main():
+    let srv = http.server_listen("127.0.0.1", 8080)
+    while true:
+        let req = http.server_accept(srv)
+        while req != nil:
+            http.server_respond(req["conn"], 200, {"Connection": "keep-alive"}, f"hello {req['path']}")
+            req = http.server_next(req["conn"])
+```
+
+One thread can also serve many clients: wait on the listener and every connection with `net.poll_many`, and handle only the sockets it returns. There is no limit on the number of sockets (Windows uses `WSAPoll`, other systems `poll`).
+
+```lumen
+import net
+
+fn main():
+    let srv = net.listen("127.0.0.1", 8080)
+    let clients = []
+    while true:
+        let socks = [srv]
+        socks.extend(clients)
+        for s in net.poll_many(socks, -1):
+            if s == srv:
+                clients.push(net.accept(srv))
+            else:
+                let data = net.recv(s, 65536)
+                if data == nil or data == "":
+                    net.close(s)
+                    clients.remove(s)
+                else:
+                    net.send(s, data)
+```
+
+A native build buffers `print` output fully when stdout is a pipe or a file, and the interpreter and VM write each line. Call `io.flush_stdout()` after a line that another process waits for, such as the port a server prints.
+
+To serve many clients at once, accept connections with `net.accept` and give each one its own thread. `thread.detach(h)` lets a thread release its resources when it finishes instead of waiting for `thread.join`; do not join a detached handle. A program that calls `thread.spawn` needs the native runtime, so `lumen run` builds it with the LLVM backend into a temporary executable and runs that.
+
+```lumen
+import http
+import net
+import thread
+
+fn serve(conn):
+    let req = http.server_next(conn)
+    while req != nil:
+        http.server_respond(conn, 200, {"Connection": "keep-alive"}, f"hello {req['path']}")
+        req = http.server_next(conn)
+    return 0
+
+fn main():
+    let srv = http.server_listen("127.0.0.1", 8080)
+    while true:
+        # detach: the thread frees its own handle when the client leaves
+        thread.detach(thread.spawn(serve, net.accept(srv)))
+```
+
+The HTTP server refuses a request whose `Content-Length` exceeds 64 MiB (`server_accept` returns `nil`), and `server_respond` raises an error if a header name or value contains a carriage return or line feed, which would otherwise let the value inject extra headers. Responses carry the standard reason phrase for the status code (for example `403 Forbidden`).
+
 `proc.run` and `proc.shell` return `{"status": int, "stdout": str, "stderr": str, "ok": bool}`. `http.get/post/request` return `{"status": int, "body": str, "headers": map, "ok": bool}` (or `nil` on transport failure).
+
+## SQLite with parameters
+
+`sqlite` loads the system SQLite library at run time (`winsqlite3.dll` ships with Windows; `libsqlite3` on Linux and macOS). Pass values through `?` placeholders with `exec_params` and `query_params` instead of building SQL text, so a value can never change the statement. Parameters may be `int`, `float`, `str`, `bool` or `nil`.
+
+```lumen
+import sqlite
+
+fn main():
+    let db = sqlite.open(":memory:")
+    sqlite.exec(db, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, score REAL)")
+    sqlite.exec_params(db, "INSERT INTO users(name, score) VALUES (?, ?)", ["ann", 9.5])
+    for row in sqlite.query_params(db, "SELECT name, score FROM users WHERE score > ?", [5]):
+        print(row["name"], row["score"])        # ann 9.5
+    if not sqlite.exec(db, "SELEC 1"):
+        print(sqlite.error(db))                 # near "SELEC": syntax error
+    sqlite.close(db)
+```
+
+`exec` and `exec_params` return `false` on failure; `sqlite.error(db)` gives the last error message. `query` and `query_params` raise a catchable error and return a list of maps, one per row.
 
 ## The `mem`, `io`, and `cpu` modules (systems & freestanding)
 

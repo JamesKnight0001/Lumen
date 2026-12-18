@@ -17,7 +17,7 @@ lumen run examples/dodge/server.lm
 
 Both programs default to `127.0.0.1:43127`. To choose a different local port, set `$env:DODGE_PORT` to the same number in both terminals. The game also runs offline. Closing the server clears its in-memory leaderboard.
 
-Set `$env:DODGE_SEED` to an integer from 0 through 65,535 to select a course. Restarting uses the same course. Running `.\dodge.exe --profile` measures simulation and rendering separately in a hidden window.
+Set `$env:DODGE_SEED` to an integer from 0 through 65,535 to select a course. Restarting uses the same course. Running `.\dodge.exe --profile` measures simulation and rendering separately in a hidden window. The hidden window presents frames immediately instead of waiting for the display refresh, so the render figure is drawing work only (about 0.35 ms per frame on the development machine; a visible window waits for vsync).
 
 ## Replay API
 

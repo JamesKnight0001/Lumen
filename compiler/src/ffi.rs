@@ -451,6 +451,46 @@ fn decode_float_return(bits: i64, width: u8) -> f64 {
 // Marshal one Lumen Value into a raw 64-bit word. Floats are passed as their
 // IEEE bit pattern (the trampoline copies it into XMM too). Strings are pinned
 // as CStrings in `pin` so their pointers stay valid until after the call.
+/// Write a Lumen struct value into `out` with C struct `cst`'s layout, for a
+/// by-value struct parameter. The kinds and conversions match
+/// `lumen_ffi_struct_arg` in the native runtime.
+fn pack_struct_value(
+    cst: &crate::cabi::CStruct,
+    v: &Value,
+    out: &mut [u8],
+    pin: &mut Vec<CString>,
+) -> Result<(), String> {
+    let Value::Struct { name, fields } = v else { unreachable!() };
+    let Some(desc) = cst.pack_fields() else {
+        return Err(format!(
+            "FFI: struct '{}' has nested, array or bitfield fields; pass it as a cffi.cbuf or pointer",
+            cst.name
+        ));
+    };
+    if **name != *cst.name {
+        return Err(format!("FFI: expected struct '{}', got '{}'", cst.name, name));
+    }
+    let fields = fields.borrow();
+    for (fname, off, kind) in desc {
+        let fv = fields
+            .iter()
+            .find(|(k, _)| &**k == fname)
+            .map(|(_, v)| v)
+            .ok_or_else(|| format!("FFI: struct '{}' has no field '{}'", cst.name, fname))?;
+        let (word, width) = match kind {
+            9 => (val_word(fv, Some(32), pin)?, 4),
+            10 => (val_word(fv, Some(64), pin)?, 8),
+            11 => ((val_word(fv, None, pin)? != 0) as i64, 1),
+            1 | 2 => (val_word(fv, None, pin)?, 1),
+            3 | 4 => (val_word(fv, None, pin)?, 2),
+            5 | 6 => (val_word(fv, None, pin)?, 4),
+            _ => (val_word(fv, None, pin)?, 8),
+        };
+        out[off..off + width].copy_from_slice(&word.to_le_bytes()[..width]);
+    }
+    Ok(())
+}
+
 fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64, String> {
     if let Some(width) = width {
         let d = match v {
@@ -588,7 +628,8 @@ pub fn call_dll_with_cabi(
                                         );
                                     }
                                 }
-                                _ => return Err(format!("FFI: struct parameter '{sn}' needs a CBuf or pointer")),
+                                Value::Struct { .. } => pack_struct_value(cst, v, &mut copy, &mut pin)?,
+                                _ => return Err(format!("FFI: struct parameter '{sn}' needs a struct value, a CBuf or a pointer")),
                             }
                             if !crate::exports::struct_uses_sret(sz) {
                                 let mut w = 0i64;
@@ -665,7 +706,8 @@ pub fn call_dll_with_cabi(
                                         );
                                     }
                                 }
-                                _ => return Err(format!("FFI: struct parameter '{sn}' needs a CBuf or pointer")),
+                                Value::Struct { .. } => pack_struct_value(cst, v, &mut copy, &mut pin)?,
+                                _ => return Err(format!("FFI: struct parameter '{sn}' needs a struct value, a CBuf or a pointer")),
                             }
                             let nq = sz.div_ceil(8);
                             if sz <= 16 && ngp + nq <= max_gp {
@@ -799,6 +841,15 @@ pub fn call_dll_with_cabi(
             Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
             Type::Ptr(_) | Type::FnPtr { .. } => Value::Int(rax),
             Type::Named(n) if matches!(n.as_str(), "ptr" | "i64" | "u64") => Value::Int(rax),
+            // The bits above a narrow result are undefined in both C ABIs:
+            // extend from the declared width, as the native backends do.
+            Type::Named(n) if n == "bool" => Value::Bool(rax as u8 != 0),
+            Type::Named(n) if n == "i8" => Value::Int(rax as i8 as i64),
+            Type::Named(n) if n == "u8" => Value::Int(rax as u8 as i64),
+            Type::Named(n) if n == "i16" => Value::Int(rax as i16 as i64),
+            Type::Named(n) if n == "u16" => Value::Int(rax as u16 as i64),
+            Type::Named(n) if n == "i32" => Value::Int(rax as i32 as i64),
+            Type::Named(n) if n == "u32" => Value::Int(rax as u32 as i64),
             _ => Value::Int(crate::ast::wrap48(rax)),
         })
     }

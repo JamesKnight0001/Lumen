@@ -534,6 +534,10 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
         return true;
     }
     match (expected, actual) {
+        // A DLL `handle` is an opaque token for any managed value: an export
+        // declared `-> handle` returns a struct, list or map, and the runtime
+        // registers it (docs/lumen/dlls.md).
+        (Type::Named(e), _) if e == "handle" => true,
         (Type::Optional(inner), Type::Nil) => {
             let _ = inner;
             true
@@ -585,6 +589,16 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
                     .all(|(e, a)| types_compatible(e, a))
         }
         (Type::Tuple(_), Type::Named(a)) | (Type::Named(a), Type::Tuple(_)) if a == "list" => true,
+        // An untyped `list` (a literal, or one built by `push`) passes where
+        // `list[T]` is expected, and back, when `T` is a struct or another
+        // non-numeric type: element types there document intent and every
+        // engine stores the elements boxed. Numeric element types stay
+        // strict, because native code may keep `list[f64]` elements raw.
+        (Type::Generic(g, args), Type::Named(a)) | (Type::Named(a), Type::Generic(g, args))
+            if g == "list" && a == "list" =>
+        {
+            args.iter().all(|t| !matches!(t, Type::Named(n) if is_int_name(n) || is_float_name(n)))
+        }
         _ => expected == actual,
     }
 }
@@ -833,6 +847,24 @@ fn check_stmt(
                     return Ok(());
                 }
             }
+            // `p.x = v` on a value of known struct type: check `v` against
+            // the field's declared type, as the constructor already does.
+            if let Expr::Field { obj, name: fname } = target {
+                if let Type::Named(sname) = infer_tc_expr(ctx, obj, env)? {
+                    if let Some(sd) = ctx.structs.get(&sname) {
+                        if let Some(fd) = sd.fields.iter().find(|f| &f.name == fname) {
+                            check_expr_assign_compatibility(
+                                ctx,
+                                &fd.ty,
+                                value,
+                                env,
+                                &format!("assignment to '{sname}.{fname}' in {fn_name}"),
+                            )?;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             infer_tc_expr(ctx, target, env)?;
             infer_tc_expr(ctx, value, env)?;
         }
@@ -859,8 +891,12 @@ fn check_stmt(
         }
         Stmt::Return(None) => {
             if let Some(rt) = ret_ty {
+                // A bare `return` ends a `-> void` function (common in
+                // freestanding interrupt handlers and early exits).
+                let is_void = matches!(rt, Type::Named(n) if n == "void");
                 if !matches!(rt, Type::Unknown | Type::Dynamic | Type::Nil)
                     && !matches!(rt, Type::Optional(_))
+                    && !is_void
                 {
                     return Err(format!(
                         "type error in return from '{fn_name}': expected '{}', found 'nil'",

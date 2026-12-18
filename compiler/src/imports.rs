@@ -558,7 +558,8 @@ impl<'a> Resolver<'a> {
                         e
                     ))
                 })?;
-                let sub = crate::parse_program(&src)?;
+                let file_id = crate::srcmap::register(&canonical_path.to_string_lossy());
+                let sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
                 let id = self.next_id;
                 self.next_id += 1;
                 let info = analyze_module(id, &sub);

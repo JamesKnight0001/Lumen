@@ -790,17 +790,6 @@ fn opt_block(body: &mut Vec<Stmt>) -> bool {
     changed
 }
 
-// Track the line number of the first SrcLine in a block, for hoisting
-// out of loops. Returns Some(n) if a SrcLine is found before any other
-// statement; None if the block is empty or starts with a non-SrcLine stmt.
-fn first_srcline(body: &[Stmt]) -> Option<u32> {
-    if let Some(Stmt::SrcLine(n)) = body.first() {
-        Some(*n)
-    } else {
-        None
-    }
-}
-
 pub fn strip_srclines(body: &mut Vec<Stmt>) {
     strip_srclines_changed(body);
 }
@@ -808,11 +797,7 @@ pub fn strip_srclines(body: &mut Vec<Stmt>) {
 fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
     let mut changed = false;
     // Phase 1: recursively process nested blocks.
-    // For loops, capture the first SrcLine before stripping, strip, remove
-    // all SrcLines from the loop body, then schedule a hoist insert.
-    let mut loop_hoists: Vec<(usize, u32)> = Vec::new();
-
-    for (idx, s) in body.iter_mut().enumerate() {
+    for s in body.iter_mut() {
         match s {
             Stmt::If {
                 then, elifs, els, ..
@@ -831,23 +816,13 @@ fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
                     }
                 }
             }
-            // For loops: hoist the loop body's FIRST SrcLine out to before
-            // the loop. This eliminates per-iteration SrcLine writes while
-            // preserving fault attribution (the hoisted line is reported
-            // for any fault inside the loop body).
+            // Loop bodies keep their line markers, so a fault inside a loop
+            // names its own statement. Natively a marker is one store; the
+            // VM keeps lines in a side table and the markers cost nothing.
+            // (Markers used to be hoisted out of loops, so every fault in a
+            // loop reported the loop's first line.)
             Stmt::While { body: loop_body, .. } | Stmt::For { body: loop_body, .. } => {
-                let hoisted = first_srcline(loop_body);
                 if strip_srclines_changed(loop_body) {
-                    changed = true;
-                }
-                let before_len = loop_body.len();
-                // Remove ALL SrcLines from the loop body.
-                loop_body.retain(|s| !matches!(s, Stmt::SrcLine(_)));
-                if loop_body.len() != before_len {
-                    changed = true;
-                }
-                if let Some(n) = hoisted {
-                    loop_hoists.push((idx, n));
                     changed = true;
                 }
             }
@@ -870,12 +845,6 @@ fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
         }
     }
 
-    // Phase 1b: insert hoisted SrcLines before loops (reverse order to
-    // keep insert positions stable).
-    for (idx, n) in loop_hoists.into_iter().rev() {
-        body.insert(idx, Stmt::SrcLine(n));
-    }
-
     // Phase 2: drop dead SrcLine markers (those before non-faulting stmts).
     let mut out: Vec<Stmt> = Vec::with_capacity(body.len());
     let mut i = 0;
@@ -890,7 +859,7 @@ fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
         out.push(body[i].clone());
         i += 1;
     }
-    // Dedup consecutive identical SrcLines (hoist may create duplicates).
+    // Dedup consecutive identical SrcLines.
     let mut deduped: Vec<Stmt> = Vec::with_capacity(out.len());
     for s in out {
         if let Stmt::SrcLine(n) = &s {
