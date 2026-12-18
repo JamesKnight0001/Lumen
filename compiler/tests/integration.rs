@@ -56,6 +56,88 @@ fn run_ok(src: &str) -> bool {
 }
 
 #[test]
+fn desktop_template_generates_named_and_current_directory_projects_without_overwriting() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let root = std::env::temp_dir().join(format!("lumen_desktop_template_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, destination) in [("Named Notes", "Named Notes"), ("Current Notes", ".")] {
+        let project = root.join(name);
+        let cwd = if destination == "." {
+            std::fs::create_dir(&project).unwrap();
+            &project
+        } else {
+            &root
+        };
+        let generated = std::process::Command::new(lumen)
+            .args(["new", "--template", "desktop", destination])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let slug = name.to_ascii_lowercase().replace(' ', "-");
+        let manifest = std::fs::read_to_string(project.join("lumen.toml")).unwrap();
+        assert!(manifest.contains(&format!("name = \"{slug}\"")));
+        assert!(manifest.contains("entry = \"src/main.lm\""));
+        let backend = std::fs::read_to_string(project.join("src/linux/ui.lm")).unwrap();
+        assert!(backend.contains(&format!("org.lumen.app-{slug}")));
+        let shared = std::fs::read_to_string(project.join("src/shared/notes_app.lm")).unwrap();
+        assert!(shared.contains(name));
+        for entry in ["src/main.lm"] {
+            let checked = std::process::Command::new(lumen)
+                .args(["check", entry])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            assert!(
+                checked.status.success(),
+                "{entry}: {}",
+                String::from_utf8_lossy(&checked.stderr)
+            );
+        }
+        let windows_checked = std::process::Command::new(lumen)
+            .args(["check", "src/main.lm", "--target", "x86_64-pc-windows-gnu"])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            windows_checked.status.success(),
+            "windows target: {}",
+            String::from_utf8_lossy(&windows_checked.stderr)
+        );
+        let repeated = std::process::Command::new(lumen)
+            .args(["new", "--template", "desktop", destination])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(!repeated.status.success());
+        assert_eq!(
+            std::fs::read_to_string(project.join("lumen.toml")).unwrap(),
+            manifest
+        );
+    }
+    let occupied = root.join("occupied");
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("README.md"), "keep this file").unwrap();
+    let rejected = std::process::Command::new(lumen)
+        .args(["new", "--template", "desktop", "."])
+        .current_dir(&occupied)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(
+        std::fs::read_to_string(occupied.join("README.md")).unwrap(),
+        "keep this file"
+    );
+    assert!(!occupied.join("lumen.toml").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn parses_hello() {
     let prog = parse_program("fn main():\n    print(\"hi\")\n").expect("parse");
     assert!(!prog.is_empty());
@@ -1699,6 +1781,29 @@ fn main():
 
 #[cfg(target_os = "linux")]
 #[test]
+fn linux_cffi_peek_i16_reads_signed_raw_pointer() {
+    let dir = std::env::temp_dir().join(format!("lumen_linux_peek_i16_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("peek_i16.lm");
+    std::fs::write(
+        &lm,
+        r#"import cffi
+fn main():
+    let bytes = cffi.cbuf(4)
+    cffi.set_i16(bytes, 0, -12345)
+    cffi.set_i16(bytes, 2, 23456)
+    print(str(cffi.peek_i16(cffi.addr(bytes))) + "|" + str(cffi.peek_i16(cffi.addr(bytes) + 2)))
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "peek_i16", false);
+    assert_eq!(output.trim(), "-12345|23456");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn linux_ffi_keeps_libraries_loaded_for_pointer_returns() {
     let dir = std::env::temp_dir().join(format!("lumen_linux_ffi_lifetime_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1796,6 +1901,12 @@ int64_t invoke_callback(void *p) {
     typedef int64_t (*Callback)(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t);
     return ((Callback)p)(1,2,3,4,5,6,7,8);
 }
+int64_t invoke_callback_repeated(void *p, int64_t count) {
+    typedef int64_t (*Callback)(void);
+    Callback callback = (Callback)p;
+    for (int64_t i = 0; i < count; ++i) callback();
+    return count;
+}
 "#,
     )
     .unwrap();
@@ -1890,6 +2001,50 @@ fn main():
         );
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "136 true");
     }
+
+    let callback_error_lm = dir.join("callback_error.lm");
+    std::fs::write(
+        &callback_error_lm,
+        format!(
+            r#"import cffi
+extern "C" from "{}":
+    fn invoke_callback_repeated(cb: ptr, count: i64) -> i64
+fn fail_callback():
+    raise "expected callback failure"
+fn main():
+    let callback = cffi.callback(fail_callback)
+    let count = invoke_callback_repeated(callback, 300)
+    print(count, cffi.callback_error(), cffi.callback_free(callback))
+"#,
+            library.display()
+        ),
+    )
+    .unwrap();
+    let executable = dir.join("callback_error");
+    let build = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .arg("build")
+        .arg(&callback_error_lm)
+        .args(["--backend", "llvm"])
+        .env("LUMEN_LLVM_OPT", "-O2")
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = std::process::Command::new(executable).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "300 expected callback failure true"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

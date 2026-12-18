@@ -40,6 +40,7 @@ The Windows installer can put `lumen` on your path and install the editor tools.
 | Try an expression interactively or check a file | Use `lumen repl`, `lumen -c 'print(2 ** 10)'`, or `lumen check file.lm`. [CLI guide](docs/lumen/running.md) |
 | Choose a hosted native backend | LLVM uses clang and lld. Select the x86-64 assembly backend with `lumen build file.lm --backend asm`. [Execution modes](docs/lumen/two-backends.md) |
 | Build a game or a local service | Dodge uses Direct2D for its Windows client and shares a deterministic simulation with its replay-verifying score server. [Build and play Dodge](examples/dodge/README.md) |
+| Build a native desktop app | The experimental Linux GTK4 and Windows Win32 modules share a notes-app contract, native controls, event loops, close/resize callbacks, and callback error capture. Start with lumen new --template desktop. [Desktop UI design and status](docs/lumen/desktop-ui.md) · [Examples and packaging](examples/desktop/) |
 | Call native code or export a library | Use typed `extern` declarations, `repr(C)` layouts, and the compiler's library output modes. [FFI](docs/lumen/ffi.md) · [Building a DLL](docs/lumen/dlls.md) |
 | Work without the hosted runtime | The freestanding targets produce i686 Multiboot images and x86-64 Windows driver images. [Supported subset and targets](docs/lumen/drivers-and-kernels.md) |
 | Understand runtime cost | The performance guide describes numeric specialization, ordered-map deletion, and measured workloads. [Performance and benchmarks](docs/lumen/performance.md) |

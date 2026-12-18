@@ -1,0 +1,23 @@
+# Win32 common open/save dialog API probe.
+import windows.ui
+
+fn report_dialog(kind):
+    return fn(status, path, error):
+        if status == "completed":
+            print(kind + " completed: " + path)
+        elif status == "cancelled":
+            print(kind + " cancelled")
+        else:
+            print(kind + " failed: " + error)
+
+fn build(window):
+    let controls = ui.column(window)
+    ui.button(controls, "Open file...", fn():
+        ui.open_file(window, "Open file", report_dialog("Open"))
+    )
+    ui.button(controls, "Save file...", fn():
+        ui.save_file(window, "Save file", report_dialog("Save"))
+    )
+
+fn main():
+    ui.run("Win32 file dialog probe", 420, 180, build)

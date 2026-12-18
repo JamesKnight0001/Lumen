@@ -1,6 +1,6 @@
 # Building and calling a Windows library
 
-Use `--kind cdylib` when a C or C++ application needs to call Lumen code through a Windows DLL. The generated header describes C ABI version 2. Hosted initialization runs lazily on the first exported call, including any top-level Lumen statements.
+Use `--kind cdylib` when a C or C++ application needs to call Lumen code through a Windows DLL. The generated header describes C ABI version 3. Hosted initialization runs lazily on the first exported call, including any top-level Lumen statements.
 
 ## Build a library and call it from C
 
@@ -60,7 +60,7 @@ lumen build structlib.lm --kind staticlib -o structlib.a
 lumen emit structlib.lm --kind obj -o structlib.o
 ```
 
-## C ABI version 2
+## C ABI version 3
 
 | Lumen declaration | C boundary | Ownership or conversion |
 |---|---|---|

@@ -1,0 +1,712 @@
+# Experimental Windows backend for the examples/desktop shared UI contract.
+# It uses native Win32 controls and the normal message loop. The app receives
+# opaque Lumen function handles; native HWND values stay inside this module.
+import cffi
+
+extern "system" from "kernel32.dll":
+    fn GetModuleHandleW(name: ptr) -> ptr
+    fn GlobalAlloc(flags: u32, bytes: u64) -> ptr
+    fn GlobalLock(memory: ptr) -> ptr
+    fn GlobalUnlock(memory: ptr) -> bool
+    fn GlobalFree(memory: ptr) -> ptr
+    fn GlobalSize(memory: ptr) -> u64
+    fn MultiByteToWideChar(code_page: u32, flags: u32, source: ptr, source_len: i32, dest: ptr, dest_len: i32) -> i32
+    fn WideCharToMultiByte(code_page: u32, flags: u32, source: ptr, source_len: i32, dest: ptr, dest_len: i32, default_char: ptr, used_default: ptr) -> i32
+
+extern "system" from "user32.dll":
+    fn SetProcessDpiAwarenessContext(context: ptr) -> bool
+    fn GetDpiForSystem() -> u32
+    fn GetDpiForWindow(hwnd: ptr) -> u32
+    fn SetWindowPos(hwnd: ptr, insert_after: ptr, x: i32, y: i32, width: i32, height: i32, flags: u32) -> bool
+    fn LoadCursorW(instance: ptr, name: ptr) -> ptr
+    fn RegisterClassExW(wc: ptr) -> u16
+    fn UnregisterClassW(name: ptr, instance: ptr) -> i32
+    fn CreateWindowExW(ex: u32, class_name: ptr, title: ptr, style: u32, x: i32, y: i32, width: i32, height: i32, parent: ptr, menu: ptr, instance: ptr, param: ptr) -> ptr
+    fn DestroyWindow(hwnd: ptr) -> i32
+    fn ShowWindow(hwnd: ptr, command: i32) -> i32
+    fn UpdateWindow(hwnd: ptr) -> i32
+    fn GetMessageW(msg: ptr, hwnd: ptr, min_filter: u32, max_filter: u32) -> i32
+    fn TranslateMessage(msg: ptr) -> i32
+    fn DispatchMessageW(msg: ptr) -> i64
+    fn IsDialogMessageW(window: ptr, msg: ptr) -> bool
+    fn DefWindowProcW(hwnd: ptr, message: u32, wparam: u64, lparam: i64) -> i64
+    fn PostQuitMessage(exit_code: i32) -> nil
+    fn MessageBoxW(hwnd: ptr, text: ptr, caption: ptr, flags: u32) -> i32
+    fn GetKeyState(key: i32) -> i16
+    fn CreateAcceleratorTableW(accel: ptr, count: i32) -> ptr
+    fn DestroyAcceleratorTable(table: ptr) -> i32
+    fn TranslateAcceleratorW(hwnd: ptr, table: ptr, msg: ptr) -> i32
+    fn SetTimer(hwnd: ptr, id: u64, interval_ms: u32, callback: ptr) -> u64
+    fn KillTimer(hwnd: ptr, id: u64) -> i32
+    fn GetWindowTextLengthW(hwnd: ptr) -> i32
+    fn GetWindowTextW(hwnd: ptr, text: ptr, max_count: i32) -> i32
+    fn SetWindowTextW(hwnd: ptr, text: ptr) -> i32
+    fn SendMessageW(hwnd: ptr, message: u32, wparam: u64, lparam: i64) -> i64
+    fn GetClientRect(hwnd: ptr, rect: ptr) -> i32
+    fn MoveWindow(hwnd: ptr, x: i32, y: i32, width: i32, height: i32, repaint: i32) -> i32
+    fn CreateMenu() -> ptr
+    fn CreatePopupMenu() -> ptr
+    fn AppendMenuW(menu: ptr, flags: u32, item: u64, label: ptr) -> bool
+    fn SetMenu(hwnd: ptr, menu: ptr) -> bool
+    fn DrawMenuBar(hwnd: ptr) -> bool
+    fn DestroyMenu(menu: ptr) -> bool
+    fn OpenClipboard(owner: ptr) -> bool
+    fn CloseClipboard() -> bool
+    fn EmptyClipboard() -> bool
+    fn SetClipboardData(format: u32, memory: ptr) -> ptr
+    fn GetClipboardData(format: u32) -> ptr
+
+extern "system" from "comdlg32.dll":
+    fn GetOpenFileNameW(options: ptr) -> bool
+    fn GetSaveFileNameW(options: ptr) -> bool
+    fn CommDlgExtendedError() -> u32
+
+fn _make_window(state):
+    return fn(operation, arg0, arg1):
+        if operation == "native":
+            return state["hwnd"]
+        if operation == "dpi":
+            return state["dpi"]
+        if operation == "next_y":
+            let y = state["next_y"]
+            state["next_y"] = y + arg0 + 8
+            return y
+        if operation == "next_control":
+            let id = state["next_control"]
+            state["next_control"] = id + 1
+            if id > 59999:
+                raise "too many controls in one desktop window"
+            return id
+        if operation == "next_timer":
+            let id = state["next_timer"]
+            state["next_timer"] = id + 1
+            if id > 65535:
+                raise "too many UI timers in one desktop window"
+            return id
+        if operation == "next_menu":
+            let id = state["next_menu"]
+            state["next_menu"] = id + 1
+            if id >= 1000:
+                raise "too many menu items in one desktop window"
+            return id
+        if operation == "add_menu_handler":
+            state["menu_handlers"][arg0] = arg1
+            return nil
+        if operation == "get_menu":
+            if state["menu_bar"] == 0:
+                let menu_bar = CreateMenu()
+                if menu_bar == 0:
+                    raise "CreateMenu failed"
+                state["menu_bar"] = menu_bar
+                if SetMenu(state["hwnd"], menu_bar) == false:
+                    DestroyMenu(menu_bar)
+                    state["menu_bar"] = 0
+                    raise "SetMenu failed"
+            return state["menu_bar"]
+        if operation == "instance":
+            return state["instance"]
+        if operation == "add_handler":
+            state["handlers"][arg0] = arg1
+            return nil
+        if operation == "set_close":
+            state["close"] = arg0
+            return nil
+        if operation == "set_resize":
+            state["resize"] = arg0
+            return nil
+        if operation == "set_change":
+            state["changes"][arg0] = arg1
+            return nil
+        if operation == "set_shortcut":
+            state["shortcuts"].push({"key": arg0, "modifiers": arg1["modifiers"], "handler": arg1["handler"]})
+            return nil
+        if operation == "add_timer":
+            state["timers"][arg0] = arg1
+            state["timer_ids"].push(arg0)
+            return nil
+        if operation == "cancel_timer":
+            if state["timers"].has(arg0):
+                KillTimer(state["hwnd"], arg0)
+                state["timers"].remove(arg0)
+                return true
+            return false
+        if operation == "add_child":
+            state["children"].push(arg1)
+            return nil
+        return nil
+
+fn _scale(value: i32, dpi: i32) -> i32:
+    return value * dpi / 96
+
+fn _utf8_to_wide(value: str):
+    let source = cffi.str_ptr(value)
+    let units = MultiByteToWideChar(65001, 8, source, -1, 0, 0)  # UTF-8; reject malformed input.
+    if units <= 0:
+        raise "Could not convert UI text from UTF-8 to UTF-16"
+    let wide = cffi.cbuf(units * 2)
+    if MultiByteToWideChar(65001, 8, source, -1, cffi.addr(wide), units) != units:
+        raise "Could not convert UI text from UTF-8 to UTF-16"
+    return wide
+
+fn _wide_to_utf8(wide, units: i32):
+    if units == 0:
+        return ""
+    let bytes = WideCharToMultiByte(65001, 0x80, wide, units, 0, 0, 0, 0)  # Reject malformed UTF-16.
+    if bytes <= 0:
+        raise "Could not convert UI text from UTF-16 to UTF-8"
+    let utf8 = cffi.cbuf(bytes + 1)
+    if WideCharToMultiByte(65001, 0x80, wide, units, cffi.addr(utf8), bytes, 0, 0) != bytes:
+        raise "Could not convert UI text from UTF-16 to UTF-8"
+    return cffi.cstr_read(cffi.addr(utf8))
+
+fn _wide_z_to_utf8(wide, capacity_units: i32):
+    let units = 0
+    while units < capacity_units and cffi.peek_i16(wide + units * 2) != 0:
+        units = units + 1
+    if units == capacity_units:
+        raise "UTF-16 text is not NUL terminated within its buffer"
+    return _wide_to_utf8(wide, units)
+
+fn _window_text(hwnd):
+    let length = GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return ""
+    let buffer = cffi.cbuf((length + 1) * 2)
+    let copied = GetWindowTextW(hwnd, cffi.addr(buffer), length + 1)
+    if copied <= 0:
+        return ""
+    return _wide_to_utf8(cffi.addr(buffer), copied)
+
+fn _unscale(value: i32, dpi: i32) -> i32:
+    return value * 96 / dpi
+
+fn _make_widget(hwnd, kind, window, control_id):
+    return fn(operation, value):
+        if operation == "native":
+            return hwnd
+        if operation == "text":
+            return _window_text(hwnd)
+        if operation == "set_text":
+            let wide = _utf8_to_wide(value)
+            SetWindowTextW(hwnd, cffi.addr(wide))
+            return nil
+        if operation == "checked":
+            return SendMessageW(hwnd, 0x00f0, 0, 0) != 0  # BM_GETCHECK
+        if operation == "set_checked":
+            let check_state = 0
+            if value:
+                check_state = 1
+            SendMessageW(hwnd, 0x00f1, check_state, 0)  # BM_SETCHECK
+            return nil
+        if operation == "selected":
+            return SendMessageW(hwnd, 0x0188, 0, 0)  # LB_GETCURSEL
+        if operation == "select":
+            SendMessageW(hwnd, 0x0186, value, 0)  # LB_SETCURSEL
+            return nil
+        if operation == "on_change":
+            let user_handler = value
+            let change_handler = fn():
+                user_handler(_window_text(hwnd))
+            window("set_change", control_id, change_handler)
+            return nil
+        return nil
+
+fn _window_proc(state, hwnd, message, wparam, lparam):
+    if message == 0x0001:  # WM_CREATE
+        state["hwnd"] = hwnd
+        state["dpi"] = GetDpiForWindow(hwnd)
+        let window = _make_window(state)
+        state["window"] = window
+        let build = state["build"]
+        if build != nil:
+            build(window)
+        return 0
+
+    if message == 0x02e0:  # WM_DPICHANGED: use the suggested outer bounds at the new scale.
+        let dpi = wparam & 0xffff
+        if dpi > 0:
+            state["dpi"] = dpi
+        let rect = lparam
+        let left = cffi.peek_i32(rect)
+        let top = cffi.peek_i32(rect + 4)
+        let right = cffi.peek_i32(rect + 8)
+        let bottom = cffi.peek_i32(rect + 12)
+        SetWindowPos(hwnd, 0, left, top, right - left, bottom - top, 0x14)  # SWP_NOZORDER | SWP_NOACTIVATE
+        return 0
+
+    if message == 0x0111:  # WM_COMMAND
+        let control_id = wparam & 0xffff
+        let notification = (wparam >> 16) & 0xffff
+        if (notification == 0 or notification == 1) and state["handlers"].has(control_id):
+            let handler = state["handlers"][control_id]
+            handler()
+            return 0
+        if notification == 0x0300 and state["changes"].has(control_id):  # EN_CHANGE
+            let handler = state["changes"][control_id]
+            handler()
+            return 0
+
+    if message == 0x0113:  # WM_TIMER
+        if state["timers"].has(wparam):
+            state["timers"][wparam]()
+            return 0
+
+    if message == 0x0111:  # WM_COMMAND
+        let command_id = wparam & 0xffff
+        if state["menu_handlers"].has(command_id):
+            state["menu_handlers"][command_id]()
+            return 0
+        if state["shortcut_handlers"].has(command_id):
+            state["shortcut_handlers"][command_id]()
+            return 0
+
+    if message == 0x0005:  # WM_SIZE; notification only, return value is ignored.
+        let rect = cffi.cbuf(16)
+        GetClientRect(hwnd, cffi.addr(rect))
+        let width = cffi.get_i32(rect, 8) - cffi.get_i32(rect, 0)
+        let height = cffi.get_i32(rect, 12) - cffi.get_i32(rect, 4)
+        _layout_children(state, width, height)
+        let resize_handler = state["resize"]
+        if resize_handler != nil:
+            resize_handler(_unscale(width, state["dpi"]), _unscale(height, state["dpi"]))
+        return 0
+
+    if message == 0x0010:  # WM_CLOSE
+        let close_handler = state["close"]
+        if close_handler != nil and close_handler() == false:
+            return 0
+        DestroyWindow(hwnd)
+        return 0
+
+    if message == 0x0002:  # WM_DESTROY
+        # Timers use the window procedure as their dispatch target. Kill all
+        # of them and release their handlers before the window state is torn
+        # down or the WndProc callback is freed.
+        for timer_id in state["timer_ids"]:
+            KillTimer(hwnd, timer_id)
+        state["timer_ids"] = []
+        state["timers"] = {}
+        state["menu_handlers"] = {}
+        if state["menu_bar"] != 0:
+            let menu_bar = state["menu_bar"]
+            SetMenu(hwnd, 0)
+            DestroyMenu(menu_bar)
+            state["menu_bar"] = 0
+        state["hwnd"] = 0
+        PostQuitMessage(state["exit_code"])
+        return 0
+
+    return DefWindowProcW(hwnd, message, wparam, lparam)
+
+fn _layout_children(state, client_width, client_height):
+    let margin = _scale(20, state["dpi"])
+    let available = client_width - margin * 2
+    let content_width = available
+    if content_width < 1:
+        content_width = 1
+    for child in state["children"]:
+        let width = content_width
+        let button_width = _scale(160, state["dpi"])
+        if child["kind"] == "button" and width > button_width:
+            width = button_width
+        MoveWindow(child["native"], margin, _scale(child["y"], state["dpi"]), width, _scale(child["height"], state["dpi"]), 1)
+
+fn _show_callback_error(state, hwnd):
+    let message = cffi.callback_error()
+    if message != nil:
+        let message_wide = _utf8_to_wide(message)
+        let title_wide = _utf8_to_wide(state["title"])
+        MessageBoxW(hwnd, cffi.addr(message_wide), cffi.addr(title_wide), 0)
+        state["exit_code"] = 1
+        if state["hwnd"] != 0:
+            DestroyWindow(state["hwnd"])
+
+pub fn run(title: str, width: i32, height: i32, build_fn):
+    if not SetProcessDpiAwarenessContext(-4):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        raise "Could not enable per-monitor DPI awareness"
+    let instance = GetModuleHandleW(0)
+    let class_name = "LumenNativeUiWindow"
+    let class_name_wide = _utf8_to_wide(class_name)
+    let title_wide = _utf8_to_wide(title)
+    let dpi = GetDpiForSystem()
+    if dpi == 0:
+        dpi = 96
+    let state = {
+        "hwnd": 0,
+        "dpi": dpi,
+        "instance": instance,
+        "next_y": 20,
+        "next_control": 1000,
+        "next_timer": 1,
+        "next_menu": 1,
+        "menu_bar": 0,
+        "timer_ids": [],
+        "handlers": {},
+        "changes": {},
+        "shortcuts": [],
+        "shortcut_handlers": {},
+        "menu_handlers": {},
+        "timers": {},
+        "children": [],
+        "close": nil,
+        "resize": nil,
+        "build": build_fn,
+        "title": title,
+        "exit_code": 0,
+        "window": nil,
+    }
+    let procedure = cffi.callback(fn(hwnd, message, wparam, lparam) = _window_proc(state, hwnd, message, wparam, lparam))
+    let wc = cffi.cbuf(80)  # WNDCLASSEXW on x86-64 Windows.
+    cffi.set_i32(wc, 0, 80)  # cbSize
+    cffi.set_i32(wc, 4, 3)   # CS_HREDRAW | CS_VREDRAW
+    cffi.set_ptr(wc, 8, procedure)
+    cffi.set_ptr(wc, 24, instance)
+    cffi.set_ptr(wc, 40, LoadCursorW(0, 32512))  # IDC_ARROW resource ID -> HCURSOR.
+    cffi.set_ptr(wc, 48, 6)      # COLOR_WINDOW + 1 stock brush
+    cffi.set_ptr(wc, 64, cffi.addr(class_name_wide))
+
+    if RegisterClassExW(wc) == 0:
+        cffi.callback_free(procedure)
+        raise "RegisterClassExW failed"
+
+    let hwnd = CreateWindowExW(0, cffi.addr(class_name_wide), cffi.addr(title_wide), 0x00cf0000, _scale(100, dpi), _scale(100, dpi), _scale(width, dpi), _scale(height, dpi), 0, 0, instance, 0)
+    if hwnd == 0:
+        UnregisterClassW(cffi.addr(class_name_wide), instance)
+        cffi.callback_free(procedure)
+        raise "CreateWindowExW failed"
+
+    let accelerators = cffi.cbuf(state["shortcuts"].len() * 6)
+    let shortcut_index = 0
+    for shortcut in state["shortcuts"]:
+        let modifiers = shortcut["modifiers"]
+        let key = shortcut["key"]
+        let flags = 1
+        let encoded_modifiers = 0
+        if (modifiers & 1) != 0:
+            encoded_modifiers = encoded_modifiers | 0x04
+        if (modifiers & 2) != 0:
+            encoded_modifiers = encoded_modifiers | 0x08
+        if (modifiers & 4) != 0:
+            encoded_modifiers = encoded_modifiers | 0x10
+        cffi.set_i8(accelerators, shortcut_index * 6, flags | encoded_modifiers)
+        cffi.set_i16(accelerators, shortcut_index * 6 + 2, key)
+        cffi.set_i16(accelerators, shortcut_index * 6 + 4, 60000 + shortcut_index)
+        state["shortcut_handlers"][60000 + shortcut_index] = shortcut["handler"]
+        shortcut_index = shortcut_index + 1
+    let accelerator_table = 0
+    if state["shortcuts"].len() > 0:
+        accelerator_table = CreateAcceleratorTableW(cffi.addr(accelerators), state["shortcuts"].len())
+        if accelerator_table == 0:
+            DestroyWindow(hwnd)
+            UnregisterClassW(cffi.addr(class_name_wide), instance)
+            cffi.callback_free(procedure)
+            raise "CreateAcceleratorTableW failed"
+
+    ShowWindow(hwnd, 1)
+    UpdateWindow(hwnd)
+    _show_callback_error(state, hwnd)
+
+    let msg = cffi.cbuf(48)  # MSG on x86-64 Windows.
+    while true:
+        let result = GetMessageW(msg, 0, 0, 0)
+        if result == 0:
+            break
+        if result < 0:
+            state["exit_code"] = 1
+            DestroyWindow(hwnd)
+            break
+        let translated = false
+        if accelerator_table != 0:
+            translated = TranslateAcceleratorW(hwnd, accelerator_table, msg) != 0
+        if not translated:
+            if not IsDialogMessageW(hwnd, msg):
+                TranslateMessage(msg)
+                DispatchMessageW(msg)
+        _show_callback_error(state, hwnd)
+
+    if state["hwnd"] != 0:
+        DestroyWindow(state["hwnd"])
+    # DestroyWindow has delivered WM_DESTROY/WM_NCDESTROY before the class and
+    # its WndProc callback slot are released.
+    UnregisterClassW(cffi.addr(class_name_wide), instance)
+    if accelerator_table != 0:
+        DestroyAcceleratorTable(accelerator_table)
+    cffi.callback_free(procedure)
+    state["build"] = nil
+    state["close"] = nil
+    state["handlers"] = {}
+    state["changes"] = {}
+    state["shortcuts"] = {}
+    state["shortcut_handlers"] = {}
+    state["menu_handlers"] = {}
+    state["timers"] = {}
+    state["children"] = []
+    state["resize"] = nil
+    state["window"] = nil
+    return state["exit_code"]
+
+pub fn column(window):
+    # Win32 uses child coordinates instead of a layout widget; the same opaque
+    # window object controls the vertical placement of its child controls.
+    return window
+
+pub fn label(parent, text):
+    let hwnd = parent("native", nil, nil)
+    let y = parent("next_y", 26, nil)
+    let instance = parent("instance", nil, nil)
+    let dpi = parent("dpi", nil, nil)
+    let class_wide = _utf8_to_wide("STATIC")
+    let text_wide = _utf8_to_wide(text)
+    let control = CreateWindowExW(0, cffi.addr(class_wide), cffi.addr(text_wide), 0x50000000, _scale(20, dpi), _scale(y, dpi), _scale(420, dpi), _scale(26, dpi), hwnd, 0, instance, 0)
+    parent("add_child", nil, {"native": control, "kind": "label", "y": y, "height": 26})
+    return _make_widget(control, "label", parent, 0)
+
+pub fn label_for(label, widget):
+    # Win32 exposes the preceding STATIC sibling as the edit control's accessible name.
+    return nil
+
+pub fn button(parent, text, handler):
+    let hwnd = parent("native", nil, nil)
+    let y = parent("next_y", 32, nil)
+    let control_id = parent("next_control", nil, nil)
+    let instance = parent("instance", nil, nil)
+    let style = 0x50010000  # WS_CHILD | WS_VISIBLE | WS_TABSTOP
+    let dpi = parent("dpi", nil, nil)
+    let class_wide = _utf8_to_wide("BUTTON")
+    let text_wide = _utf8_to_wide(text)
+    let control = CreateWindowExW(0, cffi.addr(class_wide), cffi.addr(text_wide), style, _scale(20, dpi), _scale(y, dpi), _scale(160, dpi), _scale(32, dpi), hwnd, control_id, instance, 0)
+    if control == 0:
+        raise "CreateWindowExW failed for button"
+    parent("add_handler", control_id, handler)
+    parent("add_child", nil, {"native": control, "kind": "button", "y": y, "height": 32})
+    return _make_widget(control, "button", parent, 0)
+
+pub fn text_field(parent, initial_text):
+    let hwnd = parent("native", nil, nil)
+    let y = parent("next_y", 28, nil)
+    let control_id = parent("next_control", nil, nil)
+    let instance = parent("instance", nil, nil)
+    let style = 0x50010000 | 0x00800000 | 0x80  # tab stop, border, horizontal scrolling
+    let dpi = parent("dpi", nil, nil)
+    let class_wide = _utf8_to_wide("EDIT")
+    let text_wide = _utf8_to_wide(initial_text)
+    let control = CreateWindowExW(0, cffi.addr(class_wide), cffi.addr(text_wide), style, _scale(20, dpi), _scale(y, dpi), _scale(420, dpi), _scale(28, dpi), hwnd, control_id, instance, 0)
+    if control == 0:
+        raise "CreateWindowExW failed for text field"
+    parent("add_child", nil, {"native": control, "kind": "text_field", "y": y, "height": 28})
+    return _make_widget(control, "text_field", parent, control_id)
+
+pub fn checkbox(parent, text, initial: bool, handler):
+    let hwnd = parent("native", nil, nil)
+    let y = parent("next_y", 28, nil)
+    let control_id = parent("next_control", nil, nil)
+    let instance = parent("instance", nil, nil)
+    let style = 0x50010003  # WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX
+    let dpi = parent("dpi", nil, nil)
+    let class_wide = _utf8_to_wide("BUTTON")
+    let text_wide = _utf8_to_wide(text)
+    let control = CreateWindowExW(0, cffi.addr(class_wide), cffi.addr(text_wide), style, _scale(20, dpi), _scale(y, dpi), _scale(420, dpi), _scale(28, dpi), hwnd, control_id, instance, 0)
+    if control == 0:
+        raise "CreateWindowExW failed for checkbox"
+    let widget = _make_widget(control, "checkbox", parent, control_id)
+    widget("set_checked", initial)
+    parent("add_handler", control_id, handler)
+    parent("add_child", nil, {"native": control, "kind": "checkbox", "y": y, "height": 28})
+    return widget
+
+pub fn checked(widget) -> bool:
+    return widget("checked", nil)
+
+pub fn set_checked(widget, active: bool):
+    widget("set_checked", active)
+
+pub fn list(parent, items, handler):
+    let hwnd = parent("native", nil, nil)
+    let y = parent("next_y", 110, nil)
+    let control_id = parent("next_control", nil, nil)
+    let instance = parent("instance", nil, nil)
+    let style = 0x50210041  # child/visible, LBS_NOTIFY, border, vertical scroll
+    let dpi = parent("dpi", nil, nil)
+    let class_wide = _utf8_to_wide("LISTBOX")
+    let empty_wide = _utf8_to_wide("")
+    let control = CreateWindowExW(0, cffi.addr(class_wide), cffi.addr(empty_wide), style, _scale(20, dpi), _scale(y, dpi), _scale(420, dpi), _scale(110, dpi), hwnd, control_id, instance, 0)
+    if control == 0:
+        raise "CreateWindowExW failed for list"
+    for item in items:
+        let item_wide = _utf8_to_wide(item)
+        SendMessageW(control, 0x0180, 0, cffi.addr(item_wide))  # LB_ADDSTRING
+    parent("add_handler", control_id, handler)
+    parent("add_child", nil, {"native": control, "kind": "list", "y": y, "height": 110})
+    return _make_widget(control, "list", parent, control_id)
+
+pub fn list_selected(widget) -> i32:
+    return widget("selected", nil)
+
+pub fn set_list_selected(widget, index: i32):
+    widget("select", index)
+
+pub fn text(widget) -> str:
+    return widget("text", nil)
+
+pub fn set_text(widget, value):
+    widget("set_text", value)
+
+pub fn on_change(widget, handler):
+    widget("on_change", handler)
+
+pub fn on_close(window, handler):
+    window("set_close", handler, nil)
+
+pub fn on_resize(window, handler):
+    window("set_resize", handler, nil)
+
+pub fn shortcut(window, key: i32, modifiers: i32, handler):
+    window("set_shortcut", key, {"modifiers": modifiers, "handler": handler})
+
+pub fn timer(window, interval_ms: u32, handler) -> u32:
+    if interval_ms == 0:
+        raise "UI timer interval must be greater than zero"
+    let id = window("next_timer", nil, nil)
+    let hwnd = window("native", nil, nil)
+    if SetTimer(hwnd, id, interval_ms, 0) == 0:
+        raise "SetTimer failed"
+    window("add_timer", id, handler)
+    return id
+
+pub fn cancel_timer(window, id: u32) -> bool:
+    return window("cancel_timer", id, nil)
+
+fn _file_dialog(window, title: str, handler, save: bool):
+    let options = cffi.cbuf(152)  # OPENFILENAMEW on x86-64 Windows.
+    let path = cffi.cbuf(32768 * 2)  # nMaxFile counts WCHAR values, not bytes.
+    let title_wide = _utf8_to_wide(title)
+    cffi.set_i32(options, 0, 152)  # lStructSize
+    cffi.set_ptr(options, 8, window("native", nil, nil))  # hwndOwner
+    cffi.set_ptr(options, 48, cffi.addr(path))  # lpstrFile
+    cffi.set_i32(options, 56, 32768)  # nMaxFile
+    cffi.set_ptr(options, 88, cffi.addr(title_wide))  # lpstrTitle
+    let flags = 0x00080808  # OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+    if save:
+        flags = flags | 0x00000002  # OFN_OVERWRITEPROMPT
+    else:
+        flags = flags | 0x00001000  # OFN_FILEMUSTEXIST
+    cffi.set_i32(options, 96, flags)  # Flags
+
+    let completed = false
+    if save:
+        completed = GetSaveFileNameW(cffi.addr(options))
+    else:
+        completed = GetOpenFileNameW(cffi.addr(options))
+    if completed:
+        handler("completed", _wide_z_to_utf8(cffi.addr(path), 32768), nil)
+        return nil
+
+    let error_code = CommDlgExtendedError()
+    if error_code == 0:
+        handler("cancelled", nil, nil)
+    else:
+        handler("failed", nil, "CommDlgExtendedError: " + str(error_code))
+
+pub fn open_file(window, title: str, handler):
+    _file_dialog(window, title, handler, false)
+
+pub fn save_file(window, title: str, handler):
+    _file_dialog(window, title, handler, true)
+
+pub fn menu(window, title: str, items):
+    let popup = CreatePopupMenu()
+    if popup == 0:
+        raise "CreatePopupMenu failed"
+    for item in items:
+        let id = window("next_menu", nil, nil)
+        let label_wide = _utf8_to_wide(item["label"])
+        if AppendMenuW(popup, 0, id, cffi.addr(label_wide)) == false:
+            DestroyMenu(popup)
+            raise "AppendMenuW failed for menu item"
+        window("add_menu_handler", id, item["handler"])
+    let menu_bar = window("get_menu", nil, nil)
+    let title_wide = _utf8_to_wide(title)
+    if AppendMenuW(menu_bar, 0x10, popup, cffi.addr(title_wide)) == false:  # MF_POPUP
+        DestroyMenu(popup)
+        raise "AppendMenuW failed for menu"
+    DrawMenuBar(window("native", nil, nil))
+
+pub fn clipboard_write(window, text: str) -> bool:
+    let source = cffi.str_ptr(text)
+    let wide_length = MultiByteToWideChar(65001, 8, source, -1, 0, 0)  # UTF-8, reject invalid input.
+    if wide_length <= 0:
+        return false
+    let memory = GlobalAlloc(2, wide_length * 2)  # GMEM_MOVEABLE
+    if memory == 0:
+        return false
+    let wide = GlobalLock(memory)
+    if wide == 0:
+        GlobalFree(memory)
+        return false
+    if MultiByteToWideChar(65001, 8, source, -1, wide, wide_length) == 0:
+        GlobalUnlock(memory)
+        GlobalFree(memory)
+        return false
+    GlobalUnlock(memory)
+    if OpenClipboard(window("native", nil, nil)) == false:
+        GlobalFree(memory)
+        return false
+    if EmptyClipboard() == false:
+        CloseClipboard()
+        GlobalFree(memory)
+        return false
+    if SetClipboardData(13, memory) == 0:  # CF_UNICODETEXT
+        CloseClipboard()
+        GlobalFree(memory)
+        return false
+    CloseClipboard()
+    return true
+
+pub fn clipboard_read(window, handler):
+    if OpenClipboard(window("native", nil, nil)) == false:
+        handler("failed", nil, "OpenClipboard failed")
+        return
+    let memory = GetClipboardData(13)  # CF_UNICODETEXT
+    if memory == 0:
+        CloseClipboard()
+        handler("failed", nil, "Clipboard has no Unicode text")
+        return
+    let bytes = GlobalSize(memory)
+    if bytes < 2 or bytes > 268435456 or (bytes & 1) != 0:  # shortcut: 256 MiB cap, raise only for apps needing larger text payloads.
+        CloseClipboard()
+        handler("failed", nil, "Clipboard text buffer has an invalid size")
+        return
+    let wide = GlobalLock(memory)
+    if wide == 0:
+        CloseClipboard()
+        handler("failed", nil, "GlobalLock failed for clipboard text")
+        return
+    let capacity = bytes / 2
+    let wide_length = 0
+    while wide_length < capacity and cffi.peek_i16(wide + wide_length * 2) != 0:
+        wide_length = wide_length + 1
+    if wide_length == capacity:
+        GlobalUnlock(memory)
+        CloseClipboard()
+        handler("failed", nil, "Clipboard text is not NUL terminated")
+        return
+    if wide_length == 0:
+        GlobalUnlock(memory)
+        CloseClipboard()
+        handler("completed", "", nil)
+        return
+    let utf8_length = WideCharToMultiByte(65001, 0x80, wide, wide_length, 0, 0, 0, 0)  # WC_ERR_INVALID_CHARS
+    if utf8_length <= 0:
+        GlobalUnlock(memory)
+        CloseClipboard()
+        handler("failed", nil, "Clipboard text is not valid UTF-16")
+        return
+    let utf8 = cffi.cbuf(utf8_length + 1)
+    if WideCharToMultiByte(65001, 0x80, wide, wide_length, cffi.addr(utf8), utf8_length, 0, 0) != utf8_length:
+        GlobalUnlock(memory)
+        CloseClipboard()
+        handler("failed", nil, "Could not convert clipboard text to UTF-8")
+        return
+    GlobalUnlock(memory)
+    CloseClipboard()
+    handler("completed", cffi.cstr_read(cffi.addr(utf8)), nil)

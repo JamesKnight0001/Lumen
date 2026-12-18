@@ -1,0 +1,61 @@
+# GTK4 menu activation and clipboard lifetime probe.
+import linux.ui
+
+extern "C" from "libgio-2.0.so.0":
+    fn g_application_quit(app: ptr) -> nil
+    fn g_action_group_activate_action(action_group: ptr, name: str, parameter: ptr) -> nil
+
+extern "C" from "libgtk-4.so.1":
+    fn gtk_widget_get_clipboard(widget: ptr) -> ptr
+    fn gdk_clipboard_set_content(clipboard: ptr, provider: ptr) -> bool
+
+fn main():
+    let result = {"menu": false, "second_menu": false, "text": false, "empty": false, "error": false, "pending_handler": false, "failure": nil}
+    let build = fn(window):
+        let fail = fn(message):
+            result["failure"] = message
+            g_application_quit(window["state"]["app"])
+        let on_pending = fn(status, text, error):
+            result["pending_handler"] = true
+        let on_error = fn(status, text, error):
+            if status != "failed" or text != nil or error == nil:
+                fail("GTK clipboard error result was not reported")
+                return
+            result["error"] = true
+            ui.clipboard_write(window, "pending shutdown")
+            ui.clipboard_read(window, on_pending)
+            g_application_quit(window["state"]["app"])
+        let on_empty = fn(status, text, error):
+            if status != "completed" or text != "" or error != nil:
+                fail("GTK empty clipboard text was not preserved")
+                return
+            result["empty"] = true
+            let clipboard = gtk_widget_get_clipboard(window["native"])
+            if not gdk_clipboard_set_content(clipboard, 0):
+                fail("GTK clipboard could not be cleared for error probe")
+                return
+            ui.clipboard_read(window, on_error)
+        let on_text = fn(status, text, error):
+            if status != "completed" or text != "Lumen clipboard probe" or error != nil:
+                fail("GTK clipboard text readback failed")
+                return
+            result["text"] = true
+            ui.clipboard_write(window, "")
+            ui.clipboard_read(window, on_empty)
+        let on_menu = fn():
+            result["menu"] = true
+            ui.clipboard_write(window, "Lumen clipboard probe")
+            ui.clipboard_read(window, on_text)
+        let on_second_menu = fn():
+            result["second_menu"] = true
+        ui.menu(window, "Probe", [{"label": "Run clipboard checks", "handler": on_menu}, {"label": "Second action", "handler": on_second_menu}])
+        g_action_group_activate_action(window["state"]["app"], "lumenMenu2", 0)
+        g_action_group_activate_action(window["state"]["app"], "lumenMenu1", 0)
+    ui.run("GTK menu and clipboard probe", 320, 120, build)
+    if result["failure"] != nil:
+        raise result["failure"]
+    if not result["menu"] or not result["second_menu"] or not result["text"] or not result["empty"] or not result["error"]:
+        raise "GTK menu or clipboard callback did not complete"
+    if result["pending_handler"]:
+        raise "GTK invoked a pending clipboard handler after shutdown began"
+    print("GTK menu, clipboard text, empty, error, and shutdown probes passed")

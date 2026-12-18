@@ -1882,6 +1882,16 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "cffi",
+        name: "peek_i16",
+        arity: 1,
+        symbol: "lumen_peek_i16",
+        eval: |a| {
+            let addr = int_of(arg(a, 0)?);
+            Ok(Value::Int(unsafe { *(addr as usize as *const i16) } as i64))
+        },
+    },
+    ModuleFn {
+        module: "cffi",
         name: "str_ptr",
         arity: 1,
         symbol: "lumen_str_ptr",
@@ -1940,6 +1950,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_cffi_callback_free",
         eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "cffi",
+        name: "callback_error",
+        arity: 0,
+        symbol: "lumen_cffi_callback_error",
+        eval: |_| Ok(Value::Nil),
     },
     ModuleFn {
         module: "cffi",

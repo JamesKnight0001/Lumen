@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=@APP_NAME@
+Comment=Native desktop application written in Lumen
+Exec=@APP_NAME@
+TryExec=@APP_NAME@
+Icon=@APP_ID@
+Terminal=false
+Categories=Utility;
+StartupNotify=true

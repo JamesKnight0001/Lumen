@@ -1,0 +1,22 @@
+# Linux GTK timer/cancel and callback-lifetime probe.
+import linux.ui
+
+extern "C" from "libgio-2.0.so.0":
+    fn g_application_quit(app: ptr) -> nil
+
+fn main():
+    let state = {"ticks": 0, "timer_id": 0}
+    let build_window = fn(window):
+        let timer_handler = fn():
+            state["ticks"] = state["ticks"] + 1
+            if state["ticks"] == 2:
+                if not ui.cancel_timer(window, state["timer_id"]):
+                    raise "GTK timer cancellation failed"
+                print("GTK UI timer cancelled after two ticks")
+                g_application_quit(window["state"]["app"])
+        let timer_id = ui.timer(window, 20, timer_handler)
+        state["timer_id"] = timer_id
+    ui.run("Lumen timer probe", 320, 120, build_window)
+    if state["ticks"] != 2:
+        raise "GTK timer fired an unexpected number of times"
+    print("GTK timer probe passed")

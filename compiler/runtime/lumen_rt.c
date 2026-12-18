@@ -353,14 +353,20 @@ void lumen_set_line(uint32_t n) {
 // and the resume path (a second "return" of returns_twice setjmp) may use any
 // callee-saved register — so all of them must round-trip.
 typedef struct {
-    void *slot[11];   // 0:rbx 1:rbp 2:r12 3:r13 4:r14 5:r15 6:rdi 7:rsi 8:rsp 9:ret
+    void *slot[10];   // 0:rbx 1:rbp 2:r12 3:r13 4:r14 5:r15 6:rdi 7:rsi 8:rsp 9:ret
     char xmm[10][16]; // xmm6..xmm15
 } LumenJmp;
+#ifdef _WIN32
+_Static_assert(offsetof(LumenJmp, xmm) == 80, "Win64 jump buffer XMM offset must match assembly");
+_Static_assert(sizeof(LumenJmp) == 240, "Win64 jump buffer size must match saved registers");
+#endif
 static LUMEN_TLS LumenJmp lumen_try_stack[LUMEN_TRY_MAX];
 static LUMEN_TLS int lumen_try_depth = 0;
 static LUMEN_TLS int lumen_try_arena[LUMEN_TRY_MAX]; // arena frame depth at each try entry
 static LUMEN_TLS int arena_depth = 0;                // current arena frame depth
 static LUMEN_TLS char lumen_err_buf[512];
+static LUMEN_TLS char lumen_callback_err_buf[512];
+static LUMEN_TLS int lumen_callback_err_pending = 0;
 
 static void lumen_die(const char *msg);
 
@@ -661,7 +667,7 @@ static int64_t lumen_total_allocs = 0;
 int64_t lumen_allocs_since_gc = 0;
 static LUMEN_TLS int64_t tls_allocs_since_gc = 0;
 
-/* Optional allocator injection (ABI v2). A C host may install this before the
+/* Optional allocator injection (ABI v3). A C host may install this before the
    first export call; every runtime allocation then goes through it. `alloc`
    must return zero-filled memory (the runtime assumes calloc semantics),
    `realloc` must preserve bytes, and `free` must accept NULL. The vtable and
@@ -2496,6 +2502,10 @@ LumenVal lumen_poke_i32(LumenVal addr_v, LumenVal val) {
     int32_t x = (int32_t)lumen_ffi_argint(val);
     memcpy((void *)(intptr_t)lumen_ffi_argint(addr_v), &x, 4);
     return lumen_nil();
+}
+LumenVal lumen_peek_i16(LumenVal addr_v) {
+    int16_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint(addr_v), 2);
+    return lumen_from_int((int64_t)x);
 }
 
 LumenVal lumen_str_ptr(LumenVal v) {
@@ -4786,8 +4796,23 @@ static int64_t cb_dispatch(
         lumen_from_int(a6), lumen_from_int(a7),
     };
 
+    // Native toolkit frames sit below this call. Catch Lumen errors here so a
+    // raise or runtime failure cannot longjmp through GTK, Win32, or C frames.
+    // The first pending error is available through cffi.callback_error().
+    LumenJmp *guard = lumen_try_push();
+    if (lumen_setjmp(guard) != 0) {
+        lumen_try_unwind_arena();
+        lumen_try_pop();
+        if (!lumen_callback_err_pending) {
+            snprintf(lumen_callback_err_buf, sizeof(lumen_callback_err_buf), "%s", lumen_err_buf);
+            lumen_callback_err_pending = 1;
+        }
+        return 0;
+    }
     LumenVal r = call_closure(f, av, n);
-    return lumen_ffi_argint(r);
+    int64_t result = lumen_ffi_argint(r);
+    lumen_try_pop();
+    return result;
 }
 
 #define LUMEN_CB_THUNK(H, L) \
@@ -4859,6 +4884,14 @@ LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
     }
     lumen_lock_rel(&lumen_cb_lock);
     return lumen_bool(0);
+}
+
+LumenVal lumen_cffi_callback_error(void) {
+    if (!lumen_callback_err_pending) return lumen_nil();
+    LumenVal message = lumen_str_new(lumen_callback_err_buf);
+    lumen_callback_err_buf[0] = '\0';
+    lumen_callback_err_pending = 0;
+    return message;
 }
 
 LumenVal lumen_ord(LumenVal v) {

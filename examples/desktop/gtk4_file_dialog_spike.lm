@@ -1,0 +1,27 @@
+# Linux GTK4 native file chooser response and cleanup probe.
+import linux.ui
+
+extern "C" from "libgobject-2.0.so.0":
+    fn g_signal_emit_by_name(instance: ptr, signal: str, response: i32) -> nil
+
+extern "C" from "libgio-2.0.so.0":
+    fn g_application_quit(app: ptr) -> nil
+
+fn main():
+    let result = {"called": false}
+    let build = fn(window):
+        let on_result = fn(status, path, error):
+            if status != "cancelled" or path != nil or error != nil:
+                raise "GTK open-file cancellation result was malformed"
+            result["called"] = true
+            g_application_quit(window["state"]["app"])
+        ui.open_file(window, "Choose a file", on_result)
+        let respond = fn():
+            for signal in window["state"]["signals"]:
+                if signal["dialog"] and signal["active"]:
+                    g_signal_emit_by_name(signal["object"], "response", -6)
+        ui.timer(window, 100, respond)
+    ui.run("Lumen file-dialog probe", 320, 120, build)
+    if not result["called"]:
+        raise "GTK file-dialog callback did not run"
+    print("GTK file-dialog cancellation callback passed")

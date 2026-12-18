@@ -8,6 +8,7 @@
 //! `export fn` items keep their exact C ABI symbol names unmangled.
 
 use crate::ast::{Expr, FStrPart, ImportDef, Item, Program, Stmt, Type};
+use crate::hosted_target::HostedTarget;
 use crate::manifest::{DepSpec, Manifest};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,6 +61,7 @@ struct Resolver<'a> {
     visited: HashSet<String>,
     modules: HashMap<String, ModuleInfo>,
     emitted: Vec<Item>,
+    target: Option<HostedTarget>,
 }
 
 fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileError> {
@@ -180,9 +182,23 @@ fn mod_path(
     project: Option<&(PathBuf, Manifest)>,
     module: &str,
     level: u8,
+    target: Option<HostedTarget>,
 ) -> Result<(PathBuf, String), crate::CompileError> {
     let segs: Vec<&str> = module.split('.').filter(|s| !s.is_empty()).collect();
     let access = segs.last().copied().unwrap_or(module).to_string();
+
+    // The common desktop ui import resolves to the backend selected for the
+    // native output target.
+    if level == 0 && module == "ui" {
+        if let Some(platform) = target.map(|t| if t.is_linux() { "linux" } else { "windows" }) {
+            for start in [base_dir, root] {
+                let path = start.join(platform).join("ui.lm");
+                if path.is_file() {
+                    return Ok((path, access));
+                }
+            }
+        }
+    }
 
     // Relative import (`.mod`, `..mod`): anchor to the importing file's dir.
     if level > 0 {
@@ -352,6 +368,15 @@ pub fn resolve_program(
     base_dir: &Path,
     is_builtin: &dyn Fn(&str) -> bool,
 ) -> Result<(), crate::CompileError> {
+    resolve_program_for_target(entry_program, base_dir, is_builtin, HostedTarget::host())
+}
+
+pub fn resolve_program_for_target(
+    entry_program: &mut Program,
+    base_dir: &Path,
+    is_builtin: &dyn Fn(&str) -> bool,
+    target: Option<HostedTarget>,
+) -> Result<(), crate::CompileError> {
     let project = Manifest::find_upwards(base_dir);
     let mut resolver = Resolver {
         root: base_dir,
@@ -361,6 +386,7 @@ pub fn resolve_program(
         visited: HashSet::new(),
         modules: HashMap::new(),
         emitted: Vec::new(),
+        target,
     };
 
     let entry_bindings = resolver.collect_for_file(entry_program, base_dir, None)?;
@@ -436,7 +462,14 @@ impl<'a> Resolver<'a> {
             // `from pkg import sub` when `pkg.lm` does not exist -> package dir submodules `pkg/sub.lm`
             if !module.is_empty() && !imp.names.is_empty() {
                 let (parent_path, _) =
-                    mod_path(base_dir, self.root, self.project.as_ref(), module, imp.level)?;
+                    mod_path(
+                        base_dir,
+                        self.root,
+                        self.project.as_ref(),
+                        module,
+                        imp.level,
+                        self.target,
+                    )?;
                 if !parent_path.is_file() {
                     for name in &imp.names {
                         let submodule = format!("{module}.{name}");
@@ -456,7 +489,14 @@ impl<'a> Resolver<'a> {
             }
 
             let (path, access) =
-                mod_path(base_dir, self.root, self.project.as_ref(), module, imp.level)?;
+                mod_path(
+                    base_dir,
+                    self.root,
+                    self.project.as_ref(),
+                    module,
+                    imp.level,
+                    self.target,
+                )?;
             let access_name = imp.alias.clone().unwrap_or(access);
 
             let canonical_path = std::fs::canonicalize(&path).map_err(|e| {

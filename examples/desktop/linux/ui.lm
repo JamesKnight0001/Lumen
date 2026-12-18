@@ -1,0 +1,501 @@
+# Experimental GTK4 backend for the desktop UI spike.
+# This module is selected by the Linux entrypoint; it is not a stable API yet.
+import cffi
+
+extern "C" from "libgtk-4.so.1":
+    fn gtk_application_new(application_id: str, flags: i32) -> ptr
+    fn gtk_application_window_new(app: ptr) -> ptr
+    fn gtk_window_set_title(window: ptr, title: str) -> nil
+    fn gtk_window_set_default_size(window: ptr, width: i32, height: i32) -> nil
+    fn gtk_window_set_child(window: ptr, child: ptr) -> nil
+    fn gtk_window_present(window: ptr) -> nil
+    fn gtk_window_destroy(window: ptr) -> nil
+    fn gtk_widget_get_clipboard(widget: ptr) -> ptr
+    fn gtk_popover_menu_bar_new_from_model(model: ptr) -> ptr
+    fn gdk_clipboard_set_text(clipboard: ptr, text: str) -> nil
+    fn gdk_clipboard_read_text_async(clipboard: ptr, cancellable: ptr, callback: ptr, data: ptr) -> nil
+    fn gdk_clipboard_read_text_finish(clipboard: ptr, result: ptr, error: ptr) -> ptr
+    fn gtk_file_chooser_native_new(title: str, parent: ptr, action: i32, accept_label: str, cancel_label: str) -> ptr
+    fn gtk_native_dialog_show(dialog: ptr) -> nil
+    fn gtk_native_dialog_destroy(dialog: ptr) -> nil
+    fn gtk_file_chooser_get_file(chooser: ptr) -> ptr
+    fn gtk_widget_get_width(widget: ptr) -> i32
+    fn gtk_widget_get_height(widget: ptr) -> i32
+    fn gtk_event_controller_key_new() -> ptr
+    fn gtk_event_controller_set_propagation_phase(controller: ptr, phase: i32) -> nil
+    fn gtk_widget_add_controller(widget: ptr, controller: ptr) -> nil
+    fn gtk_box_new(orientation: i32, spacing: i32) -> ptr
+    fn gtk_box_append(box: ptr, child: ptr) -> nil
+    fn gtk_box_prepend(box: ptr, child: ptr) -> nil
+    fn gtk_button_new_with_label(label: str) -> ptr
+    fn gtk_check_button_new_with_label(label: str) -> ptr
+    fn gtk_check_button_get_active(button: ptr) -> bool
+    fn gtk_check_button_set_active(button: ptr, active: bool) -> nil
+    fn gtk_entry_new() -> ptr
+    fn gtk_label_new(label: str) -> ptr
+    fn gtk_label_set_mnemonic_widget(label: ptr, widget: ptr) -> nil
+    fn gtk_label_get_text(label: ptr) -> ptr
+    fn gtk_label_set_text(label: ptr, text: str) -> nil
+    fn gtk_editable_get_text(editable: ptr) -> ptr
+    fn gtk_editable_set_text(editable: ptr, text: str) -> nil
+    fn gtk_list_box_new() -> ptr
+    fn gtk_list_box_append(list: ptr, child: ptr) -> nil
+    fn gtk_list_box_get_selected_row(list: ptr) -> ptr
+    fn gtk_list_box_get_row_at_index(list: ptr, index: i32) -> ptr
+    fn gtk_list_box_select_row(list: ptr, row: ptr) -> nil
+    fn gtk_list_box_row_get_index(row: ptr) -> i32
+
+extern "C" from "libgio-2.0.so.0":
+    fn g_application_run(app: ptr, argc: i32, argv: ptr) -> i32
+    fn g_application_quit(app: ptr) -> nil
+    fn g_file_get_path(file: ptr) -> ptr
+    fn g_cancellable_new() -> ptr
+    fn g_cancellable_cancel(cancellable: ptr) -> nil
+    fn g_menu_new() -> ptr
+    fn g_menu_append_submenu(menu: ptr, label: str, submenu: ptr) -> nil
+    fn g_menu_append(menu: ptr, label: str, detailed_action: str) -> nil
+    fn g_simple_action_new(name: str, parameter_type: ptr) -> ptr
+    fn g_action_map_add_action(action_map: ptr, action: ptr) -> nil
+
+extern "C" from "libglib-2.0.so.0":
+    fn g_timeout_add(interval_ms: u32, callback: ptr, data: ptr) -> u32
+    fn g_source_remove(source_id: u32) -> bool
+    fn g_free(memory: ptr) -> nil
+    fn g_error_free(error: ptr) -> nil
+    fn g_main_context_iteration(context: ptr, may_block: bool) -> bool
+
+extern "C" from "libgobject-2.0.so.0":
+    fn g_signal_connect_data(instance: ptr, signal: str, callback: ptr, data: ptr, destroy_data: ptr, flags: i32) -> u64
+    fn g_signal_handler_disconnect(instance: ptr, handler_id: u64) -> nil
+    fn g_object_ref(obj: ptr) -> ptr
+    fn g_object_unref(obj: ptr) -> nil
+
+fn _file_dialog(window, title: str, action: i32, accept_label: str, handler):
+    let state = window["state"]
+    let dialog = gtk_file_chooser_native_new(title, window["native"], action, accept_label, "Cancel")
+    if dialog == 0:
+        handler("failed", nil, "GTK could not create the file chooser")
+        return
+
+    state["dialog_handlers"][dialog] = handler
+    let callback = state["dialog_callback"]
+    let handler_id = g_signal_connect_data(dialog, "response", callback, 0, 0, 0)
+    if handler_id == 0:
+        state["dialog_handlers"].remove(dialog)
+        gtk_native_dialog_destroy(dialog)
+        g_object_unref(dialog)
+        handler("failed", nil, "GTK could not connect the file chooser response")
+        return
+    state["signals"].push({"object": dialog, "id": handler_id, "dialog": true, "active": true})
+    gtk_native_dialog_show(dialog)
+
+fn keep_signal(state, instance, signal, callback):
+    # Hold the GObject until its handler is disconnected. This keeps the
+    # instance pointer valid even when a close request destroys its widget.
+    let retained = g_object_ref(instance)
+    let handler_id = g_signal_connect_data(retained, signal, callback, 0, 0, 0)
+    state["signals"].push({"object": retained, "id": handler_id, "dialog": false, "active": true})
+    state["callbacks"].push(callback)
+
+pub fn run(title: str, width: i32, height: i32, build_fn):
+    # NON_UNIQUE keeps independent Lumen app instances from sharing activation
+    # over a desktop session bus. This is useful for multiple apps and tests.
+    let app = gtk_application_new("org.lumen.desktop.app", 32)
+    if app == 0:
+        raise "GTK could not create the application"
+
+    let state = {"signals": [], "callbacks": [], "user_timers": [], "dialog_handlers": {}, "clipboard_requests": {}, "next_clipboard": 1, "next_menu": 1, "menu_model": nil, "root": nil, "shutting_down": false, "app": app, "window": nil, "close_handler": nil, "resize_handler": nil, "shortcuts": [], "last_width": 0, "last_height": 0}
+    let dialog_response_handler = fn(native_dialog, response, data):
+        let response_code = response & 0xffffffff
+        if response_code >= 0x80000000:
+            response_code = response_code - 0x100000000
+        let handler = state["dialog_handlers"][native_dialog]
+        state["dialog_handlers"].remove(native_dialog)
+        let signal = nil
+        for item in state["signals"]:
+            if item["dialog"] and item["object"] == native_dialog and item["active"]:
+                signal = item
+                break
+        if signal == nil:
+            return nil
+        signal["active"] = false
+        signal["object"] = 0
+        let status = "failed"
+        let path = nil
+        let error = "GTK returned an unexpected file-dialog response"
+        if response_code == -3:  # GTK_RESPONSE_ACCEPT
+            error = nil
+            let file = gtk_file_chooser_get_file(native_dialog)
+            if file == 0:
+                status = "failed"
+                error = "GTK returned no selected file"
+            else:
+                let native_path = g_file_get_path(file)
+                g_object_unref(file)
+                if native_path == 0:
+                    status = "failed"
+                    error = "Selected file has no local filesystem path"
+                else:
+                    try:
+                        path = cffi.cstr_read(native_path)
+                        status = "completed"
+                    catch path_error:
+                        status = "failed"
+                        error = path_error
+                    g_free(native_path)
+        else:
+            status = "cancelled"
+            error = nil
+        g_signal_handler_disconnect(native_dialog, signal["id"])
+        gtk_native_dialog_destroy(native_dialog)
+        g_object_unref(native_dialog)
+        handler(status, path, error)
+        return nil
+    let dialog_callback = cffi.callback(dialog_response_handler)
+    state["dialog_callback"] = dialog_callback
+    state["callbacks"].push(dialog_callback)
+    let clipboard_done = fn(clipboard, result, data):
+        let request_id = cffi.peek_i64(data)
+        if not state["clipboard_requests"].has(request_id):
+            return nil
+        let request = state["clipboard_requests"][request_id]
+        let error_buffer = cffi.cbuf(8)
+        cffi.poke_i64(cffi.addr(error_buffer), 0)
+        let native_text = gdk_clipboard_read_text_finish(clipboard, result, cffi.addr(error_buffer))
+        let native_error = cffi.peek_i64(cffi.addr(error_buffer))
+        let status = "completed"
+        let text = nil
+        let error = nil
+        if native_error != 0:
+            let error_code = cffi.peek_i32(native_error + 4)
+            if error_code == 19:  # G_IO_ERROR_CANCELLED during shutdown.
+                status = "cancelled"
+            let message = cffi.peek_i64(native_error + 8)
+            if status != "cancelled":
+                if message != 0:
+                    try:
+                        error = cffi.cstr_read(message)
+                    catch message_error:
+                        error = "GTK clipboard read failed"
+                else:
+                    error = "GTK clipboard read failed"
+            if status != "cancelled":
+                status = "failed"
+            g_error_free(native_error)
+        elif native_text != 0:
+            try:
+                text = cffi.cstr_read(native_text)
+            catch read_error:
+                status = "failed"
+                error = read_error
+            g_free(native_text)
+        else:
+            status = "failed"
+            error = "GTK clipboard returned no text"
+        if native_error != 0 and native_text != 0:
+            g_free(native_text)
+        state["clipboard_requests"].remove(request_id)
+        g_object_unref(request["cancellable"])
+        if not state["shutting_down"]:
+            request["handler"](status, text, error)
+        return nil
+    let clipboard_callback = cffi.callback(clipboard_done)
+    state["clipboard_callback"] = clipboard_callback
+    state["callbacks"].push(clipboard_callback)
+    let activate_handler = fn(native_app, data):
+        let native_window = gtk_application_window_new(native_app)
+        gtk_window_set_title(native_window, title)
+        gtk_window_set_default_size(native_window, width, height)
+        let window = {"kind": "window", "native": native_window, "state": state}
+        state["window"] = window
+
+        let close_handler = fn(widget, callback_data):
+            let handler = state["close_handler"]
+            if handler == nil:
+                return 0
+            if handler():
+                return 0
+            return 1
+        let close_callback = cffi.callback(close_handler)
+        keep_signal(state, native_window, "close-request", close_callback)
+
+        let key_handler = fn(controller, keyval, keycode, modifiers, data):
+            let normalized_key = keyval
+            if normalized_key >= 97 and normalized_key <= 122:
+                normalized_key = normalized_key - 32
+            let normalized_modifiers = 0
+            if (modifiers & 1) != 0:
+                normalized_modifiers = normalized_modifiers | 1
+            if (modifiers & 4) != 0:
+                normalized_modifiers = normalized_modifiers | 2
+            if (modifiers & 8) != 0:
+                normalized_modifiers = normalized_modifiers | 4
+            for shortcut in state["shortcuts"]:
+                if shortcut["key"] == normalized_key and shortcut["modifiers"] == normalized_modifiers:
+                    shortcut["handler"]()
+                    return true
+            return false
+        let key_callback = cffi.callback(key_handler)
+        let key_controller = gtk_event_controller_key_new()
+        gtk_event_controller_set_propagation_phase(key_controller, 1)  # GTK_PHASE_CAPTURE, before focused controls.
+        gtk_widget_add_controller(native_window, key_controller)
+        keep_signal(state, key_controller, "key-pressed", key_callback)
+
+        build_fn(window)
+        gtk_window_present(native_window)
+        return nil
+    let activate = cffi.callback(activate_handler)
+    keep_signal(state, app, "activate", activate)
+
+    let timer_handler = fn(data):
+        let pending = cffi.callback_error()
+        if pending != nil:
+            print("Lumen UI callback error: " + pending)
+            g_application_quit(app)
+        let active_window = state["window"]
+        if active_window != nil:
+            let current_width = gtk_widget_get_width(active_window["native"])
+            let current_height = gtk_widget_get_height(active_window["native"])
+            let resize_handler = state["resize_handler"]
+            if resize_handler != nil and current_width > 0 and current_height > 0 and (current_width != state["last_width"] or current_height != state["last_height"]):
+                state["last_width"] = current_width
+                state["last_height"] = current_height
+                try:
+                    resize_handler(current_width, current_height)
+                catch error:
+                    print("Lumen UI resize callback error: " + error)
+        return 1
+    let timer = cffi.callback(timer_handler)
+    state["callbacks"].push(timer)
+    let timer_id = g_timeout_add(100, timer, 0)
+
+    let status = g_application_run(app, 0, 0)
+    g_source_remove(timer_id)
+    for timer in state["user_timers"]:
+        if timer["active"]:
+            g_source_remove(timer["id"])
+            timer["active"] = false
+
+    let window = state["window"]
+    state["shutting_down"] = true
+    if window != nil:
+        gtk_window_destroy(window["native"])
+
+    # Disconnect every native signal before releasing its Lumen thunk.
+    state["dialog_handlers"] = {}
+    for signal in state["signals"]:
+        if signal["active"]:
+            signal["active"] = false
+            g_signal_handler_disconnect(signal["object"], signal["id"])
+            if signal["dialog"]:
+                gtk_native_dialog_destroy(signal["object"])
+            g_object_unref(signal["object"])
+    let pending_clipboard = []
+    for request_id in state["clipboard_requests"]:
+        pending_clipboard.push(request_id)
+    for request_id in pending_clipboard:
+        g_cancellable_cancel(state["clipboard_requests"][request_id]["cancellable"])
+    while state["clipboard_requests"].len() > 0:
+        g_main_context_iteration(0, true)
+    g_object_unref(app)
+    for callback in state["callbacks"]:
+        cffi.callback_free(callback)
+    if state["menu_model"] != nil:
+        g_object_unref(state["menu_model"])
+
+    let pending = cffi.callback_error()
+    if pending != nil:
+        print("Lumen UI callback error: " + pending)
+    if status != 0:
+        raise "GTK application loop failed with status " + str(status)
+
+pub fn column(window):
+    let native_box = gtk_box_new(1, 8)  # GTK_ORIENTATION_VERTICAL
+    gtk_box_append(_ensure_root(window), native_box)
+    return {"kind": "column", "native": native_box, "state": window["state"]}
+
+fn _ensure_root(window):
+    let state = window["state"]
+    if state["root"] == nil:
+        let root = gtk_box_new(1, 0)
+        state["root"] = root
+        gtk_window_set_child(window["native"], root)
+    return state["root"]
+
+pub fn menu(window, title: str, items):
+    let state = window["state"]
+    if state["menu_model"] == nil:
+        state["menu_model"] = g_menu_new()
+        let menu_bar = gtk_popover_menu_bar_new_from_model(state["menu_model"])
+        gtk_box_prepend(_ensure_root(window), menu_bar)
+    let submenu = g_menu_new()
+    for item in items:
+        let action_name = "lumenMenu" + str(state["next_menu"])
+        state["next_menu"] = state["next_menu"] + 1
+        g_menu_append(submenu, item["label"], "app." + action_name)
+        let action = g_simple_action_new(action_name, 0)
+        if action == 0:
+            g_object_unref(submenu)
+            raise "GTK could not create a menu action"
+        let handler = item["handler"]
+        let activate_handler = fn(native_action, parameter, data):
+            handler()
+            return nil
+        let callback = cffi.callback(activate_handler)
+        keep_signal(state, action, "activate", callback)
+        g_action_map_add_action(state["app"], action)
+        g_object_unref(action)
+    g_menu_append_submenu(state["menu_model"], title, submenu)
+    g_object_unref(submenu)
+
+pub fn label(parent, text: str):
+    let widget = gtk_label_new(text)
+    gtk_box_append(parent["native"], widget)
+    return {"kind": "label", "native": widget, "state": parent["state"]}
+
+pub fn label_for(label, widget):
+    gtk_label_set_mnemonic_widget(label["native"], widget["native"])
+
+pub fn button(parent, text: str, handler):
+    let widget = gtk_button_new_with_label(text)
+    gtk_box_append(parent["native"], widget)
+    let click_handler = fn(native_button, data):
+        handler()
+        return nil
+    let callback = cffi.callback(click_handler)
+    keep_signal(parent["state"], widget, "clicked", callback)
+    return {"kind": "button", "native": widget, "state": parent["state"]}
+
+pub fn text_field(parent, initial_text: str):
+    let widget = gtk_entry_new()
+    gtk_editable_set_text(widget, initial_text)
+    gtk_box_append(parent["native"], widget)
+    return {"kind": "text_field", "native": widget, "state": parent["state"]}
+
+pub fn checkbox(parent, text: str, initial: bool, handler):
+    let widget = gtk_check_button_new_with_label(text)
+    gtk_check_button_set_active(widget, initial)
+    gtk_box_append(parent["native"], widget)
+    let toggled_handler = fn(native_button, data):
+        handler()
+        return nil
+    let callback = cffi.callback(toggled_handler)
+    keep_signal(parent["state"], widget, "toggled", callback)
+    return {"kind": "checkbox", "native": widget, "state": parent["state"]}
+
+pub fn checked(widget) -> bool:
+    return gtk_check_button_get_active(widget["native"])
+
+pub fn set_checked(widget, active: bool):
+    gtk_check_button_set_active(widget["native"], active)
+
+pub fn list(parent, items, handler):
+    let widget = gtk_list_box_new()
+    gtk_box_append(parent["native"], widget)
+    let selected_handler = fn(native_list, row, data):
+        # GTK passes NULL when the current selection is cleared.
+        handler()
+        return nil
+    let callback = cffi.callback(selected_handler)
+    keep_signal(parent["state"], widget, "row-selected", callback)
+    for item in items:
+        gtk_list_box_append(widget, gtk_label_new(item))
+    return {"kind": "list", "native": widget, "state": parent["state"]}
+
+pub fn list_selected(widget) -> i32:
+    let row = gtk_list_box_get_selected_row(widget["native"])
+    if row == 0:
+        return -1
+    return gtk_list_box_row_get_index(row)
+
+pub fn set_list_selected(widget, index: i32):
+    let row = 0
+    if index >= 0:
+        row = gtk_list_box_get_row_at_index(widget["native"], index)
+    gtk_list_box_select_row(widget["native"], row)
+
+pub fn on_change(widget, handler):
+    let change_handler = fn(native_editable, data):
+        handler(cffi.cstr_read(gtk_editable_get_text(native_editable)))
+        return nil
+    keep_signal(widget["state"], widget["native"], "changed", cffi.callback(change_handler))
+
+pub fn text(widget):
+    if widget["kind"] == "label":
+        return cffi.cstr_read(gtk_label_get_text(widget["native"]))
+    return cffi.cstr_read(gtk_editable_get_text(widget["native"]))
+
+pub fn set_text(widget, value: str):
+    if widget["kind"] == "label":
+        gtk_label_set_text(widget["native"], value)
+    else:
+        gtk_editable_set_text(widget["native"], value)
+
+pub fn on_close(window, handler):
+    window["state"]["close_handler"] = handler
+
+pub fn on_resize(window, handler):
+    window["state"]["resize_handler"] = handler
+
+pub fn open_file(window, title: str, handler):
+    _file_dialog(window, title, 0, "Open", handler)
+
+pub fn save_file(window, title: str, handler):
+    _file_dialog(window, title, 1, "Save", handler)
+
+pub fn clipboard_write(window, text: str) -> bool:
+    let clipboard = gtk_widget_get_clipboard(window["native"])
+    if clipboard == 0:
+        return false
+    gdk_clipboard_set_text(clipboard, text)
+    return true
+
+pub fn clipboard_read(window, handler):
+    let state = window["state"]
+    let request_id = state["next_clipboard"]
+    state["next_clipboard"] = request_id + 1
+    let cancellable = g_cancellable_new()
+    if cancellable == 0:
+        handler("failed", nil, "GTK could not create a clipboard request")
+        return
+    let request_buffer = cffi.cbuf(8)
+    cffi.poke_i64(cffi.addr(request_buffer), request_id)
+    state["clipboard_requests"][request_id] = {"handler": handler, "buffer": request_buffer, "cancellable": cancellable}
+    let clipboard = gtk_widget_get_clipboard(window["native"])
+    gdk_clipboard_read_text_async(clipboard, cancellable, state["clipboard_callback"], cffi.addr(request_buffer))
+
+pub fn shortcut(window, key: i32, modifiers: i32, handler):
+    window["state"]["shortcuts"].push({"key": key, "modifiers": modifiers, "handler": handler})
+
+pub fn timer(window, interval_ms: u32, handler) -> u32:
+    if interval_ms == 0:
+        raise "UI timer interval must be greater than zero"
+    let state = window["state"]
+    let timer = {"id": 0, "active": true}
+    let timer_handler = fn(data):
+        if not timer["active"]:
+            return 0
+        try:
+            handler()
+        catch error:
+            timer["active"] = false
+            print("Lumen UI timer error: " + error)
+            g_application_quit(state["app"])
+            return 0
+        return 1
+    let callback = cffi.callback(timer_handler)
+    let id = g_timeout_add(interval_ms, callback, 0)
+    if id == 0:
+        cffi.callback_free(callback)
+        raise "GTK could not create the UI timer"
+    timer["id"] = id
+    state["user_timers"].push(timer)
+    state["callbacks"].push(callback)
+    return id
+
+pub fn cancel_timer(window, id: u32) -> bool:
+    for timer in window["state"]["user_timers"]:
+        if timer["id"] == id and timer["active"]:
+            timer["active"] = false
+            return g_source_remove(id)
+    return false

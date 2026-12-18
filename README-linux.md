@@ -42,4 +42,6 @@ The prebuilt compiler requires glibc and libffi.so.8. Curl is used for package d
 
 The interpreter and VM run core language programs. Linux hosted native executables are emitted with LLVM and the System V AMD64 ABI. The runtime supports POSIX TCP/UDP sockets, file-backed memory mappings, dynamic library loading, and scalar/pointer C calls. Typed interpreter FFI uses libffi. Aggregate-by-value C calls, interpreter callbacks, COM, Windows DLL APIs, Windows assembly output, and hosted Linux library/object outputs are not supported. The lumen update command reports that Linux self-update is unavailable; install a newer release archive instead.
 
+The experimental native desktop API and notes sample are in [examples/desktop](examples/desktop/), with build steps, feature limits, and event semantics in the [native desktop UI guide](docs/lumen/desktop-ui.md). Linux apps require GTK4 runtime libraries and a graphical session. The packaging directory contains a desktop-entry/tarball template; installable package formats remain outside the first milestone.
+
 See the running programs guide, toolchain requirements, FFI guide, and execution limits in docs/lumen/.

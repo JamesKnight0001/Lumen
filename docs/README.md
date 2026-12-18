@@ -12,6 +12,7 @@ Start with a program you can run in both hosted modes. From the Lumen repository
 | How do I pass a function or capture a variable? | [Functions and closures](syntax/functions.md) | [Callbacks and counters](../examples/08_functions.lm) |
 | How do I split an application into files? | [Imports and packages](syntax/imports.md) | [Relative imports](../examples/relimports/main.lm) |
 | How do I build a graphical program with a server? | [Execution modes](lumen/two-backends.md) | [Dodge game and replay service](../examples/dodge/README.md) |
+| How do I build a native desktop app? | [Desktop UI design and feature status](lumen/desktop-ui.md) | [GTK4/Win32 modules, notes sample, and packaging](../examples/desktop/) |
 
 ## Language reference
 

@@ -1,0 +1,69 @@
+# Linux GTK4 text-change callback probe
+import cffi
+
+extern "C" from "libgtk-4.so.1":
+    fn gtk_application_new(application_id: str, flags: i32) -> ptr
+    fn gtk_application_window_new(app: ptr) -> ptr
+    fn gtk_window_set_title(window: ptr, title: str) -> nil
+    fn gtk_window_set_default_size(window: ptr, width: i32, height: i32) -> nil
+    fn gtk_window_set_child(window: ptr, child: ptr) -> nil
+    fn gtk_window_present(window: ptr) -> nil
+    fn gtk_entry_new() -> ptr
+    fn gtk_editable_get_text(editable: ptr) -> ptr
+    fn gtk_editable_set_text(editable: ptr, text: str) -> nil
+
+extern "C" from "libgio-2.0.so.0":
+    fn g_application_run(app: ptr, argc: i32, argv: ptr) -> i32
+    fn g_application_quit(app: ptr) -> nil
+
+extern "C" from "libglib-2.0.so.0":
+    fn g_timeout_add(interval_ms: u32, callback: ptr, data: ptr) -> u32
+
+extern "C" from "libgobject-2.0.so.0":
+    fn g_signal_connect_data(instance: ptr, signal: str, callback: ptr, data: ptr, destroy_data: ptr, flags: i32) -> u64
+    fn g_object_unref(obj: ptr) -> nil
+
+fn on_changed(editable, data):
+    print("GTK text changed: " + cffi.cstr_read(gtk_editable_get_text(editable)))
+    return nil
+
+fn on_activate(app, state):
+    let window = gtk_application_window_new(app)
+    gtk_window_set_title(window, "Lumen GTK text event")
+    gtk_window_set_default_size(window, 420, 160)
+    let entry = gtk_entry_new()
+    gtk_window_set_child(window, entry)
+    let changed = cffi.peek_i64(state + 16)
+    g_signal_connect_data(entry, "changed", changed, 0, 0, 0)
+    cffi.poke_i64(state + 8, entry)
+    gtk_window_present(window)
+    let idle = cffi.peek_i64(state + 24)
+    g_timeout_add(250, idle, state)
+    return nil
+
+fn on_idle(state):
+    let entry = cffi.peek_i64(state + 8)
+    gtk_editable_set_text(entry, "changed")
+    let app = cffi.peek_i64(state)
+    g_application_quit(app)
+    return 0
+
+fn main():
+    let app = gtk_application_new("org.lumen.desktop.text-change", 32)
+    let state = cffi.cbuf(32)
+    cffi.poke_i64(cffi.addr(state), app)
+    let changed = cffi.callback(on_changed)
+    let idle = cffi.callback(on_idle)
+    cffi.poke_i64(cffi.addr(state) + 16, changed)
+    cffi.poke_i64(cffi.addr(state) + 24, idle)
+    let activate = cffi.callback(on_activate)
+    g_signal_connect_data(app, "activate", activate, cffi.addr(state), 0, 0)
+    let status = g_application_run(app, 0, 0)
+    let callback_error = cffi.callback_error()
+    if callback_error != nil:
+        print("callback error: " + callback_error)
+    g_object_unref(app)
+    cffi.callback_free(activate)
+    cffi.callback_free(changed)
+    cffi.callback_free(idle)
+    print("GTK text event loop returned: " + str(status))
