@@ -58,6 +58,120 @@ jobs:
           "$LUMEN" build /tmp/cdylib_test.lm --kind cdylib -o /tmp/libcdylib_test.so
           rm -f /tmp/ffi_linux /tmp/smoke_sqlite.lm /tmp/cdylib_test.lm /tmp/libcdylib_test.so /tmp/cdylib_test.h /tmp/cdylib_test.extern.lm /tmp/libcdylib_test.ll
 
+  desktop-linux:
+    name: Linux desktop (GTK4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain and GTK4 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld libgtk-4-dev xvfb xdotool desktop-file-utils file
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release compiler
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: Check GTK4 FFI event and callback error path
+        shell: bash
+        run: |
+          set -euo pipefail
+          lumen=compiler/target/release/lumen
+          "$lumen" build examples/desktop/gtk4_spike.lm -o "$RUNNER_TEMP/lumen-gtk4-spike"
+          output=$(xvfb-run -a "$RUNNER_TEMP/lumen-gtk4-spike")
+          printf '%s\n' "$output"
+          grep -q 'GTK button signal reached Lumen' <<<"$output"
+          grep -q 'callback error state cleared' <<<"$output"
+          grep -q 'GTK main loop returned: 0' <<<"$output"
+          "$lumen" build examples/desktop/text_change_spike.lm -o "$RUNNER_TEMP/lumen-text-change-spike"
+          text_output=$(xvfb-run -a "$RUNNER_TEMP/lumen-text-change-spike")
+          printf '%s\n' "$text_output"
+          grep -q 'GTK text changed: changed' <<<"$text_output"
+          grep -q 'GTK text event loop returned: 0' <<<"$text_output"
+          sed 's/print("GTK button signal reached Lumen")/raise "callback boundary probe"/' examples/desktop/gtk4_spike.lm > "$RUNNER_TEMP/gtk4-callback-error.lm"
+          "$lumen" build "$RUNNER_TEMP/gtk4-callback-error.lm" -o "$RUNNER_TEMP/lumen-gtk4-error-spike"
+          error_output=$(xvfb-run -a "$RUNNER_TEMP/lumen-gtk4-error-spike")
+          printf '%s\n' "$error_output"
+          grep -q 'captured callback error: callback boundary probe' <<<"$error_output"
+          grep -q 'callback error state cleared' <<<"$error_output"
+      - name: Check GTK4 common controls path
+        shell: bash
+        run: |
+          set -euo pipefail
+          lumen=compiler/target/release/lumen
+          "$lumen" build examples/desktop/gtk4_controls_spike.lm -o "$RUNNER_TEMP/lumen-gtk4-controls-spike"
+          controls_output=$(xvfb-run -a "$RUNNER_TEMP/lumen-gtk4-controls-spike")
+          printf '%s\n' "$controls_output"
+          grep -q 'GTK checkbox toggled' <<<"$controls_output"
+          grep -q 'GTK list selection reached Lumen' <<<"$controls_output"
+          grep -q 'GTK controls probe passed' <<<"$controls_output"
+          "$lumen" build examples/desktop/timer_spike.lm -o "$RUNNER_TEMP/lumen-gtk4-timer-spike"
+          timer_output=$(xvfb-run -a "$RUNNER_TEMP/lumen-gtk4-timer-spike")
+          printf '%s\n' "$timer_output"
+          grep -q 'GTK UI timer cancelled after two ticks' <<<"$timer_output"
+          grep -q 'GTK timer probe passed' <<<"$timer_output"
+          "$lumen" build examples/desktop/gtk4_file_dialog_spike.lm -o "$RUNNER_TEMP/lumen-gtk4-file-dialog-spike"
+          dialog_output=$(GDK_DEBUG=no-portals xvfb-run -a "$RUNNER_TEMP/lumen-gtk4-file-dialog-spike" 2>&1)
+          printf '%s\n' "$dialog_output"
+          grep -q 'GTK file-dialog cancellation callback passed' <<<"$dialog_output"
+          "$lumen" build examples/desktop/gtk4_clipboard_spike.lm -o "$RUNNER_TEMP/lumen-gtk4-menu-clipboard-spike"
+          clipboard_output=$(xvfb-run -a "$RUNNER_TEMP/lumen-gtk4-menu-clipboard-spike" 2>&1)
+          printf '%s\n' "$clipboard_output"
+          grep -q 'GTK menu, clipboard text, empty, error, and shutdown probes passed' <<<"$clipboard_output"
+      - name: Build desktop API samples and packaging templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          lumen=compiler/target/release/lumen
+          "$lumen" check examples/desktop/main_linux.lm
+          "$lumen" build examples/desktop/main_linux.lm -o "$RUNNER_TEMP/lumen-notes-linux"
+          set +e
+          xvfb-run -a timeout 3 "$RUNNER_TEMP/lumen-notes-linux"
+          status=$?
+          set -e
+          test "$status" -eq 124
+          keyboard_dir="$RUNNER_TEMP/lumen-keyboard-smoke"
+          mkdir -p "$keyboard_dir"
+          (
+            cd "$keyboard_dir"
+            xvfb-run -a bash -euo pipefail -c '
+              "$1" >app.log 2>&1 &
+              pid=$!
+              trap "kill $pid 2>/dev/null || true" EXIT
+              window=$(timeout 10 xdotool search --sync --onlyvisible --name "^Lumen Notes$" | head -n 1)
+              xdotool windowfocus --sync "$window"
+              xdotool type --clearmodifiers "keyboard save smoke"
+              xdotool key --clearmodifiers ctrl+s
+              for attempt in $(seq 1 50); do
+                if test -f notes.txt && test "$(cat notes.txt)" = "keyboard save smoke"; then exit 0; fi
+                sleep 0.1
+              done
+              cat app.log
+              exit 1
+            ' _ "$RUNNER_TEMP/lumen-notes-linux"
+          )
+          "$lumen" check examples/desktop/main_windows.lm
+          "$lumen" new --template desktop "$RUNNER_TEMP/lumen-desktop-template"
+          "$lumen" check "$RUNNER_TEMP/lumen-desktop-template/src/main.lm"
+          "$lumen" build "$RUNNER_TEMP/lumen-desktop-template/src/main.lm" -o "$RUNNER_TEMP/lumen-template-linux"
+          sh -n examples/desktop/packaging/linux/package.sh
+          examples/desktop/packaging/linux/package.sh LumenNotes org.lumen.notes "$RUNNER_TEMP/lumen-notes-linux" "$RUNNER_TEMP/desktop-dist"
+          desktop_archive="$RUNNER_TEMP/desktop-dist/LumenNotes-linux-x86_64.tar.gz"
+          tar -tzf "$desktop_archive" | grep -q 'usr/bin/LumenNotes'
+          tar -tzf "$desktop_archive" | grep -q 'usr/share/applications/org.lumen.notes.desktop'
+          tar -tzf "$desktop_archive" | grep -q 'usr/share/icons/hicolor/scalable/apps/org.lumen.notes.svg'
+          test -s "$RUNNER_TEMP/lumen-notes-linux"
+          before=$(sha256sum "$desktop_archive" | cut -d ' ' -f 1)
+          if examples/desktop/packaging/linux/package.sh LumenNotes org.lumen.notes "$RUNNER_TEMP/lumen-notes-linux" "$RUNNER_TEMP/desktop-dist"; then
+            echo 'Linux packager unexpectedly replaced an existing archive' >&2
+            exit 1
+          fi
+          after=$(sha256sum "$desktop_archive" | cut -d ' ' -f 1)
+          test "$before" = "$after"
+
   windows:
     name: Windows x86_64
     runs-on: windows-latest
@@ -93,3 +207,38 @@ jobs:
           cargo test --manifest-path compiler/Cargo.toml
           $env:PYTHONUTF8 = "0"
           if (Test-Path tests/run_tests.py) { python -u tests/run_tests.py }
+
+      - name: Build release compiler
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+      - name: Build Win32 native controls spike
+        shell: pwsh
+        run: |
+          .\compiler\target\release\lumen.exe build .\examples\desktop\win32_controls_spike.lm -o "$env:RUNNER_TEMP\lumen-win32-controls-spike.exe"
+          .\compiler\target\release\lumen.exe build .\examples\desktop\windows_file_dialog_spike.lm -o "$env:RUNNER_TEMP\lumen-win32-file-dialog-spike.exe"
+          .\compiler\target\release\lumen.exe build .\examples\desktop\windows_menu_clipboard_spike.lm -o "$env:RUNNER_TEMP\lumen-win32-menu-clipboard-spike.exe"
+          .\compiler\target\release\lumen.exe build .\examples\desktop\windows_timer_spike.lm -o "$env:RUNNER_TEMP\lumen-win32-timer-spike.exe"
+      - name: Build shared desktop API sample
+        shell: pwsh
+        run: |
+          .\compiler\target\release\lumen.exe check .\examples\desktop\main_windows.lm
+          .\compiler\target\release\lumen.exe build .\examples\desktop\main_windows.lm --windows-gui -o "$env:RUNNER_TEMP\lumen-notes-windows.exe"
+          $pe = [IO.File]::ReadAllBytes("$env:RUNNER_TEMP\lumen-notes-windows.exe"); $off = [BitConverter]::ToInt32($pe, 0x3C); if ([BitConverter]::ToUInt16($pe, $off + 0x5C) -ne 2) { throw 'desktop sample is not a GUI-subsystem executable' }
+          .\examples\desktop\packaging\windows\package.ps1 -Executable "$env:RUNNER_TEMP\lumen-notes-windows.exe" -Name LumenNotes -Version 0.1.0 -OutputDirectory "$env:RUNNER_TEMP\desktop-dist"
+          $archive = Join-Path $env:RUNNER_TEMP 'desktop-dist\LumenNotes-0.1.0-windows-x86_64.zip'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+            if ($entries -notcontains 'LumenNotes.exe' -or $entries -notcontains 'README.txt') { throw 'Windows package is missing its executable or README' }
+            if (($zip.Entries | Where-Object FullName -eq 'LumenNotes.exe').Length -eq 0) { throw 'Windows package executable is empty' }
+          } finally { $zip.Dispose() }
+          $before = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          $failedAsExpected = $false
+          try { .\examples\desktop\packaging\windows\package.ps1 -Executable "$env:RUNNER_TEMP\lumen-notes-windows.exe" -Name LumenNotes -Version 0.1.0 -OutputDirectory "$env:RUNNER_TEMP\desktop-dist" } catch { $failedAsExpected = $true }
+          if (-not $failedAsExpected -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $before) { throw 'Windows packager replaced an existing archive' }
+      - name: Build generated desktop template
+        shell: pwsh
+        run: |
+          .\compiler\target\release\lumen.exe new --template desktop "$env:RUNNER_TEMP\lumen-desktop-template"
+          .\compiler\target\release\lumen.exe check "$env:RUNNER_TEMP\lumen-desktop-template\src\main.lm"
+          .\compiler\target\release\lumen.exe build "$env:RUNNER_TEMP\lumen-desktop-template\src\main.lm" --windows-gui -o "$env:RUNNER_TEMP\lumen-template-windows.exe"

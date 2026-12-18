@@ -2023,6 +2023,16 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "cffi",
+        name: "peek_i16",
+        arity: 1,
+        symbol: "lumen_peek_i16",
+        eval: |a| {
+            let addr = int_of(arg(a, 0)?);
+            Ok(Value::Int(unsafe { *(addr as usize as *const i16) } as i64))
+        },
+    },
+    ModuleFn {
+        module: "cffi",
         name: "str_ptr",
         arity: 1,
         symbol: "lumen_str_ptr",
@@ -2119,6 +2129,23 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 }
             }
             _ => Err("callback_free: pointer must be int".into()),
+        },
+    },
+    ModuleFn {
+        module: "cffi",
+        name: "callback_error",
+        arity: 0,
+        symbol: "lumen_cffi_callback_error",
+        eval: |_| {
+            #[cfg(any(windows, unix))]
+            {
+                Ok(crate::ffi::take_callback_error()
+                    .map_or(Value::Nil, |e| Value::Str(std::rc::Rc::new(e))))
+            }
+            #[cfg(not(any(windows, unix)))]
+            {
+                Ok(Value::Nil)
+            }
         },
     },
     ModuleFn {

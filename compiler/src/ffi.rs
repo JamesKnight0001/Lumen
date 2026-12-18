@@ -1003,6 +1003,25 @@ std::thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
     static INTERP_CB_F64_FNS: std::cell::RefCell<[Option<Value>; 32]> =
         std::cell::RefCell::new(empty_cb_slots());
+    /// The first error raised inside a callback since the last
+    /// `cffi.callback_error()`, matching the native runtime's
+    /// `lumen_cffi_callback_error`.
+    static INTERP_CB_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn note_callback_error(e: String) {
+    INTERP_CB_ERROR.with(|c| {
+        let mut slot = c.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(e);
+        }
+    });
+}
+
+/// Return and clear the first pending callback error.
+pub fn take_callback_error() -> Option<String> {
+    INTERP_CB_ERROR.with(|c| c.borrow_mut().take())
 }
 
 pub struct InterpCbGuard {
@@ -1038,7 +1057,11 @@ fn dispatch_interp_i64_cb(idx: usize, args_i: &[i64; 8]) -> i64 {
         Ok(Value::Int(n)) => n,
         Ok(Value::Bool(b)) => i64::from(b),
         Ok(Value::Float(x)) => x as i64,
-        _ => 0,
+        Ok(_) => 0,
+        Err(e) => {
+            note_callback_error(e);
+            0
+        }
     }
 }
 
@@ -1056,7 +1079,11 @@ fn dispatch_interp_f64_cb(idx: usize, args_f: &[f64; 8]) -> f64 {
         Ok(Value::Float(x)) => x,
         Ok(Value::Int(n)) => n as f64,
         Ok(Value::Bool(true)) => 1.0,
-        _ => 0.0,
+        Ok(_) => 0.0,
+        Err(e) => {
+            note_callback_error(e);
+            0.0
+        }
     }
 }
 

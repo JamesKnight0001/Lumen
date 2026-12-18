@@ -22,6 +22,8 @@ Named functions, anonymous functions and captured variables work in the hosted e
 
 Native FFI calls (`extern "C"`) and `cffi.*` dynamic calls/callbacks work across both Windows (`x86_64`) and GNU/Linux (`x86_64` SysV AMD64 and `aarch64` AAPCS64). In the interpreter, direct `extern "C"` calls also run natively via platform trampolines, while programs needing native exports or static binaries use `lumen build --backend llvm`. The native callback pool has 256 slots (reclaimable via `cffi.callback_free`), and a callback accepts up to eight integer or pointer arguments. [Calling C libraries](ffi.md)
 
+A Lumen error raised inside a native callback is caught at the callback boundary instead of unwinding through C frames. The callback returns 0, and `cffi.callback_error()` returns the first pending message (or `nil`) and clears it. [Calling C libraries](ffi.md)
+
 ## Calls from top-level code
 
 Two examples in the syntax reference depend on where a call is made. Both work in the interpreter and both native backends when called from `fn main():`.

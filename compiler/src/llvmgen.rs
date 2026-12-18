@@ -363,7 +363,7 @@ impl LlvmGen {
 
     // Record a `declare` once. sig is the full text after `declare `.
     // Pure value-conversion helpers (NaN-box ↔ raw int/double) are tagged
-    // `memory(none) willreturn nounwind`: they read/write no memory and always
+    // `readnone willreturn nounwind`: they read/write no memory and always
     // return, so LLVM may DCE dead boxes (e.g. a loop counter the body ignores),
     // hoist loop-invariant boxes, and fold box/unbox pairs. Sound: these are pure
     // bit-twiddling in lumen_rt.c. Only conversions are listed - never anything
@@ -380,7 +380,7 @@ impl LlvmGen {
                     | "lumen_nil"
             );
             if pure {
-                let _ = writeln!(self.decls, "declare {sig} memory(none) willreturn nounwind");
+                let _ = writeln!(self.decls, "declare {sig} readnone willreturn nounwind");
             } else {
                 let _ = writeln!(self.decls, "declare {sig}");
             }

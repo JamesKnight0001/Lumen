@@ -310,12 +310,13 @@ corrupting anything.
 | `cffi.set_f32/f64(b, off, v)` | write a float/double field |
 | `cffi.get_i8/i16/i32/i64(b, off)` | read a signed integer field |
 | `cffi.get_ptr(b, off)` / `cffi.get_f32/f64(b, off)` | read pointer / float field |
-| `cffi.peek_i64/i32(addr)` | read an int through a raw pointer (e.g. a callback's `lParam`) |
+| `cffi.peek_i64/i32/i16(addr)` | read an integer through a raw pointer (e.g. a callback's `lParam`); caller must provide a valid readable address |
 | `cffi.poke_i64/i32(addr, v)` | write an int through a raw pointer |
 | `cffi.str_ptr(s)` | a Lumen string's `char*`, as an int (to store in a struct field) |
 | `cffi.guid(s)` | parse `"xxxxxxxx-xxxx-…"` into a 16-byte cbuf in Windows GUID layout |
 | `cffi.vcall(obj, slot, args, ret_kind)` | call COM method `slot` on `obj` through its vtable |
 | `cffi.callback(fn)` | turn a Lumen `fn` into a C function pointer (compiled programs only) |
+| `cffi.callback_error()` | consume the first Lumen error captured in a native callback; `nil` if none |
 
 On `cffi.vcall`: `args` is a cbuf of 8-byte argument words (or `nil`), and
 `ret_kind` is `0` for an int/HRESULT/pointer return or `1` for `f64`. The `this`

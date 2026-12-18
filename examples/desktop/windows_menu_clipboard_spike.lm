@@ -1,0 +1,19 @@
+# Win32 native menu and Unicode clipboard API compile probe.
+import windows.ui
+
+fn report_clipboard(status, text, error):
+    if status == "completed":
+        print("Clipboard text: " + text)
+    else:
+        print("Clipboard read failed: " + error)
+
+fn main():
+    let build = fn(window):
+        let content = ui.column(window)
+        ui.label(content, "UTF-8 / Unicode probe: Café · 你好 · 🌙")
+        let field = ui.text_field(content, "Café · Καλημέρα · 你好 · 🌙")
+        ui.button(content, "Read Unicode clipboard", fn():
+            ui.clipboard_read(window, report_clipboard)
+        )
+        ui.menu(window, "Edit · 編集", [{"label": "Copy Unicode sample · 你好", "handler": fn(): ui.clipboard_write(window, ui.text(field))}])
+    ui.run("Win32 Unicode menu and clipboard probe · 测试", 520, 220, build)

@@ -552,6 +552,13 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
             if is_int_name(e) && is_int_name(a) {
                 return true;
             }
+            // Addresses from `cffi.addr`, `cffi.callback` and C calls are
+            // integers, and C APIs such as Win32 `AppendMenuW` take handles in
+            // integer slots. The runtime passes both as machine words
+            // (`lumen_ffi_argint`), so `ptr` and integer types interconvert.
+            if (e == "ptr" && is_int_name(a)) || (is_int_name(e) && a == "ptr") {
+                return true;
+            }
             if is_float_name(e) && (is_float_name(a) || is_int_name(a)) {
                 return true;
             }

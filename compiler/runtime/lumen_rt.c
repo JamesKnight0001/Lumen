@@ -23,8 +23,6 @@
 #include <string.h>
 #include <math.h>
 #include <sys/stat.h>
-#include <dirent.h>
-#include <unistd.h>
 #include <time.h>
 #include <signal.h>
 #if defined(__x86_64__) || defined(_M_X64)
@@ -44,6 +42,56 @@
 #include <malloc.h>
 #include <fcntl.h>
 #include <io.h>
+#include <direct.h>
+#define getcwd _getcwd
+#define mkdir _mkdir
+#define rmdir _rmdir
+#define getpid _getpid
+
+/* The shared directory walkers use this private Win32 adapter. */
+struct dirent { char d_name[MAX_PATH]; unsigned char d_type; };
+typedef struct {
+    HANDLE handle;
+    WIN32_FIND_DATAA data;
+    struct dirent entry;
+    int first;
+} DIR;
+#define DT_DIR 4
+#define DT_REG 8
+static DIR *lumen_opendir(const char *path) {
+    if (!path || !*path) return NULL;
+    size_t n = strlen(path);
+    char *pattern = (char *)malloc(n + 3);
+    if (!pattern) return NULL;
+    memcpy(pattern, path, n);
+    if (path[n - 1] != '/' && path[n - 1] != 0x5c) pattern[n++] = 0x5c;
+    pattern[n++] = '*'; pattern[n] = 0;
+    DIR *dir = (DIR *)malloc(sizeof(DIR));
+    if (!dir) { free(pattern); return NULL; }
+    dir->handle = FindFirstFileA(pattern, &dir->data);
+    free(pattern);
+    if (dir->handle == INVALID_HANDLE_VALUE) { free(dir); return NULL; }
+    dir->first = 1;
+    return dir;
+}
+static struct dirent *lumen_readdir(DIR *dir) {
+    if (!dir) return NULL;
+    if (!dir->first && !FindNextFileA(dir->handle, &dir->data)) return NULL;
+    dir->first = 0;
+    memcpy(dir->entry.d_name, dir->data.cFileName, MAX_PATH);
+    dir->entry.d_name[MAX_PATH - 1] = 0;
+    dir->entry.d_type = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+    return &dir->entry;
+}
+static int lumen_closedir(DIR *dir) {
+    if (!dir) return -1;
+    int ok = FindClose(dir->handle);
+    free(dir);
+    return ok ? 0 : -1;
+}
+#define opendir lumen_opendir
+#define readdir lumen_readdir
+#define closedir lumen_closedir
 #define popen _popen
 #define pclose _pclose
 typedef SOCKET LumenSock;
@@ -54,6 +102,8 @@ static inline int64_t lumen_sock_errno(void) { return (int64_t)WSAGetLastError()
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
+#include <unistd.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/time.h>
@@ -350,15 +400,20 @@ void lumen_set_line(uint32_t n) {
 }
 
 #include <stdint.h>
+#include <stddef.h>
 // Win64 callee-saved state that a longjmp must restore: rbx, rbp, r12-r15,
 // rdi, rsi, the caller's rsp, and the return address (8 bytes each), then
 // xmm6-15 (16 bytes each). lumen_die and other callees clobber rsi/rdi/xmm,
 // and the resume path (a second "return" of returns_twice setjmp) may use any
 // callee-saved register — so all of them must round-trip.
 typedef struct {
-    void *slot[11];   // 0:rbx 1:rbp 2:r12 3:r13 4:r14 5:r15 6:rdi 7:rsi 8:rsp 9:ret
+    void *slot[10];   // 0:rbx 1:rbp 2:r12 3:r13 4:r14 5:r15 6:rdi 7:rsi 8:rsp 9:ret
     char xmm[10][16]; // xmm6..xmm15
 } LumenJmp;
+#ifdef _WIN32
+_Static_assert(offsetof(LumenJmp, xmm) == 80, "Win64 jump buffer XMM offset must match assembly");
+_Static_assert(sizeof(LumenJmp) == 240, "Win64 jump buffer size must match saved registers");
+#endif
 static LUMEN_TLS LumenJmp *lumen_try_stack = NULL;
 static LUMEN_TLS int lumen_try_depth = 0;
 static LUMEN_TLS int *lumen_try_arena = NULL; // arena frame depth at each try entry
@@ -366,6 +421,8 @@ static LUMEN_TLS int lumen_try_cap = 0;
 static LUMEN_TLS int arena_depth = 0;                // current arena frame depth
 static LUMEN_TLS char lumen_err_buf[512];
 static LUMEN_TLS LumenVal async_spawn_q = 0;
+static LUMEN_TLS char lumen_callback_err_buf[512];
+static LUMEN_TLS int lumen_callback_err_pending = 0;
 
 static void lumen_die(const char *msg);
 
@@ -747,7 +804,7 @@ static int64_t lumen_total_allocs = 0;
 int64_t lumen_allocs_since_gc = 0;
 static LUMEN_TLS int64_t tls_allocs_since_gc = 0;
 
-/* Optional allocator injection (ABI v2). A C host may install this before the
+/* Optional allocator injection (ABI v3). A C host may install this before the
    first export call; every runtime allocation then goes through it. `alloc`
    must return zero-filled memory (the runtime assumes calloc semantics),
    `realloc` must preserve bytes, and `free` must accept NULL. The vtable and
@@ -2774,6 +2831,10 @@ LumenVal lumen_poke_i32(LumenVal addr_v, LumenVal val) {
     int32_t x = (int32_t)lumen_ffi_argint(val);
     memcpy((void *)(intptr_t)lumen_ffi_argint(addr_v), &x, 4);
     return lumen_nil();
+}
+LumenVal lumen_peek_i16(LumenVal addr_v) {
+    int16_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint(addr_v), 2);
+    return lumen_from_int((int64_t)x);
 }
 
 LumenVal lumen_str_ptr(LumenVal v) {
@@ -5500,8 +5561,23 @@ static int64_t cb_dispatch(
         lumen_from_int(a6), lumen_from_int(a7),
     };
 
+    // Native toolkit frames sit below this call. Catch Lumen errors here so a
+    // raise or runtime failure cannot longjmp through GTK, Win32, or C frames.
+    // The first pending error is available through cffi.callback_error().
+    LumenJmp *guard = lumen_try_push();
+    if (lumen_setjmp(guard) != 0) {
+        lumen_try_unwind_arena();
+        lumen_try_pop();
+        if (!lumen_callback_err_pending) {
+            snprintf(lumen_callback_err_buf, sizeof(lumen_callback_err_buf), "%s", lumen_err_buf);
+            lumen_callback_err_pending = 1;
+        }
+        return 0;
+    }
     LumenVal r = call_closure(f, av, n);
-    return lumen_ffi_argint(r);
+    int64_t result = lumen_ffi_argint(r);
+    lumen_try_pop();
+    return result;
 }
 
 #define LUMEN_CB_THUNK(H, L) \
@@ -5809,6 +5885,14 @@ LumenVal lumen_export_cb_wrap(void *c_fnptr, int64_t arity, int64_t float_mask, 
     lumen_closure_set_cap(clo, 1, lumen_from_int(float_mask));
     lumen_closure_set_cap(clo, 2, lumen_from_int(ret_kind));
     return clo;
+}
+
+LumenVal lumen_cffi_callback_error(void) {
+    if (!lumen_callback_err_pending) return lumen_nil();
+    LumenVal message = lumen_str_new(lumen_callback_err_buf);
+    lumen_callback_err_buf[0] = '\0';
+    lumen_callback_err_pending = 0;
+    return message;
 }
 
 LumenVal lumen_ord(LumenVal v) {

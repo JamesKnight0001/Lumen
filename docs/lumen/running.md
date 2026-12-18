@@ -58,6 +58,7 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 | `--no-cache` | Bypass the incremental `.lumen_cache/<hash>.o` object cache. |
 | `-L dir`, `-l lib` | Pass native library search directories and libraries to the linker. |
 | `--icon image.ico` | Embed a Windows executable icon (supports `.ico` or `.png` wrapped into ICO) in LLVM or assembly builds. |
+| `--windows-gui` | Use the Windows GUI subsystem for a Windows executable so desktop apps do not open a console window. |
 | `--native` | Enable `-march=native` on native builds (equivalent to `LUMEN_MARCH=native`). |
 | `--message-format json` | Emit structured JSON diagnostics with `E0001`–`E0006` error codes, lines, and columns. |
 | `--repro` | Write a JSON build report next to the output. [Build reports](toolchain.md) |
@@ -110,5 +111,7 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 ## Projects, packages and updates
 
 `lumen new myproject` creates a directory containing `main.lm`, `README.md` and `.gitignore`. Use `lumen init` in an empty directory to write those files there. `lumen install` restores manifest dependencies (`--locked` / `--offline`), `lumen add` / `lumen remove` manage dependencies, `lumen tree` / `lumen outdated` / `lumen audit` inspect dependency graphs and lockfile `tree_sha256` integrity, `lumen publish` packages for distribution, `lumen upgrade` checks release `SHA256SUMS`, and `lumen venv <dir>` creates an isolated package environment. [Packages and environments](../syntax/imports.md)
+
+For the experimental Linux GTK4 and Windows Win32 desktop starter, run `lumen new --template desktop myproject`, or `lumen new --template desktop .` in an empty directory. Existing projects are not overwritten. See the [native desktop guide](desktop-ui.md) for build requirements, supported APIs, and platform limits.
 
 `lumen update` obtains its download source from `LUMEN_UPDATE_URL`, which takes a GitHub release repository or a direct compiler URL. `LUMEN_UPDATE_SHA256` pins the expected digest. `LUMEN_UPDATE_SMOKE=1` also runs a version check on the staged executable before replacement. The previous compiler is retained as `lumen.old.exe`. [Toolchains and integrity](toolchain.md)

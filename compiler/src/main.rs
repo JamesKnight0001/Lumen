@@ -78,13 +78,42 @@ fn main() {
         "doctor" => return run_doctor(&args),
 
         "new" => {
-            let is_lib = args.iter().skip(2).any(|a| a == "--lib");
-            let name = args
-                .iter()
-                .skip(2)
-                .find(|a| !a.starts_with('-'))
-                .map(String::as_str)
-                .unwrap_or_else(|| fatal("usage: lumen new [--lib] <project-name>"));
+            let mut is_lib = false;
+            let mut template: Option<String> = None;
+            let mut name: Option<&str> = None;
+            let mut it = args.iter().skip(2);
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--lib" => is_lib = true,
+                    "--template" => {
+                        template =
+                            Some(it.next().cloned().unwrap_or_else(|| {
+                                fatal("error: --template needs a template name")
+                            }));
+                    }
+                    value if value.starts_with('-') => {
+                        fatal(&format!("error: unknown option for lumen new: {value}"));
+                    }
+                    value if name.is_none() => name = Some(value),
+                    value => fatal(&format!(
+                        "error: unexpected argument for lumen new: {value}"
+                    )),
+                }
+            }
+            let name = name.unwrap_or_else(|| {
+                fatal("usage: lumen new [--lib] [--template <name>] <project-name>")
+            });
+            if let Some(template) = template {
+                if is_lib {
+                    fatal("error: --lib cannot be combined with --template");
+                }
+                if template != "desktop" {
+                    fatal(&format!(
+                        "error: unknown project template '{template}' (available: desktop)"
+                    ));
+                }
+                return scaffold_desktop(std::path::Path::new(name), name);
+            }
             return scaffold(std::path::Path::new(name), name, is_lib);
         }
 
@@ -372,7 +401,18 @@ fn main() {
     } else {
         8
     };
-    let prog = match lumenc::compile_with_ptr_size(&src, &base_dir, optimize, ptr_size) {
+    let compile_target = if kind == BuildKind::Freestanding {
+        None
+    } else {
+        selected_hosted_target(&args)
+    };
+    let prog = match lumenc::compile_with_target(
+        &src,
+        &base_dir,
+        optimize,
+        ptr_size,
+        compile_target,
+    ) {
         Ok(p) => p,
         Err(e) => fatal_compile(e, &src),
     };
@@ -583,6 +623,12 @@ fn is_supported_hosted_target(t: &str) -> bool {
     SUPPORTED_HOSTED_TARGETS.contains(&t)
 }
 
+/// The target whose platform modules (the desktop `ui` backends) imports
+/// resolve to. Targets outside `HostedTarget` resolve without that selection.
+fn selected_hosted_target(args: &[String]) -> Option<lumenc::hosted_target::HostedTarget> {
+    lumenc::hosted_target::HostedTarget::parse(&hosted_target(args))
+}
+
 fn hosted_target(args: &[String]) -> String {
     let t = opt_value(args, "--target").unwrap_or_else(|| host_target_triple().into());
     if !is_supported_hosted_target(&t) {
@@ -633,6 +679,7 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     );
     let mut icon: Option<String> = flags.icon.clone();
     let mut native = false; // --native: add -march=native (non-portable, this box)
+    let windows_gui = target == "x86_64-pc-windows-gnu" && has_flag(args, "--windows-gui");
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
@@ -646,6 +693,7 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
                 native = true;
                 i += 1;
             }
+            "--windows-gui" => i += 1,
             "--repro" | "-g" | "--debug" | "--release" | "-O0" | "-O1" | "-O2" | "-O3"
             | "--asan" | "--ubsan" | "--tsan" | "--no-cache" => i += 1,
             "-L" | "-l" => i += 2,
@@ -713,6 +761,10 @@ fn build(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
         "-lm",
         "-lws2_32", // net module (Winsock2); --gc-sections drops it if unused
     ]);
+    if windows_gui {
+        // GCC drives GNU ld here, which spells the option without the slash.
+        cmd.arg("-Wl,--subsystem,windows");
+    }
     if let Some(obj) = &icon_obj {
         cmd.arg(obj);
     }
@@ -2026,6 +2078,7 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     let native = has_flag(args, "--native") || std::env::var("LUMEN_MARCH").as_deref() == Ok("native");
     let cpu = opt_value(args, "--cpu");
     let fast_math = has_flag(args, "--fast-math");
+    let windows_gui = target == "x86_64-pc-windows-gnu" && has_flag(args, "--windows-gui");
     let want_lto = has_flag(args, "--lto");
     let pgo_gen_val = opt_value(args, "--pgo-gen");
     let pgo_gen = if pgo_gen_val.is_some() {
@@ -2205,6 +2258,9 @@ fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[String]) {
     }
     if is_windows {
         cmd.args(["-fuse-ld=lld", "-Wl,/Brepro"]);
+        if windows_gui {
+            cmd.arg("-Wl,/subsystem:windows");
+        }
     }
     cmd.args(["-Wno-override-module", "-o", &out, &module_input, &rt_input]);
     if let Some(obj) = &icon_obj {
@@ -2770,6 +2826,135 @@ fn scaffold(dir: &std::path::Path, name: &str, is_lib: bool) {
     );
 }
 
+fn scaffold_desktop(dir: &std::path::Path, name: &str) {
+    if dir == Path::new(".") {
+        let mut entries = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| fatal(&format!("error: cannot read current directory: {e}")));
+        if entries.next().is_some() {
+            fatal("error: current directory must be empty");
+        }
+    } else {
+        if dir.exists() {
+            fatal(&format!("error: '{}' already exists", dir.display()));
+        }
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            fatal(&format!("error: cannot create '{}': {e}", dir.display()));
+        }
+    }
+
+    let project_dir = if dir == Path::new(".") {
+        std::env::current_dir()
+            .unwrap_or_else(|e| fatal(&format!("error: cannot resolve current directory: {e}")))
+    } else {
+        dir.to_path_buf()
+    };
+    let display_name = project_dir
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(name);
+    let source_name = display_name
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    let slug: String = display_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-');
+    let package_name = if slug.is_empty() { "desktop-app" } else { slug };
+    let app_id = format!("org.lumen.app-{package_name}");
+    let source = include_str!("../../examples/desktop/main.lm").replace("Lumen Notes", &source_name);
+    let linux_ui = include_str!("../../examples/desktop/linux/ui.lm")
+        .replace("org.lumen.desktop.app", &app_id);
+    let windows_ui = include_str!("../../examples/desktop/windows/ui.lm");
+    let notes_app = include_str!("../../examples/desktop/shared/notes_app.lm")
+        .replace("Lumen Notes", &source_name);
+    let readme = include_str!("../templates/desktop/README.md").replace("{{name}}", display_name);
+    let manifest =
+        include_str!("../templates/desktop/lumen.toml").replace("{{name}}", package_name);
+
+    let write = |rel: &str, contents: &str| {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                fatal(&format!("error: cannot create {}: {e}", parent.display()));
+            }
+        }
+        if let Err(e) = std::fs::write(&path, contents) {
+            fatal(&format!("error: cannot write {}: {e}", path.display()));
+        }
+    };
+
+    write("lumen.toml", &manifest);
+    write(".gitignore", "*.exe\n*.s\n*_rt.c\nlumen_modules/\n");
+    write("README.md", &readme);
+    write("src/main.lm", &source);
+    write("src/linux/ui.lm", &linux_ui);
+    write("src/windows/ui.lm", windows_ui);
+    write("src/shared/notes_app.lm", &notes_app);
+    write(
+        "packaging/README.md",
+        include_str!("../../examples/desktop/packaging/README.md"),
+    );
+    write(
+        "packaging/linux/icon.svg",
+        include_str!("../../examples/desktop/packaging/linux/icon.svg"),
+    );
+    write(
+        "packaging/linux/lumen.desktop.in",
+        include_str!("../../examples/desktop/packaging/linux/lumen.desktop.in"),
+    );
+    write(
+        "packaging/linux/package.sh",
+        include_str!("../../examples/desktop/packaging/linux/package.sh"),
+    );
+    write(
+        "packaging/windows/package.ps1",
+        include_str!("../../examples/desktop/packaging/windows/package.ps1"),
+    );
+    write(
+        "docs/desktop-ui.md",
+        include_str!("../../docs/lumen/desktop-ui.md"),
+    );
+    write(
+        "docs/desktop-ui-audit.md",
+        include_str!("../../docs/lumen/desktop-ui-audit.md"),
+    );
+    write(
+        "docs/smoke-test.md",
+        include_str!("../../examples/desktop/SMOKE_TEST.md"),
+    );
+
+    if dir == std::path::Path::new(".") {
+        println!("Initialized Lumen desktop project '{display_name}' in current directory.");
+    } else {
+        println!(
+            "Created Lumen desktop project '{name}' in {}/",
+            dir.display()
+        );
+    }
+    let build_command = if cfg!(windows) {
+        format!("lumen build src/main.lm --windows-gui -o \"{display_name}.exe\"")
+    } else {
+        format!("lumen build src/main.lm -o \"{display_name}\"")
+    };
+    println!(
+        "Next:  {}",
+        if dir == std::path::Path::new(".") {
+            build_command
+        } else {
+            format!("cd \"{name}\" && {build_command}")
+        }
+    );
+}
+
 fn host_target_triple() -> &'static str {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "x86_64-pc-windows-gnu"
@@ -2794,7 +2979,7 @@ fn print_usage() {
     eprintln!("USAGE:");
     eprintln!("  lumen run    [file.lm] [--vm]        run via Tier-0 interpreter or --vm register bytecode VM (uses lumen.toml entry if omitted)");
     eprintln!(
-        "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--lto] [--backend llvm|asm] [--target <t>]"
+        "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--windows-gui] [--lto] [--backend llvm|asm] [--target <t>]"
     );
     eprintln!("  lumen test   [path] [--filter <pat>] [--all-backends] [--ignored] [--jobs N] [--format text|json|junit]");
     eprintln!("  lumen bench  [path] [--filter <pat>] [--iters N]");
@@ -2803,7 +2988,7 @@ fn print_usage() {
     eprintln!("  lumen watch  <file.lm> [--cmd check|run|test|build] [--once]");
     eprintln!("  lumen clean                          remove target/, .lumen_cache/, and build temps");
     eprintln!("  lumen -c     \"<source>\"              run inline source");
-    eprintln!("  lumen new    [--lib] <name>          scaffold a new project or library package");
+    eprintln!("  lumen new    [--lib] [--template T] <name>  scaffold a project or library package (templates: desktop)");
     eprintln!("  lumen init   [--lib]                 scaffold a project or package in the cwd");
     eprintln!("  lumen check  [file.lm] [--message-format json]  parse + compile-check, no output");
     eprintln!("  lumen emit   [file.lm] [-g] [--backend llvm|asm] [--target <t>]  print IR or asm");

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Lumen Notes icon">
+  <rect x="10" y="10" width="108" height="108" rx="24" fill="#2457a7"/>
+  <path d="M39 28h39l17 17v55a7 7 0 0 1-7 7H39a7 7 0 0 1-7-7V35a7 7 0 0 1 7-7z" fill="#fff"/>
+  <path d="M78 28v18h17" fill="#cfe0ff"/>
+  <path d="M46 63h37M46 76h37M46 89h27" fill="none" stroke="#2457a7" stroke-linecap="round" stroke-width="6"/>
+</svg>

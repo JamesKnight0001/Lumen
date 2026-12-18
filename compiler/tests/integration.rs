@@ -56,6 +56,88 @@ fn run_ok(src: &str) -> bool {
 }
 
 #[test]
+fn desktop_template_generates_named_and_current_directory_projects_without_overwriting() {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let root = std::env::temp_dir().join(format!("lumen_desktop_template_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, destination) in [("Named Notes", "Named Notes"), ("Current Notes", ".")] {
+        let project = root.join(name);
+        let cwd = if destination == "." {
+            std::fs::create_dir(&project).unwrap();
+            &project
+        } else {
+            &root
+        };
+        let generated = std::process::Command::new(lumen)
+            .args(["new", "--template", "desktop", destination])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let slug = name.to_ascii_lowercase().replace(' ', "-");
+        let manifest = std::fs::read_to_string(project.join("lumen.toml")).unwrap();
+        assert!(manifest.contains(&format!("name = \"{slug}\"")));
+        assert!(manifest.contains("entry = \"src/main.lm\""));
+        let backend = std::fs::read_to_string(project.join("src/linux/ui.lm")).unwrap();
+        assert!(backend.contains(&format!("org.lumen.app-{slug}")));
+        let shared = std::fs::read_to_string(project.join("src/shared/notes_app.lm")).unwrap();
+        assert!(shared.contains(name));
+        for entry in ["src/main.lm"] {
+            let checked = std::process::Command::new(lumen)
+                .args(["check", entry])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            assert!(
+                checked.status.success(),
+                "{entry}: {}",
+                String::from_utf8_lossy(&checked.stderr)
+            );
+        }
+        let windows_checked = std::process::Command::new(lumen)
+            .args(["check", "src/main.lm", "--target", "x86_64-pc-windows-gnu"])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            windows_checked.status.success(),
+            "windows target: {}",
+            String::from_utf8_lossy(&windows_checked.stderr)
+        );
+        let repeated = std::process::Command::new(lumen)
+            .args(["new", "--template", "desktop", destination])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(!repeated.status.success());
+        assert_eq!(
+            std::fs::read_to_string(project.join("lumen.toml")).unwrap(),
+            manifest
+        );
+    }
+    let occupied = root.join("occupied");
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("README.md"), "keep this file").unwrap();
+    let rejected = std::process::Command::new(lumen)
+        .args(["new", "--template", "desktop", "."])
+        .current_dir(&occupied)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(
+        std::fs::read_to_string(occupied.join("README.md")).unwrap(),
+        "keep this file"
+    );
+    assert!(!occupied.join("lumen.toml").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn parses_hello() {
     let prog = parse_program("fn main():\n    print(\"hi\")\n").expect("parse");
     assert!(!prog.is_empty());
@@ -1397,32 +1479,36 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
     let exe_dir = &dir;
     let _ = exe_dir;
     let check_asm = check_asm && cfg!(windows);
-    let llvm_exe = dir.join(format!("{stem}_llvm{}", if cfg!(windows) { ".exe" } else { "" }));
-    let build_llvm = std::process::Command::new(lumen)
-        .args([
-            "build",
-            &lm_file.to_string_lossy(),
-            "--backend",
-            "llvm",
-            "-o",
-            &llvm_exe.to_string_lossy(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build_llvm.status.success(),
-        "llvm build failed: {}",
-        String::from_utf8_lossy(&build_llvm.stderr)
-    );
-    let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
-    assert!(run_llvm.status.success(), "llvm exe failed");
-    assert_eq!(
-        String::from_utf8(run_llvm.stdout)
-            .unwrap()
-            .replace("\r\n", "\n"),
-        expected,
-        "llvm mismatch"
-    );
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    for opt in ["-O0", "-O3"] {
+        let llvm_exe = dir.join(format!("{stem}_llvm_{}{suffix}", &opt[2..]));
+        let build_llvm = std::process::Command::new(lumen)
+            .env("LUMEN_LLVM_OPT", opt)
+            .args([
+                "build",
+                &lm_file.to_string_lossy(),
+                "--backend",
+                "llvm",
+                "-o",
+                &llvm_exe.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build_llvm.status.success(),
+            "llvm build failed: {}",
+            String::from_utf8_lossy(&build_llvm.stderr)
+        );
+        let run_llvm = std::process::Command::new(&llvm_exe).output().unwrap();
+        assert!(run_llvm.status.success(), "llvm exe failed");
+        assert_eq!(
+            String::from_utf8(run_llvm.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            expected,
+            "llvm mismatch"
+        );
+    }
 
     if check_asm {
         let asm_exe = dir.join(format!("{stem}_asm.exe"));
@@ -1454,6 +1540,28 @@ fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> 
     }
 
     expected
+}
+
+#[test]
+fn cffi_peek_i16_reads_signed_raw_pointer() {
+    let dir = std::env::temp_dir().join(format!("lumen_peek_i16_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("peek_i16.lm");
+    std::fs::write(
+        &lm,
+        r#"import cffi
+fn main():
+    let bytes = cffi.cbuf(4)
+    cffi.set_i16(bytes, 0, -12345)
+    cffi.set_i16(bytes, 2, 23456)
+    print(str(cffi.peek_i16(cffi.addr(bytes))) + "|" + str(cffi.peek_i16(cffi.addr(bytes) + 2)))
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "peek_i16", false);
+    assert_eq!(output.trim(), "-12345|23456");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -4984,7 +5092,42 @@ fn wave_m_debug_cli_and_pkg_v2() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
-
-
-
+#[test]
+fn core_language_matches_debug_and_optimized_native() {
+    let dir = std::env::temp_dir().join(format!("lumen_debug_optimized_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("core.lm");
+    std::fs::write(
+        &lm,
+        r#"fn fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+fn make(base):
+    return fn(delta) = base + delta
+fn main():
+    let xs = [3, 1, 2]
+    xs.sort()
+    let total = 0
+    for value in xs:
+        total = total + value
+    let m = {"a": 1, "b": 2}
+    let f = make(5)
+    print(fib(12), total, f(4), 1.25 * 2.0, m["a"] + m["b"])
+    try:
+        raise "boom"
+    catch e:
+        print(e)
+    print(xs)
+"#,
+    )
+    .unwrap();
+    let output = run_all_backends(&dir, &lm, "core", true);
+    assert_eq!(
+        output.trim(),
+        "144 6 9 2.5 3
+boom
+[1, 2, 3]"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
