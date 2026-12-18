@@ -1,0 +1,9 @@
+# Win32 timer FFI and UI-thread dispatch compile probe.
+import windows.ui
+
+fn main():
+    let build_window = fn(window):
+        let tick = fn():
+            print("Win32 UI timer tick")
+        ui.timer(window, 1000, tick)
+    ui.run("Lumen Win32 timer probe", 320, 120, build_window)

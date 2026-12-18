@@ -1,0 +1,13 @@
+import linux.ui
+import shared.notes_app
+
+fn main():
+    notes_app.start({
+        "run": ui.run, "column": ui.column, "label": ui.label,
+        "label_for": ui.label_for, "button": ui.button,
+        "text_field": ui.text_field, "text": ui.text, "set_text": ui.set_text,
+        "on_change": ui.on_change, "checkbox": ui.checkbox, "list": ui.list,
+        "shortcut": ui.shortcut, "on_close": ui.on_close, "on_resize": ui.on_resize,
+        "open_file": ui.open_file, "save_file": ui.save_file, "menu": ui.menu,
+        "clipboard_read": ui.clipboard_read, "clipboard_write": ui.clipboard_write,
+    })

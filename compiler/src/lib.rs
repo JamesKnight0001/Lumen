@@ -93,7 +93,7 @@ pub fn parse_spanned(src: &str) -> Result<(ast::Program, Vec<ast::DeclSpan>), Co
 }
 
 pub fn compile(src: &str, base_dir: &Path, optimize: bool) -> Result<ast::Program, CompileError> {
-    compile_with_ptr_size(src, base_dir, optimize, 8)
+    compile_with_target(src, base_dir, optimize, 8, hosted_target::HostedTarget::host())
 }
 
 pub fn compile_with_ptr_size(
@@ -102,8 +102,27 @@ pub fn compile_with_ptr_size(
     optimize: bool,
     ptr_size: usize,
 ) -> Result<ast::Program, CompileError> {
+    compile_with_target(
+        src,
+        base_dir,
+        optimize,
+        ptr_size,
+        hosted_target::HostedTarget::host(),
+    )
+}
+
+/// Compile for a hosted output target so target-selected modules such as `ui`
+/// resolve to the backend that will be linked. `None` is used by freestanding
+/// builds and keeps ordinary import resolution unchanged.
+pub fn compile_with_target(
+    src: &str,
+    base_dir: &Path,
+    optimize: bool,
+    ptr_size: usize,
+    target: Option<hosted_target::HostedTarget>,
+) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
-    imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;

@@ -67,6 +67,7 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 | `--kind cdylib`, `--kind staticlib`, `--kind obj` | Build a Windows DLL, static archive or relocatable object from typed exports. [C libraries](dlls.md) |
 | `--kind freestanding --target …` | Select the i686 Multiboot ELF or x86-64 Windows driver image generator. [Targets and entry points](drivers-and-kernels.md) |
 | `--icon image.ico` | Embed a Windows icon in an assembly-backend executable with `windres`. The CLI also accepts a PNG and wraps it in an ICO container. |
+| `--windows-gui` | Use the Windows GUI subsystem for a Windows executable so desktop apps do not open a console window. |
 | `--native` | Add `-march=native` to the GCC step for an assembly-backend executable or DLL. Equivalent to `LUMEN_MARCH=native` there. |
 | `--repro` | Write a JSON report next to the output. [Build reports](toolchain.md) |
 
@@ -113,5 +114,7 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 ## Projects, packages and updates
 
 `lumen new myproject` creates a directory containing `main.lm`, `README.md` and `.gitignore`. Use `lumen init` in an empty directory to write those files there. `lumen install` installs manifest dependencies, and `lumen install <package-or-URL>` installs an individual package. `lumen venv <dir>` creates an isolated package environment. [Packages and environments](../syntax/imports.md)
+
+For the experimental Linux GTK4 and Windows Win32 desktop starter, run `lumen new --template desktop myproject`, or `lumen new --template desktop .` in an empty directory. Existing projects are not overwritten. See the [native desktop guide](desktop-ui.md) for build requirements, supported APIs, and platform limits.
 
 `lumen update` obtains its download source from `LUMEN_UPDATE_URL`, which takes a GitHub release repository or a direct compiler URL. `LUMEN_UPDATE_SHA256` pins the expected digest. `LUMEN_UPDATE_SMOKE=1` also runs a version check on the staged executable before replacement. The previous compiler is retained as `lumen.old.exe`. [Toolchains and integrity](toolchain.md)

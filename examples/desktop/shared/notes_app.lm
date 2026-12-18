@@ -1,0 +1,69 @@
+# Shared Lumen application logic. Platform entrypoints pass their ui module's
+# functions, so this file contains no operating-system FFI.
+import os
+
+fn start(ui):
+    let build_window = fn(window):
+        let layout = ui["column"](window)
+        let editor_label = ui["label"](layout, "Notes")
+        let editor = ui["text_field"](layout, "")
+        ui["label_for"](editor_label, editor)
+        let status = ui["label"](layout, "Open notes.txt or write a note")
+        let current_file = {"path": "notes.txt"}
+        let saved = os.read("notes.txt")
+        if saved != nil:
+            ui["set_text"](editor, saved)
+        ui["on_change"](editor, fn(value):
+            ui["set_text"](status, "Unsaved changes")
+        )
+
+        let save_handler = fn():
+            if os.write(current_file["path"], ui["text"](editor)):
+                ui["set_text"](status, "Saved " + current_file["path"])
+            else:
+                ui["set_text"](status, "Could not save " + current_file["path"])
+        let open_handler = fn(dialog_status, path, error):
+            if dialog_status == "completed":
+                let contents = os.read(path)
+                if contents == nil:
+                    ui["set_text"](status, "Could not read " + path)
+                else:
+                    current_file["path"] = path
+                    ui["set_text"](editor, contents)
+                    ui["set_text"](status, "Opened " + path)
+            elif dialog_status == "failed":
+                ui["set_text"](status, "Open failed: " + error)
+        let save_as_handler = fn(dialog_status, path, error):
+            if dialog_status == "completed":
+                if os.write(path, ui["text"](editor)):
+                    current_file["path"] = path
+                    ui["set_text"](status, "Saved " + path)
+                else:
+                    ui["set_text"](status, "Could not save " + path)
+            elif dialog_status == "failed":
+                ui["set_text"](status, "Save failed: " + error)
+        let paste_handler = fn(result, value, error):
+            if result == "completed":
+                ui["set_text"](editor, value)
+            elif result == "failed":
+                ui["set_text"](status, "Paste failed: " + error)
+        ui["button"](layout, "Open...", fn(): ui["open_file"](window, "Open notes", open_handler))
+        ui["button"](layout, "Save", save_handler)
+        ui["button"](layout, "Save as...", fn(): ui["save_file"](window, "Save notes", save_as_handler))
+        ui["menu"](window, "Edit", [
+            {"label": "Copy", "handler": fn(): ui["clipboard_write"](window, ui["text"](editor))},
+            {"label": "Paste", "handler": fn(): ui["clipboard_read"](window, paste_handler)},
+        ])
+        ui["shortcut"](window, 83, 2, save_handler)
+        ui["checkbox"](layout, "Remember this file", false, fn():
+            ui["set_text"](status, "Preference changed")
+        )
+        ui["list"](layout, ["notes.txt", "README.md"], fn():
+            ui["set_text"](status, "File selection changed")
+        )
+        ui["on_close"](window, fn(): true)
+        ui["on_resize"](window, fn(width, height):
+            ui["set_text"](status, "Window size: " + str(width) + " x " + str(height))
+        )
+
+    ui["run"]("Lumen Notes", 720, 520, build_window)

@@ -1,0 +1,77 @@
+# Windows Win32 native controls FFI spike.
+# Build on Windows with: lumen build examples/desktop/win32_controls_spike.lm --windows-gui -o desktop-spike.exe
+# On Linux, cross-build with: lumen build examples/desktop/win32_controls_spike.lm --target x86_64-pc-windows-gnu --windows-gui -o desktop-spike.exe
+import cffi
+
+extern "system" from "kernel32.dll":
+    fn GetModuleHandleA(name: ptr) -> ptr
+
+extern "system" from "user32.dll":
+    fn RegisterClassExA(wc: ptr) -> u16
+    fn UnregisterClassA(name: str, instance: ptr) -> bool
+    fn CreateWindowExA(ex: u32, class_name: str, title: str, style: u32, x: i32, y: i32, width: i32, height: i32, parent: ptr, menu: ptr, instance: ptr, param: ptr) -> ptr
+    fn ShowWindow(hwnd: ptr, command: i32) -> bool
+    fn UpdateWindow(hwnd: ptr) -> bool
+    fn GetMessageA(msg: ptr, hwnd: ptr, min_filter: u32, max_filter: u32) -> i32
+    fn TranslateMessage(msg: ptr) -> bool
+    fn DispatchMessageA(msg: ptr) -> i64
+    fn DefWindowProcA(hwnd: ptr, message: u32, wparam: u64, lparam: i64) -> i64
+    fn PostQuitMessage(exit_code: i32) -> nil
+    fn MessageBoxA(hwnd: ptr, text: str, caption: str, flags: u32) -> i32
+
+fn window_proc(hwnd, message, wparam, lparam):
+    if message == 0x0111:
+        let command_id = wparam & 0xffff
+        let notification = (wparam >> 16) & 0xffff
+        if command_id == 1001 and notification == 0:
+            MessageBoxA(hwnd, "The Win32 button sent WM_COMMAND.", "Lumen desktop spike", 0)
+            return 0
+    if message == 0x0002:
+        PostQuitMessage(0)
+        return 0
+    return DefWindowProcA(hwnd, message, wparam, lparam)
+
+fn main():
+    let instance = GetModuleHandleA(0)
+    let class_name = "LumenDesktopSpike"
+    let wc = cffi.cbuf(80)  # WNDCLASSEXA on x86-64 Windows.
+    cffi.set_i32(wc, 0, 80)  # cbSize
+    cffi.set_i32(wc, 4, 3)   # CS_HREDRAW | CS_VREDRAW
+    let callback = cffi.callback(window_proc)
+    cffi.set_ptr(wc, 8, callback)
+    cffi.set_ptr(wc, 24, instance)
+    cffi.set_ptr(wc, 48, 6)  # COLOR_WINDOW + 1 stock brush
+    cffi.set_ptr(wc, 64, cffi.str_ptr(class_name))
+    if RegisterClassExA(wc) == 0:
+        raise "RegisterClassExA failed"
+
+    let hwnd = CreateWindowExA(0, class_name, "Lumen Win32 native controls", 0x00cf0000, 100, 100, 440, 220, 0, 0, instance, 0)
+    if hwnd == 0:
+        UnregisterClassA(class_name, instance)
+        cffi.callback_free(callback)
+        raise "CreateWindowExA failed"
+
+    let child_style = 0x50000000  # WS_CHILD | WS_VISIBLE
+    CreateWindowExA(0, "BUTTON", "Click me", child_style, 20, 20, 130, 34, hwnd, 1001, instance, 0)
+    CreateWindowExA(0, "STATIC", "Native edit control:", child_style, 20, 76, 150, 24, hwnd, 1002, instance, 0)
+    CreateWindowExA(0, "EDIT", "Type here", child_style | 0x00800000 | 0x80, 20, 102, 280, 28, hwnd, 1003, instance, 0)
+    ShowWindow(hwnd, 1)
+    UpdateWindow(hwnd)
+
+    let msg = cffi.cbuf(48)  # MSG on x86-64 Windows.
+    while true:
+        let result = GetMessageA(msg, 0, 0, 0)
+        if result == 0:
+            break
+        if result < 0:
+            raise "GetMessageA failed"
+        TranslateMessage(msg)
+        DispatchMessageA(msg)
+        let callback_error = cffi.callback_error()
+        if callback_error != nil:
+            print("Win32 callback error: " + callback_error)
+            PostQuitMessage(1)
+
+    UnregisterClassA(class_name, instance)
+    cffi.callback_free(callback)
+    print("Win32 message loop closed")

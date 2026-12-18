@@ -1,0 +1,8 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+description = "Native desktop application written in Lumen"
+license = "MIT"
+entry = "src/main.lm"
+
+[dependencies]

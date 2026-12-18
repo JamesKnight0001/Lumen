@@ -1,4 +1,4 @@
-//! Windows C export contract (ABI v2).
+//! Windows C export contract (ABI v3).
 //!
 //! `export fn` is the only way a Lumen function becomes callable from C. The
 //! internal Lumen ABI is NaN-boxed and GC-managed, so every boundary type has an
@@ -354,7 +354,9 @@ impl ExportPlan {
             {
                 uses_strings = true;
             }
-            if params.iter().any(|p| matches!(p.kind, AbiParamKind::Handle))
+            if params
+                .iter()
+                .any(|p| matches!(p.kind, AbiParamKind::Handle))
                 || matches!(ret, AbiRet::Handle)
             {
                 uses_handles = true;
@@ -402,7 +404,9 @@ impl ExportPlan {
         s.push_str(" * initializes once, lazily, on the first export call (never in DllMain).\n");
         s.push_str(" *\n");
         s.push_str(" * String parameters: (const char *bytes, size_t len). The library copies\n");
-        s.push_str(" * exactly `len` bytes, so embedded NUL bytes are preserved; the caller keeps\n");
+        s.push_str(
+            " * exactly `len` bytes, so embedded NUL bytes are preserved; the caller keeps\n",
+        );
         s.push_str(" * ownership of `bytes`. String results are a malloc'd NUL-terminated copy\n");
         s.push_str(" * owned by the caller; release it with lumen_string_free().\n");
         s.push_str(" *\n");
@@ -412,23 +416,30 @@ impl ExportPlan {
         s.push_str(" *\n");
         s.push_str(" * Fallible exports return a status: 0 on success, 1 when a Lumen error was\n");
         s.push_str(" * caught (the out-parameter is left untouched). The message is available\n");
-        s.push_str(" * from lumen_last_error() until the next call. No exception unwinds into C.\n");
+        s.push_str(
+            " * from lumen_last_error() until the next call. No exception unwinds into C.\n",
+        );
         s.push_str(" *\n");
         s.push_str(" * An embedder may install an allocator before the first export call; every\n");
         s.push_str(" * runtime allocation then uses it. `alloc` must return zero-filled memory,\n");
-        s.push_str(" * `realloc` must preserve bytes, and `free` must accept NULL. The vtable and\n");
+        s.push_str(
+            " * `realloc` must preserve bytes, and `free` must accept NULL. The vtable and\n",
+        );
         s.push_str(" * its context must outlive the library. Switching after allocation fails.\n");
         s.push_str(" */\n");
         s.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
-        let uses_bool = self.layout.structs.values().any(|st| {
-            st.fields.iter().any(|f| f.ty.contains_bool())
-        }) || self.fns.iter().any(|f| {
-            f.params.iter().any(|p| {
-                matches!(&p.kind, AbiParamKind::Scalar(AbiScalar::Bool))
-                    || matches!(&p.kind, AbiParamKind::Ptr(Some(s)) if s == "bool")
-            }) || matches!(&f.ret, AbiRet::Scalar(AbiScalar::Bool))
-                || matches!(&f.ret, AbiRet::Ptr(Some(s)) if s == "bool")
-        });
+        let uses_bool = self
+            .layout
+            .structs
+            .values()
+            .any(|st| st.fields.iter().any(|f| f.ty.contains_bool()))
+            || self.fns.iter().any(|f| {
+                f.params.iter().any(|p| {
+                    matches!(&p.kind, AbiParamKind::Scalar(AbiScalar::Bool))
+                        || matches!(&p.kind, AbiParamKind::Ptr(Some(s)) if s == "bool")
+                }) || matches!(&f.ret, AbiRet::Scalar(AbiScalar::Bool))
+                    || matches!(&f.ret, AbiRet::Ptr(Some(s)) if s == "bool")
+            });
         s.push_str("#include <stddef.h>\n#include <stdint.h>\n");
         if uses_bool {
             s.push_str("#include <stdbool.h>\n");
@@ -455,7 +466,9 @@ impl ExportPlan {
         s.push_str("    void (*free)(void *ctx, void *ptr);\n");
         s.push_str("} LumenAllocator;\n\n");
         s.push_str("/* Installs an allocator. Returns 0 on success, -1 for an invalid vtable,\n");
-        s.push_str(" * -2 if the runtime has already allocated. Call before the first export. */\n");
+        s.push_str(
+            " * -2 if the runtime has already allocated. Call before the first export. */\n",
+        );
         s.push_str(&format!(
             "int32_t {SET_ALLOCATOR}(const LumenAllocator *allocator);\n\n"
         ));
@@ -469,7 +482,9 @@ impl ExportPlan {
             s.push_str(&format!("void {STRING_FREE}(char *p);\n\n"));
         }
         if self.uses_handles {
-            s.push_str("/* Releases a handle. Returns 0 on success, -1 for an invalid handle. */\n");
+            s.push_str(
+                "/* Releases a handle. Returns 0 on success, -1 for an invalid handle. */\n",
+            );
             s.push_str(&format!("int32_t {HANDLE_RELEASE}(uint64_t handle);\n\n"));
         }
         if self.uses_fallible {
@@ -584,7 +599,12 @@ impl ExportPlan {
                     AbiRet::Handle => "u64",
                 }
             };
-            s.push_str(&format!("    fn {}({}) -> {}\n", f.name, ps.join(", "), ret));
+            s.push_str(&format!(
+                "    fn {}({}) -> {}\n",
+                f.name,
+                ps.join(", "),
+                ret
+            ));
         }
         s
     }
@@ -634,7 +654,12 @@ fn struct_definition(st: &CStruct) -> String {
     s
 }
 
-fn param_kind(ty: &Type, layout: &CLayout, fname: &str, pname: &str) -> Result<AbiParamKind, String> {
+fn param_kind(
+    ty: &Type,
+    layout: &CLayout,
+    fname: &str,
+    pname: &str,
+) -> Result<AbiParamKind, String> {
     match ty {
         Type::Named(t) => match t.as_str() {
             "i8" => Ok(AbiParamKind::Scalar(AbiScalar::I8)),
@@ -818,8 +843,7 @@ fn header_guard(library: &str) -> String {
 
 fn c_param_name(name: &str, index: usize) -> String {
     let reserved = name.starts_with("__")
-        || (name.starts_with('_')
-            && name.chars().nth(1).is_some_and(|c| c.is_ascii_uppercase()));
+        || (name.starts_with('_') && name.chars().nth(1).is_some_and(|c| c.is_ascii_uppercase()));
     if valid_c_name(name) && !reserved {
         name.to_string()
     } else {
@@ -915,7 +939,9 @@ mod tests {
         assert!(h.contains("int64_t n(const char *s, size_t s_len);"));
         assert!(h.contains("char *g(const char *s, size_t s_len);"));
         assert!(h.contains("void lumen_string_free(char *p);"));
-        assert!(p.def_file("s").contains("lumen_string_free=lumen_string_free"));
+        assert!(p
+            .def_file("s")
+            .contains("lumen_string_free=lumen_string_free"));
     }
 
     #[test]
@@ -948,9 +974,11 @@ mod tests {
 
     #[test]
     fn rejects_managed_and_untyped_boundaries() {
-        let err = plan("export fn f() -> i64:\n    return 1\n\
-                        export fn g(s: str, n: i64) -> i64:\n    return n\n")
-            .unwrap();
+        let err = plan(
+            "export fn f() -> i64:\n    return 1\n\
+                        export fn g(s: str, n: i64) -> i64:\n    return n\n",
+        )
+        .unwrap();
         assert_eq!(err.fns.len(), 2);
         let err = plan("export fn f(x) -> i64:\n    return 1\n").unwrap_err();
         assert!(err.contains("must be declared"));
@@ -964,9 +992,11 @@ mod tests {
     fn rejects_pointers_without_unsafe() {
         let err = plan("export fn f(p: ptr) -> i64:\n    return 0\n").unwrap_err();
         assert!(err.contains("unsafe"));
-        let err = plan("repr(C) struct S:\n    x: i64\n\
-                        export fn f(s: S) -> i64:\n    return 0\n")
-            .unwrap_err();
+        let err = plan(
+            "repr(C) struct S:\n    x: i64\n\
+                        export fn f(s: S) -> i64:\n    return 0\n",
+        )
+        .unwrap_err();
         assert!(err.contains("must be passed as a pointer"));
     }
 
@@ -982,9 +1012,11 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("collides with an extern"));
-        let err = plan("repr(C) struct S:\n    x: i64\n\
-                        export fn S() -> i64:\n    return 0\n")
-            .unwrap_err();
+        let err = plan(
+            "repr(C) struct S:\n    x: i64\n\
+                        export fn S() -> i64:\n    return 0\n",
+        )
+        .unwrap_err();
         assert!(err.contains("typedef"));
     }
 
