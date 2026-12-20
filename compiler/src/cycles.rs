@@ -377,6 +377,15 @@ pub(crate) fn collect() -> usize {
     run(true)
 }
 
+/// Empty the cycles a finished run left on this thread. A host that runs
+/// several programs on one thread (`lumen test` workers, the REPL after
+/// `:clear`) calls this between them once the engine is dropped; otherwise
+/// the next program starts with the previous one's garbage still registered
+/// and counted by `gc.live()`. Returns how many objects were emptied.
+pub fn release_unreachable() -> usize {
+    collect()
+}
+
 /// Find and empty unreachable cycles among the young objects, or among all
 /// of them when `full`. References from objects outside the examined set
 /// count as references from elsewhere, so a young object an old one holds is

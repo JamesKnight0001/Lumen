@@ -5765,3 +5765,28 @@ fn run_links_static_archives_natively() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42", "{}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_files_start_without_cycles_left_by_earlier_files() {
+    // One worker runs the files one after another on the same thread. Each
+    // file leaves 100 garbage list cycles behind; the next file must not
+    // see them registered (MEM-03).
+    let dir = std::env::temp_dir().join(format!("lumen-cycle-isolation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = "import gc\n\n@test\nfn starts_clean():\n    let start = gc.live()\n    assert_eq(start < 5, true)\n    for i in 0..50:\n        let x = []\n        let y = [x]\n        x.append(y)\n";
+    for name in ["a_test.lm", "b_test.lm", "c_test.lm"] {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["test", &dir.to_string_lossy(), "--jobs", "1"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "a later test file saw earlier cycles:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

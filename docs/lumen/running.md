@@ -97,7 +97,7 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 | `lumen decls file.lm` | Parses one file and prints declaration spans as TSV, before resolving imports. |
 | `lumen fmt [paths...] [--check\|--stdin]` | Formats `.lm` sources with `.lumenfmt.toml` config support, preserving comments and raw/f-strings. |
 | `lumen doc [path] [-o dir] [--format md\|html] [--pub-only]` | Extracts API signatures (`trait`, `enum`, `struct`, `impl`, `extern`) and doc comments into Markdown or searchable HTML. |
-| `lumen test [path] [--filter name] [--ignored] [--all-backends] [--format text\|json\|junit]` | Discovers `@test` functions (`@ignore`, `@should_panic`, `assert_eq`) and runs them in parallel. |
+| `lumen test [path] [--filter name] [--ignored] [--all-backends] [--format text\|json\|junit]` | Discovers `@test` functions (`@ignore`, `@should_panic`, `assert_eq`) and runs them in parallel; `--jobs N` sets the worker count. Each file starts with no objects left by an earlier file, so `gc.live()` checks do not depend on file order. |
 | `lumen bench [path]` | Runs `@bench` microbenchmarks with warmup, iteration counts, and `ns/iter` stats. |
 | `lumen cov <file.lm> [--format text\|json]` | Measures executed source line coverage in the interpreter. |
 | `lumen lint [path] [--format text\|json]` | Runs static lint checks (unused locals, unmutated `mut`, shadowing, missing export types). |

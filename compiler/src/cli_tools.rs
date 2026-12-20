@@ -455,12 +455,17 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 Ok(()) => backends_ok.push("interp".into()),
                                 Err(e) => err_msg = Some(format!("interpreter: {e}")),
                             }
+                            // Each file starts from an empty cycle registry on
+                            // this worker thread, whatever ran before it.
+                            drop(it);
+                            lumenc::cycles::release_unreachable();
                             if err_msg.is_none() && all_backends {
                                 match lumenc::vm::run(&prog) {
                                     Ok(()) => backends_ok.push("vm".into()),
                                     Err(ref e) if e.starts_with("unsupported in vm:") => {}
                                     Err(e) => err_msg = Some(format!("vm: {e}")),
                                 }
+                                lumenc::cycles::release_unreachable();
                             }
                             if err_msg.is_none() && all_backends && lumenc::llvm::find_clang().is_some() {
                                 let tdir = std::env::temp_dir().join(format!(
@@ -1400,6 +1405,7 @@ pub fn run_repl_v2() {
             }
             ":clear" => {
                 interp = interp::Interp::new();
+                lumenc::cycles::release_unreachable();
                 env.clear();
                 lifter = lumenc::lift::ReplLifter::default();
                 println!("session cleared.");
