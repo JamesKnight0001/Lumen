@@ -52,9 +52,9 @@ foreach ($backend in 'llvm', 'asm') {
 }
 ```
 
-## Local differential suite
+## Differential suite
 
-The root ignore rules cover `tests/` and `bench/`. Selected regression files and goldens are tracked explicitly. The broader corpus and the runner `tests/run_tests.py` are local to development checkouts. Where both are present, the runner uses the debug CLI built above by default. Leave `LUMEN_NO_OPT` unset so the first pass exercises the optimizer. [Ignore rules](../../.gitignore) · [Cargo cases using tracked fixtures](../../compiler/tests/integration.rs)
+The runner `tests/run_tests.py`, its cases, the goldens in `tests/expected/` and the harnesses under `tests/` are tracked, and CI runs the runner on every push. Loose benchmark scripts in `tests/` and `bench/` stay local. The runner uses the debug CLI built above by default; set `LUMEN_BIN` to test another build. Leave `LUMEN_NO_OPT` unset so the first pass exercises the optimizer. [Ignore rules](../../.gitignore) · [Cargo cases using tracked fixtures](../../compiler/tests/integration.rs)
 
 ```powershell
 python .\tests\run_tests.py

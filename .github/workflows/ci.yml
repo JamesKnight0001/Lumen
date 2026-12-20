@@ -48,7 +48,7 @@ jobs:
       - name: Differential conformance suite
         run: |
           cargo build --manifest-path compiler/Cargo.toml
-          if [ -f tests/run_tests.py ]; then python3 -u tests/run_tests.py; fi
+          python3 -u tests/run_tests.py
 
       - name: Interpreter and strict VM shared-library FFI fixture
         run: LUMEN_EXE="$(pwd)/compiler/target/debug/lumen" sh examples/ffi/run-linux.sh
@@ -225,7 +225,7 @@ jobs:
           cargo test --release --manifest-path compiler/Cargo.toml --lib ffi::tests
           cargo test --release --manifest-path compiler/Cargo.toml --lib ffi_callbacks::tests
           $env:PYTHONUTF8 = "0"
-          if (Test-Path tests/run_tests.py) { python -u tests/run_tests.py }
+          python -u tests/run_tests.py
 
       - name: Build release compiler
         run: cargo build --release --manifest-path compiler/Cargo.toml
