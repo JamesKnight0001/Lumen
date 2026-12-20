@@ -658,8 +658,8 @@ pub fn resolve_c_type_with_model(
             "f32" => Ok(CType::F32),
             "f64" | "float" => Ok(CType::F64),
             "bool" => Ok(CType::Bool),
-            "usize" | "c_size_t" => Ok(CType::U64),
-            "isize" | "c_ssize_t" => Ok(CType::I64),
+            "usize" | "size_t" | "c_size_t" => Ok(CType::U64),
+            "isize" | "ssize_t" | "c_ssize_t" => Ok(CType::I64),
             "ptr" => Ok(CType::Ptr(None)),
             other if repr_names.contains(other) => Ok(CType::Struct(other.to_string())),
             other => Err(format!(

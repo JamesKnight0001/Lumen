@@ -491,6 +491,20 @@ fn is_int_name(n: &str) -> bool {
             | "u128"
             | "isize"
             | "usize"
+            // C-width aliases for extern declarations (docs/lumen/ffi.md).
+            | "c_char"
+            | "c_schar"
+            | "c_uchar"
+            | "c_short"
+            | "c_ushort"
+            | "c_int"
+            | "c_uint"
+            | "c_long"
+            | "c_ulong"
+            | "size_t"
+            | "ssize_t"
+            | "c_size_t"
+            | "c_ssize_t"
     )
 }
 

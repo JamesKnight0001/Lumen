@@ -1687,6 +1687,35 @@ fn cffi_call_raw_rejects_float_values_before_native_entry() {
 
 #[cfg(windows)]
 #[test]
+fn c_width_aliases_type_check_and_lay_out_on_every_engine() {
+    // `c_int`, `c_long` and `size_t` are documented extern types, but the
+    // type checker rejected an int argument for them and repr(C) layout did
+    // not know `size_t`. Windows is LLP64, so c_long is 4 bytes here.
+    let dir = std::env::temp_dir().join(format!("lumen_c_alias_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("ca.lm");
+    std::fs::write(&lm, r#"repr(C) struct Hdr:
+    a: c_int
+    b: c_long
+    n: size_t
+
+extern "C" from "msvcrt.dll":
+    fn strlen(s: str) -> size_t
+    fn labs(x: c_long) -> c_long
+    fn abs(x: c_int) -> c_int
+
+fn main():
+    print(strlen("hello"), labs(-7), abs(-3))
+    print(sizeof(Hdr), offsetof(Hdr, n))
+"#).unwrap();
+    let out = run_all_backends(&dir, &lm, "ca", true);
+    assert_eq!(out.trim(), "5 7 3\n16 8");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
 fn extern_narrow_returns_extend_from_the_declared_width() {
     // Win64 leaves the bits above a narrow C result undefined. The
     // interpreter, VM and assembly backend used all 64 bits of RAX, so an
