@@ -5,7 +5,11 @@ compiler/target/
 # scratch dir created/removed by examples/16_files.lm during the test run
 lumen_demo_dir/
 # local-only: dev tooling, not part of the published repo
-bench/
+bench/*
+!bench/run_bench.py
+!bench/test_runner.py
+!bench/README.md
+!bench/workloads/
 # The conformance suite is tracked (TEST-02). Loose files in tests/ that are
 # not listed here are local benchmark scratch; PERF-19 decides what to keep.
 tests/*

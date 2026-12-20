@@ -1,0 +1,12 @@
+import os
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let xs = [i for i in 0..n]
+    let k = 3
+    let ys = xs.map(fn(x): x * k + 1)
+    let zs = ys.filter(fn(y): y % 2 == 0)
+    let total = 0
+    for z in zs:
+        total += z
+    print(total)

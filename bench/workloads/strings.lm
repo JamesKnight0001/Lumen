@@ -1,0 +1,12 @@
+import os
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let parts = []
+    for i in 0..n:
+        parts.push(f"item-{i}")
+    let s = ",".join(parts)
+    let total = 0
+    for p in s.split(","):
+        total += p.len()
+    print(total)

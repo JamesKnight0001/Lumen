@@ -1,0 +1,21 @@
+import os
+
+struct Vec2:
+    x: f64
+    y: f64
+
+impl Vec2:
+    fn add(self, o):
+        return Vec2(self.x + o.x, self.y + o.y)
+    fn len2(self):
+        return self.x * self.x + self.y * self.y
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let acc = Vec2(0.0, 0.0)
+    let step = Vec2(0.5, 0.25)
+    let s = 0.0
+    for i in 0..n:
+        acc = acc.add(step)
+        s += acc.len2() * 0.000001
+    print(int(s))

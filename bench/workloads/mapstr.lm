@@ -1,0 +1,14 @@
+# String keys: count 5000 words drawn from 997 distinct ones, n rounds.
+import os
+
+fn main():
+    let rounds = int(os.getenv("BENCH_N"))
+    let words = []
+    for i in 0..5000:
+        words.push(f"w{i % 997}")
+    let counts = {}
+    for r in 0..rounds:
+        for w in words:
+            counts[w] = counts.get(w, 0) + 1
+    print(len(counts))
+    print(counts["w5"])

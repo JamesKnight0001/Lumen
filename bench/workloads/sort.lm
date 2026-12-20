@@ -1,0 +1,12 @@
+import os
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let xs = []
+    let seed = 12345
+    for i in 0..n:
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        xs.push(seed % 1000000)
+    xs.sort()
+    print(xs[0])
+    print(xs[n / 2])

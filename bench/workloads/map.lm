@@ -1,0 +1,13 @@
+# Insert n entries keyed by i % (n / 10), then sum a lookup of every key.
+import os
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let k = n / 10
+    let m = {}
+    for i in 0..n:
+        m[i % k] = i
+    let total = 0
+    for j in 0..k:
+        total += m[j]
+    print(total)
