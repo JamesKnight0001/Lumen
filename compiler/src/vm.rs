@@ -131,6 +131,10 @@ enum Op {
 
     GetField { dst: u16, obj: u16, field: u32 },
     SetField { obj: u16, field: u32, val: u16 },
+    // Typed C access (`*p`, `p.field`, `p[i]` on a `*T` or repr(C) value):
+    // `base` holds the pointer, `idx` the dynamic index terms in order.
+    CLoad { dst: u16, base: u16, idx: Box<[u16]>, acc: Box<crate::cabi::ResolvedCAccess> },
+    CStore { src: u16, base: u16, idx: Box<[u16]>, acc: Box<crate::cabi::ResolvedCAccess> },
     // `local.field` read and write straight from a local slot, without
     // copying the struct reference into a scratch register first.
     GetFieldLocal { dst: u16, slot: u16, name: u32, field: u32 },
@@ -252,6 +256,7 @@ struct SharedTables<'a> {
     fn_ids: &'a HashMap<String, u32>,
     struct_ids: &'a HashMap<String, u32>,
     extern_ids: &'a HashMap<String, u32>,
+    cabi: &'a crate::cabi::CLayout,
 }
 
 struct FnCompiler<'a> {
@@ -272,6 +277,12 @@ struct FnCompiler<'a> {
     break_patches: Vec<usize>,
     continue_patches: Vec<(usize, usize)>, // (op_idx, loop_depth)
     try_depth: usize,
+    /// Declared types of variables in scope, for typed C access. Follows the
+    /// interpreter's lexical rules (`Interp::cur_types`): a typed `let` or a
+    /// `let` of a cast sets the type, an untyped `let` clears it, a nested
+    /// block drops what it changed, and a function starts from its typed
+    /// parameters.
+    cur_types: HashMap<String, Type>,
 }
 
 impl<'a> FnCompiler<'a> {
@@ -283,6 +294,11 @@ impl<'a> FnCompiler<'a> {
     ) -> Self {
         let mut locals = HashMap::new();
         let mut next_reg = 0u16;
+        let cur_types = params
+            .iter()
+            .filter(|p| !matches!(p.ty, Type::Unknown))
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect();
         if !is_top_level {
             for p in params {
                 locals.insert(p.name.clone(), next_reg);
@@ -303,6 +319,7 @@ impl<'a> FnCompiler<'a> {
             break_patches: Vec::new(),
             continue_patches: Vec::new(),
             try_depth: 0,
+            cur_types,
         }
     }
 
@@ -312,12 +329,42 @@ impl<'a> FnCompiler<'a> {
     /// variable, assigned before each pass through the body.
     fn compile_block(&mut self, body: &[Stmt], bound: Option<u16>) -> Result<(), String> {
         let saved = self.def_init.clone();
+        let saved_types = self.cur_types.clone();
         if let Some(b) = bound {
             self.def_init.insert(b);
         }
         let res = body.iter().try_for_each(|s| self.compile_stmt(s));
         self.def_init = saved;
+        self.cur_types.retain(|k, v| saved_types.get(k) == Some(&*v));
         res
+    }
+
+    /// The typed C access `e` describes, if it is rooted at a variable with a
+    /// declared C pointer or repr(C) type.
+    fn c_access(&self, e: &Expr) -> Result<Option<crate::cabi::ResolvedCAccess>, String> {
+        crate::cabi::resolve_access(e, self.shared.cabi, &self.cur_types)
+    }
+
+    /// Registers for a typed access's base pointer and dynamic index terms.
+    fn c_access_operands(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+    ) -> Result<(u16, Box<[u16]>), String> {
+        let base = self.compile_expr(&acc.base)?;
+        let mut idx = Vec::with_capacity(acc.dyn_terms.len());
+        for (e, _) in &acc.dyn_terms {
+            idx.push(self.compile_expr(e)?);
+        }
+        Ok((base, idx.into_boxed_slice()))
+    }
+
+    fn compile_c_store(&mut self, acc: crate::cabi::ResolvedCAccess, value: &Expr) -> Result<(), String> {
+        let saved_top = self.next_reg;
+        let src = self.compile_expr(value)?;
+        let (base, idx) = self.c_access_operands(&acc)?;
+        self.emit(Op::CStore { src, base, idx, acc: Box::new(acc) });
+        self.next_reg = saved_top;
+        Ok(())
     }
 
     /// Register holding operand `e`: a certainly-assigned local's own slot,
@@ -435,7 +482,6 @@ impl<'a> FnCompiler<'a> {
 
     fn check_expr_supported(e: &Expr) -> Result<(), String> {
         match e {
-            Expr::Deref(_) => Err("unsupported in vm: pointer dereference".into()),
             Expr::AddrOf(_) => Err("unsupported in vm: address-of".into()),
             Expr::Zeroed => Err("unsupported in vm: zeroed literal".into()),
             Expr::Utf16Str(_) => Err("unsupported in vm: utf16 string literal".into()),
@@ -446,6 +492,92 @@ impl<'a> FnCompiler<'a> {
                 Err("unsupported in vm: unmonomorphized type application".into())
             }
             _ => Ok(()),
+        }
+    }
+
+    fn compile_let(&mut self, name: &str, value: &Expr) -> Result<(), String> {
+        if self.is_top_level {
+            let saved_top = self.next_reg;
+            let r = self.compile_expr(value)?;
+            let gid = self.intern_global(name);
+            self.emit(Op::StoreGlobal { global: gid, src: r });
+            self.next_reg = saved_top;
+        } else {
+            let slot = self.bind_local(name);
+            let saved_top = self.next_reg;
+            let r = self.compile_expr(value)?;
+            self.store_result(value, r, slot);
+            self.next_reg = saved_top;
+            self.def_init.insert(slot);
+        }
+        Ok(())
+    }
+
+    fn compile_assign(&mut self, target: &Expr, value: &Expr) -> Result<(), String> {
+        let saved_top = self.next_reg;
+        match target {
+            Expr::Ident(name) => {
+                let r = self.compile_expr(value)?;
+                if !self.is_top_level {
+                    if let Some(&slot) = self.locals.get(name) {
+                        self.store_result(value, r, slot);
+                        self.next_reg = saved_top;
+                        self.def_init.insert(slot);
+                        return Ok(());
+                    }
+                }
+                let gid = self.intern_global(name);
+                self.emit(Op::StoreGlobal { global: gid, src: r });
+                self.next_reg = saved_top;
+                Ok(())
+            }
+            Expr::Field { obj, name } => {
+                if let Some((slot, vname)) = self.local_slot_of(obj) {
+                    let val_r = self.compile_expr(value)?;
+                    let field = self.intern_name(name);
+                    self.emit(Op::SetFieldLocal {
+                        slot,
+                        name: vname,
+                        field,
+                        val: val_r,
+                    });
+                    self.next_reg = saved_top;
+                    return Ok(());
+                }
+                let obj_r = self.compile_expr(obj)?;
+                let val_r = self.compile_expr(value)?;
+                let field = self.intern_name(name);
+                self.emit(Op::SetField {
+                    obj: obj_r,
+                    field,
+                    val: val_r,
+                });
+                self.next_reg = saved_top;
+                Ok(())
+            }
+            Expr::Index { obj, index } => {
+                let later_pure = writes_no_locals(index) && writes_no_locals(value);
+                let obj_r = if later_pure {
+                    self.operand(obj)?
+                } else {
+                    self.compile_expr(obj)?
+                };
+                let idx_r = if writes_no_locals(value) {
+                    self.operand(index)?
+                } else {
+                    self.compile_expr(index)?
+                };
+                let val_r = self.operand(value)?;
+                self.emit(Op::SetIndex {
+                    obj: obj_r,
+                    idx: idx_r,
+                    val: val_r,
+                });
+                self.next_reg = saved_top;
+                Ok(())
+            }
+            Expr::Deref(_) => Err("unsupported in vm: pointer dereference write".into()),
+            _ => Err("invalid assignment target".into()),
         }
     }
 
@@ -460,97 +592,44 @@ impl<'a> FnCompiler<'a> {
                 Ok(())
             }
             Stmt::Unsafe(stmts) => {
-                self.compile_block(stmts, None)?;
-                Ok(())
+                // Not a scope: declarations inside `unsafe:`, including their
+                // declared pointer types, stay visible after it, as in the
+                // interpreter.
+                stmts.iter().try_for_each(|s| self.compile_stmt(s))
             }
             Stmt::Defer(_) | Stmt::ErrDefer(_) | Stmt::Yield(_) => {
                 Err("unsupported in vm: unlowered defer/yield".into())
             }
-            Stmt::DerefAssign { .. } => Err("unsupported in vm: pointer dereference write".into()),
-            Stmt::Let { name, value, .. } => {
-                if self.is_top_level {
-                    let saved_top = self.next_reg;
-                    let r = self.compile_expr(value)?;
-                    let gid = self.intern_global(name);
-                    self.emit(Op::StoreGlobal { global: gid, src: r });
-                    self.next_reg = saved_top;
+            Stmt::DerefAssign { ptr, value } => {
+                let target = Expr::Deref(Box::new(ptr.clone()));
+                match self.c_access(&target)? {
+                    Some(acc) => self.compile_c_store(acc, value),
+                    None => Err(
+                        "dereference '*' requires a typed pointer (*T); use mem.write_* for untyped ptr"
+                            .into(),
+                    ),
+                }
+            }
+            Stmt::Let { name, value, ty, .. } => {
+                let res = self.compile_let(name, value);
+                if !matches!(ty, Type::Unknown) {
+                    self.cur_types.insert(name.clone(), ty.clone());
+                } else if let Expr::Cast { ty: cast_ty, .. } = value {
+                    self.cur_types.insert(name.clone(), cast_ty.clone());
                 } else {
-                    let slot = self.bind_local(name);
-                    let saved_top = self.next_reg;
-                    let r = self.compile_expr(value)?;
-                    self.store_result(value, r, slot);
-                    self.next_reg = saved_top;
-                    self.def_init.insert(slot);
+                    self.cur_types.remove(name);
                 }
-                Ok(())
+                res
             }
-            Stmt::Assign { target, value } => {
-                let saved_top = self.next_reg;
-                match target {
-                    Expr::Ident(name) => {
-                        let r = self.compile_expr(value)?;
-                        if !self.is_top_level {
-                            if let Some(&slot) = self.locals.get(name) {
-                                self.store_result(value, r, slot);
-                                self.next_reg = saved_top;
-                                self.def_init.insert(slot);
-                                return Ok(());
-                            }
-                        }
-                        let gid = self.intern_global(name);
-                        self.emit(Op::StoreGlobal { global: gid, src: r });
-                        self.next_reg = saved_top;
-                        Ok(())
-                    }
-                    Expr::Field { obj, name } => {
-                        if let Some((slot, vname)) = self.local_slot_of(obj) {
-                            let val_r = self.compile_expr(value)?;
-                            let field = self.intern_name(name);
-                            self.emit(Op::SetFieldLocal {
-                                slot,
-                                name: vname,
-                                field,
-                                val: val_r,
-                            });
-                            self.next_reg = saved_top;
-                            return Ok(());
-                        }
-                        let obj_r = self.compile_expr(obj)?;
-                        let val_r = self.compile_expr(value)?;
-                        let field = self.intern_name(name);
-                        self.emit(Op::SetField {
-                            obj: obj_r,
-                            field,
-                            val: val_r,
-                        });
-                        self.next_reg = saved_top;
-                        Ok(())
-                    }
-                    Expr::Index { obj, index } => {
-                        let later_pure = writes_no_locals(index) && writes_no_locals(value);
-                        let obj_r = if later_pure {
-                            self.operand(obj)?
-                        } else {
-                            self.compile_expr(obj)?
-                        };
-                        let idx_r = if writes_no_locals(value) {
-                            self.operand(index)?
-                        } else {
-                            self.compile_expr(index)?
-                        };
-                        let val_r = self.operand(value)?;
-                        self.emit(Op::SetIndex {
-                            obj: obj_r,
-                            idx: idx_r,
-                            val: val_r,
-                        });
-                        self.next_reg = saved_top;
-                        Ok(())
-                    }
-                    Expr::Deref(_) => Err("unsupported in vm: pointer dereference write".into()),
-                    _ => Err("invalid assignment target".into()),
+            Stmt::Assign { target, value }
+                if matches!(target, Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_)) =>
+            {
+                match self.c_access(target)? {
+                    Some(acc) => self.compile_c_store(acc, value),
+                    None => self.compile_assign(target, value),
                 }
             }
+            Stmt::Assign { target, value } => self.compile_assign(target, value),
             Stmt::ExprStmt(expr) => {
                 let saved = self.next_reg;
                 self.compile_expr(expr)?;
@@ -685,6 +764,7 @@ impl<'a> FnCompiler<'a> {
                 Ok(())
             }
             Stmt::For { var, iter, body } => {
+                self.cur_types.remove(var);
                 if self.is_top_level {
                     // Top-level for-loop mutates global `var` so functions or later stmts see it.
                     return self.compile_for_top_or_local(var, iter, body, true);
@@ -756,6 +836,7 @@ impl<'a> FnCompiler<'a> {
                         src: catch_slot,
                     });
                 }
+                self.cur_types.remove(catch_var);
                 self.compile_block(catch_body, None)?;
                 let after = self.current_pc();
                 if let Op::Jump(t) = &mut self.ops[skip_catch] {
@@ -997,6 +1078,20 @@ impl<'a> FnCompiler<'a> {
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<u16, String> {
         Self::check_expr_supported(expr)?;
+        if matches!(expr, Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. }) {
+            if let Some(acc) = self.c_access(expr)? {
+                let (base, idx) = self.c_access_operands(&acc)?;
+                let dst = self.alloc_reg();
+                self.emit(Op::CLoad { dst, base, idx, acc: Box::new(acc) });
+                return Ok(dst);
+            }
+            if matches!(expr, Expr::Deref(_)) {
+                return Err(
+                    "dereference '*' requires a typed pointer (*T); use mem.read_* for untyped ptr"
+                        .into(),
+                );
+            }
+        }
         match expr {
             Expr::Int(n) => {
                 let dst = self.alloc_reg();
@@ -1795,6 +1890,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                 fn_ids: &fn_ids,
                 struct_ids: &struct_ids,
                 extern_ids: &extern_ids,
+                cabi: &cabi,
             },
             false,
             &fdef.params,
@@ -1818,6 +1914,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
             fn_ids: &fn_ids,
             struct_ids: &struct_ids,
             extern_ids: &extern_ids,
+            cabi: &cabi,
         },
         true,
         &[],
@@ -1925,6 +2022,28 @@ impl CallbackVmContext {
             error_trace: Vec::new(),
         }
     }
+}
+
+/// Address for a `CLoad`/`CStore`: the base register plus the index terms.
+fn c_op_addr(
+    regs: &[Value],
+    base: u16,
+    idx: &[u16],
+    acc: &crate::cabi::ResolvedCAccess,
+) -> Result<usize, String> {
+    let mut buf = [0i64; 4];
+    let mut heap = Vec::new();
+    let vals: &mut [i64] = if idx.len() <= buf.len() { &mut buf[..idx.len()] } else {
+        heap.resize(idx.len(), 0);
+        &mut heap
+    };
+    for (slot, r) in vals.iter_mut().zip(idx) {
+        *slot = match &regs[*r as usize] {
+            Value::Int(n) => *n,
+            _ => return Err("pointer/array index must be int".into()),
+        };
+    }
+    crate::cabi::access_addr(&regs[base as usize], acc, vals)
 }
 
 pub fn run(prog: &Program) -> Result<(), String> {
@@ -2909,6 +3028,21 @@ impl Vm {
                             other => Err(format!("cannot set field '{}' on {}", fname, other)),
                         }
                     }
+                }
+                Op::CLoad { dst, base, idx, acc } => {
+                    let addr = c_op_addr(regs, *base, idx, acc)?;
+                    // SAFETY: typed C access is Lumen's unsafe memory surface;
+                    // the address comes from a pointer the program declared.
+                    let v = unsafe { crate::cabi::read_resolved(addr, acc)? };
+                    Value::store(&mut regs[*dst as usize], v);
+                    Ok(None)
+                }
+                Op::CStore { src, base, idx, acc } => {
+                    let addr = c_op_addr(regs, *base, idx, acc)?;
+                    let v = regs[*src as usize].clone();
+                    // SAFETY: as for `CLoad`.
+                    unsafe { crate::cabi::write_resolved(addr, acc, v)? };
+                    Ok(None)
                 }
                 Op::SetField { obj, field, val } => {
                     let fname = &self.prog.names[*field as usize];

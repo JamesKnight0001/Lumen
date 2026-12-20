@@ -1448,6 +1448,81 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn typed_pointers_run_on_the_strict_vm() {
+    // The strict VM rejected `*p`, `*p = v` and typed field and index access
+    // through `*T`, so systems code needed --allow-fallback.
+    let src = concat!(
+        "repr(C) struct Node:\n    val: i64\n    next: *Node\n    w: [f32; 2]\n\n",
+        "fn total(n: *Node) -> i64:\n",
+        "    mut sum = 0\n",
+        "    mut cur: *Node = n\n",
+        "    while cur != mem.null():\n",
+        "        sum += cur.val\n",
+        "        cur = cur.next\n",
+        "    return sum\n\n",
+        "fn main():\n",
+        "    unsafe:\n",
+        "        let ip: *i32 = mem.alloc(sizeof(i32) * 3)\n",
+        "    *ip = 40\n",
+        "    *ip += 2\n",
+        "    ip[1] = -7\n",
+        "    ip[2] = ip[1] * 2\n",
+        "    let a: *Node = mem.alloc(sizeof(Node))\n",
+        "    let b: *Node = mem.alloc(sizeof(Node))\n",
+        "    a.val = 5\n    a.next = b\n    b.val = 37\n    b.next = mem.null()\n",
+        "    a.w[1] = 2.5\n",
+        "    let pp: **i32 = mem.alloc(sizeof(*i32))\n",
+        "    *pp = ip\n",
+        "    **pp += 100\n",
+        "    for i in 0..2:\n",
+        "        ip[i] = ip[i] + i\n",
+        "    print(f\"{*ip} {ip[1]} {ip[2]} {total(a)} {a.next.val} {a.w[1]}\")\n",
+        "    mem.free(pp)\n    mem.free(b)\n    mem.free(a)\n    mem.free(ip)\n",
+    );
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join(format!("lumen_vm_typed_ptr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("typed_ptr.lm");
+    std::fs::write(&file, src).unwrap();
+    let mut outs = Vec::new();
+    for (engine, strict) in [("--interp", "0"), ("--vm", "1")] {
+        for no_opt in ["0", "1"] {
+            let out = std::process::Command::new(lumen)
+                .args(["run", engine, &file.to_string_lossy()])
+                .env("LUMEN_VM_STRICT", strict)
+                .env("LUMEN_RUN_NATIVE", "0")
+                .env("LUMEN_NO_OPT", no_opt)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{engine} (LUMEN_NO_OPT={no_opt}) failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            outs.push(String::from_utf8_lossy(&out.stdout).replace('\r', ""));
+        }
+    }
+    for o in &outs {
+        assert_eq!(o.trim(), "142 -6 -14 42 37 2.5");
+    }
+
+    // An untyped pointer still gets the explanation, not a VM limitation.
+    std::fs::write(&file, "fn main():\n    let p = mem.alloc(8)\n    *p = 1\n").unwrap();
+    let out = std::process::Command::new(lumen)
+        .args(["run", "--vm", &file.to_string_lossy()])
+        .env("LUMEN_VM_STRICT", "1")
+        .env("LUMEN_RUN_NATIVE", "0")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("requires a typed pointer (*T)"), "{err}");
+    assert!(!err.contains("unsupported in vm"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> String {
     let lumen = env!("CARGO_BIN_EXE_lumen");
     let interp = std::process::Command::new(lumen)

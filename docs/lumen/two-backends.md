@@ -17,7 +17,7 @@ Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. O
 | Feature | Interpreter (`--interp`) | Bytecode VM (default for `run`) | Hosted LLVM | Hosted assembly |
 |---|---|---|---|---|
 | Lists, maps, structs, enums, traits, closures, `match` and `try`/`catch` | Yes | Yes | Yes | Yes |
-| C-layout struct access and typed pointers | Yes | Typed cbuf access is supported; unsupported pointer operations error unless `--allow-fallback` is set | Yes | Yes |
+| C-layout struct access and typed pointers | Yes | Yes: `*p`, `*p = v`, `p.field` and `p[i]` through a declared `*T` or `repr(C)` type, read and written in place | Yes | Yes |
 | Direct C/DLL calls (extern C) | Typed scalar/pointer calls, up to 16 words; by-value structs and `...` are rejected before load | Same shared descriptor and validation; strict by default | Typed native calls, including their existing aggregate and variadic features | Up to 16 arguments |
 | Dynamic `cffi` loading and raw calls | Generational library/symbol tokens; stale handles rejected; `call_raw` takes an integer/pointer list and rejects float values | Same | Native runtime API | Native runtime API |
 | `cffi.last_error`, UTF-16 buffers, typed cbuf helpers | Supported | Supported | Existing runtime surface where provided | Existing runtime surface where provided |

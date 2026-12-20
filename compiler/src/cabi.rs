@@ -975,6 +975,204 @@ pub struct ResolvedCAccess {
     pub bit_offset: Option<(u8, u8)>,
 }
 
+/// Address of a typed C access whose base evaluated to `base` and whose
+/// dynamic index terms evaluated to `idx` (one per `acc.dyn_terms` entry).
+/// An integer base is the address; a cbuf (a repr(C) struct held by value)
+/// yields its storage, as `lumen_caddr` does in native code.
+pub fn access_addr(base: &crate::interp::Value, acc: &ResolvedCAccess, idx: &[i64]) -> Result<usize, String> {
+    use crate::interp::Value;
+    let addr = match base {
+        Value::Int(n) => ((*n as u64) & 0x0000_FFFF_FFFF_FFFF) as usize,
+        Value::CBuf(b) => b.borrow_mut().as_mut_ptr() as usize,
+        _ => return Err("typed pointer must hold an integer address".into()),
+    };
+    if addr == 0 {
+        return Err("null pointer dereference".into());
+    }
+    let mut total_off: isize = acc.const_offset as isize;
+    for (i, (_, stride)) in idx.iter().zip(&acc.dyn_terms) {
+        total_off = total_off.wrapping_add((*i as isize).wrapping_mul(*stride as isize));
+    }
+    Ok(((addr as isize).wrapping_add(total_off)) as usize)
+}
+
+/// Read the scalar that `acc` describes at `addr`.
+///
+/// # Safety
+/// `addr` must point to readable memory holding a value of `acc.ty`.
+pub unsafe fn read_resolved(addr: usize, acc: &ResolvedCAccess) -> Result<crate::interp::Value, String> {
+    use crate::interp::Value;
+    macro_rules! rd {
+        ($t:ty) => {
+            if acc.is_volatile {
+                std::ptr::read_volatile(addr as *const $t)
+            } else {
+                std::ptr::read_unaligned(addr as *const $t)
+            }
+        };
+    }
+    if let Some((bit_pos, width)) = acc.bit_offset {
+        let unit_bytes = if matches!(acc.ty, CType::Bool) {
+            1
+        } else {
+            acc.ty.int_bytes()
+        };
+        let raw: u64 = match unit_bytes {
+            1 => rd!(u8) as u64,
+            2 => rd!(u16) as u64,
+            4 => rd!(u32) as u64,
+            _ => rd!(u64),
+        };
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let extracted = (raw >> bit_pos) & mask;
+        if matches!(acc.ty, CType::Bool) {
+            return Ok(Value::Bool(extracted != 0));
+        }
+        let signed_v = if acc.ty.is_signed() && width > 0 && width < 64 {
+            let shift = 64 - width;
+            ((extracted << shift) as i64) >> shift
+        } else {
+            extracted as i64
+        };
+        return Ok(Value::Int(signed_v));
+    }
+    Ok(match &acc.ty {
+        CType::I8 => Value::Int(rd!(i8) as i64),
+        CType::I16 => Value::Int(rd!(i16) as i64),
+        CType::I32 => Value::Int(rd!(i32) as i64),
+        CType::I64 => Value::Int(rd!(i64)),
+        CType::U8 => Value::Int(rd!(u8) as i64),
+        CType::U16 => Value::Int(rd!(u16) as i64),
+        CType::U32 => Value::Int(rd!(u32) as i64),
+        CType::U64 => Value::Int(rd!(u64) as i64),
+        CType::F16 => Value::Float(crate::builtins::f16_bits_to_f32(rd!(u16)) as f64),
+        CType::Bf16 => Value::Float(crate::builtins::bf16_bits_to_f32(rd!(u16)) as f64),
+        CType::F32 => Value::Float(rd!(f32) as f64),
+        CType::F64 => Value::Float(rd!(f64)),
+        CType::Bool => Value::Bool(rd!(u8) != 0),
+        CType::Ptr(_) | CType::FnPtr => {
+            let p = rd!(usize) as u64;
+            Value::Int(p as i64)
+        }
+        CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => {
+            return Err("cannot read C aggregate as scalar".into())
+        }
+    })
+}
+
+/// Write `val` as the scalar that `acc` describes at `addr`.
+///
+/// # Safety
+/// `addr` must point to writable memory for a value of `acc.ty`.
+pub unsafe fn write_resolved(addr: usize, acc: &ResolvedCAccess, val: crate::interp::Value) -> Result<(), String> {
+    use crate::interp::Value;
+    macro_rules! wr {
+        ($t:ty, $v:expr) => {
+            if acc.is_volatile {
+                std::ptr::write_volatile(addr as *mut $t, $v);
+            } else {
+                std::ptr::write_unaligned(addr as *mut $t, $v);
+            }
+        };
+    }
+    if let Some((bit_pos, width)) = acc.bit_offset {
+        let unit_bytes = if matches!(acc.ty, CType::Bool) {
+            1
+        } else {
+            acc.ty.int_bytes()
+        };
+        let new_bits = if matches!(acc.ty, CType::Bool) {
+            if val.truthy()? { 1u64 } else { 0u64 }
+        } else {
+            match &val {
+                Value::Int(n) => *n as u64,
+                Value::Bool(b) => *b as u64,
+                _ => return Err("expected int for C bitfield store".to_string()),
+            }
+        };
+        let cur: u64 = match unit_bytes {
+            1 => {
+                if acc.is_volatile {
+                    std::ptr::read_volatile(addr as *const u8) as u64
+                } else {
+                    std::ptr::read_unaligned(addr as *const u8) as u64
+                }
+            }
+            2 => {
+                if acc.is_volatile {
+                    std::ptr::read_volatile(addr as *const u16) as u64
+                } else {
+                    std::ptr::read_unaligned(addr as *const u16) as u64
+                }
+            }
+            4 => {
+                if acc.is_volatile {
+                    std::ptr::read_volatile(addr as *const u32) as u64
+                } else {
+                    std::ptr::read_unaligned(addr as *const u32) as u64
+                }
+            }
+            _ => {
+                if acc.is_volatile {
+                    std::ptr::read_volatile(addr as *const u64)
+                } else {
+                    std::ptr::read_unaligned(addr as *const u64)
+                }
+            }
+        };
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let shifted_mask = mask.wrapping_shl(bit_pos as u32);
+        let updated = (cur & !shifted_mask) | ((new_bits & mask).wrapping_shl(bit_pos as u32));
+        match unit_bytes {
+            1 => wr!(u8, updated as u8),
+            2 => wr!(u16, updated as u16),
+            4 => wr!(u32, updated as u32),
+            _ => wr!(u64, updated),
+        }
+        return Ok(());
+    }
+    let int_v = || match &val {
+        Value::Int(n) => Ok(*n),
+        _ => Err("expected int for C field/pointer store".to_string()),
+    };
+    let float_v = || match &val {
+        Value::Float(f) => Ok(*f),
+        Value::Int(n) => Ok(*n as f64),
+        _ => Err("expected number for C float store".to_string()),
+    };
+    match &acc.ty {
+        CType::I8 => wr!(i8, int_v()? as i8),
+        CType::I16 => wr!(i16, int_v()? as i16),
+        CType::I32 => wr!(i32, int_v()? as i32),
+        CType::I64 => wr!(i64, int_v()?),
+        CType::U8 => wr!(u8, int_v()? as u8),
+        CType::U16 => wr!(u16, int_v()? as u16),
+        CType::U32 => wr!(u32, int_v()? as u32),
+        CType::U64 => wr!(u64, int_v()? as u64),
+        CType::F16 => wr!(u16, crate::builtins::f32_to_f16_bits(float_v()? as f32)),
+        CType::Bf16 => wr!(u16, crate::builtins::f32_to_bf16_bits(float_v()? as f32)),
+        CType::F32 => wr!(f32, float_v()? as f32),
+        CType::F64 => wr!(f64, float_v()?),
+        CType::Bool => wr!(u8, if val.truthy()? { 1 } else { 0 }),
+        CType::Ptr(_) | CType::FnPtr => {
+            let p = ((int_v()? as u64) & 0x0000_FFFF_FFFF_FFFF) as usize;
+            wr!(usize, p);
+        }
+        CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => {
+            return Err("cannot write C aggregate as scalar".into())
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 struct ChainState {
     base: Expr,
