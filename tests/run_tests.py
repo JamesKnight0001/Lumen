@@ -148,6 +148,7 @@ CASES = [
     ("tests/regressions/bitwise_const.lm", "both", None),
     ("tests/regressions/systems_memory.lm", "both", None),
     ("tests/regressions/int64_range.lm",    "both", None),  # i64 range, wrap and saturation on every engine
+    ("tests/regressions/float_shortest.lm", "both", None),  # shortest round-trip float text (Ryu)
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),

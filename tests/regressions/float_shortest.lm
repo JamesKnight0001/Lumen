@@ -1,0 +1,17 @@
+# Floats print as the shortest digits that read back exactly (Rust's `{}`),
+# written out positionally. Native code uses Ryu with small power-of-5
+# tables; the values below hit subnormals, the extremes, ties and powers of
+# ten where a shortest-digit search goes wrong first.
+fn main():
+    let xs = [0.1, 0.2, 0.1 + 0.2, 1.0 / 3.0, 2.0 / 3.0, 1e23, 1e22, 1e21, 9007199254740993.0,
+              5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 123456.789, 1e-7,
+              0.000001, 1.5, -2.5, 4.35, 0.3, 100.0, -0.0, 1e16, 123456789012345680.0,
+              3.141592653589793, 2.718281828459045, 1.0e-300, 6.02214076e23, 0.07, 9.95, 0.995]
+    for x in xs:
+        print(x)
+    let t = 0
+    let y = 0.0
+    for i in 0..20000:
+        y += 0.37
+        t += len(str(y / 7.0))
+    print(t)
