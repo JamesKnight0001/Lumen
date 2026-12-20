@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/lumen_ffi_fixture.dll":
+    fn lumen_ffi_invalid_utf8() -> str
+
+fn main():
+    print(lumen_ffi_invalid_utf8())

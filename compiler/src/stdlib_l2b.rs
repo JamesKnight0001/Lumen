@@ -958,21 +958,19 @@ pub(crate) mod unix {
         static API: OnceLock<Option<SslApi>> = OnceLock::new();
         API.get_or_init(|| unsafe {
             let candidates = ["libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.dylib"];
-            let mut h = 0i64;
-            for name in candidates {
-                h = crate::ffi::dlopen(name);
-                if h != 0 {
-                    break;
-                }
-            }
-            if h == 0 {
-                return None;
-            }
-            let sym = |n: &str| crate::ffi::dlsym(h, n) as usize as *mut c_void;
-            let mut method_p = sym("TLS_client_method");
-            if method_p.is_null() {
-                method_p = sym("SSLv23_client_method");
-            }
+            let (library, method_p) = candidates.into_iter().find_map(|library| {
+                crate::ffi::resolve_pinned_symbol(library, "TLS_client_method")
+                    .or_else(|_| crate::ffi::resolve_pinned_symbol(library, "SSLv23_client_method"))
+                    .ok()
+                    .map(|method| (library, method))
+            })?;
+            // The API table outlives any individual TLS session. These raw
+            // addresses come from the process-pinned cache, not cffi's public
+            // generational symbol tokens.
+            let sym = |name: &str| {
+                crate::ffi::resolve_pinned_symbol(library, name)
+                    .unwrap_or(std::ptr::null_mut())
+            };
             let ctx_new = sym("SSL_CTX_new");
             let ctx_free = sym("SSL_CTX_free");
             let ctx_paths = sym("SSL_CTX_set_default_verify_paths");
@@ -2069,18 +2067,14 @@ mod sqlite_sys {
             #[cfg(unix)]
             let sym = {
                 let candidates = ["libsqlite3.so.0", "libsqlite3.so", "libsqlite3.dylib"];
-                let mut h = 0i64;
-                for name in candidates {
-                    h = crate::ffi::dlopen(name);
-                    if h != 0 {
-                        break;
-                    }
-                }
-                if h == 0 {
-                    return None;
-                }
+                let library = candidates.into_iter().find(|library| {
+                    crate::ffi::resolve_pinned_symbol(library, "sqlite3_open").is_ok()
+                })?;
+                // SqlApi is process-wide, so every stored callable must come
+                // from a library that remains pinned for that same lifetime.
                 move |name: &str| -> *mut c_void {
-                    crate::ffi::dlsym(h, name) as usize as *mut c_void
+                    crate::ffi::resolve_pinned_symbol(library, name)
+                        .unwrap_or(std::ptr::null_mut())
                 }
             };
             let open = sym("sqlite3_open");
@@ -2375,4 +2369,35 @@ pub(crate) fn sqlite_close(h: i64) {
     { sqlite_sys::close(h); }
     #[cfg(not(any(windows, unix)))]
     { let _ = h; }
+}
+
+#[cfg(all(test, any(windows, unix)))]
+mod tests {
+    #[test]
+    fn sqlite_runtime_loader_uses_native_symbols_in_both_engines() {
+        if !super::sqlite_available() {
+            eprintln!("skipping SQLite loader test: system SQLite is not installed");
+            return;
+        }
+        let source = r#"import sqlite
+fn main():
+    if not sqlite.available():
+        raise "SQLite is unavailable"
+    let db = sqlite.open(":memory:")
+    if db <= 0:
+        raise "SQLite open failed"
+    let created = sqlite.exec(db, "CREATE TABLE t(id INTEGER, name TEXT)")
+    let inserted = sqlite.exec(db, "INSERT INTO t VALUES (7, 'lumen')")
+    let rows = sqlite.query(db, "SELECT id, name FROM t")
+    sqlite.close(db)
+    if not created or not inserted:
+        raise "SQLite exec failed"
+    if len(rows) != 1 or rows[0]["id"] != 7 or rows[0]["name"] != "lumen":
+        raise "SQLite query failed"
+"#;
+        let program = crate::compile(source, std::path::Path::new("."), true).unwrap();
+        crate::interp::Interp::new().run(&program).unwrap();
+        // Calling vm::run directly is strict: it cannot fall back to Interp.
+        crate::vm::run(&program).unwrap();
+    }
 }

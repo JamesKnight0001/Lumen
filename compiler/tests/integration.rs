@@ -87,18 +87,16 @@ fn desktop_template_generates_named_and_current_directory_projects_without_overw
         assert!(backend.contains(&format!("org.lumen.app-{slug}")));
         let shared = std::fs::read_to_string(project.join("src/shared/notes_app.lm")).unwrap();
         assert!(shared.contains(name));
-        for entry in ["src/main.lm"] {
-            let checked = std::process::Command::new(lumen)
-                .args(["check", entry])
-                .current_dir(&project)
-                .output()
-                .unwrap();
-            assert!(
-                checked.status.success(),
-                "{entry}: {}",
-                String::from_utf8_lossy(&checked.stderr)
-            );
-        }
+        let checked = std::process::Command::new(lumen)
+            .args(["check", "src/main.lm"])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            checked.status.success(),
+            "src/main.lm: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
         let windows_checked = std::process::Command::new(lumen)
             .args(["check", "src/main.lm", "--target", "x86_64-pc-windows-gnu"])
             .current_dir(&project)
@@ -767,22 +765,23 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
     let rt = std::env::temp_dir().join("lumen_test_slice_simd_rt.c");
     std::fs::write(&ll, &ir).unwrap();
     std::fs::write(&rt, include_str!("../runtime/lumen_rt.c")).unwrap();
-    let status = std::process::Command::new(&clang.program)
-        .args([
-            "-O3",
-            "-march=native",
-            "-ffast-math",
-            "-fuse-ld=lld",
-            "-Wno-override-module",
-            "-o",
-            &exe.to_string_lossy(),
-            &ll.to_string_lossy(),
-            &rt.to_string_lossy(),
-            "-lm",
-            "-lws2_32",
-        ])
-        .status()
-        .unwrap();
+    let mut command = std::process::Command::new(&clang.program);
+    command.args([
+        "-O3",
+        "-march=native",
+        "-ffast-math",
+        "-fuse-ld=lld",
+        "-Wno-override-module",
+        "-o",
+        &exe.to_string_lossy(),
+        &ll.to_string_lossy(),
+        &rt.to_string_lossy(),
+        "-lm",
+    ]);
+    if cfg!(windows) {
+        command.arg("-lws2_32");
+    }
+    let status = command.status().unwrap();
     assert!(status.success(), "clang link failed");
     let out = std::process::Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_file(&exe);
@@ -1022,7 +1021,8 @@ fn wave_c_stdlib_all_backends() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let srv = thread::spawn(move || {
-        for _ in 0..6 {
+        let requests = if cfg!(windows) { 6 } else { 4 };
+        for _ in 0..requests {
             let (mut sock, _) = listener.accept().unwrap();
             let mut buf = Vec::new();
             let mut tmp = [0u8; 4096];
@@ -1621,13 +1621,11 @@ fn add_one(x):
 fn main():
     let bad = cffi.callback(fail_callback)
     let good = cffi.callback(add_one)
-    let args = cffi.cbuf(8)
-    cffi.set_i64(args, 0, 41)
     let total = 0
     for i in range(300):
-        total = total + cffi.call_raw(bad, mem.null(), 0, 0)
+        total = total + cffi.call_raw(bad, [], 0)
     print(total, cffi.callback_error(), cffi.callback_error())
-    print(cffi.call_raw(good, args, 1, 0))
+    print(cffi.call_raw(good, [41], 0))
     print(cffi.callback_free(bad), cffi.callback_free(good))
 "#,
     )
@@ -1638,6 +1636,53 @@ fn main():
         "0 expected callback failure nil\n42\ntrue true"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cffi_call_raw_rejects_float_values_before_native_entry() {
+    let root = std::env::temp_dir().join(format!("lumen_call_raw_float_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let source = root.join("reject_float.lm");
+    std::fs::write(
+        &source,
+        "import cffi\nfn main():\n    cffi.call_raw(1, [1.5], 0)\n",
+    )
+    .unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    for engine in ["--interp", "--vm"] {
+        let output = std::process::Command::new(lumen)
+            .args(["run", engine, &source.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{engine} accepted a float argument");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("floating-point arguments are unsupported"),
+            "{engine} diagnostic: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let executable = root.join(if cfg!(windows) { "reject_float.exe" } else { "reject_float" });
+    let build = std::process::Command::new(lumen)
+        .args(["build", &source.to_string_lossy(), "-o", &executable.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "native build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = std::process::Command::new(executable).output().unwrap();
+    assert!(!output.status.success(), "native runtime accepted a float argument");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("floating-point arguments are unsupported"),
+        "native diagnostic: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1787,7 +1832,6 @@ fn wave_e_dlopen_call_raw_and_6arg_closure() {
     let src = format!(
         concat!(
             "import cffi\n",
-            "import mem\n",
             "fn make_adder(base):\n",
             "    return fn(a, b, c, d, e, f) = base + a + b + c + d + e + f\n",
             "fn main():\n",
@@ -1795,7 +1839,7 @@ fn wave_e_dlopen_call_raw_and_6arg_closure() {
             "    let s6 = add10(1, 2, 3, 4, 5, 6)\n",
             "    let k32 = cffi.dlopen(\"{lib}\")\n",
             "    let getpid = cffi.dlsym(k32, \"{sym}\")\n",
-            "    let pid = cffi.call_raw(getpid, mem.null(), 0, 0)\n",
+            "    let pid = cffi.call_raw(getpid, [], 0)\n",
             "    let ok_close = cffi.dlclose(k32)\n",
             "    print(f\"{{s6}}|{{pid > 0}}|{{ok_close}}\")\n",
         ),
@@ -3509,10 +3553,7 @@ fn wave_k1_nogc_systems_and_simd() {
     let dir = std::env::temp_dir().join(format!("lumen_wave_k1_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
 
-    let lumen = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join("debug")
-        .join(if cfg!(windows) { "lumen.exe" } else { "lumen" });
+    let lumen = std::path::PathBuf::from(env!("CARGO_BIN_EXE_lumen"));
     if !lumen.is_file() {
         panic!("lumen binary not built at {:?}", lumen);
     }
@@ -4225,7 +4266,8 @@ fn wave_l2b_net_http_ws_url_and_sqlite() {
     let host_http_port = host_http.local_addr().unwrap().port();
     let host_http_thread = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for _ in 0..8 {
+        let requests = if cfg!(windows) { 8 } else { 6 };
+        for _ in 0..requests {
             let (mut s, _) = host_http.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = s.read(&mut buf).unwrap_or(0);
@@ -4676,7 +4718,7 @@ fn wave_l3_ffi_bindgen_and_cross_targets() {
 typedef struct { int64_t a; int64_t b; int64_t c; } Big3;
 typedef struct { int32_t x; int32_t y; } Pair8;
 L3_EXP int64_t l3_call_icb(int64_t (*cb)(int64_t), int64_t x) { return cb(x); }
-L3_EXP double l3_call_fcb(double (*cb)(double), double x) { return cb(x); }
+L3_EXP double l3_call_fcb(double (*cb)(double)) { return cb(4.0); }
 L3_EXP int64_t l3_sum_pair8(Pair8 p) { return (int64_t)p.x + (int64_t)p.y; }
 L3_EXP Big3 l3_make_big3(int64_t x) { Big3 r = {x, x + 1, x + 2}; return r; }
 L3_EXP int64_t l3_sum_big3(Big3 b) { return b.a + b.b + b.c; }
@@ -4706,8 +4748,9 @@ L3_EXP int l3_fmt(char *buf, int cap, const char *fmt, int n, double v) {
         String::from_utf8_lossy(&hb.stderr)
     );
 
-    // 2. Test bitfields, flexible arrays, anon promotion, variadic printf, by-val struct externs,
-    //    and callbacks across interp, llvm, (and asm on Windows)!
+    // 2. Keep native backend coverage for bitfields, flexible arrays, anonymous
+    //    promotion, variadic printf, by-value structs, and callbacks. The shared
+    //    examples/ffi fixture covers the interpreter and VM V3 contract.
     let src_path = dir.join("l3_main.lm");
     let helper_dll_esc = helper_dll.to_string_lossy().replace('\\', "\\\\");
     let libc_name = if cfg!(windows) {
@@ -4755,6 +4798,9 @@ fn add_ten(x: i64) -> i64:
 fn mul_half(x: f64) -> f64:
     return x * 1.5
 
+fn fail_f64_callback(x: f64) -> f64:
+    raise "expected f64 callback failure"
+
 fn main():
     let buf = cffi.cbuf(64)
     let r = cffi.addr(buf) as *RegBlock
@@ -4785,17 +4831,16 @@ fn main():
     let call_f = cffi.dlsym(lib, "l3_call_fcb")
     let icb = cffi.callback(add_ten)
     let fcb = cffi.callback_f64(mul_half)
-    let av = cffi.cbuf(16)
-    cffi.set_i64(av, 0, icb)
-    cffi.set_i64(av, 8, 32)
-    let iv = cffi.call_raw(call_i, av, 2, 0)
-    cffi.set_i64(av, 0, fcb)
-    cffi.set_f64(av, 8, 4.0)
-    let fv = cffi.call_raw(call_f, av, 2, 1)
+    let bad_fcb = cffi.callback_f64(fail_f64_callback)
+    let iv = cffi.call_raw(call_i, [icb, 32], 0)
+    let fv = cffi.call_raw(call_f, [fcb], 1)
+    let bad_fv = cffi.call_raw(call_f, [bad_fcb], 1)
+    let callback_err = cffi.callback_error()
     let fi = cffi.callback_free(icb)
     let ff = cffi.callback_free(fcb)
+    let ff_bad = cffi.callback_free(bad_fcb)
     cffi.dlclose(lib)
-    print(iv, fv, fi, ff)
+    print(iv, fv, fi, ff, bad_fv, callback_err, ff_bad)
 "#,
     );
     std::fs::write(&src_path, lumen_src).unwrap();
@@ -4805,7 +4850,7 @@ fn main():
         "5 7:2.5",
         "42 33",
         "42 6",
-        "42 6.0 true true",
+        "42 6.0 true true 0.0 expected f64 callback failure true",
     ]
     .join("\n");
 
@@ -4814,15 +4859,15 @@ fn main():
         .output()
         .unwrap();
     assert!(
-        interp_out.status.success(),
-        "interp run failed:\nstdout: {}\nstderr: {}",
+        !interp_out.status.success(),
+        "interpreter unexpectedly accepted V3-unsupported variadic declarations:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&interp_out.stdout),
         String::from_utf8_lossy(&interp_out.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&interp_out.stdout).replace("\r\n", "\n").trim(),
-        expected,
-        "interp output mismatch"
+    assert!(
+        String::from_utf8_lossy(&interp_out.stderr).contains("variadic extern declaration"),
+        "interpreter rejection did not identify the unsupported variadic declaration:\n{}",
+        String::from_utf8_lossy(&interp_out.stderr)
     );
 
     let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
@@ -4845,7 +4890,16 @@ fn main():
             String::from_utf8_lossy(&b.stdout),
             String::from_utf8_lossy(&b.stderr)
         );
-        let r = std::process::Command::new(&exe).output().unwrap();
+        let loader_path_var = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
+        let mut loader_paths = vec![dir.clone()];
+        if let Some(existing) = std::env::var_os(loader_path_var) {
+            loader_paths.extend(std::env::split_paths(&existing));
+        }
+        let loader_path = std::env::join_paths(loader_paths).unwrap();
+        let r = std::process::Command::new(&exe)
+            .env(loader_path_var, loader_path)
+            .output()
+            .unwrap();
         assert!(
             r.status.success(),
             "{backend} run failed:\nstdout: {}\nstderr: {}",
@@ -5473,7 +5527,7 @@ fn loop_faults_report_their_own_line() {
 fn field_assignment_is_type_checked() {
     let dir = std::env::temp_dir();
     let bad = "struct P:\n    x: f64\n\nfn main():\n    let p = P(1.0)\n    p.x = \"s\"\n";
-    let err = lumenc::compile(bad, &dir, false).err().expect("must be rejected").to_string();
+    let err = lumenc::compile(bad, &dir, false).expect_err("must be rejected").to_string();
     assert!(err.contains("assignment to 'P.x'") && err.contains("expected 'f64', found 'str'"), "{err}");
     let ok = "struct P:\n    x: f64\n    n: P?\n\nfn main():\n    let p = P(1.0, nil)\n    p.x = 2\n    p.n = P(3.0, nil)\n    p.n = nil\n";
     assert!(lumenc::compile(ok, &dir, false).is_ok());

@@ -4,7 +4,7 @@ Use `lumen run` (register bytecode VM) or `lumen run --interp` (tree-walking int
 
 | Execution path | How it runs | What you can inspect |
 |---|---|---|
-| `lumen run app.lm` | Register-based bytecode VM, the default. Programs it cannot compile fall back to the interpreter before any code runs. | Bytecode execution of functions, loops, collections, and closures. |
+| `lumen run app.lm` | Register-based bytecode VM, the default. VM errors are strict unless `--allow-fallback` is passed. | Bytecode execution of functions, loops, collections, closures, and typed C calls. |
 | `lumen run --interp app.lm` | Rust walks the processed syntax tree (`--interp` or `LUMEN_VM=0`). | `lumen ast app.lm` displays that tree. |
 | `lumen build app.lm --backend llvm -o app` | Clang compiles textual LLVM IR and links (using cached runtime `lumen_rt.o`/`.bc` under `%LOCALAPPDATA%\Lumen\cache\rt` / `${XDG_CACHE_HOME:-~/.cache}/lumen/cache/rt`; override with `LUMEN_NO_RT_CACHE=1`). Default native backend on Linux; supports `-g`, `-O0..O3`, `--lto`, `--native`, `--fast-math`, `--asan`/`--ubsan`/`--tsan`, `--pgo-gen`/`--pgo-use`, and `--target <triple>`. | `app.ll` (`lumen emit --backend llvm app.lm`) |
 | `lumen build app.lm --backend asm -o app.exe` | MinGW GCC assembles the generated x86-64 source and links it with the C runtime (Windows x86-64 only). | `app.s` (`lumen emit app.lm`) |
@@ -17,19 +17,21 @@ Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. O
 | Feature | Interpreter (`--interp`) | Bytecode VM (default for `run`) | Hosted LLVM | Hosted assembly |
 |---|---|---|---|---|
 | Lists, maps, structs, enums, traits, closures, `match` and `try`/`catch` | Yes | Yes | Yes | Yes |
-| C-layout struct access and typed pointers | Yes | Auto-delegates low-level constructs unless `LUMEN_VM_STRICT=1` | Yes | Yes |
-| Direct C/DLL calls (`extern "C"`) | Up to four arguments | Auto-delegates unless `LUMEN_VM_STRICT=1` | Typed native calls | Up to 16 arguments |
+| C-layout struct access and typed pointers | Yes | Typed cbuf access is supported; unsupported pointer operations error unless `--allow-fallback` is set | Yes | Yes |
+| Direct C/DLL calls (extern C) | Typed scalar/pointer calls, up to 16 words; by-value structs and `...` are rejected before load | Same shared descriptor and validation; strict by default | Typed native calls, including their existing aggregate and variadic features | Up to 16 arguments |
+| Dynamic `cffi` loading and raw calls | Generational library/symbol tokens; stale handles rejected; `call_raw` takes an integer/pointer list and rejects float values | Same | Native runtime API | Native runtime API |
+| `cffi.last_error`, UTF-16 buffers, typed cbuf helpers | Supported | Supported | Existing runtime surface where provided | Existing runtime surface where provided |
 | OS threads (`thread.spawn`) | `lumen run` builds and runs the program natively | `lumen run` builds and runs the program natively | Yes | Yes |
 | `static` declarations (module-level state) | Yes | Yes | Yes | No: use `--backend llvm` |
 | `&x`, `zeroed()`, inline `asm(...)`, byte strings | Requires a native build | Requires a native build | Yes | No: use `--backend llvm` |
-| Native callback pointers from `cffi.callback` | Requires a native build | Requires a native build | Yes | Yes |
+| Native callback pointers from cffi.callback | Linux fixture passed; Windows runtime gate pending. Any mix of integer, boolean, and pointer words (up to 8), with integer, boolean, pointer, or void result | Same implementation; Windows gate pending | Existing native runtime callback pool | Existing native runtime callback pool |
 | Build a DLL/`.so`/`.dylib`, static archive, object, or WASM | Requires a native build | Requires a native build | Yes | Yes (x86-64) |
 | Debug info (`-g`) & sanitizers (`--asan`/`--ubsan`/`--tsan`) | Source errors | Source errors | Yes (DWARF / CodeView) | Basic |
 | Embed a Windows executable icon with `--icon` | Applies to executable builds | Applies to executable builds | Yes, with `llvm-rc` or `windres` | Yes, with `windres` |
 
 Freestanding builds use a separate LLVM generator targeting `i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`, `x86_64-pc-windows-msvc` (`DriverEntry`), and `x86_64-unknown-uefi` (`efi_main`). [Freestanding targets](drivers-and-kernels.md)
 
-Native callbacks catch Lumen errors at the callback boundary and expose the first pending message through `cffi.callback_error()`. The callback pool is still manually managed, so native registrations must be disconnected before `callback_free`. See [native desktop applications](desktop-ui.md) for the GTK4 and Win32 spike status.
+The interpreter/VM callback bridge has passed its Linux fixture; the real Windows runtime gate is pending, so cross-platform callback support is not yet claimed. Interpreted callbacks reject floating-point signatures and worker-thread dispatch. Callback errors and panics return zero and are available from cffi.callback_error(); an unconsumed error clears at the next outermost native call. cffi.callback_stats reports activity and rejected-call details. Interpreted callback addresses are quarantined after release and never reused, with a 64-registration lifetime limit per arity and return class. Native FFI declarations must match the actual C prototype or can corrupt memory or crash the process. Disconnect native registrations before cffi.callback_free. See [FFI decisions and gate status](interpreter-ffi-implementation.md) and [native desktop applications](desktop-ui.md).
 
 ## Compare the same program
 

@@ -121,7 +121,13 @@ fn float_of(v: &Value) -> f64 {
 }
 
 fn cbuf_bounds(len: usize, off: i64, width: usize, who: &str) -> Result<usize, String> {
-    if off < 0 || off as usize + width > len {
+    let Some(end) = usize::try_from(off)
+        .ok()
+        .and_then(|offset| offset.checked_add(width))
+    else {
+        return Err(format!("{who}: offset {off} out of bounds (size {len})"));
+    };
+    if end > len {
         return Err(format!("{who}: offset {off} out of bounds (size {len})"));
     }
     Ok(off as usize)
@@ -135,7 +141,9 @@ fn cset(
 ) -> Result<Value, String> {
     let b = cbuf_of(arg(args, 0)?)?;
     let off = int_of(arg(args, 1)?);
-    let mut data = b.borrow_mut();
+    let mut data = b
+        .try_borrow_mut()
+        .map_err(|_| format!("{who}: cbuf is pinned by an active native call"))?;
     let o = cbuf_bounds(data.len(), off, width, who)?;
     write(&mut data[o..o + width]);
     Ok(Value::Nil)
@@ -144,9 +152,54 @@ fn cset(
 fn cget_bytes(args: &[Value], width: usize, who: &str) -> Result<(Vec<u8>, ()), String> {
     let b = cbuf_of(arg(args, 0)?)?;
     let off = int_of(arg(args, 1)?);
-    let data = b.borrow();
+    let data = b
+        .try_borrow()
+        .map_err(|_| format!("{who}: cbuf is pinned by an active native call"))?;
     let o = cbuf_bounds(data.len(), off, width, who)?;
     Ok((data[o..o + width].to_vec(), ()))
+}
+
+fn cffi_utf16_buf(args: &[Value]) -> Result<Value, String> {
+    let Value::Str(value) = arg(args, 0)? else {
+        return Err("cffi.utf16_buf: expected a string".into());
+    };
+    if value.contains('\0') {
+        return Err("cffi.utf16_buf: string contains an interior NUL".into());
+    }
+    let mut utf16 = Vec::new();
+    for unit in value.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    utf16.extend_from_slice(&[0, 0]);
+    Ok(Value::CBuf(std::rc::Rc::new(std::cell::RefCell::new(
+        utf16,
+    ))))
+}
+
+fn cffi_utf16_read(args: &[Value]) -> Result<Value, String> {
+    let buffer = cbuf_of(arg(args, 0)?)?;
+    let bytes = buffer
+        .try_borrow()
+        .map_err(|_| "cffi.utf16_read: cbuf is pinned by an active native call")?;
+    if bytes.len() % 2 != 0 {
+        return Err("cffi.utf16_read: buffer size must be even".into());
+    }
+    let mut units = Vec::new();
+    let mut terminated = false;
+    for pair in bytes.chunks_exact(2) {
+        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+        if unit == 0 {
+            terminated = true;
+            break;
+        }
+        units.push(unit);
+    }
+    if !terminated {
+        return Err("cffi.utf16_read: missing NUL terminator".into());
+    }
+    let decoded = String::from_utf16(&units)
+        .map_err(|_| "cffi.utf16_read: invalid UTF-16 surrogate sequence")?;
+    Ok(str_val(decoded))
 }
 
 #[cfg(any(windows, unix))]
@@ -610,7 +663,11 @@ fn path_split_ext_base(base: &str) -> (&str, &str) {
     }
 }
 
-fn fs_walk_collect(base: &std::path::Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+fn fs_walk_collect(
+    base: &std::path::Path,
+    rel: &str,
+    out: &mut Vec<String>,
+) -> std::io::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(base)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -678,8 +735,16 @@ pub(crate) fn b64_encode_bytes(data: &[u8]) -> String {
     let mut i = 0;
     while i < data.len() {
         let a = data[i] as u32;
-        let b = if i + 1 < data.len() { data[i + 1] as u32 } else { 0 };
-        let c = if i + 2 < data.len() { data[i + 2] as u32 } else { 0 };
+        let b = if i + 1 < data.len() {
+            data[i + 1] as u32
+        } else {
+            0
+        };
+        let c = if i + 2 < data.len() {
+            data[i + 2] as u32
+        } else {
+            0
+        };
         let n = (a << 16) | (b << 8) | c;
         out.push(TBL[((n >> 18) & 63) as usize] as char);
         out.push(TBL[((n >> 12) & 63) as usize] as char);
@@ -792,10 +857,14 @@ pub(crate) fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        type BCryptGenRandomFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32, u32) -> i32;
+        type BCryptGenRandomFn =
+            unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32, u32) -> i32;
         extern "system" {
             fn LoadLibraryA(name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
-            fn GetProcAddress(hmod: *mut core::ffi::c_void, name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
+            fn GetProcAddress(
+                hmod: *mut core::ffi::c_void,
+                name: *const std::os::raw::c_char,
+            ) -> *mut core::ffi::c_void;
         }
         unsafe {
             let h = LoadLibraryA(c"bcrypt.dll".as_ptr());
@@ -814,8 +883,8 @@ pub(crate) fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         use std::io::Read;
-        let mut f = std::fs::File::open("/dev/urandom")
-            .map_err(|e| format!("crypto.random_bytes: {e}"))?;
+        let mut f =
+            std::fs::File::open("/dev/urandom").map_err(|e| format!("crypto.random_bytes: {e}"))?;
         f.read_exact(buf)
             .map_err(|e| format!("crypto.random_bytes: {e}"))
     }
@@ -1787,10 +1856,30 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "cffi",
+        name: "utf16_buf",
+        arity: 1,
+        symbol: "lumen_cffi_utf16_buf",
+        eval: cffi_utf16_buf,
+    },
+    ModuleFn {
+        module: "cffi",
+        name: "utf16_read",
+        arity: 1,
+        symbol: "lumen_cffi_utf16_read",
+        eval: cffi_utf16_read,
+    },
+    ModuleFn {
+        module: "cffi",
         name: "len",
         arity: 1,
         symbol: "lumen_cbuf_len",
-        eval: |a| Ok(Value::Int(cbuf_of(arg(a, 0)?)?.borrow().len() as i64)),
+        eval: |a| {
+            let buffer = cbuf_of(arg(a, 0)?)?;
+            let bytes = buffer
+                .try_borrow()
+                .map_err(|_| "cffi.len: cbuf is pinned by an active native call")?;
+            Ok(Value::Int(bytes.len() as i64))
+        },
     },
     ModuleFn {
         module: "cffi",
@@ -1799,7 +1888,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_cbuf_addr",
         eval: |a| {
             let b = cbuf_of(arg(a, 0)?)?;
-            let ptr = b.borrow().as_ptr() as i64;
+            let data = b
+                .try_borrow()
+                .map_err(|_| "cffi.addr: cbuf is pinned by an active native call")?;
+            let ptr = data.as_ptr() as i64;
             Ok(Value::Int(ptr))
         },
     },
@@ -2076,11 +2168,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "callback",
         arity: 1,
         symbol: "lumen_cb_register",
-        eval: |a| match arg(a, 0)? {
-            v @ Value::Func(..) => {
+        eval: |a| match (arg(a, 0)?, a.get(1)) {
+            (v @ Value::Func(..), None) => {
                 #[cfg(any(windows, unix))]
                 {
-                    crate::ffi::register_callback_i64(v.clone())
+                    crate::ffi_callbacks::register(v.clone(), None)
                 }
                 #[cfg(not(any(windows, unix)))]
                 {
@@ -2088,7 +2180,19 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                     Err("callback: C callbacks require Windows, Unix, or a compiled program".into())
                 }
             }
-            _ => Err("callback: argument must be a function".into()),
+            (v @ Value::Func(..), Some(Value::Str(signature))) => {
+                #[cfg(any(windows, unix))]
+                {
+                    crate::ffi_callbacks::register(v.clone(), Some(signature))
+                }
+                #[cfg(not(any(windows, unix)))]
+                {
+                    let _ = (v, signature);
+                    Err("callback: interpreted callbacks require Windows or Unix".into())
+                }
+            }
+            (Value::Func(..), Some(_)) => Err("callback: signature must be a string".into()),
+            _ => Err("callback: first argument must be a function".into()),
         },
     },
     ModuleFn {
@@ -2096,19 +2200,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "callback_f64",
         arity: 1,
         symbol: "lumen_cb_register_f64",
-        eval: |a| match arg(a, 0)? {
-            v @ Value::Func(..) => {
-                #[cfg(any(windows, unix))]
-                {
-                    crate::ffi::register_callback_f64(v.clone())
-                }
-                #[cfg(not(any(windows, unix)))]
-                {
-                    let _ = v;
-                    Err("callback_f64: C callbacks require Windows, Unix, or a compiled program".into())
-                }
-            }
-            _ => Err("callback_f64: argument must be a function".into()),
+        eval: |_| {
+            Err(
+                "callback_f64: floating-point callbacks are supported only by compiled programs"
+                    .into(),
+            )
         },
     },
     ModuleFn {
@@ -2133,6 +2229,48 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "cffi",
+        name: "callback_stats",
+        arity: 1,
+        symbol: "lumen_cffi_callback_stats",
+        eval: |a| {
+            let Value::Int(pointer) = arg(a, 0)? else {
+                return Err("callback_stats: pointer must be int".into());
+            };
+            #[cfg(any(windows, unix))]
+            {
+                let Some(stats) = crate::ffi_callbacks::stats(*pointer) else {
+                    return Err("callback_stats: unknown callback pointer".into());
+                };
+                Ok(Value::Map(crate::interp::lumen_map(vec![
+                    (
+                        Value::Str(std::rc::Rc::new("active".into())),
+                        Value::Bool(stats.active),
+                    ),
+                    (
+                        Value::Str(std::rc::Rc::new("in_flight".into())),
+                        Value::Int(stats.in_flight as i64),
+                    ),
+                    (
+                        Value::Str(std::rc::Rc::new("rejected_calls".into())),
+                        Value::Int(stats.rejected_calls as i64),
+                    ),
+                    (
+                        Value::Str(std::rc::Rc::new("rejection_reason".into())),
+                        stats
+                            .rejection_reason
+                            .map_or(Value::Nil, |reason| Value::Str(std::rc::Rc::new(reason))),
+                    ),
+                ])))
+            }
+            #[cfg(not(any(windows, unix)))]
+            {
+                let _ = pointer;
+                Err("callback_stats: callbacks require Windows or Unix".into())
+            }
+        },
+    },
+    ModuleFn {
+        module: "cffi",
         name: "callback_error",
         arity: 0,
         symbol: "lumen_cffi_callback_error",
@@ -2146,6 +2284,19 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             {
                 Ok(Value::Nil)
             }
+        },
+    },
+    ModuleFn {
+        module: "cffi",
+        name: "callback_error_clear",
+        arity: 0,
+        symbol: "lumen_cffi_callback_error_clear",
+        eval: |_| {
+            #[cfg(any(windows, unix))]
+            {
+                let _ = crate::ffi::take_callback_error();
+            }
+            Ok(Value::Nil)
         },
     },
     ModuleFn {
@@ -2210,6 +2361,22 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "cffi",
+        name: "last_error",
+        arity: 0,
+        symbol: "lumen_cffi_last_error",
+        eval: |_| {
+            #[cfg(any(windows, unix))]
+            {
+                Ok(Value::Int(crate::ffi::last_os_error()))
+            }
+            #[cfg(not(any(windows, unix)))]
+            {
+                Ok(Value::Int(0))
+            }
+        },
+    },
+    ModuleFn {
+        module: "cffi",
         name: "cstr_read",
         arity: 1,
         symbol: "lumen_cffi_cstr_read",
@@ -2240,47 +2407,46 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
     ModuleFn {
         module: "cffi",
         name: "call_raw",
-        arity: 4,
+        arity: 3,
         symbol: "lumen_cffi_call_raw",
         eval: |a| {
             let _fn_ptr = mem_addr(arg(a, 0)?, "cffi.call_raw: fn_ptr must be int")?;
-            let argc = match arg(a, 2)? {
-                Value::Int(n) => *n,
-                _ => return Err("cffi.call_raw: argc must be int".into()),
+            let _ret_kind =
+                match arg(a, 2)? {
+                    Value::Int(n) if (0..=3).contains(n) => *n,
+                    Value::Int(_) => return Err(
+                        "cffi.call_raw: ret_kind must be 0 (word), 1 (f64), 2 (f32), or 3 (void)"
+                            .into(),
+                    ),
+                    _ => return Err("cffi.call_raw: ret_kind must be int".into()),
+                };
+            let Value::List(args) = arg(a, 1)? else {
+                return Err(
+                    "cffi.call_raw: args must be a list of integer or pointer words".into(),
+                );
             };
-            let _ret_kind = match arg(a, 3)? {
-                Value::Int(n) => *n,
-                _ => return Err("cffi.call_raw: ret_kind must be int".into()),
-            };
-            if !(0..=16).contains(&argc) {
-                return Err("cffi.call_raw: argc must be 0..16".into());
+            let args = args
+                .try_borrow()
+                .map_err(|_| "cffi.call_raw: args list is already borrowed")?;
+            if args.len() > 16 {
+                return Err("cffi.call_raw: max 16 arguments".into());
             }
+            let argc = args.len();
             let mut words = [0i64; 16];
-            if argc > 0 {
-                let n = argc as usize;
-                match arg(a, 1)? {
-                    Value::CBuf(cb) => {
-                        let b = cb.borrow();
-                        if b.len() < n * 8 {
-                            return Err("cffi.call_raw: cbuf too small for argc".into());
-                        }
-                        for (i, slot) in words[..n].iter_mut().enumerate() {
-                            *slot = i64::from_le_bytes(b[i * 8..(i + 1) * 8].try_into().unwrap());
-                        }
-                    }
-                    other => {
-                        let p = mem_addr(other, "cffi.call_raw: args_buf must be ptr or cbuf")?;
-                        if p == 0 {
-                            return Err("cffi.call_raw: null args_buf".into());
-                        }
-                        let raw = unsafe { std::slice::from_raw_parts(p as *const i64, n) };
-                        words[..n].copy_from_slice(raw);
-                    }
-                }
+            for (index, value) in args.iter().enumerate() {
+                let Value::Int(word) = value else {
+                    return Err(if matches!(value, Value::Float(_)) {
+                        "cffi.call_raw: floating-point arguments are unsupported; use typed extern declarations".into()
+                    } else {
+                        "cffi.call_raw: arguments must be integer or pointer words".into()
+                    });
+                };
+                words[index] = *word;
             }
+            drop(args);
             #[cfg(any(windows, unix))]
             {
-                crate::ffi::call_raw_ptr(_fn_ptr as i64, &words[..argc as usize], _ret_kind)
+                crate::ffi::call_raw_ptr(_fn_ptr as i64, &words[..argc], _ret_kind)
             }
             #[cfg(not(any(windows, unix)))]
             Err("cffi.call_raw unsupported on this interpreter platform".into())
@@ -2504,7 +2670,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                     n as usize,
                 )
             };
-            Ok(Value::Int(if r < 0 { -1 } else if r > 0 { 1 } else { 0 }))
+            Ok(Value::Int(if r < 0 {
+                -1
+            } else if r > 0 {
+                1
+            } else {
+                0
+            }))
         },
     },
     ModuleFn {
@@ -2529,74 +2701,110 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "read_i8",
         arity: 1,
         symbol: "lumen_mem_read_i8",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<i8>(arg(a, 0)?, "read_i8")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<i8>(arg(a, 0)?, "read_i8")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u8",
         arity: 1,
         symbol: "lumen_mem_read_u8",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<u8>(arg(a, 0)?, "read_u8")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<u8>(arg(a, 0)?, "read_u8")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_i16",
         arity: 1,
         symbol: "lumen_mem_read_i16",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<i16>(arg(a, 0)?, "read_i16")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<i16>(arg(a, 0)?, "read_i16")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u16",
         arity: 1,
         symbol: "lumen_mem_read_u16",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<u16>(arg(a, 0)?, "read_u16")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<u16>(arg(a, 0)?, "read_u16")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_i32",
         arity: 1,
         symbol: "lumen_mem_read_i32",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<i32>(arg(a, 0)?, "read_i32")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<i32>(arg(a, 0)?, "read_i32")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u32",
         arity: 1,
         symbol: "lumen_mem_read_u32",
-        eval: |a| Ok(Value::Int(unsafe { mem_read::<u32>(arg(a, 0)?, "read_u32")? } as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                unsafe { mem_read::<u32>(arg(a, 0)?, "read_u32")? } as i64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_i64",
         arity: 1,
         symbol: "lumen_mem_read_i64",
-        eval: |a| Ok(Value::Int(unsafe {
-            mem_read::<i64>(arg(a, 0)?, "read_i64")?
-        })),
+        eval: |a| {
+            Ok(Value::Int(unsafe {
+                mem_read::<i64>(arg(a, 0)?, "read_i64")?
+            }))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_u64",
         arity: 1,
         symbol: "lumen_mem_read_u64",
-        eval: |a| Ok(Value::Int(unsafe {
-            mem_read::<u64>(arg(a, 0)?, "read_u64")? as i64
-        })),
+        eval: |a| {
+            Ok(Value::Int(unsafe {
+                mem_read::<u64>(arg(a, 0)?, "read_u64")? as i64
+            }))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_f32",
         arity: 1,
         symbol: "lumen_mem_read_f32",
-        eval: |a| Ok(Value::Float(unsafe { mem_read::<f32>(arg(a, 0)?, "read_f32")? } as f64)),
+        eval: |a| {
+            Ok(Value::Float(
+                unsafe { mem_read::<f32>(arg(a, 0)?, "read_f32")? } as f64,
+            ))
+        },
     },
     ModuleFn {
         module: "mem",
         name: "read_f64",
         arity: 1,
         symbol: "lumen_mem_read_f64",
-        eval: |a| Ok(Value::Float(unsafe { mem_read::<f64>(arg(a, 0)?, "read_f64")? })),
+        eval: |a| {
+            Ok(Value::Float(unsafe {
+                mem_read::<f64>(arg(a, 0)?, "read_f64")?
+            }))
+        },
     },
     ModuleFn {
         module: "mem",
@@ -2613,42 +2821,78 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "write_i8",
         arity: 2,
         symbol: "lumen_mem_write_i8",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i8")? as i8, "write_i8") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_i8")? as i8,
+                "write_i8",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_u8",
         arity: 2,
         symbol: "lumen_mem_write_u8",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u8")? as u8, "write_u8") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u8")? as u8,
+                "write_u8",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_i16",
         arity: 2,
         symbol: "lumen_mem_write_i16",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i16")? as i16, "write_i16") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_i16")? as i16,
+                "write_i16",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_u16",
         arity: 2,
         symbol: "lumen_mem_write_u16",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u16")? as u16, "write_u16") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u16")? as u16,
+                "write_u16",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_i32",
         arity: 2,
         symbol: "lumen_mem_write_i32",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_i32")? as i32, "write_i32") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_i32")? as i32,
+                "write_i32",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_u32",
         arity: 2,
         symbol: "lumen_mem_write_u32",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u32")? as u32, "write_u32") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u32")? as u32,
+                "write_u32",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
@@ -2662,21 +2906,35 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "write_u64",
         arity: 2,
         symbol: "lumen_mem_write_u64",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_int(arg(a, 1)?, "write_u64")? as u64, "write_u64") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_int(arg(a, 1)?, "write_u64")? as u64,
+                "write_u64",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_f32",
         arity: 2,
         symbol: "lumen_mem_write_f32",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f32")? as f32, "write_f32") },
+        eval: |a| unsafe {
+            mem_write(
+                arg(a, 0)?,
+                mem_float(arg(a, 1)?, "write_f32")? as f32,
+                "write_f32",
+            )
+        },
     },
     ModuleFn {
         module: "mem",
         name: "write_f64",
         arity: 2,
         symbol: "lumen_mem_write_f64",
-        eval: |a| unsafe { mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f64")?, "write_f64") },
+        eval: |a| unsafe {
+            mem_write(arg(a, 0)?, mem_float(arg(a, 1)?, "write_f64")?, "write_f64")
+        },
     },
     ModuleFn {
         module: "mem",
@@ -2837,10 +3095,7 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             if p.is_null() {
                 return Err("mem.alloc_aligned: out of memory".into());
             }
-            aligned_allocs()
-                .lock()
-                .unwrap()
-                .insert(p as usize, layout);
+            aligned_allocs().lock().unwrap().insert(p as usize, layout);
             Ok(Value::Int(p as usize as i64))
         },
     },
@@ -3124,7 +3379,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_store_u32",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.store_u32")? as *const std::sync::atomic::AtomicU32;
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_u32")? as *const std::sync::atomic::AtomicU32;
             let v = mem_int(arg(a, 1)?, "atomic.store_u32")? as u32;
             unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Nil)
@@ -3148,7 +3404,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_add_u32",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u32")? as *const std::sync::atomic::AtomicU32;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u32")?
+                as *const std::sync::atomic::AtomicU32;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u32")? as u32;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old as i64))
@@ -3172,7 +3429,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_sub_u32",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u32")? as *const std::sync::atomic::AtomicU32;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u32")?
+                as *const std::sync::atomic::AtomicU32;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u32")? as u32;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old as i64))
@@ -3228,7 +3486,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_store_u64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.store_u64")? as *const std::sync::atomic::AtomicU64;
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_u64")? as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.store_u64")? as u64;
             unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Nil)
@@ -3252,7 +3511,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_add_u64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u64")? as *const std::sync::atomic::AtomicU64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u64")?
+                as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u64")? as u64;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old as i64))
@@ -3276,7 +3536,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_sub_u64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u64")? as *const std::sync::atomic::AtomicU64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u64")?
+                as *const std::sync::atomic::AtomicU64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u64")? as u64;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old as i64))
@@ -3332,7 +3593,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_store_i64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.store_i64")? as *const std::sync::atomic::AtomicI64;
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_i64")? as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.store_i64")?;
             unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Nil)
@@ -3344,7 +3606,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_add_i64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_i64")? as *const std::sync::atomic::AtomicI64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_i64")?
+                as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_add_i64")?;
             let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old))
@@ -3356,7 +3619,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_atomic_fetch_sub_i64",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_i64")? as *const std::sync::atomic::AtomicI64;
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_i64")?
+                as *const std::sync::atomic::AtomicI64;
             let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_i64")?;
             let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
             Ok(Value::Int(old))
@@ -3389,7 +3653,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "spawn",
         arity: 2,
         symbol: "lumen_thread_spawn",
-        eval: |_| Err("thread.spawn requires native LLVM compilation (`lumen build --backend llvm`)".into()),
+        eval: |_| {
+            Err(
+                "thread.spawn requires native LLVM compilation (`lumen build --backend llvm`)"
+                    .into(),
+            )
+        },
     },
     ModuleFn {
         module: "thread",
@@ -3528,7 +3797,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_sync_spinlock_lock",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "sync.spinlock_lock")? as *const std::sync::atomic::AtomicBool;
+            let p =
+                mem_addr(arg(a, 0)?, "sync.spinlock_lock")? as *const std::sync::atomic::AtomicBool;
             if !p.is_null() {
                 unsafe {
                     while (*p).swap(true, std::sync::atomic::Ordering::Acquire) {
@@ -3545,7 +3815,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_sync_spinlock_unlock",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "sync.spinlock_unlock")? as *const std::sync::atomic::AtomicBool;
+            let p = mem_addr(arg(a, 0)?, "sync.spinlock_unlock")?
+                as *const std::sync::atomic::AtomicBool;
             if !p.is_null() {
                 unsafe { (*p).store(false, std::sync::atomic::Ordering::Release) };
             }
@@ -3558,7 +3829,8 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_sync_spinlock_free",
         eval: |a| {
-            let p = mem_addr(arg(a, 0)?, "sync.spinlock_free")? as *mut std::sync::atomic::AtomicBool;
+            let p =
+                mem_addr(arg(a, 0)?, "sync.spinlock_free")? as *mut std::sync::atomic::AtomicBool;
             if !p.is_null() {
                 unsafe { drop(Box::from_raw(p)) };
             }
@@ -3826,49 +4098,307 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         },
     },
     // ---- gpu.* (CUDA driver nvcuda.dll bridge in lumen_rt.c) ---------------
-    ModuleFn { module: "gpu", name: "available", arity: 0, symbol: "lumen_gpu_available", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "device_count", arity: 0, symbol: "lumen_gpu_device_count", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "device_name", arity: 1, symbol: "lumen_gpu_device_name", eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))) },
-    ModuleFn { module: "gpu", name: "init", arity: 1, symbol: "lumen_gpu_init", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "alloc", arity: 1, symbol: "lumen_gpu_alloc", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "free", arity: 1, symbol: "lumen_gpu_free", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "copy_h2d", arity: 3, symbol: "lumen_gpu_copy_h2d", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "copy_d2h", arity: 3, symbol: "lumen_gpu_copy_d2h", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "memset", arity: 3, symbol: "lumen_gpu_memset", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "arg_clear", arity: 0, symbol: "lumen_gpu_arg_clear", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_buf", arity: 1, symbol: "lumen_gpu_arg_buf", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_i32", arity: 1, symbol: "lumen_gpu_arg_i32", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_i64", arity: 1, symbol: "lumen_gpu_arg_i64", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_f32", arity: 1, symbol: "lumen_gpu_arg_f32", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "arg_f64", arity: 1, symbol: "lumen_gpu_arg_f64", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "launch", arity: 7, symbol: "lumen_gpu_launch", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "sync", arity: 0, symbol: "lumen_gpu_sync", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "stream_create", arity: 0, symbol: "lumen_gpu_stream_create", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "stream_destroy", arity: 1, symbol: "lumen_gpu_stream_destroy", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "stream_sync", arity: 1, symbol: "lumen_gpu_stream_sync", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "set_stream", arity: 1, symbol: "lumen_gpu_set_stream", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "set_shared_mem", arity: 1, symbol: "lumen_gpu_set_shared_mem", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "load_ptx", arity: 1, symbol: "lumen_gpu_load_ptx", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "unload_module", arity: 1, symbol: "lumen_gpu_unload_module", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "set_module", arity: 1, symbol: "lumen_gpu_set_module", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "alloc_pinned", arity: 1, symbol: "lumen_gpu_alloc_pinned", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "free_pinned", arity: 1, symbol: "lumen_gpu_free_pinned", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "copy_h2d_async", arity: 3, symbol: "lumen_gpu_copy_h2d_async", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "copy_d2h_async", arity: 3, symbol: "lumen_gpu_copy_d2h_async", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "set_device", arity: 1, symbol: "lumen_gpu_set_device", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "alloc_managed", arity: 1, symbol: "lumen_gpu_alloc_managed", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "buf_ptr", arity: 1, symbol: "lumen_gpu_buf_ptr", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "copy_d2d_async", arity: 3, symbol: "lumen_gpu_copy_d2d_async", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "event_create", arity: 0, symbol: "lumen_gpu_event_create", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "event_record", arity: 1, symbol: "lumen_gpu_event_record", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "event_sync", arity: 1, symbol: "lumen_gpu_event_sync", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "event_elapsed_ms", arity: 2, symbol: "lumen_gpu_event_elapsed_ms", eval: |_| Ok(Value::Float(0.0)) },
-    ModuleFn { module: "gpu", name: "event_destroy", arity: 1, symbol: "lumen_gpu_event_destroy", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "graph_begin", arity: 0, symbol: "lumen_gpu_graph_begin", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "graph_end", arity: 0, symbol: "lumen_gpu_graph_end", eval: |_| Ok(Value::Int(0)) },
-    ModuleFn { module: "gpu", name: "graph_launch", arity: 1, symbol: "lumen_gpu_graph_launch", eval: |_| Ok(Value::Bool(false)) },
-    ModuleFn { module: "gpu", name: "graph_destroy", arity: 1, symbol: "lumen_gpu_graph_destroy", eval: |_| Ok(Value::Nil) },
-    ModuleFn { module: "gpu", name: "last_error", arity: 0, symbol: "lumen_gpu_last_error", eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))) },
+    ModuleFn {
+        module: "gpu",
+        name: "available",
+        arity: 0,
+        symbol: "lumen_gpu_available",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "device_count",
+        arity: 0,
+        symbol: "lumen_gpu_device_count",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "device_name",
+        arity: 1,
+        symbol: "lumen_gpu_device_name",
+        eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "init",
+        arity: 1,
+        symbol: "lumen_gpu_init",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "alloc",
+        arity: 1,
+        symbol: "lumen_gpu_alloc",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_gpu_free",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_h2d",
+        arity: 3,
+        symbol: "lumen_gpu_copy_h2d",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_d2h",
+        arity: 3,
+        symbol: "lumen_gpu_copy_d2h",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "memset",
+        arity: 3,
+        symbol: "lumen_gpu_memset",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_clear",
+        arity: 0,
+        symbol: "lumen_gpu_arg_clear",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_buf",
+        arity: 1,
+        symbol: "lumen_gpu_arg_buf",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_i32",
+        arity: 1,
+        symbol: "lumen_gpu_arg_i32",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_i64",
+        arity: 1,
+        symbol: "lumen_gpu_arg_i64",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_f32",
+        arity: 1,
+        symbol: "lumen_gpu_arg_f32",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "arg_f64",
+        arity: 1,
+        symbol: "lumen_gpu_arg_f64",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "launch",
+        arity: 7,
+        symbol: "lumen_gpu_launch",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "sync",
+        arity: 0,
+        symbol: "lumen_gpu_sync",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "stream_create",
+        arity: 0,
+        symbol: "lumen_gpu_stream_create",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "stream_destroy",
+        arity: 1,
+        symbol: "lumen_gpu_stream_destroy",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "stream_sync",
+        arity: 1,
+        symbol: "lumen_gpu_stream_sync",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_stream",
+        arity: 1,
+        symbol: "lumen_gpu_set_stream",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_shared_mem",
+        arity: 1,
+        symbol: "lumen_gpu_set_shared_mem",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "load_ptx",
+        arity: 1,
+        symbol: "lumen_gpu_load_ptx",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "unload_module",
+        arity: 1,
+        symbol: "lumen_gpu_unload_module",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_module",
+        arity: 1,
+        symbol: "lumen_gpu_set_module",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "alloc_pinned",
+        arity: 1,
+        symbol: "lumen_gpu_alloc_pinned",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "free_pinned",
+        arity: 1,
+        symbol: "lumen_gpu_free_pinned",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_h2d_async",
+        arity: 3,
+        symbol: "lumen_gpu_copy_h2d_async",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_d2h_async",
+        arity: 3,
+        symbol: "lumen_gpu_copy_d2h_async",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "set_device",
+        arity: 1,
+        symbol: "lumen_gpu_set_device",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "alloc_managed",
+        arity: 1,
+        symbol: "lumen_gpu_alloc_managed",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "buf_ptr",
+        arity: 1,
+        symbol: "lumen_gpu_buf_ptr",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "copy_d2d_async",
+        arity: 3,
+        symbol: "lumen_gpu_copy_d2d_async",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "event_create",
+        arity: 0,
+        symbol: "lumen_gpu_event_create",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "event_record",
+        arity: 1,
+        symbol: "lumen_gpu_event_record",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "event_sync",
+        arity: 1,
+        symbol: "lumen_gpu_event_sync",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "event_elapsed_ms",
+        arity: 2,
+        symbol: "lumen_gpu_event_elapsed_ms",
+        eval: |_| Ok(Value::Float(0.0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "event_destroy",
+        arity: 1,
+        symbol: "lumen_gpu_event_destroy",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "graph_begin",
+        arity: 0,
+        symbol: "lumen_gpu_graph_begin",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "graph_end",
+        arity: 0,
+        symbol: "lumen_gpu_graph_end",
+        eval: |_| Ok(Value::Int(0)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "graph_launch",
+        arity: 1,
+        symbol: "lumen_gpu_graph_launch",
+        eval: |_| Ok(Value::Bool(false)),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "graph_destroy",
+        arity: 1,
+        symbol: "lumen_gpu_graph_destroy",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "gpu",
+        name: "last_error",
+        arity: 0,
+        symbol: "lumen_gpu_last_error",
+        eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))),
+    },
     // ---- tensor.* -----------------------------------------------------------
     ModuleFn {
         module: "tensor",
@@ -3918,7 +4448,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let b = xs.borrow();
             let n = r * c;
             if b.len() != n {
-                return Err(format!("tensor.from_list: expected {} elements, got {}", n, b.len()));
+                return Err(format!(
+                    "tensor.from_list: expected {} elements, got {}",
+                    n,
+                    b.len()
+                ));
             }
             let data: Vec<f32> = b.iter().map(|v| float_of(v) as f32).collect();
             alloc_tensor(r, c, data)
@@ -3931,7 +4465,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_to_list",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.to_list", |t| {
-                Ok(list_val(t.data.iter().map(|&v| Value::Float(v as f64)).collect()))
+                Ok(list_val(
+                    t.data.iter().map(|&v| Value::Float(v as f64)).collect(),
+                ))
             })
         },
     },
@@ -3967,7 +4503,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "numel",
         arity: 1,
         symbol: "lumen_tensor_numel",
-        eval: |a| with_tensor(arg(a, 0)?, "tensor.numel", |t| Ok(Value::Int(t.data.len() as i64))),
+        eval: |a| {
+            with_tensor(arg(a, 0)?, "tensor.numel", |t| {
+                Ok(Value::Int(t.data.len() as i64))
+            })
+        },
     },
     ModuleFn {
         module: "tensor",
@@ -3992,7 +4532,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 if r < 0 || c < 0 || (r as usize) >= t.rows || (c as usize) >= t.cols {
                     return Err("tensor.get: index out of bounds".into());
                 }
-                Ok(Value::Float(t.data[(r as usize) * t.cols + (c as usize)] as f64))
+                Ok(Value::Float(
+                    t.data[(r as usize) * t.cols + (c as usize)] as f64,
+                ))
             })
         },
     },
@@ -4080,7 +4622,10 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             with_tensor_pair(arg(a, 0)?, arg(a, 1)?, "tensor.matmul", |x, y| {
                 if x.cols != y.rows {
-                    return Err(format!("tensor.matmul: shape mismatch ({}x{} @ {}x{})", x.rows, x.cols, y.rows, y.cols));
+                    return Err(format!(
+                        "tensor.matmul: shape mismatch ({}x{} @ {}x{})",
+                        x.rows, x.cols, y.rows, y.cols
+                    ));
                 }
                 let (m, k, n) = (x.rows, x.cols, y.cols);
                 let mut out = vec![0.0f32; m * n];
@@ -4120,7 +4665,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_relu",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.relu", |x| {
-                let data: Vec<f32> = x.data.iter().map(|&u| if u > 0.0 { u } else { 0.0 }).collect();
+                let data: Vec<f32> = x
+                    .data
+                    .iter()
+                    .map(|&u| if u > 0.0 { u } else { 0.0 })
+                    .collect();
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -4132,7 +4681,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_tensor_sigmoid",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.sigmoid", |x| {
-                let data: Vec<f32> = x.data.iter().map(|&u| 1.0f32 / (1.0f32 + (-u).exp())).collect();
+                let data: Vec<f32> = x
+                    .data
+                    .iter()
+                    .map(|&u| 1.0f32 / (1.0f32 + (-u).exp()))
+                    .collect();
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -4367,7 +4920,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "write_text",
         arity: 2,
         symbol: "lumen_fs_write_text",
-        eval: |a| Ok(Value::Bool(std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "fs",
@@ -4391,7 +4948,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_read_bytes",
         eval: |a| match std::fs::read(str_arg(a, 0)) {
-            Ok(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Ok(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
             Err(_) => Ok(Value::Nil),
         },
     },
@@ -4476,14 +5035,22 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "copy",
         arity: 2,
         symbol: "lumen_fs_copy",
-        eval: |a| Ok(Value::Bool(std::fs::copy(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                std::fs::copy(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "fs",
         name: "rename",
         arity: 2,
         symbol: "lumen_fs_rename",
-        eval: |a| Ok(Value::Bool(std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "fs",
@@ -4545,14 +5112,22 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "clz32",
         arity: 1,
         symbol: "lumen_bits_clz32",
-        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).leading_zeros() as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                (int_of(arg(a, 0)?) as u32).leading_zeros() as i64
+            ))
+        },
     },
     ModuleFn {
         module: "bits",
         name: "ctz32",
         arity: 1,
         symbol: "lumen_bits_ctz32",
-        eval: |a| Ok(Value::Int((int_of(arg(a, 0)?) as u32).trailing_zeros() as i64)),
+        eval: |a| {
+            Ok(Value::Int(
+                (int_of(arg(a, 0)?) as u32).trailing_zeros() as i64
+            ))
+        },
     },
     ModuleFn {
         module: "bits",
@@ -4601,7 +5176,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let v = int_of(arg(a, 0)?) as u64;
             let i = int_of(arg(a, 1)?);
-            Ok(Value::Bool((0..64).contains(&i) && ((v >> (i as u32)) & 1) != 0))
+            Ok(Value::Bool(
+                (0..64).contains(&i) && ((v >> (i as u32)) & 1) != 0,
+            ))
         },
     },
     ModuleFn {
@@ -4794,7 +5371,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_from_hex",
         eval: |a| match hex_decode_str(&str_arg(a, 0)) {
-            Some(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Some(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
             None => Ok(Value::Nil),
         },
     },
@@ -4824,7 +5403,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_b64_decode_bytes",
         eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
-            Some(b) => Ok(list_val(b.into_iter().map(|x| Value::Int(x as i64)).collect())),
+            Some(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
             None => Ok(Value::Nil),
         },
     },
@@ -4835,7 +5416,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_bytes_pack_u32_le",
         eval: |a| {
             let n = int_of(arg(a, 0)?) as u32;
-            Ok(list_val(n.to_le_bytes().iter().map(|&b| Value::Int(b as i64)).collect()))
+            Ok(list_val(
+                n.to_le_bytes()
+                    .iter()
+                    .map(|&b| Value::Int(b as i64))
+                    .collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4845,7 +5431,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         symbol: "lumen_bytes_pack_u32_be",
         eval: |a| {
             let n = int_of(arg(a, 0)?) as u32;
-            Ok(list_val(n.to_be_bytes().iter().map(|&b| Value::Int(b as i64)).collect()))
+            Ok(list_val(
+                n.to_be_bytes()
+                    .iter()
+                    .map(|&b| Value::Int(b as i64))
+                    .collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4860,7 +5451,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 return Ok(Value::Nil);
             }
             let o = off as usize;
-            Ok(Value::Int(u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64))
+            Ok(Value::Int(
+                u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64,
+            ))
         },
     },
     ModuleFn {
@@ -4875,7 +5468,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 return Ok(Value::Nil);
             }
             let o = off as usize;
-            Ok(Value::Int(u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64))
+            Ok(Value::Int(
+                u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as i64,
+            ))
         },
     },
     // ---- crypto.* -----------------------------------------------------------
@@ -4929,7 +5524,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let n = int_of(arg(a, 0)?).max(0) as usize;
             let mut buf = vec![0u8; n];
             fill_csprng(&mut buf)?;
-            Ok(list_val(buf.into_iter().map(|b| Value::Int(b as i64)).collect()))
+            Ok(list_val(
+                buf.into_iter().map(|b| Value::Int(b as i64)).collect(),
+            ))
         },
     },
     ModuleFn {
@@ -4968,7 +5565,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "is_valid",
         arity: 1,
         symbol: "lumen_regex_is_valid",
-        eval: |a| Ok(Value::Bool(crate::regex_engine::Regex::compile(&str_arg(a, 0)).is_ok())),
+        eval: |a| {
+            Ok(Value::Bool(
+                crate::regex_engine::Regex::compile(&str_arg(a, 0)).is_ok(),
+            ))
+        },
     },
     ModuleFn {
         module: "regex",
@@ -5008,7 +5609,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
                 return Ok(list_val(Vec::new()));
             };
             let txt = str_arg(a, 1);
-            Ok(list_val(re.find_all(&txt).into_iter().map(|s| str_val(s.to_string())).collect()))
+            Ok(list_val(
+                re.find_all(&txt)
+                    .into_iter()
+                    .map(|s| str_val(s.to_string()))
+                    .collect(),
+            ))
         },
     },
     ModuleFn {
@@ -5047,7 +5653,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
                 return Ok(list_val(vec![str_val(txt)]));
             };
-            Ok(list_val(re.split(&txt).into_iter().map(|s| str_val(s.to_string())).collect()))
+            Ok(list_val(
+                re.split(&txt)
+                    .into_iter()
+                    .map(|s| str_val(s.to_string()))
+                    .collect(),
+            ))
         },
     },
     // ---- proc.* -------------------------------------------------------------
@@ -5080,9 +5691,13 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         eval: |a| {
             let cmd = str_arg(a, 0);
             #[cfg(windows)]
-            let res = std::process::Command::new("cmd.exe").args(["/C", &cmd]).output();
+            let res = std::process::Command::new("cmd.exe")
+                .args(["/C", &cmd])
+                .output();
             #[cfg(not(windows))]
-            let res = std::process::Command::new("/bin/sh").args(["-c", &cmd]).output();
+            let res = std::process::Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .output();
             match res {
                 Ok(out) => Ok(proc_result_map(
                     out.status.code().unwrap_or(-1) as i64,
@@ -5247,7 +5862,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let Value::List(l) = arg(a, 0)? else {
                 return Err("set.from_list: expected list".into());
             };
-            let pairs = l.borrow().iter().cloned().map(|k| (k, Value::Bool(true))).collect();
+            let pairs = l
+                .borrow()
+                .iter()
+                .cloned()
+                .map(|k| (k, Value::Bool(true)))
+                .collect();
             Ok(Value::Map(crate::interp::lumen_map(pairs)))
         },
     },
@@ -5309,7 +5929,9 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             let Value::Map(m) = arg(a, 0)? else {
                 return Err("set.to_list: expected set".into());
             };
-            Ok(list_val(m.borrow().iter().map(|(k, _)| k.clone()).collect()))
+            Ok(list_val(
+                m.borrow().iter().map(|(k, _)| k.clone()).collect(),
+            ))
         },
     },
     ModuleFn {
@@ -5432,7 +6054,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "pop_front",
         arity: 1,
         symbol: "lumen_deque_pop_front",
-        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.pop_front().unwrap_or(Value::Nil)),
+        eval: |a| {
+            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+                dq.pop_front().unwrap_or(Value::Nil)
+            })
+        },
     },
     ModuleFn {
         module: "deque",
@@ -5446,14 +6072,22 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "peek_front",
         arity: 1,
         symbol: "lumen_deque_peek_front",
-        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.front().cloned().unwrap_or(Value::Nil)),
+        eval: |a| {
+            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+                dq.front().cloned().unwrap_or(Value::Nil)
+            })
+        },
     },
     ModuleFn {
         module: "deque",
         name: "peek_back",
         arity: 1,
         symbol: "lumen_deque_peek_back",
-        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.back().cloned().unwrap_or(Value::Nil)),
+        eval: |a| {
+            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+                dq.back().cloned().unwrap_or(Value::Nil)
+            })
+        },
     },
     ModuleFn {
         module: "deque",
@@ -5467,7 +6101,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "to_list",
         arity: 1,
         symbol: "lumen_deque_to_list",
-        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| list_val(dq.iter().cloned().collect())),
+        eval: |a| {
+            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+                list_val(dq.iter().cloned().collect())
+            })
+        },
     },
     ModuleFn {
         module: "deque",
@@ -5516,7 +6154,11 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         name: "peek",
         arity: 1,
         symbol: "lumen_heap_peek",
-        eval: |a| l1_heap_op(int_of(arg(a, 0)?), |h| h.first().cloned().unwrap_or(Value::Nil)),
+        eval: |a| {
+            l1_heap_op(int_of(arg(a, 0)?), |h| {
+                h.first().cloned().unwrap_or(Value::Nil)
+            })
+        },
     },
     ModuleFn {
         module: "heap",
@@ -5543,13 +6185,24 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         },
     },
     // ---- bytes.buf_* --------------------------------------------------------
-    ModuleFn { module: "bytes", name: "buf_new", arity: 0, symbol: "lumen_bytes_buf_new", eval: |_| Ok(Value::Int(l1_bb_new(Vec::new()))) },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_new",
+        arity: 0,
+        symbol: "lumen_bytes_buf_new",
+        eval: |_| Ok(Value::Int(l1_bb_new(Vec::new()))),
+    },
     ModuleFn {
         module: "bytes",
         name: "buf_from",
         arity: 1,
         symbol: "lumen_bytes_buf_from",
-        eval: |a| Ok(Value::Int(l1_bb_new(val_bytes(arg(a, 0)?, "bytes.buf_from")?))),
+        eval: |a| {
+            Ok(Value::Int(l1_bb_new(val_bytes(
+                arg(a, 0)?,
+                "bytes.buf_from",
+            )?)))
+        },
     },
     ModuleFn {
         module: "bytes",
@@ -5608,52 +6261,341 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             Ok(Value::Nil)
         },
     },
-    ModuleFn { module: "bytes", name: "buf_len", arity: 1, symbol: "lumen_bytes_buf_len", eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| Value::Int(v.len() as i64)) },
-    ModuleFn { module: "bytes", name: "buf_to_bytes", arity: 1, symbol: "lumen_bytes_buf_to_bytes", eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| list_val(v.iter().map(|&b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "bytes", name: "buf_to_str", arity: 1, symbol: "lumen_bytes_buf_to_str", eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| str_val(String::from_utf8_lossy(v).into_owned())) },
-    ModuleFn { module: "bytes", name: "buf_clear", arity: 1, symbol: "lumen_bytes_buf_clear", eval: |a| { l1_bb_op(int_of(arg(a, 0)?), |v| v.clear())?; Ok(Value::Nil) } },
-    ModuleFn { module: "bytes", name: "buf_free", arity: 1, symbol: "lumen_bytes_buf_free", eval: |a| { l1_bb_free(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_len",
+        arity: 1,
+        symbol: "lumen_bytes_buf_len",
+        eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| Value::Int(v.len() as i64)),
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_to_bytes",
+        arity: 1,
+        symbol: "lumen_bytes_buf_to_bytes",
+        eval: |a| {
+            l1_bb_op(int_of(arg(a, 0)?), |v| {
+                list_val(v.iter().map(|&b| Value::Int(b as i64)).collect())
+            })
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_to_str",
+        arity: 1,
+        symbol: "lumen_bytes_buf_to_str",
+        eval: |a| {
+            l1_bb_op(int_of(arg(a, 0)?), |v| {
+                str_val(String::from_utf8_lossy(v).into_owned())
+            })
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_clear",
+        arity: 1,
+        symbol: "lumen_bytes_buf_clear",
+        eval: |a| {
+            l1_bb_op(int_of(arg(a, 0)?), |v| v.clear())?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "bytes",
+        name: "buf_free",
+        arity: 1,
+        symbol: "lumen_bytes_buf_free",
+        eval: |a| {
+            l1_bb_free(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
     // ---- bigint.* -----------------------------------------------------------
-    ModuleFn { module: "bigint", name: "from_int", arity: 1, symbol: "lumen_bigint_from_int", eval: |a| Ok(str_val(int_of(arg(a, 0)?).to_string())) },
-    ModuleFn { module: "bigint", name: "to_int", arity: 1, symbol: "lumen_bigint_to_int", eval: |a| Ok(Value::Int(str_arg(a, 0).trim().parse::<i64>().unwrap_or(0))) },
-    ModuleFn { module: "bigint", name: "from_hex", arity: 1, symbol: "lumen_bigint_from_hex", eval: |a| Ok(str_val(l1_big_from_hex(&str_arg(a, 0)))) },
-    ModuleFn { module: "bigint", name: "to_hex", arity: 1, symbol: "lumen_bigint_to_hex", eval: |a| Ok(str_val(l1_big_to_hex(&str_arg(a, 0)))) },
-    ModuleFn { module: "bigint", name: "add", arity: 2, symbol: "lumen_bigint_add", eval: |a| Ok(str_val(l1_big_add(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "bigint", name: "sub", arity: 2, symbol: "lumen_bigint_sub", eval: |a| Ok(str_val(l1_big_sub(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "bigint", name: "mul", arity: 2, symbol: "lumen_bigint_mul", eval: |a| Ok(str_val(l1_big_mul(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "bigint", name: "div", arity: 2, symbol: "lumen_bigint_div", eval: |a| l1_big_div(&str_arg(a, 0), &str_arg(a, 1)).map(str_val) },
-    ModuleFn { module: "bigint", name: "mod", arity: 2, symbol: "lumen_bigint_mod", eval: |a| l1_big_mod(&str_arg(a, 0), &str_arg(a, 1)).map(str_val) },
-    ModuleFn { module: "bigint", name: "pow", arity: 2, symbol: "lumen_bigint_pow", eval: |a| Ok(str_val(l1_big_pow(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "bigint", name: "cmp", arity: 2, symbol: "lumen_bigint_cmp", eval: |a| Ok(Value::Int(l1_big_cmp(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "bigint", name: "abs", arity: 1, symbol: "lumen_bigint_abs", eval: |a| Ok(str_val(l1_big_abs(&str_arg(a, 0)))) },
-    ModuleFn { module: "bigint", name: "neg", arity: 1, symbol: "lumen_bigint_neg", eval: |a| Ok(str_val(l1_big_neg(&str_arg(a, 0)))) },
+    ModuleFn {
+        module: "bigint",
+        name: "from_int",
+        arity: 1,
+        symbol: "lumen_bigint_from_int",
+        eval: |a| Ok(str_val(int_of(arg(a, 0)?).to_string())),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "to_int",
+        arity: 1,
+        symbol: "lumen_bigint_to_int",
+        eval: |a| Ok(Value::Int(str_arg(a, 0).trim().parse::<i64>().unwrap_or(0))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "from_hex",
+        arity: 1,
+        symbol: "lumen_bigint_from_hex",
+        eval: |a| Ok(str_val(l1_big_from_hex(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "to_hex",
+        arity: 1,
+        symbol: "lumen_bigint_to_hex",
+        eval: |a| Ok(str_val(l1_big_to_hex(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "add",
+        arity: 2,
+        symbol: "lumen_bigint_add",
+        eval: |a| Ok(str_val(l1_big_add(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "sub",
+        arity: 2,
+        symbol: "lumen_bigint_sub",
+        eval: |a| Ok(str_val(l1_big_sub(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "mul",
+        arity: 2,
+        symbol: "lumen_bigint_mul",
+        eval: |a| Ok(str_val(l1_big_mul(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "div",
+        arity: 2,
+        symbol: "lumen_bigint_div",
+        eval: |a| l1_big_div(&str_arg(a, 0), &str_arg(a, 1)).map(str_val),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "mod",
+        arity: 2,
+        symbol: "lumen_bigint_mod",
+        eval: |a| l1_big_mod(&str_arg(a, 0), &str_arg(a, 1)).map(str_val),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "pow",
+        arity: 2,
+        symbol: "lumen_bigint_pow",
+        eval: |a| Ok(str_val(l1_big_pow(&str_arg(a, 0), int_of(arg(a, 1)?)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "cmp",
+        arity: 2,
+        symbol: "lumen_bigint_cmp",
+        eval: |a| Ok(Value::Int(l1_big_cmp(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "abs",
+        arity: 1,
+        symbol: "lumen_bigint_abs",
+        eval: |a| Ok(str_val(l1_big_abs(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "bigint",
+        name: "neg",
+        arity: 1,
+        symbol: "lumen_bigint_neg",
+        eval: |a| Ok(str_val(l1_big_neg(&str_arg(a, 0)))),
+    },
     // ---- decimal.* ----------------------------------------------------------
-    ModuleFn { module: "decimal", name: "add", arity: 2, symbol: "lumen_decimal_add", eval: |a| Ok(str_val(l1_dec_add(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "decimal", name: "sub", arity: 2, symbol: "lumen_decimal_sub", eval: |a| Ok(str_val(l1_dec_sub(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "decimal", name: "mul", arity: 2, symbol: "lumen_decimal_mul", eval: |a| Ok(str_val(l1_dec_mul(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "decimal", name: "div", arity: 2, symbol: "lumen_decimal_div", eval: |a| l1_dec_div(&str_arg(a, 0), &str_arg(a, 1), 28).map(str_val) },
-    ModuleFn { module: "decimal", name: "div_scale", arity: 3, symbol: "lumen_decimal_div_scale", eval: |a| l1_dec_div(&str_arg(a, 0), &str_arg(a, 1), int_of(arg(a, 2)?).max(0) as usize).map(str_val) },
-    ModuleFn { module: "decimal", name: "round", arity: 2, symbol: "lumen_decimal_round", eval: |a| Ok(str_val(l1_dec_round(&str_arg(a, 0), int_of(arg(a, 1)?).max(0) as usize))) },
-    ModuleFn { module: "decimal", name: "cmp", arity: 2, symbol: "lumen_decimal_cmp", eval: |a| Ok(Value::Int(l1_dec_cmp(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "decimal", name: "abs", arity: 1, symbol: "lumen_decimal_abs", eval: |a| Ok(str_val(l1_dec_abs(&str_arg(a, 0)))) },
-    ModuleFn { module: "decimal", name: "neg", arity: 1, symbol: "lumen_decimal_neg", eval: |a| Ok(str_val(l1_dec_neg(&str_arg(a, 0)))) },
-    ModuleFn { module: "decimal", name: "to_float", arity: 1, symbol: "lumen_decimal_to_float", eval: |a| Ok(Value::Float(str_arg(a, 0).trim().parse::<f64>().unwrap_or(0.0))) },
+    ModuleFn {
+        module: "decimal",
+        name: "add",
+        arity: 2,
+        symbol: "lumen_decimal_add",
+        eval: |a| Ok(str_val(l1_dec_add(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "sub",
+        arity: 2,
+        symbol: "lumen_decimal_sub",
+        eval: |a| Ok(str_val(l1_dec_sub(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "mul",
+        arity: 2,
+        symbol: "lumen_decimal_mul",
+        eval: |a| Ok(str_val(l1_dec_mul(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "div",
+        arity: 2,
+        symbol: "lumen_decimal_div",
+        eval: |a| l1_dec_div(&str_arg(a, 0), &str_arg(a, 1), 28).map(str_val),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "div_scale",
+        arity: 3,
+        symbol: "lumen_decimal_div_scale",
+        eval: |a| {
+            l1_dec_div(
+                &str_arg(a, 0),
+                &str_arg(a, 1),
+                int_of(arg(a, 2)?).max(0) as usize,
+            )
+            .map(str_val)
+        },
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "round",
+        arity: 2,
+        symbol: "lumen_decimal_round",
+        eval: |a| {
+            Ok(str_val(l1_dec_round(
+                &str_arg(a, 0),
+                int_of(arg(a, 1)?).max(0) as usize,
+            )))
+        },
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "cmp",
+        arity: 2,
+        symbol: "lumen_decimal_cmp",
+        eval: |a| Ok(Value::Int(l1_dec_cmp(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "abs",
+        arity: 1,
+        symbol: "lumen_decimal_abs",
+        eval: |a| Ok(str_val(l1_dec_abs(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "neg",
+        arity: 1,
+        symbol: "lumen_decimal_neg",
+        eval: |a| Ok(str_val(l1_dec_neg(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "decimal",
+        name: "to_float",
+        arity: 1,
+        symbol: "lumen_decimal_to_float",
+        eval: |a| {
+            Ok(Value::Float(
+                str_arg(a, 0).trim().parse::<f64>().unwrap_or(0.0),
+            ))
+        },
+    },
     // ---- io.* ---------------------------------------------------------------
-    ModuleFn { module: "io", name: "open", arity: 2, symbol: "lumen_io_open", eval: |a| Ok(Value::Int(l1_io_open(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "io", name: "read", arity: 2, symbol: "lumen_io_read", eval: |a| l1_io_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?)) },
-    ModuleFn { module: "io", name: "read_bytes", arity: 2, symbol: "lumen_io_read_bytes", eval: |a| l1_io_read_bytes(int_of(arg(a, 0)?), int_of(arg(a, 1)?)) },
-    ModuleFn { module: "io", name: "read_line", arity: 1, symbol: "lumen_io_read_line", eval: |a| l1_io_read_line(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "io", name: "read_all", arity: 1, symbol: "lumen_io_read_all", eval: |a| l1_io_read_all(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "io", name: "write", arity: 2, symbol: "lumen_io_write", eval: |a| l1_io_write(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "io.write")?) },
-    ModuleFn { module: "io", name: "seek", arity: 3, symbol: "lumen_io_seek", eval: |a| l1_io_seek(int_of(arg(a, 0)?), int_of(arg(a, 1)?), int_of(arg(a, 2)?)) },
-    ModuleFn { module: "io", name: "tell", arity: 1, symbol: "lumen_io_tell", eval: |a| l1_io_tell(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "io", name: "flush", arity: 1, symbol: "lumen_io_flush", eval: |a| l1_io_flush(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "io", name: "close", arity: 1, symbol: "lumen_io_close", eval: |a| { l1_io_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "io", name: "eprint", arity: 1, symbol: "lumen_io_eprint", eval: |a| { eprint!("{}", as_str(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "io", name: "eprintln", arity: 1, symbol: "lumen_io_eprintln", eval: |a| { eprintln!("{}", as_str(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn {
+        module: "io",
+        name: "open",
+        arity: 2,
+        symbol: "lumen_io_open",
+        eval: |a| Ok(Value::Int(l1_io_open(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
+    ModuleFn {
+        module: "io",
+        name: "read",
+        arity: 2,
+        symbol: "lumen_io_read",
+        eval: |a| l1_io_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "read_bytes",
+        arity: 2,
+        symbol: "lumen_io_read_bytes",
+        eval: |a| l1_io_read_bytes(int_of(arg(a, 0)?), int_of(arg(a, 1)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "read_line",
+        arity: 1,
+        symbol: "lumen_io_read_line",
+        eval: |a| l1_io_read_line(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "read_all",
+        arity: 1,
+        symbol: "lumen_io_read_all",
+        eval: |a| l1_io_read_all(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "write",
+        arity: 2,
+        symbol: "lumen_io_write",
+        eval: |a| l1_io_write(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "io.write")?),
+    },
+    ModuleFn {
+        module: "io",
+        name: "seek",
+        arity: 3,
+        symbol: "lumen_io_seek",
+        eval: |a| l1_io_seek(int_of(arg(a, 0)?), int_of(arg(a, 1)?), int_of(arg(a, 2)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "tell",
+        arity: 1,
+        symbol: "lumen_io_tell",
+        eval: |a| l1_io_tell(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "flush",
+        arity: 1,
+        symbol: "lumen_io_flush",
+        eval: |a| l1_io_flush(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "io",
+        name: "close",
+        arity: 1,
+        symbol: "lumen_io_close",
+        eval: |a| {
+            l1_io_close(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "io",
+        name: "eprint",
+        arity: 1,
+        symbol: "lumen_io_eprint",
+        eval: |a| {
+            eprint!("{}", as_str(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "io",
+        name: "eprintln",
+        arity: 1,
+        symbol: "lumen_io_eprintln",
+        eval: |a| {
+            eprintln!("{}", as_str(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
     // Native stdout is fully buffered when it is a pipe or file; a server that
     // prints its port, or a log line, calls this so a reader sees it now.
-    ModuleFn { module: "io", name: "flush_stdout", arity: 0, symbol: "lumen_io_flush_stdout", eval: |_| { use std::io::Write; let _ = std::io::stdout().flush(); Ok(Value::Nil) } },
+    ModuleFn {
+        module: "io",
+        name: "flush_stdout",
+        arity: 0,
+        symbol: "lumen_io_flush_stdout",
+        eval: |_| {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            Ok(Value::Nil)
+        },
+    },
     ModuleFn {
         module: "io",
         name: "stdin_read",
@@ -5683,11 +6625,35 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             Ok(Value::Bool(res))
         },
     },
-    ModuleFn { module: "io", name: "signal_trap", arity: 1, symbol: "lumen_io_signal_trap", eval: |a| Ok(Value::Bool(l1_sig_trap(int_of(arg(a, 0)?)))) },
-    ModuleFn { module: "io", name: "signal_poll", arity: 1, symbol: "lumen_io_signal_poll", eval: |a| Ok(Value::Bool(l1_sig_poll(int_of(arg(a, 0)?)))) },
+    ModuleFn {
+        module: "io",
+        name: "signal_trap",
+        arity: 1,
+        symbol: "lumen_io_signal_trap",
+        eval: |a| Ok(Value::Bool(l1_sig_trap(int_of(arg(a, 0)?)))),
+    },
+    ModuleFn {
+        module: "io",
+        name: "signal_poll",
+        arity: 1,
+        symbol: "lumen_io_signal_poll",
+        eval: |a| Ok(Value::Bool(l1_sig_poll(int_of(arg(a, 0)?)))),
+    },
     // ---- fs.* extras --------------------------------------------------------
-    ModuleFn { module: "fs", name: "glob", arity: 1, symbol: "lumen_fs_glob", eval: |a| Ok(l1_fs_glob(&str_arg(a, 0))) },
-    ModuleFn { module: "fs", name: "symlink", arity: 2, symbol: "lumen_fs_symlink", eval: |a| Ok(Value::Bool(l1_fs_symlink(&str_arg(a, 0), &str_arg(a, 1)))) },
+    ModuleFn {
+        module: "fs",
+        name: "glob",
+        arity: 1,
+        symbol: "lumen_fs_glob",
+        eval: |a| Ok(l1_fs_glob(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "symlink",
+        arity: 2,
+        symbol: "lumen_fs_symlink",
+        eval: |a| Ok(Value::Bool(l1_fs_symlink(&str_arg(a, 0), &str_arg(a, 1)))),
+    },
     ModuleFn {
         module: "fs",
         name: "readlink",
@@ -5698,20 +6664,62 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             Err(_) => Ok(Value::Nil),
         },
     },
-    ModuleFn { module: "fs", name: "stat", arity: 1, symbol: "lumen_fs_stat", eval: |a| Ok(l1_fs_stat(&str_arg(a, 0))) },
-    ModuleFn { module: "fs", name: "chmod", arity: 2, symbol: "lumen_fs_chmod", eval: |a| Ok(Value::Bool(l1_fs_chmod(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "fs", name: "mkstemp", arity: 1, symbol: "lumen_fs_mkstemp", eval: |a| Ok(l1_fs_mkstemp(&str_arg(a, 0))) },
-    ModuleFn { module: "fs", name: "flock", arity: 2, symbol: "lumen_fs_flock", eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), true))) },
-    ModuleFn { module: "fs", name: "funlock", arity: 1, symbol: "lumen_fs_funlock", eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), false))) },
+    ModuleFn {
+        module: "fs",
+        name: "stat",
+        arity: 1,
+        symbol: "lumen_fs_stat",
+        eval: |a| Ok(l1_fs_stat(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "chmod",
+        arity: 2,
+        symbol: "lumen_fs_chmod",
+        eval: |a| Ok(Value::Bool(l1_fs_chmod(&str_arg(a, 0), int_of(arg(a, 1)?)))),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "mkstemp",
+        arity: 1,
+        symbol: "lumen_fs_mkstemp",
+        eval: |a| Ok(l1_fs_mkstemp(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "flock",
+        arity: 2,
+        symbol: "lumen_fs_flock",
+        eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), true))),
+    },
+    ModuleFn {
+        module: "fs",
+        name: "funlock",
+        arity: 1,
+        symbol: "lumen_fs_funlock",
+        eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), false))),
+    },
     // ---- os.* extras --------------------------------------------------------
-    ModuleFn { module: "os", name: "chdir", arity: 1, symbol: "lumen_os_chdir", eval: |a| Ok(Value::Bool(std::env::set_current_dir(str_arg(a, 0)).is_ok())) },
+    ModuleFn {
+        module: "os",
+        name: "chdir",
+        arity: 1,
+        symbol: "lumen_os_chdir",
+        eval: |a| {
+            Ok(Value::Bool(
+                std::env::set_current_dir(str_arg(a, 0)).is_ok(),
+            ))
+        },
+    },
     ModuleFn {
         module: "os",
         name: "environ",
         arity: 0,
         symbol: "lumen_os_environ",
         eval: |_| {
-            let pairs: Vec<(Value, Value)> = std::env::vars().map(|(k, v)| (str_val(k), str_val(v))).collect();
+            let pairs: Vec<(Value, Value)> = std::env::vars()
+                .map(|(k, v)| (str_val(k), str_val(v)))
+                .collect();
             Ok(Value::Map(crate::interp::lumen_map(pairs)))
         },
     },
@@ -5721,171 +6729,1470 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 0,
         symbol: "lumen_os_homedir",
         eval: |_| {
-            let h = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+            let h = std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .unwrap_or_default();
             Ok(str_val(h))
         },
     },
     // ---- proc.* spawn/pipe --------------------------------------------------
-    ModuleFn { module: "proc", name: "spawn", arity: 2, symbol: "lumen_proc_spawn", eval: |a| l1_proc_spawn(&str_arg(a, 0), arg(a, 1)?) },
-    ModuleFn { module: "proc", name: "write_stdin", arity: 2, symbol: "lumen_proc_write_stdin", eval: |a| l1_proc_write_stdin(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "proc.write_stdin")?) },
-    ModuleFn { module: "proc", name: "close_stdin", arity: 1, symbol: "lumen_proc_close_stdin", eval: |a| { l1_proc_close_stdin(int_of(arg(a, 0)?))?; Ok(Value::Nil) } },
-    ModuleFn { module: "proc", name: "read_stdout", arity: 2, symbol: "lumen_proc_read_stdout", eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), false) },
-    ModuleFn { module: "proc", name: "read_stderr", arity: 2, symbol: "lumen_proc_read_stderr", eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), true) },
-    ModuleFn { module: "proc", name: "try_wait", arity: 1, symbol: "lumen_proc_try_wait", eval: |a| l1_proc_try_wait(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "proc", name: "wait", arity: 1, symbol: "lumen_proc_wait", eval: |a| l1_proc_wait(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "proc", name: "kill", arity: 1, symbol: "lumen_proc_kill", eval: |a| l1_proc_kill(int_of(arg(a, 0)?)) },
+    ModuleFn {
+        module: "proc",
+        name: "spawn",
+        arity: 2,
+        symbol: "lumen_proc_spawn",
+        eval: |a| l1_proc_spawn(&str_arg(a, 0), arg(a, 1)?),
+    },
+    ModuleFn {
+        module: "proc",
+        name: "write_stdin",
+        arity: 2,
+        symbol: "lumen_proc_write_stdin",
+        eval: |a| {
+            l1_proc_write_stdin(
+                int_of(arg(a, 0)?),
+                &val_bytes(arg(a, 1)?, "proc.write_stdin")?,
+            )
+        },
+    },
+    ModuleFn {
+        module: "proc",
+        name: "close_stdin",
+        arity: 1,
+        symbol: "lumen_proc_close_stdin",
+        eval: |a| {
+            l1_proc_close_stdin(int_of(arg(a, 0)?))?;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "proc",
+        name: "read_stdout",
+        arity: 2,
+        symbol: "lumen_proc_read_stdout",
+        eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), false),
+    },
+    ModuleFn {
+        module: "proc",
+        name: "read_stderr",
+        arity: 2,
+        symbol: "lumen_proc_read_stderr",
+        eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), true),
+    },
+    ModuleFn {
+        module: "proc",
+        name: "try_wait",
+        arity: 1,
+        symbol: "lumen_proc_try_wait",
+        eval: |a| l1_proc_try_wait(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "proc",
+        name: "wait",
+        arity: 1,
+        symbol: "lumen_proc_wait",
+        eval: |a| l1_proc_wait(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "proc",
+        name: "kill",
+        arity: 1,
+        symbol: "lumen_proc_kill",
+        eval: |a| l1_proc_kill(int_of(arg(a, 0)?)),
+    },
     // ---- Wave L.2a: json/regex upgrades, encoding, compress, crypto, datetime, math extras, log, cli, uuid ----
-    ModuleFn { module: "json", name: "pretty", arity: 2, symbol: "lumen_json_pretty", eval: crate::stdlib_l2::json_pretty },
-    ModuleFn { module: "json", name: "parse_result", arity: 1, symbol: "lumen_json_parse_result", eval: crate::stdlib_l2::json_parse_result },
-    ModuleFn { module: "regex", name: "compile", arity: 1, symbol: "lumen_regex_compile", eval: |a| Ok(Value::Int(crate::stdlib_l2::regex_compile_h(&str_arg(a, 0), ""))) },
-    ModuleFn { module: "regex", name: "compile_flags", arity: 2, symbol: "lumen_regex_compile_flags", eval: |a| Ok(Value::Int(crate::stdlib_l2::regex_compile_h(&str_arg(a, 0), &str_arg(a, 1)))) },
-    ModuleFn { module: "regex", name: "free", arity: 1, symbol: "lumen_regex_free", eval: |a| { crate::stdlib_l2::regex_free_h(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "regex", name: "captures", arity: 2, symbol: "lumen_regex_captures", eval: |a| Ok(crate::stdlib_l2::regex_captures(&str_arg(a, 0), &str_arg(a, 1))) },
-    ModuleFn { module: "regex", name: "match_compiled", arity: 2, symbol: "lumen_regex_match_compiled", eval: |a| crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| Value::Bool(r.is_match(&str_arg(a, 1)))) },
-    ModuleFn { module: "regex", name: "find_compiled", arity: 2, symbol: "lumen_regex_find_compiled", eval: |a| crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| match r.find_span(&str_arg(a, 1)) { Some((s, e)) => str_val(str_arg(a, 1)[s..e].to_string()), None => Value::Nil }) },
-    ModuleFn { module: "regex", name: "captures_compiled", arity: 2, symbol: "lumen_regex_captures_compiled", eval: |a| crate::stdlib_l2::regex_captures_h(int_of(arg(a, 0)?), &str_arg(a, 1)) },
-    ModuleFn { module: "regex", name: "replace_compiled", arity: 3, symbol: "lumen_regex_replace_compiled", eval: |a| crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| str_val(r.replace_all(&str_arg(a, 1), &str_arg(a, 2)))) },
-    ModuleFn { module: "encoding", name: "csv_parse", arity: 1, symbol: "lumen_encoding_csv_parse", eval: |a| Ok(crate::stdlib_l2::csv_parse(&str_arg(a, 0))) },
-    ModuleFn { module: "encoding", name: "csv_stringify", arity: 1, symbol: "lumen_encoding_csv_stringify", eval: |a| crate::stdlib_l2::csv_stringify(arg(a, 0)?).map(str_val) },
-    ModuleFn { module: "encoding", name: "b64url_encode", arity: 1, symbol: "lumen_encoding_b64url_encode", eval: |a| Ok(str_val(crate::stdlib_l2::b64url_encode(&val_bytes(arg(a, 0)?, "encoding.b64url_encode")?))) },
-    ModuleFn { module: "encoding", name: "b64url_decode", arity: 1, symbol: "lumen_encoding_b64url_decode", eval: |a| crate::stdlib_l2::b64url_decode(&str_arg(a, 0)).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "encoding", name: "toml_parse", arity: 1, symbol: "lumen_encoding_toml_parse", eval: |a| crate::stdlib_l2::toml_parse(&str_arg(a, 0)) },
-    ModuleFn { module: "encoding", name: "yaml_parse", arity: 1, symbol: "lumen_encoding_yaml_parse", eval: |a| Ok(crate::stdlib_l2::yaml_parse(&str_arg(a, 0))) },
-    ModuleFn { module: "encoding", name: "xml_parse", arity: 1, symbol: "lumen_encoding_xml_parse", eval: |a| crate::stdlib_l2::xml_parse(&str_arg(a, 0)) },
-    ModuleFn { module: "encoding", name: "msgpack_encode", arity: 1, symbol: "lumen_encoding_msgpack_encode", eval: |a| Ok(crate::stdlib_l2::msgpack_encode(arg(a, 0)?)) },
-    ModuleFn { module: "encoding", name: "msgpack_decode", arity: 1, symbol: "lumen_encoding_msgpack_decode", eval: |a| crate::stdlib_l2::msgpack_decode(&val_bytes(arg(a, 0)?, "encoding.msgpack_decode")?) },
-    ModuleFn { module: "compress", name: "deflate", arity: 1, symbol: "lumen_compress_deflate", eval: |a| Ok(list_val(crate::stdlib_l2::deflate_compress(&val_bytes(arg(a, 0)?, "compress.deflate")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "inflate", arity: 1, symbol: "lumen_compress_inflate", eval: |a| crate::stdlib_l2::deflate_decompress(&val_bytes(arg(a, 0)?, "compress.inflate")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "gzip", arity: 1, symbol: "lumen_compress_gzip", eval: |a| Ok(list_val(crate::stdlib_l2::gzip_compress(&val_bytes(arg(a, 0)?, "compress.gzip")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "gunzip", arity: 1, symbol: "lumen_compress_gunzip", eval: |a| crate::stdlib_l2::gzip_decompress(&val_bytes(arg(a, 0)?, "compress.gunzip")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "zlib_compress", arity: 1, symbol: "lumen_compress_zlib_compress", eval: |a| Ok(list_val(crate::stdlib_l2::zlib_compress(&val_bytes(arg(a, 0)?, "compress.zlib_compress")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "zlib_decompress", arity: 1, symbol: "lumen_compress_zlib_decompress", eval: |a| crate::stdlib_l2::zlib_decompress(&val_bytes(arg(a, 0)?, "compress.zlib_decompress")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "tar_pack", arity: 1, symbol: "lumen_compress_tar_pack", eval: |a| crate::stdlib_l2::tar_pack(arg(a, 0)?) },
-    ModuleFn { module: "compress", name: "tar_unpack", arity: 1, symbol: "lumen_compress_tar_unpack", eval: |a| crate::stdlib_l2::tar_unpack(&val_bytes(arg(a, 0)?, "compress.tar_unpack")?) },
-    ModuleFn { module: "compress", name: "zip_pack", arity: 1, symbol: "lumen_compress_zip_pack", eval: |a| crate::stdlib_l2::zip_pack(arg(a, 0)?) },
-    ModuleFn { module: "compress", name: "zip_unpack", arity: 1, symbol: "lumen_compress_zip_unpack", eval: |a| crate::stdlib_l2::zip_unpack(&val_bytes(arg(a, 0)?, "compress.zip_unpack")?) },
-    ModuleFn { module: "compress", name: "zstd_available", arity: 0, symbol: "lumen_compress_zstd_available", eval: |_| Ok(Value::Bool(true)) },
-    ModuleFn { module: "compress", name: "zstd_compress", arity: 2, symbol: "lumen_compress_zstd_compress", eval: |a| Ok(list_val(crate::stdlib_l2::zstd_compress(&val_bytes(arg(a, 0)?, "compress.zstd_compress")?).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "compress", name: "zstd_decompress", arity: 1, symbol: "lumen_compress_zstd_decompress", eval: |a| crate::stdlib_l2::zstd_decompress(&val_bytes(arg(a, 0)?, "compress.zstd_decompress")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "crypto", name: "sha512", arity: 1, symbol: "lumen_crypto_sha512", eval: |a| Ok(str_val(crate::stdlib_l2::crypto_sha512_hex(&val_bytes(arg(a, 0)?, "crypto.sha512")?))) },
-    ModuleFn { module: "crypto", name: "blake3", arity: 1, symbol: "lumen_crypto_blake3", eval: |a| Ok(str_val(crate::stdlib_l2::crypto_blake3_hex(&val_bytes(arg(a, 0)?, "crypto.blake3")?))) },
-    ModuleFn { module: "crypto", name: "hkdf_sha256", arity: 4, symbol: "lumen_crypto_hkdf_sha256", eval: |a| Ok(list_val(crate::stdlib_l2::hkdf_sha256(&val_bytes(arg(a, 0)?, "crypto.hkdf_sha256")?, &val_bytes(arg(a, 1)?, "crypto.hkdf_sha256")?, &val_bytes(arg(a, 2)?, "crypto.hkdf_sha256")?, int_of(arg(a, 3)?).max(0) as usize).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "crypto", name: "pbkdf2_sha256", arity: 4, symbol: "lumen_crypto_pbkdf2_sha256", eval: |a| Ok(list_val(crate::stdlib_l2::pbkdf2_sha256(&val_bytes(arg(a, 0)?, "crypto.pbkdf2_sha256")?, &val_bytes(arg(a, 1)?, "crypto.pbkdf2_sha256")?, int_of(arg(a, 2)?).max(1) as u32, int_of(arg(a, 3)?).max(0) as usize).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "crypto", name: "argon2id", arity: 5, symbol: "lumen_crypto_argon2id", eval: |a| Ok(list_val(crate::stdlib_l2::argon2id(&val_bytes(arg(a, 0)?, "crypto.argon2id")?, &val_bytes(arg(a, 1)?, "crypto.argon2id")?, int_of(arg(a, 2)?).max(8) as u32, int_of(arg(a, 3)?).max(1) as u32, int_of(arg(a, 4)?).max(4) as usize).into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "crypto", name: "aes_gcm_encrypt", arity: 4, symbol: "lumen_crypto_aes_gcm_encrypt", eval: |a| crate::stdlib_l2::aes_gcm_encrypt(&val_bytes(arg(a, 0)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "crypto", name: "aes_gcm_decrypt", arity: 4, symbol: "lumen_crypto_aes_gcm_decrypt", eval: |a| Ok(match crate::stdlib_l2::aes_gcm_decrypt(&val_bytes(arg(a, 0)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?, &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?)? { Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()), None => Value::Nil }) },
-    ModuleFn { module: "crypto", name: "chacha20_poly1305_encrypt", arity: 4, symbol: "lumen_crypto_chacha20_poly1305_encrypt", eval: |a| crate::stdlib_l2::chacha20_poly1305_encrypt(&val_bytes(arg(a, 0)?, "crypto.chacha20")?, &val_bytes(arg(a, 1)?, "crypto.chacha20")?, &val_bytes(arg(a, 2)?, "crypto.chacha20")?, &val_bytes(arg(a, 3)?, "crypto.chacha20")?).map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect())) },
-    ModuleFn { module: "crypto", name: "chacha20_poly1305_decrypt", arity: 4, symbol: "lumen_crypto_chacha20_poly1305_decrypt", eval: |a| Ok(match crate::stdlib_l2::chacha20_poly1305_decrypt(&val_bytes(arg(a, 0)?, "crypto.chacha20")?, &val_bytes(arg(a, 1)?, "crypto.chacha20")?, &val_bytes(arg(a, 2)?, "crypto.chacha20")?, &val_bytes(arg(a, 3)?, "crypto.chacha20")?)? { Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()), None => Value::Nil }) },
-    ModuleFn { module: "crypto", name: "x25519_keypair", arity: 0, symbol: "lumen_crypto_x25519_keypair", eval: |_| { let mut sk = [0u8; 32]; fill_csprng(&mut sk)?; sk[0] &= 248; sk[31] = (sk[31] & 127) | 64; let mut bp = [0u8; 32]; bp[0] = 9; let pk = crate::stdlib_l2::x25519_scalarmult(&sk, &bp); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::new_map(m)) } },
-    ModuleFn { module: "crypto", name: "x25519_shared", arity: 2, symbol: "lumen_crypto_x25519_shared", eval: |a| { let sk = val_bytes(arg(a, 0)?, "crypto.x25519_shared")?; let pk = val_bytes(arg(a, 1)?, "crypto.x25519_shared")?; if sk.len() != 32 || pk.len() != 32 { return Err("crypto.x25519_shared: keys must be 32 bytes".into()); } let sh = crate::stdlib_l2::x25519_scalarmult(&sk.try_into().unwrap(), &pk.try_into().unwrap()); Ok(list_val(sh.iter().map(|&b| Value::Int(b as i64)).collect())) } },
-    ModuleFn { module: "crypto", name: "ed25519_keypair", arity: 0, symbol: "lumen_crypto_ed25519_keypair", eval: |_| { let mut seed = [0u8; 32]; fill_csprng(&mut seed)?; let (pk, sk) = crate::stdlib_l2::ed25519_keypair_from_seed(&seed); let mut m = crate::interp::LumenMap::default(); m.set(str_val("public".into()), list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect())); m.set(str_val("secret".into()), list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect())); Ok(Value::new_map(m)) } },
-    ModuleFn { module: "crypto", name: "ed25519_sign", arity: 2, symbol: "lumen_crypto_ed25519_sign", eval: |a| { let sk = val_bytes(arg(a, 0)?, "crypto.ed25519_sign")?; let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_sign")?; let sig = crate::stdlib_l2::ed25519_sign(&sk, &msg)?; Ok(list_val(sig.iter().map(|&b| Value::Int(b as i64)).collect())) } },
-    ModuleFn { module: "crypto", name: "ed25519_verify", arity: 3, symbol: "lumen_crypto_ed25519_verify", eval: |a| { let pk = val_bytes(arg(a, 0)?, "crypto.ed25519_verify")?; let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_verify")?; let sig = val_bytes(arg(a, 2)?, "crypto.ed25519_verify")?; Ok(Value::Bool(crate::stdlib_l2::ed25519_verify(&pk, &msg, &sig))) } },
-    ModuleFn { module: "crypto", name: "zeroize", arity: 1, symbol: "lumen_crypto_zeroize", eval: |a| { match arg(a, 0)? { Value::List(xs) => { for e in xs.borrow_mut().iter_mut() { *e = Value::Int(0); } } Value::CBuf(b) => { for x in b.borrow_mut().iter_mut() { *x = 0; } } _ => {} } Ok(Value::Nil) } },
-    ModuleFn { module: "datetime", name: "now_utc", arity: 0, symbol: "lumen_datetime_now_utc", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_now_utc())) },
-    ModuleFn { module: "datetime", name: "now_ms", arity: 0, symbol: "lumen_datetime_now_ms", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_now_ms())) },
-    ModuleFn { module: "datetime", name: "monotonic_ns", arity: 0, symbol: "lumen_datetime_monotonic_ns", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_monotonic_ns())) },
-    ModuleFn { module: "datetime", name: "format", arity: 2, symbol: "lumen_datetime_format", eval: |a| Ok(str_val(crate::stdlib_l2::dt_format(int_of(arg(a, 0)?), &str_arg(a, 1)))) },
-    ModuleFn { module: "datetime", name: "parse", arity: 1, symbol: "lumen_datetime_parse", eval: |a| Ok(crate::stdlib_l2::dt_parse(&str_arg(a, 0))) },
-    ModuleFn { module: "datetime", name: "parts", arity: 1, symbol: "lumen_datetime_parts", eval: |a| Ok(crate::stdlib_l2::dt_parts(int_of(arg(a, 0)?))) },
-    ModuleFn { module: "datetime", name: "from_parts", arity: 6, symbol: "lumen_datetime_from_parts", eval: |a| Ok(Value::Int(crate::stdlib_l2::dt_from_parts(int_of(arg(a, 0)?), int_of(arg(a, 1)?), int_of(arg(a, 2)?), int_of(arg(a, 3)?), int_of(arg(a, 4)?), int_of(arg(a, 5)?)))) },
-    ModuleFn { module: "datetime", name: "tz_offset", arity: 0, symbol: "lumen_datetime_tz_offset", eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_tz_offset())) },
-    ModuleFn { module: "math", name: "erf", arity: 1, symbol: "lumen_math_erf", eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?))) },
-    ModuleFn { module: "math", name: "erfc", arity: 1, symbol: "lumen_math_erfc", eval: |a| Ok(Value::Float(1.0 - crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?))) },
-    ModuleFn { module: "math", name: "tgamma", arity: 1, symbol: "lumen_math_tgamma", eval: |a| Ok(Value::Float(crate::stdlib_l2::math_tgamma(as_f(arg(a, 0)?)?))) },
-    ModuleFn { module: "math", name: "lgamma", arity: 1, symbol: "lumen_math_lgamma", eval: |a| Ok(Value::Float(crate::stdlib_l2::math_lgamma(as_f(arg(a, 0)?)?))) },
-    ModuleFn { module: "math", name: "complex", arity: 2, symbol: "lumen_math_complex", eval: |a| Ok(list_val(vec![Value::Float(as_f(arg(a, 0)?)?), Value::Float(as_f(arg(a, 1)?)?)])) },
-    ModuleFn { module: "math", name: "c_add", arity: 2, symbol: "lumen_math_c_add", eval: |a| crate::stdlib_l2::math_complex_op(0, a) },
-    ModuleFn { module: "math", name: "c_sub", arity: 2, symbol: "lumen_math_c_sub", eval: |a| crate::stdlib_l2::math_complex_op(1, a) },
-    ModuleFn { module: "math", name: "c_mul", arity: 2, symbol: "lumen_math_c_mul", eval: |a| crate::stdlib_l2::math_complex_op(2, a) },
-    ModuleFn { module: "math", name: "c_div", arity: 2, symbol: "lumen_math_c_div", eval: |a| crate::stdlib_l2::math_complex_op(3, a) },
-    ModuleFn { module: "math", name: "c_abs", arity: 1, symbol: "lumen_math_c_abs", eval: |a| crate::stdlib_l2::math_complex_op(4, a) },
-    ModuleFn { module: "math", name: "mean", arity: 1, symbol: "lumen_math_mean", eval: |a| crate::stdlib_l2::math_stats_op(0, a) },
-    ModuleFn { module: "math", name: "median", arity: 1, symbol: "lumen_math_median", eval: |a| crate::stdlib_l2::math_stats_op(1, a) },
-    ModuleFn { module: "math", name: "variance", arity: 1, symbol: "lumen_math_variance", eval: |a| crate::stdlib_l2::math_stats_op(2, a) },
-    ModuleFn { module: "math", name: "stdev", arity: 1, symbol: "lumen_math_stdev", eval: |a| crate::stdlib_l2::math_stats_op(3, a) },
-    ModuleFn { module: "log", name: "set_level", arity: 1, symbol: "lumen_log_set_level", eval: |a| { crate::stdlib_l2::log_set_level(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "log", name: "debug", arity: 1, symbol: "lumen_log_debug", eval: |a| { crate::stdlib_l2::log_emit(0, "DEBUG", &str_arg(a, 0)); Ok(Value::Nil) } },
-    ModuleFn { module: "log", name: "info", arity: 1, symbol: "lumen_log_info", eval: |a| { crate::stdlib_l2::log_emit(1, "INFO", &str_arg(a, 0)); Ok(Value::Nil) } },
-    ModuleFn { module: "log", name: "warn", arity: 1, symbol: "lumen_log_warn", eval: |a| { crate::stdlib_l2::log_emit(2, "WARN", &str_arg(a, 0)); Ok(Value::Nil) } },
-    ModuleFn { module: "log", name: "error", arity: 1, symbol: "lumen_log_error", eval: |a| { crate::stdlib_l2::log_emit(3, "ERROR", &str_arg(a, 0)); Ok(Value::Nil) } },
-    ModuleFn { module: "cli", name: "parse", arity: 2, symbol: "lumen_cli_parse", eval: |a| crate::stdlib_l2::cli_parse(arg(a, 0)?, arg(a, 1)?) },
-    ModuleFn { module: "cli", name: "args", arity: 0, symbol: "lumen_cli_args", eval: |_| Ok(list_val(std::env::args().map(str_val).collect())) },
-    ModuleFn { module: "uuid", name: "v4", arity: 0, symbol: "lumen_uuid_v4", eval: |_| crate::stdlib_l2::uuid_v4().map(str_val) },
-    ModuleFn { module: "uuid", name: "v7", arity: 0, symbol: "lumen_uuid_v7", eval: |_| crate::stdlib_l2::uuid_v7().map(str_val) },
-    ModuleFn { module: "uuid", name: "is_valid", arity: 1, symbol: "lumen_uuid_is_valid", eval: |a| Ok(Value::Bool(crate::stdlib_l2::uuid_is_valid(&str_arg(a, 0)))) },
+    ModuleFn {
+        module: "json",
+        name: "pretty",
+        arity: 2,
+        symbol: "lumen_json_pretty",
+        eval: crate::stdlib_l2::json_pretty,
+    },
+    ModuleFn {
+        module: "json",
+        name: "parse_result",
+        arity: 1,
+        symbol: "lumen_json_parse_result",
+        eval: crate::stdlib_l2::json_parse_result,
+    },
+    ModuleFn {
+        module: "regex",
+        name: "compile",
+        arity: 1,
+        symbol: "lumen_regex_compile",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2::regex_compile_h(
+                &str_arg(a, 0),
+                "",
+            )))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "compile_flags",
+        arity: 2,
+        symbol: "lumen_regex_compile_flags",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2::regex_compile_h(
+                &str_arg(a, 0),
+                &str_arg(a, 1),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "free",
+        arity: 1,
+        symbol: "lumen_regex_free",
+        eval: |a| {
+            crate::stdlib_l2::regex_free_h(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "captures",
+        arity: 2,
+        symbol: "lumen_regex_captures",
+        eval: |a| {
+            Ok(crate::stdlib_l2::regex_captures(
+                &str_arg(a, 0),
+                &str_arg(a, 1),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "match_compiled",
+        arity: 2,
+        symbol: "lumen_regex_match_compiled",
+        eval: |a| {
+            crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
+                Value::Bool(r.is_match(&str_arg(a, 1)))
+            })
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "find_compiled",
+        arity: 2,
+        symbol: "lumen_regex_find_compiled",
+        eval: |a| {
+            crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
+                match r.find_span(&str_arg(a, 1)) {
+                    Some((s, e)) => str_val(str_arg(a, 1)[s..e].to_string()),
+                    None => Value::Nil,
+                }
+            })
+        },
+    },
+    ModuleFn {
+        module: "regex",
+        name: "captures_compiled",
+        arity: 2,
+        symbol: "lumen_regex_captures_compiled",
+        eval: |a| crate::stdlib_l2::regex_captures_h(int_of(arg(a, 0)?), &str_arg(a, 1)),
+    },
+    ModuleFn {
+        module: "regex",
+        name: "replace_compiled",
+        arity: 3,
+        symbol: "lumen_regex_replace_compiled",
+        eval: |a| {
+            crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
+                str_val(r.replace_all(&str_arg(a, 1), &str_arg(a, 2)))
+            })
+        },
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "csv_parse",
+        arity: 1,
+        symbol: "lumen_encoding_csv_parse",
+        eval: |a| Ok(crate::stdlib_l2::csv_parse(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "csv_stringify",
+        arity: 1,
+        symbol: "lumen_encoding_csv_stringify",
+        eval: |a| crate::stdlib_l2::csv_stringify(arg(a, 0)?).map(str_val),
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "b64url_encode",
+        arity: 1,
+        symbol: "lumen_encoding_b64url_encode",
+        eval: |a| {
+            Ok(str_val(crate::stdlib_l2::b64url_encode(&val_bytes(
+                arg(a, 0)?,
+                "encoding.b64url_encode",
+            )?)))
+        },
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "b64url_decode",
+        arity: 1,
+        symbol: "lumen_encoding_b64url_decode",
+        eval: |a| {
+            crate::stdlib_l2::b64url_decode(&str_arg(a, 0))
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "toml_parse",
+        arity: 1,
+        symbol: "lumen_encoding_toml_parse",
+        eval: |a| crate::stdlib_l2::toml_parse(&str_arg(a, 0)),
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "yaml_parse",
+        arity: 1,
+        symbol: "lumen_encoding_yaml_parse",
+        eval: |a| Ok(crate::stdlib_l2::yaml_parse(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "xml_parse",
+        arity: 1,
+        symbol: "lumen_encoding_xml_parse",
+        eval: |a| crate::stdlib_l2::xml_parse(&str_arg(a, 0)),
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "msgpack_encode",
+        arity: 1,
+        symbol: "lumen_encoding_msgpack_encode",
+        eval: |a| Ok(crate::stdlib_l2::msgpack_encode(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "msgpack_decode",
+        arity: 1,
+        symbol: "lumen_encoding_msgpack_decode",
+        eval: |a| {
+            crate::stdlib_l2::msgpack_decode(&val_bytes(arg(a, 0)?, "encoding.msgpack_decode")?)
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "deflate",
+        arity: 1,
+        symbol: "lumen_compress_deflate",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::deflate_compress(&val_bytes(arg(a, 0)?, "compress.deflate")?)
+                    .into_iter()
+                    .map(|b| Value::Int(b as i64))
+                    .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "inflate",
+        arity: 1,
+        symbol: "lumen_compress_inflate",
+        eval: |a| {
+            crate::stdlib_l2::deflate_decompress(&val_bytes(arg(a, 0)?, "compress.inflate")?)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "gzip",
+        arity: 1,
+        symbol: "lumen_compress_gzip",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::gzip_compress(&val_bytes(arg(a, 0)?, "compress.gzip")?)
+                    .into_iter()
+                    .map(|b| Value::Int(b as i64))
+                    .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "gunzip",
+        arity: 1,
+        symbol: "lumen_compress_gunzip",
+        eval: |a| {
+            crate::stdlib_l2::gzip_decompress(&val_bytes(arg(a, 0)?, "compress.gunzip")?)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zlib_compress",
+        arity: 1,
+        symbol: "lumen_compress_zlib_compress",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::zlib_compress(&val_bytes(arg(a, 0)?, "compress.zlib_compress")?)
+                    .into_iter()
+                    .map(|b| Value::Int(b as i64))
+                    .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zlib_decompress",
+        arity: 1,
+        symbol: "lumen_compress_zlib_decompress",
+        eval: |a| {
+            crate::stdlib_l2::zlib_decompress(&val_bytes(arg(a, 0)?, "compress.zlib_decompress")?)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "tar_pack",
+        arity: 1,
+        symbol: "lumen_compress_tar_pack",
+        eval: |a| crate::stdlib_l2::tar_pack(arg(a, 0)?),
+    },
+    ModuleFn {
+        module: "compress",
+        name: "tar_unpack",
+        arity: 1,
+        symbol: "lumen_compress_tar_unpack",
+        eval: |a| crate::stdlib_l2::tar_unpack(&val_bytes(arg(a, 0)?, "compress.tar_unpack")?),
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zip_pack",
+        arity: 1,
+        symbol: "lumen_compress_zip_pack",
+        eval: |a| crate::stdlib_l2::zip_pack(arg(a, 0)?),
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zip_unpack",
+        arity: 1,
+        symbol: "lumen_compress_zip_unpack",
+        eval: |a| crate::stdlib_l2::zip_unpack(&val_bytes(arg(a, 0)?, "compress.zip_unpack")?),
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zstd_available",
+        arity: 0,
+        symbol: "lumen_compress_zstd_available",
+        eval: |_| Ok(Value::Bool(true)),
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zstd_compress",
+        arity: 2,
+        symbol: "lumen_compress_zstd_compress",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::zstd_compress(&val_bytes(arg(a, 0)?, "compress.zstd_compress")?)
+                    .into_iter()
+                    .map(|b| Value::Int(b as i64))
+                    .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zstd_decompress",
+        arity: 1,
+        symbol: "lumen_compress_zstd_decompress",
+        eval: |a| {
+            crate::stdlib_l2::zstd_decompress(&val_bytes(arg(a, 0)?, "compress.zstd_decompress")?)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "sha512",
+        arity: 1,
+        symbol: "lumen_crypto_sha512",
+        eval: |a| {
+            Ok(str_val(crate::stdlib_l2::crypto_sha512_hex(&val_bytes(
+                arg(a, 0)?,
+                "crypto.sha512",
+            )?)))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "blake3",
+        arity: 1,
+        symbol: "lumen_crypto_blake3",
+        eval: |a| {
+            Ok(str_val(crate::stdlib_l2::crypto_blake3_hex(&val_bytes(
+                arg(a, 0)?,
+                "crypto.blake3",
+            )?)))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "hkdf_sha256",
+        arity: 4,
+        symbol: "lumen_crypto_hkdf_sha256",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::hkdf_sha256(
+                    &val_bytes(arg(a, 0)?, "crypto.hkdf_sha256")?,
+                    &val_bytes(arg(a, 1)?, "crypto.hkdf_sha256")?,
+                    &val_bytes(arg(a, 2)?, "crypto.hkdf_sha256")?,
+                    int_of(arg(a, 3)?).max(0) as usize,
+                )
+                .into_iter()
+                .map(|b| Value::Int(b as i64))
+                .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "pbkdf2_sha256",
+        arity: 4,
+        symbol: "lumen_crypto_pbkdf2_sha256",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::pbkdf2_sha256(
+                    &val_bytes(arg(a, 0)?, "crypto.pbkdf2_sha256")?,
+                    &val_bytes(arg(a, 1)?, "crypto.pbkdf2_sha256")?,
+                    int_of(arg(a, 2)?).max(1) as u32,
+                    int_of(arg(a, 3)?).max(0) as usize,
+                )
+                .into_iter()
+                .map(|b| Value::Int(b as i64))
+                .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "argon2id",
+        arity: 5,
+        symbol: "lumen_crypto_argon2id",
+        eval: |a| {
+            Ok(list_val(
+                crate::stdlib_l2::argon2id(
+                    &val_bytes(arg(a, 0)?, "crypto.argon2id")?,
+                    &val_bytes(arg(a, 1)?, "crypto.argon2id")?,
+                    int_of(arg(a, 2)?).max(8) as u32,
+                    int_of(arg(a, 3)?).max(1) as u32,
+                    int_of(arg(a, 4)?).max(4) as usize,
+                )
+                .into_iter()
+                .map(|b| Value::Int(b as i64))
+                .collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "aes_gcm_encrypt",
+        arity: 4,
+        symbol: "lumen_crypto_aes_gcm_encrypt",
+        eval: |a| {
+            crate::stdlib_l2::aes_gcm_encrypt(
+                &val_bytes(arg(a, 0)?, "crypto.aes_gcm")?,
+                &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?,
+                &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?,
+                &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?,
+            )
+            .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "aes_gcm_decrypt",
+        arity: 4,
+        symbol: "lumen_crypto_aes_gcm_decrypt",
+        eval: |a| {
+            Ok(
+                match crate::stdlib_l2::aes_gcm_decrypt(
+                    &val_bytes(arg(a, 0)?, "crypto.aes_gcm")?,
+                    &val_bytes(arg(a, 1)?, "crypto.aes_gcm")?,
+                    &val_bytes(arg(a, 2)?, "crypto.aes_gcm")?,
+                    &val_bytes(arg(a, 3)?, "crypto.aes_gcm")?,
+                )? {
+                    Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()),
+                    None => Value::Nil,
+                },
+            )
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "chacha20_poly1305_encrypt",
+        arity: 4,
+        symbol: "lumen_crypto_chacha20_poly1305_encrypt",
+        eval: |a| {
+            crate::stdlib_l2::chacha20_poly1305_encrypt(
+                &val_bytes(arg(a, 0)?, "crypto.chacha20")?,
+                &val_bytes(arg(a, 1)?, "crypto.chacha20")?,
+                &val_bytes(arg(a, 2)?, "crypto.chacha20")?,
+                &val_bytes(arg(a, 3)?, "crypto.chacha20")?,
+            )
+            .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "chacha20_poly1305_decrypt",
+        arity: 4,
+        symbol: "lumen_crypto_chacha20_poly1305_decrypt",
+        eval: |a| {
+            Ok(
+                match crate::stdlib_l2::chacha20_poly1305_decrypt(
+                    &val_bytes(arg(a, 0)?, "crypto.chacha20")?,
+                    &val_bytes(arg(a, 1)?, "crypto.chacha20")?,
+                    &val_bytes(arg(a, 2)?, "crypto.chacha20")?,
+                    &val_bytes(arg(a, 3)?, "crypto.chacha20")?,
+                )? {
+                    Some(v) => list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()),
+                    None => Value::Nil,
+                },
+            )
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "x25519_keypair",
+        arity: 0,
+        symbol: "lumen_crypto_x25519_keypair",
+        eval: |_| {
+            let mut sk = [0u8; 32];
+            fill_csprng(&mut sk)?;
+            sk[0] &= 248;
+            sk[31] = (sk[31] & 127) | 64;
+            let mut bp = [0u8; 32];
+            bp[0] = 9;
+            let pk = crate::stdlib_l2::x25519_scalarmult(&sk, &bp);
+            let mut m = crate::interp::LumenMap::default();
+            m.set(
+                str_val("public".into()),
+                list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect()),
+            );
+            m.set(
+                str_val("secret".into()),
+                list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect()),
+            );
+            Ok(Value::new_map(m))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "x25519_shared",
+        arity: 2,
+        symbol: "lumen_crypto_x25519_shared",
+        eval: |a| {
+            let sk = val_bytes(arg(a, 0)?, "crypto.x25519_shared")?;
+            let pk = val_bytes(arg(a, 1)?, "crypto.x25519_shared")?;
+            if sk.len() != 32 || pk.len() != 32 {
+                return Err("crypto.x25519_shared: keys must be 32 bytes".into());
+            }
+            let sh = crate::stdlib_l2::x25519_scalarmult(
+                &sk.try_into().unwrap(),
+                &pk.try_into().unwrap(),
+            );
+            Ok(list_val(sh.iter().map(|&b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "ed25519_keypair",
+        arity: 0,
+        symbol: "lumen_crypto_ed25519_keypair",
+        eval: |_| {
+            let mut seed = [0u8; 32];
+            fill_csprng(&mut seed)?;
+            let (pk, sk) = crate::stdlib_l2::ed25519_keypair_from_seed(&seed);
+            let mut m = crate::interp::LumenMap::default();
+            m.set(
+                str_val("public".into()),
+                list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect()),
+            );
+            m.set(
+                str_val("secret".into()),
+                list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect()),
+            );
+            Ok(Value::new_map(m))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "ed25519_sign",
+        arity: 2,
+        symbol: "lumen_crypto_ed25519_sign",
+        eval: |a| {
+            let sk = val_bytes(arg(a, 0)?, "crypto.ed25519_sign")?;
+            let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_sign")?;
+            let sig = crate::stdlib_l2::ed25519_sign(&sk, &msg)?;
+            Ok(list_val(
+                sig.iter().map(|&b| Value::Int(b as i64)).collect(),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "ed25519_verify",
+        arity: 3,
+        symbol: "lumen_crypto_ed25519_verify",
+        eval: |a| {
+            let pk = val_bytes(arg(a, 0)?, "crypto.ed25519_verify")?;
+            let msg = val_bytes(arg(a, 1)?, "crypto.ed25519_verify")?;
+            let sig = val_bytes(arg(a, 2)?, "crypto.ed25519_verify")?;
+            Ok(Value::Bool(crate::stdlib_l2::ed25519_verify(
+                &pk, &msg, &sig,
+            )))
+        },
+    },
+    ModuleFn {
+        module: "crypto",
+        name: "zeroize",
+        arity: 1,
+        symbol: "lumen_crypto_zeroize",
+        eval: |a| {
+            match arg(a, 0)? {
+                Value::List(xs) => {
+                    for e in xs.borrow_mut().iter_mut() {
+                        *e = Value::Int(0);
+                    }
+                }
+                Value::CBuf(b) => {
+                    for x in b.borrow_mut().iter_mut() {
+                        *x = 0;
+                    }
+                }
+                _ => {}
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "now_utc",
+        arity: 0,
+        symbol: "lumen_datetime_now_utc",
+        eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_now_utc())),
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "now_ms",
+        arity: 0,
+        symbol: "lumen_datetime_now_ms",
+        eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_now_ms())),
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "monotonic_ns",
+        arity: 0,
+        symbol: "lumen_datetime_monotonic_ns",
+        eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_monotonic_ns())),
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "format",
+        arity: 2,
+        symbol: "lumen_datetime_format",
+        eval: |a| {
+            Ok(str_val(crate::stdlib_l2::dt_format(
+                int_of(arg(a, 0)?),
+                &str_arg(a, 1),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "parse",
+        arity: 1,
+        symbol: "lumen_datetime_parse",
+        eval: |a| Ok(crate::stdlib_l2::dt_parse(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "parts",
+        arity: 1,
+        symbol: "lumen_datetime_parts",
+        eval: |a| Ok(crate::stdlib_l2::dt_parts(int_of(arg(a, 0)?))),
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "from_parts",
+        arity: 6,
+        symbol: "lumen_datetime_from_parts",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2::dt_from_parts(
+                int_of(arg(a, 0)?),
+                int_of(arg(a, 1)?),
+                int_of(arg(a, 2)?),
+                int_of(arg(a, 3)?),
+                int_of(arg(a, 4)?),
+                int_of(arg(a, 5)?),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "datetime",
+        name: "tz_offset",
+        arity: 0,
+        symbol: "lumen_datetime_tz_offset",
+        eval: |_| Ok(Value::Int(crate::stdlib_l2::dt_tz_offset())),
+    },
+    ModuleFn {
+        module: "math",
+        name: "erf",
+        arity: 1,
+        symbol: "lumen_math_erf",
+        eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?))),
+    },
+    ModuleFn {
+        module: "math",
+        name: "erfc",
+        arity: 1,
+        symbol: "lumen_math_erfc",
+        eval: |a| {
+            Ok(Value::Float(
+                1.0 - crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "math",
+        name: "tgamma",
+        arity: 1,
+        symbol: "lumen_math_tgamma",
+        eval: |a| {
+            Ok(Value::Float(crate::stdlib_l2::math_tgamma(as_f(arg(
+                a, 0,
+            )?)?)))
+        },
+    },
+    ModuleFn {
+        module: "math",
+        name: "lgamma",
+        arity: 1,
+        symbol: "lumen_math_lgamma",
+        eval: |a| {
+            Ok(Value::Float(crate::stdlib_l2::math_lgamma(as_f(arg(
+                a, 0,
+            )?)?)))
+        },
+    },
+    ModuleFn {
+        module: "math",
+        name: "complex",
+        arity: 2,
+        symbol: "lumen_math_complex",
+        eval: |a| {
+            Ok(list_val(vec![
+                Value::Float(as_f(arg(a, 0)?)?),
+                Value::Float(as_f(arg(a, 1)?)?),
+            ]))
+        },
+    },
+    ModuleFn {
+        module: "math",
+        name: "c_add",
+        arity: 2,
+        symbol: "lumen_math_c_add",
+        eval: |a| crate::stdlib_l2::math_complex_op(0, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "c_sub",
+        arity: 2,
+        symbol: "lumen_math_c_sub",
+        eval: |a| crate::stdlib_l2::math_complex_op(1, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "c_mul",
+        arity: 2,
+        symbol: "lumen_math_c_mul",
+        eval: |a| crate::stdlib_l2::math_complex_op(2, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "c_div",
+        arity: 2,
+        symbol: "lumen_math_c_div",
+        eval: |a| crate::stdlib_l2::math_complex_op(3, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "c_abs",
+        arity: 1,
+        symbol: "lumen_math_c_abs",
+        eval: |a| crate::stdlib_l2::math_complex_op(4, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "mean",
+        arity: 1,
+        symbol: "lumen_math_mean",
+        eval: |a| crate::stdlib_l2::math_stats_op(0, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "median",
+        arity: 1,
+        symbol: "lumen_math_median",
+        eval: |a| crate::stdlib_l2::math_stats_op(1, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "variance",
+        arity: 1,
+        symbol: "lumen_math_variance",
+        eval: |a| crate::stdlib_l2::math_stats_op(2, a),
+    },
+    ModuleFn {
+        module: "math",
+        name: "stdev",
+        arity: 1,
+        symbol: "lumen_math_stdev",
+        eval: |a| crate::stdlib_l2::math_stats_op(3, a),
+    },
+    ModuleFn {
+        module: "log",
+        name: "set_level",
+        arity: 1,
+        symbol: "lumen_log_set_level",
+        eval: |a| {
+            crate::stdlib_l2::log_set_level(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "log",
+        name: "debug",
+        arity: 1,
+        symbol: "lumen_log_debug",
+        eval: |a| {
+            crate::stdlib_l2::log_emit(0, "DEBUG", &str_arg(a, 0));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "log",
+        name: "info",
+        arity: 1,
+        symbol: "lumen_log_info",
+        eval: |a| {
+            crate::stdlib_l2::log_emit(1, "INFO", &str_arg(a, 0));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "log",
+        name: "warn",
+        arity: 1,
+        symbol: "lumen_log_warn",
+        eval: |a| {
+            crate::stdlib_l2::log_emit(2, "WARN", &str_arg(a, 0));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "log",
+        name: "error",
+        arity: 1,
+        symbol: "lumen_log_error",
+        eval: |a| {
+            crate::stdlib_l2::log_emit(3, "ERROR", &str_arg(a, 0));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "cli",
+        name: "parse",
+        arity: 2,
+        symbol: "lumen_cli_parse",
+        eval: |a| crate::stdlib_l2::cli_parse(arg(a, 0)?, arg(a, 1)?),
+    },
+    ModuleFn {
+        module: "cli",
+        name: "args",
+        arity: 0,
+        symbol: "lumen_cli_args",
+        eval: |_| Ok(list_val(std::env::args().map(str_val).collect())),
+    },
+    ModuleFn {
+        module: "uuid",
+        name: "v4",
+        arity: 0,
+        symbol: "lumen_uuid_v4",
+        eval: |_| crate::stdlib_l2::uuid_v4().map(str_val),
+    },
+    ModuleFn {
+        module: "uuid",
+        name: "v7",
+        arity: 0,
+        symbol: "lumen_uuid_v7",
+        eval: |_| crate::stdlib_l2::uuid_v7().map(str_val),
+    },
+    ModuleFn {
+        module: "uuid",
+        name: "is_valid",
+        arity: 1,
+        symbol: "lumen_uuid_is_valid",
+        eval: |a| Ok(Value::Bool(crate::stdlib_l2::uuid_is_valid(&str_arg(a, 0)))),
+    },
     // ---- Wave L.2b: net extensions, url.*, http extensions, ws.*, sqlite.* ----
-    ModuleFn { module: "net", name: "tcp_listen6", arity: 2, symbol: "lumen_net_tcp_listen6", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_tcp_listen6(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "net", name: "tcp_connect6", arity: 2, symbol: "lumen_net_tcp_connect6", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_tcp_connect6(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "net", name: "udp_bind6", arity: 2, symbol: "lumen_net_udp_bind6", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_udp_bind6(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "net", name: "dns_lookup", arity: 1, symbol: "lumen_net_dns_lookup", eval: |a| Ok(crate::stdlib_l2b::net_dns_lookup(&str_arg(a, 0))) },
-    ModuleFn { module: "net", name: "unix_listen", arity: 1, symbol: "lumen_net_unix_listen", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_unix_listen(&str_arg(a, 0)))) },
-    ModuleFn { module: "net", name: "unix_connect", arity: 1, symbol: "lumen_net_unix_connect", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_unix_connect(&str_arg(a, 0)))) },
-    ModuleFn { module: "net", name: "poll_many", arity: 2, symbol: "lumen_net_poll_many", eval: |a| Ok(crate::stdlib_l2b::net_poll_many(arg(a, 0)?, int_of(arg(a, 1)?))) },
-    ModuleFn { module: "net", name: "tls_connect", arity: 2, symbol: "lumen_net_tls_connect", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_tls_connect(&str_arg(a, 0), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "net", name: "tls_send", arity: 2, symbol: "lumen_net_tls_send", eval: |a| Ok(Value::Int(crate::stdlib_l2b::net_tls_send(int_of(arg(a, 0)?), &str_arg(a, 1)))) },
-    ModuleFn { module: "net", name: "tls_recv", arity: 2, symbol: "lumen_net_tls_recv", eval: |a| Ok(str_val(crate::stdlib_l2b::net_tls_recv(int_of(arg(a, 0)?), int_of(arg(a, 1)?)))) },
-    ModuleFn { module: "net", name: "tls_close", arity: 1, symbol: "lumen_net_tls_close", eval: |a| { crate::stdlib_l2b::net_tls_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "url", name: "parse", arity: 1, symbol: "lumen_url_parse", eval: |a| Ok(crate::stdlib_l2b::url_parse(&str_arg(a, 0))) },
-    ModuleFn { module: "url", name: "build", arity: 1, symbol: "lumen_url_build", eval: |a| crate::stdlib_l2b::url_build(arg(a, 0)?) },
-    ModuleFn { module: "url", name: "encode", arity: 1, symbol: "lumen_url_encode", eval: |a| Ok(str_val(crate::http::url_encode(&str_arg(a, 0)))) },
-    ModuleFn { module: "url", name: "decode", arity: 1, symbol: "lumen_url_decode", eval: |a| Ok(str_val(crate::http::url_decode(&str_arg(a, 0)))) },
-    ModuleFn { module: "url", name: "query_parse", arity: 1, symbol: "lumen_url_query_parse", eval: |a| Ok(crate::stdlib_l2b::url_query_parse(&str_arg(a, 0))) },
-    ModuleFn { module: "url", name: "query_build", arity: 1, symbol: "lumen_url_query_build", eval: |a| crate::stdlib_l2b::url_query_build(arg(a, 0)?) },
-    ModuleFn { module: "http", name: "request_ex", arity: 5, symbol: "lumen_http_request_ex", eval: |a| crate::stdlib_l2b::http_request_ex(a) },
-    ModuleFn { module: "http", name: "server_listen", arity: 2, symbol: "lumen_http_server_listen", eval: |a| crate::stdlib_l2b::http_server_listen(a) },
-    ModuleFn { module: "http", name: "server_accept", arity: 1, symbol: "lumen_http_server_accept", eval: |a| Ok(crate::stdlib_l2b::http_server_accept(int_of(arg(a, 0)?))) },
-    ModuleFn { module: "http", name: "server_next", arity: 1, symbol: "lumen_http_server_next", eval: |a| Ok(crate::stdlib_l2b::http_server_next(int_of(arg(a, 0)?))) },
-    ModuleFn { module: "http", name: "server_respond", arity: 4, symbol: "lumen_http_server_respond", eval: |a| crate::stdlib_l2b::http_server_respond(a) },
-    ModuleFn { module: "http", name: "server_close", arity: 1, symbol: "lumen_http_server_close", eval: |a| { crate::stdlib_l2b::http_server_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "ws", name: "connect", arity: 1, symbol: "lumen_ws_connect", eval: |a| Ok(Value::Int(crate::stdlib_l2b::ws_connect(&str_arg(a, 0)))) },
-    ModuleFn { module: "ws", name: "accept", arity: 1, symbol: "lumen_ws_accept", eval: |a| Ok(Value::Int(crate::stdlib_l2b::ws_accept(int_of(arg(a, 0)?)))) },
-    ModuleFn { module: "ws", name: "send_text", arity: 2, symbol: "lumen_ws_send_text", eval: |a| Ok(Value::Bool(crate::stdlib_l2b::ws_send_text(int_of(arg(a, 0)?), &str_arg(a, 1)))) },
-    ModuleFn { module: "ws", name: "send_binary", arity: 2, symbol: "lumen_ws_send_binary", eval: |a| Ok(Value::Bool(crate::stdlib_l2b::ws_send_binary(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "ws.send_binary")?))) },
-    ModuleFn { module: "ws", name: "recv", arity: 1, symbol: "lumen_ws_recv", eval: |a| Ok(crate::stdlib_l2b::ws_recv(int_of(arg(a, 0)?))) },
-    ModuleFn { module: "ws", name: "close", arity: 1, symbol: "lumen_ws_close", eval: |a| { crate::stdlib_l2b::ws_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
-    ModuleFn { module: "sqlite", name: "available", arity: 0, symbol: "lumen_sqlite_available", eval: |_| Ok(Value::Bool(crate::stdlib_l2b::sqlite_available())) },
-    ModuleFn { module: "sqlite", name: "open", arity: 1, symbol: "lumen_sqlite_open", eval: |a| Ok(Value::Int(crate::stdlib_l2b::sqlite_open(&str_arg(a, 0)))) },
-    ModuleFn { module: "sqlite", name: "exec", arity: 2, symbol: "lumen_sqlite_exec", eval: |a| Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec(int_of(arg(a, 0)?), &str_arg(a, 1)))) },
-    ModuleFn { module: "sqlite", name: "query", arity: 2, symbol: "lumen_sqlite_query", eval: |a| crate::stdlib_l2b::sqlite_query(int_of(arg(a, 0)?), &str_arg(a, 1)) },
-    ModuleFn { module: "sqlite", name: "query_params", arity: 3, symbol: "lumen_sqlite_query_params", eval: |a| crate::stdlib_l2b::sqlite_query_params(int_of(arg(a, 0)?), &str_arg(a, 1), arg(a, 2)?) },
-    ModuleFn { module: "sqlite", name: "exec_params", arity: 3, symbol: "lumen_sqlite_exec_params", eval: |a| Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec_params(int_of(arg(a, 0)?), &str_arg(a, 1), arg(a, 2)?))) },
-    ModuleFn { module: "sqlite", name: "error", arity: 1, symbol: "lumen_sqlite_error", eval: |a| Ok(str_val(crate::stdlib_l2b::sqlite_error(int_of(arg(a, 0)?)))) },
-    ModuleFn { module: "sqlite", name: "close", arity: 1, symbol: "lumen_sqlite_close", eval: |a| { crate::stdlib_l2b::sqlite_close(int_of(arg(a, 0)?)); Ok(Value::Nil) } },
+    ModuleFn {
+        module: "net",
+        name: "tcp_listen6",
+        arity: 2,
+        symbol: "lumen_net_tcp_listen6",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_tcp_listen6(
+                &str_arg(a, 0),
+                int_of(arg(a, 1)?),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "tcp_connect6",
+        arity: 2,
+        symbol: "lumen_net_tcp_connect6",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_tcp_connect6(
+                &str_arg(a, 0),
+                int_of(arg(a, 1)?),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "udp_bind6",
+        arity: 2,
+        symbol: "lumen_net_udp_bind6",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_udp_bind6(
+                &str_arg(a, 0),
+                int_of(arg(a, 1)?),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "dns_lookup",
+        arity: 1,
+        symbol: "lumen_net_dns_lookup",
+        eval: |a| Ok(crate::stdlib_l2b::net_dns_lookup(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "net",
+        name: "unix_listen",
+        arity: 1,
+        symbol: "lumen_net_unix_listen",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_unix_listen(&str_arg(
+                a, 0,
+            ))))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "unix_connect",
+        arity: 1,
+        symbol: "lumen_net_unix_connect",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_unix_connect(&str_arg(
+                a, 0,
+            ))))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "poll_many",
+        arity: 2,
+        symbol: "lumen_net_poll_many",
+        eval: |a| {
+            Ok(crate::stdlib_l2b::net_poll_many(
+                arg(a, 0)?,
+                int_of(arg(a, 1)?),
+            ))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "tls_connect",
+        arity: 2,
+        symbol: "lumen_net_tls_connect",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_tls_connect(
+                &str_arg(a, 0),
+                int_of(arg(a, 1)?),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "tls_send",
+        arity: 2,
+        symbol: "lumen_net_tls_send",
+        eval: |a| {
+            Ok(Value::Int(crate::stdlib_l2b::net_tls_send(
+                int_of(arg(a, 0)?),
+                &str_arg(a, 1),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "tls_recv",
+        arity: 2,
+        symbol: "lumen_net_tls_recv",
+        eval: |a| {
+            Ok(str_val(crate::stdlib_l2b::net_tls_recv(
+                int_of(arg(a, 0)?),
+                int_of(arg(a, 1)?),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "net",
+        name: "tls_close",
+        arity: 1,
+        symbol: "lumen_net_tls_close",
+        eval: |a| {
+            crate::stdlib_l2b::net_tls_close(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "url",
+        name: "parse",
+        arity: 1,
+        symbol: "lumen_url_parse",
+        eval: |a| Ok(crate::stdlib_l2b::url_parse(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "url",
+        name: "build",
+        arity: 1,
+        symbol: "lumen_url_build",
+        eval: |a| crate::stdlib_l2b::url_build(arg(a, 0)?),
+    },
+    ModuleFn {
+        module: "url",
+        name: "encode",
+        arity: 1,
+        symbol: "lumen_url_encode",
+        eval: |a| Ok(str_val(crate::http::url_encode(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "url",
+        name: "decode",
+        arity: 1,
+        symbol: "lumen_url_decode",
+        eval: |a| Ok(str_val(crate::http::url_decode(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "url",
+        name: "query_parse",
+        arity: 1,
+        symbol: "lumen_url_query_parse",
+        eval: |a| Ok(crate::stdlib_l2b::url_query_parse(&str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "url",
+        name: "query_build",
+        arity: 1,
+        symbol: "lumen_url_query_build",
+        eval: |a| crate::stdlib_l2b::url_query_build(arg(a, 0)?),
+    },
+    ModuleFn {
+        module: "http",
+        name: "request_ex",
+        arity: 5,
+        symbol: "lumen_http_request_ex",
+        eval: |a| crate::stdlib_l2b::http_request_ex(a),
+    },
+    ModuleFn {
+        module: "http",
+        name: "server_listen",
+        arity: 2,
+        symbol: "lumen_http_server_listen",
+        eval: |a| crate::stdlib_l2b::http_server_listen(a),
+    },
+    ModuleFn {
+        module: "http",
+        name: "server_accept",
+        arity: 1,
+        symbol: "lumen_http_server_accept",
+        eval: |a| Ok(crate::stdlib_l2b::http_server_accept(int_of(arg(a, 0)?))),
+    },
+    ModuleFn {
+        module: "http",
+        name: "server_next",
+        arity: 1,
+        symbol: "lumen_http_server_next",
+        eval: |a| Ok(crate::stdlib_l2b::http_server_next(int_of(arg(a, 0)?))),
+    },
+    ModuleFn {
+        module: "http",
+        name: "server_respond",
+        arity: 4,
+        symbol: "lumen_http_server_respond",
+        eval: |a| crate::stdlib_l2b::http_server_respond(a),
+    },
+    ModuleFn {
+        module: "http",
+        name: "server_close",
+        arity: 1,
+        symbol: "lumen_http_server_close",
+        eval: |a| {
+            crate::stdlib_l2b::http_server_close(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "ws",
+        name: "connect",
+        arity: 1,
+        symbol: "lumen_ws_connect",
+        eval: |a| Ok(Value::Int(crate::stdlib_l2b::ws_connect(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "ws",
+        name: "accept",
+        arity: 1,
+        symbol: "lumen_ws_accept",
+        eval: |a| Ok(Value::Int(crate::stdlib_l2b::ws_accept(int_of(arg(a, 0)?)))),
+    },
+    ModuleFn {
+        module: "ws",
+        name: "send_text",
+        arity: 2,
+        symbol: "lumen_ws_send_text",
+        eval: |a| {
+            Ok(Value::Bool(crate::stdlib_l2b::ws_send_text(
+                int_of(arg(a, 0)?),
+                &str_arg(a, 1),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "ws",
+        name: "send_binary",
+        arity: 2,
+        symbol: "lumen_ws_send_binary",
+        eval: |a| {
+            Ok(Value::Bool(crate::stdlib_l2b::ws_send_binary(
+                int_of(arg(a, 0)?),
+                &val_bytes(arg(a, 1)?, "ws.send_binary")?,
+            )))
+        },
+    },
+    ModuleFn {
+        module: "ws",
+        name: "recv",
+        arity: 1,
+        symbol: "lumen_ws_recv",
+        eval: |a| Ok(crate::stdlib_l2b::ws_recv(int_of(arg(a, 0)?))),
+    },
+    ModuleFn {
+        module: "ws",
+        name: "close",
+        arity: 1,
+        symbol: "lumen_ws_close",
+        eval: |a| {
+            crate::stdlib_l2b::ws_close(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "available",
+        arity: 0,
+        symbol: "lumen_sqlite_available",
+        eval: |_| Ok(Value::Bool(crate::stdlib_l2b::sqlite_available())),
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "open",
+        arity: 1,
+        symbol: "lumen_sqlite_open",
+        eval: |a| Ok(Value::Int(crate::stdlib_l2b::sqlite_open(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "exec",
+        arity: 2,
+        symbol: "lumen_sqlite_exec",
+        eval: |a| {
+            Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec(
+                int_of(arg(a, 0)?),
+                &str_arg(a, 1),
+            )))
+        },
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "query",
+        arity: 2,
+        symbol: "lumen_sqlite_query",
+        eval: |a| crate::stdlib_l2b::sqlite_query(int_of(arg(a, 0)?), &str_arg(a, 1)),
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "query_params",
+        arity: 3,
+        symbol: "lumen_sqlite_query_params",
+        eval: |a| {
+            crate::stdlib_l2b::sqlite_query_params(int_of(arg(a, 0)?), &str_arg(a, 1), arg(a, 2)?)
+        },
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "exec_params",
+        arity: 3,
+        symbol: "lumen_sqlite_exec_params",
+        eval: |a| {
+            Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec_params(
+                int_of(arg(a, 0)?),
+                &str_arg(a, 1),
+                arg(a, 2)?,
+            )))
+        },
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "error",
+        arity: 1,
+        symbol: "lumen_sqlite_error",
+        eval: |a| Ok(str_val(crate::stdlib_l2b::sqlite_error(int_of(arg(a, 0)?)))),
+    },
+    ModuleFn {
+        module: "sqlite",
+        name: "close",
+        arity: 1,
+        symbol: "lumen_sqlite_close",
+        eval: |a| {
+            crate::stdlib_l2b::sqlite_close(int_of(arg(a, 0)?));
+            Ok(Value::Nil)
+        },
+    },
     // ---- Wave L.2c: tensor.nd_* multi-dtype N-D autograd engine ----
-    ModuleFn { module: "tensor", name: "nd_zeros", arity: 2, symbol: "lumen_tensor_nd_zeros", eval: |a| crate::tensor_nd::nd_zeros(a) },
-    ModuleFn { module: "tensor", name: "nd_ones", arity: 2, symbol: "lumen_tensor_nd_ones", eval: |a| crate::tensor_nd::nd_ones(a) },
-    ModuleFn { module: "tensor", name: "nd_from_list", arity: 3, symbol: "lumen_tensor_nd_from_list", eval: |a| crate::tensor_nd::nd_from_list(a) },
-    ModuleFn { module: "tensor", name: "nd_shape", arity: 1, symbol: "lumen_tensor_nd_shape", eval: |a| crate::tensor_nd::nd_shape(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_ndim", arity: 1, symbol: "lumen_tensor_nd_ndim", eval: |a| crate::tensor_nd::nd_ndim(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_dtype", arity: 1, symbol: "lumen_tensor_nd_dtype", eval: |a| crate::tensor_nd::nd_dtype(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_numel", arity: 1, symbol: "lumen_tensor_nd_numel", eval: |a| crate::tensor_nd::nd_numel(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_to_list", arity: 1, symbol: "lumen_tensor_nd_to_list", eval: |a| crate::tensor_nd::nd_to_list(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_free", arity: 1, symbol: "lumen_tensor_nd_free", eval: |a| Ok(crate::tensor_nd::nd_free(int_of(arg(a, 0)?))) },
-    ModuleFn { module: "tensor", name: "nd_reshape", arity: 2, symbol: "lumen_tensor_nd_reshape", eval: |a| crate::tensor_nd::nd_reshape(a) },
-    ModuleFn { module: "tensor", name: "nd_transpose", arity: 2, symbol: "lumen_tensor_nd_transpose", eval: |a| crate::tensor_nd::nd_transpose(a) },
-    ModuleFn { module: "tensor", name: "nd_slice", arity: 4, symbol: "lumen_tensor_nd_slice", eval: |a| crate::tensor_nd::nd_slice(a) },
-    ModuleFn { module: "tensor", name: "nd_cast", arity: 2, symbol: "lumen_tensor_nd_cast", eval: |a| crate::tensor_nd::nd_cast(a) },
-    ModuleFn { module: "tensor", name: "nd_add", arity: 2, symbol: "lumen_tensor_nd_add", eval: |a| crate::tensor_nd::nd_binop(0, a) },
-    ModuleFn { module: "tensor", name: "nd_sub", arity: 2, symbol: "lumen_tensor_nd_sub", eval: |a| crate::tensor_nd::nd_binop(1, a) },
-    ModuleFn { module: "tensor", name: "nd_mul", arity: 2, symbol: "lumen_tensor_nd_mul", eval: |a| crate::tensor_nd::nd_binop(2, a) },
-    ModuleFn { module: "tensor", name: "nd_div", arity: 2, symbol: "lumen_tensor_nd_div", eval: |a| crate::tensor_nd::nd_binop(3, a) },
-    ModuleFn { module: "tensor", name: "nd_exp", arity: 1, symbol: "lumen_tensor_nd_exp", eval: |a| crate::tensor_nd::nd_unary(0, int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_log", arity: 1, symbol: "lumen_tensor_nd_log", eval: |a| crate::tensor_nd::nd_unary(1, int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_relu", arity: 1, symbol: "lumen_tensor_nd_relu", eval: |a| crate::tensor_nd::nd_unary(2, int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_softmax", arity: 1, symbol: "lumen_tensor_nd_softmax", eval: |a| crate::tensor_nd::nd_unary(3, int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_sum", arity: 1, symbol: "lumen_tensor_nd_sum", eval: |a| crate::tensor_nd::nd_reduce(false, int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_mean", arity: 1, symbol: "lumen_tensor_nd_mean", eval: |a| crate::tensor_nd::nd_reduce(true, int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_matmul", arity: 2, symbol: "lumen_tensor_nd_matmul", eval: |a| crate::tensor_nd::nd_matmul(a) },
-    ModuleFn { module: "tensor", name: "nd_set_requires_grad", arity: 2, symbol: "lumen_tensor_nd_set_requires_grad", eval: |a| crate::tensor_nd::nd_set_requires_grad(int_of(arg(a, 0)?), matches!(arg(a, 1)?, Value::Bool(true)) || int_of(arg(a, 1)?) != 0) },
-    ModuleFn { module: "tensor", name: "nd_requires_grad", arity: 1, symbol: "lumen_tensor_nd_requires_grad", eval: |a| crate::tensor_nd::nd_requires_grad(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_backward", arity: 1, symbol: "lumen_tensor_nd_backward", eval: |a| crate::tensor_nd::nd_backward(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_grad", arity: 1, symbol: "lumen_tensor_nd_grad", eval: |a| crate::tensor_nd::nd_grad(int_of(arg(a, 0)?)) },
-    ModuleFn { module: "tensor", name: "nd_zero_grad", arity: 1, symbol: "lumen_tensor_nd_zero_grad", eval: |a| crate::tensor_nd::nd_zero_grad(int_of(arg(a, 0)?)) },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_zeros",
+        arity: 2,
+        symbol: "lumen_tensor_nd_zeros",
+        eval: |a| crate::tensor_nd::nd_zeros(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_ones",
+        arity: 2,
+        symbol: "lumen_tensor_nd_ones",
+        eval: |a| crate::tensor_nd::nd_ones(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_from_list",
+        arity: 3,
+        symbol: "lumen_tensor_nd_from_list",
+        eval: |a| crate::tensor_nd::nd_from_list(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_shape",
+        arity: 1,
+        symbol: "lumen_tensor_nd_shape",
+        eval: |a| crate::tensor_nd::nd_shape(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_ndim",
+        arity: 1,
+        symbol: "lumen_tensor_nd_ndim",
+        eval: |a| crate::tensor_nd::nd_ndim(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_dtype",
+        arity: 1,
+        symbol: "lumen_tensor_nd_dtype",
+        eval: |a| crate::tensor_nd::nd_dtype(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_numel",
+        arity: 1,
+        symbol: "lumen_tensor_nd_numel",
+        eval: |a| crate::tensor_nd::nd_numel(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_to_list",
+        arity: 1,
+        symbol: "lumen_tensor_nd_to_list",
+        eval: |a| crate::tensor_nd::nd_to_list(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_free",
+        arity: 1,
+        symbol: "lumen_tensor_nd_free",
+        eval: |a| Ok(crate::tensor_nd::nd_free(int_of(arg(a, 0)?))),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_reshape",
+        arity: 2,
+        symbol: "lumen_tensor_nd_reshape",
+        eval: |a| crate::tensor_nd::nd_reshape(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_transpose",
+        arity: 2,
+        symbol: "lumen_tensor_nd_transpose",
+        eval: |a| crate::tensor_nd::nd_transpose(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_slice",
+        arity: 4,
+        symbol: "lumen_tensor_nd_slice",
+        eval: |a| crate::tensor_nd::nd_slice(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_cast",
+        arity: 2,
+        symbol: "lumen_tensor_nd_cast",
+        eval: |a| crate::tensor_nd::nd_cast(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_add",
+        arity: 2,
+        symbol: "lumen_tensor_nd_add",
+        eval: |a| crate::tensor_nd::nd_binop(0, a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_sub",
+        arity: 2,
+        symbol: "lumen_tensor_nd_sub",
+        eval: |a| crate::tensor_nd::nd_binop(1, a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_mul",
+        arity: 2,
+        symbol: "lumen_tensor_nd_mul",
+        eval: |a| crate::tensor_nd::nd_binop(2, a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_div",
+        arity: 2,
+        symbol: "lumen_tensor_nd_div",
+        eval: |a| crate::tensor_nd::nd_binop(3, a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_exp",
+        arity: 1,
+        symbol: "lumen_tensor_nd_exp",
+        eval: |a| crate::tensor_nd::nd_unary(0, int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_log",
+        arity: 1,
+        symbol: "lumen_tensor_nd_log",
+        eval: |a| crate::tensor_nd::nd_unary(1, int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_relu",
+        arity: 1,
+        symbol: "lumen_tensor_nd_relu",
+        eval: |a| crate::tensor_nd::nd_unary(2, int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_softmax",
+        arity: 1,
+        symbol: "lumen_tensor_nd_softmax",
+        eval: |a| crate::tensor_nd::nd_unary(3, int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_sum",
+        arity: 1,
+        symbol: "lumen_tensor_nd_sum",
+        eval: |a| crate::tensor_nd::nd_reduce(false, int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_mean",
+        arity: 1,
+        symbol: "lumen_tensor_nd_mean",
+        eval: |a| crate::tensor_nd::nd_reduce(true, int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_matmul",
+        arity: 2,
+        symbol: "lumen_tensor_nd_matmul",
+        eval: |a| crate::tensor_nd::nd_matmul(a),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_set_requires_grad",
+        arity: 2,
+        symbol: "lumen_tensor_nd_set_requires_grad",
+        eval: |a| {
+            crate::tensor_nd::nd_set_requires_grad(
+                int_of(arg(a, 0)?),
+                matches!(arg(a, 1)?, Value::Bool(true)) || int_of(arg(a, 1)?) != 0,
+            )
+        },
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_requires_grad",
+        arity: 1,
+        symbol: "lumen_tensor_nd_requires_grad",
+        eval: |a| crate::tensor_nd::nd_requires_grad(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_backward",
+        arity: 1,
+        symbol: "lumen_tensor_nd_backward",
+        eval: |a| crate::tensor_nd::nd_backward(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_grad",
+        arity: 1,
+        symbol: "lumen_tensor_nd_grad",
+        eval: |a| crate::tensor_nd::nd_grad(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "tensor",
+        name: "nd_zero_grad",
+        arity: 1,
+        symbol: "lumen_tensor_nd_zero_grad",
+        eval: |a| crate::tensor_nd::nd_zero_grad(int_of(arg(a, 0)?)),
+    },
 ];
 
-fn aligned_allocs() -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>
-{
+fn aligned_allocs(
+) -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>> {
     static MAP: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<usize, std::alloc::Layout>>,
     > = std::sync::OnceLock::new();
@@ -6333,11 +8640,7 @@ fn interp_arena_new(cap: i64) -> usize {
     if base.is_null() {
         return 0;
     }
-    Box::into_raw(Box::new(InterpBumpArena {
-        base,
-        cap,
-        used: 0,
-    })) as usize
+    Box::into_raw(Box::new(InterpBumpArena { base, cap, used: 0 })) as usize
 }
 
 fn interp_arena_alloc(ap: usize, sz: i64) -> usize {
@@ -6481,7 +8784,13 @@ fn interp_virtual_protect(p: usize, sz: i64, prot: i64) -> bool {
     let page = 4096usize;
     let base = p & !(page - 1);
     let len = (sz as usize).saturating_add(p - base);
-    unsafe { unix_vm::mprotect(base as *mut std::ffi::c_void, len, unix_vm::prot_flags(prot)) == 0 }
+    unsafe {
+        unix_vm::mprotect(
+            base as *mut std::ffi::c_void,
+            len,
+            unix_vm::prot_flags(prot),
+        ) == 0
+    }
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -6500,29 +8809,41 @@ std::thread_local! {
 fn l1_deque_new() -> i64 {
     L1_DEQUES.with(|d| {
         let mut v = d.borrow_mut();
-        if v.is_empty() { v.push(None); }
+        if v.is_empty() {
+            v.push(None);
+        }
         v.push(Some(std::collections::VecDeque::new()));
         (v.len() - 1) as i64
     })
 }
-fn l1_deque_op<R>(id: i64, f: impl FnOnce(&mut std::collections::VecDeque<Value>) -> R) -> Result<R, String> {
+fn l1_deque_op<R>(
+    id: i64,
+    f: impl FnOnce(&mut std::collections::VecDeque<Value>) -> R,
+) -> Result<R, String> {
     L1_DEQUES.with(|d| {
         let mut v = d.borrow_mut();
-        let dq = v.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("deque: invalid handle")?;
+        let dq = v
+            .get_mut(id.max(0) as usize)
+            .and_then(|s| s.as_mut())
+            .ok_or("deque: invalid handle")?;
         Ok(f(dq))
     })
 }
 fn l1_deque_free(id: i64) {
     L1_DEQUES.with(|d| {
         let mut v = d.borrow_mut();
-        if let Some(s) = v.get_mut(id.max(0) as usize) { *s = None; }
+        if let Some(s) = v.get_mut(id.max(0) as usize) {
+            *s = None;
+        }
     });
 }
 
 fn l1_heap_new() -> i64 {
     L1_HEAPS.with(|h| {
         let mut v = h.borrow_mut();
-        if v.is_empty() { v.push(None); }
+        if v.is_empty() {
+            v.push(None);
+        }
         v.push(Some(Vec::new()));
         (v.len() - 1) as i64
     })
@@ -6530,7 +8851,10 @@ fn l1_heap_new() -> i64 {
 fn l1_heap_op<R>(id: i64, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, String> {
     L1_HEAPS.with(|h| {
         let mut v = h.borrow_mut();
-        let hp = v.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("heap: invalid handle")?;
+        let hp = v
+            .get_mut(id.max(0) as usize)
+            .and_then(|s| s.as_mut())
+            .ok_or("heap: invalid handle")?;
         Ok(f(hp))
     })
 }
@@ -6540,25 +8864,43 @@ fn l1_heap_push(id: i64, val: Value) -> Result<Value, String> {
         let mut i = hp.len() - 1;
         while i > 0 {
             let p = (i - 1) / 2;
-            if crate::interp::cmp_values(&hp[i], &hp[p]).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less {
+            if crate::interp::cmp_values(&hp[i], &hp[p]).unwrap_or(std::cmp::Ordering::Equal)
+                == std::cmp::Ordering::Less
+            {
                 hp.swap(i, p);
                 i = p;
-            } else { break; }
+            } else {
+                break;
+            }
         }
         Value::Nil
     })
 }
 fn l1_heap_pop(id: i64) -> Result<Value, String> {
     l1_heap_op(id, |hp| {
-        if hp.is_empty() { return Value::Nil; }
+        if hp.is_empty() {
+            return Value::Nil;
+        }
         let top = hp.swap_remove(0);
         let mut i = 0;
         loop {
             let (l, r) = (2 * i + 1, 2 * i + 2);
             let mut best = i;
-            if l < hp.len() && crate::interp::cmp_values(&hp[l], &hp[best]).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less { best = l; }
-            if r < hp.len() && crate::interp::cmp_values(&hp[r], &hp[best]).unwrap_or(std::cmp::Ordering::Equal) == std::cmp::Ordering::Less { best = r; }
-            if best == i { break; }
+            if l < hp.len()
+                && crate::interp::cmp_values(&hp[l], &hp[best]).unwrap_or(std::cmp::Ordering::Equal)
+                    == std::cmp::Ordering::Less
+            {
+                best = l;
+            }
+            if r < hp.len()
+                && crate::interp::cmp_values(&hp[r], &hp[best]).unwrap_or(std::cmp::Ordering::Equal)
+                    == std::cmp::Ordering::Less
+            {
+                best = r;
+            }
+            if best == i {
+                break;
+            }
             hp.swap(i, best);
             i = best;
         }
@@ -6575,30 +8917,41 @@ fn l1_heap_to_list(id: i64) -> Result<Value, String> {
 fn l1_heap_free(id: i64) {
     L1_HEAPS.with(|h| {
         let mut v = h.borrow_mut();
-        if let Some(s) = v.get_mut(id.max(0) as usize) { *s = None; }
+        if let Some(s) = v.get_mut(id.max(0) as usize) {
+            *s = None;
+        }
     });
 }
 
 fn l1_bb_table() -> &'static std::sync::Mutex<Vec<Option<Vec<u8>>>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<Vec<u8>>>>> = std::sync::OnceLock::new();
+    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<Vec<u8>>>>> =
+        std::sync::OnceLock::new();
     T.get_or_init(|| std::sync::Mutex::new(vec![None]))
 }
 fn l1_bb_new(init: Vec<u8>) -> i64 {
     let mut t = l1_bb_table().lock().unwrap();
     for (i, s) in t.iter_mut().enumerate().skip(1) {
-        if s.is_none() { *s = Some(init); return i as i64; }
+        if s.is_none() {
+            *s = Some(init);
+            return i as i64;
+        }
     }
     t.push(Some(init));
     (t.len() - 1) as i64
 }
 fn l1_bb_op<R>(id: i64, f: impl FnOnce(&mut Vec<u8>) -> R) -> Result<R, String> {
     let mut t = l1_bb_table().lock().unwrap();
-    let v = t.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("bytes.buf: invalid handle")?;
+    let v = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|s| s.as_mut())
+        .ok_or("bytes.buf: invalid handle")?;
     Ok(f(v))
 }
 fn l1_bb_free(id: i64) {
     let mut t = l1_bb_table().lock().unwrap();
-    if let Some(s) = t.get_mut(id.max(0) as usize) { *s = None; }
+    if let Some(s) = t.get_mut(id.max(0) as usize) {
+        *s = None;
+    }
 }
 
 // BigInt & Decimal in pure Rust (exact decimal digit representation matching lumen_rt.c)
@@ -6609,14 +8962,26 @@ fn l1_mag_add(a: &[u8], b: &[u8]) -> Vec<u8> {
     let (mut ia, mut ib, mut carry) = (a.len(), b.len(), 0u8);
     let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
     while ia > 0 || ib > 0 || carry > 0 {
-        let da = if ia > 0 { ia -= 1; a[ia] } else { 0 };
-        let db = if ib > 0 { ib -= 1; b[ib] } else { 0 };
+        let da = if ia > 0 {
+            ia -= 1;
+            a[ia]
+        } else {
+            0
+        };
+        let db = if ib > 0 {
+            ib -= 1;
+            b[ib]
+        } else {
+            0
+        };
         let s = da + db + carry;
         out.push(s % 10);
         carry = s / 10;
     }
     out.reverse();
-    while out.len() > 1 && out[0] == 0 { out.remove(0); }
+    while out.len() > 1 && out[0] == 0 {
+        out.remove(0);
+    }
     out
 }
 fn l1_mag_sub(a: &[u8], b: &[u8]) -> Vec<u8> {
@@ -6625,57 +8990,105 @@ fn l1_mag_sub(a: &[u8], b: &[u8]) -> Vec<u8> {
     while ia > 0 {
         ia -= 1;
         let da = a[ia] as i8 - borrow;
-        let db = if ib > 0 { ib -= 1; b[ib] as i8 } else { 0 };
-        let d = if da < db { borrow = 1; da + 10 - db } else { borrow = 0; da - db };
+        let db = if ib > 0 {
+            ib -= 1;
+            b[ib] as i8
+        } else {
+            0
+        };
+        let d = if da < db {
+            borrow = 1;
+            da + 10 - db
+        } else {
+            borrow = 0;
+            da - db
+        };
         out.push(d as u8);
     }
     out.reverse();
-    while out.len() > 1 && out[0] == 0 { out.remove(0); }
+    while out.len() > 1 && out[0] == 0 {
+        out.remove(0);
+    }
     out
 }
 fn l1_mag_mul(a: &[u8], b: &[u8]) -> Vec<u8> {
-    if a == [0] || b == [0] { return vec![0]; }
+    if a == [0] || b == [0] {
+        return vec![0];
+    }
     let mut acc = vec![0u32; a.len() + b.len()];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
             acc[i + j + 1] += (a[i] as u32) * (b[j] as u32);
         }
     }
-    for i in (1..acc.len()).rev() { acc[i - 1] += acc[i] / 10; acc[i] %= 10; }
+    for i in (1..acc.len()).rev() {
+        acc[i - 1] += acc[i] / 10;
+        acc[i] %= 10;
+    }
     let z = acc.iter().position(|&d| d != 0).unwrap_or(acc.len() - 1);
     acc[z..].iter().map(|&d| d as u8).collect()
 }
 fn l1_mag_divmod(a: &[u8], b: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
-    if b == [0] { return Err("bigint: division by zero".into()); }
+    if b == [0] {
+        return Err("bigint: division by zero".into());
+    }
     let mut rem = Vec::new();
     let mut q = Vec::with_capacity(a.len());
     for &d in a {
-        if rem == [0] { rem.clear(); }
+        if rem == [0] {
+            rem.clear();
+        }
         rem.push(d);
         let mut digit = 0u8;
         while l1_mag_cmp(&rem, b) != std::cmp::Ordering::Less {
             rem = l1_mag_sub(&rem, b);
             digit += 1;
         }
-        if !q.is_empty() || digit > 0 { q.push(digit); }
+        if !q.is_empty() || digit > 0 {
+            q.push(digit);
+        }
     }
-    if q.is_empty() { q.push(0); }
-    if rem.is_empty() { rem.push(0); }
+    if q.is_empty() {
+        q.push(0);
+    }
+    if rem.is_empty() {
+        rem.push(0);
+    }
     Ok((q, rem))
 }
 fn l1_big_parse(s: &str) -> (i32, Vec<u8>) {
     let t = s.trim();
-    let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r) } else if let Some(r) = t.strip_prefix('+') { (1, r) } else { (1, t) };
-    let mut digs: Vec<u8> = rest.bytes().filter(|b| b.is_ascii_digit()).map(|b| b - b'0').collect();
+    let (sign, rest) = if let Some(r) = t.strip_prefix('-') {
+        (-1, r)
+    } else if let Some(r) = t.strip_prefix('+') {
+        (1, r)
+    } else {
+        (1, t)
+    };
+    let mut digs: Vec<u8> = rest
+        .bytes()
+        .filter(|b| b.is_ascii_digit())
+        .map(|b| b - b'0')
+        .collect();
     let z = digs.iter().position(|&d| d != 0).unwrap_or(digs.len());
-    if z >= digs.len() { return (1, vec![0]); }
+    if z >= digs.len() {
+        return (1, vec![0]);
+    }
     digs.drain(..z);
     (sign, digs)
 }
 fn l1_big_fmt(sign: i32, digs: &[u8]) -> String {
-    if digs == [0] { return "0".into(); }
-    let mut s = if sign < 0 { "-".to_string() } else { String::new() };
-    for &d in digs { s.push((b'0' + d) as char); }
+    if digs == [0] {
+        return "0".into();
+    }
+    let mut s = if sign < 0 {
+        "-".to_string()
+    } else {
+        String::new()
+    };
+    for &d in digs {
+        s.push((b'0' + d) as char);
+    }
     s
 }
 fn l1_big_add_s((sa, da): (i32, Vec<u8>), (sb, db): (i32, Vec<u8>)) -> String {
@@ -6689,48 +9102,103 @@ fn l1_big_add_s((sa, da): (i32, Vec<u8>), (sb, db): (i32, Vec<u8>)) -> String {
         }
     }
 }
-fn l1_big_add(a: &str, b: &str) -> String { l1_big_add_s(l1_big_parse(a), l1_big_parse(b)) }
-fn l1_big_sub(a: &str, b: &str) -> String { let (sb, db) = l1_big_parse(b); l1_big_add_s(l1_big_parse(a), (-sb, db)) }
-fn l1_big_mul(a: &str, b: &str) -> String { let (sa, da) = l1_big_parse(a); let (sb, db) = l1_big_parse(b); l1_big_fmt(sa * sb, &l1_mag_mul(&da, &db)) }
-fn l1_big_div(a: &str, b: &str) -> Result<String, String> { let (sa, da) = l1_big_parse(a); let (sb, db) = l1_big_parse(b); Ok(l1_big_fmt(sa * sb, &l1_mag_divmod(&da, &db)?.0)) }
-fn l1_big_mod(a: &str, b: &str) -> Result<String, String> { let (sa, da) = l1_big_parse(a); let (_, db) = l1_big_parse(b); Ok(l1_big_fmt(sa, &l1_mag_divmod(&da, &db)?.1)) }
+fn l1_big_add(a: &str, b: &str) -> String {
+    l1_big_add_s(l1_big_parse(a), l1_big_parse(b))
+}
+fn l1_big_sub(a: &str, b: &str) -> String {
+    let (sb, db) = l1_big_parse(b);
+    l1_big_add_s(l1_big_parse(a), (-sb, db))
+}
+fn l1_big_mul(a: &str, b: &str) -> String {
+    let (sa, da) = l1_big_parse(a);
+    let (sb, db) = l1_big_parse(b);
+    l1_big_fmt(sa * sb, &l1_mag_mul(&da, &db))
+}
+fn l1_big_div(a: &str, b: &str) -> Result<String, String> {
+    let (sa, da) = l1_big_parse(a);
+    let (sb, db) = l1_big_parse(b);
+    Ok(l1_big_fmt(sa * sb, &l1_mag_divmod(&da, &db)?.0))
+}
+fn l1_big_mod(a: &str, b: &str) -> Result<String, String> {
+    let (sa, da) = l1_big_parse(a);
+    let (_, db) = l1_big_parse(b);
+    Ok(l1_big_fmt(sa, &l1_mag_divmod(&da, &db)?.1))
+}
 fn l1_big_pow(a: &str, e: i64) -> String {
-    if e < 0 { return "0".into(); }
-    if e == 0 { return "1".into(); }
+    if e < 0 {
+        return "0".into();
+    }
+    if e == 0 {
+        return "1".into();
+    }
     let (sa, mut cur) = l1_big_parse(a);
     let rsign = if sa < 0 && (e & 1) != 0 { -1 } else { 1 };
     let (mut res, mut ue) = (vec![1u8], e as u64);
     while ue > 0 {
-        if ue & 1 != 0 { res = l1_mag_mul(&res, &cur); }
+        if ue & 1 != 0 {
+            res = l1_mag_mul(&res, &cur);
+        }
         ue >>= 1;
-        if ue > 0 { cur = l1_mag_mul(&cur, &cur); }
+        if ue > 0 {
+            cur = l1_mag_mul(&cur, &cur);
+        }
     }
     l1_big_fmt(rsign, &res)
 }
 fn l1_big_cmp(a: &str, b: &str) -> i64 {
-    let (sa, da) = l1_big_parse(a); let (sb, db) = l1_big_parse(b);
-    if da == [0] && db == [0] { return 0; }
-    if sa != sb { return if sa < sb { -1 } else { 1 }; }
-    match l1_mag_cmp(&da, &db) { std::cmp::Ordering::Less => -sa as i64, std::cmp::Ordering::Greater => sa as i64, std::cmp::Ordering::Equal => 0 }
+    let (sa, da) = l1_big_parse(a);
+    let (sb, db) = l1_big_parse(b);
+    if da == [0] && db == [0] {
+        return 0;
+    }
+    if sa != sb {
+        return if sa < sb { -1 } else { 1 };
+    }
+    match l1_mag_cmp(&da, &db) {
+        std::cmp::Ordering::Less => -sa as i64,
+        std::cmp::Ordering::Greater => sa as i64,
+        std::cmp::Ordering::Equal => 0,
+    }
 }
-fn l1_big_abs(a: &str) -> String { let (_, da) = l1_big_parse(a); l1_big_fmt(1, &da) }
-fn l1_big_neg(a: &str) -> String { let (sa, da) = l1_big_parse(a); l1_big_fmt(-sa, &da) }
+fn l1_big_abs(a: &str) -> String {
+    let (_, da) = l1_big_parse(a);
+    l1_big_fmt(1, &da)
+}
+fn l1_big_neg(a: &str) -> String {
+    let (sa, da) = l1_big_parse(a);
+    l1_big_fmt(-sa, &da)
+}
 fn l1_big_from_hex(s: &str) -> String {
     let t = s.trim();
-    let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r) } else { (1, t) };
-    let hex = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")).unwrap_or(rest);
+    let (sign, rest) = if let Some(r) = t.strip_prefix('-') {
+        (-1, r)
+    } else {
+        (1, t)
+    };
+    let hex = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))
+        .unwrap_or(rest);
     let mut acc = vec![0u8];
     for c in hex.bytes() {
-        let Some(d) = (c as char).to_digit(16) else { continue; };
+        let Some(d) = (c as char).to_digit(16) else {
+            continue;
+        };
         acc = l1_mag_mul(&acc, &[1, 6]);
-        let dd = if d >= 10 { vec![1, (d - 10) as u8] } else { vec![d as u8] };
+        let dd = if d >= 10 {
+            vec![1, (d - 10) as u8]
+        } else {
+            vec![d as u8]
+        };
         acc = l1_mag_add(&acc, &dd);
     }
     l1_big_fmt(sign, &acc)
 }
 fn l1_big_to_hex(a: &str) -> String {
     let (sa, mut cur) = l1_big_parse(a);
-    if cur == [0] { return "0".into(); }
+    if cur == [0] {
+        return "0".into();
+    }
     let mut hx = Vec::new();
     while cur != [0] {
         let (q, r) = l1_mag_divmod(&cur, &[1, 6]).unwrap();
@@ -6739,45 +9207,92 @@ fn l1_big_to_hex(a: &str) -> String {
         cur = q;
     }
     hx.reverse();
-    let mut out = if sa < 0 { "-".to_string() } else { String::new() };
+    let mut out = if sa < 0 {
+        "-".to_string()
+    } else {
+        String::new()
+    };
     out.extend(hx);
     out
 }
 
 fn l1_dec_parse(s: &str) -> (i32, Vec<u8>, usize) {
     let t = s.trim();
-    let (sign, rest) = if let Some(r) = t.strip_prefix('-') { (-1, r) } else if let Some(r) = t.strip_prefix('+') { (1, r) } else { (1, t) };
+    let (sign, rest) = if let Some(r) = t.strip_prefix('-') {
+        (-1, r)
+    } else if let Some(r) = t.strip_prefix('+') {
+        (1, r)
+    } else {
+        (1, t)
+    };
     let (mut digs, mut scale, mut seen_dot) = (Vec::new(), 0usize, false);
     for b in rest.bytes() {
-        if b == b'.' && !seen_dot { seen_dot = true; }
-        else if b.is_ascii_digit() { digs.push(b - b'0'); if seen_dot { scale += 1; } }
+        if b == b'.' && !seen_dot {
+            seen_dot = true;
+        } else if b.is_ascii_digit() {
+            digs.push(b - b'0');
+            if seen_dot {
+                scale += 1;
+            }
+        }
     }
     let z = digs.iter().position(|&d| d != 0).unwrap_or(digs.len());
-    if z >= digs.len() { return (1, vec![0], 0); }
+    if z >= digs.len() {
+        return (1, vec![0], 0);
+    }
     digs.drain(..z);
     (sign, digs, scale)
 }
-fn l1_scale_up(mut d: Vec<u8>, k: usize) -> Vec<u8> { if d != [0] { d.resize(d.len() + k, 0); } d }
+fn l1_scale_up(mut d: Vec<u8>, k: usize) -> Vec<u8> {
+    if d != [0] {
+        d.resize(d.len() + k, 0);
+    }
+    d
+}
 fn l1_dec_fmt(sign: i32, mut d: Vec<u8>, mut sc: usize) -> String {
-    if d == [0] { return "0".into(); }
-    while sc > 0 && d.last() == Some(&0) { d.pop(); sc -= 1; }
-    if d.is_empty() || d == [0] { return "0".into(); }
-    let mut out = if sign < 0 { "-".to_string() } else { String::new() };
+    if d == [0] {
+        return "0".into();
+    }
+    while sc > 0 && d.last() == Some(&0) {
+        d.pop();
+        sc -= 1;
+    }
+    if d.is_empty() || d == [0] {
+        return "0".into();
+    }
+    let mut out = if sign < 0 {
+        "-".to_string()
+    } else {
+        String::new()
+    };
     if sc == 0 {
-        for x in d { out.push((b'0' + x) as char); }
+        for x in d {
+            out.push((b'0' + x) as char);
+        }
     } else if d.len() <= sc {
         out.push_str("0.");
-        for _ in 0..(sc - d.len()) { out.push('0'); }
-        for x in d { out.push((b'0' + x) as char); }
+        for _ in 0..(sc - d.len()) {
+            out.push('0');
+        }
+        for x in d {
+            out.push((b'0' + x) as char);
+        }
     } else {
         let intp = d.len() - sc;
-        for &x in &d[..intp] { out.push((b'0' + x) as char); }
+        for &x in &d[..intp] {
+            out.push((b'0' + x) as char);
+        }
         out.push('.');
-        for &x in &d[intp..] { out.push((b'0' + x) as char); }
+        for &x in &d[intp..] {
+            out.push((b'0' + x) as char);
+        }
     }
     out
 }
-fn l1_dec_add_s((sa, da, sca): (i32, Vec<u8>, usize), (sb, db, scb): (i32, Vec<u8>, usize)) -> String {
+fn l1_dec_add_s(
+    (sa, da, sca): (i32, Vec<u8>, usize),
+    (sb, db, scb): (i32, Vec<u8>, usize),
+) -> String {
     let sc = sca.max(scb);
     let ad = l1_scale_up(da, sc - sca);
     let bd = l1_scale_up(db, sc - scb);
@@ -6791,72 +9306,139 @@ fn l1_dec_add_s((sa, da, sca): (i32, Vec<u8>, usize), (sb, db, scb): (i32, Vec<u
         }
     }
 }
-fn l1_dec_add(a: &str, b: &str) -> String { l1_dec_add_s(l1_dec_parse(a), l1_dec_parse(b)) }
-fn l1_dec_sub(a: &str, b: &str) -> String { let (sb, db, scb) = l1_dec_parse(b); l1_dec_add_s(l1_dec_parse(a), (-sb, db, scb)) }
-fn l1_dec_mul(a: &str, b: &str) -> String { let (sa, da, sca) = l1_dec_parse(a); let (sb, db, scb) = l1_dec_parse(b); l1_dec_fmt(sa * sb, l1_mag_mul(&da, &db), sca + scb) }
+fn l1_dec_add(a: &str, b: &str) -> String {
+    l1_dec_add_s(l1_dec_parse(a), l1_dec_parse(b))
+}
+fn l1_dec_sub(a: &str, b: &str) -> String {
+    let (sb, db, scb) = l1_dec_parse(b);
+    l1_dec_add_s(l1_dec_parse(a), (-sb, db, scb))
+}
+fn l1_dec_mul(a: &str, b: &str) -> String {
+    let (sa, da, sca) = l1_dec_parse(a);
+    let (sb, db, scb) = l1_dec_parse(b);
+    l1_dec_fmt(sa * sb, l1_mag_mul(&da, &db), sca + scb)
+}
 fn l1_dec_div(a: &str, b: &str, sc: usize) -> Result<String, String> {
-    let (sa, da, sca) = l1_dec_parse(a); let (sb, db, scb) = l1_dec_parse(b);
+    let (sa, da, sca) = l1_dec_parse(a);
+    let (sb, db, scb) = l1_dec_parse(b);
     let ad = l1_scale_up(da, scb + sc);
     let bd = l1_scale_up(db, sca);
     Ok(l1_dec_fmt(sa * sb, l1_mag_divmod(&ad, &bd)?.0, sc))
 }
 fn l1_dec_round(a: &str, sc: usize) -> String {
     let (sa, da, sca) = l1_dec_parse(a);
-    if sca <= sc { return l1_dec_fmt(sa, da, sca); }
+    if sca <= sc {
+        return l1_dec_fmt(sa, da, sca);
+    }
     let drop = sca - sc;
     let ql = da.len().saturating_sub(drop);
     let up = da.len() >= drop && da[da.len() - drop] >= 5;
     let mut q = if ql == 0 { vec![0] } else { da[..ql].to_vec() };
-    if up { q = l1_mag_add(&q, &[1]); }
+    if up {
+        q = l1_mag_add(&q, &[1]);
+    }
     l1_dec_fmt(sa, q, sc)
 }
 fn l1_dec_cmp(a: &str, b: &str) -> i64 {
-    let (sa, da, sca) = l1_dec_parse(a); let (sb, db, scb) = l1_dec_parse(b);
+    let (sa, da, sca) = l1_dec_parse(a);
+    let (sb, db, scb) = l1_dec_parse(b);
     let sc = sca.max(scb);
     let ad = l1_scale_up(da, sc - sca);
     let bd = l1_scale_up(db, sc - scb);
-    if ad == [0] && bd == [0] { return 0; }
-    if sa != sb { return if sa < sb { -1 } else { 1 }; }
-    match l1_mag_cmp(&ad, &bd) { std::cmp::Ordering::Less => -sa as i64, std::cmp::Ordering::Greater => sa as i64, std::cmp::Ordering::Equal => 0 }
+    if ad == [0] && bd == [0] {
+        return 0;
+    }
+    if sa != sb {
+        return if sa < sb { -1 } else { 1 };
+    }
+    match l1_mag_cmp(&ad, &bd) {
+        std::cmp::Ordering::Less => -sa as i64,
+        std::cmp::Ordering::Greater => sa as i64,
+        std::cmp::Ordering::Equal => 0,
+    }
 }
-fn l1_dec_abs(a: &str) -> String { let (_, da, sca) = l1_dec_parse(a); l1_dec_fmt(1, da, sca) }
-fn l1_dec_neg(a: &str) -> String { let (sa, da, sca) = l1_dec_parse(a); l1_dec_fmt(-sa, da, sca) }
+fn l1_dec_abs(a: &str) -> String {
+    let (_, da, sca) = l1_dec_parse(a);
+    l1_dec_fmt(1, da, sca)
+}
+fn l1_dec_neg(a: &str) -> String {
+    let (sa, da, sca) = l1_dec_parse(a);
+    l1_dec_fmt(-sa, da, sca)
+}
 
 fn l1_io_table() -> &'static std::sync::Mutex<Vec<Option<std::fs::File>>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<std::fs::File>>>> = std::sync::OnceLock::new();
+    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<std::fs::File>>>> =
+        std::sync::OnceLock::new();
     T.get_or_init(|| std::sync::Mutex::new(vec![None]))
 }
 fn l1_io_open(path: &str, mode: &str) -> i64 {
     let mut oo = std::fs::OpenOptions::new();
     let m = mode.replace('b', "");
     match m.as_str() {
-        "r" => { oo.read(true); }
-        "r+" => { oo.read(true).write(true); }
-        "w" => { oo.write(true).create(true).truncate(true); }
-        "w+" => { oo.read(true).write(true).create(true).truncate(true); }
-        "a" => { oo.append(true).create(true); }
-        "a+" => { oo.read(true).append(true).create(true); }
-        _ => { oo.read(true); }
+        "r" => {
+            oo.read(true);
+        }
+        "r+" => {
+            oo.read(true).write(true);
+        }
+        "w" => {
+            oo.write(true).create(true).truncate(true);
+        }
+        "w+" => {
+            oo.read(true).write(true).create(true).truncate(true);
+        }
+        "a" => {
+            oo.append(true).create(true);
+        }
+        "a+" => {
+            oo.read(true).append(true).create(true);
+        }
+        _ => {
+            oo.read(true);
+        }
     }
-    let Ok(f) = oo.open(path) else { return 0; };
+    let Ok(f) = oo.open(path) else {
+        return 0;
+    };
     let mut t = l1_io_table().lock().unwrap();
-    for (i, s) in t.iter_mut().enumerate().skip(1) { if s.is_none() { *s = Some(f); return i as i64; } }
-    t.push(Some(f)); (t.len() - 1) as i64
+    for (i, s) in t.iter_mut().enumerate().skip(1) {
+        if s.is_none() {
+            *s = Some(f);
+            return i as i64;
+        }
+    }
+    t.push(Some(f));
+    (t.len() - 1) as i64
 }
 fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> Result<R, String> {
     let mut t = l1_io_table().lock().unwrap();
-    let fp = t.get_mut(id.max(0) as usize).and_then(|s| s.as_mut()).ok_or("io: invalid handle")?;
+    let fp = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|s| s.as_mut())
+        .ok_or("io: invalid handle")?;
     Ok(f(fp))
 }
 fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
     use std::io::Read;
-    if n <= 0 { return Ok(str_val(String::new())); }
-    l1_io_op(id, |fp| { let mut buf = vec![0u8; n as usize]; let got = fp.read(&mut buf).unwrap_or(0); str_val(String::from_utf8_lossy(&buf[..got]).into_owned()) })
+    if n <= 0 {
+        return Ok(str_val(String::new()));
+    }
+    l1_io_op(id, |fp| {
+        let mut buf = vec![0u8; n as usize];
+        let got = fp.read(&mut buf).unwrap_or(0);
+        str_val(String::from_utf8_lossy(&buf[..got]).into_owned())
+    })
 }
 fn l1_io_read_bytes(id: i64, n: i64) -> Result<Value, String> {
     use std::io::Read;
-    if n <= 0 { return Ok(list_val(Vec::new())); }
-    l1_io_op(id, |fp| { let mut buf = vec![0u8; n as usize]; let got = fp.read(&mut buf).unwrap_or(0); list_val(buf[..got].iter().map(|&b| Value::Int(b as i64)).collect()) })
+    if n <= 0 {
+        return Ok(list_val(Vec::new()));
+    }
+    l1_io_op(id, |fp| {
+        let mut buf = vec![0u8; n as usize];
+        let got = fp.read(&mut buf).unwrap_or(0);
+        list_val(buf[..got].iter().map(|&b| Value::Int(b as i64)).collect())
+    })
 }
 fn l1_io_read_line(id: i64) -> Result<Value, String> {
     use std::io::Read;
@@ -6865,14 +9447,24 @@ fn l1_io_read_line(id: i64) -> Result<Value, String> {
         let mut byte = [0u8; 1];
         while fp.read(&mut byte).unwrap_or(0) == 1 {
             buf.push(byte[0]);
-            if byte[0] == b'\n' { break; }
+            if byte[0] == b'\n' {
+                break;
+            }
         }
-        if buf.is_empty() { Value::Nil } else { str_val(String::from_utf8_lossy(&buf).into_owned()) }
+        if buf.is_empty() {
+            Value::Nil
+        } else {
+            str_val(String::from_utf8_lossy(&buf).into_owned())
+        }
     })
 }
 fn l1_io_read_all(id: i64) -> Result<Value, String> {
     use std::io::Read;
-    l1_io_op(id, |fp| { let mut buf = Vec::new(); let _ = fp.read_to_end(&mut buf); str_val(String::from_utf8_lossy(&buf).into_owned()) })
+    l1_io_op(id, |fp| {
+        let mut buf = Vec::new();
+        let _ = fp.read_to_end(&mut buf);
+        str_val(String::from_utf8_lossy(&buf).into_owned())
+    })
 }
 fn l1_io_write(id: i64, b: &[u8]) -> Result<Value, String> {
     use std::io::Write;
@@ -6880,12 +9472,19 @@ fn l1_io_write(id: i64, b: &[u8]) -> Result<Value, String> {
 }
 fn l1_io_seek(id: i64, off: i64, whence: i64) -> Result<Value, String> {
     use std::io::{Seek, SeekFrom};
-    let pos = match whence { 1 => SeekFrom::Current(off), 2 => SeekFrom::End(off), _ => SeekFrom::Start(off.max(0) as u64) };
+    let pos = match whence {
+        1 => SeekFrom::Current(off),
+        2 => SeekFrom::End(off),
+        _ => SeekFrom::Start(off.max(0) as u64),
+    };
     l1_io_op(id, |fp| Value::Bool(fp.seek(pos).is_ok()))
 }
 fn l1_io_tell(id: i64) -> Result<Value, String> {
     use std::io::Seek;
-    l1_io_op(id, |fp| Value::Int(fp.stream_position().unwrap_or(0) as i64))
+    l1_io_op(
+        id,
+        |fp| Value::Int(fp.stream_position().unwrap_or(0) as i64),
+    )
 }
 fn l1_io_flush(id: i64) -> Result<Value, String> {
     use std::io::Write;
@@ -6893,18 +9492,26 @@ fn l1_io_flush(id: i64) -> Result<Value, String> {
 }
 fn l1_io_close(id: i64) {
     let mut t = l1_io_table().lock().unwrap();
-    if let Some(s) = t.get_mut(id.max(0) as usize) { *s = None; }
+    if let Some(s) = t.get_mut(id.max(0) as usize) {
+        *s = None;
+    }
 }
 fn l1_io_flock(id: i64, lock: bool) -> bool {
     let t = l1_io_table().lock().unwrap();
-    let Some(Some(fp)) = t.get(id.max(0) as usize) else { return false; };
+    let Some(Some(fp)) = t.get(id.max(0) as usize) else {
+        return false;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
         extern "C" {
             fn flock(fd: std::ffi::c_int, op: std::ffi::c_int) -> std::ffi::c_int;
         }
-        let op = if lock { 2 /* LOCK_EX */ } else { 8 /* LOCK_UN */ };
+        let op = if lock {
+            2 /* LOCK_EX */
+        } else {
+            8 /* LOCK_UN */
+        };
         unsafe { flock(fp.as_raw_fd(), op) == 0 }
     }
     #[cfg(not(unix))]
@@ -6915,7 +9522,8 @@ fn l1_io_flock(id: i64, lock: bool) -> bool {
 }
 
 fn l1_sig_flags() -> &'static [std::sync::atomic::AtomicBool; 64] {
-    static FLAGS: [std::sync::atomic::AtomicBool; 64] = [const { std::sync::atomic::AtomicBool::new(false) }; 64];
+    static FLAGS: [std::sync::atomic::AtomicBool; 64] =
+        [const { std::sync::atomic::AtomicBool::new(false) }; 64];
     &FLAGS
 }
 extern "C" fn l1_c_sig_handler(sig: std::ffi::c_int) {
@@ -6927,30 +9535,55 @@ extern "C" {
     fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
 }
 fn l1_sig_trap(sig: i64) -> bool {
-    if !(1..64).contains(&sig) { return false; }
+    if !(1..64).contains(&sig) {
+        return false;
+    }
     l1_sig_flags()[sig as usize].store(false, std::sync::atomic::Ordering::SeqCst);
-    unsafe { signal(sig as std::ffi::c_int, l1_c_sig_handler as *const () as usize) != usize::MAX }
+    unsafe {
+        signal(
+            sig as std::ffi::c_int,
+            l1_c_sig_handler as *const () as usize,
+        ) != usize::MAX
+    }
 }
 fn l1_sig_poll(sig: i64) -> bool {
-    if !(1..64).contains(&sig) { return false; }
+    if !(1..64).contains(&sig) {
+        return false;
+    }
     l1_sig_flags()[sig as usize].swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
 fn l1_glob_match(p: &[u8], t: &[u8]) -> bool {
-    if p.is_empty() { return t.is_empty(); }
+    if p.is_empty() {
+        return t.is_empty();
+    }
     if p[0] == b'*' {
-        let mut i = 0; while i < p.len() && p[i] == b'*' { i += 1; }
+        let mut i = 0;
+        while i < p.len() && p[i] == b'*' {
+            i += 1;
+        }
         let rest = &p[i..];
-        if rest.is_empty() { return true; }
-        for j in 0..=t.len() { if l1_glob_match(rest, &t[j..]) { return true; } }
+        if rest.is_empty() {
+            return true;
+        }
+        for j in 0..=t.len() {
+            if l1_glob_match(rest, &t[j..]) {
+                return true;
+            }
+        }
         return false;
     }
-    if p[0] == b'?' && !t.is_empty() { return l1_glob_match(&p[1..], &t[1..]); }
+    if p[0] == b'?' && !t.is_empty() {
+        return l1_glob_match(&p[1..], &t[1..]);
+    }
     !t.is_empty() && p[0] == t[0] && l1_glob_match(&p[1..], &t[1..])
 }
 fn l1_fs_glob(pat: &str) -> Value {
     let p = std::path::Path::new(pat);
-    let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
     let fpat = p.file_name().and_then(|s| s.to_str()).unwrap_or(pat);
     let has_dir = p.parent().is_some_and(|d| !d.as_os_str().is_empty());
     let mut res = Vec::new();
@@ -6958,7 +9591,11 @@ fn l1_fs_glob(pat: &str) -> Value {
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().into_owned();
             if l1_glob_match(fpat.as_bytes(), name.as_bytes()) {
-                let s = if has_dir { format!("{}/{}", dir.to_string_lossy(), name) } else { name };
+                let s = if has_dir {
+                    format!("{}/{}", dir.to_string_lossy(), name)
+                } else {
+                    name
+                };
                 res.push(s);
             }
         }
@@ -6969,34 +9606,61 @@ fn l1_fs_glob(pat: &str) -> Value {
 fn l1_fs_symlink(target: &str, link: &str) -> bool {
     #[cfg(windows)]
     {
-        if std::path::Path::new(target).is_dir() { std::os::windows::fs::symlink_dir(target, link).is_ok() }
-        else { std::os::windows::fs::symlink_file(target, link).is_ok() }
+        if std::path::Path::new(target).is_dir() {
+            std::os::windows::fs::symlink_dir(target, link).is_ok()
+        } else {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
     }
     #[cfg(not(windows))]
-    { std::os::unix::fs::symlink(target, link).is_ok() }
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
 }
 fn l1_fs_stat(path: &str) -> Value {
-    let Ok(md) = std::fs::symlink_metadata(path) else { return Value::Nil; };
-    let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return Value::Nil;
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     #[cfg(unix)]
-    let mode = { use std::os::unix::fs::PermissionsExt; (md.permissions().mode() & 0o7777) as i64 };
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        (md.permissions().mode() & 0o7777) as i64
+    };
     #[cfg(not(unix))]
-    let mode = if md.permissions().readonly() { 0o444 } else { 0o644 };
+    let mode = if md.permissions().readonly() {
+        0o444
+    } else {
+        0o644
+    };
     Value::Map(crate::interp::lumen_map(vec![
         (str_val("size".into()), Value::Int(md.len() as i64)),
         (str_val("is_file".into()), Value::Bool(md.is_file())),
         (str_val("is_dir".into()), Value::Bool(md.is_dir())),
-        (str_val("is_symlink".into()), Value::Bool(md.file_type().is_symlink())),
+        (
+            str_val("is_symlink".into()),
+            Value::Bool(md.file_type().is_symlink()),
+        ),
         (str_val("mtime".into()), Value::Int(mtime)),
         (str_val("mode".into()), Value::Int(mode)),
     ]))
 }
 fn l1_fs_chmod(path: &str, mode: i64) -> bool {
     #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32)).is_ok() }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32)).is_ok()
+    }
     #[cfg(not(unix))]
     {
-        let Ok(md) = std::fs::metadata(path) else { return false; };
+        let Ok(md) = std::fs::metadata(path) else {
+            return false;
+        };
         let mut p = md.permissions();
         p.set_readonly((mode & 0o200) == 0);
         std::fs::set_permissions(path, p).is_ok()
@@ -7009,7 +9673,13 @@ fn l1_fs_mkstemp(prefix: &str) -> Value {
     for _ in 0..64 {
         let s = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let p = td.join(format!("{prefix}{s}_{pid}.tmp"));
-        if std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&p).is_ok() {
+        if std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&p)
+            .is_ok()
+        {
             return str_val(p.to_string_lossy().into_owned());
         }
     }
@@ -7023,18 +9693,22 @@ struct L1Spawn {
     stderr: Option<std::process::ChildStderr>,
 }
 fn l1_proc_table() -> &'static std::sync::Mutex<Vec<Option<L1Spawn>>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<L1Spawn>>>> = std::sync::OnceLock::new();
+    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<L1Spawn>>>> =
+        std::sync::OnceLock::new();
     T.get_or_init(|| std::sync::Mutex::new(vec![None]))
 }
 fn l1_proc_spawn(cmd: &str, args_v: &Value) -> Result<Value, String> {
-    let Value::List(al) = args_v else { return Err("proc.spawn: args must be list".into()); };
+    let Value::List(al) = args_v else {
+        return Err("proc.spawn: args must be list".into());
+    };
     let args: Vec<String> = al.borrow().iter().map(as_str).collect();
     let mut c = match std::process::Command::new(cmd)
         .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .spawn() {
+        .spawn()
+    {
         Ok(c) => c,
         Err(_) => return Ok(Value::Int(0)),
     };
@@ -7045,36 +9719,68 @@ fn l1_proc_spawn(cmd: &str, args_v: &Value) -> Result<Value, String> {
         child: c,
     };
     let mut t = l1_proc_table().lock().unwrap();
-    for (i, s) in t.iter_mut().enumerate().skip(1) { if s.is_none() { *s = Some(entry); return Ok(Value::Int(i as i64)); } }
+    for (i, s) in t.iter_mut().enumerate().skip(1) {
+        if s.is_none() {
+            *s = Some(entry);
+            return Ok(Value::Int(i as i64));
+        }
+    }
     t.push(Some(entry));
     Ok(Value::Int((t.len() - 1) as i64))
 }
 fn l1_proc_write_stdin(id: i64, b: &[u8]) -> Result<Value, String> {
     use std::io::Write;
     let mut t = l1_proc_table().lock().unwrap();
-    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
-    let n = s.stdin.as_mut().and_then(|st| st.write(b).ok()).unwrap_or(0);
+    let s = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|x| x.as_mut())
+        .ok_or("proc: invalid handle")?;
+    let n = s
+        .stdin
+        .as_mut()
+        .and_then(|st| st.write(b).ok())
+        .unwrap_or(0);
     Ok(Value::Int(n as i64))
 }
 fn l1_proc_close_stdin(id: i64) -> Result<(), String> {
     let mut t = l1_proc_table().lock().unwrap();
-    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    let s = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|x| x.as_mut())
+        .ok_or("proc: invalid handle")?;
     s.stdin = None;
     Ok(())
 }
 fn l1_proc_read(id: i64, n: i64, is_err: bool) -> Result<Value, String> {
     use std::io::Read;
-    if n <= 0 { return Ok(str_val(String::new())); }
+    if n <= 0 {
+        return Ok(str_val(String::new()));
+    }
     let mut t = l1_proc_table().lock().unwrap();
-    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    let s = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|x| x.as_mut())
+        .ok_or("proc: invalid handle")?;
     let mut buf = vec![0u8; n as usize];
-    let got = if is_err { s.stderr.as_mut().and_then(|p| p.read(&mut buf).ok()).unwrap_or(0) }
-              else { s.stdout.as_mut().and_then(|p| p.read(&mut buf).ok()).unwrap_or(0) };
+    let got = if is_err {
+        s.stderr
+            .as_mut()
+            .and_then(|p| p.read(&mut buf).ok())
+            .unwrap_or(0)
+    } else {
+        s.stdout
+            .as_mut()
+            .and_then(|p| p.read(&mut buf).ok())
+            .unwrap_or(0)
+    };
     Ok(str_val(String::from_utf8_lossy(&buf[..got]).into_owned()))
 }
 fn l1_proc_try_wait(id: i64) -> Result<Value, String> {
     let mut t = l1_proc_table().lock().unwrap();
-    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    let s = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|x| x.as_mut())
+        .ok_or("proc: invalid handle")?;
     match s.child.try_wait() {
         Ok(Some(st)) => Ok(Value::Int(st.code().unwrap_or(-1) as i64)),
         _ => Ok(Value::Int(-1)),
@@ -7083,14 +9789,19 @@ fn l1_proc_try_wait(id: i64) -> Result<Value, String> {
 fn l1_proc_wait(id: i64) -> Result<Value, String> {
     let mut s = {
         let mut t = l1_proc_table().lock().unwrap();
-        t.get_mut(id.max(0) as usize).and_then(|x| x.take()).ok_or("proc: invalid handle")?
+        t.get_mut(id.max(0) as usize)
+            .and_then(|x| x.take())
+            .ok_or("proc: invalid handle")?
     };
     let code = s.child.wait().ok().and_then(|st| st.code()).unwrap_or(-1) as i64;
     Ok(Value::Int(code))
 }
 fn l1_proc_kill(id: i64) -> Result<Value, String> {
     let mut t = l1_proc_table().lock().unwrap();
-    let s = t.get_mut(id.max(0) as usize).and_then(|x| x.as_mut()).ok_or("proc: invalid handle")?;
+    let s = t
+        .get_mut(id.max(0) as usize)
+        .and_then(|x| x.as_mut())
+        .ok_or("proc: invalid handle")?;
     Ok(Value::Bool(s.child.kill().is_ok()))
 }
 
@@ -7119,13 +9830,21 @@ std::thread_local! {
 // calls on any variable ask `is_module` first, and module calls go through
 // `lookup`; both were linear scans of ~700 entries (PERF-03). The first entry
 // for a name wins, matching the old `find`.
-fn module_index() -> &'static std::collections::HashMap<&'static str, std::collections::HashMap<&'static str, &'static ModuleFn>> {
+fn module_index() -> &'static std::collections::HashMap<
+    &'static str,
+    std::collections::HashMap<&'static str, &'static ModuleFn>,
+> {
     static INDEX: std::sync::OnceLock<
-        std::collections::HashMap<&'static str, std::collections::HashMap<&'static str, &'static ModuleFn>>,
+        std::collections::HashMap<
+            &'static str,
+            std::collections::HashMap<&'static str, &'static ModuleFn>,
+        >,
     > = std::sync::OnceLock::new();
     INDEX.get_or_init(|| {
-        let mut m: std::collections::HashMap<&'static str, std::collections::HashMap<&'static str, &'static ModuleFn>> =
-            std::collections::HashMap::new();
+        let mut m: std::collections::HashMap<
+            &'static str,
+            std::collections::HashMap<&'static str, &'static ModuleFn>,
+        > = std::collections::HashMap::new();
         for f in MODULE_FUNCS.iter() {
             m.entry(f.module).or_default().entry(f.name).or_insert(f);
         }
@@ -7137,9 +9856,19 @@ pub fn lookup(module: &str, name: &str) -> Option<&'static ModuleFn> {
     module_index().get(module)?.get(name).copied()
 }
 
+pub fn accepts_arity(module: &str, name: &str, declared: u8, actual: usize) -> bool {
+    if module == "cffi" && name == "callback" {
+        matches!(actual, 1 | 2)
+    } else {
+        declared as usize == actual
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{lookup, Value};
+    use super::{cbuf_bounds, lookup, Value};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[test]
     fn math_ok() {
@@ -7184,6 +9913,63 @@ mod tests {
         ));
         for n in ["fmod", "copysign", "log1p", "expm1", "isfinite"] {
             assert!(lookup("math", n).is_some(), "math.{n} missing");
+        }
+    }
+
+    #[test]
+    fn cffi_utf16_roundtrips_supplementary_unicode() {
+        let source = Value::Str(Rc::new("A💡Z".to_string()));
+        let encoded = super::cffi_utf16_buf(&[source]).unwrap();
+        let Value::CBuf(bytes) = &encoded else {
+            panic!("utf16_buf must return a cbuf")
+        };
+        assert_eq!(
+            *bytes.borrow(),
+            [0x41, 0, 0x3d, 0xd8, 0xa1, 0xdc, 0x5a, 0, 0, 0]
+        );
+        assert!(matches!(
+            super::cffi_utf16_read(&[encoded]).unwrap(),
+            Value::Str(text) if text.as_str() == "A💡Z"
+        ));
+    }
+
+    #[test]
+    fn cffi_utf16_rejects_invalid_or_unterminated_buffers() {
+        let odd = Value::CBuf(Rc::new(RefCell::new(vec![0])));
+        assert!(error_of(super::cffi_utf16_read(&[odd])).contains("size must be even"));
+
+        let unterminated = Value::CBuf(Rc::new(RefCell::new(vec![0x41, 0])));
+        assert!(
+            error_of(super::cffi_utf16_read(&[unterminated])).contains("missing NUL terminator")
+        );
+
+        let unpaired = Value::CBuf(Rc::new(RefCell::new(vec![0x00, 0xd8, 0, 0])));
+        assert!(error_of(super::cffi_utf16_read(&[unpaired])).contains("surrogate sequence"));
+
+        let embedded_nul = Value::Str(Rc::new("before\0after".into()));
+        assert!(error_of(super::cffi_utf16_buf(&[embedded_nul])).contains("interior NUL"));
+    }
+
+    #[test]
+    fn cbuf_helpers_report_active_mutable_pins_and_checked_offsets() {
+        let value = Value::CBuf(Rc::new(RefCell::new(vec![0; 8])));
+        let guard = if let Value::CBuf(buffer) = &value {
+            buffer.borrow_mut()
+        } else {
+            unreachable!()
+        };
+        let get = lookup("cffi", "get_i64").unwrap();
+        assert!(error_of((get.eval)(&[value.clone(), Value::Int(0)]))
+            .contains("pinned by an active native call"));
+        drop(guard);
+        assert!(cbuf_bounds(8, i64::MAX, 8, "test").is_err());
+        assert!(cbuf_bounds(8, -1, 1, "test").is_err());
+    }
+
+    fn error_of<T>(result: Result<T, String>) -> String {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected an error"),
         }
     }
 
@@ -7252,11 +10038,7 @@ mod tests {
         let strn = lookup("json", "stringify").expect("json.stringify missing");
         let parse = lookup("json", "parse").expect("json.parse missing");
 
-        let list = Value::new_list(vec![
-            Value::Int(1),
-            Value::Int(2),
-            Value::Int(3),
-        ]);
+        let list = Value::new_list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
         let out = (strn.eval)(&[list]).unwrap();
         assert!(matches!(&out, Value::Str(s) if s.as_str() == "[1,2,3]"));
 
@@ -7312,7 +10094,10 @@ mod tests {
         let q = (alloc.eval)(&[Value::Int(32)]).unwrap();
         (set.eval)(&[p.clone(), Value::Int(0), Value::Int(32)]).unwrap();
         (wi32.eval)(&[p.clone(), Value::Int(-42)]).unwrap();
-        assert!(matches!((ri32.eval)(std::slice::from_ref(&p)).unwrap(), Value::Int(-42)));
+        assert!(matches!(
+            (ri32.eval)(std::slice::from_ref(&p)).unwrap(),
+            Value::Int(-42)
+        ));
         (copy.eval)(&[q.clone(), p.clone(), Value::Int(32)]).unwrap();
         assert!(matches!(
             (cmp.eval)(&[p.clone(), q.clone(), Value::Int(32)]).unwrap(),

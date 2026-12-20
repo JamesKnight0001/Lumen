@@ -293,11 +293,13 @@ pub enum Value {
         // Shared so cloning a struct value is a reference-count bump, not a
         // heap allocation (PERF-05).
         name: Rc<str>,
-        fields: Rc<RefCell<Vec<(Rc<str>, Value)>>>,
+        fields: LumenStructFields,
     },
 
     CBuf(Rc<RefCell<Vec<u8>>>),
 }
+
+pub type LumenStructFields = Rc<RefCell<Vec<(Rc<str>, Value)>>>;
 
 // Clone is written out so copying a scalar inlines at every call site; the
 // derived impl compiled to an out-of-line call, about 5% of a call-heavy VM
@@ -467,8 +469,8 @@ pub struct Interp {
     // struct name -> method name -> definition. Nested so lookups borrow
     // both names instead of cloning them on every call (PERF-03).
     methods: HashMap<String, HashMap<String, Rc<FnDef>>>,
-    externs: HashMap<String, (String, ExternFn)>,
-    globals: HashMap<String, Value>,
+    externs: HashMap<String, (String, String, ExternFn)>,
+    globals: Rc<RefCell<HashMap<String, Value>>>,
     // Narrow `static` globals (name -> machine type) that stores wrap to.
     static_narrow: HashMap<String, &'static str>,
     closure_free_names: HashMap<String, Vec<String>>,
@@ -538,12 +540,38 @@ impl Interp {
             struct_fields: RefCell::new(HashMap::new()),
             methods: HashMap::new(),
             externs: HashMap::new(),
-            globals: HashMap::new(),
+            globals: Rc::new(RefCell::new(HashMap::new())),
             static_narrow: HashMap::new(),
             closure_free_names: HashMap::new(),
             current_line: 0,
             cabi: crate::cabi::CLayout::default(),
             cur_types: HashMap::new(),
+            tail_fn: None,
+            call_depth: 0,
+            call_stack: Vec::new(),
+            error_trace: Vec::new(),
+            covered_lines: None,
+        }
+    }
+
+    /// Make an independent execution context for a native callback. The
+    /// callback shares global values with the suspended interpreter, while
+    /// its call stack, temporary environments, and caches remain separate.
+    #[cfg(any(windows, unix))]
+    fn callback_fork(&self) -> Self {
+        Self {
+            funcs: self.funcs.clone(),
+            structs: self.structs.clone(),
+            struct_names: RefCell::new(self.struct_names.borrow().clone()),
+            struct_fields: RefCell::new(self.struct_fields.borrow().clone()),
+            methods: self.methods.clone(),
+            externs: self.externs.clone(),
+            globals: Rc::clone(&self.globals),
+            static_narrow: self.static_narrow.clone(),
+            closure_free_names: self.closure_free_names.clone(),
+            current_line: self.current_line,
+            cabi: self.cabi.clone(),
+            cur_types: self.cur_types.clone(),
             tail_fn: None,
             call_depth: 0,
             call_stack: Vec::new(),
@@ -574,6 +602,8 @@ impl Interp {
     }
 
     pub fn run(&mut self, prog: &Program) -> Result<(), String> {
+        #[cfg(any(windows, unix))]
+        let _engine_guard = crate::ffi_callbacks::enter_engine();
         self.closure_free_names.clear();
         self.error_trace.clear();
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
@@ -621,7 +651,7 @@ impl Interp {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs
-                            .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
+                            .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
                 Item::Static { name, value, ty, .. } => {
@@ -650,7 +680,7 @@ impl Interp {
                 Some(ty) => narrow_static(ty, v),
                 None => v,
             };
-            self.globals.insert(name.clone(), v);
+            self.globals.borrow_mut().insert(name.clone(), v);
         }
         for s in &top_stmts {
             match self.exec_stmt(s, &mut env)? {
@@ -711,7 +741,7 @@ impl Interp {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs
-                            .insert(ef.name.clone(), (b.lib.clone(), ef.clone()));
+                            .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
                 Item::Static { name, value, ty, .. } => {
@@ -811,10 +841,11 @@ impl Interp {
                                 Some(ty) => narrow_static(ty, v),
                                 None => v,
                             };
-                            if let Some(slot) = self.globals.get_mut(n) {
+                            let mut globals = self.globals.borrow_mut();
+                            if let Some(slot) = globals.get_mut(n) {
                                 *slot = v;
                             } else {
-                                self.globals.insert(n.clone(), v);
+                                globals.insert(n.clone(), v);
                             }
                         }
                     }
@@ -1162,7 +1193,7 @@ impl Interp {
     ) -> Value {
         // Bare assignments can establish interpreter globals after a factory
         // was defined. Take their values when that factory creates a closure.
-        if !self.globals.is_empty() && def.name.ends_with(crate::lift::LIFTED_SUFFIX) {
+        if !self.globals.borrow().is_empty() && def.name.ends_with(crate::lift::LIFTED_SUFFIX) {
             let names = self
                 .closure_free_names
                 .entry(def.name.clone())
@@ -1190,7 +1221,8 @@ impl Interp {
             let mut params = Vec::new();
             let mut implicit = Vec::new();
             for name in names {
-                if let Some(global) = self.globals.get(name) {
+                let global = self.globals.borrow().get(name).cloned();
+                if let Some(global) = global.as_ref() {
                     if !self.funcs.contains_key(name) {
                         params.push(Param {
                             name: name.clone(),
@@ -1272,7 +1304,7 @@ impl Interp {
             Expr::Ident(n) => env
                 .get(n)
                 .cloned()
-                .or_else(|| self.globals.get(n).cloned())
+                .or_else(|| self.globals.borrow().get(n).cloned())
                 .or_else(|| {
                     let f = self.funcs.get(n)?.clone();
                     Some(self.function_value(f, Vec::new(), env))
@@ -1526,7 +1558,7 @@ impl Interp {
                 if let Expr::Ident(modname) = &**obj {
                     if crate::builtins::is_module(modname)
                         && !env.contains_key(modname)
-                        && !self.globals.contains_key(modname)
+                        && !self.globals.borrow().contains_key(modname)
                     {
                         if modname == "parallel" && name == "for_range" && args.len() == 4 {
                             let lo = match self.eval(&args[0], env)? {
@@ -1559,19 +1591,20 @@ impl Interp {
                         }
                         return match crate::builtins::lookup(modname, name) {
                             Some(f) => {
-                                if a.len() != f.arity as usize {
+                                if !crate::builtins::accepts_arity(modname, name, f.arity, a.len()) {
                                     return Err(format!(
                                         "{}.{}: arity mismatch: expected {}, got {}",
                                         modname,
                                         name,
-                                        f.arity,
+                                        if modname == "cffi" && name == "callback" { "1 or 2".to_string() } else { f.arity.to_string() },
                                         a.len()
                                     ));
                                 }
                                 #[cfg(any(windows, unix))]
                                 if modname == "cffi" && name == "call_raw" {
+                                    let callback_context = self.callback_fork();
                                     let _cb_guard = crate::ffi::enter_interp_cb_scope(
-                                        self as *mut Self as *mut (),
+                                        &callback_context as *const Self as *mut (),
                                         Self::interp_cb_dispatch,
                                     );
                                     return (f.eval)(&a);
@@ -2373,7 +2406,7 @@ impl Interp {
                 }
 
                 if self.externs.contains_key(&name) {
-                    if let Some((_, ef)) = self.externs.get(&name) {
+                    if let Some((_, _, ef)) = self.externs.get(&name) {
                         if ef.is_variadic {
                             if argvals.len() < ef.params.len() {
                                 return Err(format!(
@@ -2408,7 +2441,8 @@ impl Interp {
                     return self.invoke(&f, argvals);
                 }
 
-                if let Some(val) = self.globals.get(&name).cloned() {
+                let global_val = { self.globals.borrow().get(&name).cloned() };
+                if let Some(val) = global_val {
                     if let Value::Func(def, captured) = val {
                         return self.invoke_cap(&def, argvals, &captured);
                     }
@@ -3269,12 +3303,21 @@ impl Interp {
 
     #[cfg(any(windows, unix))]
     fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        let spec = self.externs.get(name).cloned().unwrap();
+        let (library, abi, function) = self.externs.get(name).cloned().unwrap();
+        // Native code can call back while this interpreter is suspended. The
+        // callback runner uses a forked engine, never a mutable alias of self.
+        let cabi = self.cabi.clone();
+        let callback_context = self.callback_fork();
         let _cb_guard = crate::ffi::enter_interp_cb_scope(
-            self as *mut Self as *mut (),
+            &callback_context as *const Self as *mut (),
             Self::interp_cb_dispatch,
         );
-        crate::ffi::call_dll_with_cabi(&self.cabi, &spec, args)
+        crate::ffi::call_dll_with_abi_and_cabi(
+            &cabi,
+            &abi,
+            &(library, function),
+            args,
+        )
     }
     #[cfg(not(any(windows, unix)))]
     fn call_extern(&mut self, _name: &str, _args: &[Value]) -> Result<Value, String> {
@@ -3287,8 +3330,12 @@ impl Interp {
         fn_val: &Value,
         args: &[Value],
     ) -> Result<Value, String> {
-        let this = unsafe { &mut *(ctx as *mut Interp) };
-        this.eval_cb_value(fn_val, args)
+        // SAFETY: each native boundary stores a pointer to a separate immutable
+        // fork that outlives its scope guard. A fresh mutable execution state
+        // is created for every callback, including nested callbacks.
+        let template = unsafe { &*(ctx as *const Interp) };
+        let mut callback_interp = template.callback_fork();
+        callback_interp.eval_cb_value(fn_val, args)
     }
 
     #[cfg(any(windows, unix))]
@@ -4197,6 +4244,23 @@ pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn callback_fork_uses_distinct_execution_state_with_shared_globals() {
+        let active = Interp::new();
+        active.globals.borrow_mut().insert("probe".into(), Value::Int(1));
+        let callback = active.callback_fork();
+
+        assert_ne!(
+            &active as *const Interp as usize,
+            &callback as *const Interp as usize,
+            "callback execution must not point at the suspended interpreter",
+        );
+        assert!(Rc::ptr_eq(&active.globals, &callback.globals));
+        callback.globals.borrow_mut().insert("probe".into(), Value::Int(2));
+        assert!(matches!(active.globals.borrow().get("probe"), Some(Value::Int(2))));
+    }
 
     #[test]
     fn ordered_map_removal_keeps_other_slots_until_compaction() {

@@ -46,12 +46,13 @@ use std::rc::{Rc, Weak};
 type ListRc = Rc<RefCell<Vec<Value>>>;
 type MapRc = Rc<RefCell<LumenMap>>;
 type FieldsRc = Rc<RefCell<Vec<(Rc<str>, Value)>>>;
+type FieldsWeak = Weak<RefCell<Vec<(Rc<str>, Value)>>>;
 type CapsRc = Rc<Vec<Value>>;
 
 enum Tracked {
     List(Weak<RefCell<Vec<Value>>>),
     Map(Weak<RefCell<LumenMap>>),
-    Fields(Weak<RefCell<Vec<(Rc<str>, Value)>>>),
+    Fields(FieldsWeak),
     Caps(Weak<Vec<Value>>),
 }
 

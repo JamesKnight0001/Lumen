@@ -20,9 +20,13 @@ Integers, whole-valued float aliases, strings, booleans and `nil` compare by val
 
 Named functions, anonymous functions and captured variables work in the hosted engines. Indirect calls through a function value and closures with captured variables work in the interpreter and both native backends; a nine-argument call through a function value and a six-argument closure with five captures give the same results in all three.
 
-Native FFI calls (`extern "C"`) and `cffi.*` dynamic calls/callbacks work across both Windows (`x86_64`) and GNU/Linux (`x86_64` SysV AMD64 and `aarch64` AAPCS64). In the interpreter, direct `extern "C"` calls also run natively via platform trampolines, while programs needing native exports or static binaries use `lumen build --backend llvm`. The native callback pool has 256 slots (reclaimable via `cffi.callback_free`), and a callback accepts up to eight integer or pointer arguments. [Calling C libraries](ffi.md)
+Typed `extern "C"` scalar/pointer calls and `cffi.*` dynamic loading are implemented for the tree-walker and bytecode VM on x86-64 Linux and Windows. The new interpreter/VM callback bridge has passed the Linux fixture, but its Windows runtime gate is pending; callback support is not yet claimed across both platforms. Callback signatures allow up to eight integer, boolean, or pointer arguments in any mix and integer, boolean, pointer, or void results. Each arity and return class allows 64 registrations over the process lifetime. Floating-point callback signatures and worker-thread dispatch remain unsupported. [Calling C libraries](ffi.md)
 
-A Lumen error raised inside a native callback is caught at the callback boundary instead of unwinding through C frames. The callback returns 0, and `cffi.callback_error()` returns the first pending message (or `nil`) and clears it. [Calling C libraries](ffi.md)
+A Lumen error or panic inside an interpreted callback is caught at the callback boundary instead of unwinding through C frames. The callback returns zero and `cffi.callback_error()` consumes the first pending message. Foreign-thread calls are rejected and counted in `cffi.callback_stats`. Floating-point callback signatures and worker-thread dispatch are unsupported. Native registrations must be disconnected before freeing the Lumen callback. [Calling C libraries](ffi.md)
+
+## Interpreted FFI limits
+
+Typed FFI calls do not validate the declaration against the library's actual signature. A mismatch can corrupt memory or crash the process. Disconnect native registrations before calling `cffi.callback_free`. Interpreted engines reject by-value structs and variadic declarations; use pointer-based repr(C) output buffers and fixed declarations. `call_raw` accepts a typed list of integer/pointer words and rejects Lumen float values; it still cannot validate the native function's actual signature.
 
 ## Calls from top-level code
 

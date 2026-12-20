@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/liblumen_ffi_fixture.so":
+    fn lumen_ffi_strlen(text: str) -> i64
+
+fn main():
+    print(lumen_ffi_strlen("A\0B"))

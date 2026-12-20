@@ -1,0 +1,5 @@
+fn nine(a, b, c, d, e, f, g, h, i):
+    return a + b + c + d + e + f + g + h + i
+
+fn main():
+    cffi.callback(nine, "i64(i64,i64,i64,i64,i64,i64,i64,i64,i64)")

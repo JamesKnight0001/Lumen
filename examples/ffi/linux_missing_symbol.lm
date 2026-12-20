@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/liblumen_ffi_fixture.so":
+    fn lumen_ffi_missing() -> i32
+
+fn main():
+    print(lumen_ffi_missing())

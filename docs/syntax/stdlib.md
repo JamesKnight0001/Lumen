@@ -298,8 +298,7 @@ See the [loopback socket example](../../examples/19_net.lm).
 
 ## The `cffi` module (`import cffi`)
 
-Use `cffi` to construct C buffers, pass out-parameters, call COM methods,
-and register callbacks. See [calling foreign code](../lumen/ffi.md).
+Use cffi to construct C buffers, pass out-parameters, call COM methods, register callbacks, and load native libraries. The interpreter/VM callback bridge has passed Linux fixtures; its Windows runtime gate is pending, so it is not yet claimed as cross-platform support. Floating-point callbacks remain available to compiled programs. See [calling foreign code](../lumen/ffi.md). A declaration that does not match the native function can crash the process. Disconnect native registrations before cffi.callback_free.
 
 A `cbuf` is a fixed-size byte buffer. You write typed fields at byte offsets, then
 hand it to an `extern` function, which receives its data pointer. Fields are
@@ -320,8 +319,14 @@ corrupting anything.
 | `cffi.str_ptr(s)` | a Lumen string's `char*`, as an int (to store in a struct field) |
 | `cffi.guid(s)` | parse `"xxxxxxxx-xxxx-…"` into a 16-byte cbuf in Windows GUID layout |
 | `cffi.vcall(obj, slot, args, ret_kind)` | call COM method `slot` on `obj` through its vtable |
-| `cffi.callback(fn)` | turn a Lumen `fn` into a C function pointer (compiled programs only) |
-| `cffi.callback_error()` | consume the first Lumen error captured in a native callback; `nil` if none |
+| cffi.callback(fn[, signature]) | experimental interpreter/VM bridge (Linux fixture passed; Windows gate pending); accepts up to eight integer, boolean, or pointer arguments and an integer, boolean, pointer, or void result; omitted signature assumes signed 64-bit words |
+| cffi.callback_f64(fn) | register a floating-point callback in compiled programs; interpreter and VM registration is rejected |
+| cffi.callback_free(ptr) | deactivate an interpreted callback; in-flight calls finish, stale calls return zero, and its thunk address is never reused; 64 registrations per arity and return class per process; disconnect native registrations first |
+| cffi.callback_stats(ptr) | read `active`, `in_flight`, `rejected_calls`, and last `rejection_reason` on the registering thread |
+| cffi.callback_error() / cffi.callback_error_clear() | consume or clear the first Lumen error or panic captured at an interpreted callback boundary; nil if none. An unconsumed error clears at the next outermost native call. |
+| cffi.dlopen(path) / cffi.dlsym(lib, name) | dynamically load a library and resolve an exported function address |
+| cffi.dlclose(lib) / cffi.dlerror() | invalidate library and symbol handles immediately; unload waits for active calls and callback pins created when `call_raw` uses the library while interpreted callbacks are active; read the last loader error |
+| cffi.call_raw(fn_ptr, args, ret_kind) | invoke a function pointer with a list of up to 16 integer/pointer words; float values and return selectors outside 0–3 are rejected; callback pointers require 0 for word or 3 for void returns |
 
 On `cffi.vcall`: `args` is a cbuf of 8-byte argument words (or `nil`), and
 `ret_kind` is `0` for an int/HRESULT/pointer return or `1` for `f64`. The `this`

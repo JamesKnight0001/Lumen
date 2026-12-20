@@ -1,0 +1,4 @@
+import cffi
+
+fn main():
+    cffi.call_raw(1, [1.5], 0)

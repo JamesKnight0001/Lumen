@@ -1,0 +1,192 @@
+extern "C" from "@LIBRARY@":
+    fn lumen_ffi_probe_loaded(path: str) -> i32
+    fn lumen_ffi_invoke(callback: ptr, arity: i32) -> i64
+    fn lumen_ffi_call_one(callback: ptr, value: i64) -> i64
+    fn lumen_ffi_call_ptr_one(callback: ptr, value: ptr) -> i64
+    fn lumen_ffi_call_void0(callback: ptr) -> i32
+    fn lumen_ffi_call_bool0(callback: ptr) -> i32
+    fn lumen_ffi_call_mixed_callback(callback: ptr) -> i8
+    fn lumen_ffi_call_ptr_identity(callback: ptr, value: ptr) -> ptr
+    fn lumen_ffi_call_void_mixed(callback: ptr) -> i32
+    fn lumen_ffi_repeat(callback: ptr, count: i32) -> i64
+    fn lumen_ffi_foreign_thread(callback: ptr) -> i64
+    fn lumen_ffi_sort(callback: ptr) -> i32
+    fn lumen_ffi_after_shutdown(callback: ptr, library_path: str) -> i32
+    fn lumen_ffi_add_i32(left: i32, right: i32) -> i32
+
+fn check(actual, expected, label):
+    if actual != expected:
+        raise label
+
+fn cb0():
+    return 42
+
+fn cb1(a):
+    return a
+
+fn cb2(a, b):
+    return a + b
+
+fn cb3(a, b, c):
+    return a + b + c
+
+fn cb4(a, b, c, d):
+    return a + b + c + d
+
+fn cb5(a, b, c, d, e):
+    return a + b + c + d + e
+
+fn cb6(a, b, c, d, e, f):
+    return a + b + c + d + e + f
+
+fn cb7(a, b, c, d, e, f, g):
+    return a + b + c + d + e + f + g
+
+fn cb8(a, b, c, d, e, f, g, h):
+    return a + b + c + d + e + f + g + h
+
+fn add_one(value):
+    return value + 1
+
+fn reenter(value):
+    if value == 0:
+        return 1
+    let inner = cffi.callback(reenter, "i64(i64)")
+    let result = lumen_ffi_call_one(inner, value - 1)
+    check(cffi.callback_free(inner), true, "reentrant callback free")
+    return result + 1
+
+fn fail_callback(value):
+    raise "expected callback failure"
+
+fn free_self(pointer):
+    let before = cffi.callback_stats(pointer)
+    check(before["active"], true, "self-free active flag")
+    check(before["in_flight"], 1, "self-free in-flight count")
+    check(cffi.callback_free(pointer), true, "self-free result")
+    return 37
+
+fn compare(left, right):
+    return cffi.peek_i32(left) - cffi.peek_i32(right)
+
+fn no_result():
+    return nil
+
+fn mixed_word(byte_value, signed_value, pointer, enabled):
+    if byte_value == 255 and signed_value == -1 and pointer == 4660 and enabled:
+        return 255
+    return 0
+
+fn pointer_identity(pointer):
+    return pointer
+
+fn void_mixed(pointer, enabled):
+    if pointer != 4660:
+        raise "pointer callback argument was not preserved"
+    if not enabled:
+        raise "boolean callback argument was not normalized"
+    return nil
+
+fn main():
+    let zero = cffi.callback(cb0, "i64()")
+    let one = cffi.callback(cb1, "i64(i64)")
+    let two = cffi.callback(cb2, "i64(i64,i64)")
+    let three = cffi.callback(cb3, "i64(i64,i64,i64)")
+    let four = cffi.callback(cb4, "i64(i64,i64,i64,i64)")
+    let five = cffi.callback(cb5, "i64(i64,i64,i64,i64,i64)")
+    let six = cffi.callback(cb6, "i64(i64,i64,i64,i64,i64,i64)")
+    let seven = cffi.callback(cb7, "i64(i64,i64,i64,i64,i64,i64,i64)")
+    let eight = cffi.callback(cb8, "i64(i64,i64,i64,i64,i64,i64,i64,i64)")
+    check(lumen_ffi_invoke(zero, 0), 42, "arity zero")
+    check(lumen_ffi_invoke(one, 1), 1, "arity one")
+    check(lumen_ffi_invoke(two, 2), 3, "arity two")
+    check(lumen_ffi_invoke(three, 3), 6, "arity three")
+    check(lumen_ffi_invoke(four, 4), 10, "arity four")
+    check(lumen_ffi_invoke(five, 5), 15, "arity five")
+    check(lumen_ffi_invoke(six, 6), 21, "arity six")
+    check(lumen_ffi_invoke(seven, 7), 28, "arity seven")
+    check(lumen_ffi_invoke(eight, 8), 36, "arity eight")
+    check(cffi.callback_free(zero), true, "arity zero free")
+    check(cffi.callback_free(one), true, "arity one free")
+    check(cffi.callback_free(two), true, "arity two free")
+    check(cffi.callback_free(three), true, "arity three free")
+    check(cffi.callback_free(four), true, "arity four free")
+    check(cffi.callback_free(five), true, "arity five free")
+    check(cffi.callback_free(six), true, "arity six free")
+    check(cffi.callback_free(seven), true, "arity seven free")
+    check(cffi.callback_free(eight), true, "arity eight free")
+
+    let repeated = cffi.callback(add_one)
+    check(lumen_ffi_repeat(repeated, 300), 45150, "repeated calls")
+    check(lumen_ffi_foreign_thread(repeated), 0, "foreign thread return")
+    let rejected = cffi.callback_stats(repeated)
+    check(rejected["active"], true, "foreign callback stays active")
+    check(rejected["in_flight"], 0, "foreign callback did not enter Lumen")
+    check(rejected["rejected_calls"], 1, "foreign callback rejection count")
+    check(rejected["rejection_reason"] != nil, true, "foreign callback rejection reason exists")
+    check(rejected["rejection_reason"], "callback arrived on a thread other than its registration thread", "foreign callback rejection reason")
+    check(cffi.callback_error(), nil, "foreign error stays in stats")
+    let pin_library_path = "@PIN_LIBRARY@"
+    check(lumen_ffi_probe_loaded(pin_library_path), 0, "dynamic-only library starts unloaded")
+    let dynamic_library = cffi.dlopen(pin_library_path)
+    let dynamic_call_one = cffi.dlsym(dynamic_library, "lumen_ffi_pin_call")
+    check(cffi.call_raw(dynamic_call_one, [repeated, 41], 0), 42, "dynamic callback call")
+    check(cffi.call_raw(cffi.dlsym(dynamic_library, "lumen_ffi_pin_f32"), [], 2), 1.25, "raw f32 return")
+    check(cffi.call_raw(cffi.dlsym(dynamic_library, "lumen_ffi_pin_f64"), [], 1), 2.5, "raw f64 return")
+    check(cffi.call_raw(cffi.dlsym(dynamic_library, "lumen_ffi_pin_void"), [], 3), nil, "raw void return")
+    check(lumen_ffi_probe_loaded(pin_library_path), 1, "active callback pins dynamic-only library")
+    check(cffi.dlclose(dynamic_library), true, "dynamic library close defers while callbacks are registered")
+    check(lumen_ffi_probe_loaded(pin_library_path), 1, "callback pin defers OS unload")
+    check(cffi.call_raw(repeated, [41], 0), 42, "callback remains active after deferred library close")
+    check(lumen_ffi_call_one(repeated, 41), 42, "owner thread works after rejection")
+    check(cffi.callback_free(repeated), true, "repeated free")
+    check(lumen_ffi_probe_loaded(pin_library_path), 0, "freeing callback releases dynamic library pin")
+    check(cffi.callback_free(repeated), false, "double free")
+    check(lumen_ffi_call_one(repeated, 41), 0, "freed pointer returns zero")
+    let after_free = cffi.callback_stats(repeated)
+    check(after_free["active"], false, "freed callback inactive")
+    check(after_free["in_flight"], 0, "freed callback no in-flight calls")
+
+    let recursive = cffi.callback(reenter, "i64(i64)")
+    check(lumen_ffi_call_one(recursive, 8), 9, "reentrant native calls")
+    check(cffi.callback_free(recursive), true, "recursive free")
+    let self_freed = cffi.callback(free_self, "i64(ptr)")
+    check(lumen_ffi_call_ptr_one(self_freed, self_freed), 37, "self-free pointer return")
+    check(cffi.callback_stats(self_freed)["active"], false, "self-free inactive")
+    check(cffi.callback_stats(self_freed)["in_flight"], 0, "self-free drained")
+    let void_callback = cffi.callback(no_result, "void()")
+    check(lumen_ffi_call_void0(void_callback), 42, "void callback")
+    check(cffi.callback_free(void_callback), true, "void callback free")
+    let bool_callback = cffi.callback(fn(): true, "bool()")
+    check(lumen_ffi_call_bool0(bool_callback), 1, "boolean callback result")
+    check(cffi.callback_free(bool_callback), true, "boolean callback free")
+
+    let mixed = cffi.callback(mixed_word, "i8(u8,i8,ptr,bool)")
+    check(lumen_ffi_call_mixed_callback(mixed), -1, "mixed integer and pointer callback")
+    check(cffi.callback_free(mixed), true, "mixed callback free")
+    let identity = cffi.callback(pointer_identity, "ptr(ptr)")
+    check(lumen_ffi_call_ptr_identity(identity, 4660), 4660, "pointer callback return")
+    check(cffi.callback_free(identity), true, "pointer result callback free")
+    let void_words = cffi.callback(void_mixed, "void(ptr,bool)")
+    check(lumen_ffi_call_void_mixed(void_words), 42, "void callback with pointer and bool")
+    check(cffi.callback_error(), nil, "void callback has no error")
+    check(cffi.callback_free(void_words), true, "void mixed callback free")
+
+    let bad = cffi.callback(fail_callback, "i64(i64)")
+    check(lumen_ffi_call_one(bad, 0), 0, "error callback returns zero")
+    check(cffi.callback_error(), "expected callback failure", "callback error captured")
+    check(cffi.callback_error(), nil, "callback error consumed")
+    check(lumen_ffi_call_one(bad, 0), 0, "second callback error returns zero")
+    check(lumen_ffi_add_i32(20, 22), 42, "next outer extern call")
+    check(cffi.callback_error(), nil, "outer extern call clears stale callback error")
+    check(cffi.callback_free(bad), true, "error callback free")
+    let comparator = cffi.callback(compare, "i32(ptr,ptr)")
+    check(lumen_ffi_sort(comparator), 123, "qsort comparator")
+    check(cffi.callback_free(comparator), true, "qsort comparator free")
+    let stale = cffi.callback(cb0, "i64()")
+    let shutdown_library = cffi.dlopen(pin_library_path)
+    let shutdown_call = cffi.dlsym(shutdown_library, "lumen_ffi_pin_call")
+    check(cffi.call_raw(shutdown_call, [stale, 41], 0), 42, "shutdown pin setup")
+    check(cffi.dlclose(shutdown_library), true, "shutdown library close deferred")
+    check(lumen_ffi_after_shutdown(stale, pin_library_path), 0, "register shutdown hook")
+    print("callback fixture passed")

@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/liblumen_ffi_fixture.so":
+    fn lumen_ffi_fixed_var_sum(count: i32, ...) -> i32
+
+fn main():
+    print(lumen_ffi_fixed_var_sum(3, 10, 20, 30))

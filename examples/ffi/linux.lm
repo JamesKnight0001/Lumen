@@ -1,0 +1,113 @@
+repr(C) struct FfiPair:
+    first: i32
+    second: f64
+
+extern "C" from "examples/ffi/liblumen_ffi_fixture.so":
+    fn lumen_ffi_add_i32(left: i32, right: i32) -> i32
+    fn lumen_ffi_strlen(text: str) -> i64
+    fn lumen_ffi_mix(base: i32, scale: f64, offset: i32) -> i32
+    fn lumen_ffi_add_alias(left: c_int, right: c_int) -> c_int
+    fn lumen_ffi_f32_scale(left: f32, right: f32) -> f32
+    fn lumen_ffi_greeting() -> str
+    fn lumen_ffi_set_last_error(code: i32) -> i32
+    fn lumen_ffi_dirty_i8() -> i8
+    fn lumen_ffi_dirty_u8() -> u8
+    fn lumen_ffi_dirty_i16() -> i16
+    fn lumen_ffi_dirty_u16() -> u16
+    fn lumen_ffi_dirty_i32() -> i32
+    fn lumen_ffi_dirty_u32() -> u32
+    fn lumen_ffi_dirty_false() -> bool
+    fn lumen_ffi_dirty_true() -> bool
+    fn lumen_ffi_add_i8(a: i8, b: i8) -> i8
+    fn lumen_ffi_add_u8(a: u8, b: u8) -> u8
+    fn lumen_ffi_add_i16(a: i16, b: i16) -> i16
+    fn lumen_ffi_add_u16(a: u16, b: u16) -> u16
+    fn lumen_ffi_add_i32_width(a: i32, b: i32) -> i32
+    fn lumen_ffi_add_u32(a: u32, b: u32) -> u32
+    fn lumen_ffi_i64_min() -> i64
+    fn lumen_ffi_u64_max() -> u64
+    fn lumen_ffi_i64_below_language_limit() -> i64
+    fn lumen_ffi_i64_at_language_limit() -> i64
+    fn lumen_ffi_i64_above_language_limit() -> i64
+    fn lumen_ffi_i64_identity(value: i64) -> i64
+    fn lumen_ffi_u64_identity(value: u64) -> u64
+    fn lumen_ffi_c_long(value: c_long) -> c_long
+    fn lumen_ffi_c_uint(value: c_uint) -> c_uint
+    fn lumen_ffi_c_ulong(value: c_ulong) -> c_ulong
+    fn lumen_ffi_size_t(value: size_t) -> size_t
+    fn lumen_ffi_mixed_slots(a: i32, b: f64, c: i32, d: f64) -> i32
+    fn lumen_ffi_mixed_spill(a: i32, b: f64, c: i32, d: f64, e: i32, f: f64, g: i32, h: f64, i: i32, j: f64) -> f64
+    fn lumen_ffi_register_spill(a: i32, b: f64, c: i32, d: f64, e: i32, f: f64, g: i32, h: f64, i: i32, j: f64, k: i32, l: f64, m: i32, n: f64, o: f64, p: f64) -> f64
+    fn lumen_ffi_f32_return() -> f32
+    fn lumen_ffi_f64_return() -> f64
+    fn lumen_ffi_stack_alignment() -> i32
+    fn lumen_ffi_write_pair(out: *FfiPair) -> i32
+    fn lumen_ffi_fixed_var_sum(count: i32, a: i32, b: i32, c: i32) -> i32
+    fn lumen_ffi_invalid_utf8() -> str
+    fn lumen_ffi_check_utf16(text: ptr) -> i32
+    fn lumen_ffi_force_aligned_sse(a: f32, b: f32, c: f32, d: f32) -> f32
+
+fn main():
+    print(lumen_ffi_add_i32(20, 22))
+    print(lumen_ffi_strlen("Lumen on Linux"))
+    print(lumen_ffi_mix(6, 2.5, 3))
+    print(lumen_ffi_add_alias(8 as c_int, 9 as c_int))
+    print(lumen_ffi_f32_scale(1.5, 2.0))
+    print(lumen_ffi_greeting())
+    print(lumen_ffi_set_last_error(37))
+    print(cffi.last_error())
+    print(lumen_ffi_dirty_i8())
+    print(lumen_ffi_dirty_u8())
+    print(lumen_ffi_dirty_i16())
+    print(lumen_ffi_dirty_u16())
+    print(lumen_ffi_dirty_i32())
+    print(lumen_ffi_dirty_u32())
+    print(lumen_ffi_dirty_false())
+    print(lumen_ffi_dirty_true())
+    print(lumen_ffi_add_i8(-12, 7))
+    print(lumen_ffi_add_u8(200, 55))
+    print(lumen_ffi_add_i16(-30000, 1234))
+    print(lumen_ffi_add_u16(60000, 1234))
+    print(lumen_ffi_add_i32_width(-2000000000, 123))
+    print(lumen_ffi_add_u32(4000000000, 123))
+    print(lumen_ffi_i64_min())
+    print(lumen_ffi_i64_below_language_limit())
+    print(lumen_ffi_i64_at_language_limit())
+    print(lumen_ffi_i64_above_language_limit())
+    print(lumen_ffi_i64_identity(-9223372036854775807))
+    print(lumen_ffi_u64_identity(140737488355327))
+    print(lumen_ffi_c_long(123456 as c_long))
+    print(lumen_ffi_c_uint(4000000000 as c_uint))
+    print(lumen_ffi_c_ulong(123456 as c_ulong))
+    print(lumen_ffi_size_t(123456 as size_t))
+    print(lumen_ffi_mixed_slots(1, 2.5, 3, 4.5))
+    print(lumen_ffi_mixed_spill(1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0, 9, 10.0))
+    print(lumen_ffi_register_spill(1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0, 9, 10.0, 11, 12.0, 13, 14.0, 15.0, 16.0))
+    print(lumen_ffi_f32_return())
+    print(lumen_ffi_f64_return())
+    print(lumen_ffi_stack_alignment())
+    print(lumen_ffi_force_aligned_sse(1.0, 2.0, 3.0, 4.0))
+
+    let pair = cffi.cbuf(16)
+    print(lumen_ffi_write_pair(pair))
+    print(cffi.get_i32(pair, 0))
+    print(cffi.get_f64(pair, 8))
+    print(lumen_ffi_fixed_var_sum(3, 10, 20, 30))
+    let wide = cffi.utf16_buf("AΩ🙂")
+    print(lumen_ffi_check_utf16(wide))
+    print(cffi.utf16_read(wide))
+
+    let library = cffi.dlopen("examples/ffi/liblumen_ffi_fixture.so")
+    let symbol = cffi.dlsym(library, "lumen_ffi_add_i32")
+    print(cffi.call_raw(symbol, [20, 22], 0))
+    let missing = cffi.dlsym(library, "lumen_ffi_missing")
+    print(missing == 0)
+    print(cffi.dlerror() != "")
+    print(cffi.dlclose(library))
+    print(cffi.dlsym(library, "lumen_ffi_add_i32") == 0)
+    print(cffi.dlerror() != "")
+    print(cffi.dlclose(library))
+
+    let absent = cffi.dlopen("examples/ffi/no_such_library.so")
+    print(absent == 0)
+    print(cffi.dlerror() != "")
