@@ -123,7 +123,10 @@ static void test_callback_root(void) {
     lumen_allocs_since_gc = 512;
     lumen_gc_collect();
 
-    assert(lumen_live_count() == 1);
+    /* Only the registered callback's function object survives. Count the
+       collector's objects: lumen_live_count() also counts the runtime's own
+       tables, which it grows with xrealloc. */
+    assert(gc_count == 1);
     typedef int64_t (*Callback)(int64_t, int64_t, int64_t, int64_t);
     Callback callback = (Callback)(intptr_t)callback_handle;
     assert(callback(2, 0, 0, 0) == 42);

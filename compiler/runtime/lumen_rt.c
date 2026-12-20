@@ -962,6 +962,15 @@ static void *xrealloc(void *p, size_t n) {
                   ? lumen_allocator.realloc(lumen_allocator.ctx, p, n)
                   : realloc(p, n);
     if (!q) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    if (!p) {
+        /* realloc(NULL, n) allocates: count it like xalloc, so the xfree
+           that releases it balances and lumen_set_allocator sees that the
+           runtime has allocated. */
+        __atomic_add_fetch(&lumen_live_allocs, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&lumen_total_allocs, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&lumen_allocs_since_gc, 1, __ATOMIC_RELAXED);
+        tls_allocs_since_gc++;
+    }
     return q;
 }
 
