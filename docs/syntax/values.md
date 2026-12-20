@@ -71,7 +71,7 @@ print(0o755)          # 493
 
 ### Bitwise and shift operators
 
-Bitwise operators work on 48-bit signed two's-complement integers:
+Bitwise operators work on 64-bit signed two's-complement integers:
 
 ```lumen
 print(0xFF & 0x0F)    # 15     (bitwise AND)
@@ -82,12 +82,24 @@ print(1 << 8)         # 256    (left shift)
 print(256 >> 4)       # 16     (arithmetic right shift)
 ```
 
-### Integers are 48-bit
+### Integers are 64-bit
 
-Lumen integers range from `-140737488355328` to `140737488355327` inclusive
-(`-2⁴⁷` to `2⁴⁷−1`). Integer arithmetic wraps at these bounds. Adding one to
-the maximum gives the minimum. The runtime name `"i64"` reflects the word
-that carries the value. See [how memory works](../lumen/memory.md).
+Lumen integers range from `-9223372036854775808` to `9223372036854775807`
+inclusive (`-2⁶³` to `2⁶³−1`) on every engine. Integer arithmetic wraps at
+these bounds: adding one to the maximum gives the minimum. `int()` of a
+float outside the range saturates to the nearest bound.
+
+```lumen
+print(140737488355327 + 1)        # 140737488355328
+print(9223372036854775807 + 1)    # -9223372036854775808
+print(1 << 50)                    # 1125899906842624
+print(int(1e300))                 # 9223372036854775807
+```
+
+Values that fit in 48 bits are stored inline, and larger ones in a small
+heap cell, so the range costs nothing for ordinary numbers. See
+[how memory works](../lumen/memory.md). Whether overflow should keep
+wrapping or become an error is open in decision 0002.
 
 ## Booleans and nil
 

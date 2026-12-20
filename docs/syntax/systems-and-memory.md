@@ -29,11 +29,11 @@ Full bitwise and shift operators are built in, along with compound assignments:
 
 | Operator | Meaning | Compound Form |
 |---|---|---|
-| `a & b` | Bitwise AND (48-bit signed) | `a &= b` |
-| `a \| b` | Bitwise OR (48-bit signed) | `a \|= b` |
-| `a ^ b` | Bitwise XOR (48-bit signed) | `a ^= b` |
-| `~a` | Bitwise NOT (48-bit signed) | - |
-| `a << b` | Left shift, wrapped to 48 bits | `a <<= b` |
+| `a & b` | Bitwise AND (64-bit signed) | `a &= b` |
+| `a \| b` | Bitwise OR (64-bit signed) | `a \|= b` |
+| `a ^ b` | Bitwise XOR (64-bit signed) | `a ^= b` |
+| `~a` | Bitwise NOT (64-bit signed) | - |
+| `a << b` | Left shift, wrapped to 64 bits | `a <<= b` |
 | `a >> b` | Arithmetic right shift, extending the sign bit | `a >>= b` |
 | `a % b` | Modulo | `a %= b` |
 
@@ -182,8 +182,8 @@ free it once through its original pointer.
 
 Hosted programs can allocate raw memory with `mem`. A positive allocation
 size returns a pointer on success. Raw allocations are owned by the caller.
-Integer reads return Lumen values with a signed 48-bit payload, even when
-the memory field is 64 bits wide.
+Integer reads return exact Lumen integers. A `u64` value above
+`9223372036854775807` reads back as its signed 64-bit equivalent.
 
 | Function | Signature | Description |
 |---|---|---|

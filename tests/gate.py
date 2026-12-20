@@ -95,6 +95,9 @@ def suites():
     s = [
         Suite("build", ["cargo", "build", "--manifest-path", MANIFEST], level="fast",
               min_cases=0, why="debug CLI used by every later suite"),
+        Suite("versions", py("check_versions.py"), level="fast", counter=count_runner,
+              needs=[os.path.join(HERE, "check_versions.py")],
+              why="README, Cargo URLs, release workflow and website agree with Cargo.toml"),
         Suite("gate-selftest", [sys.executable, "-m", "unittest", "discover", "-s", HERE,
                                 "-p", "test_gate.py"], level="fast", counter=count_unittest,
               needs=[os.path.join(HERE, "test_gate.py")],

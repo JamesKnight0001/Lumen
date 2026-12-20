@@ -66,7 +66,7 @@ lumen emit structlib.lm --kind obj -o structlib.o
 
 | Lumen declaration | C boundary | Ownership or conversion |
 |---|---|---|
-| `i8` through `i64`, `u8` through `u64` | Corresponding fixed-width C integer | Hosted calculations operate on signed 48-bit values. |
+| `i8` through `i64`, `u8` through `u64` | Corresponding fixed-width C integer | Hosted calculations operate on signed 64-bit values. |
 | `f64` | `double` | IEEE-754 binary64. |
 | `-> nil` | `void` | A fallible `nil` export still returns its status. |
 | `str` parameter | `const char *` and `size_t` | The library copies the specified bytes, including embedded NULs. |

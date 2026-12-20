@@ -6,8 +6,8 @@ rust-version = "1.74"
 description = "The Lumen programming language: lexer, parser, tree-walking interpreter, and native x86-64 backend that produce byte-identical output."
 license = "MIT"
 readme = "../README.md"
-repository = "https://github.com/lumen-lang/lumen"
-homepage = "https://github.com/lumen-lang/lumen"
+repository = "https://github.com/JamesKnight0001/Lumen"
+homepage = "https://github.com/JamesKnight0001/Lumen"
 keywords = ["compiler", "language", "interpreter", "codegen", "x86-64"]
 categories = ["compilers", "development-tools"]
 
