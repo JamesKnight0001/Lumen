@@ -1,0 +1,7 @@
+import cffi
+
+fn cb(value):
+    return value
+
+fn main():
+    cffi.callback(cb, "i32(void)")

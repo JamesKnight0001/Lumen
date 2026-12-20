@@ -1,0 +1,5 @@
+fn main():
+    let library = cffi.dlopen("examples/ffi/lumen_ffi_fixture.dll")
+    let symbol = cffi.dlsym(library, "lumen_ffi_add_i32")
+    cffi.dlclose(library)
+    print(cffi.call_raw(symbol, [], 0))

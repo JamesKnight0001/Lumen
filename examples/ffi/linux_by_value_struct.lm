@@ -1,0 +1,9 @@
+repr(C) struct FfiPair:
+    first: i32
+    second: f64
+
+extern "C" from "examples/ffi/no_such_library.so":
+    fn must_not_resolve(value: FfiPair) -> i32
+
+fn main():
+    print(must_not_resolve(cffi.cbuf(16)))

@@ -102,17 +102,101 @@ fn run_native_build(file: &str, args: &[String]) -> ! {
         eprint!("{}", String::from_utf8_lossy(&built.stderr));
         fatal(&format!("error: this program {reason}, so `lumen run` executes it as a native build, and the build failed (see above)"));
     }
-    let prog_args: Vec<&String> = args
-        .iter()
-        .skip(3)
-        .filter(|a| a.as_str() != "--interp" && a.as_str() != "--vm")
-        .collect();
+    let prog_args = runtime_program_args(args);
     let status = Command::new(&exe).args(&prog_args).status();
     let _ = std::fs::remove_dir_all(&dir);
     match status {
         Ok(st) => std::process::exit(st.code().unwrap_or(1)),
         Err(e) => fatal(&format!("cannot run native build: {e}")),
     }
+}
+
+fn runtime_program_args(args: &[String]) -> Vec<&String> {
+    let mut out = Vec::new();
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--vm" | "--interp" | "--allow-fallback" => i += 1,
+            "--engine" => i = (i + 2).min(args.len()),
+            value if value.starts_with("--engine=") => i += 1,
+            _ => {
+                out.push(&args[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunEngineOptions {
+    use_vm: bool,
+    allow_fallback: bool,
+}
+
+fn parse_run_engine_options(args: &[String], default_vm: bool) -> Result<RunEngineOptions, String> {
+    let mut engine = None;
+    let mut force_vm = false;
+    let mut force_interp = false;
+    let mut allow_fallback = false;
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--vm" => force_vm = true,
+            "--interp" => force_interp = true,
+            "--allow-fallback" => allow_fallback = true,
+            "--engine" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    "error: --engine needs 'vm' or 'interp'".to_string()
+                })?;
+                engine = Some(value.as_str());
+                i += 1;
+            }
+            value if value.starts_with("--engine=") => {
+                engine = Some(&value[9..]);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if force_vm && force_interp {
+        return Err("error: --vm and --interp cannot be used together".into());
+    }
+    let engine_vm = match engine {
+        Some("vm") => Some(true),
+        Some("interp") => Some(false),
+        Some(other) => {
+            return Err(format!(
+                "error: unknown run engine '{other}' (expected 'vm' or 'interp')"
+            ))
+        }
+        None => None,
+    };
+    if (engine_vm == Some(false) && force_vm) || (engine_vm == Some(true) && force_interp) {
+        return Err("error: --engine conflicts with --vm or --interp".into());
+    }
+    let use_vm = engine_vm.unwrap_or({
+        if force_vm {
+            true
+        } else if force_interp {
+            false
+        } else {
+            default_vm
+        }
+    });
+    if allow_fallback && !use_vm {
+        return Err("error: --allow-fallback requires the VM engine".into());
+    }
+    Ok(RunEngineOptions {
+        use_vm,
+        allow_fallback,
+    })
+}
+
+fn vm_fallback_notice(reason: &str) -> String {
+    format!(
+        "lumen: VM cannot run this program ({reason}); running it with the tree-walking interpreter because --allow-fallback was specified"
+    )
 }
 
 fn main() {
@@ -323,6 +407,7 @@ fn main() {
                 if matches!(
                     a,
                     "-o" | "--kind"
+                        | "--engine"
                         | "--backend"
                         | "--target"
                         | "--icon"
@@ -440,10 +525,16 @@ fn main() {
         // 1.5-2x faster than the tree-walking interpreter and passes the same
         // test suites with the same output and error reports (PERF-06).
         // `--interp` or LUMEN_VM=0 selects the tree-walking interpreter.
-        let use_vm = args.iter().any(|a| a == "--vm")
-            || (!args.iter().any(|a| a == "--interp")
-                && std::env::var("LUMEN_VM").as_deref() != Ok("0"));
-        let vm_strict = std::env::var("LUMEN_VM_STRICT").as_deref() == Ok("1");
+        let engine_options = parse_run_engine_options(
+            &args,
+            std::env::var("LUMEN_VM").as_deref() != Ok("0"),
+        )
+        .unwrap_or_else(|e| fatal(&e));
+        let use_vm = engine_options.use_vm;
+        // VM execution is strict by default. Keep the historical environment
+        // switch as an explicit strict override, and make fallback opt-in.
+        let vm_strict = std::env::var("LUMEN_VM_STRICT").as_deref() == Ok("1")
+            || !engine_options.allow_fallback;
         // Interpreter and VM values are single-threaded (Rc), so a program
         // that starts OS threads is compiled natively and run instead.
         // LUMEN_RUN_NATIVE=0 keeps it in-process (thread.spawn then errors).
@@ -473,7 +564,9 @@ fn main() {
                         match lumenc::vm::run_with_diagnostics(&prog) {
                             (Ok(()), _, _) => return Ok((Ok(()), 0, Vec::new())),
                             (Err(ref e), _, _)
-                                if !vm_strict && e.starts_with("unsupported in vm:") => {}
+                                if !vm_strict && e.starts_with("unsupported in vm:") => {
+                                    eprintln!("{}", vm_fallback_notice(e));
+                                }
                             (Err(e), line, trace) => return Ok((Err(e), line, trace)),
                         }
                     }
@@ -3236,7 +3329,7 @@ fn print_usage() {
         env!("CARGO_PKG_VERSION")
     );
     eprintln!("USAGE:");
-    eprintln!("  lumen run    [file.lm] [--interp]    run via the register bytecode VM, or --interp for the tree-walking interpreter (uses lumen.toml entry if omitted)");
+    eprintln!("  lumen run    [file.lm] [--engine vm|interp] [--allow-fallback]  run in the VM by default; VM errors are strict unless fallback is enabled (uses lumen.toml entry if omitted)");
     eprintln!(
         "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--windows-gui] [--lto] [--backend llvm|asm] [--target <t>]"
     );
@@ -3416,5 +3509,78 @@ fn run_doctor_json() {
     println!("}}");
     if !ready {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod run_engine_cli_tests {
+    use super::*;
+
+    fn args(rest: &[&str]) -> Vec<String> {
+        std::iter::once("lumen")
+            .chain(std::iter::once("run"))
+            .chain(rest.iter().copied())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn engine_flag_selects_vm_or_interpreter() {
+        let vm = parse_run_engine_options(&args(&["app.lm", "--engine", "vm"]), false).unwrap();
+        let interp =
+            parse_run_engine_options(&args(&["app.lm", "--engine=interp"]), true).unwrap();
+        assert_eq!(
+            vm,
+            RunEngineOptions {
+                use_vm: true,
+                allow_fallback: false
+            }
+        );
+        assert_eq!(
+            interp,
+            RunEngineOptions {
+                use_vm: false,
+                allow_fallback: false
+            }
+        );
+    }
+
+    #[test]
+    fn vm_fallback_requires_explicit_opt_in() {
+        let strict = parse_run_engine_options(&args(&["app.lm", "--vm"]), true).unwrap();
+        let opted_in = parse_run_engine_options(
+            &args(&["app.lm", "--engine", "vm", "--allow-fallback"]),
+            true,
+        )
+        .unwrap();
+        assert!(!strict.allow_fallback);
+        assert!(opted_in.allow_fallback);
+        assert!(
+            parse_run_engine_options(
+                &args(&["app.lm", "--interp", "--allow-fallback"]),
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn native_execution_drops_engine_flags_from_program_arguments() {
+        let command = args(&["app.lm", "--engine", "vm", "--allow-fallback", "first"]);
+        assert_eq!(
+            runtime_program_args(&command)
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>(),
+            ["first"]
+        );
+    }
+
+    #[test]
+    fn fallback_notice_names_the_reason_and_interpreter() {
+        let notice = vm_fallback_notice("unsupported in vm: extern C block");
+        assert!(notice.contains("extern C block"));
+        assert!(notice.contains("tree-walking interpreter"));
+        assert!(notice.contains("--allow-fallback"));
     }
 }

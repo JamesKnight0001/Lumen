@@ -1,5 +1,7 @@
 # Building and calling a Windows library
 
+This page describes producing a DLL from Lumen. To call an existing DLL from a Lumen program, declare its exported functions with extern C and run with lumen run --interp, or build a native executable. See Calling C libraries and DLLs (ffi.md) for the interpreter FFI limits and a runnable fixture. The declaration must match the real native ABI; a mismatch can corrupt memory or crash the process. Disconnect native callbacks before calling cffi.callback_free; interpreted release tracks in-flight callbacks internally, while compiled callback pools retain their existing contract.
+
 Use `--kind cdylib` when a C or C++ application needs to call Lumen code through a Windows DLL. The generated header describes C ABI version 3. Hosted initialization runs lazily on the first exported call, including any top-level Lumen statements.
 
 ## Build a library and call it from C

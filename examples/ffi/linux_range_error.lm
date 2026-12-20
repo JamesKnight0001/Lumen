@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/liblumen_ffi_fixture.so":
+    fn lumen_ffi_add_i8(a: i8, b: i8) -> i8
+
+fn main():
+    print(lumen_ffi_add_i8(128, 1))

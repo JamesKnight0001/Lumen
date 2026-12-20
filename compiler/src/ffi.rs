@@ -4,6 +4,7 @@
 #![cfg(any(windows, unix))]
 
 use crate::ast::{ExternFn, Type};
+use crate::ffi_descriptor::{ExternDescriptor, FfiType};
 use crate::interp::Value;
 use std::arch::global_asm;
 use std::ffi::CString;
@@ -13,10 +14,18 @@ use std::os::raw::{c_char, c_void};
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn LoadLibraryExA(name: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     #[allow(dead_code)]
     fn FreeLibrary(module: *mut c_void) -> i32;
     fn GetLastError() -> u32;
+    fn SetLastError(code: u32);
+    fn RtlCaptureStackBackTrace(
+        frames_to_skip: u32,
+        frames_to_capture: u32,
+        back_trace: *mut *mut c_void,
+        back_trace_hash: *mut u32,
+    ) -> u16;
 }
 
 #[cfg(unix)]
@@ -30,10 +39,57 @@ extern "C" {
     fn posix_dlclose(handle: *mut c_void) -> i32;
     #[link_name = "dlerror"]
     fn posix_dlerror() -> *const c_char;
+    #[cfg(target_os = "linux")]
+    fn __errno_location() -> *mut i32;
+    #[cfg(target_os = "macos")]
+    fn __error() -> *mut i32;
 }
 
-fn last_dl_map() -> &'static std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>>
-{
+std::thread_local! {
+    static LAST_OS_ERROR: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(windows)]
+fn reset_os_error() {
+    unsafe { SetLastError(0) };
+}
+#[cfg(all(unix, target_os = "linux"))]
+fn reset_os_error() {
+    unsafe { *__errno_location() = 0 }
+}
+#[cfg(all(unix, target_os = "macos"))]
+fn reset_os_error() {
+    unsafe { *__error() = 0 }
+}
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn reset_os_error() {}
+
+#[cfg(windows)]
+fn capture_os_error() {
+    LAST_OS_ERROR.with(|slot| slot.set(unsafe { GetLastError() as i32 }));
+}
+#[cfg(all(unix, target_os = "linux"))]
+fn capture_os_error() {
+    let value = unsafe { *__errno_location() };
+    LAST_OS_ERROR.with(|slot| slot.set(value));
+}
+#[cfg(all(unix, target_os = "macos"))]
+fn capture_os_error() {
+    let value = unsafe { *__error() };
+    LAST_OS_ERROR.with(|slot| slot.set(value));
+}
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn capture_os_error() {
+    let value = 0;
+    LAST_OS_ERROR.with(|slot| slot.set(value));
+}
+
+pub fn last_os_error() -> i64 {
+    LAST_OS_ERROR.with(|slot| slot.get() as i64)
+}
+
+fn last_dl_map(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>> {
     static MAP: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, String>>,
     > = std::sync::OnceLock::new();
@@ -41,10 +97,214 @@ fn last_dl_map() -> &'static std::sync::Mutex<std::collections::HashMap<std::thr
 }
 
 fn dll_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, usize>>,
-    > = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn typed_library_cache_key(library: &str) -> String {
+    #[cfg(windows)]
+    {
+        std::path::Path::new(library)
+            .canonicalize()
+            .map(|path| path.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|_| library.to_ascii_lowercase())
+    }
+    #[cfg(unix)]
+    {
+        library.to_string()
+    }
+}
+
+#[cfg(windows)]
+unsafe fn open_typed_library(library: &str, name: *const c_char) -> *mut c_void {
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+    // Explicit relative paths are intentional loads. Resolve them before
+    // using DLL_LOAD_DIR; bare DLL names keep the secure system search.
+    let explicit_path = library.contains('/') || library.contains('\\');
+    let resolved = if explicit_path {
+        match std::path::Path::new(library).canonicalize() {
+            Ok(path) => match CString::new(path.to_string_lossy().as_bytes()) {
+                Ok(path) => Some(path),
+                Err(_) => {
+                    SetLastError(123);
+                    return std::ptr::null_mut();
+                }
+            },
+            Err(_) => {
+                SetLastError(126);
+                return std::ptr::null_mut();
+            }
+        }
+    } else {
+        None
+    };
+    let mut flags = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    if resolved.is_some() || std::path::Path::new(library).is_absolute() {
+        flags |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+    }
+    let name = resolved.as_ref().map_or(name, |path| path.as_ptr());
+    LoadLibraryExA(name, std::ptr::null_mut(), flags)
+}
+
+#[cfg(unix)]
+unsafe fn open_typed_library(_library: &str, name: *const c_char) -> *mut c_void {
+    posix_dlerror();
+    posix_dlopen(name, 2) // RTLD_NOW | RTLD_LOCAL
+}
+
+unsafe fn close_typed_library(module: *mut c_void) {
+    #[cfg(windows)]
+    {
+        let _ = FreeLibrary(module);
+    }
+    #[cfg(unix)]
+    {
+        let _ = posix_dlclose(module);
+    }
+}
+
+unsafe fn typed_symbol(
+    module: *mut c_void,
+    name: *const c_char,
+) -> Result<Option<*mut c_void>, String> {
+    #[cfg(windows)]
+    {
+        let symbol = GetProcAddress(module, name);
+        if symbol.is_null() {
+            Err(format!(
+                "GetProcAddress failed (Win32 error {})",
+                GetLastError()
+            ))
+        } else {
+            Ok(Some(symbol))
+        }
+    }
+    #[cfg(unix)]
+    {
+        posix_dlerror();
+        let symbol = posix_dlsym(module, name);
+        let error = posix_dlerror();
+        let error = if error.is_null() {
+            None
+        } else {
+            Some(
+                std::ffi::CStr::from_ptr(error)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        posix_symbol_outcome(symbol, error)
+    }
+}
+
+#[cfg(unix)]
+fn posix_symbol_outcome(
+    symbol: *mut c_void,
+    error: Option<String>,
+) -> Result<Option<*mut c_void>, String> {
+    match error {
+        Some(error) => Err(error),
+        None => Ok((!symbol.is_null()).then_some(symbol)),
+    }
+}
+
+fn require_typed_callable_symbol(
+    lookup: Result<Option<*mut c_void>, String>,
+    library: &str,
+    symbol: &str,
+) -> Result<*mut c_void, String> {
+    match lookup {
+        Ok(Some(pointer)) => Ok(pointer),
+        Ok(None) => Err(format!(
+            "FFI: symbol '{symbol}' in '{library}' resolved to NULL; cannot invoke it as a function"
+        )),
+        Err(detail) => Err(format!(
+            "FFI: symbol '{symbol}' lookup failed in '{library}': {detail}"
+        )),
+    }
+}
+
+unsafe fn resolve_typed_symbol(
+    library: &str,
+    library_name: &CString,
+    symbol_name: &CString,
+) -> Result<*mut c_void, String> {
+    let key = typed_library_cache_key(library);
+    let mut cache = dll_cache()
+        .lock()
+        .map_err(|_| "FFI: typed library cache is unavailable".to_string())?;
+    if let Some(&module) = cache.get(&key) {
+        return require_typed_callable_symbol(
+            typed_symbol(module as *mut c_void, symbol_name.as_ptr()),
+            library,
+            &symbol_name.to_string_lossy(),
+        );
+    }
+
+    let opened = open_typed_library(library, library_name.as_ptr());
+    if opened.is_null() {
+        #[cfg(windows)]
+        let detail = format!("Win32 error {}", GetLastError());
+        #[cfg(unix)]
+        let detail = {
+            let error = posix_dlerror();
+            if error.is_null() {
+                "unknown loader error".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(error)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        return Err(format!("FFI: could not load library '{library}': {detail}"));
+    }
+    let symbol = match require_typed_callable_symbol(
+        typed_symbol(opened, symbol_name.as_ptr()),
+        library,
+        &symbol_name.to_string_lossy(),
+    ) {
+        Ok(symbol) => symbol,
+        Err(error) => {
+            close_typed_library(opened);
+            return Err(error);
+        }
+    };
+
+    #[cfg(windows)]
+    let module = if let Some(&existing) = cache.values().find(|&&module| module == opened as usize)
+    {
+        close_typed_library(opened);
+        existing
+    } else {
+        opened as usize
+    };
+    #[cfg(unix)]
+    let module = opened as usize;
+    cache.insert(key, module);
+    Ok(symbol)
+}
+
+/// Resolve a callable address for an internal, statically typed API table.
+///
+/// A successfully resolved library is pinned by the typed library cache for
+/// the remainder of the process. Public `cffi.dlclose` cannot invalidate this
+/// pointer, because that API owns separate loader references and tokens.
+///
+/// # Safety
+/// The caller must use the library's actual function signature and calling
+/// convention when converting and invoking the returned address. This helper
+/// is not the public `cffi.dlsym` API, whose result is an owned symbol token.
+pub(crate) unsafe fn resolve_pinned_symbol(
+    library: &str,
+    symbol: &str,
+) -> Result<*mut c_void, String> {
+    let library_name =
+        CString::new(library).map_err(|_| "FFI: library name has interior NUL".to_string())?;
+    let symbol_name =
+        CString::new(symbol).map_err(|_| "FFI: function name has interior NUL".to_string())?;
+    resolve_typed_symbol(library, &library_name, &symbol_name)
 }
 
 fn set_dl_err(msg: String) {
@@ -61,21 +321,377 @@ pub fn last_dl_error() -> String {
         .unwrap_or_default()
 }
 
+const LIBRARY_HANDLE_KIND: u64 = 1;
+const SYMBOL_HANDLE_KIND: u64 = 2;
+const HANDLE_GENERATION_MASK: u32 = 0x0fff_ffff;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HandleParts {
+    kind: u64,
+    index: usize,
+    generation: u32,
+}
+
+fn encode_handle(kind: u64, index: usize, generation: u32) -> i64 {
+    (((kind & 0xf) << 60)
+        | (((generation & HANDLE_GENERATION_MASK) as u64) << 32)
+        | (index as u64 + 1)) as i64
+}
+
+fn decode_handle(handle: i64) -> Option<HandleParts> {
+    if handle <= 0 {
+        return None;
+    }
+    let raw = handle as u64;
+    let slot = raw as u32;
+    if slot == 0 {
+        return None;
+    }
+    Some(HandleParts {
+        kind: raw >> 60,
+        index: (slot - 1) as usize,
+        generation: ((raw >> 32) as u32) & HANDLE_GENERATION_MASK,
+    })
+}
+
+struct GenSlot<T> {
+    generation: u32,
+    value: Option<T>,
+}
+
+struct DynamicLibrary {
+    module: usize,
+    active_calls: usize,
+    callback_pins: usize,
+    closing: bool,
+}
+
+struct DynamicHandles {
+    libraries: Vec<GenSlot<DynamicLibrary>>,
+    free_libraries: Vec<usize>,
+    symbols: Vec<GenSlot<(i64, usize)>>,
+    free_symbols: Vec<usize>,
+}
+
+impl DynamicHandles {
+    fn new() -> Self {
+        Self {
+            libraries: Vec::new(),
+            free_libraries: Vec::new(),
+            symbols: Vec::new(),
+            free_symbols: Vec::new(),
+        }
+    }
+
+    fn insert_library(&mut self, module: usize) -> i64 {
+        let index = self.free_libraries.pop().unwrap_or_else(|| {
+            self.libraries.push(GenSlot {
+                generation: 1,
+                value: None,
+            });
+            self.libraries.len() - 1
+        });
+        let slot = &mut self.libraries[index];
+        slot.value = Some(DynamicLibrary {
+            module,
+            active_calls: 0,
+            callback_pins: 0,
+            closing: false,
+        });
+        encode_handle(LIBRARY_HANDLE_KIND, index, slot.generation)
+    }
+
+    fn library(&self, handle: i64) -> Option<usize> {
+        let parts = decode_handle(handle)?;
+        if parts.kind != LIBRARY_HANDLE_KIND {
+            return None;
+        }
+        let slot = self.libraries.get(parts.index)?;
+        if slot.generation == parts.generation {
+            slot.value
+                .as_ref()
+                .filter(|library| !library.closing)
+                .map(|library| library.module)
+        } else {
+            None
+        }
+    }
+
+    fn insert_symbol(&mut self, library: i64, pointer: usize) -> i64 {
+        let index = self.free_symbols.pop().unwrap_or_else(|| {
+            self.symbols.push(GenSlot {
+                generation: 1,
+                value: None,
+            });
+            self.symbols.len() - 1
+        });
+        let slot = &mut self.symbols[index];
+        slot.value = Some((library, pointer));
+        encode_handle(SYMBOL_HANDLE_KIND, index, slot.generation)
+    }
+
+    fn begin_library_call(&mut self, handle: i64) -> Option<DynamicCallLease> {
+        let parts = decode_handle(handle)?;
+        if parts.kind != LIBRARY_HANDLE_KIND {
+            return None;
+        }
+        let slot = self.libraries.get_mut(parts.index)?;
+        if slot.generation != parts.generation {
+            return None;
+        }
+        let library = slot.value.as_mut()?;
+        if library.closing {
+            return None;
+        }
+        library.active_calls += 1;
+        Some(DynamicCallLease {
+            library_index: parts.index,
+            library_handle: handle,
+            pointer: library.module,
+        })
+    }
+
+    fn symbol(&self, handle: i64) -> Option<(i64, usize)> {
+        let parts = decode_handle(handle)?;
+        if parts.kind != SYMBOL_HANDLE_KIND {
+            return None;
+        }
+        let slot = self.symbols.get(parts.index)?;
+        if slot.generation != parts.generation {
+            return None;
+        }
+        let (library, pointer) = slot.value.as_ref()?;
+        self.library(*library)?;
+        Some((*library, *pointer))
+    }
+
+    fn begin_symbol_call(&mut self, handle: i64) -> Option<DynamicCallLease> {
+        let (library_handle, pointer) = self.symbol(handle)?;
+        let parts = decode_handle(library_handle)?;
+        let library_slot = self.libraries.get_mut(parts.index)?;
+        if library_slot.generation != parts.generation {
+            return None;
+        }
+        let library = library_slot.value.as_mut()?;
+        if library.closing {
+            return None;
+        }
+        library.active_calls += 1;
+        Some(DynamicCallLease {
+            library_index: parts.index,
+            library_handle,
+            pointer,
+        })
+    }
+
+    fn end_symbol_call(&mut self, library_index: usize) -> Option<usize> {
+        let slot = self.libraries.get_mut(library_index)?;
+        let library = slot.value.as_mut()?;
+        library.active_calls = library.active_calls.saturating_sub(1);
+        if library.closing && library.active_calls == 0 && library.callback_pins == 0 {
+            let module = slot.value.take()?.module;
+            self.free_libraries.push(library_index);
+            Some(module)
+        } else {
+            None
+        }
+    }
+
+    fn pin_callbacks(&mut self, handle: i64, count: usize) -> Option<usize> {
+        if count == 0 {
+            return None;
+        }
+        let parts = decode_handle(handle)?;
+        if parts.kind != LIBRARY_HANDLE_KIND {
+            return None;
+        }
+        let slot = self.libraries.get_mut(parts.index)?;
+        if slot.generation != parts.generation {
+            return None;
+        }
+        let library = slot.value.as_mut()?;
+        if library.closing {
+            return None;
+        }
+        library.callback_pins = library.callback_pins.checked_add(count)?;
+        Some(parts.index)
+    }
+
+    fn unpin_callbacks(&mut self, library_index: usize, count: usize) -> Option<usize> {
+        let slot = self.libraries.get_mut(library_index)?;
+        let library = slot.value.as_mut()?;
+        library.callback_pins = library.callback_pins.saturating_sub(count);
+        if library.closing && library.active_calls == 0 && library.callback_pins == 0 {
+            let module = slot.value.take()?.module;
+            self.free_libraries.push(library_index);
+            Some(module)
+        } else {
+            None
+        }
+    }
+
+    fn remove_library(&mut self, handle: i64) -> Option<Option<usize>> {
+        let parts = decode_handle(handle)?;
+        if parts.kind != LIBRARY_HANDLE_KIND {
+            return None;
+        }
+        let slot = self.libraries.get_mut(parts.index)?;
+        if slot.generation != parts.generation {
+            return None;
+        }
+        let library = slot.value.as_mut()?;
+        if library.closing {
+            return None;
+        }
+        library.closing = true;
+        let module = if library.active_calls == 0 && library.callback_pins == 0 {
+            Some(slot.value.take()?.module)
+        } else {
+            None
+        };
+        slot.generation = next_generation(slot.generation);
+        if module.is_some() {
+            self.free_libraries.push(parts.index);
+        }
+        for (index, symbol) in self.symbols.iter_mut().enumerate() {
+            if symbol
+                .value
+                .as_ref()
+                .is_some_and(|(library, _)| *library == handle)
+            {
+                symbol.value = None;
+                symbol.generation = next_generation(symbol.generation);
+                self.free_symbols.push(index);
+            }
+        }
+        Some(module)
+    }
+}
+
+struct DynamicCallLease {
+    library_index: usize,
+    library_handle: i64,
+    pointer: usize,
+}
+
+impl Drop for DynamicCallLease {
+    fn drop(&mut self) {
+        let module = dynamic_handles()
+            .lock()
+            .ok()
+            .and_then(|mut handles| handles.end_symbol_call(self.library_index));
+        if let Some(module) = module {
+            unsafe { close_typed_library(module as *mut c_void) };
+        }
+    }
+}
+
+fn next_generation(current: u32) -> u32 {
+    let next = (current.wrapping_add(1)) & HANDLE_GENERATION_MASK;
+    if next == 0 {
+        1
+    } else {
+        next
+    }
+}
+
+fn dynamic_handles() -> &'static std::sync::Mutex<DynamicHandles> {
+    static HANDLES: std::sync::OnceLock<std::sync::Mutex<DynamicHandles>> =
+        std::sync::OnceLock::new();
+    HANDLES.get_or_init(|| std::sync::Mutex::new(DynamicHandles::new()))
+}
+
+fn callback_library_pins(
+) -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::collections::HashSet<usize>>> {
+    static PINS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<usize, std::collections::HashSet<usize>>>,
+    > = std::sync::OnceLock::new();
+    PINS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn pin_callback_libraries(
+    library_handle: i64,
+    callbacks: &[usize],
+) -> Result<(), String> {
+    if callbacks.is_empty() {
+        return Ok(());
+    }
+    let parts = decode_handle(library_handle)
+        .filter(|parts| parts.kind == LIBRARY_HANDLE_KIND)
+        .ok_or_else(|| {
+            "cffi.call_raw: invalid library handle while pinning callbacks".to_string()
+        })?;
+    let mut pins = callback_library_pins()
+        .lock()
+        .map_err(|_| "cffi.call_raw: callback library pin table is unavailable".to_string())?;
+    let missing = callbacks
+        .iter()
+        .copied()
+        .filter(|pointer| {
+            !pins
+                .get(pointer)
+                .is_some_and(|libraries| libraries.contains(&parts.index))
+        })
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut handles = dynamic_handles()
+        .lock()
+        .map_err(|_| "cffi.call_raw: dynamic handle table is unavailable".to_string())?;
+    let index = handles
+        .pin_callbacks(library_handle, missing.len())
+        .ok_or_else(|| "cffi.call_raw: library closed while pinning callbacks".to_string())?;
+    for pointer in missing {
+        pins.entry(pointer).or_default().insert(index);
+    }
+    Ok(())
+}
+
+pub(crate) fn release_callback_library_pins(callback: usize) {
+    let libraries = callback_library_pins()
+        .lock()
+        .ok()
+        .and_then(|mut pins| pins.remove(&callback))
+        .unwrap_or_default();
+    if libraries.is_empty() {
+        return;
+    }
+    let modules = dynamic_handles().lock().ok().map(|mut handles| {
+        libraries
+            .into_iter()
+            .filter_map(|index| handles.unpin_callbacks(index, 1))
+            .collect::<Vec<_>>()
+    });
+    if let Some(modules) = modules {
+        for module in modules {
+            unsafe { close_typed_library(module as *mut c_void) };
+        }
+    }
+}
+
 #[cfg(windows)]
 global_asm!(
     r#"
     .globl lumen_ffi_trampoline
+    .seh_proc lumen_ffi_trampoline
 lumen_ffi_trampoline:
     // rcx = target, rdx = *args[argc], r8 = argc (0..=16), r9 = *out_xmm
     push rbp
-    mov rbp, rsp
+    .seh_pushreg rbp
     push rsi
+    .seh_pushreg rsi
     push rdi
+    .seh_pushreg rdi
     push rbx
+    .seh_pushreg rbx
+    mov rbp, rsp
+    .seh_setframe rbp, 0
+    .seh_endprologue
     mov rax, rcx            // target fn
     mov rdi, rdx            // args ptr
     mov rbx, r8             // argc
-    push r9                 // save out_xmm at [rbp-32]
+    push r9                 // save out_xmm at [rbp-8]
 
     // reserve round16(32 + 8*max(0, argc - 4)) keeping 16-byte stack alignment
     mov r11, rbx
@@ -115,14 +731,15 @@ lumen_ffi_trampoline:
     mov r9, [rdi+24]
     movq xmm3, [rdi+24]
 9:  call rax
-    lea rsp, [rbp-32]
-    pop r10                 // out_xmm
+    mov r10, [rbp-8]        // out_xmm
     movq [r10], xmm0
+    lea rsp, [rbp]
     pop rbx
     pop rdi
     pop rsi
     pop rbp
     ret
+    .seh_endproc
 "#
 );
 
@@ -130,19 +747,26 @@ lumen_ffi_trampoline:
 global_asm!(
     r#"
     .globl lumen_com_trampoline
+    .seh_proc lumen_com_trampoline
 lumen_com_trampoline:
     // rcx=fnptr rdx=obj r8=nargs r9=args; out_xmm = 5th arg (stack)
     push rbp
-    mov rbp, rsp
+    .seh_pushreg rbp
     push rsi
+    .seh_pushreg rsi
     push rdi
+    .seh_pushreg rdi
     push rbx
+    .seh_pushreg rbx
+    mov rbp, rsp
+    .seh_setframe rbp, 0
+    .seh_endprologue
     mov rax, rcx           // fnptr
     mov rsi, rdx           // obj (this)
     mov rbx, r8            // nargs
     mov rdi, r9            // args ptr
-    mov r10, [rbp+48]      // out_xmm (ret8+rbp8+3 pushes24 = 40; +8 = first stack arg at 48)
-    push r10               // save out_xmm at [rbp-32]
+    mov r10, [rbp+72]      // out_xmm (fifth argument after four saved registers)
+    push r10               // save out_xmm at [rbp-8]
     // reserve round16(32 + 8*max(0,nargs-3))
     mov r11, rbx
     sub r11, 3
@@ -176,14 +800,15 @@ lumen_com_trampoline:
     mov r9, [rdi+16]
     movq xmm3, [rdi+16]
 9:  call rax
-    lea rsp, [rbp-32]      // drop stack-arg area, back to out_xmm slot
-    pop r10                // out_xmm
+    mov r10, [rbp-8]       // out_xmm
     movq [r10], xmm0
+    lea rsp, [rbp]
     pop rbx
     pop rdi
     pop rsi
     pop rbp
     ret
+    .seh_endproc
 "#
 );
 
@@ -354,7 +979,11 @@ pub unsafe fn com_trampoline(
     #[cfg(all(unix, target_arch = "x86_64"))]
     {
         let n = nargs.clamp(0, 16) as usize;
-        let slice = if n > 0 { std::slice::from_raw_parts(args, n) } else { &[] };
+        let slice = if n > 0 {
+            std::slice::from_raw_parts(args, n)
+        } else {
+            &[]
+        };
         let mut gp = [0i64; 6];
         let mut fp = [0i64; 8];
         let mut stk = [0i64; 16];
@@ -388,7 +1017,11 @@ pub unsafe fn com_trampoline(
     #[cfg(all(unix, target_arch = "aarch64"))]
     {
         let n = nargs.clamp(0, 16) as usize;
-        let slice = if n > 0 { std::slice::from_raw_parts(args, n) } else { &[] };
+        let slice = if n > 0 {
+            std::slice::from_raw_parts(args, n)
+        } else {
+            &[]
+        };
         let mut gp = [0i64; 8];
         let mut fp = [0i64; 8];
         let mut stk = [0i64; 16];
@@ -426,6 +1059,7 @@ pub unsafe fn com_trampoline(
     }
 }
 
+#[cfg(test)]
 fn float_width(t: &Type) -> Option<u8> {
     match t {
         Type::Named(n) if n == "f16" => Some(16),
@@ -459,8 +1093,11 @@ fn pack_struct_value(
     v: &Value,
     out: &mut [u8],
     pin: &mut Vec<CString>,
+    cbuf_ptrs: &std::collections::HashMap<usize, (usize, usize)>,
 ) -> Result<(), String> {
-    let Value::Struct { name, fields } = v else { unreachable!() };
+    let Value::Struct { name, fields } = v else {
+        unreachable!()
+    };
     let Some(desc) = cst.pack_fields() else {
         return Err(format!(
             "FFI: struct '{}' has nested, array or bitfield fields; pass it as a cffi.cbuf or pointer",
@@ -468,7 +1105,10 @@ fn pack_struct_value(
         ));
     };
     if **name != *cst.name {
-        return Err(format!("FFI: expected struct '{}', got '{}'", cst.name, name));
+        return Err(format!(
+            "FFI: expected struct '{}', got '{}'",
+            cst.name, name
+        ));
     }
     let fields = fields.borrow();
     for (fname, off, kind) in desc {
@@ -478,20 +1118,44 @@ fn pack_struct_value(
             .map(|(_, v)| v)
             .ok_or_else(|| format!("FFI: struct '{}' has no field '{}'", cst.name, fname))?;
         let (word, width) = match kind {
-            9 => (val_word(fv, Some(32), pin)?, 4),
-            10 => (val_word(fv, Some(64), pin)?, 8),
-            11 => ((val_word(fv, None, pin)? != 0) as i64, 1),
-            1 | 2 => (val_word(fv, None, pin)?, 1),
-            3 | 4 => (val_word(fv, None, pin)?, 2),
-            5 | 6 => (val_word(fv, None, pin)?, 4),
-            _ => (val_word(fv, None, pin)?, 8),
+            9 => (val_word(fv, Some(32), pin, cbuf_ptrs)?, 4),
+            10 => (val_word(fv, Some(64), pin, cbuf_ptrs)?, 8),
+            11 => ((val_word(fv, None, pin, cbuf_ptrs)? != 0) as i64, 1),
+            1 | 2 => (val_word(fv, None, pin, cbuf_ptrs)?, 1),
+            3 | 4 => (val_word(fv, None, pin, cbuf_ptrs)?, 2),
+            5 | 6 => (val_word(fv, None, pin, cbuf_ptrs)?, 4),
+            _ => (val_word(fv, None, pin, cbuf_ptrs)?, 8),
         };
         out[off..off + width].copy_from_slice(&word.to_le_bytes()[..width]);
     }
     Ok(())
 }
 
-fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64, String> {
+fn collect_cbuf_owners(value: &Value, owners: &mut Vec<std::rc::Rc<std::cell::RefCell<Vec<u8>>>>) {
+    match value {
+        Value::CBuf(buffer) => {
+            if !owners
+                .iter()
+                .any(|owner| std::rc::Rc::ptr_eq(owner, buffer))
+            {
+                owners.push(buffer.clone());
+            }
+        }
+        Value::Struct { fields, .. } => {
+            for (_, field) in fields.borrow().iter() {
+                collect_cbuf_owners(field, owners);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn val_word(
+    v: &Value,
+    width: Option<u8>,
+    pin: &mut Vec<CString>,
+    cbuf_ptrs: &std::collections::HashMap<usize, (usize, usize)>,
+) -> Result<i64, String> {
     if let Some(width) = width {
         let d = match v {
             Value::Float(x) => *x,
@@ -521,13 +1185,16 @@ fn val_word(v: &Value, width: Option<u8>, pin: &mut Vec<CString>) -> Result<i64,
         }
         Value::Float(x) => *x as i64,
 
-        Value::CBuf(b) => b.borrow().as_ptr() as i64,
+        Value::CBuf(b) => cbuf_ptrs
+            .get(&(std::rc::Rc::as_ptr(b) as usize))
+            .map(|(ptr, _)| *ptr as i64)
+            .ok_or_else(|| "FFI: cbuf argument was not pinned".to_string())?,
         _ => return Err("unsupported FFI argument type".into()),
     })
 }
 
 pub fn call_dll(spec: &(String, ExternFn), args: &[Value]) -> Result<Value, String> {
-    call_dll_with_cabi(&crate::cabi::CLayout::default(), spec, args)
+    call_dll_with_abi_and_cabi(&crate::cabi::CLayout::default(), "C", spec, args)
 }
 
 pub fn call_dll_with_cabi(
@@ -535,9 +1202,21 @@ pub fn call_dll_with_cabi(
     spec: &(String, ExternFn),
     args: &[Value],
 ) -> Result<Value, String> {
+    call_dll_with_abi_and_cabi(cabi, "C", spec, args)
+}
+
+pub fn call_dll_with_abi_and_cabi(
+    cabi: &crate::cabi::CLayout,
+    abi: &str,
+    spec: &(String, ExternFn),
+    args: &[Value],
+) -> Result<Value, String> {
+    let _extern_call = crate::ffi_callbacks::enter_extern_call();
     let (lib, ef) = spec;
-    let ret_struct_sz = match &ef.ret {
-        Type::Named(n) => cabi.get(n).map(|cs| cs.size),
+    let descriptor = ExternDescriptor::new(lib, abi, ef)?;
+    descriptor.validate_call(cabi, args)?;
+    let ret_struct_sz = match &descriptor.ret {
+        FfiType::Struct(n) => cabi.get(n).map(|cs| cs.size),
         _ => None,
     };
     #[cfg(windows)]
@@ -554,50 +1233,30 @@ pub fn call_dll_with_cabi(
     }
     let fn_c = CString::new(ef.name.as_str()).map_err(|_| "FFI: function name has interior NUL")?;
     unsafe {
-        let cached = dll_cache()
-            .lock()
-            .ok()
-            .and_then(|m| m.get(lib).copied())
-            .unwrap_or(0);
-        let module = if cached != 0 {
-            cached as *mut c_void
-        } else {
-            let lib_c =
-                CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
-            #[cfg(windows)]
-            let m = LoadLibraryA(lib_c.as_ptr());
-            #[cfg(unix)]
-            let m = {
-                posix_dlerror();
-                posix_dlopen(lib_c.as_ptr(), 2) // RTLD_NOW | RTLD_LOCAL
-            };
-            if !m.is_null() {
-                if let Ok(mut map) = dll_cache().lock() {
-                    map.insert(lib.to_string(), m as usize);
-                }
-            }
-            m
-        };
-        if module.is_null() {
-            return Err(format!("FFI: could not load library '{lib}'"));
-        }
-        #[cfg(windows)]
-        let proc = GetProcAddress(module, fn_c.as_ptr());
-        #[cfg(unix)]
-        let proc = {
-            posix_dlerror();
-            posix_dlopen_sym(module, fn_c.as_ptr())
-        };
-        if proc.is_null() {
-            return Err(format!("FFI: symbol '{}' not found in '{}'", ef.name, lib));
-        }
+        let lib_c = CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
+        let proc = resolve_typed_symbol(lib, &lib_c, &fn_c)?;
 
         let mut pin: Vec<CString> = Vec::new();
+        let mut buffer_owners = Vec::new();
+        for arg in args {
+            collect_cbuf_owners(arg, &mut buffer_owners);
+        }
+        let mut cbuf_ptrs = std::collections::HashMap::new();
+        let mut _buffer_pins = Vec::with_capacity(buffer_owners.len());
+        for buffer in &buffer_owners {
+            let mut guard = buffer
+                .try_borrow_mut()
+                .map_err(|_| "FFI: cbuf is already borrowed or pinned by an active native call")?;
+            cbuf_ptrs.insert(
+                std::rc::Rc::as_ptr(buffer) as usize,
+                (guard.as_mut_ptr() as usize, guard.len()),
+            );
+            _buffer_pins.push(guard);
+        }
         let mut sret_buf = vec![0u8; sret_sz.unwrap_or(0)];
         if sret_sz.is_some() && sret_buf.is_empty() {
             sret_buf.push(0);
         }
-
         #[cfg(windows)]
         let (rax, rdx_val, out_xmm, out_xmm1) = {
             let mut struct_pins: Vec<Vec<u8>> = Vec::new();
@@ -615,9 +1274,14 @@ pub fn call_dll_with_cabi(
                             let mut copy = vec![0u8; sz.max(8)];
                             match v {
                                 Value::CBuf(b) => {
-                                    let br = b.borrow();
-                                    let n = br.len().min(sz);
-                                    copy[..n].copy_from_slice(&br[..n]);
+                                    let (addr, len) = cbuf_ptrs
+                                        .get(&(std::rc::Rc::as_ptr(b) as usize))
+                                        .copied()
+                                        .ok_or("FFI: cbuf argument was not pinned")?;
+                                    if len < sz {
+                                        return Err(format!("FFI: cbuf for struct '{sn}' is too small ({} bytes, need {sz})", len));
+                                    }
+                                    std::ptr::copy_nonoverlapping(addr as *const u8, copy.as_mut_ptr(), sz);
                                 }
                                 Value::Int(addr) => {
                                     if *addr != 0 && sz > 0 {
@@ -628,7 +1292,7 @@ pub fn call_dll_with_cabi(
                                         );
                                     }
                                 }
-                                Value::Struct { .. } => pack_struct_value(cst, v, &mut copy, &mut pin)?,
+                                Value::Struct { .. } => pack_struct_value(cst, v, &mut copy, &mut pin, &cbuf_ptrs)?,
                                 _ => return Err(format!("FFI: struct parameter '{sn}' needs a struct value, a CBuf or a pointer")),
                             }
                             if !crate::exports::struct_uses_sret(sz) {
@@ -648,19 +1312,21 @@ pub fn call_dll_with_cabi(
                             continue;
                         }
                     }
-                    let width = float_width(&p.ty);
-                    words[wi] = val_word(v, width, &mut pin)?;
+                    let width = descriptor.params[i].float_width();
+                    words[wi] = val_word(v, width, &mut pin, &cbuf_ptrs)?;
                 } else {
                     let width = match v {
                         Value::Float(_) => Some(64),
                         _ => None,
                     };
-                    words[wi] = val_word(v, width, &mut pin)?;
+                    words[wi] = val_word(v, width, &mut pin, &cbuf_ptrs)?;
                 }
                 wi += 1;
             }
             let mut out_xmm: i64 = 0;
+            reset_os_error();
             let rax = lumen_ffi_trampoline(proc, words.as_ptr(), wi as i64, &mut out_xmm);
+            capture_os_error();
             (rax, 0i64, out_xmm, 0i64)
         };
 
@@ -669,7 +1335,11 @@ pub fn call_dll_with_cabi(
             let mut gp = [0i64; 8];
             let mut fp = [0i64; 8];
             let mut stk = [0i64; 32];
-            let max_gp = if cfg!(target_arch = "aarch64") { 8usize } else { 6usize };
+            let max_gp = if cfg!(target_arch = "aarch64") {
+                8usize
+            } else {
+                6usize
+            };
             let mut ngp = 0usize;
             let mut nfp = 0usize;
             let mut nstk = 0usize;
@@ -693,9 +1363,14 @@ pub fn call_dll_with_cabi(
                             let mut copy = vec![0u8; sz.max(16)];
                             match v {
                                 Value::CBuf(b) => {
-                                    let br = b.borrow();
-                                    let n = br.len().min(sz);
-                                    copy[..n].copy_from_slice(&br[..n]);
+                                    let (addr, len) = cbuf_ptrs
+                                        .get(&(std::rc::Rc::as_ptr(b) as usize))
+                                        .copied()
+                                        .ok_or("FFI: cbuf argument was not pinned")?;
+                                    if len < sz {
+                                        return Err(format!("FFI: cbuf for struct '{sn}' is too small ({} bytes, need {sz})", len));
+                                    }
+                                    std::ptr::copy_nonoverlapping(addr as *const u8, copy.as_mut_ptr(), sz);
                                 }
                                 Value::Int(addr) => {
                                     if *addr != 0 && sz > 0 {
@@ -706,7 +1381,7 @@ pub fn call_dll_with_cabi(
                                         );
                                     }
                                 }
-                                Value::Struct { .. } => pack_struct_value(cst, v, &mut copy, &mut pin)?,
+                                Value::Struct { .. } => pack_struct_value(cst, v, &mut copy, &mut pin, &cbuf_ptrs)?,
                                 _ => return Err(format!("FFI: struct parameter '{sn}' needs a struct value, a CBuf or a pointer")),
                             }
                             let nq = sz.div_ceil(8);
@@ -737,8 +1412,8 @@ pub fn call_dll_with_cabi(
                             continue;
                         }
                     }
-                    let width = float_width(&p.ty);
-                    let w = val_word(v, width, &mut pin)?;
+                    let width = descriptor.params[i].float_width();
+                    let w = val_word(v, width, &mut pin, &cbuf_ptrs)?;
                     if width.is_some() {
                         if nfp < 8 {
                             fp[nfp] = w;
@@ -757,7 +1432,7 @@ pub fn call_dll_with_cabi(
                         Value::Float(_) => Some(64),
                         _ => None,
                     };
-                    let w = val_word(v, width, &mut pin)?;
+                    let w = val_word(v, width, &mut pin, &cbuf_ptrs)?;
                     if width.is_some() {
                         if nfp < 8 {
                             fp[nfp] = w;
@@ -774,6 +1449,7 @@ pub fn call_dll_with_cabi(
                 }
             }
             let mut extra = [0i64; 3];
+            reset_os_error();
             #[cfg(target_arch = "x86_64")]
             let rax = lumen_ffi_sysv_regs(
                 proc,
@@ -800,6 +1476,7 @@ pub fn call_dll_with_cabi(
             );
             #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
             let rax = 0i64;
+            capture_os_error();
             (rax, extra[0], extra[1], extra[2])
         };
 
@@ -825,149 +1502,233 @@ pub fn call_dll_with_cabi(
                 let _ = out_xmm;
                 let _ = out_xmm1;
             }
-            return Ok(Value::CBuf(std::rc::Rc::new(std::cell::RefCell::new(out_vec))));
+            return Ok(Value::CBuf(std::rc::Rc::new(std::cell::RefCell::new(
+                out_vec,
+            ))));
         }
-        Ok(match &ef.ret {
-            Type::Nil => Value::Nil,
-            Type::Named(n) if n == "f16" => Value::Float(decode_float_return(
-                if cfg!(windows) { rax } else { out_xmm },
-                16,
-            )),
-            Type::Named(n) if n == "bf16" => Value::Float(decode_float_return(
-                if cfg!(windows) { rax } else { out_xmm },
-                17,
-            )),
-            Type::Named(n) if n == "f32" => Value::Float(decode_float_return(out_xmm, 32)),
-            Type::Named(n) if n == "f64" => Value::Float(decode_float_return(out_xmm, 64)),
-            Type::Ptr(_) | Type::FnPtr { .. } => Value::Int(rax),
-            Type::Named(n) if matches!(n.as_str(), "ptr" | "i64" | "u64") => Value::Int(rax),
-            // The bits above a narrow result are undefined in both C ABIs:
-            // extend from the declared width, as the native backends do.
-            Type::Named(n) if n == "bool" => Value::Bool(rax as u8 != 0),
-            Type::Named(n) if n == "i8" => Value::Int(rax as i8 as i64),
-            Type::Named(n) if n == "u8" => Value::Int(rax as u8 as i64),
-            Type::Named(n) if n == "i16" => Value::Int(rax as i16 as i64),
-            Type::Named(n) if n == "u16" => Value::Int(rax as u16 as i64),
-            Type::Named(n) if n == "i32" => Value::Int(rax as i32 as i64),
-            Type::Named(n) if n == "u32" => Value::Int(rax as u32 as i64),
-            _ => Value::Int(crate::ast::wrap48(rax)),
+        Ok(match &descriptor.ret {
+            FfiType::Void => Value::Nil,
+            FfiType::Bool => Value::Bool(rax as u8 != 0),
+            FfiType::Float { bits } => Value::Float(decode_float_return(out_xmm, *bits)),
+            FfiType::Pointer => Value::Int(rax),
+            FfiType::CString => {
+                if rax == 0 {
+                    return Err(format!("FFI: {}!{} returned NULL for str", lib, ef.name));
+                }
+                let text = std::ffi::CStr::from_ptr(rax as *const c_char)
+                    .to_str()
+                    .map_err(|_| {
+                        format!("FFI: {}!{} returned invalid UTF-8 for str", lib, ef.name)
+                    })?;
+                Value::Str(std::rc::Rc::new(text.to_string()))
+            }
+            kind @ FfiType::Integer { .. } => Value::Int(
+                kind.normalize_integer_return(rax)
+                    .map_err(|error| format!("FFI: {}!{}: {error}", lib, ef.name))?,
+            ),
+            FfiType::Struct(_) => unreachable!("struct return handled above"),
         })
     }
 }
 
-#[cfg(unix)]
-unsafe fn posix_dlopen_sym(module: *mut c_void, sym: *const c_char) -> *mut c_void {
-    posix_dlsym(module, sym)
-}
-
 pub fn dlopen(path: &str) -> i64 {
-    let Ok(c) = CString::new(path) else {
-        set_dl_err("dlopen: library path contains interior NUL".into());
-        return 0;
+    let c = match CString::new(path) {
+        Ok(c) => c,
+        Err(_) => {
+            set_dl_err("dlopen: library path contains interior NUL".into());
+            return 0;
+        }
     };
     #[cfg(windows)]
-    {
-        let h = unsafe { LoadLibraryA(c.as_ptr()) };
-        if h.is_null() {
-            let code = unsafe { GetLastError() };
-            set_dl_err(format!("LoadLibraryA('{path}') failed (Win32 error {code})"));
-            0
-        } else {
-            set_dl_err(String::new());
-            h as i64
-        }
-    }
+    let module = unsafe { open_typed_library(path, c.as_ptr()) };
     #[cfg(unix)]
-    unsafe {
+    let module = unsafe {
         posix_dlerror();
-        let h = posix_dlopen(c.as_ptr(), 2); // RTLD_NOW | RTLD_LOCAL
-        if h.is_null() {
+        posix_dlopen(c.as_ptr(), 2) // RTLD_NOW | RTLD_LOCAL
+    };
+    if module.is_null() {
+        #[cfg(windows)]
+        let detail = format!("Win32 error {}", unsafe { GetLastError() });
+        #[cfg(unix)]
+        let detail = unsafe {
             let err = posix_dlerror();
-            let detail = if err.is_null() {
+            if err.is_null() {
                 "unknown error".to_string()
             } else {
                 std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
-            };
-            set_dl_err(format!("dlopen('{path}') failed: {detail}"));
-            0
-        } else {
-            set_dl_err(String::new());
-            h as i64
-        }
+            }
+        };
+        set_dl_err(format!("dlopen('{path}') failed: {detail}"));
+        return 0;
     }
+    let handle = match dynamic_handles().lock() {
+        Ok(mut handles) => handles.insert_library(module as usize),
+        Err(_) => {
+            #[cfg(windows)]
+            unsafe {
+                FreeLibrary(module);
+            }
+            #[cfg(unix)]
+            unsafe {
+                posix_dlclose(module);
+            }
+            set_dl_err("dlopen: dynamic handle table is unavailable".into());
+            return 0;
+        }
+    };
+    set_dl_err(String::new());
+    handle
 }
 
 pub fn dlsym(lib: i64, sym: &str) -> i64 {
-    if lib == 0 {
-        set_dl_err("dlsym: null library handle".into());
-        return 0;
-    }
-    let Ok(c) = CString::new(sym) else {
-        set_dl_err("dlsym: symbol name contains interior NUL".into());
-        return 0;
+    let lease = match dynamic_handles()
+        .lock()
+        .ok()
+        .and_then(|mut handles| handles.begin_library_call(lib))
+    {
+        Some(lease) => lease,
+        None => {
+            set_dl_err("dlsym: invalid, closed, or stale library handle".into());
+            return 0;
+        }
+    };
+    let module = lease.pointer as *mut c_void;
+    let c = match CString::new(sym) {
+        Ok(c) => c,
+        Err(_) => {
+            set_dl_err("dlsym: symbol name contains interior NUL".into());
+            return 0;
+        }
     };
     #[cfg(windows)]
-    {
-        let p = unsafe { GetProcAddress(lib as *mut c_void, c.as_ptr()) };
-        if p.is_null() {
-            let code = unsafe { GetLastError() };
-            set_dl_err(format!("GetProcAddress('{sym}') failed (Win32 error {code})"));
-            0
-        } else {
-            set_dl_err(String::new());
-            p as i64
-        }
-    }
+    let pointer = unsafe { GetProcAddress(module, c.as_ptr()) };
     #[cfg(unix)]
-    unsafe {
+    let pointer = unsafe {
         posix_dlerror();
-        let p = posix_dlsym(lib as *mut c_void, c.as_ptr());
+        let ptr = posix_dlsym(module, c.as_ptr());
         let err = posix_dlerror();
         if !err.is_null() {
             let detail = std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned();
             set_dl_err(format!("dlsym('{sym}') failed: {detail}"));
-            0
-        } else {
-            set_dl_err(String::new());
-            p as i64
+            return 0;
         }
+        ptr
+    };
+    #[cfg(windows)]
+    if pointer.is_null() {
+        set_dl_err(format!("dlsym('{sym}') failed (Win32 error {})", unsafe {
+            GetLastError()
+        }));
+        return 0;
     }
+    let token = match dynamic_handles().lock() {
+        Ok(mut handles) => {
+            if handles.library(lib).is_some() {
+                handles.insert_symbol(lib, pointer as usize)
+            } else {
+                set_dl_err("dlsym: library was closed while resolving the symbol".into());
+                return 0;
+            }
+        }
+        Err(_) => {
+            set_dl_err("dlsym: dynamic handle table is unavailable".into());
+            return 0;
+        }
+    };
+    set_dl_err(String::new());
+    token
 }
 
 pub fn dlclose(lib: i64) -> bool {
-    if lib == 0 {
-        return false;
-    }
-    #[cfg(windows)]
+    let close_result = match dynamic_handles()
+        .lock()
+        .ok()
+        .and_then(|mut handles| handles.remove_library(lib))
     {
-        unsafe { FreeLibrary(lib as *mut c_void) != 0 }
-    }
+        Some(module) => module,
+        None => {
+            set_dl_err("dlclose: invalid, closed, or stale library handle".into());
+            return false;
+        }
+    };
+    let Some(module) = close_result else {
+        // A call is still executing from this library. Its generation is
+        // invalidated now; the last call lease unloads it after returning.
+        set_dl_err(String::new());
+        return true;
+    };
+    #[cfg(windows)]
+    let closed = unsafe { FreeLibrary(module as *mut c_void) != 0 };
     #[cfg(unix)]
-    unsafe {
-        posix_dlerror();
-        if posix_dlclose(lib as *mut c_void) == 0 {
-            set_dl_err(String::new());
-            true
-        } else {
+    let closed = unsafe { posix_dlclose(module as *mut c_void) == 0 };
+    if closed {
+        set_dl_err(String::new());
+        true
+    } else {
+        #[cfg(windows)]
+        let detail = format!("Win32 error {}", unsafe { GetLastError() });
+        #[cfg(unix)]
+        let detail = unsafe {
             let err = posix_dlerror();
-            let detail = if err.is_null() {
+            if err.is_null() {
                 "unknown error".to_string()
             } else {
                 std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
-            };
-            set_dl_err(format!("dlclose failed: {detail}"));
-            false
-        }
+            }
+        };
+        set_dl_err(format!("dlclose failed: {detail}"));
+        false
     }
 }
 
 pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, String> {
-    if fn_ptr == 0 {
+    let _extern_call = crate::ffi_callbacks::enter_extern_call();
+    if !(0..=3).contains(&ret_kind) {
+        return Err(
+            "cffi.call_raw: ret_kind must be 0 (word), 1 (f64), 2 (f32), or 3 (void)".into(),
+        );
+    }
+    if let Some((arity, is_void)) = crate::ffi_callbacks::raw_signature(fn_ptr) {
+        if words.len() != arity {
+            return Err(format!(
+                "cffi.call_raw: callback expects {arity} arguments, got {}",
+                words.len()
+            ));
+        }
+        let result_matches = if is_void {
+            ret_kind == 3
+        } else {
+            ret_kind == 0
+        };
+        if !result_matches {
+            return Err(if is_void {
+                "cffi.call_raw: void callback requires ret_kind 3".into()
+            } else {
+                "cffi.call_raw: integer or pointer callback requires ret_kind 0".into()
+            });
+        }
+        return match crate::ffi_callbacks::invoke_raw(fn_ptr, words) {
+            Some(crate::ffi_callbacks::RawCallbackResult::Word(result)) => Ok(Value::Int(result)),
+            Some(crate::ffi_callbacks::RawCallbackResult::Void) => Ok(Value::Nil),
+            None => Err("cffi.call_raw: callback thunk is unavailable".into()),
+        };
+    }
+    let lease = dynamic_handles()
+        .lock()
+        .ok()
+        .and_then(|mut handles| handles.begin_symbol_call(fn_ptr))
+        .ok_or_else(|| {
+            format!("cffi.call_raw: invalid, closed, or stale symbol handle ({fn_ptr})")
+        })?;
+    let raw_fn = lease.pointer;
+    if raw_fn == 0 {
         return Err("cffi.call_raw: null function pointer".into());
     }
     if words.len() > 16 {
         return Err("cffi.call_raw: max 16 arguments".into());
     }
+    crate::ffi_callbacks::pin_active_callbacks_for_library(lease.library_handle)?;
+    reset_os_error();
     #[cfg(windows)]
     let (rax, out_xmm) = {
         let mut padded = [0i64; 16];
@@ -977,7 +1738,7 @@ pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, 
         let mut out_xmm: i64 = 0;
         let rax = unsafe {
             lumen_ffi_trampoline(
-                fn_ptr as *mut c_void,
+                raw_fn as *mut c_void,
                 padded.as_ptr(),
                 words.len() as i64,
                 &mut out_xmm,
@@ -1006,7 +1767,7 @@ pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, 
         #[cfg(target_arch = "x86_64")]
         let rax = unsafe {
             lumen_ffi_sysv_regs(
-                fn_ptr as *mut c_void,
+                raw_fn as *mut c_void,
                 gp.as_ptr(),
                 fp.as_ptr(),
                 words.len().min(8) as i64,
@@ -1018,7 +1779,7 @@ pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, 
         #[cfg(target_arch = "aarch64")]
         let rax = unsafe {
             lumen_ffi_aapcs64_regs(
-                fn_ptr as *mut c_void,
+                raw_fn as *mut c_void,
                 gp.as_ptr(),
                 fp.as_ptr(),
                 std::ptr::null_mut(),
@@ -1031,6 +1792,7 @@ pub fn call_raw_ptr(fn_ptr: i64, words: &[i64], ret_kind: i64) -> Result<Value, 
         let rax = 0i64;
         (rax, extra[1])
     };
+    capture_os_error();
     Ok(match ret_kind {
         1 => Value::Float(decode_float_return(out_xmm, 64)),
         2 => Value::Float(decode_float_return(out_xmm, 32)),
@@ -1063,20 +1825,24 @@ std::thread_local! {
 
 fn note_callback_error(e: String) {
     INTERP_CB_ERROR.with(|c| {
-        let mut slot = c.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(e);
+        // Callback failure reporting is itself inside an extern boundary. A
+        // failed RefCell borrow must never start a second panic there.
+        if let Ok(mut slot) = c.try_borrow_mut() {
+            if slot.is_none() {
+                *slot = Some(e);
+            }
         }
     });
 }
 
 /// Return and clear the first pending callback error.
 pub fn take_callback_error() -> Option<String> {
-    INTERP_CB_ERROR.with(|c| c.borrow_mut().take())
+    crate::ffi_callbacks::take_error().or_else(|| INTERP_CB_ERROR.with(|c| c.borrow_mut().take()))
 }
 
 pub struct InterpCbGuard {
     prev: Option<(*mut (), InterpRunnerFn)>,
+    _bridge: crate::ffi_callbacks::HookGuard,
 }
 
 impl Drop for InterpCbGuard {
@@ -1091,14 +1857,23 @@ pub fn enter_interp_cb_scope(ctx: *mut (), runner: InterpRunnerFn) -> InterpCbGu
         h.set(Some((ctx, runner)));
         p
     });
-    InterpCbGuard { prev }
+    let bridge = crate::ffi_callbacks::enter_scope(ctx, runner);
+    InterpCbGuard {
+        prev,
+        _bridge: bridge,
+    }
 }
 
+#[cfg(test)]
 fn dispatch_interp_i64_cb(idx: usize, args_i: &[i64; 8]) -> i64 {
     let fn_val = INTERP_CB_FNS.with(|c| c.borrow()[idx].clone());
-    let Some(fv) = fn_val else { return 0; };
+    let Some(fv) = fn_val else {
+        return 0;
+    };
     let hook = INTERP_HOOK.with(|h| h.get());
-    let Some((ctx, runner)) = hook else { return 0; };
+    let Some((ctx, runner)) = hook else {
+        return 0;
+    };
     let arity = match &fv {
         Value::Func(def, _) => def.params.len().min(8),
         _ => return 0,
@@ -1118,9 +1893,13 @@ fn dispatch_interp_i64_cb(idx: usize, args_i: &[i64; 8]) -> i64 {
 
 fn dispatch_interp_f64_cb(idx: usize, args_f: &[f64; 8]) -> f64 {
     let fn_val = INTERP_CB_F64_FNS.with(|c| c.borrow()[idx].clone());
-    let Some(fv) = fn_val else { return 0.0; };
+    let Some(fv) = fn_val else {
+        return 0.0;
+    };
     let hook = INTERP_HOOK.with(|h| h.get());
-    let Some((ctx, runner)) = hook else { return 0.0; };
+    let Some((ctx, runner)) = hook else {
+        return 0.0;
+    };
     let arity = match &fv {
         Value::Func(def, _) => def.params.len().min(8),
         _ => return 0.0,
@@ -1138,82 +1917,153 @@ fn dispatch_interp_f64_cb(idx: usize, args_f: &[f64; 8]) -> f64 {
     }
 }
 
+fn callback_panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "non-string Rust panic payload".to_string()
+    }
+}
+
+fn contain_callback_panic<T: Copy>(fallback: T, call: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+        Ok(value) => value,
+        Err(payload) => {
+            note_callback_error(format!(
+                "panic in interpreter callback: {}",
+                callback_panic_message(payload.as_ref())
+            ));
+            fallback
+        }
+    }
+}
+
+#[cfg(test)]
 extern "C" fn interp_i64_thunk<const IDX: usize>(
-    a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64,
+    a0: i64,
+    a1: i64,
+    a2: i64,
+    a3: i64,
+    a4: i64,
+    a5: i64,
+    a6: i64,
+    a7: i64,
 ) -> i64 {
-    dispatch_interp_i64_cb(IDX, &[a0, a1, a2, a3, a4, a5, a6, a7])
+    contain_callback_panic(0, || {
+        dispatch_interp_i64_cb(IDX, &[a0, a1, a2, a3, a4, a5, a6, a7])
+    })
 }
 
 extern "C" fn interp_f64_thunk<const IDX: usize>(
-    a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64, a6: f64, a7: f64,
+    a0: f64,
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    a4: f64,
+    a5: f64,
+    a6: f64,
+    a7: f64,
 ) -> f64 {
-    dispatch_interp_f64_cb(IDX, &[a0, a1, a2, a3, a4, a5, a6, a7])
+    contain_callback_panic(0.0, || {
+        dispatch_interp_f64_cb(IDX, &[a0, a1, a2, a3, a4, a5, a6, a7])
+    })
 }
 
+#[cfg(test)]
 const I64_THUNKS: [extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64; 32] = [
-    interp_i64_thunk::<0>, interp_i64_thunk::<1>, interp_i64_thunk::<2>, interp_i64_thunk::<3>,
-    interp_i64_thunk::<4>, interp_i64_thunk::<5>, interp_i64_thunk::<6>, interp_i64_thunk::<7>,
-    interp_i64_thunk::<8>, interp_i64_thunk::<9>, interp_i64_thunk::<10>, interp_i64_thunk::<11>,
-    interp_i64_thunk::<12>, interp_i64_thunk::<13>, interp_i64_thunk::<14>, interp_i64_thunk::<15>,
-    interp_i64_thunk::<16>, interp_i64_thunk::<17>, interp_i64_thunk::<18>, interp_i64_thunk::<19>,
-    interp_i64_thunk::<20>, interp_i64_thunk::<21>, interp_i64_thunk::<22>, interp_i64_thunk::<23>,
-    interp_i64_thunk::<24>, interp_i64_thunk::<25>, interp_i64_thunk::<26>, interp_i64_thunk::<27>,
-    interp_i64_thunk::<28>, interp_i64_thunk::<29>, interp_i64_thunk::<30>, interp_i64_thunk::<31>,
+    interp_i64_thunk::<0>,
+    interp_i64_thunk::<1>,
+    interp_i64_thunk::<2>,
+    interp_i64_thunk::<3>,
+    interp_i64_thunk::<4>,
+    interp_i64_thunk::<5>,
+    interp_i64_thunk::<6>,
+    interp_i64_thunk::<7>,
+    interp_i64_thunk::<8>,
+    interp_i64_thunk::<9>,
+    interp_i64_thunk::<10>,
+    interp_i64_thunk::<11>,
+    interp_i64_thunk::<12>,
+    interp_i64_thunk::<13>,
+    interp_i64_thunk::<14>,
+    interp_i64_thunk::<15>,
+    interp_i64_thunk::<16>,
+    interp_i64_thunk::<17>,
+    interp_i64_thunk::<18>,
+    interp_i64_thunk::<19>,
+    interp_i64_thunk::<20>,
+    interp_i64_thunk::<21>,
+    interp_i64_thunk::<22>,
+    interp_i64_thunk::<23>,
+    interp_i64_thunk::<24>,
+    interp_i64_thunk::<25>,
+    interp_i64_thunk::<26>,
+    interp_i64_thunk::<27>,
+    interp_i64_thunk::<28>,
+    interp_i64_thunk::<29>,
+    interp_i64_thunk::<30>,
+    interp_i64_thunk::<31>,
 ];
 
 const F64_THUNKS: [extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> f64; 32] = [
-    interp_f64_thunk::<0>, interp_f64_thunk::<1>, interp_f64_thunk::<2>, interp_f64_thunk::<3>,
-    interp_f64_thunk::<4>, interp_f64_thunk::<5>, interp_f64_thunk::<6>, interp_f64_thunk::<7>,
-    interp_f64_thunk::<8>, interp_f64_thunk::<9>, interp_f64_thunk::<10>, interp_f64_thunk::<11>,
-    interp_f64_thunk::<12>, interp_f64_thunk::<13>, interp_f64_thunk::<14>, interp_f64_thunk::<15>,
-    interp_f64_thunk::<16>, interp_f64_thunk::<17>, interp_f64_thunk::<18>, interp_f64_thunk::<19>,
-    interp_f64_thunk::<20>, interp_f64_thunk::<21>, interp_f64_thunk::<22>, interp_f64_thunk::<23>,
-    interp_f64_thunk::<24>, interp_f64_thunk::<25>, interp_f64_thunk::<26>, interp_f64_thunk::<27>,
-    interp_f64_thunk::<28>, interp_f64_thunk::<29>, interp_f64_thunk::<30>, interp_f64_thunk::<31>,
+    interp_f64_thunk::<0>,
+    interp_f64_thunk::<1>,
+    interp_f64_thunk::<2>,
+    interp_f64_thunk::<3>,
+    interp_f64_thunk::<4>,
+    interp_f64_thunk::<5>,
+    interp_f64_thunk::<6>,
+    interp_f64_thunk::<7>,
+    interp_f64_thunk::<8>,
+    interp_f64_thunk::<9>,
+    interp_f64_thunk::<10>,
+    interp_f64_thunk::<11>,
+    interp_f64_thunk::<12>,
+    interp_f64_thunk::<13>,
+    interp_f64_thunk::<14>,
+    interp_f64_thunk::<15>,
+    interp_f64_thunk::<16>,
+    interp_f64_thunk::<17>,
+    interp_f64_thunk::<18>,
+    interp_f64_thunk::<19>,
+    interp_f64_thunk::<20>,
+    interp_f64_thunk::<21>,
+    interp_f64_thunk::<22>,
+    interp_f64_thunk::<23>,
+    interp_f64_thunk::<24>,
+    interp_f64_thunk::<25>,
+    interp_f64_thunk::<26>,
+    interp_f64_thunk::<27>,
+    interp_f64_thunk::<28>,
+    interp_f64_thunk::<29>,
+    interp_f64_thunk::<30>,
+    interp_f64_thunk::<31>,
 ];
 
 pub fn register_callback_i64(fn_val: Value) -> Result<Value, String> {
-    if let Value::Func(ref def, _) = fn_val {
-        if def.params.len() > 8 {
-            return Err("callback: functions must accept at most 8 arguments".into());
-        }
-    } else {
-        return Err("callback: argument must be a function".into());
-    }
-    INTERP_CB_FNS.with(|c| {
-        let mut arr = c.borrow_mut();
-        for (i, slot) in arr.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(fn_val);
-                return Ok(Value::Int(I64_THUNKS[i] as usize as i64));
-            }
-        }
-        Err("callback: too many live interpreter callbacks (max 32)".into())
-    })
+    crate::ffi_callbacks::register(fn_val, None)
 }
 
-pub fn register_callback_f64(fn_val: Value) -> Result<Value, String> {
-    if let Value::Func(ref def, _) = fn_val {
-        if def.params.len() > 8 {
-            return Err("callback_f64: functions must accept at most 8 arguments".into());
-        }
-    } else {
-        return Err("callback_f64: argument must be a function".into());
-    }
-    INTERP_CB_F64_FNS.with(|c| {
-        let mut arr = c.borrow_mut();
-        for (i, slot) in arr.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(fn_val);
-                return Ok(Value::Int(F64_THUNKS[i] as usize as i64));
-            }
-        }
-        Err("callback_f64: too many live interpreter callbacks (max 32)".into())
-    })
+pub fn register_callback_typed(fn_val: Value, signature: &str) -> Result<Value, String> {
+    crate::ffi_callbacks::register(fn_val, Some(signature))
+}
+
+pub fn callback_stats(pointer: i64) -> Option<crate::ffi_callbacks::CallbackStats> {
+    crate::ffi_callbacks::stats(pointer)
+}
+
+pub fn register_callback_f64(_fn_val: Value) -> Result<Value, String> {
+    Err("callback_f64: floating-point callbacks are supported only by compiled programs".into())
 }
 
 pub fn free_callback(ptr: i64) -> bool {
+    if crate::ffi_callbacks::free(ptr) {
+        return true;
+    }
     let target = ptr as usize;
+    #[cfg(test)]
     let freed_i = INTERP_CB_FNS.with(|c| {
         let mut arr = c.borrow_mut();
         for (i, slot) in arr.iter_mut().enumerate() {
@@ -1224,6 +2074,7 @@ pub fn free_callback(ptr: i64) -> bool {
         }
         false
     });
+    #[cfg(test)]
     if freed_i {
         return true;
     }
@@ -1243,11 +2094,204 @@ pub fn free_callback(ptr: i64) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pinned_internal_symbol_survives_public_library_close() {
+        let pointer = unsafe { resolve_pinned_symbol("libc.so.6", "getpid") }.unwrap();
+        let getpid =
+            unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(pointer) };
+        let library = dlopen("libc.so.6");
+        assert_ne!(library, 0, "{}", last_dl_error());
+        let token = dlsym(library, "getpid");
+        assert_ne!(token, 0, "{}", last_dl_error());
+        assert_ne!(token as usize, pointer as usize);
+        assert!(dlclose(library), "{}", last_dl_error());
+        assert!(call_raw_ptr(token, &[], 0).is_err());
+        assert_eq!(unsafe { getpid() } as u32, std::process::id());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_null_symbol_is_distinct_from_loader_error() {
+        assert_eq!(posix_symbol_outcome(std::ptr::null_mut(), None), Ok(None));
+        assert_eq!(
+            posix_symbol_outcome(std::ptr::null_mut(), Some("undefined symbol".into())),
+            Err("undefined symbol".into())
+        );
+        let pointer = 1usize as *mut c_void;
+        assert_eq!(posix_symbol_outcome(pointer, None), Ok(Some(pointer)));
+    }
+
+    #[test]
+    fn typed_callable_lookup_reports_valid_null_separately() {
+        let error =
+            require_typed_callable_symbol(Ok(None), "fixture.so", "null_symbol").unwrap_err();
+        assert!(error.contains("resolved to NULL"));
+        assert!(!error.contains("lookup failed"));
+    }
+
+    #[test]
+    fn raw_calls_reject_invalid_return_kinds_before_symbol_lookup() {
+        let error = match call_raw_ptr(0, &[], 4) {
+            Err(error) => error,
+            Ok(_) => panic!("invalid return kind unexpectedly succeeded"),
+        };
+        assert!(error.contains("ret_kind must be 0"), "{error}");
+    }
+
+    #[test]
+    fn raw_callback_calls_validate_arity_and_return_kind_before_entry() {
+        let _engine = crate::ffi_callbacks::enter_engine();
+        let _scope =
+            crate::ffi_callbacks::enter_scope(std::ptr::null_mut(), panicking_callback_runner);
+        let callback =
+            crate::ffi_callbacks::register(panicking_callback_value(), Some("i64()")).unwrap();
+        let Value::Int(pointer) = callback else {
+            unreachable!()
+        };
+        let wrong_arity = match call_raw_ptr(pointer, &[1], 0) {
+            Err(error) => error,
+            Ok(_) => panic!("wrong callback arity unexpectedly succeeded"),
+        };
+        assert!(wrong_arity.contains("callback expects 0 arguments"));
+        let wrong_return = match call_raw_ptr(pointer, &[], 1) {
+            Err(error) => error,
+            Ok(_) => panic!("wrong callback return kind unexpectedly succeeded"),
+        };
+        assert!(wrong_return.contains("requires ret_kind 0"));
+        assert_eq!(crate::ffi_callbacks::take_error(), None);
+        assert!(crate::ffi_callbacks::free(pointer));
+    }
+
+    #[test]
+    fn dynamic_handles_defer_close_until_calls_and_callbacks_release() {
+        let mut handles = DynamicHandles::new();
+        let library = handles.insert_library(0x1234);
+        let symbol = handles.insert_symbol(library, 0x5678);
+        let lease = handles.begin_symbol_call(symbol).unwrap();
+        let index = handles.pin_callbacks(library, 2).unwrap();
+        assert_eq!(index, lease.library_index);
+
+        assert_eq!(handles.remove_library(library), Some(None));
+        assert_eq!(handles.end_symbol_call(index), None);
+        assert_eq!(handles.unpin_callbacks(index, 1), None);
+        assert_eq!(handles.unpin_callbacks(index, 1), Some(0x1234));
+        assert_eq!(handles.remove_library(library), None);
+    }
+
+    #[test]
+    fn dynamic_handles_reject_stale_values_and_defer_close_until_calls_finish() {
+        let mut handles = DynamicHandles::new();
+        let library = handles.insert_library(0x1234);
+        let symbol = handles.insert_symbol(library, 0x5678);
+        assert!(library > 0 && symbol > 0);
+        let lease = handles.begin_symbol_call(symbol).unwrap();
+        assert_eq!(lease.pointer, 0x5678);
+
+        assert_eq!(handles.remove_library(library), Some(None));
+        assert_eq!(handles.library(library), None);
+        assert!(handles.begin_symbol_call(symbol).is_none());
+        assert_eq!(handles.end_symbol_call(lease.library_index), Some(0x1234));
+        assert_eq!(handles.remove_library(library), None);
+
+        let replacement = handles.insert_library(0x9abc);
+        assert_ne!(replacement, library);
+        assert_eq!(handles.library(replacement), Some(0x9abc));
+    }
+
+    fn panicking_callback_runner(
+        _ctx: *mut (),
+        _callable: &Value,
+        _args: &[Value],
+    ) -> Result<Value, String> {
+        panic!("callback panic probe");
+    }
+
+    fn panicking_callback_value() -> Value {
+        Value::Func(
+            std::rc::Rc::new(crate::ast::FnDef {
+                name: "panic_callback".into(),
+                type_params: Vec::new(),
+                params: Vec::new(),
+                ret: Type::Nil,
+                body: Vec::new(),
+                exported: false,
+                is_pub: false,
+                is_method: false,
+                is_unsafe: false,
+                fallible: false,
+                attrs: Vec::new(),
+                abi: None,
+                is_async: false,
+            }),
+            std::rc::Rc::new(Vec::new()),
+        )
+    }
+
+    #[test]
+    fn interpreter_callback_contains_rust_panics() {
+        let _ = take_callback_error();
+        let callback = panicking_callback_value();
+        INTERP_CB_FNS.with(|slots| slots.borrow_mut()[0] = Some(callback.clone()));
+        INTERP_CB_F64_FNS.with(|slots| slots.borrow_mut()[0] = Some(callback));
+        let _scope = enter_interp_cb_scope(std::ptr::null_mut(), panicking_callback_runner);
+
+        assert_eq!(interp_i64_thunk::<0>(0, 0, 0, 0, 0, 0, 0, 0), 0);
+        assert_eq!(
+            take_callback_error().as_deref(),
+            Some("panic in interpreter callback: callback panic probe")
+        );
+        assert_eq!(take_callback_error(), None);
+
+        assert_eq!(
+            interp_f64_thunk::<0>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            0.0
+        );
+        assert_eq!(
+            take_callback_error().as_deref(),
+            Some("panic in interpreter callback: callback panic probe")
+        );
+        INTERP_CB_FNS.with(|slots| slots.borrow_mut()[0] = None);
+        INTERP_CB_F64_FNS.with(|slots| slots.borrow_mut()[0] = None);
+    }
+
+    #[cfg(windows)]
+    #[inline(never)]
+    unsafe extern "system" fn win64_stack_walk_probe() -> i64 {
+        let mut frames = [std::ptr::null_mut::<c_void>(); 16];
+        RtlCaptureStackBackTrace(
+            0,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        ) as i64
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win64_trampoline_supports_stack_walks() {
+        let args = [0i64; 16];
+        let mut out_xmm = 0i64;
+        let depth = unsafe {
+            lumen_ffi_trampoline(
+                win64_stack_walk_probe as *const () as *mut c_void,
+                args.as_ptr(),
+                0,
+                &mut out_xmm,
+            )
+        };
+        assert!(
+            depth >= 3,
+            "stack walk stopped inside the Win64 trampoline (captured {depth} frames)"
+        );
+    }
+
     #[test]
     fn f32_argument_uses_single_precision_bits() {
         let ty = Type::Named("f32".into());
         let mut pin = Vec::new();
-        let word = val_word(&Value::Float(1.5), float_width(&ty), &mut pin).unwrap();
+        let buffers = std::collections::HashMap::new();
+        let word = val_word(&Value::Float(1.5), float_width(&ty), &mut pin, &buffers).unwrap();
         assert_eq!(word as u32, 1.5f32.to_bits());
         assert_eq!((word as u64) >> 32, 0);
     }
@@ -1256,7 +2300,8 @@ mod tests {
     fn f64_argument_keeps_double_precision_bits() {
         let ty = Type::Named("f64".into());
         let mut pin = Vec::new();
-        let word = val_word(&Value::Float(1.5), float_width(&ty), &mut pin).unwrap();
+        let buffers = std::collections::HashMap::new();
+        let word = val_word(&Value::Float(1.5), float_width(&ty), &mut pin, &buffers).unwrap();
         assert_eq!(word as u64, 1.5f64.to_bits());
     }
 

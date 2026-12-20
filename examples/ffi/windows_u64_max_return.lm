@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/lumen_ffi_fixture.dll":
+    fn lumen_ffi_u64_max() -> u64
+
+fn main():
+    print(lumen_ffi_u64_max())

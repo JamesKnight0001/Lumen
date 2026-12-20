@@ -3165,6 +3165,119 @@ LumenVal lumen_cget_f64(LumenVal v, LumenVal off_v) {
     return lumen_from_double(d);
 }
 
+static uint32_t cffi_utf8_next(const uint8_t *bytes, size_t len, size_t *offset) {
+    size_t i = *offset;
+    if (i >= len) lumen_die("cffi.utf16_buf: truncated UTF-8");
+    uint8_t a = bytes[i++];
+    uint32_t cp;
+    size_t tail;
+    if (a < 0x80) { cp = a; tail = 0; }
+    else if (a >= 0xC2 && a <= 0xDF) { cp = a & 0x1F; tail = 1; }
+    else if (a >= 0xE0 && a <= 0xEF) { cp = a & 0x0F; tail = 2; }
+    else if (a >= 0xF0 && a <= 0xF4) { cp = a & 0x07; tail = 3; }
+    else lumen_die("cffi.utf16_buf: invalid UTF-8");
+    if (tail > len - i) lumen_die("cffi.utf16_buf: truncated UTF-8");
+    for (size_t n = 0; n < tail; n++) {
+        uint8_t b = bytes[i++];
+        if ((b & 0xC0) != 0x80) lumen_die("cffi.utf16_buf: invalid UTF-8");
+        if (n == 0 && ((a == 0xE0 && b < 0xA0) || (a == 0xED && b >= 0xA0) ||
+                       (a == 0xF0 && b < 0x90) || (a == 0xF4 && b >= 0x90)))
+            lumen_die("cffi.utf16_buf: invalid UTF-8");
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    if (cp == 0) lumen_die("cffi.utf16_buf: string contains an interior NUL");
+    *offset = i;
+    return cp;
+}
+
+static void cffi_put_utf8(uint8_t *out, size_t *len, uint32_t cp) {
+    if (cp < 0x80) out[(*len)++] = (uint8_t)cp;
+    else if (cp < 0x800) {
+        out[(*len)++] = (uint8_t)(0xC0 | (cp >> 6));
+        out[(*len)++] = (uint8_t)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out[(*len)++] = (uint8_t)(0xE0 | (cp >> 12));
+        out[(*len)++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+        out[(*len)++] = (uint8_t)(0x80 | (cp & 0x3F));
+    } else {
+        out[(*len)++] = (uint8_t)(0xF0 | (cp >> 18));
+        out[(*len)++] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+        out[(*len)++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+        out[(*len)++] = (uint8_t)(0x80 | (cp & 0x3F));
+    }
+}
+
+LumenVal lumen_cffi_utf16_buf(LumenVal value) {
+    if (!lumen_is_ptr(value) || ((LumenObj *)unbox_ptr(value))->kind != OBJ_STR)
+        lumen_die("cffi.utf16_buf: expected a string");
+    LumenStr *string = (LumenStr *)unbox_ptr(value);
+    size_t offset = 0, units = 0;
+    while (offset < string->len) {
+        uint32_t cp = cffi_utf8_next((const uint8_t *)string->data, string->len, &offset);
+        size_t add = cp > 0xFFFF ? 2 : 1;
+        if (units > (SIZE_MAX - 2) / 2 - add) lumen_die("cffi.utf16_buf: string is too large");
+        units += add;
+    }
+    size_t byte_len = units * 2 + 2;
+    LumenVal buffer_value = lumen_cbuf(lumen_from_int((int64_t)byte_len));
+    LumenCBuf *buffer = as_cbuf(buffer_value, "utf16_buf");
+    offset = 0;
+    size_t write = 0;
+    while (offset < string->len) {
+        uint32_t cp = cffi_utf8_next((const uint8_t *)string->data, string->len, &offset);
+        if (cp <= 0xFFFF) {
+            uint16_t unit = (uint16_t)cp;
+            buffer->data[write++] = (uint8_t)unit;
+            buffer->data[write++] = (uint8_t)(unit >> 8);
+        } else {
+            cp -= 0x10000;
+            uint16_t high = (uint16_t)(0xD800 | (cp >> 10));
+            uint16_t low = (uint16_t)(0xDC00 | (cp & 0x3FF));
+            buffer->data[write++] = (uint8_t)high;
+            buffer->data[write++] = (uint8_t)(high >> 8);
+            buffer->data[write++] = (uint8_t)low;
+            buffer->data[write++] = (uint8_t)(low >> 8);
+        }
+    }
+    buffer->data[write++] = 0;
+    buffer->data[write] = 0;
+    return buffer_value;
+}
+
+LumenVal lumen_cffi_utf16_read(LumenVal value) {
+    LumenCBuf *buffer = as_cbuf(value, "cffi.utf16_read");
+    if (buffer->len % 2 != 0) lumen_die("cffi.utf16_read: buffer size must be even");
+    size_t units = buffer->len / 2, count = 0;
+    int terminated = 0;
+    while (count < units) {
+        uint16_t u = (uint16_t)buffer->data[count * 2] | (uint16_t)((uint16_t)buffer->data[count * 2 + 1] << 8);
+        if (u == 0) { terminated = 1; break; }
+        count++;
+    }
+    if (!terminated) lumen_die("cffi.utf16_read: missing NUL terminator");
+    if (count > (SIZE_MAX - 1) / 3) lumen_die("cffi.utf16_read: string is too large");
+    size_t capacity = count * 3 + 1, output_len = 0;
+    uint8_t *output = xalloc(capacity);
+    for (size_t i = 0; i < count; i++) {
+        uint16_t u = (uint16_t)buffer->data[i * 2] | (uint16_t)((uint16_t)buffer->data[i * 2 + 1] << 8);
+        uint32_t cp;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (++i >= count) { xfree(output); lumen_die("cffi.utf16_read: invalid UTF-16 surrogate sequence"); }
+            uint16_t low = (uint16_t)buffer->data[i * 2] | (uint16_t)((uint16_t)buffer->data[i * 2 + 1] << 8);
+            if (low < 0xDC00 || low > 0xDFFF) { xfree(output); lumen_die("cffi.utf16_read: invalid UTF-16 surrogate sequence"); }
+            cp = 0x10000 + (((uint32_t)u - 0xD800) << 10) + ((uint32_t)low - 0xDC00);
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            xfree(output); lumen_die("cffi.utf16_read: invalid UTF-16 surrogate sequence");
+        } else {
+            cp = u;
+        }
+        cffi_put_utf8(output, &output_len, cp);
+    }
+    LumenVal result = lumen_str_new_len((const char *)output, output_len);
+    xfree(output);
+    return result;
+}
+
 LumenVal lumen_peek_i64(LumenVal addr_v) {
     int64_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint(addr_v), 8);
     return lumen_from_int(x);
@@ -6043,6 +6156,49 @@ LumenVal lumen_cb_register(LumenVal fn) {
     return lumen_nil();
 }
 
+/* Signature validation is shared at the source API boundary. The native
+   runtime still uses its established integer-word pool after validation. */
+static int lumen_cb_signature_word(const char *start, size_t length, int result) {
+    while (length && (*start == ' ' || *start == '\t')) { start++; length--; }
+    while (length && (start[length - 1] == ' ' || start[length - 1] == '\t')) length--;
+    static const char *const words[] = {
+        "ptr", "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "int",
+        "c_int", "c_uint", "c_long", "c_ulong", "size_t", "ssize_t"
+    };
+    if (result && ((length == 4 && !memcmp(start, "void", 4)) || (length == 3 && !memcmp(start, "nil", 3)))) return 1;
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+        if (strlen(words[i]) == length && !memcmp(start, words[i], length)) return 1;
+    return 0;
+}
+
+LumenVal lumen_cb_register_typed(LumenVal fn, LumenVal signature) {
+    if (obj_kind(fn) != OBJ_FUNC) lumen_die("callback: first argument must be a function");
+    LumenStr *text = as_str(signature);
+    const char *start = text->data;
+    size_t length = text->len;
+    while (length && (*start == ' ' || *start == '\t')) { start++; length--; }
+    while (length && (start[length - 1] == ' ' || start[length - 1] == '\t')) length--;
+    const char *open = memchr(start, '(', length);
+    if (!open || !length || start[length - 1] != ')') lumen_die("callback: signature must be result(arg, ...)");
+    if (!lumen_cb_signature_word(start, (size_t)(open - start), 1)) lumen_die("callback: unsupported return signature type (floating-point callbacks are unsupported)");
+    const char *at = open + 1, *end = start + length - 1;
+    int arity = 0;
+    while (at < end && (*at == ' ' || *at == '\t')) at++;
+    while (at < end) {
+        const char *comma = memchr(at, ',', (size_t)(end - at));
+        const char *part_end = comma ? comma : end;
+        if (!lumen_cb_signature_word(at, (size_t)(part_end - at), 0)) lumen_die("callback: unsupported parameter signature type (floating-point callbacks are unsupported)");
+        arity++;
+        if (arity > 8) lumen_die("callback: functions may accept at most 8 arguments");
+        if (!comma) break;
+        at = comma + 1;
+        if (at == end) lumen_die("callback: empty parameter type");
+    }
+    LumenFunc *func = (LumenFunc *)unbox_ptr(fn);
+    if (func->arity != arity) lumen_die("callback: signature arity differs from callable");
+    return lumen_cb_register(fn);
+}
+
 static double cb_dispatch_f64(
     int idx,
     double a0, double a1, double a2, double a3,
@@ -6065,10 +6221,24 @@ static double cb_dispatch_f64(
         lumen_from_double(a4), lumen_from_double(a5),
         lumen_from_double(a6), lumen_from_double(a7),
     };
+    // Keep Lumen errors inside the callback boundary for float callbacks too.
+    // Otherwise a raise would longjmp through the native caller's C frames.
+    LumenJmp *guard = lumen_try_push();
+    if (lumen_setjmp(guard) != 0) {
+        lumen_try_unwind_arena();
+        lumen_try_pop();
+        if (!lumen_callback_err_pending) {
+            snprintf(lumen_callback_err_buf, sizeof lumen_callback_err_buf, "%s", lumen_err_buf);
+            lumen_callback_err_pending = 1;
+        }
+        return 0.0;
+    }
     LumenVal r = call_closure(f, av, n);
-    if (is_double(r)) return lumen_to_double(r);
-    if (is_int(r)) return (double)lumen_to_int(r);
-    return 0.0;
+    double result = 0.0;
+    if (is_double(r)) result = lumen_to_double(r);
+    else if (is_int(r)) result = (double)lumen_to_int(r);
+    lumen_try_pop();
+    return result;
 }
 
 #define LUMEN_CB_F64_THUNK(H, L) \
@@ -6141,6 +6311,26 @@ LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
     }
     lumen_lock_rel(&lumen_cb_lock);
     return lumen_bool(0);
+}
+
+LumenVal lumen_cffi_callback_stats(LumenVal ptr_val) {
+    int64_t iv = lumen_require_int(ptr_val, "callback_stats: pointer must be int");
+    void *target = (void *)(uintptr_t)iv;
+    int found = 0, active = 0;
+    lumen_lock_acq(&lumen_cb_lock);
+    for (int i = 0; i < LUMEN_CB_POOL; i++) {
+        if (lumen_cb_thunks[i] == target || lumen_cb_f64_thunks[i] == target) {
+            found = 1; active = lumen_cb_used[i]; break;
+        }
+    }
+    lumen_lock_rel(&lumen_cb_lock);
+    if (!found) lumen_die("callback_stats: unknown callback pointer");
+    LumenVal result = lumen_map_new();
+    lumen_map_set(result, lumen_str_new("active"), lumen_bool(active));
+    lumen_map_set(result, lumen_str_new("in_flight"), lumen_from_int(0));
+    lumen_map_set(result, lumen_str_new("rejected_calls"), lumen_from_int(0));
+    lumen_map_set(result, lumen_str_new("rejection_reason"), lumen_nil());
+    return result;
 }
 
 LumenVal lumen_cbuf_new_copy(const void *src, int64_t len) {
@@ -6344,6 +6534,12 @@ LumenVal lumen_cffi_callback_error(void) {
     lumen_callback_err_buf[0] = '\0';
     lumen_callback_err_pending = 0;
     return message;
+}
+
+LumenVal lumen_cffi_callback_error_clear(void) {
+    lumen_callback_err_buf[0] = '\0';
+    lumen_callback_err_pending = 0;
+    return lumen_nil();
 }
 
 LumenVal lumen_ord(LumenVal v) {
@@ -11973,6 +12169,14 @@ LumenVal lumen_cffi_dlerror(void) {
     return lumen_str_new(lumen_dl_err_buf);
 }
 
+LumenVal lumen_cffi_last_error(void) {
+#ifdef _WIN32
+    return lumen_from_int((int64_t)GetLastError());
+#else
+    return lumen_from_int((int64_t)errno);
+#endif
+}
+
 LumenVal lumen_cffi_cstr_read(LumenVal ptr_v) {
     int64_t a = lumen_mem_addr(ptr_v, "cffi.cstr_read: pointer must be int");
     if (!a) return lumen_str_new("");
@@ -12046,25 +12250,24 @@ __asm__(
 );
 #endif
 
-LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal buf_v, LumenVal argc_v, LumenVal ret_kind_v) {
+LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal args_v, LumenVal ret_kind_v) {
     uintptr_t f = (uintptr_t)lumen_mem_addr(fn_v, "cffi.call_raw: fn_ptr must be int");
     if (!f) lumen_die("cffi.call_raw: null function pointer");
-    int64_t argc = lumen_require_int(argc_v, "cffi.call_raw: argc must be int");
     int64_t rk = lumen_require_int(ret_kind_v, "cffi.call_raw: ret_kind must be int");
-    if (argc < 0 || argc > 16) lumen_die("cffi.call_raw: argc must be 0..16");
+    if (!lumen_is_ptr(args_v) || obj_kind(args_v) != OBJ_LIST)
+        lumen_die("cffi.call_raw: args must be a list of integer or pointer words");
+    LumenList *args = (LumenList *)unbox_ptr(args_v);
+    if (args->len > 16) lumen_die("cffi.call_raw: max 16 arguments");
+    int64_t argc = (int64_t)args->len;
     int64_t words[16] = {0};
-    if (argc > 0) {
-        const int64_t *src = NULL;
-        if (lumen_is_ptr(buf_v) && obj_kind(buf_v) == OBJ_CBUF) {
-            LumenCBuf *b = (LumenCBuf *)unbox_ptr(buf_v);
-            if ((int64_t)b->len < argc * 8) lumen_die("cffi.call_raw: cbuf too small for argc");
-            src = (const int64_t *)b->data;
-        } else {
-            uintptr_t p = (uintptr_t)lumen_mem_addr(buf_v, "cffi.call_raw: args_buf must be ptr or cbuf");
-            if (!p) lumen_die("cffi.call_raw: null args_buf");
-            src = (const int64_t *)p;
+    for (int64_t i = 0; i < argc; i++) {
+        LumenVal item = args->items[i];
+        if (!is_int(item)) {
+            if (is_double(item) || item == LUMEN_CANON_NAN)
+                lumen_die("cffi.call_raw: floating-point arguments are unsupported; use typed extern declarations");
+            lumen_die("cffi.call_raw: arguments must be integer or pointer words");
         }
-        for (int64_t i = 0; i < argc; i++) words[i] = src[i];
+        words[i] = lumen_to_int(item);
     }
     int64_t out_xmm = 0;
 #if defined(__x86_64__) && defined(_WIN32)

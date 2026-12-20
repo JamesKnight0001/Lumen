@@ -72,4 +72,6 @@ lumen build mylib.lm --kind cdylib -o libmylib.so
 - **`--backend asm`:** Windows x86-64 PE/COFF only; use `--backend llvm` on Linux.
 - **FFI ABI:** Follows System V AMD64 (`x86_64`) and AAPCS64 (`aarch64`) C ABIs (`LP64`: `c_long` is 8 bytes, `<= 16`-byte structs in registers, `> 16`-byte structs via `byval`/`sret`).
 
-The experimental native desktop API and notes sample are in [examples/desktop](examples/desktop/), with build steps, feature limits, and event semantics in the [native desktop UI guide](docs/lumen/desktop-ui.md). Linux apps require GTK4 runtime libraries and a graphical session. The packaging directory contains a desktop-entry/tarball template; installable package formats remain outside the first milestone.
+The experimental native desktop API and notes sample are in [examples/desktop](examples/desktop/), with build steps, feature limits, and event semantics in the [native desktop UI guide](docs/lumen/desktop-ui.md). Linux apps require GTK4 runtime libraries and a graphical session. The packaging directory contains a desktop-entry/tarball template; installable package formats remain outside the first milestone. A mismatched native FFI signature can crash the process; disconnect callbacks before freeing them.
+
+For a runnable interpreter-to-C shared-library fixture, see [examples/ffi](examples/ffi/README.md).

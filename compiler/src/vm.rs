@@ -46,6 +46,8 @@ impl std::hash::Hasher for FxHasher {
 pub(crate) type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 use std::rc::Rc;
 
+type VmStructMeta = (Rc<str>, Rc<[Rc<str>]>, bool);
+
 const VM_CALL_DEPTH_LIMIT: usize = 1000;
 
 #[derive(Clone, Debug)]
@@ -135,6 +137,7 @@ enum Op {
     SetFieldLocal { slot: u16, name: u32, field: u32, val: u16 },
 
     CallDirect { dst: u16, fn_id: u32, arg_start: u16, argc: u16 },
+    CallExtern { dst: u16, extern_id: u32, arg_start: u16, argc: u16 },
     TailCallDirect { fn_id: u32, arg_start: u16, argc: u16 },
     CallValue { dst: u16, callee: u16, arg_start: u16, argc: u16 },
     CallBuiltin { dst: u16, name: u32, arg_start: u16, argc: u16 },
@@ -188,10 +191,13 @@ struct LoopCtx {
     try_depth: usize,
 }
 
+#[derive(Clone)]
 struct CompiledProgram {
     consts: Vec<Value>,
     names: Vec<String>,
     fn_defs: Vec<Rc<FnDef>>,
+    externs: Vec<VmExtern>,
+    cabi: crate::cabi::CLayout,
     fn_ids: HashMap<String, u32>,
     chunks: Vec<Rc<Chunk>>,
     structs: Vec<Rc<StructDef>>,
@@ -202,6 +208,13 @@ struct CompiledProgram {
     static_narrow: Vec<(String, &'static str)>,
     top_chunk: Rc<Chunk>,
     call_main: bool,
+}
+
+#[derive(Clone)]
+struct VmExtern {
+    library: String,
+    abi: String,
+    function: ExternFn,
 }
 
 impl CompiledProgram {
@@ -238,6 +251,7 @@ struct SharedTables<'a> {
     global_ids: &'a mut HashMap<String, u32>,
     fn_ids: &'a HashMap<String, u32>,
     struct_ids: &'a HashMap<String, u32>,
+    extern_ids: &'a HashMap<String, u32>,
 }
 
 struct FnCompiler<'a> {
@@ -383,6 +397,7 @@ impl<'a> FnCompiler<'a> {
                     | Op::GetField { dst: d, .. }
                     | Op::GetFieldLocal { dst: d, .. }
                     | Op::CallDirect { dst: d, .. }
+                    | Op::CallExtern { dst: d, .. }
                     | Op::CallValue { dst: d, .. }
                     | Op::CallBuiltin { dst: d, .. }
                     | Op::NewStructPositional { dst: d, .. }
@@ -1461,6 +1476,15 @@ impl<'a> FnCompiler<'a> {
                             return Ok(dst);
                         }
                         if !self.shared.global_ids.contains_key(cname) {
+                            if let Some(&extern_id) = self.shared.extern_ids.get(cname) {
+                                self.emit(Op::CallExtern {
+                                    dst,
+                                    extern_id,
+                                    arg_start,
+                                    argc,
+                                });
+                                return Ok(dst);
+                            }
                             if let Some(&fn_id) = self.shared.fn_ids.get(cname) {
                                 self.emit(Op::CallDirect {
                                     dst,
@@ -1654,17 +1678,15 @@ fn is_builtin_fn_name(name: &str) -> bool {
 }
 
 fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
-    for item in prog {
-        if let Item::ExternBlock(_) = item {
-            return Err("unsupported in vm: extern C block".into());
-        }
-    }
+    let cabi = crate::cabi::CLayout::from_program(prog)?;
 
     let mut consts = Vec::new();
     let mut names = Vec::new();
     let mut name_map = HashMap::new();
     let mut fn_defs: Vec<Rc<FnDef>> = Vec::new();
     let mut fn_ids: HashMap<String, u32> = HashMap::new();
+    let mut externs: Vec<VmExtern> = Vec::new();
+    let mut extern_ids: HashMap<String, u32> = HashMap::new();
     let mut struct_list: Vec<StructDef> = Vec::new();
     let mut struct_ids: HashMap<String, u32> = HashMap::new();
     let mut method_defs: Vec<((String, String), Rc<FnDef>)> = Vec::new();
@@ -1708,6 +1730,17 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                     method_defs.push(((s.name.clone(), m.name.clone()), Rc::new(m.clone())));
                 }
             }
+            Item::ExternBlock(block) => {
+                for function in &block.fns {
+                    let id = externs.len() as u32;
+                    extern_ids.insert(function.name.clone(), id);
+                    externs.push(VmExtern {
+                        library: block.lib.clone(),
+                        abi: block.abi.clone(),
+                        function: function.clone(),
+                    });
+                }
+            }
             // A `static` is a VM global that functions read and assign by
             // name; it is set before the other top-level statements run.
             Item::Static { name, value, ty, .. } => {
@@ -1725,7 +1758,6 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
             | Item::Enum(_)
             | Item::TypeAlias { .. } => {}
             Item::Stmt(s) => top_stmts.push(s.clone()),
-            Item::ExternBlock(_) => unreachable!(),
         }
     }
 
@@ -1762,6 +1794,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
                 global_ids: &mut global_ids,
                 fn_ids: &fn_ids,
                 struct_ids: &struct_ids,
+                extern_ids: &extern_ids,
             },
             false,
             &fdef.params,
@@ -1784,6 +1817,7 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
             global_ids: &mut global_ids,
             fn_ids: &fn_ids,
             struct_ids: &struct_ids,
+            extern_ids: &extern_ids,
         },
         true,
         &[],
@@ -1804,6 +1838,8 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
         consts,
         names,
         fn_defs,
+        externs,
+        cabi,
         fn_ids,
         chunks,
         structs,
@@ -1816,8 +1852,8 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
 }
 
 pub struct Vm {
-    prog: CompiledProgram,
-    globals: Vec<Option<Value>>,
+    prog: Rc<CompiledProgram>,
+    globals: Rc<RefCell<Vec<Option<Value>>>>,
     // Per global id: the machine type a narrow `static` wraps stores to.
     global_narrow: Vec<Option<&'static str>>,
     call_depth: usize,
@@ -1827,7 +1863,7 @@ pub struct Vm {
     // construction clones reference counts instead of allocating strings.
     /// Name, field names, and whether values may join a cycle
     /// (`crate::cycles::struct_may_hold_containers`).
-    struct_meta: Vec<(Rc<str>, Rc<[Rc<str>]>, bool)>,
+    struct_meta: Vec<VmStructMeta>,
     // Spare register-initialised flag vectors, reused across calls so a call
     // does not allocate one.
     init_pool: Vec<Vec<bool>>,
@@ -1846,6 +1882,49 @@ pub struct Vm {
     call_stack: Vec<Rc<str>>,
     error_line: u32,
     error_trace: Vec<String>,
+}
+
+/// Immutable callback factory state. Callback calls receive a newly created
+/// VM, so no mutable reference aliases the suspended program VM. Globals are
+/// shared through a short-lived `RefCell` borrow at each load/store.
+#[cfg(any(windows, unix))]
+struct CallbackVmContext {
+    prog: Rc<CompiledProgram>,
+    globals: Rc<RefCell<Vec<Option<Value>>>>,
+    global_narrow: Vec<Option<&'static str>>,
+    struct_meta: Vec<VmStructMeta>,
+}
+
+#[cfg(any(windows, unix))]
+impl CallbackVmContext {
+    fn from_vm(vm: &Vm) -> Self {
+        Self {
+            prog: Rc::clone(&vm.prog),
+            globals: Rc::clone(&vm.globals),
+            global_narrow: vm.global_narrow.clone(),
+            struct_meta: vm.struct_meta.clone(),
+        }
+    }
+
+    fn make_vm(&self) -> Vm {
+        Vm {
+            prog: Rc::clone(&self.prog),
+            globals: Rc::clone(&self.globals),
+            global_narrow: self.global_narrow.clone(),
+            call_depth: 0,
+            current_line: 0,
+            helper_interp: Interp::new(),
+            struct_meta: self.struct_meta.clone(),
+            init_pool: Vec::new(),
+            reg_pool: Vec::new(),
+            closure_ids: FxMap::default(),
+            method_cache: FxMap::default(),
+            module_fn_cache: FxMap::default(),
+            call_stack: Vec::new(),
+            error_line: 0,
+            error_trace: Vec::new(),
+        }
+    }
 }
 
 pub fn run(prog: &Program) -> Result<(), String> {
@@ -1892,8 +1971,8 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
         }
     }
     let mut vm = Vm {
-        prog: compiled,
-        globals: vec![None; num_globals],
+        prog: Rc::new(compiled),
+        globals: Rc::new(RefCell::new(vec![None; num_globals])),
         global_narrow,
         call_depth: 0,
         current_line: 0,
@@ -1929,13 +2008,18 @@ impl Vm {
     }
 
     fn execute_program(&mut self) -> Result<(), String> {
-        // Native code may call back into Lumen during `cffi.call_raw` or a C
-        // call (a `cffi.callback` pointer). Route those calls to this VM for
-        // the whole run; extern calls the interpreter performs install their
-        // own scope and restore this one afterwards.
         #[cfg(any(windows, unix))]
-        let _cb_guard =
-            crate::ffi::enter_interp_cb_scope(self as *mut Self as *mut (), Self::native_callback);
+        let _engine_guard = crate::ffi_callbacks::enter_engine();
+        // A callback must not reborrow this VM while its execution is suspended
+        // inside native code. Keep an immutable factory context separate from
+        // the active VM; each callback gets a fresh VM with shared globals.
+        #[cfg(any(windows, unix))]
+        let callback_context = CallbackVmContext::from_vm(self);
+        #[cfg(any(windows, unix))]
+        let _cb_guard = crate::ffi::enter_interp_cb_scope(
+            &callback_context as *const CallbackVmContext as *mut (),
+            Self::native_callback,
+        );
         let top = self.prog.top_chunk.clone();
         self.exec_chunk(&top, Vec::new(), None)?;
         if self.prog.call_main {
@@ -1946,25 +2030,20 @@ impl Vm {
         Ok(())
     }
 
-    /// Run a Lumen function that native code called through a callback
-    /// pointer while this VM was executing (see `execute_program`).
+    /// Run a Lumen function in a separate VM when native code calls a callback
+    /// pointer while this VM is suspended (see `execute_program`).
     #[cfg(any(windows, unix))]
     fn native_callback(ctx: *mut (), fn_val: &Value, args: &[Value]) -> Result<Value, String> {
-        // SAFETY: the scope is installed by `execute_program` on this thread
-        // and removed before it returns, so `ctx` is the running VM; the call
-        // is synchronous, nested inside the VM's own native call.
-        let vm = unsafe { &mut *(ctx as *mut Vm) };
+        // SAFETY: `ctx` points to the immutable factory local in
+        // `execute_program`. Native calls and callbacks are synchronous, so it
+        // remains alive until the scope guard is dropped. It is not the active
+        // VM, and this runner never creates a mutable reference to it.
+        let context = unsafe { &*(ctx as *const CallbackVmContext) };
+        let mut vm = context.make_vm();
         let Value::Func(def, caps) = fn_val else {
             return Err("callback: value is not a function".into());
         };
-        let had_trace = !vm.error_trace.is_empty();
-        let res = vm.call_func_slice(def, caps, args);
-        if res.is_err() && !had_trace {
-            // The callback boundary consumes this error, so a later failure
-            // must not report the callback's stack.
-            vm.error_trace.clear();
-        }
-        res
+        vm.call_func_slice(def, caps, args)
     }
 
     #[inline]
@@ -2185,7 +2264,7 @@ impl Vm {
                     name,
                 } => {
                     if let Some(gid) = global {
-                        if let Some(v) = &self.globals[*gid as usize] {
+                        if let Some(v) = self.globals.borrow().get(*gid as usize).and_then(Option::as_ref) {
                             Value::store(&mut regs[*dst as usize], v.clone());
                             init[*dst as usize] = true;
                             Ok(None)
@@ -2218,14 +2297,16 @@ impl Vm {
                 }
                 Op::StoreGlobal { global, src } => {
                     let g = *global as usize;
-                    if g >= self.globals.len() {
-                        self.globals.resize(g + 1, None);
-                    }
                     let v = regs[*src as usize].clone();
-                    self.globals[g] = Some(match self.global_narrow.get(g) {
+                    let v = match self.global_narrow.get(g) {
                         Some(Some(ty)) => crate::interp::narrow_static(ty, v),
                         _ => v,
-                    });
+                    };
+                    let mut globals = self.globals.borrow_mut();
+                    if g >= globals.len() {
+                        globals.resize(g + 1, None);
+                    }
+                    globals[g] = Some(v);
                     Ok(None)
                 }
                 Op::Neg { dst, src } => {
@@ -2865,6 +2946,35 @@ impl Vm {
                         Err(e) => Err(e),
                     }
                 }
+                Op::CallExtern {
+                    dst,
+                    extern_id,
+                    arg_start,
+                    argc,
+                } => {
+                    let start = *arg_start as usize;
+                    let count = *argc as usize;
+                    let args = regs[start..start + count].to_vec();
+                    let decl = self.prog.externs[*extern_id as usize].clone();
+                    let cabi = self.prog.cabi.clone();
+                    #[cfg(any(windows, unix))]
+                    let result = crate::ffi::call_dll_with_abi_and_cabi(
+                        &cabi,
+                        &decl.abi,
+                        &(decl.library.clone(), decl.function.clone()),
+                        &args,
+                    );
+                    #[cfg(not(any(windows, unix)))]
+                    let result: Result<Value, String> = Err("FFI is not supported on this platform".into());
+                    match result {
+                        Ok(value) => {
+                            Value::store(&mut regs[*dst as usize], value);
+                            init[*dst as usize] = true;
+                            Ok(None)
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
                 Op::TailCallDirect {
                     fn_id,
                     arg_start,
@@ -3141,11 +3251,15 @@ impl Vm {
                             }
                         };
                         if let Some(spec) = spec {
-                            if spec.arity as usize == n {
+                            let module_name = self.prog.names[*module_name as usize].clone();
+                            let method_name = self.prog.names[*method as usize].clone();
+                            if crate::builtins::accepts_arity(&module_name, &method_name, spec.arity, n) {
                                 let v = vm_try!('op, (spec.eval)(&regs[s..s + n]));
                                 Value::store(&mut regs[*dst as usize], v);
                                 init[*dst as usize] = true;
                                 break 'call Ok(None);
+                            } else if module_name.as_str() == "cffi" && method_name.as_str() == "callback" {
+                                return Err(format!("{}.{}: arity mismatch: expected 1 or 2, got {}", module_name, method_name, n));
                             }
                         }
                     }
@@ -3159,7 +3273,7 @@ impl Vm {
                             None
                         }
                     } else if let Some(gs) = global_slot {
-                        self.globals[*gs as usize].clone()
+                        self.globals.borrow().get(*gs as usize).cloned().flatten()
                     } else {
                         obj.as_ref().map(|or| regs[*or as usize].clone())
                     };
@@ -3275,7 +3389,7 @@ impl Vm {
 
         let spec = crate::builtins::lookup(mod_name, fn_name)
             .ok_or_else(|| crate::builtins::unknown_module_fn(mod_name, fn_name))?;
-        if args.len() != spec.arity as usize {
+        if !crate::builtins::accepts_arity(mod_name, fn_name, spec.arity, args.len()) {
             return Err(format!(
                 "{}.{}: expected {} args, got {}",
                 mod_name,
@@ -3750,6 +3864,48 @@ mod tests {
         let prog = crate::compile(src, std::path::Path::new("."), false)
             .map_err(|e| format!("{e:?}"))?;
         run(&prog)
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn callback_vm_context_is_separate_and_shares_global_store() {
+        let ast = crate::compile("fn main():\n    pass\n", std::path::Path::new("."), false).unwrap();
+        let compiled = compile_program(&ast).unwrap();
+        let helper_interp = Interp::new();
+        let struct_meta = compiled
+            .structs
+            .iter()
+            .map(|sd| (
+                helper_interp.rc_name(&sd.name),
+                helper_interp.field_names(sd),
+                crate::cycles::struct_may_hold_containers(sd),
+            ))
+            .collect();
+        let vm = Vm {
+            prog: Rc::new(compiled),
+            globals: Rc::new(RefCell::new(Vec::new())),
+            global_narrow: Vec::new(),
+            call_depth: 0,
+            current_line: 0,
+            helper_interp,
+            struct_meta,
+            init_pool: Vec::new(),
+            reg_pool: Vec::new(),
+            closure_ids: FxMap::default(),
+            method_cache: FxMap::default(),
+            module_fn_cache: FxMap::default(),
+            call_stack: Vec::new(),
+            error_line: 0,
+            error_trace: Vec::new(),
+        };
+        let context = CallbackVmContext::from_vm(&vm);
+        let callback_vm = context.make_vm();
+
+        assert_ne!(&vm as *const Vm as usize, &context as *const CallbackVmContext as usize);
+        assert_ne!(&vm as *const Vm as usize, &callback_vm as *const Vm as usize);
+        assert!(Rc::ptr_eq(&vm.globals, &callback_vm.globals));
+        vm.globals.borrow_mut().push(Some(Value::Int(17)));
+        assert!(matches!(callback_vm.globals.borrow().first(), Some(Some(Value::Int(17)))));
     }
 
     #[test]

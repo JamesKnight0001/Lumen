@@ -1,0 +1,5 @@
+fn one(value):
+    return value
+
+fn main():
+    cffi.callback(one, "i64(i64,i64)")

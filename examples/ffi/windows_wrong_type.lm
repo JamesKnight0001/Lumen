@@ -1,0 +1,5 @@
+extern "C" from "examples/ffi/lumen_ffi_fixture.dll":
+    fn lumen_ffi_add_i32(left: i32, right: i32) -> i32
+
+fn main():
+    print(lumen_ffi_add_i32("not an integer", 2))

@@ -5887,7 +5887,12 @@ impl LlvmGen {
             {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| crate::builtins::unknown_module_fn(m, name))?;
-                self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
+                if !crate::builtins::accepts_arity(m, name, bf.arity, args.len()) {
+                    self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
+                }
+                let builtin_symbol = if m == "cffi" && name == "callback" && args.len() == 2 {
+                    "lumen_cb_register_typed"
+                } else { bf.symbol };
                 if m == "mem" {
                     return self.gen_mem_call(name, args, ctx, out);
                 }
@@ -5898,14 +5903,14 @@ impl LlvmGen {
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
                 }
-                self.need_call(bf.symbol, argvals.len());
+                self.need_call(builtin_symbol, argvals.len());
                 let sig = argvals
                     .iter()
                     .map(|v| format!("i64 {v}"))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @{}({sig})", bf.symbol);
+                let _ = writeln!(out, "  {r} = call i64 @{}({sig})", builtin_symbol);
                 return Ok(r);
             }
             // struct method on a typed receiver is handled generically below via

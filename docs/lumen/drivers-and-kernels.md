@@ -2,6 +2,8 @@
 
 `--kind freestanding` compiles a restricted language subset through LLVM, without the hosted C runtime, libc or garbage collector. Choose the target explicitly when checking, emitting IR or building.
 
+Hosted Lumen programs can call user-mode native libraries through C FFI, but those calls must match the library ABI; an incorrect declaration can corrupt memory or crash the process. Disconnect native callbacks before calling `cffi.callback_free`. Freestanding driver images do not gain hosted FFI support from this feature.
+
 | Target | Entry point | Output | Toolchain |
 |---|---|---|---|
 | `i686-unknown-none` (default) | `fn entry() -> i64` | 32-bit x86 Multiboot ELF | Clang, `objcopy`, and ELF LLD |
@@ -97,3 +99,8 @@ To inspect the lowered IR without linking, run `lumen emit kernel.lm --kind free
 A `@naked` timer handler can save every general register on the interrupted task's stack, pass the stack pointer to an `export fn schedule(sp: u64) -> u64`, load the stack pointer it returns, restore the registers and `iretq`. Each new task gets a stack whose top looks like an interrupted task: 15 zeroed registers, then `rip`, `cs`, `rflags` (`0x202`, interrupts on), `rsp` and `ss`. Data that tasks and the scheduler share must be `volatile` fields, or the compiler may keep a task's updates in registers. [`tests/freestanding/os64_tasks.lm`](../../tests/freestanding/os64_tasks.lm) switches between `kmain` and two tasks 60 times in QEMU.
 
 The x86_64 boot stubs enable SSE (CR4.OSFXSR and OSXMMEXCPT, CR0.MP, CR0.EM clear) before `kmain`, because compiled code uses SSE registers. A handler that interrupts code using SSE must save those registers too (`fxsave`/`fxrstor`) if it uses them itself.
+
+
+## Hosted FFI and driver devices
+
+A .sys driver and a .ko kernel module are freestanding native outputs; they do not run inside the Lumen interpreter. An interpreted hosted program can call user-mode libraries and OS APIs, including APIs that open a driver device and send requests with ioctl or DeviceIoControl. That call executes as an ordinary user process and remains subject to the operating system's permissions and driver interface. See ffi.md. The native declaration must match the actual API signature or the process can crash. Disconnect native registrations before calling `cffi.callback_free`; in-flight interpreted callbacks remain rooted until they return.

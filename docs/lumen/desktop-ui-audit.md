@@ -1,34 +1,23 @@
 # Native desktop UI audit
 
-Status: source audit, callback hardening, and an experimental shared UI contract are complete. Linux backend behavior is exercised under Xvfb; Windows runtime validation still requires a Windows desktop.
+Status: the GTK4 spike and desktop probes have been exercised on Linux under Xvfb. Windows desktop runtime validation remains pending; PE cross-builds do not verify runtime behavior. The interpreted FFI callback bridge now exists, but its Windows runtime gate is also pending. See the [FFI implementation decisions](interpreter-ffi-implementation.md) for the platform gates.
 
 ## Current FFI baseline
 
-Linux interpreter FFI uses libffi with the System V AMD64 ABI for scalar and pointer arguments and returns (compiler/src/ffi_linux.rs). It rejects aggregate-by-value calls. Interpreter callbacks are unsupported. Linux hosted native executables can make scalar and pointer C calls through LLVM; aggregate-by-value extern signatures are rejected (compiler/src/llvmgen.rs). repr(C) layouts are available for typed pointer access (compiler/src/cabi.rs). Linux hosted library and object output is explicitly disabled in compiler/src/main.rs.
+The interpreter and bytecode VM FFI implementation is in `compiler/src/ffi.rs`; this checkout has no `ffi_linux.rs` and does not use libffi. It uses hand-written ABI trampolines for Win64, SysV AMD64, and Linux AArch64. The V3 interpreted FFI acceptance scope is x86-64 Linux and x86-64 Windows; AArch64 remains a separate path. Interpreted engines reject by-value structs and `...` declarations. Use pointers to `repr(C)` data and caller-owned buffers where the native ABI requires aggregates.
 
-Windows supports Win64 interpreter trampolines, native calls, and typed exports. Hosted native callbacks are available on both Linux and Windows: the runtime has 256 static callback thunks, roots each registered Lumen function, accepts up to eight integer or pointer arguments, and requires explicit cffi.callback_free (compiler/runtime/lumen_rt.c). The callback slot is not tied to the native registration's lifetime. Releasing a slot while the toolkit can still call it makes the callback stale; the slot can later be reused for a different Lumen function.
+Linux hosted library output is available through `lumen build --kind cdylib` and produces a `.so`; static library and object output are available as well. This replaces an earlier audit note that hosted Linux library output was disabled. Native library output and interpreted calls into existing shared libraries are separate capabilities.
 
-The callback dispatcher now installs a Lumen error boundary before calling the Lumen closure. A Lumen error returns zero to native code and is saved as a thread-local pending message instead of unwinding through native frames. cffi.callback_error() consumes the message and returns nil when none is pending. The jump buffer uses the Win64 GP and XMM register layout expected by the runtime assembly. Native-thread attachment and automatic native-handler disconnection are still separate requirements for a UI wrapper.
+Interpreted and VM callbacks use the separate static-thunk bridge in `compiler/src/ffi_callbacks.rs`, not the callback pool in `compiler/runtime/lumen_rt.c`. It accepts any mix of integer, boolean, and pointer arguments up to eight words, with integer, boolean, pointer, or void results; floating-point signatures are rejected. Narrow integer arguments and results are normalized to their declared widths, and boolean arguments use their low byte. It runs on the registering thread, tracks engine lifetime, and catches Lumen errors and Rust panics at the boundary. Failed callbacks return zero; `cffi.callback_error()` reports captured errors, and `cffi.callback_stats()` reports activity, in-flight calls, rejected-call count, and the last rejection reason. Floating-point callback signatures and worker-thread dispatch are unsupported; `cffi.callback_f64` remains compiled-only. Each arity and return class has 64 lifetime slots, and retired addresses are not reused. The Linux callback fixture passes; the Windows callback path must pass its real runtime gate before this page or the compatibility matrix claims Windows runtime support.
 
-The C layout code describes structs and typed pointer access, but this does not establish that arbitrary GTK or Win32 by-value structs can cross the FFI boundary. The proposed UI surface should prefer opaque pointers, scalar arguments, and caller-owned buffers until each needed layout is verified.
+Compiled programs retain the native runtime's separate callback pool: 256 static thunks, up to eight integer or pointer arguments, and explicit `cffi.callback_free`. Its lifetime rules differ from the interpreted bridge. For either API, disconnect native registrations before freeing a callback; a declaration with the wrong native signature can corrupt memory or crash the process. The native pool does not automatically disconnect toolkit handlers.
 
-## Existing desktop references
+`repr(C)` layouts and typed pointer access do not imply support for arbitrary by-value GTK or Win32 structs in interpreted calls. The desktop API should use opaque handles, scalar arguments, and caller-owned buffers unless each aggregate ABI has been verified.
 
-examples/win32ui wraps message boxes, beeps, and system metrics. examples/DirectX/d2d_demo.lm registers a Lumen window procedure and pumps Win32 messages, using manually populated C buffers and Direct2D. examples/dodge/display.lm demonstrates a larger Win32/Direct2D/DirectWrite client. The desktop directory now adds matching Linux GTK4 and Windows Win32 modules for the first common controls contract, plus a portable notes sample.
+## Desktop spike history
 
-## Spike gates
+The Linux GTK4 prototype linked GTK4 and GObject through Lumen extern declarations, created a `GtkApplication` window and standard button, and ran the application loop. Its button signal ran on the UI thread, and an intentional Lumen error was captured without unwinding through GTK. These probes ran with GTK4 4.24.2 and Xvfb. The current GTK4 desktop examples and their Linux CI probes are documented in the [desktop UI guide](desktop-ui.md).
 
-The GTK4 prototype verifies the first three checks below on Linux; the callback error guard was also exercised with an intentional raise:
+The Windows prototype created a Win32 window with a standard button and edit control and compiled to PE32+. It dispatched messages through the standard loop and checked captured callback errors after `DispatchMessage`, but it has not been runtime-tested on Windows. Controls, resize and close behavior, callback errors, and cleanup still need a Windows desktop smoke test.
 
-1. Links GTK4 and GObject from extern declarations on Linux.
-2. Creates a GtkApplication window and a standard button, presents the window, and returns through GTK's main loop.
-3. Receives the button activation callback on the UI thread and cleanly disconnects/releases it when the widget is destroyed.
-4. Reports a Lumen callback error without exiting or unwinding through toolkit frames.
-
-The Windows prototype creates a Win32 window with a standard button and edit control and compiles to PE32+. It dispatches messages through the standard loop and checks captured callback errors after DispatchMessage. It has not yet run on Windows. Runtime testing still needs to verify controls, resize/close behavior, callback errors and cleanup on a Windows desktop.
-
-GTK4 4.24.2 development files and Xvfb were installed for the spike. Native GTK4 linking succeeded and the application loop, button signal, callback error capture and clean exit ran under Xvfb. Win32 linking was verified by producing a PE32+ executable with the Linux MinGW sysroot; the Windows GUI runtime remains unverified.
-
-## Documentation drift found during the audit
-
-The callback arity and interpreter argument limits were corrected as part of this work. The DLL guide and export comments now consistently describe the current C ABI version.
+Existing Windows references include `examples/win32ui`, the Direct2D demo in `examples/DirectX/d2d_demo.lm`, and the Direct2D/DirectWrite Dodge client in `examples/dodge/display.lm`. These are native-build examples and do not establish interpreted GUI callback support.

@@ -3970,6 +3970,14 @@ fn validate_control_stmt(stmt: &Stmt, in_fn: bool, in_loop: bool) -> PResult<()>
     }
 }
 
+/// Error text for an identifier position, using the spelling of reserved words.
+fn ident_error(line: usize, found: &Tok) -> String {
+    match crate::lexer::keyword_spelling(found) {
+        Some(k) => format!("line {line}: `{k}` is a keyword and cannot be used as a name"),
+        None => format!("line {line}: expected identifier, found {found:?}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Parser;
@@ -4460,14 +4468,5 @@ fn main():
         assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "helper" && f.is_pub && f.has_attr("inline"))));
         assert!(prog.iter().any(|it| matches!(it, Item::Struct(s) if s.name == "Boxed" && s.is_pub)));
         assert!(prog.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "main" && !f.is_pub)));
-    }
-}
-
-/// "expected identifier" for `found`, naming a keyword by its spelling: a
-/// parameter called `end` reads "`end` is a keyword" rather than "found End".
-fn ident_error(line: usize, found: &Tok) -> String {
-    match crate::lexer::keyword_spelling(found) {
-        Some(k) => format!("line {line}: `{k}` is a keyword and cannot be used as a name"),
-        None => format!("line {line}: expected identifier, found {found:?}"),
     }
 }

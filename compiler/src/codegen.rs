@@ -4244,7 +4244,12 @@ impl Codegen {
             if crate::builtins::is_module(m) && !ctx.locals.contains_key(m) {
                 let bf = crate::builtins::lookup(m, name)
                     .ok_or_else(|| crate::builtins::unknown_module_fn(m, name))?;
-                self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
+                if !crate::builtins::accepts_arity(m, name, bf.arity, args.len()) {
+                    self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
+                }
+                let builtin_symbol = if m == "cffi" && name == "callback" && args.len() == 2 {
+                    "lumen_cb_register_typed"
+                } else { bf.symbol };
 
                 let mut slots = Vec::with_capacity(args.len());
                 for a in args {
@@ -4266,13 +4271,13 @@ impl Codegen {
                     for (i, sl) in slots.iter().enumerate().take(4) {
                         let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
                     }
-                    let _ = writeln!(out, "    call {}", bf.symbol);
+                    let _ = writeln!(out, "    call {}", builtin_symbol);
                     let _ = writeln!(out, "    add rsp, {bytes}");
                 } else {
                     for (i, sl) in slots.iter().enumerate() {
                         let _ = writeln!(out, "    mov {}, [rbp{}]", gp[i], sl);
                     }
-                    let _ = writeln!(out, "    call {}", bf.symbol);
+                    let _ = writeln!(out, "    call {}", builtin_symbol);
                 }
                 return Ok(());
             }
