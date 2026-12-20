@@ -433,6 +433,13 @@ _Static_assert(sizeof(LumenJmp) == 240, "Win64 jump buffer size must match saved
 static LUMEN_TLS LumenJmp *lumen_try_stack = NULL;
 static LUMEN_TLS int lumen_try_depth = 0;
 static LUMEN_TLS int *lumen_try_arena = NULL; // arena frame depth at each try entry
+/* Scratch buffers that runtime functions malloc and free themselves
+   (rt_extract_bytes). A raise longjmps past their free(), so each one is
+   recorded here, and a catch frees those recorded inside its try. */
+static LUMEN_TLS void **lumen_scratch = NULL;
+static LUMEN_TLS int lumen_scratch_n = 0;
+static LUMEN_TLS int lumen_scratch_cap = 0;
+static LUMEN_TLS int *lumen_try_scratch = NULL; // scratch count at each try entry
 static LUMEN_TLS int lumen_try_cap = 0;
 static LUMEN_TLS int arena_depth = 0;                // current arena frame depth
 static LUMEN_TLS char lumen_err_buf[512];
@@ -640,9 +647,16 @@ LUMEN_NOINLINE LumenJmp *lumen_try_push(void) {
             exit(1);
         }
         lumen_try_arena = na;
+        int *nsc = realloc(lumen_try_scratch, (size_t)ncap * sizeof(int));
+        if (!nsc) {
+            fprintf(stderr, "lumen: out of memory growing try stack\n");
+            exit(1);
+        }
+        lumen_try_scratch = nsc;
         lumen_try_cap = ncap;
     }
     lumen_try_arena[lumen_try_depth] = arena_depth; // remember arena frame for unwind
+    lumen_try_scratch[lumen_try_depth] = lumen_scratch_n;
     return &lumen_try_stack[lumen_try_depth++];
 }
 
@@ -657,7 +671,53 @@ LUMEN_NOINLINE void lumen_try_unwind_arena(void) {
     extern void lumen_arena_reset(int64_t);
     if (lumen_try_arena && lumen_try_depth >= 0 && lumen_try_depth < lumen_try_cap) {
         lumen_arena_reset((int64_t)lumen_try_arena[lumen_try_depth]);
+        int keep = lumen_try_scratch[lumen_try_depth];
+        while (lumen_scratch_n > keep) free(lumen_scratch[--lumen_scratch_n]);
     }
+}
+
+/* Record a malloc'd scratch buffer; release it with rt_scratch_free. */
+static void *rt_scratch_add(void *p) {
+    if (!p) return p;
+    if (lumen_scratch_n == lumen_scratch_cap) {
+        int ncap = lumen_scratch_cap ? lumen_scratch_cap * 2 : 16;
+        void **ns = realloc(lumen_scratch, (size_t)ncap * sizeof(void *));
+        if (!ns) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+        lumen_scratch = ns;
+        lumen_scratch_cap = ncap;
+    }
+    lumen_scratch[lumen_scratch_n++] = p;
+    return p;
+}
+
+/* Find p in the scratch registry; -1 if it is not recorded. */
+static int rt_scratch_find(const void *p) {
+    for (int i = lumen_scratch_n - 1; i >= 0; i--)
+        if (lumen_scratch[i] == p) return i;
+    return -1;
+}
+
+/* p was realloc'd to q: keep the record pointing at the live block. */
+static void rt_scratch_moved(void *p, void *q) {
+    int i = p ? rt_scratch_find(p) : -1;
+    if (i >= 0) lumen_scratch[i] = q;
+}
+
+/* Ownership of p leaves the runtime function (returned to a caller that
+   frees it, or stored in a longer-lived object): stop tracking it. */
+static void *rt_scratch_forget(void *p) {
+    int i = p ? rt_scratch_find(p) : -1;
+    if (i >= 0) {
+        memmove(&lumen_scratch[i], &lumen_scratch[i + 1],
+                (size_t)(lumen_scratch_n - i - 1) * sizeof(void *));
+        lumen_scratch_n--;
+    }
+    return p;
+}
+
+static void rt_scratch_free(void *p) {
+    if (!p) return;
+    free(rt_scratch_forget(p));
 }
 
 LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
@@ -9496,6 +9556,8 @@ LumenVal lumen_gpu_graph_destroy(LumenVal gv) {
  * Wave C stdlib runtime support (path, fs, bits, bytes, crypto, regex, proc, http)
  * ========================================================================== */
 
+/* A malloc'd copy of a string or byte list, recorded as scratch: release it
+   with rt_scratch_free, never free(). */
 static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len) {
     if (lumen_is_ptr(v)) {
         LumenObj *o = (LumenObj *)unbox_ptr(v);
@@ -9505,7 +9567,7 @@ static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len) {
             if (!buf) { *out_len = 0; return NULL; }
             if (s->len) memcpy(buf, s->data, s->len);
             *out_len = s->len;
-            return buf;
+            return rt_scratch_add(buf);
         }
         if (o && o->kind == OBJ_LIST) {
             LumenList *l = (LumenList *)o;
@@ -9515,11 +9577,11 @@ static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len) {
                 buf[i] = (uint8_t)(lumen_to_int(l->items[i]) & 0xFF);
             }
             *out_len = l->len;
-            return buf;
+            return rt_scratch_add(buf);
         }
     }
     *out_len = 0;
-    return (uint8_t *)calloc(1, 1);
+    return rt_scratch_add(calloc(1, 1));
 }
 
 static const char *rt_str_ptr(LumenVal v, size_t *out_len) {
@@ -9822,10 +9884,10 @@ LumenVal lumen_fs_write_bytes(LumenVal pv, LumenVal dv) {
     size_t len = 0;
     uint8_t *data = rt_extract_bytes(dv, &len);
     FILE *f = fopen(lumen_cstr(pv), "wb");
-    if (!f) { free(data); return lumen_false(); }
+    if (!f) { rt_scratch_free(data); return lumen_false(); }
     size_t wrote = len ? fwrite(data, 1, len, f) : 0;
     int ok = (fclose(f) == 0) && (wrote == len);
-    free(data);
+    rt_scratch_free(data);
     return lumen_bool(ok);
 }
 
@@ -10246,7 +10308,7 @@ LumenVal lumen_bytes_to_str(LumenVal xv) {
     size_t n = 0;
     uint8_t *d = rt_extract_bytes(xv, &n);
     LumenVal v = lumen_str_new_len((const char *)d, n);
-    free(d);
+    rt_scratch_free(d);
     return v;
 }
 
@@ -10254,7 +10316,7 @@ LumenVal lumen_bytes_to_hex(LumenVal xv) {
     size_t n = 0;
     uint8_t *d = rt_extract_bytes(xv, &n);
     LumenVal v = rt_bytes_to_hex_val(d, n);
-    free(d);
+    rt_scratch_free(d);
     return v;
 }
 
@@ -10292,7 +10354,7 @@ LumenVal lumen_bytes_b64_encode(LumenVal xv) {
     out[j] = '\0';
     LumenVal res = lumen_str_new_len(out, j);
     free(out);
-    free(d);
+    rt_scratch_free(d);
     return res;
 }
 
@@ -10383,12 +10445,12 @@ LumenVal lumen_bytes_unpack_u32_le(LumenVal xv, LumenVal ov) {
     uint8_t *d = rt_extract_bytes(xv, &len);
     int64_t off = lumen_to_int(ov);
     if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
-        free(d);
+        rt_scratch_free(d);
         return lumen_nil();
     }
     size_t o = (size_t)off;
     uint32_t u = (uint32_t)d[o] | ((uint32_t)d[o + 1] << 8) | ((uint32_t)d[o + 2] << 16) | ((uint32_t)d[o + 3] << 24);
-    free(d);
+    rt_scratch_free(d);
     return lumen_from_int((int64_t)(uint64_t)u);
 }
 
@@ -10397,12 +10459,12 @@ LumenVal lumen_bytes_unpack_u32_be(LumenVal xv, LumenVal ov) {
     uint8_t *d = rt_extract_bytes(xv, &len);
     int64_t off = lumen_to_int(ov);
     if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
-        free(d);
+        rt_scratch_free(d);
         return lumen_nil();
     }
     size_t o = (size_t)off;
     uint32_t u = ((uint32_t)d[o] << 24) | ((uint32_t)d[o + 1] << 16) | ((uint32_t)d[o + 2] << 8) | (uint32_t)d[o + 3];
-    free(d);
+    rt_scratch_free(d);
     return lumen_from_int((int64_t)(uint64_t)u);
 }
 
@@ -10470,7 +10532,7 @@ LumenVal lumen_crypto_sha256(LumenVal xv) {
     uint8_t *d = rt_extract_bytes(xv, &len);
     uint8_t digest[32];
     rt_sha256_raw(d, len, digest);
-    free(d);
+    rt_scratch_free(d);
     return rt_bytes_to_hex_val(digest, 32);
 }
 
@@ -10493,8 +10555,8 @@ LumenVal lumen_crypto_hmac_sha256(LumenVal kv, LumenVal mv) {
     uint8_t mac[32];
     rt_sha256_raw(opad, 96, mac);
     free(ipad);
-    free(k);
-    free(m);
+    rt_scratch_free(k);
+    rt_scratch_free(m);
     return rt_bytes_to_hex_val(mac, 32);
 }
 
@@ -10506,7 +10568,7 @@ LumenVal lumen_crypto_fnv1a(LumenVal xv) {
         h ^= d[i];
         h *= 0x01000193U;
     }
-    free(d);
+    rt_scratch_free(d);
     return lumen_from_int((int64_t)(uint64_t)h);
 }
 
@@ -10521,7 +10583,7 @@ LumenVal lumen_crypto_crc32(LumenVal xv) {
             crc = (crc >> 1) ^ (0xEDB88320U & mask);
         }
     }
-    free(d);
+    rt_scratch_free(d);
     return lumen_from_int((int64_t)(uint64_t)(~crc));
 }
 
@@ -10581,8 +10643,8 @@ LumenVal lumen_crypto_ct_eq(LumenVal av, LumenVal bv) {
         for (size_t i = 0; i < la; i++) diff |= (a[i] ^ b[i]);
         eq = (diff == 0);
     }
-    free(a);
-    free(b);
+    rt_scratch_free(a);
+    rt_scratch_free(b);
     return lumen_bool(eq);
 }
 
@@ -12802,7 +12864,7 @@ LumenVal lumen_bytes_buf_new(void) { return bb_alloc_slot(NULL, 0); }
 LumenVal lumen_bytes_buf_from(LumenVal xv) {
     size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
     LumenVal h = bb_alloc_slot(d, n);
-    free(d);
+    rt_scratch_free(d);
     return h;
 }
 LumenVal lumen_bytes_buf_push(LumenVal hv, LumenVal bv) {
@@ -12820,7 +12882,7 @@ LumenVal lumen_bytes_buf_push_bytes(LumenVal hv, LumenVal xv) {
     }
     if (n) memcpy(b->data + b->len, d, n);
     b->len += n;
-    free(d);
+    rt_scratch_free(d);
     return lumen_nil();
 }
 LumenVal lumen_bytes_buf_get(LumenVal hv, LumenVal iv) {
@@ -13475,7 +13537,7 @@ LumenVal lumen_io_write(LumenVal hv, LumenVal dv) {
     FILE *fp = io_get(hv);
     size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n);
     size_t wr = n ? fwrite(d, 1, n, fp) : 0;
-    free(d);
+    rt_scratch_free(d);
     return lumen_from_int((int64_t)wr);
 }
 LumenVal lumen_io_seek(LumenVal hv, LumenVal ov, LumenVal wv) {
@@ -14142,7 +14204,7 @@ LumenVal lumen_encoding_b64url_encode(LumenVal xv) {
     out[j] = 0;
     LumenVal res = lumen_str_new_len(out, j);
     free(out);
-    free(d);
+    rt_scratch_free(d);
     return res;
 }
 
@@ -14602,12 +14664,23 @@ LumenVal lumen_encoding_xml_parse(LumenVal sv) {
     return l2_parse_xml_elem(s, n, &pos);
 }
 
+/* Growable byte buffer. Its block is recorded as scratch (see
+   rt_scratch_add), so a raise while it is being filled frees it: release it
+   with rt_scratch_free, or rt_scratch_forget it when handing it on. */
 typedef struct { uint8_t *p; size_t len, cap; } L2BBuf;
-static void l2b_init(L2BBuf *b) { b->cap = 64; b->len = 0; b->p = (uint8_t *)malloc(b->cap); }
+static void l2b_init(L2BBuf *b) {
+    b->cap = 64; b->len = 0;
+    b->p = (uint8_t *)malloc(b->cap);
+    if (!b->p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    rt_scratch_add(b->p);
+}
 static void l2b_grow(L2BBuf *b, size_t add) {
     if (b->len + add > b->cap) {
         while (b->cap < b->len + add) b->cap *= 2;
-        b->p = (uint8_t *)realloc(b->p, b->cap);
+        uint8_t *q = (uint8_t *)realloc(b->p, b->cap);
+        if (!q) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+        rt_scratch_moved(b->p, q);
+        b->p = q;
     }
 }
 static void l2b_push(L2BBuf *b, uint8_t v) { l2b_grow(b, 1); b->p[b->len++] = v; }
@@ -14662,7 +14735,7 @@ LumenVal lumen_encoding_msgpack_encode(LumenVal v) {
     L2BBuf b; l2b_init(&b);
     l2_mp_enc(v, &b);
     LumenVal lst = l2_bytes_to_list(b.p, b.len);
-    free(b.p);
+    rt_scratch_free(b.p);
     return lst;
 }
 
@@ -14721,7 +14794,7 @@ LumenVal lumen_encoding_msgpack_decode(LumenVal xv) {
     uint8_t *d = rt_extract_bytes(xv, &n);
     size_t pos = 0;
     LumenVal v = l2_mp_dec(d, n, &pos);
-    free(d);
+    rt_scratch_free(d);
     return v;
 }
 
@@ -14794,7 +14867,7 @@ static uint8_t *l2_deflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
     l2_emit_fixed_lit(&w, 256);
     if (w.bitcnt > 0) l2b_push(&w.out, (uint8_t)(w.bitbuf & 0xff));
     *out_len = w.out.len;
-    return w.out.p;
+    return rt_scratch_forget(w.out.p);
 }
 
 typedef struct { const uint8_t *d; size_t len, pos; uint32_t bitbuf; int bitcnt; } L2BitR;
@@ -14840,9 +14913,9 @@ static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
         uint32_t bfinal = l2br_bits(&r, 1), btype = l2br_bits(&r, 2);
         if (btype == 0) {
             r.bitbuf = 0; r.bitcnt = 0;
-            if (r.pos + 4 > r.len) { free(out.p); lumen_die("compress.inflate: truncated stored block"); }
+            if (r.pos + 4 > r.len) { rt_scratch_free(out.p); lumen_die("compress.inflate: truncated stored block"); }
             uint16_t blen = l2_r16le(r.d + r.pos); r.pos += 4;
-            if (r.pos + blen > r.len) { free(out.p); lumen_die("compress.inflate: truncated stored payload"); }
+            if (r.pos + blen > r.len) { rt_scratch_free(out.p); lumen_die("compress.inflate: truncated stored payload"); }
             l2b_mem(&out, r.d + r.pos, blen); r.pos += blen;
         } else if (btype == 1 || btype == 2) {
             L2Huff lit_h, dist_h;
@@ -14880,30 +14953,30 @@ static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
                     size_t mlen = LBASE[lidx] + (LEXT[lidx] ? l2br_bits(&r, LEXT[lidx]) : 0);
                     uint16_t dsym = l2_dec_sym(&r, &dist_h);
                     size_t mdist = DBASE[dsym] + (DEXT[dsym] ? l2br_bits(&r, DEXT[dsym]) : 0);
-                    if (mdist == 0 || mdist > out.len) { free(out.p); lumen_die("compress.inflate: invalid back-reference"); }
+                    if (mdist == 0 || mdist > out.len) { rt_scratch_free(out.p); lumen_die("compress.inflate: invalid back-reference"); }
                     for (size_t k = 0; k < mlen; k++) l2b_push(&out, out.p[out.len - mdist]);
                 }
             }
         } else {
-            free(out.p); lumen_die("compress.inflate: reserved block type");
+            rt_scratch_free(out.p); lumen_die("compress.inflate: reserved block type");
         }
         if (bfinal) break;
     }
     *out_len = out.len;
-    return out.p;
+    return rt_scratch_forget(out.p);
 }
 
 LumenVal lumen_compress_deflate(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
     uint8_t *c = l2_deflate_raw(d, n, &on);
     LumenVal v = l2_bytes_to_list(c, on);
-    free(c); free(d); return v;
+    free(c); rt_scratch_free(d); return v;
 }
 LumenVal lumen_compress_inflate(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
     uint8_t *u = l2_inflate_raw(d, n, &on);
     LumenVal v = l2_bytes_to_list(u, on);
-    free(u); free(d); return v;
+    free(u); rt_scratch_free(d); return v;
 }
 LumenVal lumen_compress_gzip(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
@@ -14914,22 +14987,22 @@ LumenVal lumen_compress_gzip(LumenVal xv) {
     uint8_t trl[8]; l2_w32le(trl, l2_crc32_raw(d, n)); l2_w32le(trl + 4, (uint32_t)n);
     l2b_mem(&b, trl, 8);
     LumenVal v = l2_bytes_to_list(b.p, b.len);
-    free(b.p); free(c); free(d); return v;
+    rt_scratch_free(b.p); free(c); rt_scratch_free(d); return v;
 }
 LumenVal lumen_compress_gunzip(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *gz = rt_extract_bytes(xv, &n);
-    if (n < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8) { free(gz); lumen_die("compress.gunzip: invalid gzip header"); }
+    if (n < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8) { rt_scratch_free(gz); lumen_die("compress.gunzip: invalid gzip header"); }
     uint8_t flg = gz[3]; size_t pos = 10;
-    if (flg & 4) { if (pos + 2 > n) { free(gz); lumen_die("compress.gunzip: truncated extra"); } pos += 2 + l2_r16le(gz + pos); }
+    if (flg & 4) { if (pos + 2 > n) { rt_scratch_free(gz); lumen_die("compress.gunzip: truncated extra"); } pos += 2 + l2_r16le(gz + pos); }
     if (flg & 8) { while (pos < n && gz[pos] != 0) pos++; pos++; }
     if (flg & 16) { while (pos < n && gz[pos] != 0) pos++; pos++; }
     if (flg & 2) pos += 2;
-    if (pos + 8 > n) { free(gz); lumen_die("compress.gunzip: truncated"); }
+    if (pos + 8 > n) { rt_scratch_free(gz); lumen_die("compress.gunzip: truncated"); }
     uint8_t *raw = l2_inflate_raw(gz + pos, n - pos - 8, &on);
     uint32_t crc = l2_r32le(gz + n - 8);
-    if (l2_crc32_raw(raw, on) != crc) { free(raw); free(gz); lumen_die("compress.gunzip: CRC32 mismatch"); }
+    if (l2_crc32_raw(raw, on) != crc) { free(raw); rt_scratch_free(gz); lumen_die("compress.gunzip: CRC32 mismatch"); }
     LumenVal v = l2_bytes_to_list(raw, on);
-    free(raw); free(gz); return v;
+    free(raw); rt_scratch_free(gz); return v;
 }
 LumenVal lumen_compress_zlib_compress(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n);
@@ -14938,18 +15011,18 @@ LumenVal lumen_compress_zlib_compress(LumenVal xv) {
     uint8_t hdr[2] = {0x78, 0x9c}; l2b_mem(&b, hdr, 2); l2b_mem(&b, c, on);
     uint8_t trl[4]; l2_w32be(trl, l2_adler32(d, n)); l2b_mem(&b, trl, 4);
     LumenVal v = l2_bytes_to_list(b.p, b.len);
-    free(b.p); free(c); free(d); return v;
+    rt_scratch_free(b.p); free(c); rt_scratch_free(d); return v;
 }
 LumenVal lumen_compress_zlib_decompress(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *z = rt_extract_bytes(xv, &n);
-    if (n < 6 || (z[0] & 0x0f) != 8) { free(z); lumen_die("compress.zlib_decompress: invalid zlib header"); }
+    if (n < 6 || (z[0] & 0x0f) != 8) { rt_scratch_free(z); lumen_die("compress.zlib_decompress: invalid zlib header"); }
     size_t pos = (z[1] & 0x20) ? 6 : 2;
-    if (pos + 4 > n) { free(z); lumen_die("compress.zlib_decompress: truncated"); }
+    if (pos + 4 > n) { rt_scratch_free(z); lumen_die("compress.zlib_decompress: truncated"); }
     uint8_t *raw = l2_inflate_raw(z + pos, n - pos - 4, &on);
     uint32_t ad = l2_r32be(z + n - 4);
-    if (l2_adler32(raw, on) != ad) { free(raw); free(z); lumen_die("compress.zlib_decompress: Adler-32 mismatch"); }
+    if (l2_adler32(raw, on) != ad) { free(raw); rt_scratch_free(z); lumen_die("compress.zlib_decompress: Adler-32 mismatch"); }
     LumenVal v = l2_bytes_to_list(raw, on);
-    free(raw); free(z); return v;
+    free(raw); rt_scratch_free(z); return v;
 }
 
 LumenVal lumen_compress_tar_pack(LumenVal mv) {
@@ -14976,13 +15049,13 @@ LumenVal lumen_compress_tar_pack(LumenVal mv) {
         memcpy(hdr + 148, cs, 6); hdr[154] = 0; hdr[155] = ' ';
         l2b_mem(&out, hdr, 512);
         l2b_mem(&out, pay, pl);
-        free(pay);
+        rt_scratch_free(pay);
         size_t rem = pl % 512;
         if (rem) { uint8_t z[512] = {0}; l2b_mem(&out, z, 512 - rem); }
     }
     uint8_t eof[1024] = {0}; l2b_mem(&out, eof, 1024);
     LumenVal v = l2_bytes_to_list(out.p, out.len);
-    free(out.p); return v;
+    rt_scratch_free(out.p); return v;
 }
 
 LumenVal lumen_compress_tar_unpack(LumenVal xv) {
@@ -14996,11 +15069,11 @@ LumenVal lumen_compress_tar_unpack(LumenVal xv) {
         size_t nend = 0; while (nend < 100 && hdr[nend] != 0) nend++;
         char szs[13]; memcpy(szs, hdr + 124, 12); szs[12] = 0;
         size_t sz = (size_t)strtoull(szs, NULL, 8);
-        if (pos + sz > n) { free(d); lumen_die("compress.tar_unpack: truncated entry"); }
+        if (pos + sz > n) { rt_scratch_free(d); lumen_die("compress.tar_unpack: truncated entry"); }
         lumen_map_set(m, lumen_str_new_len((const char *)hdr, nend), l2_bytes_to_list(d + pos, sz));
         pos += ((sz + 511) / 512) * 512;
     }
-    free(d); return m;
+    rt_scratch_free(d); return m;
 }
 
 LumenVal lumen_compress_zip_pack(LumenVal mv) {
@@ -15025,7 +15098,7 @@ LumenVal lumen_compress_zip_pack(LumenVal mv) {
         l2_w32le(ce + 16, crc); l2_w32le(ce + 20, (uint32_t)cl); l2_w32le(ce + 24, (uint32_t)rl);
         l2_w16le(ce + 28, (uint16_t)nl); l2_w32le(ce + 42, lhoff);
         l2b_mem(&cd, ce, 46); l2b_mem(&cd, nb, nl);
-        free(comp); free(raw); count++;
+        free(comp); rt_scratch_free(raw); count++;
     }
     uint32_t cdoff = (uint32_t)out.len, cdsz = (uint32_t)cd.len;
     l2b_mem(&out, cd.p, cd.len);
@@ -15034,7 +15107,7 @@ LumenVal lumen_compress_zip_pack(LumenVal mv) {
     l2_w32le(eocd + 12, cdsz); l2_w32le(eocd + 16, cdoff);
     l2b_mem(&out, eocd, 22);
     LumenVal v = l2_bytes_to_list(out.p, out.len);
-    free(cd.p); free(out.p); return v;
+    rt_scratch_free(cd.p); rt_scratch_free(out.p); return v;
 }
 
 LumenVal lumen_compress_zip_unpack(LumenVal xv) {
@@ -15049,19 +15122,19 @@ LumenVal lumen_compress_zip_unpack(LumenVal xv) {
         size_t nlen = l2_r16le(d + pos + 26);
         size_t elen = l2_r16le(d + pos + 28);
         pos += 30;
-        if (pos + nlen + elen + csz > n) { free(d); lumen_die("compress.zip_unpack: truncated local file"); }
+        if (pos + nlen + elen + csz > n) { rt_scratch_free(d); lumen_die("compress.zip_unpack: truncated local file"); }
         LumenVal name = lumen_str_new_len((const char *)(d + pos), nlen);
         pos += nlen + elen;
         uint8_t *raw = NULL; size_t rl = 0;
         if (method == 0) { rl = csz; raw = (uint8_t *)malloc(rl ? rl : 1); if (rl) memcpy(raw, d + pos, rl); }
         else if (method == 8) raw = l2_inflate_raw(d + pos, csz, &rl);
-        else { free(d); lumen_die("compress.zip_unpack: unsupported method"); }
+        else { rt_scratch_free(d); lumen_die("compress.zip_unpack: unsupported method"); }
         pos += csz;
-        if (l2_crc32_raw(raw, rl) != crc) { free(raw); free(d); lumen_die("compress.zip_unpack: CRC32 mismatch"); }
+        if (l2_crc32_raw(raw, rl) != crc) { free(raw); rt_scratch_free(d); lumen_die("compress.zip_unpack: CRC32 mismatch"); }
         lumen_map_set(m, name, l2_bytes_to_list(raw, rl));
         free(raw);
     }
-    free(d); return m;
+    rt_scratch_free(d); return m;
 }
 
 LumenVal lumen_compress_zstd_available(void) { return lumen_true(); }
@@ -15082,12 +15155,12 @@ LumenVal lumen_compress_zstd_compress(LumenVal xv, LumenVal lvl) {
         }
     }
     LumenVal v = l2_bytes_to_list(out.p, out.len);
-    free(out.p); free(d); return v;
+    rt_scratch_free(out.p); rt_scratch_free(d); return v;
 }
 LumenVal lumen_compress_zstd_decompress(LumenVal xv) {
     size_t n = 0; uint8_t *src = rt_extract_bytes(xv, &n);
     if (n < 9 || src[0] != 0x28 || src[1] != 0xb5 || src[2] != 0x2f || src[3] != 0xfd) {
-        free(src); lumen_die("compress.zstd_decompress: invalid zstd magic");
+        rt_scratch_free(src); lumen_die("compress.zstd_decompress: invalid zstd magic");
     }
     uint8_t fhd = src[4]; size_t pos = 5 + ((fhd & 0x20) ? 0 : 1);
     int df = fhd & 3; pos += (df == 1) ? 1 : (df == 2 ? 2 : (df == 3 ? 4 : 0));
@@ -15099,19 +15172,19 @@ LumenVal lumen_compress_zstd_decompress(LumenVal xv) {
         pos += 3;
         uint32_t last = bh & 1U, bt = (bh >> 1) & 3U; size_t bsz = (size_t)(bh >> 3);
         if (bt == 0) {
-            if (pos + bsz > n) { free(out.p); free(src); lumen_die("compress.zstd_decompress: truncated raw block"); }
+            if (pos + bsz > n) { rt_scratch_free(out.p); rt_scratch_free(src); lumen_die("compress.zstd_decompress: truncated raw block"); }
             l2b_mem(&out, src + pos, bsz); pos += bsz;
         } else if (bt == 1) {
-            if (pos >= n) { free(out.p); free(src); lumen_die("compress.zstd_decompress: truncated rle block"); }
+            if (pos >= n) { rt_scratch_free(out.p); rt_scratch_free(src); lumen_die("compress.zstd_decompress: truncated rle block"); }
             uint8_t byte = src[pos++];
             l2b_grow(&out, bsz); memset(out.p + out.len, byte, bsz); out.len += bsz;
         } else {
-            free(out.p); free(src); lumen_die("compress.zstd_decompress: unsupported block type");
+            rt_scratch_free(out.p); rt_scratch_free(src); lumen_die("compress.zstd_decompress: unsupported block type");
         }
         if (last) break;
     }
     LumenVal v = l2_bytes_to_list(out.p, out.len);
-    free(out.p); free(src); return v;
+    rt_scratch_free(out.p); rt_scratch_free(src); return v;
 }
 
 /* ---- crypto.* Wave L.2a primitives ------------------------------------- */
@@ -15179,7 +15252,7 @@ static void l2_sha512_raw(const uint8_t *msg, size_t len, uint8_t out[64]) {
 
 LumenVal lumen_crypto_sha512(LumenVal xv) {
     size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
-    uint8_t dig[64]; l2_sha512_raw(d, n, dig); free(d);
+    uint8_t dig[64]; l2_sha512_raw(d, n, dig); rt_scratch_free(d);
     return rt_bytes_to_hex_val(dig, 64);
 }
 
@@ -15262,7 +15335,7 @@ static void l2_blake3_raw(const uint8_t *inp, size_t len, uint8_t out[32]) {
 
 LumenVal lumen_crypto_blake3(LumenVal xv) {
     size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
-    uint8_t dig[32]; l2_blake3_raw(d, n, dig); free(d);
+    uint8_t dig[32]; l2_blake3_raw(d, n, dig); rt_scratch_free(d);
     return rt_bytes_to_hex_val(dig, 32);
 }
 
@@ -15287,7 +15360,7 @@ LumenVal lumen_crypto_hkdf_sha256(LumenVal ikmv, LumenVal saltv, LumenVal infov,
         memcpy(okm + got, t, take); got += take;
     }
     LumenVal v = l2_bytes_to_list(okm, (size_t)olen);
-    free(blk); free(okm); free(ikm); free(salt); free(info); return v;
+    free(blk); free(okm); rt_scratch_free(ikm); rt_scratch_free(salt); rt_scratch_free(info); return v;
 }
 
 LumenVal lumen_crypto_pbkdf2_sha256(LumenVal pv, LumenVal sv, LumenVal itv, LumenVal dklv) {
@@ -15313,7 +15386,7 @@ LumenVal lumen_crypto_pbkdf2_sha256(LumenVal pv, LumenVal sv, LumenVal itv, Lume
         memcpy(out + off, t, take); off += take;
     }
     LumenVal v = l2_bytes_to_list(out, (size_t)dklen);
-    free(sb); free(out); free(pass); free(salt); return v;
+    free(sb); free(out); rt_scratch_free(pass); rt_scratch_free(salt); return v;
 }
 
 /* BLAKE2b + RFC 9106 Argon2id */
@@ -15485,7 +15558,7 @@ LumenVal lumen_crypto_argon2id(LumenVal pv, LumenVal sv, LumenVal mv, LumenVal i
     }
     uint8_t fin[1024];
     for (int i = 0; i < 128; i++) l2_w64le(fin + i * 8, mem[m_blocks - 1][i]);
-    free(mem); free(pwd); free(salt);
+    free(mem); rt_scratch_free(pwd); rt_scratch_free(salt);
     uint8_t *out = (uint8_t *)malloc((size_t)ol);
     l2_argon2_h_prime((size_t)ol, fin, 1024, out);
     LumenVal res = l2_bytes_to_list(out, (size_t)ol);
@@ -15602,7 +15675,7 @@ static void l2_ghash_auth(const uint8_t h[16], const uint8_t *aad, size_t alen, 
 LumenVal lumen_crypto_aes_gcm_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, LumenVal av) {
     size_t kl=0, nl=0, pl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *pt=rt_extract_bytes(pv,&pl), *aad=rt_extract_bytes(av,&al);
-    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12) { free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.aes_gcm: key must be 16/24/32B and nonce 12B"); }
+    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12) { rt_scratch_free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.aes_gcm: key must be 16/24/32B and nonce 12B"); }
     uint32_t rk[60]; int nr = 0; l2_aes_expand(key, kl, rk, &nr);
     uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
     memcpy(j0, nonce, 12); j0[15] = 1;
@@ -15616,20 +15689,20 @@ LumenVal lumen_crypto_aes_gcm_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, Lum
     uint8_t s[16], e0[16]; l2_ghash_auth(h, aad, al, out, pl, s); l2_aes_encrypt_block(rk, nr, j0, e0);
     for (int i = 0; i < 16; i++) out[pl + i] = s[i] ^ e0[i];
     LumenVal v = l2_bytes_to_list(out, pl + 16);
-    free(out); free(key); free(nonce); free(pt); free(aad); return v;
+    free(out); rt_scratch_free(key); free(nonce); free(pt); free(aad); return v;
 }
 
 LumenVal lumen_crypto_aes_gcm_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, LumenVal av) {
     size_t kl=0, nl=0, ctl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *ct_tag=rt_extract_bytes(ctv,&ctl), *aad=rt_extract_bytes(av,&al);
-    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12 || ctl < 16) { free(key); free(nonce); free(ct_tag); free(aad); lumen_die("crypto.aes_gcm: invalid key/nonce/ciphertext"); }
+    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12 || ctl < 16) { rt_scratch_free(key); free(nonce); free(ct_tag); free(aad); lumen_die("crypto.aes_gcm: invalid key/nonce/ciphertext"); }
     uint32_t rk[60]; int nr = 0; l2_aes_expand(key, kl, rk, &nr);
     uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
     memcpy(j0, nonce, 12); j0[15] = 1;
     size_t clen = ctl - 16;
     uint8_t exp[16], e0[16]; l2_ghash_auth(h, aad, al, ct_tag, clen, exp); l2_aes_encrypt_block(rk, nr, j0, e0);
     uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)((exp[i] ^ e0[i]) ^ ct_tag[clen + i]);
-    if (diff != 0) { free(key); free(nonce); free(ct_tag); free(aad); return lumen_nil(); }
+    if (diff != 0) { rt_scratch_free(key); free(nonce); free(ct_tag); free(aad); return lumen_nil(); }
     uint8_t *pt = (uint8_t *)malloc(clen ? clen : 1);
     for (size_t off = 0, ctr = 2; off < clen; off += 16, ctr++) {
         uint8_t cb[16], ks[16]; memcpy(cb, j0, 12); l2_w32be(cb + 12, (uint32_t)ctr);
@@ -15638,7 +15711,7 @@ LumenVal lumen_crypto_aes_gcm_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, Lu
         for (size_t i = 0; i < take; i++) pt[off + i] = ct_tag[off + i] ^ ks[i];
     }
     LumenVal v = l2_bytes_to_list(pt, clen);
-    free(pt); free(key); free(nonce); free(ct_tag); free(aad); return v;
+    free(pt); rt_scratch_free(key); free(nonce); free(ct_tag); free(aad); return v;
 }
 
 /* ChaCha20-Poly1305 RFC 8439 */
@@ -15705,7 +15778,7 @@ static void l2_poly1305_mac(const uint8_t key[32], const uint8_t *aad, size_t al
 LumenVal lumen_crypto_chacha20_poly1305_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, LumenVal av) {
     size_t kl=0, nl=0, pl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *pt=rt_extract_bytes(pv,&pl), *aad=rt_extract_bytes(av,&al);
-    if (kl != 32 || nl != 12) { free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.chacha20: key must be 32B and nonce 12B"); }
+    if (kl != 32 || nl != 12) { rt_scratch_free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.chacha20: key must be 32B and nonce 12B"); }
     uint8_t otk[64]; l2_chacha20_block(key, 0, nonce, otk);
     uint8_t *out = (uint8_t *)malloc(pl + 16);
     for (size_t off = 0, ctr = 1; off < pl; off += 64, ctr++) {
@@ -15715,17 +15788,17 @@ LumenVal lumen_crypto_chacha20_poly1305_encrypt(LumenVal kv, LumenVal nv, LumenV
     }
     l2_poly1305_mac(otk, aad, al, out, pl, out + pl);
     LumenVal v = l2_bytes_to_list(out, pl + 16);
-    free(out); free(key); free(nonce); free(pt); free(aad); return v;
+    free(out); rt_scratch_free(key); free(nonce); free(pt); free(aad); return v;
 }
 
 LumenVal lumen_crypto_chacha20_poly1305_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, LumenVal av) {
     size_t kl=0, nl=0, ctl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl), *nonce=rt_extract_bytes(nv,&nl), *ct=rt_extract_bytes(ctv,&ctl), *aad=rt_extract_bytes(av,&al);
-    if (kl != 32 || nl != 12 || ctl < 16) { free(key); free(nonce); free(ct); free(aad); lumen_die("crypto.chacha20: invalid key/nonce/ciphertext"); }
+    if (kl != 32 || nl != 12 || ctl < 16) { rt_scratch_free(key); free(nonce); free(ct); free(aad); lumen_die("crypto.chacha20: invalid key/nonce/ciphertext"); }
     uint8_t otk[64], exp[16]; l2_chacha20_block(key, 0, nonce, otk);
     size_t clen = ctl - 16; l2_poly1305_mac(otk, aad, al, ct, clen, exp);
     uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)(exp[i] ^ ct[clen + i]);
-    if (diff != 0) { free(key); free(nonce); free(ct); free(aad); return lumen_nil(); }
+    if (diff != 0) { rt_scratch_free(key); free(nonce); free(ct); free(aad); return lumen_nil(); }
     uint8_t *pt = (uint8_t *)malloc(clen ? clen : 1);
     for (size_t off = 0, ctr = 1; off < clen; off += 64, ctr++) {
         uint8_t ks[64]; l2_chacha20_block(key, (uint32_t)ctr, nonce, ks);
@@ -15733,7 +15806,7 @@ LumenVal lumen_crypto_chacha20_poly1305_decrypt(LumenVal kv, LumenVal nv, LumenV
         for (size_t i = 0; i < take; i++) pt[off + i] = ct[off + i] ^ ks[i];
     }
     LumenVal v = l2_bytes_to_list(pt, clen);
-    free(pt); free(key); free(nonce); free(ct); free(aad); return v;
+    free(pt); rt_scratch_free(key); free(nonce); free(ct); free(aad); return v;
 }
 
 /* Curve25519 + Ed25519 (TweetNaCl 64-bit gf) */
@@ -15820,9 +15893,9 @@ LumenVal lumen_crypto_x25519_keypair(void) {
 LumenVal lumen_crypto_x25519_shared(LumenVal skv, LumenVal pkv) {
     size_t skl=0, pkl=0;
     uint8_t *sk = rt_extract_bytes(skv, &skl), *pk = rt_extract_bytes(pkv, &pkl);
-    if (skl != 32 || pkl != 32) { free(sk); free(pk); lumen_die("crypto.x25519_shared: keys must be 32 bytes"); }
+    if (skl != 32 || pkl != 32) { rt_scratch_free(sk); free(pk); lumen_die("crypto.x25519_shared: keys must be 32 bytes"); }
     uint8_t sh[32]; l2_x25519_raw(sk, pk, sh);
-    free(sk); free(pk);
+    rt_scratch_free(sk); free(pk);
     return l2_bytes_to_list(sh, 32);
 }
 
@@ -15915,7 +15988,7 @@ LumenVal lumen_crypto_ed25519_keypair(void) {
 
 LumenVal lumen_crypto_ed25519_sign(LumenVal skv, LumenVal mv) {
     size_t skl=0, ml=0; uint8_t *sk=rt_extract_bytes(skv,&skl), *msg=rt_extract_bytes(mv,&ml);
-    if (skl != 32 && skl != 64) { free(sk); free(msg); lumen_die("crypto.ed25519_sign: secret key must be 32 or 64 bytes"); }
+    if (skl != 32 && skl != 64) { rt_scratch_free(sk); free(msg); lumen_die("crypto.ed25519_sign: secret key must be 32 or 64 bytes"); }
     uint8_t d[64], pk[32]; l2_sha512_raw(sk, 32, d);
     d[0] &= 248; d[31] = (d[31] & 63) | 64;
     if (skl == 64) memcpy(pk, sk + 32, 32);
@@ -15931,16 +16004,16 @@ LumenVal lumen_crypto_ed25519_sign(LumenVal skv, LumenVal mv) {
     for (int i = 0; i < 32; i++) x[i] = r[i];
     for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) x[i + j] += (int64_t)h[i] * (int64_t)d[j];
     l2_ed_modl(sig + 32, x);
-    free(sk); free(msg);
+    rt_scratch_free(sk); free(msg);
     return l2_bytes_to_list(sig, 64);
 }
 
 LumenVal lumen_crypto_ed25519_verify(LumenVal pkv, LumenVal mv, LumenVal sigv) {
     size_t pkl=0, ml=0, sigl=0;
     uint8_t *pk=rt_extract_bytes(pkv,&pkl), *msg=rt_extract_bytes(mv,&ml), *sig=rt_extract_bytes(sigv,&sigl);
-    if (pkl != 32 || sigl != 64) { free(pk); free(msg); free(sig); return lumen_false(); }
+    if (pkl != 32 || sigl != 64) { rt_scratch_free(pk); free(msg); free(sig); return lumen_false(); }
     l2_gf p[4], q[4];
-    if (!l2_ed_unpackneg(q, pk)) { free(pk); free(msg); free(sig); return lumen_false(); }
+    if (!l2_ed_unpackneg(q, pk)) { rt_scratch_free(pk); free(msg); free(sig); return lumen_false(); }
     uint8_t *hbuf = (uint8_t *)malloc(64 + ml);
     memcpy(hbuf, sig, 32); memcpy(hbuf + 32, pk, 32); if (ml) memcpy(hbuf + 64, msg, ml);
     uint8_t h[64]; l2_sha512_raw(hbuf, 64 + ml, h); free(hbuf); l2_ed_reduce(h);
@@ -15948,7 +16021,7 @@ LumenVal lumen_crypto_ed25519_verify(LumenVal pkv, LumenVal mv, LumenVal sigv) {
     l2_ed_scalarbase(q, sig + 32); l2_ed_add(p, q);
     uint8_t t[32]; l2_ed_pack(t, p);
     uint8_t diff = 0; for (int i = 0; i < 32; i++) diff |= (uint8_t)(t[i] ^ sig[i]);
-    free(pk); free(msg); free(sig);
+    rt_scratch_free(pk); free(msg); free(sig);
     return lumen_bool(diff == 0);
 }
 
@@ -16672,7 +16745,7 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     }
     if (!ok) {
         if (has_ctx) l2b_sec.del_ctx(&ctx);
-        l2b_sec.free_cred(&cred); closesocket(s); free(inb.p); return lumen_from_int(-1);
+        l2b_sec.free_cred(&cred); closesocket(s); rt_scratch_free(inb.p); return lumen_from_int(-1);
     }
     L2StreamSizes sizes; memset(&sizes, 0, sizeof sizes);
     l2b_sec.qry(&ctx, 4, &sizes);
@@ -16688,7 +16761,7 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     }
     l2b_tls[idx]->active = 1; l2b_tls[idx]->sock = s; l2b_tls[idx]->cred = cred;
     l2b_tls[idx]->ctx = ctx; l2b_tls[idx]->sizes = sizes;
-    l2b_tls[idx]->extra = inb.p; l2b_tls[idx]->extra_len = inb.len; l2b_tls[idx]->extra_cap = inb.cap;
+    l2b_tls[idx]->extra = rt_scratch_forget(inb.p); l2b_tls[idx]->extra_len = inb.len; l2b_tls[idx]->extra_cap = inb.cap;
     lumen_lock_rel(&lumen_slot_tables_lock);
     return lumen_from_int((int64_t)idx);
 }
@@ -16742,7 +16815,7 @@ LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
                 free(sl->extra); sl->extra = ne; sl->extra_len = nel; sl->extra_cap = nel;
                 size_t retl = out.len > (size_t)maxb ? (size_t)maxb : out.len;
                 LumenVal v = lumen_str_new_len((const char *)out.p, retl);
-                free(out.p); return v;
+                rt_scratch_free(out.p); return v;
             }
             if (rc != (int32_t)0x80090318) { sl->extra_len = 0; return lumen_str_new(""); }
         }
@@ -17210,7 +17283,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
         }
         lumen_sock_close(fd);
         if (!ok || raw.len == 0) {
-            free(raw.p); free(cur_url); free(cur_method);
+            rt_scratch_free(raw.p); free(cur_url); free(cur_method);
             return rt_posix_http_err("HTTP transport error", wrap_result);
         }
         size_t hdr_end = (size_t)-1;
@@ -17218,7 +17291,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
             if (raw.p[i] == '\r' && raw.p[i+1] == '\n' && raw.p[i+2] == '\r' && raw.p[i+3] == '\n') { hdr_end = i; break; }
         }
         if (hdr_end == (size_t)-1) {
-            free(raw.p); free(cur_url); free(cur_method);
+            rt_scratch_free(raw.p); free(cur_url); free(cur_method);
             return rt_posix_http_err("malformed HTTP response", wrap_result);
         }
         char *head = (char *)malloc(hdr_end + 1);
@@ -17262,14 +17335,14 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
         free(head);
         if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && location && hop < 5) {
             if (is_https && strncmp(location, "http://", 7) == 0) {
-                free(location); free(raw.p); free(cur_url); free(cur_method);
+                free(location); rt_scratch_free(raw.p); free(cur_url); free(cur_method);
                 return rt_posix_http_err("blocked https->http redirect downgrade", wrap_result);
             }
             free(cur_url); cur_url = location;
             if (status == 301 || status == 302 || status == 303) {
                 free(cur_method); cur_method = strdup("GET"); cur_body = ""; cur_blen = 0;
             }
-            free(raw.p);
+            rt_scratch_free(raw.p);
             continue;
         }
         free(location);
@@ -17290,7 +17363,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
         } else {
             lumen_map_set(res, lumen_str_new("ok"), lumen_bool(status >= 200 && status < 300));
         }
-        free(dec.p); free(raw.p); free(cur_url); free(cur_method);
+        rt_scratch_free(dec.p); rt_scratch_free(raw.p); free(cur_url); free(cur_method);
         return res;
     }
     free(cur_url); free(cur_method);
@@ -17314,7 +17387,7 @@ LumenVal lumen_http_request_ex(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal b
 #else
     LumenVal r = rt_posix_http_request_ex_impl(method, url, hv, bp, bn, tmo, 1);
 #endif
-    free(alloc_bp);
+    rt_scratch_free(alloc_bp);
     return r;
 }
 
@@ -17351,7 +17424,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
         }
         if (hdr_end != (size_t)-1) break;
         int r = (int)recv(s, tmp, sizeof tmp, 0);
-        if (r <= 0 || raw.len + (size_t)r > 262144) { free(raw.p); return 0; }
+        if (r <= 0 || raw.len + (size_t)r > 262144) { rt_scratch_free(raw.p); return 0; }
         l2b_mem(&raw, tmp, (size_t)r);
     }
     char *head = (char *)malloc(hdr_end + 1);
@@ -17359,7 +17432,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     size_t body_have = raw.len - (hdr_end + 4);
     L2BBuf body; l2b_init(&body);
     if (body_have > 0) l2b_mem(&body, raw.p + hdr_end + 4, body_have);
-    free(raw.p);
+    rt_scratch_free(raw.p);
 
     LumenVal hdrs = lumen_map_new();
     size_t clen = 0;
@@ -17395,7 +17468,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     /* A declared body larger than the cap is refused before reading it, so a
        client cannot make the server buffer an unbounded body. */
     if (clen > L2B_HTTP_MAX_BODY) {
-        free(first); free(wskey); free(body.p);
+        free(first); free(wskey); rt_scratch_free(body.p);
         return 0;
     }
     while (body.len < clen) {
@@ -17407,8 +17480,8 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     if (body.len > clen) body.len = clen;
     *out_first = first; *out_hdrs = hdrs;
     if (out_sec_ws_key) *out_sec_ws_key = wskey; else free(wskey);
-    if (out_body) { *out_body = (char *)body.p; *out_blen = body.len; }
-    else free(body.p);
+    if (out_body) { *out_body = (char *)rt_scratch_forget(body.p); *out_blen = body.len; }
+    else rt_scratch_free(body.p);
     return 1;
 }
 
@@ -17458,7 +17531,7 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
                value inject headers or a body (response splitting). */
             if (memchr(kp, '\r', kn) || memchr(kp, '\n', kn) || memchr(vp, '\r', vn) || memchr(vp, '\n', vn)) {
                 xfree(hl.p);
-                if (free_bd) free(bd);
+                if (free_bd) rt_scratch_free(bd);
                 lumen_die("http.server_respond: header name or value contains CR or LF");
             }
             if (l2b_ci_eq(kp, kn, "content-length")) has_cl = 1;
@@ -17483,7 +17556,7 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
         ok = l2b_send_all(conn, (const uint8_t *)hdr.p, hdr.len) && l2b_send_all(conn, bd, bl);
     }
     if (!keep) lumen_sock_close(conn);
-    xfree(hl.p); xfree(hdr.p); if (free_bd) free(bd);
+    xfree(hl.p); xfree(hdr.p); if (free_bd) rt_scratch_free(bd);
     return lumen_bool(ok);
 }
 
@@ -17596,7 +17669,7 @@ static int l2b_ws_send_frame(int64_t h, uint8_t opcode, const uint8_t *pay, size
         for (size_t i = 0; i < len; i++) l2b_push(&f, pay[i] ^ mk[i & 3]);
     } else l2b_mem(&f, pay, len);
     int ok = l2b_send_all(sock, f.p, f.len);
-    free(f.p); return ok;
+    rt_scratch_free(f.p); return ok;
 }
 
 LumenVal lumen_ws_send_text(LumenVal hv, LumenVal tv) {
@@ -17606,7 +17679,7 @@ LumenVal lumen_ws_send_text(LumenVal hv, LumenVal tv) {
 LumenVal lumen_ws_send_binary(LumenVal hv, LumenVal dv) {
     size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n);
     int ok = l2b_ws_send_frame(lumen_to_int(hv), 2, d, n);
-    free(d); return lumen_bool(ok);
+    rt_scratch_free(d); return lumen_bool(ok);
 }
 LumenVal lumen_ws_recv(LumenVal hv) {
     int64_t h = lumen_to_int(hv);

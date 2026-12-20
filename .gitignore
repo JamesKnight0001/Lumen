@@ -16,6 +16,7 @@ tests/*
 !tests/run_tests.py
 !tests/phase0_runtime_safety.c
 !tests/alloc_accounting.c
+!tests/scratch_unwind.c
 !tests/golden_*.lm
 !tests/g_inf.lm
 !tests/g_nan.lm

@@ -20,6 +20,27 @@ At loop back-edges and calls, the collector periodically examines the objects cr
 
 The native compiler can place a local list, map or struct in a per-call arena when escape analysis can show that it stays inside that call. Returning it, capturing it in a closure or passing it to an unfamiliar method can require ordinary managed allocation. On return the runtime releases the call’s arena allocations together. [How it runs fast](performance.md)
 
+A caught error frees what the failing call was using. Stdlib functions such as `encoding.msgpack_decode` and `compress.inflate` keep their working buffers outside the collector, and when one raises on bad input, the `catch` that handles it releases those buffers along with the arena objects of the frames it unwinds. A loop that retries corrupt input therefore runs in constant memory:
+
+```lumen
+import compress
+
+fn try_inflate(blob):
+    try:
+        return compress.inflate(blob)
+    catch e:
+        return nil
+
+fn main():
+    let packed = compress.deflate("hello hello hello hello")
+    let cut = packed[0:len(packed) - 4]
+    let failures = 0
+    for i in 0..100000:
+        if try_inflate(cut) == nil:
+            failures += 1
+    print(failures)
+```
+
 Map removal clears the key and value from the map’s live entries. A reference held by another binding or a previously returned `items()` list can still keep either value alive.
 
 ## Inspecting a native run
