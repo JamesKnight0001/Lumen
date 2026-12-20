@@ -186,6 +186,24 @@ def load_expected(fname):
 _EXE_DIR = tempfile.mkdtemp(prefix="lumen_tests_")
 _exe_count = [0]
 
+# Cases whose cost grows quadratically when the collector runs at every safe
+# point. Under LUMEN_GC_STRESS / LUMEN_CYCLE_STRESS they run without those
+# variables, and their result line says so.
+STRESS_VARS = ("LUMEN_GC_STRESS", "LUMEN_CYCLE_STRESS")
+STRESS_EXEMPT = {
+    "tests/regressions/deep_value_gc.lm":
+        "each collection walks the 60000-deep list, so stress mode is quadratic",
+}
+_drop_env = []
+
+
+def case_env():
+    env = dict(os.environ)
+    for k in _drop_env:
+        env.pop(k, None)
+    return env
+
+
 def fresh_exe():
     _exe_count[0] += 1
     return os.path.join(_EXE_DIR, f"t{_exe_count[0]}{EXE_EXT}")
@@ -194,7 +212,7 @@ def norm(s):
     return s.replace("\r\n", "\n")
 
 def run_interp(path, stdin=None, optimize=True):
-    env = dict(os.environ)
+    env = case_env()
     if not optimize:
         env["LUMEN_NO_OPT"] = "1"
     r = subprocess.run([LUMEN, "run", path], capture_output=True, text=True,
@@ -202,12 +220,13 @@ def run_interp(path, stdin=None, optimize=True):
     return r.returncode, norm(r.stdout)
 
 def run_interp_err(path, stdin=None):
-    r = subprocess.run([LUMEN, "run", path], capture_output=True, text=True, input=stdin)
+    r = subprocess.run([LUMEN, "run", path], capture_output=True, text=True, input=stdin,
+                       env=case_env())
     return r.returncode, norm(r.stdout), norm(r.stderr)
 
 def run_native(path, stdin=None, backend=None, optimize=True):
     exe = fresh_exe()
-    env = dict(os.environ)
+    env = case_env()
     if not optimize:
         env["LUMEN_NO_OPT"] = "1"
     cmd = [LUMEN, "build", path, "-o", exe]
@@ -216,7 +235,7 @@ def run_native(path, stdin=None, backend=None, optimize=True):
     b = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if b.returncode != 0:
         return None, "BUILD FAILED:\n" + b.stderr
-    r = subprocess.run([exe], capture_output=True, text=True, input=stdin)
+    r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env())
     return r.returncode, norm(r.stdout)
 
 def run_native_err(path, stdin=None, backend=None):
@@ -224,10 +243,10 @@ def run_native_err(path, stdin=None, backend=None):
     cmd = [LUMEN, "build", path, "-o", exe]
     if backend:
         cmd += ["--backend", backend]
-    b = subprocess.run(cmd, capture_output=True, text=True)
+    b = subprocess.run(cmd, capture_output=True, text=True, env=case_env())
     if b.returncode != 0:
         return None, "BUILD FAILED:\n" + b.stderr, ""
-    r = subprocess.run([exe], capture_output=True, text=True, input=stdin)
+    r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env())
     return r.returncode, norm(r.stdout), norm(r.stderr)
 
 def main():
@@ -253,6 +272,10 @@ def main():
     failed = 0
     for fname, mode, expected in CASES:
         path = case_path(fname)
+        exempt = STRESS_EXEMPT.get(fname)
+        _drop_env[:] = [k for k in STRESS_VARS if exempt and os.environ.get(k)]
+        if _drop_env:
+            print(f"       note: {fname} runs without {', '.join(_drop_env)}: {exempt}")
         if mode in ("both", "both_llvm"):
             irc, io = run_interp(path)
             nrc, no = run_native(path, backend="llvm")
