@@ -1687,6 +1687,50 @@ fn cffi_call_raw_rejects_float_values_before_native_entry() {
 
 #[cfg(windows)]
 #[test]
+fn exported_repr_c_struct_parameters_arrive_by_value_from_c() {
+    // An export that takes a repr(C) struct by value received a cbuf, but
+    // the body treated it as an integer address, read address 0 and
+    // crashed. Typed access now takes a cbuf's storage on every backend.
+    if std::process::Command::new("gcc").arg("--version").output().is_err() {
+        eprintln!("SKIP exported_repr_c_struct_parameters: gcc not found");
+        return;
+    }
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    for backend in ["llvm", "asm"] {
+        let dir = std::env::temp_dir().join(format!("lumen_byval_export_{backend}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.lm"), concat!(
+            "repr(C) struct Rect:\n    w: f64\n    h: f64\n\n",
+            "repr(C) struct Pair:\n    a: i32\n    b: i32\n\n",
+            "repr(C) struct Big:\n    x: i64\n    y: i64\n    z: i64\n\n",
+            "export fn rect_area(r: Rect) -> f64:\n    return r.w * r.h\n\n",
+            "export fn pair_sum(p: Pair) -> i64:\n    return p.a + p.b\n\n",
+            "export fn big_sum(v: Big) -> i64:\n    return v.x + v.y + v.z\n",
+        )).unwrap();
+        std::fs::write(dir.join("main.c"), concat!(
+            "#include <stdio.h>\n#include \"bv.h\"\n",
+            "int main(void) {\n",
+            "    Rect r = {3.0, 4.5}; Pair p = {-5, 47}; Big b = {1, 2, 3};\n",
+            "    printf(\"%g %lld %lld\\n\", rect_area(r), (long long)pair_sum(p), (long long)big_sum(b));\n",
+            "    return 0;\n}\n",
+        )).unwrap();
+        let b = std::process::Command::new(lumen)
+            .args(["build", "lib.lm", "--kind", "cdylib", "--backend", backend, "-o", "bv.dll"])
+            .current_dir(&dir).output().unwrap();
+        assert!(b.status.success(), "{backend} cdylib build failed: {}", String::from_utf8_lossy(&b.stderr));
+        let cc = std::process::Command::new("gcc")
+            .args(["main.c", "bv.dll", "-o", "main.exe"]).current_dir(&dir).output().unwrap();
+        assert!(cc.status.success(), "gcc failed: {}", String::from_utf8_lossy(&cc.stderr));
+        let r = std::process::Command::new(dir.join("main.exe")).current_dir(&dir).output().unwrap();
+        assert!(r.status.success(), "{backend}: C consumer crashed: {:?}", r.status);
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "13.5 42 6", "{backend}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn c_width_aliases_type_check_and_lay_out_on_every_engine() {
     // `c_int`, `c_long` and `size_t` are documented extern types, but the
     // type checker rejected an int argument for them and repr(C) layout did

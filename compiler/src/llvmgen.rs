@@ -1286,7 +1286,7 @@ impl LlvmGen {
         out: &mut String,
     ) -> Result<String, String> {
         let b = self.gen_expr(&acc.base, ctx, out)?;
-        let addr_i = self.unbox_int(&b, out);
+        let addr_i = self.unbox_addr(&b, out);
         let mut p = self.vreg();
         let _ = writeln!(out, "  {p} = inttoptr i64 {addr_i} to ptr");
         for (idx_expr, stride) in &acc.dyn_terms {
@@ -4412,6 +4412,34 @@ impl LlvmGen {
         r
     }
 
+    /// Like `unbox_int`, but the slow path calls `lumen_caddr`, so a cbuf
+    /// (a repr(C) struct held by value) yields its storage address.
+    fn unbox_addr(&mut self, v: &str, out: &mut String) -> String {
+        self.need("lumen_caddr", "i64 @lumen_caddr(i64)");
+        let tag = self.vreg();
+        let is48 = self.vreg();
+        let fast = self.label("ua_fast");
+        let slow = self.label("ua_slow");
+        let end = self.label("ua_end");
+        let _ = writeln!(out, "  {tag} = lshr i64 {v}, 48");
+        let _ = writeln!(out, "  {is48} = icmp eq i64 {tag}, 32761");
+        let _ = writeln!(out, "  br i1 {is48}, label %{fast}, label %{slow}");
+        let _ = writeln!(out, "{fast}:");
+        let s = self.vreg();
+        let rf = self.vreg();
+        let _ = writeln!(out, "  {s} = shl i64 {v}, 16");
+        let _ = writeln!(out, "  {rf} = ashr i64 {s}, 16");
+        let _ = writeln!(out, "  br label %{end}");
+        let _ = writeln!(out, "{slow}:");
+        let rs = self.vreg();
+        let _ = writeln!(out, "  {rs} = call i64 @lumen_caddr(i64 {v})");
+        let _ = writeln!(out, "  br label %{end}");
+        let _ = writeln!(out, "{end}:");
+        let r = self.vreg();
+        let _ = writeln!(out, "  {r} = phi i64 [ {rf}, %{fast} ], [ {rs}, %{slow} ]");
+        r
+    }
+
     // Box a raw i64 (inline 48-bit TAG_INT fast path, OBJ_INT64 slow path).
     fn box_int(&mut self, raw: &str, out: &mut String) -> String {
         self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
@@ -7111,7 +7139,8 @@ mod backend_regression_tests {
         assert!(step_ir.contains("load float"), "{step_ir}");
         assert!(step_ir.contains("fptrunc double"), "{step_ir}");
         assert!(step_ir.contains("store float"), "{step_ir}");
-        assert!(step_ir.contains("ui_fast"), "{step_ir}");
+        // The base pointer is unboxed inline; only a cbuf base takes the call.
+        assert!(step_ir.contains("ua_fast"), "{step_ir}");
         assert!(!step_ir.contains("call i64 @lumen_from_"), "{step_ir}");
         assert!(!step_ir.contains("call double @lumen_"), "{step_ir}");
     }

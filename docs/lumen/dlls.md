@@ -73,6 +73,7 @@ lumen emit structlib.lm --kind obj -o structlib.o
 | `-> str` | `char *` | The caller receives a NUL-terminated copy and releases it with `lumen_string_free`. |
 | `ptr`, `*T` | `void *` or the declared C pointer | Use `export unsafe fn` for raw pointer parameters or results. Supported pointees include C scalar types and `repr(C)` structs. |
 | `handle` | `uint64_t` | An opaque token keeps a managed value alive in the library until release. |
+| `repr(C)` struct by value | The same struct by value, passed under the platform C calling convention | The export receives its own copy. Field reads and writes inside the export use that copy. |
 | `export fallible fn` | `int32_t` status and, for a result, an output pointer | `0` is success. On a caught error, the result stays untouched and the status is `1`. |
 
 Exports require declared parameter and return types on free functions and explicit arguments at every C call. Names must be C identifiers. Reserved names include `main` and the `lumen_` and `lm_` prefixes. Compile-time C header assertions cover the size, alignment and offsets of `repr(C)` and `repr(C, packed)` layouts, including nested structs and fixed arrays. Pass or return structs through a pointer. [Systems and memory](../syntax/systems-and-memory.md)
@@ -100,7 +101,7 @@ The generated C header declares `lumen_handle_release` for this library. Release
 
 ## Allocator, threading, and generated bindings (ABI v3)
 
-- **Types**: ABI v3 adds native `f32` (`float`) and `bool` (`#include <stdbool.h>`) parameters and return values alongside `i8..u64`, `f64`, `str`, `ptr`, `*ReprCStruct`, and `handle`.
+- **Types**: ABI v3 adds native `f32` (`float`) and `bool` (`#include <stdbool.h>`) parameters and return values alongside `i8..u64`, `f64`, `str`, `ptr`, `repr(C)` structs by value, `*ReprCStruct`, and `handle`.
 - **Auto-generated Lumen bindings**: building `--kind cdylib -o mylib.dll` writes `mylib.extern.lm` with ready-to-import `extern "C" from "mylib.dll":` signatures alongside `mylib.h` and `mylib.def`.
 - **Custom Allocator**: A C host can fill in the `LumenAllocator` structure from the generated header and call `lumen_set_allocator` before the first export call. The setter returns `0` for success, `-1` for an invalid table and `-2` after runtime allocation has begun. The allocator supplies managed values (strings, lists, maps, structs, closures and C buffers) and the strings that exports return. Every block it supplies goes back through its `free` or `realloc`. Some internal tables and I/O scratch buffers use the C library heap.
 - **Garbage collection in exports**: Each export call scans the stack of the call in progress, so calls may come from any depth of the host's stack. After an export converts its result to the C type, the runtime collects garbage once enough has been allocated. A host that calls an export in a loop therefore keeps a bounded heap. With the host in `tests/dll/gc_host.c` on Windows x86-64, 2,000,000 calls of an export returning `str([x, x + 1])` left 373 blocks allocated (LLVM backend); before this behavior, each call left 4. Exports called from a nested call (Lumen calls C, which calls another export) defer both steps to the outermost call.

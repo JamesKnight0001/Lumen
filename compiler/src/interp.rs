@@ -2680,6 +2680,9 @@ impl Interp {
         let bval = self.eval(&acc.base, env)?;
         let mut addr = match bval {
             Value::Int(n) => ((n as u64) & 0x0000_FFFF_FFFF_FFFF) as usize,
+            // A repr(C) struct held by value (an extern result, or an export
+            // argument) is a cbuf; access its storage, as native code does.
+            Value::CBuf(ref b) => b.borrow_mut().as_mut_ptr() as usize,
             _ => return Err("typed pointer must hold an integer address".into()),
         };
         if addr == 0 {

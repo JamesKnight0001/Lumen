@@ -187,6 +187,26 @@ impl Codegen {
         let _ = writeln!(out, "{done}:");
     }
 
+    /// `emit_unbox_val` for a typed C access base: the slow path calls
+    /// `lumen_caddr`, so a cbuf (a repr(C) struct held by value) yields its
+    /// storage address.
+    fn emit_unbox_addr(&mut self, out: &mut String) {
+        let fast = self.new_label("ua_fast");
+        let done = self.new_label("ua_done");
+        out.push_str("    mov rcx, rax\n    shr rcx, 48\n    cmp rcx, 0x7FF9\n");
+        let _ = writeln!(out, "    je {fast}");
+        out.push_str(
+            "    push rdx\n    push r8\n    push r9\n    push r10\n    push r11\n\
+             \x20   mov rcx, rsp\n    and rsp, -16\n    sub rsp, 48\n    mov [rsp+32], rcx\n\
+             \x20   mov rcx, rax\n    call lumen_caddr\n\
+             \x20   mov rsp, [rsp+32]\n\
+             \x20   pop r11\n    pop r10\n    pop r9\n    pop r8\n    pop rdx\n",
+        );
+        let _ = writeln!(out, "    jmp {done}\n{fast}:");
+        out.push_str("    shl rax, 16\n    sar rax, 16\n");
+        let _ = writeln!(out, "{done}:");
+    }
+
     // Box a raw signed `i64` in `rax` into a NaN-boxed `LumenVal` in `rax`.
     // Fast path handles values fitting signed 48 bits; slow path preserves volatile
     // regs + 16-byte stack alignment and calls `lumen_from_int` (OBJ_INT64).
@@ -1037,7 +1057,7 @@ impl Codegen {
         out: &mut String,
     ) -> Result<i32, String> {
         self.gen_expr(&acc.base, ctx, out)?;
-        self.emit_unbox_val(out);
+        self.emit_unbox_addr(out);
         let addr_slot = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{addr_slot}], rax");
         for (idx_expr, stride) in &acc.dyn_terms {

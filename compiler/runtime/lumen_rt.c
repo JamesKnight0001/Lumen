@@ -370,6 +370,18 @@ int64_t lumen_to_int(LumenVal v) {
     return lumen_wrap48_bits(p);
 }
 
+/* Base address of a typed C access (`p.field`, `p[i]`, `*p`). An integer is
+   the address itself; a cbuf, which is how a repr(C) struct passed or
+   returned by value is held, yields its storage. Anything else is 0, so the
+   access faults at address 0 like any other null pointer. */
+int64_t lumen_caddr(LumenVal v) {
+    if (lumen_is_ptr(v)) {
+        LumenObj *o = (LumenObj *)unbox_ptr(v);
+        if (o && o->kind == OBJ_CBUF) return (int64_t)(intptr_t)((LumenCBuf *)o)->data;
+    }
+    return lumen_to_int(v);
+}
+
 LumenVal lumen_true(void)  { return QNAN | ((uint64_t)TAG_BOOL << TAG_SHIFT) | 1; }
 LumenVal lumen_false(void) { return QNAN | ((uint64_t)TAG_BOOL << TAG_SHIFT) | 0; }
 LumenVal lumen_bool(int b) { return b ? lumen_true() : lumen_false(); }
