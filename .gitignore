@@ -7,6 +7,7 @@ lumen_demo_dir/
 # local-only: dev tooling, not part of the published repo
 bench/
 tests/*
+!tests/gate.py
 !tests/mir_corpus/
 !tests/mir_corpus/*.lm
 CHANGELOG.md

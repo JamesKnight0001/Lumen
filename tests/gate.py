@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""One-command verification gate for the Lumen checkout.
+
+    python Lumen/tests/gate.py fast      # build, cargo test, VM differential suite
+    python Lumen/tests/gate.py full      # fast + clippy, interpreter suite, stress
+                                         # sweeps, C harnesses, DLL/thread/trace and
+                                         # freestanding suites, sibling repositories
+
+Options:
+    --scope checkout|workspace   checkout runs only this repository's suites;
+                                 workspace also requires Lumenlance, Lumen_lang
+                                 and packages. Default: workspace when the
+                                 sibling folders exist next to this checkout.
+    --only NAME[,NAME]           run only the named suites (still records the rest
+                                 as SKIP so the report stays complete).
+    --report PATH                JSON report path (default tests/gate-report.json).
+    --list                       print the suite plan and exit.
+
+Every suite ends as PASS, FAIL or SKIP with a reason. A child that prints a
+line starting with "SKIP" and exits 0 is reported as SKIP, never PASS. A
+suite that runs zero cases, times out, or is missing a required input fails.
+The console and the JSON report come from the same records. Logs for every
+suite are kept under tests/.gate-logs/<run id>/.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)              # the Lumen checkout
+WORKSPACE = os.path.dirname(ROOT)
+IS_WIN = sys.platform == "win32"
+EXE = ".exe" if IS_WIN else ""
+LUMEN = os.path.join(ROOT, "compiler", "target", "debug", "lumen" + EXE)
+MANIFEST = os.path.join(ROOT, "compiler", "Cargo.toml")
+SIBLINGS = ("Lumenlance", "Lumen_lang", "packages")
+
+
+class Suite:
+    def __init__(self, name, cmd, *, level, cwd=ROOT, env=None, timeout=1800,
+                 counter=None, needs=(), windows_only=False, workspace=False,
+                 min_cases=1, why=""):
+        self.name, self.cmd, self.level, self.cwd = name, cmd, level, cwd
+        self.env, self.timeout, self.counter = env or {}, timeout, counter
+        self.needs, self.windows_only, self.workspace = needs, windows_only, workspace
+        self.min_cases, self.why = min_cases, why
+
+
+# ---- case counters: parse a child's output into (passed, failed) ----
+
+def count_cargo(out):
+    passed = sum(int(m) for m in re.findall(r"test result: \w+\. (\d+) passed", out))
+    failed = sum(int(m) for m in re.findall(r"(\d+) failed;", out))
+    return passed, failed
+
+
+def count_runner(out):
+    m = re.findall(r"RESULT: (\d+) passed, (\d+) failed", out)
+    return (int(m[-1][0]), int(m[-1][1])) if m else (0, 0)
+
+
+def count_pass_lines(out):
+    return len(re.findall(r"^PASS\b", out, re.M)), len(re.findall(r"^FAIL\b", out, re.M))
+
+
+def py(*parts):
+    return [sys.executable, os.path.join(HERE, *parts)]
+
+
+def c_harness(src):
+    """Compile and run a C harness that links nothing but libc and sockets."""
+    out = os.path.join(tempfile.gettempdir(), f"lumen-gate-{os.path.basename(src)}-{os.getpid()}{EXE}")
+    libs = ["-lm"] + (["-lws2_32"] if IS_WIN else ["-lpthread"])
+    return ["__c_harness__", src, out] + libs
+
+
+def suites():
+    lumen_env = {"LUMEN_BIN": LUMEN, "LUMEN_TEST_COMPILER": LUMEN}
+    s = [
+        Suite("build", ["cargo", "build", "--manifest-path", MANIFEST], level="fast",
+              min_cases=0, why="debug CLI used by every later suite"),
+        Suite("cargo-test", ["cargo", "test", "--manifest-path", MANIFEST], level="fast",
+              counter=count_cargo, timeout=2400),
+        Suite("differential-vm", py("run_tests.py"), level="fast", counter=count_runner,
+              env=lumen_env, needs=[os.path.join(HERE, "run_tests.py")],
+              why="default `lumen run` (VM) against LLVM, ASM, goldens and -O0"),
+        Suite("clippy", ["cargo", "clippy", "--manifest-path", MANIFEST, "--all-targets",
+                         "--", "-D", "warnings"], level="full", min_cases=0),
+        Suite("differential-interp", py("run_tests.py"), level="full", counter=count_runner,
+              env={**lumen_env, "LUMEN_VM": "0"}, needs=[os.path.join(HERE, "run_tests.py")],
+              why="tree interpreter against the same cases"),
+        Suite("stress-sweep", py("run_tests.py"), level="full", counter=count_runner,
+              env={**lumen_env, "LUMEN_GC_STRESS": "1", "LUMEN_CYCLE_STRESS": "1"},
+              needs=[os.path.join(HERE, "run_tests.py")], timeout=3600,
+              why="native GC stress and VM cycle-collector stress over every case"),
+        Suite("c-ordered-map", c_harness(os.path.join(ROOT, "compiler", "tests", "ordered_map_runtime.c")),
+              level="full", min_cases=0, needs=[os.path.join(ROOT, "compiler", "tests", "ordered_map_runtime.c")]),
+        Suite("c-runtime-safety", c_harness(os.path.join(HERE, "phase0_runtime_safety.c")),
+              level="full", min_cases=0, needs=[os.path.join(HERE, "phase0_runtime_safety.c")]),
+        Suite("dll", py("dll", "run_dll_test.py"), level="full", env=lumen_env, min_cases=0,
+              windows_only=True, needs=[os.path.join(HERE, "dll", "run_dll_test.py")]),
+        Suite("dll-gc", py("dll", "run_dll_gc_test.py"), level="full", env=lumen_env, min_cases=0,
+              windows_only=True, needs=[os.path.join(HERE, "dll", "run_dll_gc_test.py")]),
+        Suite("abi", py("abi", "run_abi_test.py"), level="full", env=lumen_env, min_cases=0,
+              counter=count_pass_lines, needs=[os.path.join(HERE, "abi", "run_abi_test.py")]),
+        Suite("stacktrace", py("diagnostics", "run_stacktrace_test.py"), level="full", env=lumen_env,
+              min_cases=0, needs=[os.path.join(HERE, "diagnostics", "run_stacktrace_test.py")]),
+        Suite("threads", py("concurrency", "run_mt_test.py"), level="full", env=lumen_env,
+              min_cases=0, needs=[os.path.join(HERE, "concurrency", "run_mt_test.py")]),
+        Suite("freestanding", py("freestanding", "run_freestanding_test.py"), level="full",
+              env=lumen_env, min_cases=0, needs=[os.path.join(HERE, "freestanding", "run_freestanding_test.py")]),
+        Suite("os64", py("freestanding", "run_os64_test.py"), level="full", env=lumen_env,
+              min_cases=0, needs=[os.path.join(HERE, "freestanding", "run_os64_test.py")]),
+        Suite("baremetal-driver", py("freestanding", "run_baremetal_driver_test.py"), level="full",
+              env=lumen_env, min_cases=0,
+              needs=[os.path.join(HERE, "freestanding", "run_baremetal_driver_test.py")]),
+        Suite("dodge-replay", [LUMEN, "run", os.path.join(ROOT, "examples", "dodge", "replay_fixture.lm")],
+              level="full", min_cases=0),
+        Suite("lumenlance", ["cargo", "test", "--manifest-path",
+                             os.path.join(WORKSPACE, "Lumenlance", "server", "Cargo.toml")],
+              needs=[os.path.join(WORKSPACE, "Lumenlance")], level="full", workspace=True, counter=count_cargo, timeout=2400),
+        Suite("lumen-lang", ["npm", "--prefix", os.path.join(WORKSPACE, "Lumen_lang"), "test"],
+              needs=[os.path.join(WORKSPACE, "Lumen_lang")], level="full", workspace=True, min_cases=0),
+        Suite("packages", (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                            os.path.join(WORKSPACE, "packages", "verify.ps1")] if IS_WIN else
+                           ["pwsh", "-NoProfile", "-File", os.path.join(WORKSPACE, "packages", "verify.ps1")]),
+              needs=[os.path.join(WORKSPACE, "packages")], level="full", workspace=True, env=lumen_env, min_cases=0),
+    ]
+    return s
+
+
+def git_head(repo):
+    try:
+        r = subprocess.run(["git", "-C", repo, "rev-parse", "--short", "HEAD"],
+                           capture_output=True, text=True, timeout=30)
+        d = subprocess.run(["git", "-C", repo, "status", "--porcelain"],
+                           capture_output=True, text=True, timeout=30)
+        return {"head": r.stdout.strip() or None, "dirty": bool(d.stdout.strip())}
+    except (OSError, subprocess.SubprocessError):
+        return {"head": None, "dirty": None}
+
+
+def run_cmd(cmd, cwd, env, timeout, log_path):
+    """Run cmd, tee output to log_path. Returns (exit code or None on timeout, output)."""
+    if cmd and cmd[0] == "__c_harness__":
+        src, exe, libs = cmd[1], cmd[2], cmd[3:]
+        rc, out = run_cmd(["gcc", "-O2", src, "-o", exe] + libs, cwd, env, timeout, log_path)
+        if rc != 0:
+            return rc, out
+        rc2, out2 = run_cmd([exe], cwd, env, timeout, log_path + ".run")
+        try:
+            os.remove(exe)
+        except OSError:
+            pass
+        return rc2, out + out2
+    full_env = dict(os.environ)
+    full_env.update(env)
+    exe = shutil.which(cmd[0]) or cmd[0]
+    try:
+        p = subprocess.run([exe] + cmd[1:], cwd=cwd, env=full_env, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        out, rc = p.stdout + p.stderr, p.returncode
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or "") if isinstance(e.stdout, str) else ""
+        rc = None
+    except OSError as e:
+        out, rc = f"cannot start {cmd[0]}: {e}", 127
+    with open(log_path, "w", encoding="utf-8") as fh:
+        fh.write(out)
+    return rc, out
+
+
+def evaluate(suite, rc, out, elapsed):
+    rec = {"suite": suite.name, "level": suite.level, "command": suite.cmd,
+           "env": suite.env, "seconds": round(elapsed, 1), "exit": rc}
+    if rc is None:
+        rec.update(status="FAIL", reason=f"timed out after {suite.timeout}s")
+        return rec
+    passed, failed = suite.counter(out) if suite.counter else (None, None)
+    rec.update(passed=passed, failed=failed)
+    skip = re.search(r"^\s*SKIP\b[:\s-]*(.*)$", out, re.M)
+    if rc != 0:
+        lines = out.splitlines()
+        first = next((l for l in lines if re.match(r"\s*\[?FAIL", l) or "panicked" in l
+                      or re.match(r"(error|ERROR)\b", l)), "")
+        rec.update(status="FAIL", reason=f"exit {rc}" + (f": {first.strip()[:200]}" if first else ""))
+    elif skip and not passed:
+        rec.update(status="SKIP", reason="child reported SKIP: " + skip.group(1).strip()[:200])
+    elif suite.counter and (passed or 0) < suite.min_cases:
+        rec.update(status="FAIL", reason=f"ran {passed or 0} cases, expected at least {suite.min_cases}")
+    elif failed:
+        rec.update(status="FAIL", reason=f"{failed} failed")
+    else:
+        rec.update(status="PASS", reason="")
+    return rec
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Lumen verification gate")
+    ap.add_argument("level", choices=["fast", "full"])
+    ap.add_argument("--scope", choices=["checkout", "workspace"])
+    ap.add_argument("--only")
+    ap.add_argument("--report", default=os.path.join(HERE, "gate-report.json"))
+    ap.add_argument("--list", action="store_true")
+    a = ap.parse_args()
+
+    scope = a.scope or ("workspace" if all(os.path.isdir(os.path.join(WORKSPACE, d)) for d in SIBLINGS)
+                        else "checkout")
+    only = set(a.only.split(",")) if a.only else None
+    plan = [s for s in suites() if a.level == "full" or s.level == "fast"]
+    if only:
+        unknown = only - {s.name for s in plan}
+        if unknown:
+            sys.exit(f"gate: unknown suite(s) for '{a.level}': {', '.join(sorted(unknown))}")
+    if a.list:
+        for s in plan:
+            print(f"{s.level:5} {s.name:20} {' '.join(s.cmd)[:110]}")
+        return
+
+    run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
+    log_dir = os.path.join(HERE, ".gate-logs", run_id)
+    os.makedirs(log_dir, exist_ok=True)
+    report = {
+        "run_id": run_id, "level": a.level, "scope": scope, "status": "running",
+        "started": datetime.datetime.now().isoformat(timespec="seconds"),
+        "platform": f"{platform.system()} {platform.release()} {platform.machine()}",
+        "python": platform.python_version(), "compiler": LUMEN,
+        "command": " ".join([os.path.basename(sys.argv[0])] + sys.argv[1:]),
+        "lumen": git_head(ROOT), "siblings": {}, "suites": [], "log_dir": log_dir,
+    }
+    if scope == "workspace":
+        report["siblings"] = {d: git_head(os.path.join(WORKSPACE, d)) for d in SIBLINGS}
+
+    def save():
+        with open(a.report, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2)
+    save()   # a stale report from an earlier run never survives a new one
+
+    t0 = time.time()
+    built = True
+    print(f"Lumen gate {a.level} ({scope}) run {run_id} at {report['lumen']['head']}")
+    for s in plan:
+        rec = None
+        if only and s.name not in only:
+            rec = {"suite": s.name, "level": s.level, "status": "SKIP", "reason": "not selected by --only"}
+        elif s.windows_only and not IS_WIN:
+            rec = {"suite": s.name, "level": s.level, "status": "SKIP", "reason": "Windows-only suite"}
+        elif s.workspace and scope == "checkout":
+            rec = {"suite": s.name, "level": s.level, "status": "SKIP",
+                   "reason": "checkout scope: sibling repositories not required"}
+        elif not built and s.name != "build":
+            rec = {"suite": s.name, "level": s.level, "status": "FAIL", "reason": "build failed"}
+        else:
+            missing = [n for n in s.needs if not os.path.exists(n)]
+            if missing:
+                rec = {"suite": s.name, "level": s.level, "status": "FAIL",
+                       "reason": "missing required input: " + os.path.relpath(missing[0], ROOT)}
+        if rec is None:
+            print(f"  ... {s.name}", flush=True)
+            st = time.time()
+            rc, out = run_cmd(s.cmd, s.cwd, s.env, s.timeout, os.path.join(log_dir, s.name + ".log"))
+            rec = evaluate(s, rc, out, time.time() - st)
+            if s.name == "build" and rec["status"] != "PASS":
+                built = False
+        report["suites"].append(rec)
+        save()
+        counts = f" {rec['passed']} passed" if rec.get("passed") is not None else ""
+        secs = f" {rec['seconds']}s" if "seconds" in rec else ""
+        reason = f" - {rec['reason']}" if rec.get("reason") else ""
+        print(f"{rec['status']:4} {s.name}{counts}{secs}{reason}", flush=True)
+
+    statuses = [r["status"] for r in report["suites"]]
+    report["status"] = "FAIL" if "FAIL" in statuses else "PASS"
+    report["seconds"] = round(time.time() - t0, 1)
+    report["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
+    save()
+    n = {k: statuses.count(k) for k in ("PASS", "FAIL", "SKIP")}
+    print(f"GATE {report['status']}: {n['PASS']} pass, {n['FAIL']} fail, {n['SKIP']} skip "
+          f"in {report['seconds']}s. Report: {os.path.relpath(a.report, os.getcwd())}")
+    sys.exit(0 if report["status"] == "PASS" else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -2074,6 +2074,13 @@ fn wave_f_nogc_f16_bf16_execution() {
 
 #[test]
 fn wave_f_flash_attention_rope_builds_and_verifies() {
+    // The @gpu kernels compile to PTX, which needs a clang built with the
+    // NVPTX target. The installer's LLVM ships without it, so this proof
+    // runs only where such a clang exists.
+    if lumenc::llvm::find_clang_for_target("nvptx64").is_none() {
+        eprintln!("SKIP wave_f_flash_attention_rope: no clang with the nvptx64 target");
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("lumen_wf_fa_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
