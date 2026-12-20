@@ -20,11 +20,14 @@ Usage:
     python run_tests.py
 """
 
+import json
 import subprocess
 import sys
 import os
 import re
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -193,61 +196,134 @@ STRESS_VARS = ("LUMEN_GC_STRESS", "LUMEN_CYCLE_STRESS")
 STRESS_EXEMPT = {
     "tests/regressions/deep_value_gc.lm":
         "each collection walks the 60000-deep list, so stress mode is quadratic",
+    "tests/regressions/static_globals.lm":
+        "each collection walks the 15000-entry cache, so stress mode is quadratic "
+        "(interpreter: 0.5 s, 1.5 s, 6.3 s at 1000, 2000, 4000 keys)",
 }
-_drop_env = []
+_local = threading.local()   # per-thread list of stress variables to drop
+_count_lock = threading.Lock()
+# Cases that open sockets run one at a time after the parallel batch.
+SERIAL = {"19_net.lm", "tests/regressions/recvfrom_clamp.lm"}
 
 
 def case_env():
     env = dict(os.environ)
-    for k in _drop_env:
+    for k in getattr(_local, "drop", ()):
         env.pop(k, None)
     return env
 
 
 def fresh_exe():
-    _exe_count[0] += 1
-    return os.path.join(_EXE_DIR, f"t{_exe_count[0]}{EXE_EXT}")
+    with _count_lock:
+        _exe_count[0] += 1
+        n = _exe_count[0]
+    return os.path.join(_EXE_DIR, f"t{n}{EXE_EXT}")
 
 def norm(s):
     return s.replace("\r\n", "\n")
 
-def run_interp(path, stdin=None, optimize=True):
+# ---- explicit engine matrix (TEST-08) ----
+# `lumen run` alone picks the VM, may fall back or route to native code, so
+# every hosted run names its engine and pins the routing variables.
+OPT_SETTINGS = (True, False)   # Lumen optimizer on, then LUMEN_NO_OPT=1
+
+
+def engines_for(mode):
+    if mode == "both_llvm":
+        return ("vm", "interp", "llvm")
+    return ("vm", "interp", "llvm", "asm") if IS_WIN else ("vm", "interp", "llvm")
+
+
+def run_engine(path, engine, optimize=True, stdin=None):
+    """Run `path` on one engine. Returns (exit code or None if the build
+    failed, stdout, stderr)."""
     env = case_env()
+    env.pop("LUMEN_NO_OPT", None)
     if not optimize:
         env["LUMEN_NO_OPT"] = "1"
-    r = subprocess.run([LUMEN, "run", path], capture_output=True, text=True,
-                       input=stdin, env=env)
-    return r.returncode, norm(r.stdout)
-
-def run_interp_err(path, stdin=None):
-    r = subprocess.run([LUMEN, "run", path], capture_output=True, text=True, input=stdin,
-                       env=case_env())
-    return r.returncode, norm(r.stdout), norm(r.stderr)
-
-def run_native(path, stdin=None, backend=None, optimize=True):
+    if engine in ("vm", "interp"):
+        env["LUMEN_RUN_NATIVE"] = "0"
+        if engine == "vm":
+            env["LUMEN_VM_STRICT"] = "1"
+        else:
+            env.pop("LUMEN_VM_STRICT", None)
+        r = subprocess.run([LUMEN, "run", "--" + engine, path], capture_output=True, text=True,
+                           input=stdin, env=env)
+        return r.returncode, norm(r.stdout), norm(r.stderr)
     exe = fresh_exe()
-    env = case_env()
-    if not optimize:
-        env["LUMEN_NO_OPT"] = "1"
-    cmd = [LUMEN, "build", path, "-o", exe]
-    if backend:
-        cmd += ["--backend", backend]
-    b = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    b = subprocess.run([LUMEN, "build", path, "-o", exe, "--backend", engine],
+                       capture_output=True, text=True, env=env)
     if b.returncode != 0:
-        return None, "BUILD FAILED:\n" + b.stderr
-    r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env())
-    return r.returncode, norm(r.stdout)
-
-def run_native_err(path, stdin=None, backend=None):
-    exe = fresh_exe()
-    cmd = [LUMEN, "build", path, "-o", exe]
-    if backend:
-        cmd += ["--backend", backend]
-    b = subprocess.run(cmd, capture_output=True, text=True, env=case_env())
-    if b.returncode != 0:
-        return None, "BUILD FAILED:\n" + b.stderr, ""
+        return None, "", "BUILD FAILED:\n" + norm(b.stderr)
     r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env())
     return r.returncode, norm(r.stdout), norm(r.stderr)
+
+
+def combo_name(engine, optimize):
+    return engine if optimize else engine + " no-opt"
+
+
+def reports_line(stderr, n):
+    """The native runtime prints "--> line N"; the CLI renders a snippet."""
+    return (("(line %d)" % n) in stderr or ("--> line %d" % n) in stderr
+            or re.search(r"(^|\n)\s*%d \|" % n, stderr) is not None)
+
+
+def check_case(fname, mode, expected, runner=None):
+    """Run one case over its engine matrix. Returns (ok, label, problems,
+    records); records has one entry per engine and optimizer setting."""
+    runner = runner or run_engine
+    path = case_path(fname)
+    stdin = STDIN.get(fname) if mode == "both_stdin" else None
+    if mode in ("both", "both_llvm", "both_stdin", "error_line"):
+        engines = engines_for(mode)
+    elif mode == "build":
+        engines = ("llvm",)
+    else:
+        engines = ("vm", "interp")
+    want = None
+    if mode in ("both", "both_llvm"):
+        want = load_expected("17_ffi_float.lm" if fname == "17_ffi_linux.lm" else fname)
+    elif mode not in ("both_stdin", "build", "error_line"):
+        want = expected
+    records, problems = [], []
+    for opt in OPT_SETTINGS:
+        for eng in engines:
+            rc, out, err = runner(path, eng, opt, stdin)
+            records.append({"case": fname, "engine": eng, "optimize": opt, "exit": rc,
+                            "stdout": out})
+            name = combo_name(eng, opt)
+            if rc is None:
+                problems.append(f"{name}: {err.strip()[:300]}")
+            elif mode == "error_line":
+                if rc == 0:
+                    problems.append(f"{name}: exit 0, expected a runtime error")
+                elif not reports_line(err, expected):
+                    problems.append(f"{name}: error does not report line {expected}: {err!r}")
+            elif rc != 0:
+                problems.append(f"{name}: exit {rc}: {err.strip()[:300]!r}")
+    required = {(e, o) for e in engines for o in OPT_SETTINGS}
+    seen = {(r["engine"], r["optimize"]) for r in records}
+    if seen != required:
+        problems.append(f"omitted combinations: {sorted(required - seen)}")
+    outs = {combo_name(r["engine"], r["optimize"]): r["stdout"] for r in records}
+    if want is not None:
+        for name, out in outs.items():
+            if out != want:
+                problems.append(f"{name}: got {out!r}, expected {want!r}")
+    elif mode in ("both", "both_llvm"):
+        problems.append(f"MISSING golden: {golden_path(fname)} (run: python run_tests.py "
+                        "--update-golden)")
+    else:
+        ref_name, ref = next(iter(outs.items()))
+        for name, out in outs.items():
+            if out != ref:
+                problems.append(f"{name}: stdout {out!r} differs from {ref_name}: {ref!r}")
+    what = {"build": "builds and exits 0", "both_stdin": "agree with piped stdin",
+            "error_line": f"report a runtime error at line {expected}"}.get(mode, "== expected")
+    label = f"{', '.join(engines)} x opt on/off {what}"
+    return not problems, label, problems, records
+
 
 def main():
     if not os.path.exists(LUMEN):
@@ -261,7 +337,7 @@ def main():
         for fname, mode, _ in CASES:
             if mode not in ("both", "build"):
                 continue
-            _, io = run_interp(case_path(fname))
+            _, io, _ = run_engine(case_path(fname), "vm")
             with open(golden_path(fname), "w", newline="") as fh:
                 fh.write(io)
             n += 1
@@ -270,110 +346,37 @@ def main():
 
     passed = 0
     failed = 0
-    for fname, mode, expected in CASES:
-        path = case_path(fname)
+    all_records = []
+
+    def run_case(case):
+        fname, mode, expected = case
         exempt = STRESS_EXEMPT.get(fname)
-        _drop_env[:] = [k for k in STRESS_VARS if exempt and os.environ.get(k)]
-        if _drop_env:
-            print(f"       note: {fname} runs without {', '.join(_drop_env)}: {exempt}")
-        if mode in ("both", "both_llvm"):
-            irc, io = run_interp(path)
-            nrc, no = run_native(path, backend="llvm")
-            if IS_WIN and mode == "both":
-                arc, no_asm = run_native(path, backend="asm")
-            else:
-                arc, no_asm = irc, io
-            golden_key = "17_ffi_float.lm" if fname == "17_ffi_linux.lm" else fname
-            want = load_expected(golden_key)
-            # Fold-equivalence guard (T-A): the optimizer must be
-            # semantics-preserving. Same program, optimization disabled, must
-            # print the exact same bytes. Catches OPT-1-class fold bugs.
-            i0rc, io_noopt = run_interp(path, optimize=False)
-            n0rc, no_noopt = run_native(path, backend="llvm", optimize=False)
-            llvm_agree = irc == nrc == 0 and io == no
-            asm_agree = (irc == arc == 0 and io == no_asm) if IS_WIN else True
-            folds_match = i0rc == n0rc == 0 and io == io_noopt == no_noopt
-            correct = (want is not None) and (io == want)
-            ok = llvm_agree and asm_agree and correct and folds_match
-            tag = "PASS" if ok else "FAIL"
-            label = "interp == llvm == asm == expected == noopt" if IS_WIN and mode == "both" else "interp == llvm == expected == noopt"
-            print(f"[{tag}] {fname}  ({label})")
-            if not ok:
-                print(f"       exit codes (interp/llvm/asm/interp-noopt/llvm-noopt): {irc}, {nrc}, {arc}, {i0rc}, {n0rc}")
-                if not llvm_agree:
-                    print(f"       interp: {io!r}")
-                    print(f"       llvm:   {no!r}")
-                if not asm_agree:
-                    print(f"       interp: {io!r}")
-                    print(f"       asm:    {no_asm!r}")
-                if not folds_match:
-                    print(f"       optimized:   {io!r}")
-                    print(f"       interp -O0:  {io_noopt!r}")
-                    print(f"       native -O0:  {no_noopt!r}")
-                if want is None:
-                    print(f"       MISSING golden: {golden_path(fname)}")
-                    print("       run: python run_tests.py --update-golden")
-                elif io != want:
-                    print(f"       got:      {io!r}")
-                    print(f"       expected: {want!r}")
-            passed += ok; failed += (not ok)
-        elif mode == "both_stdin":
-            stdin = STDIN.get(fname, "")
-            _, io = run_interp(path, stdin)
-            _, no = run_native(path, stdin)
-            ok = (io == no) and not str(no).startswith("BUILD FAILED")
-            tag = "PASS" if ok else "FAIL"
-            print(f"[{tag}] {fname}  (interp == native, piped stdin)")
-            if not ok:
-                print(f"       interp: {io!r}")
-                print(f"       native: {no!r}")
-            passed += ok; failed += (not ok)
-        elif mode == "build":
-            rc, no = run_native(path)
-            ok = (rc == 0) and not str(no).startswith("BUILD FAILED")
-            tag = "PASS" if ok else "FAIL"
-            print(f"[{tag}] {fname}  (native build + run, exit 0)")
-            if not ok:
-                print(f"       result: rc={rc} out={no!r}")
-            passed += ok; failed += (not ok)
-        elif mode == "error_line":
-            # expected is the source line the runtime error must report. Verify
-            # stdout matches AND both backends point at line N on stderr. The
-            # native runtime prints "  --> line N"; the interpreter CLI renders
-            # a source snippet ("   N | ..."). Accept either form per backend.
-            def reports_line(stderr, n):
-                return (
-                    ("(line %d)" % n) in stderr
-                    or ("--> line %d" % n) in stderr
-                    or re.search(r"(^|\n)\s*%d \|" % n, stderr) is not None
-                )
-            irc, io, ierr = run_interp_err(path)
-            nrc, no, nerr = run_native_err(path)
-            ok = (
-                io == no
-                and not str(no).startswith("BUILD FAILED")
-                and irc != 0 and nrc != 0
-                and reports_line(ierr, expected) and reports_line(nerr, expected)
-            )
-            need = "line %d" % expected
-            tag = "PASS" if ok else "FAIL"
-            print(f"[{tag}] {fname}  (runtime error reports {need})")
-            if not ok:
-                print(f"       interp: rc={irc} out={io!r} err={ierr!r}")
-                print(f"       native: rc={nrc} out={no!r} err={nerr!r}")
-            passed += ok; failed += (not ok)
-        else:
-            _, io = run_interp(path)
-            ok = (io == expected)
-            tag = "PASS" if ok else "FAIL"
-            print(f"[{tag}] {fname}  (interp == expected)")
-            if not ok:
-                print(f"       got:      {io!r}")
-                print(f"       expected: {expected!r}")
-            passed += ok; failed += (not ok)
+        _local.drop = [k for k in STRESS_VARS if exempt and os.environ.get(k)]
+        note = f"       note: {fname} runs without {', '.join(_local.drop)}: {exempt}" \
+            if _local.drop else None
+        return (fname, note) + check_case(fname, mode, expected)
+
+    # Cases are independent: each engine run builds into its own file. They
+    # run in parallel and report in CASES order.
+    workers = int(os.environ.get("LUMEN_TEST_JOBS", min(8, os.cpu_count() or 1)))
+    parallel = [c for c in CASES if c[0] not in SERIAL]
+    serial = [c for c in CASES if c[0] in SERIAL]
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        results = list(pool.map(run_case, parallel)) + [run_case(c) for c in serial]
+    for fname, note, ok, label, problems, records in results:
+        if note:
+            print(note)
+        all_records.extend(records)
+        print(f"[{'PASS' if ok else 'FAIL'}] {fname}  ({label})")
+        for line in problems:
+            print(f"       {line}")
+        passed += ok; failed += (not ok)
 
     print("=" * 50)
-    print(f"RESULT: {passed} passed, {failed} failed")
+    if "--records" in sys.argv:
+        with open(sys.argv[sys.argv.index("--records") + 1], "w", encoding="utf-8") as fh:
+            json.dump(all_records, fh, indent=1)
+    print(f"RESULT: {passed} passed, {failed} failed ({len(all_records)} engine runs)")
     sys.exit(0 if failed == 0 else 1)
 
 if __name__ == "__main__":

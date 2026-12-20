@@ -11,6 +11,7 @@ bench/
 tests/*
 !tests/gate.py
 !tests/test_gate.py
+!tests/test_run_tests.py
 !tests/check_versions.py
 !tests/run_tests.py
 !tests/phase0_runtime_safety.c

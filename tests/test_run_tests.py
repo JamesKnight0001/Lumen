@@ -1,0 +1,138 @@
+"""Planted-fault tests for the differential runner's engine matrix (TEST-08).
+
+check_case() runs a case through a fake engine runner that returns a wrong
+exit status, wrong output or a failed build for one engine and optimizer
+setting; each must fail the case and name the combination. run_engine()
+must pin the engine it claims to run.
+
+    python -m unittest discover -s tests -p test_run_tests.py
+"""
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_tests as rt  # noqa: E402
+
+BOTH = next(f for f, mode, _ in rt.CASES if mode == "both" and rt.load_expected(f) is not None)
+GOLDEN = rt.load_expected(BOTH)
+unittest.addModuleCleanup(shutil.rmtree, rt._EXE_DIR, ignore_errors=True)
+ERROR_CASE = next((f, e) for f, mode, e in rt.CASES if mode == "error_line")
+
+
+def fake(golden=GOLDEN, bad=None, rc=0, err=""):
+    """A runner that answers `golden` everywhere except the (engine, optimize)
+    pair `bad`, which gets `bad_result`."""
+    calls = []
+
+    def runner(path, engine, optimize=True, stdin=None):
+        calls.append((engine, optimize))
+        if bad and (engine, optimize) == bad[0]:
+            return bad[1]
+        return rc, golden, err
+    runner.calls = calls
+    return runner
+
+
+class EngineMatrix(unittest.TestCase):
+    def test_agreeing_engines_pass_and_every_combination_runs(self):
+        runner = fake()
+        ok, label, problems, records = rt.check_case(BOTH, "both", None, runner)
+        self.assertTrue(ok, problems)
+        want = {(e, o) for e in rt.engines_for("both") for o in (True, False)}
+        self.assertEqual(set(runner.calls), want)
+        self.assertEqual(len(records), len(want))
+        self.assertIn("vm", rt.engines_for("both"))
+        self.assertIn("interp", rt.engines_for("both"))
+        self.assertIn("llvm", rt.engines_for("both"))
+        if rt.IS_WIN:
+            self.assertIn("asm", rt.engines_for("both"))
+
+    def test_wrong_status_on_one_combination_fails_and_names_it(self):
+        runner = fake(bad=(("interp", False), (3, GOLDEN, "boom")))
+        ok, _, problems, _ = rt.check_case(BOTH, "both", None, runner)
+        self.assertFalse(ok)
+        self.assertTrue(any(p.startswith("interp no-opt: exit 3") for p in problems), problems)
+
+    def test_wrong_output_on_one_combination_fails_and_names_it(self):
+        runner = fake(bad=(("llvm", True), (0, GOLDEN + "extra\n", "")))
+        ok, _, problems, _ = rt.check_case(BOTH, "both", None, runner)
+        self.assertFalse(ok)
+        self.assertTrue(any(p.startswith("llvm: got") for p in problems), problems)
+
+    def test_failed_build_fails_the_case(self):
+        runner = fake(bad=(("llvm", False), (None, "", "BUILD FAILED:\nlink error")))
+        ok, _, problems, _ = rt.check_case(BOTH, "both", None, runner)
+        self.assertFalse(ok)
+        self.assertTrue(any("BUILD FAILED" in p for p in problems), problems)
+
+    def test_vm_output_differing_from_golden_fails(self):
+        runner = fake(bad=(("vm", True), (0, "", "")))
+        ok, _, problems, _ = rt.check_case(BOTH, "both", None, runner)
+        self.assertFalse(ok)
+
+    def test_missing_golden_fails(self):
+        with mock.patch.object(rt, "load_expected", lambda f: None):
+            ok, _, problems, _ = rt.check_case(BOTH, "both", None, fake())
+        self.assertFalse(ok)
+        self.assertTrue(any("MISSING golden" in p for p in problems))
+
+    def test_expected_fault_must_fail_at_its_line_on_every_engine(self):
+        fname, line = ERROR_CASE
+        err = f"runtime error\n  --> line {line}\n"
+        ok, _, problems, _ = rt.check_case(fname, "error_line", line, fake("", rc=1, err=err))
+        self.assertTrue(ok, problems)
+        exits_zero = fake("", rc=1, err=err, bad=(("asm" if rt.IS_WIN else "llvm", True), (0, "", "")))
+        ok, _, problems, _ = rt.check_case(fname, "error_line", line, exits_zero)
+        self.assertFalse(ok)
+        self.assertTrue(any("exit 0, expected a runtime error" in p for p in problems), problems)
+        wrong_line = fake("", rc=1, err=err, bad=(("vm", False), (1, "", "  --> line 999\n")))
+        ok, _, problems, _ = rt.check_case(fname, "error_line", line, wrong_line)
+        self.assertFalse(ok)
+
+    def test_stdin_cases_must_agree_across_engines(self):
+        runner = fake("a\n", bad=(("interp", True), (0, "b\n", "")))
+        ok, _, problems, _ = rt.check_case(BOTH, "both_stdin", None, runner)
+        self.assertFalse(ok)
+
+
+class EngineSelection(unittest.TestCase):
+    def capture(self, engine, optimize=True):
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append((cmd, kw.get("env", {})))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(rt.subprocess, "run", run), \
+                mock.patch.dict(os.environ, {"LUMEN_VM_STRICT": "0", "LUMEN_NO_OPT": "1",
+                                             "LUMEN_RUN_NATIVE": "1"}):
+            rt.run_engine("case.lm", engine, optimize)
+        return seen
+
+    def test_vm_runs_strict_without_native_routing(self):
+        (cmd, env), = self.capture("vm")
+        self.assertEqual(cmd[1:3], ["run", "--vm"])
+        self.assertEqual(env["LUMEN_VM_STRICT"], "1")
+        self.assertEqual(env["LUMEN_RUN_NATIVE"], "0")
+        self.assertNotIn("LUMEN_NO_OPT", env)
+
+    def test_interp_runs_the_tree_interpreter_without_native_routing(self):
+        (cmd, env), = self.capture("interp", optimize=False)
+        self.assertEqual(cmd[1:3], ["run", "--interp"])
+        self.assertEqual(env["LUMEN_RUN_NATIVE"], "0")
+        self.assertNotIn("LUMEN_VM_STRICT", env)
+        self.assertEqual(env["LUMEN_NO_OPT"], "1")
+
+    def test_native_engines_build_with_their_backend(self):
+        for engine in ("llvm", "asm"):
+            build, run = self.capture(engine)
+            self.assertEqual(build[0][1], "build")
+            self.assertEqual(build[0][-2:], ["--backend", engine])
+            self.assertTrue(run[0][0].startswith(rt._EXE_DIR))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -191,7 +191,7 @@ class GateContract(unittest.TestCase):
         self.assertEqual(names[0], "build")
         fast = [s.name for s in gate.suites() if s.level == "fast"]
         self.assertTrue(set(fast) <= set(names))
-        self.assertIn("differential-vm", fast)
+        self.assertIn("differential", fast)
 
 
 if __name__ == "__main__":

@@ -14,9 +14,17 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_COMPILER = HERE.parents[1] / "compiler/target/release/lumen.exe"
 
 
+# Hosted modes name their engine and pin routing: plain `lumen run` is the VM,
+# which may fall back or route to native code.
+HOSTED_ENV = {
+    "vm": {"LUMEN_VM_STRICT": "1", "LUMEN_RUN_NATIVE": "0"},
+    "interp": {"LUMEN_RUN_NATIVE": "0"},
+}
+
+
 def command(compiler, source, mode, work):
-    if mode == "interp":
-        return [compiler, "run", source]
+    if mode in HOSTED_ENV:
+        return [compiler, "run", "--" + mode, source]
     executable = work / f"{source.stem}-{mode}.exe"
     subprocess.run([compiler, "build", source, "--backend", mode, "-o", executable],
                    cwd=work, check=True)
@@ -53,7 +61,9 @@ def run_mode(compiler, mode, work):
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
-    env = dict(os.environ, DODGE_PORT=str(port))
+    env = dict(os.environ, DODGE_PORT=str(port), **HOSTED_ENV.get(mode, {}))
+    if mode == "interp":
+        env.pop("LUMEN_VM_STRICT", None)
     with subprocess.Popen(server, env=env, cwd=work,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         try:
@@ -122,8 +132,8 @@ def run_mode(compiler, mode, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lumen", type=Path, default=DEFAULT_COMPILER)
-    parser.add_argument("--modes", nargs="+", choices=["interp", "llvm", "asm"],
-                        default=["interp", "llvm", "asm"])
+    parser.add_argument("--modes", nargs="+", choices=["vm", "interp", "llvm", "asm"],
+                        default=["vm", "interp", "llvm", "asm"])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         scores = [run_mode(args.lumen.resolve(), mode, Path(tmp)) for mode in args.modes]

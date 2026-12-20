@@ -42,4 +42,4 @@ lumen run examples/dodge/replay_fixture.lm
 python examples/dodge/test_service.py --lumen compiler/target/release/lumen.exe
 ```
 
-The fixture checks the player position, obstacles, RNG state, collision, and score. The Python test launches the game's submission code and the score server in separate processes under all three execution modes. The Windows graphics client uses Win32, Direct2D, and DirectWrite and requires a native build. The simulation and service also run in the interpreter.
+The fixture checks the player position, obstacles, RNG state, collision, and score. The Python test launches the game's submission code and the score server in separate processes on the strict VM, the interpreter, LLVM and ASM. The Windows graphics client uses Win32, Direct2D, and DirectWrite and requires a native build. The simulation and service also run in the interpreter.

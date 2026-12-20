@@ -1563,32 +1563,39 @@ fn typed_pointers_run_on_the_strict_vm() {
 }
 
 fn run_all_backends(dir: &Path, lm_file: &Path, stem: &str, check_asm: bool) -> String {
+    // Each hosted run names its engine and pins routing: plain `lumen run` is
+    // the VM, which may fall back or route to native code (TEST-08).
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let interp = std::process::Command::new(lumen)
-        .args(["run", &lm_file.to_string_lossy()])
-        .output()
-        .unwrap();
-    assert!(
-        interp.status.success(),
-        "interp failed: {}",
-        String::from_utf8_lossy(&interp.stderr)
-    );
-    let expected = String::from_utf8(interp.stdout).unwrap().replace("\r\n", "\n");
-
-    let vm = std::process::Command::new(lumen)
-        .args(["run", "--vm", &lm_file.to_string_lossy()])
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "vm failed: {}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(vm.stdout).unwrap().replace("\r\n", "\n"),
-        expected,
-        "vm mismatch"
-    );
+    let mut expected: Option<String> = None;
+    for no_opt in [false, true] {
+        for engine in ["--interp", "--vm"] {
+            let mut cmd = std::process::Command::new(lumen);
+            cmd.args(["run", engine, &lm_file.to_string_lossy()])
+                .env("LUMEN_RUN_NATIVE", "0")
+                .env_remove("LUMEN_NO_OPT");
+            if engine == "--vm" {
+                cmd.env("LUMEN_VM_STRICT", "1");
+            } else {
+                cmd.env_remove("LUMEN_VM_STRICT");
+            }
+            if no_opt {
+                cmd.env("LUMEN_NO_OPT", "1");
+            }
+            let out = cmd.output().unwrap();
+            let label = format!("{engine}{}", if no_opt { " LUMEN_NO_OPT=1" } else { "" });
+            assert!(
+                out.status.success(),
+                "{label} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n");
+            match &expected {
+                None => expected = Some(text),
+                Some(want) => assert_eq!(&text, want, "{label} differs from --interp"),
+            }
+        }
+    }
+    let expected = expected.unwrap();
 
     let exe_dir = &dir;
     let _ = exe_dir;
