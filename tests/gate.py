@@ -192,6 +192,8 @@ def evaluate(suite, rc, out, elapsed):
         lines = out.splitlines()
         first = next((l for l in lines if re.match(r"\s*\[?FAIL", l) or "panicked" in l
                       or re.match(r"(error|ERROR)\b", l)), "")
+        if not first:
+            first = next((l for l in reversed(lines) if l.strip()), "")
         rec.update(status="FAIL", reason=f"exit {rc}" + (f": {first.strip()[:200]}" if first else ""))
     elif skip and not passed:
         rec.update(status="SKIP", reason="child reported SKIP: " + skip.group(1).strip()[:200])
