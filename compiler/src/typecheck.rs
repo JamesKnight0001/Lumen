@@ -807,10 +807,30 @@ fn check_block(
     ret_ty: Option<&Type>,
     fn_name: &str,
 ) -> Result<(), String> {
+    // The line of the statement being checked, from the parser's SrcLine
+    // markers (srcmap-encoded, so an imported module's line names its file).
+    let mut line = None;
     for s in body {
-        check_stmt(ctx, s, env, explicit, shadowed, ret_ty, fn_name)?;
+        if let Stmt::SrcLine(n) = s {
+            line = Some(*n);
+        }
+        check_stmt(ctx, s, env, explicit, shadowed, ret_ty, fn_name)
+            .map_err(|e| locate_type_error(e, line))?;
     }
     Ok(())
+}
+
+/// Give a type error the line of the statement that caused it (innermost
+/// block wins: an error that already ends in a location is left alone), and
+/// show imported functions by the name the user wrote, not the internal
+/// module prefix.
+fn locate_type_error(msg: String, line: Option<u32>) -> String {
+    let msg = crate::imports::demangle_message(&msg);
+    let located = msg.ends_with(')') && msg.contains(" (line ");
+    match line {
+        Some(n) if !located => format!("{msg} (line {n})"),
+        _ => msg,
+    }
 }
 
 fn check_stmt(

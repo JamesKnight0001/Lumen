@@ -60,7 +60,7 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 | `--icon image.ico` | Embed a Windows executable icon (supports `.ico` or `.png` wrapped into ICO) in LLVM or assembly builds. |
 | `--windows-gui` | Use the Windows GUI subsystem for a Windows executable so desktop apps do not open a console window. |
 | `--native` | Enable `-march=native` on native builds (equivalent to `LUMEN_MARCH=native`). |
-| `--message-format json` | Emit structured JSON diagnostics with `E0001`–`E0006` error codes, lines, and columns. |
+| `--message-format json` | Emit structured JSON diagnostics with `E0001`–`E0006` error codes, lines, and columns. `file` names the file that holds the error, which is an imported module's path (relative to the working directory) when the error is inside one. Type errors use code `E0004` and kind `type`. |
 | `--repro` | Write a JSON build report next to the output. [Build reports](toolchain.md) |
 
 The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto=auto` to GCC by default (link-time optimization in parallel jobs), configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)

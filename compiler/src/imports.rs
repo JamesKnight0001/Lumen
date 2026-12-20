@@ -1370,3 +1370,35 @@ mod tests {
         assert!(prog.iter().any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
     }
 }
+
+/// `msg` with every internal module prefix (`__lm_m<id>__`) removed, so a
+/// diagnostic names `bad` rather than `__lm_m2__bad`.
+pub fn demangle_message(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(i) = rest.find("__lm_m") {
+        let after = &rest[i + 6..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && after[digits..].starts_with("__") {
+            out.push_str(&rest[..i]);
+            rest = &after[digits + 2..];
+        } else {
+            out.push_str(&rest[..i + 6]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod demangle_tests {
+    #[test]
+    fn module_prefixes_are_removed_from_messages() {
+        assert_eq!(
+            super::demangle_message("type error in 's' in __lm_m2__bad: x __lm_m10__T"),
+            "type error in 's' in bad: x T"
+        );
+        assert_eq!(super::demangle_message("__lm_mx__ __lm_m3_y"), "__lm_mx__ __lm_m3_y");
+    }
+}

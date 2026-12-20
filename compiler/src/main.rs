@@ -2942,7 +2942,8 @@ fn error_code_for(kind: &str, msg: &str) -> &'static str {
         "E0003"
     } else if kind.starts_with("runtime") {
         "E0006"
-    } else if msg.contains("type")
+    } else if kind == "type"
+        || msg.contains("type")
         || msg.contains("immutable")
         || msg.contains("mismatch")
         || msg.contains("undefined")
@@ -2954,15 +2955,34 @@ fn error_code_for(kind: &str, msg: &str) -> &'static str {
     }
 }
 
+/// The location a compiler message carries: a leading `line N[, col C]:`
+/// (parser) or a trailing ` (line N[, col C])` (type checker and later
+/// passes). Only those two places count, so a name or string in the message
+/// that happens to read "line 99" is never taken for the location.
 fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
-    let line = find_lineno(msg);
-    let col = if let Some(idx) = msg.find("col ") {
-        let d: String = msg[idx + 4..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        d.parse::<usize>().ok().filter(|&c| c > 0)
-    } else {
-        None
-    };
-    (line, col)
+    fn number(s: &str) -> Option<usize> {
+        let d: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+        d.parse().ok()
+    }
+    fn col_after(s: &str) -> Option<usize> {
+        let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
+        s[digits..].strip_prefix(", col ").and_then(number).filter(|&c| c > 0)
+    }
+    let text = msg.trim_start();
+    if let Some(rest) = text.strip_prefix("line ") {
+        if let Some(n) = number(rest) {
+            return (Some(n), col_after(rest));
+        }
+    }
+    if msg.trim_end().ends_with(')') {
+        if let Some(i) = msg.rfind(" (line ") {
+            let rest = &msg[i + 7..];
+            if let Some(n) = number(rest) {
+                return (Some(n), col_after(rest));
+            }
+        }
+    }
+    (None, None)
 }
 
 fn print_pretty(kind: &str, msg: &str, src: &str) {
@@ -2993,7 +3013,7 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
     }
     let code = error_code_for(kind, msg);
     if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
-        let file = module_file.clone().unwrap_or_else(current_file);
+        let file = module_file.as_deref().map(display_path).unwrap_or_else(current_file);
         let line_j = line_no.map_or("null".to_string(), |n| n.to_string());
         let col_j = col_no.map_or("null".to_string(), |c| c.to_string());
         eprintln!(
@@ -3048,7 +3068,12 @@ fn fatal_runtime(msg: &str, src: &str, trace: &[String]) -> ! {
 fn fatal_compile(err: CompileError, src: &str) -> ! {
     let (kind, msg) = match &err {
         CompileError::Lex(m) => ("lex", m.clone()),
-        CompileError::Parse(m) => ("parse", m.clone()),
+        // The type checker's errors travel as parse errors; report them as
+        // type errors (E0004) without repeating the word in the headline.
+        CompileError::Parse(m) => match m.strip_prefix("type error in ") {
+            Some(rest) => ("type", rest.to_string()),
+            None => ("parse", m.clone()),
+        },
         CompileError::Import(m) => ("import", m.clone()),
     };
     fatal_pretty(kind, &msg, src);
@@ -3068,15 +3093,6 @@ fn display_path(p: &str) -> String {
         }
     }
     p.replace('\\', "/")
-}
-
-fn find_lineno(msg: &str) -> Option<usize> {
-    let idx = msg.find("line ")? + 5;
-    let digits: String = msg[idx..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
 }
 
 fn run_source(src: &str, base_dir: &std::path::Path) {

@@ -5790,3 +5790,83 @@ fn test_files_start_without_cycles_left_by_earlier_files() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Write `files` under a fresh directory, run `lumen <args> <entry>` there
+/// with JSON diagnostics, and return the first diagnostic line.
+fn diagnostic_json(case: &str, files: &[(&str, &str)], args: &[&str], entry: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("lumen-diag-{case}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, src) in files {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, src).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(args)
+        .args(["--message-format", "json", entry])
+        .current_dir(&dir)
+        .env("LUMEN_RUN_NATIVE", "0")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    stderr.lines().find(|l| l.starts_with('{')).unwrap_or_default().to_string()
+}
+
+#[test]
+fn diagnostic_span_names_the_imported_file_among_identical_basenames() {
+    let d = diagnostic_json(
+        "basenames",
+        &[
+            ("a/util.lm", "pub fn ok() -> int:\n    return 1\n"),
+            ("b/util.lm", "pub fn ok() -> int:\n    return 2\n\npub fn bad() -> int:\n    let s: int = \"x\"\n    return s\n"),
+            ("main.lm", "import a.util as ua\nimport b.util as ub\n\nfn main():\n    print(ua.ok() + ub.bad())\n"),
+        ],
+        &["check"],
+        "main.lm",
+    );
+    assert!(d.contains(r#""file":"b/util.lm""#), "{d}");
+    assert!(d.contains(r#""line":5"#), "{d}");
+    assert!(d.contains("in bad:") && !d.contains("__lm_m"), "{d}");
+}
+
+#[test]
+fn diagnostic_span_type_errors_carry_their_line_and_code() {
+    let d = diagnostic_json(
+        "type",
+        &[("t.lm", "fn main():\n    let x: int = \"line 99\"\n")],
+        &["check"],
+        "t.lm",
+    );
+    assert!(d.contains(r#""code":"E0004""#) && d.contains(r#""kind":"type""#), "{d}");
+    assert!(d.contains(r#""file":"t.lm""#) && d.contains(r#""line":2"#), "{d}");
+}
+
+#[test]
+fn diagnostic_span_points_inside_a_transformed_loop() {
+    let d = diagnostic_json(
+        "loop",
+        &[("l.lm", "fn main():\n    let total = 0\n    for i in 0..3:\n        total += i\n        if total > 1:\n            let t: str = 5\n")],
+        &["check"],
+        "l.lm",
+    );
+    assert!(d.contains(r#""line":6"#), "{d}");
+}
+
+#[test]
+fn diagnostic_span_counts_lines_after_unicode_and_ignores_line_text_in_messages() {
+    let uni = diagnostic_json(
+        "unicode",
+        &[("u.lm", "# h\u{e9}llo \u{2713}\n\nfn main():\n    let s = \"w\u{f6}rld \u{1F642}\"\n    let xs = [1]\n    print(xs[5])\n")],
+        &["run", "--vm"],
+        "u.lm",
+    );
+    assert!(uni.contains(r#""line":6"#), "{uni}");
+    let text = diagnostic_json(
+        "linetext",
+        &[("r.lm", "fn main():\n    let n = 1\n    raise \"failed at line 99\"\n")],
+        &["run", "--vm"],
+        "r.lm",
+    );
+    assert!(text.contains(r#""line":3"#), "{text}");
+}
