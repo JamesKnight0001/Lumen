@@ -125,10 +125,15 @@ fn registry() -> &'static Mutex<Registry> {
 
 thread_local! {
     static ROOTS: RefCell<Vec<Option<LocalRoot>>> = RefCell::new(vec![None; TOTAL_SLOTS]);
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static CURRENT_ENGINE: Cell<u64> = const { Cell::new(0) };
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static CURRENT_HOOK: Cell<Option<(*mut (), CallbackRunner, u64)>> = const { Cell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static EXTERN_CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static CALLBACK_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 

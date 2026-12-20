@@ -13,13 +13,13 @@ use std::os::raw::{c_char, c_void};
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn LoadLibraryExA(name: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     #[allow(dead_code)]
     fn FreeLibrary(module: *mut c_void) -> i32;
     fn GetLastError() -> u32;
     fn SetLastError(code: u32);
+    #[cfg(test)]
     fn RtlCaptureStackBackTrace(
         frames_to_skip: u32,
         frames_to_capture: u32,
@@ -46,6 +46,7 @@ extern "C" {
 }
 
 std::thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static LAST_OS_ERROR: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
 
@@ -296,6 +297,8 @@ unsafe fn resolve_typed_symbol(
 /// The caller must use the library's actual function signature and calling
 /// convention when converting and invoking the returned address. This helper
 /// is not the public `cffi.dlsym` API, whose result is an owned symbol token.
+/// Only the unix TLS loader uses it.
+#[cfg(unix)]
 pub(crate) unsafe fn resolve_pinned_symbol(
     library: &str,
     symbol: &str,
@@ -1808,6 +1811,7 @@ const fn empty_cb_slots() -> [Option<Value>; 32] {
 }
 
 std::thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static INTERP_HOOK: std::cell::Cell<Option<(*mut (), InterpRunnerFn)>> =
         const { std::cell::Cell::new(None) };
     #[allow(clippy::missing_const_for_thread_local)]
@@ -1819,6 +1823,7 @@ std::thread_local! {
     /// The first error raised inside a callback since the last
     /// `cffi.callback_error()`, matching the native runtime's
     /// `lumen_cffi_callback_error`.
+    #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
     static INTERP_CB_ERROR: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
