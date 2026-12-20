@@ -1,0 +1,24 @@
+# int() and float() of text: the whole string, after surrounding whitespace,
+# must be a number; anything else raises on every engine. Native code used
+# to return 0 for "abc" and 12 for "12abc" (strtoll/strtod without checks).
+fn as_int(s: str) -> str:
+    try:
+        return f"{int(s)}"
+    catch e:
+        return "error"
+
+fn as_float(s: str) -> str:
+    try:
+        return f"{float(s)}"
+    catch e:
+        return "error"
+
+fn main():
+    let texts = ["12", " 7 ", "\t-42\n", "+5", "-0", "0042", "abc", "", "  ", "12abc", "1.5", "1e3",
+                 "9223372036854775807", "-9223372036854775808", "9223372036854775808", "0x10", "1_000", "--1", "+"]
+    for t in texts:
+        print(f"int({t.len()}) {as_int(t)}")
+    let ftexts = ["1.5", " -2.25 ", "1e3", ".5", "5.", "+0.1", "inf", "-infinity", "NaN", "1e", "abc", "",
+                  "0x1p3", "1.5x", "1_0.0", "12"]
+    for t in ftexts:
+        print(f"float({t.len()}) {as_float(t)}")

@@ -3107,6 +3107,75 @@ LumenVal lumen_to_str(LumenVal v) {
     return lumen_str_new(buf);
 }
 
+/* Text accepted by int() and float(), matching the interpreter and VM (Rust's
+   str::trim then parse): surrounding whitespace is ignored and the rest must
+   be a whole number, so "abc", "" and "12abc" raise instead of reading as 0
+   or 12. */
+static int rt_num_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+static void rt_num_trim(const char *p, size_t n, const char **b, const char **e) {
+    const char *x = p, *y = p + n;
+    while (x < y && rt_num_space(*x)) x++;
+    while (y > x && rt_num_space(y[-1])) y--;
+    *b = x; *e = y;
+}
+static int rt_parse_i64(const char *p, size_t n, int64_t *out) {
+    const char *b, *e;
+    rt_num_trim(p, n, &b, &e);
+    int neg = 0;
+    if (b < e && (*b == '+' || *b == '-')) neg = (*b++ == '-');
+    if (b == e) return 0;
+    uint64_t limit = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX, acc = 0;
+    for (; b < e; b++) {
+        if (*b < '0' || *b > '9') return 0;
+        uint64_t d = (uint64_t)(*b - '0');
+        if (acc > (limit - d) / 10) return 0; /* out of range */
+        acc = acc * 10 + d;
+    }
+    *out = neg ? (int64_t)(0 - acc) : (int64_t)acc;
+    return 1;
+}
+static int rt_word_ci(const char *b, const char *e, const char *w) {
+    size_t n = strlen(w);
+    if ((size_t)(e - b) != n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = b[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != w[i]) return 0;
+    }
+    return 1;
+}
+static int rt_parse_f64(const char *p, size_t n, double *out) {
+    const char *b, *e;
+    rt_num_trim(p, n, &b, &e);
+    const char *s = b;
+    int neg = 0;
+    if (s < e && (*s == '+' || *s == '-')) neg = (*s++ == '-');
+    if (rt_word_ci(s, e, "inf") || rt_word_ci(s, e, "infinity")) { *out = neg ? -INFINITY : INFINITY; return 1; }
+    if (rt_word_ci(s, e, "nan")) { *out = NAN; return 1; }
+    const char *q = s;
+    size_t digits = 0;
+    while (q < e && *q >= '0' && *q <= '9') { q++; digits++; }
+    if (q < e && *q == '.') { q++; while (q < e && *q >= '0' && *q <= '9') { q++; digits++; } }
+    if (!digits) return 0;
+    if (q < e && (*q == 'e' || *q == 'E')) {
+        q++;
+        if (q < e && (*q == '+' || *q == '-')) q++;
+        size_t ed = 0;
+        while (q < e && *q >= '0' && *q <= '9') { q++; ed++; }
+        if (!ed) return 0;
+    }
+    if (q != e) return 0;
+    char small[64];
+    size_t len = (size_t)(e - b);
+    char *buf = len < sizeof small ? small : malloc(len + 1);
+    if (!buf) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    memcpy(buf, b, len);
+    buf[len] = 0;
+    *out = strtod(buf, NULL);
+    if (buf != small) free(buf);
+    return 1;
+}
+
 LumenVal lumen_to_int_val(LumenVal v) {
     if (is_int(v)) return v;
     // is_double() excludes the canonical NaN (it shares the QNAN tag space),
@@ -3115,7 +3184,11 @@ LumenVal lumen_to_int_val(LumenVal v) {
         return lumen_from_int(lumen_double_to_i64_sat(lumen_to_double(v)));
     if (lumen_is_ptr(v)) {
         LumenObj *o = unbox_ptr(v);
-        if (o->kind == OBJ_STR) return lumen_from_int(strtoll(((LumenStr*)o)->data, NULL, 10));
+        if (o->kind == OBJ_STR) {
+            int64_t r;
+            if (!rt_parse_i64(((LumenStr *)o)->data, ((LumenStr *)o)->len, &r)) lumen_die("int() parse error");
+            return lumen_from_int(r);
+        }
     }
     lumen_die("int() bad arg");
 }
@@ -3124,7 +3197,11 @@ LumenVal lumen_to_float_val(LumenVal v) {
     if (is_int(v)) return lumen_from_double((double)lumen_to_int(v));
     if (lumen_is_ptr(v)) {
         LumenObj *o = unbox_ptr(v);
-        if (o->kind == OBJ_STR) return lumen_from_double(strtod(((LumenStr*)o)->data, NULL));
+        if (o->kind == OBJ_STR) {
+            double r;
+            if (!rt_parse_f64(((LumenStr *)o)->data, ((LumenStr *)o)->len, &r)) lumen_die("float() parse error");
+            return lumen_from_double(r);
+        }
     }
     lumen_die("float() bad arg");
 }

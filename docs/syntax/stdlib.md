@@ -17,8 +17,8 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `print(...)` | print values (space-separated) and a newline | `print(1, "x")` -> `1 x` |
 | `len(x)` | byte length of a string, or number of list elements or map entries | `len([1,2,3])` -> `3` |
 | `str(v)` | value -> its string form | `str(3.5)` -> `"3.5"` |
-| `int(v)` | truncate a float toward zero or parse integer text | `int(3.9)` -> `3` |
-| `float(v)` | convert an integer or parse numeric text | `float(2)` -> `2.0` |
+| `int(v)` | truncate a float toward zero or parse integer text; text must be a whole integer after surrounding whitespace, or it raises | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
+| `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
 | `min(list)` | smallest numeric element | `min([3,1,4])` -> `1` |
 | `max(list)` | largest numeric element | `max([3,1,4])` -> `4` |
