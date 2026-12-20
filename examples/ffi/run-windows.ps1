@@ -1,8 +1,17 @@
 $ErrorActionPreference = "Stop"
+# Lumen writes UTF-8; Windows PowerShell 5 would otherwise decode it with the console code page.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 Set-Location $repoRoot
 $lumenExe = if ($env:LUMEN_EXE) { $env:LUMEN_EXE } else { "lumen" }
+# Run Lumen and capture stdout and stderr as text. A local "Continue" keeps
+# Windows PowerShell 5 from turning the expected stderr into a terminating
+# NativeCommandError; $LASTEXITCODE still reports the exit status.
+function Invoke-LumenCapture {
+    $ErrorActionPreference = "Continue"
+    & $lumenExe @args 2>&1 | ForEach-Object { "$_" }
+}
 gcc -std=c11 -Wall -Wextra -Werror -shared examples/ffi/fixture.c -o examples/ffi/lumen_ffi_fixture.dll
 if ($LASTEXITCODE -ne 0) { throw "gcc failed with exit code $LASTEXITCODE" }
 gcc -std=c11 -Wall -Wextra -Werror -shared examples/ffi/pin_fixture.c -o examples/ffi/lumen_ffi_pin_fixture.dll
@@ -14,7 +23,7 @@ $expected = @(
     "-9223372036854775808", "140737488355327", "140737488355328", "281474976710656",
     "-9223372036854775807", "140737488355327",
     "123456", "4000000000", "123456", "123456", "10", "55.0", "136.0", "1.25", "2.5",
-    "1", "10.0", "16", "1234567", "3.25", "60", "1", "AΩ🙂", "42",
+    "1", "10.0", "16", "1234567", "3.25", "60", "1", ("A" + [char]0x03A9 + [char]::ConvertFromUtf32(0x1F642)), "42",
     "true", "true", "true", "true", "true", "false", "true", "true"
 )
 foreach ($engine in @("--interp", "--vm")) {
@@ -26,7 +35,7 @@ foreach ($engine in @("--interp", "--vm")) {
     for ($i = 0; $i -lt $expected.Count; $i++) {
         if ($actual[$i] -ne $expected[$i]) { throw "FFI fixture output mismatch for $engine at line $($i + 1): '$($actual[$i])'" }
     }
-    $staleOutput = @(& $lumenExe run $engine examples/ffi/windows_stale_handle.lm 2>&1)
+    $staleOutput = @(Invoke-LumenCapture run $engine examples/ffi/windows_stale_handle.lm)
     if ($LASTEXITCODE -eq 0) { throw "Stale symbol handle unexpectedly succeeded for $engine" }
     $staleText = $staleOutput -join "`n"
     if ($staleText -notmatch 'invalid, closed, or stale symbol handle') { throw "Stale symbol handle produced an unexpected error for ${engine}: $staleText" }
@@ -45,7 +54,7 @@ foreach ($engine in @("--interp", "--vm")) {
         @{ File = "windows_call_raw_float.lm"; Pattern = "floating-point arguments are unsupported" }
     )
     foreach ($fixture in $negativeFixtures) {
-        $failureOutput = @(& $lumenExe run $engine (Join-Path "examples/ffi" $fixture.File) 2>&1)
+        $failureOutput = @(Invoke-LumenCapture run $engine (Join-Path "examples/ffi" $fixture.File))
         if ($LASTEXITCODE -eq 0) { throw "Negative FFI fixture unexpectedly succeeded for ${engine}: $($fixture.File)" }
         $failureText = $failureOutput -join "`n"
         if ($failureText -notmatch $fixture.Pattern) { throw "Unexpected diagnostic for $($fixture.File) under ${engine}: $failureText" }
@@ -59,7 +68,7 @@ $callbackSource = (Get-Content examples/ffi/callbacks.lm.in -Raw).Replace('@LIBR
 [IO.File]::WriteAllText($callbackProgram, $callbackSource, [Text.UTF8Encoding]::new($false))
 try {
     foreach ($engine in @("--interp", "--vm")) {
-        $callbackOutput = @(& $lumenExe run $engine $callbackProgram 2>&1)
+        $callbackOutput = @(Invoke-LumenCapture run $engine $callbackProgram)
         if ($LASTEXITCODE -ne 0) { throw "Callback fixture failed for $engine with exit code $LASTEXITCODE" }
         $callbackText = $callbackOutput -join "`n"
         $callbackOutput | ForEach-Object { Write-Output $_ }
@@ -71,7 +80,7 @@ try {
             @{ File = "windows_callback_unsupported_shape.lm"; Pattern = "unsupported signature type 'void'" }
         )
         foreach ($fixture in $callbackNegativeFixtures) {
-            $negativeOutput = @(& $lumenExe run $engine (Join-Path "examples/ffi" $fixture.File) 2>&1)
+            $negativeOutput = @(Invoke-LumenCapture run $engine (Join-Path "examples/ffi" $fixture.File))
             if ($LASTEXITCODE -eq 0) { throw "Invalid callback registration unexpectedly succeeded: $($fixture.File) under ${engine}" }
             $negativeText = $negativeOutput -join "`n"
             if ($negativeText -notmatch $fixture.Pattern) { throw "Unexpected callback diagnostic for $($fixture.File) under ${engine}: $negativeText" }

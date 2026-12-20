@@ -67,7 +67,10 @@ fn reset_os_error() {}
 
 #[cfg(windows)]
 fn capture_os_error() {
-    LAST_OS_ERROR.with(|slot| slot.set(unsafe { GetLastError() as i32 }));
+    // Read the error before touching the thread-local: on windows-gnu the
+    // access can go through TlsGetValue, which resets the last error to 0.
+    let value = unsafe { GetLastError() as i32 };
+    LAST_OS_ERROR.with(|slot| slot.set(value));
 }
 #[cfg(all(unix, target_os = "linux"))]
 fn capture_os_error() {

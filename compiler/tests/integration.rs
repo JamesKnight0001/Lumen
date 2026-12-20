@@ -1448,6 +1448,45 @@ fn main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn cffi_last_error_reports_the_callees_win32_error() {
+    // capture_os_error read GetLastError inside the thread-local access,
+    // which on windows-gnu can clear the error first, so last_error() was 0.
+    if std::process::Command::new("gcc").arg("--version").output().is_err() {
+        eprintln!("SKIP cffi_last_error: gcc not found");
+        return;
+    }
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let dir = std::env::temp_dir().join(format!("lumen_last_error_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("le.c"), concat!(
+        "#include <windows.h>\n",
+        "__declspec(dllexport) int set_err(int code) { SetLastError((DWORD)code); return code; }\n",
+    )).unwrap();
+    let cc = std::process::Command::new("gcc")
+        .args(["-shared", "le.c", "-o", "le.dll"]).current_dir(&dir).output().unwrap();
+    assert!(cc.status.success(), "gcc failed: {}", String::from_utf8_lossy(&cc.stderr));
+    let dll = dir.join("le.dll").to_string_lossy().replace('\\', "/");
+    std::fs::write(dir.join("le.lm"), format!(
+        "extern \"C\" from \"{dll}\":\n    fn set_err(code: i32) -> i32\n\n\
+         fn main():\n    let r = set_err(37)\n    print(f\"{{r}} {{cffi.last_error()}}\")\n"
+    )).unwrap();
+    for (engine, strict) in [("--interp", "0"), ("--vm", "1")] {
+        let out = std::process::Command::new(lumen)
+            .args(["run", engine, "le.lm"])
+            .env("LUMEN_VM_STRICT", strict)
+            .env("LUMEN_RUN_NATIVE", "0")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{engine}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "37 37", "{engine}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn typed_pointers_run_on_the_strict_vm() {
     // The strict VM rejected `*p`, `*p = v` and typed field and index access
