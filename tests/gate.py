@@ -72,6 +72,13 @@ def count_pass_lines(out):
     return len(re.findall(r"^PASS\b", out, re.M)), len(re.findall(r"^FAIL\b", out, re.M))
 
 
+def count_unittest(out):
+    m = re.search(r"^Ran (\d+) tests?", out, re.M)
+    ran = int(m.group(1)) if m else 0
+    bad = sum(int(x) for x in re.findall(r"(?:failures|errors)=(\d+)", out))
+    return ran - bad, bad
+
+
 def py(*parts):
     return [sys.executable, os.path.join(HERE, *parts)]
 
@@ -88,6 +95,10 @@ def suites():
     s = [
         Suite("build", ["cargo", "build", "--manifest-path", MANIFEST], level="fast",
               min_cases=0, why="debug CLI used by every later suite"),
+        Suite("gate-selftest", [sys.executable, "-m", "unittest", "discover", "-s", HERE,
+                                "-p", "test_gate.py"], level="fast", counter=count_unittest,
+              needs=[os.path.join(HERE, "test_gate.py")],
+              why="the gate's own failure and skip contract (TEST-07)"),
         Suite("cargo-test", ["cargo", "test", "--manifest-path", MANIFEST], level="fast",
               counter=count_cargo, timeout=2400),
         Suite("differential-vm", py("run_tests.py"), level="fast", counter=count_runner,

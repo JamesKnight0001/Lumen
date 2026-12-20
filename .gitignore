@@ -10,6 +10,7 @@ bench/
 # not listed here are local benchmark scratch; PERF-19 decides what to keep.
 tests/*
 !tests/gate.py
+!tests/test_gate.py
 !tests/run_tests.py
 !tests/phase0_runtime_safety.c
 !tests/golden_*.lm
