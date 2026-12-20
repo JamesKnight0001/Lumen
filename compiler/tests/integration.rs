@@ -5870,3 +5870,22 @@ fn diagnostic_span_counts_lines_after_unicode_and_ignores_line_text_in_messages(
     );
     assert!(text.contains(r#""line":3"#), "{text}");
 }
+
+#[test]
+fn range_loop_variables_are_type_checked() {
+    let bad = diagnostic_json(
+        "rangevar",
+        &[("r.lm", "fn main():\n    for i in 0..3:\n        let t: str = i\n")],
+        &["check"],
+        "r.lm",
+    );
+    assert!(bad.contains(r#""code":"E0004""#) && bad.contains(r#""line":3"#), "{bad}");
+    // A loop over a list leaves its variable unchecked, as before.
+    let ok = diagnostic_json(
+        "listvar",
+        &[("l.lm", "fn main():\n    for v in [\"a\", \"b\"]:\n        let t: str = v\n        print(t)\n")],
+        &["check"],
+        "l.lm",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}

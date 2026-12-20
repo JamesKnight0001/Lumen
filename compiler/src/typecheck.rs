@@ -973,8 +973,20 @@ fn check_stmt(
         }
         Stmt::For { var, iter, body } => {
             infer_tc_expr(ctx, iter, env)?;
+            // `for i in lo..hi` over two i64 bounds yields i64 values; any
+            // other iterable leaves the variable unchecked.
+            let i64_ty = Type::Named("i64".into());
+            let var_ty = match iter {
+                Expr::Range { lo, hi }
+                    if infer_tc_expr(ctx, lo, env)? == i64_ty
+                        && infer_tc_expr(ctx, hi, env)? == i64_ty =>
+                {
+                    i64_ty
+                }
+                _ => Type::Unknown,
+            };
             let mut f_env = env.clone();
-            f_env.insert(var.clone(), Type::Unknown);
+            f_env.insert(var.clone(), var_ty);
             let mut f_exp = explicit.clone();
             f_exp.remove(var);
             let mut f_shad = shadowed.clone();
