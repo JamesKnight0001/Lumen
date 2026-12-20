@@ -1953,14 +1953,20 @@ LumenVal lumen_str_new_len(const char *p, size_t n) {
  * emits for each literal. The string is never registered with the GC:
  * gc_isobj() ignores it, so it is never swept and nothing frees it. This is
  * sound because no runtime operation mutates a string's bytes in place;
- * every string operation builds a new string. Two threads that race on the
- * first use each build a copy and one copy is leaked, which is harmless. */
+ * every string operation builds a new string. Threads that race on the
+ * first use each build a copy; one publishes it with a compare-exchange and
+ * the others free theirs and return the published one, so every evaluation
+ * of a site sees the same string and no copy is lost. */
+#ifndef LUMEN_LITERAL_MALLOC
+#define LUMEN_LITERAL_MALLOC(n) malloc(n)
+#define LUMEN_LITERAL_FREE(p) free(p)
+#endif
 LumenVal lumen_str_lit(const char *p, size_t n, LumenVal *slot) {
     LumenVal v = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
     if (v) return v;
     /* Plain malloc: the string is immortal, so it stays out of the live
        allocation count that leak checks read (lumen_live_count). */
-    LumenStr *s = malloc(sizeof(LumenStr) + n + 1);
+    LumenStr *s = LUMEN_LITERAL_MALLOC(sizeof(LumenStr) + n + 1);
     if (!s) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
     s->kind = OBJ_STR;
     s->rc = 1;
@@ -1971,8 +1977,11 @@ LumenVal lumen_str_lit(const char *p, size_t n, LumenVal *slot) {
     if (n) memcpy(s->data, p, n);
     s->data[n] = '\0';
     v = box_ptr(s);
-    __atomic_store_n(slot, v, __ATOMIC_RELEASE);
-    return v;
+    LumenVal expected = 0;
+    if (__atomic_compare_exchange_n(slot, &expected, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return v;
+    LUMEN_LITERAL_FREE(s); /* another thread published first */
+    return expected;
 }
 
 LumenVal lumen_str_new(const char *cstr) {
