@@ -1,0 +1,2 @@
+str with raising __str__: 2000 caught, live count bounded: true
+corrupt inflate and msgpack: 4000 caught, live count bounded: true

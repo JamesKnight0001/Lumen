@@ -6,7 +6,8 @@
    ones recorded inside its try. This harness raises from inside decoders on
    corrupt input, catches each raise the way compiled code does
    (lumen_try_push, setjmp, lumen_try_unwind_arena) and checks that the
-   scratch registry is back to its size before the try. It also checks that
+   scratch registry is back to its size before the try, and for counted
+   (xalloc) buffers that the live count is too. It also checks that
    a successful call leaves nothing recorded, and that a buffer recorded
    before an inner try survives a raise caught by that try. */
 #include "../compiler/runtime/lumen_rt.c"
@@ -90,6 +91,23 @@ int main(void) {
     LumenVal z = lumen_compress_zlib_compress(text);
     expect_success_releases("zlib_decompress", lumen_compress_zlib_decompress, z);
     expect_raise_releases("zlib_decompress truncated", lumen_compress_zlib_decompress, drop_tail(z, 5));
+
+    /* Counted buffers (xalloc): json.stringify raises past depth 512, and a
+       caught raise must give back the JBuf it was filling, so the live
+       count returns to where it was. */
+    LumenVal deep = lumen_list_new(0), cur = deep;
+    for (int i = 0; i < 600; i++) {
+        LumenVal next = lumen_list_new(0);
+        lumen_list_push(cur, next);
+        cur = next;
+    }
+    LumenVal shallow = lumen_list_new(0);
+    lumen_list_push(shallow, lumen_str_new("x"));
+    expect_success_releases("json.stringify", lumen_json_stringify, shallow);
+    int64_t live_before = lumen_live_count();
+    expect_raise_releases("json.stringify too deep", lumen_json_stringify, deep);
+    CHECK(lumen_live_count() == live_before, "json.stringify too deep: live count moved by %lld",
+          (long long)(lumen_live_count() - live_before));
 
     /* A buffer recorded before an inner try belongs to the outer frame: the
        inner catch must leave it alone. */

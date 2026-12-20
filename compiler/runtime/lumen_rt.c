@@ -316,6 +316,8 @@ double lumen_to_double(LumenVal v) {
     return d;
 }
 static void *xalloc(size_t n);
+static void *xrealloc(void *p, size_t n);
+static void xfree(void *p);
 static void gc_register(void *o);
 static LumenVal box_ptr(void *p) {
     return QNAN | SIGN | ((uint64_t)(uintptr_t)p & PAYLOAD_MASK);
@@ -433,9 +435,12 @@ _Static_assert(sizeof(LumenJmp) == 240, "Win64 jump buffer size must match saved
 static LUMEN_TLS LumenJmp *lumen_try_stack = NULL;
 static LUMEN_TLS int lumen_try_depth = 0;
 static LUMEN_TLS int *lumen_try_arena = NULL; // arena frame depth at each try entry
-/* Scratch buffers that runtime functions malloc and free themselves
-   (rt_extract_bytes). A raise longjmps past their free(), so each one is
-   recorded here, and a catch frees those recorded inside its try. */
+/* Scratch buffers that runtime functions allocate and free themselves
+   (rt_extract_bytes, L2BBuf, SBuf, JBuf). A raise longjmps past their
+   release, so each one is recorded here, and a catch frees those recorded
+   inside its try. An entry with its low bit set came from xalloc and is
+   released with xfree (which keeps the live count right); the others came
+   from malloc. */
 static LUMEN_TLS void **lumen_scratch = NULL;
 static LUMEN_TLS int lumen_scratch_n = 0;
 static LUMEN_TLS int lumen_scratch_cap = 0;
@@ -672,13 +677,18 @@ LUMEN_NOINLINE void lumen_try_unwind_arena(void) {
     if (lumen_try_arena && lumen_try_depth >= 0 && lumen_try_depth < lumen_try_cap) {
         lumen_arena_reset((int64_t)lumen_try_arena[lumen_try_depth]);
         int keep = lumen_try_scratch[lumen_try_depth];
-        while (lumen_scratch_n > keep) free(lumen_scratch[--lumen_scratch_n]);
+        while (lumen_scratch_n > keep) {
+            uintptr_t e = (uintptr_t)lumen_scratch[--lumen_scratch_n];
+            if (e & 1) xfree((void *)(e & ~(uintptr_t)1));
+            else free((void *)e);
+        }
     }
 }
 
 /* Record a malloc'd scratch buffer; release it with rt_scratch_free. */
 static void *rt_scratch_add(void *p) {
     if (!p) return p;
+    if ((uintptr_t)p & 1) { fprintf(stderr, "lumen: misaligned scratch buffer\n"); abort(); }
     if (lumen_scratch_n == lumen_scratch_cap) {
         int ncap = lumen_scratch_cap ? lumen_scratch_cap * 2 : 16;
         void **ns = realloc(lumen_scratch, (size_t)ncap * sizeof(void *));
@@ -693,14 +703,30 @@ static void *rt_scratch_add(void *p) {
 /* Find p in the scratch registry; -1 if it is not recorded. */
 static int rt_scratch_find(const void *p) {
     for (int i = lumen_scratch_n - 1; i >= 0; i--)
-        if (lumen_scratch[i] == p) return i;
+        if (((uintptr_t)lumen_scratch[i] & ~(uintptr_t)1) == (uintptr_t)p) return i;
     return -1;
 }
 
 /* p was realloc'd to q: keep the record pointing at the live block. */
 static void rt_scratch_moved(void *p, void *q) {
     int i = p ? rt_scratch_find(p) : -1;
-    if (i >= 0) lumen_scratch[i] = q;
+    if (i >= 0) lumen_scratch[i] = (void *)((uintptr_t)q | ((uintptr_t)lumen_scratch[i] & 1));
+}
+
+/* Record an xalloc'd scratch buffer; release it with rt_scratch_xfree. */
+static void *rt_scratch_add_counted(void *p) {
+    if (!p) return p;
+    rt_scratch_add(p);
+    lumen_scratch[lumen_scratch_n - 1] = (void *)((uintptr_t)p | 1);
+    return p;
+}
+
+/* xrealloc a recorded xalloc'd buffer (or start one from NULL). */
+static void *rt_scratch_xrealloc(void *p, size_t n) {
+    void *q = xrealloc(p, n);
+    if (!p) rt_scratch_add_counted(q);
+    else rt_scratch_moved(p, q);
+    return q;
 }
 
 /* Ownership of p leaves the runtime function (returned to a caller that
@@ -718,6 +744,11 @@ static void *rt_scratch_forget(void *p) {
 static void rt_scratch_free(void *p) {
     if (!p) return;
     free(rt_scratch_forget(p));
+}
+
+static void rt_scratch_xfree(void *p) {
+    if (!p) return;
+    xfree(rt_scratch_forget(p));
 }
 
 LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
@@ -2947,7 +2978,7 @@ static void sb_need(SBuf *b, size_t extra) {
                                    1, "string buffer too large");
     if (needed > b->cap) {
         b->cap = lumen_size_capacity(b->cap, needed);
-        b->p = xrealloc(b->p, b->cap);
+        b->p = rt_scratch_xrealloc(b->p, b->cap);
     }
 }
 static void sb_puts_len(SBuf *b, const char *s, size_t n) {
@@ -3029,7 +3060,7 @@ static LumenVal sfmt_str(LumenVal v) {
     b.p[0] = 0;
     sfmt_val(&b, v, 1, 0);
     LumenVal r = lumen_str_new_len(b.p, b.len);
-    xfree(b.p);
+    rt_scratch_xfree(b.p);
     return r;
 }
 
@@ -4139,12 +4170,12 @@ LumenVal lumen_map_new(void);
 void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val);
 
 typedef struct { char *p; size_t len, cap; } JBuf;
-static void jb_init(JBuf *b) { b->cap = 64; b->len = 0; b->p = xalloc(b->cap); b->p[0] = 0; }
+static void jb_init(JBuf *b) { b->cap = 64; b->len = 0; b->p = rt_scratch_add_counted(xalloc(b->cap)); b->p[0] = 0; }
 static void jb_putc(JBuf *b, char c) {
     size_t needed = lumen_size_add(b->len, 2, "json output too large");
     if (needed > b->cap) {
         b->cap = lumen_size_capacity(b->cap, needed);
-        b->p = xrealloc(b->p, b->cap);
+        b->p = rt_scratch_xrealloc(b->p, b->cap);
     }
     b->p[b->len] = c;
     b->len = lumen_size_add(b->len, 1, "json output too large");
@@ -4156,7 +4187,7 @@ static void jb_puts(JBuf *b, const char *s) {
                                    1, "json output too large");
     if (needed > b->cap) {
         b->cap = lumen_size_capacity(b->cap, needed);
-        b->p = xrealloc(b->p, b->cap);
+        b->p = rt_scratch_xrealloc(b->p, b->cap);
     }
     memcpy(b->p + b->len, s, n);
     b->len = lumen_size_add(b->len, n, "json output too large");
@@ -4236,7 +4267,7 @@ LumenVal lumen_json_stringify(LumenVal v) {
     JBuf b; jb_init(&b);
     json_write(&b, v, 0);
     LumenVal s = lumen_str_new_len(b.p, b.len);
-    xfree(b.p);
+    rt_scratch_xfree(b.p);
     return s;
 }
 
@@ -4290,7 +4321,7 @@ static LumenVal jp_string(JP *p) {
                     char hex[5] = {0};
                     for (int i = 0; i < 4; i++) {
                         char hc = p->s[i];
-                        if (!hc) { p->ok = 0; xfree(b.p); return lumen_nil(); }
+                        if (!hc) { p->ok = 0; rt_scratch_xfree(b.p); return lumen_nil(); }
                         hex[i] = hc;
                     }
                     p->s += 4;
@@ -4320,10 +4351,10 @@ static LumenVal jp_string(JP *p) {
             jb_putc(&b, c);
         }
     }
-    if (*p->s != '"') { p->ok = 0; xfree(b.p); return lumen_nil(); }
+    if (*p->s != '"') { p->ok = 0; rt_scratch_xfree(b.p); return lumen_nil(); }
     p->s++;
     LumenVal s = lumen_str_new_len(b.p, b.len); // \u0000 survives (LB-09)
-    xfree(b.p);
+    rt_scratch_xfree(b.p);
     return s;
 }
 
@@ -11388,7 +11419,7 @@ static LumenVal rx_replace_all_prog(const RxProg *rx, const char *t, size_t tn, 
         else break;
     }
     if (last_emit < tn) jb_put_mem(&out, t + last_emit, tn - last_emit);
-    LumenVal v = lumen_str_new_len(out.p, out.len); xfree(out.p); return v;
+    LumenVal v = lumen_str_new_len(out.p, out.len); rt_scratch_xfree(out.p); return v;
 }
 
 LumenVal lumen_regex_captures(LumenVal pv, LumenVal tv) {
@@ -11433,7 +11464,7 @@ LumenVal lumen_regex_replace(LumenVal pv, LumenVal tv, LumenVal rv) {
     rx_expand_repl(t, caps, r, rn, &out);
     if (tn > e) jb_put_mem(&out, t + e, tn - e);
     LumenVal v = lumen_str_new_len(out.p, out.len);
-    xfree(out.p);
+    rt_scratch_xfree(out.p);
     return v;
 }
 
@@ -14146,7 +14177,7 @@ LumenVal lumen_json_pretty(LumenVal v, LumenVal iv) {
     JBuf b; jb_init(&b);
     l2_json_write_pretty(&b, v, (int)indent, 0);
     LumenVal s = lumen_str_new_len(b.p, b.len);
-    xfree(b.p);
+    rt_scratch_xfree(b.p);
     return s;
 }
 
@@ -14266,7 +14297,7 @@ LumenVal lumen_encoding_csv_parse(LumenVal sv) {
         lumen_list_push(row, lumen_str_new_len(fld.p, fld.len));
         lumen_list_push(rows, row);
     }
-    xfree(fld.p);
+    rt_scratch_xfree(fld.p);
     return rows;
 }
 
@@ -14277,7 +14308,7 @@ LumenVal lumen_encoding_csv_stringify(LumenVal rv) {
     for (size_t ri = 0; ri < rs->len; ri++) {
         if (ri > 0) jb_putc(&out, '\n');
         LumenVal r = rs->items[ri];
-        if (!lumen_is_ptr(r) || obj_kind(r) != OBJ_LIST) { xfree(out.p); lumen_die("encoding.csv_stringify: row must be a list"); }
+        if (!lumen_is_ptr(r) || obj_kind(r) != OBJ_LIST) { rt_scratch_xfree(out.p); lumen_die("encoding.csv_stringify: row must be a list"); }
         LumenList *cols = (LumenList *)unbox_ptr(r);
         for (size_t ci = 0; ci < cols->len; ci++) {
             if (ci > 0) jb_putc(&out, ',');
@@ -14300,7 +14331,7 @@ LumenVal lumen_encoding_csv_stringify(LumenVal rv) {
         }
     }
     LumenVal res = lumen_str_new_len(out.p, out.len);
-    xfree(out.p);
+    rt_scratch_xfree(out.p);
     return res;
 }
 
@@ -14348,7 +14379,7 @@ static LumenVal l2_parse_scalar(const char *s, size_t n) {
             }
         }
         LumenVal v = lumen_str_new_len(b.p, b.len);
-        xfree(b.p);
+        rt_scratch_xfree(b.p);
         return v;
     }
     if (n >= 2 && s[0] == '\'' && s[n - 1] == '\'') return lumen_str_new_len(s + 1, n - 2);
@@ -14628,7 +14659,7 @@ static LumenVal l2_parse_xml_elem(const char *s, size_t n, size_t *pos) {
     LumenVal children = lumen_list_new(0);
     for (;;) {
         l2_xml_skip_ws(s, n, pos);
-        if (*pos >= n) { xfree(txt.p); lumen_die("encoding.xml_parse: unclosed element"); }
+        if (*pos >= n) { rt_scratch_xfree(txt.p); lumen_die("encoding.xml_parse: unclosed element"); }
         if (*pos + 2 <= n && s[*pos] == '<' && s[*pos + 1] == '/') {
             *pos += 2;
             while (*pos < n && s[*pos] != '>') (*pos)++;
@@ -14653,7 +14684,7 @@ static LumenVal l2_parse_xml_elem(const char *s, size_t n, size_t *pos) {
     lumen_map_set(m, lumen_str_new("attrs"), attrs);
     lumen_map_set(m, lumen_str_new("text"), lumen_str_new_len(txt.p, txt.len));
     lumen_map_set(m, lumen_str_new("children"), children);
-    xfree(txt.p);
+    rt_scratch_xfree(txt.p);
     return m;
 }
 
@@ -16111,7 +16142,7 @@ LumenVal lumen_datetime_format(LumenVal sv, LumenVal fv) {
         }
     }
     LumenVal res = lumen_str_new_len(out.p, out.len);
-    xfree(out.p); return res;
+    rt_scratch_xfree(out.p); return res;
 }
 static int l2_p2(const char *s) { return (s[0] - '0') * 10 + (s[1] - '0'); }
 static int l2_is2d(const char *s) { return l2_is_digit(s[0]) && l2_is_digit(s[1]); }
@@ -17087,7 +17118,7 @@ LumenVal lumen_url_build(LumenVal mv) {
     if (qun > 0) { if (qus[0] == '?') { qus++; qun--; } if (qun > 0) { jb_putc(&b, '?'); jb_put_mem(&b, qus, qun); } }
     if (frn > 0) { if (frs[0] == '#') { frs++; frn--; } if (frn > 0) { jb_putc(&b, '#'); jb_put_mem(&b, frs, frn); } }
     LumenVal v = lumen_str_new_len(b.p, b.len);
-    xfree(b.p); return v;
+    rt_scratch_xfree(b.p); return v;
 }
 
 LumenVal lumen_url_query_parse(LumenVal sv) {
@@ -17138,7 +17169,7 @@ LumenVal lumen_url_query_build(LumenVal mv) {
         }
     }
     LumenVal v = lumen_str_new_len(b.p, b.len);
-    xfree(b.p); return v;
+    rt_scratch_xfree(b.p); return v;
 }
 
 /* ---- http.* Wave L.2b extensions & ws.* -------------------------------- */
@@ -17267,7 +17298,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
         jb_puts(&req, "\r\n");
         int ok = rt_posix_http_io_send(fd, ssl, req.p, req.len) &&
                  (cur_blen == 0 || rt_posix_http_io_send(fd, ssl, cur_body, cur_blen));
-        xfree(req.p);
+        rt_scratch_xfree(req.p);
         L2BBuf raw; l2b_init(&raw);
         if (ok) {
             char tmp[8192];
@@ -17530,7 +17561,7 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
             /* A CR or LF in a header would end the header early and let the
                value inject headers or a body (response splitting). */
             if (memchr(kp, '\r', kn) || memchr(kp, '\n', kn) || memchr(vp, '\r', vn) || memchr(vp, '\n', vn)) {
-                xfree(hl.p);
+                rt_scratch_xfree(hl.p);
                 if (free_bd) rt_scratch_free(bd);
                 lumen_die("http.server_respond: header name or value contains CR or LF");
             }
@@ -17556,7 +17587,7 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
         ok = l2b_send_all(conn, (const uint8_t *)hdr.p, hdr.len) && l2b_send_all(conn, bd, bl);
     }
     if (!keep) lumen_sock_close(conn);
-    xfree(hl.p); xfree(hdr.p); if (free_bd) rt_scratch_free(bd);
+    rt_scratch_xfree(hl.p); rt_scratch_xfree(hdr.p); if (free_bd) rt_scratch_free(bd);
     return lumen_bool(ok);
 }
 
@@ -17625,7 +17656,7 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     jb_puts(&req, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
     jb_put_mem(&req, ks, kn); jb_puts(&req, "\r\nSec-WebSocket-Version: 13\r\n\r\n");
     int sent = l2b_send_all(sock, (const uint8_t *)req.p, req.len);
-    xfree(req.p);
+    rt_scratch_xfree(req.p);
     if (!sent) { lumen_sock_close(sock); return lumen_from_int(-1); }
     char *first = NULL; LumenVal hdrs = lumen_nil();
     if (!l2b_read_http_msg(sock, &first, &hdrs, NULL, NULL, NULL)) { lumen_sock_close(sock); return lumen_from_int(-1); }
@@ -17650,7 +17681,7 @@ LumenVal lumen_ws_accept(LumenVal lv) {
     jb_puts(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ");
     jb_put_mem(&resp, as, an); jb_puts(&resp, "\r\n\r\n");
     int ok = l2b_send_all(sock, (const uint8_t *)resp.p, resp.len);
-    xfree(resp.p);
+    rt_scratch_xfree(resp.p);
     if (!ok) { lumen_sock_close(sock); return lumen_from_int(-1); }
     return lumen_from_int(l2b_ws_alloc(sock, 0));
 }

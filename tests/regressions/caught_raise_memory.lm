@@ -1,0 +1,62 @@
+# A caught error gives back the memory the failing call was using. Each
+# loop raises from inside a stdlib call or a formatter and catches it;
+# the managed live count after a collection must not grow with the number
+# of failures. Native code used to keep one formatter buffer per caught
+# __str__ raise and the byte buffers of every failed decode.
+import compress
+import encoding
+import gc
+
+struct Bad:
+    n: int
+
+impl Bad:
+    fn __str__(self) -> str:
+        raise "cannot format"
+
+fn fmt_fails(xs) -> int:
+    try:
+        let s = str(xs)
+        return 0
+    catch e:
+        return 1
+
+fn inflate_fails(blob) -> int:
+    try:
+        let v = compress.inflate(blob)
+        return 0
+    catch e:
+        return 1
+
+fn msgpack_fails(blob) -> int:
+    try:
+        let v = encoding.msgpack_decode(blob)
+        return 0
+    catch e:
+        return 1
+
+fn grows(name: str, before: int, failures: int):
+    gc.collect()
+    let delta = gc.live() - before
+    print(f"{name}: {failures} caught, live count bounded: {delta < 50}")
+
+fn main():
+    let xs = [1, "text that makes the buffer grow", 2.5, Bad(1)]
+    let packed = compress.deflate("hello hello hello hello hello")
+    let cut = packed[0:len(packed) - 4]
+    let mp = encoding.msgpack_encode({"k": [1, 2, "three"]})
+    let mcut = mp[0:len(mp) - 3]
+
+    gc.collect()
+    let base = gc.live()
+    let n = 0
+    for i in 0..2000:
+        n += fmt_fails(xs)
+    grows("str with raising __str__", base, n)
+
+    gc.collect()
+    base = gc.live()
+    n = 0
+    for i in 0..2000:
+        n += inflate_fails(cut) + msgpack_fails(mcut)
+    grows("corrupt inflate and msgpack", base, n)
