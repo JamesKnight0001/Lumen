@@ -1,0 +1,13 @@
+fn main():
+    print(range(5))
+    print(range(2, 5))
+    for i in range(3):
+        print(i)
+    for i in 0..3:
+        print(i)
+    try:
+        let xs = range(10 ** 12)
+        print(len(xs))
+    catch e:
+        print(e)
+    print("after")

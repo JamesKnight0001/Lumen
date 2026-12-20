@@ -1,0 +1,148 @@
+const LANE = 4
+const HDR_SIZE = sizeof(PackedHdr)
+const HDR_ALIGN = alignof(PackedHdr)
+const ID_OFF = offsetof(PackedHdr, id)
+const LANES_OFF = offsetof(PackedHdr, lanes)
+
+repr(C) struct Vec2f:
+    x: f32
+    y: f32
+    flag: bool
+
+repr(C, packed) struct PackedHdr:
+    tag: u8
+    id: u32
+    val: i16
+    active: bool
+    lanes: [u16; LANE]
+
+repr(C) struct Node:
+    val: i32
+    next: *Node
+
+repr(C) struct RegBlock:
+    volatile ctrl: u32
+    volatile status: u8
+    weights: [f32; 2]
+
+fn sum_points(pts: *Vec2f, n: int) -> f64:
+    mut acc = 0.0
+    for i in 0..n:
+        acc += pts[i].x + pts[i].y
+    return acc
+
+fn read_shadow(np: *Node) -> int:
+    let np = np.val
+    return np + 10
+
+fn main():
+    print(f"layout={HDR_SIZE},{HDR_ALIGN},{ID_OFF},{LANES_OFF},{sizeof(Vec2f)},{alignof(Vec2f)},{sizeof([i32; LANE])}")
+    let nul = mem.null()
+    print(f"null={nul}")
+
+    # mem raw primitives: alloc, set, copy, cmp, realloc, read_*/write_*, vread_*/vwrite_*, fence
+    let buf = mem.alloc(64)
+    print(f"nonnull={buf != nul}")
+    mem.set(buf, 0, 64)
+    mem.write_i8(buf, -12)
+    mem.write_u8(buf + 1, 250)
+    mem.write_i16(buf + 2, -1234)
+    mem.write_u16(buf + 4, 60000)
+    mem.write_i32(buf + 8, -987654)
+    mem.write_u32(buf + 12, 3000000000)
+    mem.write_i64(buf + 16, -1234567890123)
+    mem.write_u64(buf + 24, 987654321098)
+    mem.write_f32(buf + 32, 3.25)
+    mem.write_f64(buf + 40, -12.5)
+    mem.write_ptr(buf + 48, buf + 8)
+    mem.fence()
+    let rp = mem.read_ptr(buf + 48)
+    print(f"raw_i={mem.read_i8(buf)},{mem.read_u8(buf + 1)},{mem.read_i16(buf + 2)},{mem.read_u16(buf + 4)}")
+    print(f"raw_big={mem.read_i32(buf + 8)},{mem.read_u32(buf + 12)},{mem.read_i64(buf + 16)},{mem.read_u64(buf + 24)}")
+    print(f"raw_f={mem.read_f32(buf + 32)},{mem.read_f64(buf + 40)},{mem.read_i32(rp)}")
+
+    # volatile MMIO-style mem calls
+    mem.vwrite_u8(buf + 56, 0xAB)
+    mem.vwrite_u16(buf + 58, 0xBEEF)
+    mem.vwrite_u32(buf + 60, 0xCAFEBABE)
+    mem.vwrite_i32(buf + 52, -777)
+    print(f"vmem={mem.vread_u8(buf + 56)},{mem.vread_u16(buf + 58)},{mem.vread_u32(buf + 60)},{mem.vread_i32(buf + 52)}")
+
+    # copy, cmp, realloc
+    let cp = mem.alloc(64)
+    mem.copy(cp, buf, 64)
+    print(f"cmp_eq={mem.cmp(buf, cp, 64)}")
+    mem.write_u8(cp + 5, 0x55)
+    print(f"cmp_ne={mem.cmp(buf, cp, 64) != 0}")
+    let cp2 = mem.realloc(cp, 128)
+    print(f"realloc_ok={mem.read_i32(cp2 + 8)},{mem.read_f32(cp2 + 32)}")
+    mem.free(cp2)
+    mem.free(buf)
+
+    # Typed pointers & deref in unsafe block + persistence after block
+    unsafe:
+        let ip: *i32 = mem.alloc(sizeof(i32) * 4)
+        let bp: *bool = mem.alloc(sizeof(bool) * 2)
+        *ip = 100
+        *ip += 23
+        ip[1] = -45
+        ip[2] = 77
+        *bp = true
+        bp[1] = false
+
+    print(f"deref={*ip},{ip[1]},{ip[2]},{*bp},{bp[1]}")
+
+    # Pointer-to-pointer **i64
+    let pp_mem = mem.alloc(sizeof(*i64))
+    let p_target: *i64 = mem.alloc(sizeof(i64))
+    *p_target = 0x12345
+    let pp: **i64 = pp_mem
+    *pp = p_target
+    print(f"pp={**pp}")
+    **pp += 5
+    print(f"pp2={*p_target}")
+    mem.free(p_target)
+    mem.free(pp_mem)
+    mem.free(ip)
+    mem.free(bp)
+
+    # Array of repr(C) structs with f32 + bool + pointer indexing
+    let vbuf: *Vec2f = mem.alloc(sizeof(Vec2f) * 3)
+    mem.set(vbuf, 0, sizeof(Vec2f) * 3)
+    for i in 0..3:
+        vbuf[i].x = i * 2 + 0.5
+        vbuf[i].y = i + 1.0
+        vbuf[i].flag = (i % 2 == 0)
+    print(f"vecs={sum_points(vbuf, 3)},{vbuf[0].flag},{vbuf[1].flag},{vbuf[2].flag}")
+    mem.free(vbuf)
+
+    # Packed repr(C) struct with fixed array field & unaligned access
+    let pk: *PackedHdr = mem.alloc(sizeof(PackedHdr))
+    mem.set(pk, 0, sizeof(PackedHdr))
+    pk.tag = 0x7F
+    pk.id = 0x12345678
+    pk.val = -321
+    pk.active = true
+    for j in 0..LANE:
+        pk.lanes[j] = 1000 + j * 11
+    print(f"packed={pk.tag},{pk.id},{pk.val},{pk.active},{pk.lanes[0]},{pk.lanes[3]}")
+    mem.free(pk)
+
+    # Chained pointer deref (p.next.val) & volatile struct fields & shadowing
+    let n1: *Node = mem.alloc(sizeof(Node))
+    let n2: *Node = mem.alloc(sizeof(Node))
+    n2.val = 999
+    n2.next = nul
+    n1.val = 111
+    n1.next = n2
+    print(f"chain={n1.val},{n1.next.val},{read_shadow(n1)}")
+    mem.free(n2)
+    mem.free(n1)
+
+    let rb: *RegBlock = mem.alloc(sizeof(RegBlock))
+    rb.ctrl = 0xAA5500FF
+    rb.status = 3
+    rb.weights[0] = 0.25
+    rb.weights[1] = 1.75
+    print(f"reg={rb.ctrl},{rb.status},{rb.weights[0] + rb.weights[1]}")
+    mem.free(rb)

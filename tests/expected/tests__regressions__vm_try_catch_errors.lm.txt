@@ -1,0 +1,4 @@
+caught: key not found: "amount"
+caught: key not found: 2
+caught: struct 'P' has no field 'y'; did you mean 'x'?
+103

@@ -1,0 +1,11 @@
+len6= 6
+byte0= h
+byte5= o
+slice0_6= h√©llo
+slice0_3= h√©
+slice3_6= llo
+jpl_len= 9
+jpl_byte0= Ê
+jpl_byte2= •
+concat= ab√©cd
+repeat= 7

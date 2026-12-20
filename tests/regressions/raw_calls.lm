@@ -1,0 +1,48 @@
+# O1 regression: raw-int pair specialization (LLVM lmraw_* variants).
+# Functions whose params and return are all proven ints must produce
+# byte-identical output whether they are called through the boxed entry
+# (value positions, printing, mixed args) or the raw entry (int contexts,
+# recursion, raw-slot initializers).
+fn fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn pick(i):
+    xs = [10, 20, 30]
+    return xs[i]
+
+fn noisy(n):
+    print(n)
+    return n * 2
+
+fn divi(a, b):
+    return a / b
+
+fn mixed(a, b):
+    print(str(a - b))
+    return a + b
+
+fn sum_to(n):
+    total = 0
+    i = 0
+    while i < n:
+        total = total + i
+        i = i + 1
+    return total
+
+fn main():
+    print(fib(15))
+    print(pick(1))
+    print(noisy(21))
+    print(divi(99, 3))
+    print(mixed(5, 3))
+    print(mixed(noisy(2), pick(2)))
+    print(sum_to(100))
+    total = 0
+    for i in range(6):
+        total = total + pick(i % 3) + noisy(i)
+    print(total)
+    print(fib(3) + pick(0) * sum_to(4))
+
+main()

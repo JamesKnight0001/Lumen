@@ -1,0 +1,9 @@
+fn counter(start):
+    return fn():
+        start = start + 1
+        return start
+
+fn main():
+    let f = counter(10)
+    print(f())
+    print(f())

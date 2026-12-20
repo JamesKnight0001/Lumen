@@ -1,0 +1,43 @@
+struct A:
+    v: int
+
+impl A:
+    fn tag(self):
+        return "A"
+
+struct B:
+    v: int
+
+impl B:
+    fn tag(self):
+        return "B"
+
+struct W:
+    n: int
+
+impl W:
+    fn nn(self):
+        return self.n
+    fn get(self, k):
+        return self.wtag() + " " + "user-get"
+    fn wtag(self):
+        return "w" + str(self.nn())
+    fn len(self):
+        return 100 + self.n
+    fn map(self, f):
+        return "user-map"
+
+fn main():
+    let a = A(v: 1)
+    let b = B(v: 2)
+    print(a.tag())
+    print(b.tag())
+    let w = W(n: 3)
+    print(w.get(0))
+    print(w.nn())
+    print(w.len())
+    let m = {"a": 1}
+    print(m.get("a"))
+    print([1, 2, 3].len())
+    print([1, 2, 3].map(fn(v): v * 2))
+    print(w.map(fn(v): v))

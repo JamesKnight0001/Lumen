@@ -1,0 +1,20 @@
+struct One:
+    n: int
+
+impl One:
+    fn f(self, a):
+        return self.n + a
+
+struct Two:
+    n: int
+
+impl Two:
+    fn f(self, a, b):
+        return self.n + a + b
+
+fn call_f(x, a, b):
+    return x.f(a, b)
+
+fn main():
+    print(call_f(Two(1), 2, 3))
+    print(call_f(One(1), 2, 3))

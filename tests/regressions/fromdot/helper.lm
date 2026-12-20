@@ -1,0 +1,2 @@
+fn value():
+    return 7

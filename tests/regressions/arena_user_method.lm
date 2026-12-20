@@ -1,0 +1,25 @@
+struct Holder:
+    v: int
+
+struct Box:
+    ref: Holder
+
+impl Holder:
+    fn len(self, other):
+        other.ref = self
+        return 0
+
+fn stash(box):
+    let h = Holder(42)
+    h.len(box)
+    return nil
+
+fn main():
+    let b = Box(Holder(0))
+    stash(b)
+    print(b.ref.v)
+    let i = 0
+    while i < 200:
+        let junk = [i, i + 1, i + 2, i + 3]
+        i = i + 1
+    print(b.ref.v)

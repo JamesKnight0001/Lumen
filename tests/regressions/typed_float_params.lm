@@ -1,0 +1,12 @@
+# Declared f64 params/locals must never enter raw-int slots. This used to be
+# proved optimistically as int, which made `scale` multiply truncated payloads
+# and return a NaN when called through the C ABI.
+fn scale(x: f64, k: f64) -> f64:
+    let factor: f64 = k
+    return x * factor
+
+fn main():
+    print(scale(2.5, 4.0))
+    print(scale(-1.5, 2.0))
+    let y: f64 = 1.25
+    print(y + 0.5)

@@ -1,0 +1,9 @@
+fn main():
+    let xs = [1, 2, 3, 4, 5]
+    print(xs.map(fn(v): v * 2))
+    print(xs.filter(fn(v): v % 2 == 1))
+    let total = 0
+    for i in 0..1000:
+        let tmp = [i]
+        total += tmp[0]
+    print(total)

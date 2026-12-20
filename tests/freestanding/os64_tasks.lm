@@ -1,0 +1,139 @@
+# Preemptive multitasking: the PIT interrupt saves all registers on the
+# interrupted task's stack, `schedule` returns the next task's saved stack
+# pointer (round-robin over kmain and two tasks), and the handler restores it.
+# The scheduler also zeroes SSE registers, so it checks that the boot stub
+# enables SSE.
+static mut TICKS: u64 = 0u64
+static mut CUR: u64 = 0u64
+static mut SP0: u64 = 0u64
+static mut SP1: u64 = 0u64
+static mut SP2: u64 = 0u64
+static mut STARTED: u64 = 0u64
+
+# Shared with the scheduler, so every increment must reach memory.
+repr(C) struct Counters:
+    volatile c1: u64
+    volatile c2: u64
+
+repr(C, packed) struct IdtEntry:
+    off_lo: u16
+    sel: u16
+    ist: u8
+    attr: u8
+    off_mid: u16
+    off_hi: u32
+    zero: u32
+
+repr(C, packed) struct IdtPtr:
+    limit: u16
+    base: u64
+
+fn putc(ch: u8):
+    while (io.in8(0x3FD) & 0x20) == 0:
+        cpu.pause()
+    io.out8(0x3F8, ch)
+
+fn puts(s: *u8, len: i64):
+    for i in 0..len:
+        putc(s[i])
+
+fn set_gate(base: u64, vec: u64, handler: u64):
+    let e: *IdtEntry = base + vec * 16u64
+    e.off_lo = (handler & 0xFFFFu64) as u16
+    e.sel = 0x08u16
+    e.ist = 0u8
+    e.attr = 0x8Eu8
+    e.off_mid = ((handler >> 16) & 0xFFFFu64) as u16
+    e.off_hi = (handler >> 32) as u32
+    e.zero = 0u32
+
+@naked
+fn timer_isr() -> void:
+    unsafe:
+        asm("push %rax\n push %rbx\n push %rcx\n push %rdx\n push %rsi\n push %rdi\n push %rbp\n push %r8\n push %r9\n push %r10\n push %r11\n push %r12\n push %r13\n push %r14\n push %r15\n mov %rsp, %rdi\n call schedule\n mov %rax, %rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rbp\n pop %rdi\n pop %rsi\n pop %rdx\n pop %rcx\n pop %rbx\n pop %rax\n iretq", "")
+
+fn task1():
+    let c: *Counters = 0x500000u64
+    while true:
+        c.c1 = c.c1 + 1u64
+
+fn task2():
+    let c: *Counters = 0x500000u64
+    while true:
+        c.c2 = c.c2 + 1u64
+
+# Build a stack whose top looks like an interrupted task: 15 zeroed
+# registers, then the iretq frame (rip, cs, rflags with IF set, rsp, ss).
+fn new_task(top: u64, entry: u64, cs: u64, ss: u64) -> u64:
+    let sp: u64 = top - 160u64
+    let p: *u64 = sp
+    for i in 0..15:
+        p[i] = 0u64
+    p[15] = entry
+    p[16] = cs
+    p[17] = 0x202u64
+    p[18] = top - 8u64
+    p[19] = ss
+    return sp
+
+export fn schedule(sp: u64) -> u64:
+    TICKS = TICKS + 1u64
+    io.out8(0x20, 0x20)
+    if STARTED == 0u64:
+        # First tick: copy the live cs/ss into the two new task frames.
+        let frame: *u64 = sp
+        SP1 = new_task(0x600000u64, &task1 as u64, frame[16], frame[19])
+        SP2 = new_task(0x700000u64, &task2 as u64, frame[16], frame[19])
+        STARTED = 1u64
+    if CUR == 0u64:
+        SP0 = sp
+        CUR = 1u64
+        return SP1
+    if CUR == 1u64:
+        SP1 = sp
+        CUR = 2u64
+        return SP2
+    SP2 = sp
+    CUR = 0u64
+    return SP0
+
+fn pic_remap():
+    io.out8(0x20, 0x11)
+    io.out8(0xA0, 0x11)
+    io.out8(0x21, 0x20)
+    io.out8(0xA1, 0x28)
+    io.out8(0x21, 0x04)
+    io.out8(0xA1, 0x02)
+    io.out8(0x21, 0x01)
+    io.out8(0xA1, 0x01)
+    io.out8(0x21, 0xFE)
+    io.out8(0xA1, 0xFF)
+
+export fn kmain() -> i64:
+    puts(b"LUMEN-TASKS\n", 12)
+    let idt: u64 = 0x400000u64
+    unsafe:
+        let c: *Counters = 0x500000u64
+        c.c1 = 0u64
+        c.c2 = 0u64
+        for v in 0..256:
+            let e: *IdtEntry = idt + (v as u64) * 16u64
+            e.attr = 0u8
+        set_gate(idt, 32u64, &timer_isr as u64)
+        mut p: IdtPtr = zeroed()
+        p.limit = 4095u16
+        p.base = idt
+        cpu.lidt(&p)
+        pic_remap()
+        io.out8(0x43, 0x34)
+        io.out8(0x40, 0x9B)
+        io.out8(0x40, 0x2E)
+        cpu.sti()
+        while TICKS < 60u64:
+            cpu.hlt()
+        cpu.cli()
+    let c: *Counters = 0x500000u64
+    if c.c1 == 0u64 or c.c2 == 0u64:
+        return 2
+    puts(b"SWITCH-OK\n", 10)
+    return 42

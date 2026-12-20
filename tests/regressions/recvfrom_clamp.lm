@@ -1,0 +1,10 @@
+import net
+
+fn main():
+    let a = net.udp("127.0.0.1", 0)
+    net.set_timeout(a, 100)
+    # Negative and huge sizes must clamp, not wrap or allocate absurdly.
+    # Nothing has been sent, so both receives time out and return nil.
+    print(net.recvfrom(a, -1) == nil)
+    print(net.recvfrom(a, 0) == nil)
+    net.close(a)

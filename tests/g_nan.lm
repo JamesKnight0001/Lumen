@@ -1,0 +1,4 @@
+fn main():
+    let nan = 0.0 / 0.0
+    print("int_nan=", int(nan))
+    print("round_nan=", round(nan))

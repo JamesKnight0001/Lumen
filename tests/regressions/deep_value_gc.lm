@@ -1,0 +1,7 @@
+fn main():
+    let x = []
+    let i = 0
+    while i < 60000:
+        x = [x]
+        i = i + 1
+    print(len(x))

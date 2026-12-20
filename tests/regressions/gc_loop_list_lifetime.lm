@@ -1,0 +1,21 @@
+# Lists iterated by `for` must stay alive while the loop runs, even when the
+# loop body never names the list again and collections run mid-loop. The
+# LLVM backend once kept only a raw pointer into the list's items, so the
+# collector freed the list under the loop (segfault or "cannot index").
+fn main():
+    let total = 0.0
+    let rows = 0
+    for c in 0..1000:
+        let r = []
+        for k in 0..20:
+            r.push({"amount": float(k)})
+        rows += len(r)
+        for row in r:
+            total += row["amount"]
+    print(rows, total)
+    let words = 0
+    for i in 0..2000:
+        let parts = f"a,{i},bb,{i * 7},ccc".split(",")
+        for w in parts:
+            words += len(w)
+    print(words)

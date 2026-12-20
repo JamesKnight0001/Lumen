@@ -1,0 +1,25 @@
+# GC churn regression: short-lived graphs are replaced every iteration and
+# must survive collection/reuse. Run under LUMEN_GC_STRESS=1 as well.
+fn main():
+    last = nil
+    i = 0
+    while i < 5000:
+        t = [i, i + 1, i + 2]
+        s = "v" + str(i)
+        m = {}
+        m["k"] = i
+        m["s"] = s
+        last = [t, s, m]
+        i = i + 1
+    t = last[0]
+    s = last[1]
+    m = last[2]
+    print(len(t))
+    print(t[0])
+    print(t[2])
+    print(s)
+    print(m["k"])
+    print(m["s"])
+    print(len(m))
+
+main()

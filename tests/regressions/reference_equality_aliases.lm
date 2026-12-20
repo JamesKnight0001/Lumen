@@ -1,0 +1,35 @@
+# Reference equality, identity map keys, method aliases, inlined map/filter,
+# cached string literals and `any` annotations must agree on every engine.
+struct Node:
+    value: int
+    next: Node?
+
+struct Bag:
+    items: list
+
+impl Bag:
+    fn append(self, v):
+        self.items.push(v * 10)
+
+fn show(x: any) -> str:
+    return f"<{x}>"
+
+fn main():
+    let a = [1, 2]
+    let m = {"k": 1}
+    print(a == a, [1, 2] == [1, 2], m == m, {"k": 1} == {"k": 1}, a in [a])
+    let keyed = {}
+    keyed[a] = "found"
+    print(keyed.get(a, "miss"), keyed.get([1, 2], "miss"))
+    let xs = [3]
+    xs.push(4)
+    let b = Bag([])
+    b.append(5)
+    print(xs, b.items)
+    print(" pad ".strip(), "hello".startswith("he"), "hello".endswith("lo"))
+    let k = 3
+    print([1, 2, 3].map(fn(x) = x * k + 1), [1, 2, 3, 4].filter(fn(x) = x % 2 == 0))
+    let parts = []
+    for i in 0..3:
+        parts.push(f"item-{i}")
+    print(",".join(parts), show(Node(7, nil).value))

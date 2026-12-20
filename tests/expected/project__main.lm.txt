@@ -1,0 +1,10 @@
+== powers table ==
+      sq 1:        1
+      sq 2:        4
+      sq 3:        9
+      sq 4:       16
+      sq 5:       25
+== clamp ==
+10
+0
+27

@@ -1,0 +1,5 @@
+let dead_before = 1
+print("A")
+let dead_between = 2
+print("B")
+let dead_after = 3

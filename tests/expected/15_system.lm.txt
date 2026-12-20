@@ -1,0 +1,5 @@
+captured: hello from a child process
+exit code: 0
+the command succeeded
+nonzero: 3
+has argv0: true

@@ -1,0 +1,30 @@
+# Freestanding subset fixture: no runtime, no libc, no GC.
+# `entry`'s result is reported through QEMU's isa-debug-exit port, so the
+# harness sees exit status (42 << 1) | 1 == 85.
+
+fn fib(n: i64) -> i64:
+    let a = 0
+    let b = 1
+    let i = 0
+    while i < n:
+        let t = a + b
+        a = b
+        b = t
+        i = i + 1
+    return a
+
+fn sum_to(n: i64) -> i64:
+    let s = 0
+    let i = 1
+    while i <= n:
+        s = s + i
+        i = i + 1
+    return s
+
+fn entry() -> i64:
+    let f = fib(20)
+    if f != 6765:
+        return 1
+    if sum_to(10) != 55:
+        return 2
+    return 42

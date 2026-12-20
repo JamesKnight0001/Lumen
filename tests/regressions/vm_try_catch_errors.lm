@@ -1,0 +1,28 @@
+# Errors raised inside VM instructions (map lookups, map stores, formatting,
+# truthiness) must reach the enclosing catch, as in the interpreter. The VM
+# once returned them past every handler, so the program stopped uncaught.
+struct P:
+    x: int
+
+fn main():
+    let m = {"a": 1, "2": 2}
+    try:
+        print(m["amount"])
+    catch e:
+        print("caught:", e)
+    try:
+        print(m[2])
+    catch e:
+        print("caught:", e)
+    try:
+        let p = P(1)
+        print(p.y)
+    catch e:
+        print("caught:", e)
+    let n = 0
+    for k in ["a", "zz", "2"]:
+        try:
+            n += m[k]
+        catch e:
+            n += 100
+    print(n)

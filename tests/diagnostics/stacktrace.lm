@@ -1,0 +1,12 @@
+fn inner(n: i64) -> i64:
+    if n == 0:
+        raise "boom"
+    let r = inner(n - 1)
+    return r * 3 + n
+
+fn middle(n: i64) -> i64:
+    let r = inner(n)
+    return r * 2
+
+fn main():
+    middle(3)

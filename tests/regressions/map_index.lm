@@ -1,0 +1,76 @@
+fn show(m):
+    print(len(m))
+    print(m.keys())
+
+fn main():
+    m = {}
+    m["a"] = 1
+    m["b"] = 2
+    m["a"] = 3
+    print(m["a"])
+    print(m["b"])
+    print(m.get("zz"))
+    print(m.get("a", -1))
+    print(m.get("zz", -1))
+    print("a" in m)
+    print("zz" in m)
+    print(m.has("b"))
+    m.remove("a")
+    print(len(m))
+    print(m.keys())
+
+    big = {}
+    i = 0
+    while i < 40:
+        big["k" + str(i)] = i * i
+        i = i + 1
+    print(len(big))
+    print(big.keys())
+    print(big["k0"])
+    print(big["k39"])
+    j = 0
+    while j < 40:
+        if j % 3 == 0:
+            big.remove("k" + str(j))
+        j = j + 1
+    print(len(big))
+    print(big.keys())
+    print(big.get("k3"))
+    print(big.get("k4"))
+    big["k3"] = 1000
+    print(big["k3"])
+    print(big.keys())
+
+    nums = {}
+    nums[1] = "int one"
+    nums[2.0] = "float two"
+    nums[-7] = "neg"
+    print(nums[1])
+    print(nums[1.0])
+    print(nums[2])
+    print(nums[-7])
+    print(len(nums))
+
+    # Churn the index: remove and reinsert enough to force rebuilds.
+    k = 0
+    while k < 200:
+        nums[k] = k
+        k = k + 1
+    k = 0
+    while k < 200:
+        if k % 2 == 0:
+            nums.remove(k)
+        k = k + 1
+    print(len(nums))
+    print(nums[1])
+    print(nums[199])
+    print(nums.get(200))
+    total = 0
+    k = 0
+    while k < 200:
+        if k % 2 == 1:
+            total = total + nums[k]
+        k = k + 1
+    print(total)
+
+main()

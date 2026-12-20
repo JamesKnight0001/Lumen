@@ -1,0 +1,33 @@
+const STATUS_SUCCESS = 0
+const STATUS_UNSUCCESSFUL = -1073741823
+
+repr(C) struct UnicodeString:
+    length: u16
+    max_len: u16
+    buf: *u16
+
+repr(C) struct DriverObject:
+    typ: i16
+    size: i16
+    device_obj: ptr
+    volatile flags: u32
+    name: UnicodeString
+    unload: ptr
+
+fn init_driver(drv: *DriverObject) -> i32:
+    unsafe:
+        if drv == mem.null():
+            return STATUS_UNSUCCESSFUL
+        let f = drv.flags | 0x00000010
+        drv.flags = f
+        drv.size = sizeof(DriverObject)
+        mem.fence()
+        let off_name = offsetof(DriverObject, name)
+        if sizeof(*u8) == 8 and off_name == 24:
+            return STATUS_SUCCESS
+        return STATUS_UNSUCCESSFUL
+
+export fn DriverEntry(drv: *DriverObject, reg: ptr) -> i32:
+    if reg == mem.null():
+        return init_driver(drv)
+    return init_driver(drv)

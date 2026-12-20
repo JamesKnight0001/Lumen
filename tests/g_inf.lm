@@ -1,0 +1,5 @@
+fn main():
+    let inf = 1.0 / 0.0
+    print("inf=", inf)
+    let inf2 = int(inf)
+    print("inf2=", inf2)

@@ -1,0 +1,110 @@
+const EXPECT_HI = 65535
+
+repr(C, align(16)) struct AlignedVec4:
+    x: f32
+    y: f32
+    z: f32
+    w: f32
+
+repr(C) union Word32:
+    u: u32
+    i: i32
+    f: f32
+    bytes: [u8; 4]
+
+repr(C) struct Vec3f:
+    x: f32
+    y: f32
+    z: f32
+
+impl Vec3f:
+    @nogc
+    fn dot(self, other: *Vec3f) -> f32:
+        return self.x * other.x + self.y * other.y + self.z * other.z
+
+static mut CALL_COUNT: u64 = 0
+
+@nogc
+@fastmath
+fn saxpy_step(a: f32, x: restrict *f32, y: restrict *f32, n: i64) -> f64:
+    mut acc: f64 = 0.0
+    for i in 0..n:
+        let v: f32 = a * x[i] + y[i]
+        y[i] = v
+        acc = acc + (v as f64)
+    return acc
+
+@nogc
+fn add_ten(v: i64) -> i64:
+    return v + 10
+
+@nogc
+fn apply_cb(cb: fn(i64) -> i64, x: i64) -> i64:
+    return cb(x)
+
+@nogc
+fn check_64_and_union() -> i64:
+    CALL_COUNT += 1u64
+    let v: u64 = 0xFFFF_8000_0000_1234u64
+    let hi: i64 = (v >> 48) as i64
+    let lo: i64 = (v & 0xFFFFu64) as i64
+    mut w: Word32 = zeroed()
+    w.f = 1.0 as f32
+    let bits: u32 = w.u
+    mut a: Vec3f = zeroed()
+    mut b: Vec3f = zeroed()
+    a.x = 2.0 as f32
+    a.y = 3.0 as f32
+    a.z = 4.0 as f32
+    b.x = 5.0 as f32
+    b.y = 6.0 as f32
+    b.z = 7.0 as f32
+    let pa: *Vec3f = &a
+    let pb: *Vec3f = &b
+    let dp: i64 = pa.dot(pb) as i64
+    let cbv: i64 = apply_cb(&add_ten, 32)
+    if hi != EXPECT_HI or lo != 0x1234 or bits != 0x3F80_0000u32:
+        return -1
+    return hi + dp + cbv
+
+@nogc
+fn read_literals() -> i64:
+    let bs: *u8 = b"LUMEN"
+    let ws: *u16 = u"DEV"
+    return (bs[0] as i64) * 1000 + (ws[1] as i64)
+
+fn main():
+    print(f"align16={alignof(AlignedVec4)},usize={sizeof(Word32)},c64={check_64_and_union()},calls={CALL_COUNT},lits={read_literals()}")
+
+    unsafe:
+        let ap: *f32 = mem.alloc_aligned(16, 32)
+        let bp: *f32 = mem.alloc_aligned(16, 32)
+        mem.zero(ap, 16)
+        mem.zero(bp, 16)
+        ap[0] = 1.0
+        ap[1] = 2.0
+        ap[2] = 3.0
+        ap[3] = 4.0
+        bp[0] = 10.0
+        bp[1] = 20.0
+        bp[2] = 30.0
+        bp[3] = 40.0
+        let total = saxpy_step(2.0, ap, bp, 4)
+        let diff = mem.ptr_sub(mem.ptr_add(ap, 12), ap)
+        print(f"saxpy={total},ptr_diff={diff},b3={bp[3]}")
+        mem.free_aligned(ap)
+        mem.free_aligned(bp)
+
+        let vp = mem.virtual_alloc(4096, 2)
+        mem.write_u32(vp, 0x12345678)
+        let ok_ro = mem.protect(vp, 4096, 1)
+        let got_v = mem.read_u32(vp)
+        mem.virtual_free(vp, 4096)
+        print(f"virt={ok_ro},{got_v}")
+
+    gc.pause()
+    let live0 = gc.live()
+    gc.resume()
+    gc.collect()
+    let live1 = gc.live()
+    print(f"gc_ok={live0 >= 0 and live1 >= 0}")

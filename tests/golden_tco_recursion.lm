@@ -1,0 +1,26 @@
+# Golden: deep recursion / tail-call. interp uses a trampoline for
+# self-tail-calls (O(1) stack), asm/llvm lower tail-call to a jmp.
+# All three backends must complete ping(500000) without stack overflow
+# and print the same value.
+
+fn ping(n):
+    if n == 0:
+        return 0
+    return ping(n - 1)
+
+fn count(n, acc):
+    if n == 0:
+        return acc
+    return count(n - 1, acc + 1)
+
+fn loopvar_after():
+    let v = "before"
+    for i in 0..0:
+        v = "during"
+    return v
+
+fn main():
+    print("rec50k=", ping(50000))
+    print("rec500k=", ping(500000))
+    print("tc_count=", count(100000, 0))
+    print("loopzero=", loopvar_after())

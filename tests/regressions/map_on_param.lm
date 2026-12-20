@@ -1,0 +1,19 @@
+struct Wrap:
+    xs: list
+
+impl Wrap:
+    fn doubled(self):
+        return self.xs.map(fn(v): v * 2)
+
+fn apply(xs):
+    return xs.map(fn(v): v * 2)
+
+fn make():
+    return [1, 2, 3]
+
+fn main():
+    let ys = [1, 2, 3]
+    print(apply(ys))
+    print(Wrap([1, 2]).doubled())
+    print(make().map(fn(v): v + 1))
+    print(ys.map(fn(v): v + 1))

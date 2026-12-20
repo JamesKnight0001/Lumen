@@ -1,0 +1,52 @@
+const COM1 = 0x3F8
+const VGA_TEXT = 0xB8000
+
+repr(C) struct VgaPair:
+    volatile c0: u16
+    volatile c1: u16
+
+repr(C, packed) struct BootHdr:
+    magic: u16
+    flags: u8
+    port: u16
+
+fn serial_init():
+    io.out8(COM1 + 1, 0x00)
+    io.out8(COM1 + 3, 0x80)
+    io.out8(COM1 + 0, 0x03)
+    io.out8(COM1 + 1, 0x00)
+    io.out8(COM1 + 3, 0x03)
+    io.out8(COM1 + 2, 0xC7)
+
+fn serial_putc(c: u8):
+    while (io.in8(COM1 + 5) & 0x20) == 0:
+        cpu.pause()
+    io.out8(COM1, c)
+
+fn entry() -> i64:
+    unsafe:
+        serial_init()
+        # "LUMEN-DRV\n"
+        serial_putc(0x4C)
+        serial_putc(0x55)
+        serial_putc(0x4D)
+        serial_putc(0x45)
+        serial_putc(0x4E)
+        serial_putc(0x2D)
+        serial_putc(0x44)
+        serial_putc(0x52)
+        serial_putc(0x56)
+        serial_putc(0x0A)
+
+        let vga: *VgaPair = VGA_TEXT
+        vga.c0 = 0x0F4F
+        vga.c1 = 0x0F4B
+        mem.fence()
+
+        let readback = vga.c0
+        let hdr_sz = sizeof(BootHdr)
+        let port_off = offsetof(BootHdr, port)
+        let ptr_sz = sizeof(*u8)
+        if readback == 0x0F4F and hdr_sz == 5 and port_off == 3 and ptr_sz == 4:
+            return 42
+        return 1

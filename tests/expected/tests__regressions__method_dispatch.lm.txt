@@ -1,0 +1,9 @@
+A
+B
+w3 user-get
+3
+103
+1
+3
+[2, 4, 6]
+user-map

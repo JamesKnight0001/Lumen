@@ -1,0 +1,11 @@
+true
+true
+true
+line one
+line two
+
+["note.txt"]
+["renamed.txt"]
+true
+false
+false

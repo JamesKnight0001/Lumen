@@ -1,0 +1,12 @@
+fn main():
+    # Direct call still pads defaults.
+    print(greet())
+    print(greet("named"))
+    let n = add(2)
+    print(n)
+
+fn greet(name = "world"):
+    return "hi " + name
+
+fn add(a, b = 10):
+    return a + b

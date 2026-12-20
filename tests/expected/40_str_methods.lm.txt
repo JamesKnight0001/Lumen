@@ -1,0 +1,21 @@
+Hello world
+HELLO WORLD
+hELLO wORLD
+2
+3
+0
+7
+9
+-1
+hi   
+   hi
+  hi  
+00042
+hi
+  ab   
+3
+1
+[  x]
+mIXED case 123
+
+0

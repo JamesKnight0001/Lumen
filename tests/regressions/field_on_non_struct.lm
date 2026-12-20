@@ -1,0 +1,33 @@
+# Reading or writing `.field` on a value that is not a struct raises a
+# catchable error on every engine. Native builds once read the value as a
+# struct and crashed. Field access by position hint (two structs sharing a
+# field at different positions) still finds the right field.
+struct A:
+    x: int
+    y: int
+
+struct B:
+    y: int
+    x: int
+
+fn get(o):
+    return o.a
+
+fn put(o):
+    o.a = 1
+
+fn main():
+    for v in [{"a": 1}, [1, 2], "s", 3, nil]:
+        try:
+            print(get(v))
+        catch e:
+            print(e)
+        try:
+            put(v)
+        catch e:
+            print(e)
+    let a = A(1, 2)
+    let b = B(3, 4)
+    for s in [a, b]:
+        s.x += 10
+        print(s.x, s.y)

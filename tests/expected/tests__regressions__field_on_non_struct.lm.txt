@@ -1,0 +1,12 @@
+cannot read field 'a' on {"a": 1}
+cannot set field 'a' on {"a": 1}
+cannot read field 'a' on [1, 2]
+cannot set field 'a' on [1, 2]
+cannot read field 'a' on s
+cannot set field 'a' on s
+cannot read field 'a' on 3
+cannot set field 'a' on 3
+cannot read field 'a' on nil
+cannot set field 'a' on nil
+11 2
+14 3

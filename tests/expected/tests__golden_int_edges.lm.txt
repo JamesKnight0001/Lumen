@@ -1,0 +1,12 @@
+int_inf= 9223372036854775807
+int_ninf= -9223372036854775808
+int_nan= 0
+int_big= 1000000000000000000
+int_nbig= -1000000000000000000
+int_normal= 7
+int_neg= -3
+round_inf= 9223372036854775807
+round_ninf= -9223372036854775808
+round_nan= 0
+round_point5= 1
+round_neg_point5= -1

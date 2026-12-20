@@ -1,0 +1,20 @@
+# Golden: int() and round() on edge floats (inf, -inf, NaN, overflow).
+# Saturation into Lumen's full 64-bit signed int domain: [+2^63-1, -2^63].
+# All backends must produce byte-identical output (no aborts).
+
+fn main():
+    let inf = 1.0 / 0.0
+    let ninf = -1.0 / 0.0
+    let nan = 0.0 / 0.0
+    print("int_inf=", int(inf))
+    print("int_ninf=", int(ninf))
+    print("int_nan=", int(nan))
+    print("int_big=", int(1.0e18))
+    print("int_nbig=", int(-1.0e18))
+    print("int_normal=", int(7.7))
+    print("int_neg=", int(-3.3))
+    print("round_inf=", round(inf))
+    print("round_ninf=", round(ninf))
+    print("round_nan=", round(nan))
+    print("round_point5=", round(0.5))
+    print("round_neg_point5=", round(-0.5))

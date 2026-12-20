@@ -1,0 +1,107 @@
+# P3-02 Stage B, extended: runtime dispatch above 3 args, per-candidate literal
+# defaults, and arity mismatches that only fail when that struct is selected.
+
+struct Bag:
+    n: int
+
+impl Bag:
+    fn len(self, extra = 7):
+        return self.n + extra
+
+    fn sum(self, a, b, c, d):
+        return self.n + a + b + c + d
+
+    fn wide(self, a, b, c, d, e, f, g, h):
+        return self.n + a + b + c + d + e + f + g + h
+
+    fn eight(self, a, b, c, d, e, f, g, h = 9):
+        return self.n + a + b + c + d + e + f + g + h
+
+    fn total(self, a, b = 10, c = 100):
+        return self.n + a + b + c
+
+    fn pad(self, a, b, c, d = 9):
+        return self.n + a + b + c + d
+
+    fn push(self, a, b, c, d):
+        return self.n + a + b + c + d
+
+struct Wide:
+    n: int
+
+impl Wide:
+    fn total(self, a, b = 10, c = 100):
+        return self.n * 1000 + a + b + c
+
+struct Thin:
+    n: int
+
+impl Thin:
+    fn total(self, a = 1):
+        return self.n * 100 + a
+
+struct Small:
+    n: int
+
+impl Small:
+    fn pick(self, a = 5):
+        return self.n + a
+
+struct Big:
+    n: int
+
+impl Big:
+    fn pick(self, a, b = 2):
+        return self.n + a + b
+
+fn call_len(x):
+    return x.len()
+
+fn call_sum(x, a, b, c, d):
+    return x.sum(a, b, c, d)
+
+fn call_wide(x):
+    return x.wide(1, 2, 3, 4, 5, 6, 7, 8)
+
+fn call_eight(x):
+    return x.eight(1, 2, 3, 4, 5, 6, 7)
+
+fn call_total(x, a):
+    return x.total(a)
+
+fn call_pad(x, a, b, c):
+    return x.pad(a, b, c)
+
+fn call_push(x, a, b, c, d):
+    return x.push(a, b, c, d)
+
+fn call_pick(x, a, b):
+    return x.pick(a, b)
+
+fn call_pick_default(x, a):
+    return x.pick(a)
+
+fn main():
+    # One defaulted candidate plus the list/string builtin fallback.
+    print(call_len(Bag(3)))
+    print(call_len([1, 2, 3]))
+    print(call_len("abcd"))
+    # Four and eight supplied args go through the vector helper.
+    print(call_sum(Bag(10), 1, 2, 3, 4))
+    print(call_wide(Bag(0)))
+    print(call_eight(Bag(0)))
+    # Three candidates, different pad counts, one exact.
+    print(call_total(Bag(1), 2))
+    print(call_total(Wide(2), 2))
+    print(call_total(Thin(4), 2))
+    # Default padding after three supplied args.
+    print(call_pad(Bag(1), 1, 2, 3))
+    # Four-argument push dispatches to the struct method or the list builtin.
+    print(call_push(Bag(10), 1, 2, 3, 4))
+    let xs = [0]
+    call_push(xs, 1, 2, 3, 4)
+    print(xs)
+    # Small is an arity error for call_pick but exact for call_pick_default.
+    print(call_pick(Big(1), 2, 3))
+    print(call_pick_default(Small(1), 5))
+    print(call_pick_default(Big(1), 5))

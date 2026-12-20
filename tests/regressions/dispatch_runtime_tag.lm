@@ -1,0 +1,44 @@
+struct Bag:
+    n: int
+
+impl Bag:
+    fn len(self):
+        return self.n
+
+struct A:
+    v: int
+
+impl A:
+    fn tag(self):
+        return self.v + 1
+
+struct B:
+    v: int
+
+impl B:
+    fn tag(self):
+        return self.v + 2
+
+struct Shout:
+    s: str
+
+impl Shout:
+    fn upper(self):
+        return "shout:" + self.s
+
+fn size(xs):
+    return xs.len()
+
+fn tag(x):
+    return x.tag()
+
+fn shout(x):
+    return x.upper()
+
+fn main():
+    print(size([1, 2, 3]))
+    print(size(Bag(4)))
+    print(tag(A(10)))
+    print(tag(B(10)))
+    print(shout("abc"))
+    print(shout(Shout("abc")))

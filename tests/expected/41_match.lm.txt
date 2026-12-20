@@ -1,0 +1,14 @@
+zero
+small
+small
+negative
+big
+alpha
+beta
+unknown:z
+three
+over forty
+8
+z
+o
+m

@@ -1,0 +1,36 @@
+# `static` is module-level state that functions read and assign. Every engine
+# must agree: machine-typed statics wrap or round to their type (native
+# storage), and Lumen-valued statics (maps, lists) survive collections.
+# Native builds once stored `T = T + k` into a function-local slot, and
+# `lumen run` reported the static as an undefined variable.
+static mut HITS: u64 = 0u64
+static mut TOTAL: int = 0
+static mut SMALL: u8 = 250u8
+static mut SIGNED: i8 = 100i8
+static mut SCALE: float = 0.5
+static mut CACHE: map = {}
+static mut ORDER: list = []
+static LIMIT: int = 3
+
+fn remember(k: int):
+    HITS = HITS + 1u64
+    TOTAL += k
+    let key = f"k{k}"
+    if not CACHE.contains(key):
+        CACHE[key] = [k, k * k, str(k)]
+        ORDER.push(key)
+
+fn main():
+    for round in 0..3:
+        for i in 0..20000:
+            remember(i % 15000)
+            let junk = [str(i), str(i + 1)]
+    let s = 0
+    for key in ORDER:
+        s += CACHE[key][1] % 7
+    print(int(HITS), TOTAL, len(CACHE), len(ORDER), s, CACHE["k14999"][2])
+    for i in 0..8:
+        SMALL = SMALL + 1u8
+        SCALE = SCALE * 2.0
+    SIGNED = SIGNED + 100i8
+    print(int(SMALL), int(SIGNED), SCALE, LIMIT)

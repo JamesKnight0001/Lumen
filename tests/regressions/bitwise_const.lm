@@ -1,0 +1,49 @@
+const BASE = 0x10_00
+const FLAG_READ = 0b0001
+const FLAG_WRITE = 0o2
+const FLAGS: int = FLAG_READ | FLAG_WRITE | (1 << 2)
+const MASK = (~0) & 0xFF
+const BIG = BASE | MASK
+
+unsafe:
+    let top_u = 0xAB; mut top_m = 0x0F
+    top_m |= top_u & 0xF0
+    print(f"top={top_m}")
+
+fn test_shadow(MASK: int) -> int:
+    return MASK + 1
+
+fn dyn_shl(x: int, k: int) -> int:
+    return x << k
+
+fn dyn_shr(x: int, k: int) -> int:
+    return x >> k
+
+fn test_unsafe_ret(a: int) -> int:
+    unsafe:
+        let b = a ^ 0xFF
+        return b
+
+fn main():
+    print(f"lit={0xFF},{0x1a_2B},{0b1010_0101},{0o755},{0X10}")
+    print(f"const={BASE},{FLAGS},{MASK},{BIG}")
+    let p1 = 0x05 & 1 == 1
+    let p2 = ~1 & 0xFF
+    let p3 = 1 << 2 + 1
+    let p4 = 0x1 | 0x2 ^ 0x3 & 0x6
+    print(f"prec={p1},{p2},{p3},{p4}")
+    mut v = 0x0F
+    v &= 0x0C; v |= 0x30; v ^= 0x15; v <<= 2; v >>= 1; v %= 50
+    print(f"comp={v}")
+    print(f"edge_c={5 << 0},{1 << 47},{-16 >> 2},{-16 >> 48},{1 << 48}")
+    print(f"edge_d={dyn_shl(5, 0)},{dyn_shl(1, 48)},{dyn_shr(-16, 2)},{dyn_shr(-16, 48)}")
+    print(f"shadow={test_shadow(10)}")
+    let MASK = 99
+    print(f"lshadow={MASK}")
+    print(f"uret={test_unsafe_ret(0xAA)}")
+    let neg_s = -1
+    try:
+        let bad = dyn_shl(1, neg_s)
+        print(f"unexpected={bad}")
+    catch e:
+        print(f"err={e}")

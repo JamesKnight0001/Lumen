@@ -1,0 +1,12 @@
+Color.Blue
+cool
+warm
+true
+false
+pi r^2
+side^2
+1
+2
+warm
+cool
+cool

@@ -1,0 +1,4 @@
+rec50k= 0
+rec500k= 0
+tc_count= 100000
+loopzero= before

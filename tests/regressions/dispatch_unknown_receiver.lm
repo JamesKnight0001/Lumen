@@ -1,0 +1,13 @@
+struct Bag:
+    n: int
+
+impl Bag:
+    fn len(self):
+        return self.n
+
+fn size(xs):
+    return xs.len()
+
+fn main():
+    print(size([1, 2, 3]))
+    print(Bag(4).len())

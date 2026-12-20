@@ -1,0 +1,26 @@
+# print evaluates every argument before writing any. Native builds once
+# wrote the earlier arguments, then the error unwound to the catch, so a
+# failing `print("label ->", f())` left "label ->" in the output.
+fn boom(n: int):
+    if n > 1:
+        raise f"boom {n}"
+    return n
+
+fn main():
+    for i in 0..3:
+        try:
+            print("call", i, "->", boom(i))
+        catch e:
+            print("failed:", e)
+    let xs = [1, 2, 3]
+    let ys = xs.copy()
+    ys.push(4)
+    ys.extend(xs)
+    ys.remove(2)
+    print(xs, ys)
+    ys.clear()
+    print(len(ys))
+    try:
+        xs.remove(9)
+    catch e:
+        print(e)

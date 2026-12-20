@@ -1,0 +1,7 @@
+fn __lambda_0(x):
+    return 999
+
+fn main():
+    let f = fn(x): x + 1
+    print(f(1))
+    print(__lambda_0(1))

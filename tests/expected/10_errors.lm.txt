@@ -1,0 +1,8 @@
+42
+error: must be positive: -7
+10
+skipped: division by zero
+4
+final: wrapped(inner)
+code 404
+done

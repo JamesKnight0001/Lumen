@@ -1,0 +1,146 @@
+repr(C) struct ParCtx:
+    arr: *i64
+    partial: *i64
+
+static mut ATOMIC_CTR: u64 = 0u64
+
+@nogc
+fn atomic_worker(arg: i64) -> i64:
+    for i in 0..100000:
+        atomic.add_u64(&ATOMIC_CTR, 1u64)
+    return arg + 1
+
+@nogc
+fn par_chunk_sum(lo: i64, hi: i64, raw_ctx: ptr) -> void:
+    let ctx = raw_ctx as *ParCtx
+    mut acc: i64 = 0
+    for i in lo..hi:
+        acc += ctx.arr[i]
+    atomic.add_u64(ctx.partial, acc as u64)
+
+@nogc
+fn test_par_sum() -> i64:
+    let n: i64 = 10000000
+    let buf = mem.alloc(n * 8) as *i64
+    for i in 0..n:
+        buf[i] = 1
+    mut total: u64 = 0u64
+    mut ctx: ParCtx = zeroed()
+    ctx.arr = buf
+    ctx.partial = &total as *i64
+    parallel.for_range(0, n, &par_chunk_sum, &ctx)
+    mem.free(buf as ptr)
+    return total as i64
+
+static mut G_MTX: i64 = 0
+static mut G_SPN: i64 = 0
+static mut G_BAR: i64 = 0
+static mut G_CH: i64 = 0
+static mut G_PTR: i64 = 0
+
+fn sync_worker(idx):
+    unsafe:
+        let mtx = G_MTX
+        let spn = G_SPN
+        let bar = G_BAR
+        let ch = G_CH
+        let protected_ptr = G_PTR
+        for k in 0..250:
+            sync.mutex_lock(mtx)
+            let cur = mem.read_i64(protected_ptr)
+            mem.write_i64(protected_ptr, cur + 1)
+            sync.mutex_unlock(mtx)
+
+            sync.spinlock_lock(spn)
+            let p2 = mem.ptr_add(protected_ptr, 8)
+            mem.write_i64(p2, mem.read_i64(p2) + 2)
+            sync.spinlock_unlock(spn)
+
+        sync.barrier_wait(bar)
+        for k in 1..11:
+            sync.channel_send(ch, k + idx * 10)
+    return idx
+
+fn gc_worker(id):
+    mut acc = 0
+    for j in 0..400:
+        let xs = [id, j, j + 1, j + 2]
+        acc += xs[1]
+        try:
+            if j % 50 == 0:
+                raise f"err_{id}"
+        catch msg:
+            if len(msg) > 0:
+                acc += 1
+    return acc
+
+fn main():
+    # 1. 8-thread atomic.add_u64 stress -> exact 800000
+    let threads = []
+    for t in 0..8:
+        threads.push(thread.spawn(&atomic_worker, t))
+    mut join_sum = 0
+    for h in threads:
+        join_sum += thread.join(h)
+    print(f"atomic8={ATOMIC_CTR},join_sum={join_sum}")
+
+    # 2. mutex + spinlock + barrier + bounded channel
+    let mtx = sync.mutex_new()
+    let spn = sync.spinlock_new()
+    let bar = sync.barrier_new(4)
+    let ch = sync.channel_new(16)
+    let protected_ptr = mem.alloc(16)
+    mem.write_i64(protected_ptr, 0)
+    mem.write_i64(mem.ptr_add(protected_ptr, 8), 0)
+
+    unsafe:
+        G_MTX = mtx
+        G_SPN = spn
+        G_BAR = bar
+        G_CH = ch
+        G_PTR = protected_ptr
+
+    let sync_workers = []
+    for w in 0..4:
+        sync_workers.push(thread.spawn(sync_worker, w))
+    mut ch_sum = 0
+    for i in 0..40:
+        ch_sum += sync.channel_recv(ch)
+    for h in sync_workers:
+        thread.join(h)
+    sync.channel_close(ch)
+    assert(sync.channel_recv(ch) == nil)
+    let mval = mem.read_i64(protected_ptr)
+    let sval = mem.read_i64(mem.ptr_add(protected_ptr, 8))
+    mem.free(protected_ptr)
+    sync.channel_free(ch)
+    sync.barrier_free(bar)
+    sync.spinlock_free(spn)
+    sync.mutex_free(mtx)
+    print(f"sync={mval},{sval},{ch_sum}")
+
+    # 3. parallel.for_range over 10M elements across persistent thread pool
+    print(f"par10m={test_par_sum()},cpus={parallel.num_threads()}")
+
+    # 4. 4 concurrent worker threads with allocating loops + try/catch (GC stress safe)
+    let gc_workers = []
+    for w in 0..4:
+        gc_workers.push(thread.spawn(gc_worker, w))
+    mut gc_sum = 0
+    for h in gc_workers:
+        gc_sum += thread.join(h)
+    print(f"mt_gc_sum={gc_sum}")
+
+    # 5. Allocate & free > 32 cffi callbacks (tests 256-slot pool + cffi.callback_free)
+    let cbs = []
+    let inc_cb = fn(x) = x + 1
+    for i in 0..40:
+        cbs.push(cffi.callback(inc_cb))
+    mut freed = 0
+    for p in cbs:
+        if cffi.callback_free(p):
+            freed += 1
+    let mul_cb = fn(x) = x * 2
+    let extra = cffi.callback(mul_cb)
+    cffi.callback_free(extra)
+    print(f"cbs_freed={freed}")

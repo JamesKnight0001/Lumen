@@ -1,0 +1,8 @@
+fn main():
+    let x = 5
+    print(f"{f"{x}"}")
+    print(f"{ "}" }")
+    print(f"{ "a}b" }")
+    print(f"{ "a\"b" }")
+    print(f"{ {"a": 1}.get("a") }")
+    print(f"{{x}} {x} {{y}}")

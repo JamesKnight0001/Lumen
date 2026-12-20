@@ -1,0 +1,60 @@
+; Minimal UMDF 2 driver package skeleton -- structurally complete, not built or
+; installed on this host (the WDK is absent; see README.md).
+;
+; Root-enumerated device, no hardware resources and no I/O queue. A future
+; package must be test-signed and installed only in a disposable VM.
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderString%
+DriverVer=10/29/2026,0.1.0.0
+CatalogFile=LumenUmdf.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[SourceDisksFiles]
+LumenUmdf.dll = 1,,
+
+[Manufacturer]
+%StdMfg%=Standard,NT$ARCH$
+
+[Standard.NT$ARCH$]
+%DeviceDesc%=LumenUmdf_Device, root\LumenUmdf
+
+[LumenUmdf_Device.NT]
+CopyFiles=UMDriverCopy
+Include=WUDFRD.inf
+Needs=WUDFRD.NT
+
+[LumenUmdf_Device.NT.HW]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.HW
+
+[UMDriverCopy]
+LumenUmdf.dll
+
+[LumenUmdf_Device.NT.Services]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.Services
+
+[LumenUmdf_Device.NT.Wdf]
+UmdfService=LumenUmdf, LumenUmdf_Install
+UmdfServiceOrder=LumenUmdf
+UmdfDirectHardwareAccess=RejectDirectHardwareAccess
+
+[LumenUmdf_Install]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%13%\LumenUmdf.dll
+
+[Strings]
+ProviderString="Lumen"
+StdMfg="(Standard system devices)"
+DiskId1="Lumen UMDF sample installation media"
+DeviceDesc="Lumen UMDF 2 skeleton (no hardware)"

@@ -1,0 +1,5 @@
+fn main():
+    print("M")
+    return 7
+
+print(main())

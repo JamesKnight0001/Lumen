@@ -1,0 +1,11 @@
+top=175
+lit=255,6699,165,493,16
+const=4096,7,255,4351
+prec=true,254,8,1
+comp=32
+edge_c=5,140737488355328,-4,-1,281474976710656
+edge_d=5,281474976710656,-4,-1
+shadow=11
+lshadow=99
+uret=85
+err=negative shift count

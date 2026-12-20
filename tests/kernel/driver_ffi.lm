@@ -1,0 +1,40 @@
+extern "win64" from "ntoskrnl":
+    fn DbgPrint(fmt: ptr) -> u32
+    fn ExAllocatePool2(flags: u64, bytes: u64, tag: u32) -> ptr
+    fn ExFreePoolWithTag(p: ptr, tag: u32)
+
+repr(C) struct UnicodeString:
+    length: u16
+    maximum_length: u16
+    buffer: *u16
+
+repr(C) struct DriverObject:
+    typ: i16
+    size: i16
+    device_object: ptr
+    volatile flags: u32
+    driver_start: ptr
+    driver_size: u32
+    driver_section: ptr
+    driver_extension: ptr
+    driver_name: UnicodeString
+    hardware_database: ptr
+    fast_io_dispatch: ptr
+    driver_init: ptr
+    driver_start_io: ptr
+    driver_unload: ptr
+
+fn DriverUnload(drv: *DriverObject):
+    DbgPrint(b"[LUMEN.SYS] DriverUnload\n")
+
+export fn DriverEntry(drv: *DriverObject, reg: ptr) -> i32:
+    let dev_name: *u16 = u"\\Device\\LumenTest"
+    let tag: u32 = 0x4D454D4Cu32
+    let p: ptr = ExAllocatePool2(0x40u64, 128u64, tag)
+    if p != mem.null():
+        ExFreePoolWithTag(p, tag)
+    unsafe:
+        drv.driver_unload = &DriverUnload
+    DbgPrint(b"[LUMEN.SYS] DriverEntry loaded\n")
+    let _u = dev_name[0]
+    return 0

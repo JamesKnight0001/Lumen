@@ -1,0 +1,8 @@
+fn evens(xs):
+    return xs.filter(fn(v): v % 2 == 0)
+
+fn main():
+    print(evens([1, 2, 3, 4]))
+    print([1, 2, 3].filter(fn(v): v > 1))
+    let ys = evens([5, 6, 7, 8])
+    print(ys.filter(fn(v): v > 6))

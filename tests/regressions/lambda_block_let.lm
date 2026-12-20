@@ -1,0 +1,9 @@
+fn main():
+    let f = fn():
+        return 7
+    print(f())
+    let g = fn(x):
+        let y = x * 2
+        return y + 1
+    print(g(3))
+    print("after")

@@ -1,0 +1,18 @@
+# Golden: non-ASCII string semantics. Bytes-everywhere model:
+# len = UTF-8 byte count; index N = Nth byte (NOT codepoint); slice = byte slice.
+# mid-multibyte slice yields raw bytes (printf output identical 3-way).
+
+fn main():
+    let s = "héllo"
+    print("len6=", len(s))
+    print("byte0=", s[0])
+    print("byte5=", s[5])
+    print("slice0_6=", s[0:6])
+    print("slice0_3=", s[0:3])
+    print("slice3_6=", s[3:6])
+    let j = "日本語"
+    print("jpl_len=", len(j))
+    print("jpl_byte0=", j[0])
+    print("jpl_byte2=", j[2])
+    print("concat=", "ab" + "é" + "cd")
+    print("repeat=", "hi\x00h".len())

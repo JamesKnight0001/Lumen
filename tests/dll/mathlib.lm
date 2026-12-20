@@ -1,0 +1,25 @@
+# DLL ABI fixture. The top-level statement runs once, lazily, on the first
+# exported call. Every export uses only int64_t/double/void at the C boundary.
+
+print("init")
+
+export fn add(a: i64, b: i64) -> i64:
+    return a + b
+
+export fn scale(x: f64, k: f64) -> f64:
+    return x * k
+
+export fn neg(x: i64) -> i64:
+    return -x
+
+export fn sum5(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64:
+    return a + b + c + d + e
+
+export fn sum8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64:
+    return a + b + c + d + e + f + g + h
+
+export fn mix(a: i64, x: f64, b: i64, y: f64) -> f64:
+    return a + x * b + y
+
+export fn ping() -> nil:
+    print("ping")

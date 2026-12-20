@@ -1,0 +1,4 @@
+from . import helper
+
+fn main():
+    print(helper.value())

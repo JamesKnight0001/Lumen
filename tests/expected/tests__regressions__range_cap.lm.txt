@@ -1,0 +1,10 @@
+[0, 1, 2, 3, 4]
+[2, 3, 4]
+0
+1
+2
+0
+1
+2
+range too large (1000000000000 elements; limit 16777216); use `for i in 0..n` for lazy iteration
+after

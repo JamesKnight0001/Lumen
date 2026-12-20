@@ -1,0 +1,52 @@
+@gpu
+@fastmath
+fn vec_add(a: restrict *f32, b: restrict *f32, c: restrict *f32, n: i32):
+    let idx: i32 = gpu.block_x() * gpu.block_dim_x() + gpu.thread_x()
+    if idx < n:
+        c[idx] = a[idx] + b[idx]
+
+fn main():
+    assert(gpu.available())
+    let name = gpu.device_name(0)
+    assert(gpu.init(0))
+
+    let n = 1048576
+    let bytes = n * 4
+    unsafe:
+        let ha: *f32 = mem.alloc_aligned(bytes, 32)
+        let hb: *f32 = mem.alloc_aligned(bytes, 32)
+        let hc: *f32 = mem.alloc_aligned(bytes, 32)
+        for i in 0..n:
+            ha[i] = float(i % 100) + 0.5
+            hb[i] = float(i % 50) * 2.0 + 0.25
+        let da = gpu.alloc(bytes)
+        let db = gpu.alloc(bytes)
+        let dc = gpu.alloc(bytes)
+        assert(da > 0 and db > 0 and dc > 0)
+        assert(gpu.copy_h2d(da, ha, bytes))
+        assert(gpu.copy_h2d(db, hb, bytes))
+
+        gpu.arg_clear()
+        gpu.arg_buf(da)
+        gpu.arg_buf(db)
+        gpu.arg_buf(dc)
+        gpu.arg_i32(n)
+        let grid = (n + 255) / 256
+        assert(gpu.launch("vec_add", grid, 1, 1, 256, 1, 1))
+        assert(gpu.sync())
+        assert(gpu.copy_d2h(hc, dc, bytes))
+
+        mut errs = 0
+        for i in 0..n:
+            let want = (float(i % 100) + 0.5) + (float(i % 50) * 2.0 + 0.25)
+            let diff = hc[i] - want
+            if diff < -0.001 or diff > 0.001:
+                errs += 1
+        print(f"gpu={name},n={n},errs={errs},sample={hc[0]},{hc[12345]}")
+        assert(errs == 0)
+        gpu.free(da)
+        gpu.free(db)
+        gpu.free(dc)
+        mem.free_aligned(ha)
+        mem.free_aligned(hb)
+        mem.free_aligned(hc)

@@ -1,0 +1,84 @@
+# O3 regression: inline int-list and float-list reads plus `.len()` on proven
+# lists. Lists built and consumed inside one function keep the ilist/flist
+# proofs and take the inline fast path; lists passed to a function lose the
+# proof (call arguments poison it), which exercises the boxed fallback.
+# Note: list reads/lengths are stored in temps before printing, because
+# passing a list expression to a call also poisons the proof.
+
+fn sum_all(xs):
+    # Boxed fallback: `xs` is a parameter, so no proof survives here.
+    s = 0
+    i = 0
+    while i < len(xs):
+        s = s + xs[i]
+        i = i + 1
+    return s
+
+fn main():
+    xs = []
+    fs = []
+    i = 0
+    f = 0.5
+    while i < 100:
+        xs.push(i)
+        fs.push(f)
+        f = f + 0.5
+        i = i + 1
+
+    s = 0
+    i = 0
+    while i < xs.len():
+        s = s + xs[i]
+        i = i + 1
+    t = 0.0
+    i = 0
+    while i < fs.len():
+        t = t + fs[i]
+        i = i + 1
+    n1 = xs.len()
+    n2 = fs.len()
+    print(s)
+    print(t)
+    print(n1)
+    print(n2)
+
+    # Index stores keep the proofs and must be visible to later reads.
+    xs[2] = 99
+    fs[2] = 9.5
+    a = xs[2]
+    b = fs[2]
+    c = xs[3]
+    d = fs[3]
+    print(a)
+    print(b)
+    print(c)
+    print(d)
+
+    s = 0
+    i = 0
+    while i < xs.len():
+        s = s + xs[i]
+        i = i + 1
+    print(s)
+
+    # List literals with int/float elements are proven too.
+    ys = [10, 20, 30]
+    zs = [1.5, 2.5, 3.5]
+    n3 = ys.len()
+    n4 = zs.len()
+    y0 = ys[0]
+    y2 = ys[2]
+    z0 = zs[0]
+    z2 = zs[2]
+    print(n3)
+    print(y0)
+    print(y2)
+    print(n4)
+    print(z0)
+    print(z2)
+
+    # Fallback path through a call with an unproven parameter.
+    ws = [7, 8, 9]
+    print(sum_all(ws))
+
+main()

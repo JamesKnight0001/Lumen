@@ -1,0 +1,13 @@
+struct M:
+    v: int
+
+impl M:
+    fn map(self, f):
+        return self.v
+
+fn main():
+    let x = M(7)
+    if false:
+        let x = [1]
+    elif true:
+        print(x.map(fn(v): v))

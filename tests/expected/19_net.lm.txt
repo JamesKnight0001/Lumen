@@ -1,0 +1,8 @@
+tcp sent bytes: 9
+tcp readable: true
+tcp recv: hello tcp
+tcp reply: ack
+udp timeout nil: true
+udp data: ping udp
+udp from host: 127.0.0.1
+localhost -> 127.0.0.1

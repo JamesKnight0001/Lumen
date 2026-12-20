@@ -1,0 +1,7 @@
+fn main():
+    # Bytes-everywhere casing: ASCII letters fold, non-ASCII bytes pass
+    # through unchanged in both engines.
+    print("Straße".upper())
+    print("ÄBC".lower())
+    print("MiXeD 123".upper())
+    print(len("ÄBC".lower()))

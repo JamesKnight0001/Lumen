@@ -1,0 +1,15 @@
+Ada has 3 cats, 6 paws
+12
+HELLO, LUMEN
+hello, lumen
+true
+HeLLo, Lumen
+trim me
+["a", "b", "c"]
+x-y-z
+ababab
+H
+Lumen
+Hello
+Lumen
+5

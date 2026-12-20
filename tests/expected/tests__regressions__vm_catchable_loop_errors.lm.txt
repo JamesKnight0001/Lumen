@@ -1,0 +1,4 @@
+caught assertion failed
+caught for-loop target is not iterable
+caught range(): step must not be zero
+done
