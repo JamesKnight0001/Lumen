@@ -177,11 +177,12 @@ struct TypeEnv<'a> {
     /// fixpoint only removes names from it.
     ffields: std::cell::RefCell<HashSet<String>>,
     type_names: HashSet<String>,
-    /// No binding anywhere in the program is named `math` / `float`, so
-    /// `math.f(...)` is always the builtin module and `float(x)` always the
-    /// builtin conversion, on both native backends.
+    /// No binding anywhere in the program is named `math` / `float` /
+    /// `int`, so `math.f(...)` is always the builtin module and `float(x)` /
+    /// `int(x)` always the builtin conversion, on both native backends.
     math_free: bool,
     float_free: bool,
+    int_free: bool,
 }
 
 fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
@@ -293,6 +294,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
         type_names,
         math_free: !binders.contains("math"),
         float_free: !binders.contains("float"),
+        int_free: !binders.contains("int"),
     };
 
     // Seed optimistically: assume every param and assigned var is int, then let
@@ -1167,9 +1169,12 @@ fn is_iexpr(
                 && is_iexpr(lhs, func, vars, ret, ilist, env)
                 && is_iexpr(rhs, func, vars, ret, ilist, env)
         }
-        Expr::Call { callee, .. } => {
-            matches!(&**callee, Expr::Ident(n) if env.fns.contains(n) && ret.contains(n))
-        }
+        Expr::Call { callee, args } => match &**callee {
+            // The builtin conversion returns an int or raises (LANG-37).
+            Expr::Ident(n) if n == "int" => env.int_free && args.len() == 1,
+            Expr::Ident(n) => env.fns.contains(n) && ret.contains(n),
+            _ => false,
+        },
         Expr::Field { .. } | Expr::Deref(_) => {
             resolve_caccess_ty(e, func, env).is_some_and(|t| ctype_is_int(&t))
         }

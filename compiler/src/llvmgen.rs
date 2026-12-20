@@ -7117,6 +7117,27 @@ mod backend_regression_tests {
     }
 
     #[test]
+    fn ints_from_int_conversion_get_the_raw_i64_worker() {
+        // int(text) returns an int or raises, so a recursive int function
+        // fed by it still gets the unboxed fastcc worker (PERF-23).
+        let src = concat!(
+            "import os\n",
+            "fn fib(n: int) -> int:\n",
+            "    if n < 2:\n",
+            "        return n\n",
+            "    return fib(n - 1) + fib(n - 2)\n",
+            "fn main():\n",
+            "    print(fib(int(os.getenv(\"N\"))))\n",
+        );
+        let ir = generate(src).expect("fib codegen");
+        assert!(ir.contains("define internal fastcc i64 @lmraw_fib"), "{ir}");
+        // A program that binds its own `int` gets no such proof.
+        let shadowed = generate(&src.replace("fn main():\n", "fn int(x):\n    return x\nfn main():\n"))
+            .expect("shadowed int codegen");
+        assert!(!shadowed.contains("@lmraw_fib"), "{shadowed}");
+    }
+
+    #[test]
     fn repr_c_float_loop_has_no_runtime_calls() {
         let ir = generate(concat!(
             "repr(C) struct Particle:\n",
