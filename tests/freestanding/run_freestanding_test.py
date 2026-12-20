@@ -21,11 +21,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-COMPILER = ROOT / "compiler" / "target" / "debug" / "lumen.exe"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hosttools  # noqa: E402
+
+ROOT = hosttools.ROOT
+COMPILER = hosttools.lumen_bin()
 HERE = Path(__file__).resolve().parent
 KERNEL = HERE / "kernel.lm"
-QEMU = Path("C:/msys64/mingw64/bin/qemu-system-x86_64.exe")
+QEMU = hosttools.qemu("x86_64")
 EXPECTED_EXIT = (42 << 1) | 1
 
 
@@ -49,14 +52,8 @@ def sha(path: Path) -> str:
 
 
 def main() -> int:
-    if os.name != "nt":
-        print("SKIP: the freestanding test uses a Windows QEMU binary")
-        return 0
     if not COMPILER.exists():
         print(f"FAIL: compiler not found at {COMPILER}", file=sys.stderr)
-        return 1
-    if not QEMU.exists():
-        print(f"FAIL: QEMU not found at {QEMU}", file=sys.stderr)
         return 1
     if shutil.which("objdump") is None:
         print("FAIL: objdump must be on PATH", file=sys.stderr)
@@ -92,27 +89,31 @@ def main() -> int:
         require("target triple = \"i686-unknown-none\"" in text, "wrong IR target")
         require("lumen_gc" not in text and "lumen_str" not in text, "runtime leaked into IR")
 
-        qemu = run(
-            [
-                QEMU,
-                "-kernel",
-                elf,
-                "-m",
-                "128M",
-                "-display",
-                "none",
-                "-no-reboot",
-                "-device",
-                "isa-debug-exit,iobase=0xf4,iosize=0x04",
-            ],
-            timeout=30,
-        )
-        require(
-            qemu.returncode == EXPECTED_EXIT,
-            f"QEMU exit {qemu.returncode}, expected {EXPECTED_EXIT} "
-            f"(stderr: {qemu.stderr})",
-        )
-        print("PASS: i686 bare-metal image runs (exit 42 via isa-debug-exit)")
+        if QEMU is None:
+            skipped = hosttools.missing_qemu_line("the i686 boot")
+        else:
+            skipped = None
+            qemu = run(
+                [
+                    QEMU,
+                    "-kernel",
+                    elf,
+                    "-m",
+                    "128M",
+                    "-display",
+                    "none",
+                    "-no-reboot",
+                    "-device",
+                    "isa-debug-exit,iobase=0xf4,iosize=0x04",
+                ],
+                timeout=30,
+            )
+            require(
+                qemu.returncode == EXPECTED_EXIT,
+                f"QEMU exit {qemu.returncode}, expected {EXPECTED_EXIT} "
+                f"(stderr: {qemu.stderr})",
+            )
+            print("PASS: i686 bare-metal image runs (exit 42 via isa-debug-exit)")
 
         # Reproducible: same source and flags -> identical bytes.
         elf2 = base / "kernel2.elf"
@@ -185,6 +186,9 @@ def main() -> int:
             "missing hosted-target diagnostic",
         )
 
+    if skipped:
+        print(skipped)
+        return 0
     print("PASS: freestanding test")
     return 0
 

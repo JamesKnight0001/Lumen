@@ -47,3 +47,4 @@ compiler/src/graphify-out/
 # Generated native libraries from the interpreter FFI fixture
 examples/ffi/*.so
 examples/ffi/*.dll
+__pycache__/

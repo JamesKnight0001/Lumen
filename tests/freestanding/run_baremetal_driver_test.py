@@ -14,11 +14,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-COMPILER = ROOT / "compiler" / "target" / "debug" / "lumen.exe"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hosttools  # noqa: E402
+
+ROOT = hosttools.ROOT
+COMPILER = hosttools.lumen_bin()
 SERIAL_LM = ROOT / "tests" / "freestanding" / "driver_serial.lm"
 WINDRV_LM = ROOT / "tests" / "kernel" / "driver.lm"
-QEMU = Path("C:/msys64/mingw64/bin/qemu-system-x86_64.exe")
+QEMU = hosttools.qemu("x86_64")
 EXPECTED_EXIT = (42 << 1) | 1
 
 
@@ -60,7 +63,7 @@ def main() -> int:
         require("inb" in ll1 and "outb" in ll1, "missing io.in8/out8 inline asm")
         require("fence seq_cst" in ll1, "missing mem.fence in bare-metal IR")
 
-        if os.name == "nt" and QEMU.exists():
+        if QEMU is not None:
             qemu = run(
                 [
                     QEMU,
@@ -88,7 +91,7 @@ def main() -> int:
             )
             print("PASS: i686 bare-metal serial+MMIO driver booted in QEMU ('LUMEN-DRV', exit 42)")
         else:
-            print("SKIP: QEMU not available for runtime execution")
+            print(hosttools.missing_qemu_line("the i686 driver boot"))
 
         # --- 2. x86_64-pc-windows-msvc Windows .sys kernel driver ---
         sys1 = base / "lumen_drv.sys"
