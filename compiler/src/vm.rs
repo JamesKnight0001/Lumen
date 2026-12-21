@@ -1433,6 +1433,14 @@ impl<'a> FnCompiler<'a> {
                     var_reg,
                     jump_end: 0,
                 });
+                // Top-level code reads names as globals (locals are not
+                // consulted there), so publish the variable as a `for` loop
+                // does. Lowering gives it a fresh name (`#compN`, `#mfN`),
+                // so no user binding is touched.
+                if self.is_top_level {
+                    let gid = self.intern_global(var);
+                    self.emit(Op::StoreGlobal { global: gid, src: var_reg });
+                }
                 let skip_jump = if let Some(c) = cond {
                     let cr = self.compile_expr(c)?;
                     Some(self.emit(Op::JumpIfFalse {

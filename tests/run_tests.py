@@ -153,6 +153,7 @@ CASES = [
     ("tests/regressions/numeric_text_parse.lm", "both", None),  # int()/float() of text raise on bad input everywhere
     ("tests/regressions/fused_compare_branches.lm", "both", None),  # fused VM compare-branch and immediate ops keep generic semantics
     ("tests/regressions/operator_error_messages.lm", "both", None),  # operator and truthiness errors read the same on every engine
+    ("tests/regressions/top_level_comprehensions.lm", "both", None),  # comprehensions and map/filter work in top-level code on the VM
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),

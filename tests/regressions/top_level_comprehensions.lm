@@ -1,0 +1,16 @@
+# Comprehensions and the list methods that lower to them work in top-level
+# code, not only inside a function. The VM used to fail with
+# "undefined variable: #comp0" / "#mf1" (the docs' own examples).
+fn double(x): return x * 2
+fn is_even(x): return x % 2 == 0
+
+print([x * x for x in 0..6])
+print([n for n in 0..10 if n % 2 == 0])
+print([c for c in "lumen"])
+print([1, 2, 3].map(double))
+print([1, 2, 3, 4].filter(is_even))
+print([1, 2, 3].map(fn(x) = x * x))
+let x = "outer"
+print([x for x in 0..3], x)
+let rows = [[r * c for c in 1..4] for r in 1..3]
+print(rows)
