@@ -157,6 +157,7 @@ CASES = [
     ("tests/regressions/stdlib_csv.lm", "both", None),  # the csv module is written in Lumen and embedded in the compiler
     ("tests/regressions/str_find_start.lm", "both", None),  # str.find(sub, start) follows Python on every engine
     ("tests/regressions/vm_frame_stack.lm", "both", None),  # deep, wide calls overflow the VM register stack into heap frames
+    ("tests/regressions/join_and_fstring_text.lm", "both", None),  # join and f-string fast paths keep each value's text
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),

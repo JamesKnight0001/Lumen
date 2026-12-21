@@ -3110,14 +3110,24 @@ impl Vm {
                     }
                 }
                 Op::FormatStr { dst, parts } => {
-                    let mut out = String::new();
+                    let mut out = String::with_capacity(32);
                     for p in parts.iter() {
                         match p {
                             FPartCompiled::Lit(s) => out.push_str(s),
-                            FPartCompiled::Reg(r) => {
-                                let v = regs[*r as usize].clone();
-                                out.push_str(&vm_try!('op, self.format_val(&v, true, 0)));
-                            }
+                            // Strings and scalars print as their Display text
+                            // (format_val's top-level rule); write them in
+                            // place instead of building a String per part.
+                            FPartCompiled::Reg(r) => match &regs[*r as usize] {
+                                Value::Str(s) => out.push_str(s),
+                                v if v.is_scalar() => {
+                                    use std::fmt::Write;
+                                    let _ = write!(out, "{v}");
+                                }
+                                v => {
+                                    let v = v.clone();
+                                    out.push_str(&vm_try!('op, self.format_val(&v, true, 0)));
+                                }
+                            },
                         }
                     }
                     Value::store(&mut regs[*dst as usize], Value::Str(Rc::new(out)));

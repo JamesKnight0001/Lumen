@@ -1699,9 +1699,7 @@ impl Interp {
                                 Value::Str(s) => s.to_string(),
                                 _ => return Err("join separator must be a string".into()),
                             };
-                            let parts: Vec<String> =
-                                items.borrow().iter().map(|v| format!("{}", v)).collect();
-                            return Ok(Value::Str(Rc::new(parts.join(&sep))));
+                            return Ok(Value::Str(Rc::new(join_values(&items.borrow(), &sep))));
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -2060,9 +2058,7 @@ impl Interp {
                         }
                         "join" => {
                             if let Value::List(items) = self.eval(&args[0], env)? {
-                                let parts: Vec<String> =
-                                    items.borrow().iter().map(|v| format!("{}", v)).collect();
-                                return Ok(Value::Str(Rc::new(parts.join(s))));
+                                return Ok(Value::Str(Rc::new(join_values(&items.borrow(), s))));
                             }
                             return Err("join arg must be a list".into());
                         }
@@ -3546,9 +3542,7 @@ impl Interp {
                             Value::Str(s) => s.as_str(),
                             _ => return Err("join separator must be a string".into()),
                         };
-                        let parts: Vec<String> =
-                            items.borrow().iter().map(|v| format!("{}", v)).collect();
-                        Ok(Some(Value::Str(Rc::new(parts.join(sep)))))
+                        Ok(Some(Value::Str(Rc::new(join_values(&items.borrow(), sep)))))
                     }
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
@@ -3694,9 +3688,7 @@ impl Interp {
                         let Value::List(items) = &args[0] else {
                             return Err("join arg must be a list".into());
                         };
-                        let parts: Vec<String> =
-                            items.borrow().iter().map(|v| format!("{}", v)).collect();
-                        Ok(Some(Value::Str(Rc::new(parts.join(s)))))
+                        Ok(Some(Value::Str(Rc::new(join_values(&items.borrow(), s)))))
                     }
                     "repeat" => {
                         let Value::Int(n) = args[0] else {
@@ -4044,6 +4036,33 @@ pub(crate) fn str_find_from(s: &str, sub: &str, start: i64) -> i64 {
         None => hay.windows(sub.len()).position(|w| w == sub.as_bytes()),
     };
     found.map(|i| (st + i) as i64).unwrap_or(-1)
+}
+
+/// `sep.join(items)` and `items.join(sep)`: each item's display text with
+/// `sep` between them. Strings are copied straight into one buffer sized
+/// up front; other values are formatted into it, so no per-item String is
+/// allocated.
+pub(crate) fn join_values(items: &[Value], sep: &str) -> String {
+    use std::fmt::Write;
+    let mut cap = sep.len() * items.len().saturating_sub(1);
+    for v in items {
+        if let Value::Str(s) = v {
+            cap += s.len();
+        }
+    }
+    let mut out = String::with_capacity(cap);
+    for (i, v) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        match v {
+            Value::Str(s) => out.push_str(s),
+            other => {
+                let _ = write!(out, "{other}");
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {

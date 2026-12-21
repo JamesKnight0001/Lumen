@@ -1,0 +1,38 @@
+# join and f-strings print each value as before after the fast paths:
+# strings copied, scalars by their display text, other values formatted.
+# Native join needs string items (docs/syntax/lists.md), so mixed values
+# are converted with str() first.
+
+struct Pt:
+    x: int
+    y: int
+
+struct Named:
+    n: str
+
+impl Named:
+    fn __str__(self) -> str:
+        return "<" + self.n + ">"
+
+fn main():
+    print(",".join(["a", "b", "c"]))
+    print("".join(["x", "y"]))
+    print("-".join([]))
+    print("-".join(["solo"]))
+    print(" | ".join([str(x) for x in [1, 2.5, true, nil, -7]]))
+    print(", ".join([str(x) for x in [[1, 2], ["s"], {"k": 1}]]))
+    print("/".join(["héllo", "wörld", "✓"]))
+    print(["p", "q"].join("+"))
+    print([str(x) for x in [1, 2, 3]].join(""))
+    let i = 42
+    let f = 0.1 + 0.2
+    let b = false
+    let s = "str"
+    let xs = [1, "two"]
+    print(f"i={i} f={f} b={b} s={s} nil={nil} xs={xs}")
+    print(f"{Pt(x: 1, y: 2)} and {Named(n: "z")}")
+    print(f"{1e21} {-0.0} {3.0} {i * 2}")
+    let parts = []
+    for k in 0..5:
+        parts.push(f"item-{k}")
+    print(",".join(parts))
