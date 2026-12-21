@@ -4,11 +4,12 @@ Run every PowerShell block from the **Lumen repository root**, the directory con
 
 ## One-command gate
 
-`tests/gate.py` runs the suites below in order and reports each one as PASS, FAIL or SKIP with a reason. The fast level builds the debug CLI, runs the Cargo tests and runs the differential suite on the default VM engine. The full level adds clippy with warnings denied, the interpreter run of the differential suite, a sweep under `LUMEN_GC_STRESS=1` and `LUMEN_CYCLE_STRESS=1`, the C runtime harnesses, and the DLL, ABI, stack-trace, thread, freestanding and Dodge replay suites. It also runs the Lumenlance, Lumen_lang and packages tests when those sibling folders sit next to this checkout.
+`tests/gate.py` runs the suites below in order and reports each one as PASS, FAIL or SKIP with a reason. The fast level builds the debug CLI, runs the Cargo tests and runs the differential suite on the default VM engine. The full level adds clippy with warnings denied, the interpreter run of the differential suite, a sweep under `LUMEN_GC_STRESS=1` and `LUMEN_CYCLE_STRESS=1`, the C runtime harnesses, and the DLL, ABI, stack-trace, thread, freestanding and Dodge replay suites, the doc-example checker, and 600 fuzzed programs. The nightly level adds 3,000 more fuzzed programs. It also runs the Lumenlance, Lumen_lang and packages tests when those sibling folders sit next to this checkout.
 
 ```powershell
 python .\tests\gate.py fast
 python .\tests\gate.py full
+python .\tests\gate.py nightly
 python .\tests\gate.py full --only abi,threads   # selected suites; the rest report SKIP
 python .\tests\gate.py full --list               # print the plan without running it
 ```
@@ -61,6 +62,31 @@ python .\tests\run_tests.py
 ```
 
 For each `both` case the runner compares the interpreter, explicit LLVM and ASM executables, and the expected text after normalizing newlines. It repeats the interpreter and LLVM runs with `LUMEN_NO_OPT=1`. For a release CLI, build with `cargo build --release --manifest-path .\compiler\Cargo.toml` and set `$env:LUMEN_TEST_COMPILER = (Resolve-Path .\compiler\target\release\lumen.exe).Path` before running the suite. The runner iterates its `CASES` list using a fixed temporary executable, so run one copy at a time.
+
+## Differential fuzzing
+
+`tests/fuzz/run_fuzz.py` runs three program generators and compares the
+engines on each program. The interpreter is the reference. The strict VM runs
+every program, and LLVM and ASM builds run every fifth. `gen.py` covers
+arithmetic, control flow, functions, lists and maps. `gen2.py` covers string,
+list and map methods, float spelling, structs and errors. `gen3.py` covers
+48-bit wrapping, bit operations, enums with `match`, closures and nested
+lists. A program is flagged when an engine's output differs, the reference
+stops on an error, an engine times out, a build fails, or an engine prints
+nothing.
+
+```powershell
+python .\tests\fuzz\run_fuzz.py                       # 200 seeds per generator (the full gate)
+python .\tests\fuzz\run_fuzz.py --seeds 1000 --first-seed 1001   # the nightly size
+python .\tests\gate.py nightly                         # full, plus fuzz-nightly
+```
+
+Each flagged program is saved under `tests/fuzz/failures/gen<g>-<seed>/`
+(ignored by Git). The directory holds `source.lm`, every engine's raw stdout
+and stderr, and `meta.json` with the commands, environment, exit codes,
+reasons and a `replay` line. Generation is deterministic, so the replay line
+regenerates the same program in any directory. Add `--no-opt` to compare with
+the Lumen optimizer off. `LUMEN_BIN` or `--lumen` selects the compiler.
 
 ## Optional C runtime checks
 

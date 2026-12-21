@@ -79,6 +79,10 @@ def count_unittest(out):
     return ran - bad, bad
 
 
+# Each level runs its own suites and every lower level's.
+LEVELS = {"fast": 0, "full": 1, "nightly": 2}
+
+
 def py(*parts):
     return [sys.executable, os.path.join(HERE, *parts)]
 
@@ -119,6 +123,10 @@ def suites():
                                 "-p", "test_doc_blocks.py"], level="fast", counter=count_unittest,
               needs=[os.path.join(HERE, "docs", "test_doc_blocks.py")],
               why="the doc checker fails on wrong annotations, reasonless no-run blocks and failing blocks"),
+        Suite("fuzz-selftest", [sys.executable, "-m", "unittest", "discover", "-s", os.path.join(HERE, "fuzz"),
+                                "-p", "test_run_fuzz.py"], level="fast", counter=count_unittest,
+              needs=[os.path.join(HERE, "fuzz", "test_run_fuzz.py")],
+              why="the fuzz runner flags divergence, timeouts, failed builds and missing output, and replays"),
         Suite("clippy", ["cargo", "clippy", "--manifest-path", MANIFEST, "--all-targets",
                          "--", "-D", "warnings"], level="full", min_cases=0),
         Suite("stress-sweep", py("run_tests.py"), level="full", counter=count_runner,
@@ -161,6 +169,13 @@ def suites():
         Suite("docs", py("docs", "run_doc_blocks.py"), level="full", env=lumen_env, min_cases=0,
               needs=[os.path.join(HERE, "docs", "run_doc_blocks.py")], timeout=2400,
               why="every Lumen block in Lumen/docs runs on the strict VM and LLVM and prints what it claims"),
+        Suite("fuzz", py("fuzz", "run_fuzz.py") + ["--seeds", "200"], level="full", env=lumen_env,
+              counter=count_runner, needs=[os.path.join(HERE, "fuzz", "run_fuzz.py")], timeout=3600,
+              why="200 generated programs per generator agree on interp and strict VM, every fifth on LLVM and ASM"),
+        Suite("fuzz-nightly", py("fuzz", "run_fuzz.py") + ["--seeds", "1000", "--first-seed", "1001"],
+              level="nightly", env=lumen_env, counter=count_runner, timeout=7200,
+              needs=[os.path.join(HERE, "fuzz", "run_fuzz.py")],
+              why="1,000 further programs per generator, past the seeds the full gate covers"),
         Suite("interop-layout", py("interop", "layout.py"), level="full", env=lumen_env, min_cases=0,
               needs=[os.path.join(HERE, "interop", "layout.py")],
               why="repr(C) sizeof/alignof/offsetof on every engine and target agree with C"),
@@ -258,7 +273,7 @@ def evaluate(suite, rc, out, elapsed):
 
 def main():
     ap = argparse.ArgumentParser(description="Lumen verification gate")
-    ap.add_argument("level", choices=["fast", "full"])
+    ap.add_argument("level", choices=list(LEVELS))
     ap.add_argument("--scope", choices=["checkout", "workspace"])
     ap.add_argument("--only")
     ap.add_argument("--report", default=os.path.join(HERE, "gate-report.json"))
@@ -268,14 +283,16 @@ def main():
     scope = a.scope or ("workspace" if all(os.path.isdir(os.path.join(WORKSPACE, d)) for d in SIBLINGS)
                         else "checkout")
     only = set(a.only.split(",")) if a.only else None
-    plan = [s for s in suites() if a.level == "full" or s.level == "fast"]
+    plan = [s for s in suites() if LEVELS[s.level] <= LEVELS[a.level]]
     if only:
         unknown = only - {s.name for s in plan}
         if unknown:
             sys.exit(f"gate: unknown suite(s) for '{a.level}': {', '.join(sorted(unknown))}")
     if a.list:
         for s in plan:
-            print(f"{s.level:5} {s.name:20} {' '.join(s.cmd)[:110]}")
+            shown = [os.path.relpath(c, ROOT) if os.path.isabs(c) and c.startswith(ROOT) else
+                     os.path.basename(c) if os.path.isabs(c) else c for c in s.cmd]
+            print(f"{s.level:7} {s.name:20} {' '.join(shown)[:110]}")
         return
 
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"

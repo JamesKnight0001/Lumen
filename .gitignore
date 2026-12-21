@@ -32,6 +32,8 @@ tests/*
 !tests/concurrency/
 !tests/diagnostics/
 !tests/docs/
+!tests/fuzz/
+tests/fuzz/failures/
 !tests/dll/
 !tests/freestanding/
 !tests/gpu/
