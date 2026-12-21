@@ -1991,6 +1991,10 @@ impl Codegen {
                     ctx.var_types.insert(name.clone(), ty.clone());
                 } else if let Expr::Cast { ty: cast_ty, .. } = value {
                     ctx.var_types.insert(name.clone(), cast_ty.clone());
+                } else if let Some(st) =
+                    crate::cabi::extern_struct_return(value, &self.externs, &self.cabi)
+                {
+                    ctx.var_types.insert(name.clone(), st);
                 } else {
                     ctx.var_types.remove(name);
                 }
@@ -3000,6 +3004,11 @@ impl Codegen {
                 {
                     self.gen_caccess_load(&acc, ctx, out)?;
                     return Ok(());
+                }
+                if let Some(msg) =
+                    crate::cabi::field_on_extern_struct_call(e, &self.externs, &self.cabi)
+                {
+                    return Err(self.err(msg));
                 }
                 self.gen_expr(obj, ctx, out)?;
                 let lbl = self.add_string(name);

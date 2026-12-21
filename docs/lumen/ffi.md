@@ -35,13 +35,37 @@ Use the exact C widths. extern C and extern system are accepted by the parser; o
 | ptr, typed pointer, function pointer | Native pointer word; `cffi.cbuf` can be passed to a pointer parameter |
 | str parameter | Temporary NUL-terminated UTF-8 copy, valid for the duration of the call; interior NUL is rejected |
 | str return | Copies borrowed NUL-terminated UTF-8 without freeing it; NULL and invalid UTF-8 are errors |
-| repr(C) struct pointer | Pass a writable cbuf with the native size and layout; by-value structs are rejected by interpreted engines |
+| repr(C) struct pointer | Pass a writable cbuf with the native size and layout |
+| repr(C) struct by value | Native executables (LLVM and ASM) pass and return it with the platform C ABI; the interpreter and VM reject it, so pass a pointer there |
 
 The interpreted engines support up to 16 native argument words. Declarations with `...` are rejected before loading the library. A variadic C function can use a fixed declaration when every supplied variadic argument is an integer or pointer and the ABI contract matches.
 
 Hosted Lumen already stores signed 64-bit integers, with native OBJ_INT64 promotion beyond its inline representation. Signed i64 returns preserve all 64 bits. An unsigned return above i64::MAX raises an overflow error; use ptr for opaque words or a cbuf output parameter for arbitrary unsigned bits. Negative integers are rejected for unsigned parameters. Pointer words retain their full width.
 
 C must not retain a temporary string pointer after the call. A str is immutable and cannot be passed as writable pointer storage. Use a cbuf for writable memory or a pointer that must remain live beyond the call. Declare caller-owned heap strings as ptr and release them through the library's matching allocator. In particular, do not free a Windows CRT allocation through another runtime's allocator.
+
+## Structs by value in native executables
+
+`lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory.
+
+~~~~lumen no-run: needs a compiled C library
+repr(C) struct Pair:
+    a: i32
+    b: i32
+
+extern "C" from "./pairs.dll":
+    fn make_pair(a: i32, b: i32) -> Pair
+    fn pair_sum(p: Pair) -> i64
+
+fn main():
+    let p = make_pair(5, 7)
+    print(p.a, p.b)
+    print(pair_sum(Pair(a: 15, b: 6)))
+~~~~
+
+Bind a returned struct to a variable before reading its fields. `make_pair(5, 7).a` is a compile error that says to write `let p = make_pair(5, 7)` and then read `p.a`. The interpreter and the VM reject by-value structs with an error that names the function. Declare the parameter as a pointer and pass a cbuf when the same program has to run there.
+
+`tests/interop/call_abi.py` checks these calls against a C driver on every engine. It covers mixed integer and float arguments, stack spills and struct sizes from 3 to 24 bytes.
 
 ## Dynamic loading and buffers
 

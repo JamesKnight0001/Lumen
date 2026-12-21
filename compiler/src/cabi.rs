@@ -1441,6 +1441,51 @@ pub fn resolve_addr(
     }))
 }
 
+/// The type an unannotated `let` takes from a call to an extern C function
+/// that returns a repr(C) struct by value. Native backends hold that result
+/// as raw C storage, so field reads need the static struct type (COMPAT-10).
+pub fn extern_struct_return(
+    value: &Expr,
+    externs: &HashMap<String, crate::ast::ExternFn>,
+    layout: &CLayout,
+) -> Option<Type> {
+    let Expr::Call { callee, .. } = value else {
+        return None;
+    };
+    let Expr::Ident(name) = callee.as_ref() else {
+        return None;
+    };
+    match &externs.get(name)?.ret {
+        Type::Named(n) if layout.get(n).is_some() => Some(Type::Named(n.clone())),
+        _ => None,
+    }
+}
+
+/// An error for reading a field straight off such a call (`mk(1).x`), which
+/// has no variable to carry the struct type.
+pub fn field_on_extern_struct_call(
+    expr: &Expr,
+    externs: &HashMap<String, crate::ast::ExternFn>,
+    layout: &CLayout,
+) -> Option<String> {
+    let Expr::Field { obj, name } = expr else {
+        return None;
+    };
+    let ty = extern_struct_return(obj, externs, layout)?;
+    let Expr::Call { callee, .. } = obj.as_ref() else {
+        return None;
+    };
+    let Expr::Ident(f) = callee.as_ref() else {
+        return None;
+    };
+    let Type::Named(sn) = ty else {
+        return None;
+    };
+    Some(format!(
+        "cannot read field '{name}' directly from the {sn} that extern '{f}' returns; bind it first, as in `let v = {f}(...)`, then read `v.{name}`"
+    ))
+}
+
 /// Resolve a C pointer/field/array access rooted in `var_types`.
 /// Returns `Ok(None)` when `expr` is not rooted at a typed C pointer (normal managed dispatch applies).
 pub fn resolve_access(

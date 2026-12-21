@@ -88,6 +88,12 @@ reasons and a `replay` line. Generation is deterministic, so the replay line
 regenerates the same program in any directory. Add `--no-opt` to compare with
 the Lumen optimizer off. `LUMEN_BIN` or `--lumen` selects the compiler.
 
+## C interop oracles
+
+- `python tests/interop/layout.py` compares repr(C) `sizeof`, `alignof` and `offsetof` with C. It runs on every host engine and, through clang, on every target.
+- `python tests/interop/call_abi.py` builds one C library and one C driver from a case table, and makes the same `extern` calls from Lumen. Scalar and pointer cases must print C's values on all four engines. By-value struct cases must match on LLVM and ASM, and the interpreted engines must reject them.
+- To prove a check compares something, run `--mutate CASE.INDEX=TYPE`, for example `--mutate mixed.1=f64`. That declares one parameter wrongly, and the run must fail.
+
 ## Optional C runtime checks
 
 The tracked C harness calls the runtime directly and checks ordered-map deletion, compaction, ordering, and GC roots on both the heap and the arena. Compile it separately with MinGW-w64 GCC. [Ordered-map harness](../../compiler/tests/ordered_map_runtime.c) · [C runtime](../../compiler/runtime/lumen_rt.c)
