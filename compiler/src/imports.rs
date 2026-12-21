@@ -64,6 +64,27 @@ struct Resolver<'a> {
     target: Option<HostedTarget>,
 }
 
+/// The error for using a private name of module `shown` (keyed `key`). A
+/// stdlib module cannot be edited, so it lists the public API instead of
+/// suggesting `pub`.
+fn private_message(key: &str, shown: &str, sym: &str, verb: &str) -> String {
+    let stdlib = key
+        .strip_prefix(crate::stdlib_lm::VIRTUAL_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.strip_suffix(".lm"));
+    if let Some(name) = stdlib {
+        let api: Vec<String> = crate::stdlib_lm::exports(name)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        return format!(
+            "'{sym}' is internal to the stdlib module '{name}'; its functions are {}",
+            api.join(", ")
+        );
+    }
+    format!("'{sym}' is private in module '{shown}'; mark it with `pub` to {verb} it")
+}
+
 fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileError> {
     std::fs::canonicalize(path).map_err(|e| {
         crate::CompileError::Import(format!(
@@ -498,7 +519,9 @@ impl<'a> Resolver<'a> {
                         imp.level,
                         self.target,
                     )?;
-                if !parent_path.is_file() {
+                let embedded_parent =
+                    imp.level == 0 && crate::stdlib_lm::source(module).is_some();
+                if !parent_path.is_file() && !embedded_parent {
                     for name in &imp.names {
                         let submodule = format!("{module}.{name}");
                         let synthetic = vec![Item::Import(ImportDef {
@@ -631,9 +654,8 @@ impl<'a> Resolver<'a> {
                     for sym in &imp.names {
                         if let Some(mangled) = target.resolve_symbol(sym) {
                             if !target.public_names.contains(sym) {
-                                return Err(crate::CompileError::Import(format!(
-                                    "'{}' is private in module '{}'; mark it with `pub` to import it",
-                                    sym, module
+                                return Err(crate::CompileError::Import(private_message(
+                                    &key, module, sym, "import",
                                 )));
                             }
                             let bind_name = imp
@@ -718,9 +740,8 @@ impl<'a> Resolver<'a> {
         };
         if let Some(mangled) = target.resolve_symbol(sym) {
             if !target.public_names.contains(sym) {
-                return Err(crate::CompileError::Import(format!(
-                    "'{}' is private in module '{}'; mark it with `pub` to access it",
-                    sym, alias
+                return Err(crate::CompileError::Import(private_message(
+                    target_key, alias, sym, "access",
                 )));
             }
             Ok(Some(mangled))

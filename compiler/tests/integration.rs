@@ -5946,3 +5946,34 @@ fn errors_inside_a_stdlib_module_name_its_virtual_file() {
     assert!(d.contains(r#""file":"<stdlib>/csv.lm""#), "{d}");
     assert!(d.contains("delimiter must be one character"), "{d}");
 }
+
+#[test]
+fn stdlib_module_helpers_are_private() {
+    let d = diagnostic_json(
+        "stdlib-private",
+        &[("main.lm", "import csv\nprint(csv.quote_field(\"a\", \",\"))\n")],
+        &["run"],
+        "main.lm",
+    );
+    assert!(
+        d.contains("'quote_field' is internal to the stdlib module 'csv'; its functions are parse, parse_records, stringify, stringify_records"),
+        "{d}"
+    );
+}
+
+#[test]
+fn from_imports_name_stdlib_module_functions() {
+    let (out, err) = run_in_dir(
+        "stdlib-from",
+        &[("main.lm", "from csv import parse, stringify as dump\nprint(dump(parse(\"a,b\")))\n")],
+        "main.lm",
+    );
+    assert_eq!(out, "a,b\n", "{err}");
+    let d = diagnostic_json(
+        "stdlib-from-private",
+        &[("main.lm", "from csv import quote_field\n")],
+        &["check"],
+        "main.lm",
+    );
+    assert!(d.contains("internal to the stdlib module 'csv'"), "{d}");
+}

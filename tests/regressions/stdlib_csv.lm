@@ -13,20 +13,20 @@ print(csv.parse("a,b,"))
 print(csv.parse("x;y;\"a;b\"", ";"))
 print(csv.parse("a\tb\n1\t2", "\t"))
 
-let people = csv.read_dicts("name,age\nana,31\nbo,27\n\n")
+let people = csv.parse_records("name,age\nana,31\nbo,27\n\ncy\ndi,40,extra\n")
 for p in people:
-    print(p["name"], p["age"])
+    print(p["name"], p["age"], p.len())
 
-let out = csv.write([["id", "text"], [1, "a,b"], [2, "say \"hi\""], [3, nil], [4.5, "x\ny"]])
+let out = csv.stringify([["id", "text"], [1, "a,b"], [2, "say \"hi\""], [3, nil], [4.5, "x\ny"]])
 print(out)
 print(f"{csv.parse(out)}" == f"{[["id", "text"], ["1", "a,b"], ["2", "say \"hi\""], ["3", ""], ["4.5", "x\ny"]]}")
-print(csv.write_dicts(people, ["age", "name", "city"], "|"))
+print(csv.stringify_records(people, ["age", "name", "city"], "|"))
 
 # Same rows as the native parser where both apply. Lists compare by
 # identity, so compare their printed forms.
 let plain = "a,b,c\n1,\"2,3\",4\n\"q\"\"x\",,z"
 print(f"{csv.parse(plain)}" == f"{encoding.csv_parse(plain)}")
-print(csv.write(csv.parse(plain)) == encoding.csv_stringify(encoding.csv_parse(plain)))
+print(csv.stringify(csv.parse(plain)) == encoding.csv_stringify(encoding.csv_parse(plain)))
 
 fn tries(f):
     try:
@@ -39,8 +39,8 @@ fn bad_quote():
     return csv.parse("a,\"never closed")
 fn bad_delim():
     return csv.parse("a", "ab")
-fn ragged():
-    return csv.read_dicts("a,b\n1\n")
+fn bad_writer():
+    return csv.stringify([["a"]], "")
 print(tries(bad_quote))
 print(tries(bad_delim))
-print(tries(ragged))
+print(tries(bad_writer))

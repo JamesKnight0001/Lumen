@@ -20,13 +20,86 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     MODULES.iter().map(|(n, _)| *n)
 }
 
+/// A `pub` function of an embedded module, as editor tooling shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    pub name: String,
+    /// The parameter list as written, such as `text, delimiter = ","`.
+    pub params: String,
+    /// Number of parameters, and how many have no default.
+    pub arity: usize,
+    pub required: usize,
+    /// The `#` comment lines directly above the function, joined.
+    pub doc: String,
+}
+
+/// The `pub` functions of module `name`, in source order. Empty when the
+/// stdlib has no such module.
+pub fn exports(name: &str) -> Vec<Export> {
+    let Some(src) = source(name) else {
+        return Vec::new();
+    };
+    let Ok(prog) = crate::parse_program(src) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = src.lines().collect();
+    prog.iter()
+        .filter_map(|item| match item {
+            crate::ast::Item::Fn(f) if f.is_pub => Some(f),
+            _ => None,
+        })
+        .map(|f| {
+            let head = format!("pub fn {}(", f.name);
+            let at = lines.iter().position(|l| l.starts_with(&head));
+            let params = at
+                .and_then(|i| {
+                    let rest = &lines[i][head.len()..];
+                    rest.rfind(')').map(|end| rest[..end].to_string())
+                })
+                .unwrap_or_default();
+            let mut doc = Vec::new();
+            if let Some(i) = at {
+                let mut j = i;
+                while j > 0 && lines[j - 1].trim_start().starts_with('#') {
+                    j -= 1;
+                    doc.push(lines[j].trim_start().trim_start_matches('#').trim());
+                }
+            }
+            doc.reverse();
+            Export {
+                name: f.name.clone(),
+                params,
+                arity: f.params.len(),
+                required: f.params.iter().filter(|p| p.default.is_none()).count(),
+                doc: doc.join(" "),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn csv_exports_only_its_public_api_with_signatures_and_docs() {
+        let ex = super::exports("csv");
+        let names: Vec<&str> = ex.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["parse", "parse_records", "stringify", "stringify_records"]);
+        assert_eq!(ex[0].params, "text, delimiter = \",\"");
+        assert_eq!((ex[0].arity, ex[0].required), (2, 1));
+        assert_eq!((ex[3].arity, ex[3].required), (3, 2));
+        assert!(ex.iter().all(|e| !e.doc.is_empty()), "{ex:?}");
+        assert!(super::exports("nope").is_empty());
+    }
+
     #[test]
     fn every_embedded_module_parses() {
         for name in super::names() {
             let src = super::source(name).expect("listed module has a source");
             crate::parse_program(src).unwrap_or_else(|e| panic!("stdlib {name}.lm: {e:?}"));
+            assert!(
+                !super::exports(name).is_empty(),
+                "stdlib {name}.lm has no pub functions; mark its API pub"
+            );
         }
     }
 }

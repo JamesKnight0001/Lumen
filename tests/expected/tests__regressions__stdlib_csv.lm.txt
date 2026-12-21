@@ -9,8 +9,10 @@ lines"]
 [["a", "b", ""]]
 [["x", "y", "a;b"]]
 [["a", "b"], ["1", "2"]]
-ana 31
-bo 27
+ana 31 2
+bo 27 2
+cy  2
+di 40 2
 id,text
 1,"a,b"
 2,"say ""hi"""
@@ -21,8 +23,10 @@ true
 age|name|city
 31|ana|
 27|bo|
+|cy|
+40|di|
 true
 true
 csv.parse: a quoted field has no closing quote
 csv.parse: delimiter must be one character other than a quote or a line break, got "ab"
-csv.read_dicts: row 2 has 1 fields but the header has 2
+csv.stringify: delimiter must be one character other than a quote or a line break, got ""

@@ -1,4 +1,6 @@
 # csv: read and write delimiter-separated values (RFC 4180 quoting).
+# The API matches the csv package (parse, parse_records, stringify), so a
+# program runs the same with or without that dependency.
 # Part of the Lumen standard library, written in Lumen (LIB-01); it runs
 # the same way on every engine. A field that starts with a quote may hold
 # the delimiter, newlines and doubled quotes ("") for a literal quote.
@@ -7,7 +9,8 @@ fn check_delimiter(name, delimiter):
     if delimiter.len() != 1 or delimiter == "\"" or delimiter == "\n" or delimiter == "\r":
         raise f"csv.{name}: delimiter must be one character other than a quote or a line break, got \"{delimiter}\""
 
-fn parse(text, delimiter = ","):
+# Split text into rows, each a list of string fields.
+pub fn parse(text, delimiter = ","):
     check_delimiter("parse", delimiter)
     let rows = []
     let lines = text.split("\n")
@@ -70,7 +73,9 @@ fn parse(text, delimiter = ","):
         rows.push(row)
     return rows
 
-fn read_dicts(text, delimiter = ","):
+# Rows as maps keyed by the header row. A short row gets "" for its
+# missing fields, extra fields are dropped, and blank lines are skipped.
+pub fn parse_records(text, delimiter = ","):
     let rows = parse(text, delimiter)
     let out = []
     if rows.len() == 0:
@@ -80,11 +85,9 @@ fn read_dicts(text, delimiter = ","):
         let r = rows[ri]
         if r.len() == 1 and r[0] == "":
             continue
-        if r.len() != header.len():
-            raise f"csv.read_dicts: row {ri + 1} has {r.len()} fields but the header has {header.len()}"
         let d = {}
         for k in 0..header.len():
-            d[header[k]] = r[k]
+            d[header[k]] = r[k] if k < r.len() else ""
         out.push(d)
     return out
 
@@ -94,8 +97,9 @@ fn quote_field(value, delimiter):
         return "\"" + s.replace("\"", "\"\"") + "\""
     return s
 
-fn write(rows, delimiter = ","):
-    check_delimiter("write", delimiter)
+# Join rows into text, quoting only the fields that need it.
+pub fn stringify(rows, delimiter = ","):
+    check_delimiter("stringify", delimiter)
     let lines = []
     for r in rows:
         let cells = []
@@ -104,11 +108,12 @@ fn write(rows, delimiter = ","):
         lines.push(delimiter.join(cells))
     return "\n".join(lines)
 
-fn write_dicts(rows, fields, delimiter = ","):
+# A header line of fields, then one line per map; a missing key is empty.
+pub fn stringify_records(records, fields, delimiter = ","):
     let table = [fields]
-    for d in rows:
+    for d in records:
         let r = []
         for f in fields:
             r.push(d[f] if f in d else "")
         table.push(r)
-    return write(table, delimiter)
+    return stringify(table, delimiter)
