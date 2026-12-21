@@ -1,0 +1,90 @@
+# Calls deep and wide enough to overflow the VM's register stack segment,
+# mixed with closures, methods and errors raised inside deep frames.
+
+struct Acc:
+    total: int
+
+impl Acc:
+    fn add(self, k: int) -> int:
+        return self.total + k
+
+fn wide(n: int) -> int:
+    let v0 = n + 0
+    let v1 = n + 1
+    let v2 = n + 2
+    let v3 = n + 3
+    let v4 = n + 4
+    let v5 = n + 5
+    let v6 = n + 6
+    let v7 = n + 7
+    let v8 = n + 8
+    let v9 = n + 9
+    let v10 = n + 10
+    let v11 = n + 11
+    let v12 = n + 12
+    let v13 = n + 13
+    let v14 = n + 14
+    let v15 = n + 15
+    let v16 = n + 16
+    let v17 = n + 17
+    let v18 = n + 18
+    let v19 = n + 19
+    let v20 = n + 20
+    let v21 = n + 21
+    let v22 = n + 22
+    let v23 = n + 23
+    let v24 = n + 24
+    let v25 = n + 25
+    let v26 = n + 26
+    let v27 = n + 27
+    let v28 = n + 28
+    let v29 = n + 29
+    let v30 = n + 30
+    let v31 = n + 31
+    let v32 = n + 32
+    let v33 = n + 33
+    let v34 = n + 34
+    let v35 = n + 35
+    let v36 = n + 36
+    let v37 = n + 37
+    let v38 = n + 38
+    let v39 = n + 39
+    let v40 = n + 40
+    let v41 = n + 41
+    let v42 = n + 42
+    let v43 = n + 43
+    let v44 = n + 44
+    let v45 = n + 45
+    let v46 = n + 46
+    let v47 = n + 47
+    if n == 0:
+        return v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + v16 + v17 + v18 + v19 + v20 + v21 + v22 + v23 + v24 + v25 + v26 + v27 + v28 + v29 + v30 + v31 + v32 + v33 + v34 + v35 + v36 + v37 + v38 + v39 + v40 + v41 + v42 + v43 + v44 + v45 + v46 + v47
+    return wide(n - 1) + v47 - v46
+
+fn chain(n: int, f) -> int:
+    if n == 0:
+        return f(1)
+    return chain(n - 1, f) + 1
+
+fn boom(n: int) -> int:
+    if n == 0:
+        let xs = [1, 2]
+        return xs[5]
+    return boom(n - 1)
+
+fn main():
+    print(wide(900))
+    let k = 10
+    print(chain(500, fn(x) = x + k))
+    let a = Acc(total: 5)
+    let s = 0
+    for i in range(1000):
+        s = s + a.add(i)
+    print(s)
+    let names = [3, 1, 2]
+    print(names.map(fn(x) = x * k + wide(2)))
+    try:
+        boom(300)
+    catch e:
+        print("caught", e)
+    print(wide(3))

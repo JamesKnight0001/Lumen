@@ -49,6 +49,47 @@ use std::rc::Rc;
 type VmStructMeta = (Rc<str>, Rc<[Rc<str>]>, bool);
 
 const VM_CALL_DEPTH_LIMIT: usize = 1000;
+/// Register slots in a VM's frame stack (PERF-25). A call whose frame does
+/// not fit in what is left falls back to a heap register file.
+const VM_STACK_SLOTS: usize = 1 << 15;
+
+/// One contiguous register stack for a VM's frames. Slots below `sp` hold
+/// live frames; slots at and above `sp` are uninitialized and never read.
+/// The buffers are allocated on the first call and never grow, so slices
+/// handed to running frames stay valid while deeper calls push frames.
+struct FrameStack {
+    regs: Vec<Value>,
+    init: Vec<bool>,
+    regs_ptr: *mut Value,
+    init_ptr: *mut bool,
+    sp: usize,
+}
+
+impl FrameStack {
+    fn new() -> Self {
+        Self {
+            regs: Vec::new(),
+            init: Vec::new(),
+            regs_ptr: std::ptr::null_mut(),
+            init_ptr: std::ptr::null_mut(),
+            sp: 0,
+        }
+    }
+
+    /// Base of a new frame of `n` slots, or None when it does not fit.
+    #[inline]
+    fn fits(&mut self, n: usize) -> bool {
+        if self.regs_ptr.is_null() {
+            // Both vectors keep length 0: their elements are managed here,
+            // so dropping the vectors frees the buffers and nothing else.
+            self.regs = Vec::with_capacity(VM_STACK_SLOTS);
+            self.init = Vec::with_capacity(VM_STACK_SLOTS);
+            self.regs_ptr = self.regs.as_mut_ptr();
+            self.init_ptr = self.init.as_mut_ptr();
+        }
+        self.sp + n <= VM_STACK_SLOTS
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -2094,6 +2135,7 @@ pub struct Vm {
     call_stack: Vec<Rc<str>>,
     error_line: u32,
     error_trace: Vec<String>,
+    frames: FrameStack,
 }
 
 /// Immutable callback factory state. Callback calls receive a newly created
@@ -2135,6 +2177,7 @@ impl CallbackVmContext {
             call_stack: Vec::new(),
             error_line: 0,
             error_trace: Vec::new(),
+            frames: FrameStack::new(),
         }
     }
 }
@@ -2220,6 +2263,7 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
         call_stack: Vec::new(),
         error_line: 0,
         error_trace: Vec::new(),
+        frames: FrameStack::new(),
     };
     let r = vm.execute_program();
     if r.is_err() && vm.error_line == 0 {
@@ -2287,6 +2331,81 @@ impl Vm {
         args: Vec<Value>,
         tail_fn_id: Option<usize>,
     ) -> Result<Value, String> {
+        self.call_framed(chunk, |vm| vm.exec_chunk(chunk, args, tail_fn_id))
+    }
+
+    /// Calls `fn_id` with the arguments `a` followed by `b`, cloned straight
+    /// into a frame on the register stack (PERF-25). A frame that does not
+    /// fit takes the heap register file path instead.
+    #[inline]
+    fn call_fn_parts(&mut self, fn_id: usize, a: &[Value], b: &[Value]) -> Result<Value, String> {
+        let chunk = self.prog.chunks[fn_id].clone();
+        let nargs = a.len() + b.len();
+        if nargs != chunk.param_count {
+            return Err(format!(
+                "{}: arity mismatch: expected {}, got {}",
+                chunk.name, chunk.param_count, nargs
+            ));
+        }
+        let n = chunk.num_regs.max(nargs);
+        if !self.frames.fits(n) {
+            let mut args = self.take_regs(n);
+            args.extend_from_slice(a);
+            args.extend_from_slice(b);
+            return self.call_chunk(&chunk, args, Some(fn_id));
+        }
+        self.call_framed(&chunk, |vm| vm.exec_on_stack(&chunk, a, b, n, Some(fn_id)))
+    }
+
+    #[inline(always)]
+    fn exec_on_stack(
+        &mut self,
+        chunk: &Chunk,
+        a: &[Value],
+        b: &[Value],
+        n: usize,
+        tail_fn_id: Option<usize>,
+    ) -> Result<Value, String> {
+        let base = self.frames.sp;
+        self.frames.sp = base + n;
+        let nargs = a.len() + b.len();
+        // SAFETY: `fits` checked that base..base + n lies inside both
+        // buffers, which never move. Slots at and above the old `sp` belong
+        // to no live frame, and `a` and `b` are caller registers below `base`
+        // or other storage, so the new frame aliases nothing. Every slot is
+        // written before the slices are formed, and dropped before `sp` is
+        // lowered again, so no value is read uninitialized or leaked.
+        unsafe {
+            let p = self.frames.regs_ptr.add(base);
+            for (i, v) in a.iter().chain(b).enumerate() {
+                std::ptr::write(p.add(i), v.clone());
+            }
+            for i in nargs..n {
+                std::ptr::write(p.add(i), Value::Nil);
+            }
+            let ip = self.frames.init_ptr.add(base);
+            std::ptr::write_bytes(ip, 1, nargs);
+            std::ptr::write_bytes(ip.add(nargs), 0, n - nargs);
+            let regs = std::slice::from_raw_parts_mut(p, n);
+            let init = std::slice::from_raw_parts_mut(ip, n);
+            let r = self.exec_chunk_body(chunk, regs, init, tail_fn_id);
+            for i in 0..n {
+                // Scalars own nothing; skip the out-of-line drop call.
+                if !(*p.add(i)).is_scalar() {
+                    std::ptr::drop_in_place(p.add(i));
+                }
+            }
+            self.frames.sp = base;
+            r
+        }
+    }
+
+    #[inline(always)]
+    fn call_framed(
+        &mut self,
+        chunk: &Chunk,
+        run: impl FnOnce(&mut Self) -> Result<Value, String>,
+    ) -> Result<Value, String> {
         if self.call_depth >= VM_CALL_DEPTH_LIMIT {
             return Err(format!(
                 "recursion depth exceeded {} (in '{}')",
@@ -2296,7 +2415,7 @@ impl Vm {
         crate::cycles::safepoint();
         self.call_depth += 1;
         self.call_stack.push(chunk.name.clone());
-        let res = self.exec_chunk(chunk, args, tail_fn_id);
+        let res = run(self);
         if res.is_err() && self.error_trace.is_empty() {
             self.error_line = self.current_line;
             self.error_trace = self.call_stack.iter().rev().map(|n| n.to_string()).collect();
@@ -2363,13 +2482,7 @@ impl Vm {
             ));
         }
         let fn_id = self.closure_fn_id(def)?;
-        let chunk = self.prog.chunks[fn_id].clone();
-        // Sized for the callee's registers: exec_chunk reuses it as the
-        // register file.
-        let mut full_args = Vec::with_capacity(chunk.num_regs.max(captured.len() + args.len()));
-        full_args.extend_from_slice(captured);
-        full_args.extend_from_slice(args);
-        self.call_chunk(&chunk, full_args, None)
+        self.call_fn_parts(fn_id, captured, args)
     }
 
     /// An empty argument vector with room for `cap` values, taken from the
@@ -2393,7 +2506,13 @@ impl Vm {
         tail_fn_id: Option<usize>,
     ) -> Result<Value, String> {
         let mut init = self.init_pool.pop().unwrap_or_default();
-        let r = self.exec_chunk_body(chunk, &mut args, &mut init, tail_fn_id);
+        let nargs = args.len();
+        let nregs = chunk.num_regs.max(nargs);
+        args.resize_with(nregs, || Value::Nil);
+        init.clear();
+        init.resize(nregs, false);
+        init[..nargs].fill(true);
+        let r = self.exec_chunk_body(chunk, &mut args[..], &mut init[..], tail_fn_id);
         if self.init_pool.len() < 64 {
             self.init_pool.push(init);
         }
@@ -2419,23 +2538,12 @@ impl Vm {
     fn exec_chunk_body(
         &mut self,
         chunk: &Chunk,
-        regs: &mut Vec<Value>,
-        init: &mut Vec<bool>,
+        regs: &mut [Value],
+        init: &mut [bool],
         _tail_fn_id: Option<usize>,
     ) -> Result<Value, String> {
-        // The argument vector becomes the register file (callers on hot
-        // paths allocate it with the callee's register count), and the
-        // init flags come from a pool: a call makes at most one allocation.
-        let nargs = regs.len();
-        let nregs = chunk.num_regs.max(nargs);
-        regs.resize_with(nregs, || Value::Nil);
-        // A slice keeps the data pointer and length in locals: indexing
-        // through `&mut Vec` would reload them on every register access.
-        let regs = &mut regs[..];
-        init.clear();
-        init.resize(nregs, false);
-        init[..nargs].fill(true);
-        let init = &mut init[..];
+        // The caller sized both slices to the callee's register count, with
+        // the arguments first and their init flags set.
         let mut handlers: Vec<(u16, usize)> = Vec::new();
         let mut pc: usize = 0;
 
@@ -3183,10 +3291,7 @@ impl Vm {
                 } => {
                     let s = *arg_start as usize;
                     let n = *argc as usize;
-                    let cap = self.prog.chunks[*fn_id as usize].num_regs.max(n);
-                    let mut args = self.take_regs(cap);
-                    args.extend_from_slice(&regs[s..s + n]);
-                    match self.call_fn_id(*fn_id as usize, args) {
+                    match self.call_fn_parts(*fn_id as usize, &[], &regs[s..s + n]) {
                         Ok(v) => {
                             Value::store(&mut regs[*dst as usize], v);
                             init[*dst as usize] = true;
@@ -3464,13 +3569,8 @@ impl Vm {
                             if let Some(fid) = fid {
                                 let fid = fid as usize;
                                 if self.prog.chunks[fid].param_count == n + 1 {
-                                    // Sized for the callee's registers: exec_chunk
-                                    // reuses this vector as its register file.
-                                    let cap = self.prog.chunks[fid].num_regs.max(n + 1);
-                                    let mut full = self.take_regs(cap);
-                                    full.push(regs[*or as usize].clone());
-                                    full.extend_from_slice(&regs[s..s + n]);
-                                    break 'call match self.call_fn_id(fid, full) {
+                                    let recv = std::slice::from_ref(&regs[*or as usize]);
+                                    break 'call match self.call_fn_parts(fid, recv, &regs[s..s + n]) {
                                         Ok(v) => {
                                             Value::store(&mut regs[*dst as usize], v);
                                             init[*dst as usize] = true;
@@ -4189,6 +4289,7 @@ mod tests {
             call_stack: Vec::new(),
             error_line: 0,
             error_trace: Vec::new(),
+            frames: FrameStack::new(),
         };
         let context = CallbackVmContext::from_vm(&vm);
         let callback_vm = context.make_vm();

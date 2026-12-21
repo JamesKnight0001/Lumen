@@ -156,6 +156,7 @@ CASES = [
     ("tests/regressions/top_level_comprehensions.lm", "both", None),  # comprehensions and map/filter work in top-level code on the VM
     ("tests/regressions/stdlib_csv.lm", "both", None),  # the csv module is written in Lumen and embedded in the compiler
     ("tests/regressions/str_find_start.lm", "both", None),  # str.find(sub, start) follows Python on every engine
+    ("tests/regressions/vm_frame_stack.lm", "both", None),  # deep, wide calls overflow the VM register stack into heap frames
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),
