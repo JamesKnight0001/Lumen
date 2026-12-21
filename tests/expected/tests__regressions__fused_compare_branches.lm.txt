@@ -7,7 +7,7 @@ nil equality
 nil is not 3
 3.5 1.5 5.0 -3 9223372036854775807
 true true false
-raised
-raised
-raised
-raised
+error: unsupported operands for Lt
+error: condition must be a bool (Lumen has strict truthiness)
+error: unsupported operands for Lt
+error: unsupported operands for Sub

@@ -1,0 +1,63 @@
++ 0: unsupported operands for Add
++ 0: unsupported operands for Add
++ 0: unsupported operands for Add
++ 0: unsupported operands for Add
++ 0: unsupported operands for Add
+- 1: unsupported operands for Sub
+- 1: unsupported operands for Sub
+- 1: unsupported operands for Sub
+- 1: unsupported operands for Sub
+- 1: unsupported operands for Sub
+* 2: unsupported operands for Mul
+* 2: unsupported operands for Mul
+* 2: unsupported operands for Mul
+* 2: unsupported operands for Mul
+* 2: unsupported operands for Mul
+/ 3: unsupported operands for Div
+/ 3: unsupported operands for Div
+/ 3: unsupported operands for Div
+/ 3: unsupported operands for Div
+/ 3: unsupported operands for Div
+// 4: unsupported operands for FloorDiv
+// 4: unsupported operands for FloorDiv
+// 4: unsupported operands for FloorDiv
+// 4: unsupported operands for FloorDiv
+// 4: unsupported operands for FloorDiv
+% 5: unsupported operands for Mod
+% 5: unsupported operands for Mod
+% 5: unsupported operands for Mod
+% 5: unsupported operands for Mod
+% 5: unsupported operands for Mod
+** 6: unsupported operands for Pow
+** 6: unsupported operands for Pow
+** 6: unsupported operands for Pow
+** 6: unsupported operands for Pow
+** 6: unsupported operands for Pow
+< 7: unsupported operands for Lt
+< 7: unsupported operands for Lt
+< 7: unsupported operands for Lt
+< 7: unsupported operands for Lt
+< 7: unsupported operands for Lt
+<= 8: unsupported operands for Le
+<= 8: unsupported operands for Le
+<= 8: unsupported operands for Le
+<= 8: unsupported operands for Le
+<= 8: unsupported operands for Le
+> 9: unsupported operands for Gt
+> 9: unsupported operands for Gt
+> 9: unsupported operands for Gt
+> 9: unsupported operands for Gt
+> 9: unsupported operands for Gt
+>= 10: unsupported operands for Ge
+>= 10: unsupported operands for Ge
+>= 10: unsupported operands for Ge
+>= 10: unsupported operands for Ge
+>= 10: unsupported operands for Ge
+if: condition must be a bool (Lumen has strict truthiness)
+while: condition must be a bool (Lumen has strict truthiness)
+if: condition must be a bool (Lumen has strict truthiness)
+while: condition must be a bool (Lumen has strict truthiness)
+if: condition must be a bool (Lumen has strict truthiness)
+while: condition must be a bool (Lumen has strict truthiness)
+if: condition must be a bool (Lumen has strict truthiness)
+while: condition must be a bool (Lumen has strict truthiness)

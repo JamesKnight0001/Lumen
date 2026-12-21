@@ -1,0 +1,47 @@
+# A caught operator or truthiness error has the same message on every
+# engine. Native code used to say "arithmetic on non-number" for every
+# operator and "condition must be a bool (strict truthiness)".
+fn op_add(a, b): return a + b
+fn op_sub(a, b): return a - b
+fn op_mul(a, b): return a * b
+fn op_div(a, b): return a / b
+fn op_fdiv(a, b): return a // b
+fn op_mod(a, b): return a % b
+fn op_pow(a, b): return a ** b
+fn op_lt(a, b): return a < b
+fn op_le(a, b): return a <= b
+fn op_gt(a, b): return a > b
+fn op_ge(a, b): return a >= b
+
+fn branch(c) -> str:
+    if c:
+        return "then"
+    return "else"
+
+fn loop_on(c) -> str:
+    while c:
+        return "body"
+    return "exit"
+
+fn tryit(f, a, b) -> str:
+    try:
+        return f"{f(a, b)}"
+    catch e:
+        return f"{e}"
+
+fn main():
+    let names = ["+", "-", "*", "/", "//", "%", "**", "<", "<=", ">", ">="]
+    let ops = [op_add, op_sub, op_mul, op_div, op_fdiv, op_mod, op_pow, op_lt, op_le, op_gt, op_ge]
+    let pairs = [[[1], 2], [nil, 1], [1, nil], [true, 1], [1.5, false]]
+    for i in 0..ops.len():
+        for p in pairs:
+            print(f"{names[i]} {i}: {tryit(ops[i], p[0], p[1])}")
+    for c in [1, "s", 2.5, [1]]:
+        try:
+            print(branch(c))
+        catch e:
+            print(f"if: {e}")
+        try:
+            print(loop_on(c))
+        catch e:
+            print(f"while: {e}")

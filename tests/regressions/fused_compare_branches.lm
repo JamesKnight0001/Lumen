@@ -52,9 +52,7 @@ fn guarded(f) -> str:
     try:
         return f()
     catch e:
-        # Native engines word these errors differently (LANG-38); the
-        # fixture checks that each case raises.
-        return "raised"
+        return f"error: {e}"
 
 fn main():
     print(grade(1), grade(5), grade(10), grade(1.5), grade(9.99), grade(10.0))
