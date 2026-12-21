@@ -34,6 +34,7 @@ tests/*
 !tests/dll/
 !tests/freestanding/
 !tests/gpu/
+!tests/interop/
 !tests/kernel/
 !tests/toolchain/
 !tests/umdf/
