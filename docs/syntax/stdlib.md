@@ -236,6 +236,45 @@ print(data["n"])                                  # 3
 `json.stringify(v)` (lists->arrays, maps->objects, `nil`->`null`, functions/structs
 ->`null`) and `json.parse(s)` (objects->maps, arrays->lists, or `nil` if invalid).
 
+## The `csv` module (`import csv`)
+
+`csv` reads and writes comma-separated values, or values separated by any
+other single character. It is written in Lumen and compiled into the
+toolchain, so it behaves the same on every engine. A project file named
+`csv.lm` takes its place.
+
+| Function | Result |
+| --- | --- |
+| `csv.parse(text, delimiter = ",")` | A list of rows. Each row is a list of strings. |
+| `csv.read_dicts(text, delimiter = ",")` | One map per row, keyed by the header row. Blank rows are skipped. |
+| `csv.write(rows, delimiter = ",")` | The text for `rows`, with quotes only where a field needs them. |
+| `csv.write_dicts(rows, fields, delimiter = ",")` | A header line of `fields`, then one line per map. A missing key writes an empty field. |
+
+A field that starts with `"` can hold the delimiter and line breaks. `""`
+inside it stands for one quote. Both `\n` and `\r\n` end a row.
+
+```lumen
+import csv
+
+let text = "name,city\nana,\"Lyon, FR\"\nbo,Oslo\n"
+let rows = csv.parse(text)
+print(rows.len())             # 3
+print(rows[1][1])             # Lyon, FR
+for p in csv.read_dicts(text):
+    print(p["name"], p["city"])
+print(csv.parse("a;b;c", ";")[0][2])  # c
+print(csv.write([["id", "note"], [1, "say \"hi\""]]))
+```
+
+The loop prints `ana Lyon, FR` and `bo Oslo`. The last line prints the
+header `id,note` and then `1,"say ""hi"""`.
+
+A quoted field without a closing quote, a delimiter that is not one
+character, and a `read_dicts` row with the wrong number of fields raise an
+error that names the function. The native `encoding.csv_parse` and
+`encoding.csv_stringify` remain, and they are faster on inputs with many
+quoted fields.
+
 ## The `net` module (`import net`)
 
 The `net` module provides TCP and UDP sockets on Windows through Winsock.

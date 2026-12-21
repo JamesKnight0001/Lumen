@@ -154,6 +154,7 @@ CASES = [
     ("tests/regressions/fused_compare_branches.lm", "both", None),  # fused VM compare-branch and immediate ops keep generic semantics
     ("tests/regressions/operator_error_messages.lm", "both", None),  # operator and truthiness errors read the same on every engine
     ("tests/regressions/top_level_comprehensions.lm", "both", None),  # comprehensions and map/filter work in top-level code on the VM
+    ("tests/regressions/stdlib_csv.lm", "both", None),  # the csv module is written in Lumen and embedded in the compiler
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),

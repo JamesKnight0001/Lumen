@@ -1,0 +1,46 @@
+# The csv module is written in Lumen and embedded in the compiler
+# (LIB-01). It must behave the same on every engine.
+import csv
+import encoding
+
+let text = "name,qty,note\r\nana,2,\"likes \"\"tea\"\", milk\"\nbo,,\"two\nlines\"\n\ncy,5,plain\n"
+let rows = csv.parse(text)
+print(rows.len())
+for r in rows:
+    print(r.len(), r)
+print(csv.parse("").len())
+print(csv.parse("a,b,"))
+print(csv.parse("x;y;\"a;b\"", ";"))
+print(csv.parse("a\tb\n1\t2", "\t"))
+
+let people = csv.read_dicts("name,age\nana,31\nbo,27\n\n")
+for p in people:
+    print(p["name"], p["age"])
+
+let out = csv.write([["id", "text"], [1, "a,b"], [2, "say \"hi\""], [3, nil], [4.5, "x\ny"]])
+print(out)
+print(f"{csv.parse(out)}" == f"{[["id", "text"], ["1", "a,b"], ["2", "say \"hi\""], ["3", ""], ["4.5", "x\ny"]]}")
+print(csv.write_dicts(people, ["age", "name", "city"], "|"))
+
+# Same rows as the native parser where both apply. Lists compare by
+# identity, so compare their printed forms.
+let plain = "a,b,c\n1,\"2,3\",4\n\"q\"\"x\",,z"
+print(f"{csv.parse(plain)}" == f"{encoding.csv_parse(plain)}")
+print(csv.write(csv.parse(plain)) == encoding.csv_stringify(encoding.csv_parse(plain)))
+
+fn tries(f):
+    try:
+        f()
+        return "ok"
+    catch e:
+        return f"{e}"
+
+fn bad_quote():
+    return csv.parse("a,\"never closed")
+fn bad_delim():
+    return csv.parse("a", "ab")
+fn ragged():
+    return csv.read_dicts("a,b\n1\n")
+print(tries(bad_quote))
+print(tries(bad_delim))
+print(tries(ragged))

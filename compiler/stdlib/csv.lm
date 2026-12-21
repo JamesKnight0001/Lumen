@@ -1,0 +1,114 @@
+# csv: read and write delimiter-separated values (RFC 4180 quoting).
+# Part of the Lumen standard library, written in Lumen (LIB-01); it runs
+# the same way on every engine. A field that starts with a quote may hold
+# the delimiter, newlines and doubled quotes ("") for a literal quote.
+
+fn check_delimiter(name, delimiter):
+    if delimiter.len() != 1 or delimiter == "\"" or delimiter == "\n" or delimiter == "\r":
+        raise f"csv.{name}: delimiter must be one character other than a quote or a line break, got \"{delimiter}\""
+
+fn parse(text, delimiter = ","):
+    check_delimiter("parse", delimiter)
+    let rows = []
+    let lines = text.split("\n")
+    # A final line break ends the last row; it does not start an empty one.
+    let last = lines.len()
+    if text == "" or text.ends_with("\n"):
+        last = last - 1
+    let k = 0
+    while k < last:
+        let line = lines[k]
+        k = k + 1
+        if not line.contains("\""):
+            # No quotes: one native split (the common case).
+            if line.ends_with("\r"):
+                line = line[:line.len() - 1]
+            rows.push(line.split(delimiter))
+            continue
+        # Quoted fields: jump between quotes and delimiters with find. A
+        # quoted field that reaches the end of the line continues on the next.
+        let row = []
+        let n = line.len()
+        let limit = n - 1 if line.ends_with("\r") else n
+        let i = 0
+        while true:
+            let field = ""
+            if i < limit and line[i] == "\"":
+                i = i + 1
+                let piece = i
+                let closed = false
+                while not closed:
+                    let q = line[i:].find("\"")
+                    if q < 0:
+                        if k >= last:
+                            raise "csv.parse: a quoted field has no closing quote"
+                        field = field + line[piece:] + "\n"
+                        line = lines[k]
+                        k = k + 1
+                        n = line.len()
+                        limit = n - 1 if line.ends_with("\r") else n
+                        i = 0
+                        piece = 0
+                    elif i + q + 1 < n and line[i + q + 1] == "\"":
+                        field = field + line[piece:i + q + 1]
+                        i = i + q + 2
+                        piece = i
+                    else:
+                        field = field + line[piece:i + q]
+                        i = i + q + 1
+                        closed = true
+            # The rest of the field, up to the delimiter. After a closing
+            # quote this keeps stray text, as encoding.csv_parse does.
+            let d = line[i:limit].find(delimiter) if i < limit else -1
+            let j = limit if d < 0 else i + d
+            field = field + line[i:j]
+            i = j
+            row.push(field)
+            if i >= limit:
+                break
+            i = i + 1
+        rows.push(row)
+    return rows
+
+fn read_dicts(text, delimiter = ","):
+    let rows = parse(text, delimiter)
+    let out = []
+    if rows.len() == 0:
+        return out
+    let header = rows[0]
+    for ri in 1..rows.len():
+        let r = rows[ri]
+        if r.len() == 1 and r[0] == "":
+            continue
+        if r.len() != header.len():
+            raise f"csv.read_dicts: row {ri + 1} has {r.len()} fields but the header has {header.len()}"
+        let d = {}
+        for k in 0..header.len():
+            d[header[k]] = r[k]
+        out.push(d)
+    return out
+
+fn quote_field(value, delimiter):
+    let s = "" if value == nil else f"{value}"
+    if s.contains(delimiter) or s.contains("\"") or s.contains("\n") or s.contains("\r"):
+        return "\"" + s.replace("\"", "\"\"") + "\""
+    return s
+
+fn write(rows, delimiter = ","):
+    check_delimiter("write", delimiter)
+    let lines = []
+    for r in rows:
+        let cells = []
+        for v in r:
+            cells.push(quote_field(v, delimiter))
+        lines.push(delimiter.join(cells))
+    return "\n".join(lines)
+
+fn write_dicts(rows, fields, delimiter = ","):
+    let table = [fields]
+    for d in rows:
+        let r = []
+        for f in fields:
+            r.push(d[f] if f in d else "")
+        table.push(r)
+    return write(table, delimiter)

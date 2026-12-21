@@ -529,14 +529,25 @@ impl<'a> Resolver<'a> {
                 )?;
             let access_name = imp.alias.clone().unwrap_or(access);
 
-            let canonical_path = std::fs::canonicalize(&path).map_err(|e| {
-                crate::CompileError::Import(format!(
-                    "cannot read module '{}' ({}): {}",
-                    module,
-                    path.display(),
-                    e
-                ))
-            })?;
+            // A stdlib module written in Lumen, when no file of that name is
+            // on the search path (LIB-01).
+            let embedded = if imp.level == 0 && !path.is_file() {
+                crate::stdlib_lm::source(module)
+            } else {
+                None
+            };
+            let canonical_path = if embedded.is_some() {
+                PathBuf::from(format!("{}/{module}.lm", crate::stdlib_lm::VIRTUAL_DIR))
+            } else {
+                std::fs::canonicalize(&path).map_err(|e| {
+                    crate::CompileError::Import(format!(
+                        "cannot read module '{}' ({}): {}",
+                        module,
+                        path.display(),
+                        e
+                    ))
+                })?
+            };
             if imp.level > 0 {
                 let canonical_base = canonical_dir(base_dir, "importing directory")?;
                 let boundary = relative_root(&canonical_base, self.root, self.project.as_ref())?;
@@ -550,14 +561,17 @@ impl<'a> Resolver<'a> {
 
             let key = canonical_path.to_string_lossy().to_string();
             if self.visited.insert(key.clone()) {
-                let src = std::fs::read_to_string(&canonical_path).map_err(|e| {
-                    crate::CompileError::Import(format!(
-                        "cannot read module '{}' ({}): {}",
-                        module,
-                        canonical_path.display(),
-                        e
-                    ))
-                })?;
+                let src = match embedded {
+                    Some(text) => text.to_string(),
+                    None => std::fs::read_to_string(&canonical_path).map_err(|e| {
+                        crate::CompileError::Import(format!(
+                            "cannot read module '{}' ({}): {}",
+                            module,
+                            canonical_path.display(),
+                            e
+                        ))
+                    })?,
+                };
                 let file_id = crate::srcmap::register(&canonical_path.to_string_lossy());
                 let sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
                 let id = self.next_id;
@@ -565,7 +579,14 @@ impl<'a> Resolver<'a> {
                 let info = analyze_module(id, &sub);
                 self.modules.insert(key.clone(), info);
 
-                let sub_dir = canonical_path.parent().unwrap_or(base_dir).to_path_buf();
+                // An embedded module has no directory of its own; its imports
+                // resolve like the importer's (stdlib modules import only
+                // native and other stdlib modules).
+                let sub_dir = if embedded.is_some() {
+                    base_dir.to_path_buf()
+                } else {
+                    canonical_path.parent().unwrap_or(base_dir).to_path_buf()
+                };
                 let sub_bindings = self.collect_for_file(&sub, &sub_dir, Some(&key))?;
 
                 let mut sub_items = Vec::new();

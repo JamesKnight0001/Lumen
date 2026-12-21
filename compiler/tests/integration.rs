@@ -5889,3 +5889,60 @@ fn range_loop_variables_are_type_checked() {
     );
     assert!(ok.is_empty(), "{ok}");
 }
+
+/// Run `entry` in a fresh directory holding `files`; returns (stdout, stderr).
+fn run_in_dir(case: &str, files: &[(&str, &str)], entry: &str) -> (String, String) {
+    let dir = std::env::temp_dir().join(format!("lumen-run-{case}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, src) in files {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, src).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["run", entry])
+        .current_dir(&dir)
+        .env("LUMEN_RUN_NATIVE", "0")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn stdlib_modules_written_in_lumen_import_without_any_file() {
+    let (out, err) = run_in_dir(
+        "stdlib-csv",
+        &[("main.lm", "import csv\nprint(csv.parse(\"a,\\\"b,c\\\"\\n1,2\"))\n")],
+        "main.lm",
+    );
+    assert_eq!(out, "[[\"a\", \"b,c\"], [\"1\", \"2\"]]\n", "{err}");
+}
+
+#[test]
+fn a_local_module_shadows_the_stdlib_module_of_the_same_name() {
+    let (out, err) = run_in_dir(
+        "stdlib-shadow",
+        &[
+            ("csv.lm", "fn parse(text):\n    return \"local csv\"\n"),
+            ("main.lm", "import csv\nprint(csv.parse(\"x\"))\n"),
+        ],
+        "main.lm",
+    );
+    assert_eq!(out, "local csv\n", "{err}");
+}
+
+#[test]
+fn errors_inside_a_stdlib_module_name_its_virtual_file() {
+    let d = diagnostic_json(
+        "stdlib-error",
+        &[("main.lm", "import csv\nprint(csv.parse(\"a\", \"ab\"))\n")],
+        &["run"],
+        "main.lm",
+    );
+    assert!(d.contains(r#""file":"<stdlib>/csv.lm""#), "{d}");
+    assert!(d.contains("delimiter must be one character"), "{d}");
+}

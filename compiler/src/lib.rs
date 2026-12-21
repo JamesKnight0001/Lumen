@@ -30,6 +30,7 @@ pub mod freestanding;
 pub mod gpugen;
 pub mod http;
 pub mod imports;
+pub mod stdlib_lm;
 pub mod interp;
 pub mod lexer;
 pub mod lift;
