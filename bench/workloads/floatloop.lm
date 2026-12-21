@@ -1,0 +1,11 @@
+# f64 recurrence; the printed integer keeps all engines' text identical.
+import os
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let x = 0.0
+    let total = 0.0
+    for i in 0..n:
+        x = x * 0.999999 + 0.5
+        total += x
+    print(int(total))

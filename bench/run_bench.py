@@ -41,6 +41,9 @@ EXE = ".exe" if os.name == "nt" else ""
 WORKLOADS = {
     "fib": {"kind": "numeric", "smoke": ("24", "46368\n"), "full": ("32", "2178309\n")},
     "map": {"kind": "numeric", "smoke": ("100000", "949995000\n"), "full": ("1000000", "94999950000\n")},
+    "intloop": {"kind": "numeric", "smoke": ("100000", "518430\n"), "full": ("2000000", "970601\n")},
+    "floatloop": {"kind": "numeric", "smoke": ("100000", "2418733978\n"), "full": ("2000000", "567668006275\n")},
+    "nbody_matmul": {"kind": "numeric", "smoke": ("2000", "-169071606\n66096000\n"), "full": ("20000", "-169089262\n66096000\n")},
     "mapstr": {"kind": "dynamic", "smoke": ("4", "997\n24\n"), "full": ("40", "997\n240\n")},
     "strings": {"kind": "dynamic", "smoke": ("20000", "188890\n"), "full": ("200000", "2088890\n")},
     "structs": {"kind": "dynamic", "smoke": ("200000", "833339583\n"), "full": ("2000000", "833333958333\n")},

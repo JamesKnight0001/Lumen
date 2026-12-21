@@ -1,0 +1,9 @@
+# LCG-style accumulation: each step depends on the previous accumulator.
+import os
+
+fn main():
+    let n = int(os.getenv("BENCH_N"))
+    let acc = 7
+    for i in 0..n:
+        acc = (acc * 31 + i) % 1000003
+    print(acc)
