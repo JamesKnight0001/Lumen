@@ -222,9 +222,16 @@ The table lists infix operators from lowest to highest precedence.
 The pipeline (`|>`) and null-coalescing (`??`) operators compose cleanly left-to-right:
 
 ```lumen
+fn maybe_name():
+    return nil
+
+fn clamp(lo, x, hi):
+    return lo if x < lo else (hi if x > hi else x)
+
 let fallback = maybe_name() ?? "anonymous"
 let root = 4 |> math.sqrt
 let clamped = 15 |> clamp(0, _, 10)   # `_` picks the piped slot explicitly
+print(fallback, root, clamped)        # anonymous 2.0 10
 ```
 
 Comparisons group left to right. To test two bounds, write

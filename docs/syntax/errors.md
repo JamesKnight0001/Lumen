@@ -88,10 +88,24 @@ order, and a `return <expr>` evaluates `<expr>` before running deferred cleanups
 making rollback logic concise:
 
 ```lumen
+fn work(buf):
+    if buf.len() == 0:
+        raise "empty buffer"
+    return buf.len()
+
 fn write_safe(buf):
-    defer mem.free(buf)
+    defer print("cleanup")
     errdefer print("rolled back!")
     return work(buf)
+
+print(write_safe([1, 2]))
+try:
+    write_safe([])
+catch e:
+    print(f"caught: {e}")
 ```
+
+This prints `cleanup` and `2` for the first call. The second call raises,
+so it prints `rolled back!`, then `cleanup`, then `caught: empty buffer`.
 
 Inline (`defer close_it()`) and indented block (`defer:\n    step1()\n    step2()`) forms are both supported, including inside `@nogc` functions.

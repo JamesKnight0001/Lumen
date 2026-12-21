@@ -200,8 +200,8 @@ The generator uses SplitMix64. Set a seed to repeat a sequence.
 ```lumen
 import rand
 rand.seed(42)
-print(rand.int(1, 6))   # a dice roll - same every run for this seed
-print(rand.float())     # 0.0 <= x < 1.0
+print(rand.int(1, 6))   # 2  (a dice roll, the same every run for this seed)
+print(rand.float())     # 0.1599103928769201  (0.0 <= x < 1.0)
 ```
 
 `rand.seed(n)`, `rand.int(lo, hi)` (inclusive), and `rand.float()` (`[0.0, 1.0)`).
@@ -211,7 +211,7 @@ For a time-dependent seed, import `os` and call `rand.seed(os.time())`.
 
 ```lumen
 import time
-print(time.format(0))   # "1970-01-01 00:00:00"  (UTC, deterministic)
+print(time.format(0))   # 1970-01-01 00:00:00  (UTC, deterministic)
 time.sleep(100)         # pause 100 ms
 ```
 
@@ -372,7 +372,7 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 
 To serve several requests on one connection, respond with a `Connection: keep-alive` header and read the next request with `http.server_next(conn)`, which returns `nil` (and closes the connection) when the client is done. Clients must wait for each response before sending the next request; pipelined requests are not supported.
 
-```lumen
+```lumen,no-run: serves forever on port 8080
 import http
 
 fn main():
@@ -386,7 +386,7 @@ fn main():
 
 One thread can also serve many clients: wait on the listener and every connection with `net.poll_many`, and handle only the sockets it returns. There is no limit on the number of sockets (Windows uses `WSAPoll`, other systems `poll`).
 
-```lumen
+```lumen,no-run: serves forever on port 8080
 import net
 
 fn main():
@@ -411,7 +411,7 @@ A native build buffers `print` output fully when stdout is a pipe or a file, and
 
 To serve many clients at once, accept connections with `net.accept` and give each one its own thread. `thread.detach(h)` lets a thread release its resources when it finishes instead of waiting for `thread.join`; do not join a detached handle. A program that calls `thread.spawn` needs the native runtime, so `lumen run` builds it with the LLVM backend into a temporary executable and runs that.
 
-```lumen
+```lumen,no-run: serves forever on port 8080
 import http
 import net
 import thread

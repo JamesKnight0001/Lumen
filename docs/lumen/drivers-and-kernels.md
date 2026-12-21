@@ -16,7 +16,7 @@ Hosted Lumen programs can call user-mode native libraries through C FFI, but tho
 
 Save this as `kernel.lm`. It initializes the COM1 UART, writes `OK` to the serial port and VGA text memory, and returns `21` to the startup code.
 
-```lumen
+```lumen,no-run: freestanding kernel code; build it with --kind freestanding as shown
 const COM1: i64 = 0x3F8
 const VGA_BASE: i64 = 0xB8000
 
@@ -81,7 +81,7 @@ Use full-width 64-bit (and fixed-width `i8..i64`, `u8..u64`, `f32`, `f64`) integ
 
 Mark a handler `@interrupt` and give it a `frame: ptr` parameter; add a second integer parameter for CPU exceptions that push an error code. On x86 the handler uses the interrupt calling convention, saves every register it touches, and returns with `iretq` (`iret` on i686). Put its address in an IDT gate and load the table with `cpu.lidt`:
 
-```lumen
+```lumen,no-run: freestanding kernel code; build it with --kind freestanding as shown
 static mut TICKS: u64 = 0u64
 
 @interrupt

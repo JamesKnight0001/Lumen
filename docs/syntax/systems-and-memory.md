@@ -125,10 +125,10 @@ Hardware cache policy, atomicity, and synchronization are separate concerns.
 With the declarations in the preceding section, the layout queries give
 these byte sizes, alignments, and offsets.
 
-```lumen
-print(sizeof(Vec3f))                  # 64 (align(64) rounds the size up)
+```lumen,after-previous
+print(sizeof(Vec3f))                  # 64  (align(64) rounds the size up)
 print(alignof(Vec3f))                 # 64
-print(sizeof(UsbSetupPacket))         # 8 (packed: alignment 1, no padding)
+print(sizeof(UsbSetupPacket))         # 8  (packed: alignment 1, no padding)
 print(offsetof(DeviceRegs, control))  # 4
 print(offsetof(DeviceRegs, ring))     # 8
 ```

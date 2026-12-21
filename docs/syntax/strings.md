@@ -52,14 +52,14 @@ print("hello".find("ll"))          # 2     (byte index, or -1 if absent)
 print("hello".starts_with("he"))   # true
 print("hello".ends_with("lo"))     # true  (startswith / endswith also work)
 print("a,b".replace(",", ";"))     # a;b   (replaces every occurrence)
-print("  hi  ".trim())             # "hi"  (also: lstrip / rstrip; strip() = trim())
-print("hello".capitalize())        # Hello (first char up, rest down)
+print("  hi  ".trim())             # hi  (also: lstrip / rstrip; strip() = trim())
+print("hello".capitalize())        # Hello  (first char up, rest down)
 print("Hi There".swapcase())       # hI tHERE
 print("banana".count("a"))         # 3     (non-overlapping)
 print("hello".rfind("l"))          # 3     (last index, or -1)
-print("hi".ljust(5))               # "hi   "
-print("hi".rjust(5))               # "   hi"
-print("hi".center(6))              # "  hi  "
+print("hi".ljust(5) + "|")         # hi   |
+print("|" + "hi".rjust(5))         # |   hi
+print("|" + "hi".center(6) + "|")  # |  hi  |
 print("42".zfill(5))               # 00042
 ```
 
@@ -87,7 +87,7 @@ print(s[:])       # hello
 
 ```lumen
 print(ord("A"))        # 65    (first byte as an integer code)
-print(chr(66))         # "B"   (code back to a 1-char string)
+print(chr(66))         # B   (code back to a 1-char string)
 print(is_digit("7"))   # true
 print(is_alpha("x"))   # true
 print(is_space(" "))   # true

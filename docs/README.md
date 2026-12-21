@@ -27,6 +27,26 @@ Start with a program you can run in both hosted modes. From the Lumen repository
 - **Understanding runtime behavior** — [Memory management](lumen/memory.md) · [Performance measurements](lumen/performance.md)
 - **Crossing the native boundary** — [Calling C](lumen/ffi.md) · [Exporting a Windows library](lumen/dlls.md) · [Freestanding kernels and drivers](lumen/drivers-and-kernels.md)
 
+## Writing examples in these pages
+
+Every Lumen block in these pages runs in the full test gate
+(`python Lumen/tests/docs/run_doc_blocks.py`), on the bytecode VM and on
+LLVM. A block runs on its own and must finish without an error. A
+top-level line such as `print(len("abc"))  # 3` states the output it
+prints. Text after two or more spaces and a `(` is an explanation and is
+not compared. A block's output is compared only when every `print` in it
+has such a comment.
+
+Some blocks cannot run on their own. Mark them after the opening
+```` ``` ````:
+
+| Fence | Meaning |
+| --- | --- |
+| `lumen,no-run: <reason>` | Shown but not run, such as a server that never exits. The reason is required. |
+| `lumen,after-previous` | Runs after the page's previous Lumen block, for a section that uses earlier declarations. |
+| `lumen,file: <name>.lm` | Saved as that file next to the page's later blocks, for multi-file examples. |
+| `lumen,error` | Must fail. Its last `# error: <text>` comment must appear in the error. |
+
 ## Guides for AI agents
 
 Use the guide that matches the task. Each is a standalone Markdown file.

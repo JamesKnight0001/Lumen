@@ -7,7 +7,7 @@ example, save both files in the same directory.
 
 **greet.lm**
 
-```lumen
+```lumen,file: greet.lm
 fn greeting(name) = f"Hello, {name}!"
 fn shout(text) = text.upper()
 ```

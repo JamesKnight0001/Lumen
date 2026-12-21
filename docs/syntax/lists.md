@@ -86,7 +86,7 @@ print(xs[1:3])     # [20, 30]
 print(xs[-2:])     # [40, 50]   (negative start)
 print(xs[2:100])   # [30, 40, 50]  (clamped)
 print(xs[:2])      # [10, 20]   (open start)
-print(xs[:])       # a full copy
+print(xs[:])       # [10, 20, 30, 40, 50]  (a full copy)
 ```
 
 ## List comprehensions

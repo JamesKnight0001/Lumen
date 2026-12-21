@@ -58,7 +58,7 @@ print(ages.values())     # [31, 25, 41]
 print(ages.items())      # [["ana", 31], ["bo", 25], ["cy", 41]]
 print(ages.remove("bo")) # 25    (deletes the key, returns its value)
 ages["bo"] = 26
-print(ages.keys())       # ["ana", "cy", "bo"] (reinsertion appends)
+print(ages.keys())       # ["ana", "cy", "bo"]  (reinsertion appends)
 ```
 
 ## Iterating
