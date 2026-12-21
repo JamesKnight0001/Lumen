@@ -1,0 +1,33 @@
+# str.find(sub, start) searches from byte index `start` and returns an
+# absolute index, as in Python (LIB-02).
+let s = "a,b,,c"
+print(s.find(","))
+print(s.find(",", 0))
+print(s.find(",", 2))
+print(s.find(",", 4))
+print(s.find(",", 5))
+print(s.find(",", 99))
+print(s.find(",", -2))
+print(s.find(",", -99))
+print(s.find("", 3))
+print(s.find("", 6))
+print(s.find("", 7))
+print(s.find("", -1))
+print(s.find("b,", 1))
+print(s.find("zz", 0))
+
+fn fields(line):
+    let out = []
+    let i = 0
+    while true:
+        let j = line.find(",", i)
+        if j < 0:
+            out.push(line[i:])
+            return out
+        out.push(line[i:j])
+        i = j + 1
+print(fields("x,,yy,z"))
+print("héllo,wörld".find(",", 2))
+
+let start = 1
+print("abc".find("c", start + 0))

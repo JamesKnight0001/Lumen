@@ -49,6 +49,7 @@ print("Hello".lower())              # hello
 print("hi there".title())          # Hi There
 print("hello".contains("ell"))     # true
 print("hello".find("ll"))          # 2     (byte index, or -1 if absent)
+print("a,b,c".find(",", 2))        # 3     (search from byte 2)
 print("hello".starts_with("he"))   # true
 print("hello".ends_with("lo"))     # true  (startswith / endswith also work)
 print("a,b".replace(",", ";"))     # a;b   (replaces every occurrence)

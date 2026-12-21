@@ -5236,6 +5236,22 @@ LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
     return lumen_from_int((int64_t)p);
 }
 
+/* s.find(sub, start): Python's rules on byte indexes (see str_find_from in
+ * interp.rs). A negative start counts from the end; past the end finds
+ * nothing; an empty sub is found at the clamped start. */
+LumenVal lumen_str_find_from(LumenVal v, LumenVal subv, LumenVal startv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sub = as_str(subv);
+    if (!is_int(startv)) lumen_die("find start must be an int");
+    int64_t len = (int64_t)s->len, st = lumen_to_int(startv);
+    if (st < 0) { st += len; if (st < 0) st = 0; }
+    if (st > len) return lumen_from_int(-1);
+    if (sub->len == 0) return lumen_from_int(st);
+    size_t p = sfind(s->data, s->len, (size_t)st, sub->data, sub->len);
+    if (p == (size_t)-1) return lumen_from_int(-1);
+    return lumen_from_int((int64_t)p);
+}
+
 LumenVal lumen_str_lstrip(LumenVal v) {
     LumenStr *s = as_str(v);
     size_t a = 0, b = s->len;

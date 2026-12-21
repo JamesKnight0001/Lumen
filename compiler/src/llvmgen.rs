@@ -6751,6 +6751,7 @@ fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
         "center" => ("lumen_str_center", 1),
         "zfill" => ("lumen_str_zfill", 1),
         "split" => ("lumen_str_split", 1),
+        "find" if nargs == 2 => ("lumen_str_find_from", 2),
         "find" => ("lumen_str_find", 1),
         "replace" => ("lumen_str_replace", 2),
         "starts_with" => ("lumen_str_starts_with", 1),

@@ -1938,18 +1938,21 @@ impl Interp {
                             };
                             return Ok(Value::new_list(parts));
                         }
-                        "find" => {
+                        "find" if args.len() <= 2 => {
                             let sub = match self.eval(&args[0], env)? {
                                 Value::Str(n) => n,
                                 _ => return Err("find arg must be a string".into()),
                             };
-
-                            let idx = if sub.is_empty() {
-                                0
-                            } else {
-                                s.find(&*sub).map(|i| i as i64).unwrap_or(-1)
+                            let start = match args.get(1) {
+                                None => 0,
+                                Some(e) => match self.eval(e, env)? {
+                                    Value::Int(i) => i,
+                                    _ => {
+                                        return Err("find start must be an int".into())
+                                    }
+                                },
                             };
-                            return Ok(Value::Int(idx));
+                            return Ok(Value::Int(str_find_from(s, &sub, start)));
                         }
                         "replace" => {
                             let old = match self.eval(&args[0], env)? {
@@ -3624,12 +3627,14 @@ impl Interp {
                     }
                     "find" => {
                         let sub = sarg(0, "find")?;
-                        let idx = if sub.is_empty() {
-                            0
-                        } else {
-                            s.find(sub).map(|i| i as i64).unwrap_or(-1)
+                        let start = match args.get(1) {
+                            None => 0,
+                            Some(Value::Int(i)) => *i,
+                            Some(_) => {
+                                return Err("find start must be an int".into())
+                            }
                         };
-                        Ok(Some(Value::Int(idx)))
+                        Ok(Some(Value::Int(str_find_from(s, sub, start))))
                     }
                     "rfind" => {
                         let sub = sarg(0, "rfind")?;
@@ -4020,6 +4025,27 @@ impl Interp {
     }
 }
 
+/// `s.find(sub, start)` with Python's rules on byte indexes: a negative
+/// start counts from the end, a start past the end finds nothing, and an
+/// empty `sub` is found at the clamped start. The result is absolute.
+pub(crate) fn str_find_from(s: &str, sub: &str, start: i64) -> i64 {
+    let len = s.len() as i64;
+    let st = if start < 0 { (start + len).max(0) } else { start };
+    if st > len {
+        return -1;
+    }
+    if sub.is_empty() {
+        return st;
+    }
+    let st = st as usize;
+    let hay = &s.as_bytes()[st..];
+    let found = match s.get(st..) {
+        Some(rest) => rest.find(sub),
+        None => hay.windows(sub.len()).position(|w| w == sub.as_bytes()),
+    };
+    found.map(|i| (st + i) as i64).unwrap_or(-1)
+}
+
 pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {
     let expected = match receiver {
         "list" => match name {
@@ -4039,7 +4065,8 @@ pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Resu
         "string" => match name {
             "len" | "upper" | "lower" | "trim" | "lstrip" | "rstrip" | "capitalize"
             | "swapcase" | "title" => Some(MethodArity::Exact(0)),
-            "starts_with" | "ends_with" | "contains" | "split" | "find" | "count" | "rfind"
+            "find" => Some(MethodArity::Between(1, 2)),
+            "starts_with" | "ends_with" | "contains" | "split" | "count" | "rfind"
             | "ljust" | "rjust" | "center" | "zfill" | "join" | "repeat" => {
                 Some(MethodArity::Exact(1))
             }

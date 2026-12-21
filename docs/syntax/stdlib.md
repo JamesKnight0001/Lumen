@@ -53,7 +53,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.lower()` | lowercase copy | `"HI".lower()` -> `"hi"` |
 | `s.title()` | title-case each word | `"hi there".title()` -> `"Hi There"` |
 | `s.contains(sub)` | substring test | `"hello".contains("ell")` -> `true` |
-| `s.find(sub)` | byte index of first match, or `-1` | `"hello".find("ll")` -> `2` |
+| `s.find(sub)`, `s.find(sub, start)` | byte index of the first match at or after `start` (default `0`; negative counts from the end), or `-1` | `"a,b,c".find(",", 2)` -> `3` |
 | `s.replace(old,new)` | replace every occurrence | `"a,b".replace(",",";")` -> `"a;b"` |
 | `s.starts_with(p)` | prefix test | `"hello".starts_with("he")` -> `true` |
 | `s.ends_with(p)` | suffix test | `"hello".ends_with("lo")` -> `true` |

@@ -4480,6 +4480,7 @@ impl Codegen {
             _ => None,
         };
         let arg2_method = match arg2_method {
+            Some(_) if name == "find" && args.len() == 2 => Some("lumen_str_find_from"),
             Some(rt) if matches!(name, "insert" | "replace" | "reduce") && args.len() == 2 => {
                 Some(rt)
             }
@@ -4506,7 +4507,7 @@ impl Codegen {
                 out.push_str("    call lumen_list_insert\n    call lumen_nil\n");
                 return Ok(());
             }
-            if name == "replace" || name == "reduce" {
+            if name == "replace" || name == "reduce" || name == "find" && args.len() == 2 {
                 self.gen_expr(&args[0], ctx, out)?;
                 let a0 = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{a0}], rax");

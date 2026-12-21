@@ -38,7 +38,7 @@ fn parse(text, delimiter = ","):
                 let piece = i
                 let closed = false
                 while not closed:
-                    let q = line[i:].find("\"")
+                    let q = line.find("\"", i)
                     if q < 0:
                         if k >= last:
                             raise "csv.parse: a quoted field has no closing quote"
@@ -49,18 +49,18 @@ fn parse(text, delimiter = ","):
                         limit = n - 1 if line.ends_with("\r") else n
                         i = 0
                         piece = 0
-                    elif i + q + 1 < n and line[i + q + 1] == "\"":
-                        field = field + line[piece:i + q + 1]
-                        i = i + q + 2
+                    elif q + 1 < n and line[q + 1] == "\"":
+                        field = field + line[piece:q + 1]
+                        i = q + 2
                         piece = i
                     else:
-                        field = field + line[piece:i + q]
-                        i = i + q + 1
+                        field = field + line[piece:q]
+                        i = q + 1
                         closed = true
             # The rest of the field, up to the delimiter. After a closing
             # quote this keeps stray text, as encoding.csv_parse does.
-            let d = line[i:limit].find(delimiter) if i < limit else -1
-            let j = limit if d < 0 else i + d
+            let d = line.find(delimiter, i) if i < limit else -1
+            let j = limit if d < 0 or d > limit else d
             field = field + line[i:j]
             i = j
             row.push(field)
