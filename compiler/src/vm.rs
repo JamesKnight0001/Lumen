@@ -2390,8 +2390,17 @@ impl Vm {
             self.init_pool.push(init);
         }
         // Drop the frame's values now (releasing what they reference), then
-        // keep the buffer for the next call.
-        args.clear();
+        // keep the buffer for the next call. Only heap values need a drop:
+        // releasing them first leaves scalars, which own nothing, so the
+        // length can be reset without the per-element drop call (PERF-25).
+        for v in args.iter_mut() {
+            if !v.is_scalar() {
+                *v = Value::Nil;
+            }
+        }
+        // SAFETY: every element is now a scalar (Int, Float, Bool or Nil),
+        // which has no destructor, so forgetting them leaks nothing.
+        unsafe { args.set_len(0) };
         if self.reg_pool.len() < 64 && args.capacity() <= 4096 {
             self.reg_pool.push(args);
         }
@@ -2411,7 +2420,7 @@ impl Vm {
         // init flags come from a pool: a call makes at most one allocation.
         let nargs = regs.len();
         let nregs = chunk.num_regs.max(nargs);
-        regs.resize(nregs, Value::Nil);
+        regs.resize_with(nregs, || Value::Nil);
         // A slice keeps the data pointer and length in locals: indexing
         // through `&mut Vec` would reload them on every register access.
         let regs = &mut regs[..];
