@@ -151,6 +151,7 @@ CASES = [
     ("tests/regressions/float_shortest.lm", "both", None),  # shortest round-trip float text (Ryu)
     ("tests/regressions/caught_raise_memory.lm", "both", None),  # caught raises give back scratch buffers
     ("tests/regressions/numeric_text_parse.lm", "both", None),  # int()/float() of text raise on bad input everywhere
+    ("tests/regressions/fused_compare_branches.lm", "both", None),  # fused VM compare-branch and immediate ops keep generic semantics
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),

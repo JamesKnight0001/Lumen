@@ -1,0 +1,13 @@
+low mid high low mid high
+3 4.0
+strings compare
+dunder less-than in a branch
+dunder equality in a branch
+nil equality
+nil is not 3
+3.5 1.5 5.0 -3 9223372036854775807
+true true false
+raised
+raised
+raised
+raised

@@ -1,0 +1,86 @@
+# `if`/`elif`/`while` on a comparison and `x op <int literal>` compile to
+# fused VM instructions. These cases leave the int fast path, so they must
+# give the same results and errors as the separate instructions.
+struct Ver:
+    major: int
+    minor: int
+
+impl Ver:
+    fn __lt__(self, other) -> bool:
+        if self.major != other.major:
+            return self.major < other.major
+        return self.minor < other.minor
+    fn __eq__(self, other) -> bool:
+        return self.major == other.major and self.minor == other.minor
+
+struct Odd:
+    v: int
+
+impl Odd:
+    fn __lt__(self, other):
+        return self.v
+
+fn grade(x) -> str:
+    if x < 2:
+        return "low"
+    elif x >= 10:
+        return "high"
+    return "mid"
+
+fn str_vs_int() -> str:
+    if "a" < 1:
+        return "taken"
+    return "skipped"
+
+fn non_bool_dunder() -> str:
+    let o = Odd(v: 3)
+    if o < 1:
+        return "taken"
+    return "skipped"
+
+fn while_bad_compare() -> str:
+    let i = "x"
+    while i < 3:
+        return "looped"
+    return "done"
+
+fn bad_imm_arith() -> str:
+    let xs = [1]
+    return f"{xs - 1}"
+
+fn guarded(f) -> str:
+    try:
+        return f()
+    catch e:
+        # Native engines word these errors differently (LANG-38); the
+        # fixture checks that each case raises.
+        return "raised"
+
+fn main():
+    print(grade(1), grade(5), grade(10), grade(1.5), grade(9.99), grade(10.0))
+    let n = 0.5
+    let steps = 0
+    while n < 4:
+        n = n * 2
+        steps = steps + 1
+    print(steps, n)
+    if "abc" < "abd":
+        print("strings compare")
+    let a = Ver(major: 1, minor: 2)
+    let b = Ver(major: 1, minor: 10)
+    let c = Ver(major: 1, minor: 2)
+    if a < b:
+        print("dunder less-than in a branch")
+    if a == c:
+        print("dunder equality in a branch")
+    let x = nil
+    if x == nil:
+        print("nil equality")
+    if x != 3:
+        print("nil is not 3")
+    print(2.5 + 1, 2.5 - 1, 2.5 * 2, 7 - 10, -9223372036854775807 - 2)
+    print(1.5 < 2, 3 == 3.0, "a" == 1)
+    print(guarded(str_vs_int))
+    print(guarded(non_bool_dunder))
+    print(guarded(while_bad_compare))
+    print(guarded(bad_imm_arith))

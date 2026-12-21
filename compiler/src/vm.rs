@@ -69,6 +69,14 @@ enum Op {
     Cast { dst: u16, src: u16, ty: Box<Type> },
 
     BinOp { dst: u16, op: BinOp, lhs: u16, rhs: u16 },
+    /// `lhs op imm` with an integer literal on the right: one dispatch
+    /// instead of LoadInt + BinOp. Same results as BinOp with Int(imm).
+    BinOpImm { dst: u16, op: BinOp, lhs: u16, imm: i64 },
+    /// Comparison fused with the branch of an `if`, `elif` or `while`:
+    /// jumps when `lhs op rhs` is false. Same results and errors as
+    /// BinOp followed by JumpIfFalse.
+    JumpIfNotCmp { op: BinOp, lhs: u16, rhs: u16, target: usize },
+    JumpIfNotCmpImm { op: BinOp, lhs: u16, imm: i64, target: usize },
     IsTruthy { dst: u16, src: u16 },
 
     Jump(usize),
@@ -421,6 +429,40 @@ impl<'a> FnCompiler<'a> {
         idx
     }
 
+    /// Emit a jump taken when `cond` is false and return its index for
+    /// `patch_false_jump`. A comparison condition becomes one fused
+    /// instruction; anything else is compiled and tested by JumpIfFalse.
+    fn emit_false_jump(&mut self, cond: &Expr) -> Result<usize, String> {
+        if let Expr::Binary { op, lhs, rhs } = cond {
+            if is_cmp_op(*op) {
+                Self::check_expr_supported(cond)?;
+                // Operand order and in-place reads as in compile_expr's
+                // generic binary arm.
+                let l = if writes_no_locals(rhs) {
+                    self.operand(lhs)?
+                } else {
+                    self.compile_expr(lhs)?
+                };
+                if let Expr::Int(n) = &**rhs {
+                    return Ok(self.emit(Op::JumpIfNotCmpImm { op: *op, lhs: l, imm: *n, target: 0 }));
+                }
+                let r = self.operand(rhs)?;
+                return Ok(self.emit(Op::JumpIfNotCmp { op: *op, lhs: l, rhs: r, target: 0 }));
+            }
+        }
+        let cr = self.compile_expr(cond)?;
+        Ok(self.emit(Op::JumpIfFalse { cond: cr, target: 0 }))
+    }
+
+    fn patch_false_jump(&mut self, idx: usize, to: usize) {
+        match &mut self.ops[idx] {
+            Op::JumpIfFalse { target, .. }
+            | Op::JumpIfNotCmp { target, .. }
+            | Op::JumpIfNotCmpImm { target, .. } => *target = to,
+            _ => unreachable!("patch_false_jump on a non-jump"),
+        }
+    }
+
     /// Put the value of `expr`, just compiled into scratch register `r`,
     /// into `dst`. When `expr` ends in one instruction that unconditionally
     /// writes `r` (no branch can skip it), that instruction writes `dst`
@@ -441,6 +483,7 @@ impl<'a> FnCompiler<'a> {
                     | Op::LoadLocal { dst: d, .. }
                     | Op::LoadName { dst: d, .. }
                     | Op::BinOp { dst: d, .. }
+                    | Op::BinOpImm { dst: d, .. }
                     | Op::GetField { dst: d, .. }
                     | Op::GetFieldLocal { dst: d, .. }
                     | Op::CallDirect { dst: d, .. }
@@ -687,35 +730,23 @@ impl<'a> FnCompiler<'a> {
             } => {
                 let mut end_jumps = Vec::new();
                 let saved = self.next_reg;
-                let cr = self.compile_expr(cond)?;
-                let mut next_branch_jump = self.emit(Op::JumpIfFalse {
-                    cond: cr,
-                    target: 0,
-                });
+                let mut next_branch_jump = self.emit_false_jump(cond)?;
                 self.next_reg = saved;
                 self.compile_block(then, None)?;
                 if !elifs.is_empty() || els.is_some() {
                     end_jumps.push(self.emit(Op::Jump(0)));
                 }
                 let next_target = self.current_pc();
-                if let Op::JumpIfFalse { target, .. } = &mut self.ops[next_branch_jump] {
-                    *target = next_target;
-                }
+                self.patch_false_jump(next_branch_jump, next_target);
 
                 for (econd, ebody) in elifs {
                     let saved_e = self.next_reg;
-                    let ecr = self.compile_expr(econd)?;
-                    next_branch_jump = self.emit(Op::JumpIfFalse {
-                        cond: ecr,
-                        target: 0,
-                    });
+                    next_branch_jump = self.emit_false_jump(econd)?;
                     self.next_reg = saved_e;
                     self.compile_block(ebody, None)?;
                     end_jumps.push(self.emit(Op::Jump(0)));
                     let after = self.current_pc();
-                    if let Op::JumpIfFalse { target, .. } = &mut self.ops[next_branch_jump] {
-                        *target = after;
-                    }
+                    self.patch_false_jump(next_branch_jump, after);
                 }
                 if let Some(ebody) = els {
                     self.compile_block(ebody, None)?;
@@ -731,11 +762,7 @@ impl<'a> FnCompiler<'a> {
             Stmt::While { cond, body } => {
                 let start_pc = self.current_pc();
                 let saved = self.next_reg;
-                let cr = self.compile_expr(cond)?;
-                let exit_jump = self.emit(Op::JumpIfFalse {
-                    cond: cr,
-                    target: 0,
-                });
+                let exit_jump = self.emit_false_jump(cond)?;
                 self.next_reg = saved;
 
                 let break_base = self.break_patches.len();
@@ -748,9 +775,7 @@ impl<'a> FnCompiler<'a> {
                 self.loop_stack.pop();
                 self.emit(Op::Jump(start_pc));
                 let end_pc = self.current_pc();
-                if let Op::JumpIfFalse { target, .. } = &mut self.ops[exit_jump] {
-                    *target = end_pc;
-                }
+                self.patch_false_jump(exit_jump, end_pc);
                 for j in self.break_patches.drain(break_base..) {
                     if let Op::Jump(t) = &mut self.ops[j] {
                         *t = end_pc;
@@ -1266,6 +1291,13 @@ impl<'a> FnCompiler<'a> {
                     } else {
                         self.compile_expr(lhs)?
                     };
+                    if let Expr::Int(n) = &**rhs {
+                        if has_int_fast_path(*op) {
+                            let dst = self.alloc_reg();
+                            self.emit(Op::BinOpImm { dst, op: *op, lhs: l, imm: *n });
+                            return Ok(dst);
+                        }
+                    }
                     let r = self.operand(rhs)?;
                     let dst = self.alloc_reg();
                     self.emit(Op::BinOp {
@@ -1678,6 +1710,81 @@ impl<'a> FnCompiler<'a> {
             param_count,
             name: Rc::from(name),
         }
+    }
+}
+
+/// The VM's inline operator cases: ints and floats of the same kind.
+/// Anything else goes to `numeric_binop`, then `Vm::binop_generic`.
+#[inline(always)]
+fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
+    let fast = match (op, lv, rv) {
+                        (BinOp::Add, Value::Int(a), Value::Int(b)) => {
+                            Some(Value::Int(a.wrapping_add(*b)))
+                        }
+                        (BinOp::Sub, Value::Int(a), Value::Int(b)) => {
+                            Some(Value::Int(a.wrapping_sub(*b)))
+                        }
+                        (BinOp::Mul, Value::Int(a), Value::Int(b)) => {
+                            Some(Value::Int(a.wrapping_mul(*b)))
+                        }
+                        (BinOp::Eq, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a == b)),
+                        (BinOp::Ne, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a != b)),
+                        (BinOp::Lt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a < b)),
+                        (BinOp::Le, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a <= b)),
+                        (BinOp::Gt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a > b)),
+                        (BinOp::Ge, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a >= b)),
+                        (BinOp::Add, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
+                        (BinOp::Sub, Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
+                        (BinOp::Mul, Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
+                        (BinOp::Lt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a < b)),
+                        (BinOp::Le, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a <= b)),
+                        (BinOp::Gt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a > b)),
+                        (BinOp::Ge, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a >= b)),
+                        _ => None,
+    };
+    match fast {
+        Some(v) => Some(v),
+        None => numeric_binop(op, lv, rv),
+    }
+}
+
+/// Operators with an int-int case in `fast_binop`, so `x op <int literal>`
+/// compiles to BinOpImm.
+fn has_int_fast_path(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+    )
+}
+
+fn is_cmp_op(op: BinOp) -> bool {
+    matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+}
+
+/// `a op b` for two ints, as `fast_binop` computes it; `op` satisfies
+/// `has_int_fast_path`.
+#[inline(always)]
+fn int_binop_imm(op: BinOp, a: i64, b: i64) -> Value {
+    match op {
+        BinOp::Add => Value::Int(a.wrapping_add(b)),
+        BinOp::Sub => Value::Int(a.wrapping_sub(b)),
+        BinOp::Mul => Value::Int(a.wrapping_mul(b)),
+        _ => Value::Bool(int_cmp(op, a, b)),
+    }
+}
+
+/// `a op b` for two ints; `op` satisfies `is_cmp_op` (or is Add/Sub/Mul,
+/// which `int_binop_imm` handles before calling this).
+#[inline(always)]
+fn int_cmp(op: BinOp, a: i64, b: i64) -> bool {
+    match op {
+        BinOp::Eq => a == b,
+        BinOp::Ne => a != b,
+        BinOp::Lt => a < b,
+        BinOp::Le => a <= b,
+        BinOp::Gt => a > b,
+        BinOp::Ge => a >= b,
+        _ => unreachable!("int_cmp on {op:?}"),
     }
 }
 
@@ -2527,68 +2634,59 @@ impl Vm {
                 Op::BinOp { dst, op, lhs, rhs } => {
                     let lv = &regs[*lhs as usize];
                     let rv = &regs[*rhs as usize];
-                    let fast = match (op, lv, rv) {
-                        (BinOp::Add, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(a.wrapping_add(*b)))
-                        }
-                        (BinOp::Sub, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(a.wrapping_sub(*b)))
-                        }
-                        (BinOp::Mul, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(a.wrapping_mul(*b)))
-                        }
-                        (BinOp::Eq, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a == b)),
-                        (BinOp::Ne, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a != b)),
-                        (BinOp::Lt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a < b)),
-                        (BinOp::Le, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a <= b)),
-                        (BinOp::Gt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a > b)),
-                        (BinOp::Ge, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a >= b)),
-                        (BinOp::Add, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
-                        (BinOp::Sub, Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
-                        (BinOp::Mul, Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
-                        (BinOp::Lt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a < b)),
-                        (BinOp::Le, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a <= b)),
-                        (BinOp::Gt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a > b)),
-                        (BinOp::Ge, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a >= b)),
-                        _ => None,
+                    let v = match fast_binop(*op, lv, rv) {
+                        Some(v) => v,
+                        None => vm_try!('op, self.binop_generic(*op, lv, rv)),
                     };
-                    // Out of line so the arms above keep their code: the other
-                    // number operators before the generic path's clones.
-                    let fast = match fast {
-                        Some(v) => Some(v),
-                        None => numeric_binop(*op, lv, rv),
+                    Value::store(&mut regs[*dst as usize], v);
+                    init[*dst as usize] = true;
+                    Ok(None)
+                }
+                Op::BinOpImm { dst, op, lhs, imm } => {
+                    let lv = &regs[*lhs as usize];
+                    let v = match lv {
+                        Value::Int(a) => int_binop_imm(*op, *a, *imm),
+                        _ => vm_try!('op, self.binop_generic(*op, lv, &Value::Int(*imm))),
                     };
-                    if let Some(v) = fast {
-                        Value::store(&mut regs[*dst as usize], v);
-                        init[*dst as usize] = true;
-                        Ok(None)
-                    } else {
-                        let lv = lv.clone();
-                        let rv = rv.clone();
-                        if let Some(res) = self.try_binary_dunder(*op, &lv, &rv) {
-                            Value::store(&mut regs[*dst as usize], vm_try!('op, res));
-                            init[*dst as usize] = true;
-                            Ok(None)
-                        } else if matches!(*op, BinOp::In | BinOp::NotIn)
-                            && matches!(&rv, Value::Map(_))
-                        {
-                            let Value::Map(ref m) = rv else { unreachable!() };
-                            let has = vm_try!('op, self.map_has(m, &lv));
-                            regs[*dst as usize] =
-                                Value::Bool(if *op == BinOp::In { has } else { !has });
-                            init[*dst as usize] = true;
-                            Ok(None)
-                        } else {
-                            match self.helper_interp.binop(*op, lv, rv) {
-                                Ok(v) => {
-                                    Value::store(&mut regs[*dst as usize], v);
-                                    init[*dst as usize] = true;
-                                    Ok(None)
-                                }
-                                Err(e) => Err(e),
-                            }
+                    Value::store(&mut regs[*dst as usize], v);
+                    init[*dst as usize] = true;
+                    Ok(None)
+                }
+                Op::JumpIfNotCmp { op, lhs, rhs, target } => {
+                    let lv = &regs[*lhs as usize];
+                    let rv = &regs[*rhs as usize];
+                    let holds = match (lv, rv) {
+                        (Value::Int(a), Value::Int(b)) => int_cmp(*op, *a, *b),
+                        _ => {
+                            let v = match fast_binop(*op, lv, rv) {
+                                Some(v) => v,
+                                None => vm_try!('op, self.binop_generic(*op, lv, rv)),
+                            };
+                            vm_try!('op, self.value_truthy(&v))
                         }
+                    };
+                    if !holds {
+                        pc = *target;
                     }
+                    Ok(None)
+                }
+                Op::JumpIfNotCmpImm { op, lhs, imm, target } => {
+                    let lv = &regs[*lhs as usize];
+                    let holds = match lv {
+                        Value::Int(a) => int_cmp(*op, *a, *imm),
+                        _ => {
+                            let rv = Value::Int(*imm);
+                            let v = match fast_binop(*op, lv, &rv) {
+                                Some(v) => v,
+                                None => vm_try!('op, self.binop_generic(*op, lv, &rv)),
+                            };
+                            vm_try!('op, self.value_truthy(&v))
+                        }
+                    };
+                    if !holds {
+                        pc = *target;
+                    }
+                    Ok(None)
                 }
                 Op::IsTruthy { dst, src } => {
                     let v = regs[*src as usize].clone();
@@ -3552,6 +3650,23 @@ impl Vm {
         Some(self.call_fn_id(fid as usize, full_args))
     }
 
+    /// The operator cases `fast_binop` leaves: dunder methods, `in` on a
+    /// map, then the interpreter's binop, which owns every other rule.
+    fn binop_generic(&mut self, op: BinOp, lv: &Value, rv: &Value) -> Result<Value, String> {
+        let lv = lv.clone();
+        let rv = rv.clone();
+        if let Some(res) = self.try_binary_dunder(op, &lv, &rv) {
+            return res;
+        }
+        if matches!(op, BinOp::In | BinOp::NotIn) {
+            if let Value::Map(ref m) = rv {
+                let has = self.map_has(m, &lv)?;
+                return Ok(Value::Bool(if op == BinOp::In { has } else { !has }));
+            }
+        }
+        self.helper_interp.binop(op, lv, rv)
+    }
+
     fn value_truthy(&mut self, v: &Value) -> Result<bool, String> {
         match v {
             Value::Bool(b) => Ok(*b),
@@ -3998,6 +4113,32 @@ mod tests {
         let prog = crate::compile(src, std::path::Path::new("."), false)
             .map_err(|e| format!("{e:?}"))?;
         run(&prog)
+    }
+
+    #[test]
+    fn comparisons_in_branches_and_int_literal_operands_fuse() {
+        let src = concat!(
+            "fn fib(n: int) -> int:\n",
+            "    if n < 2:\n",
+            "        return n\n",
+            "    return fib(n - 1) + fib(n - 2)\n",
+            "fn main():\n",
+            "    let i = 0\n",
+            "    let k = 10\n",
+            "    while i < k:\n",
+            "        i = i + 1 + fib(i)\n",
+            "    print(i)\n",
+        );
+        let prog = crate::compile(src, std::path::Path::new("."), false).expect("compile");
+        let cp = compile_program(&prog).expect("vm compile");
+        let fib = cp.chunks.iter().find(|c| &*c.name == "fib").expect("fib chunk");
+        let main = cp.chunks.iter().find(|c| &*c.name == "main").expect("main chunk");
+        let count = |c: &Chunk, f: fn(&Op) -> bool| c.ops.iter().filter(|o| f(o)).count();
+        assert_eq!(count(fib, |o| matches!(o, Op::JumpIfNotCmpImm { op: BinOp::Lt, imm: 2, .. })), 1);
+        assert_eq!(count(fib, |o| matches!(o, Op::BinOpImm { op: BinOp::Sub, .. })), 2);
+        assert_eq!(count(fib, |o| matches!(o, Op::LoadInt { .. } | Op::JumpIfFalse { .. })), 0);
+        assert_eq!(count(main, |o| matches!(o, Op::JumpIfNotCmp { op: BinOp::Lt, .. })), 1);
+        run_vm(src).expect("fused program runs");
     }
 
     #[cfg(any(windows, unix))]
