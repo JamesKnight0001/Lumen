@@ -34,8 +34,8 @@ static void check_deletion(int arena) {
     if (arena) arena_roots();
     else gc_markval(map);
     for (size_t i = 0; i < 12; i++) {
-        assert(((LumenObj *)unbox_ptr(keys[i]))->gc_mark == (i >= 5));
-        assert(((LumenObj *)unbox_ptr(values[i]))->gc_mark == (i >= 5));
+        assert((((LumenObj *)unbox_ptr(keys[i]))->gc_mark & 1) == (i >= 5));   // bit 0 is the mark; the rest is the heap tag
+        assert((((LumenObj *)unbox_ptr(values[i]))->gc_mark & 1) == (i >= 5));
     }
     lumen_map_remove(map, keys[5]);
     assert(map_find(m, keys[11]) == 5);

@@ -1193,7 +1193,22 @@ static void gcset_rebuild(void) {
     for (size_t i = 0; i < gc_count; i++) gcset_add(gc_objects[i]);
 }
 
+// Each thread's heap tags the objects it registers: gc_mark holds
+// (heap id << 1) | mark bit. A precise child (a slot of a list, map, struct
+// or closure) belongs to this heap exactly when its tag matches, so marking
+// needs no gc_set lookup. Arena objects and cached literals keep tag 0, and
+// another thread's objects carry that heap's tag; both are skipped, as the
+// gc_set check skipped them (PERF-26).
+static LUMEN_TLS int gc_heap_tag = 0;
+static int gc_next_heap_id = 0;
+
+static inline int gc_tag(void) {
+    if (!gc_heap_tag) gc_heap_tag = __atomic_add_fetch(&gc_next_heap_id, 1, __ATOMIC_RELAXED) << 1;
+    return gc_heap_tag;
+}
+
 static void gc_register(void *o) {
+    ((LumenObj *)o)->gc_mark = gc_tag();
     if (gc_count == gc_cap) {
         gc_cap = gc_cap ? lumen_size_mul(gc_cap, 2, "gc object table too large") : 256;
         size_t bytes = lumen_size_mul(gc_cap, sizeof(void *), "gc object table too large");
@@ -1360,11 +1375,10 @@ static void gc_gray_push(LumenObj *o) {
 
 static void gc_visit(LumenVal v) {
     if (!lumen_is_ptr(v)) return;
-    void *p = unbox_ptr(v);
-    if (!gc_isobj(p)) return;
-    LumenObj *o = (LumenObj *)p;
-    if (o->gc_mark) return;
-    o->gc_mark = 1;
+    LumenObj *o = (LumenObj *)unbox_ptr(v);
+    // A precise child: its header says whether this heap owns it (see gc_tag).
+    if (o->gc_mark != gc_heap_tag) return;   // another heap's, untracked, or marked
+    o->gc_mark = gc_heap_tag | 1;
     gc_gray_push(o);
 }
 
@@ -1408,8 +1422,8 @@ static void gc_drain(void) {
 
 static void gc_markobj(void *p) {
     LumenObj *o = (LumenObj *)p;
-    if (o->gc_mark) return;
-    o->gc_mark = 1;
+    if (o->gc_mark & 1) return;
+    o->gc_mark |= 1;
     gc_gray_push(o);
     gc_drain();
 }
@@ -1650,7 +1664,8 @@ void lumen_gc_collect(void) {
     gc_adopt_drain();
     int major = gc_stress ? 1 : (++gc_minor_runs >= 8);
 
-    for (size_t i = 0; i < gc_count; i++) ((LumenObj *)gc_objects[i])->gc_mark = 0;
+    int tag = gc_tag();
+    for (size_t i = 0; i < gc_count; i++) ((LumenObj *)gc_objects[i])->gc_mark = tag;
     gc_gray_len = 0;
     gc_trace_work = 0;
 
@@ -1670,7 +1685,7 @@ void lumen_gc_collect(void) {
     size_t w = sweep_start;
     for (size_t i = sweep_start; i < end; i++) {
         LumenObj *o = (LumenObj *)gc_objects[i];
-        if (o->gc_mark) gc_objects[w++] = o;
+        if (o->gc_mark & 1) gc_objects[w++] = o;
         else gc_free(o);
     }
     // Preserve any heap objects allocated while running __drop__ finalizers.
@@ -1931,10 +1946,9 @@ static LumenStr *str_alloc(size_t n) {
     /* Not zeroed: every header field is set below and the caller writes all
        n + 1 bytes, so calloc's clearing was wasted work (PERF-07). */
     LumenStr *s = xalloc_uninit(bytes);
-    gc_register(s);
+    gc_register(s);   // sets gc_mark to this heap's tag
     s->kind = OBJ_STR;
     s->rc = 1;
-    s->gc_mark = 0;
     s->hash = 0;
     s->len = n;
     s->data = (char *)(s + 1);
@@ -2169,7 +2183,7 @@ static void gc_run_finalizers(size_t start, size_t end) {
     gc_pause_depth++;
     for (size_t i = start; i < end; i++) {
         LumenObj *o = (LumenObj *)gc_objects[i];
-        if (!o->gc_mark && o->kind == OBJ_STRUCT) {
+        if (!(o->gc_mark & 1) && o->kind == OBJ_STRUCT) {
             LumenVal sv = box_ptr(o);
             void *drop_fn = lumen_find_op(sv, LUMEN_OP_DROP);
             if (drop_fn) {
