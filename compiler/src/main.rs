@@ -2878,10 +2878,58 @@ fn apply_extlibs(cmd: &mut Command, prog: &ast::Program) {
                 cmd.arg(format!("-Wl,-rpath,{dir}"));
             }
             cmd.arg(lib);
+        } else if let Some(dll) = dll_without_import_library(cmd, prog, &lib) {
+            cmd.arg(dll);
         } else {
             cmd.arg(format!("-l{lib}"));
         }
     }
+}
+
+/// Windows libraries that every MinGW toolchain has an import library for.
+const COMMON_WINDOWS_LIBS: &[&str] = &[
+    "advapi32", "comctl32", "comdlg32", "gdi32", "kernel32", "msvcrt", "ntdll", "ole32", "oleaut32",
+    "shell32", "user32", "winmm", "ws2_32",
+];
+
+/// The DLL to link against when `from "x.dll"` has no import library: next to
+/// the source file first, then in the Windows system folder. Both linkers
+/// accept a DLL in place of an import library.
+fn dll_without_import_library(cmd: &Command, prog: &ast::Program, lib: &str) -> Option<std::path::PathBuf> {
+    let file_name = format!("{lib}.dll");
+    let named_as_dll = prog
+        .iter()
+        .any(|item| matches!(item, ast::Item::ExternBlock(b) if b.lib.eq_ignore_ascii_case(&file_name)));
+    if !cfg!(windows) || !named_as_dll || COMMON_WINDOWS_LIBS.contains(&lib.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let system = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32"));
+    let dll = [Some(entry_dir(&current_file())), system]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(&file_name))
+        .find(|p| p.is_file())?;
+    let import_names = [format!("lib{lib}.dll.a"), format!("lib{lib}.a"), format!("{lib}.lib")];
+    let mut args = cmd.get_args().map(|a| a.to_string_lossy());
+    while let Some(arg) = args.next() {
+        let dir = match arg.strip_prefix("-L") {
+            Some("") => args.next().map(|d| d.into_owned()),
+            Some(dir) => Some(dir.to_string()),
+            None => None,
+        };
+        if dir.is_some_and(|d| import_names.iter().any(|n| Path::new(&d).join(n).is_file())) {
+            return None;
+        }
+    }
+    // The compiler prints the full path of a library it can find, and only
+    // the name of one it cannot.
+    let toolchain_has_it = import_names.iter().any(|name| {
+        Command::new(cmd.get_program())
+            .arg(format!("-print-file-name={name}"))
+            .output()
+            .is_ok_and(|o| Path::new(String::from_utf8_lossy(&o.stdout).trim()).is_absolute())
+    });
+    (!toolchain_has_it).then_some(dll)
 }
 
 fn collect_extlibs(prog: &ast::Program) -> Vec<String> {

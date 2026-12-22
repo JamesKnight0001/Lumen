@@ -45,6 +45,8 @@ Hosted Lumen already stores signed 64-bit integers, with native OBJ_INT64 promot
 
 C must not retain a temporary string pointer after the call. A str is immutable and cannot be passed as writable pointer storage. Use a cbuf for writable memory or a pointer that must remain live beyond the call. Declare caller-owned heap strings as ptr and release them through the library's matching allocator. In particular, do not free a Windows CRT allocation through another runtime's allocator.
 
+On Windows `lumen build` needs no import library: when the toolchain has none for `from "x.dll"`, it links against the DLL itself, found next to the source file or in the Windows system folder. Ship a third-party DLL in the same folder as the finished program.
+
 ## Structs by value in native executables
 
 `lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory. Calls from `@nogc` functions follow the same rules, and so do `@nogc` functions that C calls through a pointer. Extern calls in freestanding code do too on x86-64 and arm64; on other freestanding targets a by-value struct is a compile error, so pass a pointer there.
