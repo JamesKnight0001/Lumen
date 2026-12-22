@@ -75,6 +75,10 @@ struct FnCtx {
     xmm_region: bool,
 
     int_loc: std::collections::HashMap<String, String>,
+
+    // Loop variables read outside their loop. The loop stores these in their
+    // slot on every iteration; the others may live in a register only.
+    escaping_loop_vars: std::collections::HashSet<String>,
 }
 
 // Callee-saved regs/xmm we borrow to keep hot-loop accumulators out of memory.
@@ -613,6 +617,47 @@ impl Codegen {
         body.iter().any(|s| Self::is_assigned(name, s))
     }
 
+    /// Adds the variable of every `for` loop in `body` to `vars`.
+    fn loop_vars<'a>(body: &'a [Stmt], vars: &mut std::collections::BTreeSet<&'a str>) {
+        for s in body {
+            match s {
+                Stmt::For { var, body, .. } => {
+                    vars.insert(var);
+                    Self::loop_vars(body, vars);
+                }
+                Stmt::While { body, .. }
+                | Stmt::Unsafe(body)
+                | Stmt::Defer(body)
+                | Stmt::ErrDefer(body) => Self::loop_vars(body, vars),
+                Stmt::If {
+                    then, elifs, els, ..
+                } => {
+                    Self::loop_vars(then, vars);
+                    for (_, b) in elifs {
+                        Self::loop_vars(b, vars);
+                    }
+                    if let Some(b) = els {
+                        Self::loop_vars(b, vars);
+                    }
+                }
+                Stmt::Try {
+                    body, catch_body, ..
+                } => {
+                    Self::loop_vars(body, vars);
+                    Self::loop_vars(catch_body, vars);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a loop in `body` binds `name` as its variable.
+    fn loop_binds(name: &str, body: &[Stmt]) -> bool {
+        let mut vars = std::collections::BTreeSet::new();
+        Self::loop_vars(body, &mut vars);
+        vars.contains(name)
+    }
+
     fn is_assigned(name: &str, s: &Stmt) -> bool {
         match s {
             Stmt::Assign { target, .. } => matches!(target, Expr::Ident(n) if n == name),
@@ -641,6 +686,17 @@ impl Codegen {
     }
 
     fn used_stmt(name: &str, s: &Stmt) -> bool {
+        Self::reads(name, s, true)
+    }
+
+    /// Whether `body` reads `name` outside the loops that bind it again. Such a
+    /// read sees what an inner loop over `name` left behind.
+    fn reads_here(name: &str, body: &[Stmt]) -> bool {
+        body.iter().any(|s| Self::reads(name, s, false))
+    }
+
+    /// `rebound` also counts reads inside loops whose variable is `name`.
+    fn reads(name: &str, s: &Stmt, rebound: bool) -> bool {
         match s {
             Stmt::Let { value, .. } => Self::used_expr(name, value),
             Stmt::Assign { target, value } => {
@@ -658,28 +714,30 @@ impl Codegen {
                 els,
             } => {
                 Self::used_expr(name, cond)
-                    || then.iter().any(|s| Self::used_stmt(name, s))
+                    || then.iter().any(|s| Self::reads(name, s, rebound))
                     || elifs.iter().any(|(c, b)| {
-                        Self::used_expr(name, c) || b.iter().any(|s| Self::used_stmt(name, s))
+                        Self::used_expr(name, c) || b.iter().any(|s| Self::reads(name, s, rebound))
                     })
                     || els
                         .as_ref()
-                        .is_some_and(|b| b.iter().any(|s| Self::used_stmt(name, s)))
+                        .is_some_and(|b| b.iter().any(|s| Self::reads(name, s, rebound)))
             }
             Stmt::While { cond, body } => {
-                Self::used_expr(name, cond) || body.iter().any(|s| Self::used_stmt(name, s))
+                Self::used_expr(name, cond) || body.iter().any(|s| Self::reads(name, s, rebound))
             }
-            Stmt::For { iter, body, .. } => {
-                Self::used_expr(name, iter) || body.iter().any(|s| Self::used_stmt(name, s))
+            Stmt::For { var, iter, body } => {
+                Self::used_expr(name, iter)
+                    || ((rebound || var != name)
+                        && body.iter().any(|s| Self::reads(name, s, rebound)))
             }
             Stmt::Try {
                 body, catch_body, ..
             } => {
-                body.iter().any(|s| Self::used_stmt(name, s))
-                    || catch_body.iter().any(|s| Self::used_stmt(name, s))
+                body.iter().any(|s| Self::reads(name, s, rebound))
+                    || catch_body.iter().any(|s| Self::reads(name, s, rebound))
             }
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
-                body.iter().any(|s| Self::used_stmt(name, s))
+                body.iter().any(|s| Self::reads(name, s, rebound))
             }
             Stmt::Raise(e) => Self::used_expr(name, e),
             Stmt::Yield(opt) => opt.as_ref().is_some_and(|e| Self::used_expr(name, e)),
@@ -1728,6 +1786,7 @@ impl Codegen {
                         next_xmm: 0,
                         xmm_region: false,
                         int_loc: std::collections::HashMap::new(),
+                        escaping_loop_vars: std::collections::HashSet::new(),
                     };
 
                     // Save slots first, at the top of the frame, where Win64
@@ -1814,6 +1873,14 @@ impl Codegen {
             next_xmm: 0,
             xmm_region: false,
             int_loc: std::collections::HashMap::new(),
+            escaping_loop_vars: {
+                let mut vars = std::collections::BTreeSet::new();
+                Self::loop_vars(&f.body, &mut vars);
+                vars.into_iter()
+                    .filter(|v| Self::reads_here(v, &f.body))
+                    .map(str::to_string)
+                    .collect()
+            },
         };
         // Callee-saved registers are saved where Win64 unwind data can
         // describe them (see seh_prologue): r12-r15 in the home space, xmm6-9
@@ -2405,6 +2472,27 @@ impl Codegen {
         Ok(())
     }
 
+    /// Emits a `for` body. A nested loop over the same name changes what the rest
+    /// of this body reads, so the name escapes that loop.
+    fn gen_loop_body(
+        &mut self,
+        var: &str,
+        body: &[Stmt],
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let added = Self::loop_binds(var, body)
+            && Self::reads_here(var, body)
+            && ctx.escaping_loop_vars.insert(var.to_string());
+        for st in body {
+            self.gen_stmt(st, ctx, out)?;
+        }
+        if added {
+            ctx.escaping_loop_vars.remove(var);
+        }
+        Ok(())
+    }
+
     fn gen_range(
         &mut self,
         var: &str,
@@ -2491,6 +2579,7 @@ impl Codegen {
                         && !ctx.int_loc.contains_key(v)
                         && !seen.contains(v)
                         && Self::iaccum_safe(v, body)
+                        && !Self::loop_binds(v, body)
                     {
                         seen.insert(v.clone());
                         int_promoted.push(v.clone());
@@ -2529,7 +2618,10 @@ impl Codegen {
             var_raw && use_regs && Self::used_body(var, body) && !Self::body_assigns(var, body);
         if mapped_loopvar {
             ctx.int_loc.insert(var.to_string(), counter.clone());
-        } else if Self::used_body(var, body) {
+            if ctx.escaping_loop_vars.contains(var) {
+                let _ = writeln!(out, "    mov [rbp{ioff}], rax");
+            }
+        } else if Self::used_body(var, body) || ctx.escaping_loop_vars.contains(var) {
             if !var_raw {
                 self.emit_box_val(out);
             }
@@ -2538,9 +2630,7 @@ impl Codegen {
         self.poll_cond(body, out);
         ctx.loop_stack
             .push((cont.clone(), end.clone(), ctx.try_depth));
-        for st in body {
-            self.gen_stmt(st, ctx, out)?;
-        }
+        self.gen_loop_body(var, body, ctx, out)?;
         ctx.loop_stack.pop();
         if mapped_loopvar {
             ctx.int_loc.remove(var);
@@ -2612,7 +2702,7 @@ impl Codegen {
         let _ = writeln!(out, "{pos}:");
         let _ = writeln!(out, "    cmp rax, rcx\n    jge {end}");
         let _ = writeln!(out, "{go}:");
-        if Self::used_body(var, body) {
+        if Self::used_body(var, body) || ctx.escaping_loop_vars.contains(var) {
             if !var_raw {
                 self.emit_box_val(out);
             }
@@ -2621,9 +2711,7 @@ impl Codegen {
         self.poll_cond(body, out);
         ctx.loop_stack
             .push((cont.clone(), end.clone(), ctx.try_depth));
-        for st_node in body {
-            self.gen_stmt(st_node, ctx, out)?;
-        }
+        self.gen_loop_body(var, body, ctx, out)?;
         ctx.loop_stack.pop();
         let _ = writeln!(out, "{cont}:");
         let _ = writeln!(out, "    mov rax, [rbp{rawi}]");
@@ -2667,9 +2755,7 @@ impl Codegen {
         self.emit_poll(out);
         ctx.loop_stack
             .push((cont.clone(), end.clone(), ctx.try_depth));
-        for st in body {
-            self.gen_stmt(st, ctx, out)?;
-        }
+        self.gen_loop_body(var, body, ctx, out)?;
         ctx.loop_stack.pop();
         let _ = writeln!(out, "{cont}:");
         let _ = writeln!(out, "    jmp {top}\n{end}:");

@@ -163,6 +163,7 @@ CASES = [
     ("tests/regressions/vm_frame_stack.lm", "both", None),  # deep, wide calls overflow the VM register stack into heap frames
     ("tests/regressions/join_and_fstring_text.lm", "both", None),  # join and f-string fast paths keep each value's text
     ("tests/regressions/gc_exact_roots.lm", "both", None),  # values held by local lists, maps and deques survive collection
+    ("tests/regressions/loop_variable_after_loop.lm", "both", None),  # a loop variable keeps its last value after the loop
     ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),

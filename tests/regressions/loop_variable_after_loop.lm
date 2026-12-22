@@ -1,0 +1,94 @@
+# A loop variable keeps its last value after the loop on every engine.
+fn unused_in_body(n):
+    let t = 0
+    for i in 0..n:
+        t = t + 1
+    return i * 100 + t
+
+fn used_in_body(n):
+    let t = 0
+    for i in 0..n:
+        t = t + i
+    return i * 100 + t
+
+fn after_break(n):
+    for i in 0..n:
+        if i == 4:
+            break
+    return i
+
+fn with_step():
+    for i in range(10, 0, -3):
+        let seen = 1
+    return i
+
+fn over_list(xs):
+    for x in xs:
+        let seen = 1
+    return x
+
+fn nested_same_name():
+    let out = []
+    for i in 0..3:
+        for i in 10..12:
+            let seen = 1
+        out.push(i)
+    out.push(i)
+    return out
+
+fn inner_after_outer():
+    let out = []
+    for i in 0..3:
+        for j in 0..i + 2:
+            let seen = 1
+        out.push(j)
+    out.push(j)
+    return out
+
+fn accumulator_then_loop():
+    let i = 5
+    for k in 0..3:
+        i = i + 1
+        for i in 0..4:
+            let seen = 1
+    return i
+
+fn empty_loop_keeps_value():
+    let i = 7
+    for i in 0..0:
+        let seen = 1
+    return i
+
+fn read_in_next_loop(n):
+    for i in 0..n:
+        let seen = 1
+    let t = 0
+    for k in 0..2:
+        t = t + i
+    for i in 0..2:
+        t = t + i
+    return t
+
+fn read_after_try():
+    for i in 0..5:
+        try:
+            if i == 3:
+                raise "stop"
+        catch e:
+            break
+    return i
+
+print(unused_in_body(3), unused_in_body(10))
+print(used_in_body(3), used_in_body(10))
+print(after_break(3), after_break(10))
+print(with_step())
+print(over_list([4, 5, 6]), over_list(["a", "b"]))
+print(nested_same_name())
+print(inner_after_outer())
+print(accumulator_then_loop())
+print(empty_loop_keeps_value())
+print(read_in_next_loop(4))
+print(read_after_try())
+for g in 0..3:
+    let seen = 1
+print(g)
