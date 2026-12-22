@@ -6363,3 +6363,69 @@ fn exported_function_named_after_a_builtin_is_called_from_lumen_and_c() {
     assert_eq!(out, "6 12\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A user function named like a builtin has an internal name. Traces, printed
+/// functions and error messages, caught ones included, show the source name,
+/// for the entry file and for an imported module (LANG-40).
+#[test]
+fn errors_name_a_function_that_reuses_a_builtin_name_as_the_source_does() {
+    let dir = std::env::temp_dir().join(format!("lumen_builtin_trace_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = "fn sum(xs):\n    let r = 0\n    for i in 0..3:\n        r += xs[i]\n    return r\n\n\
+                fn go(xs):\n    print(sum)\n    return sum(xs) + 1\n\n";
+    std::fs::write(dir.join("helper.lm"), body).unwrap();
+    std::fs::write(dir.join("entry.lm"), format!("{body}print(go([1]))\n")).unwrap();
+    std::fs::write(dir.join("module.lm"), "import helper\nprint(helper.go([1]))\n").unwrap();
+    std::fs::write(
+        dir.join("arity.lm"),
+        "fn sum(a, b):\n    return a\n\nlet f = sum\ntry:\n    print(f(1))\ncatch e:\n    print(e)\nprint(f(1))\n",
+    )
+    .unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let check = |label: &str, out: std::process::Output, wants: &[&str]| {
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{label}: {text}");
+        assert!(!text.contains("__lm_m"), "{label}: {text}");
+        for want in wants {
+            assert!(text.contains(want), "{label} has no {want:?}: {text}");
+        }
+    };
+    let programs: [(&str, &[&str]); 3] = [
+        ("entry.lm", &["<fn sum>", "#0 sum", "#1 go"]),
+        ("module.lm", &["<fn sum>", "#0 helper.sum", "#1 helper.go"]),
+        (
+            "arity.lm",
+            &["\nruntime error[E0006]: sum: arity mismatch", "sum: arity mismatch: expected 2, got 1"],
+        ),
+    ];
+    for (file, wants) in programs {
+        for engine in ["--interp", "--vm"] {
+            let out = std::process::Command::new(lumen)
+                .args(["run", engine, file])
+                .env("LUMEN_RUN_NATIVE", "0")
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            check(&format!("{engine} {file}"), out, wants);
+        }
+    }
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &b in backends {
+        // Native code prints every function as `<fn>`.
+        for (file, wants) in [("entry.lm", ["#0 sum", "#1 go"]), ("module.lm", ["#0 helper.sum", "#1 helper.go"])] {
+            let exe = dir.join(format!("{file}_{b}{}", std::env::consts::EXE_SUFFIX));
+            let bld = std::process::Command::new(lumen)
+                .args(["build", file, "--backend", b, "-o"])
+                .arg(&exe)
+                .env("LUMEN_NO_OPT", "1")
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(bld.status.success(), "{b}: {}", String::from_utf8_lossy(&bld.stderr));
+            let out = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
+            check(&format!("{b} {file}"), out, &wants);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

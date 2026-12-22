@@ -1331,7 +1331,7 @@ impl Interp {
                     let f = self.funcs.get(n)?.clone();
                     Some(self.function_value(f, Vec::new(), env))
                 })
-                .ok_or_else(|| format!("undefined variable: {}", n)),
+                .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
             Expr::FStr(parts) => {
                 let mut s = String::new();
                 for p in parts {
@@ -2467,7 +2467,7 @@ impl Interp {
                         return res;
                     }
                 }
-                Err(format!("undefined function: {}", name))
+                Err(format!("undefined function: {}", crate::imports::source_name(&name)))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {
@@ -2550,7 +2550,7 @@ impl Interp {
         if args.len() != f.params.len() {
             return Err(format!(
                 "{}: arity mismatch: expected {}, got {}",
-                f.name,
+                crate::imports::source_name(&f.name),
                 f.params.len(),
                 args.len()
             ));
@@ -2633,7 +2633,7 @@ impl Interp {
         if full_arity != f.params.len() {
             return Err(format!(
                 "{}: arity mismatch: expected {}, got {}",
-                f.name,
+                crate::imports::source_name(&f.name),
                 f.params.len(),
                 full_arity
             ));

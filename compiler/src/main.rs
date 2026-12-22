@@ -3074,6 +3074,7 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
 /// included), the source line with a caret under the statement, and a hint for
 /// common errors. The native runtime prints the same heading (`lumen_print_err_line` in lumen_rt.c).
 fn print_runtime(msg: &str, line: u32, src: &str) {
+    let msg = &lumenc::imports::demangle_message(msg);
     if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
         let msg = if line == 0 { msg.to_string() } else { format!("{msg} (line {line})") };
         return print_pretty("runtime", &msg, src);
@@ -3118,7 +3119,7 @@ fn fatal_runtime(msg: &str, line: u32, src: &str, trace: &[String]) -> ! {
     if !trace.is_empty() {
         eprintln!("stack trace:");
         for (i, name) in trace.iter().take(16).enumerate() {
-            eprintln!("  #{i} {}", lumenc::imports::source_name(name));
+            eprintln!("  #{i} {name}");
         }
     }
     std::process::exit(1);

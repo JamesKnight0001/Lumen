@@ -2452,7 +2452,7 @@ impl Vm {
         if nargs != chunk.param_count {
             return Err(format!(
                 "{}: arity mismatch: expected {}, got {}",
-                chunk.name, chunk.param_count, nargs
+                crate::imports::source_name(&chunk.name), chunk.param_count, nargs
             ));
         }
         let n = chunk.num_regs.max(nargs);
@@ -2538,7 +2538,7 @@ impl Vm {
         if args.len() != chunk.param_count {
             return Err(format!(
                 "{}: arity mismatch: expected {}, got {}",
-                chunk.name,
+                crate::imports::source_name(&chunk.name),
                 chunk.param_count,
                 args.len()
             ));
@@ -2569,7 +2569,7 @@ impl Vm {
             .prog
             .fn_ids
             .get(&def.name)
-            .ok_or_else(|| format!("undefined function: {}", def.name))? as usize;
+            .ok_or_else(|| format!("undefined function: {}", crate::imports::source_name(&def.name)))? as usize;
         self.closure_ids.insert(key, (Rc::from(def.name.as_str()), id));
         Ok(id)
     }
@@ -2584,7 +2584,7 @@ impl Vm {
         if args.len() != expected {
             return Err(format!(
                 "{}: arity mismatch: expected {}, got {}",
-                def.name,
+                crate::imports::source_name(&def.name),
                 expected,
                 args.len()
             ));
@@ -2705,7 +2705,7 @@ impl Vm {
                 }
                 Op::LoadLocal { dst, slot, name } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", self.prog.names[*name as usize]))
+                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
                     } else {
                         let v__ = regs[*slot as usize].clone();
                         Value::store(&mut regs[*dst as usize], v__);
@@ -2740,7 +2740,7 @@ impl Vm {
                         } else {
                             Err(format!(
                                 "undefined variable: {}",
-                                self.prog.names[*name as usize]
+                                crate::imports::source_name(&self.prog.names[*name as usize])
                             ))
                         }
                     } else if let Some(fid) = fn_id {
@@ -2753,7 +2753,7 @@ impl Vm {
                     } else {
                         Err(format!(
                             "undefined variable: {}",
-                            self.prog.names[*name as usize]
+                            crate::imports::source_name(&self.prog.names[*name as usize])
                         ))
                     }
                 }
@@ -3344,7 +3344,7 @@ impl Vm {
                     field,
                 } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", self.prog.names[*name as usize]))
+                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
                     } else {
                         let fname = &self.prog.names[*field as usize];
                         let found = match &regs[*slot as usize] {
@@ -3373,7 +3373,7 @@ impl Vm {
                     val,
                 } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", self.prog.names[*name as usize]))
+                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
                     } else {
                         let fname = &self.prog.names[*field as usize];
                         let new_v = regs[*val as usize].clone();
