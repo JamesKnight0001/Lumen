@@ -694,6 +694,15 @@ void lumen_set_args(int argc, char **argv) {
 #endif
 }
 
+/* The arguments after the program's own path. */
+LumenVal lumen_os_user_args(void) {
+    LumenVal list = lumen_list_new((int64_t)(lumen_argc > 1 ? lumen_argc - 1 : 1));
+    for (int i = 1; i < lumen_argc; i++) {
+        lumen_list_push(list, lumen_str_new(lumen_argv[i] ? lumen_argv[i] : ""));
+    }
+    return list;
+}
+
 LumenVal lumen_os_args(void) {
     LumenVal list = lumen_list_new((int64_t)(lumen_argc > 0 ? lumen_argc : 1));
     for (int i = 0; i < lumen_argc; i++) {

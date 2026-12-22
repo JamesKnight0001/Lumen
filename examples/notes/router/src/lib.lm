@@ -1,0 +1,62 @@
+# Match a request to a handler. A segment written {name} matches any text and
+# is passed to the handler in `params`.
+import http
+import io
+
+pub struct Reply:
+    status: int
+    headers: map
+    body: str
+
+pub struct Router:
+    routes: list
+
+pub fn router() -> Router:
+    return Router([])
+
+pub fn reply(status: int, kind: str, body: str) -> Reply:
+    return Reply(status, {"Content-Type": kind}, body)
+
+fn segments(path):
+    return path.split("?")[0].split("/")
+
+## The parameters if `path` fits `pattern`, else nil.
+pub fn match_path(pattern, path):
+    let want = segments(pattern)
+    let got = segments(path)
+    if want.len() != got.len():
+        return nil
+    let params = {}
+    for i, part in want.enumerate():
+        if part.starts_with("{") and part.ends_with("}"):
+            if got[i] == "":
+                return nil
+            params[part[1:part.len() - 1]] = http.url_decode(got[i])
+        elif part != got[i]:
+            return nil
+    return params
+
+impl Router:
+    fn on(self, method, pattern, handler):
+        self.routes.push([method, pattern, handler])
+
+    ## Run the handler for a request. An unknown path gives 404, a known path
+    ## with another method 405, and an error in the handler 500.
+    fn handle(self, method, path, body):
+        let allowed = []
+        for route in self.routes:
+            let params = match_path(route[1], path)
+            if params != nil:
+                if route[0] == method:
+                    let handler = route[2]
+                    try:
+                        return handler(params, path, body)
+                    catch e:
+                        io.eprintln(f"{method} {path}: {e}")
+                        return reply(500, "text/plain", "internal error")
+                allowed.push(route[0])
+        if allowed.len() > 0:
+            let r = reply(405, "text/plain", "method not allowed")
+            r.headers["Allow"] = ", ".join(allowed)
+            return r
+        return reply(404, "text/plain", "not found")

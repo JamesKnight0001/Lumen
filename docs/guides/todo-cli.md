@@ -16,16 +16,6 @@ import os
 
 const FILE = "todos.json"
 
-# The words after the program name. Under `lumen run`, os.args() also holds
-# the compiler, "run" and the script; a built executable holds only its path.
-fn user_args():
-    let args = os.args()
-    if len(args) > 2 and args[1] == "run":
-        for i in 2..len(args):
-            if args[i].ends_with(".lm"):
-                return args[i + 1:]
-    return args[1:]
-
 fn fail(message):
     print("error: " + message)
     os.exit(1)
@@ -71,7 +61,7 @@ fn number(text, count):
 
 fn main():
     let usage = "usage: add <text> | list | complete <n>"
-    let args = user_args()
+    let args = os.user_args()
     if len(args) == 0:
         fail(usage)
     let todos = load()

@@ -1,0 +1,62 @@
+# Notes kept in SQLite. Nothing here knows about HTTP, so a command-line tool
+# or a desktop client can use the same package.
+import sqlite
+
+pub struct Store:
+    db: int
+
+pub fn open_store(path: str) -> Store:
+    let db = sqlite.open(path)
+    let made = sqlite.exec(db, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL)")
+    if not made:
+        raise f"cannot prepare {path}: {sqlite.error(db)}"
+    return Store(db)
+
+## Why `title` and `body` cannot be saved, or nil if they can.
+pub fn problem(title, body):
+    if type(title) != "str" or title.trim() == "":
+        return "title must be a non-empty string"
+    if title.len() > 200:
+        return "title must be at most 200 characters"
+    if type(body) != "str":
+        return "body must be a string"
+    return nil
+
+impl Store:
+    fn run(self, sql, params):
+        if not sqlite.exec_params(self.db, sql, params):
+            raise f"database: {sqlite.error(self.db)}"
+
+    fn add(self, title, body):
+        self.run("INSERT INTO notes(title, body) VALUES (?, ?)", [title, body])
+        let id = sqlite.query(self.db, "SELECT last_insert_rowid() AS id")[0]["id"]
+        return self.get(id)
+
+    ## The note, or nil.
+    fn get(self, id):
+        let rows = sqlite.query_params(self.db, "SELECT id, title, body FROM notes WHERE id = ?", [id])
+        if rows.len() == 0:
+            return nil
+        return rows[0]
+
+    ## Notes whose title or body contains `text`, newest first.
+    fn search(self, text):
+        return sqlite.query_params(self.db, "SELECT id, title, body FROM notes WHERE instr(title, ?) > 0 OR instr(body, ?) > 0 ORDER BY id DESC", [text, text])
+
+    fn all(self):
+        return sqlite.query(self.db, "SELECT id, title, body FROM notes ORDER BY id DESC")
+
+    ## The changed note, or nil if there is none.
+    fn change(self, id, title, body):
+        self.run("UPDATE notes SET title = ?, body = ? WHERE id = ?", [title, body, id])
+        return self.get(id)
+
+    ## Whether there was such a note.
+    fn delete(self, id):
+        if self.get(id) == nil:
+            return false
+        self.run("DELETE FROM notes WHERE id = ?", [id])
+        return true
+
+    fn close(self):
+        sqlite.close(self.db)

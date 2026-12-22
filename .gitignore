@@ -59,3 +59,4 @@ compiler/src/graphify-out/
 examples/ffi/*.so
 examples/ffi/*.dll
 __pycache__/
+.lumen_cache/

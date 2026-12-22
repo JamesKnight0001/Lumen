@@ -1,0 +1,8 @@
+[package]
+name = "model"
+version = "0.1.0"
+description = "Notes kept in SQLite"
+license = "MIT"
+entry = "src/lib.lm"
+
+[dependencies]

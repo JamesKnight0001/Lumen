@@ -663,6 +663,17 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |_| Ok(list_val(std::env::args().map(str_val).collect())),
     },
     ModuleFn {
+        module: "os",
+        name: "user_args",
+        arity: 0,
+        symbol: "lumen_os_user_args",
+
+        eval: |_| {
+            let args = super::USER_ARGS.get().cloned().unwrap_or_default();
+            Ok(list_val(args.into_iter().map(str_val).collect()))
+        },
+    },
+    ModuleFn {
         module: "rand",
         name: "seed",
         arity: 1,

@@ -1,0 +1,8 @@
+[package]
+name = "router"
+version = "0.1.0"
+description = "HTTP routes with path parameters"
+license = "MIT"
+entry = "src/lib.lm"
+
+[dependencies]

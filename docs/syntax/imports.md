@@ -68,7 +68,8 @@ lumen build main.lm -o app.exe
 
 The examples include a [two-file program](../../examples/12_modules.lm), a
 [project with subdirectories](../../examples/project/main.lm), and a
-[relative-import example](../../examples/relimports/main.lm).
+[relative-import example](../../examples/relimports/main.lm) and a
+[notes service](../../examples/notes/README.md) made of three packages.
 
 ## Scoped module namespaces and visibility (`pub`)
 

@@ -23,7 +23,7 @@ much as you expect. This page covers what differs.
 | `class P:` with `__init__` | `struct P:` and `impl P:` |
 | `import json` / `json.loads(s)` | `import json` / `json.parse(s)` |
 | `open(p).read()` | `os.read(p)` |
-| `sys.argv` | `os.args()` |
+| `sys.argv[1:]` | `os.user_args()` |
 
 ## Conditions need a boolean
 

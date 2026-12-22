@@ -1,0 +1,29 @@
+import model
+
+@test
+fn add_change_and_delete():
+    let store = model.open_store(":memory:")
+    let note = store.add("café ✓", "日本")
+    assert(note["title"] == "café ✓" and note["body"] == "日本")
+    assert(store.change(note["id"], "new", "")["title"] == "new")
+    assert(store.delete(note["id"]))
+    assert(store.get(note["id"]) == nil)
+    assert(not store.delete(note["id"]))
+    store.close()
+
+@test
+fn values_are_never_sql():
+    let store = model.open_store(":memory:")
+    store.add("x'); DROP TABLE notes; --", "' OR 1=1")
+    assert(store.search("' OR 1=1").len() == 1)
+    assert(store.search("' OR 2=2").len() == 0)
+    assert(store.all().len() == 1)
+    store.close()
+
+@test
+fn problems_are_explained():
+    assert(model.problem("ok", "") == nil)
+    assert(model.problem("  ", "") == "title must be a non-empty string")
+    assert(model.problem(5, "") == "title must be a non-empty string")
+    assert(model.problem("x".repeat(201), "") == "title must be at most 200 characters")
+    assert(model.problem("ok", nil) == "body must be a string")

@@ -1,0 +1,26 @@
+import router
+
+fn show(params, path, body):
+    return router.reply(200, "text/plain", params["id"] + body)
+
+fn fails(params, path, body):
+    raise "boom"
+
+@test
+fn paths_match_by_segment():
+    assert(router.match_path("/notes/{id}", "/notes/7?x=1")["id"] == "7")
+    assert(router.match_path("/notes/{id}", "/notes/a%20b")["id"] == "a b")
+    assert(router.match_path("/notes/{id}", "/notes/") == nil)
+    assert(router.match_path("/notes/{id}", "/notes/7/x") == nil)
+    assert(router.match_path("/notes", "/other") == nil)
+
+@test
+fn requests_reach_their_handler():
+    let r = router.router()
+    r.on("GET", "/notes/{id}", show)
+    r.on("GET", "/fails", fails)
+    assert(r.handle("GET", "/notes/7", "!").body == "7!")
+    assert(r.handle("GET", "/nothing", "").status == 404)
+    assert(r.handle("GET", "/fails", "").status == 500)
+    let refused = r.handle("POST", "/notes/7", "")
+    assert(refused.status == 405 and refused.headers["Allow"] == "GET")

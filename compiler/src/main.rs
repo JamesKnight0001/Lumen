@@ -323,6 +323,7 @@ fn main() {
         }
 
         "-c" | "-e" => {
+            let _ = lumenc::builtins::USER_ARGS.set(args.iter().skip(3).cloned().collect());
             let code = args.get(2).map(String::as_str).unwrap_or_else(|| {
                 fatal("usage: lumen -c \"<source>\"");
             });
@@ -471,6 +472,10 @@ fn main() {
 
     let cmd = args[1].as_str();
     let file = &args[2];
+    if cmd == "run" {
+        let user = runtime_program_args(&args).into_iter().cloned().collect();
+        let _ = lumenc::builtins::USER_ARGS.set(user);
+    }
     set_current_file(file);
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,

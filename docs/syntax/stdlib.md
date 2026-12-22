@@ -181,6 +181,8 @@ os.rmdir("out")
 | `os.rename(a, b)` | bool |
 | `os.listdir(path)` | sorted list of names, or `nil` |
 | `os.getenv(name)` / `os.setenv(name, v)` | string-or-`nil` / bool |
+| `os.user_args()` | the words after the program, the same under `lumen run` and in a built executable |
+| `os.args()` | the raw command line; under `lumen run` it also holds the compiler, `run` and the script |
 | `os.cwd()` | current directory, or `nil` |
 | `os.time()` / `os.clock()` / `os.getpid()` | integers (epoch seconds / ms / pid) |
 | `os.sep()` / `os.platform()` | `"\\"`-or-`"/"` / `"windows"`,`"linux"`,`"macos"` |

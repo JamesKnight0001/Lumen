@@ -1743,6 +1743,10 @@ pub fn unknown_module_fn(module: &str, name: &str) -> String {
     }
 }
 
+/// What `os.user_args()` returns under `lumen run`: the words after the
+/// script. The command line sets it before the program starts.
+pub static USER_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 pub fn is_module(name: &str) -> bool {
     name == "async" || module_index().contains_key(name)
 }
