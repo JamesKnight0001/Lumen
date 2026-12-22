@@ -10,7 +10,7 @@ static int dyn_find_name(LumenVal recv, const LumenDynTable *t) {
         if (strcmp(s->name, t->names[i]) == 0) return i;
     }
     char b[256];
-    snprintf(b, sizeof b, "struct '%s' has no method '%s'", s->name, t->method);
+    snprintf(b, sizeof b, "no method '%s' on struct '%s'", t->method, lumen_source_name(s->name));
     lumen_die(b);
     return -1;
 }
@@ -382,7 +382,7 @@ void lumen_ffi_struct_arg(LumenVal v, void *dst, int64_t len, const LumenCFieldD
     char msg[256];
     if (!desc) lumen_die("FFI: this repr(C) struct has nested, array or bitfield fields; pass it as a cffi.cbuf or pointer");
     if (s->name && desc[0].name && strcmp(s->name, desc[0].name) != 0) {
-        snprintf(msg, sizeof msg, "FFI: expected struct '%s', got '%s'", desc[0].name, s->name);
+        snprintf(msg, sizeof msg, "FFI: expected struct '%s', got '%s'", lumen_source_name(desc[0].name), lumen_source_name(s->name));
         lumen_die(msg);
     }
     memset(dst, 0, (size_t)len);
@@ -394,7 +394,7 @@ void lumen_ffi_struct_arg(LumenVal v, void *dst, int64_t len, const LumenCFieldD
             if (s->field_names[j] && strcmp(s->field_names[j], d->name) == 0) { fv = s->field_vals[j]; break; }
         }
         if (j == s->nfields) {
-            snprintf(msg, sizeof msg, "FFI: struct '%s' has no field '%s'", desc[0].name, d->name);
+            snprintf(msg, sizeof msg, "FFI: struct '%s' has no field '%s'", lumen_source_name(desc[0].name), d->name);
             lumen_die(msg);
         }
         uint8_t *p = (uint8_t *)dst + d->offset;

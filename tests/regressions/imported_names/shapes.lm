@@ -1,0 +1,10 @@
+pub struct Point:
+    x: int
+    y: int
+
+pub fn origin():
+    return Point(0, 0)
+
+impl Point:
+    fn moved(self, by):
+        return Point(self.x + by, self.y + by)

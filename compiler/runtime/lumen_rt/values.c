@@ -379,6 +379,15 @@ typedef struct {
     LumenVal *field_vals;
 } LumenStruct;
 
+/* The name a struct has in its source file: `name` without the prefix
+   `__lm_m<id>__` that keeps the names of different modules apart. */
+static const char *lumen_source_name(const char *name) {
+    if (strncmp(name, "__lm_m", 6) != 0) return name;
+    const char *p = name + 6;
+    while (*p >= '0' && *p <= '9') p++;
+    return p[0] == '_' && p[1] == '_' ? p + 2 : name;
+}
+
 typedef struct {
     uint32_t slot; // 0 = empty, otherwise one plus the entry's order slot
     uint32_t frag; // upper/folded hash fragment for fast rejection

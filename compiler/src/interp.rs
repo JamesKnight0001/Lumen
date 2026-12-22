@@ -3,6 +3,7 @@
 //! exactly: integer wrap at 48 bits, capture ordering, strict truthiness,
 //! and the tail-call trampoline all have to stay byte-identical across both.
 
+use crate::imports::source_name;
 use crate::ast::*;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -391,7 +392,7 @@ impl fmt::Display for Value {
                     .name
                     .strip_suffix(crate::lift::LIFTED_SUFFIX)
                     .unwrap_or(&def.name);
-                write!(f, "<fn {}>", crate::imports::source_name(name))
+                write!(f, "<fn {}>", source_name(name))
             }
             Value::Struct { name, fields } => {
                 let fields = fields.borrow();
@@ -399,7 +400,7 @@ impl fmt::Display for Value {
                     .iter()
                     .map(|(k, v)| format!("{}: {}", k, v.repr()))
                     .collect();
-                write!(f, "{}({})", name, parts.join(", "))
+                write!(f, "{}({})", source_name(name), parts.join(", "))
             }
             Value::CBuf(b) => write!(f, "<cbuf {}>", b.borrow().len()),
         }
@@ -446,7 +447,7 @@ impl Value {
                     .iter()
                     .map(|(k, v)| format!("{}: {}", k, v.repr_depth(depth + 1)))
                     .collect();
-                format!("{}({})", name, parts.join(", "))
+                format!("{}({})", source_name(name), parts.join(", "))
             }
             other => format!("{}", other),
         }
@@ -1057,6 +1058,7 @@ pub(crate) fn key_not_found(key: &Value) -> String {
 /// Error for a missing struct field, naming the struct and the closest
 /// existing field when one is near. Shared by the interpreter and the VM.
 pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &str) -> String {
+    let sname = source_name(sname);
     match closest_name(fname, fields.iter().map(|(k, _)| &**k)) {
         Some(h) => format!("struct '{sname}' has no field '{fname}'; did you mean '{h}'?"),
         None => format!("struct '{sname}' has no field '{fname}'"),
@@ -1125,7 +1127,7 @@ impl Interp {
             Value::Map(_) => ("map".into(), MAP_METHODS.to_vec()),
             Value::Str(_) => ("str".into(), STR_METHODS.to_vec()),
             Value::Struct { name: sname, .. } => (
-                format!("struct '{}'", sname),
+                format!("struct '{}'", source_name(sname)),
                 self.methods
                     .get(&**sname)
                     .map(|m| m.keys().map(|k| k.as_str()).collect())

@@ -271,7 +271,7 @@ static void print_val(LumenVal v, int top, int depth) {
                 return;
             }
             LumenStruct *s = (LumenStruct*)o;
-            printf("%s(", s->name);
+            printf("%s(", lumen_source_name(s->name));
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) printf(", ");
                 printf("%s: ", s->field_names[i]);
@@ -363,7 +363,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
                 return;
             }
             LumenStruct *s = (LumenStruct *)o;
-            sb_puts(b, s->name); sb_puts(b, "(");
+            sb_puts(b, lumen_source_name(s->name)); sb_puts(b, "(");
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) sb_puts(b, ", ");
                 sb_puts(b, s->field_names[i]); sb_puts(b, ": ");

@@ -1,0 +1,33 @@
+# A struct from another file shows the name its file gives it, in printed
+# values, text and error messages.
+import imported_names.shapes as shapes
+
+struct Point:
+    label: str
+
+impl Point:
+    fn turned(self, by):
+        return self.label.upper()
+
+fn missing_field(p):
+    return p.z
+
+fn missing_method(p):
+    return p.turned(1)
+
+fn message(f, p):
+    try:
+        f(p)
+    catch e:
+        return str(e)
+    return "no error"
+
+fn main():
+    let p = shapes.origin().moved(2)
+    print(p)
+    print([p], {"p": p})
+    print(f"{p} and {Point('here')}")
+    print(str(p))
+    print(message(missing_field, p))
+    print(message(missing_method, p))
+    print(missing_method(Point("here")))

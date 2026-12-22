@@ -1009,13 +1009,13 @@ impl Vm {
                     for (fid, reg) in fields.iter() {
                         let fname = &self.prog.names[*fid as usize];
                         if !sd.fields.iter().any(|f| f.name == *fname) {
-                            err = Some(format!("no field '{}' on struct '{}'", fname, sd.name));
+                            err = Some(format!("no field '{}' on struct '{}'", fname, crate::imports::source_name(&sd.name)));
                             break;
                         }
                         if provided.iter().any(|(k, _)| k == fname) {
                             err = Some(format!(
                                 "duplicate field '{}' on struct '{}'",
-                                fname, sd.name
+                                fname, crate::imports::source_name(&sd.name)
                             ));
                             break;
                         }

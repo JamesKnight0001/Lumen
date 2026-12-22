@@ -795,3 +795,24 @@ if windows:
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn lumen_test_names_the_imported_file_and_line() {
+    let dir = temp_dir().join("test_names_import");
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(dir.join("tests/broken.lm"), "\n\nlet end = 1\n").unwrap();
+    std::fs::write(
+        dir.join("tests/first_test.lm"),
+        "import broken\n\n@test\nfn passes():\n    assert(true)\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .arg("test")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(text.contains("tests/broken.lm line 3: `end` is a keyword"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

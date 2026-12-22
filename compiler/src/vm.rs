@@ -1583,7 +1583,7 @@ impl Vm {
                     let vs = self.format_val(val, false, depth + 1)?;
                     parts.push(format!("{k}: {vs}"));
                 }
-                Ok(format!("{name}({})", parts.join(", ")))
+                Ok(format!("{}({})", crate::imports::source_name(name), parts.join(", ")))
             }
             other => Ok(format!("{}", other)),
         }

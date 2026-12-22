@@ -565,13 +565,14 @@ fn pack_struct_value(
     let Some(desc) = cst.pack_fields() else {
         return Err(format!(
             "FFI: struct '{}' has nested, array or bitfield fields; pass it as a cffi.cbuf or pointer",
-            cst.name
+            crate::imports::source_name(&cst.name)
         ));
     };
     if **name != *cst.name {
         return Err(format!(
             "FFI: expected struct '{}', got '{}'",
-            cst.name, name
+            crate::imports::source_name(&cst.name),
+                crate::imports::source_name(name)
         ));
     }
     let fields = fields.borrow();
@@ -580,7 +581,7 @@ fn pack_struct_value(
             .iter()
             .find(|(k, _)| &**k == fname)
             .map(|(_, v)| v)
-            .ok_or_else(|| format!("FFI: struct '{}' has no field '{}'", cst.name, fname))?;
+            .ok_or_else(|| format!("FFI: struct '{}' has no field '{}'", crate::imports::source_name(&cst.name), fname))?;
         let (word, width) = match kind {
             9 => (val_word(fv, Some(32), pin, cbuf_ptrs)?, 4),
             10 => (val_word(fv, Some(64), pin, cbuf_ptrs)?, 8),
@@ -743,7 +744,7 @@ pub fn call_dll_with_abi_and_cabi(
                                         .copied()
                                         .ok_or("FFI: cbuf argument was not pinned")?;
                                     if len < sz {
-                                        return Err(format!("FFI: cbuf for struct '{sn}' is too small ({} bytes, need {sz})", len));
+                                        return Err(format!("FFI: cbuf for struct '{}' is too small ({} bytes, need {sz})", crate::imports::source_name(sn), len));
                                     }
                                     std::ptr::copy_nonoverlapping(addr as *const u8, copy.as_mut_ptr(), sz);
                                 }
@@ -832,7 +833,7 @@ pub fn call_dll_with_abi_and_cabi(
                                         .copied()
                                         .ok_or("FFI: cbuf argument was not pinned")?;
                                     if len < sz {
-                                        return Err(format!("FFI: cbuf for struct '{sn}' is too small ({} bytes, need {sz})", len));
+                                        return Err(format!("FFI: cbuf for struct '{}' is too small ({} bytes, need {sz})", crate::imports::source_name(sn), len));
                                     }
                                     std::ptr::copy_nonoverlapping(addr as *const u8, copy.as_mut_ptr(), sz);
                                 }

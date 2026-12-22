@@ -1,0 +1,7 @@
+Point(x: 2, y: 2)
+[Point(x: 2, y: 2)] {"p": Point(x: 2, y: 2)}
+Point(x: 2, y: 2) and Point(label: "here")
+Point(x: 2, y: 2)
+struct 'Point' has no field 'z'; did you mean 'x'?
+no method 'turned' on struct 'Point'
+HERE

@@ -510,7 +510,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                         tests_skipped: skipped,
                         duration_ms: fstart.elapsed().as_secs_f64() * 1000.0,
                         backends_ok,
-                        error: err_msg,
+                        error: err_msg.map(|e| lumenc::srcmap::readable(&e)),
                     });
                 })
                 .expect("spawn test worker");

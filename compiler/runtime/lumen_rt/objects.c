@@ -291,7 +291,7 @@ static void lumen_die_no_field(LumenStruct *s, const char *fname) {
         }
     }
     char b[256];
-    const char *sn = s->name ? s->name : "?";
+    const char *sn = s->name ? lumen_source_name(s->name) : "?";
     if (best) snprintf(b, sizeof b, "struct '%s' has no field '%s'; did you mean '%s'?", sn, fname, best);
     else snprintf(b, sizeof b, "struct '%s' has no field '%s'", sn, fname);
     lumen_die(b);

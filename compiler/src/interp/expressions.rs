@@ -1143,7 +1143,7 @@ impl Interp {
                     if argvals.len() > sd.fields.len() {
                         return Err(format!(
                             "too many arguments for struct '{}': it has {} field(s) but {} were given",
-                            name,
+                            source_name(&name),
                             sd.fields.len(),
                             argvals.len()
                         ));
@@ -1220,10 +1220,10 @@ impl Interp {
                 let mut provided: Vec<(String, Value)> = Vec::new();
                 for (fname, fexpr) in args {
                     if !sd.fields.iter().any(|field| field.name == *fname) {
-                        return Err(format!("no field '{}' on struct '{}'", fname, name));
+                        return Err(format!("no field '{}' on struct '{}'", fname, source_name(&name)));
                     }
                     if provided.iter().any(|(k, _)| k == fname) {
-                        return Err(format!("duplicate field '{}' on struct '{}'", fname, name));
+                        return Err(format!("duplicate field '{}' on struct '{}'", fname, source_name(&name)));
                     }
                     let v = self.eval(fexpr, env)?;
                     provided.push((fname.clone(), v));

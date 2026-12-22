@@ -359,7 +359,7 @@ impl Vm {
                 }
                 return self.call_fn_id(fid as usize, full_args);
             }
-            let mut msg = format!("no method '{}' on struct '{}'", mname, name);
+            let mut msg = format!("no method '{}' on struct '{}'", mname, crate::imports::source_name(name));
             let known = self.prog.methods.get(&**name);
             if let Some(hint) = known.and_then(|m| {
                 crate::interp::closest_name(mname, m.keys().map(|k| k.as_str()))

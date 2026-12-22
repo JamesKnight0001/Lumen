@@ -131,6 +131,27 @@ pub mod srcmap {
         }
     }
 
+    /// An error message for a person: internal module prefixes are gone, and
+    /// the number of a line in an imported file becomes that file and line.
+    pub fn readable(msg: &str) -> String {
+        let msg = crate::imports::demangle_message(msg);
+        let mut out = String::with_capacity(msg.len());
+        let mut rest = msg.as_str();
+        while let Some(i) = rest.find("line ") {
+            let digits = rest[i + 5..].bytes().take_while(u8::is_ascii_digit).count();
+            let (before, after) = rest.split_at(i + 5 + digits);
+            match before[i + 5..].parse().map(decode) {
+                Ok((Some(file), line)) => {
+                    out.push_str(&format!("{}{} line {line}", &before[..i], display_path(&file)));
+                }
+                _ => out.push_str(before),
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
     /// Registered paths, in id order (id 1 first).
     pub fn files() -> Vec<String> {
         FILES.lock().unwrap_or_else(|e| e.into_inner()).clone()
