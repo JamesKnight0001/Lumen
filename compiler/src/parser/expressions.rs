@@ -1,0 +1,641 @@
+//! Expressions and calls.
+
+use super::*;
+
+impl Parser {
+    pub(super) fn parse_expr(&mut self) -> PResult<Expr> {
+        let value = self.parse_bp(0)?;
+
+        if self.eat(&Tok::If) {
+            let cond = self.parse_bp(0)?;
+            self.expect(&Tok::Else)?;
+            let els = self.parse_expr()?;
+            return Ok(Expr::IfElse {
+                cond: Box::new(cond),
+                then: Box::new(value),
+                els: Box::new(els),
+            });
+        }
+        Ok(value)
+    }
+
+    pub(super) fn prefix_bp(op: &Tok) -> Option<u8> {
+        match op {
+            Tok::Not => Some(8),
+            Tok::Minus => Some(27),
+            Tok::Tilde => Some(27),
+            Tok::Star | Tok::StarStar | Tok::Amp => Some(29),
+            _ => None,
+        }
+    }
+
+    // Binding powers for infix operators as (left_bp, right_bp). Higher binds
+    // tighter; left < right means left-associative. StarStar uses (28, 27) so it
+    // is right-associative (2 ** 3 ** 2 groups as 2 ** (3 ** 2)).
+    pub(super) fn infix_bp(op: &Tok) -> Option<(u8, u8)> {
+        Some(match op {
+            Tok::PipeGt => (1, 2),
+            Tok::QuestionQuestion => (3, 4),
+            Tok::Or => (5, 6),
+            Tok::And => (7, 8),
+            Tok::EqEq | Tok::NotEq => (9, 10),
+            Tok::Lt | Tok::LtEq | Tok::Gt | Tok::GtEq => (11, 12),
+
+            Tok::In => (11, 12),
+            Tok::Not => (11, 12),
+            Tok::DotDot | Tok::DotDotEq => (13, 14),
+            Tok::Pipe => (15, 16),
+            Tok::Caret => (17, 18),
+            Tok::Amp => (19, 20),
+            Tok::Shl | Tok::Shr => (21, 22),
+            Tok::Plus | Tok::Minus => (23, 24),
+            Tok::Star | Tok::Slash | Tok::SlashSlash | Tok::Percent | Tok::At => (25, 26),
+
+            Tok::StarStar => (28, 27),
+            Tok::As => (28, 29),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn parse_bp(&mut self, min_bp: u8) -> PResult<Expr> {
+        // Every recursive expression path (prefix, infix rhs, grouped primaries)
+        // funnels through here, so one guard bounds the whole descent.
+        if self.depth >= PARSE_DEPTH_LIMIT {
+            return Err(format!("line {}: expression too deeply nested", self.line()));
+        }
+        self.depth += 1;
+        let r = self.parse_bp_inner(min_bp);
+        self.depth -= 1;
+        r
+    }
+
+    pub(super) fn parse_bp_inner(&mut self, min_bp: u8) -> PResult<Expr> {
+        let is_await = matches!(self.peek(), Tok::Ident(s) if s == "await")
+            && matches!(
+                self.toks.get(self.pos + 1).map(|t| &t.tok),
+                Some(
+                    Tok::Ident(_)
+                        | Tok::Int(_)
+                        | Tok::Float(_)
+                        | Tok::Str(_)
+                        | Tok::FStr(_)
+                        | Tok::ByteStr(_)
+                        | Tok::Utf16Str(_)
+                        | Tok::True
+                        | Tok::False
+                        | Tok::Nil
+                        | Tok::SelfKw
+                        | Tok::LParen
+                        | Tok::LBracket
+                        | Tok::LBrace
+                        | Tok::Minus
+                        | Tok::Not
+                        | Tok::Tilde
+                        | Tok::Amp
+                        | Tok::Star
+                        | Tok::StarStar
+                )
+            );
+        let mut lhs = if is_await {
+            self.advance();
+            let rhs = self.parse_bp(27)?;
+            Expr::Await(Box::new(rhs))
+        } else if let Some(bp) = Self::prefix_bp(self.peek()) {
+            let op = self.advance();
+            let rhs = self.parse_bp(bp)?;
+            match op {
+                Tok::Minus => Expr::Unary {
+                    op: UnOp::Neg,
+                    expr: Box::new(rhs),
+                },
+                Tok::Not => Expr::Unary {
+                    op: UnOp::Not,
+                    expr: Box::new(rhs),
+                },
+                Tok::Tilde => Expr::Unary {
+                    op: UnOp::BitNot,
+                    expr: Box::new(rhs),
+                },
+                Tok::Star => Expr::Deref(Box::new(rhs)),
+                Tok::StarStar => Expr::Deref(Box::new(Expr::Deref(Box::new(rhs)))),
+                Tok::Amp => Expr::AddrOf(Box::new(rhs)),
+                _ => unreachable!(),
+            }
+        } else {
+            self.parse_postfix()?
+        };
+
+        loop {
+            let op = self.peek().clone();
+            let Some((lbp, rbp)) = Self::infix_bp(&op) else {
+                break;
+            };
+            if lbp < min_bp {
+                break;
+            }
+            self.advance();
+            if matches!(op, Tok::As) {
+                let ty = self.parse_type()?;
+                lhs = Expr::Cast {
+                    expr: Box::new(lhs),
+                    ty,
+                };
+                continue;
+            }
+            if matches!(op, Tok::DotDot | Tok::DotDotEq) {
+                let rhs = self.parse_bp(rbp)?;
+                let hi = if matches!(op, Tok::DotDotEq) {
+                    Expr::Binary {
+                        op: BinOp::Add,
+                        lhs: Box::new(rhs),
+                        rhs: Box::new(Expr::Int(1)),
+                    }
+                } else {
+                    rhs
+                };
+                lhs = Expr::Range {
+                    lo: Box::new(lhs),
+                    hi: Box::new(hi),
+                };
+                continue;
+            }
+
+            if matches!(op, Tok::Not) {
+                self.expect(&Tok::In)?;
+                let rhs = self.parse_bp(rbp)?;
+                lhs = Expr::Binary {
+                    op: BinOp::NotIn,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                };
+                continue;
+            }
+            if matches!(op, Tok::PipeGt) {
+                let rhs = self.parse_bp(rbp)?;
+                lhs = Self::lower_pipe(lhs, rhs);
+                continue;
+            }
+            let rhs = self.parse_bp(rbp)?;
+            let bop = match op {
+                Tok::QuestionQuestion => BinOp::Coalesce,
+                Tok::Plus => BinOp::Add,
+                Tok::Minus => BinOp::Sub,
+                Tok::Star => BinOp::Mul,
+                Tok::At => BinOp::MatMul,
+                Tok::StarStar => BinOp::Pow,
+                Tok::Slash => BinOp::Div,
+                Tok::SlashSlash => BinOp::FloorDiv,
+                Tok::Percent => BinOp::Mod,
+                Tok::Pipe => BinOp::BitOr,
+                Tok::Caret => BinOp::BitXor,
+                Tok::Amp => BinOp::BitAnd,
+                Tok::Shl => BinOp::Shl,
+                Tok::Shr => BinOp::Shr,
+                Tok::EqEq => BinOp::Eq,
+                Tok::NotEq => BinOp::Ne,
+                Tok::Lt => BinOp::Lt,
+                Tok::LtEq => BinOp::Le,
+                Tok::Gt => BinOp::Gt,
+                Tok::GtEq => BinOp::Ge,
+                Tok::And => BinOp::And,
+                Tok::Or => BinOp::Or,
+                Tok::In => BinOp::In,
+                _ => unreachable!(),
+            };
+            lhs = Expr::Binary {
+                op: bop,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    pub(super) fn lower_pipe(lhs: Expr, rhs: Expr) -> Expr {
+        match rhs {
+            Expr::Call { callee, mut args } => {
+                if let Some(pos) = args
+                    .iter()
+                    .position(|a| matches!(a, Expr::Ident(s) if s == "_"))
+                {
+                    args[pos] = lhs;
+                } else {
+                    args.insert(0, lhs);
+                }
+                Expr::Call { callee, args }
+            }
+            Expr::Method {
+                obj,
+                name,
+                mut args,
+            } => {
+                if let Some(pos) = args
+                    .iter()
+                    .position(|a| matches!(a, Expr::Ident(s) if s == "_"))
+                {
+                    args[pos] = lhs;
+                } else {
+                    args.insert(0, lhs);
+                }
+                Expr::Method { obj, name, args }
+            }
+            Expr::Field { obj, name } => Expr::Method {
+                obj,
+                name,
+                args: vec![lhs],
+            },
+            other => Expr::Call {
+                callee: Box::new(other),
+                args: vec![lhs],
+            },
+        }
+    }
+
+    pub(super) fn parse_postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.parse_primary()?;
+        loop {
+            match self.peek() {
+                Tok::LParen => {
+                    self.advance();
+                    if self.is_nargs() {
+                        let args = self.parse_nargs()?;
+                        e = Expr::NamedCall {
+                            callee: Box::new(e),
+                            args,
+                        };
+                    } else {
+                        let mut args = Vec::new();
+                        if !self.check(&Tok::RParen) {
+                            loop {
+                                args.push(self.parse_expr()?);
+                                if !self.comma_continues(&Tok::RParen) {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&Tok::RParen)?;
+                        e = Expr::Call {
+                            callee: Box::new(e),
+                            args,
+                        };
+                    }
+                }
+                Tok::Dot => {
+                    self.advance();
+                    let name = self.member_ident()?;
+                    if self.check(&Tok::LParen) {
+                        self.advance();
+                        let mut args = Vec::new();
+                        if !self.check(&Tok::RParen) {
+                            loop {
+                                args.push(self.parse_expr()?);
+                                if !self.comma_continues(&Tok::RParen) {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&Tok::RParen)?;
+                        e = Expr::Method {
+                            obj: Box::new(e),
+                            name,
+                            args,
+                        };
+                    } else {
+                        e = Expr::Field {
+                            obj: Box::new(e),
+                            name,
+                        };
+                    }
+                }
+                Tok::QuestionDot => {
+                    self.advance();
+                    let name = self.member_ident()?;
+                    if self.check(&Tok::LParen) {
+                        self.advance();
+                        let mut margs = vec![e, Expr::Str(std::rc::Rc::new(name))];
+                        if !self.check(&Tok::RParen) {
+                            loop {
+                                margs.push(self.parse_expr()?);
+                                if !self.comma_continues(&Tok::RParen) {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&Tok::RParen)?;
+                        e = Expr::Call {
+                            callee: Box::new(Expr::Ident("#opt_method".into())),
+                            args: margs,
+                        };
+                    } else {
+                        e = Expr::Call {
+                            callee: Box::new(Expr::Ident("#opt_field".into())),
+                            args: vec![e, Expr::Str(std::rc::Rc::new(name))],
+                        };
+                    }
+                }
+                Tok::LBracket => {
+                    self.advance();
+
+                    if self.check(&Tok::Colon) {
+                        self.advance();
+                        let hi = if self.check(&Tok::RBracket) {
+                            None
+                        } else {
+                            Some(Box::new(self.parse_expr()?))
+                        };
+                        self.expect(&Tok::RBracket)?;
+                        e = Expr::Slice {
+                            obj: Box::new(e),
+                            lo: None,
+                            hi,
+                        };
+                    } else {
+                        let first = self.parse_expr()?;
+                        if self.eat(&Tok::Colon) {
+                            let hi = if self.check(&Tok::RBracket) {
+                                None
+                            } else {
+                                Some(Box::new(self.parse_expr()?))
+                            };
+                            self.expect(&Tok::RBracket)?;
+                            e = Expr::Slice {
+                                obj: Box::new(e),
+                                lo: Some(Box::new(first)),
+                                hi,
+                            };
+                        } else if self.eat(&Tok::Comma) {
+                            let mut type_args = vec![expr_to_type_syntax(&first)?];
+                            if !self.check(&Tok::RBracket) {
+                                loop {
+                                    let arg_expr = self.parse_expr()?;
+                                    type_args.push(expr_to_type_syntax(&arg_expr)?);
+                                    if !self.comma_continues(&Tok::RBracket) {
+                                        break;
+                                    }
+                                }
+                            }
+                            self.expect(&Tok::RBracket)?;
+                            e = Expr::TypeApp {
+                                callee: Box::new(e),
+                                type_args,
+                            };
+                        } else {
+                            self.expect(&Tok::RBracket)?;
+                            e = Expr::Index {
+                                obj: Box::new(e),
+                                index: Box::new(first),
+                            };
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(e)
+    }
+
+    // Distinguish `f(x: 1)` (named/struct-literal args) from a positional call by
+    // peeking for `Ident :` right after the open paren.
+    pub(super) fn is_nargs(&self) -> bool {
+        self.pos + 1 < self.toks.len()
+            && matches!(&self.toks[self.pos].tok, Tok::Ident(_))
+            && matches!(&self.toks[self.pos + 1].tok, Tok::Colon)
+    }
+
+    pub(super) fn parse_nargs(&mut self) -> PResult<Vec<(String, Expr)>> {
+        let mut args = Vec::new();
+        if !self.check(&Tok::RParen) {
+            loop {
+                let name = self.ident()?;
+                self.expect(&Tok::Colon)?;
+                let val = self.parse_expr()?;
+                args.push((name, val));
+                if !self.comma_continues(&Tok::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(&Tok::RParen)?;
+        Ok(args)
+    }
+
+    pub(super) fn parse_primary(&mut self) -> PResult<Expr> {
+        match self.advance() {
+            Tok::Int(n) => Ok(Expr::Int(n)),
+            Tok::Float(f) => Ok(Expr::Float(f)),
+            Tok::Str(s) => Ok(Expr::Str(std::rc::Rc::new(s))),
+            Tok::ByteStr(b) => Ok(Expr::ByteStr(b)),
+            Tok::Utf16Str(u) => Ok(Expr::Utf16Str(u)),
+            Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.line())?)),
+            Tok::True => Ok(Expr::Bool(true)),
+            Tok::False => Ok(Expr::Bool(false)),
+            Tok::Nil => Ok(Expr::Nil),
+            Tok::SelfKw => Ok(Expr::SelfExpr),
+            Tok::Ident(s) if s == "zeroed" && self.check(&Tok::LParen) => {
+                self.advance();
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::Zeroed)
+            }
+            Tok::Ident(s) if s == "asm" && self.check(&Tok::LParen) => {
+                self.advance();
+                let template = match self.advance() {
+                    Tok::Str(t) => t,
+                    other => {
+                        return Err(format!(
+                            "line {}: asm() expects template string first, found {:?}",
+                            self.line(),
+                            other
+                        ))
+                    }
+                };
+                self.expect(&Tok::Comma)?;
+                let constraints = match self.advance() {
+                    Tok::Str(c) => c,
+                    other => {
+                        return Err(format!(
+                            "line {}: asm() expects constraint string second, found {:?}",
+                            self.line(),
+                            other
+                        ))
+                    }
+                };
+                let mut inputs = Vec::new();
+                while self.eat(&Tok::Comma) {
+                    if self.check(&Tok::RParen) {
+                        break;
+                    }
+                    inputs.push(self.parse_expr()?);
+                }
+                self.expect(&Tok::RParen)?;
+                let has_output = constraints.trim_start().starts_with('=');
+                Ok(Expr::InlineAsm {
+                    template,
+                    constraints,
+                    inputs,
+                    has_output,
+                })
+            }
+            Tok::Ident(s) if s == "sizeof" && self.check(&Tok::LParen) => {
+                self.advance();
+                let ty = self.parse_type()?;
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::SizeOf(ty))
+            }
+            Tok::Ident(s) if s == "alignof" && self.check(&Tok::LParen) => {
+                self.advance();
+                let ty = self.parse_type()?;
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::AlignOf(ty))
+            }
+            Tok::Ident(s) if s == "offsetof" && self.check(&Tok::LParen) => {
+                self.advance();
+                let ty = self.ident()?;
+                self.expect(&Tok::Comma)?;
+                let field = self.ident()?;
+                self.expect(&Tok::RParen)?;
+                Ok(Expr::OffsetOf { ty, field })
+            }
+            Tok::Ident(s) => Ok(Expr::Ident(s)),
+            Tok::Fn => {
+                self.expect(&Tok::LParen)?;
+                let mut params = Vec::new();
+                if !self.check(&Tok::RParen) {
+                    loop {
+                        params.push(self.ident()?);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Tok::RParen)?;
+                let expression_body = self.eat(&Tok::Assign);
+                if !expression_body && !self.eat(&Tok::Colon) {
+                    return Err(format!(
+                        "line {}: expected '=' or ':' after closure parameters",
+                        self.line()
+                    ));
+                }
+                let body = if !expression_body && self.check(&Tok::Newline) {
+                    let body = self.parse_block()?;
+                    // parse_block consumes the Newline that ended its last
+                    // statement and the block's Dedent, so the enclosing
+                    // statement would otherwise see the next statement's first
+                    // token and fail `end_stmt` (P3-05). Re-create the boundary
+                    // as a synthetic Newline.
+                    if !matches!(
+                        self.peek(),
+                        Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof
+                    ) {
+                        self.toks.insert(
+                            self.pos,
+                            Token {
+                                tok: Tok::Newline,
+                                line: self.line(),
+                                col: 0,
+                            },
+                        );
+                    }
+                    body
+                } else if !expression_body && self.check(&Tok::Return) {
+                    // Inside parentheses the lexer suppresses Newline/Indent, so
+                    // there is no block to parse. Point at the real fix instead
+                    // of reporting `unexpected Return in expression`.
+                    return Err(format!(
+                        "line {}: a block-bodied closure cannot appear inside parentheses; bind it to a variable first",
+                        self.line()
+                    ));
+                } else {
+                    let ex = self.parse_expr()?;
+                    vec![Stmt::Return(Some(ex))]
+                };
+                validate_control_block(&body, true, false)?;
+                Ok(Expr::Lambda { params, body })
+            }
+            Tok::LParen => {
+                if self.eat(&Tok::RParen) {
+                    return Ok(Expr::Nil);
+                }
+                let e = self.parse_expr()?;
+                if self.eat(&Tok::Comma) {
+                    let mut elems = vec![e];
+                    if !self.check(&Tok::RParen) {
+                        loop {
+                            elems.push(self.parse_expr()?);
+                            if !self.comma_continues(&Tok::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Tok::RParen)?;
+                    Ok(Expr::List(elems))
+                } else {
+                    self.expect(&Tok::RParen)?;
+                    Ok(e)
+                }
+            }
+            Tok::LBracket => {
+                if self.check(&Tok::RBracket) {
+                    self.advance();
+                    return Ok(Expr::List(Vec::new()));
+                }
+
+                let first = self.parse_expr()?;
+                // `[expr for x in iter if cond]` is a list comprehension; without
+                // the `for` it is just a list literal. We parse the first element
+                // either way, then branch on what follows.
+                if self.check(&Tok::For) {
+                    self.advance();
+                    let var = self.ident()?;
+                    self.expect(&Tok::In)?;
+
+                    let iter = self.parse_bp(0)?;
+                    let cond = if self.check(&Tok::If) {
+                        self.advance();
+                        Some(Box::new(self.parse_bp(0)?))
+                    } else {
+                        None
+                    };
+                    self.expect(&Tok::RBracket)?;
+                    return Ok(Expr::ListComp {
+                        elem: Box::new(first),
+                        var,
+                        iter: Box::new(iter),
+                        cond,
+                    });
+                }
+                let mut elems = vec![first];
+                if self.comma_continues(&Tok::RBracket) {
+                    loop {
+                        elems.push(self.parse_expr()?);
+                        if !self.comma_continues(&Tok::RBracket) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Tok::RBracket)?;
+                Ok(Expr::List(elems))
+            }
+            Tok::LBrace => {
+                let mut entries = Vec::new();
+                if !self.check(&Tok::RBrace) {
+                    loop {
+                        let k = self.parse_expr()?;
+                        self.expect(&Tok::Colon)?;
+                        let v = self.parse_expr()?;
+                        entries.push((k, v));
+                        if !self.comma_continues(&Tok::RBrace) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Tok::RBrace)?;
+                Ok(Expr::Map(entries))
+            }
+            other => Err(format!(
+                "line {}: unexpected token in expression: {:?}",
+                self.prev_line(),
+                other
+            )),
+        }
+    }
+}
