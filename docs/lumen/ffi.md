@@ -121,4 +121,4 @@ The callback bridge does not dispatch worker-thread calls onto the registration 
 
 `cffi.vcall` calls a Windows COM vtable entry using raw argument words; `cffi.guid` creates a GUID buffer. See `examples/com/com_demo.lm`, `examples/win32ui/demo.lm`, and `examples/DirectX/d2d_demo.lm`. For building a Lumen DLL, see `dlls.md`.
 
-A native access violation is not converted into a Lumen error. FFI declarations are promises about the native ABI, and a mismatch can terminate the process. Disconnect callbacks before freeing their slots.
+A native access violation cannot be caught with `try`. A compiled program flushes its output, prints `runtime error[E0006]: invalid memory access` with the source location, and exits with status 1; under `lumen run` it can end the process with no message. FFI declarations are promises about the native ABI, and a mismatch can terminate the process. Disconnect callbacks before freeing their slots.

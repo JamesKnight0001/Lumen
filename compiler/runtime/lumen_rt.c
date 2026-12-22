@@ -879,21 +879,58 @@ void lumen_set_src_files(const LumenSrcFile *files, int32_t n) {
     lumen_src_files = files;
     lumen_src_nfiles = n > 0 ? (uint32_t)n : 0;
 }
-/* The heading `lumen run` prints (print_runtime in main.rs). A library has no
-   file table, so its errors give the line alone. line 0 means unknown. */
-static void lumen_print_err_line(const char *msg, uint32_t line) {
-    fprintf(stderr, "runtime error[E0006]: %s\n", msg);
-    if (!line) return;
+/* Bounded text building without stdio or allocation, so a signal handler can
+   use it (SYS-12). Each call appends at n, truncates at cap and returns the
+   new length; the text stays NUL-terminated. */
+static size_t lumen_fmt_str(char *buf, size_t cap, size_t n, const char *s) {
+    while (*s && n + 1 < cap) buf[n++] = *s++;
+    buf[n] = '\0';
+    return n;
+}
+static size_t lumen_fmt_u32(char *buf, size_t cap, size_t n, uint32_t v) {
+    char d[11];
+    int k = (int)sizeof d - 1;
+    d[k] = '\0';
+    do {
+        d[--k] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    return lumen_fmt_str(buf, cap, n, d + k);
+}
+
+/* The heading `lumen run` prints (print_runtime in main.rs), and the location
+   line under it. A library has no file table, so its errors give the line
+   alone. line 0 means unknown and adds nothing. */
+#define LUMEN_ERR_HEADING "runtime error[E0006]: "
+static size_t lumen_fmt_location(char *buf, size_t cap, size_t n, uint32_t line) {
+    buf[n] = '\0';
+    if (!line) return n;
     uint32_t id = line >> LUMEN_LINE_BITS;
     if (id >= lumen_src_nfiles) {
-        fprintf(stderr, "  --> line %u\n", line);
-        return;
+        n = lumen_fmt_str(buf, cap, n, "  --> line ");
+        n = lumen_fmt_u32(buf, cap, n, line);
+        return lumen_fmt_str(buf, cap, n, "\n");
     }
     const LumenSrcFile *f = &lumen_src_files[id];
     line &= (1u << LUMEN_LINE_BITS) - 1;
     unsigned column = line && line <= f->nlines ? f->columns[line - 1] : 0;
-    if (column) fprintf(stderr, "  --> %s:%u:%u\n", f->path, line, column);
-    else fprintf(stderr, "  --> %s:%u\n", f->path, line);
+    n = lumen_fmt_str(buf, cap, n, "  --> ");
+    n = lumen_fmt_str(buf, cap, n, f->path);
+    n = lumen_fmt_str(buf, cap, n, ":");
+    n = lumen_fmt_u32(buf, cap, n, line);
+    if (column) {
+        n = lumen_fmt_str(buf, cap, n, ":");
+        n = lumen_fmt_u32(buf, cap, n, column);
+    }
+    return lumen_fmt_str(buf, cap, n, "\n");
+}
+static uint32_t lumen_err_line(void) {
+    return (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
+}
+static void lumen_print_err_line(const char *msg, uint32_t line) {
+    char where[4200];
+    lumen_fmt_location(where, sizeof where, 0, line);
+    fprintf(stderr, LUMEN_ERR_HEADING "%s\n%s", msg, where);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -912,8 +949,7 @@ static void lumen_die(const char *msg) {
     // Output printed before the fault comes first even when stdout is a pipe
     // (fully buffered) and stderr is not, as on the interpreter and VM.
     fflush(stdout);
-    uint32_t line = (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
-    lumen_print_err_line(msg, line);
+    lumen_print_err_line(msg, lumen_err_line());
     lumen_print_stack_trace();
     exit(1);
 }
@@ -1774,6 +1810,134 @@ void lumen_gc_report(void) {
                 gc_stat_hist[6], gc_stat_hist[7]);
     }
 }
+/* Typed-pointer access through a null base (SYS-12). LLVM code checks the base
+   before it loads or stores, as the interpreter does, so the access is never
+   undefined behavior the optimizer may delete. ASM code has no check, which
+   cost 7% to 29% in a pointer loop: its load faults, and the handler below
+   reports it. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn, noinline, cold))
+#endif
+void lumen_null_deref(void) {
+    lumen_die("null pointer dereference");
+}
+
+/* Memory faults in a compiled program (SYS-12). An access violation, SIGSEGV
+   or SIGBUS would otherwise end the process with no message, a signal status
+   and stdout's buffered output lost. The handler flushes stdout, prints the
+   error with lumen_die's heading and location, and exits 1.
+   Installed only for programs (lumen_gc_init), never for DLL exports, whose
+   host owns the process. Freestanding builds do not link this runtime. */
+static volatile sig_atomic_t lumen_faulting = 0;
+static char lumen_fault_msg[5000];
+
+static const char lumen_help_memory[] =
+    "  = help: a pointer read or write went outside memory the program owns; "
+    "check pointer indices, sizes and freed memory\n";
+/* Formats the report into a static buffer without allocating, so the POSIX
+   signal handler can use it. */
+static size_t lumen_fault_format(const char *what, const char *help) {
+    const size_t cap = sizeof lumen_fault_msg;
+    size_t n = lumen_fmt_str(lumen_fault_msg, cap, 0, LUMEN_ERR_HEADING);
+    n = lumen_fmt_str(lumen_fault_msg, cap, n, what);
+    n = lumen_fmt_str(lumen_fault_msg, cap, n, "\n");
+    n = lumen_fmt_location(lumen_fault_msg, cap, n, lumen_err_line());
+    return lumen_fmt_str(lumen_fault_msg, cap, n, help);
+}
+
+#ifdef _WIN32
+static LONG WINAPI lumen_fault_filter(EXCEPTION_POINTERS *ep) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    const char *what = "invalid memory access (segmentation fault)";
+    const char *help = lumen_help_memory;
+    if (code == EXCEPTION_STACK_OVERFLOW) {
+        what = "stack overflow";
+        help = "  = help: recursion too deep; check the recursive call's base case, or use a loop\n";
+    } else if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR) {
+        ULONG_PTR addr = ep->ExceptionRecord->NumberParameters >= 2
+                             ? ep->ExceptionRecord->ExceptionInformation[1]
+                             : (ULONG_PTR)-1;
+        /* Windows never maps the first 64 KiB. */
+        if (addr < 65536) {
+            what = "null pointer dereference";
+            help = "";
+        }
+    } else {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (lumen_faulting) TerminateProcess(GetCurrentProcess(), 1);
+    lumen_faulting = 1;
+    /* An unhandled-exception filter is not a signal handler: the CRT is
+       usable, and SetThreadStackGuarantee left stack for it after an
+       overflow. */
+    fflush(stdout);
+    size_t n = lumen_fault_format(what, help);
+    fwrite(lumen_fault_msg, 1, n, stderr);
+    if (code != EXCEPTION_STACK_OVERFLOW) lumen_print_stack_trace();
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), 1);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static void lumen_install_fault_handlers(void) {
+    ULONG guarantee = 64 * 1024;
+    SetThreadStackGuarantee(&guarantee);
+    SetUnhandledExceptionFilter(lumen_fault_filter);
+}
+#elif defined(__wasm__)
+/* A wasm host traps memory faults itself. */
+static void lumen_install_fault_handlers(void) {}
+#else
+/* The alternate stack lets the handler run after a stack overflow. */
+static char lumen_fault_stack[64 * 1024];
+
+static void lumen_fault_signal(int sig, siginfo_t *info, void *uctx) {
+    (void)uctx;
+    if (lumen_faulting) _exit(1);
+    lumen_faulting = 1;
+    const char *what = sig == SIGBUS ? "invalid memory access (bus error)"
+                                     : "invalid memory access (segmentation fault)";
+    const char *help = lumen_help_memory;
+    int has_addr = info != NULL;
+#ifdef SI_KERNEL
+    /* A non-canonical x86-64 address reports SI_KERNEL and si_addr 0. */
+    if (info && info->si_code == SI_KERNEL) has_addr = 0;
+#endif
+    if (has_addr && (uintptr_t)info->si_addr < 4096) {
+        what = "null pointer dereference";
+        help = "";
+    }
+    /* fflush is not async-signal-safe, but this fault is synchronous and
+       glibc/libSystem stdio locks are recursive per thread. A second fault
+       inside it ends the process through the guard above. */
+    fflush(stdout);
+    size_t n = lumen_fault_format(what, help);
+    const char *p = lumen_fault_msg;
+    while (n) {
+        ssize_t w = write(2, p, n);
+        if (w <= 0) break;
+        p += w;
+        n -= (size_t)w;
+    }
+    _exit(1);
+}
+
+static void lumen_install_fault_handlers(void) {
+    stack_t ss;
+    memset(&ss, 0, sizeof ss);
+    ss.ss_sp = lumen_fault_stack;
+    ss.ss_size = sizeof lumen_fault_stack;
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = lumen_fault_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+#endif
+
 // Shared runtime initialization. `standalone` means the runtime owns the
 // process (an .exe): it may put stdout in binary mode and register its exit
 // reporter. A DLL must not mutate its host's stdout mode or install host-wide
@@ -1783,6 +1947,7 @@ static void lumen_runtime_init(void *stack_bottom, int standalone) {
     gc_stack_bottom = stack_bottom;
     gc_enabled = 1;
     if (standalone) {
+        lumen_install_fault_handlers();
 #ifdef _WIN32
         // Emit LF, not the CRT's text-mode CRLF, so compiled output is byte-identical
         // to `lumen run` and to every other platform (P3-12).

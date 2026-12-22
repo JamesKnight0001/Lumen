@@ -1,0 +1,6 @@
+runtime error[E0006]: null pointer dereference
+  --> fault_null_pointer.lm:9:5
+     9 |     print(p[0])
+       |     ^
+stack trace:
+  #0 main

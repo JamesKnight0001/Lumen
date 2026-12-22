@@ -180,6 +180,8 @@ CASES = [
     ("tests/regressions/fault_entry.lm", "error_exact", None),
     ("tests/regressions/fault_import.lm", "error_exact", None),
     ("tests/regressions/fault_after_catch.lm", "error_exact", None),
+    ("tests/regressions/fault_null_pointer.lm", "error_exact", None),
+    ("tests/regressions/null_pointer_caught.lm", "both_llvm", None),
     # --- multi-file showcases (kept) ---
     ("project/main.lm",    "both",       None),
     ("relimports/main.lm", "both",       None),   # relative imports (.mod / ..mod)

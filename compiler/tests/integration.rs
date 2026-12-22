@@ -1850,6 +1850,89 @@ fn exported_repr_c_struct_parameters_arrive_by_value_from_c() {
     }
 }
 
+const NATIVE_BACKENDS: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+
+/// Builds `src` with each of `backends`, runs it, and checks that output
+/// printed before a memory fault survives, that stderr names the error and
+/// its line, and that the exit status is 1.
+fn assert_native_fault_reported(backends: &[&str], tag: &str, src: &str, want_err: &str, want_line: &str) {
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    for backend in backends {
+        let dir = std::env::temp_dir().join(format!("lumen_fault_{tag}_{backend}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lm = dir.join("fault.lm");
+        let exe = dir.join("fault.exe");
+        std::fs::write(&lm, src).unwrap();
+        let b = std::process::Command::new(lumen)
+            .args(["build", &lm.to_string_lossy(), "--backend", backend, "-o", &exe.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(b.status.success(), "{tag} {backend} build failed: {}", String::from_utf8_lossy(&b.stderr));
+        let r = std::process::Command::new(&exe).env("LUMEN_NO_STACKTRACE", "1").output().unwrap();
+        let out = String::from_utf8_lossy(&r.stdout);
+        let err = String::from_utf8_lossy(&r.stderr).replace("\r\n", "\n");
+        assert_eq!(out.trim(), "before", "{tag} {backend}: stdout lost; stderr: {err}");
+        assert!(err.contains(want_err), "{tag} {backend}: stderr: {err}");
+        assert!(err.contains(want_line), "{tag} {backend}: no line in stderr: {err}");
+        assert_eq!(r.status.code(), Some(1), "{tag} {backend}: status {:?}, stderr: {err}", r.status);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn native_null_deref_reports_and_exits_1() {
+    // LLVM deleted a provably null typed load as UB and exited 0; the ASM
+    // build faulted with no message and lost buffered stdout (SYS-12).
+    assert_native_fault_reported(
+        NATIVE_BACKENDS,
+        "null",
+        "import mem\nfn main():\n    let p: *i64 = mem.null()\n    print(\"before\")\n    print(p[0])\n",
+        "runtime error[E0006]: null pointer dereference\n",
+        "fault.lm:5:5\n",
+    );
+}
+
+#[test]
+fn native_invalid_memory_write_reports_and_exits_1() {
+    // A write far outside an allocation ended with a bare access violation.
+    assert_native_fault_reported(
+        NATIVE_BACKENDS,
+        "oob",
+        "import mem\nfn main():\n    let p: *i64 = mem.alloc(16)\n    print(\"before\")\n    p[100000000000] = 1\n    print(\"after\")\n",
+        "runtime error[E0006]: invalid memory access (segmentation fault)\n",
+        "fault.lm:5:5\n",
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn asm_null_deref_inside_try_ends_the_program() {
+    // ASM code has no null check, so the access faults and `try` cannot
+    // catch it. tests/regressions/null_pointer_caught.lm covers the engines
+    // that can.
+    assert_native_fault_reported(
+        &["asm"],
+        "null_try",
+        "import mem\nfn main():\n    let p: *i64 = mem.null()\n    print(\"before\")\n    try:\n        print(p[0])\n    catch e:\n        print(\"caught\")\n",
+        "runtime error[E0006]: null pointer dereference\n",
+        "fault.lm:6:9\n",
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn asm_stack_overflow_reports_recursion() {
+    // LLVM may turn the recursion into a loop, so only ASM is checked.
+    assert_native_fault_reported(
+        &["asm"],
+        "overflow",
+        "fn down(n: int) -> int:\n    if n == 0:\n        return 0\n    return down(n + 1) + 1\nfn main():\n    print(\"before\")\n    print(down(1))\n",
+        "= help: recursion too deep; check the recursive call's base case, or use a loop\n",
+        "runtime error[E0006]: stack overflow\n  --> ",
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn c_width_aliases_type_check_and_lay_out_on_every_engine() {

@@ -1302,6 +1302,16 @@ impl LlvmGen {
     ) -> Result<String, String> {
         let b = self.gen_expr(&acc.base, ctx, out)?;
         let addr_i = self.unbox_addr(&b, out);
+        // A null base reports `null pointer dereference`, as in the
+        // interpreter. Without the check a provably null load is UB that
+        // LLVM deletes, and the program carried on silently (SYS-12).
+        self.need("lumen_null_deref", "void @lumen_null_deref() noreturn cold");
+        let isnull = self.vreg();
+        let bad = self.label("pn_null");
+        let ok = self.label("pn_ok");
+        let _ = writeln!(out, "  {isnull} = icmp eq i64 {addr_i}, 0");
+        let _ = writeln!(out, "  br i1 {isnull}, label %{bad}, label %{ok}");
+        let _ = writeln!(out, "{bad}:\n  call void @lumen_null_deref()\n  unreachable\n{ok}:");
         let mut p = self.vreg();
         let _ = writeln!(out, "  {p} = inttoptr i64 {addr_i} to ptr");
         for (idx_expr, stride) in &acc.dyn_terms {

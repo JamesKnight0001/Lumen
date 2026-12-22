@@ -1,0 +1,9 @@
+# Reading through a null typed pointer is the same fatal error on every
+# engine. LLVM once deleted the read and exited 0; ASM crashed and lost the
+# output printed before it.
+import mem
+
+fn main():
+    let p: *i64 = mem.null()
+    print("before")
+    print(p[0])

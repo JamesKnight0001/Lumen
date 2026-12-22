@@ -176,6 +176,40 @@ The LLVM backend can lower typed field access to address arithmetic and
 native loads and stores. Keep the allocation alive for every access and
 free it once through its original pointer.
 
+A read or write through a null typed pointer stops the program with
+`null pointer dereference` and exit status 1:
+
+```lumen,error
+import mem
+
+fn main():
+    let p: *i64 = mem.null()
+    print("before")
+    print(p[0])   # error: null pointer dereference
+```
+
+A compiled program also reports an access outside mapped memory, as
+`invalid memory access` with the source location. An out-of-bounds
+access that lands in mapped memory is not detected.
+
+`try` catches the null access under `lumen run` and in programs built with
+the LLVM backend:
+
+```lumen
+import mem
+
+fn read(p: *i64) -> i64:
+    try:
+        return p[0]
+    catch e:
+        return -1
+
+print(read(mem.null()))  # -1
+```
+
+A program built with the ASM backend has no null check. The access faults,
+so the error is printed and the program ends even inside `try`.
+
 ---
 
 ## 6. The `mem` Module (`import mem`)

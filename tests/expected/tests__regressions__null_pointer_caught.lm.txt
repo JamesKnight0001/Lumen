@@ -1,0 +1,3 @@
+read: null pointer dereference
+write: null pointer dereference
+after 42

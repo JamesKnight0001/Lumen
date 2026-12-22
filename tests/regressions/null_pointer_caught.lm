@@ -1,0 +1,21 @@
+# A null typed pointer read or write inside `try` is caught, and the program
+# goes on. ASM builds end instead (they have no null check), so this runs on
+# the VM, the interpreter and LLVM.
+import mem
+
+fn main():
+    let p: *i64 = mem.null()
+    try:
+        print(p[0])
+        print("not reached")
+    catch e:
+        print("read:", e)
+    try:
+        p[3] = 1
+        print("not reached")
+    catch e:
+        print("write:", e)
+    let q: *i64 = mem.alloc(16)
+    q[1] = 42
+    print("after", q[1])
+    mem.free(q)
