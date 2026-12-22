@@ -33,7 +33,7 @@ fn current_file() -> String {
 
 // The C runtime is baked into the binary at compile time; `build` writes it out
 // next to the generated asm so gcc can compile and link both together.
-const LUMEN_RUNTIME: &str = include_str!("../runtime/lumen_rt.c");
+const LUMEN_RUNTIME: &str = lumenc::runtime_source::RUNTIME;
 
 /// Marker returned by the run thread when the program must run natively.
 const NATIVE_RUN: &str = "\u{0}lumen-native-run";

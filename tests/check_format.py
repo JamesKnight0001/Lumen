@@ -6,6 +6,9 @@
    outputs and fixtures are exempt in .gitattributes, because their bytes are
    what the tests compare.
 
+3. No source file grows past MAX_LINES (TOOL-12). The files that already are
+   longer have a limit each in LONG_FILES; lower it when you split one.
+
 The base is BASE_SHA when CI sets it, else the merge base with origin/main.
 
     python tests/check_format.py
@@ -15,6 +18,27 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MAX_LINES = 2000
+LONG_FILES = {
+    "compiler/src/builtins.rs": 10250,
+    "compiler/src/llvmgen.rs": 7600,
+    "compiler/tests/integration.rs": 6500,
+    "compiler/src/codegen.rs": 6500,
+    "compiler/src/llvm_nogc.rs": 5500,
+    "compiler/src/vm.rs": 4750,
+    "compiler/src/parser.rs": 4600,
+    "compiler/src/freestanding.rs": 4550,
+    "compiler/src/interp.rs": 4400,
+    "compiler/src/main.rs": 3700,
+    "compiler/src/stdlib_l2.rs": 3100,
+    "compiler/src/types.rs": 3000,
+    "compiler/src/opt.rs": 2850,
+    "compiler/src/async_lower.rs": 2600,
+    "compiler/src/gpugen.rs": 2600,
+    "compiler/src/stdlib_l2b.rs": 2450,
+    "compiler/src/ffi.rs": 2450,
+    "compiler/src/mir.rs": 2350,
+}
 FORMATTED = ["compiler/src/ffi_callbacks.rs", "compiler/src/ffi_descriptor.rs"]
 
 
@@ -35,6 +59,24 @@ def base_commit():
     return out
 
 
+def too_long():
+    rc, out = run("git", "ls-files", "--cached", "--others", "--exclude-standard",
+                  "*.rs", "*.c", "*.h", "*.py", "*.lm")
+    if rc:
+        return out
+    found = []
+    for name in out.splitlines():
+        path = os.path.join(ROOT, name)
+        if not os.path.exists(path):
+            continue
+        with open(path, "rb") as f:
+            lines = sum(1 for _ in f)
+        limit = LONG_FILES.get(name, MAX_LINES)
+        if lines > limit:
+            found.append(f"{name}: {lines} lines, the limit is {limit}")
+    return "\n".join(found)
+
+
 def main():
     failed = 0
 
@@ -51,7 +93,9 @@ def main():
     base = base_commit()
     report(f"whitespace since {base[:7]}", *run("git", "diff", "--check", base),
            "remove the whitespace on the lines listed above")
-    print(f"RESULT: {2 - failed} passed, {failed} failed")
+    long = too_long()
+    report("file sizes", bool(long), long, "move a topic of its own into a new file")
+    print(f"RESULT: {3 - failed} passed, {failed} failed")
     return 1 if failed else 0
 
 

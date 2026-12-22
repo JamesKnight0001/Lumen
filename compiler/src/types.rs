@@ -2781,7 +2781,7 @@ mod tests {
 
     #[test]
     fn float_math_functions_box_a_double_natively() {
-        let rt = include_str!("../runtime/lumen_rt.c");
+        let rt = crate::runtime_source::RUNTIME;
         for &(name, arity) in super::FLOAT_MATH {
             let bf = crate::builtins::lookup("math", name)
                 .unwrap_or_else(|| panic!("math.{name} is not a builtin"));

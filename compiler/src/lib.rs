@@ -52,6 +52,7 @@ pub mod parser;
 pub mod pkg;
 pub mod refs;
 pub mod regex_engine;
+pub mod runtime_source;
 pub mod sha256;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;

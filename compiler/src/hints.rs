@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn native_runtime_has_the_same_hints() {
-        let runtime = include_str!("../runtime/lumen_rt.c").replace("\r\n", "\n");
+        let runtime = crate::runtime_source::RUNTIME.replace("\r\n", "\n");
         let table = runtime
             .split_once("lumen_hints[] = {\n")
             .and_then(|(_, rest)| rest.split_once("};"))

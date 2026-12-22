@@ -775,7 +775,7 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
     let ll = temp_dir().join("lumen_test_slice_simd.ll");
     let rt = temp_dir().join("lumen_test_slice_simd_rt.c");
     std::fs::write(&ll, &ir).unwrap();
-    std::fs::write(&rt, include_str!("../runtime/lumen_rt.c")).unwrap();
+    std::fs::write(&rt, lumenc::runtime_source::RUNTIME).unwrap();
     let mut command = std::process::Command::new(&clang.program);
     command.args([
         "-O3",

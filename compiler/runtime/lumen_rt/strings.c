@@ -1,0 +1,503 @@
+
+/* Raw bytes of a Lumen string value (LB-09): exact-length path for runtime
+   helpers. FFI callers keep using lumen_cstr(), which stays NUL-terminated. */
+static const char *str_bytes(LumenVal v, size_t *len_out) {
+    LumenStr *s = as_str(v);
+    *len_out = s->len;
+    return s->data;
+}
+
+LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
+    LumenStr *ss = (lumen_is_ptr(spec_v) && ((LumenObj *)unbox_ptr(spec_v))->kind == OBJ_STR)
+        ? (LumenStr *)unbox_ptr(spec_v) : NULL;
+    const char *sp = ss ? ss->data : "";
+    size_t slen = ss ? ss->len : 0;
+    char fill = ' ';
+    char align = 0;
+    size_t i = 0;
+    if (slen >= 2 && (sp[1] == '<' || sp[1] == '>' || sp[1] == '^')) {
+        fill = sp[0];
+        align = sp[1];
+        i = 2;
+    } else if (slen >= 1 && (sp[0] == '<' || sp[0] == '>' || sp[0] == '^')) {
+        align = sp[0];
+        i = 1;
+    }
+    if (i < slen && sp[i] == '0' && align == 0) {
+        fill = '0';
+        align = '=';
+        i++;
+    }
+    size_t width = 0;
+    while (i < slen && sp[i] >= '0' && sp[i] <= '9') {
+        width = width * 10 + (size_t)(sp[i] - '0');
+        i++;
+    }
+    int has_prec = 0;
+    int prec = 6;
+    if (i < slen && sp[i] == '.') {
+        has_prec = 1;
+        i++;
+        prec = 0;
+        while (i < slen && sp[i] >= '0' && sp[i] <= '9') {
+            prec = prec * 10 + (sp[i] - '0');
+            i++;
+        }
+        if (prec > 32) prec = 32;
+    }
+    char kind = (i < slen) ? sp[i] : 0;
+    int is_flt = ((val & QNAN) != QNAN) || val == LUMEN_CANON_NAN;
+    int is_num_v = is_int(val) || is_flt;
+    char core[512];
+    const char *core_p = core;
+    size_t core_len = 0;
+    LumenVal tmp_str = lumen_nil();
+    if (kind == 'd' || kind == 'x' || kind == 'X' || kind == 'o' || kind == 'b') {
+        int64_t iv = is_int(val) ? lumen_to_int(val) : (int64_t)as_num(val);
+        if (kind == 'd') {
+            snprintf(core, sizeof(core), "%lld", (long long)iv);
+        } else if (kind == 'x') {
+            snprintf(core, sizeof(core), "%llx", (unsigned long long)iv);
+        } else if (kind == 'X') {
+            snprintf(core, sizeof(core), "%llX", (unsigned long long)iv);
+        } else if (kind == 'o') {
+            snprintf(core, sizeof(core), "%llo", (unsigned long long)iv);
+        } else {
+            uint64_t u = (uint64_t)iv;
+            char bbuf[70];
+            size_t bi = 0;
+            if (u == 0) bbuf[bi++] = '0';
+            else {
+                while (u) { bbuf[bi++] = (u & 1) ? '1' : '0'; u >>= 1; }
+            }
+            size_t ci = 0;
+            while (bi > 0) core[ci++] = bbuf[--bi];
+            core[ci] = '\0';
+        }
+        core_len = strlen(core);
+    } else if (kind == 'f' || kind == 'e' || kind == 'E' || (has_prec && is_num_v)) {
+        double dv = is_int(val) ? (double)lumen_to_int(val) : as_num(val);
+        if (kind == 'e') snprintf(core, sizeof(core), "%.*e", prec, dv);
+        else if (kind == 'E') snprintf(core, sizeof(core), "%.*E", prec, dv);
+        else snprintf(core, sizeof(core), "%.*f", prec, dv);
+        core_len = strlen(core);
+    } else {
+        tmp_str = lumen_to_str(val);
+        LumenStr *ts = (LumenStr *)unbox_ptr(tmp_str);
+        core_p = ts->data;
+        core_len = ts->len;
+        if (has_prec && (size_t)prec < core_len) core_len = (size_t)prec;
+    }
+    if (width <= core_len) {
+        return lumen_str_new_len(core_p, core_len);
+    }
+    size_t pad = width - core_len;
+    size_t total = core_len + pad;
+    char *out = (char *)malloc(total + 1);
+    char eff_align = align ? align : ((kind || is_num_v) ? '>' : '<');
+    if (eff_align == '<') {
+        memcpy(out, core_p, core_len);
+        memset(out + core_len, fill, pad);
+    } else if (eff_align == '^') {
+        size_t lpad = pad / 2;
+        size_t rpad = pad - lpad;
+        memset(out, fill, lpad);
+        memcpy(out + lpad, core_p, core_len);
+        memset(out + lpad + core_len, fill, rpad);
+    } else if (eff_align == '=' && core_len > 0 && (core_p[0] == '-' || core_p[0] == '+')) {
+        out[0] = core_p[0];
+        memset(out + 1, fill, pad);
+        memcpy(out + 1 + pad, core_p + 1, core_len - 1);
+    } else {
+        memset(out, fill, pad);
+        memcpy(out + pad, core_p, core_len);
+    }
+    out[total] = '\0';
+    LumenVal res = lumen_str_new_len(out, total);
+    free(out);
+    (void)tmp_str;
+    return res;
+}
+
+LumenVal lumen_str_upper(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
+    LumenStr *rs = unbox_ptr(r);
+    for (size_t i = 0; i < rs->len; i++) if (rs->data[i] >= 'a' && rs->data[i] <= 'z') rs->data[i] -= 32;
+    return r;
+}
+LumenVal lumen_str_lower(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
+    LumenStr *rs = unbox_ptr(r);
+    for (size_t i = 0; i < rs->len; i++) if (rs->data[i] >= 'A' && rs->data[i] <= 'Z') rs->data[i] += 32;
+    return r;
+}
+
+static int is_wsch(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+LumenVal lumen_str_trim(LumenVal v) {
+    LumenStr *s = as_str(v);
+    size_t a = 0, b = s->len;
+    while (a < b && is_wsch(s->data[a])) a++;
+    while (b > a && is_wsch(s->data[b-1])) b--;
+    LumenVal r = lumen_str_new_len(s->data + a, b - a);
+    return r;
+}
+
+LumenVal lumen_str_starts_with(LumenVal v, LumenVal pre) {
+    LumenStr *s = as_str(v); LumenStr *p = as_str(pre);
+    if (p->len > s->len) return lumen_false();
+    return lumen_bool(memcmp(s->data, p->data, p->len) == 0);
+}
+
+LumenVal lumen_str_ends_with(LumenVal v, LumenVal suf) {
+    LumenStr *s = as_str(v); LumenStr *p = as_str(suf);
+    if (p->len > s->len) return lumen_false();
+    return lumen_bool(memcmp(s->data + (s->len - p->len), p->data, p->len) == 0);
+}
+int lumen_str_contains_b(LumenVal hay, LumenVal needle) {
+    LumenStr *h = as_str(hay), *n = as_str(needle);
+    if (n->len == 0) return 1;
+    return sfind(h->data, h->len, 0, n->data, n->len) != (size_t)-1;
+}
+LumenVal lumen_str_contains(LumenVal hay, LumenVal needle) {
+    return lumen_bool(lumen_str_contains_b(hay, needle));
+}
+
+LumenVal lumen_str_split(LumenVal v, LumenVal sepv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sep = as_str(sepv);
+    LumenVal out = lumen_list_new(4);
+    if (sep->len == 0) {
+        lumen_list_push(out, lumen_str_new_len(s->data, s->len));
+        return out;
+    }
+    size_t start = 0;
+    for (;;) {
+        size_t p = sfind(s->data, s->len, start, sep->data, sep->len);
+        if (p == (size_t)-1) break;
+        lumen_list_push(out, lumen_str_new_len(s->data + start, p - start));
+        start = p + sep->len;
+    }
+    lumen_list_push(out, lumen_str_new_len(s->data + start, s->len - start));
+    return out;
+}
+
+LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sub = as_str(subv);
+    if (sub->len == 0) return lumen_from_int(0);
+    size_t p = sfind(s->data, s->len, 0, sub->data, sub->len);
+    if (p == (size_t)-1) return lumen_from_int(-1);
+    return lumen_from_int((int64_t)p);
+}
+
+/* s.find(sub, start): Python's rules on byte indexes (see str_find_from in
+ * interp.rs). A negative start counts from the end; past the end finds
+ * nothing; an empty sub is found at the clamped start. */
+LumenVal lumen_str_find_from(LumenVal v, LumenVal subv, LumenVal startv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sub = as_str(subv);
+    if (!is_int(startv)) lumen_die("find start must be an int");
+    int64_t len = (int64_t)s->len, st = lumen_to_int(startv);
+    if (st < 0) { st += len; if (st < 0) st = 0; }
+    if (st > len) return lumen_from_int(-1);
+    if (sub->len == 0) return lumen_from_int(st);
+    size_t p = sfind(s->data, s->len, (size_t)st, sub->data, sub->len);
+    if (p == (size_t)-1) return lumen_from_int(-1);
+    return lumen_from_int((int64_t)p);
+}
+
+LumenVal lumen_str_lstrip(LumenVal v) {
+    LumenStr *s = as_str(v);
+    size_t a = 0, b = s->len;
+    while (a < b && is_wsch(s->data[a])) a++;
+    LumenVal r = lumen_str_new_len(s->data + a, b - a);
+    return r;
+}
+
+LumenVal lumen_str_rstrip(LumenVal v) {
+    LumenStr *s = as_str(v);
+    size_t a = 0, b = s->len;
+    while (b > a && is_wsch(s->data[b-1])) b--;
+    LumenVal r = lumen_str_new_len(s->data + a, b - a);
+    return r;
+}
+
+LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
+    LumenStr *s = as_str(v);
+    LumenStr *o = as_str(oldv);
+    LumenStr *n = as_str(newv);
+    if (o->len == 0) return lumen_str_new_len(s->data, s->len);
+
+    size_t count = 0;
+    size_t pos = 0;
+    for (;;) {
+        size_t q = sfind(s->data, s->len, pos, o->data, o->len);
+        if (q == (size_t)-1) break;
+        count++;
+        pos = q + o->len;
+    }
+    if (count == 0) return lumen_str_new_len(s->data, s->len);
+    size_t total;
+    if (n->len >= o->len) {
+        size_t delta = n->len - o->len;
+        size_t extra = lumen_size_mul(count, delta, "replacement too large");
+        total = lumen_size_add(s->len, extra, "replacement too large");
+    } else {
+        size_t delta = o->len - n->len;
+        size_t shrink = lumen_size_mul(count, delta, "replacement too large");
+        if (shrink > s->len) lumen_die("replacement size underflow");
+        total = s->len - shrink;
+    }
+    char *buf = xalloc(lumen_size_add(total, 1, "replacement too large"));
+    size_t wpos = 0;
+    size_t start = 0;
+    for (;;) {
+        size_t q = sfind(s->data, s->len, start, o->data, o->len);
+        if (q == (size_t)-1) break;
+        size_t seg = q - start;
+        memcpy(buf + wpos, s->data + start, seg); wpos += seg;
+        memcpy(buf + wpos, n->data, n->len); wpos += n->len;
+        start = q + o->len;
+    }
+
+    size_t rest = s->len - start;
+    memcpy(buf + wpos, s->data + start, rest); wpos += rest;
+    LumenVal r = lumen_str_new_len(buf, wpos);
+    xfree(buf);
+    return r;
+}
+
+LumenVal lumen_str_repeat(LumenVal v, LumenVal nv) {
+    LumenStr *s = as_str(v);
+    int64_t n = lumen_to_int(nv);
+    if (n < 0) n = 0;
+    size_t count = (size_t)n;
+    size_t total = lumen_size_mul(s->len, count, "repeated string too large");
+    char *buf = xalloc(lumen_size_add(total, 1, "repeated string too large"));
+    if (s->len) for (size_t i = 0; i < count; i++) memcpy(buf + i * s->len, s->data, s->len);
+    LumenVal r = lumen_str_new_len(buf, total);
+    xfree(buf);
+    return r;
+}
+
+LumenVal lumen_str_title(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
+    LumenStr *rs = unbox_ptr(r);
+    int at_word_start = 1;
+    for (size_t i = 0; i < rs->len; i++) {
+        unsigned char b = (unsigned char)rs->data[i];
+        int is_ws = is_wsch((char)b);
+        if (at_word_start) {
+            if (b >= 'a' && b <= 'z') rs->data[i] = (char)(b - 32);
+        } else {
+            if (b >= 'A' && b <= 'Z') rs->data[i] = (char)(b + 32);
+        }
+        at_word_start = is_ws;
+    }
+    return r;
+}
+
+// Uppercase the first char, lowercase the rest (Python str.capitalize).
+LumenVal lumen_str_capitalize(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
+    LumenStr *rs = unbox_ptr(r);
+    for (size_t i = 0; i < rs->len; i++) {
+        unsigned char b = (unsigned char)rs->data[i];
+        if (i == 0) { if (b >= 'a' && b <= 'z') rs->data[i] = (char)(b - 32); }
+        else { if (b >= 'A' && b <= 'Z') rs->data[i] = (char)(b + 32); }
+    }
+    return r;
+}
+
+// Swap the case of every ASCII letter.
+LumenVal lumen_str_swapcase(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal r = lumen_str_new_len(s->data, s->len);
+    LumenStr *rs = unbox_ptr(r);
+    for (size_t i = 0; i < rs->len; i++) {
+        unsigned char b = (unsigned char)rs->data[i];
+        if (b >= 'a' && b <= 'z') rs->data[i] = (char)(b - 32);
+        else if (b >= 'A' && b <= 'Z') rs->data[i] = (char)(b + 32);
+    }
+    return r;
+}
+
+// Count non-overlapping occurrences of sub (Python str.count). Empty sub -> 0.
+LumenVal lumen_str_count(LumenVal v, LumenVal subv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sub = as_str(subv);
+    if (sub->len == 0) return lumen_from_int(0);
+    int64_t n = 0;
+    size_t pos = 0;
+    for (;;) {
+        size_t p = sfind(s->data, s->len, pos, sub->data, sub->len);
+        if (p == (size_t)-1) break;
+        n++;
+        pos = p + sub->len;
+    }
+    return lumen_from_int(n);
+}
+
+// Last index of sub, or -1 (Python str.rfind). Empty sub -> length.
+LumenVal lumen_str_rfind(LumenVal v, LumenVal subv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sub = as_str(subv);
+    if (sub->len == 0) return lumen_from_int((int64_t)s->len);
+    if (sub->len > s->len) return lumen_from_int(-1);
+    for (size_t i = s->len - sub->len;; i--) {
+        if (memcmp(s->data + i, sub->data, sub->len) == 0) return lumen_from_int((int64_t)i);
+        if (i == 0) break;
+    }
+    return lumen_from_int(-1);
+}
+
+// Pad with c on the given side(s) to reach width. side: 0=left(rjust), 1=right
+// (ljust), 2=center. Shared backend for ljust/rjust/center/zfill.
+static LumenVal str_pad(LumenStr *s, int64_t width, char c, int side) {
+    if (width < 0) width = 0;
+    size_t w = (size_t)width;
+    if (w <= s->len) return lumen_str_new_len(s->data, s->len);
+    size_t pad = w - s->len;
+    char *buf = xalloc(w + 1);
+    size_t left = side == 2 ? pad / 2 : (side == 0 ? pad : 0);
+    size_t right = pad - left;
+    memset(buf, c, left);
+    memcpy(buf + left, s->data, s->len);
+    memset(buf + left + s->len, c, right);
+    LumenVal r = lumen_str_new_len(buf, w);
+    xfree(buf);
+    return r;
+}
+LumenVal lumen_str_ljust(LumenVal v, LumenVal wv) {
+    return str_pad(as_str(v), lumen_to_int(wv), ' ', 1);
+}
+LumenVal lumen_str_rjust(LumenVal v, LumenVal wv) {
+    return str_pad(as_str(v), lumen_to_int(wv), ' ', 0);
+}
+LumenVal lumen_str_center(LumenVal v, LumenVal wv) {
+    return str_pad(as_str(v), lumen_to_int(wv), ' ', 2);
+}
+LumenVal lumen_str_zfill(LumenVal v, LumenVal wv) {
+    return str_pad(as_str(v), lumen_to_int(wv), '0', 0);
+}
+
+LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
+    LumenStr *sep = as_str(sepv);
+    LumenList *l = unbox_ptr(lst);
+    size_t total = 0;
+    for (size_t i = 0; i < l->len; i++) {
+        LumenStr *e = as_str(l->items[i]);
+        total = lumen_size_add(total, e->len, "joined string too large");
+        /* sep goes between elements, not after the last; the old loop added
+           sep->len on every element and over-allocated by one separator. */
+        if (i + 1 < l->len) total = lumen_size_add(total, sep->len, "joined string too large");
+    }
+    char *buf = xalloc(lumen_size_add(total, 1, "joined string too large"));
+    buf[0] = 0;
+    size_t pos = 0;
+    for (size_t i = 0; i < l->len; i++) {
+        if (i) { memcpy(buf + pos, sep->data, sep->len); pos += sep->len; }
+        LumenStr *e = as_str(l->items[i]);
+        memcpy(buf + pos, e->data, e->len); pos += e->len;
+    }
+    buf[pos] = 0;
+    LumenVal r = lumen_str_new_len(buf, pos);
+    xfree(buf);
+    return r;
+}
+
+LumenVal lumen_list_contains(LumenVal lst, LumenVal v) {
+    LumenList *l = unbox_ptr(lst);
+    for (size_t i = 0; i < l->len; i++) if (vals_eq(l->items[i], v)) return lumen_true();
+    return lumen_false();
+}
+
+LumenVal lumen_list_index(LumenVal lst, LumenVal v) {
+    LumenList *l = unbox_ptr(lst);
+    for (size_t i = 0; i < l->len; i++) if (vals_eq(l->items[i], v)) return lumen_from_int((int64_t)i);
+    return lumen_from_int(-1);
+}
+
+LumenVal lumen_list_count(LumenVal lst, LumenVal v) {
+    // count() is overloaded: substring count on a string, element count on a list.
+    // The compiled backends can't see the receiver type, so we dispatch here.
+    if (lumen_is_ptr(lst) && ((LumenObj *)unbox_ptr(lst))->kind == OBJ_STR) {
+        return lumen_str_count(lst, v);
+    }
+    LumenList *l = unbox_ptr(lst);
+    int64_t n = 0;
+    for (size_t i = 0; i < l->len; i++) if (vals_eq(l->items[i], v)) n++;
+    return lumen_from_int(n);
+}
+
+static int obj_kind(LumenVal v) {
+    if (lumen_is_ptr(v)) return ((LumenObj *)unbox_ptr(v))->kind;
+    return -1;
+}
+
+LumenVal lumen_map_has(LumenVal mv, LumenVal key);
+LumenVal lumen_contains(LumenVal recv, LumenVal needle) {
+    if (obj_kind(recv) == OBJ_LIST) return lumen_list_contains(recv, needle);
+    if (obj_kind(recv) == OBJ_MAP) return lumen_map_has(recv, needle);
+    if (obj_kind(recv) == OBJ_STRUCT) {
+        void *fn = lumen_find_op(recv, LUMEN_OP_CONTAINS);
+        if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(recv, needle)));
+        lumen_die("'in' requires a list, map, string, or __contains__ struct");
+    }
+    return lumen_str_contains(recv, needle);
+}
+
+LumenVal lumen_in(LumenVal x, LumenVal container) {
+    return lumen_contains(container, x);
+}
+LumenVal lumen_not_in(LumenVal x, LumenVal container) {
+    return lumen_bool(!lumen_truthy(lumen_contains(container, x)));
+}
+
+LumenVal lumen_join(LumenVal recv, LumenVal arg) {
+    if (obj_kind(recv) == OBJ_STR && obj_kind(arg) == OBJ_LIST)
+        return lumen_str_join(recv, arg);
+    if (obj_kind(recv) == OBJ_LIST && obj_kind(arg) == OBJ_STR)
+        return lumen_str_join(arg, recv);
+    lumen_die("join expects a string and a list");
+}
+
+LumenVal lumen_map_new(void) {
+    LumenMap *m = xalloc(sizeof(LumenMap));
+    gc_register(m);
+    m->kind = OBJ_MAP;
+    m->rc = 1;
+    m->len = 0;
+    m->used = 0;
+    m->cap = 4;
+    m->entries = xalloc(m->cap * sizeof(LumenMapEntry));
+    m->idx_cap = 8;
+    m->buckets = xalloc(m->idx_cap * sizeof(LumenMapBucket));
+    return box_ptr(m);
+}
+// Arena variant: all buffers bump-allocated, not GC-tracked, freed by frame reset.
+LumenVal lumen_map_new_arena(void) {
+    if (!arena_enabled) return lumen_map_new();
+    LumenMap *m = arena_alloc(sizeof(LumenMap));
+    arena_track(m);
+    m->kind = OBJ_MAP;
+    m->rc = ARENA_RC;
+    m->len = 0;
+    m->used = 0;
+    m->cap = 4;
+    m->entries = arena_alloc(m->cap * sizeof(LumenMapEntry));
+    m->idx_cap = 8;
+    m->buckets = arena_alloc(m->idx_cap * sizeof(LumenMapBucket));
+    return box_ptr(m);
+}
+
+static LumenMap *as_map(LumenVal v) {
+    if (obj_kind(v) == OBJ_MAP) return (LumenMap *)unbox_ptr(v);
+    lumen_die("expected a map");
+}
