@@ -6,7 +6,18 @@
 
 use lumenc::interp::{Interp, Value};
 use lumenc::{compile, parse_program};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A temporary folder of this checkout's own, so that `cargo test` runs in two
+/// checkouts at once do not delete each other's files.
+fn temp_dir() -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut checkout = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_MANIFEST_DIR").hash(&mut checkout);
+    let dir = std::env::temp_dir().join(format!("lumen-tests-{:08x}", checkout.finish() as u32));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 #[test]
 fn ordered_maps_closures_and_replays_match_golden_output() {
@@ -58,7 +69,7 @@ fn run_ok(src: &str) -> bool {
 #[test]
 fn desktop_template_generates_named_and_current_directory_projects_without_overwriting() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let root = std::env::temp_dir().join(format!("lumen_desktop_template_{}", std::process::id()));
+    let root = temp_dir().join(format!("lumen_desktop_template_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     for (name, destination) in [("Named Notes", "Named Notes"), ("Current Notes", ".")] {
@@ -680,7 +691,7 @@ fn nogc_fastmath_autovectorizes_to_avx2_fma() {
     let ir = lumenc::llvmgen::LlvmGen::new()
         .generate_for_target(&prog, "x86_64-unknown-linux-gnu")
         .unwrap();
-    let dir = std::env::temp_dir();
+    let dir = temp_dir();
     let ll = dir.join("lumen_test_saxpy_avx2.ll");
     let asm = dir.join("lumen_test_saxpy_avx2.s");
     std::fs::write(&ll, &ir).unwrap();
@@ -760,9 +771,9 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
     );
     assert!(ir.contains("{ ptr, i64 }"), "expected slice fat pointer in IR");
 
-    let exe = std::env::temp_dir().join("lumen_test_slice_simd.exe");
-    let ll = std::env::temp_dir().join("lumen_test_slice_simd.ll");
-    let rt = std::env::temp_dir().join("lumen_test_slice_simd_rt.c");
+    let exe = temp_dir().join("lumen_test_slice_simd.exe");
+    let ll = temp_dir().join("lumen_test_slice_simd.ll");
+    let rt = temp_dir().join("lumen_test_slice_simd_rt.c");
     std::fs::write(&ll, &ir).unwrap();
     std::fs::write(&rt, include_str!("../runtime/lumen_rt.c")).unwrap();
     let mut command = std::process::Command::new(&clang.program);
@@ -818,7 +829,7 @@ fn readonly_list_iteration_uses_fast_ptr_path() {
 
 fn run_lumen_all_backends(tag: &str, src: &str) -> String {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join(format!("lumen_wavec_{tag}"));
+    let dir = temp_dir().join(format!("lumen_wavec_{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("prog.lm");
@@ -980,7 +991,7 @@ fn main():
 #[test]
 fn wave_c_nogc_defer_llvm() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join("lumen_wavec_nogc_defer");
+    let dir = temp_dir().join("lumen_wavec_nogc_defer");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("prog.lm");
@@ -1014,7 +1025,7 @@ fn wave_c_stdlib_all_backends() {
     use std::net::TcpListener;
     use std::thread;
 
-    let fs_root = std::env::temp_dir().join("lumen_wavec_fs_sandbox");
+    let fs_root = temp_dir().join("lumen_wavec_fs_sandbox");
     let _ = std::fs::remove_dir_all(&fs_root);
     let fs_root_str = fs_root.to_string_lossy().replace('\\', "/");
 
@@ -1179,7 +1190,7 @@ fn main():
 #[test]
 fn wave_c_cli_fmt_doc_bindgen() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join("lumen_wavec_cli_tools");
+    let dir = temp_dir().join("lumen_wavec_cli_tools");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -1415,7 +1426,7 @@ fn main():
     mem.free(buf)
     print(f"{fib(10)}|{sum_tail(10000, 0)}|{b.add(5)}|{m3(4)}|{xs[0]},{xs[1]}|{caught}|{nil ?? 7}|{4 |> inc}|{am}|{psum}")
 "#;
-    let dir = std::env::temp_dir().join(format!("lumen_vm_conf_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_vm_conf_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("vm_conf.lm");
@@ -1458,7 +1469,7 @@ fn cffi_last_error_reports_the_callees_win32_error() {
         return;
     }
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join(format!("lumen_last_error_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_last_error_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("le.c"), concat!(
@@ -1520,7 +1531,7 @@ fn typed_pointers_run_on_the_strict_vm() {
         "    mem.free(pp)\n    mem.free(b)\n    mem.free(a)\n    mem.free(ip)\n",
     );
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join(format!("lumen_vm_typed_ptr_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_vm_typed_ptr_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("typed_ptr.lm");
@@ -1670,7 +1681,7 @@ fn unreachable_cycles_are_collected_on_every_engine() {
     // the interpreter or the VM (crate::cycles), and the native runtime
     // traces them. Reachable cycles must survive, and gc.live() must count
     // live objects.
-    let dir = std::env::temp_dir().join(format!("lumen_gc_cycles_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_gc_cycles_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("gc_cycles.lm");
@@ -1724,7 +1735,7 @@ fn cffi_callback_errors_stop_at_the_callback_boundary() {
     // A raise inside a callback returns 0 to the C caller instead of
     // unwinding through C frames; the first message waits for
     // cffi.callback_error(). 300 calls also check the try stack is popped.
-    let dir = std::env::temp_dir().join(format!("lumen_cb_error_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_cb_error_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("cb_error.lm");
@@ -1761,7 +1772,7 @@ fn main():
 
 #[test]
 fn cffi_call_raw_rejects_float_values_before_native_entry() {
-    let root = std::env::temp_dir().join(format!("lumen_call_raw_float_{}", std::process::id()));
+    let root = temp_dir().join(format!("lumen_call_raw_float_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let source = root.join("reject_float.lm");
@@ -1818,7 +1829,7 @@ fn exported_repr_c_struct_parameters_arrive_by_value_from_c() {
     }
     let lumen = env!("CARGO_BIN_EXE_lumen");
     for backend in ["llvm", "asm"] {
-        let dir = std::env::temp_dir().join(format!("lumen_byval_export_{backend}_{}", std::process::id()));
+        let dir = temp_dir().join(format!("lumen_byval_export_{backend}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("lib.lm"), concat!(
@@ -1858,7 +1869,7 @@ const NATIVE_BACKENDS: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &[
 fn assert_native_fault_reported(backends: &[&str], tag: &str, src: &str, want_err: &str, want_line: &str) {
     let lumen = env!("CARGO_BIN_EXE_lumen");
     for backend in backends {
-        let dir = std::env::temp_dir().join(format!("lumen_fault_{tag}_{backend}_{}", std::process::id()));
+        let dir = temp_dir().join(format!("lumen_fault_{tag}_{backend}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let lm = dir.join("fault.lm");
@@ -1939,7 +1950,7 @@ fn c_width_aliases_type_check_and_lay_out_on_every_engine() {
     // `c_int`, `c_long` and `size_t` are documented extern types, but the
     // type checker rejected an int argument for them and repr(C) layout did
     // not know `size_t`. Windows is LLP64, so c_long is 4 bytes here.
-    let dir = std::env::temp_dir().join(format!("lumen_c_alias_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_c_alias_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("ca.lm");
@@ -1968,7 +1979,7 @@ fn extern_narrow_returns_extend_from_the_declared_width() {
     // Win64 leaves the bits above a narrow C result undefined. The
     // interpreter, VM and assembly backend used all 64 bits of RAX, so an
     // `-> i32` of -7 read as 4294967289 and `-> bool` printed an integer.
-    let dir = std::env::temp_dir().join(format!("lumen_narrow_ret_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_narrow_ret_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("narrow.lm");
@@ -1993,7 +2004,7 @@ fn float_spelling_and_utf8_title_match_on_every_engine() {
     // digits where Rust rounds a tie up (1e15 + 0.3 printed ...0.2, Rust ...0.3), and cut
     // floats wider than 64 bytes (1e300, subnormals). The interpreter's
     // title() pushed each UTF-8 byte as its own character.
-    let dir = std::env::temp_dir().join(format!("lumen_float_fmt_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_float_fmt_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("ff.lm");
@@ -2022,7 +2033,7 @@ fn float_spelling_and_utf8_title_match_on_every_engine() {
 fn dll_export_declared_handle_returns_a_struct() {
     // `-> handle` accepts any managed value, as docs/lumen/dlls.md shows;
     // the type checker rejected a struct.
-    let dir = std::env::temp_dir().join(format!("lumen_handle_ret_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_handle_ret_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("h.lm");
@@ -2040,7 +2051,7 @@ fn net_poll_many_watches_more_than_64_sockets() {
     // Windows poll_many used select, whose fd_set holds 64 sockets: the 70th
     // connection was never reported readable, so an event-loop server with
     // many idle clients starved every later one. It now uses WSAPoll.
-    let dir = std::env::temp_dir().join(format!("lumen_poll_many_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_poll_many_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("pm70.lm");
@@ -2073,7 +2084,7 @@ fn main():
 
 #[test]
 fn cffi_peek_i16_reads_signed_raw_pointer() {
-    let dir = std::env::temp_dir().join(format!("lumen_peek_i16_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_peek_i16_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("peek_i16.lm");
@@ -2095,7 +2106,7 @@ fn main():
 
 #[test]
 fn wave_e_dlopen_call_raw_and_6arg_closure() {
-    let dir = std::env::temp_dir().join(format!("lumen_we_ffi_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_we_ffi_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("ffi_6arg.lm");
@@ -2131,7 +2142,7 @@ fn wave_e_dlopen_call_raw_and_6arg_closure() {
 
 #[test]
 fn wave_e_export_abi_v3_f32_bool_and_extern_lm() {
-    let dir = std::env::temp_dir().join(format!("lumen_we_dll_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_we_dll_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("vecmath.lm");
@@ -2186,7 +2197,7 @@ fn wave_e_export_abi_v3_f32_bool_and_extern_lm() {
 
 #[test]
 fn wave_e_systems_arena_mmap_bits_pub_import_and_lua_vm_mini() {
-    let dir = std::env::temp_dir().join(format!("lumen_we_sys_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_we_sys_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mmap_file = dir.join("mapped.bin").to_string_lossy().replace('\\', "/");
@@ -2232,7 +2243,7 @@ fn wave_e_systems_arena_mmap_bits_pub_import_and_lua_vm_mini() {
 
 #[test]
 fn wave_e_nogc_union_and_dispatch_table_llvm() {
-    let dir = std::env::temp_dir().join(format!("lumen_we_ng_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_we_ng_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("nogc_dispatch.lm");
@@ -2297,7 +2308,7 @@ fn wave_e_nogc_union_and_dispatch_table_llvm() {
 
 #[test]
 fn wave_f_nogc_f16_bf16_execution() {
-    let dir = std::env::temp_dir().join(format!("lumen_wf_f16_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wf_f16_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("f16_bf16.lm");
@@ -2358,7 +2369,7 @@ fn wave_f_flash_attention_rope_builds_and_verifies() {
         eprintln!("SKIP wave_f_flash_attention_rope: no clang with the nvptx64 target");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("lumen_wf_fa_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wf_fa_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -2391,7 +2402,7 @@ fn wave_f_flash_attention_rope_builds_and_verifies() {
 }
 
 fn run_lumen_vm(tag: &str, src: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("lumen_wg_vm_{tag}_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wg_vm_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("prog.lm");
@@ -2618,7 +2629,7 @@ fn wave_g_transformer_layer_example() {
 
 #[test]
 fn wave_h_thread_gc_safety() {
-    let dir = std::env::temp_dir().join(format!("lumen_wh_thread_gc_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wh_thread_gc_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("thread_gc.lm");
@@ -2870,7 +2881,7 @@ export unsafe fn touch(a: *Aligned64) -> usize:
     assert!(hdr.contains("typedef struct Aligned64 {"));
     assert!(hdr.contains("LUMEN_ALIGNAS(64) WordBytes u;"));
 
-    let dir = std::env::temp_dir().join(format!("lumen_wh_hdr_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wh_hdr_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let hp = dir.join("wh_abi.h");
@@ -2955,7 +2966,7 @@ fn main():
 
 #[test]
 fn wave_i_enums_aliases_and_typecheck() {
-    let dir = std::env::temp_dir().join("lumen_wave_i_enum_alias_test");
+    let dir = temp_dir().join("lumen_wave_i_enum_alias_test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -3133,7 +3144,7 @@ fn f(h: mod_enum.Hue) -> i64:
 
 #[test]
 fn wave_i_generics_syntax_and_closures() {
-    let dir = std::env::temp_dir().join("lumen_wave_i_syntax_test");
+    let dir = temp_dir().join("lumen_wave_i_syntax_test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -3329,7 +3340,7 @@ fn main():
 #[test]
 fn wave_j_dunders_parity_and_optimizer() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join(format!("lumen_wave_j1_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wave_j1_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -3607,7 +3618,7 @@ fn main():
 #[test]
 fn wave_j2_async_and_generators() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join(format!("lumen_wave_j2_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wave_j2_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -3836,7 +3847,7 @@ async fn main():
 
 #[test]
 fn wave_k1_nogc_systems_and_simd() {
-    let dir = std::env::temp_dir().join(format!("lumen_wave_k1_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wave_k1_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
 
     let lumen = std::path::PathBuf::from(env!("CARGO_BIN_EXE_lumen"));
@@ -4024,7 +4035,7 @@ fn main():
 #[test]
 fn wave_l1_stdlib_collections_io_and_combinators() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let dir = std::env::temp_dir().join(format!("lumen_wave_l1_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wave_l1_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let work_dir = dir.join("work");
@@ -4299,7 +4310,7 @@ fn main():
 
 #[test]
 fn wave_l2a_stdlib_data_crypto_compress_and_utils() {
-    let dir = std::env::temp_dir().join("lumen_wave_l2a_test");
+    let dir = temp_dir().join("lumen_wave_l2a_test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("l2a.lm");
@@ -4539,7 +4550,7 @@ fn main():
 
 #[test]
 fn wave_l2b_net_http_ws_url_and_sqlite() {
-    let dir = std::env::temp_dir().join(format!("lumen_wave_l2b_test_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wave_l2b_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("l2b.lm");
@@ -4824,7 +4835,7 @@ fn main():
 
 #[test]
 fn wave_l2c_nd_tensor_and_autograd() {
-    let dir = std::env::temp_dir().join("lumen_wave_l2c_test");
+    let dir = temp_dir().join("lumen_wave_l2c_test");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("l2c.lm");
@@ -4978,7 +4989,7 @@ fn main():
 
 #[test]
 fn wave_l3_ffi_bindgen_and_cross_targets() {
-    let dir = std::env::temp_dir().join(format!("lumen_wave_l3_test_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_wave_l3_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lumen = env!("CARGO_BIN_EXE_lumen");
@@ -5387,7 +5398,7 @@ int main(void) {{
 fn wave_m_debug_cli_and_pkg_v2() {
     let lumen = env!("CARGO_BIN_EXE_lumen");
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("lumen_wave_m_{pid}"));
+    let dir = temp_dir().join(format!("lumen_wave_m_{pid}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -5645,7 +5656,7 @@ fn wave_m_debug_cli_and_pkg_v2() {
 
 #[test]
 fn core_language_matches_debug_and_optimized_native() {
-    let dir = std::env::temp_dir().join(format!("lumen_debug_optimized_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_debug_optimized_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("core.lm");
     std::fs::write(
@@ -5688,7 +5699,7 @@ boom
 #[test]
 fn run_executes_thread_spawn_programs_natively() {
     let src = "import thread\n\nfn work(n):\n    return n * n\n\nfn main():\n    let hs = [thread.spawn(work, i) for i in 0..8]\n    let total = 0\n    for h in hs:\n        total += thread.join(h)\n    print(\"total\", total)\n";
-    let path = std::env::temp_dir().join(format!("lumen_run_threads_{}.lm", std::process::id()));
+    let path = temp_dir().join(format!("lumen_run_threads_{}.lm", std::process::id()));
     std::fs::write(&path, src).unwrap();
     let lumen = env!("CARGO_BIN_EXE_lumen");
     let out = std::process::Command::new(lumen)
@@ -5712,7 +5723,7 @@ fn run_executes_thread_spawn_programs_natively() {
 #[test]
 fn handle_tables_are_thread_safe() {
     let src = "import regex\nimport thread\n\nfn worker(k: int) -> int:\n    let ok = 0\n    for i in 0..400:\n        let r = regex.compile(f\"k{k}x+y\")\n        let hit = regex.match_compiled(r, f\"zzk{k}xxy\")\n        let miss = regex.match_compiled(r, f\"k{(k + 1) % 8}xy\")\n        if hit and not miss:\n            ok += 1\n        regex.free(r)\n    return ok\n\nfn main():\n    let hs = [thread.spawn(worker, k) for k in 0..8]\n    let total = 0\n    for h in hs:\n        total += thread.join(h)\n    print(total)\n";
-    let path = std::env::temp_dir().join(format!("lumen_handle_tables_{}.lm", std::process::id()));
+    let path = temp_dir().join(format!("lumen_handle_tables_{}.lm", std::process::id()));
     std::fs::write(&path, src).unwrap();
     let lumen = env!("CARGO_BIN_EXE_lumen");
     for _ in 0..3 {
@@ -5736,7 +5747,7 @@ fn handle_tables_are_thread_safe() {
 /// number (or, natively after a `try`, a stale line from the caller).
 #[test]
 fn module_errors_name_their_file() {
-    let dir = std::env::temp_dir().join(format!("lumen_modline_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_modline_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -5778,7 +5789,7 @@ fn module_errors_name_their_file() {
 /// every fault in a loop reported the loop's first line.
 #[test]
 fn loop_faults_report_their_own_line() {
-    let dir = std::env::temp_dir().join(format!("lumen_loopline_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_loopline_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -5811,7 +5822,7 @@ fn loop_faults_report_their_own_line() {
 /// Compatible values (int into f64, nil or a struct into `T?`) still pass.
 #[test]
 fn field_assignment_is_type_checked() {
-    let dir = std::env::temp_dir();
+    let dir = temp_dir();
     let bad = "struct P:\n    x: f64\n\nfn main():\n    let p = P(1.0)\n    p.x = \"s\"\n";
     let err = lumenc::compile(bad, &dir, false).expect_err("must be rejected").to_string();
     assert!(err.contains("assignment to 'P.x'") && err.contains("expected 'f64', found 'str'"), "{err}");
@@ -5829,7 +5840,7 @@ fn run_links_static_archives_natively() {
         eprintln!("skipping: gcc or ar not found");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("lumen_statlib_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_statlib_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("twice.c"), "long long tw_twice(long long n) { return 2 * n; }\n").unwrap();
@@ -5856,7 +5867,7 @@ fn test_files_start_without_cycles_left_by_earlier_files() {
     // One worker runs the files one after another on the same thread. Each
     // file leaves 100 garbage list cycles behind; the next file must not
     // see them registered (MEM-03).
-    let dir = std::env::temp_dir().join(format!("lumen-cycle-isolation-{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen-cycle-isolation-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let body = "import gc\n\n@test\nfn starts_clean():\n    let start = gc.live()\n    assert_eq(start < 5, true)\n    for i in 0..50:\n        let x = []\n        let y = [x]\n        x.append(y)\n";
@@ -5879,7 +5890,7 @@ fn test_files_start_without_cycles_left_by_earlier_files() {
 /// Write `files` under a fresh directory, run `lumen <args> <entry>` there
 /// with JSON diagnostics, and return the first diagnostic line.
 fn diagnostic_json(case: &str, files: &[(&str, &str)], args: &[&str], entry: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("lumen-diag-{case}-{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen-diag-{case}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (path, src) in files {
         let p = dir.join(path);
@@ -5977,7 +5988,7 @@ fn range_loop_variables_are_type_checked() {
 
 /// Run `entry` in a fresh directory holding `files`; returns (stdout, stderr).
 fn run_in_dir(case: &str, files: &[(&str, &str)], entry: &str) -> (String, String) {
-    let dir = std::env::temp_dir().join(format!("lumen-run-{case}-{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen-run-{case}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (path, src) in files {
         let p = dir.join(path);
@@ -6067,7 +6078,7 @@ fn from_imports_name_stdlib_module_functions() {
 /// Windows the C runtime's `argv` is in the ANSI code page (COMPAT-12).
 #[test]
 fn native_executables_receive_unicode_and_quoted_arguments() {
-    let dir = std::env::temp_dir().join(format!("lumen_native_args_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_native_args_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = dir.join("args.lm");
@@ -6142,7 +6153,7 @@ fn native_executables_receive_unicode_and_quoted_arguments() {
 /// line, not a call into a heap object (which used to segfault).
 #[test]
 fn nogc_fn_pointer_params_reject_managed_functions() {
-    let dir = std::env::temp_dir().join(format!("lumen_nogc_fnptr_{}", std::process::id()));
+    let dir = temp_dir().join(format!("lumen_nogc_fnptr_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let head = "@nogc\nfn sq(n: i64) -> i64:\n    return n * n\n\nfn managed(n: i64) -> i64:\n    let xs = [n]\n    return xs.len()\n\n@nogc\nfn apply(cb: fn(i64) -> i64, n: i64) -> i64:\n    return cb(n)\n\n";
@@ -6189,7 +6200,7 @@ fn nogc_fn_pointer_params_reject_managed_functions() {
 fn unicode_environment_paths_and_processes_match_on_every_engine() {
     use std::process::Command;
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    let base = std::env::temp_dir().join(format!("lumen_unicode_os_{}", std::process::id()));
+    let base = temp_dir().join(format!("lumen_unicode_os_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let suffix = std::env::consts::EXE_SUFFIX;
