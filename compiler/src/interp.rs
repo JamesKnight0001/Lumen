@@ -1889,17 +1889,13 @@ impl Interp {
                         }
                         "get" => {
                             let key = self.eval(&args[0], env)?;
-                            let hit = self.map_get(entries, &key)?;
-                            return match hit {
-                                Some(v) => Ok(v),
-                                None => {
-                                    if args.len() > 1 {
-                                        self.eval(&args[1], env)
-                                    } else {
-                                        Ok(Value::Nil)
-                                    }
-                                }
+                            // The default is an argument like any other: evaluate it
+                            // even when the key is present, as the other engines do.
+                            let default = match args.get(1) {
+                                Some(d) => self.eval(d, env)?,
+                                None => Value::Nil,
                             };
+                            return Ok(self.map_get(entries, &key)?.unwrap_or(default));
                         }
                         "remove" => {
                             let key = self.eval(&args[0], env)?;

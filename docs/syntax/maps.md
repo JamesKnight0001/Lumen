@@ -49,6 +49,9 @@ print(ages.get("bo"))        # nil       (no default → nil if missing)
 print(ages.get("bo", 0))     # 0         (your default)
 ```
 
+The default is an ordinary argument, so it is evaluated even when the key is
+there.
+
 ## Reading the contents
 
 ```lumen

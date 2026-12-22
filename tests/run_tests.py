@@ -165,6 +165,7 @@ CASES = [
     ("tests/regressions/gc_exact_roots.lm", "both", None),  # values held by local lists, maps and deques survive collection
     ("tests/regressions/loop_variable_after_loop.lm", "both", None),  # a loop variable keeps its last value after the loop
     ("tests/regressions/loop_updates_survive_raise.lm", "both", None),  # a handler sees the updates a loop made before raising
+    ("tests/regressions/map_get_default_always_runs.lm", "both", None),  # map.get evaluates its default even on a hit
     ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),

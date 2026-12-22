@@ -1,0 +1,26 @@
+# The default passed to map.get is an ordinary argument: it is evaluated
+# whether or not the key is present, and before the lookup.
+struct Counter:
+    n: int
+
+impl Counter:
+    fn next(self):
+        self.n += 1
+        return self.n
+
+fn add_key(m):
+    m["z"] = 7
+    return 0
+
+fn main():
+    let c = Counter(n: 0)
+    let m = {"k": 50}
+    print(m.get("k", c.next()), c.n)
+    print(m.get("other", c.next()), c.n)
+    print({"k": 60}.get("k", c.next()), c.n)
+    print(m.get("z", add_key(m)), m)
+    try:
+        print(m.get("k", 1 / (c.n - 3)))
+    catch e:
+        print("caught:", e)
+main()

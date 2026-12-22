@@ -1,0 +1,5 @@
+50 1
+2 2
+60 3
+7 {"k": 50, "z": 7}
+caught: division by zero
