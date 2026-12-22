@@ -1,0 +1,28 @@
+# An error that passes through defer and errdefer keeps the line and the
+# frames of the fault, even when the cleanup handles errors of its own.
+fn check(n):
+    errdefer print(f"check {n}")
+    if n > 0:
+        raise f"bad {n}"
+    return n
+
+fn tidy():
+    try:
+        check(1)
+    catch e:
+        print(f"tidy: {e}")
+
+fn get(xs, i):
+    let x = xs[i]
+    return x
+
+fn load(xs):
+    defer tidy()
+    errdefer print("undo load")
+    let x = get(xs, 9)
+    return x
+
+fn main():
+    errdefer tidy()
+    let r = load([1, 2])
+    print(r)

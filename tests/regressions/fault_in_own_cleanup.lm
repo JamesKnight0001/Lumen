@@ -1,0 +1,26 @@
+# The fault and the cleanup are in the same function. An error raised by the
+# cleanup itself replaces the first one and reports its own line.
+fn first():
+    errdefer print("first")
+    let d = {"a": 1}
+    let v = d["b"]
+    return v
+
+fn second():
+    errdefer raise "cleanup failed"
+    first()
+    return 0
+
+fn main():
+    try:
+        second()
+    catch e:
+        print(e)
+    for i in 0..3:
+        try:
+            first()
+        catch e:
+            print(e)
+    defer print("main done")
+    let v = first()
+    print(v)

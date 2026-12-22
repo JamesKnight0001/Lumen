@@ -1,0 +1,10 @@
+first
+cleanup failed
+first
+key not found: "b"
+first
+key not found: "b"
+first
+key not found: "b"
+first
+main done

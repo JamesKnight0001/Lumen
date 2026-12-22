@@ -1,0 +1,8 @@
+runtime error[E0006]: key not found: "b"
+  --> fault_in_own_cleanup.lm:6:5
+     6 |     let v = d["b"]
+       |     ^
+  = help: m.get(key, default) returns the default for a missing key; m.has(key) tests for one
+stack trace:
+  #0 first
+  #1 main

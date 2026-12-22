@@ -71,7 +71,7 @@ stack trace:
   #1 main
 ```
 
-A tail call reuses the current frame, so many tail calls can appear as one frame. An error that a `catch` handled leaves no frames in a later error's trace.
+A tail call reuses the current frame, so many tail calls can appear as one frame. An error that a `catch` handled leaves no frames in a later error's trace. An error that only passes through a `defer` or `errdefer` keeps its own line and frames.
 
 A built executable prints the same report without the source line and caret:
 

@@ -2418,8 +2418,12 @@ impl Codegen {
             }
             Stmt::Raise(e) => {
                 self.gen_expr(e, ctx, out)?;
-                out.push_str("    mov rcx, rax\n    call lumen_to_str\n");
-                out.push_str("    mov rcx, rax\n    call lumen_raise\n");
+                if crate::desugar::is_cleanup_reraise(e) {
+                    out.push_str("    mov rcx, rax\n    call lumen_reraise\n");
+                } else {
+                    out.push_str("    mov rcx, rax\n    call lumen_to_str\n");
+                    out.push_str("    mov rcx, rax\n    call lumen_raise\n");
+                }
             }
             Stmt::Try {
                 body,
@@ -2430,7 +2434,9 @@ impl Codegen {
                 let before_types = ctx.var_types.clone();
                 let catch_lbl = self.new_label("catch");
                 let end_lbl = self.new_label("tryend");
-                out.push_str("    call lumen_try_push\n");
+                let cleanup = crate::desugar::is_cleanup_var(catch_var);
+                let push = if cleanup { "lumen_try_push_cleanup" } else { "lumen_try_push" };
+                let _ = writeln!(out, "    call {push}");
 
                 out.push_str("    mov rcx, rax\n");
                 out.push_str("    call lumen_setjmp\n");
@@ -2456,7 +2462,8 @@ impl Codegen {
                 ctx.var_types = before_types.clone();
                 ctx.var_types.remove(catch_var);
                 let off = self.slot(ctx, catch_var);
-                out.push_str("    call lumen_caught_msg\n");
+                let caught = if cleanup { "lumen_cleanup_msg" } else { "lumen_caught_msg" };
+                let _ = writeln!(out, "    call {caught}");
                 let _ = writeln!(out, "    mov [rbp{off}], rax");
                 for st in catch_body {
                     self.gen_stmt(st, ctx, out)?;

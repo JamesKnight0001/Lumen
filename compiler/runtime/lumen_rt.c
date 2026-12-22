@@ -445,6 +445,7 @@ static LUMEN_TLS void **lumen_scratch = NULL;
 static LUMEN_TLS int lumen_scratch_n = 0;
 static LUMEN_TLS int lumen_scratch_cap = 0;
 static LUMEN_TLS int *lumen_try_scratch = NULL; // scratch count at each try entry
+static LUMEN_TLS uint8_t *lumen_try_cleanup = NULL; // 1 for the try of a defer
 static LUMEN_TLS int lumen_try_cap = 0;
 static LUMEN_TLS int arena_depth = 0;                // current arena frame depth
 static LUMEN_TLS char lumen_err_buf[512];
@@ -658,11 +659,27 @@ LUMEN_NOINLINE LumenJmp *lumen_try_push(void) {
             exit(1);
         }
         lumen_try_scratch = nsc;
+        uint8_t *ncl = realloc(lumen_try_cleanup, (size_t)ncap);
+        if (!ncl) {
+            fprintf(stderr, "lumen: out of memory growing try stack\n");
+            exit(1);
+        }
+        lumen_try_cleanup = ncl;
         lumen_try_cap = ncap;
     }
     lumen_try_arena[lumen_try_depth] = arena_depth; // remember arena frame for unwind
     lumen_try_scratch[lumen_try_depth] = lumen_scratch_n;
+    lumen_try_cleanup[lumen_try_depth] = 0;
     return &lumen_try_stack[lumen_try_depth++];
+}
+
+/* lumen_try_push for the catch of a `defer` or `errdefer`, which runs the
+   cleanup and raises the error again: an error that lands here records where
+   it was raised (LumenErrOrigin). */
+LUMEN_NOINLINE LumenJmp *lumen_try_push_cleanup(void) {
+    LumenJmp *buf = lumen_try_push();
+    lumen_try_cleanup[lumen_try_depth - 1] = 1;
+    return buf;
 }
 
 LUMEN_NOINLINE void lumen_try_pop(void) {
@@ -793,27 +810,30 @@ static int lumen_frame_name(LumenLookupFunctionEntry lookup, void *ret, const ch
     return 1;
 }
 
-static void lumen_print_stack_trace(void) {
+#define LUMEN_TRACE_FRAMES 64
+/* Return addresses of the active calls, innermost first; returns how many. */
+static int lumen_capture_frames(void **frames) {
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return 0;
+    LumenCaptureStackBackTrace capture =
+        (LumenCaptureStackBackTrace)(void *)GetProcAddress(k32, "RtlCaptureStackBackTrace");
+    return capture ? capture(0, LUMEN_TRACE_FRAMES, frames, NULL) : 0;
+}
+
+static void lumen_print_stack_trace(void **frames, int n) {
     const char *off = getenv("LUMEN_NO_STACKTRACE");
     if (off && off[0] == '1') return;
     HMODULE k32 = GetModuleHandleA("kernel32.dll");
-    if (!k32) return;
-    LumenCaptureStackBackTrace capture =
-        (LumenCaptureStackBackTrace)(void *)GetProcAddress(k32, "RtlCaptureStackBackTrace");
+    if (!k32 || n <= 0) return;
     LumenLookupFunctionEntry lookup =
         (LumenLookupFunctionEntry)(void *)GetProcAddress(k32, "RtlLookupFunctionEntry");
-    if (!capture) return;
-
-    void *frames[64];
-    USHORT n = capture(0, 64, frames, NULL);
-    if (n == 0) return;
     const char *bt = getenv("LUMEN_BACKTRACE");
     int full = bt && strcmp(bt, "full") == 0;
     const char *name;
     unsigned len;
     if (!full && lookup) {
         unsigned named = 0;
-        for (USHORT i = 0; i < n && named < 16; i++) {
+        for (int i = 0; i < n && named < 16; i++) {
             if (!lumen_frame_name(lookup, frames[i], &name, &len)) continue;
             if (named == 0) fprintf(stderr, "stack trace:\n");
             fprintf(stderr, "  #%u %.*s\n", named++, (int)len, name);
@@ -821,7 +841,7 @@ static void lumen_print_stack_trace(void) {
         return;
     }
     fprintf(stderr, "stack trace:\n");
-    for (USHORT i = 0; i < n && (full || i < 24); i++) {
+    for (int i = 0; i < n && (full || i < 24); i++) {
         HMODULE mod = NULL;
         char path[MAX_PATH];
         path[0] = '\0';
@@ -848,19 +868,51 @@ static void lumen_print_stack_trace(void) {
 #else
 #if defined(__GLIBC__) || defined(__APPLE__)
 #include <execinfo.h>
-static void lumen_print_stack_trace(void) {
+#define LUMEN_TRACE_FRAMES 32
+static int lumen_capture_frames(void **frames) {
+    return backtrace(frames, LUMEN_TRACE_FRAMES);
+}
+static void lumen_print_stack_trace(void **frames, int n) {
     const char *off = getenv("LUMEN_NO_STACKTRACE");
     if (off && off[0] == '1') return;
-    void *frames[32];
-    int n = backtrace(frames, 32);
     if (n <= 0) return;
     fprintf(stderr, "stack trace:\n");
     backtrace_symbols_fd(frames, n, 2);
 }
 #else
-static void lumen_print_stack_trace(void) {}
+#define LUMEN_TRACE_FRAMES 1
+static int lumen_capture_frames(void **frames) { (void)frames; return 0; }
+static void lumen_print_stack_trace(void **frames, int n) { (void)frames; (void)n; }
 #endif
 #endif
+
+/* Where an error was raised. */
+typedef struct {
+    uint32_t line;
+    int nframes;
+    void *frames[LUMEN_TRACE_FRAMES];
+} LumenErrOrigin;
+/* Origin of the error in lumen_err_buf, when a cleanup try caught it. */
+static LUMEN_TLS LumenErrOrigin lumen_err_origin;
+/* Errors whose cleanup is running, newest overwriting oldest. The message
+   value finds the entry: the cleanup holds it until it raises it again, so no
+   newer entry can have the same value. An error pushed out by cleanups nested
+   deeper than this reports the cleanup's line instead of its own. */
+#define LUMEN_CLEANUP_ERRORS 8
+static LUMEN_TLS struct {
+    LumenVal msg;
+    LumenErrOrigin origin;
+} lumen_cleanup_errors[LUMEN_CLEANUP_ERRORS];
+static LUMEN_TLS unsigned lumen_cleanup_next;
+
+/* lumen_caught_msg for the catch of a `defer` or `errdefer`. */
+LumenVal lumen_cleanup_msg(void) {
+    LumenVal msg = lumen_str_new(lumen_err_buf);
+    unsigned i = lumen_cleanup_next++ % LUMEN_CLEANUP_ERRORS;
+    lumen_cleanup_errors[i].msg = msg;
+    lumen_cleanup_errors[i].origin = lumen_err_origin;
+    return msg;
+}
 
 /* The program's source files. A line number carries the file id in the bits
    above LUMEN_LINE_BITS (the compiler's srcmap); id 0 is the entry file.
@@ -936,7 +988,7 @@ static size_t lumen_fmt_location(char *buf, size_t cap, size_t n, uint32_t line)
     }
     return lumen_fmt_str(buf, cap, n, "\n");
 }
-static uint32_t lumen_err_line(void) {
+static uint32_t lumen_error_line(void) {
     return (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
 }
 static void lumen_print_err_line(const char *msg, uint32_t line) {
@@ -954,7 +1006,9 @@ static void lumen_print_err_line(const char *msg, uint32_t line) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noreturn, noinline))
 #endif
-static void lumen_die(const char *msg) {
+static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
+    // origin is where an error raised again after a cleanup came from; NULL
+    // for a new error, which comes from here.
     // If we are inside a try, stash the message and longjmp back to the nearest
     // catch instead of aborting. With no active try this is a fatal error: print
     // the message (with source line if known) and exit.
@@ -962,14 +1016,35 @@ static void lumen_die(const char *msg) {
 
         snprintf(lumen_err_buf, sizeof(lumen_err_buf), "%s", msg);
         lumen_try_depth--;
+        if (lumen_try_cleanup[lumen_try_depth]) {
+            if (origin) {
+                lumen_err_origin = *origin;
+            } else {
+                lumen_err_origin.line = lumen_error_line();
+                lumen_err_origin.nframes = lumen_capture_frames(lumen_err_origin.frames);
+            }
+        }
         lumen_longjmp(&lumen_try_stack[lumen_try_depth], 1);
     }
     // Output printed before the fault comes first even when stdout is a pipe
     // (fully buffered) and stderr is not, as on the interpreter and VM.
     fflush(stdout);
-    lumen_print_err_line(msg, lumen_err_line());
-    lumen_print_stack_trace();
+    LumenErrOrigin here;
+    if (!origin) {
+        here.line = lumen_error_line();
+        here.nframes = lumen_capture_frames(here.frames);
+        origin = &here;
+    }
+    lumen_print_err_line(msg, origin->line);
+    lumen_print_stack_trace((void **)origin->frames, origin->nframes);
     exit(1);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn, noinline))
+#endif
+static void lumen_die(const char *msg) {
+    lumen_die_from(msg, NULL);
 }
 
 LumenVal lumen_to_str(LumenVal v);
@@ -977,6 +1052,17 @@ LumenVal lumen_to_str(LumenVal v);
 LumenVal lumen_raise(LumenVal msg) {
     LumenVal sv = lumen_to_str(msg);
     lumen_die(lumen_cstr(sv));
+    return lumen_nil();
+}
+
+/* Raise the error a cleanup caught again, as it was first raised. */
+LumenVal lumen_reraise(LumenVal msg) {
+    const LumenErrOrigin *origin = NULL;
+    for (unsigned k = 1; k <= LUMEN_CLEANUP_ERRORS && !origin; k++) {
+        unsigned i = (lumen_cleanup_next - k) % LUMEN_CLEANUP_ERRORS;
+        if (lumen_cleanup_errors[i].msg == msg) origin = &lumen_cleanup_errors[i].origin;
+    }
+    lumen_die_from(lumen_cstr(msg), origin);
     return lumen_nil();
 }
 
@@ -1859,7 +1945,7 @@ static size_t lumen_fault_format(const char *what, const char *help) {
     size_t n = lumen_fmt_str(lumen_fault_msg, cap, 0, LUMEN_ERR_HEADING);
     n = lumen_fmt_str(lumen_fault_msg, cap, n, what);
     n = lumen_fmt_str(lumen_fault_msg, cap, n, "\n");
-    n = lumen_fmt_location(lumen_fault_msg, cap, n, lumen_err_line());
+    n = lumen_fmt_location(lumen_fault_msg, cap, n, lumen_error_line());
     return lumen_fmt_str(lumen_fault_msg, cap, n, help);
 }
 
@@ -1891,7 +1977,11 @@ static LONG WINAPI lumen_fault_filter(EXCEPTION_POINTERS *ep) {
     fflush(stdout);
     size_t n = lumen_fault_format(what, help);
     fwrite(lumen_fault_msg, 1, n, stderr);
-    if (code != EXCEPTION_STACK_OVERFLOW) lumen_print_stack_trace();
+    if (code != EXCEPTION_STACK_OVERFLOW) {
+        void *frames[LUMEN_TRACE_FRAMES];
+        int nframes = lumen_capture_frames(frames);
+        lumen_print_stack_trace(frames, nframes);
+    }
     fflush(stderr);
     TerminateProcess(GetCurrentProcess(), 1);
     return EXCEPTION_EXECUTE_HANDLER;
@@ -1993,6 +2083,7 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     gc_pause_depth = 0;
     lumen_try_stack = NULL;
     lumen_try_arena = NULL;
+    lumen_try_cleanup = NULL;
     lumen_try_depth = 0;
     lumen_try_cap = 0;
     arena_depth = 0;
@@ -2032,6 +2123,8 @@ static void lumen_tls_thread_cleanup(void) {
     lumen_try_stack = NULL;
     free(lumen_try_arena);
     lumen_try_arena = NULL;
+    free(lumen_try_cleanup);
+    lumen_try_cleanup = NULL;
     lumen_try_depth = 0;
     lumen_try_cap = 0;
     async_spawn_q = 0;

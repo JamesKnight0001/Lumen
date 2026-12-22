@@ -1,0 +1,5 @@
+# Top-level code has no frame, but keeps the line of the fault.
+errdefer print("undo")
+let xs = [1]
+let y = xs[len(xs)]
+print(y)

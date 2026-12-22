@@ -521,6 +521,19 @@ fn stmt_contains_defer(s: &Stmt) -> bool {
     }
 }
 
+/// True for the catch variable of a lowered `defer` or `errdefer`. That catch
+/// runs the cleanup, then raises the variable again as its last statement.
+/// Engines report such an error where it was first raised, with the frames it
+/// had there. `#` cannot occur in a name the program declares.
+pub fn is_cleanup_var(name: &str) -> bool {
+    name.starts_with("#ed") || name.starts_with("#de")
+}
+
+/// True when `raise e` ends a cleanup (see `is_cleanup_var`).
+pub fn is_cleanup_reraise(e: &Expr) -> bool {
+    matches!(e, Expr::Ident(name) if is_cleanup_var(name))
+}
+
 fn lower_defers_block(stmts: &mut Vec<Stmt>, n: &mut usize, no_try: bool) -> Result<(), String> {
     // Lower defers in child blocks first.
     for s in stmts.iter_mut() {

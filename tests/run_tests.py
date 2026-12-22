@@ -184,6 +184,9 @@ CASES = [
     ("tests/regressions/null_pointer_caught.lm", "both_llvm", None),
     ("tests/regressions/fault_key.lm", "error_exact", None),
     ("tests/regressions/fault_lambda.lm", "error_exact", None),
+    ("tests/regressions/fault_through_cleanup.lm", "error_exact", None),
+    ("tests/regressions/fault_in_own_cleanup.lm", "error_exact", None),
+    ("tests/regressions/fault_top_level_cleanup.lm", "error_exact", None),
     # --- multi-file showcases (kept) ---
     ("project/main.lm",    "both",       None),
     ("relimports/main.lm", "both",       None),   # relative imports (.mod / ..mod)

@@ -210,9 +210,13 @@ enum Op {
         may_be_module: bool,
     },
 
-    PushHandler { catch_reg: u16, catch_pc: usize },
+    /// `cleanup` marks the catch of a lowered `defer`, which ends in Reraise.
+    PushHandler { catch_reg: u16, catch_pc: usize, cleanup: bool },
     PopHandler,
     Raise(u16),
+    /// Raise the error that this frame's cleanup handler caught in the
+    /// register, with the line and frames it had there.
+    Reraise(u16),
     Return(u16),
 }
 
@@ -879,6 +883,7 @@ impl<'a> FnCompiler<'a> {
                 let push_idx = self.emit(Op::PushHandler {
                     catch_reg: catch_slot,
                     catch_pc: 0,
+                    cleanup: crate::desugar::is_cleanup_var(catch_var),
                 });
                 self.try_depth += 1;
                 self.compile_block(body, None)?;
@@ -912,7 +917,11 @@ impl<'a> FnCompiler<'a> {
             }
             Stmt::Raise(expr) => {
                 let r = self.compile_expr(expr)?;
-                self.emit(Op::Raise(r));
+                self.emit(if crate::desugar::is_cleanup_reraise(expr) {
+                    Op::Reraise(r)
+                } else {
+                    Op::Raise(r)
+                });
                 Ok(())
             }
         }
@@ -2272,6 +2281,14 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
     (r, vm.error_line, std::mem::take(&mut vm.error_trace))
 }
 
+/// An error whose `defer` or `errdefer` cleanup is running.
+struct CaughtError {
+    /// The value in the catch register; its identity finds the entry.
+    msg: Rc<String>,
+    line: u32,
+    trace: Vec<String>,
+}
+
 impl Chunk {
     /// Source line of op `pc`: the last table entry at or before it.
     fn line_at(&self, pc: usize) -> Option<u32> {
@@ -2544,7 +2561,9 @@ impl Vm {
     ) -> Result<Value, String> {
         // The caller sized both slices to the callee's register count, with
         // the arguments first and their init flags set.
-        let mut handlers: Vec<(u16, usize)> = Vec::new();
+        let mut handlers: Vec<(u16, usize, bool)> = Vec::new();
+        // Errors whose cleanup is running in this frame, innermost last.
+        let mut cleanups: Vec<CaughtError> = Vec::new();
         let mut pc: usize = 0;
 
         'dispatch: loop {
@@ -2554,6 +2573,7 @@ impl Vm {
             };
             pc += 1;
 
+            let mut reraised = false;
             let step_res: Result<Option<Value>, String> = 'op: {
                 // `?` would return from exec_chunk_body and skip the try
                 // handlers below; vm_try! hands the error to them instead.
@@ -3359,6 +3379,7 @@ impl Vm {
                     }
                     init[n..].fill(false);
                     handlers.clear();
+                    cleanups.clear();
                     crate::cycles::safepoint();
                     pc = 0;
                     continue 'dispatch;
@@ -3661,8 +3682,9 @@ impl Vm {
                 Op::PushHandler {
                     catch_reg,
                     catch_pc,
+                    cleanup,
                 } => {
-                    handlers.push((*catch_reg, *catch_pc));
+                    handlers.push((*catch_reg, *catch_pc, *cleanup));
                     Ok(None)
                 }
                 Op::PopHandler => {
@@ -3674,6 +3696,22 @@ impl Vm {
                     let msg = vm_try!('op, self.format_val(&v, true, 0));
                     Err(msg)
                 }
+                Op::Reraise(r) => {
+                    let Value::Str(msg) = regs[*r as usize].clone() else {
+                        break 'op Err("internal: cleanup without an error".into());
+                    };
+                    // A cleanup that raised an error of its own never got
+                    // here; what it left lies above this error.
+                    if let Some(i) = cleanups.iter().rposition(|c| Rc::ptr_eq(&c.msg, &msg)) {
+                        let caught = cleanups.swap_remove(i);
+                        cleanups.truncate(i);
+                        self.current_line = caught.line;
+                        self.error_line = caught.line;
+                        self.error_trace = caught.trace;
+                        reraised = true;
+                    }
+                    Err(msg.to_string())
+                }
                 Op::Return(r) => Ok(Some(regs[*r as usize].clone())),
             }
             };
@@ -3684,7 +3722,9 @@ impl Vm {
                 Err(err_msg) => {
                     // The innermost frame names the line: callers see a
                     // trace already recorded and leave it alone.
-                    if self.error_trace.is_empty() {
+                    if reraised {
+                        // Line and trace are those of the first raise.
+                    } else if self.error_trace.is_empty() {
                         self.current_line = chunk.line_at(pc - 1).unwrap_or(0);
                     } else if self.error_line == 0 {
                         // The callee had no line of its own (a lifted lambda,
@@ -3693,10 +3733,29 @@ impl Vm {
                             self.error_line = l;
                         }
                     }
-                    if let Some((catch_reg, catch_pc)) = handlers.pop() {
-                        self.error_trace.clear();
-                        self.error_line = 0;
-                        Value::store(&mut regs[catch_reg as usize], Value::Str(Rc::new(err_msg)));
+                    if let Some((catch_reg, catch_pc, cleanup)) = handlers.pop() {
+                        let mut trace = std::mem::take(&mut self.error_trace);
+                        let line = std::mem::take(&mut self.error_line);
+                        let msg = Rc::new(err_msg);
+                        if cleanup {
+                            // Raised in this frame: no callee recorded it.
+                            let here = trace.is_empty();
+                            if here {
+                                let names = self.call_stack.iter().rev();
+                                trace = names.map(|n| crate::srcmap::display_fn_name(n)).collect();
+                            }
+                            // Cleanups that raise errors of their own in a
+                            // loop leave entries behind; keep the newest.
+                            if cleanups.len() >= 64 {
+                                cleanups.remove(0);
+                            }
+                            cleanups.push(CaughtError {
+                                msg: msg.clone(),
+                                line: if here { self.current_line } else { line },
+                                trace,
+                            });
+                        }
+                        Value::store(&mut regs[catch_reg as usize], Value::Str(msg));
                         init[catch_reg as usize] = true;
                         pc = catch_pc;
                     } else {

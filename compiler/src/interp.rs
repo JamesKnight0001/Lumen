@@ -1129,7 +1129,26 @@ impl Interp {
                     Ok(flow) => Ok(flow),
                     Err(msg) => {
                         // The error ends here; a later one has its own frames.
-                        self.error_trace.clear();
+                        let mut trace = std::mem::take(&mut self.error_trace);
+                        if let Some((Stmt::Raise(_), cleanup)) = catch_body
+                            .split_last()
+                            .filter(|_| crate::desugar::is_cleanup_var(catch_var))
+                        {
+                            // Unless it only passes through a `defer`: then
+                            // it goes on as it was raised.
+                            let line = self.current_line;
+                            if trace.is_empty() {
+                                trace = self.call_stack.iter().rev().cloned().collect();
+                            }
+                            let flow = self.exec_block(cleanup, env)?;
+                            self.cur_types.retain(|k, v| before_types.get(k) == Some(&*v));
+                            if !matches!(flow, Flow::Normal) {
+                                return Ok(flow);
+                            }
+                            self.current_line = line;
+                            self.error_trace = trace;
+                            return Err(msg);
+                        }
                         self.cur_types = before_types.clone();
                         self.cur_types.remove(catch_var);
                         store_var(env, catch_var, Value::Str(Rc::new(msg)));

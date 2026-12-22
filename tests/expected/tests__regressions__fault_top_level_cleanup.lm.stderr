@@ -1,0 +1,5 @@
+runtime error[E0006]: index out of range
+  --> fault_top_level_cleanup.lm:4:1
+     4 | let y = xs[len(xs)]
+       | ^
+  = help: valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first
