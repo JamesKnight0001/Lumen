@@ -1,0 +1,781 @@
+//! Builtin table: atomic, thread, parallel, sync and simd.
+use super::*;
+
+pub(super) const TABLE: &[ModuleFn] = &[
+    // ---- atomic.* ----------------------------------------------------------
+    ModuleFn {
+        module: "atomic",
+        name: "fence",
+        arity: 0,
+        symbol: "lumen_atomic_fence",
+        eval: |_| {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fence_seq_cst",
+        arity: 0,
+        symbol: "lumen_atomic_fence_seq_cst",
+        eval: |_| {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fence_acquire",
+        arity: 0,
+        symbol: "lumen_atomic_fence_acquire",
+        eval: |_| {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fence_release",
+        arity: 0,
+        symbol: "lumen_atomic_fence_release",
+        eval: |_| {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "load_u32",
+        arity: 1,
+        symbol: "lumen_atomic_load_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.load_u32")? as *const std::sync::atomic::AtomicU32;
+            let v = unsafe { (*p).load(std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(v as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "store_u32",
+        arity: 2,
+        symbol: "lumen_atomic_store_u32",
+        eval: |a| {
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_u32")? as *const std::sync::atomic::AtomicU32;
+            let v = mem_int(arg(a, 1)?, "atomic.store_u32")? as u32;
+            unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "add_u32",
+        arity: 2,
+        symbol: "lumen_atomic_add_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.add_u32")? as *const std::sync::atomic::AtomicU32;
+            let v = mem_int(arg(a, 1)?, "atomic.add_u32")? as u32;
+            let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fetch_add_u32",
+        arity: 2,
+        symbol: "lumen_atomic_fetch_add_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u32")?
+                as *const std::sync::atomic::AtomicU32;
+            let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u32")? as u32;
+            let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "sub_u32",
+        arity: 2,
+        symbol: "lumen_atomic_sub_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.sub_u32")? as *const std::sync::atomic::AtomicU32;
+            let v = mem_int(arg(a, 1)?, "atomic.sub_u32")? as u32;
+            let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fetch_sub_u32",
+        arity: 2,
+        symbol: "lumen_atomic_fetch_sub_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u32")?
+                as *const std::sync::atomic::AtomicU32;
+            let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u32")? as u32;
+            let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "xchg_u32",
+        arity: 2,
+        symbol: "lumen_atomic_xchg_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.xchg_u32")? as *const std::sync::atomic::AtomicU32;
+            let v = mem_int(arg(a, 1)?, "atomic.xchg_u32")? as u32;
+            let old = unsafe { (*p).swap(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "cas_u32",
+        arity: 3,
+        symbol: "lumen_atomic_cas_u32",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.cas_u32")? as *const std::sync::atomic::AtomicU32;
+            let exp = mem_int(arg(a, 1)?, "atomic.cas_u32")? as u32;
+            let newv = mem_int(arg(a, 2)?, "atomic.cas_u32")? as u32;
+            let ok = unsafe {
+                (*p).compare_exchange(
+                    exp,
+                    newv,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_ok()
+            };
+            Ok(Value::Bool(ok))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "load_u64",
+        arity: 1,
+        symbol: "lumen_atomic_load_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.load_u64")? as *const std::sync::atomic::AtomicU64;
+            let v = unsafe { (*p).load(std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(v as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "store_u64",
+        arity: 2,
+        symbol: "lumen_atomic_store_u64",
+        eval: |a| {
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_u64")? as *const std::sync::atomic::AtomicU64;
+            let v = mem_int(arg(a, 1)?, "atomic.store_u64")? as u64;
+            unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "add_u64",
+        arity: 2,
+        symbol: "lumen_atomic_add_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.add_u64")? as *const std::sync::atomic::AtomicU64;
+            let v = mem_int(arg(a, 1)?, "atomic.add_u64")? as u64;
+            let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fetch_add_u64",
+        arity: 2,
+        symbol: "lumen_atomic_fetch_add_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_u64")?
+                as *const std::sync::atomic::AtomicU64;
+            let v = mem_int(arg(a, 1)?, "atomic.fetch_add_u64")? as u64;
+            let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "sub_u64",
+        arity: 2,
+        symbol: "lumen_atomic_sub_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.sub_u64")? as *const std::sync::atomic::AtomicU64;
+            let v = mem_int(arg(a, 1)?, "atomic.sub_u64")? as u64;
+            let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fetch_sub_u64",
+        arity: 2,
+        symbol: "lumen_atomic_fetch_sub_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_u64")?
+                as *const std::sync::atomic::AtomicU64;
+            let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_u64")? as u64;
+            let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "xchg_u64",
+        arity: 2,
+        symbol: "lumen_atomic_xchg_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.xchg_u64")? as *const std::sync::atomic::AtomicU64;
+            let v = mem_int(arg(a, 1)?, "atomic.xchg_u64")? as u64;
+            let old = unsafe { (*p).swap(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old as i64))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "cas_u64",
+        arity: 3,
+        symbol: "lumen_atomic_cas_u64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.cas_u64")? as *const std::sync::atomic::AtomicU64;
+            let exp = mem_int(arg(a, 1)?, "atomic.cas_u64")? as u64;
+            let newv = mem_int(arg(a, 2)?, "atomic.cas_u64")? as u64;
+            let ok = unsafe {
+                (*p).compare_exchange(
+                    exp,
+                    newv,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_ok()
+            };
+            Ok(Value::Bool(ok))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "load_i64",
+        arity: 1,
+        symbol: "lumen_atomic_load_i64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.load_i64")? as *const std::sync::atomic::AtomicI64;
+            let v = unsafe { (*p).load(std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(v))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "store_i64",
+        arity: 2,
+        symbol: "lumen_atomic_store_i64",
+        eval: |a| {
+            let p =
+                mem_addr(arg(a, 0)?, "atomic.store_i64")? as *const std::sync::atomic::AtomicI64;
+            let v = mem_int(arg(a, 1)?, "atomic.store_i64")?;
+            unsafe { (*p).store(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fetch_add_i64",
+        arity: 2,
+        symbol: "lumen_atomic_fetch_add_i64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_add_i64")?
+                as *const std::sync::atomic::AtomicI64;
+            let v = mem_int(arg(a, 1)?, "atomic.fetch_add_i64")?;
+            let old = unsafe { (*p).fetch_add(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "fetch_sub_i64",
+        arity: 2,
+        symbol: "lumen_atomic_fetch_sub_i64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.fetch_sub_i64")?
+                as *const std::sync::atomic::AtomicI64;
+            let v = mem_int(arg(a, 1)?, "atomic.fetch_sub_i64")?;
+            let old = unsafe { (*p).fetch_sub(v, std::sync::atomic::Ordering::SeqCst) };
+            Ok(Value::Int(old))
+        },
+    },
+    ModuleFn {
+        module: "atomic",
+        name: "cas_i64",
+        arity: 3,
+        symbol: "lumen_atomic_cas_i64",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "atomic.cas_i64")? as *const std::sync::atomic::AtomicI64;
+            let exp = mem_int(arg(a, 1)?, "atomic.cas_i64")?;
+            let newv = mem_int(arg(a, 2)?, "atomic.cas_i64")?;
+            let ok = unsafe {
+                (*p).compare_exchange(
+                    exp,
+                    newv,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_ok()
+            };
+            Ok(Value::Bool(ok))
+        },
+    },
+    // ---- thread.* ----------------------------------------------------------
+    ModuleFn {
+        module: "thread",
+        name: "spawn",
+        arity: 2,
+        symbol: "lumen_thread_spawn",
+        eval: |_| {
+            Err(
+                "thread.spawn requires native LLVM compilation (`lumen build --backend llvm`)"
+                    .into(),
+            )
+        },
+    },
+    ModuleFn {
+        module: "thread",
+        name: "join",
+        arity: 1,
+        symbol: "lumen_thread_join",
+        eval: |_| Err("thread.join requires native LLVM compilation".into()),
+    },
+    ModuleFn {
+        module: "thread",
+        name: "detach",
+        arity: 1,
+        symbol: "lumen_thread_detach_handle",
+        eval: |_| Err("thread.detach requires native LLVM compilation".into()),
+    },
+    ModuleFn {
+        module: "thread",
+        name: "cpu_count",
+        arity: 0,
+        symbol: "lumen_thread_cpu_count",
+        eval: |_| {
+            let n = std::thread::available_parallelism()
+                .map(|p| p.get())
+                .unwrap_or(1);
+            Ok(Value::Int(n as i64))
+        },
+    },
+    ModuleFn {
+        module: "thread",
+        name: "current_id",
+        arity: 0,
+        symbol: "lumen_thread_current_id",
+        eval: |_| Ok(Value::Int(1)),
+    },
+    ModuleFn {
+        module: "thread",
+        name: "yield",
+        arity: 0,
+        symbol: "lumen_thread_yield",
+        eval: |_| {
+            std::thread::yield_now();
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "thread",
+        name: "sleep_ms",
+        arity: 1,
+        symbol: "lumen_thread_sleep_ms",
+        eval: |a| {
+            let ms = mem_int(arg(a, 0)?, "thread.sleep_ms")?;
+            if ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+            }
+            Ok(Value::Nil)
+        },
+    },
+    // ---- parallel.* --------------------------------------------------------
+    ModuleFn {
+        module: "parallel",
+        name: "num_threads",
+        arity: 0,
+        symbol: "lumen_parallel_num_threads",
+        eval: |_| {
+            let n = std::thread::available_parallelism()
+                .map(|p| p.get())
+                .unwrap_or(1);
+            Ok(Value::Int(n as i64))
+        },
+    },
+    ModuleFn {
+        module: "parallel",
+        name: "set_threads",
+        arity: 1,
+        symbol: "lumen_parallel_set_threads",
+        eval: |a| Ok(arg(a, 0)?.clone()),
+    },
+    ModuleFn {
+        module: "parallel",
+        name: "for_range",
+        arity: 4,
+        symbol: "lumen_parallel_for_range",
+        eval: |_| Err("parallel.for_range requires native LLVM compilation".into()),
+    },
+    // ---- sync.* ------------------------------------------------------------
+    ModuleFn {
+        module: "sync",
+        name: "mutex_new",
+        arity: 0,
+        symbol: "lumen_sync_mutex_new",
+        eval: |_| {
+            let m = Box::into_raw(Box::new(std::sync::Mutex::new(()))) as usize;
+            Ok(Value::Int(m as i64))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "mutex_lock",
+        arity: 1,
+        symbol: "lumen_sync_mutex_lock",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "sync",
+        name: "mutex_unlock",
+        arity: 1,
+        symbol: "lumen_sync_mutex_unlock",
+        eval: |_| Ok(Value::Nil),
+    },
+    ModuleFn {
+        module: "sync",
+        name: "mutex_free",
+        arity: 1,
+        symbol: "lumen_sync_mutex_free",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.mutex_free")? as *mut std::sync::Mutex<()>;
+            if !p.is_null() {
+                unsafe { drop(Box::from_raw(p)) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "spinlock_new",
+        arity: 0,
+        symbol: "lumen_sync_spinlock_new",
+        eval: |_| {
+            let s = Box::into_raw(Box::new(std::sync::atomic::AtomicBool::new(false))) as usize;
+            Ok(Value::Int(s as i64))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "spinlock_lock",
+        arity: 1,
+        symbol: "lumen_sync_spinlock_lock",
+        eval: |a| {
+            let p =
+                mem_addr(arg(a, 0)?, "sync.spinlock_lock")? as *const std::sync::atomic::AtomicBool;
+            if !p.is_null() {
+                unsafe {
+                    while (*p).swap(true, std::sync::atomic::Ordering::Acquire) {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "spinlock_unlock",
+        arity: 1,
+        symbol: "lumen_sync_spinlock_unlock",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.spinlock_unlock")?
+                as *const std::sync::atomic::AtomicBool;
+            if !p.is_null() {
+                unsafe { (*p).store(false, std::sync::atomic::Ordering::Release) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "spinlock_free",
+        arity: 1,
+        symbol: "lumen_sync_spinlock_free",
+        eval: |a| {
+            let p =
+                mem_addr(arg(a, 0)?, "sync.spinlock_free")? as *mut std::sync::atomic::AtomicBool;
+            if !p.is_null() {
+                unsafe { drop(Box::from_raw(p)) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "barrier_new",
+        arity: 1,
+        symbol: "lumen_sync_barrier_new",
+        eval: |a| {
+            let c = mem_int(arg(a, 0)?, "sync.barrier_new")?.max(1) as usize;
+            let b = Box::into_raw(Box::new(std::sync::Barrier::new(c))) as usize;
+            Ok(Value::Int(b as i64))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "barrier_wait",
+        arity: 1,
+        symbol: "lumen_sync_barrier_wait",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.barrier_wait")? as *const std::sync::Barrier;
+            if !p.is_null() {
+                unsafe { (*p).wait() };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "barrier_free",
+        arity: 1,
+        symbol: "lumen_sync_barrier_free",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.barrier_free")? as *mut std::sync::Barrier;
+            if !p.is_null() {
+                unsafe { drop(Box::from_raw(p)) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "channel_new",
+        arity: 1,
+        symbol: "lumen_sync_channel_new",
+        eval: |a| {
+            let cap = mem_int(arg(a, 0)?, "sync.channel_new")?.max(1) as usize;
+            let ch = Box::into_raw(Box::new(std::sync::Mutex::new((
+                std::collections::VecDeque::<i64>::with_capacity(cap),
+                cap,
+                false,
+            )))) as usize;
+            Ok(Value::Int(ch as i64))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "channel_send",
+        arity: 2,
+        symbol: "lumen_sync_channel_send",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.channel_send")?
+                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+            let v = mem_int(arg(a, 1)?, "sync.channel_send")?;
+            let mut g = unsafe { (*p).lock().unwrap() };
+            if g.2 || g.0.len() >= g.1 {
+                return Ok(Value::Bool(false));
+            }
+            g.0.push_back(v);
+            Ok(Value::Bool(true))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "channel_recv",
+        arity: 1,
+        symbol: "lumen_sync_channel_recv",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.channel_recv")?
+                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+            let mut g = unsafe { (*p).lock().unwrap() };
+            Ok(g.0.pop_front().map(Value::Int).unwrap_or(Value::Nil))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "channel_try_recv",
+        arity: 1,
+        symbol: "lumen_sync_channel_try_recv",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.channel_try_recv")?
+                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+            let mut g = unsafe { (*p).lock().unwrap() };
+            Ok(g.0.pop_front().map(Value::Int).unwrap_or(Value::Nil))
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "channel_close",
+        arity: 1,
+        symbol: "lumen_sync_channel_close",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.channel_close")?
+                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+            let mut g = unsafe { (*p).lock().unwrap() };
+            g.2 = true;
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "sync",
+        name: "channel_free",
+        arity: 1,
+        symbol: "lumen_sync_channel_free",
+        eval: |a| {
+            let p = mem_addr(arg(a, 0)?, "sync.channel_free")?
+                as *mut std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+            if !p.is_null() {
+                unsafe { drop(Box::from_raw(p)) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    // ---- simd.* (AVX2/FMA accelerated in lumen_rt.c) ---------------------
+    ModuleFn {
+        module: "simd",
+        name: "dot_f32",
+        arity: 3,
+        symbol: "lumen_simd_dot_f32",
+        eval: |a| {
+            let ap = mem_addr(arg(a, 0)?, "simd.dot_f32")? as *const f32;
+            let bp = mem_addr(arg(a, 1)?, "simd.dot_f32")? as *const f32;
+            let n = mem_int(arg(a, 2)?, "simd.dot_f32")?;
+            let mut sum = 0.0f64;
+            for i in 0..n.max(0) as usize {
+                sum += unsafe { (*ap.add(i)) as f64 * (*bp.add(i)) as f64 };
+            }
+            Ok(Value::Float(sum))
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "dot_f64",
+        arity: 3,
+        symbol: "lumen_simd_dot_f64",
+        eval: |a| {
+            let ap = mem_addr(arg(a, 0)?, "simd.dot_f64")? as *const f64;
+            let bp = mem_addr(arg(a, 1)?, "simd.dot_f64")? as *const f64;
+            let n = mem_int(arg(a, 2)?, "simd.dot_f64")?;
+            let mut sum = 0.0f64;
+            for i in 0..n.max(0) as usize {
+                sum += unsafe { *ap.add(i) * *bp.add(i) };
+            }
+            Ok(Value::Float(sum))
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "sum_f32",
+        arity: 2,
+        symbol: "lumen_simd_sum_f32",
+        eval: |a| {
+            let ap = mem_addr(arg(a, 0)?, "simd.sum_f32")? as *const f32;
+            let n = mem_int(arg(a, 1)?, "simd.sum_f32")?;
+            let mut sum = 0.0f64;
+            for i in 0..n.max(0) as usize {
+                sum += unsafe { (*ap.add(i)) as f64 };
+            }
+            Ok(Value::Float(sum))
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "axpy_f32",
+        arity: 4,
+        symbol: "lumen_simd_axpy_f32",
+        eval: |a| {
+            let alpha = match arg(a, 0)? {
+                Value::Float(f) => *f as f32,
+                Value::Int(n) => *n as f32,
+                _ => return Err("simd.axpy_f32: alpha must be numeric".into()),
+            };
+            let xp = mem_addr(arg(a, 1)?, "simd.axpy_f32")? as *const f32;
+            let yp = mem_addr(arg(a, 2)?, "simd.axpy_f32")? as *mut f32;
+            let n = mem_int(arg(a, 3)?, "simd.axpy_f32")?;
+            for i in 0..n.max(0) as usize {
+                unsafe { *yp.add(i) += alpha * *xp.add(i) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "add_f32",
+        arity: 4,
+        symbol: "lumen_simd_add_f32",
+        eval: |a| {
+            let ap = mem_addr(arg(a, 0)?, "simd.add_f32")? as *const f32;
+            let bp = mem_addr(arg(a, 1)?, "simd.add_f32")? as *const f32;
+            let op = mem_addr(arg(a, 2)?, "simd.add_f32")? as *mut f32;
+            let n = mem_int(arg(a, 3)?, "simd.add_f32")?;
+            for i in 0..n.max(0) as usize {
+                unsafe { *op.add(i) = *ap.add(i) + *bp.add(i) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "mul_f32",
+        arity: 4,
+        symbol: "lumen_simd_mul_f32",
+        eval: |a| {
+            let ap = mem_addr(arg(a, 0)?, "simd.mul_f32")? as *const f32;
+            let bp = mem_addr(arg(a, 1)?, "simd.mul_f32")? as *const f32;
+            let op = mem_addr(arg(a, 2)?, "simd.mul_f32")? as *mut f32;
+            let n = mem_int(arg(a, 3)?, "simd.mul_f32")?;
+            for i in 0..n.max(0) as usize {
+                unsafe { *op.add(i) = *ap.add(i) * *bp.add(i) };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "relu_f32",
+        arity: 3,
+        symbol: "lumen_simd_relu_f32",
+        eval: |a| {
+            let xp = mem_addr(arg(a, 0)?, "simd.relu_f32")? as *const f32;
+            let op = mem_addr(arg(a, 1)?, "simd.relu_f32")? as *mut f32;
+            let n = mem_int(arg(a, 2)?, "simd.relu_f32")?;
+            for i in 0..n.max(0) as usize {
+                let v = unsafe { *xp.add(i) };
+                unsafe { *op.add(i) = if v > 0.0 { v } else { 0.0 } };
+            }
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "simd",
+        name: "gemm_f32",
+        arity: 6,
+        symbol: "lumen_simd_gemm_f32",
+        eval: |a| {
+            let m = mem_int(arg(a, 0)?, "simd.gemm_f32")?.max(0) as usize;
+            let n = mem_int(arg(a, 1)?, "simd.gemm_f32")?.max(0) as usize;
+            let k = mem_int(arg(a, 2)?, "simd.gemm_f32")?.max(0) as usize;
+            let ap = mem_addr(arg(a, 3)?, "simd.gemm_f32")? as *const f32;
+            let bp = mem_addr(arg(a, 4)?, "simd.gemm_f32")? as *const f32;
+            let cp = mem_addr(arg(a, 5)?, "simd.gemm_f32")? as *mut f32;
+            for i in 0..m {
+                for j in 0..n {
+                    let mut s = 0.0f32;
+                    for p in 0..k {
+                        s += unsafe { *ap.add(i * k + p) * *bp.add(p * n + j) };
+                    }
+                    unsafe { *cp.add(i * n + j) = s };
+                }
+            }
+            Ok(Value::Nil)
+        },
+    },
+];

@@ -20,7 +20,6 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_LINES = 2000
 LONG_FILES = {
-    "compiler/src/builtins.rs": 10250,
     "compiler/src/llvmgen.rs": 7600,
     "compiler/tests/integration.rs": 6500,
     "compiler/src/codegen.rs": 6500,
