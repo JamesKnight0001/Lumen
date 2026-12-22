@@ -1080,9 +1080,11 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
         .collect();
 
     let mut out = String::new();
+    let extension = if is_intr { "" } else { crate::struct_abi::type_extension(target, &f.ret) };
     let _ = writeln!(
         out,
-        "define {cc}{ret_ty} @{}({}){sec} {{",
+        "define {cc}{}{ret_ty} @{}({}){sec} {{",
+        crate::struct_abi::before_result(extension),
         f.name,
         params.join(", ")
     );
@@ -3603,7 +3605,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         }
                         _ => av,
                     };
-                    call_args.push(format!("{llty} {cv}"));
+                    let extension = crate::struct_abi::type_extension(ctx.target, &p.ty);
+                    call_args.push(format!("{llty}{extension} {cv}"));
                 }
                 let cc = fs_abi_cc(abi.as_deref(), ctx.target);
                 if rty == "void" {
@@ -3669,7 +3672,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         }
                         _ => av,
                     };
-                    call_args.push(format!("{llty} {cv}"));
+                    let extension = crate::struct_abi::type_extension(ctx.target, pty);
+                    call_args.push(format!("{llty}{extension} {cv}"));
                 }
                 let rty = c_abi_llty(&ret);
                 let cc = fs_abi_cc(abi.as_deref(), ctx.target);

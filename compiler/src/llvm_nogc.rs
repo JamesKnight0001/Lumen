@@ -718,7 +718,8 @@ impl LlvmGen {
         let mut b = String::new();
         let _ = writeln!(
             b,
-            "define {cconv}{ir_ret} @{sym}({sig_str}){sec_attr}{inline_attr}{dbg_attr} {{",
+            "define {cconv}{}{ir_ret} @{sym}({sig_str}){sec_attr}{inline_attr}{dbg_attr} {{",
+            crate::struct_abi::before_result(self.c_extension(&ret_ty)),
         );
         b.push_str("entry:\n");
 
@@ -3010,6 +3011,21 @@ impl LlvmGen {
         NgSignature { sret, ret_regs, ret_llty, params }
     }
 
+    /// How a C call or result widens a narrow integer.
+    fn c_extension(&self, ty: &NativeTy) -> &'static str {
+        let name = match ty {
+            NativeTy::Bool => "bool",
+            NativeTy::I8 => "i8",
+            NativeTy::U8 => "u8",
+            NativeTy::I16 => "i16",
+            NativeTy::U16 => "u16",
+            NativeTy::I32 => "i32",
+            NativeTy::U32 => "u32",
+            _ => "",
+        };
+        crate::struct_abi::extension(&self.target_triple, name)
+    }
+
     /// Type and alignment of a buffer for `ty` that whole registers can be stored
     /// to or loaded from.
     fn ng_reg_buffer(&self, ty: &NativeTy) -> String {
@@ -3046,7 +3062,7 @@ impl LlvmGen {
             // LLVM makes the copy for `byval`. Everywhere else the callee gets
             // registers, or a pointer to a copy that it may overwrite.
             if !pt.is_aggregate() || pass.llty.contains("byval") {
-                call_args.push(format!("{} {val}", pass.llty));
+                call_args.push(format!("{}{} {val}", pass.llty, self.c_extension(pt)));
                 continue;
             }
             let copy = self.vreg();

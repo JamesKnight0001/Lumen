@@ -14,6 +14,38 @@
 
 use crate::cabi::{CLayout, CStruct, CType};
 
+/// The LLVM attribute that widens a narrow integer of type `name` to a full
+/// register. Apple arm64, 32-bit ARM and RISC-V callees read the whole register
+/// without widening it themselves, and older clang does on x86-64. It is
+/// harmless elsewhere, so every C call argument and C-visible result gets it.
+/// Never put it on the parameters of a definition: there it is a promise by
+/// the callers.
+pub fn extension(triple: &str, name: &str) -> &'static str {
+    match name {
+        "i8" | "i16" => " signext",
+        "u8" | "u16" | "bool" => " zeroext",
+        // RISC-V keeps every 32-bit value sign-extended, unsigned ones too.
+        "i32" | "u32" if triple.starts_with("riscv64") => " signext",
+        _ => "",
+    }
+}
+
+/// The same attribute in front of a result type, as definitions spell it.
+pub fn before_result(extension: &str) -> String {
+    match extension.trim_start() {
+        "" => String::new(),
+        attribute => format!("{attribute} "),
+    }
+}
+
+/// [`extension`] for a type from the source.
+pub fn type_extension(triple: &str, ty: &crate::ast::Type) -> &'static str {
+    match ty {
+        crate::ast::Type::Named(name) => extension(triple, name),
+        _ => "",
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arch {
     Win64,
@@ -270,6 +302,15 @@ mod tests {
     const LINUX: &str = "x86_64-unknown-linux-gnu";
     const ARM: &str = "aarch64-unknown-linux-gnu";
     const WIN: &str = "x86_64-pc-windows-gnu";
+
+    #[test]
+    fn narrow_integers_are_widened_by_the_caller() {
+        assert_eq!(extension(LINUX, "i8"), " signext");
+        assert_eq!(extension(WIN, "bool"), " zeroext");
+        assert_eq!(extension(ARM, "u32"), "");
+        assert_eq!(extension("riscv64-unknown-elf", "u32"), " signext");
+        assert_eq!(extension(LINUX, "f16"), "");
+    }
 
     fn layout() -> CLayout {
         let src = concat!(

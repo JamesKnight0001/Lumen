@@ -1035,6 +1035,12 @@ impl LlvmGen {
                 AbiRet::Struct(n, sz) => self.struct_return_type(n, *sz),
             }
         };
+        let extension = match &f.ret {
+            AbiRet::Scalar(s) if !f.fallible => {
+                crate::struct_abi::extension(&self.target_triple, s.lumen_name())
+            }
+            _ => "",
+        };
         let mut s = String::new();
         let export_attr = if self.target_triple.starts_with("wasm32") {
             format!(" \"wasm-export-name\"=\"{}\"", f.name)
@@ -1045,7 +1051,8 @@ impl LlvmGen {
         };
         let _ = writeln!(
             s,
-            "define {} @{}({}){} {{",
+            "define {}{} @{}({}){} {{",
+            crate::struct_abi::before_result(extension),
             ret_ty,
             f.symbol,
             params.join(", "),
@@ -6736,8 +6743,12 @@ impl LlvmGen {
             if !by_value {
                 placer.scalar(&llty);
             }
+            let extension = ef
+                .params
+                .get(i)
+                .map_or("", |p| crate::struct_abi::type_extension(&self.target_triple, &p.ty));
+            call_args.push(format!("{llty}{extension} {reg}"));
             param_lltys.push(llty);
-            call_args.push(format!("{} {reg}", param_lltys.last().unwrap()));
         }
 
         let fixed_count = ef.params.len() + usize::from(sret_reg.is_some());
