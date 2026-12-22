@@ -13,6 +13,7 @@ pub mod builtins;
 pub mod cabi;
 pub mod codegen;
 mod compound;
+mod shadow;
 pub mod consts;
 pub mod cycles;
 pub mod defaults;
@@ -423,6 +424,11 @@ pub fn compile_with_target(
     target: Option<hosted_target::HostedTarget>,
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
+    let options = shadow::Options {
+        entry: true,
+        hosted: target.is_some(),
+    };
+    shadow::separate_names(&mut program, &options);
     imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;

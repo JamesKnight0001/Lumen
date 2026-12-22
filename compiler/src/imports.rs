@@ -597,7 +597,12 @@ impl<'a> Resolver<'a> {
                     })?,
                 };
                 let file_id = crate::srcmap::register(&canonical_path.to_string_lossy());
-                let sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
+                let mut sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
+                let options = crate::shadow::Options {
+                    entry: false,
+                    hosted: self.target.is_some(),
+                };
+                crate::shadow::separate_names(&mut sub, &options);
                 let id = self.next_id;
                 self.next_id += 1;
                 crate::srcmap::set_module_name(id, &module_name);

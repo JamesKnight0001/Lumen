@@ -1,0 +1,88 @@
+fn total(xs):
+    let acc = 0
+    for x in xs:
+        acc += x
+    return acc
+
+fn label(x):
+    return "L" + str(x)
+
+fn twice(f, x):
+    return f(f(x))
+
+fn inc(x):
+    return x + 1
+
+struct Box:
+    total: int
+
+impl Box:
+    fn label(self):
+        return "box " + str(self.total)
+
+fn in_branch(flag):
+    if flag:
+        let total = total([1, 2])
+        print(total)
+    return total([5, 5])
+
+fn in_loop():
+    let out = []
+    for i in 0..3:
+        let label = label(i)
+        out.push(label)
+    return out
+
+fn in_match(v):
+    match v:
+        case 1:
+            let inc = inc(v)
+            return inc
+        case _:
+            return inc(10)
+
+fn in_try():
+    try:
+        let inc = inc(1)
+        raise "stop " + str(inc)
+    catch label:
+        print(label)
+    return inc(5)
+
+fn captured():
+    let total = total([3, 4])
+    let get = fn(): total + 1
+    return get()
+
+fn param(inc):
+    return twice(fn(x): x * inc, 2)
+
+fn compound():
+    let total = total([1])
+    total += 5
+    total = total * 2
+    return total
+
+fn comp():
+    let inc = [inc(x) for x in [1, 2, 3]]
+    return inc
+
+fn fields():
+    let b = Box(total: total([2, 2]))
+    let total = b.total
+    b.total = total + 1
+    return b.label() + " " + str(total) + " " + label(total)
+
+fn swap_fn():
+    let inc = fn(x): x + 100
+    return twice(inc, 1)
+
+print(in_branch(true), in_branch(false))
+print(in_loop())
+print(in_match(1), in_match(2))
+print(in_try())
+print(captured(), param(3), compound(), comp())
+print(fields())
+print(swap_fn(), twice(inc, 1))
+let total = total([9, 1])
+print(f"{total} {label(total)}")

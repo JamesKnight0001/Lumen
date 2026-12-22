@@ -1,0 +1,15 @@
+fn total(n):
+    if n == 0:
+        return 0
+    return n + total(n - 1)
+
+fn once():
+    let total = total(5)
+    return total
+
+fn twice():
+    let total = total(5)
+    return total + total(1)
+
+fn area(w, h = 2):
+    return w * h

@@ -82,6 +82,24 @@ fn main():
     print(type(add))             # fn
 ```
 
+## Variables named after a function
+
+A variable may reuse a function's name. The name means the variable from the line that binds it, so the right side of that line can still call the function:
+
+```lumen
+fn total(xs):
+    return sum(xs)
+
+fn report(xs):
+    let total = total(xs)
+    print(total)          # 6
+    print(total([10]))    # 10
+
+report([1, 2, 3])
+```
+
+A call reaches the function as long as the variable does not hold something callable. Once it holds a function, as in `let total = fn(xs) = 0`, a call uses that one.
+
 ## Reusing a builtin's name
 
 A function you define replaces the builtin of the same name in the whole file, whatever arguments you pass:

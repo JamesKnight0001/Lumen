@@ -107,6 +107,7 @@ impl LlvmDbgBuilder {
     pub(crate) fn local_var(&mut self, name: &str, line: usize, sp: usize) -> usize {
         let id = self.nodes.len();
         let l = line.max(1);
+        let name = crate::imports::source_name(name);
         let esc = name.replace('\\', "\\\\").replace('"', "\\\"");
         self.nodes.push(format!(
             "!DILocalVariable(name: \"{esc}\", scope: !{sp}, file: !1, line: {l}, type: !4)"

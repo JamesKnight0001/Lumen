@@ -357,9 +357,23 @@ class Gen5:
         self.env, self.calls = env, saved
         return out or [f"{ind}let {self.new('u')} = 0"]
 
+    def reuse_name(self, ind):
+        """`let f = f(...)`: later calls still reach the function."""
+        opts = [f for f in self.funcs if f[3] != "C" and f[0] not in self.env.get(f[3], [])]
+        if not opts:
+            return []
+        name, params, defaults, ret = self.r.choice(opts)
+        out = [f"{ind}let {name} = {name}({self.args(params, defaults, 1)})"]
+        self.env.setdefault(ret, []).append(name)
+        return out
+
     def stmt(self, ind, depth):
         r = self.r
         inner = ind + "    "
+        if self.calls and r.random() < 0.05:
+            out = self.reuse_name(ind)
+            if out:
+                return out
         k = r.randint(0, 17)
         if k == 16:
             return self.capture(ind)

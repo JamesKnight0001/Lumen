@@ -167,6 +167,9 @@ class Gen:
         if ints:
             c = r.choice(ints)
             lines += [f"    let cl = fn(z) = z * 2 + {c}", f"    print(cl(3), cl({c}))"]
+        # Every program prints, and values nothing printed are compared too.
+        plain = [v for v, t in main_scope.items() if t in ("int", "float", "str", "bool")]
+        lines.append(f"    print({', '.join(plain) or 0})")
         return "\n".join(lines) + "\n"
 
 if __name__ == "__main__":

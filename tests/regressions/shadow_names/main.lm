@@ -1,0 +1,123 @@
+# A variable may reuse the name of a function (LANG-44). The name means the
+# variable once it is bound, and a call still reaches the function while the
+# variable holds nothing callable.
+import .lib
+from .lib import area
+
+fn foo(n):
+    if n == 0:
+        return 0
+    return n + foo(n - 1)
+
+fn small(x):
+    return x + 1
+
+fn scale(x, by = 10):
+    return x * by
+
+fn local():
+    let foo = foo(5)
+    print(foo, foo + 1, foo(2))
+    let small = small(1)
+    small += 1
+    print(small)
+    let scale = scale(3)
+    print(scale, scale(4), scale(scale(1), 2))
+local()
+
+fn holds_a_function():
+    let small = fn(x) = x * 100
+    print(small(2))
+    let foo = pick(true)
+    print(foo(3))
+    foo = 4
+    print(foo, foo(3))
+
+fn pick(custom):
+    if custom:
+        return fn(x) = x * 1000
+    return small
+
+fn value_first():
+    let f = foo
+    let foo = 3
+    print(f(3), foo)
+value_first()
+holds_a_function()
+
+fn captured():
+    let before = fn(x) = foo(x)
+    let foo = foo(4)
+    let after = fn(x) = foo + x
+    let bump = fn():
+        foo += 1
+        return foo
+    bump()
+    print(before(2), after(1), bump(), foo)
+captured()
+
+fn loops():
+    for foo in [foo(2), foo(3)]:
+        print(foo)
+    for i in 0..3:
+        let foo = foo(i + 3)
+        print(foo)
+    let n = 0
+    while n < 2:
+        print(small(n))
+        let small = small(n) + 5
+        n = small - 5
+loops()
+
+fn branches(flag):
+    if flag:
+        let foo = 30
+        print(foo)
+    print(foo(3))
+    try:
+        raise "oops"
+    catch small:
+        print(small)
+    print(small(1))
+branches(true)
+branches(false)
+
+fn parameters(foo, x):
+    return foo(x)
+print(parameters(fn(x) = x * 100, 2), parameters(7, 2))
+print([foo + 1 for foo in [foo(2)]], [foo(1) for foo in [small, 5]])
+print((fn(foo) = foo(6))(small))
+
+struct Shop:
+    foo: int
+
+impl Shop:
+    fn sum(self):
+        let foo = foo(self.foo)
+        return foo + self.foo
+print(Shop(4).sum())
+
+struct Times:
+    k: int
+
+impl Times:
+    fn __call__(self, x):
+        return x * self.k
+
+fn callable_struct():
+    let small = Times(5)
+    print(small(3))
+callable_struct()
+
+# At the top level. Functions do not see top-level variables.
+fn call_it():
+    return foo(3)
+fn read_it():
+    return foo
+let foo = foo(5)
+print(foo, foo(2), call_it(), read_it()(3))
+let small = fn(x) = x * 7
+print(small(2))
+let area = area(6)
+print(area, area(1, 1))
+print(lib.once(), lib.twice())
