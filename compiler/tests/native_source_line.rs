@@ -113,3 +113,57 @@ fn a_memory_fault_shows_the_source_line() {
         );
     }
 }
+
+#[test]
+fn executables_do_not_hold_the_absolute_path_of_a_source() {
+    // Built from another directory, an executable stored every source's full
+    // path, user name included (LANG-43).
+    for backend in BACKENDS {
+        let tmp = TempDir::new(&format!("private_{backend}"));
+        let project = tmp.0.join("app");
+        let elsewhere = tmp.0.join("elsewhere");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let main = project.join("src/main.lm");
+        std::fs::write(
+            &main,
+            "import csv\nimport .helper\n\nfn main():\n    print(csv.parse(\"a,b\"))\n    print(helper.pick([1], 7))\n",
+        )
+        .unwrap();
+        std::fs::write(project.join("src/helper.lm"), "fn pick(xs, i):\n    return xs[i]\n").unwrap();
+        let exe = tmp.0.join("p.exe");
+        build(&elsewhere, main.to_str().unwrap(), backend, &exe);
+
+        // The temporary directory's own name stands for the whole path: it is
+        // in every spelling of it, whatever the separators.
+        let name = tmp.0.file_name().unwrap().to_str().unwrap();
+        let bytes = std::fs::read(&exe).unwrap();
+        let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for needle in [name.as_bytes(), &wide] {
+            assert!(!bytes.windows(needle.len()).any(|w| w == needle), "{backend}: the executable holds {name}");
+        }
+
+        // The short path still finds the source from the folder above it.
+        let head = "runtime error[E0006]: index out of range\n  --> src/helper.lm:2:5\n";
+        let source = "     2 |     return xs[i]\n       |     ^\n";
+        let away = report(Command::new(&exe).current_dir(&elsewhere));
+        assert!(away.starts_with(&format!("{head}  = help: ")), "{backend}: {away}");
+        let near = report(Command::new(&exe).current_dir(&project));
+        assert!(near.starts_with(&format!("{head}{source}  = help: ")), "{backend}: {near}");
+    }
+}
+
+#[test]
+fn a_native_lumen_run_names_a_source_outside_the_working_directory_in_full() {
+    // `lumen run` builds a program that starts threads. That build is
+    // temporary, so its errors read as on the other engines.
+    let tmp = TempDir::new("run");
+    let elsewhere = tmp.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let main = tmp.0.join("main.lm");
+    let body = "fn work(n):\n    return n\n\nfn main():\n    let t = thread.spawn(work, 1)\n    let xs = [1]\n    print(xs[4])\n";
+    std::fs::write(&main, format!("import thread\n{body}")).unwrap();
+    let err = report(Command::new(LUMEN).arg("run").arg(&main).current_dir(&elsewhere));
+    let path = std::fs::canonicalize(&main).unwrap().to_string_lossy().replace(r"\\?\", "").replace('\\', "/");
+    assert!(err.contains(&format!("  --> {path}:8:5\n     8 |     print(xs[4])\n       |     ^\n")), "{err}");
+}

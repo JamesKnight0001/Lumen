@@ -152,15 +152,77 @@ pub mod srcmap {
     /// directory when the file is inside it, with forward slashes and without
     /// Windows' `\\?\` prefix.
     pub fn display_path(p: &str) -> String {
-        let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/");
         let p = plain(p);
-        if let Ok(cwd) = std::env::current_dir() {
-            let cwd = plain(&std::fs::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy());
-            if let Some(rest) = p.strip_prefix(&format!("{}/", cwd.trim_end_matches('/'))) {
+        if let Some(cwd) = working_dir() {
+            if let Some(rest) = p.strip_prefix(&format!("{cwd}/")) {
                 return rest.to_string();
             }
         }
         p
+    }
+
+    fn plain(p: &str) -> String {
+        p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/")
+    }
+
+    /// A directory in `plain` form, without a slash at the end.
+    fn plain_dir(dir: std::path::PathBuf) -> String {
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        plain(&dir.to_string_lossy()).trim_end_matches('/').to_string()
+    }
+
+    fn working_dir() -> Option<String> {
+        std::env::current_dir().ok().map(plain_dir)
+    }
+
+    /// Set by `lumen run` for the temporary build of a program it runs as
+    /// native code: errors then name files as the other engines do.
+    pub const FULL_PATHS_VAR: &str = "LUMEN_RUN_FULL_PATHS";
+
+    /// The path an executable stores for a source file. It is `display_path`
+    /// for a file in the working directory. Another file keeps its name and
+    /// parent folder only, because a full path can reveal a user name to
+    /// everyone who gets the executable (LANG-43).
+    fn stored_path(p: &str) -> String {
+        if std::env::var_os(FULL_PATHS_VAR).is_some() {
+            return display_path(p);
+        }
+        let var = |names: &[&str]| names.iter().find_map(std::env::var_os).filter(|v| !v.is_empty());
+        let home = var(&["USERPROFILE", "HOME"]).map(|h| plain_dir(h.into())).unwrap_or_default();
+        let user = var(&["USERNAME", "USER"]).map(|u| u.to_string_lossy().into_owned()).unwrap_or_default();
+        shorten(&plain(p), &working_dir().unwrap_or_default(), &home, &user)
+    }
+
+    /// `stored_path` for `plain` paths. Nothing up to and including a home
+    /// directory is kept, even when the working directory is above it.
+    fn shorten(p: &str, cwd: &str, home: &str, user: &str) -> String {
+        let absolute = p.starts_with('/') || p.starts_with("UNC/") || p.as_bytes().get(1) == Some(&b':');
+        if !absolute {
+            return p.to_string(); // an embedded module or `<command line>`
+        }
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let parts: Vec<&str> = p.split('/').collect();
+        // The length of `dir` when p is inside it, else 0. "" is the root `/`.
+        let inside = |dir: &str| {
+            let d: Vec<&str> = dir.split('/').collect();
+            let within = d.len() < parts.len() && d.iter().zip(&parts).all(|(a, b)| same(a, b));
+            if within { d.len() } else { 0 }
+        };
+        // Another user's home directory counts too: the folder after `Users`
+        // or `home` near the root (`C:/Users/x`, `/home/x`, `/mnt/c/Users/x`).
+        let homes = ["users", "home", "documents and settings"];
+        let other_home = parts.iter().take(4).position(|c| homes.iter().any(|h| same(c, h))).map_or(0, |i| i + 2);
+        let private = inside(home).max(other_home);
+        let file = parts.len() - 1;
+        let base = inside(cwd);
+        let start = if base > 0 && base >= private {
+            base
+        } else if file >= 2 && file > private && !same(parts[file - 1], user) {
+            file - 1
+        } else {
+            file
+        };
+        parts[start..].join("/")
     }
 
     /// Text of a registered source file. Modules embedded in the compiler
@@ -198,7 +260,7 @@ pub mod srcmap {
                     .lines()
                     .map(|l| u8::try_from(statement_column(l)).unwrap_or(0))
                     .collect();
-                NativeFile { path: display_path(&path), columns, hash: text_hash(&text) }
+                NativeFile { path: stored_path(&path), columns, hash: text_hash(&text) }
             })
             .collect()
     }
@@ -254,6 +316,30 @@ pub mod srcmap {
             assert_eq!(super::display_fn_name("__lm_mx__pick"), "__lm_mx__pick");
             assert_eq!(super::display_fn_name("main"), "main");
             assert_eq!(super::display_fn_name("__lambda_0.closure"), "<lambda>");
+        }
+
+        #[test]
+        fn stored_paths_never_name_a_home_directory() {
+            let win = |p, cwd| super::shorten(p, cwd, "C:/Users/ann", "ann");
+            assert_eq!(win("C:/Users/ann/app/src/main.lm", "C:/Users/ann/app"), "src/main.lm");
+            assert_eq!(win("C:/Users/ann/lib/src/util.lm", "C:/Users/ann/app"), "src/util.lm");
+            assert_eq!(win("C:/Users/ann/util.lm", "C:/Users/ann/app"), "util.lm");
+            assert_eq!(win("C:/Users/ann/util.lm", "C:/"), "util.lm");
+            assert_eq!(win("C:/Users/ann/app/src/main.lm", "C:"), "src/main.lm");
+            assert_eq!(win("c:/users/Ann/util.lm", "D:/work"), "util.lm");
+            assert_eq!(win("C:/Users/bob/util.lm", "D:/work"), "util.lm");
+            assert_eq!(win("D:/ann/util.lm", "D:/work"), "util.lm");
+            assert_eq!(win("D:/util.lm", "D:/work"), "util.lm");
+            assert_eq!(win("D:/worker/util.lm", "D:/work"), "worker/util.lm");
+            assert_eq!(win("UNC/server/Users/bob/util.lm", "D:/work"), "util.lm");
+            assert_eq!(win("<stdlib>/csv.lm", "D:/work"), "<stdlib>/csv.lm");
+            let unix = |p, cwd| super::shorten(p, cwd, "/srv/ann", "ann");
+            assert_eq!(unix("/srv/ann/app/main.lm", "/srv/ann/app"), "main.lm");
+            assert_eq!(unix("/srv/ann/main.lm", "/srv"), "main.lm");
+            assert_eq!(unix("/home/bob/lib/main.lm", "/opt"), "lib/main.lm");
+            assert_eq!(unix("/mnt/c/Users/bob/main.lm", "/opt"), "main.lm");
+            assert_eq!(unix("/opt/a/b/main.lm", "/opt"), "a/b/main.lm");
+            assert_eq!(unix("/opt/a/main.lm", ""), "opt/a/main.lm");
         }
 
         #[test]

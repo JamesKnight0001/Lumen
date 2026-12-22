@@ -95,6 +95,7 @@ fn run_native_build(file: &str, args: &[String]) -> ! {
         .args(["build", file, "-o"])
         .arg(&exe)
         .args(&extra)
+        .env(lumenc::srcmap::FULL_PATHS_VAR, "1")
         .output()
         .unwrap_or_else(|e| fatal(&format!("cannot start lumen build: {e}")));
     if !built.status.success() {
