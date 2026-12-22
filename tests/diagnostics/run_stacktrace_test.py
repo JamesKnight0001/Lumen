@@ -75,8 +75,8 @@ def main() -> int:
             require(build.returncode == 0, f"{backend}: build failed:\n{build.stderr}")
             proc = run([exe])
             require(proc.returncode != 0, f"{backend}: error exited zero")
-            require("error: boom" in proc.stderr, f"{backend}: missing error message")
-            require("--> line 3" in proc.stderr, f"{backend}: missing source line")
+            require("runtime error[E0006]: boom" in proc.stderr, f"{backend}: missing error message")
+            require("stacktrace.lm:3:9" in proc.stderr, f"{backend}: missing source line")
             names = trace_names(proc.stderr)
             if backend == "asm":
                 require(names == EXPECTED, f"asm: trace {names}, expected {EXPECTED}\n{proc.stderr}")
@@ -94,7 +94,7 @@ def main() -> int:
 
             muted = run([exe], env=dict(os.environ, LUMEN_NO_STACKTRACE="1"))
             require("stack trace:" not in muted.stderr, f"{backend}: opt-out ignored")
-            require("error: boom" in muted.stderr, f"{backend}: opt-out dropped the error")
+            require("runtime error[E0006]: boom" in muted.stderr, f"{backend}: opt-out dropped the error")
 
     print("PASS: stack trace test")
     return 0

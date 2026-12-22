@@ -155,6 +155,7 @@ impl LlvmDbgBuilder {
                 || trimmed.starts_with("musttail call ")
                 || trimmed.contains(" = call ")
                 || trimmed.contains(" = tail call ")
+                || trimmed.contains(" = notail call ")
                 || trimmed.contains(" = musttail call ");
             if is_call && !line.contains("!dbg ") {
                 let loc = self.loc(cur_line, sp);
@@ -181,6 +182,8 @@ impl LlvmDbgBuilder {
 }
 
 pub struct LlvmGen {
+    /// Do not inline Lumen functions, so traces list every frame.
+    keep_frames: bool,
     pub(crate) decls: String,   // declare lines (deduped via `declared`)
     pub(crate) globals: String, // private string/const globals
     pub(crate) body: String,    // all function definitions
@@ -274,6 +277,7 @@ impl Default for LlvmGen {
 impl LlvmGen {
     pub fn new() -> Self {
         LlvmGen {
+            keep_frames: std::env::var("LUMEN_NO_OPT").as_deref() == Ok("1"),
             decls: String::new(),
             globals: String::new(),
             body: String::new(),
@@ -902,22 +906,28 @@ impl LlvmGen {
             m.push_str("  call void @lumen_set_args(i32 %argc, ptr %argv)\n");
             m.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");
             m.push_str("  call void @lumen_gc_init(ptr %fb)\n");
-            let files = crate::srcmap::files();
-            if !files.is_empty() {
-                // Imported module paths, for runtime errors (`file:line`).
-                self.need("lumen_set_src_files", "void @lumen_set_src_files(ptr, i32)");
-                let ptrs: Vec<String> = files
-                    .iter()
-                    .map(|f| format!("ptr {}", self.str_global(&src_display_path(f))))
-                    .collect();
-                let _ = writeln!(
-                    self.globals,
-                    "@lumen_srcfiles = private constant [{} x ptr] [{}]",
-                    ptrs.len(),
-                    ptrs.join(", ")
-                );
-                let _ = writeln!(m, "  call void @lumen_set_src_files(ptr @lumen_srcfiles, i32 {})", ptrs.len());
+            // Source paths and statement columns, for runtime errors. Each
+            // entry is the runtime's LumenSrcFile.
+            self.need("lumen_set_src_files", "void @lumen_set_src_files(ptr, i32)");
+            let files = crate::srcmap::native_table();
+            let mut entries = Vec::new();
+            for (i, (path, columns)) in files.iter().enumerate() {
+                let path = self.str_global(path);
+                let n = columns.len();
+                let mut bytes = String::with_capacity(n * 3);
+                for c in columns {
+                    let _ = write!(bytes, "\\{c:02X}");
+                }
+                let _ = writeln!(self.globals, "@lumen_srccols{i} = private constant [{n} x i8] c\"{bytes}\"");
+                entries.push(format!("{{ ptr, ptr, i64 }} {{ ptr {path}, ptr @lumen_srccols{i}, i64 {n} }}"));
             }
+            let _ = writeln!(
+                self.globals,
+                "@lumen_srcfiles = private constant [{} x {{ ptr, ptr, i64 }}] [{}]",
+                files.len(),
+                entries.join(", ")
+            );
+            let _ = writeln!(m, "  call void @lumen_set_src_files(ptr @lumen_srcfiles, i32 {})", files.len());
             m.push_str("  %_r = call i64 @lumen_user_main()\n");
             m.push_str("  ret i32 0\n}\n");
             self.body.push_str(&m);
@@ -1827,7 +1837,7 @@ impl LlvmGen {
         }
 
         let sig = params.join(", ");
-        let fn_attrs = Self::llvm_fn_attrs(f);
+        let fn_attrs = self.llvm_fn_attrs(f, sym == "lm_main");
         // Windows: unwind tables on every function, as Clang emits them, so
         // stack walkers can get through functions LLVM proves cannot throw;
         // and the function's name before its entry for error traces
@@ -1891,6 +1901,9 @@ impl LlvmGen {
             if line.trim_start().contains(" = alloca ") {
                 hoisted.push_str(line);
                 hoisted.push('\n');
+            } else if self.keep_frames {
+                rest.push_str(&keep_frame_across_call(line, sym));
+                rest.push('\n');
             } else {
                 rest.push_str(line);
                 rest.push('\n');
@@ -2590,12 +2603,19 @@ impl LlvmGen {
         Ok(())
     }
 
-    fn llvm_fn_attrs(f: &FnDef) -> String {
+    fn llvm_fn_attrs(&self, f: &FnDef, is_main: bool) -> String {
         let mut out = String::new();
-        if f.has_attr("inline") {
+        // Error traces: `main` keeps its frame in every build, and every
+        // function does when the optimizer is off. A frame also goes missing
+        // when its last call becomes a jump (see `keep_frame_across_call`).
+        if is_main {
+            out.push_str(" noinline \"disable-tail-calls\"=\"true\"");
+        } else if f.has_attr("inline") {
             out.push_str(" alwaysinline");
         } else if f.has_attr("cold") {
             out.push_str(" cold noinline");
+        } else if self.keep_frames {
+            out.push_str(" noinline");
         }
         if let Some(a) = f.attr_arg("align") {
             if let Ok(n) = a.parse::<usize>() {
@@ -6816,22 +6836,6 @@ fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
     (nargs == want).then_some((sym, nargs + 1))
 }
 
-/// A module path as shown in runtime errors: without Windows' `\\?\` prefix
-/// and with forward slashes.
-pub(crate) fn src_display_path(p: &str) -> String {
-    let p = p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/");
-    // Relative to the directory the build ran in, when the module is inside it.
-    if let Ok(cwd) = std::env::current_dir() {
-        let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-        let c = cwd.to_string_lossy();
-        let c = c.strip_prefix(r"\\?\").unwrap_or(&c).replace('\\', "/");
-        if let Some(rest) = p.strip_prefix(&format!("{}/", c.trim_end_matches('/'))) {
-            return rest.to_string();
-        }
-    }
-    p
-}
-
 // Encode a Rust string into an LLVM c"..." byte literal (with trailing NUL).
 // Returns (encoded, total_byte_count_including_nul).
 fn encode_cstr(s: &str) -> (String, usize) {
@@ -7045,6 +7049,17 @@ fn fn_name_prefix(name: &str) -> String {
         " prefix <{{ [{pad} x i8], [{n} x i8], i16, i64 }}> <{{ [{pad} x i8] zeroinitializer, [{n} x i8] c\"{lit}\", i16 {n}, i64 {} }}>",
         crate::codegen::FN_NAME_MAGIC as i64
     )
+}
+
+/// `line` with its call marked `notail`, so a function that ends in the call
+/// stays in error traces. A function's tail call to itself is left alone: every
+/// engine reuses the frame there, and deep recursion depends on it.
+fn keep_frame_across_call(line: &str, own_sym: &str) -> String {
+    let own_call = line.contains(&format!(" @{own_sym}("));
+    if own_call || line.contains(" @llvm.") {
+        return line.to_string();
+    }
+    line.replacen(" = call ", " = notail call ", 1)
 }
 
 fn float_intrinsic(name: &str, arity: usize) -> Option<&'static str> {

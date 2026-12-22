@@ -176,6 +176,24 @@ pub mod srcmap {
         }
     }
 
+    /// What a native program needs to place a runtime error: for the entry
+    /// file (index 0) and each imported module (index = file id), the path to
+    /// show and the statement column of every line. A column is one byte, 0
+    /// when it is unknown or above 255.
+    pub fn native_table() -> Vec<(String, Vec<u8>)> {
+        std::iter::once(entry())
+            .chain(files())
+            .map(|path| {
+                let text = source_text(&path).unwrap_or_default();
+                let columns = text
+                    .lines()
+                    .map(|l| u8::try_from(statement_column(l)).unwrap_or(0))
+                    .collect();
+                (display_path(&path), columns)
+            })
+            .collect()
+    }
+
     /// Column (from 1) of the statement that starts on `line`: its first
     /// non-blank character. Runtime errors know the line only.
     pub fn statement_column(line: &str) -> usize {

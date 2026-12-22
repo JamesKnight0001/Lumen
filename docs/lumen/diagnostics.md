@@ -70,18 +70,20 @@ stack trace:
 
 A tail call reuses the current frame, so many tail calls can appear as one frame. An error that a `catch` handled leaves no frames in a later error's trace.
 
-An uncaught error in a hosted Windows executable prints `error: …` and, when known, `--> line N`, followed by the active Lumen functions, innermost first:
+A built executable prints the same report without the source line and caret:
 
 ```text
-error: division by zero
-  --> line 5
+runtime error[E0006]: division by zero
+  --> examples/11_uncaught.lm:5:5
 stack trace:
   #0 main
 ```
 
-The compiler stores each function's name just before its entry point, and the runtime finds a frame's function through the executable's unwind table. Executables therefore stay stripped of symbols. Frames in the runtime, the C library and Windows are left out. The assembly backend lists every call, like `lumen run`. LLVM builds omit functions that the optimizer inlined into their callers, so a trace can show fewer frames.
+Its paths are relative to the directory the build ran in. The build stores them, along with the statement column of each line, in the executable. A file outside that directory is stored with its full path. An error in a DLL gives the line without a file. Function names in the trace need Windows; on Linux the trace lists the C library's symbols.
 
-Set `LUMEN_BACKTRACE=full` to list every frame as module+offset, with the function name where known; a debugger with matching symbols can resolve the rest. Set `LUMEN_NO_STACKTRACE=1` to suppress the trace.
+The compiler stores each function's name just before its entry point, and the runtime finds a frame's function through the executable's unwind table. Executables therefore stay stripped of symbols. Frames in the runtime, the C library and Windows are left out. The assembly backend lists every call, like `lumen run`. Optimized LLVM builds omit functions that were inlined into their callers or that ended in a tail call, so a trace can show fewer frames, but it always names `main`. Build with `LUMEN_NO_OPT=1` to keep a frame for every function that is not marked `@inline`.
+
+Set `LUMEN_BACKTRACE=full` to list every frame, including those outside Lumen code, as module+offset, with the function name where known; a debugger with matching symbols can resolve the rest. Set `LUMEN_NO_STACKTRACE=1` to suppress the trace.
 
 Both backends emit Windows x64 unwind data for every function. Debuggers, profilers, crash reporters and `longjmp` in C code can therefore walk through Lumen frames.
 

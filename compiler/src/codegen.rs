@@ -561,16 +561,21 @@ impl Codegen {
             if has_op_regs {
                 out.push_str("    call lumen_register_all_ops\n");
             }
-            let files = crate::srcmap::files();
-            if !files.is_empty() {
-                // Imported module paths, for runtime errors (`file:line`).
-                let labels: Vec<String> = files
-                    .iter()
-                    .map(|f| self.add_string(&crate::llvmgen::src_display_path(f)))
-                    .collect();
-                let _ = writeln!(self.rodata, "    .p2align 3\n.lumen_srcfiles: .quad {}", labels.join(", "));
-                let _ = writeln!(out, "    lea rcx, [rip + .lumen_srcfiles]\n    mov edx, {}\n    call lumen_set_src_files", labels.len());
+            // Source paths and statement columns, for runtime errors. Each
+            // entry is the runtime's LumenSrcFile.
+            let files = crate::srcmap::native_table();
+            let mut table = String::from("    .p2align 3\n.lumen_srcfiles:\n");
+            for (i, (path, columns)) in files.iter().enumerate() {
+                let path = self.add_string(path);
+                let _ = writeln!(self.rodata, ".lumen_srccols{i}:");
+                for chunk in columns.chunks(64) {
+                    let bytes: Vec<String> = chunk.iter().map(u8::to_string).collect();
+                    let _ = writeln!(self.rodata, "    .byte {}", bytes.join(","));
+                }
+                let _ = writeln!(table, "    .quad {path}, .lumen_srccols{i}, {}", columns.len());
             }
+            self.rodata.push_str(&table);
+            let _ = writeln!(out, "    lea rcx, [rip + .lumen_srcfiles]\n    mov edx, {}\n    call lumen_set_src_files", files.len());
             out.push_str("    call lumen_user_main\n    xor eax, eax\n");
             out.push_str("    add rsp, 32\n    pop rbp\n    ret\n    .seh_endproc\n\n");
         }
@@ -5771,15 +5776,17 @@ pub(crate) const FN_NAME_MAGIC: u64 = 0x314E_464E_454D_554C;
 
 /// The name a trace shows for a function, or None for compiler-generated
 /// entry code. Long names are cut at a character boundary.
-pub(crate) fn trace_name(name: &str) -> Option<&str> {
+pub(crate) fn trace_name(name: &str) -> Option<String> {
     if name.is_empty() || name.starts_with("__lumen") {
         return None;
     }
+    let mut name = crate::srcmap::display_fn_name(name);
     let mut end = name.len().min(200);
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    Some(&name[..end])
+    name.truncate(end);
+    Some(name)
 }
 
 /// Bytes of zero padding before a name of `len` bytes in its record.

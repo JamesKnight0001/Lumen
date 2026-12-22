@@ -5717,7 +5717,7 @@ fn loop_faults_report_their_own_line() {
     assert!(bld.status.success(), "{}", String::from_utf8_lossy(&bld.stderr));
     let out = std::process::Command::new(&exe).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("--> line 5"), "llvm: {err}");
+    assert!(err.contains("--> main.lm:5:9"), "llvm: {err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

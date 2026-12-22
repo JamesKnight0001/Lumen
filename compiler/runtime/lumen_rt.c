@@ -756,8 +756,8 @@ LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
 // Native stack trace for an uncaught runtime error. Lumen functions are named
 // from the record before their entry point; other frames are left out, as
 // `lumen run` shows only Lumen functions. LUMEN_BACKTRACE=full prints every
-// frame as module+offset (and the name where known), the form used when no
-// frame has a name. Only kernel32 is used (no dbghelp dependency).
+// frame as module+offset (and the name where known). With no named frame (a
+// fault in top-level code) nothing is printed, as on `lumen run`. Only kernel32 is used (no dbghelp dependency).
 // Set LUMEN_NO_STACKTRACE=1 to suppress.
 #ifdef _WIN32
 typedef USHORT(WINAPI *LumenCaptureStackBackTrace)(ULONG, ULONG, PVOID *, PULONG);
@@ -813,12 +813,12 @@ static void lumen_print_stack_trace(void) {
     unsigned len;
     if (!full && lookup) {
         unsigned named = 0;
-        for (USHORT i = 0; i < n; i++) {
+        for (USHORT i = 0; i < n && named < 16; i++) {
             if (!lumen_frame_name(lookup, frames[i], &name, &len)) continue;
             if (named == 0) fprintf(stderr, "stack trace:\n");
             fprintf(stderr, "  #%u %.*s\n", named++, (int)len, name);
         }
-        if (named > 0) return;
+        return;
     }
     fprintf(stderr, "stack trace:\n");
     for (USHORT i = 0; i < n && (full || i < 24); i++) {
@@ -862,22 +862,38 @@ static void lumen_print_stack_trace(void) {}
 #endif
 #endif
 
-/* Imported modules' source paths. Their line numbers carry the file id in
-   the bits above LUMEN_LINE_BITS (the compiler's srcmap); id 0 is the
-   entry file, whose lines are plain. */
+/* The program's source files. A line number carries the file id in the bits
+   above LUMEN_LINE_BITS (the compiler's srcmap); id 0 is the entry file.
+   columns[line - 1] is where the line's statement starts, 0 if unknown. The
+   generated `main` registers the table (srcmap::native_table); it is read
+   only when an error is reported. */
 #define LUMEN_LINE_BITS 20
-static const char *const *lumen_src_files;
+typedef struct {
+    const char *path;
+    const uint8_t *columns;
+    uint64_t nlines;
+} LumenSrcFile;
+static const LumenSrcFile *lumen_src_files;
 static uint32_t lumen_src_nfiles;
-void lumen_set_src_files(const char *const *files, int32_t n) {
+void lumen_set_src_files(const LumenSrcFile *files, int32_t n) {
     lumen_src_files = files;
     lumen_src_nfiles = n > 0 ? (uint32_t)n : 0;
 }
+/* The heading `lumen run` prints (print_runtime in main.rs). A library has no
+   file table, so its errors give the line alone. line 0 means unknown. */
 static void lumen_print_err_line(const char *msg, uint32_t line) {
+    fprintf(stderr, "runtime error[E0006]: %s\n", msg);
+    if (!line) return;
     uint32_t id = line >> LUMEN_LINE_BITS;
-    if (id && id <= lumen_src_nfiles)
-        fprintf(stderr, "error: %s\n  --> %s:%u\n", msg, lumen_src_files[id - 1], line & ((1u << LUMEN_LINE_BITS) - 1));
-    else
-        fprintf(stderr, "error: %s\n  --> line %u\n", msg, line);
+    if (id >= lumen_src_nfiles) {
+        fprintf(stderr, "  --> line %u\n", line);
+        return;
+    }
+    const LumenSrcFile *f = &lumen_src_files[id];
+    line &= (1u << LUMEN_LINE_BITS) - 1;
+    unsigned column = line && line <= f->nlines ? f->columns[line - 1] : 0;
+    if (column) fprintf(stderr, "  --> %s:%u:%u\n", f->path, line, column);
+    else fprintf(stderr, "  --> %s:%u\n", f->path, line);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -897,10 +913,7 @@ static void lumen_die(const char *msg) {
     // (fully buffered) and stderr is not, as on the interpreter and VM.
     fflush(stdout);
     uint32_t line = (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
-    if (line)
-        lumen_print_err_line(msg, line);
-    else
-        fprintf(stderr, "error: %s\n", msg);
+    lumen_print_err_line(msg, line);
     lumen_print_stack_trace();
     exit(1);
 }
