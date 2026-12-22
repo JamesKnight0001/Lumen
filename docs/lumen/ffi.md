@@ -47,7 +47,7 @@ C must not retain a temporary string pointer after the call. A str is immutable 
 
 ## Structs by value in native executables
 
-`lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory.
+`lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory. Calls from `@nogc` functions follow the same rules, and so do `@nogc` functions that C calls through a pointer.
 
 ~~~~lumen no-run: needs a compiled C library
 repr(C) struct Pair:

@@ -130,6 +130,24 @@ def lumen_exports(structs, funcs):
     return "\n".join(lines) + "\n"
 
 
+def lumen_nogc(structs, funcs):
+    """The same calls from `@nogc` code, inside `@nogc` functions of the same shape."""
+    lines = []
+    for name, repr_, kind, fields in structs:
+        lines += [f"repr({repr_}) {kind} {name}:"] + [f"    {f}: {t}" for f, t in fields]
+    sigs = [(name, ", ".join(f"p{i}: {t}" for i, t in enumerate(params)), len(params), ret)
+            for name, params, ret in funcs]
+    lines.append('extern "C" from "libdemo.so":')
+    lines += [f"    fn {name}({ps})" + (f" -> {ret}" if ret else "") for name, ps, _, ret in sigs]
+    for name, ps, n, ret in sigs:
+        call = f"{name}({', '.join(f'p{i}' for i in range(n))})"
+        lines += ["@nogc", f"fn in_{name}({ps})" + (f" -> {ret}:" if ret else ":"), "    unsafe:",
+                  f"        return {call}" if ret else f"        {call}"]
+    # Taking the address keeps a function that nothing calls.
+    lines += ["fn main():", "    unsafe:"] + [f"        print(&in_{name})" for name, _, _ in funcs]
+    return "\n".join(lines) + "\n"
+
+
 def split_top(s):
     parts, depth, cur = [], 0, ""
     for ch in s:
@@ -186,7 +204,7 @@ def classes(ty, named, arm):
 def signatures(ir, arm, keyword="declare"):
     named = dict(re.findall(r"^(%[\w.\"]+) = type (.*)$", ir, re.M))
     out = {}
-    for m in re.finditer(rf"^{keyword} (?:dso_local |dllimport |dllexport )*(.*?) ?@(?:lumen_export_)?(\w+)\(", ir, re.M):
+    for m in re.finditer(rf"^{keyword} (?:dso_local |dllimport |dllexport )*(.*?) ?@(?:lumen_export_|lmc_in_)?(\w+)\(", ir, re.M):
         end = closing(ir, m.end() - 1)
         ret = re.sub(r"^(?:(?:signext|zeroext|noundef|inreg) )+", "", m[1])
         params = [classes(p, named, arm) for p in split_top(ir[m.end():end])]
@@ -216,9 +234,10 @@ def main():
     shape = {s[0]: s for s in structs}
     failures, checked = [], 0
     with tempfile.TemporaryDirectory() as td:
-        lm, dll, c = (Path(td) / n for n in ("regs.lm", "exports.lm", "regs.c"))
+        lm, dll, nogc, c = (Path(td) / n for n in ("regs.lm", "exports.lm", "nogc.lm", "regs.c"))
         lm.write_text(lumen_source(structs, funcs))
         dll.write_text(lumen_exports(structs, funcs))
+        nogc.write_text(lumen_nogc(structs, funcs))
         text = c_source(structs, funcs)
         if args.mutate:
             text = text.replace("float a; int b;", "int a; int b;").replace("float a; float b;", "int a; float b;")
@@ -230,7 +249,9 @@ def main():
                 continue
             arm = t.startswith("aarch64")
             want = signatures(cir, arm)
-            for side, src, kind, keyword in (("call", lm, "exe", "declare"), ("export", dll, "cdylib", "define")):
+            for side, src, kind, keyword in (("call", lm, "exe", "declare"), ("export", dll, "cdylib", "define"),
+                                             ("@nogc call", nogc, "exe", "declare"),
+                                             ("@nogc fn", nogc, "exe", "define")):
                 rc, lir, err = run([str(lumen_bin()), "emit", str(src), "--backend", "llvm",
                                     "--kind", kind, "--target", t])
                 if rc:

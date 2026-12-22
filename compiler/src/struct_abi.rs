@@ -25,7 +25,7 @@ enum Arch {
 
 impl Arch {
     fn of(triple: &str) -> Self {
-        if triple.is_empty() || triple.contains("windows") {
+        if triple.is_empty() || triple.contains("windows") || triple.contains("uefi") {
             Arch::Win64
         } else if triple.starts_with("x86_64") {
             Arch::SysV
@@ -35,6 +35,17 @@ impl Arch {
             Arch::Other
         }
     }
+}
+
+/// The target whose rules an `extern "abi"` override selects, or None when
+/// this module does not know the target's struct rules.
+pub fn abi_target<'a>(triple: &'a str, abi: Option<&str>) -> Option<&'a str> {
+    let triple = match abi.map(str::to_ascii_lowercase).as_deref() {
+        Some("win64" | "win64cc") => "x86_64-pc-windows-gnu",
+        Some("sysv64" | "sysv" | "x86_64_sysvcc") => "x86_64-unknown-linux-gnu",
+        _ => triple,
+    };
+    (Arch::of(triple) != Arch::Other).then_some(triple)
 }
 
 /// Argument registers one struct needs, for the System V fit check.
@@ -67,12 +78,15 @@ impl ArgPlacer {
 
     /// Record a scalar argument of LLVM type `llty`.
     pub fn scalar(&mut self, llty: &str) {
-        let left = if matches!(llty, "float" | "double") {
-            &mut self.free.sse
+        let float = matches!(llty, "half" | "bfloat" | "float" | "double") || llty.starts_with('<');
+        let (left, n) = if float {
+            (&mut self.free.sse, 1)
+        } else if llty == "i128" || llty.starts_with('{') {
+            (&mut self.free.int, 2)
         } else {
-            &mut self.free.int
+            (&mut self.free.int, 1)
         };
-        *left = left.saturating_sub(1);
+        *left = left.saturating_sub(n);
     }
 
     /// The LLVM parameter type for struct `st`. A type that starts with `ptr`

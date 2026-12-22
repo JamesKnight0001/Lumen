@@ -3983,12 +3983,13 @@ fn main():
     let main_path = dir.join("wave_k1.lm");
     std::fs::write(&main_path, src).unwrap();
 
-    // Verify LLVM IR emits `sret`, `byval`, `x86_64_sysvcc`, and ZERO boxing in @lmc_test_all_nogc.
+    // Verify LLVM IR emits `sret`, `x86_64_sysvcc`, and ZERO boxing in @lmc_test_all_nogc. Win64
+    // passes a large struct as a plain pointer to a copy; `byval` would put it on the stack.
     let compiled = lumenc::compile(src, &dir, false).unwrap();
     let mut gen = lumenc::llvmgen::LlvmGen::new();
     let ir = gen.generate(&compiled).unwrap();
     assert!(ir.contains("sret("), "missing sret in @nogc IR:\n{ir}");
-    assert!(ir.contains("byval("), "missing byval in @nogc IR:\n{ir}");
+    assert!(!ir.contains("byval("), "byval in Win64 @nogc IR:\n{ir}");
     assert!(ir.contains("x86_64_sysvcc"), "missing sysv64cc in IR:\n{ir}");
     let fn_ir = ir
         .split("define i64 @lmc_test_all_nogc")

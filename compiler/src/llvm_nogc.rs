@@ -313,10 +313,36 @@ impl NativeTy {
     }
 }
 
+/// How a `@nogc` signature passes its values, after the C struct rules.
+struct NgSignature {
+    /// The hidden result pointer, with its attributes.
+    sret: Option<String>,
+    /// The type that carries a struct result in registers.
+    ret_regs: Option<String>,
+    ret_llty: String,
+    params: Vec<NgParam>,
+}
+
+struct NgParam {
+    llty: String,
+    /// A struct that is loaded into registers instead of passed by address.
+    in_registers: bool,
+}
+
+impl NgSignature {
+    fn param_list(&self) -> String {
+        let params = self.params.iter().map(|p| p.llty.as_str());
+        self.sret.as_deref().into_iter().chain(params).collect::<Vec<_>>().join(", ")
+    }
+}
+
 struct NogcCtx {
     func_name: String,
     ret_ty: NativeTy,
     sret_slot: Option<(String, NativeTy)>,
+    /// The LLVM type to load from `sret_slot` when the ABI returns the struct in
+    /// registers. None for a real hidden pointer.
+    ret_regs: Option<String>,
     fastmath: bool,
     locals: HashMap<String, (String, NativeTy)>, // name -> (slot ptr reg, NativeTy)
     var_types: HashMap<String, Type>,
@@ -618,8 +644,6 @@ impl LlvmGen {
         } else {
             NativeTy::from_ast(&f.ret, &self.cabi)?
         };
-        let is_sret = ret_ty.is_aggregate();
-
         let mut sig_params = Vec::with_capacity(f.params.len());
         let mut param_tys = Vec::with_capacity(f.params.len());
         for p in &f.params {
@@ -640,13 +664,7 @@ impl LlvmGen {
                     f.name, p.name
                 ));
             }
-            let attr = if nty.is_aggregate() {
-                format!(
-                    " byval({}) align {}",
-                    nty.slot_llty(&self.cabi),
-                    nty.align(&self.cabi)
-                )
-            } else if p.is_restrict && nty.is_ptr() {
+            let attr = if p.is_restrict && nty.is_ptr() {
                 " noalias".to_string()
             } else {
                 String::new()
@@ -655,20 +673,23 @@ impl LlvmGen {
             param_tys.push(nty);
         }
 
+        let sig = self.ng_signature(f.abi.as_deref(), &ret_ty, &param_tys);
+        let mut prologue = String::new();
         let mut ir_params: Vec<String> = Vec::with_capacity(sig_params.len() + 1);
-        let sret_slot = if is_sret {
-            let sret_ll = ret_ty.slot_llty(&self.cabi);
-            let sret_al = ret_ty.align(&self.cabi);
-            ir_params.push(format!("ptr noalias sret({sret_ll}) align {sret_al} %sret.ptr"));
+        let sret_slot = if let Some(hidden) = &sig.sret {
+            ir_params.push(format!("{} %sret.ptr", hidden.replacen("ptr ", "ptr noalias ", 1)));
             Some(("%sret.ptr".to_string(), ret_ty.clone()))
+        } else if sig.ret_regs.is_some() {
+            let _ = writeln!(prologue, "  %ret.slot = alloca {}", self.ng_reg_buffer(&ret_ty));
+            Some(("%ret.slot".to_string(), ret_ty.clone()))
         } else {
             None
         };
-        for (i, (_, _, nty, attr)) in sig_params.iter().enumerate() {
-            ir_params.push(format!("{}{attr} %a{i}", nty.llty()));
+        for (i, (pass, (_, _, _, attr))) in sig.params.iter().zip(&sig_params).enumerate() {
+            ir_params.push(format!("{}{attr} %a{i}", pass.llty));
         }
         let sig_str = ir_params.join(", ");
-        let ir_ret = if is_sret { "void" } else { ret_ty.llty() };
+        let ir_ret = sig.ret_llty.as_str();
         let cconv = Self::ll_cconv(f.abi.as_deref());
 
         let sec_attr = f
@@ -705,6 +726,7 @@ impl LlvmGen {
             func_name: f.name.clone(),
             ret_ty: ret_ty.clone(),
             sret_slot,
+            ret_regs: sig.ret_regs.clone(),
             fastmath: f.has_attr("fastmath"),
             locals: HashMap::new(),
             var_types: self
@@ -719,11 +741,13 @@ impl LlvmGen {
             dbg_vars: Vec::new(),
         };
 
-        let mut prologue = String::new();
         for (i, (pname, ast_ty, nty, _)) in sig_params.iter().enumerate() {
             let slot = format!("%p{i}.slot");
             let align = nty.align(&self.cabi);
-            if nty.is_aggregate() {
+            if sig.params[i].in_registers {
+                let _ = writeln!(prologue, "  {slot} = alloca {}", self.ng_reg_buffer(nty));
+                let _ = writeln!(prologue, "  store {} %a{i}, ptr {slot}, align 8", sig.params[i].llty);
+            } else if nty.is_aggregate() {
                 let sll = nty.slot_llty(&self.cabi);
                 let sz = nty.elem_size(&self.cabi);
                 let _ = writeln!(prologue, "  {slot} = alloca {sll}, align {align}");
@@ -791,8 +815,10 @@ impl LlvmGen {
         }
         b.push_str(&rest);
         if !terminated {
-            if is_sret {
+            if sig.sret.is_some() {
                 b.push_str("  ret void\n");
+            } else if let Some(ty) = &sig.ret_regs {
+                let _ = writeln!(b, "  ret {ty} zeroinitializer");
             } else {
                 match ret_ty {
                     NativeTy::Void => b.push_str("  ret void\n"),
@@ -1146,7 +1172,13 @@ impl LlvmGen {
             Stmt::Return(Some(e)) => {
                 if let Some((sret_ptr, sret_ty)) = ctx.sret_slot.clone() {
                     self.ng_init_slot(&sret_ptr, &sret_ty, e, ctx, out)?;
-                    out.push_str("  ret void\n");
+                    if let Some(ty) = &ctx.ret_regs {
+                        let r = self.vreg();
+                        let _ = writeln!(out, "  {r} = load {ty}, ptr {sret_ptr}, align 8");
+                        let _ = writeln!(out, "  ret {ty} {r}");
+                    } else {
+                        out.push_str("  ret void\n");
+                    }
                 } else if matches!(ctx.ret_ty, NativeTy::Void) {
                     let _ = self.ng_expr(e, None, ctx, out)?;
                     out.push_str("  ret void\n");
@@ -2889,6 +2921,50 @@ impl LlvmGen {
         Ok((r, work_ty))
     }
 
+    /// The IR signature of a `@nogc` call or definition. Definitions follow the
+    /// C ABI too, so C can call them through a function pointer.
+    fn ng_signature(&self, abi: Option<&str>, ret: &NativeTy, params: &[NativeTy]) -> NgSignature {
+        let target = crate::struct_abi::abi_target(&self.target_triple, abi);
+        let c_struct = |ty: &NativeTy| match ty {
+            NativeTy::Struct(name) => self.cabi.get(name),
+            _ => None,
+        };
+        let ret_regs = target
+            .zip(c_struct(ret))
+            .and_then(|(t, st)| crate::struct_abi::return_type(t, st, &self.cabi));
+        let sret = (ret.is_aggregate() && ret_regs.is_none())
+            .then(|| format!("ptr sret({}) align {}", ret.slot_llty(&self.cabi), ret.align(&self.cabi)));
+        let mut placer = crate::struct_abi::ArgPlacer::new(target.unwrap_or_default(), sret.is_some());
+        let params = params
+            .iter()
+            .map(|ty| {
+                if !ty.is_aggregate() {
+                    placer.scalar(ty.llty());
+                    return NgParam { llty: ty.llty().to_string(), in_registers: false };
+                }
+                let llty = match target.and(c_struct(ty)) {
+                    Some(st) => placer.structure(st, &self.cabi),
+                    // Arrays, and targets without struct rules here: a stack copy.
+                    None => format!("ptr byval({}) align {}", ty.slot_llty(&self.cabi), ty.align(&self.cabi)),
+                };
+                NgParam { in_registers: !llty.starts_with("ptr"), llty }
+            })
+            .collect();
+        let ret_llty = match (&sret, &ret_regs) {
+            (Some(_), _) => "void".to_string(),
+            (None, Some(ty)) => ty.clone(),
+            (None, None) => ret.llty().to_string(),
+        };
+        NgSignature { sret, ret_regs, ret_llty, params }
+    }
+
+    /// Type and alignment of a buffer for `ty` that whole registers can be stored
+    /// to or loaded from.
+    fn ng_reg_buffer(&self, ty: &NativeTy) -> String {
+        let words = ty.elem_size(&self.cabi).div_ceil(8).max(1);
+        format!("[{words} x i64], align {}", ty.align(&self.cabi).max(8))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn ng_finish_abi_call(
         &mut self,
@@ -2900,39 +2976,57 @@ impl LlvmGen {
         out: &mut String,
     ) -> (String, NativeTy) {
         let cconv = Self::ll_cconv(abi);
-        let is_sret = ret_ty.is_aggregate();
+        let arg_tys: Vec<NativeTy> = args.iter().map(|(_, t)| t.clone()).collect();
+        let sig = self.ng_signature(abi, &ret_ty, &arg_tys);
         let mut call_args = Vec::with_capacity(args.len() + 1);
-        let mut decl_tys = Vec::with_capacity(args.len() + 1);
-        let res_slot = if is_sret {
-            let sll = ret_ty.slot_llty(&self.cabi);
-            let sal = ret_ty.align(&self.cabi);
+        let res_slot = sig.sret.as_ref().map(|hidden| {
             let slot = self.vreg();
-            let _ = writeln!(out, "  {slot} = alloca {sll}, align {sal}");
-            decl_tys.push(format!("ptr sret({sll}) align {sal}"));
-            call_args.push(format!("ptr sret({sll}) align {sal} {slot}"));
-            Some(slot)
-        } else {
-            None
-        };
-        for (val, pt) in args {
-            if pt.is_aggregate() {
-                let pll = pt.slot_llty(&self.cabi);
-                let pal = pt.align(&self.cabi);
-                decl_tys.push(format!("ptr byval({pll}) align {pal}"));
-                call_args.push(format!("ptr byval({pll}) align {pal} {val}"));
+            let _ = writeln!(
+                out,
+                "  {slot} = alloca {}, align {}",
+                ret_ty.slot_llty(&self.cabi),
+                ret_ty.align(&self.cabi)
+            );
+            call_args.push(format!("{hidden} {slot}"));
+            slot
+        });
+        for ((val, pt), pass) in args.iter().zip(&sig.params) {
+            // LLVM makes the copy for `byval`. Everywhere else the callee gets
+            // registers, or a pointer to a copy that it may overwrite.
+            if !pt.is_aggregate() || pass.llty.contains("byval") {
+                call_args.push(format!("{} {val}", pass.llty));
+                continue;
+            }
+            let copy = self.vreg();
+            let _ = writeln!(out, "  {copy} = alloca {}", self.ng_reg_buffer(pt));
+            self.need("llvm.memcpy.p0.p0.i64", "void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+            let _ = writeln!(
+                out,
+                "  call void @llvm.memcpy.p0.p0.i64(ptr align 8 {copy}, ptr align {} {val}, i64 {}, i1 false)",
+                pt.align(&self.cabi),
+                pt.elem_size(&self.cabi)
+            );
+            if pass.in_registers {
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = load {}, ptr {copy}, align 8", pass.llty);
+                call_args.push(format!("{} {r}", pass.llty));
             } else {
-                decl_tys.push(pt.llty().to_string());
-                call_args.push(format!("{} {val}", pt.llty()));
+                call_args.push(format!("ptr {copy}"));
             }
         }
-        let ir_ret = if is_sret { "void" } else { ret_ty.llty() };
+        let ir_ret = sig.ret_llty.as_str();
         if let Some(sym) = decl_sym {
-            self.need(
-                sym,
-                &format!("{cconv}{ir_ret} @{sym}({})", decl_tys.join(", ")),
-            );
+            self.need(sym, &format!("{cconv}{ir_ret} @{sym}({})", sig.param_list()));
         }
-        if is_sret {
+        if let Some(ty) = &sig.ret_regs {
+            let r = self.vreg();
+            let slot = self.vreg();
+            let _ = writeln!(out, "  {r} = call {cconv}{ty} {callee_ref}({})", call_args.join(", "));
+            let _ = writeln!(out, "  {slot} = alloca {}", self.ng_reg_buffer(&ret_ty));
+            let _ = writeln!(out, "  store {ty} {r}, ptr {slot}, align 8");
+            return (slot, ret_ty);
+        }
+        if sig.sret.is_some() {
             let _ = writeln!(
                 out,
                 "  call {cconv}void {callee_ref}({})",
@@ -2963,34 +3057,17 @@ impl LlvmGen {
         } else {
             NativeTy::from_ast(&ef.ret, &self.cabi)?
         };
-        let is_sret = ret_ty.is_aggregate();
-        let mut ptys = Vec::with_capacity(ef.params.len());
-        let mut lltys = Vec::with_capacity(ef.params.len() + 1);
-        if is_sret {
-            lltys.push(format!(
-                "ptr sret({}) align {}",
-                ret_ty.slot_llty(&self.cabi),
-                ret_ty.align(&self.cabi)
-            ));
-        }
-        for p in &ef.params {
-            let nty = NativeTy::from_ast(&p.ty, &self.cabi)?;
-            if nty.is_aggregate() {
-                lltys.push(format!(
-                    "ptr byval({}) align {}",
-                    nty.slot_llty(&self.cabi),
-                    nty.align(&self.cabi)
-                ));
-            } else {
-                lltys.push(nty.llty().to_string());
-            }
-            ptys.push(nty);
-        }
-        let cconv = Self::ll_cconv(self.extern_abis.get(&ef.name).map(|s| s.as_str()));
-        let ir_ret = if is_sret { "void" } else { ret_ty.llty() };
+        let ptys = ef
+            .params
+            .iter()
+            .map(|p| NativeTy::from_ast(&p.ty, &self.cabi))
+            .collect::<Result<Vec<_>, _>>()?;
+        let abi = self.extern_abis.get(&ef.name).map(|s| s.as_str());
+        let cconv = Self::ll_cconv(abi);
+        let sig = self.ng_signature(abi, &ret_ty, &ptys);
         self.need(
             &ef.name,
-            &format!("{cconv}{ir_ret} @{}({})", ef.name, lltys.join(", ")),
+            &format!("{cconv}{} @{}({})", sig.ret_llty, ef.name, sig.param_list()),
         );
         Ok((ret_ty, ptys))
     }
