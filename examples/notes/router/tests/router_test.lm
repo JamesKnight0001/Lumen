@@ -1,9 +1,12 @@
 import router
 
-fn show(params, path, body):
-    return router.reply(200, "text/plain", params["id"] + body)
+fn show(req, params):
+    return router.reply(200, "text/plain", params["id"] + req["body"])
 
-fn fails(params, path, body):
+fn request(method, path, body):
+    return {"method": method, "path": path, "body": body, "headers": {}}
+
+fn fails(req, params):
     raise "boom"
 
 @test
@@ -19,8 +22,8 @@ fn requests_reach_their_handler():
     let r = router.router()
     r.on("GET", "/notes/{id}", show)
     r.on("GET", "/fails", fails)
-    assert(r.handle("GET", "/notes/7", "!").body == "7!")
-    assert(r.handle("GET", "/nothing", "").status == 404)
-    assert(r.handle("GET", "/fails", "").status == 500)
-    let refused = r.handle("POST", "/notes/7", "")
+    assert(r.handle(request("GET", "/notes/7", "!")).body == "7!")
+    assert(r.handle(request("GET", "/nothing", "")).status == 404)
+    assert(r.handle(request("GET", "/fails", "")).status == 500)
+    let refused = r.handle(request("POST", "/notes/7", ""))
     assert(refused.status == 405 and refused.headers["Allow"] == "GET")

@@ -1,0 +1,84 @@
+# The web pages. They work without JavaScript: each change is a form, and the
+# answer to it sends the browser back to the list, so reloading is harmless.
+import fs
+import html
+import model
+import requests
+import router
+import url
+
+const PAGE_HTML = fs.embed_text("../web/page.html")
+const FORM_HTML = fs.embed_text("../web/form.html")
+const NOTE_HTML = fs.embed_text("../web/note.html")
+const STYLE_CSS = fs.embed_text("../web/style.css")
+
+fn page(status, query, content):
+    let whole = html.render(PAGE_HTML, {"query": query, "content": content})
+    let r = router.reply(status, "text/html; charset=utf-8", whole.markup)
+    r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    return r
+
+fn form(action, title, body, problem):
+    return html.render(FORM_HTML, {"action": action, "title": title, "body": body, "problem": problem})
+
+fn missing():
+    return page(404, "", html.render("<p>{{text}}</p>", {"text": "There is no such note."}))
+
+fn back_to_list():
+    let r = router.reply(303, "text/plain", "")
+    r.headers["Location"] = "/"
+    return r
+
+# Check a submitted form, then call `save`. A rejected form comes back filled in.
+fn with_form(req, action, save):
+    let fields = url.query_parse(req["body"])
+    let title = requests.field(fields, "title")
+    let body = requests.field(fields, "body").replace("\r\n", "\n")
+    let why = model.problem(title, body)
+    if why != nil:
+        return page(400, "", form(action, title, body, why))
+    return save(title, body)
+
+pub fn add_routes(r, store):
+    let style = fn(req, params) = router.reply(200, "text/css; charset=utf-8", STYLE_CSS)
+
+    let list = fn(req, params):
+        let text = requests.field(requests.query(req), "q")
+        let content = []
+        let notes = store.search(text)
+        if text == "":
+            content.push(form("/", "", "", ""))
+            notes = store.all()
+        content.extend(notes.map(fn(n) = html.render(NOTE_HTML, n)))
+        return page(200, text, content)
+
+    let create = fn(req, params):
+        let save = fn(title, body):
+            store.add(title, body)
+            return back_to_list()
+        return with_form(req, "/", save)
+
+    let edit = fn(req, params):
+        let note = store.get(requests.note_id(params))
+        if note == nil:
+            return missing()
+        return page(200, "", form(f"/edit/{note['id']}", note["title"], note["body"], ""))
+
+    let update = fn(req, params):
+        let id = requests.note_id(params)
+        let save = fn(title, body):
+            if store.change(id, title, body) == nil:
+                return missing()
+            return back_to_list()
+        return with_form(req, f"/edit/{id}", save)
+
+    let remove = fn(req, params):
+        store.delete(requests.note_id(params))
+        return back_to_list()
+
+    r.on("GET", "/style.css", style)
+    r.on("GET", "/", list)
+    r.on("POST", "/", create)
+    r.on("GET", "/edit/{id}", edit)
+    r.on("POST", "/edit/{id}", update)
+    r.on("POST", "/delete/{id}", remove)

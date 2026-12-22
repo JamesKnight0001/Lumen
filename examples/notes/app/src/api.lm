@@ -1,0 +1,59 @@
+# The JSON API.
+import json
+import model
+import requests
+import router
+
+fn send_json(status, value):
+    return router.reply(status, "application/json", json.stringify(value))
+
+fn problem(status, message):
+    return send_json(status, {"error": message})
+
+# Check a request body, then call `save` with its title and text.
+fn with_note(body, save):
+    let data = json.parse(body)
+    if type(data) != "map":
+        return problem(400, "the body must be a JSON object")
+    let text = data.get("body", "")
+    let why = model.problem(data.get("title"), text)
+    if why != nil:
+        return problem(400, why)
+    return save(data["title"], text)
+
+fn found(note):
+    if note == nil:
+        return problem(404, "no such note")
+    return send_json(200, note)
+
+pub fn add_routes(r, store):
+    let list = fn(req, params):
+        let query = requests.query(req)
+        if query.has("q"):
+            return send_json(200, store.search(query["q"][0]))
+        return send_json(200, store.all())
+
+    let create = fn(req, params):
+        let save = fn(title, text):
+            let note = store.add(title, text)
+            let made = send_json(201, note)
+            made.headers["Location"] = f"/notes/{note['id']}"
+            return made
+        return with_note(req["body"], save)
+
+    let show = fn(req, params) = found(store.get(requests.note_id(params)))
+
+    let update = fn(req, params):
+        let save = fn(title, text) = found(store.change(requests.note_id(params), title, text))
+        return with_note(req["body"], save)
+
+    let remove = fn(req, params):
+        if store.delete(requests.note_id(params)):
+            return router.reply(204, "text/plain", "")
+        return found(nil)
+
+    r.on("GET", "/notes", list)
+    r.on("POST", "/notes", create)
+    r.on("GET", "/notes/{id}", show)
+    r.on("PUT", "/notes/{id}", update)
+    r.on("DELETE", "/notes/{id}", remove)

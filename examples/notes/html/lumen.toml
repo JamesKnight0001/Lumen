@@ -1,0 +1,8 @@
+[package]
+name = "html"
+version = "0.1.0"
+description = "HTML templates that escape their values"
+license = "MIT"
+entry = "src/lib.lm"
+
+[dependencies]

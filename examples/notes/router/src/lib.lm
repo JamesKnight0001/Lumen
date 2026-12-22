@@ -1,5 +1,5 @@
 # Match a request to a handler. A segment written {name} matches any text and
-# is passed to the handler in `params`.
+# is passed to the handler in its second argument, `params`.
 import http
 import io
 
@@ -41,8 +41,11 @@ impl Router:
         self.routes.push([method, pattern, handler])
 
     ## Run the handler for a request. An unknown path gives 404, a known path
-    ## with another method 405, and an error in the handler 500.
-    fn handle(self, method, path, body):
+    ## with another method 405, and an error in the handler 500. `req` is a map
+    ## as `http.server_accept` returns it.
+    fn handle(self, req):
+        let method = req["method"]
+        let path = req["path"]
         let allowed = []
         for route in self.routes:
             let params = match_path(route[1], path)
@@ -50,7 +53,7 @@ impl Router:
                 if route[0] == method:
                     let handler = route[2]
                     try:
-                        return handler(params, path, body)
+                        return handler(req, params)
                     catch e:
                         io.eprintln(f"{method} {path}: {e}")
                         return reply(500, "text/plain", "internal error")

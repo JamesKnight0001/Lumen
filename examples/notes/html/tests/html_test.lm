@@ -1,0 +1,28 @@
+import html
+
+fn error_of(template, values):
+    try:
+        html.render(template, values)
+    catch e:
+        return str(e)
+    return ""
+
+@test
+fn values_become_text():
+    let page = html.render("<p title='{{t}}'>{{ body }}</p>", {"t": "a'b\"", "body": "<b>&é"})
+    assert(page.markup == "<p title='a&#39;b&quot;'>&lt;b&gt;&amp;é</p>")
+
+@test
+fn values_are_not_templates():
+    assert(html.render("{{a}}{{b}}", {"a": "{{b}}", "b": 2}).markup == "{{b}}2")
+
+@test
+fn rendered_parts_can_be_nested():
+    let items = ["x", "<"].map(fn(t) = html.render("<li>{{t}}</li>", {"t": t}))
+    assert(html.render("<ul>{{items}}</ul>", {"items": items}).markup == "<ul><li>x</li><li>&lt;</li></ul>")
+    assert(html.render("{{a}}", {"a": html.safe("<hr>")}).markup == "<hr>")
+
+@test
+fn mistakes_are_errors():
+    assert(error_of("{{a}}", {}).contains("no value for a"))
+    assert(error_of("{{a", {"a": 1}).contains("without"))

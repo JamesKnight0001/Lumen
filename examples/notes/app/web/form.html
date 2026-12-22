@@ -1,0 +1,9 @@
+<form method="post" action="{{action}}" class="note">
+<p class="problem" role="alert">{{problem}}</p>
+<label for="title">Title</label>
+<input id="title" name="title" maxlength="200" required value="{{title}}">
+<label for="body">Text</label>
+<textarea id="body" name="body" rows="4">
+{{body}}</textarea>
+<button id="save">Save</button>
+</form>

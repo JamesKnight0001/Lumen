@@ -1,0 +1,36 @@
+# HTML templates. A value becomes text on the page, never markup, unless it is
+# itself the result of `render` or was marked with `safe`.
+
+pub struct Safe:
+    markup: str
+
+## Markup that is known to be harmless, such as a constant.
+pub fn safe(markup: str) -> Safe:
+    return Safe(markup)
+
+pub fn escape(text: str) -> str:
+    let out = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return out.replace("\"", "&quot;").replace("'", "&#39;")
+
+fn show(value):
+    if type(value) == "struct":
+        return value.markup
+    if type(value) == "list":
+        return "".join(value.map(show))
+    return escape(str(value))
+
+## Fill each {{name}} in `template` from the map `values`. A list shows its
+## values one after another. A name without a value is an error.
+pub fn render(template: str, values) -> Safe:
+    let parts = template.split("{{")
+    let out = [parts[0]]
+    for part in parts[1:]:
+        let close = part.find("}}")
+        if close < 0:
+            raise "template: {{ without }}"
+        let name = part[0:close].trim()
+        if not values.has(name):
+            raise f"template: no value for {name}"
+        out.push(show(values[name]))
+        out.push(part[close + 2:])
+    return Safe("".join(out))

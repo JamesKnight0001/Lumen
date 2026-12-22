@@ -1,0 +1,32 @@
+# What the API and the web pages both need from a request.
+import url
+
+# A note id from a path, or nil.
+pub fn note_id(params):
+    let text = params["id"]
+    if text.len() > 15:
+        return nil
+    for c in text:
+        if not is_digit(c):
+            return nil
+    return int(text)
+
+## Whether to answer a request at all. A page on another site can make the
+## browser send requests here, so a change must come from this site's own
+## pages (`Origin`), and the address must be this computer's (`Host`).
+## Programs other than browsers send no `Origin`.
+pub fn allowed(req, port) -> bool:
+    let host = req["headers"].get("host", "")
+    if host != f"127.0.0.1:{port}" and host != f"localhost:{port}":
+        return false
+    let origin = req["headers"].get("origin")
+    return req["method"] == "GET" or origin == nil or origin == "http://" + host
+
+pub fn query(req):
+    return url.query_parse(url.parse(req["path"])["query"])
+
+## The text of the first form or query field with this name, or "".
+pub fn field(fields, name) -> str:
+    if fields.has(name):
+        return fields[name][0]
+    return ""
