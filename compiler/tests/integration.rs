@@ -3726,7 +3726,9 @@ async fn run_all():
     await async.sleep_ms(5)
     let gathered = await async.gather([mul2(3), mul2(4), await_helper()])
     let joined = await j
-    let winner = await async.select([async.sleep_ms(40), mul2(9)])
+    # The sleep outlasts any scheduling stall, so it can only be returned if
+    # select ignores which task finished first.
+    let winner = await async.select([async.sleep_ms(60000), mul2(9)])
     print(joined, gathered, winner)
 
     # Async TCP loopback echo
@@ -4537,7 +4539,7 @@ fn main():
 
 #[test]
 fn wave_l2b_net_http_ws_url_and_sqlite() {
-    let dir = std::env::temp_dir().join("lumen_wave_l2b_test");
+    let dir = std::env::temp_dir().join(format!("lumen_wave_l2b_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join("l2b.lm");
@@ -4976,7 +4978,7 @@ fn main():
 
 #[test]
 fn wave_l3_ffi_bindgen_and_cross_targets() {
-    let dir = std::env::temp_dir().join("lumen_wave_l3_test");
+    let dir = std::env::temp_dir().join(format!("lumen_wave_l3_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lumen = env!("CARGO_BIN_EXE_lumen");
