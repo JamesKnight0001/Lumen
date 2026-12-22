@@ -158,6 +158,7 @@ CASES = [
     ("tests/regressions/str_find_start.lm", "both", None),  # str.find(sub, start) follows Python on every engine
     ("tests/regressions/vm_frame_stack.lm", "both", None),  # deep, wide calls overflow the VM register stack into heap frames
     ("tests/regressions/join_and_fstring_text.lm", "both", None),  # join and f-string fast paths keep each value's text
+    ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
     ("tests/regressions/closure_forms.lm", "both", None),

@@ -226,6 +226,28 @@ backend to unboxed 64-bit native code (no `wrap48` or NaN-boxing overhead).
 Inside `@nogc` or freestanding functions, `asm("...", ...)` emits LLVM inline
 assembly.
 
+A `@nogc` function can take a function pointer, typed `fn(i64) -> i64`. Pass
+a `@nogc` function by name, and the call goes straight to its native code:
+
+```lumen
+@nogc
+fn square(n: i64) -> i64:
+    return n * n
+
+@nogc
+fn apply(cb: fn(i64) -> i64, n: i64) -> i64:
+    return cb(n)
+
+fn main():
+    print(apply(square, 7))   # 49
+```
+
+A function without `@nogc` may allocate, so passing one there is a compile
+error that says to mark it `@nogc`. A function value held in a variable
+(`let f = square`) is a managed closure. Passing that variable stops the
+native build with an error that names the line; pass the function by name
+instead.
+
 - **`atomic.*`**: Hardware atomic memory ops (`fence`, `load/store/add/sub/xchg/cas` on `u32`/`u64`/`i64`).
 - **`thread.*` & `sync.*`**: OS threads (`spawn`, `join`, `cpu_count`, `current_id`, `yield`, `sleep_ms`) with per-thread TLS GC state, plus `mutex_*`, `spinlock_*`, `barrier_*`, and bounded `channel_*`.
 - **`parallel.for_range(lo, hi, &worker, ctx)` & `parallel for i in lo..hi:`**: Persistent work-stealing/fork-join thread pool over raw integer ranges (including first-class `parallel for` loop syntax).

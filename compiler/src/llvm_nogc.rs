@@ -907,11 +907,22 @@ impl LlvmGen {
                     let _ = writeln!(b, "  {dv} = bitcast i64 {r} to double");
                     dv
                 }
-                NativeTy::Ptr(_) | NativeTy::FnPtr => {
+                NativeTy::Ptr(_) => {
                     self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
                     let r = format!("%u{i}");
                     let pv = format!("%p{i}");
                     let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argint(i64 %a{i})");
+                    let _ = writeln!(b, "  {pv} = inttoptr i64 {r} to ptr");
+                    pv
+                }
+                // Managed callers pass a @nogc function's native entry as an
+                // integer (see gen_call); anything else is rejected at run
+                // time instead of being called as code.
+                NativeTy::FnPtr => {
+                    self.need("lumen_ffi_argfnptr", "i64 @lumen_ffi_argfnptr(i64)");
+                    let r = format!("%u{i}");
+                    let pv = format!("%p{i}");
+                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argfnptr(i64 %a{i})");
                     let _ = writeln!(b, "  {pv} = inttoptr i64 {r} to ptr");
                     pv
                 }

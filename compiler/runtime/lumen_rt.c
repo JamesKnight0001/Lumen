@@ -4569,6 +4569,17 @@ int64_t lumen_ffi_argint(LumenVal v) {
     return 0;
 }
 
+// A function-pointer parameter of a @nogc function, called from managed code.
+// Only a native address (an integer, or nil for NULL) is valid: a Lumen
+// closure object is not code, and calling it would crash.
+int64_t lumen_ffi_argfnptr(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    if (lumen_is_nil(v)) return 0;
+    lumen_die("a @nogc function pointer parameter needs a @nogc function or a native address; "
+              "pass the @nogc function by name, as in apply(square, 3)");
+    return 0;
+}
+
 int64_t lumen_ffi_argdouble(LumenVal v) {
     // FFI float arg: coerce any numeric Lumen value to a double, then return its
     // raw bits so the caller/asm can place it in an xmm register unchanged.

@@ -5124,9 +5124,25 @@ impl LlvmGen {
         if self.fns.contains_key(&name) {
             let f = self.fns.get(&name).expect("function checked above");
             self.check_arity(&name, args.len(), f.params.len())?;
+            let fn_ptr_params: Vec<Option<String>> = if f.has_attr("nogc") {
+                f.params
+                    .iter()
+                    .map(|p| matches!(p.ty, Type::FnPtr { .. }).then(|| p.name.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let sym = Self::sym(&name);
             let mut argvals = Vec::new();
-            for a in args {
+            for (i, a) in args.iter().enumerate() {
+                if let (Some(Some(pname)), Expr::Ident(target)) = (fn_ptr_params.get(i), a) {
+                    if !ctx.locals.contains_key(target) {
+                        if let Some(v) = self.nogc_fn_ptr_arg(&name, pname, target, ctx, out)? {
+                            argvals.push(v);
+                            continue;
+                        }
+                    }
+                }
                 argvals.push(self.gen_expr(a, ctx, out)?);
             }
             let sig = argvals
@@ -5142,6 +5158,36 @@ impl LlvmGen {
             return Ok(r);
         }
         Err(format!("undefined function '{name}'"))
+    }
+
+    /// A function named as the argument for a function-pointer parameter of a
+    /// @nogc function: pass its native entry, boxed as an integer. A managed
+    /// function has no such entry and could allocate, so it is a compile
+    /// error. None when `target` is not a function (an ordinary value).
+    fn nogc_fn_ptr_arg(
+        &mut self,
+        callee: &str,
+        param: &str,
+        target: &str,
+        ctx: &Ctx,
+        out: &mut String,
+    ) -> Result<Option<String>, String> {
+        let Some(tf) = self.fns.get(target) else {
+            return Ok(None);
+        };
+        if !tf.has_attr("nogc") {
+            return Err(format!(
+                "cannot pass '{target}' to parameter '{param}' of @nogc fn '{callee}': '{target}' is not @nogc, so it may allocate; mark it @nogc (line {})",
+                ctx.dbg_line
+            ));
+        }
+        let native = Self::nogc_sym(target);
+        let addr = self.vreg();
+        let _ = writeln!(out, "  {addr} = ptrtoint ptr @{native} to i64");
+        self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
+        let boxed = self.vreg();
+        let _ = writeln!(out, "  {boxed} = call i64 @lumen_from_int(i64 {addr})");
+        Ok(Some(boxed))
     }
 
     fn gen_indirect(

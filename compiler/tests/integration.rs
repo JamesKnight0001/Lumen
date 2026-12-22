@@ -5977,3 +5977,48 @@ fn from_imports_name_stdlib_module_functions() {
     );
     assert!(d.contains("internal to the stdlib module 'csv'"), "{d}");
 }
+
+/// A function-pointer parameter of a @nogc function only takes native code.
+/// Naming a managed function there is a compile error (it could allocate),
+/// and a closure value reaching it at run time is a reported error with the
+/// line, not a call into a heap object (which used to segfault).
+#[test]
+fn nogc_fn_pointer_params_reject_managed_functions() {
+    let dir = std::env::temp_dir().join(format!("lumen_nogc_fnptr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let head = "@nogc\nfn sq(n: i64) -> i64:\n    return n * n\n\nfn managed(n: i64) -> i64:\n    let xs = [n]\n    return xs.len()\n\n@nogc\nfn apply(cb: fn(i64) -> i64, n: i64) -> i64:\n    return cb(n)\n\n";
+    std::fs::write(dir.join("named.lm"), format!("{head}fn main():\n    print(apply(managed, 4))\n")).unwrap();
+    std::fs::write(
+        dir.join("value.lm"),
+        format!("{head}fn main():\n    let f = sq\n    print(\"before\")\n    print(apply(f, 7))\n"),
+    )
+    .unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let exe = |n: &str| dir.join(format!("{n}{}", if cfg!(windows) { ".exe" } else { "" }));
+    let named = std::process::Command::new(lumen)
+        .args(["build", "named.lm", "--backend", "llvm", "-o"])
+        .arg(exe("named"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&named.stderr);
+    assert!(!named.status.success(), "managed fn accepted: {err}");
+    assert!(err.contains("cannot pass 'managed' to parameter 'cb' of @nogc fn 'apply'"), "{err}");
+    assert!(err.contains("14 |"), "error names the line: {err}");
+
+    let bld = std::process::Command::new(lumen)
+        .args(["build", "value.lm", "--backend", "llvm", "-o"])
+        .arg(exe("value"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(bld.status.success(), "{}", String::from_utf8_lossy(&bld.stderr));
+    let out = std::process::Command::new(exe("value")).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "before");
+    assert!(err.contains("@nogc function pointer parameter"), "{err}");
+    assert!(err.contains("line 16"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

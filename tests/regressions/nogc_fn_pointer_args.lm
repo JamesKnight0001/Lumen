@@ -1,0 +1,27 @@
+# A @nogc function passed by name to a function-pointer parameter of a
+# @nogc function runs through its native entry on LLVM (it used to segfault).
+
+@nogc
+fn square(n: i64) -> i64:
+    return n * n
+
+@nogc
+fn twice(n: i64) -> i64:
+    return n + n
+
+@nogc
+fn apply(cb: fn(i64) -> i64, n: i64) -> i64:
+    return cb(n)
+
+@nogc
+fn compose(f: fn(i64) -> i64, g: fn(i64) -> i64, n: i64) -> i64:
+    return f(g(n))
+
+fn main():
+    print(apply(square, 7))
+    print(apply(twice, 21))
+    print(compose(square, twice, 3))
+    let total = 0
+    for i in range(5):
+        total = total + apply(square, i)
+    print(total)
