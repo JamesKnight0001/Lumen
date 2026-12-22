@@ -9,6 +9,10 @@ use std::sync::{Mutex, OnceLock};
 
 mod cli_tools;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[global_allocator]
+static ALLOCATOR: lumenc::small_alloc::SmallAlloc = lumenc::small_alloc::SmallAlloc;
+
 use lumenc::exports::ExportPlan;
 use lumenc::{ast, codegen, interp, lexer, CompileError};
 

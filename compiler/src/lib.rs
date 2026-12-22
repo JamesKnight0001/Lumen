@@ -54,6 +54,8 @@ pub mod refs;
 pub mod regex_engine;
 pub mod runtime_source;
 pub mod sha256;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod small_alloc;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
