@@ -1,0 +1,13 @@
+eval s
+eval y
+eval x
+P(x: 4, y: 1.5, s: "a")
+eval y
+eval x
+P(x: 5, y: 2.5, s: nil)
+P(x: 1, y: 1.0, s: "1")
+Box(a: P(x: 2, y: 3.0, s: "a"), b: P(x: 2, y: 2.0, s: "b"))
+eval x
+eval y
+eval s
+P(x: 1, y: 2.0, s: "c")

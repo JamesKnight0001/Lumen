@@ -6239,8 +6239,8 @@ impl LlvmGen {
     }
 
     // Named-argument call: only valid for struct construction (Point(x=3,y=4)).
-    // Reorder the named args into the struct's field order, then build it via the
-    // positional ctor. Mirrors the asm backend's gen_ncall + gen_struct.
+    // Fields are evaluated in the order the call writes them, not in declaration
+    // order: a field value may change what a later one reads.
     fn gen_ncall(
         &mut self,
         callee: &Expr,
@@ -6265,17 +6265,8 @@ impl LlvmGen {
                 return Err(format!("duplicate field '{}' on struct '{}'", field, name));
             }
         }
-        // map each field to its supplied value (by name), in field order
-        let mut ordered: Vec<Expr> = Vec::with_capacity(sdef.fields.len());
-        for fld in &sdef.fields {
-            let val = args
-                .iter()
-                .find(|(n, _)| n == &fld.name)
-                .map(|(_, e)| e.clone())
-                .unwrap_or(Expr::Nil);
-            ordered.push(val);
-        }
-        self.gen_struct(&name, &ordered, ctx, out)
+        let given: Vec<(&str, &Expr)> = args.iter().map(|(n, e)| (n.as_str(), e)).collect();
+        self.gen_struct_fields(&name, &given, ctx, out)
     }
 
     fn gen_struct(
@@ -6293,6 +6284,19 @@ impl LlvmGen {
                 args.len()
             ));
         }
+        let given: Vec<(&str, &Expr)> = sdef.fields.iter().map(|f| f.name.as_str()).zip(args).collect();
+        self.gen_struct_fields(name, &given, ctx, out)
+    }
+
+    /// Build a struct, setting each given field in turn. Fields left out are nil.
+    fn gen_struct_fields(
+        &mut self,
+        name: &str,
+        given: &[(&str, &Expr)],
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        let sdef = self.structs.get(name).cloned().ok_or("unknown struct")?;
         // arena-allocate when this ctor initializes a non-escaping local. Clear
         // arena_now first so field-value sub-expressions stay on the heap.
         let arena = ctx.arena_now;
@@ -6322,20 +6326,17 @@ impl LlvmGen {
         let svslot = self.vreg();
         let _ = writeln!(out, "  {svslot} = alloca i64");
         let _ = writeln!(out, "  store i64 {sv}, ptr {svslot}");
-        // set fields positionally
-        for (i, fld) in sdef.fields.iter().enumerate() {
-            if i < args.len() {
-                let v = self.gen_expr(&args[i], ctx, out)?;
-                let g = self.add_str(&fld.name);
-                let fp = self.vreg();
-                let _ = writeln!(out, "  {fp} = {g}");
-                let s = self.vreg();
-                let _ = writeln!(out, "  {s} = load i64, ptr {svslot}");
-                let _ = writeln!(
-                    out,
-                    "  call void @lumen_struct_set(i64 {s}, ptr {fp}, i64 {v})"
-                );
-            }
+        for (field, value) in given {
+            let v = self.gen_expr(value, ctx, out)?;
+            let g = self.add_str(field);
+            let fp = self.vreg();
+            let _ = writeln!(out, "  {fp} = {g}");
+            let s = self.vreg();
+            let _ = writeln!(out, "  {s} = load i64, ptr {svslot}");
+            let _ = writeln!(
+                out,
+                "  call void @lumen_struct_set(i64 {s}, ptr {fp}, i64 {v})"
+            );
         }
         let r = self.vreg();
         let _ = writeln!(out, "  {r} = load i64, ptr {svslot}");

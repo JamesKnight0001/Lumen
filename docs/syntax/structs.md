@@ -16,7 +16,7 @@ print(v)                     # Vec2(x: 3.0, y: 4.0)
 ## Constructing and reading
 
 In a named construction such as `Vec2(y: 4.0, x: 3.0)`, you can supply
-fields in any order. Omitted fields start as `nil` on a managed struct.
+fields in any order; their values are evaluated in the order you write them. Omitted fields start as `nil` on a managed struct.
 Duplicate and unknown field names are errors. Printing a struct shows its
 fields in declaration order.
 
