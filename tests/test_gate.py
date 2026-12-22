@@ -77,6 +77,18 @@ class GateContract(unittest.TestCase):
         self.assertNotIn("[PASS] one", r["reason"])
         self.assertIn("FAIL bad", out)
 
+    def test_failing_suite_is_annotated_on_github_only(self):
+        plan = [suite("bad", "print('FAIL case_7: 100% wrong'); raise SystemExit(1)"),
+                suite("good", "print('error: expected by the test')")]
+        for on_github in ("true", ""):
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": on_github}):
+                _, out, _ = self.run_gate(plan)
+            notes = [ln for ln in out.splitlines() if ln.startswith("::error")]
+            self.assertEqual(len(notes), 1 if on_github else 0)
+            if on_github:
+                self.assertIn("title=gate bad::", notes[0])
+                self.assertIn("FAIL case_7: 100%25 wrong%0A", notes[0])
+
     def test_timeout_is_a_failure(self):
         hang = suite("hang", "import time; time.sleep(30)", timeout=1)
         rc, _, rep = self.run_gate([suite("build", "pass"), hang])

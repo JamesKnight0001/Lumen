@@ -292,6 +292,23 @@ def evaluate(suite, rc, out, elapsed):
     return rec
 
 
+FAILURE_LINE = re.compile(r"FAIL|MISMATCH|panicked|\berror\b|Error:|Traceback", re.I)
+
+
+def github_annotation(name, reason, out):
+    """A GitHub workflow command that shows a failing suite on the run page.
+
+    Job logs and artifacts need a login; annotations do not. It carries the
+    lines that look like failures, then the end of the output.
+    """
+    lines = [ln.rstrip() for ln in out.splitlines() if ln.strip()]
+    failing = [ln[:300] for ln in lines if FAILURE_LINE.search(ln)][:25]
+    text = "\n".join([reason, "-- failing lines --", *failing,
+                      "-- end of output --", *(ln[:300] for ln in lines[-15:])])[:6000]
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::error title=gate {name}::{text}"
+
+
 def main():
     ap = argparse.ArgumentParser(description="Lumen verification gate")
     ap.add_argument("level", choices=list(LEVELS))
@@ -354,6 +371,7 @@ def main():
             if missing:
                 rec = {"suite": s.name, "level": s.level, "status": "FAIL",
                        "reason": "missing required input: " + os.path.relpath(missing[0], ROOT)}
+        out = ""
         if rec is None:
             print(f"  ... {s.name}", flush=True)
             st = time.time()
@@ -367,6 +385,8 @@ def main():
         secs = f" {rec['seconds']}s" if "seconds" in rec else ""
         reason = f" - {rec['reason']}" if rec.get("reason") else ""
         print(f"{rec['status']:4} {s.name}{counts}{secs}{reason}", flush=True)
+        if rec["status"] == "FAIL" and os.environ.get("GITHUB_ACTIONS") == "true":
+            print(github_annotation(s.name, rec.get("reason") or "failed", out), flush=True)
 
     statuses = [r["status"] for r in report["suites"]]
     report["status"] = "FAIL" if "FAIL" in statuses else "PASS"
