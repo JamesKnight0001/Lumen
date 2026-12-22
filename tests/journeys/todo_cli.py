@@ -77,27 +77,11 @@ class Journey:
         got = self.todos()
         self.check(name, got == expected, f"-> {got!r}")
 
-    def add_unicode(self):
-        """Add the non-ASCII todo. A Windows executable receives its arguments
-        in the system code page (documented on the page), so there the gap is
-        reported and the text is added to the file directly."""
-        rc, out = run(self.command + ["add", UNICODE], self.work)
-        got = self.todos()
-        intact = isinstance(got, list) and len(got) == 2 and got[1]["text"] == UNICODE
-        if rc == 0 and out == "added 2\n" and intact:
-            self.check("add non-ASCII text", True)
-        elif os.name == "nt" and self.engine == "llvm" and rc == 0:
-            print(f"KNOWN GAP {self.engine}: a non-ASCII argument is stored damaged on Windows")
-            fixed = [{"text": "buy milk", "done": False}, {"text": UNICODE, "done": False}]
-            self.store.write_text(json.dumps(fixed, ensure_ascii=False), encoding="utf-8")
-        else:
-            self.check("add non-ASCII text", False, f"-> exit {rc}, {out!r}, {got!r}")
-
     def walk(self):
         usage = "error: usage: add <text> | list | complete <n>\n"
         self.step(["list"], 0, "nothing to do\n")
         self.step(["add", "buy", "milk"], 0, "added 1\n")
-        self.add_unicode()
+        self.step(["add", UNICODE], 0, "added 2\n")
         self.step(["list"], 0, f"1. [ ] buy milk\n2. [ ] {UNICODE}\n")
         self.step(["complete", "1"], 0, "completed 1\n")
         self.step(["list"], 0, f"1. [x] buy milk\n2. [ ] {UNICODE}\n")

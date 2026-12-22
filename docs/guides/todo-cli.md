@@ -116,8 +116,3 @@ A mistake prints a message and exits with status 1. Try
 lumen build todo.lm -o todo.exe
 .\todo.exe list
 ```
-
-**Windows limitation:** a built executable currently receives its arguments
-in the system code page, so it damages text outside that code page, such as
-`✓` or `日本`. Add non-ASCII todos with `lumen run`. The executable lists and
-completes them correctly.
