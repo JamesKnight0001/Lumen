@@ -1,0 +1,34 @@
+true
+naïve ✓ 日本語 😀
+naïve ✓ 日本語 😀
+true second
+true true
+nil
+false false nil
+mkdir true false
+chdir true true
+write true true
+crème ✓
+日本語
+
+bytes 21 21
+exists true true false true
+list ["café ✓.txt"] ["café ✓.txt"] ["./café ✓.txt"]
+stat 21 true false false
+nested true true
+walk ["café ✓.txt", "été/日本語/😀.txt"]
+copy true true
+abs true
+chmod true
+mkstemp true true true
+rename true false true
+delete true false false
+long true long true
+3 true true
+back true true
+missing nil false false nil
+false false false false false
+false -1 nil nil
+false nil [] false
+cannot read absent ✓
+cleanup false true false

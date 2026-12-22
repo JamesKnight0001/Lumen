@@ -1584,7 +1584,12 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_os_setenv",
         eval: |a| {
-            std::env::set_var(str_arg(a, 0), str_arg(a, 1));
+            let (name, value) = (str_arg(a, 0), str_arg(a, 1));
+            // set_var panics on these, and no system can store them.
+            if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+                return Ok(Value::Bool(false));
+            }
+            std::env::set_var(name, value);
             Ok(Value::Bool(true))
         },
     },
@@ -8302,12 +8307,12 @@ fn mmap_table() -> &'static std::sync::Mutex<std::collections::HashMap<usize, In
 #[cfg(windows)]
 fn interp_mmap_ro(path: &str) -> usize {
     use std::ffi::c_void;
-    let Ok(cpath) = std::ffi::CString::new(path) else {
+    let Some(wide) = crate::ffi::wide_path(path) else {
         return 0;
     };
     extern "system" {
-        fn CreateFileA(
-            name: *const i8,
+        fn CreateFileW(
+            name: *const u16,
             access: u32,
             share: u32,
             sa: *mut c_void,
@@ -8335,8 +8340,8 @@ fn interp_mmap_ro(path: &str) -> usize {
     }
     const INVALID_HANDLE: *mut c_void = (-1isize) as *mut c_void;
     unsafe {
-        let hf = CreateFileA(
-            cpath.as_ptr(),
+        let hf = CreateFileW(
+            wide.as_ptr(),
             0x8000_0000, // GENERIC_READ
             3,           // FILE_SHARE_READ | FILE_SHARE_WRITE
             std::ptr::null_mut(),
@@ -8461,12 +8466,12 @@ fn interp_mmap_rw(path: &str, size: i64) -> usize {
     if size <= 0 {
         return 0;
     }
-    let Ok(cpath) = std::ffi::CString::new(path) else {
+    let Some(wide) = crate::ffi::wide_path(path) else {
         return 0;
     };
     extern "system" {
-        fn CreateFileA(
-            name: *const i8,
+        fn CreateFileW(
+            name: *const u16,
             access: u32,
             share: u32,
             sa: *mut c_void,
@@ -8495,8 +8500,8 @@ fn interp_mmap_rw(path: &str, size: i64) -> usize {
     }
     const INVALID_HANDLE: *mut c_void = (-1isize) as *mut c_void;
     unsafe {
-        let hf = CreateFileA(
-            cpath.as_ptr(),
+        let hf = CreateFileW(
+            wide.as_ptr(),
             0xC000_0000, // GENERIC_READ | GENERIC_WRITE
             3,
             std::ptr::null_mut(),

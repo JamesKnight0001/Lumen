@@ -193,6 +193,18 @@ os.rmdir("out")
 arguments include the CLI and the script. A native executable receives
 its own command line.
 
+File paths, environment variables, arguments and command lines are UTF-8
+text on every platform, including Windows:
+
+```lumen
+import os
+print(os.setenv("CAFÉ", "crème"), os.getenv("CAFÉ") == "crème")  # true true
+print(os.write("menu ✓.txt", "thé\n"))  # true
+print(os.exists("menu ✓.txt"), os.remove("menu ✓.txt"))  # true true
+```
+
+`os.setenv` returns `false` for a name that is empty or contains `=`.
+
 ## The `rand` module (`import rand`)
 
 The generator uses SplitMix64. Set a seed to repeat a sequence.

@@ -13,7 +13,7 @@ use std::os::raw::{c_char, c_void};
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryExA(name: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     #[allow(dead_code)]
     fn FreeLibrary(module: *mut c_void) -> i32;
@@ -120,8 +120,15 @@ fn typed_library_cache_key(library: &str) -> String {
     }
 }
 
+/// `path` as NUL-terminated UTF-16 for the wide Win32 functions; the narrow
+/// ones read the ANSI code page. `None` when it contains a NUL.
 #[cfg(windows)]
-unsafe fn open_typed_library(library: &str, name: *const c_char) -> *mut c_void {
+pub(crate) fn wide_path(path: &str) -> Option<Vec<u16>> {
+    (!path.contains('\0')).then(|| path.encode_utf16().chain([0]).collect())
+}
+
+#[cfg(windows)]
+unsafe fn open_typed_library(library: &str, _name: *const c_char) -> *mut c_void {
     const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
     const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
     // Explicit relative paths are intentional loads. Resolve them before
@@ -129,13 +136,7 @@ unsafe fn open_typed_library(library: &str, name: *const c_char) -> *mut c_void 
     let explicit_path = library.contains('/') || library.contains('\\');
     let resolved = if explicit_path {
         match std::path::Path::new(library).canonicalize() {
-            Ok(path) => match CString::new(path.to_string_lossy().as_bytes()) {
-                Ok(path) => Some(path),
-                Err(_) => {
-                    SetLastError(123);
-                    return std::ptr::null_mut();
-                }
-            },
+            Ok(path) => Some(path.to_string_lossy().into_owned()),
             Err(_) => {
                 SetLastError(126);
                 return std::ptr::null_mut();
@@ -148,8 +149,11 @@ unsafe fn open_typed_library(library: &str, name: *const c_char) -> *mut c_void 
     if resolved.is_some() || std::path::Path::new(library).is_absolute() {
         flags |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
     }
-    let name = resolved.as_ref().map_or(name, |path| path.as_ptr());
-    LoadLibraryExA(name, std::ptr::null_mut(), flags)
+    let Some(name) = wide_path(resolved.as_deref().unwrap_or(library)) else {
+        SetLastError(123); // ERROR_INVALID_NAME
+        return std::ptr::null_mut();
+    };
+    LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), flags)
 }
 
 #[cfg(unix)]

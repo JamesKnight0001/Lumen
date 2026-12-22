@@ -1,0 +1,66 @@
+# Environment variables and file paths are UTF-8 on every engine (COMPAT-13).
+# On Windows the C library's narrow functions use the ANSI code page, which has
+# no "✓" and reads the UTF-8 bytes of "é" as two other characters.
+import os
+import fs
+
+# --- environment ---
+print(os.setenv("LUMEN_CAFÉ_✓", "naïve ✓ 日本語 😀"))
+print(os.getenv("LUMEN_CAFÉ_✓"))
+print(os.environ()["LUMEN_CAFÉ_✓"])
+print(os.setenv("LUMEN_CAFÉ_✓", "second"), os.getenv("LUMEN_CAFÉ_✓"))
+print(os.setenv("LUMEN_EMPTY_✓", ""), os.getenv("LUMEN_EMPTY_✓") == "")
+print(os.getenv("LUMEN_ABSENT_✓"))
+print(os.setenv("", "x"), os.setenv("LUMEN_✓=", "x"), os.getenv("LUMEN_✓"))
+
+# --- files, relative to a non-ASCII working directory ---
+let start = os.cwd()
+let root = fs.temp_dir() + "/lumen_dossier_é✓_" + str(os.getpid())
+print("mkdir", os.mkdir(root), os.mkdir(root))
+print("chdir", os.chdir(root), os.cwd().endswith("lumen_dossier_é✓_" + str(os.getpid())))
+
+let name = "café ✓.txt"
+print("write", os.write(name, "crème ✓\n"), os.append(name, "日本語\n"))
+print(os.read(name))
+print("bytes", fs.read_bytes(name).len(), fs.size(name))
+print("exists", os.exists(name), os.is_file(name), os.is_dir(name), os.is_dir("../" + "lumen_dossier_é✓_" + str(os.getpid())))
+print("list", os.listdir("."), fs.glob("caf*✓.txt"), fs.glob("./caf*"))
+let st = fs.stat(name)
+print("stat", st["size"], st["is_file"], st["is_dir"], st["is_symlink"])
+
+print("nested", fs.mkdir_all("été/日本語"), fs.write_text("été/日本語/😀.txt", "x"))
+print("walk", fs.walk("."))
+print("copy", fs.copy(name, "été/copié.txt"), fs.read_text("été/copié.txt") == os.read(name))
+print("abs", fs.exists(root + "/été/copié.txt"))
+print("chmod", fs.chmod(name, 420))
+
+let tmp = fs.mkstemp("é✓_")
+print("mkstemp", tmp.find("é✓_") >= 0, os.exists(tmp), os.remove(tmp))
+
+print("rename", os.rename(name, "renommé ✓.txt"), os.exists(name), os.exists("renommé ✓.txt"))
+print("delete", os.remove("renommé ✓.txt"), os.exists("renommé ✓.txt"), os.remove("renommé ✓.txt"))
+
+# --- a long name: 84 UTF-16 units, but 244 bytes, so that the whole path is
+# within the Windows limit of 260 units and beyond it in bytes ---
+let long = ""
+for i in 0..80:
+    long = long + "✓"
+long = long + ".txt"
+print("long", os.write(long, "long"), os.read(long), os.listdir(".")[1] == long)
+print(fs.walk(".").len(), os.is_file(root + "/" + long), os.remove(long))
+print("back", os.chdir(start), os.cwd() == start)
+
+# --- failing paths ---
+let missing = root + "/absent ✓/fichier.txt"
+print("missing", os.read(missing), os.write(missing, "x"), os.append(missing, "x"), os.listdir(missing))
+print(os.exists(missing), os.remove(missing), os.rmdir(missing), os.mkdir(missing), os.chdir(missing))
+print(os.rename(missing, root + "/b"), fs.size(missing), fs.stat(missing), fs.read_bytes(missing))
+print(fs.copy(missing, root + "/b"), fs.walk(missing), fs.glob(missing + "/*"), fs.remove_all(missing))
+try:
+    let text = os.read(missing)
+    if text == nil:
+        raise "cannot read absent ✓"
+catch e:
+    print(e)
+
+print("cleanup", os.rmdir(root), fs.remove_all(root), os.exists(root))

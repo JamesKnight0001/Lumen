@@ -43,16 +43,145 @@
 #include <fcntl.h>
 #include <io.h>
 #include <direct.h>
-#define getcwd _getcwd
-#define mkdir _mkdir
-#define rmdir _rmdir
+#include <wchar.h>
+#include <wctype.h>
 #define getpid _getpid
 
-/* The shared directory walkers use this private Win32 adapter. */
-struct dirent { char d_name[MAX_PATH]; unsigned char d_type; };
+/* Lumen text is UTF-8, but the narrow C library and Win32 functions read it in
+ * the ANSI code page, which loses characters and gives files and variables
+ * names that other programs do not see. The adapters below convert to UTF-16
+ * and call the wide functions. Each one releases its conversion buffer before
+ * it returns and none of them raises, so a caught error cannot leak one. */
+
+/* `len` bytes of UTF-8 as NUL-terminated UTF-16. Release with free; NULL when
+ * out of memory. */
+static wchar_t *rt_to_wide(const char *s, size_t len, size_t *wlen) {
+    if (wlen) *wlen = 0;
+    if (!s || len == 0) return (wchar_t *)calloc(1, sizeof(wchar_t));
+    int need = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, NULL, 0);
+    if (need <= 0) need = (int)len;
+    wchar_t *w = (wchar_t *)calloc((size_t)need + 1, sizeof(wchar_t));
+    if (!w) return NULL;
+    int got = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, w, need);
+    w[got > 0 ? got : 0] = 0;
+    if (wlen) *wlen = (size_t)(got > 0 ? got : 0);
+    return w;
+}
+static wchar_t *lumen_wide(const char *s) { return rt_to_wide(s, s ? strlen(s) : 0, NULL); }
+
+/* NUL-terminated UTF-16 as UTF-8. An unpaired surrogate becomes U+FFFD, or
+ * fails the conversion when flags is WC_ERR_INVALID_CHARS. Release with free;
+ * NULL on failure. */
+static char *lumen_narrow(const wchar_t *w, DWORD flags) {
+    int need = WideCharToMultiByte(CP_UTF8, flags, w, -1, NULL, 0, NULL, NULL);
+    char *s = need > 0 ? (char *)malloc((size_t)need) : NULL;
+    if (s) WideCharToMultiByte(CP_UTF8, flags, w, -1, s, need, NULL, NULL);
+    return s;
+}
+
+#define LUMEN_WIN_PATH_FN(name, call) \
+    static int name(const char *path) { \
+        wchar_t *w = lumen_wide(path); \
+        int rc = w ? (call) : -1; \
+        free(w); \
+        return rc; \
+    }
+LUMEN_WIN_PATH_FN(lumen_win_mkdir, _wmkdir(w))
+LUMEN_WIN_PATH_FN(lumen_win_rmdir, _wrmdir(w))
+LUMEN_WIN_PATH_FN(lumen_win_remove, _wremove(w))
+LUMEN_WIN_PATH_FN(lumen_win_unlink, _wunlink(w))
+LUMEN_WIN_PATH_FN(lumen_win_system, _wsystem(w))
+LUMEN_WIN_PATH_FN(lumen_win_chdir, SetCurrentDirectoryW(w) ? 0 : -1)
+
+static int lumen_win_chmod(const char *path, int mode) {
+    wchar_t *w = lumen_wide(path);
+    int rc = w ? _wchmod(w, mode) : -1;
+    free(w);
+    return rc;
+}
+static int lumen_win_open(const char *path, int flags, int mode) {
+    wchar_t *w = lumen_wide(path);
+    int fd = w ? _wopen(w, flags, mode) : -1;
+    free(w);
+    return fd;
+}
+static int lumen_win_rename(const char *from, const char *to) {
+    wchar_t *wf = lumen_wide(from), *wt = lumen_wide(to);
+    int rc = (wf && wt) ? _wrename(wf, wt) : -1;
+    free(wf);
+    free(wt);
+    return rc;
+}
+static FILE *lumen_win_fopen(const char *path, const char *mode) {
+    wchar_t *wp = lumen_wide(path), *wm = lumen_wide(mode);
+    FILE *f = (wp && wm) ? _wfopen(wp, wm) : NULL;
+    free(wp);
+    free(wm);
+    return f;
+}
+static FILE *lumen_win_popen(const char *cmd, const char *mode) {
+    wchar_t *wc = lumen_wide(cmd), *wm = lumen_wide(mode);
+    FILE *f = (wc && wm) ? _wpopen(wc, wm) : NULL;
+    free(wc);
+    free(wm);
+    return f;
+}
+static char *lumen_win_getcwd(char *buf, int size) {
+    wchar_t *w = _wgetcwd(NULL, 0);
+    int n = w ? WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, size, NULL, NULL) : 0;
+    free(w);
+    return n > 0 ? buf : NULL;
+}
+static HANDLE lumen_win_create_file(const char *path, DWORD access, DWORD share,
+                                    DWORD disposition, DWORD flags) {
+    wchar_t *w = lumen_wide(path);
+    HANDLE h = w ? CreateFileW(w, access, share, NULL, disposition, flags, NULL)
+                 : INVALID_HANDLE_VALUE;
+    free(w);
+    return h;
+}
+static DWORD lumen_win_file_attributes(const char *path) {
+    wchar_t *w = lumen_wide(path);
+    DWORD attr = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    DWORD err = w ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
+    free(w);
+    SetLastError(err); /* free may change it */
+    return attr;
+}
+
+/* The fields of `struct stat` this file reads, with 64-bit sizes and times. */
+struct lumen_win_stat { unsigned short st_mode; int64_t st_size; int64_t st_mtime; };
+static int lumen_win_stat(const char *path, struct lumen_win_stat *out) {
+    struct _stat64 st;
+    wchar_t *w = lumen_wide(path);
+    int rc = w ? _wstat64(w, &st) : -1;
+    free(w);
+    if (rc != 0) return -1;
+    out->st_mode = st.st_mode;
+    out->st_size = st.st_size;
+    out->st_mtime = st.st_mtime;
+    return 0;
+}
+
+#define stat lumen_win_stat
+#define mkdir lumen_win_mkdir
+#define rmdir lumen_win_rmdir
+#define getcwd lumen_win_getcwd
+#undef popen /* MinGW maps these to the narrow functions */
+#undef pclose
+#define popen lumen_win_popen
+#define pclose _pclose
+#define fopen(path, mode) lumen_win_fopen(path, mode)
+#define remove(path) lumen_win_remove(path)
+#define rename(from, to) lumen_win_rename(from, to)
+#define system(cmd) lumen_win_system(cmd)
+
+/* The shared directory walkers use this private Win32 adapter. A UTF-16 unit
+   takes at most three bytes of UTF-8. */
+struct dirent { char d_name[MAX_PATH * 3]; unsigned char d_type; };
 typedef struct {
     HANDLE handle;
-    WIN32_FIND_DATAA data;
+    WIN32_FIND_DATAW data;
     struct dirent entry;
     int first;
 } DIR;
@@ -68,7 +197,9 @@ static DIR *lumen_opendir(const char *path) {
     pattern[n++] = '*'; pattern[n] = 0;
     DIR *dir = (DIR *)malloc(sizeof(DIR));
     if (!dir) { free(pattern); return NULL; }
-    dir->handle = FindFirstFileA(pattern, &dir->data);
+    wchar_t *wide = lumen_wide(pattern);
+    dir->handle = wide ? FindFirstFileW(wide, &dir->data) : INVALID_HANDLE_VALUE;
+    free(wide);
     free(pattern);
     if (dir->handle == INVALID_HANDLE_VALUE) { free(dir); return NULL; }
     dir->first = 1;
@@ -76,10 +207,11 @@ static DIR *lumen_opendir(const char *path) {
 }
 static struct dirent *lumen_readdir(DIR *dir) {
     if (!dir) return NULL;
-    if (!dir->first && !FindNextFileA(dir->handle, &dir->data)) return NULL;
+    if (!dir->first && !FindNextFileW(dir->handle, &dir->data)) return NULL;
     dir->first = 0;
-    memcpy(dir->entry.d_name, dir->data.cFileName, MAX_PATH);
-    dir->entry.d_name[MAX_PATH - 1] = 0;
+    if (!WideCharToMultiByte(CP_UTF8, 0, dir->data.cFileName, -1, dir->entry.d_name,
+                             (int)sizeof(dir->entry.d_name), NULL, NULL))
+        dir->entry.d_name[0] = 0;
     dir->entry.d_type = (dir->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
     return &dir->entry;
 }
@@ -92,8 +224,6 @@ static int lumen_closedir(DIR *dir) {
 #define opendir lumen_opendir
 #define readdir lumen_readdir
 #define closedir lumen_closedir
-#define popen _popen
-#define pclose _pclose
 typedef SOCKET LumenSock;
 #define LUMEN_BAD_SOCK INVALID_SOCKET
 #define lumen_sock_close(s) closesocket(s)
@@ -843,15 +973,19 @@ static void lumen_print_stack_trace(void **frames, int n) {
     fprintf(stderr, "stack trace:\n");
     for (int i = 0; i < n && (full || i < 24); i++) {
         HMODULE mod = NULL;
-        char path[MAX_PATH];
+        wchar_t wide[MAX_PATH];
+        char path[MAX_PATH * 3];
         path[0] = '\0';
         int has_name = lookup && lumen_frame_name(lookup, frames[i], &name, &len);
         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                (LPCSTR)(uintptr_t)frames[i], &mod) &&
             mod) {
-            DWORD plen = GetModuleFileNameA(mod, path, (DWORD)sizeof path);
-            if (plen >= sizeof path) path[sizeof path - 1] = '\0';
+            /* Stack buffers: this can run while the heap is damaged. */
+            DWORD plen = GetModuleFileNameW(mod, wide, MAX_PATH);
+            wide[plen < MAX_PATH ? plen : MAX_PATH - 1] = 0;
+            if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, path, (int)sizeof path, NULL, NULL))
+                path[0] = '\0';
             const char *base = strrchr(path, '\\');
             base = base ? base + 1 : path;
             unsigned long long rel =
@@ -4093,22 +4227,66 @@ LumenVal lumen_os_listdir(LumenVal path) {
     return list;
 }
 
+/* A copy of an environment variable as UTF-8, or NULL when it is not set.
+   Release with free. */
+static char *rt_getenv_dup(const char *name) {
+#ifdef _WIN32
+    wchar_t *key = lumen_wide(name), *val = NULL;
+    char *out = NULL;
+    DWORD cap = 256;
+    while (key) {
+        wchar_t *grown = (wchar_t *)realloc(val, cap * sizeof(wchar_t));
+        if (!grown) break;
+        val = grown;
+        SetLastError(ERROR_SUCCESS);
+        DWORD n = GetEnvironmentVariableW(key, val, cap);
+        if (n == 0 && GetLastError() != ERROR_SUCCESS) break;
+        if (n < cap) {
+            out = lumen_narrow(val, WC_ERR_INVALID_CHARS);
+            break;
+        }
+        cap = n + 1; /* too small: n is the size it needs */
+    }
+    free(key);
+    free(val);
+    return out;
+#else
+    const char *v = getenv(name);
+    return v ? strdup(v) : NULL;
+#endif
+}
+
+/* A Lumen string from a malloc'd C string, which it releases, also when the
+   allocation raises. */
+static LumenVal rt_str_take(char *s) {
+    rt_scratch_add(s);
+    LumenVal v = lumen_str_new(s);
+    rt_scratch_free(s);
+    return v;
+}
+
 LumenVal lumen_os_getenv(LumenVal name) {
-    const char *v = getenv(lumen_cstr(name));
-    return v ? lumen_str_new(v) : lumen_nil();
+    char *v = rt_getenv_dup(lumen_cstr(name));
+    return v ? rt_str_take(v) : lumen_nil();
 }
 
 LumenVal lumen_os_setenv(LumenVal name, LumenVal val) {
     const char *k = lumen_cstr(name);
     const char *v = lumen_cstr(val);
 #ifdef _WIN32
-    size_t n = lumen_size_add(lumen_size_add(strlen(k), strlen(v), "environment value too large"),
-                              2, "environment value too large");
-    char *buf = xalloc(n);
-    snprintf(buf, n, "%s=%s", k, v);
-    int rc = putenv(buf);
-    xfree(buf);
-    return lumen_bool(rc == 0);
+    if (!*k || strchr(k, '=')) return lumen_false();
+    wchar_t *wk = lumen_wide(k), *wv = lumen_wide(v);
+    int ok = 0;
+    if (wk && wv) {
+        /* The C library keeps its own copy, which C code in this process reads.
+           It takes an empty value as a removal, so the process environment is
+           set last. */
+        _wputenv_s(wk, wv);
+        ok = SetEnvironmentVariableW(wk, wv) != 0;
+    }
+    free(wk);
+    free(wv);
+    return lumen_bool(ok);
 #else
     return lumen_bool(setenv(k, v, 1) == 0);
 #endif
@@ -7653,8 +7831,8 @@ LumenVal lumen_mem_mmap_ro(LumenVal pathv) {
     const char *path = (ps && ps->data) ? ps->data : "";
     if (!path[0]) return lumen_from_int(0);
 #ifdef _WIN32
-    HANDLE hf = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE hf = lumen_win_create_file(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     if (hf == INVALID_HANDLE_VALUE) return lumen_from_int(0);
     LARGE_INTEGER li;
     if (!GetFileSizeEx(hf, &li) || li.QuadPart <= 0) {
@@ -7695,8 +7873,9 @@ LumenVal lumen_mem_mmap_rw(LumenVal pathv, LumenVal szv) {
     int64_t req = lumen_require_int(szv, "mem.mmap_rw: size must be int");
     if (!path[0] || req <= 0) return lumen_from_int(0);
 #ifdef _WIN32
-    HANDLE hf = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE hf = lumen_win_create_file(path, GENERIC_READ | GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL);
     if (hf == INVALID_HANDLE_VALUE) return lumen_from_int(0);
     LARGE_INTEGER li;
     li.QuadPart = req;
@@ -7890,8 +8069,8 @@ int32_t lumen_raw_mem_protect(void *p, int64_t sz, int64_t prot) {
 void *lumen_raw_mem_mmap_ro(const char *path) {
     if (!path || !path[0]) return NULL;
 #ifdef _WIN32
-    HANDLE hf = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE hf = lumen_win_create_file(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     if (hf == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER li;
     if (!GetFileSizeEx(hf, &li) || li.QuadPart <= 0) {
@@ -7928,8 +8107,9 @@ void *lumen_raw_mem_mmap_ro(const char *path) {
 void *lumen_raw_mem_mmap_rw(const char *path, int64_t req) {
     if (!path || !path[0] || req <= 0) return NULL;
 #ifdef _WIN32
-    HANDLE hf = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE hf = lumen_win_create_file(path, GENERIC_READ | GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL);
     if (hf == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER li;
     li.QuadPart = req;
@@ -10581,11 +10761,13 @@ LumenVal lumen_fs_walk(LumenVal pv) {
 
 LumenVal lumen_fs_temp_dir(void) {
 #ifdef _WIN32
-    char buf[MAX_PATH + 2];
-    DWORD n = GetTempPathA(MAX_PATH + 1, buf);
-    if (n > 0 && n <= MAX_PATH) {
+    wchar_t wide[MAX_PATH + 2];
+    char buf[(MAX_PATH + 2) * 3];
+    DWORD n = GetTempPathW(MAX_PATH + 1, wide);
+    if (n > 0 && n <= MAX_PATH &&
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, buf, (int)sizeof(buf), NULL, NULL)) {
         size_t on = 0;
-        char *r = rt_path_normalize_cstr(buf, (size_t)n, &on);
+        char *r = rt_path_normalize_cstr(buf, strlen(buf), &on);
         LumenVal v = lumen_str_new_len(r, on);
         free(r);
         return v;
@@ -12087,7 +12269,28 @@ static void rt_win_quote_arg(const char *s, size_t slen, char **out, size_t *len
     (*out)[(*len)++] = '"';
 }
 
-static void rt_win_spawn(const char *cmdline, int64_t *out_status, char **so, size_t *sol, char **se, size_t *sel) {
+/* Why CreateProcess failed, in the words the interpreter and VM use. Release
+   with free. */
+static char *rt_win_spawn_error(DWORD code, const char *program) {
+    if (code == ERROR_FILE_NOT_FOUND) {
+        if (!strpbrk(program, "/\\")) return strdup("program not found");
+        /* CreateProcess says this for a missing folder too; the path says which. */
+        if (lumen_win_file_attributes(program) == INVALID_FILE_ATTRIBUTES) code = GetLastError();
+    }
+    wchar_t wide[512];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code,
+                             0, wide, 512, NULL);
+    while (n > 0 && iswspace(wide[n - 1])) n--;
+    wide[n] = 0;
+    char *text = lumen_narrow(wide, 0);
+    char out[1600];
+    snprintf(out, sizeof(out), "%s (os error %lu)", text && *text ? text : "process spawn failed",
+             (unsigned long)code);
+    free(text);
+    return strdup(out);
+}
+
+static void rt_win_spawn(const char *program, const char *cmdline, int64_t *out_status, char **so, size_t *sol, char **se, size_t *sel) {
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = NULL;
@@ -12107,7 +12310,7 @@ static void rt_win_spawn(const char *cmdline, int64_t *out_status, char **so, si
     SetHandleInformation(outRd, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(errRd, HANDLE_FLAG_INHERIT, 0);
 
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
@@ -12117,9 +12320,10 @@ static void rt_win_spawn(const char *cmdline, int64_t *out_status, char **so, si
     si.hStdError = errWr;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
 
-    char *mut_cmd = strdup(cmdline);
-    BOOL ok = CreateProcessA(NULL, mut_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
-    free(mut_cmd);
+    wchar_t *wide_cmd = lumen_wide(cmdline);
+    BOOL ok = wide_cmd && CreateProcessW(NULL, wide_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    DWORD err = wide_cmd ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
+    free(wide_cmd);
     CloseHandle(outWr);
     CloseHandle(errWr);
     if (!ok) {
@@ -12127,7 +12331,7 @@ static void rt_win_spawn(const char *cmdline, int64_t *out_status, char **so, si
         CloseHandle(errRd);
         *out_status = -1;
         *so = (char *)calloc(1, 1); *sol = 0;
-        *se = strdup("process spawn failed"); *sel = strlen(*se);
+        *se = rt_win_spawn_error(err, program); *sel = strlen(*se);
         return;
     }
 
@@ -12173,7 +12377,7 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     int64_t st = -1;
     char *so = NULL, *se = NULL;
     size_t sol = 0, sel = 0;
-    rt_win_spawn(cmdline, &st, &so, &sol, &se, &sel);
+    rt_win_spawn(cmd, cmdline, &st, &so, &sol, &se, &sel);
     free(cmdline);
     LumenVal m = rt_proc_map(st, so, sol, se, sel);
     free(so); free(se);
@@ -12253,7 +12457,7 @@ LumenVal lumen_proc_shell(LumenVal cmdv) {
     int64_t st = -1;
     char *so = NULL, *se = NULL;
     size_t sol = 0, sel = 0;
-    rt_win_spawn(cmdline, &st, &so, &sol, &se, &sel);
+    rt_win_spawn("cmd.exe", cmdline, &st, &so, &sol, &se, &sel);
     free(cmdline);
     LumenVal m = rt_proc_map(st, so, sol, se, sel);
     free(so); free(se);
@@ -12288,9 +12492,8 @@ LumenVal lumen_proc_which(LumenVal nv) {
             return lumen_nil();
         }
     }
-    const char *path = getenv("PATH");
-    if (!path) return lumen_nil();
-    char *pcopy = strdup(path);
+    char *pcopy = rt_getenv_dup("PATH");
+    if (!pcopy) return lumen_nil();
 #ifdef _WIN32
     const char *sep = ";";
     const char *exts[4] = {"", ".exe", ".cmd", ".bat"};
@@ -12401,21 +12604,6 @@ typedef struct {
     wchar_t *lpszUrlPath; DWORD dwUrlPathLength;
     wchar_t *lpszExtraInfo; DWORD dwExtraInfoLength;
 } RtUrlComponents;
-
-static wchar_t *rt_to_wide(const char *s, size_t len, size_t *wlen) {
-    if (!s || len == 0) {
-        wchar_t *w = (wchar_t *)calloc(1, sizeof(wchar_t));
-        if (wlen) *wlen = 0;
-        return w;
-    }
-    int need = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, NULL, 0);
-    if (need <= 0) need = (int)len;
-    wchar_t *w = (wchar_t *)calloc((size_t)need + 1, sizeof(wchar_t));
-    int got = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, w, need);
-    w[got > 0 ? got : 0] = 0;
-    if (wlen) *wlen = (size_t)(got > 0 ? got : 0);
-    return w;
-}
 
 static LumenVal rt_winhttp_err(const char *msg, int wrap_result) {
     if (!wrap_result) return lumen_nil();
@@ -12875,7 +13063,7 @@ LumenVal lumen_tensor_argmax(LumenVal av) {
 }
 
 // ---- Wave E: Dynamic DLL loading & raw C function invocation --------------
-static LUMEN_TLS char lumen_dl_err_buf[256] = {0};
+static LUMEN_TLS char lumen_dl_err_buf[1024] = {0};
 
 LumenVal lumen_cffi_dlopen(LumenVal path_v) {
     const char *p = as_str(path_v)->data;
@@ -12884,10 +13072,13 @@ LumenVal lumen_cffi_dlopen(LumenVal path_v) {
         return lumen_from_int(0);
     }
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(p);
+    wchar_t *wide = lumen_wide(p);
+    HMODULE h = wide ? LoadLibraryW(wide) : NULL;
+    DWORD err = wide ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
+    free(wide);
     if (!h) {
         snprintf(lumen_dl_err_buf, sizeof(lumen_dl_err_buf),
-                 "LoadLibraryA('%s') failed (err %lu)", p, (unsigned long)GetLastError());
+                 "dlopen('%s') failed: Win32 error %lu", p, (unsigned long)err);
         return lumen_from_int(0);
     }
     lumen_dl_err_buf[0] = '\0';
@@ -14217,9 +14408,14 @@ LumenVal lumen_fs_symlink(LumenVal tv, LumenVal lv) {
     const char *t = lumen_cstr(tv), *l = lumen_cstr(lv);
     if (!t || !l) return lumen_bool(0);
 #ifdef _WIN32
-    DWORD attr = GetFileAttributesA(t);
+    DWORD attr = lumen_win_file_attributes(t);
     DWORD flags = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1u : 0u;
-    return lumen_bool(CreateSymbolicLinkA(l, t, flags | 2u) != 0 || CreateSymbolicLinkA(l, t, flags) != 0);
+    wchar_t *wl = lumen_wide(l), *wt = lumen_wide(t);
+    int ok = wl && wt &&
+             (CreateSymbolicLinkW(wl, wt, flags | 2u) != 0 || CreateSymbolicLinkW(wl, wt, flags) != 0);
+    free(wl);
+    free(wt);
+    return lumen_bool(ok);
 #else
     return lumen_bool(symlink(t, l) == 0);
 #endif
@@ -14228,14 +14424,15 @@ LumenVal lumen_fs_readlink(LumenVal pv) {
     const char *p = lumen_cstr(pv);
     if (!p) return lumen_nil();
 #ifdef _WIN32
-    HANDLE h = CreateFileA(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    HANDLE h = lumen_win_create_file(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
     if (h == INVALID_HANDLE_VALUE) return lumen_nil();
-    char buf[1024];
-    DWORD n = GetFinalPathNameByHandleA(h, buf, (DWORD)sizeof(buf) - 1, 0);
+    wchar_t buf[1024];
+    DWORD n = GetFinalPathNameByHandleW(h, buf, 1024, 0);
     CloseHandle(h);
-    if (n == 0 || n >= sizeof(buf)) return lumen_nil();
-    const char *res = (strncmp(buf, "\\\\?\\", 4) == 0) ? buf + 4 : buf;
-    return lumen_str_new(res);
+    if (n == 0 || n >= 1024) return lumen_nil();
+    char *res = lumen_narrow(wcsncmp(buf, L"\\\\?\\", 4) == 0 ? buf + 4 : buf, 0);
+    return res ? rt_str_take(res) : lumen_nil();
 #else
     char buf[4096]; ssize_t n = readlink(p, buf, sizeof(buf) - 1);
     if (n < 0) return lumen_nil();
@@ -14246,9 +14443,9 @@ LumenVal lumen_fs_stat(LumenVal pv) {
     const char *p = lumen_cstr(pv);
     if (!p) return lumen_nil();
 #ifdef _WIN32
-    struct _stat64 st;
-    if (_stat64(p, &st) != 0) return lumen_nil();
-    DWORD attr = GetFileAttributesA(p);
+    struct stat st;
+    if (stat(p, &st) != 0) return lumen_nil();
+    DWORD attr = lumen_win_file_attributes(p);
     int is_sym = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
 #else
     struct stat st;
@@ -14269,7 +14466,7 @@ LumenVal lumen_fs_chmod(LumenVal pv, LumenVal mv) {
     int m = (int)lumen_require_int(mv, "fs.chmod: mode");
     if (!p) return lumen_bool(0);
 #ifdef _WIN32
-    return lumen_bool(_chmod(p, (m & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD) == 0);
+    return lumen_bool(lumen_win_chmod(p, (m & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD) == 0);
 #else
     return lumen_bool(chmod(p, (mode_t)m) == 0);
 #endif
@@ -14291,7 +14488,7 @@ LumenVal lumen_fs_mkstemp(LumenVal prefv) {
             snprintf(path, sizeof(path), "%s/%s%llu_%d.tmp", tdir ? tdir : ".", pref, (unsigned long long)seq, (int)getpid());
         }
 #ifdef _WIN32
-        int fd = _open(path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+        int fd = lumen_win_open(path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
         if (fd >= 0) { _close(fd); return lumen_str_new(path); }
 #else
         int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -14327,7 +14524,7 @@ LumenVal lumen_os_chdir(LumenVal pv) {
     const char *p = lumen_cstr(pv);
     if (!p) return lumen_bool(0);
 #ifdef _WIN32
-    return lumen_bool(SetCurrentDirectoryA(p) != 0);
+    return lumen_bool(lumen_win_chdir(p) == 0);
 #else
     return lumen_bool(chdir(p) == 0);
 #endif
@@ -14335,11 +14532,41 @@ LumenVal lumen_os_chdir(LumenVal pv) {
 LumenVal lumen_os_environ(void) {
     LumenVal m = lumen_map_new();
 #ifdef _WIN32
-    char **env = _environ;
+    /* The C library's _environ is in the ANSI code page. Copy the process
+       environment into recorded scratch memory, so a raise releases it. */
+    wchar_t *block = GetEnvironmentStringsW();
+    if (!block) return m;
+    size_t units = 0;
+    while (block[units]) units += wcslen(block + units) + 1;
+    wchar_t *copy = (wchar_t *)malloc((units + 1) * sizeof(wchar_t));
+    if (copy) memcpy(copy, block, (units + 1) * sizeof(wchar_t));
+    FreeEnvironmentStringsW(block);
+    if (!copy) return m;
+    rt_scratch_add(copy);
+    for (wchar_t *e = copy; *e;) {
+        wchar_t *next = e + wcslen(e) + 1;
+        /* Names such as "=C:" start with the separator. */
+        wchar_t *eq = wcschr(e + 1, L'=');
+        if (eq) {
+            *eq = 0;
+            char *ks = lumen_narrow(e, 0), *vs = lumen_narrow(eq + 1, 0);
+            if (ks && vs) {
+                rt_scratch_add(vs);
+                LumenVal k = rt_str_take(ks);
+                rt_scratch_forget(vs);
+                LumenVal v = rt_str_take(vs);
+                lumen_map_set(m, k, v);
+            } else {
+                free(ks);
+                free(vs);
+            }
+        }
+        e = next;
+    }
+    rt_scratch_free(copy);
 #else
     extern char **environ;
     char **env = environ;
-#endif
     if (env) {
         for (size_t i = 0; env[i]; i++) {
             const char *eq = strchr(env[i], '=');
@@ -14349,16 +14576,17 @@ LumenVal lumen_os_environ(void) {
             lumen_map_set(m, k, v);
         }
     }
+#endif
     return m;
 }
 LumenVal lumen_os_homedir(void) {
 #ifdef _WIN32
-    const char *h = getenv("USERPROFILE");
-    if (!h || !h[0]) h = getenv("HOME");
+    char *h = rt_getenv_dup("USERPROFILE");
+    if (!h || !h[0]) { free(h); h = rt_getenv_dup("HOME"); }
 #else
-    const char *h = getenv("HOME");
+    char *h = rt_getenv_dup("HOME");
 #endif
-    return lumen_str_new(h ? h : "");
+    return h ? rt_str_take(h) : lumen_str_new("");
 }
 
 /* ---- proc.spawn / pipe control ------------------------------------------- */
@@ -14408,10 +14636,12 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
         rt_win_quote_arg(ap, an, &cmdline, &len, &cap);
     }
     cmdline[len] = '\0';
-    STARTUPINFOA si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+    STARTUPINFOW si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = in_r; si.hStdOutput = out_w; si.hStdError = err_w;
     PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));
-    BOOL ok = CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    wchar_t *wide_cmd = lumen_wide(cmdline);
+    BOOL ok = wide_cmd && CreateProcessW(NULL, wide_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    free(wide_cmd);
     free(cmdline);
     CloseHandle(in_r); CloseHandle(out_w); CloseHandle(err_w);
     if (!ok) { CloseHandle(in_w); CloseHandle(out_r); CloseHandle(err_r); return lumen_from_int(0); }
@@ -17112,7 +17342,7 @@ LumenVal lumen_net_unix_listen(LumenVal pv) {
     size_t pn = 0; const char *path = rt_str_ptr(pv, &pn);
     if (pn == 0 || pn >= 107) return lumen_from_int(-1);
 #ifdef _WIN32
-    _unlink(path);
+    lumen_win_unlink(path);
     L2SockAddrUn sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = 1; memcpy(sa.sun_path, path, pn);
     LumenSock s = socket(1, SOCK_STREAM, 0);

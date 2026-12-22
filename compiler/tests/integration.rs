@@ -6180,3 +6180,137 @@ fn nogc_fn_pointer_params_reject_managed_functions() {
     assert!(err.contains("value.lm:16:"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Environment variables, file names, program names and command lines cross the
+/// process boundary as UTF-8 text on every engine, with the optimizer on and
+/// off (COMPAT-13). This test sets them up and checks them from outside: a
+/// program that writes and reads with the same wrong encoding agrees with itself.
+#[test]
+fn unicode_environment_paths_and_processes_match_on_every_engine() {
+    use std::process::Command;
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let base = std::env::temp_dir().join(format!("lumen_unicode_os_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let native: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    let build = |source: &std::path::Path, backend: &str, optimize: bool, exe: &std::path::Path| {
+        let mut cmd = Command::new(lumen);
+        cmd.arg("build").arg(source).args(["--backend", backend, "-o"]).arg(exe);
+        cmd.env_remove("LUMEN_NO_OPT");
+        if !optimize {
+            cmd.env("LUMEN_NO_OPT", "1");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{backend}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let child_lm = base.join("child.lm");
+    std::fs::write(
+        &child_lm,
+        "import os\nprint(os.getenv(\"LUMEN_ENFANT_✓\"), os.args()[1])\nos.exit(7)\n",
+    )
+    .unwrap();
+    let child = base.join(format!("child{suffix}"));
+    build(&child_lm, "llvm", true, &child);
+
+    let parent_lm = base.join("parent.lm");
+    std::fs::write(
+        &parent_lm,
+        r#"import os
+import fs
+import proc
+import mem
+import cffi
+let windows = os.platform() == "windows"
+let child = "./écho✓" + (".exe" if windows else "")
+print(os.getenv("LUMEN_ENTRÉE_✓"), os.environ()["LUMEN_ENTRÉE_✓"])
+print(os.cwd().endswith("dossier é✓"), os.listdir("données ✓"))
+print(os.read("données ✓/café ✓.txt"), fs.stat("données ✓/café ✓.txt")["size"])
+let view = mem.mmap_ro("données ✓/café ✓.txt")
+print(mem.mmap_size(view), mem.munmap(view))
+let made = mem.mmap_rw("données ✓/carte ✓.bin", 4)
+print(mem.mmap_size(made), mem.munmap(made))
+print(os.mkdir("sortie ✓"), os.write("sortie ✓/un ✓.txt", "écrit ✓"), os.rename("sortie ✓/un ✓.txt", "sortie ✓/deux ✓.txt"))
+print(fs.copy("données ✓/café ✓.txt", "sortie ✓/copie ✓.txt"), os.remove("données ✓/café ✓.txt"))
+
+print(os.setenv("LUMEN_ENFANT_✓", "hérité ✓"))
+let ran = proc.run(child, ["argument é ✓"])
+print(ran["status"], ran["stdout"].trim())
+let started = proc.spawn(child, ["lancé ✓"])
+print(proc.read_stdout(started, 1000).trim(), proc.wait(started))
+let shell = child.replace("/", "\\") if windows else child
+print(os.exec(shell + " exec✓").trim())
+print(proc.shell(shell + " shell✓")["stdout"].trim())
+print(os.system(shell + " system✓ > redirigé✓.txt"), os.read("redirigé✓.txt").trim())
+print(os.setenv("PATH", os.cwd()), proc.which("écho✓").endswith("dossier é✓/" + child[2:]))
+print(proc.run("absent ✓", [])["status"], proc.spawn("absent ✓", []), proc.output("absent ✓", []))
+if windows:
+    print(proc.run("absent ✓", [])["stderr"])
+    print(proc.run("./absent ✓/x.exe", [])["stderr"])
+    let library = cffi.dlopen("./module ✓.dll")
+    print(library != 0, cffi.dlerror() == "")
+    print(cffi.dlopen("./absent ✓.dll"), cffi.dlerror())
+"#,
+    )
+    .unwrap();
+
+    let mut reference: Option<String> = None;
+    for engine in ["interp", "vm"].iter().chain(native) {
+        for optimize in [true, false] {
+            let name = format!("{engine}, optimizer {optimize}");
+            let cwd = base.join("dossier é✓");
+            let _ = std::fs::remove_dir_all(&cwd);
+            std::fs::create_dir_all(cwd.join("données ✓")).unwrap();
+            std::fs::write(cwd.join("données ✓/café ✓.txt"), "crème ✓").unwrap();
+            std::fs::copy(&child, cwd.join(format!("écho✓{suffix}"))).unwrap();
+            #[cfg(windows)]
+            std::fs::copy(
+                std::path::Path::new(&std::env::var("SystemRoot").unwrap())
+                    .join("System32/version.dll"),
+                cwd.join("module ✓.dll"),
+            )
+            .unwrap();
+
+            let mut cmd = if native.contains(engine) {
+                let exe = base.join(format!("parent_{engine}_{optimize}{suffix}"));
+                build(&parent_lm, engine, optimize, &exe);
+                Command::new(exe)
+            } else {
+                let mut cmd = Command::new(lumen);
+                cmd.args(["run", &format!("--{engine}")]).arg(&parent_lm);
+                cmd.env("LUMEN_RUN_NATIVE", "0").env("LUMEN_VM_STRICT", "1");
+                cmd.env_remove("LUMEN_NO_OPT");
+                if !optimize {
+                    cmd.env("LUMEN_NO_OPT", "1");
+                }
+                cmd
+            };
+            let out = cmd
+                .current_dir(&cwd)
+                .env("LUMEN_ENTRÉE_✓", "reçu é ✓ 日本語 😀")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n");
+            for line in [
+                "reçu é ✓ 日本語 😀 reçu é ✓ 日本語 😀",
+                "true [\"café ✓.txt\"]",
+                "crème ✓ 10",
+                "7 hérité ✓ argument é ✓",
+                "hérité ✓ lancé ✓ 7",
+                "hérité ✓ exec✓",
+                "hérité ✓ shell✓",
+            ] {
+                assert!(text.lines().any(|l| l == line), "{name}: no line {line:?} in\n{text}");
+            }
+            assert_eq!(&text, reference.get_or_insert(text.clone()), "{name}");
+
+            assert_eq!(std::fs::read(cwd.join("sortie ✓/deux ✓.txt")).unwrap(), "écrit ✓".as_bytes(), "{name}");
+            assert_eq!(std::fs::read(cwd.join("sortie ✓/copie ✓.txt")).unwrap(), "crème ✓".as_bytes(), "{name}");
+            assert_eq!(std::fs::metadata(cwd.join("données ✓/carte ✓.bin")).unwrap().len(), 4, "{name}");
+            assert!(!cwd.join("données ✓/café ✓.txt").exists(), "{name}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
