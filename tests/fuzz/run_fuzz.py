@@ -50,14 +50,13 @@ CLEARED = ("LUMEN_VM", "LUMEN_VM_STRICT", "LUMEN_RUN_NATIVE", "LUMEN_NO_OPT", "L
 
 
 def norm(stdout, stderr, code):
-    """What engines must agree on: stdout plus the first stderr line on failure,
-    without the heading (hosted engines say `runtime error[E0006]:`, native
-    ones `error:`)."""
+    """What engines must agree on: stdout and, on failure, stderr up to the
+    stack trace (optimized LLVM may drop inlined frames). The source and caret
+    lines do not count: native programs do not print them (decision 0015)."""
     out = stdout.replace("\r\n", "\n").rstrip()
     if code:
-        lines = stderr.strip().splitlines()
-        msg = lines[0] if lines else f"exit {code}"
-        msg = re.sub(r"^(runtime error\[E\d+\]: |error: )", "", msg)
+        report = stderr.replace("\r\n", "\n").partition("stack trace:\n")[0]
+        msg = re.sub(r"(?m)^ +\d* \| .*\n", "", report).strip() or f"exit {code}"
         out = (out + "\n" if out else "") + "[error] " + msg
     return out
 
