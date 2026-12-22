@@ -214,11 +214,16 @@ def golden_path(fname):
 def stderr_golden_path(fname):
     return os.path.join(EXPECTED_DIR, fname.replace("/", "__") + ".stderr")
 
+# Programs print UTF-8; a byte string cut inside a character does not decode,
+# and must survive the comparison and the golden file unchanged.
+UTF8 = {"encoding": "utf-8", "errors": "surrogateescape"}
+
+
 def load_expected(fname, path=None):
     p = path or golden_path(fname)
     if not os.path.exists(p):
         return None
-    with open(p, newline="") as fh:
+    with open(p, newline="", **UTF8) as fh:
         return norm(fh.read())
 
 # Every native build gets its own executable in a per-run directory. One
@@ -290,15 +295,15 @@ def run_engine(path, engine, optimize=True, stdin=None, in_dir=False):
             env["LUMEN_VM_STRICT"] = "1"
         else:
             env.pop("LUMEN_VM_STRICT", None)
-        r = subprocess.run([LUMEN, "run", "--" + engine, path], capture_output=True, text=True,
+        r = subprocess.run([LUMEN, "run", "--" + engine, path], capture_output=True, **UTF8,
                            input=stdin, env=env, cwd=cwd)
         return r.returncode, norm(r.stdout), norm(r.stderr)
     exe = fresh_exe()
     b = subprocess.run([LUMEN, "build", path, "-o", exe, "--backend", engine],
-                       capture_output=True, text=True, env=env, cwd=cwd)
+                       capture_output=True, **UTF8, env=env, cwd=cwd)
     if b.returncode != 0:
         return None, "", "BUILD FAILED:\n" + norm(b.stderr)
-    r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env(),
+    r = subprocess.run([exe], capture_output=True, **UTF8, input=stdin, env=case_env(),
                        cwd=cwd)
     return r.returncode, norm(r.stdout), norm(r.stderr)
 
@@ -424,7 +429,7 @@ def main():
             if mode not in ("both", "build"):
                 continue
             _, io, _ = run_engine(case_path(fname), "vm")
-            with open(golden_path(fname), "w", newline="") as fh:
+            with open(golden_path(fname), "w", newline="", **UTF8) as fh:
                 fh.write(io)
             n += 1
         print(f"updated {n} golden files in {EXPECTED_DIR}")
@@ -460,12 +465,13 @@ def main():
 
     print("=" * 50)
     if "--records" in sys.argv:
-        with open(sys.argv[sys.argv.index("--records") + 1], "w", encoding="utf-8") as fh:
+        with open(sys.argv[sys.argv.index("--records") + 1], "w", **UTF8) as fh:
             json.dump(all_records, fh, indent=1)
     print(f"RESULT: {passed} passed, {failed} failed ({len(all_records)} engine runs)")
     sys.exit(0 if failed == 0 else 1)
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")
     try:
         main()
     finally:

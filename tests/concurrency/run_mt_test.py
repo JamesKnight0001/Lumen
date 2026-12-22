@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-LUMEN = os.path.join(ROOT, "compiler", "target", "debug", "lumen.exe")
+LUMEN = os.path.join(ROOT, "compiler", "target", "debug", "lumen.exe" if os.name == "nt" else "lumen")
 SRC = os.path.join(os.path.dirname(__file__), "mt_stress.lm")
 
 

@@ -291,6 +291,10 @@ def compare(where, got, want, labs, failures):
     return n == 0 and len(got) == len(want)
 
 
+# The ASM backend builds Windows programs only.
+NATIVE = ("llvm", "asm") if os.name == "nt" else ("llvm",)
+
+
 class Host:
     def __init__(self, lumen, tmp, cc):
         self.lumen, self.tmp, self.cc = lumen, tmp, cc
@@ -327,7 +331,7 @@ class Host:
                           {"LUMEN_VM_STRICT": "1", "LUMEN_RUN_NATIVE": "0"})
         if "interp" in engines:
             cmds["interp"] = ([str(self.lumen), "run", "--interp", str(lm)], {"LUMEN_RUN_NATIVE": "0"})
-        for backend in ("llvm", "asm"):
+        for backend in NATIVE:
             if backend not in engines:
                 continue
             out = lm.with_name(f"{lm.stem}_{backend}{EXE}")
@@ -379,7 +383,7 @@ def main(argv=None):
         want = host.c_values(lib, scalar, "scalar")
         lm = tmp / "scalar.lm"
         lm.write_text(lm_program(lib_path, scalar, mutate))
-        for eng, (cmd, extra) in host.engine_cmds(lm, ("vm", "interp", "llvm", "asm"),
+        for eng, (cmd, extra) in host.engine_cmds(lm, ("vm", "interp", *NATIVE),
                                                  failures, skips).items():
             rc, so, se = host.run_engine(cmd, extra)
             if rc:
@@ -391,7 +395,7 @@ def main(argv=None):
         want_s = host.c_values(lib, struct, "struct")
         lm_s = tmp / "struct.lm"
         lm_s.write_text(lm_program(lib_path, struct, mutate, with_out=False))
-        for eng, (cmd, extra) in host.engine_cmds(lm_s, ("llvm", "asm"), failures, skips).items():
+        for eng, (cmd, extra) in host.engine_cmds(lm_s, NATIVE, failures, skips).items():
             rc, so, se = host.run_engine(cmd, extra)
             if rc:
                 failures.append(f"struct {eng}: exit {rc}: {(se or so).strip()[:300]}")
@@ -411,7 +415,7 @@ def main(argv=None):
         lm_f = tmp / "field_on_call.lm"
         lm_f.write_text(lm_program(lib_path, struct[:1], with_out=False).replace(
             "    let r0 = mk_p8(5, 7)\n    print(r0.a)\n    print(r0.b)\n", "    print(mk_p8(5, 7).a)\n"))
-        for backend in ("asm", "llvm"):
+        for backend in NATIVE:
             rc, so, se = run([str(lumen), "build", "--backend", backend, str(lm_f),
                               "-o", str(tmp / f"field_on_call_{backend}{EXE}")], host.base)
             msg = se + so
@@ -425,7 +429,7 @@ def main(argv=None):
             lm_m = tmp / "mutated.lm"
             lm_m.write_text(lm_program(lib_path, scalar, ("mixed", 1, "f64")))
             caught = None
-            for eng, (cmd, extra) in host.engine_cmds(lm_m, ("asm", "llvm"), [], []).items():
+            for eng, (cmd, extra) in host.engine_cmds(lm_m, NATIVE, [], []).items():
                 rc, so, se = host.run_engine(cmd, extra)
                 caught = rc != 0 or values(so) != want
                 break

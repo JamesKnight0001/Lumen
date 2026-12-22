@@ -126,7 +126,7 @@ def discover(page, text):
 
 def run(cmd, env, cwd, timeout=60):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd,
+        p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=cwd,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, "", f"timed out after {timeout}s"

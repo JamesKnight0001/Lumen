@@ -18675,8 +18675,10 @@ static int l2b_load_sqlite(void) {
     if (l2b_sq.tried) return l2b_sq.ok;
     l2b_sq.tried = 1;
 #ifdef _WIN32
-    HMODULE m = LoadLibraryA("sqlite3.dll");
-    if (!m) m = LoadLibraryA("winsqlite3.dll");
+    /* Windows' own copy first, as the hosted engines do: some other program's
+       sqlite3.dll on PATH may be any version or build. */
+    HMODULE m = LoadLibraryA("winsqlite3.dll");
+    if (!m) m = LoadLibraryA("sqlite3.dll");
     if (!m) return 0;
     #define SQ_SYM(n) (void *)GetProcAddress(m, n)
 #else

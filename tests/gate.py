@@ -292,6 +292,14 @@ def evaluate(suite, rc, out, elapsed):
     return rec
 
 
+def shown_path(path):
+    """`path` from the working directory, or in full when it is on another drive."""
+    try:
+        return os.path.relpath(path)
+    except ValueError:
+        return path
+
+
 FAILURE_LINE = re.compile(r"FAIL|MISMATCH|panicked|\berror\b|Error:|Traceback", re.I)
 
 
@@ -302,7 +310,9 @@ def github_annotation(name, reason, out):
     lines that look like failures, then the end of the output.
     """
     lines = [ln.rstrip() for ln in out.splitlines() if ln.strip()]
-    failing = [ln[:300] for ln in lines if FAILURE_LINE.search(ln)][:25]
+    # A Rust panic states its message on the lines after "panicked at".
+    failing = [ln[:300] for i, ln in enumerate(lines)
+               if FAILURE_LINE.search(ln) or any("panicked at" in p for p in lines[max(0, i - 8):i])][:40]
     text = "\n".join([reason, "-- failing lines --", *failing,
                       "-- end of output --", *(ln[:300] for ln in lines[-15:])])[:6000]
     text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
@@ -395,7 +405,7 @@ def main():
     save()
     n = {k: statuses.count(k) for k in ("PASS", "FAIL", "SKIP")}
     print(f"GATE {report['status']}: {n['PASS']} pass, {n['FAIL']} fail, {n['SKIP']} skip "
-          f"in {report['seconds']}s. Report: {os.path.relpath(a.report, os.getcwd())}")
+          f"in {report['seconds']}s. Report: {shown_path(a.report)}")
     sys.exit(0 if report["status"] == "PASS" else 1)
 
 

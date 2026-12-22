@@ -216,7 +216,7 @@ def host_checks(lumen, tmp, results, failures, skips):
         "vm": ([str(lumen), "run", "--vm", str(lm)], {"LUMEN_VM_STRICT": "1", "LUMEN_RUN_NATIVE": "0"}),
         "interp": ([str(lumen), "run", "--interp", str(lm)], {"LUMEN_RUN_NATIVE": "0"}),
     }
-    for backend in ("llvm", "asm"):
+    for backend in ("llvm", "asm") if os.name == "nt" else ("llvm",):
         out = tmp / f"layout_{backend}{EXE}"
         rc, so, se = run([str(lumen), "build", "--backend", backend, str(lm), "-o", str(out)], base)
         if rc:

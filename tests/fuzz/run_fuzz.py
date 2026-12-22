@@ -47,6 +47,8 @@ HOSTED = {
     "vm": (["run", "--vm"], {"LUMEN_VM_STRICT": "1", "LUMEN_RUN_NATIVE": "0"}),
 }
 NATIVE = ("llvm", "asm")
+# The ASM backend builds Windows programs only.
+DEFAULT_ENGINES = "interp,vm,llvm,asm" if os.name == "nt" else "interp,vm,llvm"
 CLEARED = ("LUMEN_VM", "LUMEN_VM_STRICT", "LUMEN_RUN_NATIVE", "LUMEN_NO_OPT", "LUMEN_GC_STRESS", "LUMEN_CYCLE_STRESS")
 
 
@@ -194,7 +196,7 @@ def main(argv=None, runner=run_cmd):
     ap.add_argument("--seeds", type=int, default=200, help="programs per generator")
     ap.add_argument("--first-seed", type=int, default=1)
     ap.add_argument("--native-every", type=int, default=5, help="0 runs no native builds")
-    ap.add_argument("--engines", default="interp,vm,llvm,asm")
+    ap.add_argument("--engines", default=DEFAULT_ENGINES)
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--out", default=os.path.join(HERE, "failures"))

@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER = Path(
-    os.environ.get("LUMEN_TEST_COMPILER", ROOT / "compiler" / "target" / "debug" / "lumen.exe")
+    os.environ.get("LUMEN_TEST_COMPILER", ROOT / "compiler" / "target" / "debug" / ("lumen.exe" if os.name == "nt" else "lumen"))
 )
 SOURCE = Path(__file__).resolve().parent / "stacktrace.lm"
 EXPECTED = ["inner", "inner", "inner", "inner", "middle", "main"]
@@ -69,7 +69,7 @@ def main() -> int:
         print(f"PASS: {engine} trace names every frame")
 
     with tempfile.TemporaryDirectory(prefix="lumen_trace_") as td:
-        for backend in ("asm", "llvm"):
+        for backend in ("asm", "llvm") if os.name == "nt" else ("llvm",):
             exe = Path(td) / f"trace_{backend}.exe"
             build = run([COMPILER, "build", SOURCE, "--backend", backend, "-o", exe])
             require(build.returncode == 0, f"{backend}: build failed:\n{build.stderr}")

@@ -1774,7 +1774,19 @@ fn build_freestanding(prog: &ast::Program, file: &str, src: &str, args: &[String
             }
         }
         ccmd.args(["-c", "-o", &obj_path, &ir_path]);
-        match ccmd.output() {
+        let mut result = ccmd.output();
+        // Older clang releases know the UEFI target in the backend only and
+        // reject its data layout. The Windows target makes the same COFF
+        // object there; the linker sets the EFI subsystem.
+        if let Ok(o) = &result {
+            if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("data layout") {
+                if let Some(arch) = target.strip_suffix("-unknown-uefi") {
+                    ccmd.arg(format!("--target={arch}-unknown-windows-gnu"));
+                    result = ccmd.output();
+                }
+            }
+        }
+        match result {
             Ok(o) if o.status.success() => {}
             Ok(o) => fatal(&format!(
                 "freestanding PE IR compile failed:\n{}",
@@ -2854,6 +2866,11 @@ fn apply_native_manifest_args(cmd: &mut Command, file: &str) {
 fn apply_extlibs(cmd: &mut Command, prog: &ast::Program) {
     for lib in collect_extlibs(prog) {
         if lib.starts_with("-L") || lib.starts_with("-l") {
+            // A library named by its full path must be found when the program
+            // runs too, as `lumen run` finds it.
+            if let Some(dir) = lib.strip_prefix("-L").filter(|d| cfg!(unix) && d.starts_with('/')) {
+                cmd.arg(format!("-Wl,-rpath,{dir}"));
+            }
             cmd.arg(lib);
         } else {
             cmd.arg(format!("-l{lib}"));
