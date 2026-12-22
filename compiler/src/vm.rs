@@ -3263,19 +3263,23 @@ impl Vm {
                     }
                 }
                 Op::CLoad { dst, base, idx, acc } => {
-                    let addr = c_op_addr(regs, *base, idx, acc)?;
-                    // SAFETY: typed C access is Lumen's unsafe memory surface;
-                    // the address comes from a pointer the program declared.
-                    let v = unsafe { crate::cabi::read_resolved(addr, acc)? };
-                    Value::store(&mut regs[*dst as usize], v);
-                    Ok(None)
+                    // No `?`: an error must stay in the loop to get its line
+                    // and reach an enclosing `try`.
+                    c_op_addr(regs, *base, idx, acc)
+                        // SAFETY: typed C access is Lumen's unsafe memory surface;
+                        // the address comes from a pointer the program declared.
+                        .and_then(|addr| unsafe { crate::cabi::read_resolved(addr, acc) })
+                        .map(|v| {
+                            Value::store(&mut regs[*dst as usize], v);
+                            None
+                        })
                 }
                 Op::CStore { src, base, idx, acc } => {
-                    let addr = c_op_addr(regs, *base, idx, acc)?;
                     let v = regs[*src as usize].clone();
-                    // SAFETY: as for `CLoad`.
-                    unsafe { crate::cabi::write_resolved(addr, acc, v)? };
-                    Ok(None)
+                    c_op_addr(regs, *base, idx, acc)
+                        // SAFETY: as for `CLoad`.
+                        .and_then(|addr| unsafe { crate::cabi::write_resolved(addr, acc, v) })
+                        .map(|_| None)
                 }
                 Op::SetField { obj, field, val } => {
                     let fname = &self.prog.names[*field as usize];
