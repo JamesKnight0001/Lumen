@@ -94,6 +94,15 @@ def c_harness(src):
     return ["__c_harness__", src, out] + libs
 
 
+def nightly_seed():
+    """First seed of fuzz-nightly. CI sets LUMEN_FUZZ_FIRST_SEED per run, so
+    every night covers new programs; the report's command shows the seed."""
+    seed = os.environ.get("LUMEN_FUZZ_FIRST_SEED", "1001")
+    if not seed.isdigit():
+        sys.exit(f"gate: LUMEN_FUZZ_FIRST_SEED must be a whole number, got {seed!r}")
+    return seed
+
+
 def suites():
     lumen_env = {"LUMEN_BIN": LUMEN, "LUMEN_TEST_COMPILER": LUMEN}
     s = [
@@ -172,7 +181,7 @@ def suites():
         Suite("fuzz", py("fuzz", "run_fuzz.py") + ["--seeds", "200"], level="full", env=lumen_env,
               counter=count_runner, needs=[os.path.join(HERE, "fuzz", "run_fuzz.py")], timeout=3600,
               why="200 generated programs per generator agree on interp and strict VM, every fifth on LLVM and ASM"),
-        Suite("fuzz-nightly", py("fuzz", "run_fuzz.py") + ["--seeds", "1000", "--first-seed", "1001"],
+        Suite("fuzz-nightly", py("fuzz", "run_fuzz.py") + ["--seeds", "1000", "--first-seed", nightly_seed()],
               level="nightly", env=lumen_env, counter=count_runner, timeout=7200,
               needs=[os.path.join(HERE, "fuzz", "run_fuzz.py")],
               why="1,000 further programs per generator, past the seeds the full gate covers"),

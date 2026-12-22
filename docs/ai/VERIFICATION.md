@@ -4,7 +4,7 @@ Run every PowerShell block from the **Lumen repository root**, the directory con
 
 ## One-command gate
 
-`tests/gate.py` runs the suites below in order and reports each one as PASS, FAIL or SKIP with a reason. The fast level builds the debug CLI, runs the Cargo tests and runs the differential suite on the default VM engine. The full level adds clippy with warnings denied, the interpreter run of the differential suite, a sweep under `LUMEN_GC_STRESS=1` and `LUMEN_CYCLE_STRESS=1`, the C runtime harnesses, and the DLL, ABI, stack-trace, thread, freestanding and Dodge replay suites, the doc-example checker, and 600 fuzzed programs. The nightly level adds 3,000 more fuzzed programs. It also runs the Lumenlance, Lumen_lang and packages tests when those sibling folders sit next to this checkout.
+`tests/gate.py` runs the suites below in order and reports each one as PASS, FAIL or SKIP with a reason. The fast level builds the debug CLI, runs the Cargo tests and runs the differential suite on the default VM engine. The full level adds clippy with warnings denied, the interpreter run of the differential suite, a sweep under `LUMEN_GC_STRESS=1` and `LUMEN_CYCLE_STRESS=1`, the C runtime harnesses, and the DLL, ABI, stack-trace, thread, freestanding and Dodge replay suites, the doc-example checker, and 200 fuzzed programs per generator. The nightly level adds 1,000 more programs per generator, from `LUMEN_FUZZ_FIRST_SEED` (default 1001). It also runs the Lumenlance, Lumen_lang and packages tests when those sibling folders sit next to this checkout.
 
 ```powershell
 python .\tests\gate.py fast
@@ -14,7 +14,7 @@ python .\tests\gate.py full --only abi,threads   # selected suites; the rest rep
 python .\tests\gate.py full --list               # print the plan without running it
 ```
 
-A suite that times out, runs zero cases, or is missing a required input fails. A child that prints `SKIP` and exits 0 is reported as SKIP, not PASS. Each run writes `tests/gate-report.json` (commit, platform, compiler, per-suite command, duration, exit code, case counts and reasons) and keeps every suite's output under `tests/.gate-logs/<run id>/`. Pass `--scope checkout` to leave out the sibling repositories.
+A suite that times out, runs zero cases, or is missing a required input fails. A child that prints `SKIP` and exits 0 is reported as SKIP, not PASS. Each run writes `tests/gate-report.json` (commit, platform, compiler, per-suite command, duration, exit code, case counts and reasons) and keeps every suite's output under `tests/.gate-logs/<run id>/`. Pass `--scope checkout` to leave out the sibling repositories. `ci.yml` runs the full level this way on Linux and Windows, and `nightly.yml` runs the nightly level with new seeds each night. Both keep the report and logs as artifacts.
 
 ## Cargo tests and CLI
 

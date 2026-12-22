@@ -193,6 +193,16 @@ class GateContract(unittest.TestCase):
         self.assertTrue(set(fast) <= set(names))
         self.assertIn("differential", fast)
 
+    def test_nightly_seed_comes_from_the_environment(self):
+        def command():
+            return next(s.cmd for s in gate.suites() if s.name == "fuzz-nightly")
+
+        with mock.patch.dict(os.environ, {"LUMEN_FUZZ_FIRST_SEED": "42001"}):
+            self.assertEqual(command()[-1], "42001")
+        with mock.patch.dict(os.environ, {"LUMEN_FUZZ_FIRST_SEED": "1; rm"}):
+            with self.assertRaises(SystemExit):
+                command()
+
 
 if __name__ == "__main__":
     unittest.main()

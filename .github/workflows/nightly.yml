@@ -1,0 +1,89 @@
+name: Nightly
+
+# The nightly gate: the full gate (which includes both stress modes and the
+# freestanding boot under QEMU) plus 1,000 fuzzed programs per generator from
+# seeds no earlier night used, and the checked benchmark run.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      first_seed:
+        description: First fuzz seed (empty picks a new range)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: windows, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld sqlite3 libsqlite3-dev zlib1g-dev libcurl4-openssl-dev libssl3 qemu-system-x86
+
+      - name: Set up MSYS2 MinGW-w64 and LLVM
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-clang mingw-w64-x86_64-lld
+
+      - name: Export the MSYS2 toolchain
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          WIN_BIN="$(cygpath -w /mingw64/bin)"
+          echo "$WIN_BIN" >> "$GITHUB_PATH"
+          echo "LUMEN_LLVM_BIN=$WIN_BIN" >> "$GITHUB_ENV"
+
+      - name: Pick the fuzz seeds
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.first_seed }}
+          RUN: ${{ github.run_number }}
+        run: echo "LUMEN_FUZZ_FIRST_SEED=${REQUESTED:-$((RUN * 1000 + 1001))}" >> "$GITHUB_ENV"
+
+      - name: Nightly gate
+        shell: bash
+        env:
+          PYTHONUTF8: "0"
+        run: python -u tests/gate.py nightly --scope checkout
+
+      - name: Checked benchmarks
+        shell: bash
+        run: |
+          cargo build --release --manifest-path compiler/Cargo.toml
+          python -u bench/run_bench.py --smoke --json tests/bench-report.json
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.name }}
+          path: |
+            tests/gate-report.json
+            tests/.gate-logs/
+            tests/fuzz/failures/
+            tests/bench-report.json
+          include-hidden-files: true
+          if-no-files-found: error

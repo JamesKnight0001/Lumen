@@ -10,7 +10,7 @@ jobs:
   linux:
     name: Linux x86_64
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,7 +19,7 @@ jobs:
       - name: Install toolchain dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld sqlite3 libsqlite3-0 libssl3
+          sudo apt-get install -y --no-install-recommends clang lld sqlite3 libsqlite3-dev zlib1g-dev libcurl4-openssl-dev libssl3
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -32,23 +32,24 @@ jobs:
           rustfmt --check --edition 2021 compiler/src/ffi_callbacks.rs compiler/src/ffi_descriptor.rs
           git diff --check "$BASE_SHA"...HEAD
 
-      - name: Clippy
-        run: cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+      - name: Full gate
+        run: python3 -u tests/gate.py full --scope checkout
 
-      - name: Compiler unit & integration tests
-        run: |
-          cargo test --manifest-path compiler/Cargo.toml --lib --bins
-          cargo test --manifest-path compiler/Cargo.toml --test integration -- --test-threads=4 --nocapture
+      - name: Keep the gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-linux
+          path: |
+            tests/gate-report.json
+            tests/.gate-logs/
+          include-hidden-files: true
+          if-no-files-found: error
 
       - name: Release callback panic boundary
         run: |
           cargo test --release --manifest-path compiler/Cargo.toml --lib ffi::tests
           cargo test --release --manifest-path compiler/Cargo.toml --lib ffi_callbacks::tests
-
-      - name: Differential conformance suite
-        run: |
-          cargo build --manifest-path compiler/Cargo.toml
-          python3 -u tests/run_tests.py
 
       - name: Interpreter and strict VM shared-library FFI fixture
         run: LUMEN_EXE="$(pwd)/compiler/target/debug/lumen" sh examples/ffi/run-linux.sh
@@ -192,7 +193,7 @@ jobs:
   windows:
     name: Windows x86_64
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -218,14 +219,26 @@ jobs:
           echo "$WIN_BIN" >> "$GITHUB_PATH"
           echo "LUMEN_LLVM_BIN=$WIN_BIN" >> "$GITHUB_ENV"
 
-      - name: Clippy & tests
+      - name: Full gate
+        env:
+          PYTHONUTF8: "0"
+        run: python -u tests/gate.py full --scope checkout
+
+      - name: Keep the gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-windows
+          path: |
+            tests/gate-report.json
+            tests/.gate-logs/
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Release callback panic boundary
         run: |
-          cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path compiler/Cargo.toml
           cargo test --release --manifest-path compiler/Cargo.toml --lib ffi::tests
           cargo test --release --manifest-path compiler/Cargo.toml --lib ffi_callbacks::tests
-          $env:PYTHONUTF8 = "0"
-          python -u tests/run_tests.py
 
       - name: Build release compiler
         run: cargo build --release --manifest-path compiler/Cargo.toml
