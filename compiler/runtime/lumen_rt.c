@@ -1144,74 +1144,79 @@ static LumenLock lumen_cb_lock = LUMEN_LOCK_INIT;
 static LumenVal lumen_cb_fns[LUMEN_CB_POOL];
 static uint8_t lumen_cb_used[LUMEN_CB_POOL];
 
-// gc_set is an open-addressed pointer hash set mirroring gc_objects. It lets the
-// conservative scanner answer "is this word a pointer we manage?" in O(1) so a
-// random stack word that merely looks like a pointer is not treated as live.
-static LUMEN_TLS void **gc_set = NULL;
-static LUMEN_TLS size_t gc_set_cap = 0;
-static LUMEN_TLS size_t gc_set_len = 0;
+// Root candidates of the running collection: every word that may point at a
+// managed object, in an open-addressed set. A candidate is a root only if it
+// equals the address of a registered object, which lumen_gc_collect checks
+// while it walks gc_objects. A stack word that merely looks like a pointer
+// matches nothing. Roots are few, so the set stays small however large the
+// heap is, and an allocation does not touch it (PERF-26).
+static LUMEN_TLS void **gc_cand = NULL;
+static LUMEN_TLS size_t gc_cand_cap = 0;
+static LUMEN_TLS size_t gc_cand_len = 0;
+static LUMEN_TLS uintptr_t gc_cand_lo = UINTPTR_MAX, gc_cand_hi = 0;
 
 static inline size_t gc_hash(void *p) {
-
     uint64_t x = (uint64_t)(uintptr_t)p;
     x *= 0x9E3779B97F4A7C15ull;
     return (size_t)(x >> 32);
 }
 
-// adds a pointer to a hashset if it isn't already present.
-static void gcset_insert(void **tbl, size_t cap, void *p) {
-    size_t mask = cap - 1;
+static void gc_cand_reset(void) {
+    // Give back a table that one deep stack or large root collection grew.
+    if (gc_cand_cap > 1024 && gc_cand_len < gc_cand_cap / 16) {
+        free(gc_cand);
+        gc_cand = NULL;
+        gc_cand_cap = 0;
+    }
+    if (gc_cand) memset(gc_cand, 0, gc_cand_cap * sizeof(void *));
+    gc_cand_len = 0;
+    gc_cand_lo = UINTPTR_MAX;
+    gc_cand_hi = 0;
+}
+
+static void gc_cand_grow(void) {
+    size_t cap = gc_cand_cap ? lumen_size_mul(gc_cand_cap, 2, "gc root set too large") : 1024;
+    void **tbl = calloc(cap, sizeof(void *));
+    if (!tbl) { fprintf(stderr, "lumen: gc oom\n"); exit(1); }
+    for (size_t i = 0; i < gc_cand_cap; i++) {
+        if (!gc_cand[i]) continue;
+        size_t k = gc_hash(gc_cand[i]) & (cap - 1);
+        while (tbl[k]) k = (k + 1) & (cap - 1);
+        tbl[k] = gc_cand[i];
+    }
+    free(gc_cand);
+    gc_cand = tbl;
+    gc_cand_cap = cap;
+}
+
+static void gc_cand_add(void *p) {
+    if (!p) return;
+    if ((gc_cand_len + 1) * 2 > gc_cand_cap) gc_cand_grow();
+    size_t mask = gc_cand_cap - 1;
     size_t i = gc_hash(p) & mask;
-    while (tbl[i]) {
-        if (tbl[i] == p) return;
+    while (gc_cand[i]) { if (gc_cand[i] == p) return; i = (i + 1) & mask; }
+    gc_cand[i] = p;
+    gc_cand_len++;
+    if ((uintptr_t)p < gc_cand_lo) gc_cand_lo = (uintptr_t)p;
+    if ((uintptr_t)p > gc_cand_hi) gc_cand_hi = (uintptr_t)p;
+}
+
+static inline int gc_cand_has(void *p) {
+    if ((uintptr_t)p < gc_cand_lo || (uintptr_t)p > gc_cand_hi) return 0;
+    size_t mask = gc_cand_cap - 1;
+    size_t i = gc_hash(p) & mask;
+    while (gc_cand[i]) {
+        if (gc_cand[i] == p) return 1;
         i = (i + 1) & mask;
     }
-    tbl[i] = p;
-}
-
-
-static void gcset_grow(size_t want) {
-    size_t cap = gc_set_cap ? gc_set_cap : 512;
-    size_t needed = lumen_size_mul(want, 2, "gc set too large");
-    cap = lumen_size_capacity(cap, needed);
-    if (cap == gc_set_cap) return;
-    size_t bytes = lumen_size_mul(cap, sizeof(void *), "gc set too large");
-    void **tbl = calloc(1, bytes);
-    if (!tbl) { fprintf(stderr, "lumen: gc set oom\n"); exit(1); }
-    for (size_t i = 0; i < gc_set_cap; i++)
-        if (gc_set[i]) gcset_insert(tbl, cap, gc_set[i]);
-    free(gc_set);
-    gc_set = tbl;
-    gc_set_cap = cap;
-}
-
-static void gcset_add(void *p) {
-    size_t next = lumen_size_add(gc_set_len, 1, "gc set too large");
-    if (lumen_size_mul(next, 2, "gc set too large") >= gc_set_cap) gcset_grow(next);
-
-    size_t mask = gc_set_cap - 1;
-    size_t i = gc_hash(p) & mask;
-    while (gc_set[i]) { if (gc_set[i] == p) return; i = (i + 1) & mask; }
-    gc_set[i] = p;
-    gc_set_len = next;
-}
-
-static void gcset_rebuild(void) {
-    if (gc_set_cap) {
-        size_t bytes = lumen_size_mul(gc_set_cap, sizeof(void *), "gc set too large");
-        memset(gc_set, 0, bytes);
-    }
-    gc_set_len = 0;
-    if (lumen_size_mul(gc_count, 2, "gc set too large") >= gc_set_cap) gcset_grow(gc_count);
-    for (size_t i = 0; i < gc_count; i++) gcset_add(gc_objects[i]);
+    return 0;
 }
 
 // Each thread's heap tags the objects it registers: gc_mark holds
 // (heap id << 1) | mark bit. A precise child (a slot of a list, map, struct
 // or closure) belongs to this heap exactly when its tag matches, so marking
-// needs no gc_set lookup. Arena objects and cached literals keep tag 0, and
-// another thread's objects carry that heap's tag; both are skipped, as the
-// gc_set check skipped them (PERF-26).
+// needs no lookup. Arena objects and cached literals keep tag 0, and another
+// thread's objects carry that heap's tag; both are skipped (PERF-26).
 static LUMEN_TLS int gc_heap_tag = 0;
 static int gc_next_heap_id = 0;
 
@@ -1229,7 +1234,6 @@ static void gc_register(void *o) {
         if (!gc_objects) { fprintf(stderr, "lumen: gc oom\n"); exit(1); }
     }
     gc_objects[gc_count++] = o;
-    gcset_add(o);
 }
 
 // ───────────────────────── arena (escape-analysis allocations) ─────────────
@@ -1242,7 +1246,7 @@ static void gc_register(void *o) {
 // into them stay valid for the object's whole (scope-bounded) lifetime.
 #define ARENA_CHUNK (64 * 1024)
 #define ARENA_RC (-1)   // sentinel rc marking an arena (non-GC) object
-static void gc_markval(LumenVal v); // defined with the GC, used by arena roots
+static void gc_mark_child(LumenVal v); // defined with the GC, used by arena roots
 typedef struct ArenaChunk { struct ArenaChunk *next; size_t used, cap; char *base; } ArenaChunk;
 static LUMEN_TLS ArenaChunk *arena_head = NULL;   // current chunk
 static LUMEN_TLS void **arena_objs = NULL;        // every live arena object pointer
@@ -1336,35 +1340,24 @@ static void arena_roots(void) {
         switch (o->kind) {
             case OBJ_LIST: { LumenList *l = (LumenList *)o;
                 gc_trace_work += l->len;
-                for (size_t k = 0; k < l->len; k++) gc_markval(l->items[k]);
+                for (size_t k = 0; k < l->len; k++) gc_mark_child(l->items[k]);
                 break; }
             case OBJ_MAP: { LumenMap *m = (LumenMap *)o;
                 size_t cursor = 0;
                 const LumenMapEntry *entry;
                 while ((entry = map_next_entry(m, &cursor))) {
                     gc_trace_work += 2;
-                    gc_markval(entry->key);
-                    gc_markval(entry->val);
+                    gc_mark_child(entry->key);
+                    gc_mark_child(entry->val);
                 }
                 break; }
             case OBJ_STRUCT: { LumenStruct *s = (LumenStruct *)o;
                 gc_trace_work += s->nfields;
-                for (size_t k = 0; k < s->nfields; k++) gc_markval(s->field_vals[k]);
+                for (size_t k = 0; k < s->nfields; k++) gc_mark_child(s->field_vals[k]);
                 break; }
             default: break;
         }
     }
-}
-
-static int gc_isobj(void *p) {
-    if (!gc_set_cap) return 0;
-    size_t mask = gc_set_cap - 1;
-    size_t i = gc_hash(p) & mask;
-    while (gc_set[i]) {
-        if (gc_set[i] == p) return 1;
-        i = (i + 1) & mask;
-    }
-    return 0;
 }
 
 static void gc_markval(LumenVal v);
@@ -1433,19 +1426,19 @@ static void gc_drain(void) {
     }
 }
 
-static void gc_markobj(void *p) {
-    LumenObj *o = (LumenObj *)p;
-    if (o->gc_mark & 1) return;
-    o->gc_mark |= 1;
-    gc_gray_push(o);
-    gc_drain();
+// Mark a value held by an arena object, a deque or a heap queue. Such a slot is
+// exact, like a slot of a heap object, and there can be millions of them, so
+// they are marked by tag instead of becoming candidates. Draining each one at
+// once keeps the worklist short. Only valid after the marks were cleared.
+static void gc_mark_child(LumenVal v) {
+    gc_visit(v);
+    if (gc_gray_len) gc_drain();
 }
 
+// Name a value as a root. It is marked later, once lumen_gc_collect finds it
+// among this heap's objects.
 static void gc_markval(LumenVal v) {
-    if (lumen_is_ptr(v)) {
-        void *p = unbox_ptr(v);
-        if (gc_isobj(p)) gc_markobj(p);
-    }
+    if (lumen_is_ptr(v)) gc_cand_add(unbox_ptr(v));
 }
 
 static void gc_mark_callback_roots(void) {
@@ -1561,8 +1554,8 @@ static LumenHandle *lumen_handle_lookup(uint64_t token) {
 }
 
 static void gc_scan(uintptr_t a, uintptr_t b) {
-    // Conservative scan: walk the stack range one aligned word at a time and mark
-    // any word that both looks NaN-boxed and is a registered object. We never move
+    // Conservative scan: walk the stack range one aligned word at a time. A word
+    // that looks NaN-boxed and is a registered object is a root. We never move
     // objects, so treating an ambiguous word as a root is always safe (at worst it
     // keeps something alive a little longer).
     if (b < a) return;
@@ -1578,10 +1571,7 @@ static void gc_scan(uintptr_t a, uintptr_t b) {
     for (uintptr_t cur = a; cur <= b - word;) {
         LumenVal w;
         memcpy(&w, (const void *)(uintptr_t)cur, sizeof w);
-        if (lumen_is_ptr(w)) {
-            void *obj = unbox_ptr(w);
-            if (gc_isobj(obj)) gc_markobj(obj);
-        }
+        gc_markval(w);
         if (cur > UINTPTR_MAX - word) break;
         cur += word;
     }
@@ -1677,20 +1667,30 @@ void lumen_gc_collect(void) {
     gc_adopt_drain();
     int major = gc_stress ? 1 : (++gc_minor_runs >= 8);
 
-    int tag = gc_tag();
-    for (size_t i = 0; i < gc_count; i++) ((LumenObj *)gc_objects[i])->gc_mark = tag;
-    gc_gray_len = 0;
-    gc_trace_work = 0;
-
+    gc_cand_reset();
     gc_scan(lo, hi);
     gc_scan_vector_registers();
-    arena_roots(); // keep heap objects that only an arena object references
     gc_mark_callback_roots();
     gc_mark_handle_roots();
     gc_mark_static_roots();
     gc_mark_thread_and_channel_roots();
-    gc_mark_collection_roots();
     if (async_spawn_q) gc_markval(async_spawn_q);
+
+    // Clear every mark before tracing, and pick out the roots on the way.
+    int tag = gc_tag();
+    gc_gray_len = 0;
+    gc_trace_work = 0;
+    for (size_t i = 0; i < gc_count; i++) {
+        LumenObj *o = (LumenObj *)gc_objects[i];
+        o->gc_mark = tag;
+        if (gc_cand_has(o)) {
+            o->gc_mark = tag | 1;
+            gc_gray_push(o);
+        }
+    }
+    gc_drain();
+    arena_roots(); // keep heap objects that only an arena object references
+    gc_mark_collection_roots();
 
     size_t sweep_start = major ? 0 : gc_old;
     size_t end = gc_count;
@@ -1707,14 +1707,7 @@ void lumen_gc_collect(void) {
     }
     gc_count = w;
     gc_old = w;
-    if (major) {
-        gc_minor_runs = 0;
-        gcset_rebuild();
-    } else if (w != end) {
-        // The mirror set only changes when the registry changed; skipping the
-        // O(heap) rebuild when a minor freed nothing makes no-op minors cheap.
-        gcset_rebuild();
-    }
+    if (major) gc_minor_runs = 0;
 
     // Next collection waits until roughly half the surviving heap has been
     // allocated again (floor 512 keeps tiny heaps responsive). The trace-work
@@ -1833,10 +1826,10 @@ static void lumen_tls_thread_cleanup(void) {
     gc_count = 0;
     gc_old = 0;
     gc_cap = 0;
-    free(gc_set);
-    gc_set = NULL;
-    gc_set_cap = 0;
-    gc_set_len = 0;
+    free(gc_cand);
+    gc_cand = NULL;
+    gc_cand_cap = 0;
+    gc_cand_len = 0;
     xfree(gc_gray);
     gc_gray = NULL;
     gc_gray_len = 0;
@@ -1978,7 +1971,7 @@ LumenVal lumen_str_new_len(const char *p, size_t n) {
 /* A string literal, created once per literal site and shared by every later
  * evaluation (PERF-04). `slot` is a zero-initialised global the compiler
  * emits for each literal. The string is never registered with the GC:
- * gc_isobj() ignores it, so it is never swept and nothing frees it. This is
+ * the collector ignores it, so it is never swept and nothing frees it. This is
  * sound because no runtime operation mutates a string's bytes in place;
  * every string operation builds a new string. Threads that race on the
  * first use each build a copy; one publishes it with a compare-exchange and
@@ -3293,7 +3286,7 @@ int64_t lumen_export_ptr(LumenVal v) {
 
 int64_t lumen_export_handle(LumenVal v) {
     if (!lumen_is_ptr(v)) lumen_die("export: function declared -> handle returned a non-managed value");
-    if (!gc_isobj(unbox_ptr(v))) lumen_die("export: handle value is not a live managed object");
+    if ((((LumenObj *)unbox_ptr(v))->gc_mark & ~1) != gc_tag()) lumen_die("export: handle value is not a live managed object");
     lumen_lock_acq(&lumen_handles_lock);
     size_t idx = lumen_handles_len;
     for (size_t i = 0; i < lumen_handles_len; i++) {
@@ -12899,12 +12892,12 @@ static void gc_mark_collection_roots(void) {
     for (size_t i = 0; i < lumen_deques_cap; i++) {
         LumenDequeSlot *d = &lumen_deques[i];
         if (!d->active) continue;
-        for (size_t k = 0; k < d->len; k++) gc_markval(d->items[(d->head + k) % d->cap]);
+        for (size_t k = 0; k < d->len; k++) gc_mark_child(d->items[(d->head + k) % d->cap]);
     }
     for (size_t i = 0; i < lumen_heaps_cap; i++) {
         LumenHeapSlot *h = &lumen_heaps[i];
         if (!h->active) continue;
-        for (size_t k = 0; k < h->len; k++) gc_markval(h->items[k]);
+        for (size_t k = 0; k < h->len; k++) gc_mark_child(h->items[k]);
     }
     lumen_lock_rel(&lumen_l1_lock);
 }

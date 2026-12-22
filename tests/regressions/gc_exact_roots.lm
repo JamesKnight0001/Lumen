@@ -1,0 +1,23 @@
+# Values reachable only through a local (arena) list or map, or a deque, must
+# survive collection. These slots are marked by heap tag, not as candidates.
+import deque
+
+struct Box:
+    items: list
+
+fn build(n):
+    let outer = []
+    let d = deque.new()
+    let m = {}
+    for i in 0..n:
+        outer.push([f"item {i}", [i]])
+        deque.push_back(d, {"k": f"dq {i}"})
+        m[f"key {i}"] = Box([f"box {i}"])
+    let total = 0
+    for i in 0..n:
+        total = total + len(outer[i][0]) + outer[i][1][0] + len(m[f"key {i}"].items[0])
+    while deque.len(d) > 0:
+        total = total + len(deque.pop_front(d)["k"])
+    return total
+
+print(build(300))
