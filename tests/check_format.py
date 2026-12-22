@@ -6,8 +6,8 @@
    outputs and fixtures are exempt in .gitattributes, because their bytes are
    what the tests compare.
 
-3. No source file grows past MAX_LINES (TOOL-12). The files that already are
-   longer have a limit each in LONG_FILES; lower it when you split one.
+3. No source file is longer than MAX_LINES (TOOL-12). Split a file that
+   reaches the limit by topic rather than adding it to LONG_FILES.
 
 The base is BASE_SHA when CI sets it, else the merge base with origin/main.
 
@@ -19,25 +19,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_LINES = 2000
-LONG_FILES = {
-    "compiler/src/llvmgen.rs": 7600,
-    "compiler/tests/integration.rs": 6500,
-    "compiler/src/codegen.rs": 6500,
-    "compiler/src/llvm_nogc.rs": 5500,
-    "compiler/src/vm.rs": 4750,
-    "compiler/src/parser.rs": 4600,
-    "compiler/src/freestanding.rs": 4550,
-    "compiler/src/interp.rs": 4400,
-    "compiler/src/main.rs": 3700,
-    "compiler/src/stdlib_l2.rs": 3100,
-    "compiler/src/types.rs": 3000,
-    "compiler/src/opt.rs": 2850,
-    "compiler/src/async_lower.rs": 2600,
-    "compiler/src/gpugen.rs": 2600,
-    "compiler/src/stdlib_l2b.rs": 2450,
-    "compiler/src/ffi.rs": 2450,
-    "compiler/src/mir.rs": 2350,
-}
+LONG_FILES = {}
 FORMATTED = ["compiler/src/ffi_callbacks.rs", "compiler/src/ffi_descriptor.rs"]
 
 

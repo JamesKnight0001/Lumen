@@ -2,6 +2,8 @@
 
 The Rust crate builds the `lumenc` library and the `lumen` CLI. The front end returns an `ast::Program`, a vector of top-level `Item` values shared by the interpreter and code generators. [Crate manifest](../../compiler/Cargo.toml) · [AST](../../compiler/src/ast.rs)
 
+Large parts of the compiler are a file and a folder of the same name. The file holds the types and the entry points; each file in the folder covers one topic and says which on its first line. For example, `src/llvmgen.rs` starts LLVM generation and `src/llvmgen/calls.rs` generates calls. Find a function with `rg "fn name" compiler/src`. No source file may be longer than 2,000 lines (`tests/check_format.py`).
+
 ## From source to a program
 
 `compile(src, base_dir, optimize)` calls `compile_with_ptr_size` with an eight-byte pointer size. The CLI selects four bytes for the i686 freestanding target. Follow the passes in this order when changing how source becomes executable code. [Library entry points](../../compiler/src/lib.rs)

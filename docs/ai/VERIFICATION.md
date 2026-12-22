@@ -28,8 +28,8 @@ cargo build --manifest-path .\compiler\Cargo.toml
 For a focused change, run the matching Cargo filter. The first checks interpreter output against tracked goldens for map deletion, NaN keys, closures, and Dodge replays. The second drives a REPL across submissions. The third exercises the freestanding IR generator.
 
 ```powershell
-cargo test --manifest-path .\compiler\Cargo.toml --test integration ordered_maps_closures_and_replays_match_golden_output -- --exact
-cargo test --manifest-path .\compiler\Cargo.toml --test integration repl_closures_preserve_names_and_captures_between_submissions -- --exact
+cargo test --manifest-path .\compiler\Cargo.toml --test integration language::ordered_maps_closures_and_replays_match_golden_output -- --exact
+cargo test --manifest-path .\compiler\Cargo.toml --test integration language::repl_closures_preserve_names_and_captures_between_submissions -- --exact
 cargo test --manifest-path .\compiler\Cargo.toml --lib freestanding::tests
 ```
 
