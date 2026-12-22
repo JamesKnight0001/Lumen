@@ -1,5 +1,7 @@
 # Lumen documentation
 
+New to Lumen? Read [Lumen in 15 minutes](guides/lumen-in-15-minutes.md), [Coming from Python](guides/coming-from-python.md) or [Coming from C](guides/coming-from-c.md).
+
 Start with a program you can run in both hosted modes. From the Lumen repository root, `lumen run examples/01_hello.lm` prints `Hello from Lumen!`. On Windows, `lumen build examples/01_hello.lm -o hello.exe` builds an executable that prints the same line; on Linux, `lumen build examples/01_hello.lm -o hello` builds a native ELF executable via `--backend llvm`. If you are building the compiler from source, see the project README and the Linux guide. [Build the compiler](../README.md#run-your-first-program) · [Linux guide](../README-linux.md) · [Run a program](lumen/running.md)
 
 ## Learn by running a program

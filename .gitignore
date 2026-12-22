@@ -28,6 +28,7 @@ tests/*
 !tests/mir_corpus/
 !tests/expected/
 !tests/regressions/
+!tests/journeys/
 !tests/abi/
 !tests/concurrency/
 !tests/diagnostics/
