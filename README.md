@@ -50,4 +50,4 @@ The Rust crate is in `compiler/`. From this repository root, run `cargo test --m
 
 For an AI writing application code, the language guide gives runnable syntax, scope and numeric rules, and examples of backend-specific features. [Writing Lumen](docs/ai/WRITING_LUMEN.md)
 
-Lumen v0.88.0 is by James Phifer (`JamesKnight0001`) and uses the MIT license. [License](LICENSE)
+Lumen v0.89.0 is by James Phifer (`JamesKnight0001`) and uses the MIT license. [License](LICENSE)
