@@ -81,7 +81,7 @@ pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
         }
         None => (None, None),
     };
-    let module_src = module_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+    let module_src = module_file.as_ref().map(|f| lumenc::srcmap::source_text(f).unwrap_or_default());
     let src: &str = module_src.as_deref().unwrap_or(src);
     let mut headline = match line_no {
         Some(_) => msg

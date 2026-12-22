@@ -528,7 +528,9 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                     };
                 }
             }
-            let unsigned = ctx.is_unsigned_expr(lhs) || ctx.is_unsigned_expr(rhs);
+            // A shift keeps the sign of what is shifted, whatever the count is.
+            let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+            let unsigned = ctx.is_unsigned_expr(lhs) || (!shift && ctx.is_unsigned_expr(rhs));
             let a = gen_expr(lhs, ctx, out)?;
             let b = gen_expr(rhs, ctx, out)?;
             let r = ctx.reg();
@@ -575,22 +577,15 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                     Ok(r)
                 }
                 BinOp::Div | BinOp::Mod => {
-                    if ctx.target != TARGET {
-                        let opn = if matches!(op, BinOp::Div) {
-                            if unsigned { "udiv" } else { "sdiv" }
-                        } else if unsigned {
-                            "urem"
-                        } else {
-                            "srem"
-                        };
-                        let _ = writeln!(out, "  {r} = {opn} i64 {a}, {b}");
-                        Ok(r)
+                    let opn = if matches!(op, BinOp::Div) {
+                        if unsigned { "udiv" } else { "sdiv" }
+                    } else if unsigned {
+                        "urem"
                     } else {
-                        Err(
-                            "freestanding i686 subset: i64 division/modulo needs compiler-rt helpers that are not linked; use +, -, *, or a subtraction loop"
-                                .into(),
-                        )
-                    }
+                        "srem"
+                    };
+                    let _ = writeln!(out, "  {r} = {opn} i64 {a}, {b}");
+                    Ok(r)
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let cc = match (op, unsigned) {
@@ -623,7 +618,12 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                     return gen_intrinsic(m, name, args, ctx, out);
                 }
             }
-            if let Expr::Ident(vn) = &**obj {
+            let receiver = match &**obj {
+                Expr::Ident(vn) => Some(vn.as_str()),
+                Expr::SelfExpr => Some("self"),
+                _ => None,
+            };
+            if let Some(vn) = receiver {
                 let sname_opt = match ctx.var_types.get(vn) {
                     Some(Type::Named(s)) if ctx.cabi.get(s).is_some() => Some(s.clone()),
                     Some(Type::Ptr(inner)) => match &**inner {

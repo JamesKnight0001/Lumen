@@ -7,6 +7,18 @@ pub(super) struct Inlinable {
     pub(super) body: Expr,
 }
 
+/// Whether a parameter or the result has a type that changes what an operator
+/// means, such as `u64`. Substituting an argument for the parameter would drop
+/// that type, and `/`, `%`, `>>` and `<` would become signed.
+fn signature_has_width(f: &FnDef) -> bool {
+    f.params.iter().map(|p| &p.ty).chain([&f.ret]).any(|ty| {
+        matches!(ty, Type::Named(t) if matches!(
+            t.as_str(),
+            "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "f32"
+        ))
+    })
+}
+
 pub(super) fn inline_program(prog: &mut Program) -> bool {
     let mut boxed_cands: HashMap<String, Inlinable> = HashMap::new();
     let mut native_cands: HashMap<String, Inlinable> = HashMap::new();
@@ -21,7 +33,7 @@ pub(super) fn inline_program(prog: &mut Program) -> bool {
                 .filter(|s| !matches!(s, Stmt::SrcLine(_)))
                 .collect();
             if let [Stmt::Return(Some(e))] = code.as_slice() {
-                if expr_calls(e, &f.name) {
+                if expr_calls(e, &f.name) || signature_has_width(f) {
                     continue;
                 }
                 let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();

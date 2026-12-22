@@ -1,6 +1,7 @@
 //! Start code and linker scripts for each target.
 
-/// 32-bit Multiboot `_start` shim (i686-unknown-none).
+/// 32-bit Multiboot `_start` shim (i686-unknown-none). Turns SSE on when the CPU
+/// has it, because compiled code uses it unless built with `--no-simd`.
 pub fn start_asm() -> &'static str {
     r#".file "lumen-freestanding-start"
 .intel_syntax noprefix
@@ -20,7 +21,18 @@ stack_top:
 .globl _start
 _start:
     mov esp, offset stack_top
-    call fs_entry
+    mov eax, 1
+    cpuid
+    test edx, 0x2000000
+    jz 2f
+    mov eax, cr0
+    and eax, 0xfffffffb
+    or eax, 2
+    mov cr0, eax
+    mov eax, cr4
+    or eax, 0x600
+    mov cr4, eax
+2:  call fs_entry
     mov edx, eax
     out 0xf4, eax
 1:  hlt

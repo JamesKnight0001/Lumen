@@ -50,7 +50,7 @@ pub(super) fn gen_c_export_wrapper(f: &FnDef, target: &str, cabi: &CLayout) -> R
     let extension = if is_intr { "" } else { crate::struct_abi::type_extension(target, &f.ret) };
     let _ = writeln!(
         out,
-        "define {cc}{}{ret_ty} @{}({}){sec} {{",
+        "define {cc}{}{ret_ty} @{}({}){NO_BUILTINS}{sec} {{",
         crate::struct_abi::before_result(extension),
         f.name,
         params.join(", ")

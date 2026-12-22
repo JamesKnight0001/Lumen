@@ -110,7 +110,7 @@ pub(super) fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Res
     };
     let _ = writeln!(
         head,
-        "define i64 @{fn_sym}({}){inline_attr}{dbg_attr} {{",
+        "define i64 @{fn_sym}({}){NO_BUILTINS}{inline_attr}{dbg_attr} {{",
         params.join(", ")
     );
     head.push_str("entry:\n");

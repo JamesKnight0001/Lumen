@@ -1,0 +1,60 @@
+# Signedness follows the operands through a whole expression, and a byte or
+# UTF-16 literal ends with a zero. The exit code is 42, or the first failure.
+fn top() -> u64:
+    return 18446744073709551615u64
+
+fn less(a: u64, b: u64) -> bool:
+    return (a - b) / 10u64 == 1844674407370955161u64
+
+fn last(s: *u8) -> u8:
+    return s[2]
+
+fn last_wide(s: *u16) -> u16:
+    return s[2]
+
+fn half(n: i64) -> i64:
+    return n >> 1u64
+
+fn big() -> i64:
+    let b: [u8; 4096] = zeroed()
+    let sum: i64 = 0
+    for i in 0..4096:
+        sum = sum + b[i] as i64
+    return sum
+
+# Signed and unsigned 64-bit division, against multiplication.
+fn divides(n: i64, d: i64, q: i64, r: i64) -> bool:
+    return n / d == q and n % d == r and q * d + r == n
+
+export fn kmain() -> i64:
+    let m: u64 = top()
+    if not less(m, 5u64):
+        return 1
+    if (m + 0u64) >> 60u64 != 15u64:
+        return 2
+    if not ((m + 0u64) > (m - 1u64)):
+        return 3
+    if top() / 5u64 != 3689348814741910323u64 or top() % 10u64 != 5u64:
+        return 4
+    let known: u64 = 18446744073709551615u64
+    if known / 5u64 != 3689348814741910323u64 or (known - 5u64) >> 60u64 != 15u64:
+        return 5
+    if half(-8) != -4 or (0 - 9) / 2 != -4:
+        return 6
+    if last(b"hi") != 0u8 or last_wide(u"hi") != 0u16:
+        return 7
+    if big() != 0:
+        return 8
+    if not divides(7, 2, 3, 1) or not divides(-7, 2, -3, -1) or not divides(7, -2, -3, 1) or not divides(-7, -2, 3, -1):
+        return 9
+    if not divides(9223372036854775807, 4294967297, 2147483647, 6442450944 - 4294967296) or not divides(0, 5, 0, 0):
+        return 10
+    let small: i64 = -9223372036854775807 - 1
+    if not divides(small, 10, -922337203685477580, -8) or not divides(5, small, 0, 5) or not divides(small, small, 1, 0):
+        return 11
+    let high: u64 = 9223372036854775809u64
+    if m / high != 1u64 or m % high != 9223372036854775806u64 or high / m != 0u64 or m / 1u64 != m:
+        return 12
+    io.out8(0x3F8, 79u8)
+    io.out8(0x3F8, 75u8)
+    return 42

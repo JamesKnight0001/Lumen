@@ -22,6 +22,7 @@ mod boot;
 mod types;
 mod struct_abi;
 mod memory;
+mod memory_routines;
 mod intrinsics;
 mod statements;
 mod expressions;
@@ -29,6 +30,7 @@ pub use boot::*;
 use types::*;
 use struct_abi::*;
 use memory::*;
+use memory_routines::*;
 use intrinsics::*;
 use statements::*;
 use expressions::*;
@@ -237,12 +239,12 @@ pub fn generate_ir_for_target_with_debug(
             dbg_vars: Vec::new(),
         };
         if f.has_attr("naked") {
-            bodies.push_str(&gen_naked_fn(f, &mut ctx)?);
+            bodies.push_str(&gen_naked_fn(f, &mut ctx).map_err(|e| at_statement(e, ctx.dbg_line))?);
             bodies.push('\n');
             c_wrappers_needed.remove(&f.name);
             continue;
         }
-        bodies.push_str(&gen_fn(f, None, &mut ctx)?);
+        bodies.push_str(&gen_fn(f, None, &mut ctx).map_err(|e| at_statement(e, ctx.dbg_line))?);
         bodies.push('\n');
         let export_this = f.exported
             || f.has_attr("no_mangle")
@@ -301,7 +303,7 @@ pub fn generate_ir_for_target_with_debug(
             dbg_line: 1,
             dbg_vars: Vec::new(),
         };
-        bodies.push_str(&gen_fn(m, Some(sname.as_str()), &mut ctx)?);
+        bodies.push_str(&gen_fn(m, Some(sname.as_str()), &mut ctx).map_err(|e| at_statement(e, ctx.dbg_line))?);
         bodies.push('\n');
     }
 
@@ -324,6 +326,16 @@ pub fn generate_ir_for_target_with_debug(
                 }
             }
         }
+    }
+
+    if decls.contains("@llvm.memset") || decls.contains("@llvm.memcpy.p0") {
+        let int = if ptr_size == 4 { "i32" } else { "i64" };
+        let defined = |name: &str| collected.fns.contains_key(name) || collected.externs.contains_key(name);
+        bodies.push_str(&memory_routines(int, &defined));
+    }
+    if target == TARGET && [" sdiv i64", " udiv i64", " srem i64", " urem i64"].iter().any(|op| bodies.contains(op)) {
+        let defined = |name: &str| collected.fns.contains_key(name) || collected.externs.contains_key(name);
+        bodies.push_str(&division_routines(&defined));
     }
 
     let mut out = String::new();
@@ -469,6 +481,14 @@ fn fs_abi_cc(abi: Option<&str>, target: &str) -> &'static str {
     }
 }
 
+/// `msg` with the line of the statement being generated, unless it has one.
+fn at_statement(msg: String, line: usize) -> String {
+    if line <= 1 || msg.starts_with("line ") || msg.contains("(line ") {
+        return msg;
+    }
+    format!("{msg} (line {line})")
+}
+
 struct Ctx<'a> {
     fns: &'a BTreeMap<String, &'a FnDef>,
     methods: &'a BTreeMap<(String, String), &'a FnDef>,
@@ -521,6 +541,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The bytes of a `b"..."` literal, followed by a zero byte.
     fn add_bytes_global(&mut self, bytes: &[u8]) -> String {
         let g = format!("@.fs_bstr{}", *self.str_count);
         *self.str_count += 1;
@@ -532,19 +553,20 @@ impl<'a> Ctx<'a> {
                 let _ = write!(enc, "\\{b:02X}");
             }
         }
-        let n = bytes.len();
+        let n = bytes.len() + 1;
         let _ = writeln!(
             self.globals,
-            "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\", align 1"
+            "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\\00\", align 1"
         );
         g
     }
 
+    /// The units of a `u"..."` literal, followed by a zero unit.
     fn add_utf16_global(&mut self, units: &[u16]) -> String {
         let g = format!("@.fs_ustr{}", *self.str_count);
         *self.str_count += 1;
-        let elems: Vec<String> = units.iter().map(|u| format!("i16 {u}")).collect();
-        let n = units.len();
+        let elems: Vec<String> = units.iter().chain(&[0]).map(|u| format!("i16 {u}")).collect();
+        let n = elems.len();
         let _ = writeln!(
             self.globals,
             "{g} = private unnamed_addr constant [{n} x i16] [{}], align 2",
@@ -592,6 +614,33 @@ impl<'a> Ctx<'a> {
                             CType::U8 | CType::U16 | CType::U32 | CType::U64 | CType::Ptr(_) | CType::FnPtr
                         )
                     })
+            }
+            Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => self.is_unsigned_expr(expr),
+            Expr::Binary { op: BinOp::Shl | BinOp::Shr, lhs, .. } => self.is_unsigned_expr(lhs),
+            Expr::Binary {
+                op:
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor,
+                lhs,
+                rhs,
+            } => self.is_unsigned_expr(lhs) || self.is_unsigned_expr(rhs),
+            Expr::Call { callee, .. } => {
+                let Expr::Ident(name) = &**callee else { return false };
+                let ret = self
+                    .fns
+                    .get(name)
+                    .map(|f| &f.ret)
+                    .or_else(|| self.externs.get(name).map(|(ef, _, _)| &ef.ret));
+                matches!(
+                    ret,
+                    Some(Type::Named(t)) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "usize" | "ptr")
+                ) || matches!(ret, Some(Type::Ptr(_) | Type::FnPtr { .. }))
             }
             _ => false,
         }
