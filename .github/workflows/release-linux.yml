@@ -1,4 +1,4 @@
-name: Release Linux Binaries
+name: Release binaries
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag to attach Linux binaries to (e.g. 0.89.0)'
+        description: 'Release tag to attach the binaries to (e.g. 0.89.0)'
         required: true
         type: string
         default: '0.89.0'
@@ -50,13 +50,57 @@ jobs:
             dist/lumen-linux-${{ matrix.arch }}.sha256
           if-no-files-found: error
 
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Put MinGW-w64 on PATH
+        shell: msys2 {0}
+        run: cygpath -w /mingw64/bin >> "$GITHUB_PATH"
+
+      # The GNU host gives an executable that needs only system DLLs.
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Build release compiler
+        run: cargo +stable-x86_64-pc-windows-gnu build --release --manifest-path compiler/Cargo.toml
+
+      - name: Package binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp compiler/target/release/lumen.exe dist/lumen.exe
+          ./dist/lumen.exe --version
+          printf 'fn main():\n    print("hello")\n' > hello.lm
+          ./dist/lumen.exe run hello.lm
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-windows-x86_64
+          path: dist/lumen.exe
+          if-no-files-found: error
+
+  # A new release starts as a draft: lumenlance.exe is built outside this
+  # repository and is added before the release is published.
   publish:
-    needs: build-linux
+    needs: [build-linux, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Download built Linux binaries
+      - name: Download built binaries
         uses: actions/download-artifact@v4
         with:
           path: dist
@@ -77,13 +121,13 @@ jobs:
             TAG="${INPUT_TAG:-0.89.0}"
           fi
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "Lumen - V$TAG" --notes "Lumen $TAG"
+            gh release create "$TAG" --draft --title "Lumen - V$TAG" --notes "Lumen $TAG"
 
           FILES=()
-          for f in dist/lumen-linux-x86_64 dist/lumen-linux-x86_64.sha256 dist/lumen-linux-aarch64 dist/lumen-linux-aarch64.sha256; do
+          for f in dist/lumen.exe dist/lumen-linux-x86_64 dist/lumen-linux-x86_64.sha256 dist/lumen-linux-aarch64 dist/lumen-linux-aarch64.sha256; do
             [ -f "$f" ] && FILES+=("$f")
           done
-          [ "${#FILES[@]}" -gt 0 ] || { echo "No Linux artifacts found to upload" >&2; exit 1; }
+          [ "${#FILES[@]}" -gt 0 ] || { echo "No artifacts found to upload" >&2; exit 1; }
           gh release upload "$TAG" "${FILES[@]}" --clobber
 
           gh release download "$TAG" -p SHA256SUMS -D dist --clobber >/dev/null 2>&1 || true
@@ -100,7 +144,7 @@ jobs:
                       fname = parts[1].lstrip("*")
                       entries[fname] = parts[0].lower()
 
-          for name in ("lumen-linux-x86_64", "lumen-linux-aarch64"):
+          for name in ("lumen.exe", "lumen-linux-x86_64", "lumen-linux-aarch64"):
               p = dist / name
               if p.exists():
                   entries[name] = hashlib.sha256(p.read_bytes()).hexdigest().lower()
