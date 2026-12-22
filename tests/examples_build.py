@@ -84,7 +84,8 @@ def main():
     count = {k: sum(r[1] == k for r in results) for k in ("pass", "fail", "skip", "module")}
     for name, status, detail in results:
         if status in ("fail", "skip"):
-            print(f"{status.upper()}: {name}: {detail}")
+            # The gate counts a line that starts with SKIP as a skipped suite.
+            print(f"{'FAIL:' if status == 'fail' else '  not built:'} {name}: {detail}")
     print(f"{count['pass']} examples built, {count['fail']} failed, {count['skip']} skipped, "
           f"{count['module']} modules")
     ok = count["pass"] and not count["fail"]

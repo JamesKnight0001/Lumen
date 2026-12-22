@@ -1,0 +1,6 @@
+extern "C":
+    fn abs(x: i32) -> i32
+    fn hypot(x: f64, y: f64) -> f64
+    fn strlen(s: str) -> i64
+
+print(abs(-5), hypot(3.0, 4.0), strlen("four"))

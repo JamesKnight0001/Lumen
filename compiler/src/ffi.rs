@@ -127,6 +127,12 @@ pub(crate) fn wide_path(path: &str) -> Option<Vec<u16>> {
     (!path.contains('\0')).then(|| path.encode_utf16().chain([0]).collect())
 }
 
+/// `extern "C":` names no library: a native build finds the function in the C
+/// library it links. Windows has two C runtimes: the first is complete except
+/// for functions its headers define inline, such as `printf`.
+#[cfg(windows)]
+const C_LIBRARIES: [&str; 2] = ["ucrtbase.dll", "msvcrt.dll"];
+
 #[cfg(windows)]
 unsafe fn open_typed_library(library: &str, _name: *const c_char) -> *mut c_void {
     const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
@@ -157,8 +163,10 @@ unsafe fn open_typed_library(library: &str, _name: *const c_char) -> *mut c_void
 }
 
 #[cfg(unix)]
-unsafe fn open_typed_library(_library: &str, name: *const c_char) -> *mut c_void {
+unsafe fn open_typed_library(library: &str, name: *const c_char) -> *mut c_void {
     posix_dlerror();
+    // A null name is the running program with the C library it uses.
+    let name = if library.is_empty() { std::ptr::null() } else { name };
     posix_dlopen(name, 2) // RTLD_NOW | RTLD_LOCAL
 }
 
@@ -239,6 +247,16 @@ unsafe fn resolve_typed_symbol(
     library_name: &CString,
     symbol_name: &CString,
 ) -> Result<*mut c_void, String> {
+    #[cfg(windows)]
+    if library.is_empty() {
+        let found = C_LIBRARIES
+            .iter()
+            .find_map(|dll| resolve_typed_symbol(dll, &CString::new(*dll).ok()?, symbol_name).ok());
+        return found.ok_or_else(|| {
+            let name = symbol_name.to_string_lossy();
+            format!("FFI: the C library has no function '{name}'; name the library that has it, as in extern \"C\" from \"name.dll\"")
+        });
+    }
     let key = typed_library_cache_key(library);
     let mut cache = dll_cache()
         .lock()

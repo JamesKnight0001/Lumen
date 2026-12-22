@@ -93,6 +93,9 @@ def expectations(body):
 
 def discover(page, text):
     blocks, previous, problems = [], None, []
+    for m in re.finditer(r"^~~~+", text, re.M):
+        line = text[: m.start()].count("\n") + 1
+        problems.append(f"{page}:{line}: write the fence as ```; blocks in ~~~ are not checked")
     for m in FENCE.finditer(text):
         line = text[: m.start()].count("\n") + 1
         try:
@@ -104,8 +107,8 @@ def discover(page, text):
             continue
         mode, reason, after = parsed
         b = Block(page, line, m.group(1).strip(), m.group(2), mode, reason, after)
-        if mode == "file" and not re.fullmatch(r"[\w./-]+\.lm", reason):
-            problems.append(f"{page}:{line}: lumen,file: needs a relative .lm file name")
+        if mode == "file" and (not re.fullmatch(r"\w[\w./-]*", reason) or ".." in reason):
+            problems.append(f"{page}:{line}: lumen,file: needs a relative file name")
         if mode == "no-run" and not reason:
             problems.append(f"{page}:{line}: lumen,no-run needs a reason (lumen,no-run: <why>)")
         if after:

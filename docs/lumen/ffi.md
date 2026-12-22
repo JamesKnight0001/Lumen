@@ -8,21 +8,23 @@ A native declaration is an unsafe boundary. The compiler cannot compare it with 
 
 The shared fixture builds a .so on Linux or a .dll on Windows, then calls it from Lumen. See `examples/ffi/README.md`.
 
-~~~~sh
+```sh
 sh examples/ffi/run-linux.sh
-~~~~
+```
 
 On Windows, run `powershell -ExecutionPolicy Bypass -File examples/ffi/run-windows.ps1`. Both scripts require a C compiler and a `lumen` executable on `PATH`.
 
 ## Typed declarations
 
-~~~~lumen
-extern "C" from "libm.so.6":
-    fn sqrt(x: f64) -> f64
+```lumen
+extern "C":
+    fn abs(x: i32) -> i32
+    fn hypot(x: f64, y: f64) -> f64
 
-fn main():
-    print(sqrt(144.0))
-~~~~
+print(abs(-5), hypot(3.0, 4.0))  # 5 5.0
+```
+
+Without `from`, the functions come from the platform's C library. For another library write `extern "C" from "libpq.so.5":`, or the DLL's name on Windows.
 
 Use the exact C widths. extern C and extern system are accepted by the parser; on the supported x86-64 targets they use the platform C ABI. Library names are platform-specific, so use separate source files or choose the name in the build system when targeting more than one operating system.
 
@@ -51,7 +53,7 @@ On Windows `lumen build` needs no import library: when the toolchain has none fo
 
 `lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory. Calls from `@nogc` functions follow the same rules, and so do `@nogc` functions that C calls through a pointer. Extern calls in freestanding code do too on x86-64 and arm64; on other freestanding targets a by-value struct is a compile error, so pass a pointer there.
 
-~~~~lumen no-run: needs a compiled C library
+```lumen,no-run: needs a compiled C library
 repr(C) struct Pair:
     a: i32
     b: i32
@@ -64,7 +66,7 @@ fn main():
     let p = make_pair(5, 7)
     print(p.a, p.b)
     print(pair_sum(Pair(a: 15, b: 6)))
-~~~~
+```
 
 Bind a returned struct to a variable before reading its fields. `make_pair(5, 7).a` is a compile error that says to write `let p = make_pair(5, 7)` and then read `p.a`. The interpreter and the VM reject by-value structs with an error that names the function. Declare the parameter as a pointer and pass a cbuf when the same program has to run there.
 
@@ -72,7 +74,7 @@ Bind a returned struct to a variable before reading its fields. `make_pair(5, 7)
 
 A variable or parameter annotated with a repr(C) struct holds either kind of value: a Lumen struct such as `Pair(a: 15, b: 6)`, or C memory such as a returned struct or a cbuf. Fields read and write the same way for both, on every engine.
 
-~~~~lumen
+```lumen
 repr(C) struct Point:
     x: i32
     y: i32
@@ -88,7 +90,7 @@ let raw = cffi.cbuf(8)
 let q: Point = raw
 move_right(q, 5)
 print(cffi.get_i32(raw, 0))      # 5
-~~~~
+```
 
 Ordinary code calls a `@nogc` function with struct arguments or results like an extern function: pass a Lumen struct or C memory, and bind a returned struct to a variable before reading its fields. A `@nogc` function with a slice, a vector, a by-value array or a 128-bit integer in its signature can only be called from other `@nogc` code, and says so.
 

@@ -56,6 +56,10 @@ class Annotations(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("p.md:1 [vm]: print 1 gave '2', the comment says '3'", out)
 
+    def test_a_tilde_fence_is_a_problem(self):
+        _, problems = rd.discover("p.md", "text\n\n~~~~lumen\nprint(1)\n~~~~\n")
+        self.assertTrue(problems and "p.md:3" in problems[0])
+
     def test_a_print_inside_a_function_makes_the_block_run_only(self):
         self.assertIsNone(rd.expectations("fn f():\n    print(1)\nprint(2)  # 2\n"))
 
