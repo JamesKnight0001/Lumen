@@ -66,9 +66,32 @@ catch e:
 
 ## What an uncaught error does
 
-An uncaught Lumen runtime error prints a diagnostic and exits with status 1.
-The interpreter can show the source line and caret. A native executable can
-report its line number and a stack trace. Parse and compile errors happen
+An uncaught Lumen runtime error prints a diagnostic to standard error and
+exits with status 1:
+
+```lumen,error
+fn get(xs, i):
+    let y = xs[i]
+    return y
+
+fn main():
+    print(get([1, 2, 3], 5))      # error: index out of range
+```
+
+```text
+runtime error[E0006]: index out of range
+  --> main.lm:2:5
+     2 |     let y = xs[i]
+       |     ^
+stack trace:
+  #0 get
+  #1 main
+```
+
+`-->` gives the file, line and column of the statement that failed. The trace
+lists the active functions, innermost first. [Runtime errors](../lumen/diagnostics.md#runtime-errors)
+explains each part and lists the error codes. A native executable does not
+print the source line and caret. Parse and compile errors happen
 before a handler can run. A native memory fault in unsafe or foreign code
 can terminate the process outside Lumen's error handling.
 

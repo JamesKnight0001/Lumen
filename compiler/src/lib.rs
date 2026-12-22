@@ -84,9 +84,14 @@ impl std::error::Error for CompileError {}
 /// file keeps plain line numbers (id 0). Every engine carries these encoded
 /// numbers unchanged, and error reporting decodes them.
 pub mod srcmap {
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
     pub const LINE_BITS: u32 = 20;
     static FILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// The file the command names (file id 0); empty for `lumen -c`.
+    static ENTRY: Mutex<String> = Mutex::new(String::new());
+    /// Module id (the `<id>` of `__lm_m<id>__`) to the name importers use.
+    static MODULES: Mutex<BTreeMap<usize, String>> = Mutex::new(BTreeMap::new());
 
     /// Id (from 1) for `path`, registering it on first use.
     pub fn register(path: &str) -> u32 {
@@ -119,6 +124,102 @@ pub mod srcmap {
     /// Registered paths, in id order (id 1 first).
     pub fn files() -> Vec<String> {
         FILES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Record the entry file, by its canonical path when it has one, so it is
+    /// displayed the way imported modules are.
+    pub fn set_entry(path: &str) {
+        let path = match std::fs::canonicalize(path) {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(_) => path.to_string(),
+        };
+        *ENTRY.lock().unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    /// The entry file's path, or `<command line>` when the source came from
+    /// the command itself.
+    pub fn entry() -> String {
+        let path = ENTRY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if path.is_empty() {
+            "<command line>".to_string()
+        } else {
+            path
+        }
+    }
+
+    /// A source path as shown in runtime errors: relative to the working
+    /// directory when the file is inside it, with forward slashes and without
+    /// Windows' `\\?\` prefix.
+    pub fn display_path(p: &str) -> String {
+        let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).replace('\\', "/");
+        let p = plain(p);
+        if let Ok(cwd) = std::env::current_dir() {
+            let cwd = plain(&std::fs::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy());
+            if let Some(rest) = p.strip_prefix(&format!("{}/", cwd.trim_end_matches('/'))) {
+                return rest.to_string();
+            }
+        }
+        p
+    }
+
+    /// Text of a registered source file. Modules embedded in the compiler
+    /// have no file on disk.
+    pub fn source_text(path: &str) -> Option<String> {
+        let embedded = path
+            .strip_prefix(crate::stdlib_lm::VIRTUAL_DIR)
+            .and_then(|p| p.strip_prefix('/'))
+            .and_then(|p| p.strip_suffix(".lm"))
+            .and_then(crate::stdlib_lm::source);
+        match embedded {
+            Some(text) => Some(text.to_string()),
+            None => std::fs::read_to_string(path).ok(),
+        }
+    }
+
+    /// Column (from 1) of the statement that starts on `line`: its first
+    /// non-blank character. Runtime errors know the line only.
+    pub fn statement_column(line: &str) -> usize {
+        line.len() - line.trim_start().len() + 1
+    }
+
+    /// Record the name importers use for module `id`.
+    pub fn set_module_name(id: usize, name: &str) {
+        MODULES.lock().unwrap_or_else(|e| e.into_inner()).insert(id, name.to_string());
+    }
+
+    /// A function's name as the source spells it, for stack traces: `pick` of
+    /// an imported module `helper` is `helper.pick`, not `__lm_m1__pick`.
+    pub fn display_fn_name(name: &str) -> String {
+        let parts = name.strip_prefix("__lm_m").and_then(|rest| {
+            let (id, own) = rest.split_once("__")?;
+            Some((id.parse::<usize>().ok()?, own))
+        });
+        let Some((id, own)) = parts else {
+            return name.to_string();
+        };
+        match MODULES.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            Some(module) => format!("{module}.{own}"),
+            None => own.to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn trace_names_use_the_module_name() {
+            // An id no import in this test process reaches.
+            super::set_module_name(900_001, "helper");
+            assert_eq!(super::display_fn_name("__lm_m900001__pick"), "helper.pick");
+            assert_eq!(super::display_fn_name("__lm_m900002__pick"), "pick");
+            assert_eq!(super::display_fn_name("__lm_mx__pick"), "__lm_mx__pick");
+            assert_eq!(super::display_fn_name("main"), "main");
+        }
+
+        #[test]
+        fn statement_columns_point_at_the_first_character() {
+            assert_eq!(super::statement_column("    let y = 1"), 5);
+            assert_eq!(super::statement_column("print(1)"), 1);
+        }
     }
 }
 

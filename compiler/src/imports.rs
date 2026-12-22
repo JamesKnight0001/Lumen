@@ -550,6 +550,7 @@ impl<'a> Resolver<'a> {
                     imp.level,
                     self.target,
                 )?;
+            let module_name = access.clone();
             let access_name = imp.alias.clone().unwrap_or(access);
 
             // A stdlib module written in Lumen, when no file of that name is
@@ -599,6 +600,7 @@ impl<'a> Resolver<'a> {
                 let sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
                 let id = self.next_id;
                 self.next_id += 1;
+                crate::srcmap::set_module_name(id, &module_name);
                 let info = analyze_module(id, &sub);
                 self.modules.insert(key.clone(), info);
 

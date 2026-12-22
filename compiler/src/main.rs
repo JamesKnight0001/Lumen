@@ -20,6 +20,7 @@ fn set_current_file(f: &str) {
     if let Ok(mut g) = lock.lock() {
         *g = f.to_string();
     }
+    lumenc::srcmap::set_entry(f);
 }
 
 fn current_file() -> String {
@@ -582,10 +583,7 @@ fn main() {
             Err(e) => fatal_compile(e, &src),
             Ok((Err(e), _, _)) if e == NATIVE_RUN => run_native_build(file, &args),
             Ok((Err(e), line, trace)) => {
-                if line != 0 {
-                    fatal_runtime(&format!("{e} (line {line})"), &src, &trace);
-                }
-                fatal_runtime(&e, &src, &trace);
+                fatal_runtime(&e, line, &src, &trace);
             }
             Ok(_) => {}
         }
@@ -3047,6 +3045,35 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
     }
 }
 
+/// Print a runtime error: the message, `--> path:line:column` (the entry file
+/// included), the source line and a caret under the statement. The native
+/// runtime prints the same heading (`lumen_print_err_line` in lumen_rt.c).
+fn print_runtime(msg: &str, line: u32, src: &str) {
+    if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
+        let msg = if line == 0 { msg.to_string() } else { format!("{msg} (line {line})") };
+        return print_pretty("runtime", &msg, src);
+    }
+    eprintln!("runtime error[{}]: {msg}", error_code_for("runtime", msg));
+    if line == 0 {
+        return;
+    }
+    let (module, line) = lumenc::srcmap::decode(line as usize);
+    let path = lumenc::srcmap::display_path(&module.clone().unwrap_or_else(lumenc::srcmap::entry));
+    let text = match &module {
+        Some(file) => lumenc::srcmap::source_text(file),
+        None => Some(src.to_string()),
+    };
+    match text.as_deref().and_then(|t| t.lines().nth(line.saturating_sub(1))) {
+        Some(text) => {
+            let col = lumenc::srcmap::statement_column(text);
+            eprintln!("  --> {path}:{line}:{col}");
+            eprintln!("  {line:>4} | {text}");
+            eprintln!("       | {}^", " ".repeat(col - 1));
+        }
+        None => eprintln!("  --> {path}:{line}"),
+    }
+}
+
 fn fatal_pretty(kind: &str, msg: &str, src: &str) -> ! {
     print_pretty(kind, msg, src);
     std::process::exit(1);
@@ -3054,8 +3081,9 @@ fn fatal_pretty(kind: &str, msg: &str, src: &str) -> ! {
 
 /// Runtime failure with the interpreter's call frames. Native backends print a
 /// native stack trace from the runtime instead.
-fn fatal_runtime(msg: &str, src: &str, trace: &[String]) -> ! {
-    print_pretty("runtime", msg, src);
+/// `line` is the engine's encoded line number, 0 when it has none.
+fn fatal_runtime(msg: &str, line: u32, src: &str, trace: &[String]) -> ! {
+    print_runtime(msg, line, src);
     if !trace.is_empty() {
         eprintln!("stack trace:");
         for (i, name) in trace.iter().take(16).enumerate() {
@@ -3103,12 +3131,7 @@ fn run_source(src: &str, base_dir: &std::path::Path) {
     };
     let mut interp = interp::Interp::new();
     if let Err(e) = interp.run(&prog) {
-        let line = interp.current_line();
-        let trace = interp.trace();
-        if line != 0 {
-            fatal_runtime(&format!("{e} (line {line})"), src, &trace);
-        }
-        fatal_runtime(&e, src, &trace);
+        fatal_runtime(&e, interp.current_line(), src, &interp.trace());
     }
 }
 

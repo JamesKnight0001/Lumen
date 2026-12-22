@@ -2418,7 +2418,7 @@ impl Vm {
         let res = run(self);
         if res.is_err() && self.error_trace.is_empty() {
             self.error_line = self.current_line;
-            self.error_trace = self.call_stack.iter().rev().map(|n| n.to_string()).collect();
+            self.error_trace = self.call_stack.iter().rev().map(|n| crate::srcmap::display_fn_name(n)).collect();
         }
         self.call_stack.pop();
         self.call_depth -= 1;

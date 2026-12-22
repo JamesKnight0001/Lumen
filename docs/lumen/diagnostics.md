@@ -10,12 +10,26 @@ lumen run examples/11_uncaught.lm
 The file passes the compile check. The interpreter prints `about to divide`, then reports the runtime error on standard error and exits with status 1. [Example source](../../examples/11_uncaught.lm)
 
 ```text
-runtime error: division by zero
+runtime error[E0006]: division by zero
+  --> examples/11_uncaught.lm:5:5
      5 |     let bad = 10 / 0          # fault reported here
        |     ^
 stack trace:
   #0 main
 ```
+
+## Error codes
+
+The code in brackets names the kind of error. It is the same in `--message-format json`.
+
+| Code | Kind | Raised by |
+| --- | --- | --- |
+| `E0001` | Lexer error | Text that is not a valid token, such as an unclosed string |
+| `E0002` | Parse error | Tokens that do not form a statement |
+| `E0003` | Import error | A module that cannot be found or read |
+| `E0004` | Type error | A wrong type, an unknown name or a change to an immutable value |
+| `E0005` | Other compile error | A construct that a check or a backend rejects |
+| `E0006` | Runtime error | A `raise` or a fault that no `catch` handled |
 
 ## Compile and check errors
 
@@ -23,9 +37,38 @@ The CLI identifies lexer, parser, import and code-generation errors. When the di
 
 ## Runtime errors
 
-The interpreter lists active Lumen function frames, innermost first. Its tail-call optimization reuses the current frame, so many tail calls can appear as one frame.
+An uncaught runtime error has up to four parts:
 
-An error raised inside an imported module names that module. `lumen run` prints `--> helper.lm:5` and the line from `helper.lm`. A built executable prints `--> helper.lm:5` with the path relative to the directory the build ran in. Lines in the entry file keep the plain `line N` form.
+1. `runtime error[E0006]:` and the message.
+2. `--> path:line:column`. The path is relative to the working directory when the file is inside it. An error inside an imported module names that module's file. The column is where the statement starts, not the part of the expression that failed.
+3. The source line, with a caret under that column.
+4. `stack trace:` and the active Lumen functions, innermost first, 16 at most. Code outside every function has no frame, so an error there prints no trace.
+
+Functions have their source names. `pick` in the imported module `helper` is `helper.pick`:
+
+```lumen,file: helper.lm
+fn pick(xs, i):
+    return xs[i]
+```
+
+```lumen,error
+import .helper
+
+fn main():
+    print(helper.pick([1, 2], 9))  # error: --> helper.lm:2:5
+```
+
+```text
+runtime error[E0006]: index out of range
+  --> helper.lm:2:5
+     2 |     return xs[i]
+       |     ^
+stack trace:
+  #0 helper.pick
+  #1 main
+```
+
+A tail call reuses the current frame, so many tail calls can appear as one frame. An error that a `catch` handled leaves no frames in a later error's trace.
 
 An uncaught error in a hosted Windows executable prints `error: …` and, when known, `--> line N`, followed by the active Lumen functions, innermost first:
 

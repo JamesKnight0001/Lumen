@@ -595,10 +595,11 @@ impl Interp {
     /// Active call frames, innermost first, for diagnostics. The interpreter
     /// has no native return addresses, so names are the useful signal.
     pub fn trace(&self) -> Vec<String> {
+        let shown = |n: &String| crate::srcmap::display_fn_name(n);
         if !self.error_trace.is_empty() {
-            return self.error_trace.clone();
+            return self.error_trace.iter().map(shown).collect();
         }
-        self.call_stack.iter().rev().cloned().collect()
+        self.call_stack.iter().rev().map(shown).collect()
     }
 
     pub fn run(&mut self, prog: &Program) -> Result<(), String> {
@@ -1127,6 +1128,8 @@ impl Interp {
                 let res = match self.exec_block(body, env) {
                     Ok(flow) => Ok(flow),
                     Err(msg) => {
+                        // The error ends here; a later one has its own frames.
+                        self.error_trace.clear();
                         self.cur_types = before_types.clone();
                         self.cur_types.remove(catch_var);
                         store_var(env, catch_var, Value::Str(Rc::new(msg)));
