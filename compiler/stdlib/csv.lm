@@ -6,11 +6,17 @@
 # the delimiter, newlines and doubled quotes ("") for a literal quote.
 
 fn check_delimiter(name, delimiter):
-    if delimiter.len() != 1 or delimiter == "\"" or delimiter == "\n" or delimiter == "\r":
+    if type(delimiter) != "str" or delimiter.len() != 1 or delimiter == "\"" or delimiter == "\n" or delimiter == "\r":
         raise f"csv.{name}: delimiter must be one character other than a quote or a line break, got \"{delimiter}\""
+
+# Without this check each engine reports its own error for `text.split`.
+fn check_text(name, text):
+    if type(text) != "str":
+        raise f"csv.{name}: expected a string, got {type(text)}"
 
 # Split text into rows, each a list of string fields.
 pub fn parse(text, delimiter = ","):
+    check_text("parse", text)
     check_delimiter("parse", delimiter)
     let rows = []
     let lines = text.split("\n")
@@ -76,6 +82,7 @@ pub fn parse(text, delimiter = ","):
 # Rows as maps keyed by the header row. A short row gets "" for its
 # missing fields, extra fields are dropped, and blank lines are skipped.
 pub fn parse_records(text, delimiter = ","):
+    check_text("parse_records", text)
     let rows = parse(text, delimiter)
     let out = []
     if rows.len() == 0:

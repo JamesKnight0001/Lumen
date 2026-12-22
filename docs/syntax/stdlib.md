@@ -257,7 +257,7 @@ toolchain, so it behaves the same on every engine. A project file named
 
 | Function | Result |
 | --- | --- |
-| `csv.parse(text, delimiter = ",")` | A list of rows. Each row is a list of strings. |
+| `csv.parse(text, delimiter = ",")` | A list of rows. Each row is a list of strings. A `text` that is not a string raises `csv.parse: expected a string, got i64`. |
 | `csv.parse_records(text, delimiter = ",")` | One map per row, keyed by the header row. A short row gets `""` for its missing fields, extra fields are dropped, and blank lines are skipped. |
 | `csv.stringify(rows, delimiter = ",")` | The text for `rows`, with quotes only where a field needs them. `nil` writes an empty field. |
 | `csv.stringify_records(records, fields, delimiter = ",")` | A header line of `fields`, then one line per map. A missing key writes an empty field. |

@@ -159,6 +159,7 @@ CASES = [
     ("tests/regressions/operator_error_messages.lm", "both", None),  # operator and truthiness errors read the same on every engine
     ("tests/regressions/top_level_comprehensions.lm", "both", None),  # comprehensions and map/filter work in top-level code on the VM
     ("tests/regressions/stdlib_csv.lm", "both", None),  # the csv module is written in Lumen and embedded in the compiler
+    ("tests/regressions/stdlib_csv_wrong_types.lm", "both", None),  # csv names the argument type it got, in one message on every engine
     ("tests/regressions/str_find_start.lm", "both", None),  # str.find(sub, start) follows Python on every engine
     ("tests/regressions/vm_frame_stack.lm", "both", None),  # deep, wide calls overflow the VM register stack into heap frames
     ("tests/regressions/join_and_fstring_text.lm", "both", None),  # join and f-string fast paths keep each value's text

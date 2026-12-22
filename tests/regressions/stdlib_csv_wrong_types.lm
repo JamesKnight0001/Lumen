@@ -1,0 +1,19 @@
+# A csv argument of the wrong type gives one message on every engine.
+import csv
+
+fn attempt(f):
+    try:
+        f()
+        print("no error")
+    catch e:
+        print(e)
+
+fn main():
+    attempt(fn(): csv.parse(5))
+    attempt(fn(): csv.parse(nil))
+    attempt(fn(): csv.parse(["a,b"]))
+    attempt(fn(): csv.parse("a", 5))
+    attempt(fn(): csv.parse("a", nil))
+    attempt(fn(): csv.parse_records(1.5))
+    attempt(fn(): csv.parse_records("a", 5))
+    attempt(fn(): csv.stringify([["a"]], 5))
