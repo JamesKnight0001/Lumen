@@ -1294,6 +1294,19 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
             Ok(false)
         }
         Stmt::Let { name, ty, value, .. } => {
+            // `let s = c_call()` takes the struct type from the declaration.
+            let returned = match value {
+                Expr::Call { callee, .. } => match &**callee {
+                    Expr::Ident(f) => ctx.externs.get(f).map(|(ef, _, _)| &ef.ret),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .filter(|ret| fs_c_struct(ret, ctx.cabi).is_some());
+            let ty = match (ty, returned) {
+                (Type::Unknown, Some(ret)) => ret,
+                _ => ty,
+            };
             require_fs_type(ty, ctx.cabi, &format!("local '{name}'"))?;
             if let Some((sz, align)) = is_aggregate_type(ty, ctx.cabi) {
                 let buf = ctx.reg();
@@ -1329,9 +1342,15 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
                             }
                         }
                     }
+                    (_, Expr::Call { .. }) if returned == Some(ty) => {
+                        let from = gen_expr(value, ctx, out)?;
+                        let from = int_to_ptr(&from, ctx, out);
+                        fs_copy_struct(&buf, &from, sz, align, ctx, out);
+                    }
                     _ => {
                         return Err(format!(
-                            "freestanding: local aggregate '{name}' must be initialized with zeroed() or [...]"
+                            "freestanding: local aggregate '{name}' must be initialized with zeroed(), [...] or an extern \
+                             call that returns it"
                         ));
                     }
                 }
@@ -2708,20 +2727,109 @@ fn declare_fs_extern(
     dllimport: bool,
     abi: Option<&str>,
     ctx: &mut Ctx,
-) -> Result<(String, Vec<&'static str>), String> {
-    let rty = c_abi_llty(&ef.ret).to_string();
-    let ptys: Vec<&'static str> = ef.params.iter().map(|p| c_abi_llty(&p.ty)).collect();
+) -> Result<FsSignature, String> {
+    let sig = fs_signature(ef, abi, ctx)?;
     if ctx.declared.insert(ef.name.clone()) {
         let cc = fs_abi_cc(abi, ctx.target);
         let imp = if dllimport { "dllimport " } else { "" };
-        let _ = writeln!(
-            ctx.decls,
-            "declare {imp}{cc}{rty} @{}({})",
-            ef.name,
-            ptys.join(", ")
-        );
+        let all: Vec<&str> = sig.sret.iter().chain(&sig.params).map(String::as_str).collect();
+        let _ = writeln!(ctx.decls, "declare {imp}{cc}{} @{}({})", sig.ret, ef.name, all.join(", "));
     }
-    Ok((rty, ptys))
+    Ok(sig)
+}
+
+/// The IR signature of an extern call, with structs split by the C ABI.
+struct FsSignature {
+    /// The hidden result pointer, with its attributes.
+    sret: Option<String>,
+    ret: String,
+    params: Vec<String>,
+}
+
+fn fs_c_struct<'a>(ty: &Type, cabi: &'a CLayout) -> Option<&'a crate::cabi::CStruct> {
+    match ty {
+        Type::Named(n) => cabi.get(n),
+        _ => None,
+    }
+}
+
+fn fs_signature(ef: &ExternFn, abi: Option<&str>, ctx: &Ctx) -> Result<FsSignature, String> {
+    let ret_struct = fs_c_struct(&ef.ret, ctx.cabi);
+    let target = match crate::struct_abi::abi_target(ctx.target, abi) {
+        Some(t) => t,
+        None => {
+            let by_value = std::iter::once(&ef.ret).chain(ef.params.iter().map(|p| &p.ty));
+            if let Some(st) = by_value.filter_map(|ty| fs_c_struct(ty, ctx.cabi)).next() {
+                return Err(format!(
+                    "freestanding: extern '{}' uses struct '{s}' by value, which target '{}' does not \
+                     support yet; pass a pointer instead (`*{s}`)",
+                    ef.name,
+                    ctx.target,
+                    s = st.name
+                ));
+            }
+            ""
+        }
+    };
+    let ret_regs = ret_struct.and_then(|st| crate::struct_abi::return_type(target, st, ctx.cabi));
+    let sret = match (ret_struct, &ret_regs) {
+        (Some(st), None) => Some(format!("ptr sret([{} x i8]) align {}", st.size, st.align.max(1))),
+        _ => None,
+    };
+    let mut placer = crate::struct_abi::ArgPlacer::new(target, sret.is_some());
+    let params = ef
+        .params
+        .iter()
+        .map(|p| match fs_c_struct(&p.ty, ctx.cabi) {
+            Some(st) => placer.structure(st, ctx.cabi),
+            None => {
+                let llty = c_abi_llty(&p.ty);
+                placer.scalar(llty);
+                llty.to_string()
+            }
+        })
+        .collect();
+    let ret = if sret.is_some() {
+        "void".to_string()
+    } else {
+        ret_regs.unwrap_or_else(|| c_abi_llty(&ef.ret).to_string())
+    };
+    Ok(FsSignature { sret, ret, params })
+}
+
+/// A stack buffer that whole registers can be stored to or loaded from.
+fn fs_struct_buffer(size: usize, align: usize, ctx: &mut Ctx, out: &mut String) -> String {
+    let buf = ctx.reg();
+    let words = size.div_ceil(8).max(1);
+    let _ = writeln!(out, "  {buf} = alloca [{words} x i64], align {}", align.max(8));
+    buf
+}
+
+/// Copy a struct without calling `memcpy`, which a kernel may not have.
+fn fs_copy_struct(to: &str, from: &str, size: usize, align: usize, ctx: &mut Ctx, out: &mut String) {
+    let int = ctx.ptr_int_ty();
+    let sym = format!("llvm.memcpy.inline.p0.p0.{int}");
+    ctx.need(&sym, &format!("void @{sym}(ptr, ptr, {int} immarg, i1 immarg)"));
+    let _ = writeln!(
+        out,
+        "  call void @{sym}(ptr align {align} {to}, ptr align {align} {from}, {int} {size}, i1 false)"
+    );
+}
+
+/// The argument text for struct `st` at address `addr`.
+fn fs_struct_arg(st: &crate::cabi::CStruct, addr: &str, llty: &str, ctx: &mut Ctx, out: &mut String) -> String {
+    let from = int_to_ptr(addr, ctx, out);
+    if llty.contains("byval") {
+        return format!("{llty} {from}");
+    }
+    let copy = fs_struct_buffer(st.size, st.align, ctx, out);
+    fs_copy_struct(&copy, &from, st.size, st.align.max(1), ctx, out);
+    if llty == "ptr" {
+        return format!("ptr {copy}");
+    }
+    let r = ctx.reg();
+    let _ = writeln!(out, "  {r} = load {llty}, ptr {copy}, align 8");
+    format!("{llty} {r}")
 }
 
 fn i64_to_fp(v: &str, is_f64: bool, ctx: &mut Ctx, out: &mut String) -> String {
@@ -3470,10 +3578,20 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         args.len()
                     ));
                 }
-                let (rty, ptys) = declare_fs_extern(ef, dllimport, abi.as_deref(), ctx)?;
-                let mut call_args = Vec::with_capacity(args.len());
-                for (a, &llty) in args.iter().zip(ptys.iter()) {
+                let sig = declare_fs_extern(ef, dllimport, abi.as_deref(), ctx)?;
+                let rty = sig.ret.as_str();
+                let mut call_args = Vec::with_capacity(args.len() + 1);
+                let result = fs_c_struct(&ef.ret, ctx.cabi).map(|st| fs_struct_buffer(st.size, st.align, ctx, out));
+                if let (Some(hidden), Some(buf)) = (&sig.sret, &result) {
+                    call_args.push(format!("{hidden} {buf}"));
+                }
+                for ((a, p), llty) in args.iter().zip(&ef.params).zip(&sig.params) {
                     let av = gen_expr(a, ctx, out)?;
+                    if let Some(st) = fs_c_struct(&p.ty, ctx.cabi) {
+                        call_args.push(fs_struct_arg(st, &av, llty, ctx, out));
+                        continue;
+                    }
+                    let llty = llty.as_str();
                     let cv = match llty {
                         "ptr" => int_to_ptr(&av, ctx, out),
                         "float" => i64_to_fp(&av, false, ctx, out),
@@ -3495,7 +3613,11 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         ef.name,
                         call_args.join(", ")
                     );
-                    return Ok("0".into());
+                    // A struct result is used through its address.
+                    return Ok(match &result {
+                        Some(buf) => ptr_to_int(buf, ctx, out),
+                        None => "0".into(),
+                    });
                 }
                 let raw = ctx.reg();
                 let _ = writeln!(
@@ -3504,7 +3626,11 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                     ef.name,
                     call_args.join(", ")
                 );
-                return match rty.as_str() {
+                if let Some(buf) = &result {
+                    let _ = writeln!(out, "  store {rty} {raw}, ptr {buf}, align 8");
+                    return Ok(ptr_to_int(buf, ctx, out));
+                }
+                return match rty {
                     "ptr" => Ok(ptr_to_int(&raw, ctx, out)),
                     "float" => Ok(fp_to_i64(&raw, false, ctx, out)),
                     "double" => Ok(fp_to_i64(&raw, true, ctx, out)),
