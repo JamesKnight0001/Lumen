@@ -133,7 +133,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lumen", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--modes", nargs="+", choices=["vm", "interp", "llvm", "asm"],
-                        default=["vm", "interp", "llvm", "asm"])
+                        default=["vm", "interp", "llvm"] + (["asm"] if os.name == "nt" else []))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         scores = [run_mode(args.lumen.resolve(), mode, Path(tmp)) for mode in args.modes]

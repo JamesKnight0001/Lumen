@@ -98,8 +98,8 @@ class Runs(unittest.TestCase):
     def test_a_failed_build_is_flagged_with_its_output(self):
         rc, out = self.fuzz(fake_runner(native="build fails"))
         self.assertEqual(rc, 1)
-        self.assertIn("asm: build failed", out)
-        err = read(os.path.join(self.out, "gen1-5", "asm.stderr"))
+        self.assertIn("llvm: build failed", out)
+        err = read(os.path.join(self.out, "gen1-5", "llvm.stderr"))
         self.assertIn("clang failed", err)
 
     def test_missing_output_is_flagged_even_when_engines_agree(self):

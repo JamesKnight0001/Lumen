@@ -292,10 +292,10 @@ def evaluate(suite, rc, out, elapsed):
     return rec
 
 
-def shown_path(path):
-    """`path` from the working directory, or in full when it is on another drive."""
+def shown_path(path, start=os.curdir):
+    """`path` from `start`, or in full when it is on another drive."""
     try:
-        return os.path.relpath(path)
+        return os.path.relpath(path, start)
     except ValueError:
         return path
 
@@ -380,7 +380,7 @@ def main():
             missing = [n for n in s.needs if not os.path.exists(n)]
             if missing:
                 rec = {"suite": s.name, "level": s.level, "status": "FAIL",
-                       "reason": "missing required input: " + os.path.relpath(missing[0], ROOT)}
+                       "reason": "missing required input: " + shown_path(missing[0], ROOT)}
         out = ""
         if rec is None:
             print(f"  ... {s.name}", flush=True)

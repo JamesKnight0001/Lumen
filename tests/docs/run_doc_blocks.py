@@ -228,6 +228,9 @@ def main(argv=None, runner_factory=engine_runner):
         runners = {e: runner_factory(lumen, e, tmp) for e in engines}
         files = {}
         for n, b in enumerate(blocks):
+            if os.name != "nt" and re.search(r'from "\w+\.dll"', b.source):
+                counts["no-run"] += 1  # calls a Windows system library
+                continue
             if b.mode in ("no-run", "file"):
                 counts[b.mode] += 1
                 if b.mode == "file":
