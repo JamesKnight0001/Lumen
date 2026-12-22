@@ -681,6 +681,15 @@ impl Codegen {
             Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
                 body.iter().any(|s| Self::is_assigned(name, s))
             }
+            Stmt::Try {
+                body,
+                catch_var,
+                catch_body,
+            } => {
+                catch_var == name
+                    || Self::body_assigns(name, body)
+                    || Self::body_assigns(name, catch_body)
+            }
             _ => false,
         }
     }

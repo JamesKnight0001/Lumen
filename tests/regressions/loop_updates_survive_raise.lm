@@ -76,9 +76,34 @@ fn try_inside_while():
             let seen = m
     return [acc, i]
 
+# Assigning the loop variable inside try does not change the iteration count.
+fn loop_variable_in_try(n):
+    let count = 0
+    for t in 0..5:
+        count = count + 1
+        try:
+            for t in range(7, -1, -2):
+                n = n + t
+            t = t + 10
+        catch e:
+            t = 0
+    return [count, n, t]
+
+fn loop_variable_in_catch():
+    let count = 0
+    for t in 0..5:
+        count = count + 1
+        try:
+            raise "e"
+        catch e:
+            t = t + 3
+    return [count, t]
+
 print(int_sum(1))
 print(float_sum())
 print(float_while())
 print(raised_in_callee())
 print(try_inside_loop())
 print(try_inside_while())
+print(loop_variable_in_try(1))
+print(loop_variable_in_catch())
