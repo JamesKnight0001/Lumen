@@ -1305,6 +1305,7 @@ impl Parser {
     }
 
     fn parse_import(&mut self, is_pub: bool) -> PResult<ImportDef> {
+        let line = self.line();
         if self.eat(&Tok::From) {
             let level = self.leading_dots();
             let module = if level > 0 && !self.check_ident() {
@@ -1340,6 +1341,7 @@ impl Parser {
                 wildcard,
                 level,
                 is_pub,
+                line,
             })
         } else {
             self.expect(&Tok::Import)?;
@@ -1363,6 +1365,7 @@ impl Parser {
                 wildcard: false,
                 level,
                 is_pub,
+                line,
             })
         }
     }

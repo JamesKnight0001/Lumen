@@ -210,6 +210,8 @@ pub struct ImportDef {
     // 1 = `.mod` (same dir), 2 = `..mod` (parent), n = (n-1) dirs up.
     pub level: u8,
     pub is_pub: bool,
+    /// Source line, encoded with its file (`srcmap`).
+    pub line: usize,
 }
 
 #[derive(Debug, Clone)]

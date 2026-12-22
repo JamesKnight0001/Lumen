@@ -51,6 +51,8 @@ struct FileBindings {
     legacy_bare: HashMap<String, String>,
     /// Own module's defined top-level names -> mangled symbol (empty for entry file)
     self_map: HashMap<String, String>,
+    /// Names this file defines at top level.
+    own: HashSet<String>,
 }
 
 struct Resolver<'a> {
@@ -62,6 +64,17 @@ struct Resolver<'a> {
     modules: HashMap<String, ModuleInfo>,
     emitted: Vec<Item>,
     target: Option<HostedTarget>,
+}
+
+/// Give an import error its source line, unless it has one already or `line`
+/// is 0.
+fn at_line(e: crate::CompileError, line: usize) -> crate::CompileError {
+    match e {
+        crate::CompileError::Import(m) if line != 0 && !m.contains("(line ") => {
+            crate::CompileError::Import(format!("{m} (line {line})"))
+        }
+        e => e,
+    }
 }
 
 /// The error for using a private name of module `shown` (keyed `key`). A
@@ -442,6 +455,19 @@ impl<'a> Resolver<'a> {
         base_dir: &Path,
         own_key: Option<&str>,
     ) -> Result<FileBindings, crate::CompileError> {
+        let mut line = 0;
+        self.collect_imports(prog, base_dir, own_key, &mut line)
+            .map_err(|e| at_line(e, line))
+    }
+
+    /// `line` follows the import being processed, for errors about it.
+    fn collect_imports(
+        &mut self,
+        prog: &[Item],
+        base_dir: &Path,
+        own_key: Option<&str>,
+        line: &mut usize,
+    ) -> Result<FileBindings, crate::CompileError> {
         let mut bindings = FileBindings::default();
         if let Some(k) = own_key {
             if let Some(info) = self.modules.get(k) {
@@ -478,6 +504,7 @@ impl<'a> Resolver<'a> {
 
         for item in prog {
             let Item::Import(imp) = item else { continue };
+            *line = imp.line;
             let module = &imp.module;
             if imp.level == 0
                 && (self.is_builtin)(module)
@@ -500,6 +527,7 @@ impl<'a> Resolver<'a> {
                         wildcard: false,
                         level: imp.level,
                         is_pub: imp.is_pub,
+                        line: imp.line,
                     })];
                     let sub_b = self.collect_for_file(&synthetic, base_dir, own_key)?;
                     bindings.aliases.extend(sub_b.aliases);
@@ -510,17 +538,15 @@ impl<'a> Resolver<'a> {
 
             // `from pkg import sub` when `pkg.lm` does not exist -> package dir submodules `pkg/sub.lm`
             if !module.is_empty() && !imp.names.is_empty() {
-                let (parent_path, _) =
-                    mod_path(
-                        base_dir,
-                        self.root,
-                        self.project.as_ref(),
-                        module,
-                        imp.level,
-                        self.target,
-                    )?;
-                let embedded_parent =
-                    imp.level == 0 && crate::stdlib_lm::source(module).is_some();
+                let (parent_path, _) = mod_path(
+                    base_dir,
+                    self.root,
+                    self.project.as_ref(),
+                    module,
+                    imp.level,
+                    self.target,
+                )?;
+                let embedded_parent = imp.level == 0 && crate::stdlib_lm::source(module).is_some();
                 if !parent_path.is_file() && !embedded_parent {
                     for name in &imp.names {
                         let submodule = format!("{module}.{name}");
@@ -532,6 +558,7 @@ impl<'a> Resolver<'a> {
                             wildcard: false,
                             level: imp.level,
                             is_pub: imp.is_pub,
+                            line: imp.line,
                         })];
                         let sub_b = self.collect_for_file(&synthetic, base_dir, own_key)?;
                         bindings.aliases.extend(sub_b.aliases);
@@ -541,15 +568,14 @@ impl<'a> Resolver<'a> {
                 }
             }
 
-            let (path, access) =
-                mod_path(
-                    base_dir,
-                    self.root,
-                    self.project.as_ref(),
-                    module,
-                    imp.level,
-                    self.target,
-                )?;
+            let (path, access) = mod_path(
+                base_dir,
+                self.root,
+                self.project.as_ref(),
+                module,
+                imp.level,
+                self.target,
+            )?;
             let module_name = access.clone();
             let access_name = imp.alias.clone().unwrap_or(access);
 
@@ -564,12 +590,15 @@ impl<'a> Resolver<'a> {
                 PathBuf::from(format!("{}/{module}.lm", crate::stdlib_lm::VIRTUAL_DIR))
             } else {
                 std::fs::canonicalize(&path).map_err(|e| {
-                    crate::CompileError::Import(format!(
-                        "cannot read module '{}' ({}): {}",
-                        module,
-                        path.display(),
-                        e
-                    ))
+                    let shown = path.display();
+                    crate::CompileError::Import(if e.kind() == std::io::ErrorKind::NotFound && imp.level == 0 {
+                        format!(
+                            "module '{module}' not found: there is no {shown}, and lumen.toml has no such \
+                             dependency (`lumen add {module}` adds a package)"
+                        )
+                    } else {
+                        format!("cannot read module '{module}' ({shown}): {e}")
+                    })
                 })?
             };
             if imp.level > 0 {
@@ -717,6 +746,7 @@ impl<'a> Resolver<'a> {
             }
         }
 
+        bindings.own = own_defs;
         Ok(bindings)
     }
 
@@ -760,6 +790,46 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Report `alias.sym(...)` when neither that module nor the bare name that
+    /// `resolve_qualified` falls back to can supply the function.
+    fn check_defined(
+        &self,
+        bindings: &FileBindings,
+        alias: &str,
+        sym: &str,
+    ) -> Result<(), crate::CompileError> {
+        let Some(target) = bindings
+            .aliases
+            .get(alias)
+            .and_then(|key| self.modules.get(key))
+        else {
+            return Ok(());
+        };
+        let is_extern = || {
+            self.emitted
+                .iter()
+                .any(|i| matches!(i, Item::ExternBlock(b) if b.fns.iter().any(|f| f.name == sym)))
+        };
+        if target.resolve_symbol(sym).is_some()
+            || bindings.own.contains(sym)
+            || bindings.explicit_bare.contains_key(sym)
+            || crate::builtin_names::is_builtin_fn(sym)
+            || is_extern()
+        {
+            return Ok(());
+        }
+        let hint = match crate::interp::closest_name(
+            sym,
+            target.public_names.iter().map(String::as_str),
+        ) {
+            Some(h) => format!("; did you mean '{h}'?"),
+            None => String::new(),
+        };
+        Err(crate::CompileError::Import(format!(
+            "module '{alias}' has no function '{sym}'{hint}"
+        )))
+    }
+
     fn rewrite_type(&self, bindings: &FileBindings, ty: &mut Type) {
         match ty {
             Type::Named(n) => {
@@ -801,6 +871,7 @@ impl<'a> Resolver<'a> {
         bindings: &FileBindings,
         items: &mut [Item],
     ) -> Result<(), crate::CompileError> {
+        let mut line = 0;
         for it in items.iter_mut() {
             match it {
                 Item::Fn(f) => {
@@ -874,8 +945,12 @@ impl<'a> Resolver<'a> {
                     self.rewrite_expr(bindings, &mut scopes, value)?;
                 }
                 Item::Stmt(s) => {
+                    if let Stmt::SrcLine(n) = s {
+                        line = *n as usize;
+                    }
                     let mut scopes = Vec::new();
-                    self.rewrite_stmt(bindings, &mut scopes, s)?;
+                    self.rewrite_stmt(bindings, &mut scopes, s)
+                        .map_err(|e| at_line(e, line))?;
                 }
                 Item::Enum(e) => {
                     if let Some(m) = bindings.self_map.get(&e.name) {
@@ -894,7 +969,12 @@ impl<'a> Resolver<'a> {
                         }
                     }
                 }
-                Item::TypeAlias { name, type_params, ty, .. } => {
+                Item::TypeAlias {
+                    name,
+                    type_params,
+                    ty,
+                    ..
+                } => {
                     if let Some(m) = bindings.self_map.get(name) {
                         *name = m.clone();
                     }
@@ -950,8 +1030,13 @@ impl<'a> Resolver<'a> {
         body: &mut [Stmt],
     ) -> Result<(), crate::CompileError> {
         scopes.push(HashSet::new());
+        let mut line = 0;
         for s in body.iter_mut() {
-            self.rewrite_stmt(bindings, scopes, s)?;
+            if let Stmt::SrcLine(n) = s {
+                line = *n as usize;
+            }
+            self.rewrite_stmt(bindings, scopes, s)
+                .map_err(|e| at_line(e, line))?;
         }
         scopes.pop();
         Ok(())
@@ -984,7 +1069,11 @@ impl<'a> Resolver<'a> {
             Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
                 self.rewrite_expr(bindings, scopes, e)?;
             }
-            Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::Return(None)
+            | Stmt::Yield(None)
+            | Stmt::Break
+            | Stmt::Continue
+            | Stmt::SrcLine(_) => {}
             Stmt::If {
                 cond,
                 then,
@@ -1063,6 +1152,7 @@ impl<'a> Resolver<'a> {
             if let Expr::Ident(m) = obj.as_ref() {
                 if !Self::is_shadowed(scopes, m) {
                     if let Some(target_sym) = self.resolve_qualified(bindings, m, name)? {
+                        self.check_defined(bindings, m, name)?;
                         let mut new_args = std::mem::take(args);
                         for a in new_args.iter_mut() {
                             self.rewrite_expr(bindings, scopes, a)?;
@@ -1117,7 +1207,10 @@ impl<'a> Resolver<'a> {
                     }
                 }
             }
-            Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::AddrOf(expr) | Expr::Await(expr) => {
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Await(expr) => {
                 self.rewrite_expr(bindings, scopes, expr)?;
             }
             Expr::Cast { expr, ty } => {
@@ -1285,11 +1378,7 @@ mod tests {
     #[test]
     fn from_dot_import_loads_sibling_module() {
         let root = temp_root("fromdot");
-        std::fs::write(
-            root.join("helper.lm"),
-            "fn value():\n    return 7\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("helper.lm"), "fn value():\n    return 7\n").unwrap();
 
         let result = crate::compile(
             "from . import helper\nfn main():\n    print(helper.value())\n",
@@ -1394,7 +1483,9 @@ mod tests {
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
-        assert!(prog.iter().any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
+        assert!(prog
+            .iter()
+            .any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
     }
 
     #[test]
@@ -1418,7 +1509,9 @@ mod tests {
         )
         .expect("re-exported symbols should resolve");
         let _ = std::fs::remove_dir_all(&root);
-        assert!(prog.iter().any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
+        assert!(prog
+            .iter()
+            .any(|it| matches!(it, crate::ast::Item::Fn(f) if f.name == "main")));
     }
 }
 
@@ -1462,6 +1555,9 @@ mod demangle_tests {
             super::demangle_message("type error in 's' in __lm_m2__bad: x __lm_m10__T"),
             "type error in 's' in bad: x T"
         );
-        assert_eq!(super::demangle_message("__lm_mx__ __lm_m3_y"), "__lm_mx__ __lm_m3_y");
+        assert_eq!(
+            super::demangle_message("__lm_mx__ __lm_m3_y"),
+            "__lm_mx__ __lm_m3_y"
+        );
     }
 }

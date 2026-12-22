@@ -233,6 +233,9 @@ fn main() {
         std::process::exit(2);
     }
 
+    if matches!(args.get(2).map(String::as_str), Some("--help" | "-h")) {
+        return print_command_usage(&args[1]);
+    }
     match args[1].as_str() {
         "repl" => return cli_tools::run_repl_v2(),
         "bench" => return cli_tools::run_bench(&args[2..]),
@@ -3012,8 +3015,12 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
         format!("{kind} error[{code}]")
     };
     eprintln!("{tag}: {headline}");
-    if let (Some(f), Some(l)) = (&module_file, line_no) {
-        eprintln!("  --> {}:{l}", display_path(f));
+    if let Some(l) = line_no {
+        let file = module_file.as_deref().map(display_path).unwrap_or_else(current_file);
+        if !file.is_empty() {
+            let col = col_no.map_or(String::new(), |c| format!(":{c}"));
+            eprintln!("  --> {file}:{l}{col}");
+        }
     }
     if let Some(n) = line_no {
         if let Some(text) = src.lines().nth(n - 1) {
@@ -3353,43 +3360,52 @@ fn host_target_triple() -> &'static str {
     }
 }
 
+const USAGE: &[&str] = &[
+    "USAGE:",
+    "  lumen run    [file.lm] [--engine vm|interp] [--allow-fallback]  run in the VM by default; VM errors are strict unless fallback is enabled (uses lumen.toml entry if omitted)",
+    "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--windows-gui] [--lto] [--backend llvm|asm] [--target <t>]",
+    "  lumen test   [path] [--filter <pat>] [--all-backends] [--ignored] [--jobs N] [--format text|json|junit]",
+    "  lumen bench  [path] [--filter <pat>] [--iters N]",
+    "  lumen cov    <file.lm> [--format text|json]",
+    "  lumen lint   [paths...] [--format text|json]",
+    "  lumen watch  <file.lm> [--cmd check|run|test|build] [--once]",
+    "  lumen clean                          remove target/, .lumen_cache/, and build temps",
+    "  lumen -c     \"<source>\"              run inline source",
+    "  lumen new    [--lib] [--template T] <name>  scaffold a project or library package (templates: desktop)",
+    "  lumen init   [--lib]                 scaffold a project or package in the cwd",
+    "  lumen check  [file.lm] [--message-format json]  parse + compile-check, no output",
+    "  lumen emit   [file.lm] [-g] [--backend llvm|asm] [--target <t>]  print IR or asm",
+    "  lumen fmt    [paths...] [--check] [--stdin]     format .lm sources",
+    "  lumen doc    [path] [-o d] [--format md|html] [--pub-only]  generate API docs",
+    "  lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>] [-I dir] [-D mac] [--data-model lp64|llp64]  C header to FFI",
+    "  lumen add    <pkg>[@ver]|--path <d>  add a dependency to lumen.toml + install",
+    "  lumen remove <pkg...>                remove dependency from lumen.toml & lumen_modules/",
+    "  lumen install [pkg|url ...] [--locked] [--offline]  install dependencies",
+    "  lumen publish [--dry-run]            package & validate distribution",
+    "  lumen tree | audit | outdated        inspect dependency tree, hashes, and updates",
+    "  lumen search [query]                 search the package registry index.json",
+    "  lumen pkg    check [dir]             validate lumen.toml & package files + SHA-256 digests",
+    "  lumen venv   <dir>                   create an isolated package environment",
+    "  lumen update                         download + install a newer compiler (LUMEN_UPDATE_URL=owner/repo)",
+    "  lumen repl                           interactive REPL v2 (:type, :ast, :env, :load, :history, :complete)",
+    "  lumen doctor [--json]                check the native-build toolchain (gcc, clang, lld, ar, lldb/gdb)",
+    "  lumen tokens | ast | decls <file.lm> debug inspection tools",
+    "  lumen version                        print the version",
+];
+
 fn print_usage() {
-    eprintln!(
-        "Lumen {} - the Lumen programming language\n",
-        env!("CARGO_PKG_VERSION")
-    );
-    eprintln!("USAGE:");
-    eprintln!("  lumen run    [file.lm] [--engine vm|interp] [--allow-fallback]  run in the VM by default; VM errors are strict unless fallback is enabled (uses lumen.toml entry if omitted)");
-    eprintln!(
-        "  lumen build  [file.lm] [-o out] [--kind exe|cdylib|staticlib|obj|freestanding] [-g|--debug|--release|-O0..-O3] [--icon <p>] [-L dir] [-l lib] [--asan|--ubsan|--tsan] [--no-cache] [--native] [--windows-gui] [--lto] [--backend llvm|asm] [--target <t>]"
-    );
-    eprintln!("  lumen test   [path] [--filter <pat>] [--all-backends] [--ignored] [--jobs N] [--format text|json|junit]");
-    eprintln!("  lumen bench  [path] [--filter <pat>] [--iters N]");
-    eprintln!("  lumen cov    <file.lm> [--format text|json]");
-    eprintln!("  lumen lint   [paths...] [--format text|json]");
-    eprintln!("  lumen watch  <file.lm> [--cmd check|run|test|build] [--once]");
-    eprintln!("  lumen clean                          remove target/, .lumen_cache/, and build temps");
-    eprintln!("  lumen -c     \"<source>\"              run inline source");
-    eprintln!("  lumen new    [--lib] [--template T] <name>  scaffold a project or library package (templates: desktop)");
-    eprintln!("  lumen init   [--lib]                 scaffold a project or package in the cwd");
-    eprintln!("  lumen check  [file.lm] [--message-format json]  parse + compile-check, no output");
-    eprintln!("  lumen emit   [file.lm] [-g] [--backend llvm|asm] [--target <t>]  print IR or asm");
-    eprintln!("  lumen fmt    [paths...] [--check] [--stdin]     format .lm sources");
-    eprintln!("  lumen doc    [path] [-o d] [--format md|html] [--pub-only]  generate API docs");
-    eprintln!("  lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>] [-I dir] [-D mac] [--data-model lp64|llp64]  C header to FFI");
-    eprintln!("  lumen add    <pkg>[@ver]|--path <d>  add a dependency to lumen.toml + install");
-    eprintln!("  lumen remove <pkg...>                remove dependency from lumen.toml & lumen_modules/");
-    eprintln!("  lumen install [pkg|url ...] [--locked] [--offline]  install dependencies");
-    eprintln!("  lumen publish [--dry-run]            package & validate distribution");
-    eprintln!("  lumen tree | audit | outdated        inspect dependency tree, hashes, and updates");
-    eprintln!("  lumen search [query]                 search the package registry index.json");
-    eprintln!("  lumen pkg    check [dir]             validate lumen.toml & package files + SHA-256 digests");
-    eprintln!("  lumen venv   <dir>                   create an isolated package environment");
-    eprintln!("  lumen update                         download + install a newer compiler (LUMEN_UPDATE_URL=owner/repo)");
-    eprintln!("  lumen repl                           interactive REPL v2 (:type, :ast, :env, :load, :history, :complete)");
-    eprintln!("  lumen doctor [--json]                check the native-build toolchain (gcc, clang, lld, ar, lldb/gdb)");
-    eprintln!("  lumen tokens | ast | decls <file.lm> debug inspection tools");
-    eprintln!("  lumen version                        print the version");
+    eprintln!("Lumen {} - the Lumen programming language\n", env!("CARGO_PKG_VERSION"));
+    eprintln!("{}", USAGE.join("\n"));
+}
+
+/// `lumen <command> --help`.
+fn print_command_usage(command: &str) {
+    let start = format!("  lumen {command} ");
+    let lines: Vec<&str> = USAGE.iter().copied().filter(|l| l.starts_with(&start)).collect();
+    if lines.is_empty() {
+        return print_usage();
+    }
+    println!("USAGE:\n{}", lines.join("\n"));
 }
 
 // `lumen doctor`: report whether the native-build toolchain is reachable.
