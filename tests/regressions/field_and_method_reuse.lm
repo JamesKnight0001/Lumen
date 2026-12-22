@@ -1,0 +1,73 @@
+# One access site sees several struct types whose fields sit at different
+# positions and whose methods share a name (PERF-18).
+struct A:
+    x: int
+    y: int
+
+struct B:
+    pad: int
+    y: int
+    x: int
+
+struct Grid:
+    cells: list
+
+impl A:
+    fn who(self, n):
+        return f"A{n}"
+
+impl B:
+    fn who(self, n):
+        return f"B{n}"
+
+impl Grid:
+    fn __getitem__(self, i):
+        return self.cells[i] * 10
+    fn __setitem__(self, i, v):
+        self.cells[i] = v + 1
+
+fn total(items):
+    let t = 0
+    for it in items:
+        t += it.x * 100 + it.y
+        it.x = it.x + 1
+    return t
+
+fn at(xs, i):
+    try:
+        return xs[i]
+    catch e:
+        return f"error: {e}"
+
+fn put(xs, i, v):
+    try:
+        xs[i] = v
+        return "ok"
+    catch e:
+        return f"error: {e}"
+
+fn missing(v):
+    try:
+        return v.pad
+    catch e:
+        return f"error: {e}"
+
+fn main():
+    let items = [A(1, 2), B(0, 3, 4), A(5, 6), B(0, 7, 8)]
+    print(total(items), total(items))
+    for it in items:
+        print(it.who(it.x), missing(it))
+    let xs = [1, "two", [3]]
+    let g = Grid([1, 2, 3])
+    for i in [0, 1, 2, 3, -1]:
+        print(at(xs, i), at(g, i), at("abc", i), at({0: "zero"}, i))
+    print(at(xs, "k"), put(xs, 1, xs), len(xs[1]), put(xs, 3, 0), put(xs, -1, 0))
+    xs[1] = nil
+    print(put(g, 0, 4), g.cells, xs)
+    let row = [[1, 2], [3, 4]]
+    row[0][1] = row[1][0]
+    let first = row
+    first = first[0]
+    print(row, first)
+
+main()

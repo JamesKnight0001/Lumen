@@ -180,6 +180,7 @@ CASES = [
     ("tests/regressions/print_args_then_output.lm", "both", None),
     ("tests/regressions/vm_catchable_loop_errors.lm", "both", None),
     ("tests/regressions/field_on_non_struct.lm", "both", None),
+    ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/unicode_paths_env.lm", "both", None),  # environment variables and file paths are UTF-8 on every engine
     # One runtime error format on every engine (LANG-25)
     ("tests/regressions/fault_entry.lm", "error_exact", None),

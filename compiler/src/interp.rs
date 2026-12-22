@@ -3219,7 +3219,7 @@ impl Interp {
                 let mut b = items.borrow_mut();
                 let u = idx as usize;
                 if u >= b.len() {
-                    return Err("index assignment out of range".into());
+                    return Err("index out of range".into());
                 }
                 b[u] = val;
                 Ok(())

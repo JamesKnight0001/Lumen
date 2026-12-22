@@ -2121,6 +2121,43 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
     })
 }
 
+/// The field name and position a field access found last. Every value of one
+/// struct type shares its name strings, so comparing the pointer is enough
+/// to know that the position still holds; keeping the `Rc` keeps the address
+/// from being reused by another name.
+type FieldHint = Option<(Rc<str>, u32)>;
+
+/// Position of the field `name` (name id `id`) in `fields`.
+#[inline(always)]
+fn find_field(
+    hints: &mut Vec<FieldHint>,
+    id: u32,
+    fields: &[(Rc<str>, Value)],
+    name: &str,
+) -> Option<usize> {
+    if let Some(Some((key, at))) = hints.get(id as usize) {
+        if fields.get(*at as usize).is_some_and(|(k, _)| Rc::ptr_eq(k, key)) {
+            return Some(*at as usize);
+        }
+    }
+    find_field_slow(hints, id, fields, name)
+}
+
+#[inline(never)]
+fn find_field_slow(
+    hints: &mut Vec<FieldHint>,
+    id: u32,
+    fields: &[(Rc<str>, Value)],
+    name: &str,
+) -> Option<usize> {
+    let at = fields.iter().position(|(k, _)| &**k == name)?;
+    if hints.len() <= id as usize {
+        hints.resize(id as usize + 1, None);
+    }
+    hints[id as usize] = Some((fields[at].0.clone(), at as u32));
+    Some(at)
+}
+
 pub struct Vm {
     prog: Rc<CompiledProgram>,
     globals: Rc<RefCell<Vec<Option<Value>>>>,
@@ -2139,6 +2176,11 @@ pub struct Vm {
     init_pool: Vec<Vec<bool>>,
     // Register files returned by finished calls, reused by the next calls.
     reg_pool: Vec<Vec<Value>>,
+    // Per name id: where `find_field` last found that field.
+    field_hints: Vec<FieldHint>,
+    // Per name id: the struct type that method was last called on, and the
+    // function it names there. `method_cache` holds every pair seen.
+    method_hints: Vec<Option<(Rc<str>, Option<u32>)>>,
     closure_ids: FxMap<usize, (Rc<str>, usize)>,
     // Struct method lookups by (struct-name allocation, method name id).
     // The cached Rc keeps that allocation alive, so its address cannot be
@@ -2188,6 +2230,8 @@ impl CallbackVmContext {
             struct_meta: self.struct_meta.clone(),
             init_pool: Vec::new(),
             reg_pool: Vec::new(),
+            field_hints: Vec::new(),
+            method_hints: Vec::new(),
             closure_ids: FxMap::default(),
             method_cache: FxMap::default(),
             module_fn_cache: FxMap::default(),
@@ -2274,6 +2318,8 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
         struct_meta,
         init_pool: Vec::new(),
         reg_pool: Vec::new(),
+        field_hints: Vec::new(),
+        method_hints: Vec::new(),
         closure_ids: FxMap::default(),
         method_cache: FxMap::default(),
         module_fn_cache: FxMap::default(),
@@ -3163,6 +3209,18 @@ impl Vm {
                     Ok(None)
                 }
                 Op::GetIndex { dst, obj, idx } => {
+                    // A list element, the common case, needs no copy of the
+                    // list and no overload check.
+                    if let (Value::List(items), Value::Int(i)) =
+                        (&regs[*obj as usize], &regs[*idx as usize])
+                    {
+                        let hit = items.borrow().get(*i as usize).cloned();
+                        if let Some(v) = hit {
+                            Value::store(&mut regs[*dst as usize], v);
+                            init[*dst as usize] = true;
+                            continue 'dispatch;
+                        }
+                    }
                     let o = regs[*obj as usize].clone();
                     let i = regs[*idx as usize].clone();
                     if let Value::Map(ref m) = o {
@@ -3187,6 +3245,14 @@ impl Vm {
                     }
                 }
                 Op::SetIndex { obj, idx, val } => {
+                    if let (Value::List(items), Value::Int(i)) =
+                        (&regs[*obj as usize], &regs[*idx as usize])
+                    {
+                        if let Some(slot) = items.borrow_mut().get_mut(*i as usize) {
+                            *slot = regs[*val as usize].clone();
+                            continue 'dispatch;
+                        }
+                    }
                     let o = regs[*obj as usize].clone();
                     let i = regs[*idx as usize].clone();
                     let v = regs[*val as usize].clone();
@@ -3219,9 +3285,8 @@ impl Vm {
                     let found = match &regs[*obj as usize] {
                         Value::Struct { name, fields } => {
                             let fs = fields.borrow();
-                            fs.iter()
-                                .find(|(k, _)| &**k == fname.as_str())
-                                .map(|(_, val)| val.clone())
+                            find_field(&mut self.field_hints, *field, &fs, fname)
+                                .map(|i| fs[i].1.clone())
                                 .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                         }
                         other => Err(format!("cannot read field '{}' on {}", fname, other)),
@@ -3248,9 +3313,8 @@ impl Vm {
                         let found = match &regs[*slot as usize] {
                             Value::Struct { name, fields } => {
                                 let fs = fields.borrow();
-                                fs.iter()
-                                    .find(|(k, _)| &**k == fname.as_str())
-                                    .map(|(_, val)| val.clone())
+                                find_field(&mut self.field_hints, *field, &fs, fname)
+                                    .map(|i| fs[i].1.clone())
                                     .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                             }
                             other => Err(format!("cannot read field '{}' on {}", fname, other)),
@@ -3279,8 +3343,8 @@ impl Vm {
                         match &regs[*slot as usize] {
                             Value::Struct { name, fields } => {
                                 let mut b = fields.borrow_mut();
-                                if let Some((_, s)) = b.iter_mut().find(|(k, _)| &**k == fname.as_str()) {
-                                    *s = new_v;
+                                if let Some(i) = find_field(&mut self.field_hints, *field, &b, fname) {
+                                    b[i].1 = new_v;
                                     Ok(None)
                                 } else {
                                     Err(crate::interp::no_field_error(name, &b, fname))
@@ -3315,8 +3379,8 @@ impl Vm {
                     match &regs[*obj as usize] {
                         Value::Struct { name, fields } => {
                             let mut b = fields.borrow_mut();
-                            if let Some((_, slot)) = b.iter_mut().find(|(k, _)| &**k == fname.as_str()) {
-                                *slot = new_v;
+                            if let Some(i) = find_field(&mut self.field_hints, *field, &b, fname) {
+                                b[i].1 = new_v;
                                 Ok(None)
                             } else {
                                 Err(crate::interp::no_field_error(name, &b, fname))
@@ -3600,14 +3664,9 @@ impl Vm {
                     // collection checks and the two string-keyed lookups.
                     if let (Some(or), None, None) = (obj, local_slot, global_slot) {
                         if let Value::Struct { name, .. } = &regs[*or as usize] {
-                            let key = (Rc::as_ptr(name) as *const u8 as usize, *method);
-                            let fid = match self.method_cache.get(&key) {
-                                Some((_, f)) => *f,
-                                None => {
-                                    let f = self.prog.method_id(name, &self.prog.names[*method as usize]);
-                                    self.method_cache.insert(key, (name.clone(), f));
-                                    f
-                                }
+                            let fid = match self.method_hints.get(*method as usize) {
+                                Some(Some((ty, f))) if Rc::ptr_eq(ty, name) => *f,
+                                _ => self.find_method(name, *method),
                             };
                             if let Some(fid) = fid {
                                 let fid = fid as usize;
@@ -3643,9 +3702,9 @@ impl Vm {
                             }
                         };
                         if let Some(spec) = spec {
-                            let module_name = self.prog.names[*module_name as usize].clone();
-                            let method_name = self.prog.names[*method as usize].clone();
-                            if crate::builtins::accepts_arity(&module_name, &method_name, spec.arity, n) {
+                            let module_name = &self.prog.names[*module_name as usize];
+                            let method_name = &self.prog.names[*method as usize];
+                            if crate::builtins::accepts_arity(module_name, method_name, spec.arity, n) {
                                 let v = vm_try!('op, (spec.eval)(&regs[s..s + n]));
                                 Value::store(&mut regs[*dst as usize], v);
                                 init[*dst as usize] = true;
@@ -3829,6 +3888,25 @@ impl Vm {
             ));
         }
         (spec.eval)(&args)
+    }
+
+    /// The function id of method `method` (a name id) on struct type `name`.
+    #[inline(never)]
+    fn find_method(&mut self, name: &Rc<str>, method: u32) -> Option<u32> {
+        let key = (Rc::as_ptr(name) as *const u8 as usize, method);
+        let fid = match self.method_cache.get(&key) {
+            Some((_, f)) => *f,
+            None => {
+                let f = self.prog.method_id(name, &self.prog.names[method as usize]);
+                self.method_cache.insert(key, (name.clone(), f));
+                f
+            }
+        };
+        if self.method_hints.len() <= method as usize {
+            self.method_hints.resize(method as usize + 1, None);
+        }
+        self.method_hints[method as usize] = Some((name.clone(), fid));
+        fid
     }
 
     fn try_dunder(
@@ -4364,6 +4442,8 @@ mod tests {
             struct_meta,
             init_pool: Vec::new(),
             reg_pool: Vec::new(),
+            field_hints: Vec::new(),
+            method_hints: Vec::new(),
             closure_ids: FxMap::default(),
             method_cache: FxMap::default(),
             module_fn_cache: FxMap::default(),
