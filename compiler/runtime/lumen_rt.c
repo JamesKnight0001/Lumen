@@ -3924,9 +3924,73 @@ LumenVal lumen_os_exit(LumenVal code) {
 
 static int lumen_argc = 0;
 static char **lumen_argv = NULL;
-void lumen_set_args(int argc, char **argv) {
+#ifdef _WIN32
+/* The CRT converts argv to the ANSI code page, which loses characters. Split
+ * the UTF-16 command line instead, by the rules the CRT and
+ * CommandLineToArgvW document, and convert each argument to UTF-8. Parsing it
+ * here avoids linking shell32 into every executable. An unpaired surrogate
+ * becomes U+FFFD. */
+static void lumen_args_from_command_line(const wchar_t *p) {
+    size_t units = wcslen(p);
+    /* An argument takes at least one unit, except an empty argv[0]. */
+    char **argv = xrealloc(NULL, lumen_size_mul(units + 2, sizeof(char *), "argument list too large"));
+    wchar_t *arg = xrealloc(NULL, lumen_size_mul(units + 1, sizeof(wchar_t), "argument list too large"));
+    int argc = 0;
+    for (;;) {
+        size_t n = 0;
+        int quoted = 0;
+        if (argc > 0) {
+            while (*p == L' ' || *p == L'\t') p++;
+            if (!*p) break;
+        }
+        for (; *p && (quoted || (*p != L' ' && *p != L'\t')); p++) {
+            size_t slashes = 0;
+            /* A backslash is ordinary in the program name. */
+            while (argc > 0 && *p == L'\\') {
+                slashes++;
+                p++;
+            }
+            if (*p != L'"') {
+                while (slashes > 0) {
+                    arg[n++] = L'\\';
+                    slashes--;
+                }
+                if (!*p || (!quoted && (*p == L' ' || *p == L'\t'))) break;
+                arg[n++] = *p;
+                continue;
+            }
+            for (size_t i = 0; i < slashes / 2; i++) arg[n++] = L'\\';
+            if (slashes % 2) {
+                arg[n++] = L'"';
+            } else if (argc > 0 && quoted && p[1] == L'"') {
+                arg[n++] = L'"';
+                p++;
+            } else {
+                quoted = !quoted;
+            }
+        }
+        int wide = lumen_i64_to_int((int64_t)n, "argument too long");
+        int bytes = wide ? WideCharToMultiByte(CP_UTF8, 0, arg, wide, NULL, 0, NULL, NULL) : 0;
+        char *text = xrealloc(NULL, (size_t)bytes + 1);
+        if (bytes) WideCharToMultiByte(CP_UTF8, 0, arg, wide, text, bytes, NULL, NULL);
+        text[bytes] = '\0';
+        argv[argc++] = text;
+    }
+    xfree(arg);
     lumen_argc = argc;
     lumen_argv = argv;
+}
+#endif
+
+void lumen_set_args(int argc, char **argv) {
+#ifdef _WIN32
+    (void)argc;
+    (void)argv;
+    lumen_args_from_command_line(GetCommandLineW());
+#else
+    lumen_argc = argc;
+    lumen_argv = argv;
+#endif
 }
 
 LumenVal lumen_os_args(void) {

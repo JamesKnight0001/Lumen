@@ -5978,6 +5978,79 @@ fn from_imports_name_stdlib_module_functions() {
     assert!(d.contains("internal to the stdlib module 'csv'"), "{d}");
 }
 
+/// `os.args()` in a built executable returns the arguments as UTF-8 text. On
+/// Windows the C runtime's `argv` is in the ANSI code page (COMPAT-12).
+#[test]
+fn native_executables_receive_unicode_and_quoted_arguments() {
+    let dir = std::env::temp_dir().join(format!("lumen_native_args_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lm = dir.join("args.lm");
+    std::fs::write(
+        &lm,
+        "import os\nlet args = os.args()\nfor i in 1..args.len():\n    print(\"[\" + args[i] + \"]\")\n",
+    )
+    .unwrap();
+    let args = [
+        "café ✓",
+        "",
+        "日本語",
+        "😀",
+        "plain",
+        "two words",
+        "tab\there",
+        r#"say "hi""#,
+        r#"""#,
+        r"C:\dir\",
+        r"C:\my dir\",
+        r"\\share\\x",
+        r#"back\"slash"#,
+        r#"two\\" end"#,
+        "*.lm",
+        "",
+    ];
+    let expected: String = args.iter().map(|a| format!("[{a}]\n")).collect();
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for backend in backends {
+        let exe = dir.join(format!("args_{backend}{}", std::env::consts::EXE_SUFFIX));
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+            .arg("build")
+            .arg(&lm)
+            .args(["--backend", backend, "-o"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{backend}: {}", String::from_utf8_lossy(&build.stderr));
+        let run = |cmd: &mut std::process::Command| {
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{backend}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+        };
+        assert_eq!(run(std::process::Command::new(&exe).args(args)), expected, "{backend}");
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::{ffi::OsStringExt, process::CommandExt};
+            // Quotes inside a word, a doubled quote in a quoted part, runs of
+            // blanks, backslashes before a quote, and an unclosed quote.
+            let raw = "  a\"b c\"d \t \"x\"\"y\" e\\\\\\\"f \"g\\\\\" \"h i";
+            assert_eq!(
+                run(std::process::Command::new(&exe).raw_arg(raw)),
+                "[ab cd]\n[x\"y]\n[e\\\"f]\n[g\\]\n[h i]\n",
+                "{backend}"
+            );
+            // An unpaired surrogate has no UTF-8 form.
+            let lone = std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x62]);
+            assert_eq!(
+                run(std::process::Command::new(&exe).arg(lone)),
+                "[a\u{FFFD}b]\n",
+                "{backend}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A function-pointer parameter of a @nogc function only takes native code.
 /// Naming a managed function there is a compile error (it could allocate),
 /// and a closure value reaching it at run time is a reported error with the
