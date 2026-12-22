@@ -6019,6 +6019,6 @@ fn nogc_fn_pointer_params_reject_managed_functions() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "before");
     assert!(err.contains("@nogc function pointer parameter"), "{err}");
-    assert!(err.contains("line 16"), "{err}");
+    assert!(err.contains("value.lm:16:"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
