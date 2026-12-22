@@ -1,16 +1,28 @@
 # Notes kept in SQLite. Nothing here knows about HTTP, so a command-line tool
 # or a desktop client can use the same package.
 import sqlite
+import sync
 
 pub struct Store:
     db: int
+    writing: int
 
-pub fn open_store(path: str) -> Store:
+## A lock for stores that several threads of a program open on one file. SQLite
+## lets one of them write at a time, but does not make the others take turns.
+pub fn write_lock():
+    return sync.mutex_new()
+
+## Open the notes in the file `path`. Each thread needs a store of its own, and
+## all of them the same `writing` lock from `write_lock`.
+pub fn open_store(path: str, writing) -> Store:
     let db = sqlite.open(path)
+    # Read while another thread writes, and wait if another program does.
+    sqlite.exec(db, "PRAGMA journal_mode = WAL")
+    sqlite.exec(db, "PRAGMA busy_timeout = 5000")
     let made = sqlite.exec(db, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL)")
     if not made:
         raise f"cannot prepare {path}: {sqlite.error(db)}"
-    return Store(db)
+    return Store(db, writing)
 
 ## Why `title` and `body` cannot be saved, or nil if they can.
 pub fn problem(title, body):
@@ -24,7 +36,10 @@ pub fn problem(title, body):
 
 impl Store:
     fn run(self, sql, params):
-        if not sqlite.exec_params(self.db, sql, params):
+        sync.mutex_lock(self.writing)
+        let done = sqlite.exec_params(self.db, sql, params)
+        sync.mutex_unlock(self.writing)
+        if not done:
             raise f"database: {sqlite.error(self.db)}"
 
     fn add(self, title, body):

@@ -1,0 +1,34 @@
+# A request that stops early, or whose length cannot be known, never reaches
+# the program: http.server_accept gives nil and closes the connection.
+import http
+import net
+
+fn received(server, port, text):
+    let client = net.connect("127.0.0.1", port)
+    net.send(client, text)
+    net.shutdown(client, 1)
+    let req = http.server_accept(server)
+    if req == nil:
+        net.close(client)
+        return "refused"
+    http.server_respond(req["conn"], 200, {}, "")
+    net.close(client)
+    return f"{req['method']} {req['path']} [{req['body']}]"
+
+fn main():
+    let server = http.server_listen("127.0.0.1", 0)
+    let port = net.local_port(server)
+    let post = "POST /a HTTP/1.1\r\n"
+    print(received(server, port, post + "Content-Length: 5\r\n\r\nhello"))
+    print(received(server, port, post + "Content-Length: 0\r\n\r\n"))
+    print(received(server, port, post + "Content-Length: 2\r\nContent-Length: 2\r\n\r\nhi"))
+    print(received(server, port, "GET /b HTTP/1.1\r\n\r\n"))
+    print("body cut off:", received(server, port, post + "Content-Length: 50\r\n\r\nhello"))
+    print("header cut off:", received(server, port, post + "Content-Le"))
+    print("not a number:", received(server, port, post + "Content-Length: 5x\r\n\r\nhello"))
+    print("negative:", received(server, port, post + "Content-Length: -5\r\n\r\nhello"))
+    print("empty:", received(server, port, post + "Content-Length:\r\n\r\nhello"))
+    print("two lengths:", received(server, port, post + "Content-Length: 5\r\nContent-Length: 2\r\n\r\nhello"))
+    print("chunked:", received(server, port, post + "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"))
+    print("silent:", received(server, port, ""))
+    http.server_close(server)

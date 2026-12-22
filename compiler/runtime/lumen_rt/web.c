@@ -419,14 +419,43 @@ static const char *l2b_http_reason(int64_t st) {
     }
 }
 
+/* The receive timeout set with net.set_timeout, in ms; 0 if there is none. */
+static double l2b_recv_timeout_ms(LumenSock s) {
+#ifdef _WIN32
+    DWORD ms = 0; int n = sizeof ms;
+    return getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&ms, &n) == 0 ? (double)ms : 0.0;
+#else
+    struct timeval tv = {0}; socklen_t n = sizeof tv;
+    if (getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, &n) != 0) return 0.0;
+    return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
+#endif
+}
+
+/* The value of a Content-Length header, or -1 if it is not a plain number. */
+static int64_t l2b_content_length(const char *v, size_t n) {
+    int64_t out = 0;
+    if (n == 0 || n > 18) return -1;
+    for (size_t i = 0; i < n; i++) {
+        if (v[i] < '0' || v[i] > '9') return -1;
+        out = out * 10 + (v[i] - '0');
+    }
+    return out;
+}
+
 static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, char **out_sec_ws_key, char **out_body, size_t *out_blen) {
     L2BBuf raw; l2b_init(&raw);
-    char tmp[4096]; size_t hdr_end = (size_t)-1;
+    char tmp[4096]; size_t hdr_end = (size_t)-1, seen = 0;
+    /* With a timeout, the whole message has to arrive in that time plus 1 ms
+       for each 10 bytes of body, so that a client cannot hold a thread by
+       sending a byte now and then. */
+    double limit = l2b_recv_timeout_ms(s), start = gc_now_ms();
     for (;;) {
-        for (size_t i = 0; i + 4 <= raw.len; i++) {
+        for (size_t i = seen; i + 4 <= raw.len; i++) {
             if (raw.p[i] == '\r' && raw.p[i+1] == '\n' && raw.p[i+2] == '\r' && raw.p[i+3] == '\n') { hdr_end = i; break; }
         }
         if (hdr_end != (size_t)-1) break;
+        seen = raw.len > 3 ? raw.len - 3 : 0;
+        if (limit > 0 && gc_now_ms() - start > limit) { rt_scratch_free(raw.p); return 0; }
         int r = (int)recv(s, tmp, sizeof tmp, 0);
         if (r <= 0 || raw.len + (size_t)r > 262144) { rt_scratch_free(raw.p); return 0; }
         l2b_mem(&raw, tmp, (size_t)r);
@@ -439,7 +468,8 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     rt_scratch_free(raw.p);
 
     LumenVal hdrs = lumen_map_new();
-    size_t clen = 0;
+    int64_t clen = -1;
+    int refused = 0;
     char *wskey = NULL;
     char *crlf = strstr(head, "\r\n");
     size_t fl = crlf ? (size_t)(crlf - head) : strlen(head);
@@ -459,8 +489,11 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
             lk[kl] = 0;
             lumen_map_set(hdrs, lumen_str_new_len(lk, kl), lumen_str_new_len(vp, vl));
             if (strcmp(lk, "content-length") == 0) {
-                char cb[32]; size_t cc = vl < 31 ? vl : 31; memcpy(cb, vp, cc); cb[cc] = 0;
-                clen = (size_t)strtoull(cb, NULL, 10);
+                int64_t v = l2b_content_length(vp, vl);
+                if (v < 0 || (clen >= 0 && v != clen)) refused = 1;
+                clen = v;
+            } else if (strcmp(lk, "transfer-encoding") == 0) {
+                refused = 1;    /* chunked bodies are not supported */
             } else if (strcmp(lk, "sec-websocket-key") == 0 && !wskey) {
                 wskey = (char *)malloc(vl + 1); memcpy(wskey, vp, vl); wskey[vl] = 0;
             }
@@ -471,17 +504,21 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     free(head);
     /* A declared body larger than the cap is refused before reading it, so a
        client cannot make the server buffer an unbounded body. */
-    if (clen > L2B_HTTP_MAX_BODY) {
+    if (clen > (int64_t)L2B_HTTP_MAX_BODY) refused = 1;
+    size_t need = clen > 0 ? (size_t)clen : 0;
+    limit = limit > 0 ? limit + (double)need / 10.0 : 0;
+    while (!refused && body.len < need) {
+        size_t want = need - body.len; if (want > sizeof tmp) want = sizeof tmp;
+        int r = (int)recv(s, tmp, (size_t)want, 0);
+        /* A body that stops early is not a request. */
+        if (r <= 0 || (limit > 0 && gc_now_ms() - start > limit)) { refused = 1; break; }
+        l2b_mem(&body, tmp, (size_t)r);
+    }
+    if (refused) {
         free(first); free(wskey); rt_scratch_free(body.p);
         return 0;
     }
-    while (body.len < clen) {
-        size_t want = clen - body.len; if (want > sizeof tmp) want = sizeof tmp;
-        int r = (int)recv(s, tmp, (size_t)want, 0);
-        if (r <= 0) break;
-        l2b_mem(&body, tmp, (size_t)r);
-    }
-    if (body.len > clen) body.len = clen;
+    if (body.len > need) body.len = need;
     *out_first = first; *out_hdrs = hdrs;
     if (out_sec_ws_key) *out_sec_ws_key = wskey; else free(wskey);
     if (out_body) { *out_body = (char *)rt_scratch_forget(body.p); *out_blen = body.len; }

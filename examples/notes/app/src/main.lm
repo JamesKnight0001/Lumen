@@ -1,8 +1,10 @@
 # Notes service: web pages and a JSON API over HTTP, kept in SQLite.
 #
 #     lumen run src/main.lm notes.db 8080
+#     lumen run src/main.lm notes.db 8080 1      # one thread, on any engine
 #
-# Port 0 picks a free one. The first line printed names the address.
+# Port 0 picks a free one. The first line printed names the address, and
+# Ctrl+C stops the service after the requests it has accepted.
 import api
 import http
 import io
@@ -11,25 +13,37 @@ import net
 import os
 import requests
 import router
+import server
 import web
 
-fn main():
-    let args = os.user_args()
-    if args.len() != 2:
-        io.eprintln("usage: notes <database> <port>")
-        os.exit(2)
-    let store = model.open_store(args[0])
+# Everything one thread needs to answer requests.
+fn handler(path, writing, port):
+    let store = model.open_store(path, writing)
     let r = router.router()
     api.add_routes(r, store)
     web.add_routes(r, store)
-    let server = http.server_listen("127.0.0.1", int(args[1]))
-    let port = net.local_port(server)
+    return fn(req):
+        if requests.allowed(req, port):
+            return r.handle(req)
+        return router.reply(403, "text/plain", "this request came from another site")
+
+fn main():
+    let args = os.user_args()
+    if args.len() != 2 and args.len() != 3:
+        io.eprintln("usage: notes <database> <port> [threads]")
+        os.exit(2)
+    let path = args[0]
+    let workers = 4
+    if args.len() == 3:
+        workers = int(args[2])
+    let listener = http.server_listen("127.0.0.1", int(args[1]))
+    let port = net.local_port(listener)
+    let writing = model.write_lock()
+    let first = handler(path, writing, port)
     print(f"listening on http://127.0.0.1:{port}")
     io.flush_stdout()
-    while true:
-        let req = http.server_accept(server)
-        if req != nil:
-            let answer = router.reply(403, "text/plain", "this request came from another site")
-            if requests.allowed(req, port):
-                answer = r.handle(req)
-            http.server_respond(req["conn"], answer.status, answer.headers, answer.body)
+    if workers == 1:
+        server.serve(listener, first)
+    else:
+        server.serve_parallel(listener, workers, fn() = handler(path, writing, port))
+    print("stopped")

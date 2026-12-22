@@ -1,0 +1,12 @@
+POST /a [hello]
+POST /a []
+POST /a [hi]
+GET /b []
+body cut off: refused
+header cut off: refused
+not a number: refused
+negative: refused
+empty: refused
+two lengths: refused
+chunked: refused
+silent: refused

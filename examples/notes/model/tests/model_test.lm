@@ -2,7 +2,7 @@ import model
 
 @test
 fn add_change_and_delete():
-    let store = model.open_store(":memory:")
+    let store = model.open_store(":memory:", model.write_lock())
     let note = store.add("café ✓", "日本")
     assert(note["title"] == "café ✓" and note["body"] == "日本")
     assert(store.change(note["id"], "new", "")["title"] == "new")
@@ -13,7 +13,7 @@ fn add_change_and_delete():
 
 @test
 fn values_are_never_sql():
-    let store = model.open_store(":memory:")
+    let store = model.open_store(":memory:", model.write_lock())
     store.add("x'); DROP TABLE notes; --", "' OR 1=1")
     assert(store.search("' OR 1=1").len() == 1)
     assert(store.search("' OR 2=2").len() == 0)

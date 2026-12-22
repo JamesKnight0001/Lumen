@@ -1020,11 +1020,22 @@ fn http_reason(status: i64) -> &'static str {
 }
 
 fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, String>, String)> {
-    let mut raw = Vec::new();
+    // With a timeout (net.set_timeout), the whole message has to arrive in
+    // that time plus 1 ms for each 10 bytes of body, so that a client cannot
+    // hold a thread by sending a byte now and then.
+    let timeout = crate::net::recv_timeout_ms(sock as i64);
+    let start = std::time::Instant::now();
+    let late = |extra: u64| timeout > 0 && start.elapsed().as_millis() as u64 > timeout + extra;
+    let mut raw: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
+    let mut seen = 0;
     let hdr_end = loop {
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
+        if let Some(pos) = raw[seen..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break seen + pos;
+        }
+        seen = raw.len().saturating_sub(3);
+        if late(0) {
+            return None;
         }
         let n = unsafe { os_net::recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as i32) };
         if n <= 0 {
@@ -1040,25 +1051,36 @@ fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, St
     let mut lines = head.split("\r\n");
     let first = lines.next()?.to_string();
     let mut hdrs = HashMap::new();
-    let mut content_len = 0usize;
+    let mut declared: Option<usize> = None;
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
             let lk = k.trim().to_ascii_lowercase();
             let lv = v.trim().to_string();
             if lk == "content-length" {
-                content_len = lv.parse::<usize>().unwrap_or(0);
+                if lv.is_empty() || lv.len() > 18 || !lv.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let n = lv.parse().ok()?;
+                if declared.is_some_and(|d| d != n) {
+                    return None;
+                }
+                declared = Some(n);
+            } else if lk == "transfer-encoding" {
+                return None; // chunked bodies are not supported
             }
             hdrs.insert(lk, lv);
         }
     }
+    let content_len = declared.unwrap_or(0);
     if content_len > HTTP_MAX_BODY {
         return None;
     }
     while body.len() < content_len {
         let want = (content_len - body.len()).min(tmp.len());
         let n = unsafe { os_net::recv_raw(sock, tmp.as_mut_ptr(), want as i32) };
-        if n <= 0 {
-            break;
+        // A body that stops early is not a request.
+        if n <= 0 || late(content_len as u64 / 10) {
+            return None;
         }
         body.extend_from_slice(&tmp[..n as usize]);
     }

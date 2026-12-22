@@ -139,6 +139,7 @@ pub(crate) mod sys {
             val: *const c_char,
             len: c_int,
         ) -> c_int;
+        pub fn getsockopt(s: Socket, level: c_int, opt: c_int, val: *mut c_char, len: *mut c_int) -> c_int;
         pub fn getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut c_int) -> c_int;
         pub fn ioctlsocket(s: Socket, cmd: i32, arg: *mut u32) -> c_int;
         pub fn WSAPoll(fds: *mut WsaPollFd, nfds: u32, timeout: c_int) -> c_int;
@@ -226,6 +227,14 @@ pub(crate) mod sys {
     pub fn last_error() -> i64 {
         unsafe { WSAGetLastError() as i64 }
     }
+    /// The receive timeout in ms, 0 if there is none.
+    pub unsafe fn recv_timeout_ms(s: Socket) -> u64 {
+        let mut ms = 0i32;
+        let mut len = 4;
+        let r = getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &mut ms as *mut i32 as *mut _, &mut len);
+        if r == 0 { ms.max(0) as u64 } else { 0 }
+    }
+
     pub unsafe fn set_timeout_raw(s: Socket, ms: i32) -> c_int {
         let r1 = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &ms as *const i32 as *const _, 4);
         let r2 = setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &ms as *const i32 as *const _, 4);
@@ -458,6 +467,7 @@ pub(crate) mod sys {
             val: *const c_void,
             len: SockLen,
         ) -> c_int;
+        pub fn getsockopt(s: c_int, level: c_int, opt: c_int, val: *mut c_void, len: *mut SockLen) -> c_int;
         pub fn getsockname(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
         pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         pub fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
@@ -539,6 +549,14 @@ pub(crate) mod sys {
             #[cfg(not(target_os = "linux"))]
             { *__error() as i64 }
         }
+    }
+
+    /// The receive timeout in ms, 0 if there is none.
+    pub unsafe fn recv_timeout_ms(s: Socket) -> u64 {
+        let mut tv = TimeVal { sec: 0, usec: 0 };
+        let mut len = std::mem::size_of::<TimeVal>() as SockLen;
+        let r = getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &mut tv as *mut TimeVal as *mut c_void, &mut len);
+        if r == 0 { tv.sec as u64 * 1000 + tv.usec as u64 / 1000 } else { 0 }
     }
 
     pub unsafe fn set_timeout_raw(s: Socket, ms: i32) -> c_int {
@@ -767,6 +785,11 @@ pub fn send(a: &[Value]) -> Result<Value, String> {
         let n = sock_send(s, data.as_ptr(), data.len());
         Ok(Value::Int(n as i64))
     }
+}
+
+/// The receive timeout of `sock` in ms (`net.set_timeout`), 0 if there is none.
+pub fn recv_timeout_ms(sock: i64) -> u64 {
+    unsafe { sys::recv_timeout_ms(sock as sys::Socket) }
 }
 
 #[cfg(any(windows, unix))]

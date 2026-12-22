@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Notes service journey: examples/notes used by a real HTTP client (APP-01).
 
-    python Lumen/tests/journeys/notes.py --case api|web
+    python Lumen/tests/journeys/notes.py --case api|web|load
 
 api runs the packages' own tests, then starts the service on each engine and
 checks create, read, update, delete and search, Unicode, input that looks
@@ -10,6 +10,10 @@ like SQL, 400/404/405 responses, and that notes survive a restart.
 web uses the site in a headless browser: a note is created, edited, reloaded
 and deleted, HTML in a note stays text, requests from other sites are
 refused, and the page loads nothing from outside this computer.
+
+load runs many clients at once, next to connections that stay silent, stall
+or break off, and stops the service with a signal while it is busy. Accepted
+requests must be answered and kept. It prints throughput, latency and memory.
 
 The server listens on a free loopback port and the paths contain a space.
 Set LUMEN_BIN to choose the compiler and LUMEN_BROWSER the browser.
@@ -23,10 +27,15 @@ import os
 import platform
 import re
 import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -71,7 +80,8 @@ class Service:
     def __init__(self, cmd, cwd, env):
         self.log: list[str] = []
         self.p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+                                  stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                                  creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         ready = threading.Event()
 
         def read():
@@ -94,6 +104,34 @@ class Service:
         self.p.wait()
         self.reader.join(10)
         self.p.stdout.close()
+
+    def ask_to_stop(self):
+        """As Ctrl+Break does on Windows, and `kill` elsewhere."""
+        self.p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
+
+    def connect(self):
+        return socket.create_connection(("127.0.0.1", self.port), timeout=30)
+
+    def memory(self):
+        """Private memory in bytes, or None where this script cannot tell."""
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class Counters(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD),
+                            ("sizes", ctypes.c_size_t * 8), ("private", ctypes.c_size_t)]
+
+            c = Counters()
+            c.cb = ctypes.sizeof(c)
+            get = ctypes.windll.psapi.GetProcessMemoryInfo
+            get.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+            return c.private if get(int(self.p._handle), ctypes.byref(c), c.cb) else None
+        try:
+            status = Path(f"/proc/{self.p.pid}/status").read_text()
+        except OSError:
+            return None
+        return int(re.search(r"RssAnon:\s+(\d+)", status).group(1)) * 1024
 
     def __enter__(self):
         return self
@@ -124,8 +162,8 @@ def same(what, got, want):
         raise Failed(f"{what}: expected {want!r}, got {got!r}")
 
 
-def use(cmd, cwd, env, db: Path):
-    cmd = [*cmd, db, "0"]
+def use(cmd, cwd, env, db: Path, threads):
+    cmd = [*cmd, db, "0", threads]
     with Service(cmd, cwd, env) as s:
         same("empty list", s.call("GET", "/notes")[::2], (200, []))
 
@@ -171,8 +209,8 @@ def form(s, path, headers={}, **fields):
                   {"Content-Type": "application/x-www-form-urlencoded", **headers})
 
 
-def use_web(cmd, cwd, env, db: Path, program):
-    with Service([*cmd, db, "0"], cwd, env) as s, browser.Browser(program, db.with_suffix(".profile")) as b:
+def use_web(cmd, cwd, env, db: Path, program, threads):
+    with Service([*cmd, db, "0", threads], cwd, env) as s, browser.Browser(program, db.with_suffix(".profile")) as b:
         site = f"http://127.0.0.1:{s.port}"
         titles = "[...document.querySelectorAll('article h2')].map(e => e.textContent)"
         hostile = """<script>document.title='run'</script> & "quotes" '<b>'"""
@@ -234,10 +272,111 @@ def use_web(cmd, cwd, env, db: Path, program):
         same("script errors and dialogs", b.problems(), [])
 
 
+def use_load(cmd, cwd, env, db: Path):
+    """Returns a line of measurements."""
+    with Service([*cmd[:-1], db, "0", cmd[-1]], cwd, env) as s:
+        times = []
+
+        def visit(i):
+            start = time.perf_counter()
+            status, _, note = s.call("POST", "/notes", {"title": f"note {i}", "body": "x" * 200})
+            same("create", status, 201)
+            same("read", s.call("GET", f"/notes/{note['id']}")[2], note)
+            same("update", s.call("PUT", f"/notes/{note['id']}", {"title": "changed"})[0], 200)
+            same("delete", s.call("DELETE", f"/notes/{note['id']}")[0], 204)
+            times.append((time.perf_counter() - start) / 4)
+            return note["id"]
+
+        def crowd(n):
+            with ThreadPoolExecutor(16) as pool:
+                ids = list(pool.map(visit, range(n)))
+            same("different notes", len(set(ids)), n)
+
+        silent = [s.connect() for _ in range(20)]
+        crowd(50)
+        before = s.memory()
+        times.clear()
+        start = time.perf_counter()
+        crowd(200)
+        seconds = time.perf_counter() - start
+
+        for i in range(100):
+            c = s.connect()
+            c.sendall([b"GET /notes HTTP/1.1\r\n\r\n", b"POST /notes HTTP/1.1\r\nContent-Length: 50\r\n\r\nabc",
+                       b"GET /no", b"\0\xff\r\n\r\n"][i % 4])
+            if i % 8 < 4:       # break off instead of closing
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+            c.close()
+        same("after broken connections", s.call("GET", "/notes")[::2], (200, []))
+
+        stalled = [s.connect() for _ in range(2)]
+        for c in stalled:
+            c.sendall(b"POST /notes HTTP/1.1\r\nContent-Length: 10\r\n\r\n{")
+        same("next to stalled clients", s.call("GET", "/notes")[0], 200)
+        start = time.perf_counter()
+
+        def drip(c):
+            """Send a byte now and then until the server hangs up."""
+            try:
+                while time.perf_counter() - start < 15:
+                    c.sendall(b"x")
+                    time.sleep(0.4)
+            except OSError:
+                pass
+
+        dripping = s.connect()
+        stalled.append(dripping)
+        threading.Thread(target=drip, args=(dripping,), daemon=True).start()
+        for c in stalled:
+            c.settimeout(20)
+            try:
+                same("stalled request", c.recv(100), b"")
+            except ConnectionError:
+                pass
+        if time.perf_counter() - start > 15:
+            raise Failed("stalled or dripping clients were not given up")
+        after = s.memory()
+
+        kept, refused = [], []
+
+        def write(i):
+            while not refused:
+                try:
+                    kept.append(s.call("POST", "/notes", {"title": f"last {i}"})[2]["id"])
+                except Failed:
+                    refused.append(i)
+
+        with ThreadPoolExecutor(8) as pool:
+            jobs = [pool.submit(write, i) for i in range(8)]
+            time.sleep(0.5)
+            s.ask_to_stop()
+            for j in jobs:
+                j.result()
+        same("exit status", s.p.wait(20), 0)
+        s.reader.join(10)
+        same("last line", s.log[-1].strip(), "stopped")
+        errors = [line for line in s.log if "database" in line or "error" in line]
+        same("server errors", errors, [])
+        for c in silent + stalled:
+            c.close()
+    with Service([*cmd[:-1], db, "0", cmd[-1]], cwd, env) as s:
+        stored = {n["id"] for n in s.call("GET", "/notes")[2]}
+    lost = set(kept) - stored
+    if lost or not kept:
+        raise Failed(f"{len(lost)} of {len(kept)} answered requests were lost")
+    if before and after - before > 8_000_000:
+        raise Failed(f"memory grew from {before} to {after} bytes")
+    times.sort()
+    grown = f", memory {before / 1e6:.1f} to {after / 1e6:.1f} MB" if before else ""
+    return (f"{800 / seconds:.0f} requests/s, median {times[len(times) // 2] * 1e3:.1f} ms, "
+            f"99% {times[len(times) * 99 // 100] * 1e3:.1f} ms{grown}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--case", choices=["api", "web"], default="api")
-    web = ap.parse_args().case == "web"
+    ap.add_argument("--case", choices=["api", "web", "load"], default="api")
+    case = ap.parse_args().case
+    web = case == "web"
     program = browser.find() if web else None
     if web and not program:
         print("SKIP no Chrome, Chromium or Edge; set LUMEN_BROWSER")
@@ -250,23 +389,26 @@ def main() -> int:
     project = work / "notes"
     app = project / "app"
     main_lm = "src/main.lm"
-    what = "web site" if web else "api"
+    what = {"api": "api", "web": "web site", "load": "load"}[case]
 
-    def serve(cmd, cwd, env, name):
-        if web:
-            use_web(cmd, cwd, env, work / f"{name} notes.db", program)
+    def serve(cmd, cwd, env, name, threads="1"):
+        db = work / f"{name} notes.db"
+        if case == "load":
+            print(f"     {name}, {threads} thread(s): {use_load([*cmd, threads], cwd, env, db)}")
+        elif web:
+            use_web(cmd, cwd, env, db, program, threads)
         else:
-            use(cmd, cwd, env, work / f"{name} notes.db")
+            use(cmd, cwd, env, db, threads)
 
     def built(backend):
         def check():
             exe = work / f"notes_{backend}{EXE}"
             run([lumen, "build", "--backend", backend, main_lm, "-o", exe], app)
-            serve([exe], work, environment(), backend)
+            serve([exe], work, environment(), backend, "4")
 
         return check
 
-    steps = [] if web else [(f"{p} tests", lambda p=p: run([lumen, "test"], project / p)) for p in PACKAGES]
+    steps = [] if case != "api" else [(f"{p} tests", lambda p=p: run([lumen, "test"], project / p)) for p in PACKAGES]
     steps += [
         (f"{what} on the VM", lambda: serve([lumen, "run", "--vm", main_lm], app,
                                             environment(LUMEN_VM_STRICT="1", LUMEN_RUN_NATIVE="0"), "vm")),

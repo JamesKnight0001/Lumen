@@ -1,0 +1,81 @@
+# Accept connections and hand each one over when its request arrives, so a
+# client that connects and stays silent keeps nobody waiting.
+import http
+import io
+import net
+import sync
+import thread
+
+const INTERRUPT = 2            # Ctrl+C
+const TERMINATE = 15           # `kill`, and how services are stopped on Linux
+const BREAK = 21               # Ctrl+Break and closing the window on Windows
+
+const REQUEST_MS = 5000        # how long a client may pause while sending
+const MAX_WAITING = 1000       # silent connections kept; the oldest goes first
+
+fn trap_signals():
+    for s in [INTERRUPT, TERMINATE, BREAK]:
+        io.signal_trap(s)
+
+fn stopping():
+    return io.signal_poll(INTERRUPT) or io.signal_poll(TERMINATE) or io.signal_poll(BREAK)
+
+# Read one request, answer it and close the connection. A client that went
+# away, or sent something else than HTTP, gives no request.
+fn answer(conn, handle):
+    let req = http.server_next(conn)
+    if req == nil:
+        return
+    let reply = handle(req)
+    http.server_respond(conn, reply.status, reply.headers, reply.body)
+
+# Call `take` with each connection that has something to read, until a signal
+# asks the program to stop.
+fn accept_until_stopped(server, take):
+    let waiting = []
+    while not stopping():
+        let watched = [server]
+        watched.extend(waiting)
+        for sock in net.poll_many(watched, 250):
+            if sock == server:
+                let conn = net.accept(server)
+                if conn >= 0:
+                    net.set_timeout(conn, REQUEST_MS)
+                    waiting.push(conn)
+            else:
+                waiting.remove(sock)
+                take(sock)
+        if waiting.len() > MAX_WAITING:
+            net.close(waiting[0])
+            waiting.remove(waiting[0])
+    for conn in waiting:
+        net.close(conn)
+    http.server_close(server)
+
+## Serve until stopped, one request at a time. Works on every engine.
+pub fn serve(server, handle):
+    trap_signals()
+    accept_until_stopped(server, fn(conn) = answer(conn, handle))
+
+fn work(job):
+    let queue = job[0]
+    let handle = job[1]()
+    while true:
+        let conn = sync.channel_recv(queue)
+        if conn == nil:
+            return 0
+        answer(conn, handle)
+
+## Serve with `workers` threads. Each calls `make_handler` once, so that each
+## has a database connection of its own. Requests that were accepted before
+## the program is stopped are still answered.
+pub fn serve_parallel(server, workers, make_handler):
+    trap_signals()
+    let queue = sync.channel_new(workers * 4)
+    let threads = []
+    for i in 0..workers:
+        threads.push(thread.spawn(work, [queue, make_handler]))
+    accept_until_stopped(server, fn(conn) = sync.channel_send(queue, conn))
+    sync.channel_close(queue)
+    for t in threads:
+        thread.join(t)

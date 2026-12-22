@@ -483,7 +483,11 @@ fn main():
         thread.detach(thread.spawn(serve, net.accept(srv)))
 ```
 
-The HTTP server refuses a request whose `Content-Length` exceeds 64 MiB (`server_accept` returns `nil`), and `server_respond` raises an error if a header name or value contains a carriage return or line feed, which would otherwise let the value inject extra headers. Responses carry the standard reason phrase for the status code (for example `403 Forbidden`).
+`server_accept` and `server_next` return `nil` and close the connection when a request is not complete and well formed: the client stopped halfway, `Content-Length` is not one plain number or exceeds 64 MiB, or the body is sent with `Transfer-Encoding: chunked`, which is not supported. After `net.set_timeout(conn, ms)`, the whole request has to arrive within that time plus 1 ms for each 10 bytes of body, so a slow client cannot hold a thread.
+
+To stop cleanly, call `io.signal_trap(number)` for each signal at the start and check `io.signal_poll(number)` in the loop. It returns `true` once for each time the signal arrived. 2 is Ctrl+C, 15 is `kill` on Linux and macOS, and 21 is Ctrl+Break or a closed console on Windows. The [notes service](../../examples/notes/README.md) combines this with `net.poll_many` and a bounded queue of worker threads.
+
+`server_respond` raises an error if a header name or value contains a carriage return or line feed, which would otherwise let the value inject extra headers. Responses carry the standard reason phrase for the status code (for example `403 Forbidden`).
 
 `proc.run` and `proc.shell` return `{"status": int, "stdout": str, "stderr": str, "ok": bool}`. `http.get/post/request` return `{"status": int, "body": str, "headers": map, "ok": bool}` (or `nil` on transport failure).
 
