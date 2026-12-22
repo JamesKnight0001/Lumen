@@ -1,0 +1,84 @@
+# Updates made by a loop before an error is raised are visible in the handler.
+fn fail_at(n, i):
+    if i == n:
+        raise f"stop {i}"
+    return 0
+
+fn int_sum(x: int):
+    let y = x
+    try:
+        for i in 0..5:
+            y = y + i
+            if i == 3:
+                raise "e"
+    catch m:
+        return [i, y, m]
+    return y
+
+fn float_sum():
+    let acc = 1.5
+    try:
+        for i in 0..5:
+            acc = acc * 1.5 + 0.25
+            if i == 3:
+                raise "e"
+    catch m:
+        return acc
+    return 0.0
+
+fn float_while():
+    let acc = 1.5
+    let i = 0
+    try:
+        while i < 5:
+            acc = acc + 0.25
+            i = i + 1
+            if i == 3:
+                raise "e"
+    catch m:
+        return [acc, i]
+    return []
+
+fn raised_in_callee():
+    let y = 0
+    try:
+        for i in 0..9:
+            y = y + 10
+            fail_at(4, i)
+    catch m:
+        return [y, m]
+    return []
+
+fn try_inside_loop():
+    let y = 0
+    let acc = 0.5
+    let caught = 0
+    for i in 0..6:
+        y = y + i
+        acc = acc + 0.5
+        try:
+            y = 100
+            fail_at(3, i)
+        catch m:
+            caught = caught + 1
+    return [y, acc, caught]
+
+fn try_inside_while():
+    let acc = 0.5
+    let i = 0
+    while i < 4:
+        i = i + 1
+        acc = acc + 0.5
+        try:
+            acc = 9.0
+            fail_at(2, i)
+        catch m:
+            let seen = m
+    return [acc, i]
+
+print(int_sum(1))
+print(float_sum())
+print(float_while())
+print(raised_in_callee())
+print(try_inside_loop())
+print(try_inside_while())

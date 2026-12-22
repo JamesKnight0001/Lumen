@@ -6733,7 +6733,7 @@ impl LlvmGen {
 // short helpers (module-level)
 
 // Does this statement list contain a try anywhere (including nested)?
-fn has_trybody(body: &[Stmt]) -> bool {
+pub(crate) fn has_trybody(body: &[Stmt]) -> bool {
     body.iter().any(stmt_try)
 }
 

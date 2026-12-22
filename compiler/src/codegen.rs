@@ -828,6 +828,13 @@ impl Codegen {
     // either assigns it from an rhs that reads it only as a plain value (no escape)
     // or reads it without aliasing. Mirrors faccum_safe; var must be raw-int so its
     // slot holds an unboxed i64.
+    /// Whether a loop may keep accumulators in registers. A raised error jumps
+    /// to its handler and restores the registers saved at the `try`, so inside
+    /// or around a `try` an update held only in a register would be lost.
+    fn may_promote(body: &[Stmt], ctx: &FnCtx) -> bool {
+        ctx.try_depth == 0 && !crate::llvmgen::has_trybody(body)
+    }
+
     fn iaccum_safe(var: &str, body: &[Stmt]) -> bool {
         body.iter().all(|s| match s {
             Stmt::Assign {
@@ -2291,6 +2298,7 @@ impl Codegen {
                 // isn't read before its first write each iteration and isn't aliased;
                 // flushed back to its slot at loop end.
                 let mut promoted_active: Vec<(String, &'static str, i32)> = Vec::new();
+                let may_promote = Self::may_promote(body, ctx);
                 {
                     let mut promoted: Vec<String> = Vec::new();
                     let mut seen: std::collections::HashSet<String> =
@@ -2301,7 +2309,8 @@ impl Codegen {
                             ..
                         } = st
                         {
-                            if ctx.raw_fval(v)
+                            if may_promote
+                                && ctx.raw_fval(v)
                                 && !ctx.float_loc.contains_key(v)
                                 && !seen.contains(v)
                                 && !Self::used_expr(v, cond)
@@ -2524,6 +2533,7 @@ impl Codegen {
         let var_raw = ctx.is_raw(var);
         ctx.var_types.remove(var);
 
+        let may_promote = Self::may_promote(body, ctx);
         let mut promoted: Vec<String> = Vec::new();
         {
             let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2533,7 +2543,8 @@ impl Codegen {
                     ..
                 } = st
                 {
-                    if v != var
+                    if may_promote
+                        && v != var
                         && ctx.raw_fval(v)
                         && !ctx.float_loc.contains_key(v)
                         && !seen.contains(v)
@@ -2574,7 +2585,8 @@ impl Codegen {
                     ..
                 } = st
                 {
-                    if v != var
+                    if may_promote
+                        && v != var
                         && ctx.is_raw(v)
                         && !ctx.int_loc.contains_key(v)
                         && !seen.contains(v)
