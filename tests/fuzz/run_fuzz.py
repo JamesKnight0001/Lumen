@@ -22,7 +22,6 @@ import argparse
 import concurrent.futures
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -53,12 +52,11 @@ CLEARED = ("LUMEN_VM", "LUMEN_VM_STRICT", "LUMEN_RUN_NATIVE", "LUMEN_NO_OPT", "L
 
 def norm(stdout, stderr, code):
     """What engines must agree on: stdout and, on failure, stderr up to the
-    stack trace (optimized LLVM may drop inlined frames). The source and caret
-    lines do not count: native programs do not print them (decision 0015)."""
+    stack trace (optimized LLVM may drop inlined frames)."""
     out = stdout.replace("\r\n", "\n").rstrip()
     if code:
         report = stderr.replace("\r\n", "\n").partition("stack trace:\n")[0]
-        msg = re.sub(r"(?m)^ +\d* \| .*\n", "", report).strip() or f"exit {code}"
+        msg = report.strip() or f"exit {code}"
         out = (out + "\n" if out else "") + "[error] " + msg
     return out
 

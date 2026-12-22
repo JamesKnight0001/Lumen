@@ -1051,13 +1051,15 @@ LumenVal lumen_cleanup_msg(void) {
 /* The program's source files. A line number carries the file id in the bits
    above LUMEN_LINE_BITS (the compiler's srcmap); id 0 is the entry file.
    columns[line - 1] is where the line's statement starts, 0 if unknown. The
-   generated `main` registers the table (srcmap::native_table); it is read
-   only when an error is reported. */
+   hash is srcmap::text_hash of the source text. The generated `main`
+   registers the table (srcmap::native_table); it is read only when an error
+   is reported. */
 #define LUMEN_LINE_BITS 20
 typedef struct {
     const char *path;
     const uint8_t *columns;
-    uint64_t nlines;
+    uint32_t nlines;
+    uint32_t hash;
 } LumenSrcFile;
 static const LumenSrcFile *lumen_src_files;
 static uint32_t lumen_src_nfiles;
@@ -1125,10 +1127,156 @@ static size_t lumen_fmt_location(char *buf, size_t cap, size_t n, uint32_t line)
 static uint32_t lumen_error_line(void) {
     return (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
 }
+
+static void lumen_err_put(const char *p, size_t n) {
+#if defined(_WIN32) || defined(__wasm__)
+    fwrite(p, 1, n, stderr);
+#else
+    while (n) {
+        ssize_t w = write(2, p, n);
+        if (w <= 0) break;
+        p += w;
+        n -= (size_t)w;
+    }
+#endif
+}
+
+/* The source line of an error (LANG-25, decision 0015). The executable holds
+   no source text: the line is read from the file at the recorded path, and
+   shown only when the whole file still has the text it was built from.
+   The memory-fault handlers use this too, so nothing here allocates or uses
+   stdio on POSIX, where open, fstat, lseek, read, close and write are
+   async-signal-safe, and the buffers fit the handlers' small stacks. On
+   Windows the path conversion allocates; see lumen_fault_report. */
+#define LUMEN_SRC_MAX_BYTES (16 * 1024 * 1024)
+#ifdef _WIN32
+typedef HANDLE LumenSrcHandle;
+#else
+typedef int LumenSrcHandle;
+#endif
+
+/* Opens a regular file of at most LUMEN_SRC_MAX_BYTES. A directory, pipe or
+   device is refused, and opening one does not block. */
+static int lumen_src_open(const char *path, LumenSrcHandle *out) {
+#ifdef _WIN32
+    LARGE_INTEGER size;
+    HANDLE h = lumen_win_create_file(path, GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    *out = h;
+    if (GetFileType(h) == FILE_TYPE_DISK && GetFileSizeEx(h, &size) &&
+        size.QuadPart <= LUMEN_SRC_MAX_BYTES) return 1;
+    CloseHandle(h);
+#else
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return 0;
+    *out = fd;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= LUMEN_SRC_MAX_BYTES) return 1;
+    close(fd);
+#endif
+    return 0;
+}
+static void lumen_src_close(LumenSrcHandle h) {
+#ifdef _WIN32
+    CloseHandle(h);
+#else
+    close(h);
+#endif
+}
+static int lumen_src_rewind(LumenSrcHandle h) {
+#ifdef _WIN32
+    LARGE_INTEGER start = {0};
+    return SetFilePointerEx(h, start, NULL, FILE_BEGIN) != 0;
+#else
+    return lseek(h, 0, SEEK_SET) == 0;
+#endif
+}
+/* Bytes read, 0 at the end of the file, -1 on failure. */
+static int lumen_src_read(LumenSrcHandle h, uint8_t *buf, int cap) {
+#ifdef _WIN32
+    DWORD got = 0;
+    return ReadFile(h, buf, (DWORD)cap, &got, NULL) ? (int)got : -1;
+#else
+    return (int)read(h, buf, (size_t)cap);
+#endif
+}
+
+typedef struct {
+    uint32_t hash, line, want;
+    size_t indent; /* blanks before the text of line `want` */
+    int cr, in_text, print;
+    size_t n;
+    char out[256];
+} LumenSrcScan;
+static void lumen_src_char(LumenSrcScan *s, uint8_t c) {
+    s->hash = (s->hash ^ c) * 16777619u;
+    if (c == '\n') { s->line++; return; }
+    if (s->line != s->want) return;
+    if (c != ' ' && c != '\t') s->in_text = 1;
+    if (!s->in_text) s->indent++;
+    if (!s->print) return;
+    s->out[s->n++] = (char)c;
+    if (s->n == sizeof s->out) { lumen_err_put(s->out, s->n); s->n = 0; }
+}
+/* Reads the whole file: finds the hash and indent, or prints line `want`.
+   CRLF counts as LF, so a checkout with other line endings still matches. */
+static int lumen_src_scan(LumenSrcHandle h, LumenSrcScan *s, uint32_t want, int print) {
+    uint8_t buf[2048];
+    int got, total = 0;
+    memset(s, 0, sizeof *s);
+    s->hash = 2166136261u;
+    s->line = 1;
+    s->want = want;
+    s->print = print;
+    while ((got = lumen_src_read(h, buf, (int)sizeof buf)) > 0) {
+        if ((total += got) > LUMEN_SRC_MAX_BYTES) return 0; /* it is growing */
+        for (int i = 0; i < got; i++) {
+            if (s->cr && buf[i] != '\n') lumen_src_char(s, '\r');
+            s->cr = buf[i] == '\r';
+            if (!s->cr) lumen_src_char(s, buf[i]);
+        }
+    }
+    if (s->cr) lumen_src_char(s, '\r');
+    if (s->n) lumen_err_put(s->out, s->n);
+    return got == 0;
+}
+
+/* Prints the source line and a caret under its statement, as
+   print_runtime_location in main.rs does: the caret is indented by one space
+   for each byte before the statement, a tab included. */
+static void lumen_print_source_line(uint32_t line) {
+    uint32_t id = line >> LUMEN_LINE_BITS;
+    line &= (1u << LUMEN_LINE_BITS) - 1;
+    if (id >= lumen_src_nfiles) return;
+    const LumenSrcFile *f = &lumen_src_files[id];
+    LumenSrcHandle h;
+    if (!line || line > f->nlines || !lumen_src_open(f->path, &h)) return;
+    LumenSrcScan s;
+    if (lumen_src_scan(h, &s, line, 0) && s.hash == f->hash && lumen_src_rewind(h)) {
+        /* A column above 255 is not in the table. */
+        size_t indent = f->columns[line - 1] ? f->columns[line - 1] - 1u : s.indent;
+        char head[32], number[12];
+        size_t n = lumen_fmt_str(head, sizeof head, 0, "  ");
+        for (size_t i = lumen_fmt_u32(number, sizeof number, 0, line); i < 4; i++)
+            n = lumen_fmt_str(head, sizeof head, n, " ");
+        n = lumen_fmt_str(head, sizeof head, n, number);
+        n = lumen_fmt_str(head, sizeof head, n, " | ");
+        lumen_err_put(head, n);
+        lumen_src_scan(h, &s, line, 1);
+        lumen_err_put("\n       | ", 10);
+        while (indent--) lumen_err_put(" ", 1);
+        lumen_err_put("^\n", 2);
+    }
+    lumen_src_close(h);
+}
+
 static void lumen_print_err_line(const char *msg, uint32_t line) {
     char where[4200];
     lumen_fmt_location(where, sizeof where, 0, line);
     fprintf(stderr, LUMEN_ERR_HEADING "%s\n%s", msg, where);
+    lumen_print_source_line(line);
     for (size_t i = 0; i < sizeof lumen_hints / sizeof *lumen_hints; i++) {
         size_t n = strlen(lumen_hints[i].text) + (lumen_hints[i].prefix ? 0 : 1);
         if (strncmp(msg, lumen_hints[i].text, n) != 0) continue;
@@ -2072,15 +2220,19 @@ static char lumen_fault_msg[5000];
 static const char lumen_help_memory[] =
     "  = help: a pointer read or write went outside memory the program owns; "
     "check pointer indices, sizes and freed memory\n";
-/* Formats the report into a static buffer without allocating, so the POSIX
-   signal handler can use it. */
-static size_t lumen_fault_format(const char *what, const char *help) {
+/* Prints the report without allocating, so the POSIX signal handler can use
+   it. The source line comes after the heading and location are out: if the
+   fault left the process too damaged to read a file, the second fault ends it
+   and only the rest of the report is lost. */
+static void lumen_fault_report(const char *what, const char *help) {
     const size_t cap = sizeof lumen_fault_msg;
     size_t n = lumen_fmt_str(lumen_fault_msg, cap, 0, LUMEN_ERR_HEADING);
     n = lumen_fmt_str(lumen_fault_msg, cap, n, what);
     n = lumen_fmt_str(lumen_fault_msg, cap, n, "\n");
     n = lumen_fmt_location(lumen_fault_msg, cap, n, lumen_error_line());
-    return lumen_fmt_str(lumen_fault_msg, cap, n, help);
+    lumen_err_put(lumen_fault_msg, n);
+    lumen_print_source_line(lumen_error_line());
+    lumen_err_put(help, strlen(help));
 }
 
 #ifdef _WIN32
@@ -2109,8 +2261,7 @@ static LONG WINAPI lumen_fault_filter(EXCEPTION_POINTERS *ep) {
        usable, and SetThreadStackGuarantee left stack for it after an
        overflow. */
     fflush(stdout);
-    size_t n = lumen_fault_format(what, help);
-    fwrite(lumen_fault_msg, 1, n, stderr);
+    lumen_fault_report(what, help);
     if (code != EXCEPTION_STACK_OVERFLOW) {
         void *frames[LUMEN_TRACE_FRAMES];
         int nframes = lumen_capture_frames(frames);
@@ -2153,14 +2304,7 @@ static void lumen_fault_signal(int sig, siginfo_t *info, void *uctx) {
        glibc/libSystem stdio locks are recursive per thread. A second fault
        inside it ends the process through the guard above. */
     fflush(stdout);
-    size_t n = lumen_fault_format(what, help);
-    const char *p = lumen_fault_msg;
-    while (n) {
-        ssize_t w = write(2, p, n);
-        if (w <= 0) break;
-        p += w;
-        n -= (size_t)w;
-    }
+    lumen_fault_report(what, help);
     _exit(1);
 }
 

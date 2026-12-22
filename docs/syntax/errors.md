@@ -91,8 +91,8 @@ stack trace:
 
 `-->` gives the file, line and column of the statement that failed. The trace
 lists the active functions, innermost first. [Runtime errors](../lumen/diagnostics.md#runtime-errors)
-explains each part and lists the error codes. A native executable does not
-print the source line and caret. Parse and compile errors happen
+explains each part and lists the error codes. A native executable prints the
+source line and caret only while the source file is there and unchanged. Parse and compile errors happen
 before a handler can run. A native memory fault in unsafe or foreign code
 can terminate the process outside Lumen's error handling.
 

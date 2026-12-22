@@ -73,7 +73,7 @@ stack trace:
 
 A tail call reuses the current frame, so many tail calls can appear as one frame. An error that a `catch` handled leaves no frames in a later error's trace. An error that only passes through a `defer` or `errdefer` keeps its own line and frames.
 
-A built executable prints the same report without the source line and caret:
+A built executable prints the same report. It holds no source text: it reads the line from the source file when the error happens. The file must still be at the recorded path, seen from the program's working directory, and its text must be the text the program was built from. Line endings do not count, so a CRLF checkout of the same text matches. Otherwise, as on a machine without the sources, the report leaves out the source line and caret:
 
 ```text
 runtime error[E0006]: division by zero
@@ -83,7 +83,9 @@ stack trace:
   #0 main
 ```
 
-Its paths are relative to the directory the build ran in. The build stores them, along with the statement column of each line, in the executable. A file outside that directory is stored with its full path. An error in a DLL gives the line without a file. Function names in the trace need Windows; on Linux the trace lists the C library's symbols.
+The source line is also left out for a source file over 16 MiB and for an error inside a standard library module, which has no file. A memory fault, such as a write outside an allocation, shows the source line too.
+
+Its paths are relative to the directory the build ran in. The build stores them, along with the statement column of each line and a 4-byte hash of each file, in the executable. A file outside that directory is stored with its full path. An error in a DLL gives the line without a file. Function names in the trace need Windows; on Linux the trace lists the C library's symbols.
 
 The compiler stores each function's name just before its entry point, and the runtime finds a frame's function through the executable's unwind table. Executables therefore stay stripped of symbols. Frames in the runtime, the C library and Windows are left out. The assembly backend lists every call, like `lumen run`. Optimized LLVM builds omit functions that were inlined into their callers or that ended in a tail call, so a trace can show fewer frames, but it always names `main`. Build with `LUMEN_NO_OPT=1` to keep a frame for every function that is not marked `@inline`.
 

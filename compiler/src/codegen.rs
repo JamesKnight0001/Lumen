@@ -574,14 +574,14 @@ impl Codegen {
             // entry is the runtime's LumenSrcFile.
             let files = crate::srcmap::native_table();
             let mut table = String::from("    .p2align 3\n.lumen_srcfiles:\n");
-            for (i, (path, columns)) in files.iter().enumerate() {
-                let path = self.add_string(path);
+            for (i, f) in files.iter().enumerate() {
+                let path = self.add_string(&f.path);
                 let _ = writeln!(self.rodata, ".lumen_srccols{i}:");
-                for chunk in columns.chunks(64) {
+                for chunk in f.columns.chunks(64) {
                     let bytes: Vec<String> = chunk.iter().map(u8::to_string).collect();
                     let _ = writeln!(self.rodata, "    .byte {}", bytes.join(","));
                 }
-                let _ = writeln!(table, "    .quad {path}, .lumen_srccols{i}, {}", columns.len());
+                let _ = writeln!(table, "    .quad {path}, .lumen_srccols{i}\n    .long {}, {}", f.columns.len(), f.hash);
             }
             self.rodata.push_str(&table);
             let _ = writeln!(out, "    lea rcx, [rip + .lumen_srcfiles]\n    mov edx, {}\n    call lumen_set_src_files", files.len());

@@ -114,10 +114,11 @@ class Runs(unittest.TestCase):
 
     def test_error_reports_are_compared_up_to_the_stack_trace(self):
         head = "runtime error[E0006]: boom\n  --> p.lm:3:5\n"
-        hosted = head + "     3 |     go()\n       |     ^\nstack trace:\n  #0 get\n  #1 main\n"
-        want = run_fuzz.norm("", hosted, 1)
+        head += "     3 |     go()\n       |     ^\n"
+        want = run_fuzz.norm("", head + "stack trace:\n  #0 get\n  #1 main\n", 1)
         self.assertEqual(run_fuzz.norm("", head + "stack trace:\n  #0 main\n", 1), want)
         for other in (head.replace("runtime error[E0006]", "error"), head.replace(":3:5", ":4:5"),
+                      head.replace("       |     ^\n", ""), head.replace("go()", "stop()"),
                       head + "  = help: go away\n"):
             self.assertNotEqual(run_fuzz.norm("", other, 1), want)
 

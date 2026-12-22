@@ -177,11 +177,19 @@ pub mod srcmap {
         }
     }
 
-    /// What a native program needs to place a runtime error: for the entry
-    /// file (index 0) and each imported module (index = file id), the path to
-    /// show and the statement column of every line. A column is one byte, 0
-    /// when it is unknown or above 255.
-    pub fn native_table() -> Vec<(String, Vec<u8>)> {
+    /// What a native program needs to place a runtime error in one file.
+    pub struct NativeFile {
+        /// The path to show, and to read the source line from.
+        pub path: String,
+        /// The statement column of every line: one byte, 0 when it is unknown
+        /// or above 255.
+        pub columns: Vec<u8>,
+        /// `text_hash` of the source.
+        pub hash: u32,
+    }
+
+    /// The entry file (index 0) and each imported module (index = file id).
+    pub fn native_table() -> Vec<NativeFile> {
         std::iter::once(entry())
             .chain(files())
             .map(|path| {
@@ -190,9 +198,18 @@ pub mod srcmap {
                     .lines()
                     .map(|l| u8::try_from(statement_column(l)).unwrap_or(0))
                     .collect();
-                (display_path(&path), columns)
+                NativeFile { path: display_path(&path), columns, hash: text_hash(&text) }
             })
             .collect()
+    }
+
+    /// 32-bit FNV-1a of a source text, with CRLF counted as LF. A native
+    /// program compares it with the file on disk before it shows a source
+    /// line; `lumen_src_scan` in lumen_rt.c computes the same value.
+    pub fn text_hash(text: &str) -> u32 {
+        text.replace("\r\n", "\n")
+            .bytes()
+            .fold(2_166_136_261, |h: u32, b| (h ^ u32::from(b)).wrapping_mul(16_777_619))
     }
 
     /// Column (from 1) of the statement that starts on `line`: its first
@@ -237,6 +254,15 @@ pub mod srcmap {
             assert_eq!(super::display_fn_name("__lm_mx__pick"), "__lm_mx__pick");
             assert_eq!(super::display_fn_name("main"), "main");
             assert_eq!(super::display_fn_name("__lambda_0.closure"), "<lambda>");
+        }
+
+        #[test]
+        fn text_hash_ignores_line_endings_only() {
+            assert_eq!(super::text_hash(""), 0x811c_9dc5);
+            assert_eq!(super::text_hash("a"), 0xe40c_292c); // published FNV-1a value
+            assert_eq!(super::text_hash("a\r\nb\r\n"), super::text_hash("a\nb\n"));
+            assert_ne!(super::text_hash("a\rb"), super::text_hash("a\nb"));
+            assert_ne!(super::text_hash("a\nb"), super::text_hash("a\nb\n"));
         }
 
         #[test]

@@ -187,6 +187,7 @@ CASES = [
     ("tests/regressions/fault_null_pointer.lm", "error_exact", None),
     ("tests/regressions/null_pointer_caught.lm", "both_llvm", None),
     ("tests/regressions/fault_key.lm", "error_exact", None),
+    ("tests/regressions/fault_tab_indent.lm", "error_exact", None),
     ("tests/regressions/fault_lambda.lm", "error_exact", None),
     ("tests/regressions/fault_through_cleanup.lm", "error_exact", None),
     ("tests/regressions/fault_in_own_cleanup.lm", "error_exact", None),
@@ -311,12 +312,6 @@ def reports_line(stderr, n):
             or re.search(r"--> .*:%d:\d+\n" % n, stderr) is not None)
 
 
-# Native programs do not print the source and caret lines yet: whether they may
-# read or embed source text is decision 0015 (LANG-25 step 4). Until then those
-# two lines are taken out of the golden for the llvm and asm engines.
-NATIVE_SOURCE_LINES = False
-
-
 def split_trace(stderr):
     """(everything before `stack trace:`, frame names, innermost first)."""
     head, _, tail = stderr.partition("stack trace:\n")
@@ -334,8 +329,6 @@ def check_error_exact(eng, opt, rc, err, golden):
     if rc != 1:
         return f"exit {rc}, expected 1: {err.strip()[:300]!r}"
     native = eng in ("llvm", "asm")
-    if native and not NATIVE_SOURCE_LINES:
-        golden = re.sub(r"(?m)^ +\d* \| .*\n", "", golden)
     head, frames = split_trace(err)
     want_head, want_frames = split_trace(golden)
     if native and not IS_WIN:

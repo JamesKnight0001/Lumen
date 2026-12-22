@@ -1,0 +1,9 @@
+# On every engine the caret stands under the first byte of the statement, one
+# column per tab, and text outside ASCII is printed as it is written.
+fn pick(xs, i):
+	if i > 0:
+		return {"日本 → é": xs[i]}
+	return {}
+
+fn main():
+	pick([1, 2], 9)

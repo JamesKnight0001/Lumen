@@ -916,19 +916,19 @@ impl LlvmGen {
             self.need("lumen_set_src_files", "void @lumen_set_src_files(ptr, i32)");
             let files = crate::srcmap::native_table();
             let mut entries = Vec::new();
-            for (i, (path, columns)) in files.iter().enumerate() {
-                let path = self.str_global(path);
-                let n = columns.len();
+            for (i, f) in files.iter().enumerate() {
+                let path = self.str_global(&f.path);
+                let n = f.columns.len();
                 let mut bytes = String::with_capacity(n * 3);
-                for c in columns {
+                for c in &f.columns {
                     let _ = write!(bytes, "\\{c:02X}");
                 }
                 let _ = writeln!(self.globals, "@lumen_srccols{i} = private constant [{n} x i8] c\"{bytes}\"");
-                entries.push(format!("{{ ptr, ptr, i64 }} {{ ptr {path}, ptr @lumen_srccols{i}, i64 {n} }}"));
+                entries.push(format!("{{ ptr, ptr, i32, i32 }} {{ ptr {path}, ptr @lumen_srccols{i}, i32 {n}, i32 {} }}", f.hash));
             }
             let _ = writeln!(
                 self.globals,
-                "@lumen_srcfiles = private constant [{} x {{ ptr, ptr, i64 }}] [{}]",
+                "@lumen_srcfiles = private constant [{} x {{ ptr, ptr, i32, i32 }}] [{}]",
                 files.len(),
                 entries.join(", ")
             );

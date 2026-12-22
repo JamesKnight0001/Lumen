@@ -115,19 +115,21 @@ class ExactErrors(unittest.TestCase):
                 self.assertIsNotNone(self.wrong(engine, opt, self.HEAD + self.TRACE))
                 self.assertIsNotNone(self.wrong(engine, opt, self.HEAD + self.SOURCE + "stack trace:\n  #0 main\n"))
 
-    def test_native_golden_has_no_source_lines(self):
+    def test_native_engines_must_print_the_source_lines(self):
         for engine in ("llvm", "asm"):
-            self.assertIsNone(self.wrong(engine, False, self.HEAD + self.TRACE))
-            self.assertIsNotNone(self.wrong(engine, False, self.HEAD.replace(":5", "") + self.TRACE))
+            self.assertIsNone(self.wrong(engine, False, self.HEAD + self.SOURCE + self.TRACE))
+            self.assertIsNotNone(self.wrong(engine, False, self.HEAD + self.TRACE))
+            self.assertIsNotNone(self.wrong(engine, False, self.HEAD.replace(":5", "") + self.SOURCE + self.TRACE))
 
     @unittest.skipUnless(rt.IS_WIN, "native traces have names on Windows only")
     def test_only_optimized_llvm_may_drop_inlined_frames(self):
-        inlined = self.HEAD + "stack trace:\n  #0 main\n"
+        head = self.HEAD + self.SOURCE
+        inlined = head + "stack trace:\n  #0 main\n"
         self.assertIsNone(self.wrong("llvm", True, inlined))
         self.assertIsNotNone(self.wrong("llvm", False, inlined))
         self.assertIsNotNone(self.wrong("asm", True, inlined))
-        self.assertIsNotNone(self.wrong("llvm", True, self.HEAD + "stack trace:\n  #0 get\n"))
-        self.assertIsNotNone(self.wrong("llvm", True, self.HEAD + "stack trace:\n  #0 other\n  #1 main\n"))
+        self.assertIsNotNone(self.wrong("llvm", True, head + "stack trace:\n  #0 get\n"))
+        self.assertIsNotNone(self.wrong("llvm", True, head + "stack trace:\n  #0 other\n  #1 main\n"))
 
     def test_exit_status_must_be_one(self):
         self.assertIsNotNone(self.wrong("vm", True, self.HEAD + self.SOURCE + self.TRACE, rc=0))
