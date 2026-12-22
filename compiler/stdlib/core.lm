@@ -1,0 +1,151 @@
+# Text and bytes without a heap, for freestanding programs such as kernels and
+# drivers. Nothing here allocates or calls a runtime: the caller owns every
+# buffer. A `*u8` text argument ends with a zero byte, as b"..." does.
+
+# Text being written into a caller's buffer. `len` counts every byte that was
+# asked for, so when it is larger than `cap` the text did not fit; the buffer
+# then holds the first `cap` bytes. No zero byte is added at the end.
+pub repr(C) struct Text:
+    data: *u8
+    cap: i64
+    len: i64
+
+# Start writing at `data`, which has room for `cap` bytes.
+pub fn text(data: *u8, cap: i64) -> Text:
+    let t: Text = zeroed()
+    t.data = data
+    t.cap = cap
+    if cap < 0:
+        t.cap = 0
+    return t
+
+impl Text:
+    # One byte.
+    fn put(self, c: u8):
+        if self.len < self.cap:
+            self.data[self.len] = c
+        self.len = self.len + 1
+
+    # `n` bytes.
+    fn bytes(self, p: *u8, n: i64):
+        for i in 0..n:
+            self.put(p[i])
+
+    # Text up to its zero byte.
+    fn str(self, s: *u8):
+        self.bytes(s, length(s))
+
+    # A number in decimal.
+    fn uint(self, n: u64):
+        let digits: [u8; 20] = zeroed()
+        let at: i64 = 20
+        let rest: u64 = n
+        while at == 20 or rest != 0u64:
+            at = at - 1
+            digits[at] = (48u64 + rest % 10u64) as u8
+            rest = rest / 10u64
+        self.bytes(&digits[at], 20 - at)
+
+    # A number in decimal, with a minus sign if it is negative.
+    fn int(self, n: i64):
+        if n < 0:
+            self.put(45u8)
+            self.uint(0u64 - (n as u64))
+        else:
+            self.uint(n as u64)
+
+    # The lowest `digits` hexadecimal digits of a number, 1 to 16.
+    fn hex(self, n: u64, digits: i64):
+        let left: i64 = digits
+        if left > 16:
+            left = 16
+        while left > 0:
+            left = left - 1
+            let d: u64 = (n >> ((left * 4) as u64)) & 15u64
+            if d < 10u64:
+                self.put((48u64 + d) as u8)
+            else:
+                self.put((87u64 + d) as u8)
+
+    # Spaces up to column `width`, to line up a table.
+    fn pad(self, width: i64):
+        while self.len < width:
+            self.put(32u8)
+
+    # Whether everything fitted.
+    fn fits(self) -> bool:
+        return self.len <= self.cap
+
+    # How many bytes of the buffer are written.
+    fn written(self) -> i64:
+        if self.len < self.cap:
+            return self.len
+        return self.cap
+
+# Bytes before the zero byte.
+pub fn length(s: *u8) -> i64:
+    let n: i64 = 0
+    while s[n] != 0u8:
+        n = n + 1
+    return n
+
+# Whether `n` bytes are the same.
+pub fn equal(a: *u8, b: *u8, n: i64) -> bool:
+    for i in 0..n:
+        if a[i] != b[i]:
+            return false
+    return true
+
+# Whether the `n` bytes at `p` are exactly the text `s`.
+pub fn is_text(p: *u8, n: i64, s: *u8) -> bool:
+    return length(s) == n and equal(p, s, n)
+
+# Where `c` first is in `n` bytes, or -1.
+pub fn find(p: *u8, n: i64, c: u8) -> i64:
+    for i in 0..n:
+        if p[i] == c:
+            return i
+    return -1
+
+# Copy `n` bytes. The two places may overlap.
+pub fn copy(to: *u8, src: *u8, n: i64):
+    if (to as u64) <= (src as u64):
+        for i in 0..n:
+            to[i] = src[i]
+    else:
+        let i: i64 = n
+        while i > 0:
+            i = i - 1
+            to[i] = src[i]
+
+# Set `n` bytes to `c`.
+pub fn fill(to: *u8, c: u8, n: i64):
+    for i in 0..n:
+        to[i] = c
+
+# Read `n` bytes as a decimal number into `out`. False, with `out` unchanged,
+# if they are not one or do not fit an i64.
+pub fn parse_int(p: *u8, n: i64, out: *i64) -> bool:
+    let at: i64 = 0
+    let limit: u64 = 9223372036854775807u64
+    let negative: bool = n > 0 and p[0] == 45u8
+    if negative:
+        at = 1
+        limit = 9223372036854775808u64
+    if at >= n:
+        return false
+    let value: u64 = 0u64
+    while at < n:
+        let c: u64 = p[at] as u64
+        if c < 48u64 or c > 57u64:
+            return false
+        let d: u64 = c - 48u64
+        if value > (limit - d) / 10u64:
+            return false
+        value = value * 10u64 + d
+        at = at + 1
+    if negative:
+        out[0] = (0u64 - value) as i64
+    else:
+        out[0] = value as i64
+    return true

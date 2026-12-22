@@ -1,0 +1,106 @@
+# `core` in a kernel: each check compares text written into a guarded buffer.
+# The exit code is 42, or the number of the first check that failed.
+import core
+
+static mut ROOM: [u8; 80] = zeroed()
+static mut FAILED: i64 = 0
+
+fn putc(ch: u8):
+    while (io.in8(0x3FD) & 0x20) == 0:
+        cpu.pause()
+    io.out8(0x3F8, ch)
+
+fn fail(number: i64):
+    if FAILED == 0:
+        FAILED = number
+
+fn start(cap: i64) -> core.Text:
+    core.fill(&ROOM[0], 0xA5u8, 80)
+    return core.text(&ROOM[8], cap)
+
+# The text is `want`, and no byte outside the buffer changed.
+fn check(number: i64, t: *core.Text, want: *u8):
+    if not core.is_text(&ROOM[8], t.written(), want):
+        fail(number)
+    for i in 0..8:
+        if ROOM[i] != 0xA5u8:
+            fail(number)
+    for i in 8 + t.written()..80:
+        if ROOM[i] != 0xA5u8:
+            fail(number)
+
+export fn kmain() -> i64:
+    let t: core.Text = start(64)
+    check(1, &t, b"")
+
+    t = start(64)
+    t.str(b"ticks ")
+    t.int(-1205)
+    t.put(33u8)
+    check(2, &t, b"ticks -1205!")
+
+    t = start(5)
+    t.str(b"exact")
+    check(3, &t, b"exact")
+    if not t.fits():
+        fail(4)
+
+    t = start(4)
+    t.str(b"short")
+    check(5, &t, b"shor")
+    if t.fits() or t.len != 5:
+        fail(6)
+
+    t = start(0)
+    t.uint(7u64)
+    check(7, &t, b"")
+    t = start(-3)
+    t.uint(7u64)
+    check(8, &t, b"")
+
+    t = start(64)
+    t.int(-9223372036854775807 - 1)
+    t.put(32u8)
+    t.uint(18446744073709551615u64)
+    t.put(32u8)
+    t.int(0)
+    check(9, &t, b"-9223372036854775808 18446744073709551615 0")
+
+    t = start(64)
+    t.hex(0xDEADBEEF0123u64, 16)
+    t.put(32u8)
+    t.hex(0xABCu64, 2)
+    t.pad(22)
+    t.put(124u8)
+    check(10, &t, b"0000deadbeef0123 bc   |")
+
+    let n: i64 = 5
+    if not core.parse_int(b"-9223372036854775808", 20, &n) or n != -9223372036854775807 - 1:
+        fail(11)
+    if not core.parse_int(b"9223372036854775807", 19, &n) or n != 9223372036854775807:
+        fail(12)
+    n = 5
+    if core.parse_int(b"9223372036854775808", 19, &n) or core.parse_int(b"-9223372036854775809", 20, &n):
+        fail(13)
+    if core.parse_int(b"99999999999999999999", 20, &n) or core.parse_int(b"", 0, &n) or core.parse_int(b"-", 1, &n):
+        fail(14)
+    if core.parse_int(b"1x", 2, &n) or core.parse_int(b" 1", 2, &n) or n != 5:
+        fail(15)
+
+    t = start(64)
+    t.str(b"abcdef")
+    core.copy(&ROOM[10], &ROOM[8], 4)
+    check(16, &t, b"ababcd")
+    core.copy(&ROOM[8], &ROOM[10], 4)
+    check(17, &t, b"abcdcd")
+    if core.find(&ROOM[8], 6, 99u8) != 2 or core.find(&ROOM[8], 6, 120u8) != -1 or core.find(&ROOM[8], 0, 97u8) != -1:
+        fail(18)
+    if core.equal(b"abc", b"abd", 3) or not core.equal(b"abc", b"abd", 2) or core.is_text(b"abc", 3, b"ab"):
+        fail(19)
+
+    if FAILED != 0:
+        return FAILED
+    let done: *u8 = b"CORE-OK"
+    for i in 0..7:
+        putc(done[i])
+    return 42

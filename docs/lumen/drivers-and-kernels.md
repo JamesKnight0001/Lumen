@@ -47,7 +47,7 @@ lumen build kernel.lm --kind freestanding --target i686-unknown-none -o kernel.e
 qemu-system-i386 -kernel kernel.elf -display none -monitor none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04
 ```
 
-The CLI links the generated LLVM module with a Multiboot header and `_start` stub. The stub sets a 64 KiB stack, calls `entry` and writes its result to the QEMU debug-exit port. With that device enabled, the process exits with `(value << 1) | 1`. For this example the serial output is `OK` and PowerShell’s `$LASTEXITCODE` is `43`.
+The CLI links the generated LLVM module with a Multiboot header and `_start` stub. The stub sets a 64 KiB stack, turns on SSE if the CPU has it, calls `entry` and writes its result to the QEMU debug-exit port. With that device enabled, the process exits with `(value << 1) | 1`. For this example the serial output is `OK` and PowerShell’s `$LASTEXITCODE` is `43`.
 
 ## A Windows image with DriverEntry
 
@@ -76,6 +76,44 @@ Use full-width 64-bit (and fixed-width `i8..i64`, `u8..u64`, `f32`, `f64`) integ
 - `cpu.hlt`, `cpu.cli`, `cpu.sti`, `cpu.pause`, `cpu.rdtsc`, `cpu.rdmsr`, `cpu.wrmsr`, `cpu.read_cr0..4`, `cpu.write_cr0/3/4`, `cpu.invlpg`, `cpu.lgdt`, `cpu.lidt`, `cpu.cpuid` lower to bare-metal control instructions.
 - `atomic.*` lowers to LLVM hardware atomic instructions (`atomicrmw` / `cmpxchg` / `fence`).
 - Typed memory reads and writes, volatile fields, `as` casts, and byte pointer math work on caller-supplied storage; managed heap objects, lists, maps, closures, and `try`/`catch` remain rejected in freestanding mode.
+
+## Text and memory without a heap
+
+`import core` gives a kernel or driver text formatting and byte operations. It is for `--kind freestanding` only. Nothing in it allocates or needs a runtime: you pass the buffer.
+
+```lumen,no-run: freestanding kernel code; build it with --kind freestanding
+import core
+
+static mut LINE: [u8; 80] = zeroed()
+
+fn report(ticks: u64, address: u64) -> i64:
+    let t: core.Text = core.text(&LINE[0], 80)
+    t.str(b"tick ")
+    t.uint(ticks)
+    t.pad(16)
+    t.str(b"at 0x")
+    t.hex(address, 16)
+    return t.written()
+
+export fn kmain() -> i64:
+    return report(1205u64, 0xB8000u64)
+```
+
+| Name | What it does |
+| --- | --- |
+| `core.text(data, cap)` | Starts a `core.Text` that writes into `cap` bytes at `data` |
+| `t.put(byte)`, `t.str(text)`, `t.bytes(data, n)` | Add one byte, text up to its zero byte, or `n` bytes |
+| `t.int(n)`, `t.uint(n)`, `t.hex(n, digits)` | Add a number in decimal, or its lowest hexadecimal digits |
+| `t.pad(width)` | Adds spaces up to a column |
+| `t.fits()`, `t.written()`, `t.len` | Whether all of it fitted, the bytes in the buffer, and the bytes asked for |
+| `core.length(text)`, `core.is_text(data, n, text)` | Length up to the zero byte, and comparison of `n` bytes with text |
+| `core.equal(a, b, n)`, `core.find(data, n, byte)` | Compare bytes, and find one (`-1` if it is absent) |
+| `core.copy(to, src, n)`, `core.fill(to, byte, n)` | Copy bytes, which may overlap, and set them |
+| `core.parse_int(data, n, &out)` | Reads a decimal number. Returns `false` and leaves `out` alone if it is not one or is out of range |
+
+Writing past the end of the buffer is not possible: the text is cut off, and `t.fits()` is then `false`. No zero byte is added after the text.
+
+The compiler adds `memset`, `memcpy` and `memmove` to an image that needs them, for example for a large `zeroed()` array, and 64-bit division for i686. They are weak definitions, so your own version replaces them. Dividing by zero raises the CPU's divide error, vector 0, on x86.
 
 ## Interrupt handlers
 

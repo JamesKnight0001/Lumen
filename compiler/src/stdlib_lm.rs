@@ -8,7 +8,10 @@
 /// Directory shown for embedded modules in diagnostics and traces.
 pub const VIRTUAL_DIR: &str = "<stdlib>";
 
-static MODULES: &[(&str, &str)] = &[("csv", include_str!("../stdlib/csv.lm"))];
+static MODULES: &[(&str, &str)] = &[
+    ("core", include_str!("../stdlib/core.lm")),
+    ("csv", include_str!("../stdlib/csv.lm")),
+];
 
 /// The embedded source of module `name`, if the stdlib has one.
 pub fn source(name: &str) -> Option<&'static str> {
