@@ -1555,7 +1555,7 @@ pub fn field_on_extern_struct_call(
         return None;
     };
     Some(format!(
-        "cannot read field '{name}' directly from the {sn} that extern '{f}' returns; bind it first, as in `let v = {f}(...)`, then read `v.{name}`"
+        "cannot read field '{name}' directly from the {sn} that '{f}' returns; bind it first, as in `let v = {f}(...)`, then read `v.{name}`"
     ))
 }
 

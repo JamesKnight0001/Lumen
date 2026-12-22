@@ -90,6 +90,112 @@ fn main():
     print(callback())
 "#;
 
+const CALLED_FROM_LUMEN: &str = r#"
+repr(C) struct Pt:
+    x: i32
+    y: f64
+
+repr(C) struct Big:
+    a: i64
+    b: i64
+    c: f32
+
+repr(C) struct Two:
+    a: f32
+    b: f32
+
+@nogc
+fn make(a: i32) -> Pt:
+    unsafe:
+        let p: Pt = zeroed()
+        p.x = a
+        p.y = 2.5
+        return p
+
+@nogc
+fn total(p: Pt) -> f64:
+    unsafe:
+        return p.y * 2.0
+
+@nogc
+fn grow(b: Big, k: i64, on: bool, f: f32, s: i8, u: u16) -> Big:
+    unsafe:
+        let r: Big = b
+        r.a = b.a + k
+        if on:
+            r.b = (u as i64) + (s as i64)
+        r.c = f
+        return r
+
+@nogc
+fn swap(t: Two) -> Two:
+    unsafe:
+        let r: Two = zeroed()
+        r.a = t.b
+        r.b = t.a
+        return r
+
+@nogc
+fn wide(a: i128) -> i64:
+    unsafe:
+        return 1
+
+impl Pt:
+    fn norm(self) -> f64:
+        unsafe:
+            return self.y * 2.0
+    fn moved(self, by: i32) -> Pt:
+        unsafe:
+            let r: Pt = zeroed()
+            r.x = self.x + by
+            r.y = self.y
+            return r
+
+let p = make(7)
+print(p.x, p.y, total(p))
+let big: Big = grow(cffi.cbuf(24), 40, true, 1.5, -3, 60000)
+print(big.a, big.b, big.c)
+let again = grow(big, 2, false, 0.25, 0, 0)
+print(again.a, again.b, again.c, big.a)
+let two: Two = cffi.cbuf(8)
+two.a = 1.25
+two.b = 9.5
+let s = swap(two)
+print(s.a, s.b, two.a)
+let f = make
+let q: Pt = f(3)
+print(q.x)
+try:
+    print(wide(5))
+catch e:
+    print(e)
+let c: Pt = cffi.cbuf(16)
+c.x = 4
+c.y = 1.5
+print(c.x)
+print(c.norm())
+let d: Pt = c.moved(3)
+print(d.x, d.y, c.x)
+"#;
+
+/// Build `structs.lm` in `dir` with the optimizer on and off, and run it.
+fn build_and_expect(dir: &std::path::Path, expected: &str) {
+    let exe = dir.join(format!("structs{}", std::env::consts::EXE_SUFFIX));
+    for no_opt in ["0", "1"] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_lumen"));
+        build.args(["build", "--backend", "llvm", "structs.lm", "-o"]).arg(&exe).current_dir(dir);
+        if no_opt == "1" {
+            build.env("LUMEN_NO_OPT", "1");
+        }
+        let built = build.output().unwrap();
+        assert!(built.status.success(), "build failed: {}", String::from_utf8_lossy(&built.stderr));
+        let run = Command::new(&exe).env("LUMEN_GC_STRESS", "1").current_dir(dir).output().unwrap();
+        assert!(run.status.success(), "exit {:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
+        let out = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+        assert_eq!(out, expected, "LUMEN_NO_OPT={no_opt}");
+    }
+}
+
 #[test]
 fn nogc_code_and_c_agree_on_structs_by_value() {
     if Command::new("gcc").arg("--version").output().is_err()
@@ -114,19 +220,26 @@ fn nogc_code_and_c_agree_on_structs_by_value() {
 
     let path = library.to_string_lossy().replace('\\', "/");
     std::fs::write(dir.join("structs.lm"), PROGRAM.replace("LIBRARY", &path)).unwrap();
-    let exe = dir.join(format!("structs{}", std::env::consts::EXE_SUFFIX));
-    for no_opt in ["0", "1"] {
-        let mut build = Command::new(env!("CARGO_BIN_EXE_lumen"));
-        build.args(["build", "--backend", "llvm", "structs.lm", "-o"]).arg(&exe).current_dir(&dir);
-        if no_opt == "1" {
-            build.env("LUMEN_NO_OPT", "1");
-        }
-        let built = build.output().unwrap();
-        assert!(built.status.success(), "build failed: {}", String::from_utf8_lossy(&built.stderr));
-        let run = Command::new(&exe).current_dir(&dir).output().unwrap();
-        assert!(run.status.success(), "exit {:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
-        let out = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
-        assert_eq!(out, "78\n123\n34.0\n1288\n903\n", "LUMEN_NO_OPT={no_opt}");
+    build_and_expect(&dir, "78\n123\n34.0\n1288\n903\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ordinary code got `nil` from these calls, and the function never ran.
+#[test]
+fn ordinary_code_calls_nogc_functions_with_structs() {
+    if lumenc::llvm::find_clang().is_none() || lumenc::llvm::find_lld().is_none() {
+        eprintln!("SKIP nogc_struct_abi: clang and lld are needed");
+        return;
     }
+    let dir = std::env::temp_dir().join(format!("lumen_nogc_from_lumen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("structs.lm"), CALLED_FROM_LUMEN).unwrap();
+    build_and_expect(
+        &dir,
+        "7 2.5 5.0\n40 59997 1.5\n42 59997 0.25 40\n9.5 1.25 1.25\n3\n\
+         @nogc function 'wide' can only be called from @nogc code: a type or calling convention in its \
+         signature has no Lumen equivalent\n4\n3.0\n7 1.5 4\n",
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -90,6 +90,8 @@ move_right(q, 5)
 print(cffi.get_i32(raw, 0))      # 5
 ~~~~
 
+Ordinary code calls a `@nogc` function with struct arguments or results like an extern function: pass a Lumen struct or C memory, and bind a returned struct to a variable before reading its fields. A `@nogc` function with a slice, a vector, a by-value array or a 128-bit integer in its signature can only be called from other `@nogc` code, and says so.
+
 ## Generating bindings from a C header
 
 `lumen bindgen` writes the `extern` block, structs and constants for a C library:

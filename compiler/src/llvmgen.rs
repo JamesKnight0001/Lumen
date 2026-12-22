@@ -204,6 +204,8 @@ pub struct LlvmGen {
     pub(crate) structs: HashMap<String, StructDef>,
     pub(crate) methods: HashMap<(String, String), FnDef>,
     pub(crate) externs: HashMap<String, ExternFn>,
+    /// The externs and the `@nogc` functions: what can return a C struct.
+    struct_sources: HashMap<String, ExternFn>,
     info: crate::types::IntInfo, // proven int/float verdicts for unboxing
     arena: crate::escape::ArenaSet, // (fn, local) pairs safe to arena-allocate
     // Functions with an emitted `lmraw_<name>` raw-int specialization (O1):
@@ -295,6 +297,7 @@ impl LlvmGen {
             structs: HashMap::new(),
             methods: HashMap::new(),
             externs: HashMap::new(),
+            struct_sources: HashMap::new(),
             info: crate::types::IntInfo::default(),
             arena: crate::escape::ArenaSet::new(),
             raw_syms: std::collections::HashSet::new(),
@@ -356,6 +359,16 @@ impl LlvmGen {
 
     /// How an export returns struct `name`. An export that returns it through a
     /// hidden pointer or an out-parameter never asks.
+    /// The C declaration of a function defined here, under the name `symbol`.
+    pub(crate) fn as_extern(symbol: &str, f: &FnDef) -> ExternFn {
+        ExternFn {
+            name: symbol.to_string(),
+            params: f.params.clone(),
+            ret: f.ret.clone(),
+            is_variadic: false,
+        }
+    }
+
     fn struct_return_type(&self, name: &str, size: usize) -> String {
         self.cabi
             .get(name)
@@ -692,6 +705,15 @@ impl LlvmGen {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        self.struct_sources = self.externs.clone();
+        for item in prog {
+            if let Item::Fn(f) = item {
+                if Self::fn_is_nogc(f) {
+                    self.struct_sources.insert(f.name.clone(), Self::as_extern(&f.name, f));
+                }
             }
         }
 
@@ -1844,7 +1866,7 @@ impl LlvmGen {
         }
     }
 
-    fn gen_fn(
+    pub(crate) fn gen_fn(
         &mut self,
         sym: &str,
         f: &FnDef,
@@ -2163,7 +2185,7 @@ impl LlvmGen {
                 } else if let Expr::Cast { ty: cast_ty, .. } = value {
                     ctx.var_types.insert(name.clone(), cast_ty.clone());
                 } else if let Some(st) =
-                    crate::cabi::extern_struct_return(value, &self.externs, &self.cabi)
+                    crate::cabi::extern_struct_return(value, &self.struct_sources, &self.cabi)
                 {
                     ctx.var_types.insert(name.clone(), st);
                 } else {
@@ -3822,7 +3844,7 @@ impl LlvmGen {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
                     return self.gen_caccess_read(e, &acc, ctx, out);
                 }
-                if let Some(msg) = crate::cabi::field_on_extern_struct_call(e, &self.externs, &self.cabi) {
+                if let Some(msg) = crate::cabi::field_on_extern_struct_call(e, &self.struct_sources, &self.cabi) {
                     return Err(format!("{msg} (line {})", ctx.dbg_line));
                 }
                 let o = self.gen_expr(obj, ctx, out)?;

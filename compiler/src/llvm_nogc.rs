@@ -840,6 +840,60 @@ impl LlvmGen {
         Ok(b)
     }
 
+    /// The boxed entry of a `@nogc` function with structs in its signature. The
+    /// native side follows the C ABI, so this is a Lumen function that makes a
+    /// typed C call. Signatures with no Lumen value for a slice, vector or 128-bit
+    /// integer raise instead.
+    fn gen_nogc_wrapper_as_call(
+        &mut self,
+        boxed_sym: &str,
+        native_sym: &str,
+        f: &FnDef,
+        struct_hint: Option<&str>,
+    ) -> Result<String, String> {
+        let mut native = Self::as_extern(native_sym, f);
+        if let (Some(s), Some(p)) = (struct_hint, native.params.first_mut()) {
+            if p.name == "self" && matches!(&p.ty, Type::Named(n) if n == "Self") {
+                p.ty = Type::Ptr(Box::new(Type::Named(s.to_string())));
+            }
+        }
+        let convertible = |ty: &Type| {
+            matches!(ty, Type::Unknown | Type::Nil)
+                || NativeTy::from_ast(ty, &self.cabi).is_ok_and(|t| {
+                    !matches!(
+                        t,
+                        NativeTy::Slice(_)
+                            | NativeTy::Vec(_, _)
+                            | NativeTy::Array(_, _)
+                            | NativeTy::I128
+                            | NativeTy::U128
+                    )
+                })
+        };
+        let c_call = matches!(f.abi.as_deref(), None | Some("C"))
+            && convertible(&native.ret)
+            && native.params.iter().all(|p| convertible(&p.ty));
+        let mut wrapper = f.clone();
+        wrapper.attrs.clear();
+        wrapper.abi = None;
+        wrapper.ret = Type::Unknown;
+        wrapper.params.iter_mut().for_each(|p| p.ty = Type::Unknown);
+        wrapper.body = if c_call {
+            self.externs.insert(native_sym.to_string(), native);
+            self.declared.insert(native_sym.to_string());
+            vec![Stmt::Return(Some(Expr::Call {
+                callee: Box::new(Expr::Ident(native_sym.to_string())),
+                args: f.params.iter().map(|p| Expr::Ident(p.name.clone())).collect(),
+            }))]
+        } else {
+            vec![Stmt::Raise(Expr::Str(std::rc::Rc::new(format!(
+                "@nogc function '{}' can only be called from @nogc code: a type or calling convention in its signature has no Lumen equivalent",
+                crate::imports::source_name(&f.name)
+            ))))]
+        };
+        self.gen_fn(boxed_sym, &wrapper, None, false)
+    }
+
     pub(crate) fn gen_nogc_boxed_wrapper(
         &mut self,
         boxed_sym: &str,
@@ -868,9 +922,7 @@ impl LlvmGen {
                 ) || matches!(NativeTy::from_ast(&p.ty, &self.cabi), Ok(t) if t.is_aggregate())
             });
         if has_native_only {
-            self.need("lumen_nil", "i64 @lumen_nil()");
-            b.push_str("  %nilv = call i64 @lumen_nil()\n  ret i64 %nilv\n}\n\n");
-            return Ok(b);
+            return self.gen_nogc_wrapper_as_call(boxed_sym, native_sym, f, struct_hint);
         }
         let mut call_args = Vec::new();
         let mut decl_tys = Vec::new();
