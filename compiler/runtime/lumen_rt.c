@@ -879,6 +879,18 @@ void lumen_set_src_files(const LumenSrcFile *files, int32_t n) {
     lumen_src_files = files;
     lumen_src_nfiles = n > 0 ? (uint32_t)n : 0;
 }
+/* How to fix common errors: a copy of HINTS in the compiler's hints.rs, whose
+   test compares the two. With prefix set, the message goes on after text. */
+static const struct {
+    const char *text;
+    int prefix;
+    const char *help;
+} lumen_hints[] = {
+    {"index out of range", 0, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
+    {"key not found: ", 1, "m.get(key, default) returns the default for a missing key; m.has(key) tests for one"},
+    {"division by zero", 0, "check that the divisor is not 0 before dividing"},
+};
+
 /* Bounded text building without stdio or allocation, so a signal handler can
    use it (SYS-12). Each call appends at n, truncates at cap and returns the
    new length; the text stays NUL-terminated. */
@@ -931,6 +943,12 @@ static void lumen_print_err_line(const char *msg, uint32_t line) {
     char where[4200];
     lumen_fmt_location(where, sizeof where, 0, line);
     fprintf(stderr, LUMEN_ERR_HEADING "%s\n%s", msg, where);
+    for (size_t i = 0; i < sizeof lumen_hints / sizeof *lumen_hints; i++) {
+        size_t n = strlen(lumen_hints[i].text) + (lumen_hints[i].prefix ? 0 : 1);
+        if (strncmp(msg, lumen_hints[i].text, n) != 0) continue;
+        fprintf(stderr, "  = help: %s\n", lumen_hints[i].help);
+        break;
+    }
 }
 
 #if defined(__GNUC__) || defined(__clang__)

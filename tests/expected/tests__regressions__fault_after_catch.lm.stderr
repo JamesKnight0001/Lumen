@@ -2,5 +2,6 @@ runtime error[E0006]: division by zero
   --> fault_after_catch.lm:12:5
     12 |     print(10 / zero)
        |     ^
+  = help: check that the divisor is not 0 before dividing
 stack trace:
   #0 main

@@ -24,6 +24,7 @@ pub mod ffi;
 #[cfg(any(windows, unix))]
 pub mod ffi_callbacks;
 pub mod ffi_descriptor;
+pub mod hints;
 pub mod hosted_target;
 pub mod fmt;
 pub mod freestanding;

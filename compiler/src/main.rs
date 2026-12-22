@@ -3046,17 +3046,23 @@ fn print_pretty(kind: &str, msg: &str, src: &str) {
 }
 
 /// Print a runtime error: the message, `--> path:line:column` (the entry file
-/// included), the source line and a caret under the statement. The native
-/// runtime prints the same heading (`lumen_print_err_line` in lumen_rt.c).
+/// included), the source line with a caret under the statement, and a hint for
+/// common errors. The native runtime prints the same heading (`lumen_print_err_line` in lumen_rt.c).
 fn print_runtime(msg: &str, line: u32, src: &str) {
     if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
         let msg = if line == 0 { msg.to_string() } else { format!("{msg} (line {line})") };
         return print_pretty("runtime", &msg, src);
     }
     eprintln!("runtime error[{}]: {msg}", error_code_for("runtime", msg));
-    if line == 0 {
-        return;
+    if line != 0 {
+        print_runtime_location(line, src);
     }
+    if let Some(help) = lumenc::hints::runtime_hint(msg) {
+        eprintln!("  = help: {help}");
+    }
+}
+
+fn print_runtime_location(line: u32, src: &str) {
     let (module, line) = lumenc::srcmap::decode(line as usize);
     let path = lumenc::srcmap::display_path(&module.clone().unwrap_or_else(lumenc::srcmap::entry));
     let text = match &module {

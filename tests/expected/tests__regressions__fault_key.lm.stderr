@@ -1,0 +1,7 @@
+runtime error[E0006]: key not found: "bo"
+  --> fault_key.lm:5:5
+     5 |     print(ages["bo"])
+       |     ^
+  = help: m.get(key, default) returns the default for a missing key; m.has(key) tests for one
+stack trace:
+  #0 main

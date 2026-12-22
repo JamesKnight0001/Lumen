@@ -83,6 +83,7 @@ runtime error[E0006]: index out of range
   --> main.lm:2:5
      2 |     let y = xs[i]
        |     ^
+  = help: valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first
 stack trace:
   #0 get
   #1 main

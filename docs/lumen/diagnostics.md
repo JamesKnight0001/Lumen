@@ -14,6 +14,7 @@ runtime error[E0006]: division by zero
   --> examples/11_uncaught.lm:5:5
      5 |     let bad = 10 / 0          # fault reported here
        |     ^
+  = help: check that the divisor is not 0 before dividing
 stack trace:
   #0 main
 ```
@@ -37,12 +38,13 @@ The CLI identifies lexer, parser, import and code-generation errors. When the di
 
 ## Runtime errors
 
-An uncaught runtime error has up to four parts:
+An uncaught runtime error has up to five parts:
 
 1. `runtime error[E0006]:` and the message.
 2. `--> path:line:column`. The path is relative to the working directory when the file is inside it. An error inside an imported module names that module's file. The column is where the statement starts, not the part of the expression that failed.
 3. The source line, with a caret under that column.
-4. `stack trace:` and the active Lumen functions, innermost first, 16 at most. Code outside every function has no frame, so an error there prints no trace.
+4. `= help:` and a way to fix it, for common errors: an index out of range, a missing key and a division by zero.
+5. `stack trace:` and the active Lumen functions, innermost first, 16 at most. Code outside every function has no frame, so an error there prints no trace.
 
 Functions have their source names. `pick` in the imported module `helper` is `helper.pick`:
 
@@ -63,6 +65,7 @@ runtime error[E0006]: index out of range
   --> helper.lm:2:5
      2 |     return xs[i]
        |     ^
+  = help: valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first
 stack trace:
   #0 helper.pick
   #1 main
@@ -75,6 +78,7 @@ A built executable prints the same report without the source line and caret:
 ```text
 runtime error[E0006]: division by zero
   --> examples/11_uncaught.lm:5:5
+  = help: check that the divisor is not 0 before dividing
 stack trace:
   #0 main
 ```

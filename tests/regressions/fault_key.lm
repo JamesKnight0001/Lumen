@@ -1,0 +1,5 @@
+# A message that goes on with a value still gets its hint.
+fn main():
+    let ages = {"ada": 36}
+    print("before")
+    print(ages["bo"])
