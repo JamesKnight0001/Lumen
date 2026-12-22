@@ -218,6 +218,8 @@ pub struct LlvmGen {
     /// (name -> symbol), registered as a GC root and set at startup.
     pub(crate) value_statics: Vec<(String, String)>,
     pub(crate) extern_abis: HashMap<String, String>,
+    /// Library named by each extern's block, for error messages.
+    extern_libs: HashMap<String, String>,
     pub(crate) gpu_arch: String,
     pub(crate) target_triple: String,
     pub(crate) dbg: Option<LlvmDbgBuilder>,
@@ -300,6 +302,7 @@ impl LlvmGen {
             statics: HashMap::new(),
             value_statics: Vec::new(),
             extern_abis: HashMap::new(),
+            extern_libs: HashMap::new(),
             gpu_arch: "sm_75".into(),
             target_triple: "x86_64-w64-windows-gnu".into(),
             dbg: None,
@@ -672,7 +675,9 @@ impl LlvmGen {
                 }
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
-                        self.externs.insert(ef.name.clone(), ef.clone());
+                        self.externs
+                            .insert(ef.name.clone(), crate::cabi::canonical_extern(ef, data_model));
+                        self.extern_libs.insert(ef.name.clone(), b.lib.clone());
                         self.extern_abis.insert(ef.name.clone(), b.abi.clone());
                     }
                 }
@@ -6640,6 +6645,18 @@ impl LlvmGen {
             let _ = writeln!(out, "  store {ret_llty} {raw_ret}, ptr {tmp}, align 8");
             let r = self.vreg();
             let _ = writeln!(out, "  {r} = call i64 @lumen_cbuf_new_copy(ptr {tmp}, i64 {sz})");
+            return Ok(r);
+        }
+        if let Some(nullable) = crate::cabi::extern_str_return(&ef.ret) {
+            self.need("lumen_ffi_retstr", "i64 @lumen_ffi_retstr(i64, ptr, i64)");
+            let lib = self.extern_libs.get(&ef.name).map_or("", String::as_str);
+            let who = self.dyn_str(&format!("{lib}!{}", ef.name));
+            let r = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {r} = call i64 @lumen_ffi_retstr(i64 {raw_ret}, ptr {who}, i64 {})",
+                i64::from(nullable)
+            );
             return Ok(r);
         }
         let r = self.vreg();

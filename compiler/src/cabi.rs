@@ -188,6 +188,58 @@ impl DataModel {
     }
 }
 
+/// The fixed-width spelling of a C scalar type name (`c_int` is `i32`), or the
+/// name itself. Every engine resolves extern and layout types through this
+/// table, so a C alias means the same width everywhere.
+pub fn canonical_scalar(name: &str, model: DataModel) -> &str {
+    match name {
+        "c_char" | "c_schar" => "i8",
+        "c_uchar" => "u8",
+        "c_short" => "i16",
+        "c_ushort" => "u16",
+        "c_int" => "i32",
+        "c_uint" => "u32",
+        "c_long" if matches!(model, DataModel::Lp64) => "i64",
+        "c_long" => "i32",
+        "c_ulong" if matches!(model, DataModel::Lp64) => "u64",
+        "c_ulong" => "u32",
+        "int" => "i64",
+        "size_t" | "c_size_t" => "usize",
+        "ssize_t" | "c_ssize_t" => "isize",
+        "c_float" => "f32",
+        "c_double" | "float" => "f64",
+        other => other,
+    }
+}
+
+/// An extern declaration with its C scalar aliases resolved for code
+/// generation. The backends pick registers and extensions by exact name.
+pub fn canonical_extern(ef: &crate::ast::ExternFn, model: DataModel) -> crate::ast::ExternFn {
+    let fix = |ty: &mut Type| {
+        if let Type::Named(n) = ty {
+            let canon = canonical_scalar(n, model);
+            if canon != n {
+                *n = canon.to_string();
+            }
+        }
+    };
+    let mut out = ef.clone();
+    out.params.iter_mut().for_each(|p| fix(&mut p.ty));
+    fix(&mut out.ret);
+    out
+}
+
+/// Whether an extern returns C text: `Some(false)` for `str`, where NULL is an
+/// error, and `Some(true)` for `str?`, where NULL is `nil`.
+pub fn extern_str_return(ret: &Type) -> Option<bool> {
+    let is_str = |t: &Type| matches!(t, Type::Named(n) if n == "str");
+    match ret {
+        Type::Optional(inner) if is_str(inner) => Some(true),
+        t if is_str(t) => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CField {
     pub name: String,
@@ -634,32 +686,22 @@ pub fn resolve_c_type_with_model(
     model: DataModel,
 ) -> Result<CType, String> {
     match ty {
-        Type::Named(n) => match n.as_str() {
-            "i8" | "c_char" | "c_schar" => Ok(CType::I8),
-            "i16" | "c_short" => Ok(CType::I16),
-            "i32" | "c_int" => Ok(CType::I32),
-            "i64" | "int" => Ok(CType::I64),
-            "u8" | "c_uchar" => Ok(CType::U8),
-            "u16" | "c_ushort" => Ok(CType::U16),
-            "u32" | "c_uint" => Ok(CType::U32),
+        Type::Named(n) => match canonical_scalar(n, model) {
+            "i8" => Ok(CType::I8),
+            "i16" => Ok(CType::I16),
+            "i32" => Ok(CType::I32),
+            "i64" => Ok(CType::I64),
+            "u8" => Ok(CType::U8),
+            "u16" => Ok(CType::U16),
+            "u32" => Ok(CType::U32),
             "u64" => Ok(CType::U64),
-            "c_long" => Ok(if matches!(model, DataModel::Lp64) {
-                CType::I64
-            } else {
-                CType::I32
-            }),
-            "c_ulong" => Ok(if matches!(model, DataModel::Lp64) {
-                CType::U64
-            } else {
-                CType::U32
-            }),
             "f16" => Ok(CType::F16),
             "bf16" => Ok(CType::Bf16),
             "f32" => Ok(CType::F32),
-            "f64" | "float" => Ok(CType::F64),
+            "f64" => Ok(CType::F64),
             "bool" => Ok(CType::Bool),
-            "usize" | "size_t" | "c_size_t" => Ok(CType::U64),
-            "isize" | "ssize_t" | "c_ssize_t" => Ok(CType::I64),
+            "usize" => Ok(CType::U64),
+            "isize" => Ok(CType::I64),
             "ptr" => Ok(CType::Ptr(None)),
             other if repr_names.contains(other) => Ok(CType::Struct(other.to_string())),
             other => Err(format!(

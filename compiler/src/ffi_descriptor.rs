@@ -3,7 +3,7 @@
 //! This descriptor is deliberately platform-neutral. The platform trampoline
 //! only receives the normalized scalar and pointer words produced here.
 use crate::ast::{ExternFn, Type};
-use crate::cabi::CLayout;
+use crate::cabi::{canonical_scalar, extern_str_return, CLayout, DataModel};
 use crate::interp::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub enum FfiType {
     Integer { bits: u8, signed: bool },
     Float { bits: u8 },
     Pointer,
-    CString,
+    /// NUL-terminated UTF-8. `str?` also accepts and returns NULL as `nil`.
+    CString { nullable: bool },
     Struct(String),
 }
 
@@ -34,68 +35,30 @@ impl FfiType {
                         "unsupported FFI float type '{name}'; use f32 or f64"
                     ));
                 }
-                let ty = match name.as_str() {
+                let int = |bits, signed| Self::Integer { bits, signed };
+                let ty = match canonical_scalar(name, DataModel::host_default()) {
                     "nil" | "void" => Self::Void,
                     "bool" => Self::Bool,
-                    "int" => Self::Integer {
-                        bits: 64,
-                        signed: true,
-                    },
-                    "i8" | "c_schar" => Self::Integer {
-                        bits: 8,
-                        signed: true,
-                    },
-                    "u8" | "c_uchar" => Self::Integer {
-                        bits: 8,
-                        signed: false,
-                    },
-                    "i16" | "c_short" => Self::Integer {
-                        bits: 16,
-                        signed: true,
-                    },
-                    "u16" | "c_ushort" => Self::Integer {
-                        bits: 16,
-                        signed: false,
-                    },
-                    "i32" | "c_int" => Self::Integer {
-                        bits: 32,
-                        signed: true,
-                    },
-                    "u32" | "c_uint" => Self::Integer {
-                        bits: 32,
-                        signed: false,
-                    },
-                    "i64" => Self::Integer {
-                        bits: 64,
-                        signed: true,
-                    },
-                    "u64" => Self::Integer {
-                        bits: 64,
-                        signed: false,
-                    },
-                    "isize" | "ssize_t" => Self::Integer {
-                        bits: usize::BITS as u8,
-                        signed: true,
-                    },
-                    "usize" | "size_t" => Self::Integer {
-                        bits: usize::BITS as u8,
-                        signed: false,
-                    },
-                    "c_long" => Self::Integer {
-                        bits: if cfg!(windows) { 32 } else { 64 },
-                        signed: true,
-                    },
-                    "c_ulong" => Self::Integer {
-                        bits: if cfg!(windows) { 32 } else { 64 },
-                        signed: false,
-                    },
-                    "f32" | "c_float" => Self::Float { bits: 32 },
-                    "f64" | "float" | "c_double" => Self::Float { bits: 64 },
+                    "i8" => int(8, true),
+                    "u8" => int(8, false),
+                    "i16" => int(16, true),
+                    "u16" => int(16, false),
+                    "i32" => int(32, true),
+                    "u32" => int(32, false),
+                    "i64" => int(64, true),
+                    "u64" => int(64, false),
+                    "isize" => int(usize::BITS as u8, true),
+                    "usize" => int(usize::BITS as u8, false),
+                    "f32" => Self::Float { bits: 32 },
+                    "f64" => Self::Float { bits: 64 },
                     "ptr" => Self::Pointer,
-                    "str" => Self::CString,
+                    "str" => Self::CString { nullable: false },
                     _ => Self::Struct(name.clone()),
                 };
                 Ok(ty)
+            }
+            Type::Optional(_) if extern_str_return(ty) == Some(true) => {
+                Ok(Self::CString { nullable: true })
             }
             _ => Err(format!("unsupported FFI type shape: {ty:?}")),
         }
@@ -258,8 +221,9 @@ impl ExternDescriptor {
                 matches!(value, Value::Float(_) | Value::Int(_) | Value::Bool(_))
             }
             FfiType::Pointer => matches!(value, Value::Int(_) | Value::CBuf(_) | Value::Nil),
-            FfiType::CString => match value {
+            FfiType::CString { nullable } => match value {
                 Value::Str(s) => !s.contains('\0'),
+                Value::Nil => *nullable,
                 _ => false,
             },
             FfiType::Struct(name) => {
@@ -285,7 +249,7 @@ impl ExternDescriptor {
         if ok {
             return Ok(());
         }
-        if matches!(kind, FfiType::CString) && matches!(value, Value::Str(s) if s.contains('\0')) {
+        if matches!(kind, FfiType::CString { .. }) && matches!(value, Value::Str(s) if s.contains('\0')) {
             return Err(format!(
                 "FFI: {}!{} parameter '{}' contains an interior NUL",
                 self.library, self.symbol, param.name
@@ -364,7 +328,8 @@ fn kind_name(kind: &FfiType) -> &'static str {
         FfiType::Integer { .. } => "an in-range integer",
         FfiType::Float { .. } => "a number",
         FfiType::Pointer => "a pointer, cbuf, or nil",
-        FfiType::CString => "a NUL-free string",
+        FfiType::CString { nullable: false } => "a NUL-free string",
+        FfiType::CString { nullable: true } => "a NUL-free string or nil",
         FfiType::Struct(_) => "a matching repr(C) value, cbuf, or pointer",
     }
 }

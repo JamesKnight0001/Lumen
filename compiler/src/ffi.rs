@@ -262,7 +262,13 @@ unsafe fn resolve_typed_symbol(
                     .into_owned()
             }
         };
-        return Err(format!("FFI: could not load library '{library}': {detail}"));
+        // Only the bare name is at fault here; a path that fails says why itself.
+        let hint = if cfg!(windows) && !library.contains(['/', '\\']) {
+            "; PATH is not searched, so give the DLL's path, as in from \"C:/lib/name.dll\""
+        } else {
+            ""
+        };
+        return Err(format!("FFI: could not load library '{library}': {detail}{hint}"));
     }
     let symbol = match require_typed_callable_symbol(
         typed_symbol(opened, symbol_name.as_ptr()),
@@ -1517,7 +1523,10 @@ pub fn call_dll_with_abi_and_cabi(
             FfiType::Bool => Value::Bool(rax as u8 != 0),
             FfiType::Float { bits } => Value::Float(decode_float_return(out_xmm, *bits)),
             FfiType::Pointer => Value::Int(rax),
-            FfiType::CString => {
+            FfiType::CString { nullable } => {
+                if rax == 0 && *nullable {
+                    return Ok(Value::Nil);
+                }
                 if rax == 0 {
                     return Err(format!("FFI: {}!{} returned NULL for str", lib, ef.name));
                 }

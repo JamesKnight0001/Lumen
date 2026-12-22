@@ -16,6 +16,8 @@ pub struct Codegen {
     str_count: usize,
     label_count: usize,
     externs: HashMap<String, ExternFn>,
+    /// Library named by each extern's block, for error messages.
+    extern_libs: HashMap<String, String>,
     fns: HashMap<String, FnDef>,
     structs: HashMap<String, StructDef>,
     methods: HashMap<(String, String), FnDef>,
@@ -104,6 +106,7 @@ impl Codegen {
             str_count: 0,
             label_count: 0,
             externs: HashMap::new(),
+            extern_libs: HashMap::new(),
             fns: HashMap::new(),
             structs: HashMap::new(),
             methods: HashMap::new(),
@@ -383,7 +386,9 @@ impl Codegen {
                 }
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
-                        self.externs.insert(ef.name.clone(), ef.clone());
+                        let canon = crate::cabi::canonical_extern(ef, crate::cabi::DataModel::Llp64);
+                        self.externs.insert(ef.name.clone(), canon);
+                        self.extern_libs.insert(ef.name.clone(), b.lib.clone());
                     }
                 }
                 Item::Struct(s) => {
@@ -5577,6 +5582,16 @@ impl Codegen {
             let _ = writeln!(out, "    lea rcx, [rbp{rtmp}]");
             let _ = writeln!(out, "    mov rdx, {sz}");
             out.push_str("    call lumen_cbuf_new_copy\n");
+            return Ok(());
+        }
+        if let Some(nullable) = crate::cabi::extern_str_return(&ef.ret) {
+            let lib = self.extern_libs.get(&ef.name).map_or("", String::as_str);
+            let who = self.add_string(&format!("{lib}!{}", ef.name));
+            let _ = writeln!(
+                out,
+                "    mov rcx, rax\n    lea rdx, [rip + {who}]\n    mov r8d, {}\n    call lumen_ffi_retstr",
+                u8::from(nullable)
+            );
             return Ok(());
         }
         match &ef.ret {

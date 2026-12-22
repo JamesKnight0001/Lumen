@@ -4593,6 +4593,39 @@ int64_t lumen_ffi_argfnptr(LumenVal v) {
     return 0;
 }
 
+// C text returned by an extern declared `-> str` or `-> str?`. The text is
+// borrowed, so it is copied and never freed. `who` is "library!function".
+LumenVal lumen_ffi_retstr(int64_t word, const char *who, int64_t nullable) {
+    const uint8_t *s = (const uint8_t *)(uintptr_t)word;
+    char msg[256];
+    if (!s) {
+        if (nullable) return lumen_nil();
+        snprintf(msg, sizeof msg, "FFI: %s returned NULL for str", who);
+        lumen_die(msg);
+    }
+    size_t n = strlen((const char *)s);
+    for (size_t i = 0; i < n;) {
+        uint8_t a = s[i];
+        size_t tail = a < 0x80 ? 0 : a >= 0xC2 && a <= 0xDF ? 1 : a >= 0xE0 && a <= 0xEF ? 2
+                    : a >= 0xF0 && a <= 0xF4 ? 3 : 4;
+        // The terminating NUL is not a continuation byte, so a cut-off
+        // sequence stops there and never reads past the end.
+        int ok = tail < 4;
+        for (size_t k = 1; ok && k <= tail; k++) ok = (s[i + k] & 0xC0) == 0x80;
+        if (ok && tail > 1) {
+            uint8_t b = s[i + 1];
+            ok = !((a == 0xE0 && b < 0xA0) || (a == 0xED && b >= 0xA0) ||
+                   (a == 0xF0 && b < 0x90) || (a == 0xF4 && b >= 0x90));
+        }
+        if (!ok) {
+            snprintf(msg, sizeof msg, "FFI: %s returned invalid UTF-8 for str", who);
+            lumen_die(msg);
+        }
+        i += tail + 1;
+    }
+    return lumen_str_new_len((const char *)s, n);
+}
+
 int64_t lumen_ffi_argdouble(LumenVal v) {
     // FFI float arg: coerce any numeric Lumen value to a double, then return its
     // raw bits so the caller/asm can place it in an xmm register unchanged.
