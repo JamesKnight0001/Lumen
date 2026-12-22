@@ -695,7 +695,13 @@ fn main() {
                 if flags.debug {
                     gen = gen.with_debug_info(file);
                 }
-                match gen.generate_for_target(&prog, &target) {
+                let ir = if matches!(emit_kind, BuildKind::Cdylib | BuildKind::Staticlib) {
+                    ExportPlan::from_program_for_target(&prog, &target)
+                        .and_then(|exports| gen.generate_cdylib_for_target(&prog, &exports, &target))
+                } else {
+                    gen.generate_for_target(&prog, &target)
+                };
+                match ir {
                     Ok(ir) => println!("{ir}"),
                     Err(e) => fatal_pretty("compile", &e, &src),
                 }

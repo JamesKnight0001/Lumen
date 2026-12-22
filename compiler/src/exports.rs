@@ -23,6 +23,7 @@ use std::collections::HashSet;
 
 use crate::ast::{Item, Program, Type};
 use crate::cabi::{valid_c_name, CLayout, CStruct};
+use crate::struct_abi;
 
 pub const ABI_VERSION: u32 = 3;
 
@@ -173,42 +174,11 @@ impl AbiParamKind {
     }
 }
 
-pub fn struct_uses_sret_for(size: usize, is_windows: bool) -> bool {
-    if is_windows {
-        !matches!(size, 1 | 2 | 4 | 8)
-    } else {
-        size > 16
-    }
-}
-
-pub fn struct_llvm_ty_for(size: usize, is_windows: bool) -> &'static str {
-    if is_windows {
-        match size {
-            1 => "i8",
-            2 => "i16",
-            4 => "i32",
-            8 => "i64",
-            _ => "ptr",
-        }
-    } else {
-        match size {
-            1 => "i8",
-            2 => "i16",
-            3..=4 => "i32",
-            5..=8 => "i64",
-            9..=16 => "{ i64, i64 }",
-            _ => "ptr",
-        }
-    }
-}
-
+/// Whether Win64 passes a struct of this size behind a pointer.
 pub fn struct_uses_sret(size: usize) -> bool {
-    struct_uses_sret_for(size, true)
+    !matches!(size, 1 | 2 | 4 | 8)
 }
 
-pub fn struct_int_llvm_ty(size: usize) -> &'static str {
-    struct_llvm_ty_for(size, true)
-}
 
 #[derive(Debug, Clone)]
 pub struct ExportParam {
@@ -418,7 +388,15 @@ impl ExportPlan {
                 uses_fallible = true;
             }
 
-            let (slots, c_params) = flatten_signature(&params, &ret, f.fallible, is_windows);
+            let sret_size = match &ret {
+                AbiRet::Struct(name, sz) if !f.fallible => layout
+                    .get(name)
+                    .map_or(true, |st| struct_abi::return_type(target, st, &layout).is_none())
+                    .then_some(*sz),
+                _ => None,
+            };
+            let placer = struct_abi::ArgPlacer::new(target, sret_size.is_some());
+            let (slots, c_params) = flatten_signature(&params, placer, &layout);
             let mut out_index = None;
             let mut c_params = c_params;
             if f.fallible {
@@ -446,14 +424,6 @@ impl ExportPlan {
                 uses_handles = true;
             }
 
-            let sret_size = if !f.fallible {
-                match &ret {
-                    AbiRet::Struct(_, sz) if struct_uses_sret_for(*sz, is_windows) => Some(*sz),
-                    _ => None,
-                }
-            } else {
-                None
-            };
             fns.push(ExportFn {
                 name: f.name.clone(),
                 symbol: format!("lumen_export_{}", f.name),
@@ -985,9 +955,8 @@ fn ret_kind(ty: &Type, layout: &CLayout, fname: &str) -> Result<AbiRet, String> 
 
 fn flatten_signature(
     params: &[ExportParam],
-    _ret: &AbiRet,
-    _fallible: bool,
-    is_windows: bool,
+    mut placer: struct_abi::ArgPlacer,
+    layout: &CLayout,
 ) -> (Vec<(usize, usize)>, Vec<CParam>) {
     let mut slots = Vec::new();
     let mut c_params: Vec<CParam> = Vec::new();
@@ -1048,13 +1017,12 @@ fn flatten_signature(
                     llvm_type: "i64".into(),
                 });
             }
-            AbiParamKind::Struct(sname, sz) => {
-                let name = unique_name(&base, &used);
+            AbiParamKind::Struct(sname, _) => {
+            let name = unique_name(&base, &used);
                 used.insert(name.clone());
-                let llvm_type = if !is_windows && *sz > 16 {
-                    format!("ptr byval([{sz} x i8])")
-                } else {
-                    struct_llvm_ty_for(*sz, is_windows).into()
+                let llvm_type = match layout.get(sname) {
+                    Some(st) => placer.structure(st, layout),
+                    None => "ptr".into(),
                 };
                 c_params.push(CParam {
                     name,
@@ -1096,6 +1064,11 @@ fn flatten_signature(
                     c_type: format!("FNPTR:{c_ret}|{plist}"),
                     llvm_type: "ptr".into(),
                 });
+            }
+        }
+        if !matches!(p.kind, AbiParamKind::Struct(..)) {
+            for scalar in &c_params[start..] {
+                placer.scalar(&scalar.llvm_type);
             }
         }
         slots.push((start, c_params.len() - start));
@@ -1381,7 +1354,7 @@ mod tests {
             .expect("linux export plan");
         assert!(!p.is_windows);
         assert_eq!(p.layout.data_model, crate::cabi::DataModel::Lp64);
-        assert_eq!(p.fns[0].c_params[0].llvm_type, "ptr byval([24 x i8])");
+        assert_eq!(p.fns[0].c_params[0].llvm_type, "ptr byval([24 x i8]) align 8");
         assert!(p.fns[1].sret_size.is_none());
         let lm = p.emit_lumen_extern("demo");
         assert!(lm.contains("extern \"C\" from \"libdemo.so\":"));

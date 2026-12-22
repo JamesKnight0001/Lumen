@@ -9,7 +9,7 @@
 use crate::ast::*;
 use crate::dispatch::DynPlan;
 use crate::exports::{
-    struct_llvm_ty_for, struct_uses_sret_for, AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan,
+    AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -351,6 +351,15 @@ impl LlvmGen {
 
     pub fn is_windows_target(&self) -> bool {
         self.target_triple.is_empty() || self.target_triple.contains("windows")
+    }
+
+    /// How an export returns struct `name`. An export that returns it through a
+    /// hidden pointer or an out-parameter never asks.
+    fn struct_return_type(&self, name: &str, size: usize) -> String {
+        self.cabi
+            .get(name)
+            .and_then(|st| crate::struct_abi::return_type(&self.target_triple, st, &self.cabi))
+            .unwrap_or_else(|| format!("[{size} x i8]"))
     }
 
     pub(crate) fn sym(name: &str) -> String {
@@ -974,7 +983,6 @@ impl LlvmGen {
         self.need("lumen_export_i64", "i64 @lumen_export_i64(i64)");
         self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
 
-        let is_win = self.is_windows_target();
         let mut params: Vec<String> = Vec::new();
         let mut alias_params: Vec<String> = Vec::new();
         if let Some(sz) = f.sret_size {
@@ -1001,7 +1009,7 @@ impl LlvmGen {
                 AbiRet::Str => "ptr".to_string(),
                 AbiRet::Ptr(_) => "ptr".to_string(),
                 AbiRet::Handle => "i64".to_string(),
-                AbiRet::Struct(_, sz) => struct_llvm_ty_for(*sz, is_win).to_string(),
+                AbiRet::Struct(n, sz) => self.struct_return_type(n, *sz),
             }
         };
         let mut s = String::new();
@@ -1122,13 +1130,13 @@ impl LlvmGen {
                 }
                 AbiParamKind::Struct(_, sz) => {
                     self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
-                    if struct_uses_sret_for(*sz, is_win) {
+                    if f.c_params[start].llvm_type.starts_with("ptr") {
                         let _ = writeln!(
                             s,
                             "  {b} = call i64 @lumen_cbuf_new_copy(ptr %p{start}, i64 {sz})"
                         );
                     } else {
-                        let ity = struct_llvm_ty_for(*sz, is_win);
+                        let ity = &f.c_params[start].llvm_type;
                         let sb = format!("%sb{i}");
                         let _ = writeln!(s, "  {sb} = alloca {ity}, align 8");
                         let _ = writeln!(s, "  store {ity} %p{start}, ptr {sb}, align 8");
@@ -1277,17 +1285,16 @@ impl LlvmGen {
                 s.push_str("  %out = call i64 @lumen_export_handle(i64 %r)\n");
                 Some(("%out".into(), "i64".into()))
             }
-            AbiRet::Struct(_, sz) => {
+            AbiRet::Struct(n, sz) => {
                 self.need("lumen_export_struct_copy", "void @lumen_export_struct_copy(i64, ptr, i64)");
-                let is_win = self.is_windows_target();
-                let ity = struct_llvm_ty_for(*sz, is_win);
-                let alloc_ty = if *sz > 8 && !is_win { "{ i64, i64 }" } else { "i64" };
-                let zero_val = if *sz > 8 && !is_win { "zeroinitializer" } else { "0" };
+                let ity = self.struct_return_type(n, *sz);
+                // Whole registers are loaded, so the buffer is rounded up.
+                let alloc_ty = format!("[{} x i64]", sz.div_ceil(8).max(1));
                 let _ = writeln!(s, "  %sretb = alloca {alloc_ty}, align 8");
-                let _ = writeln!(s, "  store {alloc_ty} {zero_val}, ptr %sretb, align 8");
+                let _ = writeln!(s, "  store {alloc_ty} zeroinitializer, ptr %sretb, align 8");
                 let _ = writeln!(s, "  call void @lumen_export_struct_copy(i64 %r, ptr %sretb, i64 {sz})");
                 let _ = writeln!(s, "  %out = load {ity}, ptr %sretb, align 8");
-                Some(("%out".into(), ity.into()))
+                Some(("%out".into(), ity))
             }
         }
     }
@@ -6434,12 +6441,16 @@ impl LlvmGen {
         } else {
             self.check_arity(&ef.name, args.len(), ef.params.len())?;
         }
-        let is_win = self.is_windows_target();
-        let ret_struct_sz = match &ef.ret {
-            Type::Named(n) => self.cabi.get(n).map(|cs| cs.size),
+        let ret_struct = match &ef.ret {
+            Type::Named(n) => self.cabi.get(n),
             _ => None,
         };
-        let sret_sz = ret_struct_sz.filter(|&sz| struct_uses_sret_for(sz, is_win));
+        let ret_struct_sz = ret_struct.map(|cs| cs.size);
+        // None for a struct returned through a hidden pointer.
+        let ret_struct_ty = ret_struct
+            .and_then(|cs| crate::struct_abi::return_type(&self.target_triple, cs, &self.cabi));
+        let sret_sz = ret_struct_sz.filter(|_| ret_struct_ty.is_none());
+        let mut placer = crate::struct_abi::ArgPlacer::new(&self.target_triple, sret_sz.is_some());
         let mut param_lltys: Vec<String> = Vec::with_capacity(args.len() + 1);
         let mut call_args: Vec<String> = Vec::with_capacity(args.len() + 1);
         let sret_reg = if let Some(sz) = sret_sz {
@@ -6541,7 +6552,9 @@ impl LlvmGen {
                         ("ptr".into(), ptr_r)
                     }
                     Type::Named(n) if self.cabi.get(n).is_some() => {
-                        let sz = self.cabi.get(n).unwrap().size;
+                        let st = self.cabi.get(n).unwrap();
+                        let sz = st.size;
+                        let pty = placer.structure(st, &self.cabi);
                         self.need("lumen_ffi_struct_arg", "void @lumen_ffi_struct_arg(i64, ptr, i64, ptr)");
                         // A Lumen struct value is packed field by field; a cbuf
                         // or pointer is copied.
@@ -6549,22 +6562,19 @@ impl LlvmGen {
                         let tmp = self.vreg();
                         let arr_sz = sz.max(16);
                         let _ = writeln!(out, "  {tmp} = alloca [{arr_sz} x i8], align 8");
-                        if !struct_uses_sret_for(sz, is_win) {
+                        if !pty.starts_with("ptr") {
                             let _ = writeln!(out, "  store {{ i64, i64 }} zeroinitializer, ptr {tmp}, align 8");
                         }
                         let _ = writeln!(
                             out,
                             "  call void @lumen_ffi_struct_arg(i64 {av}, ptr {tmp}, i64 {sz}, ptr {desc})"
                         );
-                        if !struct_uses_sret_for(sz, is_win) {
-                            let ity = struct_llvm_ty_for(sz, is_win);
-                            let loaded = self.vreg();
-                            let _ = writeln!(out, "  {loaded} = load {ity}, ptr {tmp}, align 8");
-                            (ity.into(), loaded)
-                        } else if !is_win {
-                            (format!("ptr byval([{sz} x i8])"), tmp)
+                        if pty.starts_with("ptr") {
+                            (pty, tmp)
                         } else {
-                            ("ptr".into(), tmp)
+                            let loaded = self.vreg();
+                            let _ = writeln!(out, "  {loaded} = load {pty}, ptr {tmp}, align 8");
+                            (pty, loaded)
                         }
                     }
                     _ => {
@@ -6594,6 +6604,10 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
                 ("i64".into(), raw)
             };
+            let by_value = matches!(ef.params.get(i).map(|p| &p.ty), Some(Type::Named(n)) if self.cabi.get(n).is_some());
+            if !by_value {
+                placer.scalar(&llty);
+            }
             param_lltys.push(llty);
             call_args.push(format!("{} {reg}", param_lltys.last().unwrap()));
         }
@@ -6601,8 +6615,8 @@ impl LlvmGen {
         let fixed_count = ef.params.len() + usize::from(sret_reg.is_some());
         let ret_llty: String = if sret_reg.is_some() {
             "void".into()
-        } else if let Some(sz) = ret_struct_sz {
-            struct_llvm_ty_for(sz, is_win).into()
+        } else if let Some(ty) = ret_struct_ty {
+            ty
         } else {
             match &ef.ret {
                 Type::Nil => "void",
@@ -6659,8 +6673,7 @@ impl LlvmGen {
         if let Some(sz) = ret_struct_sz {
             self.need("lumen_cbuf_new_copy", "i64 @lumen_cbuf_new_copy(ptr, i64)");
             let tmp = self.vreg();
-            let alloc_ty = if sz > 8 && !is_win { "{ i64, i64 }" } else { "i64" };
-            let _ = writeln!(out, "  {tmp} = alloca {alloc_ty}, align 8");
+            let _ = writeln!(out, "  {tmp} = alloca [{} x i64], align 8", sz.div_ceil(8).max(1));
             let _ = writeln!(out, "  store {ret_llty} {raw_ret}, ptr {tmp}, align 8");
             let r = self.vreg();
             let _ = writeln!(out, "  {r} = call i64 @lumen_cbuf_new_copy(ptr {tmp}, i64 {sz})");
@@ -7295,12 +7308,47 @@ mod backend_regression_tests {
                 .generate_for_target(&prog, triple)
                 .expect("linux llvm ir");
             assert!(ir.contains(&format!("target triple = \"{triple}\"")), "{ir}");
-            assert!(ir.contains("call { i64, i64 } @make_small()"), "{ir}");
-            assert!(
-                ir.contains("call void @take_big(ptr sret([24 x i8])")
-                    && ir.contains("ptr byval([24 x i8])"),
-                "{ir}"
-            );
+            let arm = triple.starts_with("aarch64");
+            let small = if arm { "[2 x i64]" } else { "{ i64, i64 }" };
+            assert!(ir.contains(&format!("call {small} @make_small()")), "{ir}");
+            assert!(ir.contains("call void @take_big(ptr sret([24 x i8])"), "{ir}");
+            // AAPCS64 passes a pointer to the copy, not the copy itself.
+            assert_eq!(ir.contains("ptr byval([24 x i8])"), !arm, "{ir}");
+        }
+    }
+
+    #[test]
+    fn linux_struct_halves_with_floats_travel_in_sse_registers() {
+        let src = concat!(
+            "repr(C) struct D16:\n    x: f64\n    y: f64\n",
+            "repr(C) struct F8:\n    x: f32\n    y: f32\n",
+            "repr(C) struct M16:\n    t: i8\n    f: f32\n    n: i64\n",
+            "repr(C) struct Mix:\n    d: f64\n    n: i64\n",
+            "extern \"C\" from \"libdemo.so\":\n",
+            "    fn mk_d16(x: f64) -> D16\n",
+            "    fn sum_f8(v: F8, k: f32) -> f64\n",
+            "    fn sum_m16(m: M16) -> i64\n",
+            "    fn swap(m: Mix) -> Mix\n",
+            "export fn id_mix(m: Mix) -> Mix:\n    return m\n",
+            "fn main():\n",
+            "    let d = mk_d16(1.0)\n",
+            "    print(d.x)\n",
+            "    print(sum_f8(F8(x: 1.0, y: 2.0), 3.0))\n",
+            "    print(sum_m16(M16(t: 1, f: 2.0, n: 3)))\n",
+            "    let m = swap(Mix(d: 1.0, n: 2))\n",
+            "    print(m.n)\n",
+        );
+        let prog = crate::compile(src, std::path::Path::new("."), false).expect("compile");
+        let ir = LlvmGen::new()
+            .generate_for_target(&prog, "x86_64-unknown-linux-gnu")
+            .expect("linux llvm ir");
+        for want in [
+            "{ double, double } @mk_d16(double)",
+            "double @sum_f8(double, float)",
+            "i64 @sum_m16({ i64, i64 })",
+            "{ double, i64 } @swap({ double, i64 })",
+        ] {
+            assert!(ir.contains(want), "missing `{want}` in\n{ir}");
         }
     }
 }

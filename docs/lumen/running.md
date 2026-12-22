@@ -91,7 +91,7 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 | Command | Output |
 |---|---|
 | `lumen check file.lm` | Runs both hosted code generators without writing an artifact. With `--kind freestanding`, checks the selected freestanding target instead. |
-| `lumen emit file.lm --backend llvm` | Prints hosted LLVM IR (`--kind freestanding --target ...` prints freestanding LLVM IR). |
+| `lumen emit file.lm --backend llvm` | Prints hosted LLVM IR (`--kind cdylib` adds the exported C functions, `--kind freestanding --target ...` prints freestanding LLVM IR). |
 | `lumen tokens file.lm` | Prints lexical tokens for the file. |
 | `lumen ast file.lm` | Prints the processed program, after front-end passes such as import resolution and closure lifting. |
 | `lumen decls file.lm` | Parses one file and prints declaration spans as TSV, before resolving imports. |
