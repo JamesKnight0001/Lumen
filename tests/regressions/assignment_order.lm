@@ -1,0 +1,165 @@
+# In `target = value` the right side runs first, then the target's object, then
+# its index (LANG-48). A compound assignment finds and reads the target first.
+struct Q:
+    xs: list
+    n: int
+    inner: Q
+
+fn note(tag, v):
+    print(tag)
+    return v
+
+fn swap(q):
+    q.xs = [7, 8]
+    return 1
+
+fn swap_inner(q):
+    q.inner = Q(xs: [70, 80], n: 100)
+    return 5
+
+fn element():
+    let q = Q(xs: [0, 0], n: 0)
+    let old = q.xs
+    q.xs[0] = swap(q)
+    print(old, q.xs)
+    q.xs[q.n] = swap(q) + q.xs[1]
+    print(q.xs)
+
+fn field():
+    let q = Q(xs: [], inner: Q(xs: [1]))
+    let old = q.inner
+    q.inner.n = swap_inner(q)
+    print(old.n, q.inner.n)
+    q.inner.xs[1] = swap_inner(q)
+    print(old.xs, q.inner.xs)
+
+fn order():
+    let xs = [[0, 0], [0, 0]]
+    note("obj", xs)[note("i", 1)][note("j", 0)] = note("value", 3)
+    print(xs)
+    let q = Q(xs: [0])
+    note("obj", q).n = note("value", 4)
+    note("obj", q).xs[note("i", 0)] = note("value", 5)
+    print(q.n, q.xs)
+    let m = {}
+    note("obj", m)[note("key", "a")] = note("value", 6)
+    print(m)
+
+fn captured():
+    let xs = [0, 0]
+    let i = 0
+    let old = xs
+    let f = fn():
+        xs = [10, 20]
+        i = 1
+        return 9
+    xs[i] = f()
+    print(old, xs, i)
+    let q = Q(xs: [0])
+    let first = q
+    let g = fn():
+        q = Q(xs: [5], n: 50)
+        return 3
+    q.n = g()
+    print(first.n, q.n)
+    q.xs[0] = g()
+    print(first.xs, q.xs)
+
+impl Q:
+    fn renew(self):
+        self.xs = [40, 50]
+        self.n = 1
+        return 2
+
+    fn fill(self):
+        let old = self.xs
+        self.xs[self.n] = self.renew()
+        print(old, self.xs)
+
+    fn bump(self):
+        let old = self.xs
+        self.n = 0
+        self.xs[self.n] += self.renew()
+        print(old, self.xs)
+
+fn compound():
+    let xs = [1, 2]
+    note("obj", xs)[note("i", 1)] += note("value", 3)
+    print(xs)
+    # The object and index that were read are the ones written.
+    let q = Q(xs: [1, 2], inner: Q(xs: [3], n: 4))
+    let old = q.xs
+    q.xs[0] += swap(q)
+    print(old, q.xs)
+    let inner = q.inner
+    q.inner.n += swap_inner(q)
+    print(inner.n, q.inner.n)
+    let ys = [1, 2]
+    let first = ys
+    let i = 0
+    let f = fn():
+        ys = [10, 20]
+        i = 1
+        return 5
+    ys[i] += f()
+    print(first, ys, i)
+    let n = 1
+    let g = fn():
+        n = 100
+        return 2
+    n += g()
+    print(n)
+
+struct Row:
+    data: list
+
+impl Row:
+    fn __getitem__(self, i):
+        print("get", i)
+        return self.data[i]
+    fn __setitem__(self, i, v):
+        print("set", i)
+        self.data[i] = v
+
+fn dunder():
+    let r = Row([1, 2])
+    note("obj", r)[note("i", 1)] = note("value", 5)
+    print(r.data)
+    r[note("i", 0)] += note("value", 5)
+    print(r.data)
+
+element()
+field()
+order()
+captured()
+Q(xs: [1, 2], n: 0).fill()
+Q(xs: [1, 2], n: 0).bump()
+compound()
+dunder()
+
+# At the top level.
+let gxs = [0, 0]
+let gi = 0
+let gold = gxs
+let regroup = fn():
+    gxs = [30, 40]
+    gi = 1
+    return 6
+gxs[gi] = regroup()
+print(gold, gxs, gi)
+gi = 0
+gold = gxs
+gxs[gi] += regroup()
+print(gold, gxs, gi)
+let gq = Q(xs: [0], n: 0)
+let gfirst = gq
+let requeue = fn():
+    gq = Q(xs: [1], n: 7)
+    return 2
+gq.n = requeue()
+print(gfirst.n, gq.n)
+gfirst = gq
+gq.n += requeue()
+print(gfirst.n, gq.n)
+gq.xs[0] = swap(gq)
+print(gq.xs)

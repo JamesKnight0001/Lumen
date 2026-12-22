@@ -1,0 +1,7 @@
+value
+value
+obj
+index
+index out of range
+division by zero
+index out of range

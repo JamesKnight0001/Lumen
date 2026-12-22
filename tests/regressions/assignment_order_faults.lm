@@ -1,0 +1,35 @@
+# Which of several faults an assignment raises follows its order: right side,
+# object, index, then the store (LANG-48).
+fn fail(m):
+    raise m
+fn main():
+    let xs = [1]
+    let none = nil
+    try:
+        xs[9] = fail("value")
+    catch e:
+        print(e)
+    try:
+        none.x = fail("value")
+    catch e:
+        print(e)
+    try:
+        fail("obj")[fail("index")] = 1
+    catch e:
+        print(e)
+    try:
+        xs[fail("index")] += fail("value")
+    catch e:
+        print(e)
+    try:
+        xs[4] += fail("value")
+    catch e:
+        print(e)
+    try:
+        xs[7] = 1 // 0
+    catch e:
+        print(e)
+    try:
+        xs[1 // 0] = [1][5]
+    catch e:
+        print(e)

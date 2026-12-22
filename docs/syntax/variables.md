@@ -32,7 +32,48 @@ total <<= 2       # total = total << 2
 total >>= 1       # total = total >> 1
 ```
 
-`x OP= e` is sugar for `x = x OP e`.
+`x OP= e` means `x = x OP e`.
+
+## Order of evaluation
+
+An assignment evaluates its right side first. It then evaluates the target from
+left to right, the object before the index, and stores the value:
+
+```lumen
+fn say(name, v):
+    print(name)
+    return v
+
+let xs = [0, 0]
+say("object", xs)[say("index", 1)] = say("value", 7)   # value, object, index
+print(xs)                                              # [0, 7]
+```
+
+So if the right side replaces the list or struct that the target names, the
+assignment changes the new one.
+
+A compound assignment has to read its target first. It evaluates the object and
+the index once, reads the element or field, evaluates the right side, and
+stores the result in the object it read:
+
+```lumen
+struct Box:
+    items: list
+
+fn refill(b):
+    b.items = [10, 20]
+    return 1
+
+let b = Box([1, 2])
+let old = b.items
+b.items[0] += refill(b)
+print(old, b.items)      # [2, 2] [10, 20]
+b.items[0] = refill(b)
+print(b.items)           # [1, 20]
+```
+
+Python uses the same order. In raw memory, a compound assignment through a
+typed pointer reads any pointers along its path again for the store.
 
 ## Compile-time constants (`const`)
 

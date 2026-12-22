@@ -58,7 +58,6 @@ class Gen5:
         self.methods = []   # (struct, name, parameter types, defaults, return type)
         self.count = 0
         self.calls = False  # whether an expression may call helpers
-        self.pure = False   # whether it may not call closures
 
     def new(self, prefix):
         self.count += 1
@@ -94,7 +93,7 @@ class Gen5:
             for s, name, params, defaults, ret in self.methods:
                 if ret == t:
                     opts += [(f"{recv}.{name}", params, defaults) for recv in self.places(s)]
-        if t == "i" and not self.pure:
+        if t == "i":
             opts += [(c, ["i"], 0) for c in self.env.get("C", [])]
         if not opts:
             return None
@@ -292,23 +291,6 @@ class Gen5:
 
     # Statements
 
-    def value(self, t, path, d=0):
-        """The right side of an assignment to a field or an element of `path`
-        ("" for a plain variable).
-
-        Avoided shape: a right side that replaces the assigned object, as in
-        `q.xs[0] = q.swap()` where swap sets q.xs. The interpreter and LLVM
-        evaluate the right side first and update the new object; the VM and
-        ASM evaluate the target first and update the old one. A closure can
-        replace a variable it captures, and a helper can replace a field.
-        """
-        saved = self.calls, self.pure
-        self.pure = path != ""
-        self.calls = self.calls and "." not in path
-        out = self.e(t, d)
-        self.calls, self.pure = saved
-        return out
-
     def assign(self, ind):
         r = self.r
         k = r.randint(0, 9)
@@ -319,17 +301,17 @@ class Gen5:
                 return []
             v = r.choice(names)
             if t == "i" and r.random() < 0.4:
-                return [f"{ind}{v} {r.choice(['+=', '-=', '*=', '^='])} {self.value('i', v.rpartition('.')[0], 1)}"]
+                return [f"{ind}{v} {r.choice(['+=', '-=', '*=', '^='])} {self.e('i', 1)}"]
             if t == "f" and r.random() < 0.4:
-                return [f"{ind}{v} {r.choice(['+=', '-='])} {self.value('f', v.rpartition('.')[0], 1)}"]
-            return [f"{ind}{v} = {self.value(t, v.rpartition('.')[0])}"]
+                return [f"{ind}{v} {r.choice(['+=', '-='])} {self.e('f', 1)}"]
+            return [f"{ind}{v} = {self.e(t)}"]
         if k == 5:
             t = r.choice(["L", "S", "F", "R", "M", "P", "Q", "E", "C"])
             names = [n for n in self.places(t) if n != "self"]  # not assignable
             if not names:
                 return []
             v = r.choice(names)
-            return [f"{ind}{v} = {self.value(t, v.rpartition('.')[0])}"]
+            return [f"{ind}{v} = {self.e(t)}"]
         if k == 7 and r.random() < 0.5:
             t = r.choice("FSR")
             names = self.places(t)
@@ -352,9 +334,16 @@ class Gen5:
             return [f"{ind}{xs}.push({self.e('i')})"]
         if r.random() < 0.3:
             return [f"{ind}{xs}.extend({self.e('L')}[:3])"]
-        i = self.new("i")
-        return [f"{ind}let {i} = {self.small(1)}", f"{ind}if {i} < len({xs}):",
-                f"{ind}    {xs}[{i}] {r.choice(['=', '+='])} {self.value('i', xs)}"]
+        # The right side or the index may replace the list, as in
+        # `q.xs[0] = q.swap()` where swap sets q.xs, so any index can fault.
+        i, err = self.new("i"), self.new("e")
+        op = r.choice(["=", "+="])
+        if r.random() < 0.3:
+            store = f"{xs}[{self.small(1)}] {op} {self.e('i')}"
+        else:
+            store = f"{xs}[{i}] {op} {self.e('i')}"
+        return [f"{ind}let {i} = {self.small(1)}", f"{ind}if {i} < len({xs}):", f"{ind}    try:",
+                f"{ind}        {store}", f"{ind}    catch {err}:", f"{ind}        print({err})"]
 
     def block(self, ind, depth, count):
         """Statements in a nested scope; names declared there stay inside."""

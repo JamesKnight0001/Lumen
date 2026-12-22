@@ -12,6 +12,7 @@ pub mod builtin_names;
 pub mod builtins;
 pub mod cabi;
 pub mod codegen;
+mod compound;
 pub mod consts;
 pub mod cycles;
 pub mod defaults;
@@ -434,6 +435,11 @@ pub fn compile_with_target(
         .map_err(CompileError::Parse)?;
 
     defaults::expand_program(&mut program)?;
+    let mode = match target {
+        Some(_) => compound::Mode::Hosted,
+        None => compound::Mode::Freestanding,
+    };
+    compound::expand_program(&mut program, mode);
     desugar::desugar_program(&mut program)?;
     async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
@@ -460,6 +466,7 @@ pub fn compile_repl_submission(
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;
     defaults::expand_program(&mut program)?;
+    compound::expand_program(&mut program, compound::Mode::Repl);
     desugar::desugar_program(&mut program)?;
     async_lower::lower_program(&mut program)?;
     lifter.lift_submission(&mut program, extra_globals);

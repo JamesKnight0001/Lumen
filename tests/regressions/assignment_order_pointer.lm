@@ -1,0 +1,47 @@
+# Targets in raw memory follow the same order: right side, pointer, indexes
+# (LANG-48).
+import mem
+
+repr(C) struct Cell:
+    n: i32
+    row: [i32; 4]
+
+fn note(tag, v):
+    print(tag)
+    return v
+
+fn plain(p: *Cell, r: *i32):
+    p.n = note("value", 7)
+    p.row[note("index", 1)] = note("value", 8)
+    r[note("index", 2)] = note("value", 9)
+    *r = note("value", 10)
+    print(p.n, p.row[1], r[2], *r)
+
+fn compound(p: *Cell, r: *i32):
+    p.n += note("value", 1)
+    p.row[note("index", 1)] += note("value", 1)
+    r[note("index", 2)] += note("value", 1)
+    print(p.n, p.row[1], r[2])
+
+fn captured(r: *i32):
+    let i = 0
+    let f = fn():
+        i = 1
+        return 5
+    r[0] = 100
+    r[1] = 200
+    r[i] = f()
+    print(r[0], r[1])
+    i = 0
+    r[i] += f()
+    print(r[0], r[1])
+
+let a = mem.alloc(sizeof(Cell))
+let b = mem.alloc(16)
+mem.set(a, 0, sizeof(Cell))
+mem.set(b, 0, 16)
+plain(a, b)
+compound(a, b)
+captured(b)
+mem.free(a)
+mem.free(b)

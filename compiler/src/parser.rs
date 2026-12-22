@@ -1784,7 +1784,7 @@ impl Parser {
                         ) {
                             return expr;
                         }
-                        let tmp = format!("#ca{}", p.mtemp);
+                        let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
                         p.mtemp += 1;
                         p.mprelude.push(Stmt::Let {
                             name: tmp.clone(),
@@ -1809,6 +1809,12 @@ impl Parser {
                             },
                             other => bind_tmp(p, other),
                         }
+                    }
+                    use crate::compound::{marker, runs_code};
+                    if matches!(e, Expr::Index { .. } | Expr::Field { .. })
+                        && (runs_code(&rhs) || runs_code(&e))
+                    {
+                        self.mprelude.push(marker());
                     }
                     match e {
                         Expr::Deref(inner) => {

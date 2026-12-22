@@ -2216,12 +2216,12 @@ impl Codegen {
                     {
                         return self.gen_caccess_assign(&acc, target, value, ctx, out);
                     }
-                    self.gen_expr(obj, ctx, out)?;
-                    let o = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{o}], rax");
                     self.gen_expr(value, ctx, out)?;
                     let v = self.temp(ctx);
                     let _ = writeln!(out, "    mov [rbp{v}], rax");
+                    self.gen_expr(obj, ctx, out)?;
+                    let o = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{o}], rax");
                     let lbl = self.add_string(name);
                     let _ = writeln!(out, "    mov rcx, [rbp{o}]");
                     let _ = writeln!(out, "    lea rdx, [rip + {lbl}]");
@@ -2242,15 +2242,16 @@ impl Codegen {
                     {
                         return self.gen_caccess_assign(&acc, target, value, ctx, out);
                     }
+                    // The right side runs first, then the object, then the index.
+                    self.gen_expr(value, ctx, out)?;
+                    let v = self.temp(ctx);
+                    let _ = writeln!(out, "    mov [rbp{v}], rax");
                     self.gen_expr(obj, ctx, out)?;
                     let o = self.temp(ctx);
                     let _ = writeln!(out, "    mov [rbp{o}], rax");
                     self.gen_expr(index, ctx, out)?;
                     let i = self.temp(ctx);
                     let _ = writeln!(out, "    mov [rbp{i}], rax");
-                    self.gen_expr(value, ctx, out)?;
-                    let v = self.temp(ctx);
-                    let _ = writeln!(out, "    mov [rbp{v}], rax");
 
                     let _ = writeln!(out, "    mov rcx, [rbp{o}]");
                     let _ = writeln!(out, "    mov rdx, [rbp{i}]");

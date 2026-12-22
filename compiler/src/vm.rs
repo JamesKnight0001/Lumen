@@ -686,8 +686,12 @@ impl<'a> FnCompiler<'a> {
                     self.next_reg = saved_top;
                     return Ok(());
                 }
+                let val_r = if writes_no_locals(obj) {
+                    self.operand(value)?
+                } else {
+                    self.compile_expr(value)?
+                };
                 let obj_r = self.compile_expr(obj)?;
-                let val_r = self.compile_expr(value)?;
                 let field = self.intern_name(name);
                 self.emit(Op::SetField {
                     obj: obj_r,
@@ -698,18 +702,21 @@ impl<'a> FnCompiler<'a> {
                 Ok(())
             }
             Expr::Index { obj, index } => {
-                let later_pure = writes_no_locals(index) && writes_no_locals(value);
-                let obj_r = if later_pure {
+                // The right side runs first, then the object, then the index.
+                // An operand may be a local's own register, unless a later
+                // part could write to that local.
+                let index_pure = writes_no_locals(index);
+                let val_r = if index_pure && writes_no_locals(obj) {
+                    self.operand(value)?
+                } else {
+                    self.compile_expr(value)?
+                };
+                let obj_r = if index_pure {
                     self.operand(obj)?
                 } else {
                     self.compile_expr(obj)?
                 };
-                let idx_r = if writes_no_locals(value) {
-                    self.operand(index)?
-                } else {
-                    self.compile_expr(index)?
-                };
-                let val_r = self.operand(value)?;
+                let idx_r = self.operand(index)?;
                 self.emit(Op::SetIndex {
                     obj: obj_r,
                     idx: idx_r,

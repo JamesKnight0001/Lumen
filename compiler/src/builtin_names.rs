@@ -432,13 +432,13 @@ fn lets(body: &mut [Stmt], name: &str) -> bool {
     })
 }
 
-enum Part<'a> {
+pub(crate) enum Part<'a> {
     Expr(&'a mut Expr),
     Block(&'a mut [Stmt]),
 }
 
 /// The expressions and blocks directly inside a statement, in source order.
-fn parts(s: &mut Stmt) -> Vec<Part<'_>> {
+pub(crate) fn parts(s: &mut Stmt) -> Vec<Part<'_>> {
     use Part::{Block, Expr as E};
     match s {
         Stmt::Let { value, .. } => vec![E(value)],
@@ -479,7 +479,7 @@ fn parts(s: &mut Stmt) -> Vec<Part<'_>> {
 
 /// Visit the direct subexpressions of `e`. Lambda bodies hold statements and
 /// are left to the caller.
-fn children(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn children(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match e {
         Expr::Int(_)
         | Expr::Float(_)

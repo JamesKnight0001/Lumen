@@ -197,6 +197,10 @@ CASES = [
     ("tests/regressions/map_filter_callback_gc.lm", "both", None),
     ("tests/regressions/annotated_repr_c_values.lm", "both", None),
     ("tests/regressions/user_function_builtin_names.lm", "both", None),
+    ("tests/regressions/assignment_order.lm", "both", None),
+    ("tests/regressions/assignment_order_faults.lm", "both", None),
+    ("tests/regressions/assignment_order_pointer.lm", "both", None),
+    ("tests/regressions/assignment_order_static.lm", "both_llvm", None),
     # --- multi-file showcases (kept) ---
     ("project/main.lm",    "both",       None),
     ("relimports/main.lm", "both",       None),   # relative imports (.mod / ..mod)

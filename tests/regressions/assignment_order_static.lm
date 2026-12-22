@@ -1,0 +1,40 @@
+# The right side of an assignment runs before a `static` target is read, and a
+# compound assignment writes the object and index it read (LANG-48).
+struct Q:
+    xs: list
+    n: int
+
+static mut XS: list = [0, 0]
+static mut AT: int = 0
+static mut BOX: any = nil
+
+fn renew():
+    XS = [10, 20]
+    AT = 1
+    return 5
+
+fn rebox():
+    BOX = Q(xs: [3], n: 30)
+    return 4
+
+fn main():
+    let old = XS
+    XS[AT] = renew()
+    print(old, XS, AT)
+    AT = 0
+    old = XS
+    XS[AT] += renew()
+    print(old, XS, AT)
+    BOX = Q(xs: [1], n: 1)
+    let box = BOX
+    BOX.n = rebox()
+    print(box.n, BOX.n)
+    box = BOX
+    BOX.n += rebox()
+    print(box.n, BOX.n)
+    box = BOX
+    BOX.xs[0] = rebox()
+    print(box.xs, BOX.xs)
+    box = BOX
+    BOX.xs[0] += rebox()
+    print(box.xs, BOX.xs)
