@@ -34,7 +34,7 @@ ROOT = os.path.dirname(HERE)
 IS_WIN = sys.platform == "win32"
 EXE_EXT = ".exe" if IS_WIN else ""
 DEFAULT_BIN = os.path.join(ROOT, "compiler", "target", "debug", "lumen" + EXE_EXT)
-LUMEN = os.environ.get("LUMEN_TEST_COMPILER", os.environ.get("LUMEN_BIN", DEFAULT_BIN))
+LUMEN = os.path.abspath(os.environ.get("LUMEN_TEST_COMPILER", os.environ.get("LUMEN_BIN", DEFAULT_BIN)))
 EXAMPLES = os.path.join(ROOT, "examples")
 EXPECTED_DIR = os.path.join(HERE, "expected")
 
@@ -45,6 +45,10 @@ EXPECTED_DIR = os.path.join(HERE, "expected")
 #                        using constructs it does not support (`static`)
 #   mode "build"      -> native must build + run with exit 0
 #   mode "error_line" -> runtime error must report the given source line (both backends)
+#   mode "error_exact"-> runtime error: exit 1, golden stdout, and stderr equal to
+#                        tests/expected/<name>.stderr on every engine. The case
+#                        builds and runs in its own directory, so paths in the
+#                        stderr are bare file names. See check_error_exact().
 #
 # The examples are a curated language tour plus the AI/ neural-network showcase;
 # together they exercise every language feature. The differential check keeps the
@@ -169,6 +173,10 @@ CASES = [
     ("tests/regressions/print_args_then_output.lm", "both", None),
     ("tests/regressions/vm_catchable_loop_errors.lm", "both", None),
     ("tests/regressions/field_on_non_struct.lm", "both", None),
+    # One runtime error format on every engine (LANG-25)
+    ("tests/regressions/fault_entry.lm", "error_exact", None),
+    ("tests/regressions/fault_import.lm", "error_exact", None),
+    ("tests/regressions/fault_after_catch.lm", "error_exact", None),
     # --- multi-file showcases (kept) ---
     ("project/main.lm",    "both",       None),
     ("relimports/main.lm", "both",       None),   # relative imports (.mod / ..mod)
@@ -186,8 +194,11 @@ def case_path(fname):
 def golden_path(fname):
     return os.path.join(EXPECTED_DIR, fname.replace("/", "__") + ".txt")
 
-def load_expected(fname):
-    p = golden_path(fname)
+def stderr_golden_path(fname):
+    return os.path.join(EXPECTED_DIR, fname.replace("/", "__") + ".stderr")
+
+def load_expected(fname, path=None):
+    p = path or golden_path(fname)
     if not os.path.exists(p):
         return None
     with open(p, newline="") as fh:
@@ -245,9 +256,13 @@ def engines_for(mode):
     return ("vm", "interp", "llvm", "asm") if IS_WIN else ("vm", "interp", "llvm")
 
 
-def run_engine(path, engine, optimize=True, stdin=None):
+def run_engine(path, engine, optimize=True, stdin=None, in_dir=False):
     """Run `path` on one engine. Returns (exit code or None if the build
-    failed, stdout, stderr)."""
+    failed, stdout, stderr). With in_dir, the build and the run happen in the
+    file's directory and the compiler gets the bare file name."""
+    cwd = None
+    if in_dir:
+        cwd, path = os.path.split(path)
     env = case_env()
     env.pop("LUMEN_NO_OPT", None)
     if not optimize:
@@ -259,14 +274,15 @@ def run_engine(path, engine, optimize=True, stdin=None):
         else:
             env.pop("LUMEN_VM_STRICT", None)
         r = subprocess.run([LUMEN, "run", "--" + engine, path], capture_output=True, text=True,
-                           input=stdin, env=env)
+                           input=stdin, env=env, cwd=cwd)
         return r.returncode, norm(r.stdout), norm(r.stderr)
     exe = fresh_exe()
     b = subprocess.run([LUMEN, "build", path, "-o", exe, "--backend", engine],
-                       capture_output=True, text=True, env=env)
+                       capture_output=True, text=True, env=env, cwd=cwd)
     if b.returncode != 0:
         return None, "", "BUILD FAILED:\n" + norm(b.stderr)
-    r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env())
+    r = subprocess.run([exe], capture_output=True, text=True, input=stdin, env=case_env(),
+                       cwd=cwd)
     return r.returncode, norm(r.stdout), norm(r.stderr)
 
 
@@ -275,9 +291,48 @@ def combo_name(engine, optimize):
 
 
 def reports_line(stderr, n):
-    """The native runtime prints "--> line N"; the CLI renders a snippet."""
+    """Every engine prints "--> path:N:col"; the CLI adds a source snippet."""
     return (("(line %d)" % n) in stderr or ("--> line %d" % n) in stderr
-            or re.search(r"(^|\n)\s*%d \|" % n, stderr) is not None)
+            or re.search(r"(^|\n)\s*%d \|" % n, stderr) is not None
+            or re.search(r"--> .*:%d:\d+\n" % n, stderr) is not None)
+
+
+# Native programs do not print the source and caret lines yet: whether they may
+# read or embed source text is decision 0015 (LANG-25 step 4). Until then those
+# two lines are taken out of the golden for the llvm and asm engines.
+NATIVE_SOURCE_LINES = False
+
+
+def split_trace(stderr):
+    """(everything before `stack trace:`, frame names, innermost first)."""
+    head, _, tail = stderr.partition("stack trace:\n")
+    return head, [re.sub(r"^  #\d+ ", "", line) for line in tail.splitlines()]
+
+
+def check_error_exact(eng, opt, rc, err, golden):
+    """What is wrong with one engine's fatal error, or None.
+
+    stderr must equal the golden byte for byte. Two rules relax the trace:
+    optimized LLVM may inline a function away, so its frames must be an ordered
+    subsequence of the golden's that ends in the same outermost frame; and
+    native traces outside Windows have no function names, so only the text
+    before the trace counts there."""
+    if rc != 1:
+        return f"exit {rc}, expected 1: {err.strip()[:300]!r}"
+    native = eng in ("llvm", "asm")
+    if native and not NATIVE_SOURCE_LINES:
+        golden = re.sub(r"(?m)^ +\d* \| .*\n", "", golden)
+    head, frames = split_trace(err)
+    want_head, want_frames = split_trace(golden)
+    if native and not IS_WIN:
+        same = head == want_head
+    elif eng == "llvm" and opt:
+        rest = iter(want_frames)
+        same = (head == want_head and frames[-1:] == want_frames[-1:]
+                and all(f in rest for f in frames))
+    else:
+        same = err == golden
+    return None if same else f"stderr {err!r}, expected {golden!r}"
 
 
 def check_case(fname, mode, expected, runner=None):
@@ -286,21 +341,28 @@ def check_case(fname, mode, expected, runner=None):
     runner = runner or run_engine
     path = case_path(fname)
     stdin = STDIN.get(fname) if mode == "both_stdin" else None
-    if mode in ("both", "both_llvm", "both_stdin", "error_line"):
+    if mode in ("both", "both_llvm", "both_stdin", "error_line", "error_exact"):
         engines = engines_for(mode)
     elif mode == "build":
         engines = ("llvm",)
     else:
         engines = ("vm", "interp")
-    want = None
-    if mode in ("both", "both_llvm"):
+    want = want_err = None
+    run_args = {}
+    if mode == "error_exact":
+        want = load_expected(fname)
+        want_err = load_expected(fname, stderr_golden_path(fname))
+        run_args = {"in_dir": True}
+    elif mode in ("both", "both_llvm"):
         want = load_expected("17_ffi_float.lm" if fname == "17_ffi_linux.lm" else fname)
     elif mode not in ("both_stdin", "build", "error_line"):
         want = expected
     records, problems = [], []
+    if mode == "error_exact" and want_err is None:
+        problems.append(f"MISSING golden: {stderr_golden_path(fname)} (write it by hand)")
     for opt in OPT_SETTINGS:
         for eng in engines:
-            rc, out, err = runner(path, eng, opt, stdin)
+            rc, out, err = runner(path, eng, opt, stdin, **run_args)
             records.append({"case": fname, "engine": eng, "optimize": opt, "exit": rc,
                             "stdout": out})
             name = combo_name(eng, opt)
@@ -311,6 +373,10 @@ def check_case(fname, mode, expected, runner=None):
                     problems.append(f"{name}: exit 0, expected a runtime error")
                 elif not reports_line(err, expected):
                     problems.append(f"{name}: error does not report line {expected}: {err!r}")
+            elif mode == "error_exact":
+                wrong = check_error_exact(eng, opt, rc, err, want_err or "")
+                if wrong:
+                    problems.append(f"{name}: {wrong}")
             elif rc != 0:
                 problems.append(f"{name}: exit {rc}: {err.strip()[:300]!r}")
     required = {(e, o) for e in engines for o in OPT_SETTINGS}
@@ -322,7 +388,7 @@ def check_case(fname, mode, expected, runner=None):
         for name, out in outs.items():
             if out != want:
                 problems.append(f"{name}: got {out!r}, expected {want!r}")
-    elif mode in ("both", "both_llvm"):
+    elif mode in ("both", "both_llvm", "error_exact"):
         problems.append(f"MISSING golden: {golden_path(fname)} (run: python run_tests.py "
                         "--update-golden)")
     else:
@@ -330,7 +396,7 @@ def check_case(fname, mode, expected, runner=None):
         for name, out in outs.items():
             if out != ref:
                 problems.append(f"{name}: stdout {out!r} differs from {ref_name}: {ref!r}")
-    what = {"build": "builds and exits 0", "both_stdin": "agree with piped stdin",
+    what = {"error_exact": "report the golden runtime error", "build": "builds and exits 0", "both_stdin": "agree with piped stdin",
             "error_line": f"report a runtime error at line {expected}"}.get(mode, "== expected")
     label = f"{', '.join(engines)} x opt on/off {what}"
     return not problems, label, problems, records

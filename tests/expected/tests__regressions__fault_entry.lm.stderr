@@ -1,0 +1,7 @@
+runtime error[E0006]: index out of range
+  --> fault_entry.lm:4:5
+     4 |     let y = xs[i]
+       |     ^
+stack trace:
+  #0 get
+  #1 main

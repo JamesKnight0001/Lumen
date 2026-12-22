@@ -99,6 +99,40 @@ class EngineMatrix(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class ExactErrors(unittest.TestCase):
+    """check_error_exact() against a two-frame golden."""
+    HEAD = "runtime error[E0006]: boom\n  --> f.lm:2:5\n"
+    SOURCE = "     2 |     go()\n       |     ^\n"
+    TRACE = "stack trace:\n  #0 get\n  #1 main\n"
+
+    def wrong(self, engine, optimize, err, rc=1):
+        return rt.check_error_exact(engine, optimize, rc, err, self.HEAD + self.SOURCE + self.TRACE)
+
+    def test_hosted_engines_must_match_the_whole_golden(self):
+        for engine in ("vm", "interp"):
+            for opt in rt.OPT_SETTINGS:
+                self.assertIsNone(self.wrong(engine, opt, self.HEAD + self.SOURCE + self.TRACE))
+                self.assertIsNotNone(self.wrong(engine, opt, self.HEAD + self.TRACE))
+                self.assertIsNotNone(self.wrong(engine, opt, self.HEAD + self.SOURCE + "stack trace:\n  #0 main\n"))
+
+    def test_native_golden_has_no_source_lines(self):
+        for engine in ("llvm", "asm"):
+            self.assertIsNone(self.wrong(engine, False, self.HEAD + self.TRACE))
+            self.assertIsNotNone(self.wrong(engine, False, self.HEAD.replace(":5", "") + self.TRACE))
+
+    @unittest.skipUnless(rt.IS_WIN, "native traces have names on Windows only")
+    def test_only_optimized_llvm_may_drop_inlined_frames(self):
+        inlined = self.HEAD + "stack trace:\n  #0 main\n"
+        self.assertIsNone(self.wrong("llvm", True, inlined))
+        self.assertIsNotNone(self.wrong("llvm", False, inlined))
+        self.assertIsNotNone(self.wrong("asm", True, inlined))
+        self.assertIsNotNone(self.wrong("llvm", True, self.HEAD + "stack trace:\n  #0 get\n"))
+        self.assertIsNotNone(self.wrong("llvm", True, self.HEAD + "stack trace:\n  #0 other\n  #1 main\n"))
+
+    def test_exit_status_must_be_one(self):
+        self.assertIsNotNone(self.wrong("vm", True, self.HEAD + self.SOURCE + self.TRACE, rc=0))
+
+
 class EngineSelection(unittest.TestCase):
     def capture(self, engine, optimize=True):
         seen = []

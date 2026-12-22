@@ -1,0 +1,12 @@
+# A fault that was caught leaves no trace behind: the later uncaught fault
+# reports only its own frames.
+fn get(xs, i):
+    return xs[i]
+
+fn main():
+    try:
+        get([1], 4)
+    catch e:
+        print(f"caught: {e}")
+    let zero = len([])
+    print(10 / zero)

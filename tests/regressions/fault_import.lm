@@ -1,0 +1,7 @@
+# A fault inside an imported module names the module's file, and the trace
+# names the function by its source name (fault_import_helper.pick).
+import .fault_import_helper
+
+fn main():
+    print("before")
+    print(fault_import_helper.pick([1, 2], 9))

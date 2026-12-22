@@ -1,0 +1,10 @@
+# An uncaught fault in the entry file names the file, line and column, the
+# source line, and the call frames, in one format on every engine.
+fn get(xs, i):
+    let y = xs[i]
+    return y
+
+fn main():
+    print("before")
+    let a = [1, 2, 3]
+    print(get(a, 5))

@@ -1,0 +1,2 @@
+fn pick(xs, i):
+    return xs[i]
