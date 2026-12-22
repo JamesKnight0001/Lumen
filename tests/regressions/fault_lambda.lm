@@ -1,0 +1,12 @@
+# A function without a name shows as <lambda> in a trace.
+fn run(f, i):
+    let v = f(i)
+    return v
+
+fn main():
+    print("before")
+    let xs = [1, 2]
+    let pick = fn(i):
+        let x = xs[i]
+        return x
+    print(run(pick, 7))

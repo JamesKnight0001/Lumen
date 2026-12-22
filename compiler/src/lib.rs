@@ -208,7 +208,11 @@ pub mod srcmap {
 
     /// A function's name as the source spells it, for stack traces: `pick` of
     /// an imported module `helper` is `helper.pick`, not `__lm_m1__pick`.
+    /// A function written without a name is `<lambda>`.
     pub fn display_fn_name(name: &str) -> String {
+        if name.ends_with(crate::lift::LIFTED_SUFFIX) {
+            return "<lambda>".to_string();
+        }
         let parts = name.strip_prefix("__lm_m").and_then(|rest| {
             let (id, own) = rest.split_once("__")?;
             Some((id.parse::<usize>().ok()?, own))
@@ -232,6 +236,7 @@ pub mod srcmap {
             assert_eq!(super::display_fn_name("__lm_m900002__pick"), "pick");
             assert_eq!(super::display_fn_name("__lm_mx__pick"), "__lm_mx__pick");
             assert_eq!(super::display_fn_name("main"), "main");
+            assert_eq!(super::display_fn_name("__lambda_0.closure"), "<lambda>");
         }
 
         #[test]

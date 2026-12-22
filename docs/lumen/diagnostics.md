@@ -46,7 +46,7 @@ An uncaught runtime error has up to five parts:
 4. `= help:` and a way to fix it, for common errors: an index out of range, a missing key and a division by zero.
 5. `stack trace:` and the active Lumen functions, innermost first, 16 at most. Code outside every function has no frame, so an error there prints no trace.
 
-Functions have their source names. `pick` in the imported module `helper` is `helper.pick`:
+Functions have their source names, and a function written without a name is `<lambda>`. `pick` in the imported module `helper` is `helper.pick`:
 
 ```lumen,file: helper.lm
 fn pick(xs, i):

@@ -1,0 +1,9 @@
+runtime error[E0006]: index out of range
+  --> fault_lambda.lm:10:9
+    10 |         let x = xs[i]
+       |         ^
+  = help: valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first
+stack trace:
+  #0 <lambda>
+  #1 run
+  #2 main
