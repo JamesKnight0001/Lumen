@@ -27,7 +27,7 @@ Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. O
 | Native callback pointers from cffi.callback | Linux fixture passed; Windows runtime gate pending. Any mix of integer, boolean, and pointer words (up to 8), with integer, boolean, pointer, or void result | Same implementation; Windows gate pending | Existing native runtime callback pool | Existing native runtime callback pool |
 | Build a DLL/`.so`/`.dylib`, static archive, object, or WASM | Requires a native build | Requires a native build | Yes | Yes (x86-64) |
 | Debug info (`-g`) & sanitizers (`--asan`/`--ubsan`/`--tsan`) | Source errors | Source errors | Yes (DWARF / CodeView) | Basic |
-| Embed a Windows executable icon with `--icon` | Applies to executable builds | Applies to executable builds | Yes, with `llvm-rc` or `windres` | Yes, with `windres` |
+| Embed a Windows executable icon with `--icon` | Applies to executable builds | Applies to executable builds | Yes | Yes |
 
 Freestanding builds use a separate LLVM generator targeting `i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`, `x86_64-pc-windows-msvc` (`DriverEntry`), and `x86_64-unknown-uefi` (`efi_main`). [Freestanding targets](drivers-and-kernels.md)
 

@@ -61,6 +61,7 @@ pub mod toolchain;
 pub mod typecheck;
 pub mod types;
 pub mod vm;
+pub mod win_icon;
 
 use std::path::Path;
 

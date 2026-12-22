@@ -57,7 +57,7 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 | `--asan`, `--ubsan`, `--tsan` | Link Clang Address, UndefinedBehavior, or Thread Sanitizer into native executables. |
 | `--no-cache` | Bypass the incremental `.lumen_cache/<hash>.o` object cache. |
 | `-L dir`, `-l lib` | Pass native library search directories and libraries to the linker. |
-| `--icon image.ico` | Embed a Windows executable icon (supports `.ico` or `.png` wrapped into ICO) in LLVM or assembly builds. |
+| `--icon image.ico` | Give a Windows executable an icon from an `.ico` or `.png` file, up to 256x256. No resource compiler is needed. |
 | `--windows-gui` | Use the Windows GUI subsystem for a Windows executable so desktop apps do not open a console window. |
 | `--native` | Enable `-march=native` on native builds (equivalent to `LUMEN_MARCH=native`). |
 | `--message-format json` | Emit structured JSON diagnostics with `E0001`–`E0006` error codes, lines, and columns. `file` names the file that holds the error, which is an imported module's path (relative to the working directory) when the error is inside one. Type errors use code `E0004` and kind `type`. |

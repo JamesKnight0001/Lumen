@@ -2740,112 +2740,19 @@ impl BuildFlags {
     }
 }
 
+/// The object file that holds the icon, or `None` with a warning.
 fn make_icon(icon_path: &str, stem: &str) -> Option<String> {
-    let p = Path::new(icon_path);
-    if !p.exists() {
-        eprintln!("warning: --icon '{icon_path}' not found; building without an icon");
-        return None;
-    }
-
-    let ext = p
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let ico_path: String = if ext == "ico" {
-        icon_path.to_string()
-    } else if ext == "png" {
-        match png2ico(icon_path, stem) {
-            Some(path) => path,
-            None => {
-                eprintln!("warning: could not read PNG '{icon_path}'; building without an icon");
-                return None;
-            }
-        }
-    } else {
-        eprintln!("warning: --icon expects a .ico or .png (got '{icon_path}'); skipping");
-        return None;
-    };
-
-    let abs = std::fs::canonicalize(&ico_path).unwrap_or_else(|_| ico_path.clone().into());
-    let ico_str = abs
-        .display()
-        .to_string()
-        .replace('\\', "/")
-        .replace("//?/", "");
-    let rc_path = format!("{stem}_icon.rc");
-    let obj_path = format!("{stem}_icon.o");
-    if std::fs::write(&rc_path, format!("1 ICON \"{ico_str}\"\n")).is_err() {
-        eprintln!("warning: could not write resource script; building without an icon");
-        return None;
-    }
-    // windres ships with gcc; find it the same way.
-    let Some(windres) = lumenc::toolchain::find_tool("windres", Some("LUMEN_WINDRES")) else {
-        eprintln!("warning: windres not found; building without an icon");
-        let _ = std::fs::remove_file(&rc_path);
-        return None;
-    };
-    let mut wcmd = Command::new(&windres.program);
-    prepend_path(&mut wcmd, windres.bin_dir.as_deref());
-    let status = wcmd
-        .args([
-            "--input",
-            &rc_path,
-            "--output",
-            &obj_path,
-            "--output-format=coff",
-        ])
-        .status();
-    let _ = std::fs::remove_file(&rc_path);
-
-    if ext == "png" {
-        let _ = std::fs::remove_file(&ico_path);
-    }
-    match status {
-        Ok(s) if s.success() => Some(obj_path),
-        Ok(_) => {
-            eprintln!("warning: windres failed; building without an icon (is it on PATH?)");
-            None
-        }
-        Err(e) => {
-            eprintln!("warning: could not run windres ({e}); building without an icon");
-            None
-        }
-    }
-}
-
-// Wrap a PNG in a minimal single-image .ico container so windres can embed it.
-// Reads width/height straight from the PNG IHDR (bytes 16..24), then writes the
-// 6-byte ICONDIR + 16-byte ICONDIRENTRY header followed by the raw PNG bytes.
-// Width/height >= 256 are stored as 0 per the ICO spec.
-fn png2ico(png_path: &str, stem: &str) -> Option<String> {
-    let png = std::fs::read(png_path).ok()?;
-
-    if png.len() < 24 || &png[0..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
-        return None;
-    }
-    let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-
-    let wb = if w >= 256 { 0u8 } else { w as u8 };
-    let hb = if h >= 256 { 0u8 } else { h as u8 };
-
-    let mut ico = Vec::with_capacity(22 + png.len());
-
-    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
-
-    ico.push(wb);
-    ico.push(hb);
-    ico.push(0);
-    ico.push(0);
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    ico.extend_from_slice(&32u16.to_le_bytes());
-    ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    ico.extend_from_slice(&png);
-
-    let path = format!("{stem}_icontmp.ico");
-    std::fs::write(&path, &ico).ok()?;
-    Some(path)
+    let object = std::fs::read(icon_path)
+        .map_err(|e| e.to_string())
+        .and_then(|file| lumenc::win_icon::resource_object(&file))
+        .and_then(|object| {
+            let path = format!("{stem}_icon.o");
+            std::fs::write(&path, object).map_err(|e| format!("cannot write {path}: {e}"))?;
+            Ok(path)
+        });
+    object
+        .map_err(|e| eprintln!("warning: --icon '{icon_path}': {e}; building without an icon"))
+        .ok()
 }
 
 fn apply_native_manifest_args(cmd: &mut Command, file: &str) {
@@ -3476,7 +3383,7 @@ fn print_usage() {
     eprintln!("  lumen venv   <dir>                   create an isolated package environment");
     eprintln!("  lumen update                         download + install a newer compiler (LUMEN_UPDATE_URL=owner/repo)");
     eprintln!("  lumen repl                           interactive REPL v2 (:type, :ast, :env, :load, :history, :complete)");
-    eprintln!("  lumen doctor [--json]                check the native-build toolchain (gcc, windres, clang, lld, ar, lldb/gdb)");
+    eprintln!("  lumen doctor [--json]                check the native-build toolchain (gcc, clang, lld, ar, lldb/gdb)");
     eprintln!("  lumen tokens | ast | decls <file.lm> debug inspection tools");
     eprintln!("  lumen version                        print the version");
 }
@@ -3496,14 +3403,6 @@ fn run_doctor(args: &[String]) {
             t.source
         ),
         None => println!("  gcc      missing  (optional if clang+lld are present)"),
-    }
-    match lumenc::toolchain::find_tool("windres", Some("LUMEN_WINDRES")) {
-        Some(t) => println!(
-            "  windres  found    {}  (via {})  [optional, for --icon]",
-            t.program.display(),
-            t.source
-        ),
-        None => println!("  windres  missing  (optional; only needed for --icon)"),
     }
     let clang = lumenc::llvm::find_clang();
     let lld = lumenc::llvm::find_lld();
