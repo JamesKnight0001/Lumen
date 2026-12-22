@@ -186,7 +186,7 @@ impl Vm {
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
-                            _ => Err("bad operand to unary operator".into()),
+                            v => Err(crate::interp::unary_error("-", v)),
                         }
                     }
                 }
@@ -204,7 +204,7 @@ impl Vm {
                             init[*dst as usize] = true;
                             Ok(None)
                         }
-                        _ => Err("bad operand to unary operator".into()),
+                        v => Err(crate::interp::unary_error("not", v)),
                     }
                 }
                 Op::BitNot { dst, src } => {
@@ -220,7 +220,7 @@ impl Vm {
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
-                            _ => Err("bad operand to unary operator".into()),
+                            v => Err(crate::interp::unary_error("~", v)),
                         }
                     }
                 }

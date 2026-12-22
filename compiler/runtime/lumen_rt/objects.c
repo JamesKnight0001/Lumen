@@ -349,14 +349,46 @@ static double as_num(LumenVal v) {
     if (is_int(v))    return (double)lumen_to_int(v);
     lumen_die("arithmetic on non-number");
 }
-/* An operand of binary operator `op` (named as the interpreter's BinOp
-   prints it): the error text matches the VM and interpreter (LANG-38). */
-static double as_num_op(LumenVal v, const char *op) {
+/* A value's type for an error message: what type() says, or a struct's name. */
+static const char *lumen_kind_name(LumenVal v) {
+    if (v == LUMEN_CANON_NAN || is_double(v)) return "f64";
+    if (is_int(v)) return "i64";
+    if (lumen_is_bool(v)) return "bool";
+    if (lumen_is_nil(v)) return "nil";
+    if (!lumen_is_ptr(v)) return "unknown";
+    LumenObj *o = unbox_ptr(v);
+    switch (o->kind) {
+        case OBJ_STR: return "str";
+        case OBJ_LIST: return "list";
+        case OBJ_MAP: return "map";
+        case OBJ_FUNC: return "fn";
+        case OBJ_CBUF: return "cbuf";
+        default: return lumen_source_name(((LumenStruct *)o)->name);
+    }
+}
+/* Raise the error for operator `op` between these values. The interpreter's
+   `operand_error` words it the same way. */
+static _Noreturn void operand_die(LumenVal a, LumenVal b, const char *op) {
+    const char *x = lumen_kind_name(a), *y = lumen_kind_name(b), *hint = "";
+    if (strcmp(op, "+") == 0) {
+        int xs = strcmp(x, "str") == 0, ys = strcmp(y, "str") == 0;
+        if (xs != ys) hint = "; convert with str(x) or use f\"...\"";
+        else if (strcmp(x, "list") == 0 && strcmp(y, "list") == 0) hint = "; a.extend(b) adds the items of b to a";
+    }
+    char msg[256];
+    snprintf(msg, sizeof msg, "unsupported operands for %s: %.80s and %.80s%s", op, x, y, hint);
+    lumen_die(msg);
+}
+static _Noreturn void operand_die1(LumenVal a, const char *op) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "unsupported operand for %s: %.80s", op, lumen_kind_name(a));
+    lumen_die(msg);
+}
+/* `v` as a number, where `a` and `b` are the operands of `op`. */
+static double num_of(LumenVal v, LumenVal a, LumenVal b, const char *op) {
     if (v == LUMEN_CANON_NAN || is_double(v)) return lumen_to_double(v);
     if (is_int(v)) return (double)lumen_to_int(v);
-    char msg[64];
-    snprintf(msg, sizeof msg, "unsupported operands for %s", op);
-    lumen_die(msg);
+    operand_die(a, b, op);
 }
 static int both_int(LumenVal a, LumenVal b) { return is_int(a) && is_int(b); }
 
@@ -370,7 +402,7 @@ LumenVal lumen_add(LumenVal a, LumenVal b) {
         if (o->kind == OBJ_STR) return lumen_str_concat(a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b)));
-    return lumen_from_double(as_num_op(a, "Add") + as_num_op(b, "Add"));
+    return lumen_from_double(num_of(a, a, b, "+") + num_of(b, a, b, "+"));
 }
 LumenVal lumen_sub(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -378,7 +410,7 @@ LumenVal lumen_sub(LumenVal a, LumenVal b) {
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_sub(lumen_to_int(a), lumen_to_int(b)));
-    return lumen_from_double(as_num_op(a, "Sub") - as_num_op(b, "Sub"));
+    return lumen_from_double(num_of(a, a, b, "-") - num_of(b, a, b, "-"));
 }
 LumenVal lumen_mul(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -386,7 +418,7 @@ LumenVal lumen_mul(LumenVal a, LumenVal b) {
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b)));
-    return lumen_from_double(as_num_op(a, "Mul") * as_num_op(b, "Mul"));
+    return lumen_from_double(num_of(a, a, b, "*") * num_of(b, a, b, "*"));
 }
 LumenVal lumen_matmul(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -419,7 +451,7 @@ LumenVal lumen_pow(LumenVal a, LumenVal b) {
         }
         return lumen_from_double(pow((double)base, (double)exp));
     }
-    return lumen_from_double(pow(as_num_op(a, "Pow"), as_num_op(b, "Pow")));
+    return lumen_from_double(pow(num_of(a, a, b, "**"), num_of(b, a, b, "**")));
 }
 LumenVal lumen_div(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -433,7 +465,7 @@ LumenVal lumen_div(LumenVal a, LumenVal b) {
         if (av == INT64_MIN && d == -1) return lumen_from_int(INT64_MIN);
         return lumen_from_int(av / d);
     }
-    return lumen_from_double(as_num_op(a, "Div") / as_num_op(b, "Div"));
+    return lumen_from_double(num_of(a, a, b, "/") / num_of(b, a, b, "/"));
 }
 LumenVal lumen_floordiv(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -450,7 +482,7 @@ LumenVal lumen_floordiv(LumenVal a, LumenVal b) {
         if (r != 0 && ((av ^ d) < 0)) q -= 1;
         return lumen_from_int(q);
     }
-    return lumen_from_double(floor(as_num_op(a, "FloorDiv") / as_num_op(b, "FloorDiv")));
+    return lumen_from_double(floor(num_of(a, a, b, "//") / num_of(b, a, b, "//")));
 }
 LumenVal lumen_mod(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -464,8 +496,8 @@ LumenVal lumen_mod(LumenVal a, LumenVal b) {
         if (av == INT64_MIN && d == -1) return lumen_from_int(0);
         return lumen_from_int(av % d);
     }
-    double bb = as_num_op(b, "Mod");
-    return lumen_from_double(fmod(as_num_op(a, "Mod"), bb));
+    double bb = num_of(b, a, b, "%");
+    return lumen_from_double(fmod(num_of(a, a, b, "%"), bb));
 }
 LumenVal lumen_neg(LumenVal a) {
     if (lumen_has_ops) {
@@ -473,6 +505,7 @@ LumenVal lumen_neg(LumenVal a) {
         if (fn) return ((LumenVal (*)(LumenVal))fn)(a);
     }
     if (is_int(a)) return lumen_from_int(lumen_i64_neg(lumen_to_int(a)));
+    if (!is_double(a) && a != LUMEN_CANON_NAN) operand_die1(a, "-");
     return lumen_from_double(-as_num(a));
 }
 LumenVal lumen_bitnot(LumenVal a) {
@@ -480,7 +513,8 @@ LumenVal lumen_bitnot(LumenVal a) {
         void *fn = lumen_find_op(a, LUMEN_OP_BITNOT);
         if (fn) return ((LumenVal (*)(LumenVal))fn)(a);
     }
-    int64_t ia = lumen_require_int(a, "bitwise '~' expects int");
+    if (!is_int(a)) operand_die1(a, "~");
+    int64_t ia = lumen_to_int(a);
     return lumen_from_int(~ia);
 }
 LumenVal lumen_bitand(LumenVal a, LumenVal b) {
@@ -488,7 +522,7 @@ LumenVal lumen_bitand(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_BITAND);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (!both_int(a, b)) lumen_die("bitwise '&' expects int");
+    if (!both_int(a, b)) operand_die(a, b, "&");
     return lumen_from_int(lumen_to_int(a) & lumen_to_int(b));
 }
 LumenVal lumen_bitor(LumenVal a, LumenVal b) {
@@ -496,7 +530,7 @@ LumenVal lumen_bitor(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_BITOR);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (!both_int(a, b)) lumen_die("bitwise '|' expects int");
+    if (!both_int(a, b)) operand_die(a, b, "|");
     return lumen_from_int(lumen_to_int(a) | lumen_to_int(b));
 }
 LumenVal lumen_bitxor(LumenVal a, LumenVal b) {
@@ -504,7 +538,7 @@ LumenVal lumen_bitxor(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_BITXOR);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (!both_int(a, b)) lumen_die("bitwise '^' expects int");
+    if (!both_int(a, b)) operand_die(a, b, "^");
     return lumen_from_int(lumen_to_int(a) ^ lumen_to_int(b));
 }
 LumenVal lumen_shl(LumenVal a, LumenVal b) {
@@ -512,7 +546,7 @@ LumenVal lumen_shl(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_SHL);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (!both_int(a, b)) lumen_die("bitwise '<<' expects int");
+    if (!both_int(a, b)) operand_die(a, b, "<<");
     int64_t ia = lumen_to_int(a);
     int64_t ib = lumen_to_int(b);
     if (ib < 0) lumen_die("negative shift count");
@@ -524,7 +558,7 @@ LumenVal lumen_shr(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_SHR);
         if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
     }
-    if (!both_int(a, b)) lumen_die("bitwise '>>' expects int");
+    if (!both_int(a, b)) operand_die(a, b, ">>");
     int64_t ia = lumen_to_int(a);
     int64_t ib = lumen_to_int(b);
     if (ib < 0) lumen_die("negative shift count");
@@ -549,7 +583,7 @@ static int num_cmp_op(LumenVal a, LumenVal b, const char *op) {
         int64_t x = lumen_to_int(a), y = lumen_to_int(b);
         return x < y ? -1 : (x > y ? 1 : 0);
     }
-    double x = op ? as_num_op(a, op) : as_num(a), y = op ? as_num_op(b, op) : as_num(b);
+    double x = op ? num_of(a, a, b, op) : as_num(a), y = op ? num_of(b, a, b, op) : as_num(b);
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 int lumen_truthy(LumenVal v);
@@ -559,7 +593,7 @@ LumenVal lumen_lt(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_LT);
         if (fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b)));
     }
-    return lumen_bool(num_cmp_op(a, b, "Lt") < 0);
+    return lumen_bool(num_cmp_op(a, b, "<") < 0);
 }
 LumenVal lumen_le(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -568,7 +602,7 @@ LumenVal lumen_le(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(!lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))lt_fn)(b, a)));
     }
-    return lumen_bool(num_cmp_op(a, b, "Le") <= 0);
+    return lumen_bool(num_cmp_op(a, b, "<=") <= 0);
 }
 LumenVal lumen_gt(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -577,7 +611,7 @@ LumenVal lumen_gt(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))lt_fn)(b, a)));
     }
-    return lumen_bool(num_cmp_op(a, b, "Gt") > 0);
+    return lumen_bool(num_cmp_op(a, b, ">") > 0);
 }
 LumenVal lumen_ge(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
@@ -586,7 +620,7 @@ LumenVal lumen_ge(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(a, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(!lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))lt_fn)(a, b)));
     }
-    return lumen_bool(num_cmp_op(a, b, "Ge") >= 0);
+    return lumen_bool(num_cmp_op(a, b, ">=") >= 0);
 }
 
 int lumen_truthy(LumenVal v) {

@@ -180,7 +180,14 @@ impl Interp {
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
-                    _ => Err("bad operand to unary operator".into()),
+                    (op, v) => {
+                        let symbol = match op {
+                            UnOp::Neg => "-",
+                            UnOp::Not => "not",
+                            UnOp::BitNot => "~",
+                        };
+                        Err(unary_error(symbol, &v))
+                    }
                 }
             }
             Expr::Binary { op, lhs, rhs } => {

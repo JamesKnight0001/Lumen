@@ -1,0 +1,32 @@
+# An operator that does not fit its values names both types, and the way out
+# when there is a common one. The same text on every engine.
+struct P:
+    x: int
+
+fn text(f):
+    try:
+        f()
+    catch e:
+        return str(e)
+    return "ok"
+
+fn id(x):
+    return x
+
+fn main():
+    print(text(fn() = id([1]) + id([2])))
+    print(text(fn() = id({"a": 1}) + id({"b": 1})))
+    print(text(fn() = id("a") + id(1)))
+    print(text(fn() = id(1) + id("a")))
+    print(text(fn() = id(nil) + id(1)))
+    print(text(fn() = id([1]) - id([2])))
+    print(text(fn() = id("a") * id("b")))
+    print(text(fn() = id(P(1)) / id(2)))
+    print(text(fn() = id([1]) < id("a")))
+    print(text(fn() = id("a") % id(2)))
+    print(text(fn() = -id("a")))
+    print(text(fn() = id(1.5) & id(2)))
+    print(text(fn() = ~id("a")))
+    print(text(fn() = id(1) << id("a")))
+    print(text(fn() = not id("a")))
+    print(text(fn() = id(true) + id(id)))

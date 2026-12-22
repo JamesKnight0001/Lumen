@@ -344,8 +344,8 @@ impl Interp {
             (BinOp::FloorDiv, Float(a), Float(b)) => Float((a / b).floor()),
             (BinOp::Mod, Float(a), Float(b)) => Float(a % b),
 
-            (op, Int(a), Float(b)) => return self.binop(op, Float(a as f64), Float(b)),
-            (op, Float(a), Int(b)) => return self.binop(op, Float(a), Float(b as f64)),
+            (op, Int(a), Float(b)) if !needs_ints(op) => return self.binop(op, Float(a as f64), Float(b)),
+            (op, Float(a), Int(b)) if !needs_ints(op) => return self.binop(op, Float(a), Float(b as f64)),
             (BinOp::Add, Str(a), Str(b)) => Str(Rc::new(format!("{}{}", a, b))),
             (BinOp::Eq, a, b) => Bool(values_eq(&a, &b)),
             (BinOp::Ne, a, b) => Bool(!values_eq(&a, &b)),
@@ -388,7 +388,75 @@ impl Interp {
                     Int(a >> (b as u32))
                 }
             }
-            (op, _, _) => return Err(format!("unsupported operands for {:?}", op)),
+            (op, a, b) => return Err(operand_error(op, &a, &b)),
         })
     }
+}
+
+/// A value's type for an error message: what `type()` says, or a struct's name.
+fn kind_name(v: &Value) -> &str {
+    match v {
+        Value::Int(_) => "i64",
+        Value::Float(_) => "f64",
+        Value::Bool(_) => "bool",
+        Value::Str(_) => "str",
+        Value::List(_) => "list",
+        Value::Map(_) => "map",
+        Value::Func(..) => "fn",
+        Value::Struct { name, .. } => crate::imports::source_name(name),
+        Value::CBuf(_) => "cbuf",
+        Value::Nil => "nil",
+    }
+}
+
+/// The error for `op` between these values. The C runtime's `operand_die`
+/// words it the same way.
+fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
+    let symbol = match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::MatMul => "@",
+        BinOp::Pow => "**",
+        BinOp::Div => "/",
+        BinOp::FloorDiv => "//",
+        BinOp::Mod => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Coalesce => "??",
+        BinOp::In => "in",
+        BinOp::NotIn => "not in",
+    };
+    let hint = match (op, a, b) {
+        (BinOp::Add, Value::List(_), Value::List(_)) => "; a.extend(b) adds the items of b to a",
+        (BinOp::Add, Value::Str(_), _) | (BinOp::Add, _, Value::Str(_)) => {
+            "; convert with str(x) or use f\"...\""
+        }
+        _ => "",
+    };
+    format!("unsupported operands for {symbol}: {} and {}{hint}", kind_name(a), kind_name(b))
+}
+
+/// Operators on bits, which do not convert an int to a float.
+fn needs_ints(op: BinOp) -> bool {
+    matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+}
+
+/// The error for a unary operator on this value.
+pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
+    if symbol == "not" {
+        return "condition must be a bool (Lumen has strict truthiness)".into();
+    }
+    format!("unsupported operand for {symbol}: {}", kind_name(v))
 }

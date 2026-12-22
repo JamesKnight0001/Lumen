@@ -14,6 +14,7 @@ mod statements;
 mod expressions;
 mod calls;
 mod operators;
+pub(crate) use operators::unary_error;
 mod vm_methods;
 
 // Value-position `range()` materializes a list. Keep the same safety cap as
