@@ -1,0 +1,18 @@
+# The list that map() and filter() walk stays alive while a callback that
+# allocates runs the collector. Native code once freed it.
+fn squares(xs):
+    let count = fn(n):
+        return len([x for x in xs if true])
+    xs = xs[:6].map(fn(x) = x * count(0))
+    return xs
+
+fn evens(xs):
+    let size = fn(n):
+        return len([x for x in xs if true])
+    xs = xs[:6].filter(fn(x) = (x + size(0)) % 2 == 0)
+    return xs
+
+for i in 0..2000:
+    squares([1, 2, 3, 4])
+    evens([1, 2, 3, 4])
+print(squares([1, 2, 3, 4]), evens([1, 2, 3, 4]))

@@ -6944,6 +6944,7 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
         lumen_die("map() on non-list");
     LumenList *l = (LumenList *)unbox_ptr(lv);
     LumenVal snap = lumen_list_new((int64_t)l->len);
+    volatile LumenVal snap_keep = snap;  /* f may run the collector */
     LumenList *s = (LumenList *)unbox_ptr(snap);
     if (l->len > 0) {
         memcpy(s->items, l->items, l->len * sizeof(LumenVal));
@@ -6954,6 +6955,7 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
         LumenVal r = lumen_call1(f, s->items[i]);
         lumen_list_push(out, r);
     }
+    (void)snap_keep;
     return out;
 }
 
@@ -6962,6 +6964,7 @@ LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
         lumen_die("filter() on non-list");
     LumenList *l = (LumenList *)unbox_ptr(lv);
     LumenVal snap = lumen_list_new((int64_t)l->len);
+    volatile LumenVal snap_keep = snap;  /* f may run the collector */
     LumenList *s = (LumenList *)unbox_ptr(snap);
     if (l->len > 0) {
         memcpy(s->items, l->items, l->len * sizeof(LumenVal));
@@ -6972,6 +6975,7 @@ LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
         LumenVal keep = lumen_call1(f, s->items[i]);
         if (lumen_truthy(keep)) lumen_list_push(out, s->items[i]);
     }
+    (void)snap_keep;
     return out;
 }
 
