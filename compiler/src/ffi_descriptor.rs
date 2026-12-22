@@ -16,11 +16,18 @@ pub enum FfiConvention {
 pub enum FfiType {
     Void,
     Bool,
-    Integer { bits: u8, signed: bool },
-    Float { bits: u8 },
+    Integer {
+        bits: u8,
+        signed: bool,
+    },
+    Float {
+        bits: u8,
+    },
     Pointer,
     /// NUL-terminated UTF-8. `str?` also accepts and returns NULL as `nil`.
-    CString { nullable: bool },
+    CString {
+        nullable: bool,
+    },
     Struct(String),
 }
 
@@ -249,7 +256,9 @@ impl ExternDescriptor {
         if ok {
             return Ok(());
         }
-        if matches!(kind, FfiType::CString { .. }) && matches!(value, Value::Str(s) if s.contains('\0')) {
+        if matches!(kind, FfiType::CString { .. })
+            && matches!(value, Value::Str(s) if s.contains('\0'))
+        {
             return Err(format!(
                 "FFI: {}!{} parameter '{}' contains an interior NUL",
                 self.library, self.symbol, param.name

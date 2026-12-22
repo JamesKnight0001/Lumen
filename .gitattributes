@@ -4,3 +4,6 @@
 *.sh text eol=lf
 *.rs text eol=lf
 *.c text eol=lf
+# Tests compare these bytes, so trailing blanks in them are intended.
+tests/expected/** -whitespace
+tests/regressions/** -whitespace

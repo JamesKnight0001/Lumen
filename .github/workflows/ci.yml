@@ -23,16 +23,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-
-      - name: Formatting and diff checks
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          rustfmt --check --edition 2021 compiler/src/ffi_callbacks.rs compiler/src/ffi_descriptor.rs
-          git diff --check "$BASE_SHA"...HEAD
+          components: clippy, rustfmt
 
       - name: Full gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 -u tests/gate.py full --scope checkout
 
       - name: Keep the gate report
@@ -199,11 +194,13 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           target: x86_64-pc-windows-gnu
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Setup MSYS2 MinGW-w64 & LLVM
         uses: msys2/setup-msys2@v2
@@ -222,6 +219,7 @@ jobs:
       - name: Full gate
         env:
           PYTHONUTF8: "0"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python -u tests/gate.py full --scope checkout
 
       - name: Keep the gate report
