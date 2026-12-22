@@ -1,0 +1,9 @@
+import fs
+
+const SIZE = 7
+
+fn pixels():
+    return fs.embed_bytes("pixel.bin")
+
+fn banner():
+    return fs.embed_text("../greeting.txt")

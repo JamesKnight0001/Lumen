@@ -197,6 +197,7 @@ CASES = [
     ("tests/regressions/map_filter_callback_gc.lm", "both", None),
     ("tests/regressions/annotated_repr_c_values.lm", "both", None),
     ("tests/regressions/extern_c_library.lm", "both", None),
+    ("tests/regressions/embed_files/main.lm", "both", None),
     ("tests/regressions/user_function_builtin_names.lm", "both", None),
     ("tests/regressions/shadow_names/main.lm", "both", None),
     ("tests/regressions/shadow_names_in_scopes.lm", "both", None),

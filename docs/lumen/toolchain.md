@@ -39,7 +39,7 @@ Get-Content .\hello.exe.build.json
 Get-FileHash .\hello.exe -Algorithm SHA256
 ```
 
-`<output>.build.json` records the compiler version, target, backend, command-line flags after the source filename (except `--repro`), SHA-256 of the **entry source** and hashes of the listed artifacts. The toolchain section records the Clang version and path and the GCC version when available. Imported source files, optimizer environment variables and the embedded runtime have no separate hashes in this report.
+`<output>.build.json` records the compiler version, target, backend, command-line flags after the source filename (except `--repro`), SHA-256 of the **entry source** and hashes of the listed artifacts. The toolchain section records the Clang version and path and the GCC version when available. Imported source files, files packed with `fs.embed_text` or `fs.embed_bytes`, optimizer environment variables and the embedded runtime have no separate hashes in this report.
 
 The repository’s release lock records specific tool versions. It is a reference for comparing environments. To investigate different output hashes, compare source revisions, all imports, flags, environment settings and tool binaries alongside the reports. DLL builds request reproducible PE metadata, and i686 builds give the generated IR and startup assembly stable source names. [Release toolchain lock](../../toolchain.lock)
 

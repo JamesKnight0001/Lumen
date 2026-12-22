@@ -598,6 +598,8 @@ impl<'a> Resolver<'a> {
                 };
                 let file_id = crate::srcmap::register(&canonical_path.to_string_lossy());
                 let mut sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
+                let dir = canonical_path.parent().unwrap_or(Path::new("."));
+                crate::embed::embed_files(&mut sub, dir).map_err(crate::CompileError::Import)?;
                 let options = crate::shadow::Options {
                     entry: false,
                     hosted: self.target.is_some(),

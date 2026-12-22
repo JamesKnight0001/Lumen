@@ -1,0 +1,2 @@
+Hello from a file: café "quoted" {not a hole} \n
+second line

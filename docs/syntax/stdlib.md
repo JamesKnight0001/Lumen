@@ -406,7 +406,7 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | Module | Functions |
 |---|---|
 | `path` | `join`, `dirname`, `basename`, `stem`, `ext`, `normalize`, `is_abs`, `with_ext`, `abs` |
-| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `funlock` |
+| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `embed_text`, `embed_bytes` ([packed files](../lumen/running.md#pack-files-into-the-program)), `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `funlock` |
 | `bits` | `popcount`, `clz32`, `ctz32`, `rotl32`, `rotr32`, `bswap32`, `bit_len`, `get`, `set`, `clear`, `toggle`, `f64_to_u64`/`u64_to_f64`, `f32_to_u32`/`u32_to_f32`, `f16`/`bf16` conversions |
 | `bytes` | `from_str`, `to_str`, `to_hex`, `from_hex`, `b64_encode`, `b64_decode`, `b64_decode_bytes`, `pack_u32_le/be`, `unpack_u32_le/be`, mutable `buf_new`/`buf_from`/`buf_push`/`buf_to_bytes`/`buf_free` |
 | `crypto` | `sha256`, `sha512`, `blake3`, `hmac_sha256`, `hkdf_sha256`, `pbkdf2_sha256`, `argon2id`, `aes_gcm_encrypt`/`decrypt`, `chacha20_poly1305_encrypt`/`decrypt`, `x25519_*`, `ed25519_*`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq`, `zeroize` |

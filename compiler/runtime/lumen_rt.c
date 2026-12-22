@@ -11310,6 +11310,11 @@ LumenVal lumen_bytes_b64_decode_bytes(LumenVal sv) {
     return lst;
 }
 
+/* The compiler replaces fs.embed_text by the text, and the path given to
+   fs.embed_bytes by the content of the file in base64. */
+LumenVal lumen_fs_embed_text(LumenVal text) { return text; }
+LumenVal lumen_fs_embed_bytes(LumenVal content) { return lumen_bytes_b64_decode_bytes(content); }
+
 LumenVal lumen_bytes_pack_u32_le(LumenVal nv) {
     uint32_t u = (uint32_t)lumen_to_int(nv);
     LumenVal lst = lumen_list_new(4);

@@ -65,6 +65,37 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 
 The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto=auto` to GCC by default (link-time optimization in parallel jobs), configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)
 
+### Pack files into the program
+
+`fs.embed_text("file")` and `fs.embed_bytes("file")` read a file while compiling and put its content in the program. The finished executable does not need the file, so templates, SQL, shaders, images and sounds can ship inside one binary. The path starts at the folder of the source file that names it, in imported modules too.
+
+```lumen,file: greeting.txt
+Hello from a packed file
+```
+
+```lumen
+import fs
+
+let greeting = fs.embed_text("greeting.txt")
+print(greeting.trim())           # Hello from a packed file
+let raw = fs.embed_bytes("greeting.txt")
+print(raw[0], raw[1])            # 72 101
+```
+
+`embed_text` gives a string and the file must be UTF-8. `embed_bytes` gives the same list of numbers as `fs.read_bytes`, for any file. Its content takes a third more space in the program than on disk, and each byte becomes a list element when the call runs, so call it once and keep the result.
+
+The path has to be a string literal, because the file is read before the program runs:
+
+```lumen,error
+import fs
+
+let name = "greeting.txt"
+print(fs.embed_text(name))
+# error: it takes one string literal
+```
+
+Use `fs.read_text` or `fs.read_bytes` for a path known only at run time. An application icon is separate: pass `--icon image.png` to `lumen build`.
+
 ## The REPL
 
 Start `lumen repl` for a prompt that remembers variables and function definitions. An expression prints its value. Closures can use variables from earlier submissions.

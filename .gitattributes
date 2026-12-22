@@ -4,6 +4,9 @@
 *.sh text eol=lf
 *.rs text eol=lf
 *.c text eol=lf
+# Packed into a program byte for byte.
+tests/regressions/embed_files/greeting.txt text eol=lf
+tests/regressions/embed_files/parts/pixel.bin binary
 # Tests compare these bytes, so trailing blanks in them are intended.
 tests/expected/** -whitespace
 tests/regressions/** -whitespace

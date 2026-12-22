@@ -1,0 +1,18 @@
+# Files packed into the program at compile time (LIB-05). Paths start at the
+# folder of the file that names them.
+import fs
+from parts.logo import pixels, banner
+
+const GREETING = fs.embed_text("greeting.txt")
+
+fn lines():
+    let bytes = fs.embed_bytes("parts/pixel.bin")
+    return [GREETING.len(), bytes.len(), bytes[1]]
+
+print(GREETING.split("\n")[1])
+print(GREETING.contains("café \"quoted\" {not a hole} \\n"))
+print(lines())
+print(pixels())
+print(banner() == GREETING)
+let later = fn(): fs.embed_text("greeting.txt").len()
+print(later())

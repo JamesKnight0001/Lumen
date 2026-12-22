@@ -17,6 +17,7 @@ mod shadow;
 pub mod consts;
 pub mod cycles;
 pub mod defaults;
+mod embed;
 pub mod desugar;
 pub mod dispatch;
 pub mod docgen;
@@ -424,6 +425,7 @@ pub fn compile_with_target(
     target: Option<hosted_target::HostedTarget>,
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
+    embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     let options = shadow::Options {
         entry: true,
         hosted: target.is_some(),
@@ -464,6 +466,7 @@ pub fn compile_repl_submission(
     lifter: &mut lift::ReplLifter,
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
+    embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;

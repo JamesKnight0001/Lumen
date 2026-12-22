@@ -4920,6 +4920,27 @@ pub static MODULE_FUNCS: &[ModuleFn] = &[
             Err(_) => Ok(Value::Nil),
         },
     },
+    // `embed` replaces this call with the text of the file.
+    ModuleFn {
+        module: "fs",
+        name: "embed_text",
+        arity: 1,
+        symbol: "lumen_fs_embed_text",
+        eval: |_| Err("fs.embed_text was not replaced by its file".into()),
+    },
+    // `embed` replaces the path with the content of the file in base64.
+    ModuleFn {
+        module: "fs",
+        name: "embed_bytes",
+        arity: 1,
+        symbol: "lumen_fs_embed_bytes",
+        eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
+            Some(b) => Ok(list_val(
+                b.into_iter().map(|x| Value::Int(x as i64)).collect(),
+            )),
+            None => Ok(Value::Nil),
+        },
+    },
     ModuleFn {
         module: "fs",
         name: "write_text",
