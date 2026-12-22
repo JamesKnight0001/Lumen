@@ -34,8 +34,9 @@ from gen import Gen  # noqa: E402
 from gen2 import Gen2  # noqa: E402
 from gen3 import Gen3  # noqa: E402
 from gen4 import Gen4  # noqa: E402
+from gen5 import Gen5  # noqa: E402
 
-GENERATORS = {"1": Gen, "2": Gen2, "3": Gen3, "4": Gen4}
+GENERATORS = {"1": Gen, "2": Gen2, "3": Gen3, "4": Gen4, "5": Gen5}
 EXE = ".exe" if os.name == "nt" else ""
 ROOT = os.path.dirname(os.path.dirname(HERE))
 DEFAULT_LUMEN = os.environ.get("LUMEN_BIN") or os.path.join(ROOT, "compiler", "target", "debug", "lumen" + EXE)
@@ -191,7 +192,7 @@ def save(fail, opts):
 def main(argv=None, runner=run_cmd):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--lumen", default=DEFAULT_LUMEN)
-    ap.add_argument("--generators", default="1,2,3,4")
+    ap.add_argument("--generators", default="1,2,3,4,5")
     ap.add_argument("--seeds", type=int, default=200, help="programs per generator")
     ap.add_argument("--first-seed", type=int, default=1)
     ap.add_argument("--native-every", type=int, default=5, help="0 runs no native builds")
