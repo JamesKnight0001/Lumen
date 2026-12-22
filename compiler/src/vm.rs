@@ -1692,6 +1692,23 @@ impl<'a> FnCompiler<'a> {
                 Ok(dst)
             }
             Expr::Method { obj, name, args } => {
+                // Any stdlib module name may be a module call: an unknown
+                // function then reports "math: no function ..." at run time,
+                // as the interpreter does, instead of "undefined variable: math".
+                let module = match &**obj {
+                    Expr::Ident(m)
+                        if crate::builtins::is_module(m) || (m == "parallel" && name == "for_range") =>
+                    {
+                        Some(m)
+                    }
+                    _ => None,
+                };
+                // The receiver comes first: an argument may replace the field
+                // or variable it was read from.
+                let recv = match module {
+                    Some(_) => None,
+                    None => Some(self.compile_expr(obj)?),
+                };
                 let argc = args.len() as u16;
                 let arg_start = self.next_reg;
                 self.next_reg = self.next_reg.saturating_add(argc);
@@ -1705,41 +1722,32 @@ impl<'a> FnCompiler<'a> {
                 let method = self.intern_name(name);
                 let dst = self.alloc_reg();
 
-                if let Expr::Ident(m) = &**obj {
-                    // Any stdlib module name may be a module call: an
-                    // unknown function then reports "math: no function ..."
-                    // at run time, as the interpreter does, instead of
-                    // "undefined variable: math".
-                    let may_be_mod = crate::builtins::is_module(m)
-                        || (m == "parallel" && name == "for_range");
-                    if may_be_mod {
-                        let local_slot = if !self.is_top_level {
-                            self.locals.get(m).copied()
-                        } else {
-                            None
-                        };
-                        let global_slot = self.shared.global_ids.get(m).copied();
-                        let module_name = self.intern_name(m);
-                        self.emit(Op::CallModuleOrMethod {
-                            dst,
-                            obj: None,
-                            module_name,
-                            global_slot,
-                            local_slot,
-                            method,
-                            arg_start,
-                            argc,
-                            may_be_module: true,
-                        });
-                        return Ok(dst);
-                    }
+                if let Some(m) = module {
+                    let local_slot = if !self.is_top_level {
+                        self.locals.get(m).copied()
+                    } else {
+                        None
+                    };
+                    let global_slot = self.shared.global_ids.get(m).copied();
+                    let module_name = self.intern_name(m);
+                    self.emit(Op::CallModuleOrMethod {
+                        dst,
+                        obj: None,
+                        module_name,
+                        global_slot,
+                        local_slot,
+                        method,
+                        arg_start,
+                        argc,
+                        may_be_module: true,
+                    });
+                    return Ok(dst);
                 }
 
-                let obj_r = self.compile_expr(obj)?;
                 let module_name = self.intern_name("");
                 self.emit(Op::CallModuleOrMethod {
                     dst,
-                    obj: Some(obj_r),
+                    obj: recv,
                     module_name,
                     global_slot: None,
                     local_slot: None,

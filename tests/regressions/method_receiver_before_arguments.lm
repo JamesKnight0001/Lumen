@@ -1,0 +1,34 @@
+# A method call reads its receiver before its arguments run, so an argument
+# that replaces the field does not redirect the call.
+struct Q:
+    n: int
+    xs: list
+
+impl Q:
+    fn swap(self):
+        self.xs = [7]
+        return 1
+    fn all(self, a, b, c):
+        return [self.n, a, b, c]
+
+fn main():
+    let q = Q(n: 1, xs: [])
+    let old = q.xs
+    q.xs.push(q.swap())
+    print("push", old, q)
+    old = q.xs
+    q.xs.extend([q.swap()])
+    print("extend", old, q)
+    old = q.xs
+    q.xs.insert(0, q.swap())
+    print("insert", old, q)
+    q.xs = [4, 1]
+    print(q.xs.contains(q.swap()), q.xs)
+    print(q.all(q.xs[0], q.swap(), q.xs))
+    q.xs.push(q.xs.pop() + 1)
+    print(q)
+    let m = {"a": [1], "b": 2}
+    let kept = m["a"]
+    m["a"].push(len(m.remove("a")))
+    print(m, kept)
+main()
