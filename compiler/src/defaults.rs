@@ -67,6 +67,7 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
         }
     }
     if let Some(name) = value_refs.refs.iter().min() {
+        let name = crate::imports::source_name(name);
         return Err(crate::CompileError::Parse(format!(
             "fn {name}: default arguments are not available through function values"
         )));
@@ -89,6 +90,7 @@ fn validate(name: &str, ds: &[Option<Expr>]) -> Result<(), crate::CompileError> 
         if d.is_some() {
             seen = true;
         } else if seen {
+            let name = crate::imports::source_name(name);
             return Err(crate::CompileError::Parse(format!(
                 "fn {name}: a parameter without a default cannot follow one with a default"
             )));

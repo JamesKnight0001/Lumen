@@ -1415,6 +1415,18 @@ mod tests {
     }
 }
 
+/// The name the source gives a function: `name` without its internal module
+/// prefix, if it has one.
+pub fn source_name(name: &str) -> &str {
+    let Some(after) = name.strip_prefix("__lm_m") else {
+        return name;
+    };
+    after
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix("__")
+        .unwrap_or(name)
+}
+
 /// `msg` with every internal module prefix (`__lm_m<id>__`) removed, so a
 /// diagnostic names `bad` rather than `__lm_m2__bad`.
 pub fn demangle_message(msg: &str) -> String {

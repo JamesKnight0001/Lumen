@@ -1356,8 +1356,9 @@ pub fn repl_completions(prefix: &str, env: &HashMap<String, interp::Value>) -> V
         }
     }
     for k in env.keys() {
+        let k = lumenc::imports::source_name(k);
         if k.starts_with(prefix) {
-            matches.insert(k.clone());
+            matches.insert(k.to_string());
         }
     }
     matches.into_iter().collect()
@@ -1425,7 +1426,8 @@ pub fn run_repl_v2() {
                 } else {
                     for k in keys {
                         if let Some(v) = env.get(&k) {
-                            println!("  {k}: {} = {v}", value_type_label(v));
+                            let name = lumenc::imports::source_name(&k);
+                            println!("  {name}: {} = {v}", value_type_label(v));
                         }
                     }
                 }
@@ -1539,7 +1541,7 @@ pub fn run_repl_v2() {
             match interp.repl_exec(s, &mut env) {
                 Ok(Some(v)) if !matches!(v, interp::Value::Nil) => println!("{v}"),
                 Ok(_) => {}
-                Err(e) => eprintln!("runtime error: {e}"),
+                Err(e) => eprintln!("runtime error: {}", lumenc::imports::demangle_message(&e)),
             }
         }
     }

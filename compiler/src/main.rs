@@ -3008,6 +3008,7 @@ fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
 }
 
 fn print_pretty(kind: &str, msg: &str, src: &str) {
+    let msg = &lumenc::imports::demangle_message(msg);
     let (raw_line, col_no) = find_line_col(msg);
     // A line inside an imported module is encoded with its file (srcmap):
     // name that file and show its source instead of the entry file's.
@@ -3117,7 +3118,7 @@ fn fatal_runtime(msg: &str, line: u32, src: &str, trace: &[String]) -> ! {
     if !trace.is_empty() {
         eprintln!("stack trace:");
         for (i, name) in trace.iter().take(16).enumerate() {
-            eprintln!("  #{i} {name}");
+            eprintln!("  #{i} {}", lumenc::imports::source_name(name));
         }
     }
     std::process::exit(1);

@@ -1,0 +1,102 @@
+# A function, parameter or variable that reuses a builtin's name replaces the
+# builtin wherever it is in scope, whatever arguments the call passes (LANG-40).
+fn sum(n):
+    let t = 0
+    for i in 0..n:
+        t += i
+    return t
+
+fn len(x):
+    let r = "len:"
+    for i in 0..2:
+        r = r + str(i)
+    return r + type(x)
+
+fn max(a, b):
+    let r = a
+    if b > a:
+        r = b
+    return r
+
+fn min(a, b = 0):
+    let r = a
+    if b < a:
+        r = b
+    return r
+
+fn abs(x):
+    let r = x
+    if x < 0:
+        r = 0 - x
+    return [r]
+
+fn range(lo, hi):
+    let out = []
+    for i in lo..hi:
+        out.push(i * 10)
+    return out
+
+fn round(x):
+    let r = "round"
+    while x > 1:
+        r = r + "+"
+        x -= 1
+    return r
+
+fn print_all(items):
+    for x in items:
+        print(x)
+
+print(sum(4))
+print(sum(5) + 1)
+print(len([1, 2, 3]), len("abc"))
+print(max(3, 9), max(2.5, 1.5))
+print(min(3), min(3, 4))
+print(abs(-7), abs(2.5))
+print(range(1, 4))
+for v in range(0, 2):
+    print(v)
+print(round(3))
+
+# As values, in expressions, and called from other functions and methods.
+let pick = max
+print(pick(4, 2), type(sum))
+print([sum(i) for i in [1, 2, 3]])
+print(f"{sum(3)} {max(1, 2)}")
+
+struct Box:
+    items: list
+
+impl Box:
+    fn total(self):
+        return sum(self.items.len()) + max(1, 2)
+
+print(Box([1, 2, 3, 4]).total())
+
+fn recurse(n):
+    if n == 0:
+        return 0
+    return max(n, recurse(n - 1)) + sum(n)
+print(recurse(4))
+
+# A parameter or variable wins from where it is bound.
+fn apply(zip, a, b):
+    return zip(a, b)
+print(apply(fn(a, b) = a * 10 + b, 3, 4))
+
+fn local(xs):
+    let int = fn(x) = "local"
+    let get = fn(x) = int(x)
+    let sum = sum(6)
+    print(int("5"), get(1), sum)
+    let str = str(12)
+    return str + "!"
+print(local([1]))
+
+let ord = fn(a) = "ord " + a
+print(ord("A"))
+print([chr(3) for chr in [fn(n) = n + 1, fn(n) = n * 2]])
+
+# At the top level a variable that is not a function leaves the builtin alone.
+let float = float("2.5")
+print(float, float("1.5"))

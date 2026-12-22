@@ -6326,3 +6326,40 @@ if windows:
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// An exported function keeps its C name when it reuses a builtin's name, and
+/// calls to it from inside the library still reach it (LANG-40).
+#[test]
+fn exported_function_named_after_a_builtin_is_called_from_lumen_and_c() {
+    let dir = std::env::temp_dir().join(format!("lumen_builtin_export_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lib.lm"),
+        "export fn sum(n: i64) -> i64:\n    let t = 0\n    for i in 0..n:\n        t += i\n    return t\n\
+         export fn twice(n: i64) -> i64:\n    let r = sum(n)\n    return r + sum(n)\n",
+    )
+    .unwrap();
+    let program = lumenc::compile(
+        &std::fs::read_to_string(dir.join("lib.lm")).unwrap(),
+        &dir,
+        false,
+    )
+    .unwrap();
+    let exports: Vec<&str> = program
+        .iter()
+        .filter_map(|item| match item {
+            lumenc::ast::Item::Fn(f) if f.exported => Some(f.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(exports, ["sum", "twice"]);
+    std::fs::write(
+        dir.join("main.lm"),
+        "import lib\nprint(lib.sum(4), lib.twice(4))\n",
+    )
+    .unwrap();
+    let out = run_all_backends(&dir, &dir.join("main.lm"), "export_sum", cfg!(windows));
+    assert_eq!(out, "6 12\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

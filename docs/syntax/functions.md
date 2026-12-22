@@ -82,6 +82,21 @@ fn main():
     print(type(add))             # fn
 ```
 
+## Reusing a builtin's name
+
+A function you define replaces the builtin of the same name in the whole file, whatever arguments you pass:
+
+```lumen
+fn max(a, b):
+    if b > a:
+        return b
+    return a
+
+print(max(3, 9))   # 9
+```
+
+Other files are not affected; they import your `max` by name if they want it. Inside a function, a parameter or variable also replaces the builtin once it has a value. At the top level, only a variable that holds a function does, so `max` stays callable after `let max = max(scores)`.
+
 ## Anonymous functions and closures
 
 Write `fn(params) = expression` for an anonymous function that returns its

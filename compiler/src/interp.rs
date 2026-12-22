@@ -385,7 +385,7 @@ impl fmt::Display for Value {
                     .name
                     .strip_suffix(crate::lift::LIFTED_SUFFIX)
                     .unwrap_or(&def.name);
-                write!(f, "<fn {name}>")
+                write!(f, "<fn {}>", crate::imports::source_name(name))
             }
             Value::Struct { name, fields } => {
                 let fields = fields.borrow();

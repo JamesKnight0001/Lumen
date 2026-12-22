@@ -20,6 +20,8 @@ pub fn lift_program(prog: &mut Program) {
 pub struct ReplLifter {
     lifter: Lifter,
     cells: HashSet<String>,
+    /// Builtin names that earlier submissions defined.
+    pub names: crate::builtin_names::UserNames,
 }
 
 impl ReplLifter {

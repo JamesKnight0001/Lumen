@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod async_lower;
 pub mod bindgen;
+pub mod builtin_names;
 pub mod builtins;
 pub mod cabi;
 pub mod codegen;
@@ -426,6 +427,7 @@ pub fn compile_with_target(
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
     typecheck::check_program(&program).map_err(CompileError::Parse)?;
+    builtin_names::rename_user_definitions(&mut program, &mut Default::default());
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
@@ -453,6 +455,7 @@ pub fn compile_repl_submission(
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
+    builtin_names::rename_user_definitions(&mut program, &mut lifter.names);
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;

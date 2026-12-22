@@ -1718,7 +1718,7 @@ impl<'a> FnCompiler<'a> {
                             });
                             return Ok(dst);
                         }
-                        if is_builtin_fn_name(cname) {
+                        if crate::builtin_names::is_builtin_fn(cname) {
                             let name = self.intern_name(cname);
                             self.emit(Op::CallBuiltin {
                                 dst,
@@ -1980,37 +1980,6 @@ fn writes_no_locals(e: &Expr) -> bool {
         Expr::Method { obj, args, .. } => writes_no_locals(obj) && args.iter().all(writes_no_locals),
         _ => false,
     }
-}
-
-fn is_builtin_fn_name(name: &str) -> bool {
-    matches!(
-        name,
-        "print"
-            | "len"
-            | "str"
-            | "int"
-            | "float"
-            | "ord"
-            | "chr"
-            | "is_digit"
-            | "is_alpha"
-            | "is_space"
-            | "input"
-            | "abs"
-            | "round"
-            | "sum"
-            | "drop"
-            | "likely"
-            | "unlikely"
-            | "min"
-            | "max"
-            | "exit"
-            | "assert"
-            | "type"
-            | "range"
-            | "enumerate"
-            | "zip"
-    )
 }
 
 fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
