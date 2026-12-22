@@ -195,6 +195,7 @@ CASES = [
     ("tests/regressions/fault_in_own_cleanup.lm", "error_exact", None),
     ("tests/regressions/fault_top_level_cleanup.lm", "error_exact", None),
     ("tests/regressions/map_filter_callback_gc.lm", "both", None),
+    ("tests/regressions/annotated_repr_c_values.lm", "both", None),
     # --- multi-file showcases (kept) ---
     ("project/main.lm",    "both",       None),
     ("relimports/main.lm", "both",       None),   # relative imports (.mod / ..mod)

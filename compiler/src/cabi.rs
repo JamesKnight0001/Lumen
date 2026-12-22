@@ -1017,6 +1017,37 @@ pub struct ResolvedCAccess {
     pub bit_offset: Option<(u8, u8)>,
 }
 
+impl ResolvedCAccess {
+    /// The variable this access goes through when its annotation is a struct
+    /// or array by value, as in `p: V`. Such a variable holds either C memory
+    /// (an address or a cbuf) or an ordinary Lumen value like `V(x: 1)`. Each
+    /// engine asks at run time, and reads a Lumen value as if the variable had
+    /// no annotation. A typed pointer (`*V`) always holds an address.
+    pub fn by_value_root(&self) -> Option<&str> {
+        match &self.base {
+            Expr::Ident(n) if self.is_stack_val => Some(n),
+            Expr::SelfExpr if self.is_stack_val => Some("self"),
+            _ => None,
+        }
+    }
+}
+
+/// The variable that a chain of fields and indexes starts from.
+pub fn access_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident(n) => Some(n),
+        Expr::SelfExpr => Some("self"),
+        Expr::Field { obj, .. } | Expr::Index { obj, .. } => access_root(obj),
+        _ => None,
+    }
+}
+
+/// Whether a by-value C variable holds C memory rather than a Lumen value.
+pub fn is_c_memory(v: &crate::interp::Value) -> bool {
+    use crate::interp::Value;
+    matches!(v, Value::Int(_) | Value::CBuf(_))
+}
+
 /// Address of a typed C access whose base evaluated to `base` and whose
 /// dynamic index terms evaluated to `idx` (one per `acc.dyn_terms` entry).
 /// An integer base is the address; a cbuf (a repr(C) struct held by value)

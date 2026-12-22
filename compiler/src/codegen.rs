@@ -1164,6 +1164,77 @@ impl Codegen {
         Ok(addr_slot)
     }
 
+    /// Run `c` when a by-value C variable holds C memory, and otherwise
+    /// `ordinary` with the variable treated as unannotated.
+    fn gen_by_what_it_holds(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        root: &str,
+        ctx: &mut FnCtx,
+        out: &mut String,
+        c: impl FnOnce(&mut Self, &mut FnCtx, &mut String) -> Result<(), String>,
+        ordinary: impl FnOnce(&mut Self, &mut FnCtx, &mut String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (value, done) = (self.new_label("c_val"), self.new_label("c_done"));
+        self.gen_expr(&acc.base, ctx, out)?;
+        out.push_str("    mov rcx, rax\n    call lumen_is_c_memory\n    test eax, eax\n");
+        let _ = writeln!(out, "    je {value}");
+        c(self, ctx, out)?;
+        let _ = writeln!(out, "    jmp {done}\n{value}:");
+        let ty = ctx.var_types.remove(root);
+        let res = ordinary(self, ctx, out);
+        if let Some(ty) = ty {
+            ctx.var_types.insert(root.to_string(), ty);
+        }
+        res?;
+        let _ = writeln!(out, "{done}:");
+        Ok(())
+    }
+
+    /// Read the expression `e`, which resolved to the C access `acc`.
+    fn gen_caccess_read(
+        &mut self,
+        e: &Expr,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let Some(root) = acc.by_value_root() else {
+            return self.gen_caccess_load(acc, ctx, out);
+        };
+        self.gen_by_what_it_holds(
+            acc,
+            root,
+            ctx,
+            out,
+            |g, ctx, out| g.gen_caccess_load(acc, ctx, out),
+            |g, ctx, out| g.gen_expr(e, ctx, out),
+        )
+    }
+
+    /// `target = value` where `target` resolved to the C access `acc`.
+    fn gen_caccess_assign(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        target: &Expr,
+        value: &Expr,
+        ctx: &mut FnCtx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let Some(root) = acc.by_value_root() else {
+            return self.gen_caccess_store(acc, value, ctx, out);
+        };
+        let assign = Stmt::Assign { target: target.clone(), value: value.clone() };
+        self.gen_by_what_it_holds(
+            acc,
+            root,
+            ctx,
+            out,
+            |g, ctx, out| g.gen_caccess_store(acc, value, ctx, out),
+            |g, ctx, out| g.gen_stmt(&assign, ctx, out),
+        )
+    }
+
     fn gen_caccess_load(
         &mut self,
         acc: &crate::cabi::ResolvedCAccess,
@@ -2143,8 +2214,7 @@ impl Codegen {
                         crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)
                             .map_err(|e| self.err(e))?
                     {
-                        self.gen_caccess_store(&acc, value, ctx, out)?;
-                        return Ok(());
+                        return self.gen_caccess_assign(&acc, target, value, ctx, out);
                     }
                     self.gen_expr(obj, ctx, out)?;
                     let o = self.temp(ctx);
@@ -2170,8 +2240,7 @@ impl Codegen {
                         crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)
                             .map_err(|e| self.err(e))?
                     {
-                        self.gen_caccess_store(&acc, value, ctx, out)?;
-                        return Ok(());
+                        return self.gen_caccess_assign(&acc, target, value, ctx, out);
                     }
                     self.gen_expr(obj, ctx, out)?;
                     let o = self.temp(ctx);
@@ -3088,8 +3157,7 @@ impl Codegen {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
                     .map_err(|err| self.err(err))?
                 {
-                    self.gen_caccess_load(&acc, ctx, out)?;
-                    return Ok(());
+                    return self.gen_caccess_read(e, &acc, ctx, out);
                 }
                 self.gen_expr(obj, ctx, out)?;
                 let o = self.temp(ctx);
@@ -3126,8 +3194,7 @@ impl Codegen {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
                     .map_err(|err| self.err(err))?
                 {
-                    self.gen_caccess_load(&acc, ctx, out)?;
-                    return Ok(());
+                    return self.gen_caccess_read(e, &acc, ctx, out);
                 }
                 if let Some(msg) =
                     crate::cabi::field_on_extern_struct_call(e, &self.externs, &self.cabi)

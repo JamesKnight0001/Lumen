@@ -828,7 +828,7 @@ impl Interp {
             Stmt::Assign { target, value } => {
                 let v = self.eval(value, env)?;
                 if matches!(target, Expr::Field { .. } | Expr::Index { .. }) {
-                    if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &self.cur_types)? {
+                    if let Some(acc) = self.c_access(target, env)? {
                         self.interp_write_caccess(&acc, v, env)?;
                         return Ok(Flow::Normal);
                     }
@@ -1480,7 +1480,7 @@ impl Interp {
                 self.binop(*op, l, r)
             }
             Expr::Index { obj, index } => {
-                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &self.cur_types)? {
+                if let Some(acc) = self.c_access(e, env)? {
                     return self.interp_read_caccess(&acc, env);
                 }
                 let o = self.eval(obj, env)?;
@@ -1561,7 +1561,7 @@ impl Interp {
                 }
             }
             Expr::Field { obj, name } => {
-                if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &self.cur_types)? {
+                if let Some(acc) = self.c_access(e, env)? {
                     return self.interp_read_caccess(&acc, env);
                 }
                 let o = self.eval(obj, env)?;
@@ -2686,6 +2686,23 @@ impl Interp {
         match r? {
             Flow::Return(v) => Ok(v),
             _ => Ok(Value::Nil),
+        }
+    }
+
+    /// The C access `e` describes, or None for an ordinary Lumen access. A
+    /// by-value C variable that holds a Lumen value is an ordinary access.
+    fn c_access(
+        &self,
+        e: &Expr,
+        env: &HashMap<String, Value>,
+    ) -> Result<Option<crate::cabi::ResolvedCAccess>, String> {
+        let holds_c = |root: Option<&str>| root.and_then(|n| env.get(n)).map_or(true, crate::cabi::is_c_memory);
+        match crate::cabi::resolve_access(e, &self.cabi, &self.cur_types) {
+            Ok(acc) => Ok(acc.filter(|a| holds_c(a.by_value_root()))),
+            // An inner step such as `p.w` in `p.w[0]` names a C aggregate, but
+            // it is a plain field when `p` holds a Lumen value.
+            Err(_) if !holds_c(crate::cabi::access_root(e)) => Ok(None),
+            Err(msg) => Err(msg),
         }
     }
 

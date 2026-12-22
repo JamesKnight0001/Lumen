@@ -514,6 +514,16 @@ int64_t lumen_caddr(LumenVal v) {
     return lumen_to_int(v);
 }
 
+int is_int(LumenVal v);
+
+/* Whether a variable annotated with a repr(C) struct or array holds C memory
+   (an address or a cbuf) rather than an ordinary Lumen value. */
+int lumen_is_c_memory(LumenVal v) {
+    if (is_int(v)) return 1;
+    LumenObj *o = lumen_is_ptr(v) ? (LumenObj *)unbox_ptr(v) : NULL;
+    return o && o->kind == OBJ_CBUF;
+}
+
 LumenVal lumen_true(void)  { return QNAN | ((uint64_t)TAG_BOOL << TAG_SHIFT) | 1; }
 LumenVal lumen_false(void) { return QNAN | ((uint64_t)TAG_BOOL << TAG_SHIFT) | 0; }
 LumenVal lumen_bool(int b) { return b ? lumen_true() : lumen_false(); }

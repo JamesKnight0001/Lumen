@@ -182,6 +182,8 @@ enum Op {
     SetField { obj: u16, field: u32, val: u16 },
     // Typed C access (`*p`, `p.field`, `p[i]` on a `*T` or repr(C) value):
     // `base` holds the pointer, `idx` the dynamic index terms in order.
+    /// Whether a by-value C variable holds C memory rather than a Lumen value.
+    IsCMemory { dst: u16, src: u16 },
     CLoad { dst: u16, base: u16, idx: Box<[u16]>, acc: Box<crate::cabi::ResolvedCAccess> },
     CStore { src: u16, base: u16, idx: Box<[u16]>, acc: Box<crate::cabi::ResolvedCAccess> },
     // `local.field` read and write straight from a local slot, without
@@ -409,6 +411,58 @@ impl<'a> FnCompiler<'a> {
             idx.push(self.compile_expr(e)?);
         }
         Ok((base, idx.into_boxed_slice()))
+    }
+
+    /// Test what the by-value C variable `root` holds. Returns the jump that is
+    /// taken when it holds an ordinary Lumen value.
+    fn emit_c_memory_test(&mut self, acc: &crate::cabi::ResolvedCAccess) -> Result<usize, String> {
+        let src = self.compile_expr(&acc.base)?;
+        let dst = self.alloc_reg();
+        self.emit(Op::IsCMemory { dst, src });
+        Ok(self.emit(Op::JumpIfFalse { cond: dst, target: 0 }))
+    }
+
+    /// Compile with the variable `root` treated as unannotated.
+    fn without_c_type<T>(
+        &mut self,
+        root: &str,
+        compile: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let ty = self.cur_types.remove(root);
+        let res = compile(self);
+        if let Some(ty) = ty {
+            self.cur_types.insert(root.to_string(), ty);
+        }
+        res
+    }
+
+    fn patch_jump(&mut self, at: usize) {
+        let here = self.current_pc();
+        if let Op::Jump(t) = &mut self.ops[at] {
+            *t = here;
+        }
+    }
+
+    /// `target = value` where `target` is the C access `acc`.
+    fn compile_c_assign(
+        &mut self,
+        acc: crate::cabi::ResolvedCAccess,
+        target: &Expr,
+        value: &Expr,
+    ) -> Result<(), String> {
+        let Some(root) = acc.by_value_root().map(str::to_string) else {
+            return self.compile_c_store(acc, value);
+        };
+        let saved_top = self.next_reg;
+        let ordinary = self.emit_c_memory_test(&acc)?;
+        self.compile_c_store(acc, value)?;
+        let end = self.emit(Op::Jump(0));
+        let here = self.current_pc();
+        self.patch_false_jump(ordinary, here);
+        self.without_c_type(&root, |c| c.compile_assign(target, value))?;
+        self.patch_jump(end);
+        self.next_reg = saved_top;
+        Ok(())
     }
 
     fn compile_c_store(&mut self, acc: crate::cabi::ResolvedCAccess, value: &Expr) -> Result<(), String> {
@@ -713,7 +767,7 @@ impl<'a> FnCompiler<'a> {
                 if matches!(target, Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_)) =>
             {
                 match self.c_access(target)? {
-                    Some(acc) => self.compile_c_store(acc, value),
+                    Some(acc) => self.compile_c_assign(acc, target, value),
                     None => self.compile_assign(target, value),
                 }
             }
@@ -1155,9 +1209,23 @@ impl<'a> FnCompiler<'a> {
         Self::check_expr_supported(expr)?;
         if matches!(expr, Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. }) {
             if let Some(acc) = self.c_access(expr)? {
-                let (base, idx) = self.c_access_operands(&acc)?;
+                let root = acc.by_value_root().map(str::to_string);
+                let Some(root) = root else {
+                    let (base, idx) = self.c_access_operands(&acc)?;
+                    let dst = self.alloc_reg();
+                    self.emit(Op::CLoad { dst, base, idx, acc: Box::new(acc) });
+                    return Ok(dst);
+                };
                 let dst = self.alloc_reg();
+                let ordinary = self.emit_c_memory_test(&acc)?;
+                let (base, idx) = self.c_access_operands(&acc)?;
                 self.emit(Op::CLoad { dst, base, idx, acc: Box::new(acc) });
+                let end = self.emit(Op::Jump(0));
+                let here = self.current_pc();
+                self.patch_false_jump(ordinary, here);
+                let src = self.without_c_type(&root, |c| c.compile_expr(expr))?;
+                self.emit(Op::Move { dst, src });
+                self.patch_jump(end);
                 return Ok(dst);
             }
             if matches!(expr, Expr::Deref(_)) {
@@ -3353,6 +3421,11 @@ impl Vm {
                             other => Err(format!("cannot set field '{}' on {}", fname, other)),
                         }
                     }
+                }
+                Op::IsCMemory { dst, src } => {
+                    let held = crate::cabi::is_c_memory(&regs[*src as usize]);
+                    Value::store(&mut regs[*dst as usize], Value::Bool(held));
+                    Ok(None)
                 }
                 Op::CLoad { dst, base, idx, acc } => {
                     // No `?`: an error must stay in the loop to get its line

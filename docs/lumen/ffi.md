@@ -68,6 +68,26 @@ Bind a returned struct to a variable before reading its fields. `make_pair(5, 7)
 
 `tests/interop/call_abi.py` checks these calls against a C driver on every engine. It covers mixed integer and float arguments, stack spills and struct sizes from 3 to 24 bytes.
 
+A variable or parameter annotated with a repr(C) struct holds either kind of value: a Lumen struct such as `Pair(a: 15, b: 6)`, or C memory such as a returned struct or a cbuf. Fields read and write the same way for both, on every engine.
+
+~~~~lumen
+repr(C) struct Point:
+    x: i32
+    y: i32
+
+fn move_right(p: Point, by):
+    p.x += by
+
+let p: Point = Point(x: 1, y: 2)
+move_right(p, 5)
+print(p.x)                       # 6
+
+let raw = cffi.cbuf(8)
+let q: Point = raw
+move_right(q, 5)
+print(cffi.get_i32(raw, 0))      # 5
+~~~~
+
 ## Generating bindings from a C header
 
 `lumen bindgen` writes the `extern` block, structs and constants for a C library:

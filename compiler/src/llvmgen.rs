@@ -1355,7 +1355,7 @@ impl LlvmGen {
         crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)
             .ok()
             .flatten()
-            .filter(|acc| acc.bit_offset.is_none())
+            .filter(|acc| acc.bit_offset.is_none() && acc.by_value_root().is_none())
             .map(|acc| acc.ty)
     }
 
@@ -1373,6 +1373,77 @@ impl LlvmGen {
                 | CType::U64
                 | CType::Ptr(_)
         )
+    }
+
+    /// `i1` that says whether a by-value C variable holds C memory.
+    fn gen_is_c_memory(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        self.need("lumen_is_c_memory", "i32 @lumen_is_c_memory(i64)");
+        let base = self.gen_expr(&acc.base, ctx, out)?;
+        let held = self.vreg();
+        let bit = self.vreg();
+        let _ = writeln!(out, "  {held} = call i32 @lumen_is_c_memory(i64 {base})");
+        let _ = writeln!(out, "  {bit} = icmp ne i32 {held}, 0");
+        Ok(bit)
+    }
+
+    /// Run `c` when a by-value C variable holds C memory, and otherwise
+    /// `ordinary` with the variable treated as unannotated.
+    fn gen_by_what_it_holds(
+        &mut self,
+        acc: &crate::cabi::ResolvedCAccess,
+        root: &str,
+        ctx: &mut Ctx,
+        out: &mut String,
+        c: impl FnOnce(&mut Self, &mut Ctx, &mut String) -> Result<(), String>,
+        ordinary: impl FnOnce(&mut Self, &mut Ctx, &mut String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let bit = self.gen_is_c_memory(acc, ctx, out)?;
+        let (memory, value, done) = (self.label("c_mem"), self.label("c_val"), self.label("c_done"));
+        let _ = writeln!(out, "  br i1 {bit}, label %{memory}, label %{value}\n{memory}:");
+        c(self, ctx, out)?;
+        let _ = writeln!(out, "  br label %{done}\n{value}:");
+        let ty = ctx.var_types.remove(root);
+        let res = ordinary(self, ctx, out);
+        if let Some(ty) = ty {
+            ctx.var_types.insert(root.to_string(), ty);
+        }
+        res?;
+        let _ = writeln!(out, "  br label %{done}\n{done}:");
+        Ok(())
+    }
+
+    /// Read the expression `e`, which resolved to the C access `acc`.
+    fn gen_caccess_read(
+        &mut self,
+        e: &Expr,
+        acc: &crate::cabi::ResolvedCAccess,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<String, String> {
+        let Some(root) = acc.by_value_root() else {
+            return self.gen_caccess_load(acc, ctx, out);
+        };
+        let slot = self.vreg();
+        let _ = writeln!(out, "  {slot} = alloca i64");
+        let store = |v: String, out: &mut String| {
+            let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
+        };
+        self.gen_by_what_it_holds(
+            acc,
+            root,
+            ctx,
+            out,
+            |g, ctx, out| g.gen_caccess_load(acc, ctx, out).map(|v| store(v, out)),
+            |g, ctx, out| g.gen_expr(e, ctx, out).map(|v| store(v, out)),
+        )?;
+        let r = self.vreg();
+        let _ = writeln!(out, "  {r} = load i64, ptr {slot}");
+        Ok(r)
     }
 
     fn gen_caccess_load(
@@ -1681,6 +1752,28 @@ impl LlvmGen {
             CType::Struct(_) | CType::Array(_, _) | CType::Slice(_) => unreachable!(),
         }
         Ok(())
+    }
+
+    /// Store the boxed value `v` to `target`, which resolved to `acc`.
+    fn gen_caccess_write(
+        &mut self,
+        target: &Expr,
+        acc: &crate::cabi::ResolvedCAccess,
+        v: &str,
+        ctx: &mut Ctx,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let Some(root) = acc.by_value_root() else {
+            return self.gen_caccess_store(acc, v, ctx, out);
+        };
+        self.gen_by_what_it_holds(
+            acc,
+            root,
+            ctx,
+            out,
+            |g, ctx, out| g.gen_caccess_store(acc, v, ctx, out),
+            |g, ctx, out| g.gen_assign(target, v, ctx, out),
+        )
     }
 
     fn gen_caccess_store_expr(
@@ -2150,7 +2243,21 @@ impl LlvmGen {
                     if let Some(acc) =
                         crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)?
                     {
-                        self.gen_caccess_store_expr(&acc, value, ctx, out)?;
+                        let Some(root) = acc.by_value_root() else {
+                            self.gen_caccess_store_expr(&acc, value, ctx, out)?;
+                            return Ok(());
+                        };
+                        self.gen_by_what_it_holds(
+                            &acc,
+                            root,
+                            ctx,
+                            out,
+                            |g, ctx, out| g.gen_caccess_store_expr(&acc, value, ctx, out),
+                            |g, ctx, out| {
+                                let v = g.gen_expr(value, ctx, out)?;
+                                g.gen_assign(target, &v, ctx, out)
+                            },
+                        )?;
                         return Ok(());
                     }
                 }
@@ -3214,8 +3321,7 @@ impl LlvmGen {
             }
             Expr::Index { obj, index } => {
                 if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)? {
-                    self.gen_caccess_store(&acc, v, ctx, out)?;
-                    return Ok(());
+                    return self.gen_caccess_write(target, &acc, v, ctx, out);
                 }
                 if !ctx.has_try
                     && std::env::var("LUMEN_NO_LISTFAST").is_err()
@@ -3278,8 +3384,7 @@ impl LlvmGen {
             }
             Expr::Field { obj, name } => {
                 if let Some(acc) = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)? {
-                    self.gen_caccess_store(&acc, v, ctx, out)?;
-                    return Ok(());
+                    return self.gen_caccess_write(target, &acc, v, ctx, out);
                 }
                 let o = self.gen_expr(obj, ctx, out)?;
                 let nm = self.add_str(name);
@@ -3658,7 +3763,7 @@ impl LlvmGen {
             }
             Expr::Index { obj, index } => {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
-                    return self.gen_caccess_load(&acc, ctx, out);
+                    return self.gen_caccess_read(e, &acc, ctx, out);
                 }
                 if self.infer_recv_kind(obj, ctx) == Some(RecvKind::Map) {
                     self.need(
@@ -3714,7 +3819,7 @@ impl LlvmGen {
             }
             Expr::Field { obj, name } => {
                 if let Some(acc) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)? {
-                    return self.gen_caccess_load(&acc, ctx, out);
+                    return self.gen_caccess_read(e, &acc, ctx, out);
                 }
                 if let Some(msg) = crate::cabi::field_on_extern_struct_call(e, &self.externs, &self.cabi) {
                     return Err(format!("{msg} (line {})", ctx.dbg_line));
