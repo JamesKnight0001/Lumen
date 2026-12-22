@@ -35,6 +35,7 @@ Use the exact C widths. extern C and extern system are accepted by the parser; o
 | ptr, typed pointer, function pointer | Native pointer word; `cffi.cbuf` can be passed to a pointer parameter |
 | str parameter | Temporary NUL-terminated UTF-8 copy, valid for the duration of the call; interior NUL is rejected |
 | str return | Copies borrowed NUL-terminated UTF-8 without freeing it; NULL and invalid UTF-8 are errors |
+| `str?` parameter or return | Like `str`, and `nil` stands for NULL in both directions |
 | repr(C) struct pointer | Pass a writable cbuf with the native size and layout |
 | repr(C) struct by value | Native executables (LLVM and ASM) pass and return it with the platform C ABI; the interpreter and VM reject it, so pass a pointer there |
 
@@ -66,6 +67,31 @@ fn main():
 Bind a returned struct to a variable before reading its fields. `make_pair(5, 7).a` is a compile error that says to write `let p = make_pair(5, 7)` and then read `p.a`. The interpreter and the VM reject by-value structs with an error that names the function. Declare the parameter as a pointer and pass a cbuf when the same program has to run there.
 
 `tests/interop/call_abi.py` checks these calls against a C driver on every engine. It covers mixed integer and float arguments, stack spills and struct sizes from 3 to 24 bytes.
+
+## Generating bindings from a C header
+
+`lumen bindgen` writes the `extern` block, structs and constants for a C library:
+
+```text
+lumen bindgen C:/msys64/mingw64/include/sqlite3.h -o sqlite3.lm --lib C:/msys64/mingw64/bin/libsqlite3-0.dll
+```
+
+`--lib` is the library file that programs load. On Windows give its path unless it is a system DLL, because `lumen run` does not search `PATH`. `-I <dir>` and `-D <macro>` work as they do for a C compiler, and `--prefix sqlite3_` keeps only the names that start with that text.
+
+| C declaration | Binding |
+| --- | --- |
+| `const char *` parameter or result | `str?`: pass text or `nil`, get text or `nil` |
+| `char *`, `void *`, pointer to a type the header does not define | `*u8`: a handle, a cbuf or `nil` |
+| `T **`, such as `sqlite3 **out` | `*ptr`: pass an 8-byte cbuf, then read the pointer with `cffi.get_i64(slot, 0)` |
+| enum type | `i32` (`u32` or `i64` when a value needs it); each enumerator is a constant |
+| unnamed struct or union member | A record named after its parent and field, such as `event_detail` |
+| a member or parameter named like a Lumen keyword | The name with `_` added: `type` becomes `type_` |
+
+Bindings cover the header and the files it includes with `#include "..."`. Files included with `<...>` belong to other libraries, so only the records needed by value are copied from them.
+
+Some C declarations have no Lumen equivalent: `long double`, `static inline` functions, records under `#pragma pack`, and functions whose name is a Lumen keyword. They are listed with the reason under `# Not bound:` at the end of the file.
+
+`tests/interop/bindgen_headers.py` generates bindings for zlib, sqlite3 and curl, compares every record's size and alignment with the C compiler, and calls each library on every engine.
 
 ## Dynamic loading and buffers
 

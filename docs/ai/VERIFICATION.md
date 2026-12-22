@@ -92,6 +92,7 @@ the Lumen optimizer off. `LUMEN_BIN` or `--lumen` selects the compiler.
 
 - `python tests/interop/layout.py` compares repr(C) `sizeof`, `alignof` and `offsetof` with C. It runs on every host engine and, through clang, on every target.
 - `python tests/interop/call_abi.py` builds one C library and one C driver from a case table, and makes the same `extern` calls from Lumen. Scalar and pointer cases must print C's values on all four engines. By-value struct cases must match on LLVM and ASM, and the interpreted engines must reject them.
+- `python tests/interop/bindgen_headers.py` runs `lumen bindgen` on `bindgen_sample.h` and, when the C compiler finds them, on the zlib, sqlite3 and curl headers. The bindings must compile, match C's record sizes and alignments, and give C's results on all four engines. A header that is not installed is reported as SKIP.
 - To prove a check compares something, run `--mutate CASE.INDEX=TYPE`, for example `--mutate mixed.1=f64`. That declares one parameter wrongly, and the run must fail.
 
 ## Optional C runtime checks

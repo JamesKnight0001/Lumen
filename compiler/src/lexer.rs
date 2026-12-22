@@ -203,6 +203,11 @@ fn keyword(s: &str) -> Option<Tok> {
 /// Every keyword, for error messages that name one.
 const KEYWORDS: &[&str] = &["let", "mut", "fn", "if", "elif", "else", "for", "in", "while", "return", "match", "case", "struct", "enum", "trait", "impl", "import", "from", "as", "const", "export", "extern", "repr", "unsafe", "union", "static", "dynamic", "weak", "and", "or", "not", "true", "false", "nil", "break", "continue", "try", "catch", "raise", "defer", "errdefer", "do", "end", "self", "with"];
 
+/// Whether `s` is reserved and cannot name a declaration, field or parameter.
+pub fn is_keyword(s: &str) -> bool {
+    keyword(s).is_some()
+}
+
 /// The spelling of a keyword token, e.g. `end` for `Tok::End`.
 pub fn keyword_spelling(t: &Tok) -> Option<&'static str> {
     KEYWORDS.iter().copied().find(|k| keyword(k).as_ref() == Some(t))

@@ -139,7 +139,8 @@ def lumen_source():
 
 def run(cmd, env=None, timeout=300):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, "", str(e)
     return p.returncode, p.stdout.replace("\r\n", "\n"), p.stderr

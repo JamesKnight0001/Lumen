@@ -509,7 +509,7 @@ fn is_int_name(n: &str) -> bool {
 }
 
 fn is_float_name(n: &str) -> bool {
-    matches!(n, "float" | "f16" | "bf16" | "f32" | "f64")
+    matches!(n, "float" | "f16" | "bf16" | "f32" | "f64" | "c_float" | "c_double")
 }
 
 fn is_ptr_name(n: &str) -> bool {
@@ -559,7 +559,8 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
         (Type::Optional(e_inner), Type::Optional(a_inner)) => types_compatible(e_inner, a_inner),
         (Type::Optional(e_inner), a) => types_compatible(e_inner, a),
         (Type::Nil, Type::Nil) => true,
-        (Type::Ptr(_), Type::Nil) => true,
+        // NULL is a valid pointer, including "no callback".
+        (Type::Ptr(_) | Type::FnPtr { .. }, Type::Nil) => true,
         (Type::Ptr(_), Type::Ptr(_)) => true,
         (Type::Ptr(_), Type::Named(n)) | (Type::Named(n), Type::Ptr(_)) if is_ptr_name(n) => true,
         (Type::Named(e), Type::Nil) => e == "ptr",
@@ -583,7 +584,7 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
             false
         }
         (Type::Named(e), Type::FnPtr { .. }) if e == "ptr" => true,
-        (Type::FnPtr { .. }, Type::Named(a)) if a == "ptr" => true,
+        (Type::FnPtr { .. }, Type::Named(a)) if a == "ptr" || is_int_name(a) => true,
         (Type::FnPtr { .. }, Type::FnPtr { .. }) => true,
         (Type::Array(e, _), Type::Array(a, _))
         | (Type::Slice(e), Type::Slice(a))

@@ -215,7 +215,12 @@ struct FieldBinding {
 #[derive(Debug, Clone)]
 struct RecordBinding {
     is_union: bool,
+    packed: bool,
     fields: Vec<FieldBinding>,
+    /// Declared by the header itself, not by a system header it includes.
+    local: bool,
+    /// Why the record has no Lumen layout; pointers to it still work.
+    unsupported: Option<String>,
 }
 
 type CParam = (String, String);
@@ -232,7 +237,11 @@ struct CFnDecl {
 struct Bindings {
     consts: Vec<(String, ConstVal)>,
     records: BTreeMap<String, RecordBinding>,
+    /// Enum type names and the integer type that holds their values.
+    enums: HashMap<String, &'static str>,
     fns: Vec<CFnDecl>,
+    /// Declarations left out of the output, with the reason.
+    skipped: Vec<(String, String)>,
 }
 
 fn has_volatile_qual(raw: &str) -> bool {
@@ -242,7 +251,8 @@ fn has_volatile_qual(raw: &str) -> bool {
 
 fn strip_c_qualifiers(raw: &str) -> String {
     let mut parts = Vec::new();
-    for tok in raw.split_whitespace() {
+    let spaced = raw.replace('*', " * ");
+    for tok in spaced.split_whitespace() {
         if matches!(
             tok,
             "const" | "volatile" | "restrict" | "__restrict" | "__restrict__" | "struct" | "union" | "enum"
@@ -251,11 +261,29 @@ fn strip_c_qualifiers(raw: &str) -> String {
         }
         parts.push(tok);
     }
-    let mut s = parts.join(" ");
-    while s.contains("  ") {
-        s = s.replace("  ", " ");
+    parts.join(" ")
+}
+
+/// Map a parameter or return type. `const char *` is C text there, and it may
+/// be NULL, so it becomes `str?`. A struct field keeps the raw pointer because
+/// nothing copies text when a field is read.
+fn map_c_value_type(raw: &str, model: DataModel, aliases: &HashMap<String, String>) -> String {
+    let mut ty = raw.trim();
+    for _ in 0..16 {
+        let base = strip_c_qualifiers(ty);
+        if base == "char *" && !ty.contains("(*") {
+            let pointee = ty.split('*').next().unwrap_or("");
+            if pointee.split_whitespace().any(|w| w == "const") {
+                return "str?".into();
+            }
+            break;
+        }
+        match aliases.get(&base) {
+            Some(next) if next.trim() != base => ty = next.trim(),
+            _ => break,
+        }
     }
-    s.trim().to_string()
+    map_c_type_with_ctx(raw, model, aliases)
 }
 
 fn split_c_params(s: &str) -> Vec<String> {
@@ -403,7 +431,12 @@ fn map_c_type_depth(
     }
     let s = strip_c_qualifiers(trimmed);
     if s.ends_with('*') {
-        let inner = s.trim_end_matches('*').trim();
+        let stars = s.chars().filter(|c| *c == '*').count();
+        let inner = s.trim_end_matches(['*', ' ']);
+        if stars > 1 {
+            // A pointer to a pointer, such as `sqlite3 **out`.
+            return "*ptr".into();
+        }
         if matches!(inner, "void" | "char" | "signed char" | "unsigned char") || inner.is_empty() {
             return "*u8".into();
         }
@@ -444,7 +477,9 @@ fn map_c_type_depth(
         "_Float16" => "f16".into(),
         "__bf16" => "bf16".into(),
         "float" => "f32".into(),
-        "double" | "long double" => "f64".into(),
+        "double" => "f64".into(),
+        // Not f64: x87 and binary128 targets pass it differently.
+        "long double" => "long_double".into(),
         other => {
             if let Some(target) = aliases.get(other) {
                 if target != other {
@@ -644,26 +679,85 @@ fn sanitize_ident(s: &str, fallback: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if clean.is_empty() || matches!(clean.as_str(), "type" | "fn" | "let" | "in" | "as" | "if" | "else" | "match" | "return" | "struct") {
+    if clean.is_empty() || clean == "type" || crate::lexer::is_keyword(&clean) {
         if clean.is_empty() { fallback.into() } else { format!("{clean}_") }
     } else {
         clean
     }
 }
 
-fn node_loc_file(node: &Json) -> Option<&str> {
-    let loc = node.get("loc")?;
-    if let Some(inc) = loc
-        .get("includedFrom")
-        .and_then(|v| v.get("file"))
-        .and_then(|v| v.as_str())
-    {
-        return Some(inc);
+/// The file each top-level declaration comes from. Clang prints a location's
+/// `file` only when it differs from the last one printed, so every location in
+/// the tree has to be read in document order.
+#[derive(Default)]
+struct FileTracker {
+    current: String,
+}
+
+impl FileTracker {
+    /// Follow one declaration and return the file that holds its name.
+    fn enter(&mut self, node: &Json) -> String {
+        let Json::Obj(kvs) = node else { return self.current.clone() };
+        let mut file = self.current.clone();
+        for (key, value) in kvs {
+            match key.as_str() {
+                "loc" => {
+                    self.location(value);
+                    file = self.current.clone();
+                }
+                "range" => self.location(value),
+                "inner" => {
+                    for child in value.as_arr().unwrap_or(&[]) {
+                        self.enter(child);
+                    }
+                }
+                _ => {}
+            }
+        }
+        file
     }
-    if let Some(f) = loc.get("file").and_then(|v| v.as_str()) {
-        return Some(f);
+
+    fn location(&mut self, loc: &Json) {
+        let Json::Obj(kvs) = loc else { return };
+        for (key, value) in kvs {
+            match key.as_str() {
+                "file" => self.current = value.as_str().unwrap_or("").to_string(),
+                "begin" | "end" | "spellingLoc" | "expansionLoc" => self.location(value),
+                _ => {}
+            }
+        }
     }
-    None
+}
+
+fn path_key(path: &Path) -> String {
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = full.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) { text.to_ascii_lowercase() } else { text }
+}
+
+/// The header and every file it reaches through `#include "..."`. Libraries
+/// split their public API that way; `<...>` names somebody else's header.
+fn own_headers(header: &Path) -> Vec<PathBuf> {
+    let mut files = vec![header.to_path_buf()];
+    let mut seen: HashSet<String> = HashSet::from([path_key(header)]);
+    let mut next = 0;
+    while next < files.len() {
+        let file = files[next].clone();
+        next += 1;
+        let Ok(bytes) = std::fs::read(&file) else { continue };
+        for line in strip_c_comments(&String::from_utf8_lossy(&bytes)).lines() {
+            let Some(rest) = line.trim_start().strip_prefix('#') else { continue };
+            let Some(rest) = rest.trim_start().strip_prefix("include") else { continue };
+            let Some(name) = rest.trim_start().strip_prefix('"').and_then(|r| r.split('"').next()) else {
+                continue;
+            };
+            let target = file.parent().unwrap_or(Path::new(".")).join(name);
+            if target.is_file() && seen.insert(path_key(&target)) {
+                files.push(target);
+            }
+        }
+    }
+    files
 }
 
 fn find_json_value_i64(node: &Json) -> Option<i64> {
@@ -682,217 +776,372 @@ fn find_json_value_i64(node: &Json) -> Option<i64> {
     None
 }
 
+fn json_str<'a>(node: &'a Json, key: &str) -> &'a str {
+    node.get(key).and_then(Json::as_str).unwrap_or("")
+}
+
+fn qual_type(node: &Json) -> &str {
+    node.get("type").map_or("", |t| json_str(t, "qualType"))
+}
+
+fn is_unnamed(qual: &str) -> bool {
+    qual.contains("(unnamed") || qual.contains("(anonymous")
+}
+
+/// State for one walk over clang's JSON AST.
+struct ClangWalk<'a> {
+    model: DataModel,
+    aliases: HashMap<String, String>,
+    /// Unnamed enums and records, waiting for the typedef that names them.
+    unnamed_enums: HashMap<String, &'static str>,
+    unnamed_records: HashMap<String, RecordBinding>,
+    b: &'a mut Bindings,
+}
+
+impl ClangWalk<'_> {
+    fn enum_decl(&mut self, node: &Json, local: bool) {
+        let (mut next, mut max) = (0i64, 0i64);
+        for item in node.get("inner").and_then(Json::as_arr).unwrap_or(&[]) {
+            if json_str(item, "kind") != "EnumConstantDecl" {
+                continue;
+            }
+            let val = find_json_value_i64(item).unwrap_or(next);
+            next = val.wrapping_add(1);
+            max = max.max(val);
+            if local {
+                self.b.consts.push((json_str(item, "name").to_string(), ConstVal::Int(val)));
+            }
+        }
+        let ty = if max > i64::from(u32::MAX) {
+            "i64"
+        } else if max > i64::from(i32::MAX) {
+            "u32"
+        } else {
+            "i32"
+        };
+        match json_str(node, "name") {
+            "" => {
+                self.unnamed_enums.insert(json_str(node, "id").to_string(), ty);
+            }
+            name => {
+                self.b.enums.insert(name.to_string(), ty);
+            }
+        }
+    }
+
+    /// Record a struct or union, and the records declared inside it. `name` is
+    /// the C tag, or a name made from the enclosing field.
+    fn record_decl(&mut self, node: &Json, name: &str, local: bool) {
+        if node.get("completeDefinition").and_then(Json::as_bool) != Some(true) {
+            return;
+        }
+        let mut rec = RecordBinding {
+            is_union: json_str(node, "tagUsed") == "union",
+            packed: false,
+            fields: Vec::new(),
+            local,
+            unsupported: None,
+        };
+        let mut pending: Option<&Json> = None;
+        for child in node.get("inner").and_then(Json::as_arr).unwrap_or(&[]) {
+            match json_str(child, "kind") {
+                "RecordDecl" if json_str(child, "name").is_empty() => pending = Some(child),
+                "RecordDecl" => self.record_decl(child, json_str(child, "name"), local),
+                "EnumDecl" => self.enum_decl(child, local),
+                "PackedAttr" => rec.packed = true,
+                "MaxFieldAlignmentAttr" => {
+                    rec.unsupported = Some("it uses #pragma pack".into());
+                }
+                "AlignedAttr" => rec.unsupported = Some("it sets its own alignment".into()),
+                "FieldDecl" => {
+                    let idx = rec.fields.len();
+                    let cname = json_str(child, "name");
+                    let fname = if cname.is_empty() {
+                        format!("_anon{idx}")
+                    } else {
+                        sanitize_ident(cname, &format!("f{idx}"))
+                    };
+                    let mut qual = qual_type(child).to_string();
+                    let is_bits = child.get("isBitfield").and_then(Json::as_bool) == Some(true);
+                    if is_bits && cname.is_empty() {
+                        rec.unsupported = Some("it has an unnamed bitfield".into());
+                    }
+                    if is_unnamed(&qual) {
+                        if let Some(sub) = pending {
+                            let sub_name = format!("{name}_{}", fname.trim_start_matches('_'));
+                            self.record_decl(sub, &sub_name, local);
+                            let suffix = qual.rfind(')').map_or("", |p| &qual[p + 1..]);
+                            qual = format!("{sub_name}{suffix}");
+                        } else {
+                            // An enum declared in place.
+                            qual = "int".into();
+                        }
+                    }
+                    let ty = map_c_type_with_ctx(&qual, self.model, &self.aliases);
+                    rec.fields.push(FieldBinding {
+                        name: fname,
+                        ty: if ty.is_empty() { "*u8".into() } else { ty },
+                        is_volatile: has_volatile_qual(&qual),
+                        bit_width: is_bits
+                            .then(|| find_json_value_i64(child).and_then(|v| u8::try_from(v).ok()))
+                            .flatten(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if rec.fields.is_empty() {
+            return;
+        }
+        if name.is_empty() {
+            self.unnamed_records.insert(json_str(node, "id").to_string(), rec);
+        } else {
+            self.b.records.insert(name.to_string(), rec);
+        }
+    }
+
+    fn typedef_decl(&mut self, node: &Json) {
+        let name = json_str(node, "name");
+        let qual = qual_type(node);
+        for child in node.get("inner").and_then(Json::as_arr).unwrap_or(&[]) {
+            for key in ["ownedTagDecl", "decl"] {
+                let id = child.get(key).map_or("", |d| json_str(d, "id"));
+                if let Some(ty) = self.unnamed_enums.remove(id) {
+                    self.b.enums.insert(name.to_string(), ty);
+                }
+                if let Some(rec) = self.unnamed_records.remove(id) {
+                    self.b.records.insert(name.to_string(), rec);
+                }
+            }
+        }
+        if !qual.is_empty() && !is_unnamed(qual) && strip_c_qualifiers(qual) != name {
+            self.aliases.insert(name.to_string(), qual.to_string());
+        }
+    }
+
+    fn function_decl(&mut self, node: &Json) {
+        let name = json_str(node, "name");
+        let qual = qual_type(node);
+        if json_str(node, "storageClass") == "static" {
+            self.b.skipped.push((name.to_string(), "a static inline function has no symbol to call".into()));
+            return;
+        }
+        // `void (*(int))(int)` returns a function pointer.
+        let (ret_raw, rest) = qual.split_once('(').unwrap_or((qual, ""));
+        let ret = if rest.trim_start().starts_with('*') {
+            "ptr".to_string()
+        } else {
+            map_c_value_type(ret_raw, self.model, &self.aliases)
+        };
+        let params = node
+            .get("inner")
+            .and_then(Json::as_arr)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|c| json_str(c, "kind") == "ParmVarDecl")
+            .enumerate()
+            .map(|(i, pv)| {
+                let ty = map_c_value_type(qual_type(pv), self.model, &self.aliases);
+                (
+                    sanitize_ident(json_str(pv, "name"), &format!("arg{i}")),
+                    if ty.is_empty() { "*u8".into() } else { ty },
+                )
+            })
+            .collect();
+        self.b.fns.push(CFnDecl {
+            name: name.to_string(),
+            params,
+            ret: (!ret.is_empty()).then_some(ret),
+            is_variadic: node.get("variadic").and_then(Json::as_bool) == Some(true) || qual.ends_with("...)"),
+        });
+    }
+}
+
 fn parse_clang_json(
-    json_str: &str,
-    header: &Path,
+    json_str_src: &str,
+    own: &[PathBuf],
     model: DataModel,
     b: &mut Bindings,
 ) -> Result<(), String> {
     let mut p = JsonParser {
-        b: json_str.as_bytes(),
+        b: json_str_src.as_bytes(),
         pos: 0,
     };
     let root = p.parse()?;
-    let hname = header
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_string();
-    let Some(inner) = root.get("inner").and_then(|v| v.as_arr()) else {
-        return Ok(());
+    let own: HashSet<String> = own.iter().map(|f| path_key(f)).collect();
+    let mut is_own: HashMap<String, bool> = HashMap::new();
+    let mut files = FileTracker::default();
+    let mut walk = ClangWalk {
+        model,
+        aliases: HashMap::new(),
+        unnamed_enums: HashMap::new(),
+        unnamed_records: HashMap::new(),
+        b,
     };
-    let mut typedef_records: BTreeMap<String, String> = BTreeMap::new();
-    let mut typedef_aliases: HashMap<String, String> = HashMap::new();
-    let mut anon_id_to_rec: BTreeMap<String, RecordBinding> = BTreeMap::new();
-    let mut id_to_rec_name: HashMap<String, String> = HashMap::new();
-    let mut cur_file_local = false;
-
-    for node in inner {
-        if let Some(f) = node_loc_file(node) {
-            let norm = f.replace('\\', "/");
-            cur_file_local = norm == hname || norm.ends_with(&format!("/{hname}"));
-        }
-        let kind = node.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let is_implicit = node.get("isImplicit").and_then(|v| v.as_bool()) == Some(true);
-        if kind == "TypedefDecl" && !is_implicit {
-            if let Some(tname) = node.get("name").and_then(|v| v.as_str()) {
-                let qual = node
-                    .get("type")
-                    .and_then(|t| t.get("desugaredQualType").or_else(|| t.get("qualType")))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if !qual.is_empty()
-                    && !qual.contains("unnamed struct")
-                    && !qual.contains("unnamed union")
-                {
-                    typedef_aliases
-                        .entry(tname.to_string())
-                        .or_insert_with(|| qual.to_string());
-                }
-            }
-        }
-        if !cur_file_local || is_implicit {
+    for node in root.get("inner").and_then(Json::as_arr).unwrap_or(&[]) {
+        let file = files.enter(node);
+        let local = *is_own
+            .entry(file)
+            .or_insert_with_key(|f| own.contains(&path_key(Path::new(f))));
+        if node.get("isImplicit").and_then(Json::as_bool) == Some(true) {
             continue;
         }
-        match kind {
-            "EnumDecl" => {
-                if let Some(items) = node.get("inner").and_then(|v| v.as_arr()) {
-                    let mut next_val = 0i64;
-                    for ec in items {
-                        if ec.get("kind").and_then(|v| v.as_str()) != Some("EnumConstantDecl") {
-                            continue;
-                        }
-                        if let Some(name) = ec.get("name").and_then(|v| v.as_str()) {
-                            let val = find_json_value_i64(ec).unwrap_or(next_val);
-                            b.consts.push((name.to_string(), ConstVal::Int(val)));
-                            next_val = val + 1;
-                        }
-                    }
-                }
-            }
-            "RecordDecl" => {
-                let is_union = node.get("tagUsed").and_then(|v| v.as_str()) == Some("union");
-                let fields: Vec<FieldBinding> = node
-                    .get("inner")
-                    .and_then(|v| v.as_arr())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter(|c| c.get("kind").and_then(|v| v.as_str()) == Some("FieldDecl"))
-                            .enumerate()
-                            .map(|(i, fld)| {
-                                let fnm = fld
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| sanitize_ident(s, &format!("f{i}")))
-                                    .unwrap_or_else(|| format!("f{i}"));
-                                let raw_qual = fld
-                                    .get("type")
-                                    .and_then(|t| t.get("qualType"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let is_volatile = has_volatile_qual(raw_qual);
-                                let fty = map_c_type_with_ctx(raw_qual, model, &typedef_aliases);
-                                let bit_width = if fld.get("isBitfield").and_then(|v| v.as_bool()) == Some(true) {
-                                    find_json_value_i64(fld).and_then(|v| u8::try_from(v).ok())
-                                } else {
-                                    None
-                                };
-                                FieldBinding {
-                                    name: fnm,
-                                    ty: if fty.is_empty() { "*u8".into() } else { fty },
-                                    is_volatile,
-                                    bit_width,
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !fields.is_empty() {
-                    let rec = RecordBinding { is_union, fields };
-                    let name = node
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if !name.is_empty() {
-                        if let Some(id) = node.get("id").and_then(|v| v.as_str()) {
-                            id_to_rec_name.insert(id.to_string(), name.to_string());
-                        }
-                        b.records.insert(name.to_string(), rec);
-                    } else if let Some(id) = node.get("id").and_then(|v| v.as_str()) {
-                        anon_id_to_rec.insert(id.to_string(), rec);
-                    }
-                }
-            }
-            "TypedefDecl" => {
-                if let Some(tname) = node.get("name").and_then(|v| v.as_str()) {
-                    let qual = node
-                        .get("type")
-                        .and_then(|t| t.get("qualType"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !qual.is_empty() && !qual.contains("unnamed struct") && !qual.contains("unnamed union") {
-                        typedef_aliases.insert(tname.to_string(), qual.to_string());
-                    }
-                    if let Some(arr) = node.get("inner").and_then(|v| v.as_arr()) {
-                        for c in arr {
-                            let tag_id = c
-                                .get("ownedTagDecl")
-                                .and_then(|od| od.get("id"))
-                                .and_then(|v| v.as_str())
-                                .or_else(|| {
-                                    c.get("decl")
-                                        .and_then(|d| d.get("id"))
-                                        .and_then(|v| v.as_str())
-                                });
-                            if let Some(oid) = tag_id {
-                                typedef_records.insert(oid.to_string(), tname.to_string());
-                                if let Some(orig_name) = id_to_rec_name.get(oid) {
-                                    typedef_aliases.insert(tname.to_string(), orig_name.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            "FunctionDecl" => {
-                let Some(fname) = node.get("name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let qual = node
-                    .get("type")
-                    .and_then(|t| t.get("qualType"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let is_variadic = node.get("variadic").and_then(|v| v.as_bool()) == Some(true)
-                    || qual.ends_with("...)");
-                let ret_raw = qual.split('(').next().unwrap_or("void").trim();
-                let mapped_ret = map_c_type_with_ctx(ret_raw, model, &typedef_aliases);
-                let ret = if mapped_ret.is_empty() {
-                    None
-                } else {
-                    Some(mapped_ret)
-                };
-                let params: Vec<(String, String)> = node
-                    .get("inner")
-                    .and_then(|v| v.as_arr())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter(|c| c.get("kind").and_then(|v| v.as_str()) == Some("ParmVarDecl"))
-                            .enumerate()
-                            .map(|(i, pv)| {
-                                let pnm = pv
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| sanitize_ident(s, &format!("arg{i}")))
-                                    .unwrap_or_else(|| format!("arg{i}"));
-                                let pty = pv
-                                    .get("type")
-                                    .and_then(|t| t.get("qualType"))
-                                    .and_then(|v| v.as_str())
-                                    .map(|q| map_c_type_with_ctx(q, model, &typedef_aliases))
-                                    .unwrap_or_else(|| "i64".into());
-                                (pnm, if pty.is_empty() { "*u8".into() } else { pty })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                b.fns.push(CFnDecl {
-                    name: fname.to_string(),
-                    params,
-                    ret,
-                    is_variadic,
-                });
-            }
+        match json_str(node, "kind") {
+            "EnumDecl" => walk.enum_decl(node, local),
+            "RecordDecl" => walk.record_decl(node, json_str(node, "name"), local),
+            "TypedefDecl" => walk.typedef_decl(node),
+            "FunctionDecl" if local => walk.function_decl(node),
             _ => {}
         }
     }
-    for (id, tname) in typedef_records {
-        if let Some(rec) = anon_id_to_rec.remove(&id) {
-            b.records.entry(tname).or_insert(rec);
+    Ok(())
+}
+
+/// Rewrites mapped types so that every name in the output is declared there.
+struct TypeResolver<'a> {
+    records: &'a BTreeMap<String, RecordBinding>,
+    enums: &'a HashMap<String, &'static str>,
+}
+
+impl TypeResolver<'_> {
+    fn has_layout(&self, name: &str) -> bool {
+        self.records.get(name).is_some_and(|r| r.unsupported.is_none())
+    }
+
+    /// The Lumen spelling of a mapped type used by value. A pointer to a type
+    /// without a layout is an opaque handle (`*u8`).
+    fn resolve(&self, ty: &str) -> Result<String, String> {
+        let ty = ty.trim();
+        if let Some(rest) = ty.strip_prefix("fn(") {
+            let mut depth = 1i32;
+            let close = rest.char_indices().find_map(|(i, c)| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                (depth == 0).then_some(i)
+            });
+            let Some(close) = close else { return Ok("ptr".into()) };
+            let ret = rest[close + 1..].trim().trim_start_matches("->").trim();
+            let one = |t: &str| self.resolve(t).unwrap_or_else(|_| "ptr".into());
+            let params: Vec<String> = split_c_params(&rest[..close]).iter().map(|p| one(p)).collect();
+            let ret = if ret.is_empty() || ret == "nil" { "nil".into() } else { one(ret) };
+            return Ok(format!("fn({}) -> {ret}", params.join(", ")));
+        }
+        if let Some(inner) = ty.strip_prefix('*') {
+            return Ok(self.resolve(inner).map_or_else(|_| "*u8".into(), |t| format!("*{t}")));
+        }
+        if let Some(body) = ty.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            let Some((elem, len)) = body.rsplit_once(';') else {
+                return Err(format!("unsupported array '{ty}'"));
+            };
+            return Ok(format!("[{}; {}]", self.resolve(elem)?, len.trim()));
+        }
+        if let Some(int) = self.enums.get(ty) {
+            return Ok((*int).to_string());
+        }
+        const SCALARS: &[&str] = &[
+            "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "usize", "isize", "f16", "bf16",
+            "f32", "f64", "ptr", "str?",
+        ];
+        if SCALARS.contains(&ty) || self.has_layout(ty) {
+            return Ok(ty.to_string());
+        }
+        Err(match self.records.get(ty).and_then(|r| r.unsupported.as_deref()) {
+            Some(why) => format!("struct {ty} has no Lumen layout: {why}"),
+            None => format!("the C type '{ty}' has no Lumen equivalent"),
+        })
+    }
+}
+
+/// The record a field stores by value, if any.
+fn value_record(ty: &str) -> Option<&str> {
+    let mut t = ty.trim();
+    while let Some(body) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        t = body.rsplit_once(';')?.0.trim();
+    }
+    (!t.starts_with(['*', '[']) && !t.starts_with("fn(")).then_some(t)
+}
+
+/// Settle which records are emitted, then rewrite every type in terms of them.
+/// What cannot be expressed goes to `skipped`, so the output always compiles.
+fn resolve_types(b: &mut Bindings) {
+    // Records from other headers are needed only when stored or passed by value.
+    let mut wanted: Vec<String> = b.records.iter().filter(|(_, r)| r.local).map(|(n, _)| n.clone()).collect();
+    for f in &b.fns {
+        let types = f.params.iter().map(|(_, t)| t).chain(f.ret.as_ref());
+        wanted.extend(types.filter_map(|t| value_record(t)).map(str::to_string));
+    }
+    let mut keep: HashSet<String> = HashSet::new();
+    while let Some(name) = wanted.pop() {
+        if let Some(rec) = b.records.get(&name) {
+            if keep.insert(name) {
+                wanted.extend(rec.fields.iter().filter_map(|f| value_record(&f.ty)).map(str::to_string));
+            }
         }
     }
-    Ok(())
+    b.records.retain(|n, _| keep.contains(n));
+
+    // One record without a layout takes down the records that contain it.
+    loop {
+        let resolver = TypeResolver { records: &b.records, enums: &b.enums };
+        let failed: Vec<(String, String)> = b
+            .records
+            .iter()
+            .filter(|(_, r)| r.unsupported.is_none())
+            .filter_map(|(n, r)| {
+                let why = r.fields.iter().find_map(|f| {
+                    let e = resolver.resolve(&f.ty).err()?;
+                    Some(format!("field '{}': {e}", f.name))
+                })?;
+                Some((n.clone(), why))
+            })
+            .collect();
+        if failed.is_empty() {
+            break;
+        }
+        for (name, why) in failed {
+            if let Some(rec) = b.records.get_mut(&name) {
+                rec.unsupported = Some(why);
+            }
+        }
+    }
+
+    let resolver = TypeResolver { records: &b.records, enums: &b.enums };
+    let mut skipped = std::mem::take(&mut b.skipped);
+    let mut fns = std::mem::take(&mut b.fns);
+    fns.retain_mut(|f| {
+        if f.name == "type" || crate::lexer::is_keyword(&f.name) {
+            skipped.push((f.name.clone(), "the name is a Lumen keyword".into()));
+            return false;
+        }
+        let types = f.params.iter_mut().map(|(_, t)| t).chain(f.ret.as_mut());
+        for ty in types {
+            match resolver.resolve(ty) {
+                Ok(t) => *ty = t,
+                Err(why) => {
+                    skipped.push((f.name.clone(), why));
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    let mut records = BTreeMap::new();
+    for (name, rec) in &b.records {
+        match &rec.unsupported {
+            Some(why) => skipped.push((format!("struct {name}"), format!("{why}; pointers to it are *u8"))),
+            None => {
+                let mut rec = rec.clone();
+                for f in &mut rec.fields {
+                    if let Ok(t) = resolver.resolve(&f.ty) {
+                        f.ty = t;
+                    }
+                }
+                records.insert(name.clone(), rec);
+            }
+        }
+    }
+    b.records = records;
+    b.fns = fns;
+    b.skipped = skipped;
 }
 
 fn strip_c_comments(src: &str) -> String {
@@ -1040,7 +1289,10 @@ fn parse_one_c_decl(
                         name.to_string(),
                         RecordBinding {
                             is_union,
+                            packed: false,
                             fields: flds,
+                            local: true,
+                            unsupported: None,
                         },
                     );
                 }
@@ -1052,6 +1304,12 @@ fn parse_one_c_decl(
     if (decl.starts_with("enum") || decl.starts_with("typedef enum")) && decl.contains('{') {
         if let (Some(ob), Some(cb)) = (decl.find('{'), decl.rfind('}')) {
             let body = &decl[ob + 1..cb];
+            let tag = decl[..ob].trim_start_matches("typedef").trim().trim_start_matches("enum").trim();
+            for name in [tag, decl[cb + 1..].trim_matches([';', ' ', '\n', '\r', '\t'])] {
+                if !name.is_empty() {
+                    b.enums.insert(name.to_string(), "i32");
+                }
+            }
             let mut next_val = 0i64;
             for item in body.split(',') {
                 let item = item.trim();
@@ -1097,7 +1355,7 @@ fn parse_one_c_decl(
         if fname.is_empty() || ret_raw.is_empty() {
             return;
         }
-        let mret = map_c_type_with_ctx(&ret_raw, model, aliases);
+        let mret = map_c_value_type(&ret_raw, model, aliases);
         let ret = if mret.is_empty() { None } else { Some(mret) };
         let mut params = Vec::new();
         let mut is_variadic = false;
@@ -1116,7 +1374,7 @@ fn parse_one_c_decl(
                     continue;
                 }
                 let (pty_raw, pnm) = split_c_type_and_name(p, &format!("arg{idx}"));
-                let mty = map_c_type_with_ctx(&pty_raw, model, aliases);
+                let mty = map_c_value_type(&pty_raw, model, aliases);
                 params.push((pnm, if mty.is_empty() { "*u8".into() } else { mty }));
             }
         }
@@ -1180,8 +1438,13 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
     if !header.is_file() {
         return Err(format!("header file not found: {}", header.display()));
     }
-    let src = std::fs::read_to_string(header)
-        .map_err(|e| format!("cannot read {}: {e}", header.display()))?;
+    let own = own_headers(header);
+    let mut src = String::new();
+    for file in &own {
+        let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        src.push_str(&String::from_utf8_lossy(&bytes));
+        src.push('\n');
+    }
 
     let mut b = Bindings::default();
     let mut used_clang = false;
@@ -1225,7 +1488,7 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
         {
             if out.status.success() {
                 let txt = String::from_utf8_lossy(&out.stdout);
-                if parse_clang_json(&txt, header, opts.data_model, &mut b).is_ok()
+                if parse_clang_json(&txt, &own, opts.data_model, &mut b).is_ok()
                     && (!b.consts.is_empty() || !b.records.is_empty() || !b.fns.is_empty())
                 {
                     used_clang = true;
@@ -1241,9 +1504,15 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
 
     if let Some(ref pfx) = opts.prefix {
         b.consts.retain(|(n, _)| n.starts_with(pfx.as_str()));
-        b.records.retain(|n, _| n.starts_with(pfx.as_str()));
+        // Records without the prefix are still emitted when a kept declaration
+        // stores or passes them by value.
+        for (n, rec) in b.records.iter_mut() {
+            rec.local &= n.starts_with(pfx.as_str());
+        }
         b.fns.retain(|f| f.name.starts_with(pfx.as_str()));
+        b.skipped.retain(|(n, _)| n.starts_with(pfx.as_str()));
     }
+    resolve_types(&mut b);
 
     let lib = opts.lib_name.as_deref().unwrap_or_else(|| {
         header
@@ -1257,7 +1526,11 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
         header.file_name().and_then(|s| s.to_str()).unwrap_or("header.h")
     );
     let mut seen_consts = HashSet::new();
+    let fn_names: HashSet<&str> = b.fns.iter().map(|f| f.name.as_str()).collect();
     for (name, val) in &b.consts {
+        if crate::lexer::is_keyword(name) || fn_names.contains(name.as_str()) || b.records.contains_key(name) {
+            continue;
+        }
         if seen_consts.insert(name.clone()) {
             match val {
                 ConstVal::Int(n) => out.push_str(&format!("const {name}: i64 = {n}\n")),
@@ -1273,7 +1546,8 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
     }
     for (name, rec) in &b.records {
         let kw = if rec.is_union { "union" } else { "struct" };
-        out.push_str(&format!("repr(C) {kw} {name}:\n"));
+        let repr = if rec.packed { "repr(C, packed)" } else { "repr(C)" };
+        out.push_str(&format!("{repr} {kw} {name}:\n"));
         for f in &rec.fields {
             let mut prefix_attr = String::new();
             if let Some(bw) = f.bit_width {
@@ -1305,8 +1579,20 @@ pub fn generate_bindings_with_opts(header: &Path, opts: &BindgenOptions) -> Resu
         }
     }
 
-    crate::parse_program(&out)
+    if !b.skipped.is_empty() {
+        out.push_str("\n# Not bound:\n");
+        let mut seen = HashSet::new();
+        for (name, why) in &b.skipped {
+            if seen.insert(name.as_str()) {
+                out.push_str(&format!("#   {name}: {why}\n"));
+            }
+        }
+    }
+
+    let prog = crate::parse_program(&out)
         .map_err(|e| format!("generated bindings failed Lumen parse validation: {e}"))?;
+    crate::cabi::CLayout::from_program_full(&prog, &HashMap::new(), 8, opts.data_model)
+        .map_err(|e| format!("generated bindings have no valid C layout: {e}"))?;
     Ok(out)
 }
 
