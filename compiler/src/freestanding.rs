@@ -213,6 +213,7 @@ pub fn generate_ir_for_target_with_debug(
             c_wrappers_needed: &mut c_wrappers_needed,
             tmp: 0,
             label: 0,
+            returned_struct: None,
             break_lbl: Vec::new(),
             cont_lbl: Vec::new(),
             dbg: dbg.as_mut(),
@@ -237,7 +238,7 @@ pub fn generate_ir_for_target_with_debug(
             || (target == TARGET_THUMBV7EM && (f.name == "kmain" || f.name == "entry"))
             || f.has_attr("interrupt");
         if export_this {
-            bodies.push_str(&gen_c_export_wrapper(f, target)?);
+            bodies.push_str(&gen_c_export_wrapper(f, target, &cabi)?);
             bodies.push('\n');
             c_wrappers_needed.remove(&f.name);
         }
@@ -277,6 +278,7 @@ pub fn generate_ir_for_target_with_debug(
             c_wrappers_needed: &mut c_wrappers_needed,
             tmp: 0,
             label: 0,
+            returned_struct: None,
             break_lbl: Vec::new(),
             cont_lbl: Vec::new(),
             dbg: dbg.as_mut(),
@@ -302,7 +304,7 @@ pub fn generate_ir_for_target_with_debug(
                     || (is_os_elf && f.name == "kmain")
                     || f.has_attr("interrupt");
                 if !already_exported {
-                    bodies.push_str(&gen_c_export_wrapper(f, target)?);
+                    bodies.push_str(&gen_c_export_wrapper(f, target, &cabi)?);
                     bodies.push('\n');
                 }
             }
@@ -710,6 +712,9 @@ struct Ctx<'a> {
     c_wrappers_needed: &'a mut HashSet<String>,
     tmp: usize,
     label: usize,
+    /// Size and alignment of the struct that the current function returns. Its
+    /// first parameter, `%ret_to`, is the address to put it at.
+    returned_struct: Option<(usize, usize)>,
     break_lbl: Vec<String>,
     cont_lbl: Vec<String>,
     dbg: Option<&'a mut crate::llvmgen::LlvmDbgBuilder>,
@@ -1040,9 +1045,12 @@ fn gen_naked_fn(f: &FnDef, ctx: &mut Ctx) -> Result<String, String> {
     Ok(out)
 }
 
-fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
+fn gen_c_export_wrapper(f: &FnDef, target: &str, cabi: &CLayout) -> Result<String, String> {
     let is_intr = f.has_attr("interrupt");
-    let ret_ty = if is_intr { "void" } else { c_abi_llty(&f.ret) };
+    let types: Vec<&Type> = f.params.iter().map(|p| &p.ty).collect();
+    let sig = fs_signature(&format!("function '{}'", f.name), &types, &f.ret, f.abi.as_deref(), target, cabi)?;
+    let ret_struct = fs_c_struct(&f.ret, cabi);
+    let ret_ty = if is_intr { "void" } else { sig.ret.as_str() };
     let cc = if is_intr {
         if target == TARGET || target == TARGET_X86_64 {
             "x86_intrcc "
@@ -1065,12 +1073,11 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
     // and EIP, CS, EFLAGS on i686. A second parameter is the error code.
     let x86_intr = is_intr && cc == "x86_intrcc ";
     let frame_ty = if target == TARGET_X86_64 { "[5 x i64]" } else { "[3 x i32]" };
-    let params: Vec<String> = f
+    let mut params: Vec<String> = sig
         .params
         .iter()
         .enumerate()
-        .map(|(i, p)| {
-            let ty = c_abi_llty(&p.ty);
+        .map(|(i, ty)| {
             if x86_intr && i == 0 && ty == "ptr" {
                 format!("ptr byval({frame_ty}) %a{i}")
             } else {
@@ -1078,6 +1085,9 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
             }
         })
         .collect();
+    if let Some(hidden) = &sig.sret {
+        params.insert(0, format!("{hidden} %ret"));
+    }
 
     let mut out = String::new();
     let extension = if is_intr { "" } else { crate::struct_abi::type_extension(target, &f.ret) };
@@ -1089,8 +1099,29 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
         params.join(", ")
     );
     out.push_str("entry:\n");
-    let mut call_args = Vec::with_capacity(f.params.len());
+    let mut call_args = Vec::with_capacity(f.params.len() + 1);
+    if let Some(st) = ret_struct {
+        if sig.sret.is_none() {
+            let words = st.size.div_ceil(8).max(1);
+            let _ = writeln!(out, "  %ret = alloca [{words} x i64], align {}", st.align.max(8));
+        }
+        out.push_str("  %ret_to = ptrtoint ptr %ret to i64\n");
+        call_args.push("i64 %ret_to".to_string());
+    }
     for (i, p) in f.params.iter().enumerate() {
+        if let Some(st) = fs_c_struct(&p.ty, cabi) {
+            // The callee owns its copy, so one passed in memory is used as is.
+            let mut at = format!("%a{i}");
+            if !sig.params[i].starts_with("ptr") {
+                let words = st.size.div_ceil(8).max(1);
+                let _ = writeln!(out, "  %s{i} = alloca [{words} x i64], align {}", st.align.max(8));
+                let _ = writeln!(out, "  store {} {at}, ptr %s{i}, align 8", sig.params[i]);
+                at = format!("%s{i}");
+            }
+            let _ = writeln!(out, "  %ca{i} = ptrtoint ptr {at} to i64");
+            call_args.push(format!("i64 %ca{i}"));
+            continue;
+        }
         let pt = c_abi_llty(&p.ty);
         let arg = match &p.ty {
             Type::Ptr(_) | Type::FnPtr { .. } => {
@@ -1138,6 +1169,10 @@ fn gen_c_export_wrapper(f: &FnDef, target: &str) -> Result<String, String> {
     );
     match ret_ty {
         "void" => out.push_str("  ret void\n"),
+        _ if ret_struct.is_some() => {
+            let _ = writeln!(out, "  %rv = load {ret_ty}, ptr %ret, align 8");
+            let _ = writeln!(out, "  ret {ret_ty} %rv");
+        }
         "ptr" => {
             out.push_str("  %rv = inttoptr i64 %res to ptr\n");
             out.push_str("  ret ptr %rv\n");
@@ -1164,12 +1199,16 @@ fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Result<String,
     }
     require_fs_type(&f.ret, ctx.cabi, &format!("fn '{}' return type", f.name))?;
     let mut head = String::new();
-    let params: Vec<String> = f
+    let mut params: Vec<String> = f
         .params
         .iter()
         .enumerate()
         .map(|(i, _p)| format!("i64 %a{i}"))
         .collect();
+    ctx.returned_struct = fs_c_struct(&f.ret, ctx.cabi).map(|st| (st.size, st.align.max(1)));
+    if ctx.returned_struct.is_some() {
+        params.insert(0, "i64 %ret_to".to_string());
+    }
     let fn_sym = match struct_hint {
         Some(sh) => msym(sh, &f.name),
         None => format!("fs_{}", f.name),
@@ -1223,7 +1262,7 @@ fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Result<String,
     }
     let terminated = gen_block(&f.body, ctx, &mut body)?;
     if !terminated {
-        body.push_str("  ret i64 0\n");
+        fs_return_zero(ctx, &mut body);
     }
 
     // Hoist alloca instructions into entry block so loops/branches stay valid SSA.
@@ -1263,6 +1302,56 @@ fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Result<String,
     Ok(head)
 }
 
+/// Return 0, or a struct of zeros.
+fn fs_return_zero(ctx: &mut Ctx, out: &mut String) {
+    let Some((size, align)) = ctx.returned_struct else {
+        out.push_str("  ret i64 0\n");
+        return;
+    };
+    let to = int_to_ptr("%ret_to", ctx, out);
+    let _ = writeln!(out, "  store [{size} x i8] zeroinitializer, ptr {to}, align {align}");
+    out.push_str("  ret i64 %ret_to\n");
+}
+
+/// The argument that tells a Lumen function where to put its struct result.
+fn fs_result_arg(ret: &Type, ctx: &mut Ctx, out: &mut String) -> Option<String> {
+    let st = fs_c_struct(ret, ctx.cabi)?;
+    let buf = fs_struct_buffer(st.size, st.align, ctx, out);
+    Some(format!("i64 {}", ptr_to_int(&buf, ctx, out)))
+}
+
+/// The struct or function pointer type that a call returns, if it does.
+fn fs_returned_type(value: &Expr, ctx: &Ctx) -> Option<Type> {
+    let ret = match value {
+        Expr::Call { callee, .. } => match &**callee {
+            Expr::Ident(f) => match ctx.var_types.get(f) {
+                Some(Type::FnPtr { ret, .. }) => ret,
+                _ => match ctx.fns.get(f) {
+                    Some(def) => &def.ret,
+                    None => &ctx.externs.get(f)?.0.ret,
+                },
+            },
+            _ => return None,
+        },
+        Expr::Method { obj, name, .. } => match &**obj {
+            Expr::Ident(v) => {
+                let sname = match ctx.var_types.get(v)? {
+                    Type::Named(s) => s,
+                    Type::Ptr(inner) => match &**inner {
+                        Type::Named(s) => s,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                &ctx.methods.get(&(sname.clone(), name.clone()))?.ret
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (matches!(ret, Type::FnPtr { .. }) || fs_c_struct(ret, ctx.cabi).is_some()).then(|| ret.clone())
+}
+
 fn gen_block(stmts: &[Stmt], ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
     for s in stmts {
         if gen_stmt(s, ctx, out)? {
@@ -1296,16 +1385,10 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
             Ok(false)
         }
         Stmt::Let { name, ty, value, .. } => {
-            // `let s = c_call()` takes the struct type from the declaration.
-            let returned = match value {
-                Expr::Call { callee, .. } => match &**callee {
-                    Expr::Ident(f) => ctx.externs.get(f).map(|(ef, _, _)| &ef.ret),
-                    _ => None,
-                },
-                _ => None,
-            }
-            .filter(|ret| fs_c_struct(ret, ctx.cabi).is_some());
-            let ty = match (ty, returned) {
+            // `let s = call()` takes a struct or function pointer type from the
+            // declaration.
+            let returned = fs_returned_type(value, ctx);
+            let ty = match (ty, &returned) {
                 (Type::Unknown, Some(ret)) => ret,
                 _ => ty,
             };
@@ -1344,15 +1427,15 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
                             }
                         }
                     }
-                    (_, Expr::Call { .. }) if returned == Some(ty) => {
+                    _ if returned.as_ref() == Some(ty) => {
                         let from = gen_expr(value, ctx, out)?;
                         let from = int_to_ptr(&from, ctx, out);
                         fs_copy_struct(&buf, &from, sz, align, ctx, out);
                     }
                     _ => {
                         return Err(format!(
-                            "freestanding: local aggregate '{name}' must be initialized with zeroed(), [...] or an extern \
-                             call that returns it"
+                            "freestanding: local aggregate '{name}' must be initialized with zeroed(), [...] or a call \
+                             that returns it"
                         ));
                     }
                 }
@@ -1474,12 +1557,29 @@ fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool, String> {
             Err("freestanding subset: only function, hardware-intrinsic, or `asm` calls are allowed as statements".into())
         }
         Stmt::Return(Some(e)) => {
-            let v = gen_expr(e, ctx, out)?;
+            let v = match ctx.returned_struct {
+                Some(_) if matches!(e, Expr::Zeroed) => {
+                    fs_return_zero(ctx, out);
+                    return Ok(true);
+                }
+                Some(_) if matches!(e, Expr::Int(_) | Expr::Nil | Expr::Bool(_) | Expr::Float(_)) => {
+                    return Err("freestanding: this function returns a struct, so `return` needs one".into());
+                }
+                // The value may be a local, which ends with this call.
+                Some((size, align)) => {
+                    let from = gen_expr(e, ctx, out)?;
+                    let from = int_to_ptr(&from, ctx, out);
+                    let to = int_to_ptr("%ret_to", ctx, out);
+                    fs_copy_struct(&to, &from, size, align, ctx, out);
+                    "%ret_to".to_string()
+                }
+                None => gen_expr(e, ctx, out)?,
+            };
             let _ = writeln!(out, "  ret i64 {v}");
             Ok(true)
         }
         Stmt::Return(None) => {
-            out.push_str("  ret i64 0\n");
+            fs_return_zero(ctx, out);
             Ok(true)
         }
         Stmt::If {
@@ -2730,7 +2830,8 @@ fn declare_fs_extern(
     abi: Option<&str>,
     ctx: &mut Ctx,
 ) -> Result<FsSignature, String> {
-    let sig = fs_signature(ef, abi, ctx)?;
+    let params: Vec<&Type> = ef.params.iter().map(|p| &p.ty).collect();
+    let sig = fs_signature(&format!("extern '{}'", ef.name), &params, &ef.ret, abi, ctx.target, ctx.cabi)?;
     if ctx.declared.insert(ef.name.clone()) {
         let cc = fs_abi_cc(abi, ctx.target);
         let imp = if dllimport { "dllimport " } else { "" };
@@ -2740,7 +2841,7 @@ fn declare_fs_extern(
     Ok(sig)
 }
 
-/// The IR signature of an extern call, with structs split by the C ABI.
+/// The IR signature of a C function, with structs split by the C ABI.
 struct FsSignature {
     /// The hidden result pointer, with its attributes.
     sret: Option<String>,
@@ -2755,37 +2856,42 @@ fn fs_c_struct<'a>(ty: &Type, cabi: &'a CLayout) -> Option<&'a crate::cabi::CStr
     }
 }
 
-fn fs_signature(ef: &ExternFn, abi: Option<&str>, ctx: &Ctx) -> Result<FsSignature, String> {
-    let ret_struct = fs_c_struct(&ef.ret, ctx.cabi);
-    let target = match crate::struct_abi::abi_target(ctx.target, abi) {
+/// `what` names the function in errors, for example "extern 'read'".
+fn fs_signature(
+    what: &str,
+    params: &[&Type],
+    ret: &Type,
+    abi: Option<&str>,
+    fs_target: &str,
+    cabi: &CLayout,
+) -> Result<FsSignature, String> {
+    let ret_struct = fs_c_struct(ret, cabi);
+    let target = match crate::struct_abi::abi_target(fs_target, abi) {
         Some(t) => t,
         None => {
-            let by_value = std::iter::once(&ef.ret).chain(ef.params.iter().map(|p| &p.ty));
-            if let Some(st) = by_value.filter_map(|ty| fs_c_struct(ty, ctx.cabi)).next() {
+            let by_value = std::iter::once(ret).chain(params.iter().copied());
+            if let Some(st) = by_value.filter_map(|ty| fs_c_struct(ty, cabi)).next() {
                 return Err(format!(
-                    "freestanding: extern '{}' uses struct '{s}' by value, which target '{}' does not \
+                    "freestanding: {what} uses struct '{s}' by value, which target '{fs_target}' does not \
                      support yet; pass a pointer instead (`*{s}`)",
-                    ef.name,
-                    ctx.target,
                     s = st.name
                 ));
             }
             ""
         }
     };
-    let ret_regs = ret_struct.and_then(|st| crate::struct_abi::return_type(target, st, ctx.cabi));
+    let ret_regs = ret_struct.and_then(|st| crate::struct_abi::return_type(target, st, cabi));
     let sret = match (ret_struct, &ret_regs) {
         (Some(st), None) => Some(format!("ptr sret([{} x i8]) align {}", st.size, st.align.max(1))),
         _ => None,
     };
     let mut placer = crate::struct_abi::ArgPlacer::new(target, sret.is_some());
-    let params = ef
-        .params
+    let params = params
         .iter()
-        .map(|p| match fs_c_struct(&p.ty, ctx.cabi) {
-            Some(st) => placer.structure(st, ctx.cabi),
+        .map(|ty| match fs_c_struct(ty, cabi) {
+            Some(st) => placer.structure(st, cabi),
             None => {
-                let llty = c_abi_llty(&p.ty);
+                let llty = c_abi_llty(ty);
                 placer.scalar(llty);
                 llty.to_string()
             }
@@ -2794,9 +2900,75 @@ fn fs_signature(ef: &ExternFn, abi: Option<&str>, ctx: &Ctx) -> Result<FsSignatu
     let ret = if sret.is_some() {
         "void".to_string()
     } else {
-        ret_regs.unwrap_or_else(|| c_abi_llty(&ef.ret).to_string())
+        ret_regs.unwrap_or_else(|| c_abi_llty(ret).to_string())
     };
     Ok(FsSignature { sret, ret, params })
+}
+
+/// Call the C function `callee` (`@name` or a pointer register) and return its
+/// result, for a struct the address of a copy.
+fn fs_c_call(
+    callee: &str,
+    (params, ret, abi): (&[&Type], &Type, Option<&str>),
+    sig: &FsSignature,
+    args: &[Expr],
+    ctx: &mut Ctx,
+    out: &mut String,
+) -> Result<String, String> {
+    let result = fs_c_struct(ret, ctx.cabi).map(|st| fs_struct_buffer(st.size, st.align, ctx, out));
+    let mut call_args = Vec::with_capacity(args.len() + 1);
+    if let (Some(hidden), Some(buf)) = (&sig.sret, &result) {
+        call_args.push(format!("{hidden} {buf}"));
+    }
+    for ((a, ty), llty) in args.iter().zip(params).zip(&sig.params) {
+        let av = gen_expr(a, ctx, out)?;
+        if let Some(st) = fs_c_struct(ty, ctx.cabi) {
+            call_args.push(fs_struct_arg(st, &av, llty, ctx, out));
+            continue;
+        }
+        let cv = match llty.as_str() {
+            "ptr" => int_to_ptr(&av, ctx, out),
+            "float" => i64_to_fp(&av, false, ctx, out),
+            "double" => i64_to_fp(&av, true, ctx, out),
+            "i8" | "i16" | "i32" => {
+                let t = ctx.reg();
+                let _ = writeln!(out, "  {t} = trunc i64 {av} to {llty}");
+                t
+            }
+            _ => av,
+        };
+        let extension = crate::struct_abi::type_extension(ctx.target, ty);
+        call_args.push(format!("{llty}{extension} {cv}"));
+    }
+    let cc = fs_abi_cc(abi, ctx.target);
+    let rty = sig.ret.as_str();
+    if rty == "void" {
+        let _ = writeln!(out, "  call {cc}void {callee}({})", call_args.join(", "));
+        // A struct result is used through its address.
+        return Ok(match &result {
+            Some(buf) => ptr_to_int(buf, ctx, out),
+            None => "0".into(),
+        });
+    }
+    let raw = ctx.reg();
+    let _ = writeln!(out, "  {raw} = call {cc}{rty} {callee}({})", call_args.join(", "));
+    if let Some(buf) = &result {
+        let _ = writeln!(out, "  store {rty} {raw}, ptr {buf}, align 8");
+        return Ok(ptr_to_int(buf, ctx, out));
+    }
+    match rty {
+        "ptr" => Ok(ptr_to_int(&raw, ctx, out)),
+        "float" => Ok(fp_to_i64(&raw, false, ctx, out)),
+        "double" => Ok(fp_to_i64(&raw, true, ctx, out)),
+        "i8" | "i16" | "i32" => {
+            let is_u = matches!(ret, Type::Named(s) if s.starts_with('u') || s == "bool");
+            let op = if is_u { "zext" } else { "sext" };
+            let r = ctx.reg();
+            let _ = writeln!(out, "  {r} = {op} {rty} {raw} to i64");
+            Ok(r)
+        }
+        _ => Ok(raw),
+    }
 }
 
 /// A stack buffer that whole registers can be stored to or loaded from.
@@ -3473,7 +3645,8 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                                 args.len()
                             ));
                         }
-                        let mut call_args = vec![format!("i64 {}", gen_expr(obj, ctx, out)?)];
+                        let mut call_args: Vec<String> = fs_result_arg(&m.ret, ctx, out).into_iter().collect();
+                        call_args.push(format!("i64 {}", gen_expr(obj, ctx, out)?));
                         for a in args {
                             call_args.push(format!("i64 {}", gen_expr(a, ctx, out)?));
                         }
@@ -3556,19 +3729,16 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         args.len()
                     ));
                 }
-                let mut vals = Vec::new();
+                let mut vals: Vec<String> = fs_result_arg(&f.ret, ctx, out).into_iter().collect();
                 for a in args {
-                    vals.push(gen_expr(a, ctx, out)?);
+                    vals.push(format!("i64 {}", gen_expr(a, ctx, out)?));
                 }
                 let r = ctx.reg();
                 let _ = writeln!(
                     out,
                     "  {r} = call i64 @fs_{}({})",
                     name,
-                    vals.iter()
-                        .map(|v| format!("i64 {v}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    vals.join(", ")
                 );
                 return Ok(r);
             }
@@ -3580,72 +3750,10 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                         args.len()
                     ));
                 }
-                let sig = declare_fs_extern(ef, dllimport, abi.as_deref(), ctx)?;
-                let rty = sig.ret.as_str();
-                let mut call_args = Vec::with_capacity(args.len() + 1);
-                let result = fs_c_struct(&ef.ret, ctx.cabi).map(|st| fs_struct_buffer(st.size, st.align, ctx, out));
-                if let (Some(hidden), Some(buf)) = (&sig.sret, &result) {
-                    call_args.push(format!("{hidden} {buf}"));
-                }
-                for ((a, p), llty) in args.iter().zip(&ef.params).zip(&sig.params) {
-                    let av = gen_expr(a, ctx, out)?;
-                    if let Some(st) = fs_c_struct(&p.ty, ctx.cabi) {
-                        call_args.push(fs_struct_arg(st, &av, llty, ctx, out));
-                        continue;
-                    }
-                    let llty = llty.as_str();
-                    let cv = match llty {
-                        "ptr" => int_to_ptr(&av, ctx, out),
-                        "float" => i64_to_fp(&av, false, ctx, out),
-                        "double" => i64_to_fp(&av, true, ctx, out),
-                        "i8" | "i16" | "i32" => {
-                            let t = ctx.reg();
-                            let _ = writeln!(out, "  {t} = trunc i64 {av} to {llty}");
-                            t
-                        }
-                        _ => av,
-                    };
-                    let extension = crate::struct_abi::type_extension(ctx.target, &p.ty);
-                    call_args.push(format!("{llty}{extension} {cv}"));
-                }
-                let cc = fs_abi_cc(abi.as_deref(), ctx.target);
-                if rty == "void" {
-                    let _ = writeln!(
-                        out,
-                        "  call {cc}void @{}({})",
-                        ef.name,
-                        call_args.join(", ")
-                    );
-                    // A struct result is used through its address.
-                    return Ok(match &result {
-                        Some(buf) => ptr_to_int(buf, ctx, out),
-                        None => "0".into(),
-                    });
-                }
-                let raw = ctx.reg();
-                let _ = writeln!(
-                    out,
-                    "  {raw} = call {cc}{rty} @{}({})",
-                    ef.name,
-                    call_args.join(", ")
-                );
-                if let Some(buf) = &result {
-                    let _ = writeln!(out, "  store {rty} {raw}, ptr {buf}, align 8");
-                    return Ok(ptr_to_int(buf, ctx, out));
-                }
-                return match rty {
-                    "ptr" => Ok(ptr_to_int(&raw, ctx, out)),
-                    "float" => Ok(fp_to_i64(&raw, false, ctx, out)),
-                    "double" => Ok(fp_to_i64(&raw, true, ctx, out)),
-                    "i8" | "i16" | "i32" => {
-                        let is_u = matches!(&ef.ret, Type::Named(s) if s.starts_with('u') || s == "bool");
-                        let op = if is_u { "zext" } else { "sext" };
-                        let r = ctx.reg();
-                        let _ = writeln!(out, "  {r} = {op} {rty} {raw} to i64");
-                        Ok(r)
-                    }
-                    _ => Ok(raw),
-                };
+                let params: Vec<&Type> = ef.params.iter().map(|p| &p.ty).collect();
+                let abi = abi.as_deref();
+                let sig = declare_fs_extern(ef, dllimport, abi, ctx)?;
+                return fs_c_call(&format!("@{}", ef.name), (&params, &ef.ret, abi), &sig, args, ctx, out);
             }
             if let Some(Type::FnPtr { params, ret, abi }) = ctx.var_types.get(name).cloned() {
                 if params.len() != args.len() {
@@ -3657,43 +3765,11 @@ fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String>
                 }
                 let fn_i = gen_expr(callee, ctx, out)?;
                 let fn_p = int_to_ptr(&fn_i, ctx, out);
-                let mut call_args = Vec::with_capacity(args.len());
-                for (a, pty) in args.iter().zip(params.iter()) {
-                    let av = gen_expr(a, ctx, out)?;
-                    let llty = c_abi_llty(pty);
-                    let cv = match llty {
-                        "ptr" => int_to_ptr(&av, ctx, out),
-                        "float" => i64_to_fp(&av, false, ctx, out),
-                        "double" => i64_to_fp(&av, true, ctx, out),
-                        "i8" | "i16" | "i32" => {
-                            let t = ctx.reg();
-                            let _ = writeln!(out, "  {t} = trunc i64 {av} to {llty}");
-                            t
-                        }
-                        _ => av,
-                    };
-                    let extension = crate::struct_abi::type_extension(ctx.target, pty);
-                    call_args.push(format!("{llty}{extension} {cv}"));
-                }
-                let rty = c_abi_llty(&ret);
-                let cc = fs_abi_cc(abi.as_deref(), ctx.target);
-                if rty == "void" {
-                    let _ = writeln!(out, "  call {cc}void {fn_p}({})", call_args.join(", "));
-                    return Ok("0".into());
-                }
-                let raw = ctx.reg();
-                let _ = writeln!(out, "  {raw} = call {cc}{rty} {fn_p}({})", call_args.join(", "));
-                return match rty {
-                    "ptr" => Ok(ptr_to_int(&raw, ctx, out)),
-                    "i8" | "i16" | "i32" => {
-                        let is_u = matches!(&*ret, Type::Named(s) if s.starts_with('u') || s == "bool");
-                        let op = if is_u { "zext" } else { "sext" };
-                        let r = ctx.reg();
-                        let _ = writeln!(out, "  {r} = {op} {rty} {raw} to i64");
-                        Ok(r)
-                    }
-                    _ => Ok(raw),
-                };
+                let params: Vec<&Type> = params.iter().collect();
+                let abi = abi.as_deref();
+                let sig =
+                    fs_signature(&format!("fn pointer '{name}'"), &params, &ret, abi, ctx.target, ctx.cabi)?;
+                return fs_c_call(&fn_p, (&params, &ret, abi), &sig, args, ctx, out);
             }
             Err(format!(
                 "freestanding subset: call to unknown function '{name}' (runtime builtins are unavailable)"

@@ -51,7 +51,7 @@ On Windows `lumen build` needs no import library: when the toolchain has none fo
 
 ## Structs by value in native executables
 
-`lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory. Calls from `@nogc` functions follow the same rules, and so do `@nogc` functions that C calls through a pointer. Extern calls in freestanding code do too on x86-64 and arm64; on other freestanding targets a by-value struct is a compile error, so pass a pointer there.
+`lumen build` passes repr(C) structs to C and receives them from C by value, following the platform rules for each size: in registers, split across integer and floating-point registers, or through hidden memory. Calls from `@nogc` functions follow the same rules, and so do `@nogc` functions that C calls through a pointer. Freestanding code does too on x86-64 and arm64, in extern calls, calls through function pointers, `export fn` and functions passed to C with `&name`; on other freestanding targets a by-value struct is a compile error, so pass a pointer there.
 
 ```lumen,no-run: needs a compiled C library
 repr(C) struct Pair:

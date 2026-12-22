@@ -586,6 +586,8 @@ fn types_compatible(expected: &Type, actual: &Type) -> bool {
         (Type::Named(e), Type::FnPtr { .. }) if e == "ptr" => true,
         (Type::FnPtr { .. }, Type::Named(a)) if a == "ptr" || is_int_name(a) => true,
         (Type::FnPtr { .. }, Type::FnPtr { .. }) => true,
+        // `&function` has no element type.
+        (Type::FnPtr { .. }, Type::Ptr(p)) if matches!(**p, Type::Unknown) => true,
         (Type::Array(e, _), Type::Array(a, _))
         | (Type::Slice(e), Type::Slice(a))
         | (Type::Slice(e), Type::Array(a, _))
