@@ -100,6 +100,16 @@ report([1, 2, 3])
 
 A call reaches the function as long as the variable does not hold something callable. Once it holds a function, as in `let total = fn(xs) = 0`, a call uses that one.
 
+Builtin modules work the same way. The name means the module until the variable is bound:
+
+```lumen
+fn count(text):
+    let json = json.parse(text)
+    return json.len()
+
+print(count("[1, 2, 3]"))    # 3
+```
+
 ## Reusing a builtin's name
 
 A function you define replaces the builtin of the same name in the whole file, whatever arguments you pass:

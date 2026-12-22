@@ -1,0 +1,80 @@
+# LANG-51: a variable named like a builtin module. The name means the module
+# until the variable is bound, and the variable after that.
+
+struct Reader:
+    at: int
+
+impl Reader:
+    fn parse(self, text):
+        return self.at + text.len()
+
+fn first_binding(text):
+    let json = json.parse(text)
+    return json.len()
+
+fn in_branches(on):
+    if on:
+        let math = math.floor(2.5)
+        return math
+    let math = math.sqrt(16.0)
+    return math + 1.0
+
+# The body runs again with `json` bound to a list, which has no `parse`.
+fn in_a_loop(lines):
+    let total = 0
+    for line in lines:
+        let json = json.parse(line)
+        total += json.len()
+    return total
+
+fn bound_on_one_path(on):
+    if on:
+        let path = ["x", "y"]
+        print(path.len())
+    return path.join("a", "b").len()
+
+# `os.remove(file)` and `list.remove(value)` look alike, so what the variable
+# holds decides.
+fn list_or_module(on):
+    let out = []
+    for i in 0..2:
+        if on or i == 1:
+            let os = [i, 7]
+            os.remove(7)
+            out.push(os)
+        if on:
+            os.remove(i)
+            out.push(os.len())
+    return out
+
+fn parameter(path, bytes):
+    return path.upper() + str(bytes.len())
+
+fn method_wins():
+    let json = Reader(10)
+    return json.parse("abc")
+
+fn captured(x):
+    let math = x * 2
+    let add = fn(y) = y + math
+    return add(1)
+
+# Top-level variables are not visible here, so this is the module.
+fn module_from_function():
+    return json.parse("[1, 2, 3]").len()
+
+let json = [1, 2]
+
+print(first_binding("[1, 2, 3]"))
+print(in_branches(true), in_branches(false))
+print(in_a_loop(["[1]", "[1, 2]"]))
+print(bound_on_one_path(false))
+print(list_or_module(true), list_or_module(false))
+print(parameter("ab", [1, 2]))
+print(method_wins())
+print(captured(4))
+print(module_from_function())
+print(json.len())
+for fs in ["a", "b"]:
+    print(fs.upper())
+print([math * 2.0 for math in [1.5, 2.5]], math.floor(2.5))

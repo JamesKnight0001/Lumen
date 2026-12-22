@@ -12,10 +12,15 @@
 //! the order depends on the path taken (a binding inside an `if` or a loop),
 //! the variable starts out holding the function.
 //!
+//! A variable named like a builtin module (`let json = json.parse(text)`) is
+//! treated the same way. Where it may or may not be bound, `json.parse` is the
+//! module's function unless values have a method of that name.
+//!
 //! It runs on each file before imports are resolved, because `imports` also
 //! tells functions and variables apart by name.
 use crate::ast::*;
 use crate::builtin_names::{children, is_builtin_fn, parts, Part};
+use crate::builtins;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -78,7 +83,7 @@ pub(crate) fn separate_names(prog: &mut Program, options: &Options) {
     fns.retain(|n| !is_builtin_fn(n));
     let mut bound = HashSet::new();
     for_each_binding(prog, &mut |n| {
-        if fns.contains(n) {
+        if fns.contains(n) || builtins::is_module(n) {
             bound.insert(n.to_string());
         }
     });
@@ -93,7 +98,16 @@ pub(crate) fn separate_names(prog: &mut Program, options: &Options) {
                 _ => None,
             })
             .collect(),
+        functions: fns.intersection(&bound).cloned().collect(),
         names: bound,
+        methods: prog
+            .iter()
+            .filter_map(|i| match i {
+                Item::Struct(s) => Some(s.methods.iter().map(|m| m.name.clone())),
+                _ => None,
+            })
+            .flatten()
+            .collect(),
         imported,
         type_is_builtin: !fns.contains("type") && !defines_type(prog),
         callable_structs: prog.iter().any(
@@ -199,8 +213,13 @@ fn internal(depth: usize, name: &str) -> String {
 }
 
 struct Pass {
-    /// Functions, imported names included, that some variable is named after.
+    /// Functions, imported names included, and builtin modules that some
+    /// variable is named after.
     names: HashSet<String>,
+    /// The functions among `names`.
+    functions: HashSet<String>,
+    /// Methods of this file's structs.
+    methods: HashSet<String>,
     /// This file's functions that can be used as values. One with default
     /// arguments cannot, and an imported one may have some.
     values: HashSet<String>,
@@ -573,7 +592,13 @@ impl Pass {
         match e {
             Expr::Ident(name) if self.names.contains(name) => {
                 if let Some(depth) = self.lookup(name) {
-                    *name = self.use_variable(depth, name, Init::Function);
+                    let function = self.functions.contains(name);
+                    let init = if function {
+                        Init::Function
+                    } else {
+                        Init::Nothing
+                    };
+                    *name = self.use_variable(depth, name, init);
                 }
             }
             Expr::Call { callee, args } => {
@@ -585,6 +610,20 @@ impl Pass {
                     }
                     other => self.expr(other),
                 }
+            }
+            Expr::Method { obj, name, args } if self.module_name(obj).is_some() => {
+                args.iter_mut().for_each(|a| self.expr(a));
+                let module = self.module_name(obj).expect("checked above");
+                // `get` also takes a default.
+                let of_values = crate::llvmgen::builtin_method(name, args.len()).is_some()
+                    || (name == "get" && args.len() == 2);
+                // The kind a variable must not, or must, hold.
+                let test = match (of_values, self.methods.contains(name)) {
+                    (true, _) => Some((BinOp::Ne, "nil")),
+                    (_, true) => Some((BinOp::Eq, "struct")),
+                    _ => None,
+                };
+                self.module_call(&module, test, e);
             }
             // An instance of a generic function.
             Expr::TypeApp { .. } => {}
@@ -616,6 +655,56 @@ impl Pass {
         }
     }
 
+    /// The module that `obj` names, if a variable shares its name.
+    fn module_name(&self, obj: &Expr) -> Option<String> {
+        match obj {
+            Expr::Ident(m) if self.names.contains(m) && builtins::is_module(m) => Some(m.clone()),
+            _ => None,
+        }
+    }
+
+    /// Resolve `module.f(...)`: a method of the variable `module` once that is
+    /// bound, else the module's function. `test` is what the variable's type
+    /// must pass for it to have such a method, if any value does.
+    fn module_call(&mut self, module: &str, test: Option<(BinOp, &str)>, e: &mut Expr) {
+        let Some(depth) = self.lookup(module) else {
+            return;
+        };
+        let Expr::Method { obj, name, .. } = e else {
+            return;
+        };
+        let maybe = self.frames[depth][module].state == State::Maybe;
+        if !maybe || !(module == "async" || builtins::lookup(module, name).is_some()) {
+            **obj = Expr::Ident(self.use_variable(depth, module, Init::Nothing));
+            return;
+        }
+        let Some((op, kind)) = test else {
+            return;
+        };
+        if !(self.dynamic && self.type_is_builtin) {
+            **obj = Expr::Ident(internal(depth, module));
+            return;
+        }
+        let var = Expr::Ident(self.use_variable(depth, module, Init::Nil));
+        let mut method_call = e.clone();
+        if let Expr::Method { obj, .. } = &mut method_call {
+            **obj = var.clone();
+        }
+        let module_call = std::mem::replace(e, Expr::Nil);
+        *e = Expr::IfElse {
+            cond: Box::new(Expr::Binary {
+                op,
+                lhs: Box::new(Expr::Call {
+                    callee: Box::new(Expr::Ident("type".to_string())),
+                    args: vec![var],
+                }),
+                rhs: Box::new(Expr::Str(Rc::new(kind.to_string()))),
+            }),
+            then: Box::new(method_call),
+            els: Box::new(module_call),
+        };
+    }
+
     /// Resolve the callee of the call `e`: the variable `name` if it holds
     /// something callable, else the function.
     fn call(&mut self, name: &str, e: &mut Expr) {
@@ -625,6 +714,10 @@ impl Pass {
         let Expr::Call { callee, args } = e else {
             return;
         };
+        if !self.functions.contains(name) {
+            **callee = Expr::Ident(self.use_variable(depth, name, Init::Nothing));
+            return;
+        }
         let Var {
             state, callable, ..
         } = self.frames[depth][name];
