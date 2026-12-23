@@ -190,9 +190,9 @@ pub fn query(h: i64, sql: &str) -> Result<Value, String> {
     };
     let mut stmt: *mut c_void = std::ptr::null_mut();
     if unsafe { (a.prep)(db, cs.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) } != 0 || stmt.is_null() {
-        return Err("sqlite.query: sqlite3_prepare_v2 failed".into());
+        return Err("sqlite.query: prepare failed".into());
     }
-    Ok(rows_of(a, stmt))
+    rows_of(a, db, stmt, "sqlite.query")
 }
 
 fn handle(h: i64) -> Option<*mut c_void> {
@@ -253,7 +253,7 @@ pub fn query_params(h: i64, sql: &str, params: &Value) -> Result<Value, String> 
     };
     let Some(db) = handle(h) else { return Err("sqlite.query_params: invalid database handle".into()) };
     let stmt = prepare_bound(a, db, sql, params).map_err(|e| format!("sqlite.query_params: {e}"))?;
-    Ok(rows_of(a, stmt))
+    rows_of(a, db, stmt, "sqlite.query_params")
 }
 
 pub fn exec_params(h: i64, sql: &str, params: &Value) -> bool {
@@ -278,7 +278,8 @@ pub fn error(h: i64) -> String {
 }
 
 /// Every result row of a prepared statement as a list of maps; finalizes it.
-fn rows_of(a: &SqlApi, stmt: *mut c_void) -> Value {
+/// A step that fails raises, so that a part of the rows is never the answer.
+fn rows_of(a: &SqlApi, db: *mut c_void, stmt: *mut c_void, who: &str) -> Result<Value, String> {
     let ncols = unsafe { (a.col_cnt)(stmt) };
     let mut rows = Vec::new();
     loop {
@@ -303,12 +304,17 @@ fn rows_of(a: &SqlApi, stmt: *mut c_void) -> Value {
                 row.set(str_val(cname), val);
             }
             rows.push(Value::new_map(row));
-        } else {
+        } else if rc == 101 {
+            // SQLITE_DONE
             break;
+        } else {
+            let message = errmsg(a, db);
+            unsafe { (a.fin)(stmt) };
+            return Err(format!("{who}: {message}"));
         }
     }
     unsafe { (a.fin)(stmt); }
-    list_val(rows)
+    Ok(list_val(rows))
 }
 
 pub fn close(h: i64) {

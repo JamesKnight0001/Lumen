@@ -1,0 +1,7 @@
+rows: 2
+query: sqlite.query: integer overflow
+query_params: sqlite.query_params: integer overflow
+exec_params: false
+syntax: sqlite.query: prepare failed
+after: [{"n": 2}]
+closed: sqlite.query: invalid database handle

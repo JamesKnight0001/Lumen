@@ -556,7 +556,7 @@ SQLite, from the library of the system, loaded when first used. Put values into 
 | `sqlite.open(path)` | Opens or creates a database and returns its handle, or `-1`. `":memory:"` is a database in memory. | |
 | `sqlite.exec(db, sql)` | Runs one or more statements. Returns whether they worked. | |
 | `sqlite.exec_params(db, sql, params)` | Runs one statement with the list `params` in place of its `?`. A parameter is an int, float, string, bool or `nil`. Returns whether it worked. | |
-| `sqlite.query(db, sql)` | The rows of one statement, as a list of maps from column name to value. Text and blobs come as strings, SQL `NULL` as `nil`. Raises if the statement cannot be prepared. | |
+| `sqlite.query(db, sql)` | The rows of one statement, as a list of maps from column name to value. Text and blobs come as strings, SQL `NULL` as `nil`. Raises if the statement cannot be prepared or a row cannot be computed. | |
 | `sqlite.query_params(db, sql, params)` | The same with parameters. | |
 | `sqlite.error(db)` | The message of the last error of the database. | |
 | `sqlite.close(db)` | Closes the database. | |

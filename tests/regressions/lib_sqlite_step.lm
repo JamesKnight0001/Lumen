@@ -1,0 +1,22 @@
+# LIB-24: a row that SQLite cannot compute raises, and does not cut the result.
+import sqlite
+
+fn show(name, f):
+    try:
+        let value = f()
+        print(f"{name}: {value}")
+    catch e:
+        print(f"{name}: {e}")
+
+fn main():
+    let db = sqlite.open(":memory:")
+    sqlite.exec(db, "CREATE TABLE t (a INTEGER)")
+    sqlite.exec(db, "INSERT INTO t VALUES (1), (-9223372036854775808)")
+    show("rows", fn() = sqlite.query(db, "SELECT a FROM t").len())
+    show("query", fn() = sqlite.query(db, "SELECT abs(a) FROM t"))
+    show("query_params", fn() = sqlite.query_params(db, "SELECT abs(a) FROM t WHERE a < ?", [5]))
+    show("exec_params", fn() = sqlite.exec_params(db, "SELECT abs(a) FROM t", []))
+    show("syntax", fn() = sqlite.query(db, "SELEC"))
+    show("after", fn() = sqlite.query(db, "SELECT count(*) AS n FROM t"))
+    sqlite.close(db)
+    show("closed", fn() = sqlite.query(db, "SELECT 1"))

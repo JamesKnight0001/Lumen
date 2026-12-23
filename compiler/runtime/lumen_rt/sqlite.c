@@ -98,10 +98,11 @@ LumenVal lumen_sqlite_exec(LumenVal dv, LumenVal sv) {
 }
 /* Collect every result row of a prepared statement as a list of maps, then
    finalize it. */
-static LumenVal l2b_sq_rows(void *stmt) {
+static LumenVal l2b_sq_rows(void *db, void *stmt, const char *who) {
     int ncols = l2b_sq.col_cnt(stmt);
     LumenVal rows = lumen_list_new(0);
-    while (l2b_sq.step(stmt) == 100) {
+    int rc;
+    while ((rc = l2b_sq.step(stmt)) == 100) {
         LumenVal row = lumen_map_new();
         for (int c = 0; c < ncols; c++) {
             const char *cn = l2b_sq.col_name(stmt, c);
@@ -114,15 +115,22 @@ static LumenVal l2b_sq_rows(void *stmt) {
         }
         lumen_list_push(rows, row);
     }
+    /* A step that fails raises, so that a part of the rows is never the answer. */
+    if (rc != 101) { /* SQLITE_DONE */
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s: %s", who, l2b_sq.errmsg ? l2b_sq.errmsg(db) : "step failed");
+        l2b_sq.fin(stmt);
+        lumen_die(msg);
+    }
     l2b_sq.fin(stmt);
     return rows;
 }
 LumenVal lumen_sqlite_query(LumenVal dv, LumenVal sv) {
     int64_t h = lumen_to_int(dv);
-    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query: unavailable or invalid handle");
+    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query: invalid database handle");
     void *stmt = NULL;
     if (l2b_sq.prep(l2b_dbs[h], lumen_cstr(sv), -1, &stmt, NULL) != 0 || !stmt) lumen_die("sqlite.query: prepare failed");
-    return l2b_sq_rows(stmt);
+    return l2b_sq_rows(l2b_dbs[h], stmt, "sqlite.query");
 }
 
 /* Prepare `sql` and bind `params` (a list) to its `?` placeholders in order.
@@ -167,7 +175,7 @@ static void *l2b_sq_prepare_bound(void *db, LumenVal sv, LumenVal params, const 
 }
 LumenVal lumen_sqlite_query_params(LumenVal dv, LumenVal sv, LumenVal params) {
     int64_t h = lumen_to_int(dv);
-    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query_params: unavailable or invalid handle");
+    if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query_params: invalid database handle");
     const char *err = NULL;
     void *stmt = l2b_sq_prepare_bound(l2b_dbs[h], sv, params, &err);
     if (!stmt) {
@@ -175,7 +183,7 @@ LumenVal lumen_sqlite_query_params(LumenVal dv, LumenVal sv, LumenVal params) {
         snprintf(msg, sizeof msg, "sqlite.query_params: %s", err ? err : "failed");
         lumen_die(msg);
     }
-    return l2b_sq_rows(stmt);
+    return l2b_sq_rows(l2b_dbs[h], stmt, "sqlite.query_params");
 }
 LumenVal lumen_sqlite_exec_params(LumenVal dv, LumenVal sv, LumenVal params) {
     int64_t h = lumen_to_int(dv);
