@@ -11,7 +11,7 @@ sys.path.insert(0, HERE)
 import hosttools  # noqa: E402
 
 LUMEN = str(hosttools.lumen_bin())
-KERNELS = [("core_text.lm", "CORE-OK"), ("unsigned_math.lm", "OK")]
+KERNELS = [("core_text.lm", "CORE-OK"), ("unsigned_math.lm", "OK"), ("structs.lm", "OK")]
 MACHINES = [("x86_64-unknown-none", "x86_64", "kmain"), ("i686-unknown-none", "i386", "entry")]
 # A 4 KiB array and text formatting, to link where the test cannot boot.
 LINKED = """

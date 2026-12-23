@@ -1259,19 +1259,28 @@ struct ChainState {
     bit_offset: Option<(u8, u8)>,
 }
 
+/// The entry of `var_types` that types a call of `function`, for a generator
+/// that can evaluate a call as the base of an access.
+pub fn call_result(function: &str) -> String {
+    format!("{function}()")
+}
+
 fn resolve_chain(
     expr: &Expr,
     layout: &CLayout,
     var_types: &HashMap<String, Type>,
 ) -> Result<Option<ChainState>, String> {
     match expr {
-        Expr::Ident(_) | Expr::SelfExpr => {
-            let name = match expr {
-                Expr::Ident(n) => n.as_str(),
-                Expr::SelfExpr => "self",
-                _ => unreachable!(),
+        Expr::Ident(_) | Expr::SelfExpr | Expr::Call { .. } => {
+            let found = match expr {
+                Expr::Ident(n) => var_types.get(n),
+                Expr::Call { callee, .. } => match &**callee {
+                    Expr::Ident(f) => var_types.get(&call_result(f)),
+                    _ => None,
+                },
+                _ => var_types.get("self"),
             };
-            let Some(ty) = var_types.get(name) else {
+            let Some(ty) = found else {
                 return Ok(None);
             };
             match ty {

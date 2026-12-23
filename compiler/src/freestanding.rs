@@ -25,6 +25,7 @@ mod memory;
 mod memory_routines;
 mod intrinsics;
 mod statements;
+mod values;
 mod expressions;
 pub use boot::*;
 use types::*;
@@ -33,6 +34,7 @@ use memory::*;
 use memory_routines::*;
 use intrinsics::*;
 use statements::*;
+use values::*;
 use expressions::*;
 
 /// 32-bit bare-metal Multiboot ELF target (i686).
@@ -223,6 +225,7 @@ pub fn generate_ir_for_target_with_debug(
             free_fn: collected.free_fn.as_deref(),
             locals: HashMap::new(),
             var_types: HashMap::new(),
+            returns: Type::Unknown,
             decls: &mut decls,
             declared: &mut declared,
             globals: &mut globals,
@@ -288,6 +291,7 @@ pub fn generate_ir_for_target_with_debug(
             free_fn: collected.free_fn.as_deref(),
             locals: HashMap::new(),
             var_types: HashMap::new(),
+            returns: Type::Unknown,
             decls: &mut decls,
             declared: &mut declared,
             globals: &mut globals,
@@ -502,6 +506,8 @@ struct Ctx<'a> {
     free_fn: Option<&'a str>,
     locals: HashMap<String, String>,
     var_types: HashMap<String, Type>,
+    /// What the function being generated returns.
+    returns: Type,
     decls: &'a mut String,
     declared: &'a mut HashSet<String>,
     globals: &'a mut String,

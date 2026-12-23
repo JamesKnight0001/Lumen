@@ -87,6 +87,7 @@ pub(super) fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Res
         .enumerate()
         .map(|(i, _p)| format!("i64 %a{i}"))
         .collect();
+    ctx.returns = f.ret.clone();
     ctx.returned_struct = fs_c_struct(&f.ret, ctx.cabi).map(|st| (st.size, st.align.max(1)));
     if ctx.returned_struct.is_some() {
         params.insert(0, "i64 %ret_to".to_string());
@@ -119,6 +120,12 @@ pub(super) fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Res
     for (sname, (_, sty)) in ctx.statics.iter() {
         if !matches!(sty, Type::Unknown) {
             ctx.var_types.insert(sname.clone(), sty.clone());
+        }
+    }
+    // `task(1).id` reads through what the call returns.
+    for (name, def) in ctx.fns {
+        if matches!(def.ret, Type::Ptr(_)) || fs_c_struct(&def.ret, ctx.cabi).is_some() {
+            ctx.var_types.insert(cabi::call_result(name), def.ret.clone());
         }
     }
     for (i, p) in f.params.iter().enumerate() {
@@ -212,51 +219,10 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
             };
             require_fs_type(ty, ctx.cabi, &format!("local '{name}'"))?;
             if let Some((sz, align)) = is_aggregate_type(ty, ctx.cabi) {
+                let cty = ctx.cabi.resolve_type(ty)?;
                 let buf = ctx.reg();
                 let _ = writeln!(out, "  {buf} = alloca [{sz} x i8], align {align}");
-                match (ty, value) {
-                    (_, Expr::Zeroed) => {
-                        let pty = ctx.ptr_int_ty();
-                        let sym = format!("llvm.memset.p0.{pty}");
-                        ctx.need(&sym, &format!("void @{sym}(ptr, i8, {pty}, i1)"));
-                        let _ = writeln!(
-                            out,
-                            "  call void @{sym}(ptr {buf}, i8 0, {pty} {sz}, i1 false)"
-                        );
-                    }
-                    (Type::Array(elem, ArrayLen::Lit(n)), Expr::List(items)) => {
-                        if items.len() != *n {
-                            return Err("freestanding: array literal length mismatch".into());
-                        }
-                        let (el_llty, el_al) = fs_scalar_llty(elem)?;
-                        for (idx, item) in items.iter().enumerate() {
-                            let v = gen_expr(item, ctx, out)?;
-                            let gp = ctx.reg();
-                            let _ = writeln!(out, "  {gp} = getelementptr {el_llty}, ptr {buf}, i64 {idx}");
-                            if el_llty == "ptr" {
-                                let pv = int_to_ptr(&v, ctx, out);
-                                let _ = writeln!(out, "  store ptr {pv}, ptr {gp}, align {el_al}");
-                            } else if el_llty == "i64" {
-                                let _ = writeln!(out, "  store i64 {v}, ptr {gp}, align {el_al}");
-                            } else {
-                                let t = ctx.reg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {v} to {el_llty}");
-                                let _ = writeln!(out, "  store {el_llty} {t}, ptr {gp}, align {el_al}");
-                            }
-                        }
-                    }
-                    _ if returned.as_ref() == Some(ty) => {
-                        let from = gen_expr(value, ctx, out)?;
-                        let from = int_to_ptr(&from, ctx, out);
-                        fs_copy_struct(&buf, &from, sz, align, ctx, out);
-                    }
-                    _ => {
-                        return Err(format!(
-                            "freestanding: local aggregate '{name}' must be initialized with zeroed(), [...] or a call \
-                             that returns it"
-                        ));
-                    }
-                }
+                gen_init(&buf, &cty, align, value, ctx, out).map_err(|e| format!("local '{name}': {e}"))?;
                 let addr_i = ptr_to_int(&buf, ctx, out);
                 let slot = ctx.slot(name, out);
                 let _ = writeln!(out, "  store i64 {addr_i}, ptr {slot}");
@@ -264,14 +230,7 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                 return Ok(false);
             }
             let inferred_slice = infer_fs_slice_elem(value, ctx);
-            let v = if matches!(ty, Type::Named(tn) if tn == "f32") {
-                match value {
-                    Expr::Float(f) => ((*f as f32).to_bits() as u64 as i64).to_string(),
-                    _ => gen_expr(value, ctx, out)?,
-                }
-            } else {
-                gen_expr(value, ctx, out)?
-            };
+            let v = gen_expr_as(value, ty, ctx, out)?;
             if !matches!(ty, Type::Unknown) {
                 ctx.var_types.insert(name.clone(), ty.clone());
             } else if let Some(el) = inferred_slice {
@@ -284,17 +243,24 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
             Ok(false)
         }
         Stmt::DerefAssign { ptr, value } => {
-            let v = gen_expr(value, ctx, out)?;
             let deref = Expr::Deref(Box::new(ptr.clone()));
-            match cabi::resolve_access(&deref, ctx.cabi, &ctx.var_types)? {
-                Some(acc) => gen_caccess_store(&acc, &v, ctx, out)?,
+            match cabi::resolve_addr(&deref, ctx.cabi, &ctx.var_types)? {
+                Some(acc) => gen_store(&acc, value, ctx, out)?,
                 None => return Err("freestanding: dereference assignment requires a typed pointer (*T)".into()),
             }
             Ok(false)
         }
         Stmt::Assign { target, value } => match target {
             Expr::Ident(name) => {
-                let v = gen_expr(value, ctx, out)?;
+                let ty = ctx.var_types.get(name).cloned().unwrap_or(Type::Unknown);
+                if let Some((size, align)) = is_aggregate_type(&ty, ctx.cabi) {
+                    let from = gen_aggregate(&ctx.cabi.resolve_type(&ty)?, value, ctx, out)?;
+                    let to = gen_expr(&Expr::AddrOf(Box::new(target.clone())), ctx, out)?;
+                    let to = int_to_ptr(&to, ctx, out);
+                    fs_copy_struct(&to, &from, size, align, ctx, out);
+                    return Ok(false);
+                }
+                let v = gen_expr_as(value, &ty, ctx, out)?;
                 if let Some((sym, sty)) = ctx.statics.get(name).cloned() {
                     let (llty, align) = fs_scalar_llty(&sty)?;
                     if llty == "ptr" {
@@ -323,7 +289,7 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                     let (el_llty, _, el_al) = fs_elem_llty_size_align(&elem_ty, ctx.cabi)?;
                     let gp = ctx.reg();
                     let _ = writeln!(out, "  {gp} = getelementptr {el_llty}, ptr {bp}, i64 {iv}");
-                    let v = gen_expr(value, ctx, out)?;
+                    let v = gen_expr_as(value, &elem_ty, ctx, out)?;
                     if el_llty == "ptr" {
                         let pv = int_to_ptr(&v, ctx, out);
                         let _ = writeln!(out, "  store ptr {pv}, ptr {gp}, align {el_al}");
@@ -346,20 +312,18 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                     }
                     return Ok(false);
                 }
-                let v = gen_expr(value, ctx, out)?;
-                match cabi::resolve_access(target, ctx.cabi, &ctx.var_types)? {
+                match cabi::resolve_addr(target, ctx.cabi, &ctx.var_types)? {
                     Some(acc) => {
-                        gen_caccess_store(&acc, &v, ctx, out)?;
+                        gen_store(&acc, value, ctx, out)?;
                         Ok(false)
                     }
                     None => Err("freestanding: field/index assignment requires a typed C pointer (*T) or slice".into()),
                 }
             }
             Expr::Field { .. } => {
-                let v = gen_expr(value, ctx, out)?;
-                match cabi::resolve_access(target, ctx.cabi, &ctx.var_types)? {
+                match cabi::resolve_addr(target, ctx.cabi, &ctx.var_types)? {
                     Some(acc) => {
-                        gen_caccess_store(&acc, &v, ctx, out)?;
+                        gen_store(&acc, value, ctx, out)?;
                         Ok(false)
                     }
                     None => Err("freestanding: field/index assignment requires a typed C pointer (*T)".into()),
@@ -385,13 +349,12 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                 }
                 // The value may be a local, which ends with this call.
                 Some((size, align)) => {
-                    let from = gen_expr(e, ctx, out)?;
-                    let from = int_to_ptr(&from, ctx, out);
+                    let from = gen_aggregate(&ctx.cabi.resolve_type(&ctx.returns)?, e, ctx, out)?;
                     let to = int_to_ptr("%ret_to", ctx, out);
                     fs_copy_struct(&to, &from, size, align, ctx, out);
                     "%ret_to".to_string()
                 }
-                None => gen_expr(e, ctx, out)?,
+                None => gen_expr_as(e, &ctx.returns.clone(), ctx, out)?,
             };
             let _ = writeln!(out, "  ret i64 {v}");
             Ok(true)

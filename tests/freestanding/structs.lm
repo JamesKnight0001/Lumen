@@ -1,0 +1,101 @@
+# repr(C) structs in a kernel: constructors, whole-struct copies, fields of a
+# call result, and float fields of both sizes.
+import io
+
+repr(C) struct Point:
+    x: i32
+    y: i64
+
+repr(C) struct Task:
+    id: u64
+    at: Point
+    next: *Task
+    marks: [u8; 4]
+
+repr(C) struct Sizes:
+    small: f32
+    large: f64
+
+static mut TASKS: [Task; 4] = zeroed()
+static mut CALLS: i64 = 0
+static mut FAILED: i64 = 0
+
+fn check(n: i64, ok: bool):
+    if not ok and FAILED == 0:
+        FAILED = n
+
+fn task(i: i64) -> *Task:
+    CALLS = CALLS + 1
+    return &TASKS[i]
+
+fn moved(p: Point, by: i64) -> Point:
+    return Point(p.x + by, p.y + by)
+
+fn half(x: f32) -> f32:
+    return x / 2.0
+
+fn constructors():
+    let p: Point = Point(3, 4)
+    check(1, p.x == 3 and p.y == 4)
+    let q = Point(y: 9)
+    check(2, q.x == 0 and q.y == 9)
+    let t: Task = Task(id: 7, at: Point(-1, 2), next: task(1), marks: [1, 2, 3, 250])
+    check(3, t.id == 7 and t.at.x == -1 and t.at.y == 2)
+    check(4, t.marks[0] == 1 and t.marks[3] == 250)
+    check(5, t.next as u64 == &TASKS[1] as u64)
+    let line: [Point; 2] = [Point(1, 2), p]
+    check(6, line[0].y == 2 and line[1].x == 3)
+    check(7, moved(Point(1, 2), 10).y == 12)
+
+fn copies():
+    let a: Point = Point(1, 2)
+    let b: Point = a
+    b.x = 50
+    check(10, a.x == 1 and b.x == 50)
+    # The new value is complete before the old one goes.
+    a = Point(a.y, a.x)
+    check(11, a.x == 2 and a.y == 1)
+    task(2).at = b
+    b.y = 99
+    check(12, task(2).at.x == 50 and task(2).at.y == 2)
+    *task(3) = TASKS[2]
+    check(13, TASKS[3].at.x == 50)
+    TASKS[3] = zeroed()
+    check(14, TASKS[3].at.x == 0 and TASKS[2].at.x == 50)
+
+fn call_results():
+    task(1).id = 0xFFFFFFFFFFFFFFFE as u64
+    # The field is unsigned through a call too.
+    check(20, task(1).id / 2 == 0x7FFFFFFFFFFFFFFF as u64)
+    task(0).next = task(1)
+    task(0).next.at.y = 5
+    check(21, TASKS[1].at.y == 5)
+    task(1).marks[2] = 8
+    check(22, TASKS[1].marks[2] == 8 and (&task(1).at) as u64 == (&TASKS[1].at) as u64)
+    CALLS = 0
+    task(1).at.x = 1
+    let x: i64 = task(1).at.x as i64
+    check(23, CALLS == 2 and x == 1)
+
+fn floats():
+    let s: Sizes = Sizes(1.5, 2)
+    check(30, (s.small as f64) * 10.0 == 15.0 and s.large == 2.0)
+    s.small = -2.5
+    s.large = s.small
+    check(31, s.large == -2.5)
+    s.small = s.large * 2.0
+    check(32, s.small as f64 == -5.0)
+    let wide: f64 = 3.0
+    let narrow: f32 = wide
+    check(33, half(narrow) as f64 == 1.5 and half(5.0) as f64 == 2.5)
+
+export fn kmain() -> i64:
+    constructors()
+    copies()
+    call_results()
+    floats()
+    if FAILED != 0:
+        return FAILED
+    io.out8(0x3F8, 79u8)
+    io.out8(0x3F8, 75u8)
+    return 42

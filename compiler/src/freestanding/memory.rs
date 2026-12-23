@@ -193,7 +193,20 @@ pub(super) fn gen_caccess_store(
     } else {
         format!(", align {}", acc.align.max(1))
     };
-    match &acc.ty {
+    gen_scalar_store(&acc.ty, &a, v, vol, &align, ctx, out)
+}
+
+/// Store the scalar `v` at the address `a`. `vol` and `align` are IR text.
+pub(super) fn gen_scalar_store(
+    ty: &CType,
+    a: &str,
+    v: &str,
+    vol: &str,
+    align: &str,
+    ctx: &mut Ctx,
+    out: &mut String,
+) -> Result<(), String> {
+    match ty {
         CType::I8 | CType::U8 => {
             let t = ctx.reg();
             let _ = writeln!(out, "  {t} = trunc i64 {v} to i8");

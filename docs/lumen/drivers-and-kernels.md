@@ -72,6 +72,8 @@ For Windows kernel drivers using WDK APIs (`DbgPrint`, `ExAllocatePool2`, `ExFre
 
 Use full-width 64-bit (and fixed-width `i8..i64`, `u8..u64`, `f32`, `f64`) integer, pointer, and function-pointer (`&fn`) types, stack `repr(C)` / `repr(C, packed)` / `repr(C, align(N))` structs and `union`s with `impl` methods, module `static [mut]` globals, `b"..."` / `u"..."` null-terminated byte and UTF-16 strings, `zeroed()`, `if`/`while`/`for ... in a..b`, `@naked` / `@interrupt` / `@inline` / `@section("...")` function attributes, `asm(...)`, and `extern` FFI blocks.
 
+A `repr(C)` struct is a value. `Point(1, 2)` needs every field, and `Point(y: 2)` leaves the others zero. `let b = a`, `*p = a` and `tasks[i] = Task(...)` copy the whole struct. A field can be read or set through a call that returns a pointer, as in `task(1).state = 2`.
+
 - `io.in8`, `io.in16`, `io.in32`, `io.out8`, `io.out16`, `io.out32` read and write x86 I/O ports.
 - `cpu.hlt`, `cpu.cli`, `cpu.sti`, `cpu.pause`, `cpu.rdtsc`, `cpu.rdmsr`, `cpu.wrmsr`, `cpu.read_cr0..4`, `cpu.write_cr0/3/4`, `cpu.invlpg`, `cpu.lgdt`, `cpu.lidt`, `cpu.cpuid` lower to bare-metal control instructions.
 - `atomic.*` lowers to LLVM hardware atomic instructions (`atomicrmw` / `cmpxchg` / `fence`).

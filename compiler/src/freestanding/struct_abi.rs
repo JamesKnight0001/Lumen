@@ -170,6 +170,9 @@ pub(super) fn fs_result_arg(ret: &Type, ctx: &mut Ctx, out: &mut String) -> Opti
 
 /// The struct or function pointer type that a call returns, if it does.
 pub(super) fn fs_returned_type(value: &Expr, ctx: &Ctx) -> Option<Type> {
+    if let Some(name) = constructed(value, ctx) {
+        return Some(Type::Named(name.to_string()));
+    }
     let ret = match value {
         Expr::Call { callee, .. } => match &**callee {
             Expr::Ident(f) => match ctx.var_types.get(f) {

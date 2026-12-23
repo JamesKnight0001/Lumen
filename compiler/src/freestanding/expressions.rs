@@ -677,6 +677,11 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                 Ok("0".into())
             }
         }
+        Expr::Call { .. } | Expr::NamedCall { .. } if constructed(e, ctx).is_some() => {
+            let name = constructed(e, ctx).unwrap_or_default().to_string();
+            let address = gen_aggregate(&CType::Struct(name), e, ctx, out)?;
+            Ok(ptr_to_int(&address, ctx, out))
+        }
         Expr::Call { callee, args } => {
             let Expr::Ident(name) = &**callee else {
                 return Err("freestanding subset: calls require a named function or function-pointer variable".into());
@@ -716,8 +721,8 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                     ));
                 }
                 let mut vals: Vec<String> = fs_result_arg(&f.ret, ctx, out).into_iter().collect();
-                for a in args {
-                    vals.push(format!("i64 {}", gen_expr(a, ctx, out)?));
+                for (a, p) in args.iter().zip(&f.params) {
+                    vals.push(format!("i64 {}", gen_expr_as(a, &p.ty, ctx, out)?));
                 }
                 let r = ctx.reg();
                 let _ = writeln!(
