@@ -119,7 +119,7 @@ impl Codegen {
             Expr::Nil => {
                 let _ = writeln!(out, "    mov rax, {}", 0x7FFB_0000_0000_0000u64);
             }
-            Expr::Str(s) => self.emit_str_lit(s, out),
+            Expr::Str(s) => self.emit_str_lit(&s.text(), out),
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out)?,
             Expr::Ident(n) => {
                 if ctx.raw_fval(n) && ctx.locals.contains_key(n) {

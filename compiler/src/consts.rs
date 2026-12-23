@@ -9,6 +9,7 @@ use crate::ast::{
     ArrayLen, BinOp, Expr, FStrPart, FnDef, Item, Program, Stmt, Type, UnOp,
 };
 use std::collections::{HashMap, HashSet};
+use crate::lstr::LStr;
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -16,7 +17,7 @@ enum ConstVal {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<String>),
+    Str(Rc<LStr>),
     Nil,
 }
 
@@ -528,7 +529,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
         (BinOp::Mod, Float(a), Float(b)) => Ok(Float(a % b)),
         (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b), full64),
         (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64), full64),
-        (BinOp::Add, Str(a), Str(b)) => Ok(Str(Rc::new(format!("{a}{b}")))),
+        (BinOp::Add, Str(a), Str(b)) => Ok(Str(Rc::new(a.concat(&b)))),
 
         (BinOp::Lt, Int(a), Int(b)) => Ok(Bool(a < b)),
         (BinOp::Le, Int(a), Int(b)) => Ok(Bool(a <= b)),

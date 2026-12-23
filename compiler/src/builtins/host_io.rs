@@ -61,7 +61,7 @@ pub(super) fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
     l1_io_op(id, |fp| {
         let mut buf = vec![0u8; n as usize];
         let got = fp.read(&mut buf).unwrap_or(0);
-        str_val(String::from_utf8_lossy(&buf[..got]).into_owned())
+        str_val(&buf[..got])
     })
 }
 pub(super) fn l1_io_read_bytes(id: i64, n: i64) -> Result<Value, String> {
@@ -89,7 +89,7 @@ pub(super) fn l1_io_read_line(id: i64) -> Result<Value, String> {
         if buf.is_empty() {
             Value::Nil
         } else {
-            str_val(String::from_utf8_lossy(&buf).into_owned())
+            str_val(&buf)
         }
     })
 }
@@ -98,7 +98,7 @@ pub(super) fn l1_io_read_all(id: i64) -> Result<Value, String> {
     l1_io_op(id, |fp| {
         let mut buf = Vec::new();
         let _ = fp.read_to_end(&mut buf);
-        str_val(String::from_utf8_lossy(&buf).into_owned())
+        str_val(&buf)
     })
 }
 pub(super) fn l1_io_write(id: i64, b: &[u8]) -> Result<Value, String> {
@@ -286,15 +286,15 @@ pub(super) fn l1_fs_stat(path: &str) -> Value {
         0o644
     };
     Value::Map(crate::interp::lumen_map(vec![
-        (str_val("size".into()), Value::Int(md.len() as i64)),
-        (str_val("is_file".into()), Value::Bool(md.is_file())),
-        (str_val("is_dir".into()), Value::Bool(md.is_dir())),
+        (str_val("size"), Value::Int(md.len() as i64)),
+        (str_val("is_file"), Value::Bool(md.is_file())),
+        (str_val("is_dir"), Value::Bool(md.is_dir())),
         (
-            str_val("is_symlink".into()),
+            str_val("is_symlink"),
             Value::Bool(md.file_type().is_symlink()),
         ),
-        (str_val("mtime".into()), Value::Int(mtime)),
-        (str_val("mode".into()), Value::Int(mode)),
+        (str_val("mtime"), Value::Int(mtime)),
+        (str_val("mode"), Value::Int(mode)),
     ]))
 }
 pub(super) fn l1_fs_chmod(path: &str, mode: i64) -> bool {
@@ -420,7 +420,7 @@ pub(super) fn l1_proc_read(id: i64, n: i64, is_err: bool) -> Result<Value, Strin
             .and_then(|p| p.read(&mut buf).ok())
             .unwrap_or(0)
     };
-    Ok(str_val(String::from_utf8_lossy(&buf[..got]).into_owned()))
+    Ok(str_val(&buf[..got]))
 }
 pub(super) fn l1_proc_try_wait(id: i64) -> Result<Value, String> {
     let mut t = l1_proc_table().lock().unwrap();

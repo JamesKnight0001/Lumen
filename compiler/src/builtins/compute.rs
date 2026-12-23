@@ -22,7 +22,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "device_name",
         arity: 1,
         symbol: "lumen_gpu_device_name",
-        eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))),
+        eval: |_| Ok(Value::text(String::new())),
     },
     ModuleFn {
         module: "gpu",
@@ -302,7 +302,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "last_error",
         arity: 0,
         symbol: "lumen_gpu_last_error",
-        eval: |_| Ok(Value::Str(std::rc::Rc::new(String::new()))),
+        eval: |_| Ok(Value::text(String::new())),
     },
     // ---- tensor.* -----------------------------------------------------------
     ModuleFn {

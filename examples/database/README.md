@@ -44,7 +44,7 @@ OK
 
 ## What it does not do
 
-It listens on this computer only and has no passwords. There are only string values, no replication, and all data must fit in memory. `static` needs the LLVM backend, so `--backend asm` does not build it. Values can be any bytes in a native build. `lumen run --interp` and `--vm` damage text that is not UTF-8, and characters that are split between two packets.
+It listens on this computer only and has no passwords. There are only string values, no replication, and all data must fit in memory. `static` needs the LLVM backend, so `--backend asm` does not build it. Values can be any bytes.
 
 A second server on the same log waits until the first one stops.
 

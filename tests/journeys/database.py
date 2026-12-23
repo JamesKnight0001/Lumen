@@ -92,7 +92,7 @@ def same(got, want, what):
         raise Failed(f"{what}: got {got!r}, not {want!r}")
 
 
-def use(cmd, cwd, env, log, slow="e"):
+def use(cmd, cwd, env, log):
     """Every command, over one connection and split packets, and a restart."""
     with Database([*cmd, log, "0"], cwd, env) as s, s.client() as c:
         for words, want in [
@@ -130,6 +130,7 @@ def use(cmd, cwd, env, log, slow="e"):
         time.sleep(0.2)
         same(c("GET", "short"), None, "GET after the time")
         # A command that arrives byte by byte, several at once, and by hand.
+        slow = bytes(range(256)).decode("utf-8", "surrogateescape") + "é😀"
         for b in Client.encode(["SET", "slow", slow]):
             c.sock.sendall(bytes([b]))
         same(c.reply(), "OK", "a slow SET")
@@ -297,9 +298,7 @@ def main() -> int:
         ("commands on the VM", lambda: use([lumen, "run", "--vm", "main.lm"], source,
                                            environment(LUMEN_VM_STRICT="1", **in_process), work / "vm.log")),
         ("native build", lambda: run([lumen, "build", "--backend", "llvm", "main.lm", "-o", exe], source) and None),
-        ("commands in the native build", lambda: use([exe], work, environment(), work / "native.log",
-                                                     # The interpreter and VM decode every packet on its own.
-                                                     slow="é\udcff")),
+        ("commands in the native build", lambda: use([exe], work, environment(), work / "native.log")),
         ("killed while writing", lambda: kill_it(exe, work)),
         ("a log cut off or damaged", lambda: cut_log(exe, work)),
         ("many clients", lambda: load(exe, work)),

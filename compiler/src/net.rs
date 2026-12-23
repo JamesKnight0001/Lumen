@@ -9,8 +9,6 @@
 //! returns a map {data, host, port}.
 
 use crate::interp::Value;
-#[cfg(any(windows, unix))]
-use std::rc::Rc;
 
 fn ival(v: &Value) -> i64 {
     match v {
@@ -22,7 +20,7 @@ fn ival(v: &Value) -> i64 {
 }
 fn sval(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.to_string(),
+        Value::Str(s) => s.text().into_owned(),
         _ => String::new(),
     }
 }
@@ -665,8 +663,8 @@ pub(crate) mod sys {
 }
 
 #[cfg(any(windows, unix))]
-fn sv(s: String) -> Value {
-    Value::Str(Rc::new(s))
+fn sv(s: impl Into<crate::lstr::LStr>) -> Value {
+    Value::text(s)
 }
 
 // ---- public API: one fn per net.* builtin (all also exist in lumen_rt.c) ----
@@ -780,7 +778,7 @@ pub fn udp(a: &[Value]) -> Result<Value, String> {
 pub fn send(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let data = sval(arg(a, 1));
+    let data = crate::builtins::as_data(arg(a, 1));
     unsafe {
         let n = sock_send(s, data.as_ptr(), data.len());
         Ok(Value::Int(n as i64))
@@ -806,7 +804,7 @@ pub fn recv(a: &[Value]) -> Result<Value, String> {
         if n < 0 {
             return Ok(Value::Nil);
         }
-        Ok(sv(String::from_utf8_lossy(&buf[..n as usize]).into_owned()))
+        Ok(sv(&buf[..n as usize]))
     }
 }
 
@@ -814,7 +812,7 @@ pub fn recv(a: &[Value]) -> Result<Value, String> {
 pub fn sendto(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let data = sval(arg(a, 1));
+    let data = crate::builtins::as_data(arg(a, 1));
     let host = sval(arg(a, 2));
     let port = ival(arg(a, 3)) as u16;
     unsafe {
@@ -841,11 +839,10 @@ pub fn recvfrom(a: &[Value]) -> Result<Value, String> {
         if n < 0 {
             return Ok(Value::Nil);
         }
-        let data = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
         let e = vec![
-            (sv("data".into()), sv(data)),
-            (sv("host".into()), sv(ip_string(from.addr))),
-            (sv("port".into()), Value::Int(ntohs(from.port) as i64)),
+            (sv("data"), sv(&buf[..n as usize])),
+            (sv("host"), sv(ip_string(from.addr))),
+            (sv("port"), Value::Int(ntohs(from.port) as i64)),
         ];
         Ok(Value::Map(crate::interp::lumen_map(e)))
     }

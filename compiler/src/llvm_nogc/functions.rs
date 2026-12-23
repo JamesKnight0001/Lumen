@@ -262,7 +262,7 @@ impl LlvmGen {
             vec![Stmt::Raise(Expr::Str(std::rc::Rc::new(format!(
                 "@nogc function '{}' can only be called from @nogc code: a type or calling convention in its signature has no Lumen equivalent",
                 crate::imports::source_name(&f.name)
-            ))))]
+            ).into())))]
         };
         self.gen_fn(boxed_sym, &wrapper, None, false)
     }

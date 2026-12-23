@@ -76,7 +76,7 @@ pub(super) fn gen_intrinsic(
         ("cpu", "mrs") => {
             check_arity("cpu.mrs", args.len(), 1)?;
             let reg_name = match &args[0] {
-                Expr::Str(s) => s.as_ref().clone(),
+                Expr::Str(s) => s.text().into_owned(),
                 Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
                 _ => return Err("freestanding: cpu.mrs(sysreg) expects a constant register name like b\"CurrentEL\" or \"CurrentEL\"".into()),
             };
@@ -90,7 +90,7 @@ pub(super) fn gen_intrinsic(
         ("cpu", "msr") => {
             check_arity("cpu.msr", args.len(), 2)?;
             let reg_name = match &args[0] {
-                Expr::Str(s) => s.as_ref().clone(),
+                Expr::Str(s) => s.text().into_owned(),
                 Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
                 _ => return Err("freestanding: cpu.msr(sysreg, val) expects a constant register name".into()),
             };
@@ -104,7 +104,7 @@ pub(super) fn gen_intrinsic(
         ("cpu", "csrr") => {
             check_arity("cpu.csrr", args.len(), 1)?;
             let csr = match &args[0] {
-                Expr::Str(s) => s.as_ref().clone(),
+                Expr::Str(s) => s.text().into_owned(),
                 Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
                 Expr::Int(n) => format!("{n}"),
                 _ => return Err("freestanding: cpu.csrr expects a CSR name or number".into()),
@@ -119,7 +119,7 @@ pub(super) fn gen_intrinsic(
         ("cpu", "csrw") => {
             check_arity("cpu.csrw", args.len(), 2)?;
             let csr = match &args[0] {
-                Expr::Str(s) => s.as_ref().clone(),
+                Expr::Str(s) => s.text().into_owned(),
                 Expr::ByteStr(bs) => String::from_utf8_lossy(bs).trim_end_matches('\0').to_string(),
                 Expr::Int(n) => format!("{n}"),
                 _ => return Err("freestanding: cpu.csrw expects a CSR name or number".into()),

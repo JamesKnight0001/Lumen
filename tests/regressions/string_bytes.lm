@@ -1,0 +1,33 @@
+# Strings hold any bytes, and a piece of a character is a string too (LANG-57).
+import fs
+import io
+
+fn codes(s):
+    let out = []
+    for i in 0..len(s):
+        out.append(ord(s[i]))
+    return str(out)
+
+fn main():
+    let path = fs.temp_dir() + "/lumen_string_bytes"
+    let all = []
+    for i in 0..256:
+        all.append(i)
+    fs.write_bytes(path, all)
+    let f = io.open(path, "r")
+    let s = io.read(f, 256)
+    io.close(f)
+    print(len(s), codes(s) == str(all), fs.read_text(path) == s)
+    fs.write_text(path, s)
+    print(str(fs.read_bytes(path)) == str(all))
+    fs.remove(path)
+
+    let e = "é"
+    let face = "😀"
+    print(e[0] + e[1] == e, face[0:2] + face[2:] == face, len(face[1:3]))
+    let half = e[1]
+    print(codes(half.trim()), codes(half.upper()), codes(half.lower()), codes(half.replace("x", "y")))
+    print("aé".find(half, 2), half.find("é"), e.find(half), half in e, e.startswith(e[0]), e.endswith(half))
+    print(len(half.split(",")), codes((half + "," + e).split(",")[0]), codes(",".join([half, half])))
+    print(codes(f"{half}|"), {half: 1}[e[1]], half == e[1], half < e, half == face[1])
+    print(codes(half.repeat(3)), codes(str(half)), codes(str([half])))

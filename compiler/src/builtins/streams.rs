@@ -89,7 +89,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_io_eprint",
         eval: |a| {
-            eprint!("{}", as_str(arg(a, 0)?));
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), &as_data(arg(a, 0)?));
             Ok(Value::Nil)
         },
     },
@@ -99,7 +99,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_io_eprintln",
         eval: |a| {
-            eprintln!("{}", as_str(arg(a, 0)?));
+            let line = [as_data(arg(a, 0)?), b"\n".to_vec()].concat();
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             Ok(Value::Nil)
         },
     },
@@ -126,7 +127,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let n = int_of(arg(a, 0)?).max(0) as usize;
             let mut buf = vec![0u8; n];
             let got = std::io::stdin().read(&mut buf).unwrap_or(0);
-            Ok(str_val(String::from_utf8_lossy(&buf[..got]).into_owned()))
+            Ok(str_val(&buf[..got]))
         },
     },
     ModuleFn {

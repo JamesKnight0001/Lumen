@@ -1524,7 +1524,7 @@ fn collect_enum_is_variants(e: &Expr, out: &mut Vec<(String, String)>, mixed: &m
             if matches!(callee.as_ref(), Expr::Ident(s) if s == "#enum_is") && args.len() == 3 =>
         {
             if let (Expr::Ident(en), Expr::Str(vn)) = (&args[1], &args[2]) {
-                out.push((en.clone(), vn.as_ref().clone()));
+                out.push((en.clone(), vn.text().into_owned()));
             } else {
                 *mixed = true;
             }
@@ -1794,10 +1794,10 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
             let info = enums
                 .get(en)
                 .ok_or_else(|| format!("unknown enum '{en}'"))?;
-            if !info.def.variants.iter().any(|v| v.name == **vn) {
+            if !info.def.variants.iter().any(|v| **vn == *v.name) {
                 return Err(format!("{en} has no variant {vn}"));
             }
-            let tag_str = Expr::Str(Rc::new(format!("{en}.{vn}")));
+            let tag_str = Expr::Str(Rc::new(format!("{en}.{vn}").into()));
             *e = if info.has_payload {
                 Expr::Binary {
                     op: BinOp::Eq,
@@ -1841,7 +1841,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(Rc::new(format!("{en}.{name}"))));
+                full_args.push(Expr::Str(Rc::new(format!("{en}.{name}").into())));
                 full_args.append(args);
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
@@ -1865,7 +1865,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     .find(|v| v.name == *name)
                     .ok_or_else(|| format!("{en} has no variant {name}"))?;
                 if !info.has_payload {
-                    *e = Expr::Str(Rc::new(format!("{en}.{name}")));
+                    *e = Expr::Str(Rc::new(format!("{en}.{name}").into()));
                     return Ok(());
                 }
                 if !v.fields.is_empty() {
@@ -1875,7 +1875,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(Rc::new(format!("{en}.{name}"))));
+                full_args.push(Expr::Str(Rc::new(format!("{en}.{name}").into())));
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
                 }

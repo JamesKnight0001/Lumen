@@ -501,10 +501,7 @@ impl Vm {
                         let items: Result<Vec<Value>, String> = match &raw {
                             Value::List(items) => Ok(items.borrow().clone()),
                             Value::Map(m) => Ok(m.borrow().keys()),
-                            Value::Str(s) => Ok(s
-                                .chars()
-                                .map(|c| Value::Str(Rc::new(c.to_string())))
-                                .collect()),
+                            Value::Str(s) => Ok(s.pieces().into_iter().map(Value::text).collect()),
                             _ => Err("for-loop target is not iterable".into()),
                         };
                         match items {
@@ -618,27 +615,26 @@ impl Vm {
                     }
                 }
                 Op::FormatStr { dst, parts } => {
-                    let mut out = String::with_capacity(32);
+                    let mut out: Vec<u8> = Vec::with_capacity(32);
                     for p in parts.iter() {
                         match p {
-                            FPartCompiled::Lit(s) => out.push_str(s),
+                            FPartCompiled::Lit(s) => out.extend_from_slice(s.as_bytes()),
                             // Strings and scalars print as their Display text
                             // (format_val's top-level rule); write them in
                             // place instead of building a String per part.
                             FPartCompiled::Reg(r) => match &regs[*r as usize] {
-                                Value::Str(s) => out.push_str(s),
+                                Value::Str(s) => out.extend_from_slice(s.as_bytes()),
                                 v if v.is_scalar() => {
-                                    use std::fmt::Write;
-                                    let _ = write!(out, "{v}");
+                                    v.write_to(&mut out);
                                 }
                                 v => {
                                     let v = v.clone();
-                                    out.push_str(&vm_try!('op, self.format_val(&v, true, 0)));
+                                    out.extend_from_slice(vm_try!('op, self.format_val(&v, true, 0)).as_bytes());
                                 }
                             },
                         }
                     }
-                    Value::store(&mut regs[*dst as usize], Value::Str(Rc::new(out)));
+                    Value::store(&mut regs[*dst as usize], Value::text(out));
                     init[*dst as usize] = true;
                     Ok(None)
                 }
@@ -939,14 +935,14 @@ impl Vm {
                         for v in &args {
                             parts.push(vm_try!('op, self.format_val(v, true, 0)));
                         }
-                        println!("{}", parts.join(" "));
+                        crate::lstr::print_line(&parts);
                         Value::store(&mut regs[*dst as usize], Value::Nil);
                         init[*dst as usize] = true;
                         Ok(None)
                     } else if bname == "str" {
                         let v = args.first().cloned().unwrap_or(Value::Nil);
                         let s = vm_try!('op, self.format_val(&v, true, 0));
-                        Value::store(&mut regs[*dst as usize], Value::Str(Rc::new(s)));
+                        Value::store(&mut regs[*dst as usize], Value::text(s));
                         init[*dst as usize] = true;
                         Ok(None)
                     } else if bname == "len"
@@ -1200,7 +1196,7 @@ impl Vm {
                 Op::Raise(r) => {
                     let v = regs[*r as usize].clone();
                     let msg = vm_try!('op, self.format_val(&v, true, 0));
-                    Err(msg)
+                    Err(msg.to_string())
                 }
                 Op::Reraise(r) => {
                     let Value::Str(msg) = regs[*r as usize].clone() else {
@@ -1242,7 +1238,7 @@ impl Vm {
                     if let Some((catch_reg, catch_pc, cleanup)) = handlers.pop() {
                         let mut trace = std::mem::take(&mut self.error_trace);
                         let line = std::mem::take(&mut self.error_line);
-                        let msg = Rc::new(err_msg);
+                        let msg = Rc::new(LStr::from(err_msg));
                         if cleanup {
                             // Raised in this frame: no callee recorded it.
                             let here = trace.is_empty();

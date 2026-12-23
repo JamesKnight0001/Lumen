@@ -443,7 +443,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_bytes_buf_to_str",
         eval: |a| {
             l1_bb_op(int_of(arg(a, 0)?), |v| {
-                str_val(String::from_utf8_lossy(v).into_owned())
+                str_val(v.as_slice())
             })
         },
     },

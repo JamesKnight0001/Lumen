@@ -588,18 +588,18 @@ pub(super) fn mp_decode_val(b: &[u8], pos: &mut usize) -> Result<Value, String> 
         0xd3 => Ok(Value::Int(i64::from_be_bytes(take(8, pos)?.try_into().unwrap()))),
         0xca => Ok(Value::Float(f32::from_be_bytes(take(4, pos)?.try_into().unwrap()) as f64)),
         0xcb => Ok(Value::Float(f64::from_be_bytes(take(8, pos)?.try_into().unwrap()))),
-        0xa0..=0xbf => Ok(str_val(String::from_utf8_lossy(take((tag & 0x1f) as usize, pos)?).into_owned())),
+        0xa0..=0xbf => Ok(str_val(take((tag & 0x1f) as usize, pos)?)),
         0xd9 => {
             let n = take(1, pos)?[0] as usize;
-            Ok(str_val(String::from_utf8_lossy(take(n, pos)?).into_owned()))
+            Ok(str_val(take(n, pos)?))
         }
         0xda => {
             let n = u16::from_be_bytes(take(2, pos)?.try_into().unwrap()) as usize;
-            Ok(str_val(String::from_utf8_lossy(take(n, pos)?).into_owned()))
+            Ok(str_val(take(n, pos)?))
         }
         0xdb => {
             let n = u32::from_be_bytes(take(4, pos)?.try_into().unwrap()) as usize;
-            Ok(str_val(String::from_utf8_lossy(take(n, pos)?).into_owned()))
+            Ok(str_val(take(n, pos)?))
         }
         0xc4 => {
             let n = take(1, pos)?[0] as usize;

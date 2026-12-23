@@ -25,7 +25,7 @@ impl Interp {
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
             Expr::Str(s) => Ok(Value::Str(s.clone())),
-            Expr::ByteStr(b) => Ok(Value::Str(Rc::new(String::from_utf8_lossy(b).into_owned()))),
+            Expr::ByteStr(b) => Ok(Value::text(b)),
             Expr::Utf16Str(_) | Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
                 Err("this low-level construct requires native compilation (`lumen build`)".into())
             }
@@ -71,17 +71,17 @@ impl Interp {
                 })
                 .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
             Expr::FStr(parts) => {
-                let mut s = String::new();
+                let mut s = LStr::default();
                 for p in parts {
                     match p {
-                        FStrPart::Lit(l) => s.push_str(l),
+                        FStrPart::Lit(l) => s.push_bytes(l.as_bytes()),
                         FStrPart::Expr(e) => {
                             let v = self.eval(e, env)?;
-                            s.push_str(&self.format_val(&v, true, 0)?);
+                            s.push_bytes(self.format_val(&v, true, 0)?.as_bytes());
                         }
                     }
                 }
-                Ok(Value::Str(Rc::new(s)))
+                Ok(Value::text(s))
             }
             Expr::List(elems) => {
                 let mut vs = Vec::new();
@@ -241,17 +241,9 @@ impl Interp {
                     (Value::Str(s), Value::Int(idx)) => {
                         let b = s.as_bytes();
                         let i = idx as usize;
-                        // Byte semantics (matches asm/llvm runtime). Slicing
-                        // a multibyte UTF-8 string mid-sequence yields an
-                        // invalid-UTF-8 fragment; we store it raw so print
-                        // emits the exact byte the runtime emits. Safe in
-                        // practice: the only ops that touch UTF-8 validity
-                        // are equality + concatenation, both byte-faithful.
                         b.get(i)
                             .map(|&byte| {
-                                Value::Str(Rc::new(unsafe {
-                                    String::from_utf8_unchecked(vec![byte])
-                                }))
+                                Value::byte(byte)
                             })
                             .ok_or_else(|| "index out of range".into())
                     }
@@ -299,8 +291,7 @@ impl Interp {
                         let bytes = s.as_bytes();
                         let len = bytes.len();
                         let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        let sub = String::from_utf8_lossy(&bytes[a..z]).into_owned();
-                        Ok(Value::Str(Rc::new(sub)))
+                        Ok(Value::text(&bytes[a..z]))
                     }
                     _ => Err("can only slice a list or string".into()),
                 }
@@ -463,10 +454,10 @@ impl Interp {
                         }
                         "join" => {
                             let sep = match self.eval(&args[0], env)? {
-                                Value::Str(s) => s.to_string(),
+                                Value::Str(s) => s,
                                 _ => return Err("join separator must be a string".into()),
                             };
-                            return Ok(Value::Str(Rc::new(join_values(&items.borrow(), &sep))));
+                            return Ok(Value::text(join_values(&items.borrow(), sep.as_bytes())));
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -652,217 +643,11 @@ impl Interp {
                 }
                 if let Value::Str(ref s) = recv {
                     check_method_arity("string", name, args.len())?;
-                    match name.as_str() {
-                        "len" => return Ok(Value::Int(s.len() as i64)),
-                        // Bytes-everywhere string model: casing is ASCII-only,
-                        // matching lumen_str_upper/lower in the C runtime
-                        // (LB-12). Non-ASCII bytes pass through unchanged.
-                        "upper" => return Ok(Value::Str(Rc::new(s.to_ascii_uppercase()))),
-                        "lower" => return Ok(Value::Str(Rc::new(s.to_ascii_lowercase()))),
-                        "trim" => {
-                            let t =
-                                s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n' || c == '\r');
-                            return Ok(Value::Str(Rc::new(t.to_string())));
+                    if is_string_method(name) {
+                        let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                        if let Some(v) = string_method(s, name, &argvals)? {
+                            return Ok(v);
                         }
-                        "starts_with" => {
-                            let pre = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("starts_with arg must be a string".into()),
-                            };
-                            return Ok(Value::Bool(s.starts_with(&*pre)));
-                        }
-                        "ends_with" => {
-                            let suf = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("ends_with arg must be a string".into()),
-                            };
-                            return Ok(Value::Bool(s.ends_with(&*suf)));
-                        }
-                        "contains" => {
-                            let needle = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("contains arg must be a string".into()),
-                            };
-                            return Ok(Value::Bool(s.contains(&*needle)));
-                        }
-                        "split" => {
-                            let sep = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("split arg must be a string".into()),
-                            };
-                            let parts: Vec<Value> = if sep.is_empty() {
-                                vec![Value::Str(Rc::new(s.to_string()))]
-                            } else {
-                                s.split(&*sep)
-                                    .map(|p| Value::Str(Rc::new(p.to_string())))
-                                    .collect()
-                            };
-                            return Ok(Value::new_list(parts));
-                        }
-                        "find" if args.len() <= 2 => {
-                            let sub = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("find arg must be a string".into()),
-                            };
-                            let start = match args.get(1) {
-                                None => 0,
-                                Some(e) => match self.eval(e, env)? {
-                                    Value::Int(i) => i,
-                                    _ => {
-                                        return Err("find start must be an int".into())
-                                    }
-                                },
-                            };
-                            return Ok(Value::Int(str_find_from(s, &sub, start)));
-                        }
-                        "replace" => {
-                            let old = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("replace arg must be a string".into()),
-                            };
-                            let new = match self.eval(&args[1], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("replace arg must be a string".into()),
-                            };
-                            let result = if old.is_empty() {
-                                s.to_string()
-                            } else {
-                                s.replace(&*old, &new)
-                            };
-                            return Ok(Value::Str(Rc::new(result)));
-                        }
-                        "lstrip" => {
-                            let t = s.trim_start_matches(|c| {
-                                c == ' ' || c == '\t' || c == '\n' || c == '\r'
-                            });
-                            return Ok(Value::Str(Rc::new(t.to_string())));
-                        }
-                        "rstrip" => {
-                            let t = s.trim_end_matches(|c| {
-                                c == ' ' || c == '\t' || c == '\n' || c == '\r'
-                            });
-                            return Ok(Value::Str(Rc::new(t.to_string())));
-                        }
-                        "capitalize" => {
-                            let mut out = String::with_capacity(s.len());
-                            for (i, c) in s.chars().enumerate() {
-                                if i == 0 {
-                                    out.push(c.to_ascii_uppercase());
-                                } else {
-                                    out.push(c.to_ascii_lowercase());
-                                }
-                            }
-                            return Ok(Value::Str(Rc::new(out)));
-                        }
-                        "swapcase" => {
-                            let out: String = s
-                                .chars()
-                                .map(|c| {
-                                    if c.is_ascii_uppercase() {
-                                        c.to_ascii_lowercase()
-                                    } else if c.is_ascii_lowercase() {
-                                        c.to_ascii_uppercase()
-                                    } else {
-                                        c
-                                    }
-                                })
-                                .collect();
-                            return Ok(Value::Str(Rc::new(out)));
-                        }
-                        "count" => {
-                            let sub = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("count arg must be a string".into()),
-                            };
-                            let n = if sub.is_empty() {
-                                0
-                            } else {
-                                s.matches(&*sub).count() as i64
-                            };
-                            return Ok(Value::Int(n));
-                        }
-                        "rfind" => {
-                            let sub = match self.eval(&args[0], env)? {
-                                Value::Str(n) => n,
-                                _ => return Err("rfind arg must be a string".into()),
-                            };
-                            let idx = if sub.is_empty() {
-                                s.len() as i64
-                            } else {
-                                s.rfind(&*sub).map(|i| i as i64).unwrap_or(-1)
-                            };
-                            return Ok(Value::Int(idx));
-                        }
-                        "ljust" | "rjust" | "center" | "zfill" => {
-                            let w = match self.eval(&args[0], env)? {
-                                Value::Int(n) => n,
-                                _ => return Err("pad width must be an int".into()),
-                            };
-                            let fill = if name == "zfill" { '0' } else { ' ' };
-                            let len = s.len() as i64;
-                            if w <= len {
-                                return Ok(Value::Str(Rc::new(s.to_string())));
-                            }
-                            let pad = (w - len) as usize;
-                            let (left, right) = match name.as_str() {
-                                "ljust" => (0, pad),
-                                "center" => (pad / 2, pad - pad / 2),
-                                _ => (pad, 0), // rjust, zfill
-                            };
-                            let mut out = String::with_capacity(w as usize);
-                            for _ in 0..left {
-                                out.push(fill);
-                            }
-                            out.push_str(s);
-                            for _ in 0..right {
-                                out.push(fill);
-                            }
-                            return Ok(Value::Str(Rc::new(out)));
-                        }
-                        "join" => {
-                            if let Value::List(items) = self.eval(&args[0], env)? {
-                                return Ok(Value::Str(Rc::new(join_values(&items.borrow(), s))));
-                            }
-                            return Err("join arg must be a list".into());
-                        }
-                        "repeat" => {
-                            let n = match self.eval(&args[0], env)? {
-                                Value::Int(n) => n,
-                                _ => return Err("repeat arg must be an int".into()),
-                            };
-                            let count = n.max(0) as usize;
-                            let mut out = String::with_capacity(s.len() * count);
-                            for _ in 0..count {
-                                out.push_str(s);
-                            }
-                            return Ok(Value::Str(Rc::new(out)));
-                        }
-                        "title" => {
-                            let bytes = s.as_bytes();
-                            // Bytes, not chars: only ASCII letters change, so
-                            // the UTF-8 of other characters passes through.
-                            let mut out: Vec<u8> = Vec::with_capacity(s.len());
-                            let mut at_wstart = true;
-                            for &b in bytes {
-                                let is_ws = b == b' ' || b == b'\t' || b == b'\n' || b == b'\r';
-                                let c = if at_wstart {
-                                    if b.is_ascii_lowercase() {
-                                        b - 32
-                                    } else {
-                                        b
-                                    }
-                                } else if b.is_ascii_uppercase() {
-                                    b + 32
-                                } else {
-                                    b
-                                };
-                                out.push(c);
-                                at_wstart = is_ws;
-                            }
-                            let out = String::from_utf8(out).expect("ASCII case change keeps UTF-8 valid");
-                            return Ok(Value::Str(Rc::new(out)));
-                        }
-                        _ => {}
                     }
                 }
 
@@ -915,7 +700,7 @@ impl Interp {
                         for v in &argvals {
                             parts.push(self.format_val(v, true, 0)?);
                         }
-                        println!("{}", parts.join(" "));
+                        crate::lstr::print_line(&parts);
                         return Ok(Value::Nil);
                     }
                     "len" => {
@@ -940,7 +725,7 @@ impl Interp {
                     "str" => {
                         let v = argvals.first().cloned().unwrap_or(Value::Nil);
                         let s = self.format_val(&v, true, 0)?;
-                        return Ok(Value::Str(Rc::new(s)));
+                        return Ok(Value::text(s));
                     }
                     "int" => match argvals.first() {
                         // Saturate into full signed 64-bit i64 so all engines agree.
@@ -959,7 +744,7 @@ impl Interp {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Int(
-                                s.trim().parse().map_err(|_| "int() parse error")?,
+                                s.text().trim().parse().map_err(|_| "int() parse error")?,
                             ))
                         }
                         _ => {}
@@ -969,7 +754,7 @@ impl Interp {
                         Some(Value::Float(x)) => return Ok(Value::Float(*x)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Float(
-                                s.trim().parse().map_err(|_| "float() parse error")?,
+                                s.text().trim().parse().map_err(|_| "float() parse error")?,
                             ))
                         }
                         _ => {}
@@ -977,7 +762,7 @@ impl Interp {
 
                     "ord" => {
                         if let Some(Value::Str(s)) = argvals.first() {
-                            let b = s.bytes().next().unwrap_or(0);
+                            let b = s.as_bytes().first().copied().unwrap_or(0);
                             return Ok(Value::Int(b as i64));
                         }
                     }
@@ -985,15 +770,13 @@ impl Interp {
                     "chr" => {
                         if let Some(Value::Int(n)) = argvals.first() {
                             let c = (*n as u8) as char;
-                            return Ok(Value::Str(Rc::new(c.to_string())));
+                            return Ok(Value::text(c.to_string()));
                         }
                     }
 
                     "is_digit" => {
                         if let Some(Value::Str(s)) = argvals.first() {
-                            let d = s
-                                .bytes()
-                                .next()
+                            let d = s.as_bytes().first().copied()
                                 .map(|b| b.is_ascii_digit())
                                 .unwrap_or(false);
                             return Ok(Value::Bool(d));
@@ -1002,9 +785,7 @@ impl Interp {
 
                     "is_alpha" => {
                         if let Some(Value::Str(s)) = argvals.first() {
-                            let a = s
-                                .bytes()
-                                .next()
+                            let a = s.as_bytes().first().copied()
                                 .map(|b| b.is_ascii_alphabetic())
                                 .unwrap_or(false);
                             return Ok(Value::Bool(a));
@@ -1013,9 +794,7 @@ impl Interp {
 
                     "is_space" => {
                         if let Some(Value::Str(s)) = argvals.first() {
-                            let w = s
-                                .bytes()
-                                .next()
+                            let w = s.as_bytes().first().copied()
                                 .map(|b| b.is_ascii_whitespace())
                                 .unwrap_or(false);
                             return Ok(Value::Bool(w));
@@ -1034,7 +813,7 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         let trimmed = line.trim_end_matches(['\n', '\r']).to_string();
-                        return Ok(Value::Str(Rc::new(trimmed)));
+                        return Ok(Value::text(trimmed));
                     }
                     "abs" => match argvals.first() {
                         Some(Value::Int(n)) => return Ok(Value::Int(n.wrapping_abs())),
@@ -1074,7 +853,7 @@ impl Interp {
                             Some(Value::CBuf(_)) => "cbuf",
                             Some(Value::Nil) | None => "nil",
                         };
-                        return Ok(Value::Str(Rc::new(t.to_string())));
+                        return Ok(Value::text(t.to_string()));
                     }
                     "assert" => {
                         let ok = match argvals.first() {

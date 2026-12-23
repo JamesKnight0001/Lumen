@@ -44,6 +44,7 @@ impl std::hash::Hasher for FxHasher {
     }
 }
 pub(crate) type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+use crate::lstr::LStr;
 use std::rc::Rc;
 
 mod statements;
@@ -1196,7 +1197,7 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
 /// An error whose `defer` or `errdefer` cleanup is running.
 struct CaughtError {
     /// The value in the catch register; its identity finds the entry.
-    msg: Rc<String>,
+    msg: Rc<LStr>,
     line: u32,
     trace: Vec<String>,
 }
@@ -1528,16 +1529,16 @@ impl Vm {
         })
     }
 
-    fn format_val(&mut self, v: &Value, top: bool, depth: u32) -> Result<String, String> {
+    fn format_val(&mut self, v: &Value, top: bool, depth: u32) -> Result<LStr, String> {
         if depth >= Value::REPR_DEPTH_LIMIT {
-            return Ok("...".to_string());
+            return Ok("...".into());
         }
         match v {
             Value::Str(s) => {
                 if top {
                     Ok(s.as_ref().clone())
                 } else {
-                    Ok(format!("\"{}\"", s))
+                    Ok(s.quoted())
                 }
             }
             Value::List(items) => {
@@ -1546,7 +1547,7 @@ impl Vm {
                 for item in &snap {
                     parts.push(self.format_val(item, false, depth + 1)?);
                 }
-                Ok(format!("[{}]", parts.join(", ")))
+                Ok(LStr::listing("[", &parts, "]"))
             }
             Value::Map(entries) => {
                 let snap: Vec<(Value, Value)> = entries
@@ -1558,9 +1559,9 @@ impl Vm {
                 for (k, val) in &snap {
                     let ks = self.format_val(k, false, depth + 1)?;
                     let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(format!("{ks}: {vs}"));
+                    parts.push(LStr::entry(ks, &vs));
                 }
-                Ok(format!("{{{}}}", parts.join(", ")))
+                Ok(LStr::listing("{", &parts, "}"))
             }
             Value::Struct { name, fields } => {
                 if !top {
@@ -1581,11 +1582,11 @@ impl Vm {
                 let mut parts = Vec::with_capacity(snap.len());
                 for (k, val) in &snap {
                     let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(format!("{k}: {vs}"));
+                    parts.push(LStr::entry(k.as_bytes(), &vs));
                 }
-                Ok(format!("{}({})", crate::imports::source_name(name), parts.join(", ")))
+                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
             }
-            other => Ok(format!("{}", other)),
+            other => Ok(other.to_string().into()),
         }
     }
 

@@ -73,7 +73,7 @@ impl Parser {
                     }
                     let cond = Expr::Call {
                         callee: Box::new(Expr::Ident("#enum_is".into())),
-                        args: vec![subref, target, Expr::Str(std::rc::Rc::new(vn))],
+                        args: vec![subref, target, Expr::Str(std::rc::Rc::new(vn.into()))],
                     };
                     let loop_body = vec![
                         Stmt::Let {
@@ -613,7 +613,7 @@ impl Parser {
             }
             let cond = Expr::Call {
                 callee: Box::new(Expr::Ident("#enum_is".into())),
-                args: vec![subref, target, Expr::Str(std::rc::Rc::new(vn))],
+                args: vec![subref, target, Expr::Str(std::rc::Rc::new(vn.into()))],
             };
             let mut els = None;
             self.skip_newlines();
@@ -984,7 +984,7 @@ impl Parser {
                         args: vec![
                             subref.clone(),
                             target,
-                            Expr::Str(std::rc::Rc::new(vn.clone())),
+                            Expr::Str(std::rc::Rc::new(vn.clone().into())),
                         ],
                     });
                     if let Some(en) = local_en {

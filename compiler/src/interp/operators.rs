@@ -92,7 +92,7 @@ impl Interp {
             Value::List(items) => Ok(items.borrow().iter().any(|e| values_eq(e, x))),
             Value::Map(entries) => self.map_has(entries, x),
             Value::Str(hay) => match x {
-                Value::Str(needle) => Ok(hay.contains(needle.as_str())),
+                Value::Str(needle) => Ok(crate::lstr::find_bytes(hay.as_bytes(), needle.as_bytes(), 0).is_some()),
                 _ => Err("'in' on a string requires a string on the left".into()),
             },
             s @ Value::Struct { .. } => {
@@ -219,16 +219,16 @@ impl Interp {
         }
     }
 
-    pub(super) fn format_val(&mut self, v: &Value, top: bool, depth: u32) -> Result<String, String> {
+    pub(super) fn format_val(&mut self, v: &Value, top: bool, depth: u32) -> Result<LStr, String> {
         if depth >= Value::REPR_DEPTH_LIMIT {
-            return Ok("...".to_string());
+            return Ok("...".into());
         }
         match v {
             Value::Str(s) => {
                 if top {
                     Ok(s.as_ref().clone())
                 } else {
-                    Ok(format!("\"{}\"", s))
+                    Ok(s.quoted())
                 }
             }
             Value::List(items) => {
@@ -237,7 +237,7 @@ impl Interp {
                 for item in &snap {
                     parts.push(self.format_val(item, false, depth + 1)?);
                 }
-                Ok(format!("[{}]", parts.join(", ")))
+                Ok(LStr::listing("[", &parts, "]"))
             }
             Value::Map(entries) => {
                 let snap: Vec<(Value, Value)> = entries
@@ -249,9 +249,9 @@ impl Interp {
                 for (k, val) in &snap {
                     let ks = self.format_val(k, false, depth + 1)?;
                     let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(format!("{ks}: {vs}"));
+                    parts.push(LStr::entry(ks, &vs));
                 }
-                Ok(format!("{{{}}}", parts.join(", ")))
+                Ok(LStr::listing("{", &parts, "}"))
             }
             Value::Struct { name, fields } => {
                 if !top {
@@ -272,11 +272,11 @@ impl Interp {
                 let mut parts = Vec::with_capacity(snap.len());
                 for (k, val) in &snap {
                     let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(format!("{k}: {vs}"));
+                    parts.push(LStr::entry(k.as_bytes(), &vs));
                 }
-                Ok(format!("{}({})", crate::imports::source_name(name), parts.join(", ")))
+                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
             }
-            other => Ok(format!("{}", other)),
+            other => Ok(other.to_string().into()),
         }
     }
 
@@ -346,7 +346,7 @@ impl Interp {
 
             (op, Int(a), Float(b)) if !needs_ints(op) => return self.binop(op, Float(a as f64), Float(b)),
             (op, Float(a), Int(b)) if !needs_ints(op) => return self.binop(op, Float(a), Float(b as f64)),
-            (BinOp::Add, Str(a), Str(b)) => Str(Rc::new(format!("{}{}", a, b))),
+            (BinOp::Add, Str(a), Str(b)) => Str(Rc::new(a.concat(&b))),
             (BinOp::Eq, a, b) => Bool(values_eq(&a, &b)),
             (BinOp::Ne, a, b) => Bool(!values_eq(&a, &b)),
 

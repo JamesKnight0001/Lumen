@@ -1088,11 +1088,11 @@ impl MonoCtx {
                     if let Some(mname) = mname_opt {
                         if let Some(mangled) = self.try_monomorphize_generic_method(
                             &args[0],
-                            &mname,
+                            &mname.text(),
                             &args[2..],
                             vtypes,
                         )? {
-                            args[1] = Expr::Str(std::rc::Rc::new(mangled));
+                            args[1] = Expr::Str(std::rc::Rc::new(mangled.into()));
                         }
                     }
                     return Ok(());

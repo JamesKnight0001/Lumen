@@ -229,7 +229,7 @@ impl ExternDescriptor {
             }
             FfiType::Pointer => matches!(value, Value::Int(_) | Value::CBuf(_) | Value::Nil),
             FfiType::CString { nullable } => match value {
-                Value::Str(s) => !s.contains('\0'),
+                Value::Str(s) => !s.as_bytes().contains(&0),
                 Value::Nil => *nullable,
                 _ => false,
             },
@@ -257,7 +257,7 @@ impl ExternDescriptor {
             return Ok(());
         }
         if matches!(kind, FfiType::CString { .. })
-            && matches!(value, Value::Str(s) if s.contains('\0'))
+            && matches!(value, Value::Str(s) if s.as_bytes().contains(&0))
         {
             return Err(format!(
                 "FFI: {}!{} parameter '{}' contains an interior NUL",
@@ -281,7 +281,7 @@ impl ExternDescriptor {
 
     fn validate_variadic_value(&self, value: &Value, index: usize) -> Result<(), String> {
         match value {
-            Value::Str(s) if s.contains('\0') => Err(format!(
+            Value::Str(s) if s.as_bytes().contains(&0) => Err(format!(
                 "FFI: {}!{} variadic argument {index} contains an interior NUL",
                 self.library, self.symbol
             )),

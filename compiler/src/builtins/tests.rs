@@ -50,7 +50,7 @@ fn math_ok() {
 
 #[test]
 fn cffi_utf16_roundtrips_supplementary_unicode() {
-    let source = Value::Str(Rc::new("A💡Z".to_string()));
+    let source = Value::text("A💡Z".to_string());
     let encoded = super::cffi_utf16_buf(&[source]).unwrap();
     let Value::CBuf(bytes) = &encoded else {
         panic!("utf16_buf must return a cbuf")
@@ -61,7 +61,7 @@ fn cffi_utf16_roundtrips_supplementary_unicode() {
     );
     assert!(matches!(
         super::cffi_utf16_read(&[encoded]).unwrap(),
-        Value::Str(text) if text.as_str() == "A💡Z"
+        Value::Str(text) if text.text() == "A💡Z"
     ));
 }
 
@@ -78,7 +78,7 @@ fn cffi_utf16_rejects_invalid_or_unterminated_buffers() {
     let unpaired = Value::CBuf(Rc::new(RefCell::new(vec![0x00, 0xd8, 0, 0])));
     assert!(error_of(super::cffi_utf16_read(&[unpaired])).contains("surrogate sequence"));
 
-    let embedded_nul = Value::Str(Rc::new("before\0after".into()));
+    let embedded_nul = Value::text("before\0after");
     assert!(error_of(super::cffi_utf16_buf(&[embedded_nul])).contains("interior NUL"));
 }
 
@@ -166,21 +166,20 @@ fn rand_seedable() {
 
 #[test]
 fn json_roundtrip() {
-    use std::rc::Rc;
     let strn = lookup("json", "stringify").expect("json.stringify missing");
     let parse = lookup("json", "parse").expect("json.parse missing");
 
     let list = Value::new_list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
     let out = (strn.eval)(&[list]).unwrap();
-    assert!(matches!(&out, Value::Str(s) if s.as_str() == "[1,2,3]"));
+    assert!(matches!(&out, Value::Str(s) if s.text() == "[1,2,3]"));
 
     let parsed =
-        (parse.eval)(&[Value::Str(Rc::new("{\"a\": 1, \"b\": [2, 3]}".to_string()))]).unwrap();
+        (parse.eval)(&[Value::text("{\"a\": 1, \"b\": [2, 3]}".to_string())]).unwrap();
     let re = (strn.eval)(&[parsed]).unwrap();
-    assert!(matches!(&re, Value::Str(s) if s.as_str() == "{\"a\":1,\"b\":[2,3]}"));
+    assert!(matches!(&re, Value::Str(s) if s.text() == "{\"a\":1,\"b\":[2,3]}"));
 
     assert!(matches!(
-        (parse.eval)(&[Value::Str(Rc::new("{nope".to_string()))]).unwrap(),
+        (parse.eval)(&[Value::text("{nope".to_string())]).unwrap(),
         Value::Nil
     ));
 }

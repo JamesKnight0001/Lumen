@@ -619,7 +619,7 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
             Some(Float(a % b))
         }
 
-        (Add, Str(a), Str(b)) => Some(Str(std::rc::Rc::new(format!("{}{}", a, b)))),
+        (Add, Str(a), Str(b)) => Some(Str(std::rc::Rc::new(a.concat(b)))),
 
         (Eq, _, _) => lit_eq(lhs, rhs).map(Bool),
         (Ne, _, _) => lit_eq(lhs, rhs).map(|b| Bool(!b)),

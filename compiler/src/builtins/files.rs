@@ -123,7 +123,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_read_text",
         eval: |a| match std::fs::read(str_arg(a, 0)) {
-            Ok(b) => Ok(str_val(String::from_utf8_lossy(&b).into_owned())),
+            Ok(b) => Ok(str_val(&b)),
             Err(_) => Ok(Value::Nil),
         },
     },
@@ -155,7 +155,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_fs_write_text",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+                std::fs::write(str_arg(a, 0), data_arg(a, 1)).is_ok(),
             ))
         },
     },
@@ -170,7 +170,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 .create(true)
                 .append(true)
                 .open(str_arg(a, 0))
-                .and_then(|mut f| f.write_all(str_arg(a, 1).as_bytes()))
+                .and_then(|mut f| f.write_all(&data_arg(a, 1)))
                 .is_ok();
             Ok(Value::Bool(ok))
         },
@@ -581,8 +581,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_from_str",
         eval: |a| {
-            let s = str_arg(a, 0);
-            Ok(list_val(s.bytes().map(|b| Value::Int(b as i64)).collect()))
+            Ok(list_val(data_arg(a, 0).into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },
     ModuleFn {
@@ -592,7 +591,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_bytes_to_str",
         eval: |a| {
             let b = val_bytes(arg(a, 0)?, "bytes.to_str")?;
-            Ok(str_val(String::from_utf8_lossy(&b).into_owned()))
+            Ok(str_val(&b))
         },
     },
     ModuleFn {
@@ -633,7 +632,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_b64_decode",
         eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
-            Some(b) => Ok(str_val(String::from_utf8_lossy(&b).into_owned())),
+            Some(b) => Ok(str_val(&b)),
             None => Ok(Value::Nil),
         },
     },
@@ -961,7 +960,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             };
             match std::process::Command::new(&cmd).args(&arg_list).output() {
                 Ok(out) if out.status.success() => {
-                    Ok(str_val(String::from_utf8_lossy(&out.stdout).into_owned()))
+                    Ok(str_val(&out.stdout))
                 }
                 _ => Ok(Value::Nil),
             }
@@ -1048,14 +1047,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_http_post",
         eval: |a| {
             let url = str_arg(a, 0);
-            let body = str_arg(a, 1);
+            let body = data_arg(a, 1);
             let ctype = str_arg(a, 2);
             let hdrs = if ctype.is_empty() {
                 Vec::new()
             } else {
                 vec![("Content-Type".to_string(), ctype)]
             };
-            match crate::http::request("POST", &url, &hdrs, body.as_bytes()) {
+            match crate::http::request("POST", &url, &hdrs, &body) {
                 Ok(resp) => Ok(http_result_map(resp)),
                 Err(_) => Ok(Value::Nil),
             }
@@ -1078,8 +1077,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 Value::Nil => Vec::new(),
                 _ => return Err("http.request: headers must be a map or nil".into()),
             };
-            let body = str_arg(a, 3);
-            match crate::http::request(&method, &url, &hdrs, body.as_bytes()) {
+            let body = data_arg(a, 3);
+            match crate::http::request(&method, &url, &hdrs, &body) {
                 Ok(resp) => Ok(http_result_map(resp)),
                 Err(_) => Ok(Value::Nil),
             }

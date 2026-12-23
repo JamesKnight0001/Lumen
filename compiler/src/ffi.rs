@@ -646,7 +646,7 @@ fn val_word(
         Value::Bool(b) => *b as i64,
         Value::Nil => 0,
         Value::Str(s) => {
-            let c = CString::new(s.as_str()).map_err(|_| "string has interior NUL")?;
+            let c = CString::new(s.as_bytes()).map_err(|_| "string has interior NUL")?;
             let ptr = c.as_ptr() as i64;
             pin.push(c);
             ptr
@@ -991,7 +991,7 @@ pub fn call_dll_with_abi_and_cabi(
                     .map_err(|_| {
                         format!("FFI: {}!{} returned invalid UTF-8 for str", lib, ef.name)
                     })?;
-                Value::Str(std::rc::Rc::new(text.to_string()))
+                Value::text(text.to_string())
             }
             kind @ FfiType::Integer { .. } => Value::Int(
                 kind.normalize_integer_return(rax)

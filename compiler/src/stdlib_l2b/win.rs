@@ -527,10 +527,10 @@ pub fn tls_send(h: i64, data: &[u8]) -> i64 {
     data.len() as i64
 }
 
-pub fn tls_recv(h: i64, max_bytes: usize) -> String {
-    let Some(api) = (unsafe { sec_api() }) else { return String::new() };
+pub fn tls_recv(h: i64, max_bytes: usize) -> Vec<u8> {
+    let Some(api) = (unsafe { sec_api() }) else { return Vec::new() };
     let mut t = tls_table().lock().unwrap();
-    let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else { return String::new() };
+    let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else { return Vec::new() };
     const SEC_E_INCOMPLETE_MESSAGE: i32 = -2146893032;
     const SEC_I_CONTEXT_EXPIRED: i32 = 0x00090317;
     loop {
@@ -560,21 +560,21 @@ pub fn tls_recv(h: i64, max_bytes: usize) -> String {
                 if out.len() > max_bytes {
                     out.truncate(max_bytes);
                 }
-                return String::from_utf8_lossy(&out).into_owned();
+                return out;
             }
             if rc == SEC_I_CONTEXT_EXPIRED {
                 sess.extra.clear();
-                return String::new();
+                return Vec::new();
             }
             if rc != SEC_E_INCOMPLETE_MESSAGE {
                 sess.extra.clear();
-                return String::new();
+                return Vec::new();
             }
         }
         let mut tmp = [0u8; 4096];
         let n = unsafe { recv_raw(sess.sock, tmp.as_mut_ptr(), tmp.len() as c_int) };
         if n <= 0 {
-            return String::new();
+            return Vec::new();
         }
         sess.extra.extend_from_slice(&tmp[..n as usize]);
     }

@@ -49,8 +49,16 @@ pub(crate) fn arg(args: &[Value], i: usize) -> Result<&Value, String> {
 
 pub(crate) fn as_str(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.to_string(),
+        Value::Str(s) => s.text().into_owned(),
         _ => String::new(),
+    }
+}
+
+/// The bytes of a string argument, for data that must not change.
+pub(crate) fn as_data(v: &Value) -> Vec<u8> {
+    match v {
+        Value::Str(s) => s.as_bytes().to_vec(),
+        _ => Vec::new(),
     }
 }
 
@@ -58,8 +66,12 @@ pub(crate) fn str_arg(args: &[Value], i: usize) -> String {
     args.get(i).map(as_str).unwrap_or_default()
 }
 
-pub(crate) fn str_val(s: String) -> Value {
-    Value::Str(std::rc::Rc::new(s))
+pub(crate) fn data_arg(args: &[Value], i: usize) -> Vec<u8> {
+    args.get(i).map(as_data).unwrap_or_default()
+}
+
+pub(crate) fn str_val(s: impl Into<crate::lstr::LStr>) -> Value {
+    Value::text(s)
 }
 
 pub(crate) fn list_val(items: Vec<Value>) -> Value {
@@ -180,6 +192,7 @@ fn cffi_utf16_buf(args: &[Value]) -> Result<Value, String> {
     let Value::Str(value) = arg(args, 0)? else {
         return Err("cffi.utf16_buf: expected a string".into());
     };
+    let value = value.text();
     if value.contains('\0') {
         return Err("cffi.utf16_buf: string contains an interior NUL".into());
     }
@@ -345,7 +358,7 @@ fn json_write(v: &Value, out: &mut String) {
         Value::Int(_) | Value::Float(_) => out.push_str(&json_num(v)),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Nil => out.push_str("null"),
-        Value::Str(s) => json_escape(s, out),
+        Value::Str(s) => json_escape(&s.text(), out),
         Value::List(items) => {
             out.push('[');
             for (i, el) in items.borrow().iter().enumerate() {
@@ -561,7 +574,7 @@ fn parse_obj(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
         *pos += 1;
         let val = json_val(b, pos, depth)?;
         // lumen_map dedups by key (last wins), matching object semantics.
-        pairs.push((Value::Str(std::rc::Rc::new(key)), val));
+        pairs.push((Value::text(key), val));
         json_ws(b, pos);
         if *pos >= b.len() {
             return None;
@@ -910,10 +923,10 @@ pub(crate) fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
 fn proc_result_map(status: i64, stdout: String, stderr: String) -> Value {
     let ok = status == 0;
     Value::Map(crate::interp::lumen_map(vec![
-        (str_val("status".into()), Value::Int(status)),
-        (str_val("stdout".into()), str_val(stdout)),
-        (str_val("stderr".into()), str_val(stderr)),
-        (str_val("ok".into()), Value::Bool(ok)),
+        (str_val("status"), Value::Int(status)),
+        (str_val("stdout"), str_val(stdout)),
+        (str_val("stderr"), str_val(stderr)),
+        (str_val("ok"), Value::Bool(ok)),
     ]))
 }
 
@@ -926,10 +939,10 @@ fn http_result_map(resp: crate::http::HttpResponse) -> Value {
     ));
     let ok = (200..300).contains(&resp.status);
     Value::Map(crate::interp::lumen_map(vec![
-        (str_val("status".into()), Value::Int(resp.status)),
-        (str_val("body".into()), str_val(resp.body)),
-        (str_val("headers".into()), hdrs),
-        (str_val("ok".into()), Value::Bool(ok)),
+        (str_val("status"), Value::Int(resp.status)),
+        (str_val("body"), str_val(resp.body)),
+        (str_val("headers"), hdrs),
+        (str_val("ok"), Value::Bool(ok)),
     ]))
 }
 

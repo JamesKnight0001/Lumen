@@ -475,11 +475,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let pk = crate::stdlib_l2::x25519_scalarmult(&sk, &bp);
             let mut m = crate::interp::LumenMap::default();
             m.set(
-                str_val("public".into()),
+                str_val("public"),
                 list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect()),
             );
             m.set(
-                str_val("secret".into()),
+                str_val("secret"),
                 list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect()),
             );
             Ok(Value::new_map(m))
@@ -514,11 +514,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let (pk, sk) = crate::stdlib_l2::ed25519_keypair_from_seed(&seed);
             let mut m = crate::interp::LumenMap::default();
             m.set(
-                str_val("public".into()),
+                str_val("public"),
                 list_val(pk.iter().map(|&b| Value::Int(b as i64)).collect()),
             );
             m.set(
-                str_val("secret".into()),
+                str_val("secret"),
                 list_val(sk.iter().map(|&b| Value::Int(b as i64)).collect()),
             );
             Ok(Value::new_map(m))

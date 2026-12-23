@@ -4,7 +4,7 @@
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: i64,
-    pub body: String,
+    pub body: crate::lstr::LStr,
     pub headers: Vec<(String, String)>,
 }
 
@@ -79,7 +79,7 @@ pub fn request_with_timeout(
         )?;
         Ok(HttpResponse {
             status,
-            body: String::from_utf8_lossy(&raw).into_owned(),
+            body: raw.into(),
             headers: resp_headers,
         })
     }
@@ -95,7 +95,7 @@ pub fn request_with_timeout(
         )?;
         Ok(HttpResponse {
             status,
-            body: String::from_utf8_lossy(&raw).into_owned(),
+            body: raw.into(),
             headers: resp_headers,
         })
     }

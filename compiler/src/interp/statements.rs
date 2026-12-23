@@ -309,11 +309,7 @@ impl Interp {
                             let list_items = match val {
                                 Value::List(items) => items.borrow().clone(),
                                 Value::Map(entries) => entries.borrow().keys(),
-                                Value::Str(s) => s
-                                    .as_bytes()
-                                    .iter()
-                                    .map(|b| Value::Str(Rc::new((*b as char).to_string())))
-                                    .collect(),
+                                Value::Str(s) => s.pieces().into_iter().map(Value::text).collect(),
                                 _ => return Err("for-loop target is not iterable".into()),
                             };
                             Box::new(list_items.into_iter())
@@ -338,7 +334,7 @@ impl Interp {
             Stmt::Continue => Ok(Flow::Continue),
             Stmt::Raise(e) => {
                 let v = self.eval(e, env)?;
-                Err(self.format_val(&v, true, 0)?)
+                Err(self.format_val(&v, true, 0)?.to_string())
             }
             Stmt::Try {
                 body,
@@ -372,7 +368,7 @@ impl Interp {
                         }
                         self.cur_types = before_types.clone();
                         self.cur_types.remove(catch_var);
-                        store_var(env, catch_var, Value::Str(Rc::new(msg)));
+                        store_var(env, catch_var, Value::text(msg));
                         self.exec_block(catch_body, env)
                     }
                 };
@@ -417,11 +413,7 @@ impl Interp {
 
                     Value::Map(entries) => Ok(entries.borrow().keys()),
 
-                    Value::Str(s) => Ok(s
-                        .as_bytes()
-                        .iter()
-                        .map(|b| Value::Str(Rc::new((*b as char).to_string())))
-                        .collect()),
+                    Value::Str(s) => Ok(s.pieces().into_iter().map(Value::text).collect()),
                     _ => Err("for-loop target is not iterable".into()),
                 }
             }

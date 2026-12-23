@@ -100,7 +100,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2b::net_tls_send(
                 int_of(arg(a, 0)?),
-                &str_arg(a, 1),
+                &data_arg(a, 1),
             )))
         },
     },

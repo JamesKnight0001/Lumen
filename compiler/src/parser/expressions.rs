@@ -312,7 +312,7 @@ impl Parser {
                     let name = self.member_ident()?;
                     if self.check(&Tok::LParen) {
                         self.advance();
-                        let mut margs = vec![e, Expr::Str(std::rc::Rc::new(name))];
+                        let mut margs = vec![e, Expr::Str(std::rc::Rc::new(name.into()))];
                         if !self.check(&Tok::RParen) {
                             loop {
                                 margs.push(self.parse_expr()?);
@@ -329,7 +329,7 @@ impl Parser {
                     } else {
                         e = Expr::Call {
                             callee: Box::new(Expr::Ident("#opt_field".into())),
-                            args: vec![e, Expr::Str(std::rc::Rc::new(name))],
+                            args: vec![e, Expr::Str(std::rc::Rc::new(name.into()))],
                         };
                     }
                 }
@@ -423,7 +423,7 @@ impl Parser {
         match self.advance() {
             Tok::Int(n) => Ok(Expr::Int(n)),
             Tok::Float(f) => Ok(Expr::Float(f)),
-            Tok::Str(s) => Ok(Expr::Str(std::rc::Rc::new(s))),
+            Tok::Str(s) => Ok(Expr::Str(std::rc::Rc::new(s.into()))),
             Tok::ByteStr(b) => Ok(Expr::ByteStr(b)),
             Tok::Utf16Str(u) => Ok(Expr::Utf16Str(u)),
             Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.line())?)),

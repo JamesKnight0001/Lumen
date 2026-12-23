@@ -74,10 +74,10 @@ impl Pass<'_> {
         }
         match self.content(name, args) {
             Ok(content) if text => match String::from_utf8(content) {
-                Ok(s) => *e = Expr::Str(Rc::new(s)),
+                Ok(s) => *e = Expr::Str(Rc::new(s.into())),
                 Err(_) => self.fail("the file is not UTF-8 text; use fs.embed_bytes for it".to_string()),
             },
-            Ok(content) => args[0] = Expr::Str(Rc::new(crate::builtins::b64_encode_bytes(&content))),
+            Ok(content) => args[0] = Expr::Str(Rc::new(crate::builtins::b64_encode_bytes(&content).into())),
             Err(message) => self.fail(message),
         }
     }
@@ -90,7 +90,7 @@ impl Pass<'_> {
                  known at run time"
             ));
         };
-        let file = self.dir.join(path.as_str());
+        let file = self.dir.join(&*path.text());
         std::fs::read(&file).map_err(|e| {
             let dir = self.dir.to_string_lossy();
             let dir = dir.trim_start_matches(r"\\?\");

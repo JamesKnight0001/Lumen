@@ -352,7 +352,7 @@ pub(crate) fn nd_ndim(h: i64) -> Result<Value, String> {
 pub(crate) fn nd_dtype(h: i64) -> Result<Value, String> {
     let tb = table().lock().unwrap();
     let t = get_tensor(&tb, h, "tensor.nd_dtype")?;
-    Ok(str_val(t.dtype.name().into()))
+    Ok(str_val(t.dtype.name()))
 }
 pub(crate) fn nd_numel(h: i64) -> Result<Value, String> {
     let tb = table().lock().unwrap();
@@ -968,20 +968,20 @@ mod tests {
         assert!((DType::BF16.quantize(1.5) - 1.5).abs() < 1e-4);
         let x = nd_from_list(&[
             list_val(vec![Value::Int(1), Value::Int(2)]),
-            str_val("f64".into()),
+            str_val("f64"),
             list_val(vec![Value::Float(1.0), Value::Float(-2.0)]),
         ])
         .unwrap();
         let w = nd_from_list(&[
             list_val(vec![Value::Int(2), Value::Int(2)]),
-            str_val("f64".into()),
+            str_val("f64"),
             list_val(vec![Value::Float(3.0), Value::Float(1.0), Value::Float(0.5), Value::Float(2.0)]),
         ])
         .unwrap();
         nd_set_requires_grad(int_of(&w), true).unwrap();
         let b = nd_from_list(&[
             list_val(vec![Value::Int(2)]),
-            str_val("f64".into()),
+            str_val("f64"),
             list_val(vec![Value::Float(0.1), Value::Float(0.2)]),
         ])
         .unwrap();

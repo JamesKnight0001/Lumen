@@ -270,7 +270,7 @@ pub enum Stmt {
 pub enum Expr {
     Int(i64),
     Float(f64),
-    Str(std::rc::Rc<String>),
+    Str(std::rc::Rc<crate::lstr::LStr>),
     ByteStr(Vec<u8>),
     Utf16Str(Vec<u16>),
     FStr(Vec<FStrPart>),

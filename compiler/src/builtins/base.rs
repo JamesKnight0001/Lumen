@@ -397,7 +397,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_read",
         eval: |a| {
             Ok(match std::fs::read(str_arg(a, 0)) {
-                Ok(bytes) => str_val(String::from_utf8_lossy(&bytes).into_owned()),
+                Ok(bytes) => str_val(&bytes),
                 Err(_) => Value::Nil,
             })
         },
@@ -409,7 +409,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_write",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::write(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+                std::fs::write(str_arg(a, 0), data_arg(a, 1)).is_ok(),
             ))
         },
     },
@@ -424,7 +424,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 .create(true)
                 .append(true)
                 .open(str_arg(a, 0))
-                .and_then(|mut f| f.write_all(str_arg(a, 1).as_bytes()))
+                .and_then(|mut f| f.write_all(&data_arg(a, 1)))
                 .is_ok();
             Ok(Value::Bool(ok))
         },
@@ -634,7 +634,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             };
             Ok(
                 match std::process::Command::new(sh).arg(flag).arg(&cmd).output() {
-                    Ok(out) => str_val(String::from_utf8_lossy(&out.stdout).into_owned()),
+                    Ok(out) => str_val(&out.stdout),
                     Err(_) => Value::Nil,
                 },
             )
@@ -1132,7 +1132,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             (v @ Value::Func(..), Some(Value::Str(signature))) => {
                 #[cfg(any(windows, unix))]
                 {
-                    crate::ffi_callbacks::register(v.clone(), Some(signature))
+                    crate::ffi_callbacks::register(v.clone(), Some(&signature.text()))
                 }
                 #[cfg(not(any(windows, unix)))]
                 {
@@ -1192,22 +1192,22 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 };
                 Ok(Value::Map(crate::interp::lumen_map(vec![
                     (
-                        Value::Str(std::rc::Rc::new("active".into())),
+                        Value::text("active"),
                         Value::Bool(stats.active),
                     ),
                     (
-                        Value::Str(std::rc::Rc::new("in_flight".into())),
+                        Value::text("in_flight"),
                         Value::Int(stats.in_flight as i64),
                     ),
                     (
-                        Value::Str(std::rc::Rc::new("rejected_calls".into())),
+                        Value::text("rejected_calls"),
                         Value::Int(stats.rejected_calls as i64),
                     ),
                     (
-                        Value::Str(std::rc::Rc::new("rejection_reason".into())),
+                        Value::text("rejection_reason"),
                         stats
                             .rejection_reason
-                            .map_or(Value::Nil, |reason| Value::Str(std::rc::Rc::new(reason))),
+                            .map_or(Value::Nil, Value::text),
                     ),
                 ])))
             }
@@ -1227,7 +1227,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             #[cfg(any(windows, unix))]
             {
                 Ok(crate::ffi::take_callback_error()
-                    .map_or(Value::Nil, |e| Value::Str(std::rc::Rc::new(e))))
+                    .map_or(Value::Nil, Value::text))
             }
             #[cfg(not(any(windows, unix)))]
             {
@@ -1350,7 +1350,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 return Ok(str_val(String::new()));
             }
             let slice = unsafe { std::slice::from_raw_parts(addr as *const u8, n as usize) };
-            Ok(str_val(String::from_utf8_lossy(slice).into_owned()))
+            Ok(str_val(slice))
         },
     },
     ModuleFn {

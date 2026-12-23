@@ -13,9 +13,7 @@ impl Interp {
             (Value::Str(s), Value::Int(idx)) => s
                 .as_bytes()
                 .get(idx as usize)
-                .map(|&byte| {
-                    Value::Str(Rc::new(unsafe { String::from_utf8_unchecked(vec![byte]) }))
-                })
+                .map(|&byte| Value::byte(byte))
                 .ok_or_else(|| "index out of range".into()),
             (Value::Map(entries), key) => entries
                 .borrow()
@@ -69,9 +67,7 @@ impl Interp {
                 let bytes = s.as_bytes();
                 let len = bytes.len();
                 let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                Ok(Value::Str(Rc::new(
-                    String::from_utf8_lossy(&bytes[a..z]).into_owned(),
-                )))
+                Ok(Value::text(&bytes[a..z]))
             }
             _ => Err("can only slice a list or string".into()),
         }
@@ -80,8 +76,7 @@ impl Interp {
     pub(crate) fn vm_builtin(name: &str, argvals: &[Value]) -> Result<Option<Value>, String> {
         match name {
             "print" => {
-                let parts: Vec<String> = argvals.iter().map(|v| format!("{}", v)).collect();
-                println!("{}", parts.join(" "));
+                crate::lstr::print_line(&[join_values(argvals, b" ")]);
                 Ok(Some(Value::Nil))
             }
             "len" => match argvals.first() {
@@ -90,10 +85,10 @@ impl Interp {
                 Some(Value::Str(s)) => Ok(Some(Value::Int(s.len() as i64))),
                 _ => Ok(None),
             },
-            "str" => Ok(Some(Value::Str(Rc::new(format!(
+            "str" => Ok(Some(Value::text(format!(
                 "{}",
                 argvals.first().cloned().unwrap_or(Value::Nil)
-            ))))),
+            )))),
             "int" => match argvals.first() {
                 Some(Value::Float(x)) => {
                     // Same full-i64 saturation as the interpreter's own
@@ -112,7 +107,7 @@ impl Interp {
                 }
                 Some(Value::Int(n)) => Ok(Some(Value::Int(*n))),
                 Some(Value::Str(s)) => Ok(Some(Value::Int(
-                    s.trim().parse().map_err(|_| "int() parse error")?,
+                    s.text().trim().parse().map_err(|_| "int() parse error")?,
                 ))),
                 _ => Ok(None),
             },
@@ -120,33 +115,33 @@ impl Interp {
                 Some(Value::Int(n)) => Ok(Some(Value::Float(*n as f64))),
                 Some(Value::Float(x)) => Ok(Some(Value::Float(*x))),
                 Some(Value::Str(s)) => Ok(Some(Value::Float(
-                    s.trim().parse().map_err(|_| "float() parse error")?,
+                    s.text().trim().parse().map_err(|_| "float() parse error")?,
                 ))),
                 _ => Ok(None),
             },
             "ord" => match argvals.first() {
-                Some(Value::Str(s)) => Ok(Some(Value::Int(s.bytes().next().unwrap_or(0) as i64))),
+                Some(Value::Str(s)) => Ok(Some(Value::Int(s.as_bytes().first().copied().unwrap_or(0) as i64))),
                 _ => Ok(None),
             },
             "chr" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::Str(Rc::new(((*n as u8) as char).to_string())))),
+                Some(Value::Int(n)) => Ok(Some(Value::text(((*n as u8) as char).to_string()))),
                 _ => Ok(None),
             },
             "is_digit" => match argvals.first() {
                 Some(Value::Str(s)) => Ok(Some(Value::Bool(
-                    s.bytes().next().is_some_and(|b| b.is_ascii_digit()),
+                    s.as_bytes().first().copied().is_some_and(|b| b.is_ascii_digit()),
                 ))),
                 _ => Ok(None),
             },
             "is_alpha" => match argvals.first() {
                 Some(Value::Str(s)) => Ok(Some(Value::Bool(
-                    s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()),
+                    s.as_bytes().first().copied().is_some_and(|b| b.is_ascii_alphabetic()),
                 ))),
                 _ => Ok(None),
             },
             "is_space" => match argvals.first() {
                 Some(Value::Str(s)) => Ok(Some(Value::Bool(
-                    s.bytes().next().is_some_and(|b| b.is_ascii_whitespace()),
+                    s.as_bytes().first().copied().is_some_and(|b| b.is_ascii_whitespace()),
                 ))),
                 _ => Ok(None),
             },
@@ -160,9 +155,9 @@ impl Interp {
                 if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
                     return Ok(Some(Value::Nil));
                 }
-                Ok(Some(Value::Str(Rc::new(
+                Ok(Some(Value::text(
                     line.trim_end_matches(['\n', '\r']).to_string(),
-                ))))
+                )))
             }
             "abs" => match argvals.first() {
                 Some(Value::Int(n)) => Ok(Some(Value::Int(n.wrapping_abs()))),
@@ -202,7 +197,7 @@ impl Interp {
                     Some(Value::CBuf(_)) => "cbuf",
                     Some(Value::Nil) | None => "nil",
                 };
-                Ok(Some(Value::Str(Rc::new(t.to_string()))))
+                Ok(Some(Value::text(t.to_string())))
             }
             "assert" => {
                 let ok = match argvals.first() {
@@ -371,10 +366,10 @@ impl Interp {
                     }
                     "join" => {
                         let sep = match &args[0] {
-                            Value::Str(s) => s.as_str(),
+                            Value::Str(s) => s.as_bytes(),
                             _ => return Err("join separator must be a string".into()),
                         };
-                        Ok(Some(Value::Str(Rc::new(join_values(&items.borrow(), sep)))))
+                        Ok(Some(Value::text(join_values(&items.borrow(), sep))))
                     }
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
@@ -420,159 +415,7 @@ impl Interp {
             }
             Value::Str(s) => {
                 check_method_arity("string", name, args.len())?;
-                let sarg = |idx: usize, who: &str| -> Result<&str, String> {
-                    match args.get(idx) {
-                        Some(Value::Str(v)) => Ok(v.as_str()),
-                        _ => Err(format!("{who} arg must be a string")),
-                    }
-                };
-                match name {
-                    "len" => Ok(Some(Value::Int(s.len() as i64))),
-                    "upper" => Ok(Some(Value::Str(Rc::new(s.to_ascii_uppercase())))),
-                    "lower" => Ok(Some(Value::Str(Rc::new(s.to_ascii_lowercase())))),
-                    "trim" => Ok(Some(Value::Str(Rc::new(
-                        s.trim_matches([' ', '\t', '\n', '\r']).to_string(),
-                    )))),
-                    "lstrip" => Ok(Some(Value::Str(Rc::new(
-                        s.trim_start_matches([' ', '\t', '\n', '\r']).to_string(),
-                    )))),
-                    "rstrip" => Ok(Some(Value::Str(Rc::new(
-                        s.trim_end_matches([' ', '\t', '\n', '\r']).to_string(),
-                    )))),
-                    "starts_with" => Ok(Some(Value::Bool(s.starts_with(sarg(0, "starts_with")?)))),
-                    "ends_with" => Ok(Some(Value::Bool(s.ends_with(sarg(0, "ends_with")?)))),
-                    "contains" => Ok(Some(Value::Bool(s.contains(sarg(0, "contains")?)))),
-                    "split" => {
-                        let sep = sarg(0, "split")?;
-                        let parts = if sep.is_empty() {
-                            vec![Value::Str(Rc::new(s.to_string()))]
-                        } else {
-                            s.split(sep).map(|p| Value::Str(Rc::new(p.to_string()))).collect()
-                        };
-                        Ok(Some(Value::new_list(parts)))
-                    }
-                    "find" => {
-                        let sub = sarg(0, "find")?;
-                        let start = match args.get(1) {
-                            None => 0,
-                            Some(Value::Int(i)) => *i,
-                            Some(_) => {
-                                return Err("find start must be an int".into())
-                            }
-                        };
-                        Ok(Some(Value::Int(str_find_from(s, sub, start))))
-                    }
-                    "rfind" => {
-                        let sub = sarg(0, "rfind")?;
-                        let idx = if sub.is_empty() {
-                            s.len() as i64
-                        } else {
-                            s.rfind(sub).map(|i| i as i64).unwrap_or(-1)
-                        };
-                        Ok(Some(Value::Int(idx)))
-                    }
-                    "replace" => {
-                        let old = sarg(0, "replace")?;
-                        let new = sarg(1, "replace")?;
-                        let out = if old.is_empty() {
-                            s.to_string()
-                        } else {
-                            s.replace(old, new)
-                        };
-                        Ok(Some(Value::Str(Rc::new(out))))
-                    }
-                    "capitalize" => {
-                        let mut out = String::with_capacity(s.len());
-                        for (i, c) in s.chars().enumerate() {
-                            out.push(if i == 0 {
-                                c.to_ascii_uppercase()
-                            } else {
-                                c.to_ascii_lowercase()
-                            });
-                        }
-                        Ok(Some(Value::Str(Rc::new(out))))
-                    }
-                    "swapcase" => {
-                        let out: String = s
-                            .chars()
-                            .map(|c| {
-                                if c.is_ascii_uppercase() {
-                                    c.to_ascii_lowercase()
-                                } else if c.is_ascii_lowercase() {
-                                    c.to_ascii_uppercase()
-                                } else {
-                                    c
-                                }
-                            })
-                            .collect();
-                        Ok(Some(Value::Str(Rc::new(out))))
-                    }
-                    "count" => {
-                        let sub = sarg(0, "count")?;
-                        let n = if sub.is_empty() {
-                            0
-                        } else {
-                            s.matches(sub).count() as i64
-                        };
-                        Ok(Some(Value::Int(n)))
-                    }
-                    "join" => {
-                        let Value::List(items) = &args[0] else {
-                            return Err("join arg must be a list".into());
-                        };
-                        Ok(Some(Value::Str(Rc::new(join_values(&items.borrow(), s)))))
-                    }
-                    "repeat" => {
-                        let Value::Int(n) = args[0] else {
-                            return Err("repeat arg must be an int".into());
-                        };
-                        let count = n.max(0) as usize;
-                        Ok(Some(Value::Str(Rc::new(s.repeat(count)))))
-                    }
-                    "ljust" | "rjust" | "center" | "zfill" => {
-                        let Value::Int(w) = args[0] else {
-                            return Err("pad width must be an int".into());
-                        };
-                        let len = s.len() as i64;
-                        if w <= len {
-                            return Ok(Some(Value::Str(Rc::new(s.to_string()))));
-                        }
-                        let pad = (w - len) as usize;
-                        let fill = if name == "zfill" { '0' } else { ' ' };
-                        let (left, right) = match name {
-                            "ljust" => (0, pad),
-                            "center" => (pad / 2, pad - pad / 2),
-                            _ => (pad, 0),
-                        };
-                        let mut out = String::with_capacity(w as usize);
-                        for _ in 0..left {
-                            out.push(fill);
-                        }
-                        out.push_str(s);
-                        for _ in 0..right {
-                            out.push(fill);
-                        }
-                        Ok(Some(Value::Str(Rc::new(out))))
-                    }
-                    "title" => {
-                        // Bytes, not chars: only ASCII letters change, so the
-                        // UTF-8 of other characters passes through.
-                        let mut out: Vec<u8> = Vec::with_capacity(s.len());
-                        let mut at_wstart = true;
-                        for &b in s.as_bytes() {
-                            let is_ws = matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-                            out.push(if at_wstart {
-                                b.to_ascii_uppercase()
-                            } else {
-                                b.to_ascii_lowercase()
-                            });
-                            at_wstart = is_ws;
-                        }
-                        let out = String::from_utf8(out).expect("ASCII case change keeps UTF-8 valid");
-                        Ok(Some(Value::Str(Rc::new(out))))
-                    }
-                    _ => Ok(None),
-                }
+                string_method(s, name, args)
             }
             _ => Ok(None),
         }

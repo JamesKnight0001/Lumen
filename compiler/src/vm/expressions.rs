@@ -53,9 +53,9 @@ impl<'a> FnCompiler<'a> {
                 Ok(dst)
             }
             Expr::ByteStr(b) => {
-                let idx = self.add_const(Value::Str(Rc::new(
+                let idx = self.add_const(Value::text(
                     String::from_utf8_lossy(b).into_owned(),
-                )));
+                ));
                 let dst = self.alloc_reg();
                 self.emit(Op::LoadConst { dst, idx });
                 Ok(dst)

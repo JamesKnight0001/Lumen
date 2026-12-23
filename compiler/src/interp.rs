@@ -8,6 +8,7 @@ use crate::ast::*;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use crate::lstr::LStr;
 use std::rc::Rc;
 
 mod statements;
@@ -15,7 +16,9 @@ mod expressions;
 mod calls;
 mod operators;
 pub(crate) use operators::unary_error;
+mod string_methods;
 mod vm_methods;
+pub(crate) use string_methods::{is_string_method, string_method};
 
 // Value-position `range()` materializes a list. Keep the same safety cap as
 // the native runtime (LB-26); `for` over a range is lazy and is not capped.
@@ -44,7 +47,7 @@ pub(crate) fn check_range_size(lo: i64, hi: i64) -> Result<(), String> {
 enum MapKey {
     Int(i64),
     Float(u64), // raw bits of a finite, non-whole f64
-    Str(Rc<String>),
+    Str(Rc<LStr>),
     Bool(bool),
     Nil,
     // Address of a list, map, or byte buffer. Such keys match by identity,
@@ -258,6 +261,23 @@ pub fn lumen_map(pairs: Vec<(Value, Value)>) -> Rc<RefCell<LumenMap>> {
 // Containers are created through these so the cycle collector can find
 // cycles among them (crate::cycles).
 impl Value {
+    pub(crate) fn text(s: impl Into<LStr>) -> Value {
+        Value::Str(Rc::new(s.into()))
+    }
+    pub(crate) fn byte(b: u8) -> Value {
+        Value::text(vec![b])
+    }
+    /// Appends what `print` writes for this value. A string keeps its bytes.
+    pub(crate) fn write_to(&self, out: &mut Vec<u8>) {
+        use std::io::Write;
+        match self {
+            Value::Str(s) => out.extend_from_slice(s.as_bytes()),
+            Value::List(_) | Value::Map(_) | Value::Struct { .. } => out.extend_from_slice(self.repr().as_bytes()),
+            other => {
+                let _ = write!(out, "{other}");
+            }
+        }
+    }
     pub(crate) fn new_list(items: Vec<Value>) -> Value {
         let rc = Rc::new(RefCell::new(items));
         crate::cycles::track_list(&rc);
@@ -290,7 +310,7 @@ impl Value {
 pub enum Value {
     Int(i64),
     Float(f64),
-    Str(Rc<String>),
+    Str(Rc<LStr>),
     Bool(bool),
     Nil,
     List(Rc<RefCell<Vec<Value>>>),
@@ -377,8 +397,8 @@ impl fmt::Display for Value {
             Value::Nil => write!(f, "nil"),
             Value::List(items) => {
                 let items = items.borrow();
-                let parts: Vec<String> = items.iter().map(|v| v.repr()).collect();
-                write!(f, "[{}]", parts.join(", "))
+                let parts: Vec<LStr> = items.iter().map(|v| v.repr()).collect();
+                write!(f, "{}", LStr::listing("[", &parts, "]"))
             }
             Value::Map(entries) => {
                 let entries = entries.borrow();
@@ -409,7 +429,7 @@ impl fmt::Display for Value {
 }
 
 impl Value {
-    fn repr(&self) -> String {
+    fn repr(&self) -> LStr {
         // Cap recursion at this depth for any nested collection rendering.
         // A self-referential list/map/struct (e.g. xs.push(xs)) would otherwise
         // recurse until the stack overflows. Beyond the depth, render `...` -
@@ -421,36 +441,36 @@ impl Value {
     // past the limit `[...]`/`{...}`/`Struct(...)` collapse to `...`.
     pub(crate) const REPR_DEPTH_LIMIT: u32 = 64;
 
-    fn repr_depth(&self, depth: u32) -> String {
+    fn repr_depth(&self, depth: u32) -> LStr {
         if depth >= Self::REPR_DEPTH_LIMIT {
-            return "...".to_string();
+            return "...".into();
         }
         match self {
-            Value::Str(s) => format!("\"{}\"", s),
+            Value::Str(s) => s.quoted(),
             Value::List(items) => {
                 let items = items.borrow();
-                let parts: Vec<String> = items.iter().map(|v| v.repr_depth(depth + 1)).collect();
-                format!("[{}]", parts.join(", "))
+                let parts: Vec<LStr> = items.iter().map(|v| v.repr_depth(depth + 1)).collect();
+                LStr::listing("[", &parts, "]")
             }
             Value::Map(entries) => {
                 let entries = entries.borrow();
-                let parts: Vec<String> = entries
+                let parts: Vec<LStr> = entries
                     .iter()
                     .map(|(k, v)| {
-                        format!("{}: {}", k.repr_depth(depth + 1), v.repr_depth(depth + 1))
+                        LStr::entry(k.repr_depth(depth + 1), &v.repr_depth(depth + 1))
                     })
                     .collect();
-                format!("{{{}}}", parts.join(", "))
+                LStr::listing("{", &parts, "}")
             }
             Value::Struct { name, fields } => {
                 let fields = fields.borrow();
-                let parts: Vec<String> = fields
+                let parts: Vec<LStr> = fields
                     .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.repr_depth(depth + 1)))
+                    .map(|(k, v)| LStr::entry(k.as_bytes(), &v.repr_depth(depth + 1)))
                     .collect();
-                format!("{}({})", source_name(name), parts.join(", "))
+                LStr::listing(&format!("{}(", source_name(name)), &parts, ")")
             }
-            other => format!("{}", other),
+            other => other.to_string().into(),
         }
     }
     pub(crate) fn truthy(&self) -> Result<bool, String> {
@@ -1151,52 +1171,21 @@ impl Interp {
     }
 }
 
-/// `s.find(sub, start)` with Python's rules on byte indexes: a negative
-/// start counts from the end, a start past the end finds nothing, and an
-/// empty `sub` is found at the clamped start. The result is absolute.
-pub(crate) fn str_find_from(s: &str, sub: &str, start: i64) -> i64 {
-    let len = s.len() as i64;
-    let st = if start < 0 { (start + len).max(0) } else { start };
-    if st > len {
-        return -1;
-    }
-    if sub.is_empty() {
-        return st;
-    }
-    let st = st as usize;
-    let hay = &s.as_bytes()[st..];
-    let found = match s.get(st..) {
-        Some(rest) => rest.find(sub),
-        None => hay.windows(sub.len()).position(|w| w == sub.as_bytes()),
-    };
-    found.map(|i| (st + i) as i64).unwrap_or(-1)
-}
-
-/// `sep.join(items)` and `items.join(sep)`: each item's display text with
-/// `sep` between them. Strings are copied straight into one buffer sized
-/// up front; other values are formatted into it, so no per-item String is
-/// allocated.
-pub(crate) fn join_values(items: &[Value], sep: &str) -> String {
-    use std::fmt::Write;
+pub(crate) fn join_values(items: &[Value], sep: &[u8]) -> LStr {
     let mut cap = sep.len() * items.len().saturating_sub(1);
     for v in items {
         if let Value::Str(s) = v {
             cap += s.len();
         }
     }
-    let mut out = String::with_capacity(cap);
+    let mut out = Vec::with_capacity(cap);
     for (i, v) in items.iter().enumerate() {
         if i > 0 {
-            out.push_str(sep);
+            out.extend_from_slice(sep);
         }
-        match v {
-            Value::Str(s) => out.push_str(s),
-            other => {
-                let _ = write!(out, "{other}");
-            }
-        }
+        v.write_to(&mut out);
     }
-    out
+    out.into()
 }
 
 pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {

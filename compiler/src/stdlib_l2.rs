@@ -53,7 +53,7 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut String) {
         Value::Int(_) | Value::Float(_) => out.push_str(&json_num(v)),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Nil => out.push_str("null"),
-        Value::Str(s) => json_escape(s, out),
+        Value::Str(s) => json_escape(&s.text(), out),
         Value::List(items) => {
             let b = items.borrow();
             if b.is_empty() {
@@ -351,10 +351,10 @@ pub(crate) fn cli_parse(args_v: &Value, spec_v: &Value) -> Result<Value, String>
     let mut flag_names: Vec<String> = Vec::new();
     let mut opts = LumenMap::default();
     if let Value::Map(sm) = spec_v {
-        if let Some(Value::List(fl)) = sm.borrow().get(&str_val("flags".into())) {
+        if let Some(Value::List(fl)) = sm.borrow().get(&str_val("flags")) {
             for f in fl.borrow().iter() { flag_names.push(as_str(f)); }
         }
-        if let Some(Value::Map(dm)) = sm.borrow().get(&str_val("defaults".into())) {
+        if let Some(Value::Map(dm)) = sm.borrow().get(&str_val("defaults")) {
             for (k, v) in dm.borrow().iter() { opts.set(k.clone(), v.clone()); }
         }
     } else if let Value::List(fl) = spec_v {

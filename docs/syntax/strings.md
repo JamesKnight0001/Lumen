@@ -69,9 +69,9 @@ print("42".zfill(5))               # 00042
 `s[lo:hi]` includes byte `lo` and excludes byte `hi`. Either bound can
 be omitted. Bounds clamp to the string length, and negative slice bounds
 count from the end. A single index, `s[i]`, requires `0 <= i < len(s)`.
-Slice UTF-8 text at character boundaries. If a slice splits a multibyte
-character, the interpreter replaces the incomplete part with U+FFFD and
-native builds keep the original bytes.
+A string can hold any bytes. Slice UTF-8 text at character boundaries to get
+readable text: a slice through a multibyte character keeps its bytes, and
+joining the pieces gives the character again.
 
 ```lumen
 let s = "hello"
@@ -96,8 +96,9 @@ print(is_space(" "))   # true
 
 For portable byte values, read `ord(s[i])` at a valid index. The
 interpreter treats codes 128 through 255 passed to `chr` as Unicode
-characters, while native builds emit one byte. Iteration over a non-ASCII
-string also represents bytes above 127 differently in the two runtimes.
+characters, while native builds emit one byte. A loop over a string gives whole characters
+under `lumen run` and single bytes in a native build, so use `s[i]` when the
+text may not be ASCII.
 
 ## Ordering
 

@@ -549,16 +549,17 @@ pub(crate) mod unix {
         n as isize
     }
 
-    pub fn tls_recv(h: i64, max_bytes: usize) -> String {
+    pub fn tls_recv(h: i64, max_bytes: usize) -> Vec<u8> {
         if max_bytes == 0 {
-            return String::new();
+            return Vec::new();
         }
         let mut buf = vec![0u8; max_bytes.min(65536)];
         let n = tls_recv_bytes(h, &mut buf);
         if n <= 0 {
-            return String::new();
+            return Vec::new();
         }
-        String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+        buf.truncate(n as usize);
+        buf
     }
 
     pub fn tls_close(h: i64) {
@@ -756,17 +757,17 @@ pub(crate) fn net_tls_connect(host: &str, port: i64) -> i64 {
     #[cfg(not(any(windows, unix)))]
     { let _ = (host, port); -1 }
 }
-pub(crate) fn net_tls_send(h: i64, data: &str) -> i64 {
+pub(crate) fn net_tls_send(h: i64, data: &[u8]) -> i64 {
     #[cfg(any(windows, unix))]
-    { os_net::tls_send(h, data.as_bytes()) }
+    { os_net::tls_send(h, data) }
     #[cfg(not(any(windows, unix)))]
     { let _ = (h, data); -1 }
 }
-pub(crate) fn net_tls_recv(h: i64, max_bytes: i64) -> String {
+pub(crate) fn net_tls_recv(h: i64, max_bytes: i64) -> Vec<u8> {
     #[cfg(any(windows, unix))]
     { os_net::tls_recv(h, max_bytes.max(0) as usize) }
     #[cfg(not(any(windows, unix)))]
-    { let _ = (h, max_bytes); String::new() }
+    { let _ = (h, max_bytes); Vec::new() }
 }
 pub(crate) fn net_tls_close(h: i64) {
     #[cfg(any(windows, unix))]
@@ -850,7 +851,7 @@ pub(crate) fn url_build(parts_v: &Value) -> Result<Value, String> {
     };
     let mb = m.borrow();
     let get_s = |k: &str| -> String {
-        mb.get(&str_val(k.into())).map(|v| as_str(&v)).unwrap_or_default()
+        mb.get(&str_val(k)).map(|v| as_str(&v)).unwrap_or_default()
     };
     let scheme = get_s("scheme");
     let userinfo = get_s("userinfo");
@@ -874,7 +875,7 @@ pub(crate) fn url_build(parts_v: &Value) -> Result<Value, String> {
     } else {
         out.push_str(&host);
     }
-    if let Some(Value::Int(p)) = mb.get(&str_val("port".into())) {
+    if let Some(Value::Int(p)) = mb.get(&str_val("port")) {
         if p > 0 {
             out.push(':');
             out.push_str(&p.to_string());
@@ -1234,15 +1235,15 @@ pub(crate) fn ws_connect(url: &str) -> i64 {
         let parsed = url_parse(url);
         let Value::Map(m) = parsed else { return -1 };
         let mb = m.borrow();
-        let host = mb.get(&str_val("host".into())).map(|v| as_str(&v)).unwrap_or_default();
+        let host = mb.get(&str_val("host")).map(|v| as_str(&v)).unwrap_or_default();
         if host.is_empty() { return -1; }
-        let port = match mb.get(&str_val("port".into())) {
+        let port = match mb.get(&str_val("port")) {
             Some(Value::Int(p)) if p > 0 => p as u16,
             _ => 80,
         };
-        let mut path = mb.get(&str_val("path".into())).map(|v| as_str(&v)).unwrap_or_default();
+        let mut path = mb.get(&str_val("path")).map(|v| as_str(&v)).unwrap_or_default();
         if path.is_empty() { path = "/".to_string(); }
-        let query = mb.get(&str_val("query".into())).map(|v| as_str(&v)).unwrap_or_default();
+        let query = mb.get(&str_val("query")).map(|v| as_str(&v)).unwrap_or_default();
         if !query.is_empty() {
             path.push('?');
             path.push_str(&query);
@@ -1395,7 +1396,7 @@ pub(crate) fn ws_recv(h: i64) -> Value {
             10 => ("pong", str_val(String::from_utf8_lossy(&payload).into_owned())),
             _ => ("text", str_val(String::from_utf8_lossy(&payload).into_owned())),
         };
-        map_val(vec![("type", str_val(kind.into())), ("data", data_v)])
+        map_val(vec![("type", str_val(kind)), ("data", data_v)])
     }
     #[cfg(not(any(windows, unix)))]
     { let _ = h; Value::Nil }

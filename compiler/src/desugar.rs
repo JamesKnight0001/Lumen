@@ -289,7 +289,7 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
                             then: Box::new(Expr::Nil),
                             els: Box::new(Expr::Field {
                                 obj: Box::new(obj),
-                                name: fname.as_ref().clone(),
+                                name: fname.text().into_owned(),
                             }),
                         };
                     } else {
@@ -307,7 +307,7 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
                                     then: Box::new(Expr::Nil),
                                     els: Box::new(Expr::Field {
                                         obj: Box::new(Expr::Ident(p)),
-                                        name: fname.as_ref().clone(),
+                                        name: fname.text().into_owned(),
                                     }),
                                 }))],
                             }),
@@ -334,7 +334,7 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
                             then: Box::new(Expr::Nil),
                             els: Box::new(Expr::Method {
                                 obj: Box::new(obj),
-                                name: mname.as_ref().clone(),
+                                name: mname.text().into_owned(),
                                 args: rest,
                             }),
                         };
@@ -353,7 +353,7 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
                                     then: Box::new(Expr::Nil),
                                     els: Box::new(Expr::Method {
                                         obj: Box::new(Expr::Ident(p)),
-                                        name: mname.as_ref().clone(),
+                                        name: mname.text().into_owned(),
                                         args: rest,
                                     }),
                                 }))],
