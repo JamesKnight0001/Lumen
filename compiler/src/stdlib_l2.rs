@@ -351,13 +351,13 @@ pub(crate) fn cli_parse(args_v: &Value, spec_v: &Value) -> Result<Value, String>
     let mut opts = LumenMap::default();
     if let Value::Map(sm) = spec_v {
         if let Some(Value::List(fl)) = sm.borrow().get(&str_val("flags")) {
-            for f in fl.borrow().iter() { flag_names.push(as_str(f)); }
+            for f in fl.borrow().iter() { flag_names.push(f.to_string()); }
         }
         if let Some(Value::Map(dm)) = sm.borrow().get(&str_val("defaults")) {
             for (k, v) in dm.borrow().iter() { opts.set(k.clone(), v.clone()); }
         }
     } else if let Value::List(fl) = spec_v {
-        for f in fl.borrow().iter() { flag_names.push(as_str(f)); }
+        for f in fl.borrow().iter() { flag_names.push(f.to_string()); }
     }
     let mut flags = LumenMap::default();
     for f in &flag_names { flags.set(str_val(f.clone()), Value::Bool(false)); }

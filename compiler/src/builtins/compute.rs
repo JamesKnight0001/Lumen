@@ -1,6 +1,14 @@
 //! Builtin table: gpu and tensor.
 use super::*;
 
+/// There is no GPU here, but a wrong type raises as it does natively.
+fn gpu_ints(args: &[Value], who: &str, positions: &[usize]) -> Result<(), String> {
+    for &i in positions {
+        want_int(arg(args, i)?, &format!("{who}: argument {}", i + 1))?;
+    }
+    Ok(())
+}
+
 pub(super) const TABLE: &[ModuleFn] = &[
     // ---- gpu.* (CUDA driver nvcuda.dll bridge in lumen_rt.c) ---------------
     ModuleFn {
@@ -22,49 +30,70 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "device_name",
         arity: 1,
         symbol: "lumen_gpu_device_name",
-        eval: |_| Ok(Value::text(String::new())),
+        eval: |a| {
+            gpu_ints(a, "gpu.device_name", &[0])?;
+            Ok(Value::text(String::new()))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "init",
         arity: 1,
         symbol: "lumen_gpu_init",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.init", &[0])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "alloc",
         arity: 1,
         symbol: "lumen_gpu_alloc",
-        eval: |_| Ok(Value::Int(0)),
+        eval: |a| {
+            gpu_ints(a, "gpu.alloc", &[0])?;
+            Ok(Value::Int(0))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "free",
         arity: 1,
         symbol: "lumen_gpu_free",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.free", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "copy_h2d",
         arity: 3,
         symbol: "lumen_gpu_copy_h2d",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.copy_h2d", &[0, 1, 2])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "copy_d2h",
         arity: 3,
         symbol: "lumen_gpu_copy_d2h",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.copy_d2h", &[0, 1, 2])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "memset",
         arity: 3,
         symbol: "lumen_gpu_memset",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.memset", &[0, 1, 2])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
@@ -85,35 +114,50 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "arg_i32",
         arity: 1,
         symbol: "lumen_gpu_arg_i32",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.arg_i32", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "arg_i64",
         arity: 1,
         symbol: "lumen_gpu_arg_i64",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.arg_i64", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "arg_f32",
         arity: 1,
         symbol: "lumen_gpu_arg_f32",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            math_arg(a, 0, "gpu.arg_f32")?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "arg_f64",
         arity: 1,
         symbol: "lumen_gpu_arg_f64",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            math_arg(a, 0, "gpu.arg_f64")?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "launch",
         arity: 7,
         symbol: "lumen_gpu_launch",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.launch", &[1, 2, 3, 4, 5, 6])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
@@ -134,28 +178,40 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "stream_destroy",
         arity: 1,
         symbol: "lumen_gpu_stream_destroy",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.stream_destroy", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "stream_sync",
         arity: 1,
         symbol: "lumen_gpu_stream_sync",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.stream_sync", &[0])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "set_stream",
         arity: 1,
         symbol: "lumen_gpu_set_stream",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.set_stream", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "set_shared_mem",
         arity: 1,
         symbol: "lumen_gpu_set_shared_mem",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.set_shared_mem", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
@@ -169,70 +225,100 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "unload_module",
         arity: 1,
         symbol: "lumen_gpu_unload_module",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.unload_module", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "set_module",
         arity: 1,
         symbol: "lumen_gpu_set_module",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.set_module", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "alloc_pinned",
         arity: 1,
         symbol: "lumen_gpu_alloc_pinned",
-        eval: |_| Ok(Value::Int(0)),
+        eval: |a| {
+            gpu_ints(a, "gpu.alloc_pinned", &[0])?;
+            Ok(Value::Int(0))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "free_pinned",
         arity: 1,
         symbol: "lumen_gpu_free_pinned",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.free_pinned", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "copy_h2d_async",
         arity: 3,
         symbol: "lumen_gpu_copy_h2d_async",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.copy_h2d_async", &[0, 1, 2])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "copy_d2h_async",
         arity: 3,
         symbol: "lumen_gpu_copy_d2h_async",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.copy_d2h_async", &[0, 1, 2])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "set_device",
         arity: 1,
         symbol: "lumen_gpu_set_device",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.set_device", &[0])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "alloc_managed",
         arity: 1,
         symbol: "lumen_gpu_alloc_managed",
-        eval: |_| Ok(Value::Int(0)),
+        eval: |a| {
+            gpu_ints(a, "gpu.alloc_managed", &[0])?;
+            Ok(Value::Int(0))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "buf_ptr",
         arity: 1,
         symbol: "lumen_gpu_buf_ptr",
-        eval: |_| Ok(Value::Int(0)),
+        eval: |a| {
+            gpu_ints(a, "gpu.buf_ptr", &[0])?;
+            Ok(Value::Int(0))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "copy_d2d_async",
         arity: 3,
         symbol: "lumen_gpu_copy_d2d_async",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.copy_d2d_async", &[0, 1, 2])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
@@ -246,28 +332,40 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "event_record",
         arity: 1,
         symbol: "lumen_gpu_event_record",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.event_record", &[0])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "event_sync",
         arity: 1,
         symbol: "lumen_gpu_event_sync",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.event_sync", &[0])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "event_elapsed_ms",
         arity: 2,
         symbol: "lumen_gpu_event_elapsed_ms",
-        eval: |_| Ok(Value::Float(0.0)),
+        eval: |a| {
+            gpu_ints(a, "gpu.event_elapsed_ms", &[0, 1])?;
+            Ok(Value::Float(0.0))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "event_destroy",
         arity: 1,
         symbol: "lumen_gpu_event_destroy",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.event_destroy", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
@@ -288,14 +386,20 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "graph_launch",
         arity: 1,
         symbol: "lumen_gpu_graph_launch",
-        eval: |_| Ok(Value::Bool(false)),
+        eval: |a| {
+            gpu_ints(a, "gpu.graph_launch", &[0])?;
+            Ok(Value::Bool(false))
+        },
     },
     ModuleFn {
         module: "gpu",
         name: "graph_destroy",
         arity: 1,
         symbol: "lumen_gpu_graph_destroy",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.graph_destroy", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",

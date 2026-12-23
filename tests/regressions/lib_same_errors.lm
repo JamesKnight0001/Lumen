@@ -1,6 +1,10 @@
 # LIB-24: where one engine raised, they all raise, with the same text.
+import atomic
 import bits
+import gpu
 import math
+import mem
+import parallel
 
 fn show(name, f):
     try:
@@ -9,7 +13,33 @@ fn show(name, f):
     catch e:
         print(f"{name}: {e}")
 
+# The message of these differs between the engines.
+fn raises(name, f):
+    try:
+        f()
+        print(f"{name}: no error")
+    catch e:
+        print(f"{name}: raises")
+
+fn others():
+    let p = mem.alloc(8)
+    raises("write of nil", fn() = mem.write_u32(p, nil))
+    raises("write of text", fn() = mem.write_u8(p, "a"))
+    raises("atomic store of nil", fn() = atomic.store_u32(p, nil))
+    raises("atomic swap of nil", fn() = atomic.cas_u64(p, nil, 1))
+    raises("ptr_add of nil", fn() = mem.ptr_add(nil, 1))
+    raises("ptr_sub of a float", fn() = mem.ptr_sub(p, 0.5))
+    raises("mmap_ro of nil", fn() = mem.mmap_ro(nil))
+    raises("mmap_rw of nil", fn() = mem.mmap_rw(nil, 64))
+    raises("gpu.init of nil", fn() = gpu.init(nil))
+    raises("gpu.arg_f32 of text", fn() = gpu.arg_f32("a"))
+    raises("gpu.event_record of nil", fn() = gpu.event_record(nil))
+    raises("gpu.copy_h2d of a float", fn() = gpu.copy_h2d(2.5, p, 1))
+    raises("set_threads of nil", fn() = parallel.set_threads(nil))
+    mem.free(p)
+
 fn main():
+    others()
     show("sin", fn() = math.sin("abc"))
     show("pow", fn() = math.pow(2, nil))
     show("floor", fn() = math.floor([1]))

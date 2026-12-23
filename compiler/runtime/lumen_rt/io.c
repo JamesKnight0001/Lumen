@@ -294,6 +294,11 @@ LumenVal lumen_fs_readlink(LumenVal pv) {
     HANDLE h = lumen_win_create_file(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
     if (h == INVALID_HANDLE_VALUE) return lumen_nil();
+    DWORD attr = lumen_win_file_attributes(p);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
+        return lumen_nil(); /* not a link */
+    }
     wchar_t buf[1024];
     DWORD n = GetFinalPathNameByHandleW(h, buf, 1024, 0);
     CloseHandle(h);

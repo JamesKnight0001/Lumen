@@ -558,7 +558,18 @@ impl LlvmGen {
     /// The address in `v` for an inline memory access. A null pointer and a
     /// value that is not an int raise, as they do on the other engines.
     fn checked_address(&mut self, v: &str, out: &mut String) -> String {
-        self.need("lumen_mem_checked", "i64 @lumen_mem_checked(i64)");
+        self.checked_unbox(v, "lumen_mem_checked", true, out)
+    }
+
+    /// The int in `v` for an inline memory access. Another value raises.
+    fn checked_int(&mut self, v: &str, out: &mut String) -> String {
+        self.checked_unbox(v, "lumen_mem_int", false, out)
+    }
+
+    /// An int that is stored in the value is unpacked inline; `slow` of the
+    /// runtime takes every other value.
+    fn checked_unbox(&mut self, v: &str, slow_name: &str, nonzero: bool, out: &mut String) -> String {
+        self.need(slow_name, &format!("i64 @{slow_name}(i64)"));
         let tag = self.vreg();
         let is48 = self.vreg();
         let fast = self.label("mp_fast");
@@ -570,19 +581,23 @@ impl LlvmGen {
         let _ = writeln!(out, "{fast}:");
         let shifted = self.vreg();
         let raw = self.vreg();
-        let some = self.vreg();
         let _ = writeln!(out, "  {shifted} = shl i64 {v}, 16");
         let _ = writeln!(out, "  {raw} = ashr i64 {shifted}, 16");
-        let _ = writeln!(out, "  {some} = icmp ne i64 {raw}, 0");
-        let _ = writeln!(out, "  br i1 {some}, label %{end}, label %{slow}");
+        if nonzero {
+            let some = self.vreg();
+            let _ = writeln!(out, "  {some} = icmp ne i64 {raw}, 0");
+            let _ = writeln!(out, "  br i1 {some}, label %{end}, label %{slow}");
+        } else {
+            let _ = writeln!(out, "  br label %{end}");
+        }
         let _ = writeln!(out, "{slow}:");
         let checked = self.vreg();
-        let _ = writeln!(out, "  {checked} = call i64 @lumen_mem_checked(i64 {v})");
+        let _ = writeln!(out, "  {checked} = call i64 @{slow_name}(i64 {v})");
         let _ = writeln!(out, "  br label %{end}");
         let _ = writeln!(out, "{end}:");
-        let address = self.vreg();
-        let _ = writeln!(out, "  {address} = phi i64 [ {raw}, %{fast} ], [ {checked}, %{slow} ]");
-        address
+        let result = self.vreg();
+        let _ = writeln!(out, "  {result} = phi i64 [ {raw}, %{fast} ], [ {checked}, %{slow} ]");
+        result
     }
 
     pub(super) fn gen_mem_int_arg(
@@ -595,7 +610,7 @@ impl LlvmGen {
             self.eval_int(e, ctx, out)
         } else {
             let v = self.gen_expr(e, ctx, out)?;
-            Ok(self.unbox_int(&v, out))
+            Ok(self.checked_int(&v, out))
         }
     }
 
@@ -627,7 +642,7 @@ impl LlvmGen {
             }
             "ptr_add" => {
                 let bv = self.gen_expr(&args[0], ctx, out)?;
-                let base = self.unbox_int(&bv, out);
+                let base = self.checked_int(&bv, out);
                 let off = self.gen_mem_int_arg(&args[1], ctx, out)?;
                 let sum = self.vreg();
                 let _ = writeln!(out, "  {sum} = add i64 {base}, {off}");
@@ -636,8 +651,8 @@ impl LlvmGen {
             "ptr_sub" => {
                 let av = self.gen_expr(&args[0], ctx, out)?;
                 let bv = self.gen_expr(&args[1], ctx, out)?;
-                let a_raw = self.unbox_int(&av, out);
-                let b_raw = self.unbox_int(&bv, out);
+                let a_raw = self.checked_int(&av, out);
+                let b_raw = self.checked_int(&bv, out);
                 let diff = self.vreg();
                 let _ = writeln!(out, "  {diff} = sub i64 {a_raw}, {b_raw}");
                 return Ok(self.box_int(&diff, out));
@@ -728,39 +743,29 @@ impl LlvmGen {
             let val = self.gen_expr(&args[1], ctx, out)?;
             match ty {
                 "i8" | "u8" => {
-                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                    let n = self.vreg();
-                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let n = self.checked_int(&val, out);
                     let t = self.vreg();
                     let _ = writeln!(out, "  {t} = trunc i64 {n} to i8");
                     let _ = writeln!(out, "  store{vol} i8 {t}, ptr {p}{align}");
                 }
                 "i16" | "u16" => {
-                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                    let n = self.vreg();
-                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let n = self.checked_int(&val, out);
                     let t = self.vreg();
                     let _ = writeln!(out, "  {t} = trunc i64 {n} to i16");
                     let _ = writeln!(out, "  store{vol} i16 {t}, ptr {p}{align}");
                 }
                 "i32" | "u32" => {
-                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                    let n = self.vreg();
-                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let n = self.checked_int(&val, out);
                     let t = self.vreg();
                     let _ = writeln!(out, "  {t} = trunc i64 {n} to i32");
                     let _ = writeln!(out, "  store{vol} i32 {t}, ptr {p}{align}");
                 }
                 "i64" | "u64" => {
-                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                    let n = self.vreg();
-                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let n = self.checked_int(&val, out);
                     let _ = writeln!(out, "  store{vol} i64 {n}, ptr {p}{align}");
                 }
                 "ptr" => {
-                    self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
-                    let n = self.vreg();
-                    let _ = writeln!(out, "  {n} = call i64 @lumen_to_int(i64 {val})");
+                    let n = self.checked_int(&val, out);
                     let _ = writeln!(out, "  store{vol} i64 {n}, ptr {p}{align}");
                 }
                 "f32" => {

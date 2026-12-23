@@ -1,3 +1,16 @@
+write of nil: raises
+write of text: raises
+atomic store of nil: raises
+atomic swap of nil: raises
+ptr_add of nil: raises
+ptr_sub of a float: raises
+mmap_ro of nil: raises
+mmap_rw of nil: raises
+gpu.init of nil: raises
+gpu.arg_f32 of text: raises
+gpu.event_record of nil: raises
+gpu.copy_h2d of a float: raises
+set_threads of nil: raises
 sin: math.sin: expected a number
 pow: math.pow: expected a number
 floor: math.floor: expected a number

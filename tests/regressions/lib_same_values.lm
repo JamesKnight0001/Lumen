@@ -3,10 +3,12 @@ import bits
 import cli
 import crypto
 import datetime
+import fs
 import heap
 import io
 import json
 import math
+import parallel
 
 fn floats():
     print(bits.popcount(2.5), bits.clz32(2.5), bits.ctz32(2.5), bits.bit_len(2.5))
@@ -24,6 +26,9 @@ fn special():
 fn others():
     print(cli.parse([1, nil, 2.5, "a"], {"flags": ["a"]}))
     print(io.isatty(-9223372036854775807), io.isatty(4294967296))
+    print(cli.parse(["-a"], [1]))
+    print(fs.readlink("tests/run_tests.py"), fs.readlink("no such file"))
+    print(parallel.set_threads(-1), parallel.set_threads(3))
 
 fn heaps():
     let h = heap.new()

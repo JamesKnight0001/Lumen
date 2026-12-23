@@ -415,7 +415,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "set_threads",
         arity: 1,
         symbol: "lumen_parallel_set_threads",
-        eval: |a| Ok(arg(a, 0)?.clone()),
+        // The VM has no threads. The answer is the one of `parallel.c`.
+        eval: |a| {
+            let n = want_int(arg(a, 0)?, "parallel.set_threads: count")?;
+            Ok(Value::Int(n.clamp(1, 64)))
+        },
     },
     ModuleFn {
         module: "parallel",

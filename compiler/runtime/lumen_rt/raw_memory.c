@@ -88,6 +88,10 @@ int64_t lumen_mem_checked(LumenVal v) {
     return (int64_t)(uintptr_t)lumen_mem_ptr(v, "mem: expected int");
 }
 
+int64_t lumen_mem_int(LumenVal v) {
+    return lumen_require_int(v, "mem: expected int");
+}
+
 LumenVal lumen_mem_alloc(LumenVal szv) {
     int64_t sz = lumen_require_int(szv, "mem.alloc: size must be int");
     if (sz <= 0) return lumen_from_int(0);
@@ -352,6 +356,7 @@ static void lumen_mmap_track(LumenMmapEntry entry) {
 }
 
 LumenVal lumen_mem_mmap_ro(LumenVal pathv) {
+    if (!lumen_is_ptr(pathv) || obj_kind(pathv) != OBJ_STR) lumen_die("mem.mmap_ro: expected a string");
     LumenStr *ps = as_str(pathv);
     const char *path = (ps && ps->data) ? ps->data : "";
     if (!path[0]) return lumen_from_int(0);
@@ -393,6 +398,7 @@ LumenVal lumen_mem_mmap_ro(LumenVal pathv) {
 }
 
 LumenVal lumen_mem_mmap_rw(LumenVal pathv, LumenVal szv) {
+    if (!lumen_is_ptr(pathv) || obj_kind(pathv) != OBJ_STR) lumen_die("mem.mmap_rw: expected a string");
     LumenStr *ps = as_str(pathv);
     const char *path = (ps && ps->data) ? ps->data : "";
     int64_t req = lumen_require_int(szv, "mem.mmap_rw: size must be int");

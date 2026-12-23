@@ -717,6 +717,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_mem_mmap_ro",
         eval: |a| {
+            let Value::Str(_) = arg(a, 0)? else {
+                return Err("mem.mmap_ro: expected a string".into());
+            };
             let path = str_arg(a, 0);
             Ok(Value::Int(interp_mmap_ro(&path) as i64))
         },
@@ -727,6 +730,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_mem_mmap_rw",
         eval: |a| {
+            let Value::Str(_) = arg(a, 0)? else {
+                return Err("mem.mmap_rw: expected a string".into());
+            };
             let path = str_arg(a, 0);
             let sz = mem_int(arg(a, 1)?, "mmap_rw")?;
             Ok(Value::Int(interp_mmap_rw(&path, sz) as i64))
