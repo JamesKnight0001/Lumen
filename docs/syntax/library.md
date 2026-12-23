@@ -367,3 +367,32 @@ Binary data. Where a function takes bytes, a string or a list of numbers will do
 | `bytes.buf_to_str(buffer)` | A copy of the content as a string. | |
 | `bytes.buf_clear(buffer)` | Empties the buffer. | |
 | `bytes.buf_free(buffer)` | Releases the buffer. | |
+
+## bits
+
+Bit work on ints and the bit patterns of floats. The names with `32` use the lowest 32 bits of their argument and return a number from 0 to 4294967295.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `bits.popcount(n)` | The number of 1 bits among the 64. | `bits.popcount(7)` -> `3` |
+| `bits.bit_len(n)` | The number of bits needed to write `n`, 0 for zero and 64 for a negative number. | `bits.bit_len(5)` -> `3` |
+| `bits.get(n, i)` | Whether bit `i` is 1. `false` if `i` is not from 0 to 63. | `bits.get(5, 2)` -> `true` |
+| `bits.set(n, i)` | `n` with bit `i` set to 1; `n` if `i` is not from 0 to 63. | `bits.set(5, 1)` -> `7` |
+| `bits.clear(n, i)` | `n` with bit `i` set to 0; `n` if `i` is not from 0 to 63. | `bits.clear(5, 0)` -> `4` |
+| `bits.toggle(n, i)` | `n` with bit `i` flipped; `n` if `i` is not from 0 to 63. | `bits.toggle(5, 0)` -> `4` |
+| `bits.clz32(n)` | The number of 0 bits above the highest 1 bit of the low 32, `32` for zero. | `bits.clz32(1)` -> `31` |
+| `bits.ctz32(n)` | The number of 0 bits below the lowest 1 bit, `32` for zero. | `bits.ctz32(8)` -> `3` |
+| `bits.rotl32(n, count)` | The 32 bits rotated left. Only the low 5 bits of `count` count. | `bits.rotl32(2147483648, 1)` -> `1` |
+| `bits.rotr32(n, count)` | The 32 bits rotated right. | `bits.rotr32(1, 1)` -> `2147483648` |
+| `bits.bswap32(n)` | The 4 bytes in the opposite order. | `bits.bswap32(1)` -> `16777216` |
+| `bits.f64_to_u64(x)` | The 64 bits of a float as an int, which is negative if the float is. | `bits.f64_to_u64(1.0)` -> `4607182418800017408` |
+| `bits.u64_to_f64(n)` | The float with these bits. | `bits.u64_to_f64(4607182418800017408)` -> `1.0` |
+| `bits.f64_hi32(x)` | The upper 32 bits of a float. | `bits.f64_hi32(1.0)` -> `1072693248` |
+| `bits.f64_lo32(x)` | The lower 32 bits of a float. | `bits.f64_lo32(1.0)` -> `0` |
+| `bits.f64_from_parts(high, low)` | The float with these upper and lower 32 bits. | `bits.f64_from_parts(1072693248, 0)` -> `1.0` |
+| `bits.f32_to_u32(x)` | The bits of `x` rounded to a 32-bit float. | `bits.f32_to_u32(1.0)` -> `1065353216` |
+| `bits.u32_to_f32(n)` | The 32-bit float with these bits. | `bits.u32_to_f32(1065353216)` -> `1.0` |
+| `bits.f32_to_f16(x)` | The bits of `x` rounded to a 16-bit (half precision) float. | `bits.f32_to_f16(1.0)` -> `15360` |
+| `bits.f16_to_f32(n)` | The value of a 16-bit float, given by its bits. | `bits.f16_to_f32(15360)` -> `1.0` |
+| `bits.f32_to_bf16(x)` | The bits of `x` as a bfloat16. | `bits.f32_to_bf16(1.0)` -> `16256` |
+| `bits.bf16_to_f32(n)` | The value of a bfloat16, given by its bits. | `bits.bf16_to_f32(16256)` -> `1.0` |
