@@ -29,8 +29,7 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
     let custom_entry = opt_value(args, "--entry");
     let no_red_zone = has_flag(args, "--no-red-zone");
     let no_simd = has_flag(args, "--no-simd");
-    let mcmodel_kernel = opt_value(args, "--mcmodel").as_deref() == Some("kernel")
-        || has_flag(args, "--mcmodel=kernel");
+    let code_model = code_model(args);
     let boot_proto = opt_value(args, "--boot-proto").unwrap_or_else(|| "multiboot1".into());
     let higher_half = has_flag(args, "--higher-half");
 
@@ -87,8 +86,8 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
             if no_red_zone {
                 ccmd.arg("-mno-red-zone");
             }
-            if mcmodel_kernel {
-                ccmd.arg("-mcmodel=kernel");
+            if let Some(model) = &code_model {
+                ccmd.arg(format!("-mcmodel={model}"));
             }
         }
         if no_simd {
@@ -186,7 +185,8 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
         .to_string_lossy()
         .into_owned();
 
-    let ir = match lumenc::freestanding::generate_ir_for_target_with_debug(prog, &target, dbg_f) {
+    let entry = own_entry(args);
+    let ir = match lumenc::freestanding::generate_ir_with_entry(prog, &target, dbg_f, entry.as_deref()) {
         Ok(ir) => ir,
         Err(e) => fatal_pretty("compile", &e, src),
     };
@@ -246,8 +246,8 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
             ccmd.args(["-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"]);
         }
     }
-    if mcmodel_kernel {
-        ccmd.arg("-mcmodel=kernel");
+    if let Some(model) = &code_model {
+        ccmd.arg(format!("-mcmodel={model}"));
     }
     if no_simd {
         if target == lumenc::freestanding::TARGET_AARCH64 {
@@ -393,4 +393,19 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
     println!(
         "built {out}  (freestanding {target}: no runtime, no libc, no GC; IR: {ir_path})"
     );
+}
+
+/// Where the code may be in memory: `kernel` for the top 2 GiB, `large` for
+/// any address. Without the option it is the first 2 GiB.
+fn code_model(args: &[String]) -> Option<String> {
+    let model = opt_value(args, "--mcmodel").or_else(|| {
+        args.iter()
+            .find_map(|a| a.strip_prefix("--mcmodel=").map(str::to_string))
+    })?;
+    match model.as_str() {
+        "small" | "kernel" | "large" => Some(model),
+        _ => fatal(&format!(
+            "error: --mcmodel {model}: use `small`, `kernel` or `large`"
+        )),
+    }
 }

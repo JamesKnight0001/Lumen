@@ -1,0 +1,7 @@
+# Tries to keep the processor by turning interrupts off.
+import system
+
+export fn start() -> void:
+    cpu.cli()
+    system.say(b"interrupts are off\r\n")
+    system.exit()

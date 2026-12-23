@@ -1,0 +1,12 @@
+# Tries what a program may not do. The kernel refuses the first two and stops
+# the program at the third.
+import system
+
+export fn start() -> void:
+    let kernel: *u8 = 0x100000u64
+    if not system.write(kernel, 16) and not system.write(0x8000000000u64 + 0x3FFFFFFFu64, 2):
+        system.say(b"the kernel does not print its memory\r\n")
+    system.say(b"reading it directly\r\n")
+    if kernel[0] != 1u8:
+        system.say(b"read kernel memory\r\n")
+    system.exit()

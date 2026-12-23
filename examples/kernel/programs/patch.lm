@@ -1,0 +1,8 @@
+# Tries to change its own code.
+import system
+
+export fn start() -> void:
+    let code: *u8 = &start as u64
+    code[0] = 0xC3u8
+    system.say(b"changed the code\r\n")
+    system.exit()

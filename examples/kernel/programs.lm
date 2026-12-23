@@ -1,0 +1,159 @@
+# User programs: ELF files that the boot loader passes as modules (`-initrd` in
+# QEMU). Each run gets an address space of its own.
+import core
+import frames
+import paging
+import serial
+import sync
+import tasks
+
+const STACK_PAGES: u64 = 4u64
+# Loaded and not yet closed, by task. The address space, or 0.
+static mut SPACES: [u64; 8] = zeroed()
+static mut MODULES: *u32 = zeroed()
+static mut COUNT: i64 = 0
+static mut NAMES: [[u8; 16]; 8] = zeroed()
+
+repr(C) struct Header:
+    magic: u32
+    class: u8
+    order: u8
+    skip: [u8; 10]
+    kind: u16
+    machine: u16
+    version: u32
+    entry: u64
+    segments: u64
+    sections: u64
+    flags: u32
+    size: u16
+    segment_size: u16
+    segment_count: u16
+    rest: [u16; 3]
+
+repr(C) struct Segment:
+    kind: u32
+    flags: u32
+    offset: u64
+    address: u64
+    physical: u64
+    in_file: u64
+    in_memory: u64
+    align: u64
+
+# Take the list of modules from the Multiboot information at `info`.
+pub fn start(info: u64):
+    let head: *u32 = info
+    if (head[0] & 8u32) != 0u32:
+        COUNT = head[5] as i64
+        MODULES = head[6] as u64
+
+pub fn count() -> i64:
+    return COUNT
+
+# The name in the boot loader's text for module `i`: what follows the last
+# slash, without the ending.
+fn name_of(i: i64, n: *i64) -> *u8:
+    let s: *u8 = MODULES[i * 4 + 2] as u64
+    let first: i64 = 0
+    let at: i64 = 0
+    while s[at] != 0u8 and s[at] != 32u8:
+        if s[at] == 47u8 or s[at] == 92u8:
+            first = at + 1
+        at = at + 1
+    let length: i64 = 0
+    while first + length < at and s[first + length] != 46u8:
+        length = length + 1
+    n[0] = length
+    return &s[first]
+
+pub fn write_names():
+    for i in 0..COUNT:
+        let n: i64 = 0
+        let s: *u8 = name_of(i, &n)
+        let t: core.Text = core.text(&NAMES[0][0], 16)
+        t.bytes(s, n)
+        serial.line(&t)
+
+# Copy the part of a segment that is in the page `page`, which is new or, where
+# two segments meet, shared.
+fn fill_page(space: u64, page: u64, file: u64, s: *Segment) -> bool:
+    let frame: u64 = paging.user_page(space, page, (s.flags & 2u32) != 0u32, (s.flags & 1u32) != 0u32)
+    if frame == 0u64:
+        return false
+    let first: u64 = page
+    if s.address > page:
+        first = s.address
+    let stop: u64 = page + frames.FRAME
+    if s.address + s.in_file < stop:
+        stop = s.address + s.in_file
+    if first < stop:
+        core.copy(frame + (first - page), file + s.offset + (first - s.address), (stop - first) as i64)
+    return true
+
+fn load_segment(space: u64, file: u64, size: u64, s: *Segment) -> bool:
+    if s.offset > size or s.in_file > size - s.offset or s.in_file > s.in_memory:
+        return false
+    if not paging.is_user(s.address, s.in_memory):
+        return false
+    let page: u64 = s.address & ~4095u64
+    while page < s.address + s.in_memory:
+        if not fill_page(space, page, file, s):
+            return false
+        page = page + frames.FRAME
+    return true
+
+# Put the program at `file` into `space`. Its entry address, or 0 if the file
+# is not a program for this kernel or memory is out.
+fn load(space: u64, file: u64, size: u64) -> u64:
+    let h: *Header = file
+    if size < 64u64 or h.magic != 0x464C457Fu32 or h.class != 2u8 or h.kind != 2u16 or h.machine != 62u16:
+        return 0u64
+    let table: u64 = (h.segment_count as u64) * 56u64
+    if h.segment_size != 56u16 or h.segments > size or table > size - h.segments:
+        return 0u64
+    let segments: *Segment = file + h.segments
+    for i in 0..(h.segment_count as i64):
+        if segments[i].kind == 1u32 and not load_segment(space, file, size, &segments[i]):
+            return 0u64
+    for i in 0..(STACK_PAGES as i64):
+        let page: u64 = paging.USER_END - (i as u64 + 1u64) * frames.FRAME
+        if paging.user_page(space, page, true, false) == 0u64:
+            return 0u64
+    if not paging.is_user(h.entry, 1u64):
+        return 0u64
+    return h.entry
+
+# Run the module with this name of `n` bytes. Its task, -1 if there is no such module, or
+# -2 if it cannot be loaded.
+pub fn run(name: *u8, n: i64) -> i64:
+    for i in 0..COUNT:
+        let length: i64 = 0
+        let s: *u8 = name_of(i, &length)
+        if length == n and n < 16 and core.equal(s, name, n):
+            let first: u64 = MODULES[i * 4] as u64
+            let space: u64 = paging.new_space()
+            if space == 0u64:
+                return -2
+            let entry: u64 = load(space, first, MODULES[i * 4 + 1] as u64 - first)
+            let id: i64 = -1
+            # The new task has to wait until it has its name.
+            let held: u64 = sync.enter()
+            if entry != 0u64:
+                id = tasks.spawn_user(space, entry, paging.USER_END - 8u64)
+            if id > 0:
+                SPACES[id] = space
+                core.fill(&NAMES[id][0], 0u8, 16)
+                core.copy(&NAMES[id][0], s, n)
+                tasks.task(id).name = &NAMES[id][0]
+            sync.leave(held)
+            if id < 0:
+                paging.free_space(space)
+                return -2
+            return id
+    return -1
+
+# Free the memory of a program that has ended.
+pub fn close(id: i64):
+    paging.free_space(SPACES[id])
+    SPACES[id] = 0u64

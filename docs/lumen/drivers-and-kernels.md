@@ -81,7 +81,9 @@ A `repr(C)` struct is a value. `Point(1, 2)` needs every field, and `Point(y: 2)
 
 ## A complete example
 
-[`examples/kernel`](../../examples/kernel/README.md) is an x86-64 kernel in nine files: physical memory, page tables, a heap, preemptive tasks with guarded stacks, fault reports and a serial shell.
+[`examples/kernel`](../../examples/kernel/README.md) is an x86-64 kernel in eleven files: physical memory, page tables, a heap, preemptive tasks with guarded stacks, fault reports, programs in user mode and a serial shell.
+
+For an image without the start code, such as a program that your kernel loads, use `--no-start-stub` with `--entry <name>` (an `export fn`) and `--linker-script <file>`. Code outside the first 2 GiB of addresses also needs `--mcmodel large`, or `--mcmodel kernel` for the top 2 GiB. `examples/kernel/programs` has examples.
 
 ## Text and memory without a heap
 

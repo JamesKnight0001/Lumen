@@ -3,6 +3,7 @@ import core
 import frames
 import heap
 import paging
+import programs
 import serial
 import tasks
 
@@ -194,6 +195,23 @@ fn verdict(name: *u8, ok: bool):
 fn is(n: i64, word: *u8) -> bool:
     return core.is_text(&LINE[0], n, word)
 
+# Run a program and wait for it, but not longer than a second.
+fn run_program(name: *u8, n: i64):
+    let id: i64 = programs.run(name, n)
+    if id == -1:
+        serial.write(b"no such program\r\n")
+        return
+    if id < 0:
+        serial.write(b"cannot load the program\r\n")
+        return
+    let limit: u64 = tasks.ticks() + 100u64
+    while tasks.is_running(id) and tasks.ticks() < limit:
+        tasks.yield_now()
+    if tasks.is_running(id):
+        tasks.stop(id)
+        serial.write(b"stopped after 1 s\r\n")
+    programs.close(id)
+
 # Run commands until `halt`.
 pub fn run():
     serial.write(b"type help for the commands\r\n")
@@ -201,7 +219,7 @@ pub fn run():
         serial.write(b"> ")
         let n: i64 = read_line()
         if is(n, b"help"):
-            serial.write(b"help mem tasks work nap heap pages read divide stack halt\r\n")
+            serial.write(b"help mem tasks work nap heap pages read divide stack programs run halt\r\n")
         elif is(n, b"mem"):
             show_memory()
         elif is(n, b"tasks"):
@@ -220,6 +238,10 @@ pub fn run():
             break_task(b"divider", &divider as u64)
         elif is(n, b"stack"):
             break_task(b"digger", &digger as u64)
+        elif is(n, b"programs"):
+            programs.write_names()
+        elif n > 4 and core.equal(&LINE[0], b"run ", 4):
+            run_program(&LINE[4], n - 4)
         elif is(n, b"halt"):
             return
         elif n > 0:

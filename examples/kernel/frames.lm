@@ -63,6 +63,13 @@ pub fn start(info: u64) -> bool:
     # Low memory, the kernel and the boot loader's information stay in use.
     reserve(0u64, &__bss_end as u64)
     reserve(info, info + 4096u64)
+    if (head[0] & 8u32) != 0u32:
+        # The modules (see programs.lm): their list, texts and contents.
+        let modules: *u32 = head[6] as u64
+        reserve(modules as u64, modules as u64 + (head[5] as u64) * 16u64)
+        for i in 0..(head[5] as i64):
+            reserve(modules[i * 4] as u64, modules[i * 4 + 1] as u64)
+            reserve(modules[i * 4 + 2] as u64, modules[i * 4 + 2] as u64 + 256u64)
     TOTAL = FREE
     return true
 

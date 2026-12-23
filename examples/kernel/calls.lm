@@ -1,0 +1,43 @@
+# System calls: `int 0x80` with the number in rax and the arguments in rdi and
+# rsi. The result goes back in rax.
+import paging
+import serial
+import tasks
+
+const EXIT: u64 = 0u64
+const WRITE: u64 = 1u64
+const SLEEP: u64 = 2u64
+const TICKS: u64 = 3u64
+
+const LONGEST_WRITE: u64 = 1024u64
+
+# Do the call that the saved registers in `frame` ask for. True if another task
+# must run now.
+pub fn handle(frame: *u64) -> bool:
+    let number: u64 = frame[14]
+    let a: u64 = frame[9]
+    let b: u64 = frame[10]
+    frame[14] = 0u64
+    if number == EXIT:
+        tasks.quit()
+        return true
+    if number == WRITE:
+        frame[14] = write(a, b) as u64
+        return false
+    if number == SLEEP:
+        tasks.nap(a)
+        return true
+    if number == TICKS:
+        frame[14] = tasks.ticks()
+        return false
+    frame[14] = ~0u64
+    return false
+
+# The program can pass any address, so check it before the kernel reads there.
+fn write(address: u64, n: u64) -> i64:
+    if n > LONGEST_WRITE or not paging.can_read(address, n):
+        return -1
+    let p: *u8 = address
+    for i in 0..(n as i64):
+        serial.put(p[i])
+    return n as i64

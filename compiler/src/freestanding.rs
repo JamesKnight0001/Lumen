@@ -123,6 +123,17 @@ pub fn generate_ir_for_target_with_debug(
     target: &str,
     debug_file: Option<&str>,
 ) -> Result<String, String> {
+    generate_ir_with_entry(prog, target, debug_file, None)
+}
+
+/// `entry` is the function that the linker starts the image at, for an image
+/// without the target's own start code.
+pub fn generate_ir_with_entry(
+    prog: &Program,
+    target: &str,
+    debug_file: Option<&str>,
+    entry: Option<&str>,
+) -> Result<String, String> {
     let ptr_size = ptr_size_for_target(target)?;
 
     let mut expanded = prog.to_vec();
@@ -134,7 +145,12 @@ pub fn generate_ir_for_target_with_debug(
         crate::llvmgen::LlvmDbgBuilder::new(f, target.contains("windows"))
     });
 
-    if target == TARGET && !collected.fns.contains_key("entry") {
+    if let Some(name) = entry {
+        if !collected.fns.get(name).is_some_and(|f| f.exported) {
+            return Err(format!("--entry {name}: the program has no `export fn {name}`"));
+        }
+    }
+    if target == TARGET && entry.is_none() && !collected.fns.contains_key("entry") {
         return Err(
             "freestanding build requires `fn entry() -> i64` (its result becomes the exit code)"
                 .into(),
@@ -146,6 +162,7 @@ pub fn generate_ir_for_target_with_debug(
     let is_win_drv = target == TARGET_WIN_DRIVER || target == TARGET_AARCH64_WIN_DRIVER;
     let is_uefi = target == TARGET_UEFI || target == TARGET_AARCH64_UEFI;
     if (target == TARGET || target == TARGET_THUMBV7EM)
+        && entry.is_none()
         && !collected.fns.contains_key("entry")
         && !collected.fns.contains_key("kmain")
     {
@@ -154,7 +171,7 @@ pub fn generate_ir_for_target_with_debug(
                 .into(),
         );
     }
-    if is_os_elf && !collected.fns.contains_key("kmain") && !collected.fns.contains_key("entry") {
+    if is_os_elf && entry.is_none() && !collected.fns.contains_key("kmain") && !collected.fns.contains_key("entry") {
         return Err(
             "freestanding 64-bit OS build requires `fn kmain(...)` or `fn entry() -> i64`".into(),
         );
@@ -270,7 +287,7 @@ pub fn generate_ir_for_target_with_debug(
         bodies.push_str("define i64 @fs_entry() {\nentry:\n  %r = call i64 @fs_kmain()\n  ret i64 %r\n}\n\n");
     }
     // If x86_64 / aarch64 / riscv64 OS wrote `fn entry()` instead of `fn kmain()`, expose `@kmain` forwarding to `@fs_entry`.
-    if is_os_elf && !collected.fns.contains_key("kmain")
+    if is_os_elf && entry.is_none() && !collected.fns.contains_key("kmain")
         && collected.fns.contains_key("entry")
     {
         bodies.push_str("define i64 @kmain() {\nentry:\n  %r = call i64 @fs_entry()\n  ret i64 %r\n}\n\n");
@@ -735,6 +752,17 @@ mod tests {
     fn ir(src: &str) -> Result<String, String> {
         let prog = crate::parse_program(src).expect("parse");
         generate_ir(&prog)
+    }
+
+    #[test]
+    fn an_own_entry_replaces_kmain_and_must_be_exported() {
+        let build = |src: &str| {
+            let prog = crate::parse_program(src).expect("parse");
+            generate_ir_with_entry(&prog, TARGET_X86_64, None, Some("start"))
+        };
+        assert!(build("export fn start() -> void:\n    cpu.hlt()\n").is_ok());
+        let e = build("fn start() -> void:\n    cpu.hlt()\n").unwrap_err();
+        assert!(e.contains("no `export fn start`"), "{e}");
     }
 
     fn ir_target(src: &str, target: &str) -> Result<String, String> {

@@ -667,7 +667,8 @@ fn main() {
             if kind == BuildKind::Freestanding {
                 let target = opt_value(&args, "--target")
                     .unwrap_or_else(|| lumenc::freestanding::TARGET.into());
-                if let Err(e) = lumenc::freestanding::generate_ir_for_target(&prog, &target) {
+                let entry = own_entry(&args);
+                if let Err(e) = lumenc::freestanding::generate_ir_with_entry(&prog, &target, None, entry.as_deref()) {
                     fatal_pretty("compile (freestanding subset)", &e, &src);
                 }
                 println!("{file}: OK (parses and compiles)");
@@ -714,7 +715,8 @@ fn main() {
                 let fs_target = opt_value(&args, "--target")
                     .unwrap_or_else(|| lumenc::freestanding::TARGET.into());
                 let dbg_f = if flags.debug { Some(file.as_str()) } else { None };
-                match lumenc::freestanding::generate_ir_for_target_with_debug(&prog, &fs_target, dbg_f) {
+                let entry = own_entry(&args);
+                match lumenc::freestanding::generate_ir_with_entry(&prog, &fs_target, dbg_f, entry.as_deref()) {
                     Ok(ir) => println!("{ir}"),
                     Err(e) => fatal_pretty("compile", &e, &src),
                 }
@@ -943,6 +945,12 @@ fn opt_values(args: &[String], flag: &str) -> Vec<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().skip(3).any(|a| a == flag)
+}
+
+/// The function that `--entry` names, for an image without start code
+/// (`--no-start-stub`).
+fn own_entry(args: &[String]) -> Option<String> {
+    opt_value(args, "--entry").filter(|_| has_flag(args, "--no-start-stub"))
 }
 
 fn json_escape(s: &str) -> String {

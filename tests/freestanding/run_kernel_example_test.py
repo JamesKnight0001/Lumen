@@ -14,7 +14,9 @@ sys.path.insert(0, HERE)
 import hosttools  # noqa: E402
 
 LUMEN = str(hosttools.lumen_bin())
-SOURCE = os.path.join(HERE, "..", "..", "examples", "kernel", "main.lm")
+KERNEL = os.path.join(HERE, "..", "..", "examples", "kernel")
+PROGRAMS = ("hello", "trespass", "patch", "seize", "spin")
+FREESTANDING = ("--kind", "freestanding", "--target", "x86_64-unknown-none")
 # Each command, and a pattern that its whole answer matches.
 SESSION = [
     ("help", r"help mem tasks .* halt"),
@@ -29,20 +31,28 @@ SESSION = [
     ("divide", r"fault in divider: division by zero, code at 0x[0-9a-f]{8}"),
     ("stack", r"fault in digger: stack overflow, code at 0x[0-9a-f]{8}"),
     ("tasks", r"0  shell      ready +\d+ turns\n1  digger     faulted +\d+ turns\n2  worker b   done +\d+ turns"),
+    ("programs", "\n".join(PROGRAMS)),
+    ("run hello", r"hello from user mode, 42 and 1000, slept 50 ms"),
+    ("run trespass", r"the kernel does not print its memory\nreading it directly\n"
+                     r"fault in trespass: not allowed at 0x0000000000100000, code at 0x0000008000[0-9a-f]{6}"),
+    ("run patch", r"fault in patch: not allowed at 0x0000008000[0-9a-f]{6}, code at 0x0000008000[0-9a-f]{6}"),
+    ("run seize", r"fault in seize: vector 13, code at 0x0000008000[0-9a-f]{6}"),
+    ("run spin", r"stopped after 1 s"),
+    ("run nothing", r"no such program"),
     ("bogus", r"unknown command"),
     ("mex\x7fm", r"(\d+) of (\d+) frames free, heap has 0 bytes in use"),
 ]
 # By now the heap and the task stacks have the pages they keep, so doing the
 # same work again must leave the same number of free frames.
-AGAIN = [SESSION[i] for i in (2, 3, 5, 6, 8, 9, 10, 13)]
+AGAIN = [entry for entry in SESSION[2:] if entry[0] not in ("tasks", "programs", "bogus")]
 
 
 class Kernel:
     """A running QEMU, its serial port, and a deadline for each answer."""
 
-    def __init__(self, qemu, elf):
+    def __init__(self, qemu, elf, programs):
         self.process = subprocess.Popen(
-            [str(qemu), "-kernel", elf, "-m", "128M", "-display", "none", "-serial", "stdio", "-monitor", "none",
+            [str(qemu), "-kernel", elf, "-initrd", ",".join(programs), "-m", "128M", "-display", "none", "-serial", "stdio", "-monitor", "none",
              "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.bytes = queue.Queue()
@@ -75,8 +85,8 @@ class Kernel:
         self.process.stdin.flush()
 
 
-def session(qemu, elf, label):
-    kernel = Kernel(qemu, elf)
+def session(qemu, elf, programs, label):
+    kernel = Kernel(qemu, elf, programs)
     try:
         kernel.until("\r\n> ")
         frames = []
@@ -100,6 +110,13 @@ def session(qemu, elf, label):
     print(f"[PASS] {len(SESSION + AGAIN) + 1} shell commands, {label}")
 
 
+def build(source, out, env, *options):
+    b = subprocess.run([LUMEN, "build", os.path.join(KERNEL, source), *FREESTANDING, *options, "-o", out],
+                       capture_output=True, text=True, env=env)
+    if b.returncode != 0:
+        sys.exit(f"FAIL build of {source}: {b.stdout}{b.stderr}")
+
+
 def main():
     qemu = hosttools.qemu("x86_64")
     with tempfile.TemporaryDirectory(prefix="lumen_kernel_") as tmp:
@@ -108,14 +125,16 @@ def main():
             env = {k: v for k, v in os.environ.items() if k != "LUMEN_NO_OPT"}
             if not optimize:
                 env["LUMEN_NO_OPT"] = "1"
-            b = subprocess.run([LUMEN, "build", SOURCE, "--kind", "freestanding", "--target", "x86_64-unknown-none",
-                                "-o", elf], capture_output=True, text=True, env=env)
-            if b.returncode != 0:
-                sys.exit(f"FAIL build: {b.stdout}{b.stderr}")
+            build("main.lm", elf, env)
+            programs = []
+            for name in PROGRAMS:
+                programs.append(os.path.join(tmp, name + ".elf"))
+                build(f"programs/{name}.lm", programs[-1], env, "--no-start-stub", "--entry", "start",
+                      "--mcmodel", "large", "--linker-script", os.path.join(KERNEL, "programs", "program.ld"))
             label = f"optimizer {'on' if optimize else 'off'}"
-            print(f"[PASS] built examples/kernel, {label}")
+            print(f"[PASS] built examples/kernel and {len(PROGRAMS)} programs, {label}")
             if qemu is not None:
-                session(qemu, elf, label)
+                session(qemu, elf, programs, label)
     if qemu is None:
         print(hosttools.missing_qemu_line("the kernel example"))
 

@@ -21,6 +21,8 @@ pub repr(C) struct Task:
     state: u64
     wake: u64
     turns: u64
+    # The address space of a program, or 0 for a task of the kernel.
+    space: u64
     name: *u8
 
 static mut TASKS: [Task; 8] = zeroed()
@@ -72,22 +74,31 @@ pub fn sleep(count: u64):
 # Run the function at `entry` as a task. The number of the task, or -1 if there
 # is no free place or no memory.
 pub fn spawn(name: *u8, entry: u64) -> i64:
+    return add(name, 0u64, entry, 0u64)
+
+# Run a program in user mode, in the address space `space`.
+pub fn spawn_user(space: u64, entry: u64, stack: u64) -> i64:
+    return add(b"program", space, entry, stack)
+
+fn add(name: *u8, space: u64, entry: u64, stack: u64) -> i64:
     let held: u64 = sync.enter()
     let i: i64 = 1
     while i < MAX and (TASKS[i].state == READY or TASKS[i].state == ASLEEP):
         i = i + 1
-    if i == MAX or not prepare(i, entry):
+    if i == MAX or not prepare(i, entry, stack):
         sync.leave(held)
         return -1
     TASKS[i].name = name
     TASKS[i].turns = 0u64
+    TASKS[i].space = space
     TASKS[i].state = READY
     sync.leave(held)
     return i
 
 # A stack that looks as if the task had been interrupted at its first
-# instruction. A place keeps its stack pages for the next task.
-fn prepare(i: i64, entry: u64) -> bool:
+# instruction, in user mode if `user_stack` is not 0. A place keeps its stack
+# pages for the next task.
+fn prepare(i: i64, entry: u64, user_stack: u64) -> bool:
     let top: u64 = stack_top(i)
     if TASKS[i].state == EMPTY:
         for page in 0..STACK_PAGES:
@@ -106,6 +117,10 @@ fn prepare(i: i64, entry: u64) -> bool:
     frame[19] = 0x202u64
     frame[20] = back as u64
     frame[21] = 0x10u64
+    if user_stack != 0u64:
+        frame[18] = 0x33u64
+        frame[20] = user_stack
+        frame[21] = 0x2Bu64
     # The x87 and SSE state with every exception masked.
     let fpu: u64 = ((frame as u64) - 512u64) & ~15u64
     let control: *u16 = fpu
@@ -123,6 +138,26 @@ pub fn tick():
     for i in 0..MAX:
         if TASKS[i].state == ASLEEP and TASKS[i].wake <= TICKS:
             TASKS[i].state = READY
+
+# The top of the current task's stack in the kernel. A program is on it only
+# during an interrupt or system call.
+pub fn kernel_stack() -> u64:
+    return stack_top(CURRENT)
+
+# For system calls: end the current task, or let it sleep.
+pub fn quit():
+    TASKS[CURRENT].state = DONE
+
+pub fn nap(count: u64):
+    TASKS[CURRENT].wake = TICKS + count
+    TASKS[CURRENT].state = ASLEEP
+
+# Stop another task.
+pub fn stop(i: i64):
+    TASKS[i].state = DONE
+
+pub fn is_running(i: i64) -> bool:
+    return TASKS[i].state == READY or TASKS[i].state == ASLEEP
 
 # Stop the current task after a CPU fault.
 pub fn fault():

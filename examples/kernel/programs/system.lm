@@ -1,0 +1,26 @@
+# What a user program can ask the kernel for. The numbers are in calls.lm of
+# the kernel.
+import core
+
+fn call(number: i64, a: u64, b: u64) -> i64:
+    unsafe:
+        return asm("int $$0x80", "={rax},{rax},{rdi},{rsi},~{memory}", number, a, b)
+
+# End the program.
+pub fn exit():
+    call(0, 0u64, 0u64)
+
+# Write `n` bytes to the terminal. False if the kernel refuses the address.
+pub fn write(p: *u8, n: i64) -> bool:
+    return call(1, p as u64, n as u64) == n
+
+pub fn say(s: *u8):
+    write(s, core.length(s))
+
+# Wait for `count` ticks of 10 ms.
+pub fn sleep(count: u64):
+    call(2, count, 0u64)
+
+# Ticks since the kernel started.
+pub fn ticks() -> u64:
+    return call(3, 0u64, 0u64) as u64

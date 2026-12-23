@@ -1,0 +1,23 @@
+# Uses constants, variables, the stack, floating point and system calls.
+import core
+import system
+
+static mut GREETING: [u8; 96] = zeroed()
+static mut RUNS: i64 = 41
+
+export fn start() -> void:
+    RUNS = RUNS + 1
+    let before: u64 = system.ticks()
+    system.sleep(5u64)
+    let slept: bool = system.ticks() - before >= 5u64
+    let third: f64 = 1.0 / 3.0
+    let t: core.Text = core.text(&GREETING[0], 96)
+    t.str(b"hello from user mode, ")
+    t.int(RUNS)
+    t.str(b" and ")
+    t.int((third * 3000.0) as i64)
+    if slept:
+        t.str(b", slept 50 ms")
+    t.str(b"\r\n")
+    system.write(&GREETING[0], t.written())
+    system.exit()
