@@ -594,3 +594,104 @@ Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums t
 | `decimal.abs(a)` | The number without its sign. | `decimal.abs("-1.50")` -> `1.5` |
 | `decimal.neg(a)` | The number with the other sign. | `decimal.neg("2")` -> `-2` |
 | `decimal.to_float(a)` | The nearest float. | `decimal.to_float("2.5")` -> `2.5` |
+
+## thread
+
+Threads of the system, in native programs. The interpreter and the VM have none: `spawn`, `join` and `detach` raise there. A value can go from one thread to another; see [memory](../lumen/memory.md).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `thread.spawn(function, arg)` | Starts `function(arg)` on a new thread and returns a handle. | |
+| `thread.join(handle)` | Waits for the thread and returns what the function returned. The handle is then used up. | |
+| `thread.detach(handle)` | Lets the thread run on its own and releases the handle. Do not join it afterwards. | |
+| `thread.cpu_count()` | The number of processors. | |
+| `thread.current_id()` | A number that identifies the current thread. | |
+| `thread.yield()` | Lets another thread run. | |
+| `thread.sleep_ms(ms)` | Waits for `ms` milliseconds. 0 or less does not wait. | `thread.sleep_ms(1)` -> `nil` |
+
+## parallel
+
+A pool of threads that splits a range of ints, in native programs. `parallel for i in lo..hi:` is the usual way to use it.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `parallel.num_threads()` | The number of threads of the pool. | |
+| `parallel.set_threads(n)` | Sets the number of threads, at least 1. | |
+| `parallel.for_range(start, end, worker, context)` | Calls `worker(lo, hi, context)`, or `worker(lo, hi)`, for parts that cover `start` to `end - 1`, and waits for all of them. | |
+
+## sync
+
+Locks, barriers and channels for threads, in native programs. Each `_new` gives a handle, which is released with the matching `_free`. A handle is an address: using one after it is freed, or another number, is not checked and can crash the program.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `sync.mutex_new()` | A new lock. | |
+| `sync.mutex_lock(mutex)` | Waits until no other thread holds the lock, then takes it. | |
+| `sync.mutex_unlock(mutex)` | Releases the lock. Call it from the thread that holds it. | |
+| `sync.mutex_free(mutex)` | Releases the handle of a lock that nobody holds. | |
+| `sync.spinlock_new()` | A new spin lock, for very short waits. | |
+| `sync.spinlock_lock(spinlock)` | Takes the lock. A thread that waits keeps its processor busy. | |
+| `sync.spinlock_unlock(spinlock)` | Releases the lock. | |
+| `sync.spinlock_free(spinlock)` | Releases the handle. | |
+| `sync.barrier_new(count)` | A barrier for `count` threads, at least 1. | |
+| `sync.barrier_wait(barrier)` | Waits until `count` threads have arrived. | |
+| `sync.barrier_free(barrier)` | Releases the handle. | |
+| `sync.channel_new(capacity)` | A queue between threads that holds up to `capacity` values, at least 1. | |
+| `sync.channel_send(channel, value)` | Adds a value and waits while the channel is full. Returns `false` if the channel is closed. | |
+| `sync.channel_recv(channel)` | Takes the oldest value and waits while the channel is empty. `nil` when it is closed and empty. | |
+| `sync.channel_try_recv(channel)` | The oldest value, or `nil` at once if there is none. | |
+| `sync.channel_close(channel)` | Ends sending. Values already in the channel can still be received. | |
+| `sync.channel_free(channel)` | Releases the channel, when no thread uses it any more. | |
+
+## atomic
+
+Operations on raw memory that no other thread can interrupt, and memory fences. `address` is an address from [mem](#mem) or an arena, aligned to the size of the value; it is not checked. `u32` is 4 bytes and `u64` and `i64` are 8. All operations are sequentially consistent.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `atomic.fence()` | A full memory fence. | |
+| `atomic.fence_seq_cst()` | The same as `fence`. | |
+| `atomic.fence_acquire()` | An acquire fence. | |
+| `atomic.fence_release()` | A release fence. | |
+| `atomic.load_u32(address)` | The value at the address. | |
+| `atomic.store_u32(address, value)` | Stores a value. | |
+| `atomic.add_u32(address, value)` | Adds and returns the value from before. | |
+| `atomic.fetch_add_u32(address, value)` | The same as `add_u32`. | |
+| `atomic.sub_u32(address, value)` | Subtracts and returns the value from before. | |
+| `atomic.fetch_sub_u32(address, value)` | The same as `sub_u32`. | |
+| `atomic.xchg_u32(address, value)` | Stores a value and returns the one from before. | |
+| `atomic.cas_u32(address, expected, value)` | Stores `value` only if the address holds `expected`. Returns whether it did. | |
+| `atomic.load_u64(address)` | The value at the address. | |
+| `atomic.store_u64(address, value)` | Stores a value. | |
+| `atomic.add_u64(address, value)` | Adds and returns the value from before. | |
+| `atomic.fetch_add_u64(address, value)` | The same as `add_u64`. | |
+| `atomic.sub_u64(address, value)` | Subtracts and returns the value from before. | |
+| `atomic.fetch_sub_u64(address, value)` | The same as `sub_u64`. | |
+| `atomic.xchg_u64(address, value)` | Stores a value and returns the one from before. | |
+| `atomic.cas_u64(address, expected, value)` | Stores `value` only if the address holds `expected`. Returns whether it did. | |
+| `atomic.load_i64(address)` | The value at the address. | |
+| `atomic.store_i64(address, value)` | Stores a value. | |
+| `atomic.fetch_add_i64(address, value)` | Adds and returns the value from before. | |
+| `atomic.fetch_sub_i64(address, value)` | Subtracts and returns the value from before. | |
+| `atomic.cas_i64(address, expected, value)` | Stores `value` only if the address holds `expected`. Returns whether it did. | |
+
+## arena
+
+A block of raw memory that is handed out from the front and released all at once. An arena is an address, which is not checked.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `arena.new(capacity)` | An arena of `capacity` bytes; 64 if `capacity` is 0 or less. `0` if there is no memory. | |
+| `arena.alloc(arena, size)` | The address of the next `size` bytes, aligned to 16, or `0` if they do not fit or `size` is 0 or less. | |
+| `arena.used(arena)` | The number of bytes handed out. | |
+| `arena.reset(arena)` | Makes the whole arena free again. Addresses from before must not be used. | |
+| `arena.free(arena)` | Releases the arena. | |
+
+## gc
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `gc.collect()` | Runs the collector now. | |
+| `gc.pause()` | Stops the collector from running until `resume`. Calls can be nested. | |
+| `gc.resume()` | Ends one `pause`. | |
+| `gc.live()` | The number of objects that the collector knows to be alive. | |
