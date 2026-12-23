@@ -52,7 +52,7 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 | `--kind cdylib`, `--kind staticlib`, `--kind obj` | Build a shared library (DLL/`.so`/`.dylib`), static archive or relocatable object from typed exports. [C libraries](dlls.md) |
 | `--kind freestanding --target …` | Select a bare-metal or driver target (`i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`, `x86_64-pc-windows-msvc`, `x86_64-unknown-uefi`). [Targets and entry points](drivers-and-kernels.md) |
 | `--target <triple>` | Target hosted Linux, macOS, Windows, or Emscripten WASM (`--target wasm32-unknown-emscripten` emits `.html`/`.js`/`.wasm`). |
-| `-g`, `--debug` | Emit DWARF / CodeView debug metadata (`!dbg` locations & variables) for `lldb`, `gdb`, or WinDbg. |
+| `-g`, `--debug` | Add what a debugger needs: files, lines, function names and variables. Without an `-O` flag the code is not optimized. [Debug a program](#debug-a-program) |
 | `--release`, `-O0`..`-O3` | Control Clang/GCC optimization level (`--release` selects `-O3`). |
 | `--asan`, `--ubsan`, `--tsan` | Link Clang Address, UndefinedBehavior, or Thread Sanitizer into native executables. |
 | `--no-cache` | Bypass the incremental `.lumen_cache/<hash>.o` object cache. |
@@ -66,6 +66,32 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto=auto` to GCC by default (link-time optimization in parallel jobs), configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)
 
 A program with more than 4 MB of LLVM IR, about 25,000 lines of Lumen, is compiled in parts on all processor cores. The parts are cached in `.lumen_cache` in the current directory, so the next build compiles only the parts that changed. `--no-cache`, `--lto`, sanitizers and profiles compile the program as one part. Set `LUMEN_LLVM_UNITS` to a number from 1 to 64 to choose how many parts there are; `1` can give slightly faster programs and slower builds.
+
+### Debug a program
+
+Build with the LLVM backend and `-g`:
+
+```powershell
+lumen build --backend llvm -g main.lm -o main.exe
+```
+
+On Windows this also writes `main.pdb`. Keep it next to the program. WinDbg and Visual Studio then show the `.lm` files, stop at their lines and step through them. Functions have their names from the source, such as `area` or `Box.grow`; the top level of the file is `main`. The program itself has the same data as DWARF, which gdb and lldb read.
+
+```text
+windbg main.exe
+bp `main!shapes.lm:12`     stop at a line, also of an imported file
+g                          run
+k                          the calls that led here
+p                          next line
+dv                         the variables of the function
+dx boxes                   one variable with its content
+```
+
+The `.pdb` file also tells the debugger how to show Lumen values: `sum = 70`, `label = "total"`, `boxes = list of 2`. `dx` opens lists, maps and structs. A variable shows `0.000000` until the program has given it a value. gdb and lldb show such a value as one 64-bit number.
+
+`-g -O2` keeps the lines in optimized code, but variables can be missing and steps jump. A program that is built with `-g` does the same as one that is not, only slower.
+
+`-g` works for drivers, UEFI programs and kernels too. [Find the line of a fault](drivers-and-kernels.md#find-the-line-of-a-fault)
 
 ### Pack files into the program
 

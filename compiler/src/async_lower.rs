@@ -256,6 +256,7 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
                             attrs: Vec::new(),
                             abi: None,
                             is_async: false,
+                            line: 0,
                         });
                     } else {
                         low.lower_async_fn(f, None)?;
@@ -783,6 +784,7 @@ fn make_method(name: &str, extra_params: Vec<Param>, body: Vec<Stmt>) -> FnDef {
         attrs: Vec::new(),
         abi: None,
         is_async: false,
+        line: 0,
     }
 }
 

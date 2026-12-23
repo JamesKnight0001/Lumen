@@ -453,6 +453,7 @@ impl Codegen {
             attrs: Vec::new(),
             abi: None,
             is_async: false,
+            line: 0,
         };
 
         let mut out = String::new();

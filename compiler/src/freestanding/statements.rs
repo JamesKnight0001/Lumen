@@ -104,7 +104,7 @@ pub(super) fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Res
     let fn_line = crate::llvmgen::first_src_line(&f.body);
     ctx.dbg_line = fn_line;
     ctx.dbg_vars.clear();
-    ctx.dbg_sp = ctx.dbg.as_mut().map(|d| d.alloc_subprogram(&fn_sym, fn_line));
+    ctx.dbg_sp = ctx.dbg.as_mut().map(|d| d.function(f, struct_hint, &fn_sym));
     let dbg_attr = match ctx.dbg_sp {
         Some(sp) => format!(" !dbg !{sp}"),
         None => String::new(),
@@ -172,18 +172,11 @@ pub(super) fn gen_fn(f: &FnDef, struct_hint: Option<&str>, ctx: &mut Ctx) -> Res
             ctx.need("llvm.dbg.declare", "void @llvm.dbg.declare(metadata, metadata, metadata)");
             let vars = std::mem::take(&mut ctx.dbg_vars);
             if let Some(dbg) = ctx.dbg.as_mut() {
-                for (vname, slot, vline) in vars {
-                    let var_id = dbg.local_var(&vname, vline, sp);
-                    let loc_id = dbg.loc(vline, sp);
-                    let _ = writeln!(
-                        head,
-                        "  call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
-                    );
-                }
+                head.push_str(&dbg.declare(&vars, sp));
             }
         }
         if let Some(dbg) = ctx.dbg.as_mut() {
-            rest = dbg.annotate_calls(&rest, fn_line, sp);
+            rest = dbg.annotate(&rest, f.line as usize, sp);
         }
     }
     head.push_str(&rest);
@@ -205,7 +198,7 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
         Stmt::SrcLine(n) => {
             ctx.dbg_line = (*n).max(1) as usize;
             if ctx.dbg.is_some() {
-                let _ = writeln!(out, "  ; dbg_line: {}", ctx.dbg_line);
+                crate::debug_info::mark(out, ctx.dbg_line);
             }
             Ok(false)
         }

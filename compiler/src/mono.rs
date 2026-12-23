@@ -398,6 +398,7 @@ fn validate_and_fill_trait_impl(
                 attrs: tm.attrs.clone(),
                 abi: None,
                 is_async: false,
+                line: 0,
             });
             existing.insert(tm.name.clone());
         } else {
@@ -1574,6 +1575,7 @@ fn subst_fn(f: &FnDef, new_name: String, env: &HashMap<String, Type>, is_method:
         attrs: f.attrs.clone(),
         abi: f.abi.clone(),
         is_async: f.is_async,
+        line: f.line,
     }
 }
 

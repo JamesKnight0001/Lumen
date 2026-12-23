@@ -310,6 +310,9 @@ OPT_SETTINGS = (True, False)   # Lumen optimizer on, then LUMEN_NO_OPT=1
 
 
 def engines_for(mode):
+    only = os.environ.get("LUMEN_TEST_ENGINE")
+    if only:
+        return (only,)
     if mode == "both_llvm":
         return ("vm", "interp", "llvm")
     return ("vm", "interp", "llvm", "asm") if IS_WIN else ("vm", "interp", "llvm")
@@ -336,7 +339,8 @@ def run_engine(path, engine, optimize=True, stdin=None, in_dir=False):
                            input=stdin, env=env, cwd=cwd)
         return r.returncode, norm(r.stdout), norm(r.stderr)
     exe = fresh_exe()
-    b = subprocess.run([LUMEN, "build", path, "-o", exe, "--backend", engine],
+    debug = ["-g"] if engine == "llvm" and os.environ.get("LUMEN_TEST_DEBUG_BUILDS") else []
+    b = subprocess.run([LUMEN, "build", path, "-o", exe, "--backend", engine, *debug],
                        capture_output=True, **UTF8, env=env, cwd=cwd)
     if b.returncode != 0:
         return None, "", "BUILD FAILED:\n" + norm(b.stderr)

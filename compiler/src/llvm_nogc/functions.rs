@@ -82,7 +82,7 @@ impl LlvmGen {
             }
         }
         let fn_line = crate::llvmgen::first_src_line(&f.body);
-        let dbg_sp = self.dbg.as_mut().map(|d| d.alloc_subprogram(sym, fn_line));
+        let dbg_sp = self.dbg.as_mut().map(|d| d.function(f, None, sym));
         let dbg_attr = match dbg_sp {
             Some(sp) => format!(" !dbg !{sp}"),
             None => String::new(),
@@ -142,7 +142,8 @@ impl LlvmGen {
             ctx.locals.insert(pname.clone(), (slot.clone(), nty.clone()));
             ctx.var_types.insert(pname.clone(), ast_ty.clone());
             ctx.allocated.insert(slot.clone());
-            ctx.dbg_vars.push((pname.clone(), slot, fn_line));
+            let ty = nty.debug_type(&self.cabi);
+            ctx.dbg_vars.push(DebugVar { name: pname.clone(), slot, line: fn_line, ty });
         }
 
         let mut bodytext = String::new();
@@ -167,23 +168,19 @@ impl LlvmGen {
             }
         }
         b.push_str(&prologue);
+        if self.unoptimized {
+            rest = crate::llvmgen::reuse_own_frame(&rest, sym);
+        }
         b.push_str(&hoisted);
         if let Some(sp) = ctx.dbg_sp {
             if !ctx.dbg_vars.is_empty() {
                 self.need("llvm.dbg.declare", "void @llvm.dbg.declare(metadata, metadata, metadata)");
-                for (vname, slot, vline) in &ctx.dbg_vars {
-                    if let Some(dbg) = &mut self.dbg {
-                        let var_id = dbg.local_var(vname, *vline, sp);
-                        let loc_id = dbg.loc(*vline, sp);
-                        let _ = writeln!(
-                            b,
-                            "  call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
-                        );
-                    }
+                if let Some(dbg) = &mut self.dbg {
+                    b.push_str(&dbg.declare(&ctx.dbg_vars, sp));
                 }
             }
             if let Some(dbg) = &mut self.dbg {
-                rest = dbg.annotate_calls(&rest, fn_line, sp);
+                rest = dbg.annotate(&rest, f.line as usize, sp);
             }
         }
         b.push_str(&rest);

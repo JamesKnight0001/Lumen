@@ -147,6 +147,25 @@ A `@naked` timer handler can save every general register on the interrupted task
 The x86_64 boot stubs enable SSE (CR4.OSFXSR and OSXMMEXCPT, CR0.MP, CR0.EM clear) before `kmain`, because compiled code uses SSE registers. A handler that interrupts code using SSE must save those registers too (`fxsave`/`fxrstor`) if it uses them itself.
 
 
+## Find the line of a fault
+
+A kernel that reports a fault knows only the address of the code. Build it with `-g`, and `addr2line` or `llvm-symbolizer` gives the function and the line. The example kernel has a `divide` command that divides by zero:
+
+```text
+lumen build examples/kernel/main.lm --kind freestanding --target x86_64-unknown-none -g -o kernel.elf
+
+> divide
+fault in divider: division by zero, code at 0x0010baba
+
+addr2line -f -e kernel.elf 0x0010baba
+fs___lm_m13__divider
+examples/kernel/shell.lm:128
+```
+
+The code stays optimized as without `-g`, and the loaded parts of the image do not grow.
+
+A driver or UEFI program that is built with `-g` gets a `.pdb` file next to it. It works in WinDbg as for a driver in C: `bp driver!DriverEntry`, or a file and line. The image holds only the name of the `.pdb` file, not its folder. A function that C can call, such as `DriverEntry`, has a small entry for C and its own code, which the debugger calls `DriverEntry.body`.
+
 ## Hosted FFI and driver devices
 
 A .sys driver and a .ko kernel module are freestanding native outputs; they do not run inside the Lumen interpreter. An interpreted hosted program can call user-mode libraries and OS APIs, including APIs that open a driver device and send requests with ioctl or DeviceIoControl. That call executes as an ordinary user process and remains subject to the operating system's permissions and driver interface. See ffi.md. The native declaration must match the actual API signature or the process can crash. Disconnect native registrations before calling `cffi.callback_free`; in-flight interpreted callbacks remain rooted until they return.

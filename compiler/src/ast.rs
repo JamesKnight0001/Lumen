@@ -144,6 +144,8 @@ pub struct FnDef {
     pub attrs: Vec<Attr>,
     pub abi: Option<String>,
     pub is_async: bool,
+    /// The line of the name in the source, 0 for a function of the compiler.
+    pub line: u32,
 }
 
 impl FnDef {

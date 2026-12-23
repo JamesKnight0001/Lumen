@@ -7,6 +7,7 @@
 //! slots stay raw across a loop, and non-escaping collections are arena-placed.
 
 use crate::ast::*;
+use crate::debug_info::{self, DebugInfo, DebugType, DebugVar};
 use crate::dispatch::DynPlan;
 use crate::exports::{
     AbiParamKind, AbiRet, AbiScalar, ExportFn, ExportPlan,
@@ -62,138 +63,11 @@ pub fn first_src_line(stmts: &[Stmt]) -> usize {
     1
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct LlvmDbgBuilder {
-    pub(crate) is_windows: bool,
-    nodes: Vec<String>,
-    loc_cache: HashMap<(usize, usize), usize>,
-}
-
-impl LlvmDbgBuilder {
-    pub(crate) fn new(file_path: &str, is_windows: bool) -> Self {
-        let normalized = file_path.replace('\\', "/");
-        let (dir, fname) = match normalized.rsplit_once('/') {
-            Some((d, f)) if !d.is_empty() => (d, f),
-            Some((_, f)) => (".", f),
-            None => (".", normalized.as_str()),
-        };
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let nodes = vec![
-            // !0: compile unit
-            "distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"Lumen\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)".to_string(),
-            // !1: file
-            format!("!DIFile(filename: \"{}\", directory: \"{}\")", esc(fname), esc(dir)),
-            // !2: subroutine type
-            "!DISubroutineType(types: !3)".to_string(),
-            // !3: void return / empty types
-            "!{null}".to_string(),
-            // !4: generic 64-bit Lumen value / scalar type
-            "!DIBasicType(name: \"i64\", size: 64, encoding: DW_ATE_signed)".to_string(),
-            // !5: Dwarf Version
-            "!{i32 2, !\"Dwarf Version\", i32 4}".to_string(),
-            // !6: Debug Info Version
-            "!{i32 2, !\"Debug Info Version\", i32 3}".to_string(),
-            // !7: CodeView (used in module flags when Windows)
-            "!{i32 2, !\"CodeView\", i32 1}".to_string(),
-        ];
-        LlvmDbgBuilder {
-            is_windows,
-            nodes,
-            loc_cache: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn alloc_subprogram(&mut self, name: &str, line: usize) -> usize {
-        let id = self.nodes.len();
-        let l = line.max(1);
-        let esc = name.replace('\\', "\\\\").replace('"', "\\\"");
-        self.nodes.push(format!(
-            "distinct !DISubprogram(name: \"{esc}\", scope: !1, file: !1, line: {l}, type: !2, scopeLine: {l}, spFlags: DISPFlagDefinition, unit: !0)"
-        ));
-        id
-    }
-
-    pub(crate) fn local_var(&mut self, name: &str, line: usize, sp: usize) -> usize {
-        let id = self.nodes.len();
-        let l = line.max(1);
-        let name = crate::imports::source_name(name);
-        let esc = name.replace('\\', "\\\\").replace('"', "\\\"");
-        self.nodes.push(format!(
-            "!DILocalVariable(name: \"{esc}\", scope: !{sp}, file: !1, line: {l}, type: !4)"
-        ));
-        id
-    }
-
-    pub(crate) fn loc(&mut self, line: usize, sp: usize) -> usize {
-        let l = line.max(1);
-        if let Some(&id) = self.loc_cache.get(&(l, sp)) {
-            return id;
-        }
-        let id = self.nodes.len();
-        self.nodes.push(format!("!DILocation(line: {l}, column: 1, scope: !{sp})"));
-        self.loc_cache.insert((l, sp), id);
-        id
-    }
-
-    pub(crate) fn annotate_calls(&mut self, ir: &str, default_line: usize, sp: usize) -> String {
-        let mut out = String::with_capacity(ir.len() + 64);
-        let mut cur_line = default_line.max(1);
-        for line in ir.lines() {
-            let trimmed = line.trim_start();
-            if let Some(n_str) = trimmed
-                .strip_prefix("; dbg_line: ")
-                .and_then(|s| s.trim().parse::<usize>().ok())
-            {
-                cur_line = n_str.max(1);
-                continue;
-            }
-            if let Some(n_str) = trimmed
-                .strip_prefix("store i32 ")
-                .and_then(|s| s.split(',').next())
-                .and_then(|s| s.trim().parse::<usize>().ok())
-            {
-                cur_line = n_str.max(1);
-            } else if let Some(n_str) = trimmed
-                .strip_prefix("call void @lumen_set_line(i32 ")
-                .and_then(|s| s.split(')').next())
-                .and_then(|s| s.trim().parse::<usize>().ok())
-            {
-                cur_line = n_str.max(1);
-            }
-            let is_call = trimmed.starts_with("call ")
-                || trimmed.starts_with("tail call ")
-                || trimmed.starts_with("musttail call ")
-                || trimmed.contains(" = call ")
-                || trimmed.contains(" = tail call ")
-                || trimmed.contains(" = notail call ")
-                || trimmed.contains(" = musttail call ");
-            if is_call && !line.contains("!dbg ") {
-                let loc = self.loc(cur_line, sp);
-                let _ = writeln!(out, "{line}, !dbg !{loc}");
-            } else {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        out
-    }
-
-    pub(crate) fn emit_footer(&self, out: &mut String) {
-        out.push_str("\n!llvm.dbg.cu = !{!0}\n");
-        if self.is_windows {
-            out.push_str("!llvm.module.flags = !{!5, !6, !7}\n");
-        } else {
-            out.push_str("!llvm.module.flags = !{!5, !6}\n");
-        }
-        for (i, n) in self.nodes.iter().enumerate() {
-            let _ = writeln!(out, "!{i} = {n}");
-        }
-    }
-}
-
 pub struct LlvmGen {
     /// Do not inline Lumen functions, so traces list every frame.
     keep_frames: bool,
+    /// LLVM will not optimize this code (`-O0`).
+    pub(crate) unoptimized: bool,
     pub(crate) decls: String,   // declare lines (deduped via `declared`)
     pub(crate) globals: String, // private string/const globals
     pub(crate) body: String,    // all function definitions
@@ -235,7 +109,7 @@ pub struct LlvmGen {
     extern_libs: HashMap<String, String>,
     pub(crate) gpu_arch: String,
     pub(crate) target_triple: String,
-    pub(crate) dbg: Option<LlvmDbgBuilder>,
+    pub(crate) dbg: Option<DebugInfo>,
 }
 
 // Statically known receiver kind used to disambiguate method dispatch. This is
@@ -280,7 +154,23 @@ struct Ctx {
     infallible: bool,
     dbg_sp: Option<usize>,
     dbg_line: usize,
-    dbg_vars: Vec<(String, String, usize)>,
+    dbg_vars: Vec<DebugVar>,
+}
+
+impl Ctx {
+    /// Gives the variable `name` the alloca `slot`.
+    fn bind_local(&mut self, name: &str, slot: &str) {
+        self.locals.insert(name.into(), slot.into());
+        let ty = if self.raw_slots.contains(name) {
+            DebugType::Signed(64)
+        } else if self.raw_fslots.contains(name) {
+            DebugType::Float(64)
+        } else {
+            DebugType::Boxed
+        };
+        let line = self.dbg_line;
+        self.dbg_vars.push(DebugVar { name: name.into(), slot: slot.into(), line, ty });
+    }
 }
 
 impl Default for LlvmGen {
@@ -293,6 +183,7 @@ impl LlvmGen {
     pub fn new() -> Self {
         LlvmGen {
             keep_frames: std::env::var("LUMEN_NO_OPT").as_deref() == Ok("1"),
+            unoptimized: false,
             decls: String::new(),
             globals: String::new(),
             body: String::new(),
@@ -334,9 +225,15 @@ impl LlvmGen {
         self
     }
 
+    /// `level` is the optimization level that LLVM gets, such as `-O0`.
+    pub fn with_opt_level(mut self, level: &str) -> Self {
+        self.unoptimized = level == "-O0";
+        self
+    }
+
     pub fn with_debug_info(mut self, file_path: &str) -> Self {
         let is_win = self.target_triple.contains("windows");
-        self.dbg = Some(LlvmDbgBuilder::new(file_path, is_win));
+        self.dbg = Some(DebugInfo::new(file_path, is_win, 64));
         self
     }
 
@@ -790,9 +687,11 @@ impl LlvmGen {
                 _ => None,
             })
             .collect();
+        // Without the optimizer a second version of a function only costs time,
+        // and a debugger would find two functions with one name.
         self.raw_syms = fns
             .iter()
-            .filter(|f| !Self::fn_is_nogc(f) && self.raw_pair_eligible(f))
+            .filter(|f| !self.unoptimized && !Self::fn_is_nogc(f) && self.raw_pair_eligible(f))
             .map(|f| f.name.clone())
             .collect();
         for name in &self.raw_syms {
@@ -853,6 +752,7 @@ impl LlvmGen {
             attrs: Vec::new(),
             abi: None,
             is_async: false,
+            line: 0,
         };
         let mut edef = self.gen_fn(entry_sym, &entry, None, false)?;
         if let Some(ptx) = crate::gpugen::compile_program_to_ptx(prog, &self.gpu_arch.clone())? {
@@ -983,7 +883,7 @@ impl LlvmGen {
         out.push('\n');
         out.push_str(&self.body);
         if let Some(dbg) = &self.dbg {
-            dbg.emit_footer(&mut out);
+            dbg.footer(&mut out);
         }
         Ok(out)
     }
@@ -1336,6 +1236,34 @@ fn fn_name_prefix(name: &str) -> String {
         " prefix <{{ [{pad} x i8], [{n} x i8], i16, i64 }}> <{{ [{pad} x i8] zeroinitializer, [{n} x i8] c\"{lit}\", i16 {n}, i64 {} }}>",
         crate::codegen::FN_NAME_MAGIC as i64
     )
+}
+
+/// The code `ir` of the function `own_sym` with its tail calls to itself marked
+/// `musttail`. The optimizer makes them jumps; without it, a deep recursion
+/// that works on every engine would overflow the stack. A frame whose address
+/// is in use has to stay.
+pub(crate) fn reuse_own_frame(ir: &str, own_sym: &str) -> String {
+    let own = format!(" @{own_sym}(");
+    if !ir.contains(&own) || ir.contains(" = ptrtoint ptr %") {
+        return ir.to_string();
+    }
+    let mut lines = ir.lines().peekable();
+    let mut out = String::with_capacity(ir.len() + 64);
+    while let Some(line) = lines.next() {
+        let returned = line.split_once(" = call ").is_some_and(|(value, call)| {
+            let returns = |next: &&str| {
+                next.trim_start().starts_with("ret ") && next.ends_with(&format!(" {}", value.trim()))
+            };
+            call.contains(&own) && !call.contains("ptr ") && lines.peek().is_some_and(returns)
+        });
+        if returned {
+            out.push_str(&line.replacen(" = call ", " = musttail call ", 1));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// `line` with its call marked `notail`, so a function that ends in the call

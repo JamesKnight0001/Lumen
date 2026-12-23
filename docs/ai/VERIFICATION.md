@@ -115,6 +115,17 @@ to large enough. Each run must give the right answer or end with
 `rt_grow` for buffers: they never return NULL. The limit is a Windows job
 object, so the suite reports SKIP on other systems.
 
+### Debug information
+
+`tests/toolchain/debugger.py` builds a program of two files with `-g` and drives
+a debugger: `dbgeng.dll`, the engine of WinDbg that every Windows has, and gdb
+where it is installed. It checks breakpoints by file and line, steps, caller
+frames, the values of variables, and the symbols of a kernel driver. The
+`debug-builds` suite of the gate runs the fixtures with `-g`
+(`LUMEN_TEST_DEBUG_BUILDS=1`, LLVM only through `LUMEN_TEST_ENGINE=llvm`).
+`tests/freestanding/run_kernel_example_test.py` makes the example kernel fault
+in QEMU and finds the source line of each reported address.
+
 ## C interop oracles
 
 - `python tests/interop/layout.py` compares repr(C) `sizeof`, `alignof` and `offsetof` with C. It runs on every host engine and, through clang, on every target.

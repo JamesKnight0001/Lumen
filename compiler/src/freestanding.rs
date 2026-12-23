@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::{ArrayLen, BinOp, Expr, ExternFn, FnDef, Item, Program, Stmt, Type, UnOp};
+use crate::debug_info::{DebugInfo, DebugType, DebugVar};
 use crate::cabi::{self, CLayout, CType, ResolvedCAccess};
 
 mod boot;
@@ -142,7 +143,7 @@ pub fn generate_ir_with_entry(
     let cabi = CLayout::from_program_with_ptr_size(&expanded, ptr_size)?;
     let collected = collect(&expanded, target)?;
     let mut dbg = debug_file.map(|f| {
-        crate::llvmgen::LlvmDbgBuilder::new(f, target.contains("windows"))
+        DebugInfo::new(f, target.contains("windows"), ptr_size as u32 * 8)
     });
 
     if let Some(name) = entry {
@@ -275,7 +276,7 @@ pub fn generate_ir_with_entry(
             || (target == TARGET_THUMBV7EM && (f.name == "kmain" || f.name == "entry"))
             || f.has_attr("interrupt");
         if export_this {
-            bodies.push_str(&gen_c_export_wrapper(f, target, &cabi)?);
+            bodies.push_str(&with_lines(gen_c_export_wrapper(f, target, &cabi)?, f, &f.name, ctx.dbg.as_deref_mut()));
             bodies.push('\n');
             c_wrappers_needed.remove(&f.name);
         }
@@ -284,13 +285,15 @@ pub fn generate_ir_with_entry(
     if (target == TARGET || target == TARGET_THUMBV7EM) && !collected.fns.contains_key("entry")
         && collected.fns.contains_key("kmain")
     {
-        bodies.push_str("define i64 @fs_entry() {\nentry:\n  %r = call i64 @fs_kmain()\n  ret i64 %r\n}\n\n");
+        let ir = "define i64 @fs_entry() {\nentry:\n  %r = call i64 @fs_kmain()\n  ret i64 %r\n}\n\n";
+        bodies.push_str(&with_lines(ir.into(), collected.fns["kmain"], "fs_entry", dbg.as_mut()));
     }
     // If x86_64 / aarch64 / riscv64 OS wrote `fn entry()` instead of `fn kmain()`, expose `@kmain` forwarding to `@fs_entry`.
     if is_os_elf && entry.is_none() && !collected.fns.contains_key("kmain")
         && collected.fns.contains_key("entry")
     {
-        bodies.push_str("define i64 @kmain() {\nentry:\n  %r = call i64 @fs_entry()\n  ret i64 %r\n}\n\n");
+        let ir = "define i64 @kmain() {\nentry:\n  %r = call i64 @fs_entry()\n  ret i64 %r\n}\n\n";
+        bodies.push_str(&with_lines(ir.into(), collected.fns["entry"], "kmain", dbg.as_mut()));
     }
 
     // Emit methods on repr(C) structs.
@@ -342,7 +345,7 @@ pub fn generate_ir_with_entry(
                     || (is_os_elf && f.name == "kmain")
                     || f.has_attr("interrupt");
                 if !already_exported {
-                    bodies.push_str(&gen_c_export_wrapper(f, target, &cabi)?);
+                    bodies.push_str(&with_lines(gen_c_export_wrapper(f, target, &cabi)?, f, &f.name, dbg.as_mut()));
                     bodies.push('\n');
                 }
             }
@@ -374,7 +377,7 @@ pub fn generate_ir_with_entry(
     }
     out.push_str(&bodies);
     if let Some(d) = &dbg {
-        d.emit_footer(&mut out);
+        d.footer(&mut out);
     }
     Ok(out)
 }
@@ -537,10 +540,10 @@ struct Ctx<'a> {
     returned_struct: Option<(usize, usize)>,
     break_lbl: Vec<String>,
     cont_lbl: Vec<String>,
-    dbg: Option<&'a mut crate::llvmgen::LlvmDbgBuilder>,
+    dbg: Option<&'a mut DebugInfo>,
     dbg_sp: Option<usize>,
     dbg_line: usize,
-    dbg_vars: Vec<(String, String, usize)>,
+    dbg_vars: Vec<DebugVar>,
 }
 
 impl<'a> Ctx<'a> {
@@ -605,7 +608,12 @@ impl<'a> Ctx<'a> {
         let s = format!("%v.{}", sanitize(name));
         let _ = writeln!(out, "  {s} = alloca i64");
         self.locals.insert(name.to_string(), s.clone());
-        self.dbg_vars.push((name.to_string(), s.clone(), self.dbg_line));
+        self.dbg_vars.push(DebugVar {
+            name: name.to_string(),
+            slot: s.clone(),
+            line: self.dbg_line,
+            ty: DebugType::Signed(64),
+        });
         s
     }
 

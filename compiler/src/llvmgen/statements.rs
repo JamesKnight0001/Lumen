@@ -38,7 +38,7 @@ impl LlvmGen {
             0 => first_src_line(&f.body),
             n => n as usize,
         };
-        let dbg_sp = self.dbg.as_mut().map(|d| d.alloc_subprogram(sym, fn_line));
+        let dbg_sp = self.dbg.as_mut().map(|d| d.function(f, struct_hint.as_deref(), sym));
         let mut ctx = Ctx {
             local_kinds: HashMap::new(),
             var_types: HashMap::new(),
@@ -96,8 +96,7 @@ impl LlvmGen {
                     }
                 }
             }
-            ctx.locals.insert(p.name.clone(), slot.clone());
-            ctx.dbg_vars.push((p.name.clone(), slot.clone(), fn_line));
+            ctx.bind_local(&p.name, &slot);
             if let Some(kind) = self.type_recv_kind(&p.ty) {
                 ctx.local_kinds.insert(p.name.clone(), kind);
             }
@@ -143,7 +142,7 @@ impl LlvmGen {
         }
         b.push_str("entry:\n");
         let annotated_prologue = match (ctx.dbg_sp, self.dbg.as_mut()) {
-            (Some(sp), Some(dbg)) => dbg.annotate_calls(&prologue, fn_line, sp),
+            (Some(sp), Some(dbg)) => dbg.annotate(&prologue, f.line as usize, sp),
             _ => prologue,
         };
         b.push_str(&annotated_prologue);
@@ -154,7 +153,7 @@ impl LlvmGen {
             self.need("lumen_arena_reset", "void @lumen_arena_reset(i64)");
             b.push_str("  %arena.tok = alloca i64\n");
             let mdbg = match (ctx.dbg_sp, self.dbg.as_mut()) {
-                (Some(sp), Some(dbg)) => format!(", !dbg !{}", dbg.loc(fn_line, sp)),
+                (Some(sp), Some(dbg)) => format!(", !dbg !{}", dbg.location(f.line as usize, sp)),
                 _ => String::new(),
             };
             let _ = writeln!(b, "  %arena.m = call i64 @lumen_arena_mark(){mdbg}");
@@ -199,23 +198,19 @@ impl LlvmGen {
                 .replace("  store i64 ", "  store volatile i64 ")
                 .replace(" = load i64, ptr ", " = load volatile i64, ptr ");
         }
+        if self.unoptimized {
+            rest = reuse_own_frame(&rest, sym);
+        }
         b.push_str(&hoisted);
         if let Some(sp) = ctx.dbg_sp {
             if !ctx.dbg_vars.is_empty() {
                 self.need("llvm.dbg.declare", "void @llvm.dbg.declare(metadata, metadata, metadata)");
-                for (vname, slot, vline) in &ctx.dbg_vars {
-                    if let Some(dbg) = &mut self.dbg {
-                        let var_id = dbg.local_var(vname, *vline, sp);
-                        let loc_id = dbg.loc(*vline, sp);
-                        let _ = writeln!(
-                            b,
-                            "  call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
-                        );
-                    }
+                if let Some(dbg) = &mut self.dbg {
+                    b.push_str(&dbg.declare(&ctx.dbg_vars, sp));
                 }
             }
             if let Some(dbg) = &mut self.dbg {
-                rest = dbg.annotate_calls(&rest, fn_line, sp);
+                rest = dbg.annotate(&rest, f.line as usize, sp);
             }
         }
         b.push_str(&rest);
@@ -251,10 +246,9 @@ impl LlvmGen {
                 if ctx.infallible {
                     return Ok(());
                 }
-                let dbg_suf = match (ctx.dbg_sp, self.dbg.as_mut()) {
-                    (Some(sp), Some(dbg)) => format!(", !dbg !{}", dbg.loc(ctx.dbg_line, sp)),
-                    _ => String::new(),
-                };
+                if ctx.dbg_sp.is_some() {
+                    debug_info::mark(out, ctx.dbg_line);
+                }
                 // store directly to the runtime's line global instead of calling
                 // lumen_set_line - a call is an optimization barrier on every
                 // statement. Matches the asm backend (mov [rip+lumen_current_line]).
@@ -263,13 +257,13 @@ impl LlvmGen {
                 // line a fault reports. The call is opaque, so it stays put.
                 if ctx.has_try {
                     self.need("lumen_set_line", "void @lumen_set_line(i32)");
-                    let _ = writeln!(out, "  call void @lumen_set_line(i32 {n}){dbg_suf}");
+                    let _ = writeln!(out, "  call void @lumen_set_line(i32 {n})");
                 } else {
                     if self.declared.insert("@lumen_current_line".into()) {
                         self.decls
                             .push_str("@lumen_current_line = external global i32\n");
                     }
-                    let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line{dbg_suf}");
+                    let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line");
                 }
             }
             Stmt::Let { name, ty, value, .. } => {
@@ -296,8 +290,7 @@ impl LlvmGen {
                         None => {
                             let s = format!("%l.{}", sanitize(name));
                             let _ = writeln!(out, "  {s} = alloca i64");
-                            ctx.locals.insert(name.clone(), s.clone());
-                            ctx.dbg_vars.push((name.clone(), s.clone(), ctx.dbg_line));
+                            ctx.bind_local(name, &s);
                             s
                         }
                     };
@@ -316,8 +309,7 @@ impl LlvmGen {
                         None => {
                             let s = format!("%l.{}", sanitize(name));
                             let _ = writeln!(out, "  {s} = alloca double");
-                            ctx.locals.insert(name.clone(), s.clone());
-                            ctx.dbg_vars.push((name.clone(), s.clone(), ctx.dbg_line));
+                            ctx.bind_local(name, &s);
                             s
                         }
                     };
@@ -355,8 +347,7 @@ impl LlvmGen {
                     None => {
                         let s = format!("%l.{}", sanitize(name));
                         let _ = writeln!(out, "  {s} = alloca i64");
-                        ctx.locals.insert(name.clone(), s.clone());
-                        ctx.dbg_vars.push((name.clone(), s.clone(), ctx.dbg_line));
+                        ctx.bind_local(name, &s);
                         s
                     }
                 };
@@ -391,7 +382,7 @@ impl LlvmGen {
                             None => {
                                 let s = format!("%l.{}", sanitize(n));
                                 let _ = writeln!(out, "  {s} = alloca i64");
-                                ctx.locals.insert(n.clone(), s.clone());
+                                ctx.bind_local(n, &s);
                                 s
                             }
                         };
@@ -405,7 +396,7 @@ impl LlvmGen {
                             None => {
                                 let s = format!("%l.{}", sanitize(n));
                                 let _ = writeln!(out, "  {s} = alloca double");
-                                ctx.locals.insert(n.clone(), s.clone());
+                                ctx.bind_local(n, &s);
                                 s
                             }
                         };
@@ -749,7 +740,7 @@ impl LlvmGen {
             None => {
                 let s = format!("%l.{}", sanitize(var));
                 let _ = writeln!(out, "  {s} = alloca i64");
-                ctx.locals.insert(var.into(), s.clone());
+                ctx.bind_local(var, &s);
                 s
             }
         };
@@ -849,7 +840,7 @@ impl LlvmGen {
             None => {
                 let s = format!("%l.{}", sanitize(var));
                 let _ = writeln!(out, "  {s} = alloca i64");
-                ctx.locals.insert(var.into(), s.clone());
+                ctx.bind_local(var, &s);
                 s
             }
         };
@@ -1170,7 +1161,7 @@ impl LlvmGen {
                 None => {
                     let s = format!("%l.{}", sanitize(var));
                     let _ = writeln!(out, "  {s} = alloca i64");
-                    ctx.locals.insert(var.into(), s.clone());
+                    ctx.bind_local(var, &s);
                     s
                 }
             };
@@ -1241,7 +1232,7 @@ impl LlvmGen {
             None => {
                 let s = format!("%l.{}", sanitize(var));
                 let _ = writeln!(out, "  {s} = alloca i64");
-                ctx.locals.insert(var.into(), s.clone());
+                ctx.bind_local(var, &s);
                 s
             }
         };
@@ -1361,7 +1352,7 @@ impl LlvmGen {
             None => {
                 let s = format!("%l.{}", sanitize(catch_var));
                 let _ = writeln!(out, "  {s} = alloca i64");
-                ctx.locals.insert(catch_var.into(), s.clone());
+                ctx.bind_local(catch_var, &s);
                 s
             }
         };
@@ -1489,7 +1480,7 @@ impl LlvmGen {
                 } else {
                     let s = format!("%l.{}", sanitize(n));
                     let _ = writeln!(out, "  {s} = alloca i64");
-                    ctx.locals.insert(n.clone(), s.clone());
+                    ctx.bind_local(n, &s);
                     let _ = writeln!(out, "  store i64 {v}, ptr {s}");
                 }
             }

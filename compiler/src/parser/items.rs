@@ -629,6 +629,7 @@ impl Parser {
         abi: Option<String>,
         is_async: bool,
     ) -> PResult<FnDef> {
+        let line = self.line() as u32;
         let (name, nidx) = self.ident_idx()?;
         let kind = if in_impl {
             DeclKind::Method
@@ -678,6 +679,7 @@ impl Parser {
             attrs,
             abi,
             is_async,
+            line,
         })
     }
 

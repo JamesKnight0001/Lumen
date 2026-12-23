@@ -1500,6 +1500,7 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
         attrs: Vec::new(),
         abi: None,
         is_async: false,
+        line: 0,
     };
     StructDef {
         name: ed.name.clone(),

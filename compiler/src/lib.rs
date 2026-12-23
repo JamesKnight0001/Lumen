@@ -23,6 +23,7 @@ pub mod cycles;
 pub mod defaults;
 mod embed;
 pub mod desugar;
+mod debug_info;
 pub mod dispatch;
 pub mod docgen;
 pub mod escape;

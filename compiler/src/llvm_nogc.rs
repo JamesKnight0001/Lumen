@@ -6,6 +6,7 @@
 //! machine type (`i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `ptr`, `repr(C)`).
 use crate::ast::*;
 use crate::cabi::{CLayout, CType, ResolvedCAccess};
+use crate::debug_info::{DebugType, DebugVar};
 use crate::llvmgen::LlvmGen;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -240,6 +241,25 @@ impl NativeTy {
         }
     }
 
+    /// How a debugger reads a variable of this type.
+    fn debug_type(&self, cabi: &CLayout) -> DebugType {
+        match self {
+            NativeTy::Bool => DebugType::Bool,
+            NativeTy::I8 => DebugType::Signed(8),
+            NativeTy::I16 => DebugType::Signed(16),
+            NativeTy::I32 => DebugType::Signed(32),
+            NativeTy::I64 => DebugType::Signed(64),
+            NativeTy::U8 => DebugType::Unsigned(8),
+            NativeTy::U16 => DebugType::Unsigned(16),
+            NativeTy::U32 => DebugType::Unsigned(32),
+            NativeTy::U64 => DebugType::Unsigned(64),
+            NativeTy::F32 => DebugType::Float(32),
+            NativeTy::F64 => DebugType::Float(64),
+            NativeTy::Ptr(_) | NativeTy::FnPtr => DebugType::Pointer,
+            other => DebugType::Bytes(other.elem_size(cabi).max(1)),
+        }
+    }
+
     pub(crate) fn slot_llty(&self, cabi: &CLayout) -> String {
         match self {
             NativeTy::Struct(s) => {
@@ -357,7 +377,7 @@ struct NogcCtx {
     allocated: HashSet<String>,   // allocas already emitted in entry/body
     dbg_sp: Option<usize>,
     dbg_line: usize,
-    dbg_vars: Vec<(String, String, usize)>,
+    dbg_vars: Vec<DebugVar>,
 }
 
 impl LlvmGen {
@@ -659,7 +679,12 @@ impl LlvmGen {
         let _ = writeln!(out, "  {s} = alloca {slot_ty}, align {align}");
         ctx.locals.insert(name.to_string(), (s.clone(), nty.clone()));
         ctx.allocated.insert(s.clone());
-        ctx.dbg_vars.push((name.to_string(), s.clone(), ctx.dbg_line));
+        ctx.dbg_vars.push(DebugVar {
+            name: name.to_string(),
+            slot: s.clone(),
+            line: ctx.dbg_line,
+            ty: nty.debug_type(&self.cabi),
+        });
         s
     }
 

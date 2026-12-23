@@ -288,7 +288,7 @@ pub(super) fn build_cdylib(
     let mut temp_rt_path: Option<String> = None;
 
     let mut command = if use_llvm {
-        let mut gen = lumenc::llvmgen::LlvmGen::new();
+        let mut gen = lumenc::llvmgen::LlvmGen::new().with_opt_level(&flags.opt_for_llvm());
         if flags.debug {
             gen = gen.with_debug_info(file);
         }
@@ -367,6 +367,7 @@ pub(super) fn build_cdylib(
         }
         if is_windows {
             cmd.args(["-fuse-ld=lld", "-Wl,/Brepro"]);
+            write_pdb(&mut cmd, &flags, &out);
         }
         cmd.args(["-Wno-override-module", "-o", &out, &ll_path, &rt_input]);
         if is_windows {
@@ -615,7 +616,7 @@ pub(super) fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[Str
     };
     let pgo_use = opt_value(args, "--pgo-use");
 
-    let mut gen = lumenc::llvmgen::LlvmGen::new().with_target(&target);
+    let mut gen = lumenc::llvmgen::LlvmGen::new().with_target(&target).with_opt_level(&flags.opt_for_llvm());
     if flags.debug {
         gen = gen.with_debug_info(file);
     }
@@ -754,6 +755,7 @@ pub(super) fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[Str
     }
     if is_windows {
         cmd.args(["-fuse-ld=lld", "-Wl,/Brepro"]);
+        write_pdb(&mut cmd, &flags, &out);
         if windows_gui {
             cmd.arg("-Wl,/subsystem:windows");
         }
@@ -800,6 +802,26 @@ pub(super) fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[Str
         Err(e) => fatal(&format!(
             "could not run clang (is the LLVM toolchain installed?): {e}"
         )),
+    }
+}
+
+/// How WinDbg and Visual Studio show Lumen values.
+const NATVIS: &str = include_str!("../../runtime/lumen.natvis");
+
+/// Writes the symbols of a debug build to a .pdb next to the program, for
+/// WinDbg and Visual Studio. The program itself has them as DWARF, for gdb and
+/// lldb.
+fn write_pdb(cmd: &mut Command, flags: &BuildFlags, out: &str) {
+    if !flags.debug {
+        return;
+    }
+    let pdb = Path::new(out).with_extension("pdb");
+    cmd.arg("-Xlinker").arg(format!("--pdb={}", pdb.display()));
+    cmd.args(["-Xlinker", "-Xlink=/pdbaltpath:%_PDB%"]);
+    let cache = Path::new(".lumen_cache");
+    let natvis = cache.join("lumen.natvis");
+    if std::fs::create_dir_all(cache).and_then(|()| std::fs::write(&natvis, NATVIS)).is_ok() {
+        cmd.arg("-Xlinker").arg(format!("-Xlink=/natvis:{}", natvis.display()));
     }
 }
 

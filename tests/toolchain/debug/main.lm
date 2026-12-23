@@ -1,0 +1,39 @@
+# The program that tests/toolchain/debugger.py debugs. A mark (`# @` without the space) names
+# its line for the test.
+from shapes import Box, area
+
+fn total(boxes, scale):
+    let sum = 0  #@sum
+    let label = "total"  #@label
+    for b in boxes:  #@loop
+        let part = area(b.size, scale)  #@call
+        sum = sum + part  #@add
+    if sum > 10:  #@if
+        sum = sum - 1  #@then
+    else:
+        sum = 0  #@else
+    return sum  #@return
+
+struct Own:
+    id: int
+
+fn show():
+    let text = "a \"q\""
+    let word = "hé"
+    let yes = true
+    let no = false
+    let nothing = nil
+    let half = 1 / 2.0
+    let big = 1 << 62
+    let less = -3
+    let items = [1, "two", []]
+    let pairs = {"k": 1}
+    let box = Box("b", 3)
+    let own = Own(4)
+    return [text, word, yes, no, nothing, half, big, less, items, pairs, box, own]  #@values
+
+let boxes = [Box("a", 2), Box("b", 3)]  #@boxes
+let grown = boxes[0].grow(5)  #@grown
+let answer = total(boxes, 10)  #@answer
+let twice = [1, 2].map(fn(x) = x * 2)  #@lambda
+print(answer, grown, twice, len(show()))  #@print

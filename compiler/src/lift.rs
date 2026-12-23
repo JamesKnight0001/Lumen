@@ -435,6 +435,7 @@ impl Lifter {
                     }],
                     abi: None,
                     is_async: false,
+                    line,
                 };
                 self.generated.push(def);
 

@@ -1,0 +1,12 @@
+pub struct Box:
+    name: str
+    size: i64
+
+impl Box:
+    fn grow(self, by):
+        self.size = self.size + by  #@grow
+        return self.size
+
+pub fn area(w, h):
+    let result = w * h  #@area
+    return result  #@area-return

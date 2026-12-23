@@ -53,6 +53,13 @@ SESSION = [
 # By now the heap and the task stacks have the pages they keep, so doing the
 # same work again must leave the same number of free frames.
 AGAIN = [entry for entry in SESSION[2:] if entry[0] not in ("tasks", "bogus")]
+# Commands that fault, with the function and the line of shell.lm that does it.
+# The digger faults where its last call needs stack, which may be any line.
+FAULTS = [
+    ("read", "bad_reader", "WORK[0] = p[0] as u64"),
+    ("divide", "divider", "WORK[0] = 1u64 / WORK[1]"),
+    ("stack", "dig", None),
+]
 
 
 class Kernel:
@@ -226,6 +233,38 @@ def session(qemu, elf, disk, label):
     print(f"[PASS] {len(SESSION + AGAIN) + 1} shell commands, {label}")
 
 
+def fault_lines(qemu, tmp):
+    """With `-g`, the address in a fault report leads to the line of the source."""
+    addr2line = shutil.which("addr2line") or shutil.which("llvm-addr2line")
+    elf = os.path.join(tmp, "debug.elf")
+    build("main.lm", elf, dict(os.environ), "-g")
+    print("[PASS] built examples/kernel with -g")
+    if qemu is None or addr2line is None:
+        print(f"[SKIP] lines of kernel faults: {'QEMU' if qemu is None else 'addr2line'} is not installed")
+        return
+    kernel = Kernel(qemu, elf)
+    try:
+        kernel.until("\r\n> ")
+        for command, function, wanted in FAULTS:
+            kernel.type(command)
+            answer = kernel.until("\r\n> ")
+            address = re.search(r"code at (0x[0-9a-f]+)", answer)
+            if not address:
+                sys.exit(f"FAIL: {command!r} answered {answer!r}")
+            place = subprocess.run([addr2line, "-f", "-e", elf, address.group(1)], capture_output=True, text=True).stdout
+            found = re.fullmatch(r"(\S+)\s+(.*shell\.lm):(\d+)\s*(?:\(.*)?", place.strip())
+            if not found or not found.group(1).endswith(function):
+                sys.exit(f"FAIL: the fault of {command!r} is at {place!r}, not in {function}")
+            with open(os.path.join(KERNEL, "shell.lm"), encoding="utf-8") as f:
+                line = f.read().splitlines()[int(found.group(3)) - 1].strip()
+            if wanted is not None and line != wanted:
+                sys.exit(f"FAIL: the fault of {command!r} is at {line!r}, not at {wanted!r}")
+    finally:
+        kernel.process.kill()
+        kernel.process.wait()
+    print(f"[PASS] {len(FAULTS)} kernel faults lead to their source lines")
+
+
 def build(source, out, env, *options):
     b = subprocess.run([LUMEN, "build", os.path.join(KERNEL, source), *FREESTANDING, *options, "-o", out],
                        capture_output=True, text=True, env=env)
@@ -263,6 +302,7 @@ def main():
         if qemu is not None:
             full_disk(qemu, elf, disk, tmp)
             disks_without_files(qemu, elf, tmp)
+        fault_lines(qemu, tmp)
     if qemu is None:
         print(hosttools.missing_qemu_line("the kernel example"))
 

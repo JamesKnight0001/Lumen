@@ -20,7 +20,7 @@ impl LlvmGen {
             Stmt::SrcLine(n) => {
                 ctx.dbg_line = (*n).max(1) as usize;
                 if self.dbg.is_some() {
-                    let _ = writeln!(out, "  ; dbg_line: {}", ctx.dbg_line);
+                    crate::debug_info::mark(out, ctx.dbg_line);
                 }
                 Ok(())
             }

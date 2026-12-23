@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// `ir`, the entry `symbol` of `f` for other code, with debug information.
+pub(super) fn with_lines(ir: String, f: &FnDef, symbol: &str, dbg: Option<&mut DebugInfo>) -> String {
+    match dbg {
+        Some(dbg) => dbg.entry(&ir, f, symbol),
+        None => ir,
+    }
+}
+
 pub(super) fn gen_c_export_wrapper(f: &FnDef, target: &str, cabi: &CLayout) -> Result<String, String> {
     let is_intr = f.has_attr("interrupt");
     let types: Vec<&Type> = f.params.iter().map(|p| &p.ty).collect();

@@ -151,6 +151,13 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
             lcmd.arg(format!("/LIBPATH:{dir}"));
         }
         lcmd.args([&format!("/OUT:{out}"), &obj_path]);
+        if flags.debug {
+            // The symbols go next to the driver. It holds only their file
+            // name, so WinDbg looks there and no path of this computer ships.
+            let pdb = Path::new(&out).with_extension("pdb");
+            lcmd.args(["/DEBUG", "/OPT:REF", "/PDBALTPATH:%_PDB%"]);
+            lcmd.arg(format!("/PDB:{}", pdb.display()));
+        }
         for lib in &extra_libs {
             if Path::new(lib).is_file() || lib.to_ascii_lowercase().ends_with(".lib") {
                 lcmd.arg(lib);

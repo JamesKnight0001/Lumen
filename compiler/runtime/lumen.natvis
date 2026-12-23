@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- How WinDbg and Visual Studio show a Lumen value. `lumen build -g` puts this
+     file into the .pdb. The numbers are the tags, kinds and offsets of
+     lumen_rt/values.c; tests/toolchain/debugger.py checks them. -->
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="any">
+    <DisplayString Condition="(bits &gt;&gt; 48) == 0x7ff9">{((__int64)(bits &lt;&lt; 16)) &gt;&gt; 16}</DisplayString>
+    <DisplayString Condition="bits == 0x7ffa000000000001">true</DisplayString>
+    <DisplayString Condition="bits == 0x7ffa000000000000">false</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 48) == 0x7ffb">nil</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 1">{*(char**)((bits &amp; 0xffffffffffff) + 24),[*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 16)]s8}</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 2">list of {*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 16),d}</DisplayString>
+    <!-- A struct of an imported module: its name has the prefix `__lm_m1__`. -->
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 3 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[0] == 95 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[5] == 109 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[7] == 95">{(*(char**)((bits &amp; 0xffffffffffff) + 16)) + 9,sb}</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 3 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[0] == 95 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[5] == 109 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[8] == 95">{(*(char**)((bits &amp; 0xffffffffffff) + 16)) + 10,sb}</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 3 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[0] == 95 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[5] == 109 &amp;&amp; (*(char**)((bits &amp; 0xffffffffffff) + 16))[9] == 95">{(*(char**)((bits &amp; 0xffffffffffff) + 16)) + 11,sb}</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 3">{*(char**)((bits &amp; 0xffffffffffff) + 16),sb}</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 4">map of {*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 16),d}</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 5">function</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 6">buffer of {*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 16),d} bytes</DisplayString>
+    <DisplayString Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 7">{*(__int64*)((bits &amp; 0xffffffffffff) + 16)}</DisplayString>
+    <DisplayString>{*(double*)&amp;bits}</DisplayString>
+    <Expand>
+      <ArrayItems Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 2">
+        <Size>*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 16)</Size>
+        <ValuePointer>*(any**)((bits &amp; 0xffffffffffff) + 32)</ValuePointer>
+      </ArrayItems>
+      <CustomListItems Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 3">
+        <Variable Name="i" InitialValue="0"/>
+        <Size>*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 24)</Size>
+        <Loop>
+          <Break Condition="i == *(unsigned __int64*)((bits &amp; 0xffffffffffff) + 24)"/>
+          <Item Name="{(*(char***)((bits &amp; 0xffffffffffff) + 32))[i],sb}">(*(any**)((bits &amp; 0xffffffffffff) + 40))[i]</Item>
+          <Exec>i++</Exec>
+        </Loop>
+      </CustomListItems>
+      <ArrayItems Condition="(bits &gt;&gt; 51) == 0x1fff &amp;&amp; *(int*)(bits &amp; 0xffffffffffff) == 4">
+        <Size>*(unsigned __int64*)((bits &amp; 0xffffffffffff) + 24) * 2</Size>
+        <ValuePointer>*(any**)((bits &amp; 0xffffffffffff) + 40)</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+</AutoVisualizer>

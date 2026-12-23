@@ -550,8 +550,13 @@ fn main() {
 
     let base_dir = entry_dir(file);
     // One compile front end for every command below; LUMEN_NO_OPT=1 disables the
-    // optimizer (handy for debugging or comparing backends).
-    let optimize = std::env::var("LUMEN_NO_OPT").as_deref() != Ok("1");
+    // optimizer (handy for comparing backends). A debug build without a level of
+    // its own does so too: the optimizer drops lines that cannot fail.
+    let has = |names: &[&str]| args.iter().any(|a| names.contains(&a.as_str()));
+    let debug_build = cmd == "build"
+        && has(&["-g", "--debug"])
+        && !has(&["--release", "-O0", "-O1", "-O2", "-O3"]);
+    let optimize = !debug_build && std::env::var("LUMEN_NO_OPT").as_deref() != Ok("1");
 
     // `run` compiles ONCE, inside the interpreter thread. The Windows main thread
     // reserves only ~1MB of stack, which deep (non-tail) recursion exhausts

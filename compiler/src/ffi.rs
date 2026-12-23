@@ -1405,6 +1405,7 @@ mod tests {
                 attrs: Vec::new(),
                 abi: None,
                 is_async: false,
+                line: 0,
             }),
             std::rc::Rc::new(Vec::new()),
         )
