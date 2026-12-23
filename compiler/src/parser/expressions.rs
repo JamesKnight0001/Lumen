@@ -148,6 +148,12 @@ impl Parser {
                 continue;
             }
             if matches!(op, Tok::DotDot | Tok::DotDotEq) {
+                if self.check(&Tok::RBracket) {
+                    return Err(format!(
+                        "{}: a range needs an end; a slice that runs to the end is written with `:`, as in `xs[1:]`",
+                        self.place(self.pos)
+                    ));
+                }
                 let rhs = self.parse_bp(rbp)?;
                 let hi = if matches!(op, Tok::DotDotEq) {
                     Expr::Binary {
@@ -348,6 +354,13 @@ impl Parser {
                 }
                 Tok::LBracket => {
                     self.advance();
+
+                    if matches!(self.peek(), Tok::DotDot | Tok::DotDotEq) {
+                        return Err(format!(
+                            "{}: a range needs a start; a slice from the beginning is written with `:`, as in `xs[:2]`",
+                            self.place(self.pos)
+                        ));
+                    }
 
                     if self.check(&Tok::Colon) {
                         self.advance();

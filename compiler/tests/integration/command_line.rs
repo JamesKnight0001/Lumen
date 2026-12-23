@@ -923,3 +923,19 @@ fn run_passes_everything_after_two_dashes_to_the_program() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `xs[1..]` reads like a slice from other languages; the error says how a
+/// slice is written.
+#[test]
+fn an_open_ended_range_in_an_index_names_the_slice_syntax() {
+    for (name, index, slice) in [
+        ("open_end", "1..", "`xs[1:]`"),
+        ("open_start", "..2", "`xs[:2]`"),
+        ("inclusive", "1..=", "`xs[1:]`"),
+    ] {
+        let source = format!("let xs = [1, 2, 3]\nprint(xs[{index}])\n");
+        let d = diagnostic_json(name, &[("s.lm", &source)], &["check"], "s.lm");
+        assert!(d.contains("slice") && d.contains(slice), "{index}: {d}");
+        assert!(d.contains(r#""line":2"#), "{index}: {d}");
+    }
+}
