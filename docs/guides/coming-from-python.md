@@ -221,9 +221,8 @@ print(Dog(name: "Rex").speak())   # Rex says woof
 
 There is no `pass` or `with`. Lists and maps have
 [comprehensions](../syntax/maps.md#map-comprehensions) with one `for`. Use
-`defer` for cleanup. A pair is a two-element list. A `for` loop and a map
-comprehension take it apart into two names; a list comprehension takes one name,
-so write `[pair[0] for pair in d.items()]`.
+`defer` for cleanup. A pair is a two-element list, which a `for` loop and a
+comprehension take apart: `[k for k, v in d.items()]`.
 
 ```lumen
 let squares = {}
