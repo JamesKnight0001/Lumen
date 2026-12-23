@@ -623,6 +623,8 @@ print(unpack("ddffffffff"))          # encoding.msgpack_decode: truncated
 
 MessagePack may be nested 128 deep and XML 256 deep. There is no limit on the size of unpacked data: a small archive can grow to gigabytes, so check where it comes from. Strings hold any bytes, and `regex` matches byte by byte: `.` matches one byte of `é`, not the whole letter.
 
+A `regex` search reads the text once, so its time grows with the length of the text and no input can stall it, whatever the pattern. A repeat such as `{1,1000}` goes up to 1,000, and a pattern whose repeats multiply to more than 50,000 steps is not valid. `find`, `is_match` and the others treat a pattern that is not valid as one that matches nothing, so check a pattern from outside with `regex.is_valid` first.
+
 ## SQLite with parameters
 
 `sqlite` loads the system SQLite library at run time (`winsqlite3.dll` ships with Windows; `libsqlite3` on Linux and macOS). Pass values through `?` placeholders with `exec_params` and `query_params` instead of building SQL text, so a value can never change the statement. Parameters may be `int`, `float`, `str`, `bool` or `nil`.

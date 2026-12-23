@@ -1,0 +1,28 @@
+# Repeats above 64, the numbers of repeated groups, and searches that once
+# took time in the square of the text.
+import regex
+
+fn main():
+    let name = "a".repeat(100)
+    print(regex.find("^.{1,200}$", name).len(), regex.is_match("^.{1,99}$", name), regex.find("a{65,}", name).len())
+    print(regex.find("^a{1000}$", "a".repeat(1000)).len())
+
+    # A copy of a repeated group keeps its number and holds the last round.
+    print(regex.captures("(a){3}(b)", "aaab"))
+    print(regex.captures("(?:(\\d+)\\.){2}(x)", "10.20.x"))
+    print(regex.replace_all("(\\w){2}-(\\d)", "ab-1 cd-2", "$1$2"))
+    print(regex.captures("(a){0}(b)", "b"))
+
+    # Wrong ranges and patterns that would become too large.
+    print(regex.is_valid("a{3,2}"), regex.is_valid("a{1001}"), regex.is_valid("((a{1000}){1000}){1000}"))
+    # A brace that starts no repeat needs a backslash.
+    print(regex.is_valid("a{,3}"), regex.is_valid("{b}"), regex.find("\\{b}", "a{b}"))
+
+    # A million characters: each of these is one pass over the text.
+    let long = "a".repeat(1000000)
+    print(regex.find("a*b", long), regex.is_match("(a+a+)+b", long), regex.find("a*?$", long).len())
+    print(regex.find_all("a+b|c", long + "c"), regex.split("b", long).len())
+
+    # The earliest start wins, then the first alternative, then greed.
+    print(regex.find("abcd|bc", "xabce"), regex.find("a|ab", "ab"), regex.find("(a|ab)(c|bcd)", "abcd"))
+    print(regex.find_all("a+?", "aaa"), regex.find_all("(?m)^\\w+$", "one\ntwo x\nthree"))

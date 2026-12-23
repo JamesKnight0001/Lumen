@@ -1,0 +1,12 @@
+100 false 100
+1000
+["aaab", "a", "b"]
+["10.20.x", "20", "x"]
+b1 d2
+["b", nil, "b"]
+false false false
+false false {b}
+nil false 1000000
+["c"] 1
+bc a abcd
+["a", "a", "a"] ["one", "three"]

@@ -6,6 +6,11 @@
 
 pub const MAX_CAPS: usize = 16;
 
+/// The largest number in `{m,n}`, and the most instructions a pattern may
+/// become: repeats inside repeats multiply. The runtime has the same limits.
+const MAX_REPEAT: usize = 1000;
+const MAX_PROGRAM: usize = 50_000;
+
 #[derive(Clone, Copy, Debug)]
 struct Flags {
     icase: bool,
@@ -52,7 +57,12 @@ pub struct Regex {
     prog: Vec<Inst>,
     start: usize,
     num_caps: usize,
+    /// The bytes a match can start with; None when it can also be empty or
+    /// start with a class of `\p{..}`.
+    first: Option<[u64; 4]>,
 }
+
+type Caps = [isize; MAX_CAPS * 2];
 
 struct Parser<'a> {
     pat: &'a [u8],
@@ -433,6 +443,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_atom(&mut self) -> Result<Option<(Frag, usize)>, String> {
+        if self.prog.len() > MAX_PROGRAM {
+            return Err("regex: the pattern is too large".into());
+        }
         if self.pos >= self.pat.len() {
             return Ok(None);
         }
@@ -493,63 +506,43 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn clone_atom_at(&mut self, atom_pat_pos: usize) -> Result<Frag, String> {
-        let cur = self.pos;
-        let saved_cap = self.next_cap;
+    /// Compile the atom at `atom_pat_pos` once more, for a repeat. Its groups
+    /// keep their numbers, counted from `first_cap`.
+    fn clone_atom_at(&mut self, atom_pat_pos: usize, first_cap: usize) -> Result<Frag, String> {
+        let after = (self.pos, self.next_cap);
         self.pos = atom_pat_pos;
+        self.next_cap = first_cap;
         let (frag, _) = self.parse_atom()?.ok_or("regex: internal repeat error")?;
-        self.pos = cur;
-        let _ = saved_cap;
+        (self.pos, self.next_cap) = after;
         Ok(frag)
     }
 
-    fn parse_brace_quant(&mut self) -> Option<(usize, Option<usize>)> {
-        let save = self.pos;
-        if self.pos >= self.pat.len() || self.pat[self.pos] != b'{' {
-            return None;
+    /// `{m}`, `{m,}` or `{m,n}`; None when the brace starts no repeat.
+    fn parse_brace_quant(&mut self) -> Result<Option<(usize, Option<usize>)>, String> {
+        let digits = |from: usize| {
+            let rest = self.pat.get(from..).unwrap_or_default();
+            from + rest.iter().take_while(|b| b.is_ascii_digit()).count()
+        };
+        let at = |i: usize| self.pat.get(i).copied();
+        let min_end = digits(self.pos + 1);
+        let max_end = digits(min_end + 1);
+        let has_min = min_end > self.pos + 1;
+        let (end, max_digits) = match at(min_end) {
+            Some(b'}') if has_min => (min_end, None),
+            Some(b',') if has_min && at(max_end) == Some(b'}') => (max_end, Some(min_end + 1..max_end)),
+            _ => return Ok(None),
+        };
+        let min = decimal(&self.pat[self.pos + 1..min_end]);
+        let max = match max_digits {
+            None => Some(min),
+            Some(d) if d.is_empty() => None,
+            Some(d) => Some(decimal(&self.pat[d])),
+        };
+        if max.unwrap_or(min) < min || max.unwrap_or(min) > MAX_REPEAT {
+            return Err(format!("regex: a repeat goes from the smaller to the larger number, up to {MAX_REPEAT}"));
         }
-        self.pos += 1;
-        let m_start = self.pos;
-        while self.pos < self.pat.len() && self.pat[self.pos].is_ascii_digit() {
-            self.pos += 1;
-        }
-        if self.pos == m_start {
-            self.pos = save;
-            return None;
-        }
-        let min = decimal(&self.pat[m_start..self.pos]);
-        if min > 64 {
-            self.pos = save;
-            return None;
-        }
-        if self.pos < self.pat.len() && self.pat[self.pos] == b'}' {
-            self.pos += 1;
-            return Some((min, Some(min)));
-        }
-        if self.pos >= self.pat.len() || self.pat[self.pos] != b',' {
-            self.pos = save;
-            return None;
-        }
-        self.pos += 1;
-        if self.pos < self.pat.len() && self.pat[self.pos] == b'}' {
-            self.pos += 1;
-            return Some((min, None));
-        }
-        let n_start = self.pos;
-        while self.pos < self.pat.len() && self.pat[self.pos].is_ascii_digit() {
-            self.pos += 1;
-        }
-        if self.pos == n_start || self.pos >= self.pat.len() || self.pat[self.pos] != b'}' {
-            self.pos = save;
-            return None;
-        }
-        let max = decimal(&self.pat[n_start..self.pos]);
-        if max < min || max > 64 {
-            self.pos = save;
-            return None;
-        }
-        self.pos += 1;
-        Some((min, Some(max)))
+        self.pos = end + 1;
+        Ok(Some((min, max)))
     }
 
     fn apply_lazy_check(&mut self) -> bool {
@@ -562,6 +555,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_term(&mut self) -> Result<Option<Frag>, String> {
+        let first_cap = self.next_cap;
         let Some((mut frag, atom_pos)) = self.parse_atom()? else {
             return Ok(None);
         };
@@ -608,7 +602,7 @@ impl<'a> Parser<'a> {
                     frag = Frag { start: sp, outs };
                 }
                 b'{' => {
-                    let Some((min, max)) = self.parse_brace_quant() else {
+                    let Some((min, max)) = self.parse_brace_quant()? else {
                         break;
                     };
                     let lazy = self.apply_lazy_check();
@@ -617,7 +611,7 @@ impl<'a> Parser<'a> {
                         let copy = if i == 0 {
                             std::mem::replace(&mut frag, self.empty_frag())
                         } else {
-                            self.clone_atom_at(atom_pos)?
+                            self.clone_atom_at(atom_pos, first_cap)?
                         };
                         seq = Some(match seq {
                             None => copy,
@@ -638,7 +632,7 @@ impl<'a> Parser<'a> {
                             let tail_atom = if min == 0 {
                                 frag
                             } else {
-                                self.clone_atom_at(atom_pos)?
+                                self.clone_atom_at(atom_pos, first_cap)?
                             };
                             let sp = if lazy {
                                 self.emit(Inst::Split(usize::MAX, tail_atom.start))
@@ -668,7 +662,7 @@ impl<'a> Parser<'a> {
                                 let opt_atom = if min == 0 && j == 0 {
                                     std::mem::replace(&mut frag, self.empty_frag())
                                 } else {
-                                    self.clone_atom_at(atom_pos)?
+                                    self.clone_atom_at(atom_pos, first_cap)?
                                 };
                                 let sp = if lazy {
                                     self.emit(Inst::Split(usize::MAX, opt_atom.start))
@@ -736,8 +730,29 @@ impl<'a> Parser<'a> {
 #[derive(Clone)]
 struct Thread {
     pc: usize,
+    /// Bytes of the present character that are still to pass.
     wait: usize,
-    caps: [isize; MAX_CAPS * 2],
+    caps: Caps,
+}
+
+/// What `Lists::follow` still has to do.
+enum Todo {
+    /// Follow the program from here.
+    Go(usize),
+    /// Everything behind a `Save` is done: put the old value back.
+    Restore(usize, isize),
+}
+
+/// The state of one search.
+struct Lists {
+    /// The threads at the present byte and at the next one, best first.
+    now: Vec<Thread>,
+    next: Vec<Thread>,
+    /// The round in which an instruction was last reached. One thread per
+    /// instruction and byte is enough, which is what makes a search linear.
+    seen: Vec<usize>,
+    round: usize,
+    todo: Vec<Todo>,
 }
 
 impl Regex {
@@ -762,149 +777,178 @@ impl Regex {
         let m = p.emit(Inst::Match);
         p.patch(root.outs, s_close);
         let _ = m; // Save(1) is directly at s_close, m is at s_close + 1
+        let first = Self::first_bytes(&p.prog, s_open);
         Ok(Self {
             prog: p.prog,
             start: s_open,
             num_caps: p.next_cap.min(MAX_CAPS),
+            first,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn add_thread(
-        &self,
-        list: &mut Vec<Thread>,
-        seen: &mut [usize],
-        gen: usize,
-        pc: usize,
-        pos: usize,
-        bytes: &[u8],
-        caps: [isize; MAX_CAPS * 2],
-    ) {
-        if seen[pc] == gen {
-            return;
+    /// The bytes that a match of `prog` can start with.
+    fn first_bytes(prog: &[Inst], start: usize) -> Option<[u64; 4]> {
+        let mut set = [0u64; 4];
+        let mut seen = vec![false; prog.len()];
+        let mut todo = vec![start];
+        while let Some(pc) = todo.pop() {
+            if std::mem::replace(&mut seen[pc], true) {
+                continue;
+            }
+            match &prog[pc] {
+                Inst::Jmp(t) => todo.push(*t),
+                Inst::Split(a, b) => todo.extend([*a, *b]),
+                Inst::Save(_) | Inst::Bol { .. } | Inst::Eol { .. } | Inst::WordBound { .. } => todo.push(pc + 1),
+                Inst::Byte { b, icase } => bitmap_set_case(&mut set, *b, *icase),
+                Inst::Class { negate, bitmap } => {
+                    for (all, part) in set.iter_mut().zip(bitmap) {
+                        *all |= if *negate { !part } else { *part };
+                    }
+                }
+                Inst::Any { .. } | Inst::UClass { .. } | Inst::Match => return None,
+            }
         }
-        seen[pc] = gen;
-        match self.prog[pc] {
-            Inst::Jmp(t) => self.add_thread(list, seen, gen, t, pos, bytes, caps),
-            Inst::Split(a, b) => {
-                self.add_thread(list, seen, gen, a, pos, bytes, caps);
-                self.add_thread(list, seen, gen, b, pos, bytes, caps);
-            }
-            Inst::Save(slot) => {
-                let mut nc = caps;
-                if slot < nc.len() {
-                    nc[slot] = pos as isize;
+        Some(set)
+    }
+
+    /// Follow the program from `pc` over everything that takes no byte, and
+    /// add the threads that wait for the byte at `pos`: to `next`, or to `now`
+    /// for the start of a match.
+    fn follow(&self, lists: &mut Lists, to_next: bool, pc: usize, pos: usize, text: &[u8], caps: &mut Caps) {
+        let Lists {
+            now,
+            next,
+            seen,
+            round,
+            todo,
+        } = lists;
+        let list = if to_next { next } else { now };
+        todo.push(Todo::Go(pc));
+        while let Some(item) = todo.pop() {
+            let mut pc = match item {
+                Todo::Go(pc) => pc,
+                Todo::Restore(slot, old) => {
+                    caps[slot] = old;
+                    continue;
                 }
-                self.add_thread(list, seen, gen, pc + 1, pos, bytes, nc);
-            }
-            Inst::Bol { multiline } => {
-                let ok = pos == 0 || (multiline && pos > 0 && bytes[pos - 1] == b'\n');
-                if ok {
-                    self.add_thread(list, seen, gen, pc + 1, pos, bytes, caps);
+            };
+            while seen[pc] != *round {
+                seen[pc] = *round;
+                let passes = match self.prog[pc] {
+                    Inst::Jmp(t) => {
+                        pc = t;
+                        continue;
+                    }
+                    Inst::Split(a, b) => {
+                        todo.push(Todo::Go(b));
+                        pc = a;
+                        continue;
+                    }
+                    Inst::Save(slot) => {
+                        todo.push(Todo::Restore(slot, caps[slot]));
+                        caps[slot] = pos as isize;
+                        true
+                    }
+                    Inst::Bol { multiline } => pos == 0 || (multiline && text[pos - 1] == b'\n'),
+                    Inst::Eol { multiline } => pos == text.len() || (multiline && text[pos] == b'\n'),
+                    Inst::WordBound { negate } => {
+                        let before = pos > 0 && is_word_byte(text[pos - 1]);
+                        let after = pos < text.len() && is_word_byte(text[pos]);
+                        (before != after) ^ negate
+                    }
+                    _ => {
+                        list.push(Thread {
+                            pc,
+                            wait: 0,
+                            caps: *caps,
+                        });
+                        false
+                    }
+                };
+                if !passes {
+                    break;
                 }
+                pc += 1;
             }
-            Inst::Eol { multiline } => {
-                let ok = pos == bytes.len() || (multiline && pos < bytes.len() && bytes[pos] == b'\n');
-                if ok {
-                    self.add_thread(list, seen, gen, pc + 1, pos, bytes, caps);
-                }
-            }
-            Inst::WordBound { negate } => {
-                let prev_w = pos > 0 && is_word_byte(bytes[pos - 1]);
-                let next_w = pos < bytes.len() && is_word_byte(bytes[pos]);
-                if (prev_w != next_w) ^ negate {
-                    self.add_thread(list, seen, gen, pc + 1, pos, bytes, caps);
-                }
-            }
-            _ => list.push(Thread { pc, wait: 0, caps }),
         }
     }
 
-    fn match_caps_at(&self, bytes: &[u8], start: usize) -> Option<[isize; MAX_CAPS * 2]> {
-        let n = self.prog.len();
-        let mut clist: Vec<Thread> = Vec::with_capacity(n);
-        let mut nlist: Vec<Thread> = Vec::with_capacity(n);
-        let mut seen = vec![0usize; n];
-        let mut gen = 1usize;
-
-        let init_caps = [-1isize; MAX_CAPS * 2];
-        self.add_thread(&mut clist, &mut seen, gen, self.start, start, bytes, init_caps);
-        let mut best: Option<[isize; MAX_CAPS * 2]> = None;
-
-        for i in start..=bytes.len() {
-            if clist.is_empty() {
-                break;
-            }
-            nlist.clear();
-            gen += 1;
-            let has_byte = i < bytes.len();
-            for th in &clist {
-                if th.wait > 0 {
-                    if has_byte {
-                        if th.wait == 1 {
-                            self.add_thread(&mut nlist, &mut seen, gen, th.pc + 1, i + 1, bytes, th.caps);
-                        } else {
-                            nlist.push(Thread {
-                                pc: th.pc,
-                                wait: th.wait - 1,
-                                caps: th.caps,
-                            });
-                        }
-                    }
-                    continue;
-                }
-                match &self.prog[th.pc] {
-                    Inst::Match => {
-                        best = Some(th.caps);
+    /// The first match at or after `from`. One pass over the text: a new
+    /// thread starts at each byte behind the older ones, so an earlier start
+    /// wins, and two threads at one instruction are never both followed.
+    pub fn find_captures_from(&self, text: &[u8], from: usize) -> Option<Caps> {
+        let mut lists = Lists {
+            now: Vec::new(),
+            next: Vec::new(),
+            seen: vec![0; self.prog.len()],
+            round: 1,
+            todo: Vec::new(),
+        };
+        let mut best: Option<Caps> = None;
+        let mut i = from;
+        while i <= text.len() {
+            if best.is_none() {
+                if let (true, Some(first)) = (lists.now.is_empty(), &self.first) {
+                    i += text[i..].iter().take_while(|b| !bitmap_has(first, **b)).count();
+                    if i == text.len() {
                         break;
                     }
-                    Inst::Byte { b, icase } => {
-                        if has_byte {
-                            let c = bytes[i];
-                            let ok = if *icase {
-                                c.eq_ignore_ascii_case(b)
-                            } else {
-                                c == *b
-                            };
-                            if ok {
-                                self.add_thread(&mut nlist, &mut seen, gen, th.pc + 1, i + 1, bytes, th.caps);
-                            }
-                        }
-                    }
-                    Inst::Any { dotall } => {
-                        if has_byte && (*dotall || bytes[i] != b'\n') {
-                            self.add_thread(&mut nlist, &mut seen, gen, th.pc + 1, i + 1, bytes, th.caps);
-                        }
-                    }
-                    Inst::Class { negate, bitmap } => {
-                        if has_byte && (bitmap_has(bitmap, bytes[i]) ^ *negate) {
-                            self.add_thread(&mut nlist, &mut seen, gen, th.pc + 1, i + 1, bytes, th.caps);
-                        }
-                    }
-                    Inst::UClass { prop, negate } if has_byte => {
-                        if let Ok(s) = std::str::from_utf8(&bytes[i..]) {
-                            if let Some(ch) = s.chars().next() {
-                                if match_unicode_prop(*prop, ch) ^ *negate {
-                                    let clen = ch.len_utf8();
-                                    if clen == 1 {
-                                        self.add_thread(&mut nlist, &mut seen, gen, th.pc + 1, i + 1, bytes, th.caps);
-                                    } else {
-                                        nlist.push(Thread {
-                                            pc: th.pc,
-                                            wait: clen - 1,
-                                            caps: th.caps,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
+                }
+                self.follow(&mut lists, false, self.start, i, text, &mut [-1; MAX_CAPS * 2]);
+            } else if lists.now.is_empty() {
+                break;
+            }
+            lists.round += 1;
+            let mut now = std::mem::take(&mut lists.now);
+            for th in &mut now {
+                if th.wait == 0 && matches!(self.prog[th.pc], Inst::Match) {
+                    // The threads behind this one are worse matches.
+                    best = Some(th.caps);
+                    break;
+                }
+                if i == text.len() {
+                    continue;
+                }
+                if th.wait == 0 {
+                    th.wait = self.bytes_taken(th.pc, &text[i..]);
+                }
+                if th.wait == 1 {
+                    self.follow(&mut lists, true, th.pc + 1, i + 1, text, &mut th.caps);
+                } else if th.wait > 1 {
+                    lists.next.push(Thread {
+                        pc: th.pc,
+                        wait: th.wait - 1,
+                        caps: th.caps,
+                    });
                 }
             }
-            std::mem::swap(&mut clist, &mut nlist);
+            now.clear();
+            lists.now = std::mem::replace(&mut lists.next, now);
+            i += 1;
         }
         best
+    }
+
+    /// How many bytes at the start of `rest` the instruction matches; 0 for
+    /// none.
+    fn bytes_taken(&self, pc: usize, rest: &[u8]) -> usize {
+        let c = rest[0];
+        let one = match &self.prog[pc] {
+            Inst::Byte { b, icase: true } => c.eq_ignore_ascii_case(b),
+            Inst::Byte { b, icase: false } => c == *b,
+            Inst::Any { dotall } => *dotall || c != b'\n',
+            Inst::Class { negate, bitmap } => bitmap_has(bitmap, c) ^ *negate,
+            Inst::UClass { prop, negate } => {
+                let size = after_empty(rest, 0);
+                let ch = std::str::from_utf8(&rest[..size]).ok().and_then(|s| s.chars().next());
+                return match ch {
+                    Some(ch) if match_unicode_prop(*prop, ch) ^ *negate => size,
+                    _ => 0,
+                };
+            }
+            _ => false,
+        };
+        usize::from(one)
     }
 
     pub fn is_match(&self, text: &[u8]) -> bool {
@@ -914,15 +958,6 @@ impl Regex {
     pub fn find_span(&self, text: &[u8]) -> Option<(usize, usize)> {
         self.find_captures_from(text, 0)
             .map(|c| (c[0] as usize, c[1] as usize))
-    }
-
-    pub fn find_captures_from(&self, text: &[u8], from: usize) -> Option<[isize; MAX_CAPS * 2]> {
-        for start in from..=text.len() {
-            if let Some(c) = self.match_caps_at(text, start) {
-                return Some(c);
-            }
-        }
-        None
     }
 
     pub fn captures<'t>(&self, text: &'t [u8]) -> Vec<Option<&'t [u8]>> {
@@ -962,7 +997,7 @@ impl Regex {
         out
     }
 
-    fn expand_repl(text: &[u8], caps: &[isize; MAX_CAPS * 2], repl: &[u8], out: &mut Vec<u8>) {
+    fn expand_repl(text: &[u8], caps: &Caps, repl: &[u8], out: &mut Vec<u8>) {
         let mut i = 0;
         while i < repl.len() {
             if repl[i] == b'$' && i + 1 < repl.len() {
@@ -1142,5 +1177,8 @@ mod tests {
         assert_eq!(rx("a").split(b"\xffa\xfe"), vec![b"\xff", b"\xfe"]);
         // A count that does not fit in a number is refused, like one above 64.
         assert!(Regex::compile("a{99999999999999999999999}").is_err());
+        for cut in ["a{", "a{1", "a{1,", "a{1,2"] {
+            assert!(Regex::compile(cut).is_err(), "{cut}");
+        }
     }
 }

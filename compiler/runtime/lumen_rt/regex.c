@@ -7,6 +7,10 @@ static void jb_put_mem(JBuf *b, const char *s, size_t n) {
 }
 
 #define RX_MAX_CAPS 16
+/* The largest number in {m,n}, and the most instructions a pattern may become:
+   repeats inside repeats multiply. regex_engine.rs has the same limits. */
+#define RX_MAX_REPEAT 1000
+#define RX_MAX_PROGRAM 50000
 
 enum {
     RX_BYTE = 0,
@@ -38,6 +42,10 @@ typedef struct {
     size_t cap;
     size_t start;
     size_t num_caps;
+    /* The bytes a match can start with, when `has_first` is set. It is not
+       when a match can be empty or start with a \p{..} class. */
+    int has_first;
+    uint64_t first[4];
 } RxProg;
 
 typedef struct {
@@ -185,6 +193,7 @@ static RxFrag rx_empty_frag(RxParse *st) {
 
 static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_pos) {
     *has_atom = 0;
+    if (st->prog.len > RX_MAX_PROGRAM) return 0;
     if (st->pos >= st->len) return 1;
     uint8_t c = st->pat[st->pos];
     if (c == '|' || c == ')') return 1;
@@ -289,39 +298,48 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_p
     return 1;
 }
 
-static int rx_clone_atom(RxParse *st, size_t ap, RxFrag *out) {
-    size_t cur = st->pos; int ha = 0; size_t dummy = 0;
+/* Compile the atom at `ap` once more, for a repeat. Its groups keep their
+   numbers, counted from `first_cap`. */
+static int rx_clone_atom(RxParse *st, size_t ap, size_t first_cap, RxFrag *out) {
+    size_t cur = st->pos, next_cap = st->next_cap; int ha = 0; size_t dummy = 0;
     st->pos = ap;
+    st->next_cap = first_cap;
     int ok = rx_parse_atom(st, &ha, out, &dummy);
     st->pos = cur;
+    st->next_cap = next_cap;
     return ok && ha;
 }
 
+/* The digits at `*pos`, as a number that stays at RX_MAX_REPEAT + 1. */
+static int rx_repeat_number(const RxParse *st, size_t *pos) {
+    int n = 0;
+    while (*pos < st->len && st->pat[*pos] >= '0' && st->pat[*pos] <= '9') {
+        if (n <= RX_MAX_REPEAT) n = n * 10 + (st->pat[*pos] - '0');
+        (*pos)++;
+    }
+    return n > RX_MAX_REPEAT ? RX_MAX_REPEAT + 1 : n;
+}
+
+/* {m}, {m,} or {m,n}: 1, 0 when the brace starts no repeat, -1 for a wrong range. */
 static int rx_parse_brace(RxParse *st, int *min_out, int *has_max, int *max_out) {
-    size_t save = st->pos;
-    if (st->pos >= st->len || st->pat[st->pos] != '{') return 0;
-    st->pos++;
-    int mn = 0, mx = 0, digits = 0;
-    while (st->pos < st->len && st->pat[st->pos] >= '0' && st->pat[st->pos] <= '9') {
-        mn = mn * 10 + (st->pat[st->pos++] - '0'); digits++; if (mn > 64) { st->pos = save; return 0; }
+    size_t pos = st->pos + 1, from = pos;
+    int mn = rx_repeat_number(st, &pos), mx = mn;
+    if (pos == from || pos >= st->len) return 0;
+    *has_max = 1;
+    if (st->pat[pos] == ',') {
+        from = ++pos;
+        mx = rx_repeat_number(st, &pos);
+        if (pos == from) { *has_max = 0; mx = mn; }
     }
-    if (!digits) { st->pos = save; return 0; }
-    if (st->pos < st->len && st->pat[st->pos] == '}') { st->pos++; *min_out = mn; *has_max = 1; *max_out = mn; return 1; }
-    if (st->pos >= st->len || st->pat[st->pos] != ',') { st->pos = save; return 0; }
-    st->pos++;
-    if (st->pos < st->len && st->pat[st->pos] == '}') { st->pos++; *min_out = mn; *has_max = 0; return 1; }
-    digits = 0;
-    while (st->pos < st->len && st->pat[st->pos] >= '0' && st->pat[st->pos] <= '9') {
-        mx = mx * 10 + (st->pat[st->pos++] - '0'); digits++; if (mx > 64) { st->pos = save; return 0; }
-    }
-    if (!digits || mx < mn || st->pos >= st->len || st->pat[st->pos] != '}') { st->pos = save; return 0; }
-    st->pos++;
-    *min_out = mn; *has_max = 1; *max_out = mx;
+    if (pos >= st->len || st->pat[pos] != '}') return 0;
+    if (mx < mn || mx > RX_MAX_REPEAT) return -1;
+    st->pos = pos + 1;
+    *min_out = mn; *max_out = mx;
     return 1;
 }
 
 static int rx_parse_term(RxParse *st, int *has_term, RxFrag *out) {
-    int ha = 0; size_t apos = 0;
+    int ha = 0; size_t apos = 0, first_cap = st->next_cap;
     RxFrag f = {0, NULL, 0, 0};
     if (!rx_parse_atom(st, &ha, &f, &apos)) return 0;
     if (!ha) { *has_term = 0; return 1; }
@@ -355,20 +373,22 @@ static int rx_parse_term(RxParse *st, int *has_term, RxFrag *out) {
             f.start = sidx;
         } else if (q == '{') {
             int mn = 0, has_mx = 0, mx = 0;
-            if (!rx_parse_brace(st, &mn, &has_mx, &mx)) break;
+            int brace = rx_parse_brace(st, &mn, &has_mx, &mx);
+            if (brace < 0) { free(f.outs); return 0; }
+            if (!brace) break;
             int lazy = (st->pos < st->len && st->pat[st->pos] == '?') ? (st->pos++, 1) : 0;
             int have_seq = 0; RxFrag seq = {0, NULL, 0, 0};
             for (int i = 0; i < mn; i++) {
                 RxFrag cp = {0, NULL, 0, 0};
                 if (i == 0) { cp = f; f.outs = NULL; }
-                else if (!rx_clone_atom(st, apos, &cp)) { if (have_seq) free(seq.outs); return 0; }
+                else if (!rx_clone_atom(st, apos, first_cap, &cp)) { if (have_seq) free(seq.outs); return 0; }
                 if (!have_seq) { seq = cp; have_seq = 1; }
                 else { rx_patch(&st->prog, &seq, cp.start); free(seq.outs); seq.outs = cp.outs; seq.nouts = cp.nouts; seq.cap = cp.cap; }
             }
             if (!has_mx) {
                 RxFrag ta = {0, NULL, 0, 0};
                 if (mn == 0) { ta = f; f.outs = NULL; }
-                else if (!rx_clone_atom(st, apos, &ta)) { if (have_seq) free(seq.outs); return 0; }
+                else if (!rx_clone_atom(st, apos, first_cap, &ta)) { if (have_seq) free(seq.outs); return 0; }
                 RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
                 sp.a = lazy ? SIZE_MAX : ta.start; sp.b = lazy ? ta.start : SIZE_MAX;
                 size_t si = rx_emit(&st->prog, sp);
@@ -381,7 +401,7 @@ static int rx_parse_term(RxParse *st, int *has_term, RxFrag *out) {
                 for (int j = 0; j < extra; j++) {
                     RxFrag oa = {0, NULL, 0, 0};
                     if (mn == 0 && j == 0) { oa = f; f.outs = NULL; }
-                    else if (!rx_clone_atom(st, apos, &oa)) { if (have_seq) free(seq.outs); return 0; }
+                    else if (!rx_clone_atom(st, apos, first_cap, &oa)) { if (have_seq) free(seq.outs); return 0; }
                     RxInst sp; memset(&sp, 0, sizeof(sp)); sp.op = RX_SPLIT;
                     sp.a = lazy ? SIZE_MAX : oa.start; sp.b = lazy ? oa.start : SIZE_MAX;
                     size_t si = rx_emit(&st->prog, sp);
@@ -440,6 +460,28 @@ static int rx_parse_alt(RxParse *st, RxFrag *out) {
     return 1;
 }
 
+/* Find the bytes that a match can start with. */
+static void rx_first_bytes(RxProg *p) {
+    uint8_t *seen = (uint8_t *)calloc(p->len, 1);
+    size_t *todo = (size_t *)malloc((p->len * 2 + 1) * sizeof(size_t));
+    size_t len = 0;
+    p->has_first = seen && todo;
+    if (p->has_first) todo[len++] = p->start;
+    while (len > 0 && p->has_first) {
+        size_t pc = todo[--len];
+        if (seen[pc]) continue;
+        seen[pc] = 1;
+        const RxInst *ins = &p->prog[pc];
+        if (ins->op == RX_JMP) todo[len++] = ins->a;
+        else if (ins->op == RX_SPLIT) { todo[len++] = ins->a; todo[len++] = ins->b; }
+        else if (ins->op == RX_SAVE || ins->op == RX_BOL || ins->op == RX_EOL || ins->op == RX_WB) todo[len++] = pc + 1;
+        else if (ins->op == RX_BYTE) rx_bm_set_case(p->first, ins->ch, ins->flags);
+        else if (ins->op == RX_CLASS) for (int i = 0; i < 4; i++) p->first[i] |= ins->negate ? ~ins->bm[i] : ins->bm[i];
+        else p->has_first = 0;
+    }
+    free(seen); free(todo);
+}
+
 static int rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg *out) {
     RxParse st;
     st.pat = (const uint8_t *)pat; st.len = plen; st.pos = 0; st.next_cap = 1; st.flags = 0;
@@ -463,12 +505,27 @@ static int rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg
     rx_emit(&st.prog, m);
     st.prog.start = start_pc;
     st.prog.num_caps = st.next_cap < RX_MAX_CAPS ? st.next_cap : RX_MAX_CAPS;
+    rx_first_bytes(&st.prog);
     *out = st.prog;
     return 1;
 }
 static int rx_compile(const char *pat, size_t plen, RxProg *out) { return rx_compile_flags(pat, plen, NULL, out); }
 
+/* `wait`: bytes of the present character that are still to pass. */
 typedef struct { size_t pc; int wait; ptrdiff_t caps[RX_MAX_CAPS * 2]; } RxThread;
+typedef struct { RxThread *at; size_t len, cap; } RxThreads;
+/* What rx_follow still has to do: follow the program from `pc`, or, when
+   `slot` is not -1, put back the value a RX_SAVE replaced. */
+typedef struct { size_t pc; int slot; ptrdiff_t old; } RxTodo;
+/* The state of one search. `now` and `next` hold the threads at the present
+   byte and at the next one, best first. `seen` holds the round in which an
+   instruction was last reached: one thread per instruction and byte is
+   enough, which is what makes a search linear. */
+typedef struct {
+    RxThreads now, next;
+    size_t *seen, round;
+    RxTodo *todo; size_t todo_cap;
+} RxSearch;
 
 static size_t rx_utf8_len_at(const uint8_t *t, size_t tlen, size_t pos, uint32_t *cp_out) {
     uint8_t c = t[pos];
@@ -490,89 +547,117 @@ static int rx_match_uprop(uint8_t prop, uint32_t cp) {
     return prop == 'L';
 }
 
-static void rx_add_thread(const RxProg *rx, RxThread *list, size_t *llen, size_t *seen, size_t gen,
-                          size_t pc, size_t pos, const uint8_t *txt, size_t tlen, const ptrdiff_t caps[RX_MAX_CAPS * 2]) {
-    if (seen[pc] == gen) return;
-    seen[pc] = gen;
-    const RxInst *ins = &rx->prog[pc];
-    if (ins->op == RX_JMP) {
-        rx_add_thread(rx, list, llen, seen, gen, ins->a, pos, txt, tlen, caps);
-    } else if (ins->op == RX_SPLIT) {
-        rx_add_thread(rx, list, llen, seen, gen, ins->a, pos, txt, tlen, caps);
-        rx_add_thread(rx, list, llen, seen, gen, ins->b, pos, txt, tlen, caps);
-    } else if (ins->op == RX_SAVE) {
-        ptrdiff_t nc[RX_MAX_CAPS * 2]; memcpy(nc, caps, sizeof nc);
-        if (ins->flags >= 0 && ins->flags < RX_MAX_CAPS * 2) nc[ins->flags] = (ptrdiff_t)pos;
-        rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, nc);
-    } else if (ins->op == RX_BOL) {
-        if (pos == 0 || (ins->flags && pos > 0 && txt[pos - 1] == '\n'))
-            rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, caps);
-    } else if (ins->op == RX_EOL) {
-        if (pos == tlen || (ins->flags && pos < tlen && txt[pos] == '\n'))
-            rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, caps);
-    } else if (ins->op == RX_WB) {
-        int pw = (pos > 0 && rx_is_word(txt[pos - 1]));
-        int nw = (pos < tlen && rx_is_word(txt[pos]));
-        if ((pw != nw) ^ ins->negate) rx_add_thread(rx, list, llen, seen, gen, pc + 1, pos, txt, tlen, caps);
-    } else {
-        RxThread th; th.pc = pc; th.wait = 0; memcpy(th.caps, caps, sizeof th.caps);
-        list[(*llen)++] = th;
+static void rx_push_thread(RxThreads *list, size_t pc, int wait, const ptrdiff_t *caps, size_t ncaps) {
+    if (list->len == list->cap) {
+        list->cap = list->cap ? list->cap * 2 : 16;
+        list->at = (RxThread *)realloc(list->at, list->cap * sizeof(RxThread));
+        if (!list->at) lumen_die("regex: out of memory");
     }
+    RxThread *th = &list->at[list->len++];
+    th->pc = pc; th->wait = wait;
+    memcpy(th->caps, caps, ncaps * 2 * sizeof(ptrdiff_t));
 }
 
-static int rx_match_caps_at(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t start, ptrdiff_t best_caps[RX_MAX_CAPS * 2]) {
-    size_t n = rx->len;
-    RxThread *clist = (RxThread *)malloc(n * sizeof(RxThread));
-    RxThread *nlist = (RxThread *)malloc(n * sizeof(RxThread));
-    size_t *seen = (size_t *)calloc(n, sizeof(size_t));
-    size_t clen = 0, gen = 1;
-    int matched = 0;
-    ptrdiff_t init_c[RX_MAX_CAPS * 2];
-    for (int i = 0; i < RX_MAX_CAPS * 2; i++) init_c[i] = -1;
-    rx_add_thread(rx, clist, &clen, seen, gen, rx->start, start, txt, tlen, init_c);
+static void rx_push_todo(RxSearch *se, size_t *len, size_t pc, int slot, ptrdiff_t old) {
+    if (*len == se->todo_cap) {
+        se->todo_cap = se->todo_cap ? se->todo_cap * 2 : 16;
+        se->todo = (RxTodo *)realloc(se->todo, se->todo_cap * sizeof(RxTodo));
+        if (!se->todo) lumen_die("regex: out of memory");
+    }
+    RxTodo item = {pc, slot, old};
+    se->todo[(*len)++] = item;
+}
 
-    for (size_t i = start; i <= tlen && clen > 0; i++) {
-        size_t nlen = 0; gen++;
-        int has_b = (i < tlen);
-        for (size_t k = 0; k < clen; k++) {
-            RxThread *th = &clist[k];
-            if (th->wait > 0) {
-                if (has_b) {
-                    if (th->wait == 1) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
-                    else { th->wait--; nlist[nlen++] = *th; }
-                }
-                continue;
+/* Follow the program from `pc` over everything that takes no byte, and add
+   the threads that wait for the byte at `pos` to `list`. `caps` is the same
+   afterwards. */
+static void rx_follow(const RxProg *rx, RxSearch *se, RxThreads *list, size_t pc, size_t pos,
+                      const uint8_t *txt, size_t tlen, ptrdiff_t *caps) {
+    size_t todo = 0;
+    for (;;) {
+        while (se->seen[pc] != se->round) {
+            se->seen[pc] = se->round;
+            const RxInst *ins = &rx->prog[pc];
+            int passes = 0;
+            if (ins->op == RX_JMP) { pc = ins->a; continue; }
+            if (ins->op == RX_SPLIT) { rx_push_todo(se, &todo, ins->b, -1, 0); pc = ins->a; continue; }
+            if (ins->op == RX_SAVE) {
+                rx_push_todo(se, &todo, 0, ins->flags, caps[ins->flags]);
+                caps[ins->flags] = (ptrdiff_t)pos;
+                passes = 1;
+            } else if (ins->op == RX_BOL) {
+                passes = pos == 0 || (ins->flags && txt[pos - 1] == '\n');
+            } else if (ins->op == RX_EOL) {
+                passes = pos == tlen || (ins->flags && txt[pos] == '\n');
+            } else if (ins->op == RX_WB) {
+                int before = pos > 0 && rx_is_word(txt[pos - 1]);
+                int after = pos < tlen && rx_is_word(txt[pos]);
+                passes = (before != after) ^ ins->negate;
+            } else {
+                rx_push_thread(list, pc, 0, caps, rx->num_caps);
             }
-            const RxInst *ins = &rx->prog[th->pc];
-            if (ins->op == RX_MATCH) { memcpy(best_caps, th->caps, sizeof(ptrdiff_t) * RX_MAX_CAPS * 2); matched = 1; break; }
-            if (!has_b) continue;
-            uint8_t b = txt[i];
-            if (ins->op == RX_BYTE) {
-                int eq = ins->flags ? (rx_tolower(b) == rx_tolower(ins->ch)) : (b == ins->ch);
-                if (eq) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
-            } else if (ins->op == RX_ANY) {
-                if (ins->flags || b != '\n') rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
-            } else if (ins->op == RX_CLASS) {
-                if (rx_bm_has(ins->bm, b) ^ ins->negate) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
-            } else if (ins->op == RX_UCLASS) {
-                uint32_t cp = 0; size_t ul = rx_utf8_len_at(txt, tlen, i, &cp);
-                if (rx_match_uprop(ins->ch, cp) ^ ins->negate) {
-                    if (ul == 1) rx_add_thread(rx, nlist, &nlen, seen, gen, th->pc + 1, i + 1, txt, tlen, th->caps);
-                    else { RxThread nx = *th; nx.wait = (int)(ul - 1); nlist[nlen++] = nx; }
-                }
-            }
+            if (!passes) break;
+            pc++;
         }
-        RxThread *tmp = clist; clist = nlist; nlist = tmp; clen = nlen;
+        while (todo > 0 && se->todo[todo - 1].slot >= 0) { todo--; caps[se->todo[todo].slot] = se->todo[todo].old; }
+        if (todo == 0) return;
+        pc = se->todo[--todo].pc;
     }
-    free(clist); free(nlist); free(seen);
-    return matched;
 }
 
-static int rx_find_caps_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, ptrdiff_t caps[RX_MAX_CAPS * 2]) {
-    for (size_t s = from; s <= tlen; s++) {
-        if (rx_match_caps_at(rx, txt, tlen, s, caps)) return 1;
+/* How many bytes at `i` the instruction matches; 0 for none. */
+static size_t rx_bytes_taken(const RxInst *ins, const uint8_t *txt, size_t tlen, size_t i) {
+    uint8_t b = txt[i];
+    if (ins->op == RX_BYTE) return ins->flags ? rx_tolower(b) == rx_tolower(ins->ch) : b == ins->ch;
+    if (ins->op == RX_ANY) return ins->flags || b != '\n';
+    if (ins->op == RX_CLASS) return (size_t)(rx_bm_has(ins->bm, b) ^ ins->negate);
+    if (ins->op == RX_UCLASS) {
+        uint32_t cp = 0; size_t size = rx_utf8_len_at(txt, tlen, i, &cp);
+        return (rx_match_uprop(ins->ch, cp) ^ ins->negate) ? size : 0;
     }
     return 0;
+}
+
+/* The first match at or after `from`. One pass over the text: a new thread
+   starts at each byte behind the older ones, so an earlier start wins, and
+   two threads at one instruction are never both followed. */
+static int rx_find_caps_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, ptrdiff_t caps[RX_MAX_CAPS * 2]) {
+    RxSearch se; memset(&se, 0, sizeof se);
+    int matched = 0;
+    ptrdiff_t none[RX_MAX_CAPS * 2];
+    for (int i = 0; i < RX_MAX_CAPS * 2; i++) { none[i] = -1; caps[i] = -1; }
+    for (size_t i = from; i <= tlen; i++) {
+        if (!matched) {
+            if (se.now.len == 0 && rx->has_first) {
+                while (i < tlen && !rx_bm_has(rx->first, txt[i])) i++;
+                if (i == tlen) break;
+            }
+            if (!se.seen) {
+                se.seen = (size_t *)calloc(rx->len, sizeof(size_t));
+                if (!se.seen) lumen_die("regex: out of memory");
+                se.round = 1;
+            }
+            rx_follow(rx, &se, &se.now, rx->start, i, txt, tlen, none);
+        } else if (se.now.len == 0) break;
+        se.round++;
+        for (size_t k = 0; k < se.now.len; k++) {
+            RxThread *th = &se.now.at[k];
+            const RxInst *ins = &rx->prog[th->pc];
+            if (ins->op == RX_MATCH) {
+                /* The threads behind this one are worse matches. */
+                memcpy(caps, th->caps, rx->num_caps * 2 * sizeof(ptrdiff_t)); matched = 1;
+                break;
+            }
+            if (i == tlen) continue;
+            if (th->wait == 0) th->wait = (int)rx_bytes_taken(ins, txt, tlen, i);
+            if (th->wait == 1) rx_follow(rx, &se, &se.next, th->pc + 1, i + 1, txt, tlen, th->caps);
+            else if (th->wait > 1) rx_push_thread(&se.next, th->pc, th->wait - 1, th->caps, rx->num_caps);
+        }
+        RxThreads used = se.now;
+        se.now = se.next; se.next = used; se.next.len = 0;
+    }
+    free(se.now.at); free(se.next.at); free(se.seen); free(se.todo);
+    return matched;
 }
 static int rx_find_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_t from, size_t *ms, size_t *me) {
     ptrdiff_t caps[RX_MAX_CAPS * 2];
