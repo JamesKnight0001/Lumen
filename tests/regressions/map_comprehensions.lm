@@ -1,0 +1,127 @@
+# `{key: value for x in items if cond}` on every engine.
+
+struct Point:
+    x: int
+    y: int
+
+impl Point:
+    fn norm(self) = self.x * self.x + self.y * self.y
+
+struct Box:
+    n: int
+
+impl Box:
+    # A user method with the name of a map method.
+    fn keys(self) = "box keys"
+
+fn show(m):
+    let parts = []
+    for k in m.keys():
+        parts.push(f"{k}={m[k]}")
+    return "{" + parts.join(", ") + "}"
+
+fn squares(n):
+    return {i: i * i for i in 0..n}
+
+fn invert(m):
+    return {v: k for k, v in m.items()}
+
+fn scaled(xs, by):
+    let offset = 1
+    return {x: x * by + offset for x in xs}
+
+fn logged(label, v):
+    print(f"eval {label}")
+    return v
+
+fn items_once():
+    print("items once")
+    return [1, 2, 3]
+
+struct Grid:
+    w: int
+
+impl Grid:
+    fn cells(self) = {i: i * self.w for i in 0..self.w}
+
+# one name
+print(show({x: x * x for x in [1, 2, 3]}))
+# two names, and a filter
+print(show({k: v for k, v in [["a", 1], ["b", 2], ["c", 3]] if v > 1}))
+# three names
+print(show({a: b + c for a, b, c in [[1, 2, 3], [4, 5, 6]]}))
+# ranges, at the top level and in a function
+print(show({i: i + 1 for i in 2..5}))
+print(show(squares(4)))
+# empty input, empty range, filter that keeps nothing
+print(show({x: x for x in []}), show({i: i for i in 3..3}), show({x: x for x in [1] if x > 5}))
+# a map's items()
+let ages = {"ann": 30, "bo": 25}
+print(show(invert(ages)))
+print(show({name: age + 1 for name, age in ages.items() if age > 26}))
+# a map and a string as the iterable, as in the list form
+print(show({k: ages[k] for k in ages}))
+print(show({c: c.upper() for c in "abc"}))
+# a repeated key: the later value wins, the key keeps its place
+let last = {p[0]: p[1] for p in [["a", 1], ["b", 2], ["a", 3]]}
+print(show(last), last.len())
+# captured variables: locals, parameters, globals, self
+print(show(scaled([1, 2], 10)))
+let factor = 3
+print(show({x: x * factor for x in [1, 2]}))
+print(show(Grid(w: 3).cells()))
+# a loop name does not change an outer variable of the same name
+let x = "outer"
+let n = {x: 0 for x in [7]}
+print(x, show(n))
+# the iterable may use a name that the loop also binds
+let v = [1, 2]
+print(show({v: v for v in v}))
+# struct and list values
+let pts = {i: Point(x: i, y: i + 1) for i in 0..3}
+print(pts[2].norm(), pts.len())
+let rows = {i: [i, i * 2] for i in [1, 2]}
+print(rows[2][1])
+# nested: in itself, in a list comprehension, and around one
+let table = {i: {j: i * j for j in 1..4 if j <= i} for i in 1..4}
+for i in table.keys():
+    print(i, show(table[i]))
+let maps = [{k: k * m for k in 1..3} for m in [10, 20]]
+for m in maps:
+    print(show(m))
+print(show({r: [c + r for c in 0..3] for r in 0..2}).len())
+# in a lambda
+let make = fn(k) = {i: i * k for i in 1..4}
+print(show(make(5)))
+# order of evaluation: the iterable once, then per element the filter, the
+# key and the value
+let seen = {logged("key", i): logged("value", i * 10) for i in items_once() if logged("if", i) != 2}
+print(show(seen))
+# the result is an ordinary map
+let m = {s: s.len() for s in ["aa", "b"]}
+m["ccc"] = 3
+print(m.keys(), m.values(), m.has("b"), m.get("zz", -1))
+print({w: 1 for w in ["q"]}.keys())
+print(Box(n: 1).keys())
+# a plain literal is as before, also with a key "for"
+let plain = {"for": 1, "in": 2, "if": 3}
+print(show(plain))
+# a generator as the iterable
+fn count_to(n):
+    for i in 0..n:
+        yield i
+
+fn doubled(it):
+    return {i: i * 2 for i in it}
+
+print(show({i: i * i for i in count_to(3)}))
+print(show(doubled(count_to(3))))
+# many elements
+let big = {f"k{i}": [i, f"v{i}"] for i in 0..5000 if i % 2 == 0}
+print(big.len(), big["k4998"][1])
+# two loop names that hide top-level variables, and a changed `mut`
+let k = "K"
+let val = "V"
+mut step = 2
+step = 5
+print(show({k: val * step for k, val in [["a", 1]]}), k, val)

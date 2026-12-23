@@ -22,6 +22,8 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `xs[-1]` | `xs[len(xs) - 1]` |
 | `sorted(xs, key=len)` | `sorted(xs, len)` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
+| `{k: v for k, v in pairs if v}` | `{k: v for k, v in pairs if v > 0}` (the condition is a `bool`) |
+| `{x for x in xs}` | `set.from_list([x for x in xs])` |
 | `k in d` | `k in d` |
 | `sep.join(xs)` | `sep.join(xs)` |
 | `try:` / `except Exception as e:` | `try:` / `catch e:` |
@@ -216,10 +218,11 @@ print(Dog(name: "Rex").speak())   # Rex says woof
 
 ## Loops and tuples
 
-There is no `pass`, `with` or dictionary comprehension. Build a map with a
-loop. Use `defer` for cleanup. A pair is a two-element list. A `for` loop takes
-it apart into two names; a comprehension takes one name, so write
-`[pair[0] for pair in d.items()]`.
+There is no `pass` or `with`. Lists and maps have
+[comprehensions](../syntax/maps.md#map-comprehensions) with one `for`. Use
+`defer` for cleanup. A pair is a two-element list. A `for` loop and a map
+comprehension take it apart into two names; a list comprehension takes one name,
+so write `[pair[0] for pair in d.items()]`.
 
 ```lumen
 let squares = {}

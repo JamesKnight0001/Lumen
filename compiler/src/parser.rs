@@ -8,6 +8,7 @@ use crate::lexer::{Tok, Token};
 mod items;
 mod statements;
 mod expressions;
+mod comprehension;
 mod enums;
 mod fstring;
 use enums::*;

@@ -965,6 +965,12 @@ impl LlvmGen {
         let Expr::Ident(list_var) = iter else {
             return None;
         };
+        // The iterable of a map comprehension (see `parser/comprehension.rs`)
+        // is often not a list. It takes the general path, which also steps a
+        // generator, as the list form does.
+        if list_var.starts_with("#mc") {
+            return None;
+        }
         if Self::stmts_readonly_for_list(list_var, body) {
             Some(list_var.clone())
         } else {

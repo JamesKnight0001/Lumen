@@ -630,12 +630,19 @@ impl Parser {
                 Ok(Expr::List(elems))
             }
             Tok::LBrace => {
+                let line = self.line() as u32;
                 let mut entries = Vec::new();
                 if !self.check(&Tok::RBrace) {
                     loop {
                         let k = self.parse_expr()?;
+                        if entries.is_empty() && self.check(&Tok::For) {
+                            return Err(self.set_comprehension_error());
+                        }
                         self.expect(&Tok::Colon)?;
                         let v = self.parse_expr()?;
+                        if entries.is_empty() && self.check(&Tok::For) {
+                            return self.map_comprehension(k, v, line);
+                        }
                         entries.push((k, v));
                         if !self.comma_continues(&Tok::RBrace) {
                             break;

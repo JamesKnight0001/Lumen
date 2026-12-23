@@ -37,6 +37,30 @@ print(m[1])              # b
 print(len(m))            # 1
 ```
 
+## Map comprehensions
+
+`{key: value for name in iterable}` builds a map. Add `if condition` to keep
+selected items. As in a [list comprehension](lists.md#list-comprehensions),
+there is one `for` clause, and its names are local to the comprehension. Unlike
+the list form, it takes several names, which unpack each item as in a
+[`for` loop](variables.md#destructuring).
+
+```lumen
+let words = ["pear", "fig", "apple"]
+print({w: len(w) for w in words})          # {"pear": 4, "fig": 3, "apple": 5}
+
+let ages = {"ana": 31, "bo": 25}
+print({age: name for name, age in ages.items() if age > 30})   # {31: "ana"}
+
+print({i % 3: i for i in 0..5})            # {0: 3, 1: 4, 2: 2}
+```
+
+For each item the condition runs first, then the key, then the value. When two
+items give the same key, the later value replaces the earlier one and the key
+keeps its first place. Comprehensions can be nested in one another.
+
+Lumen has no set comprehension. Write `set.from_list([x for x in xs])`.
+
 ## Safe lookup
 
 Indexing a **missing** key with `m[key]` is an error. When a key might not be
