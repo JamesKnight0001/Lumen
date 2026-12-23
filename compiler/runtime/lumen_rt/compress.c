@@ -413,7 +413,8 @@ LumenVal lumen_compress_zstd_compress(LumenVal xv, LumenVal lvl) {
     (void)lvl;
     size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, "compress.zstd_compress");
     L2BBuf out; l2b_init(&out);
-    uint8_t hdr[6] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00}; l2b_mem(&out, hdr, 6);
+    /* The window has to be as large as a block: 0x38 is 128 KiB. */
+    uint8_t hdr[6] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38}; l2b_mem(&out, hdr, 6);
     if (n == 0) { uint8_t eb[3] = {0x01, 0x00, 0x00}; l2b_mem(&out, eb, 3); }
     else {
         size_t off = 0;

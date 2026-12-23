@@ -459,7 +459,8 @@ pub(crate) fn zstd_compress(data: &[u8]) -> Vec<u8> {
     let _ = out.pop();
     // Single-segment flag = 0x20 requires 1-byte FCS when len < 256, simpler: 0x00 descriptor + window byte 0x00.
     out.clear();
-    out.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]);
+    // The window has to be as large as a block: 0x38 is 128 KiB.
+    out.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38]);
     if data.is_empty() {
         out.extend_from_slice(&[0x01, 0x00, 0x00]);
         return out;
