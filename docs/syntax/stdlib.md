@@ -216,6 +216,7 @@ print(os.exists("menu ✓.txt"), os.remove("menu ✓.txt"))  # true true
 
 | Function | Does |
 | --- | --- |
+| `io.print(text)` | write a string to standard output, without a newline |
 | `io.eprint(x)` / `io.eprintln(x)` | write to standard error, the second with a newline |
 | `io.stdin_read(n)` | up to `n` bytes of standard input; `""` at its end |
 | `io.flush_stdout()` | send buffered output now |

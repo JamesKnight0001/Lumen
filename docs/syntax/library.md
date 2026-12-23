@@ -333,6 +333,7 @@ Files that are read and written in parts, the terminal and signals. `io.open` gi
 | `io.flush(file)` | Hands buffered output to the system. | |
 | `io.sync(file)` | Waits until the disk has everything written to the file. Returns whether it worked. | |
 | `io.close(file)` | Closes the file. A handle that is not open is ignored. | |
+| `io.print(text)` | Writes a string to standard output, without a line break. A native program writes it out at the next line break, `io.flush_stdout()` or at its end. | |
 | `io.eprint(value)` | Writes to standard error, without a line break. | |
 | `io.eprintln(value)` | Writes a line to standard error. | |
 | `io.flush_stdout()` | Writes out what `print` has buffered. | |

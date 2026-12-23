@@ -145,14 +145,19 @@ impl PartialEq<&str> for LStr {
 
 /// `print`: the parts with a space between them, and the end of the line.
 pub fn print_line(parts: &[LStr]) {
-    use std::io::Write;
     let mut line = parts.iter().map(LStr::as_bytes).collect::<Vec<_>>().join(&b' ');
     line.push(b'\n');
+    write_stdout(&line);
+}
+
+/// Writes to standard output, in order with `print`.
+pub fn write_stdout(data: &[u8]) {
+    use std::io::Write;
     let mut out = std::io::stdout().lock();
-    let result = match out.write_all(&line) {
+    let result = match out.write_all(data) {
         // A Windows console takes text only.
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            out.write_all(String::from_utf8_lossy(&line).as_bytes())
+            out.write_all(String::from_utf8_lossy(data).as_bytes())
         }
         other => other,
     };

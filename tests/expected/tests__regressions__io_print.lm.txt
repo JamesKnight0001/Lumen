@@ -1,0 +1,5 @@
+ab é c
+[1, 2]
+0.1.2.
+caught io.print takes a string; use io.print(str(value))
+last

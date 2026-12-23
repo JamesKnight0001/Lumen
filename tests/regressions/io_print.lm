@@ -1,0 +1,22 @@
+# io.print writes no line break, and stays in order with print.
+import io
+import os
+
+fn main():
+    io.print("a")
+    io.print("")
+    io.print("b é ")
+    print("c")
+    io.print(str([1, 2]))
+    io.print("\n")
+    for i in 0..3:
+        io.print(f"{i}.")
+    print()
+    try:
+        io.print(5)
+    catch e:
+        print("caught", e)
+    io.print("last")
+    os.exit(0)
+
+main()

@@ -96,6 +96,22 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "io",
+        name: "print",
+        arity: 1,
+        symbol: "lumen_io_print",
+        eval: |a| {
+            let Value::Str(s) = arg(a, 0)? else {
+                return Err("io.print takes a string; use io.print(str(value))".into());
+            };
+            crate::lstr::write_stdout(s.as_bytes());
+            // The line is not ended, so nothing else would write it out before
+            // `os.exit` or a wait for input.
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
+        module: "io",
         name: "eprint",
         arity: 1,
         symbol: "lumen_io_eprint",
