@@ -102,7 +102,9 @@ static int64_t cb_dispatch(
         }
         return 0;
     }
+    uint32_t line = lumen_current_line;
     LumenVal r = call_closure(f, av, n);
+    lumen_current_line = line; /* as in run1 */
     int64_t result = lumen_ffi_argint(r);
     lumen_try_pop();
     return result;
@@ -240,7 +242,9 @@ static double cb_dispatch_f64(
         }
         return 0.0;
     }
+    uint32_t line = lumen_current_line;
     LumenVal r = call_closure(f, av, n);
+    lumen_current_line = line; /* as in run1 */
     double result = 0.0;
     if (is_double(r)) result = lumen_to_double(r);
     else if (is_int(r)) result = (double)lumen_to_int(r);

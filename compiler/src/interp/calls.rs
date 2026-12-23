@@ -31,8 +31,11 @@ impl Interp {
         }
         self.call_depth += 1;
         self.call_stack.push(f.name.clone());
+        let line = self.current_line;
         let r = self.invoke_inner(f, args);
-        if r.is_err() && self.error_trace.is_empty() {
+        if r.is_ok() {
+            self.current_line = line;
+        } else if self.error_trace.is_empty() {
             self.error_trace = self.call_stack.iter().rev().cloned().collect();
         }
         self.call_stack.pop();
@@ -111,8 +114,11 @@ impl Interp {
         }
         self.call_depth += 1;
         self.call_stack.push(f.name.clone());
+        let line = self.current_line;
         let r = self.invoke_cap_inner(f, args, captured);
-        if r.is_err() && self.error_trace.is_empty() {
+        if r.is_ok() {
+            self.current_line = line;
+        } else if self.error_trace.is_empty() {
             self.error_trace = self.call_stack.iter().rev().cloned().collect();
         }
         self.call_stack.pop();

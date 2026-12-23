@@ -183,7 +183,7 @@ LumenVal lumen_list_reduce(LumenVal lv, LumenVal init, LumenVal f) {
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "reduce() on non-list", (LumenVal *)&snap_keep);
     LumenVal acc = init;
-    for (size_t i = 0; i < s->len; i++) acc = lumen_call2(f, acc, s->items[i]);
+    for (size_t i = 0; i < s->len; i++) acc = ask2(f, acc, s->items[i]);
     (void)snap_keep;
     return acc;
 }
@@ -192,7 +192,7 @@ LumenVal lumen_list_flat_map(LumenVal lv, LumenVal f) {
     LumenList *s = l1_snapshot_list(lv, "flat_map() on non-list", (LumenVal *)&snap_keep);
     LumenVal out = lumen_list_new(0);
     for (size_t i = 0; i < s->len; i++) {
-        LumenVal r = lumen_call1(f, s->items[i]);
+        LumenVal r = ask1(f, s->items[i]);
         if (lumen_is_ptr(r) && obj_kind(r) == OBJ_LIST) {
             LumenList *sub = (LumenList *)unbox_ptr(r);
             for (size_t j = 0; j < sub->len; j++) lumen_list_push(out, sub->items[j]);
@@ -207,7 +207,7 @@ LumenVal lumen_list_any(LumenVal lv, LumenVal f) {
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "any() on non-list", (LumenVal *)&snap_keep);
     for (size_t i = 0; i < s->len; i++) {
-        if (lumen_truthy(lumen_call1(f, s->items[i]))) { (void)snap_keep; return lumen_true(); }
+        if (lumen_truthy(ask1(f, s->items[i]))) { (void)snap_keep; return lumen_true(); }
     }
     (void)snap_keep;
     return lumen_false();
@@ -216,7 +216,7 @@ LumenVal lumen_list_all(LumenVal lv, LumenVal f) {
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "all() on non-list", (LumenVal *)&snap_keep);
     for (size_t i = 0; i < s->len; i++) {
-        if (!lumen_truthy(lumen_call1(f, s->items[i]))) { (void)snap_keep; return lumen_false(); }
+        if (!lumen_truthy(ask1(f, s->items[i]))) { (void)snap_keep; return lumen_false(); }
     }
     (void)snap_keep;
     return lumen_true();
@@ -240,7 +240,7 @@ LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
     LumenList *s = l1_snapshot_list(lv, "group_by() on non-list", (LumenVal *)&snap_keep);
     LumenVal mp = lumen_map_new();
     for (size_t i = 0; i < s->len; i++) {
-        LumenVal k = lumen_call1(f, s->items[i]);
+        LumenVal k = ask1(f, s->items[i]);
         LumenVal grp = lumen_map_get(mp, k);
         if (lumen_is_nil(grp)) { grp = lumen_list_new(4); lumen_map_set(mp, k, grp); }
         lumen_list_push(grp, s->items[i]);

@@ -59,6 +59,7 @@ impl LlvmGen {
             raw_fslots,
             raw_var,
             infallible,
+            last_expr: std::ptr::null(),
             dbg_sp,
             dbg_line: fn_line,
             dbg_vars: Vec::new(),
@@ -233,6 +234,43 @@ impl LlvmGen {
     }
 
     // ---- statements ----
+    /// Notes the line that an error reports from here on.
+    fn store_line(&mut self, line: usize, ctx: &Ctx, out: &mut String) {
+        if ctx.infallible {
+            return;
+        }
+        // store directly to the runtime's line global instead of calling
+        // lumen_set_line - a call is an optimization barrier on every
+        // statement. Matches the asm backend (mov [rip+lumen_current_line]).
+        // In try-functions we keep the CALL: a bare store can be sunk or
+        // reordered across the custom setjmp/longjmp, scrambling which
+        // line a fault reports. The call is opaque, so it stays put.
+        if ctx.has_try {
+            self.need("lumen_set_line", "void @lumen_set_line(i32)");
+            let _ = writeln!(out, "  call void @lumen_set_line(i32 {line})");
+        } else {
+            if self.declared.insert("@lumen_current_line".into()) {
+                self.decls
+                    .push_str("@lumen_current_line = external global i32\n");
+            }
+            let _ = writeln!(out, "  store i32 {line}, ptr @lumen_current_line");
+        }
+    }
+
+    /// Stores the line of the statement again after the call `e`.
+    pub(super) fn line_after(&mut self, e: &Expr, ctx: &Ctx, out: &mut String) {
+        let is_variable = |name: &str| {
+            ctx.locals.contains_key(name)
+                || self.statics.contains_key(name)
+                || self.value_statics.iter().any(|(n, _)| n == name)
+        };
+        if !std::ptr::eq(e, ctx.last_expr)
+            && crate::lines::calls_program(e, &self.fns, &self.methods, is_variable)
+        {
+            self.store_line(ctx.dbg_line, ctx, out);
+        }
+    }
+
     pub(super) fn gen_stmt(
         &mut self,
         s: &Stmt,
@@ -240,6 +278,7 @@ impl LlvmGen {
         out: &mut String,
         term: &mut bool,
     ) -> Result<(), String> {
+        ctx.last_expr = crate::lines::last_expr(s);
         match s {
             Stmt::SrcLine(n) => {
                 ctx.dbg_line = (*n).max(1) as usize;
@@ -249,22 +288,7 @@ impl LlvmGen {
                 if ctx.dbg_sp.is_some() {
                     debug_info::mark(out, ctx.dbg_line);
                 }
-                // store directly to the runtime's line global instead of calling
-                // lumen_set_line - a call is an optimization barrier on every
-                // statement. Matches the asm backend (mov [rip+lumen_current_line]).
-                // In try-functions we keep the CALL: a bare store can be sunk or
-                // reordered across the custom setjmp/longjmp, scrambling which
-                // line a fault reports. The call is opaque, so it stays put.
-                if ctx.has_try {
-                    self.need("lumen_set_line", "void @lumen_set_line(i32)");
-                    let _ = writeln!(out, "  call void @lumen_set_line(i32 {n})");
-                } else {
-                    if self.declared.insert("@lumen_current_line".into()) {
-                        self.decls
-                            .push_str("@lumen_current_line = external global i32\n");
-                    }
-                    let _ = writeln!(out, "  store i32 {n}, ptr @lumen_current_line");
-                }
+                self.store_line(ctx.dbg_line, ctx, out);
             }
             Stmt::Let { name, ty, value, .. } => {
                 let has_parts = match ty {
@@ -489,6 +513,9 @@ impl LlvmGen {
                 let end = self.label("wend");
                 let _ = writeln!(out, "  br label %{top}");
                 let _ = writeln!(out, "{top}:");
+                if !crate::lines::is_plain_condition(cond) {
+                    self.store_line(ctx.dbg_line, ctx, out);
+                }
                 let c = self.gen_truthy(cond, ctx, out)?;
                 let _ = writeln!(out, "  br i1 {c}, label %{bodyl}, label %{end}");
                 let _ = writeln!(out, "{bodyl}:");
@@ -636,8 +663,10 @@ impl LlvmGen {
             branches.push((c, b));
         }
         let mut all_term = true;
+        let line = ctx.dbg_line;
         for (i, (c, b)) in branches.iter().enumerate() {
             if i > 0 {
+                ctx.dbg_line = line;
                 ctx.local_kinds = base.clone();
                 ctx.var_types = base_types.clone();
             }

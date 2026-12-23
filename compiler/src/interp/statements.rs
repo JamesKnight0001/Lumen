@@ -173,8 +173,10 @@ impl Interp {
             }
             Stmt::While { cond, body } => {
                 let before_types = self.cur_types.clone();
+                let line = self.current_line;
                 let res = (|| -> Result<Flow, String> {
                     loop {
+                        self.current_line = line;
                         let cv = self.eval(cond, env)?;
                         if !self.value_truthy(&cv)? {
                             break;

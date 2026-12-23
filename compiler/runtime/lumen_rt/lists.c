@@ -60,7 +60,7 @@ LumenVal lumen_index_get(LumenVal obj, LumenVal key) {
     int k = obj_kind(obj);
     if (k == OBJ_STRUCT && lumen_has_ops) {
         void *fn = lumen_find_op(obj, LUMEN_OP_GETITEM);
-        if (fn) return ((LumenVal (*)(LumenVal, LumenVal))fn)(obj, key);
+        if (fn) return run2(fn, obj, key);
     }
     if (k == OBJ_MAP) return lumen_map_index_get(obj, key);
     if (k == OBJ_LIST) return lumen_list_get(obj, lumen_require_int(key, "list index must be int"));
@@ -80,7 +80,7 @@ void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
     if (k == OBJ_STRUCT && lumen_has_ops) {
         void *fn = lumen_find_op(obj, LUMEN_OP_SETITEM);
         if (fn) {
-            ((LumenVal (*)(LumenVal, LumenVal, LumenVal))fn)(obj, key, val);
+            run3(fn, obj, key, val);
             return;
         }
     }
@@ -152,7 +152,7 @@ LumenVal lumen_iter_start(LumenVal target) {
     if (lumen_has_ops && obj_kind(target) == OBJ_STRUCT) {
         void *iter_fn = lumen_find_op(target, LUMEN_OP_ITER);
         if (iter_fn) {
-            target = ((LumenVal (*)(LumenVal))iter_fn)(target);
+            target = run1(iter_fn, target);
         }
         if (obj_kind(target) == OBJ_STRUCT) {
             if (lumen_find_op(target, LUMEN_OP_STEP) || lumen_find_op(target, LUMEN_OP_NEXT)) {
@@ -174,14 +174,14 @@ int64_t lumen_iter_next(LumenVal it, int64_t *idx, LumenVal *out) {
     if (lumen_has_ops && k == OBJ_STRUCT) {
         void *step_fn = lumen_find_op(it, LUMEN_OP_STEP);
         if (step_fn) {
-            LumenVal ok = ((LumenVal (*)(LumenVal))step_fn)(it);
+            LumenVal ok = run1(step_fn, it);
             if (!lumen_truthy(ok)) return 0;
             *out = lumen_struct_get(it, "__val");
             return 1;
         }
         void *next_fn = lumen_find_op(it, LUMEN_OP_NEXT);
         if (next_fn) {
-            LumenVal v = ((LumenVal (*)(LumenVal))next_fn)(it);
+            LumenVal v = run1(next_fn, it);
             if (lumen_is_nil(v)) return 0;
             *out = v;
             return 1;
@@ -372,6 +372,20 @@ LumenVal lumen_call_argv(LumenVal f, LumenVal *args, int64_t argc) {
 LumenVal lumen_call0(LumenVal f) { return call_closure(f, NULL, 0); }
 LumenVal lumen_call1(LumenVal f, LumenVal a) { LumenVal v[1] = {a}; return call_closure(f, v, 1); }
 LumenVal lumen_call2(LumenVal f, LumenVal a, LumenVal b) { LumenVal v[2] = {a, b}; return call_closure(f, v, 2); }
+// The same for a call that the runtime makes for `map`, `sort_by` and others:
+// the line goes back to the statement that called them, see run1.
+static LumenVal ask1(LumenVal f, LumenVal a) {
+    uint32_t line = lumen_current_line;
+    LumenVal v = lumen_call1(f, a);
+    lumen_current_line = line;
+    return v;
+}
+static LumenVal ask2(LumenVal f, LumenVal a, LumenVal b) {
+    uint32_t line = lumen_current_line;
+    LumenVal v = lumen_call2(f, a, b);
+    lumen_current_line = line;
+    return v;
+}
 LumenVal lumen_call3(LumenVal f, LumenVal a, LumenVal b, LumenVal c) { LumenVal v[3] = {a, b, c}; return call_closure(f, v, 3); }
 LumenVal lumen_call4(LumenVal f, LumenVal a, LumenVal b, LumenVal c, LumenVal d) {
     LumenVal v[4] = {a, b, c, d};
@@ -394,7 +408,7 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
     }
     LumenVal out = lumen_list_new((int64_t)s->len);
     for (size_t i = 0; i < s->len; i++) {
-        LumenVal r = lumen_call1(f, s->items[i]);
+        LumenVal r = ask1(f, s->items[i]);
         lumen_list_push(out, r);
     }
     (void)snap_keep;
@@ -414,7 +428,7 @@ LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
     }
     LumenVal out = lumen_list_new(0);
     for (size_t i = 0; i < s->len; i++) {
-        LumenVal keep = lumen_call1(f, s->items[i]);
+        LumenVal keep = ask1(f, s->items[i]);
         if (lumen_truthy(keep)) lumen_list_push(out, s->items[i]);
     }
     (void)snap_keep;

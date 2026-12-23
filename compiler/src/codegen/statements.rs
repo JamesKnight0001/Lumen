@@ -29,6 +29,7 @@ impl Codegen {
                         var_types: HashMap::new(),
                         stack_size: 0,
                         loop_stack: Vec::new(),
+            last_expr: std::ptr::null(),
                         try_depth: 0,
                         struct_hint: None,
                         func_name: f.name.clone(),
@@ -107,6 +108,7 @@ impl Codegen {
             var_types: HashMap::new(),
             stack_size: 0,
             loop_stack: Vec::new(),
+            last_expr: std::ptr::null(),
             try_depth: 0,
             struct_hint,
             func_name: f.name.clone(),
@@ -299,7 +301,23 @@ impl Codegen {
         Some(reg)
     }
 
+    /// Notes the line that an error reports from here on.
+    fn store_line(&self, out: &mut String) {
+        let _ = writeln!(out, "    mov dword ptr [rip + lumen_current_line], {}", self.cur_line);
+    }
+
+    /// Stores the line of the statement again after the call `e`.
+    pub(super) fn line_after(&self, e: &Expr, ctx: &FnCtx, out: &mut String) {
+        let is_variable = |name: &str| ctx.locals.contains_key(name);
+        if !std::ptr::eq(e, ctx.last_expr)
+            && crate::lines::calls_program(e, &self.fns, &self.methods, is_variable)
+        {
+            self.store_line(out);
+        }
+    }
+
     pub(super) fn gen_stmt(&mut self, s: &Stmt, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
+        ctx.last_expr = crate::lines::last_expr(s);
         match s {
             Stmt::Let { name, ty, value, .. } => {
                 let kind = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)
@@ -502,6 +520,7 @@ impl Codegen {
                 elifs,
                 els,
             } => {
+                let line = self.cur_line;
                 let before_kinds = ctx.local_kinds.clone();
                 let before_types = ctx.var_types.clone();
                 let mut arm_kinds: Vec<HashMap<String, RecvKind>> = Vec::new();
@@ -516,6 +535,7 @@ impl Codegen {
                 arm_types.push(ctx.var_types.clone());
                 let _ = writeln!(out, "    jmp {end}\n{next}:");
                 for (c, body) in elifs {
+                    self.cur_line = line;
                     // Sibling arms do not see each other's locals (P3-06 in the
                     // backend kind map; the optimizer used to hide this by
                     // deleting `if false` arms).
@@ -592,6 +612,9 @@ impl Codegen {
                 let top = self.new_label("wtop");
                 let end = self.new_label("wend");
                 let _ = writeln!(out, "{top}:");
+                if !crate::lines::is_plain_condition(cond) {
+                    self.store_line(out);
+                }
                 self.cond_false(cond, ctx, out, &end)?;
                 self.poll_cond(body, out);
                 ctx.loop_stack
@@ -737,7 +760,7 @@ impl Codegen {
             }
             Stmt::SrcLine(n) => {
                 self.cur_line = *n;
-                let _ = writeln!(out, "    mov dword ptr [rip + lumen_current_line], {n}");
+                self.store_line(out);
             }
             Stmt::Yield(_) => return Err(self.err("internal: unlowered yield in codegen")),
         }

@@ -440,6 +440,7 @@ impl Codegen {
                             .is_some_and(|f| f.params.len() == args.len())
                     {
                         self.raw_call(n, args, ctx, out)?;
+                        self.line_after(e, ctx, out);
                         return Ok(());
                     }
                 }

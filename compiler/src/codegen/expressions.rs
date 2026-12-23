@@ -335,8 +335,14 @@ impl Codegen {
                 }
             }
             Expr::Binary { op, lhs, rhs } => self.gen_binary(*op, lhs, rhs, ctx, out)?,
-            Expr::Method { obj, name, args } => self.gen_method(obj, name, args, ctx, out)?,
-            Expr::Call { callee, args } => self.gen_call(callee, args, ctx, out)?,
+            Expr::Method { obj, name, args } => {
+                self.gen_method(obj, name, args, ctx, out)?;
+                self.line_after(e, ctx, out);
+            }
+            Expr::Call { callee, args } => {
+                self.gen_call(callee, args, ctx, out)?;
+                self.line_after(e, ctx, out);
+            }
             Expr::NamedCall { callee, args } => self.gen_ncall(callee, args, ctx, out)?,
             Expr::TypeApp { .. } => {
                 return Err("internal: unmonomorphized type application reached codegen".into())

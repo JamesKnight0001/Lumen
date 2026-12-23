@@ -36,6 +36,10 @@ impl Methods {
         self.all.insert(key, method);
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.structs_by_method.contains_key(name)
+    }
+
     /// The structs that have a method `name`, sorted.
     pub fn candidates(&self, name: &str) -> Vec<String> {
         self.structs_by_method.get(name).into_iter().flatten().cloned().collect()

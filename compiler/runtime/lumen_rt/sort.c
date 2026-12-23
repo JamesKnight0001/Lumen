@@ -160,7 +160,7 @@ LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
     /* Records of a key and its item. */
     LumenVal records = lumen_list_new((int64_t)s->len * 2);
     for (size_t i = 0; i < s->len; i++) {
-        lumen_list_push(records, lumen_call1(f, s->items[i]));
+        lumen_list_push(records, ask1(f, s->items[i]));
         lumen_list_push(records, s->items[i]);
     }
     LumenList *spare = l1_snapshot_list(records, "sort_by() on non-list", (LumenVal *)&keep_spare);

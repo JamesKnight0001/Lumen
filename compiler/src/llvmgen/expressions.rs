@@ -498,8 +498,16 @@ impl LlvmGen {
             Expr::InlineAsm { .. } => {
                 Err("inline asm(...) requires `@nogc` or `--kind freestanding`".into())
             }
-            Expr::Call { callee, args } => self.gen_call(callee, args, ctx, out),
-            Expr::Method { obj, name, args } => self.gen_method(obj, name, args, ctx, out),
+            Expr::Call { callee, args } => {
+                let v = self.gen_call(callee, args, ctx, out)?;
+                self.line_after(e, ctx, out);
+                Ok(v)
+            }
+            Expr::Method { obj, name, args } => {
+                let v = self.gen_method(obj, name, args, ctx, out)?;
+                self.line_after(e, ctx, out);
+                Ok(v)
+            }
             Expr::Closure { fn_name, captures } => self.gen_closure(fn_name, captures, ctx, out),
             Expr::Lambda { .. } => Err("internal: lambda should be lifted before codegen".into()),
             Expr::Await(_) => Err("internal: await should be lowered before codegen".into()),

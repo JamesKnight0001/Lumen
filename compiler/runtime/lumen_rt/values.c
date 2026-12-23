@@ -586,6 +586,31 @@ void lumen_set_line(uint32_t n) {
     lumen_current_line = n;
 }
 
+/* The runtime runs Lumen code through these: operators and methods that a
+   struct defines, and functions passed to `map`, `sort_by` and others. That
+   code stores lines of its own, so the line of the statement that asked for it
+   is put back. An error leaves with a longjmp and keeps the line it names. */
+static LumenVal run1(void *fn, LumenVal a) {
+    uint32_t line = lumen_current_line;
+    LumenVal v = ((LumenVal (*)(LumenVal))fn)(a);
+    lumen_current_line = line;
+    return v;
+}
+
+static LumenVal run2(void *fn, LumenVal a, LumenVal b) {
+    uint32_t line = lumen_current_line;
+    LumenVal v = ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
+    lumen_current_line = line;
+    return v;
+}
+
+static LumenVal run3(void *fn, LumenVal a, LumenVal b, LumenVal c) {
+    uint32_t line = lumen_current_line;
+    LumenVal v = ((LumenVal (*)(LumenVal, LumenVal, LumenVal))fn)(a, b, c);
+    lumen_current_line = line;
+    return v;
+}
+
 #include <stdint.h>
 #include <stddef.h>
 // Win64 callee-saved state that a longjmp must restore: rbx, rbp, r12-r15,

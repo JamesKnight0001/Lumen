@@ -263,7 +263,7 @@ static void print_val(LumenVal v, int top, int depth) {
             void *repr_fn = !top ? lumen_find_op(v, LUMEN_OP_REPR) : NULL;
             void *str_fn = repr_fn ? repr_fn : lumen_find_op(v, LUMEN_OP_STR);
             if (str_fn) {
-                LumenVal sv = ((LumenVal (*)(LumenVal))str_fn)(v);
+                LumenVal sv = run1(str_fn, v);
                 if (!lumen_is_ptr(sv) || ((LumenObj *)unbox_ptr(sv))->kind != OBJ_STR)
                     lumen_die(repr_fn ? "__repr__ must return str" : "__str__ must return str");
                 LumenStr *ss = (LumenStr *)unbox_ptr(sv);
@@ -355,7 +355,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
             void *repr_fn = !top ? lumen_find_op(v, LUMEN_OP_REPR) : NULL;
             void *str_fn = repr_fn ? repr_fn : lumen_find_op(v, LUMEN_OP_STR);
             if (str_fn) {
-                LumenVal sv = ((LumenVal (*)(LumenVal))str_fn)(v);
+                LumenVal sv = run1(str_fn, v);
                 if (!lumen_is_ptr(sv) || ((LumenObj *)unbox_ptr(sv))->kind != OBJ_STR)
                     lumen_die(repr_fn ? "__repr__ must return str" : "__str__ must return str");
                 LumenStr *ss = (LumenStr *)unbox_ptr(sv);

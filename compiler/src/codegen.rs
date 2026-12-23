@@ -63,6 +63,8 @@ struct FnCtx {
     var_types: HashMap<String, Type>,
     stack_size: i32,
     loop_stack: Vec<(String, String, usize)>,
+    /// The end of the current statement, see lines.rs.
+    last_expr: *const Expr,
     try_depth: usize,
     struct_hint: Option<String>,
     func_name: String,

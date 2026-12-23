@@ -319,7 +319,9 @@ impl LlvmGen {
                         .get(n)
                         .is_some_and(|f| f.params.len() == args.len())
                 {
-                    return self.gen_raw_call(n, args, ctx, out);
+                    let v = self.gen_raw_call(n, args, ctx, out)?;
+                    self.line_after(e, ctx, out);
+                    return Ok(v);
                 }
                 let v = self.gen_expr(e, ctx, out)?;
                 Ok(self.unbox_int(&v, out))

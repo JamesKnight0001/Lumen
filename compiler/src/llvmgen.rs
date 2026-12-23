@@ -154,6 +154,8 @@ struct Ctx {
     // True inside raw_var when the body cannot raise runtime errors, allowing
     // SrcLine stores to @lumen_current_line to be elided.
     infallible: bool,
+    // The end of the current statement, see lines.rs.
+    last_expr: *const Expr,
     dbg_sp: Option<usize>,
     dbg_line: usize,
     dbg_vars: Vec<DebugVar>,
