@@ -55,9 +55,9 @@ fn main():
     print(power(2, 10))  # 1024
 ```
 
-Every parameter after the first default also needs a default. A named
-function with defaults must be called directly. To use it as a callback,
-wrap the direct call in a closure such as `fn(x) = power(x)`. For a method
+Every parameter after the first default also needs a default. As a value,
+such as in `[1, 2].map(power)`, a function takes only the arguments without a
+default. For a method
 with a computed default and an unknown receiver type, supply the argument
 explicitly if the native compiler cannot resolve the call.
 
