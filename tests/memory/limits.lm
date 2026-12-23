@@ -1,0 +1,30 @@
+# Program for limits.py: one library call that needs several large buffers.
+import bytes
+import compress
+import crypto
+import decimal
+import encoding
+import json
+import os
+import regex
+
+fn main():
+    input()  # limits.py sets the limit before it sends this line
+    let name = os.user_args()[0]
+    let text = "12 b".repeat(5000000)
+    if name == "hex":
+        print(bytes.to_hex(text).len())
+    elif name == "base64":
+        print(encoding.b64url_encode(text).len())
+    elif name == "sha256":
+        print(crypto.sha256(text).len())
+    elif name == "json":
+        print(json.stringify([text]).len())
+    elif name == "replace":
+        print(text.replace("b", "cdefgh").len())
+    elif name == "regex":
+        print(regex.is_match("c$", text))
+    elif name == "gzip":
+        print(compress.gzip(text).len() < text.len())
+    elif name == "decimal":
+        print(decimal.add("1".repeat(20000000), "1").len())
