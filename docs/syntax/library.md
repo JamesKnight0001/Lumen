@@ -164,3 +164,66 @@ Messages go to the error output, as `[INFO] text`.
 | --- | --- | --- |
 | `cli.parse(args, spec)` | Splits command-line words, such as `os.user_args()`, into a map with `flags`, `options` and `positionals`. `spec` is a map: `flags` lists the names without a value, `defaults` maps option names to values. `--` ends the options. | `cli.parse(["-v", "--out", "x", "in"], {"flags": ["v"]})` -> `{"flags": {"v": true}, "options": {"out": "x"}, "positionals": ["in"]}` |
 | `cli.args()` | The raw command line, the same as `os.args()`. | |
+
+## math
+
+Arguments are ints or floats. Every result is a float, also for whole numbers, except `gcd`, `lcm` and `factorial`. Angles are in radians. A result that no number can express is `NaN` or `inf`, not an error. A value that is not a number raises.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `math.pi()` | The number pi. | `math.pi()` -> `3.141592653589793` |
+| `math.e()` | The number e. | `math.e()` -> `2.718281828459045` |
+| `math.tau()` | Two times pi. | `math.tau()` -> `6.283185307179586` |
+| `math.inf()` | Positive infinity. | `-math.inf()` -> `-inf` |
+| `math.abs(x)` | The value without its sign. | `math.abs(-3)` -> `3.0` |
+| `math.sign(x)` | `1.0`, `-1.0`, or `0.0` for zero and `NaN`. | `math.sign(-4)` -> `-1.0` |
+| `math.copysign(x, y)` | `x` with the sign of `y`. | `math.copysign(3, -0.0)` -> `-3.0` |
+| `math.floor(x)` | The largest whole number that is not more than `x`. | `math.floor(-2.5)` -> `-3.0` |
+| `math.ceil(x)` | The smallest whole number that is not less than `x`. | `math.ceil(2.1)` -> `3.0` |
+| `math.round(x)` | The nearest whole number. A half goes away from zero. | `math.round(-2.5)` -> `-3.0` |
+| `math.trunc(x)` | `x` without its fraction. | `math.trunc(-2.7)` -> `-2.0` |
+| `math.min(a, b)` | The smaller of two numbers. | `math.min(3, 2)` -> `2.0` |
+| `math.max(a, b)` | The larger of two numbers. | `math.max(3, 2)` -> `3.0` |
+| `math.fmod(x, y)` | The remainder of `x / y`, with the sign of `x`. | `math.fmod(-7, 3)` -> `-1.0` |
+| `math.sqrt(x)` | The square root. `NaN` for a negative number. | `math.sqrt(16)` -> `4.0` |
+| `math.cbrt(x)` | The cube root. | `math.cbrt(27)` -> `3.0` |
+| `math.pow(x, y)` | `x` to the power `y`. | `math.pow(2, 10)` -> `1024.0` |
+| `math.hypot(x, y)` | `sqrt(x*x + y*y)`, without overflow in between. | `math.hypot(3, 4)` -> `5.0` |
+| `math.exp(x)` | e to the power `x`. | `math.exp(0)` -> `1.0` |
+| `math.expm1(x)` | `exp(x) - 1`, accurate for small `x`. | `math.expm1(0)` -> `0.0` |
+| `math.log(x)` | The natural logarithm. `-inf` for zero, `NaN` for a negative number. | `math.log(math.e())` -> `1.0` |
+| `math.log1p(x)` | `log(1 + x)`, accurate for small `x`. | `math.log1p(0)` -> `0.0` |
+| `math.log2(x)` | The logarithm to base 2. | `math.log2(8)` -> `3.0` |
+| `math.log10(x)` | The logarithm to base 10. | `math.log10(1000)` -> `3.0` |
+| `math.sin(x)` | The sine. | `math.sin(0)` -> `0.0` |
+| `math.cos(x)` | The cosine. | `math.cos(0)` -> `1.0` |
+| `math.tan(x)` | The tangent. | `math.tan(0)` -> `0.0` |
+| `math.asin(x)` | The angle whose sine is `x`, for `x` from -1 to 1. | `math.asin(1)` -> `1.5707963267948966` |
+| `math.acos(x)` | The angle whose cosine is `x`, for `x` from -1 to 1. | `math.acos(1)` -> `0.0` |
+| `math.atan(x)` | The angle whose tangent is `x`. | `math.atan(1)` -> `0.7853981633974483` |
+| `math.atan2(y, x)` | The angle of the point `(x, y)`, from -pi to pi. | `math.atan2(1, 1)` -> `0.7853981633974483` |
+| `math.sinh(x)` | The hyperbolic sine. | `math.sinh(0)` -> `0.0` |
+| `math.cosh(x)` | The hyperbolic cosine. | `math.cosh(0)` -> `1.0` |
+| `math.tanh(x)` | The hyperbolic tangent. | `math.tanh(0)` -> `0.0` |
+| `math.deg(x)` | Radians as degrees. | `math.deg(math.pi())` -> `180.0` |
+| `math.rad(x)` | Degrees as radians. | `math.rad(180)` -> `3.141592653589793` |
+| `math.isnan(x)` | Whether `x` is `NaN`. | `math.isnan(math.sqrt(-1))` -> `true` |
+| `math.isinf(x)` | Whether `x` is positive or negative infinity. | `math.isinf(math.inf())` -> `true` |
+| `math.isfinite(x)` | Whether `x` is neither infinite nor `NaN`. | `math.isfinite(1)` -> `true` |
+| `math.erf(x)` | The error function. | `math.erf(0)` -> `0.0` |
+| `math.erfc(x)` | `1 - erf(x)`. | `math.erfc(0)` -> `1.0` |
+| `math.tgamma(x)` | The gamma function. | |
+| `math.lgamma(x)` | The natural logarithm of the absolute value of the gamma function. | |
+| `math.gcd(a, b)` | The greatest common divisor, never negative. Fractions are cut off first. | `math.gcd(-12, 18)` -> `6` |
+| `math.lcm(a, b)` | The least common multiple, never negative; 0 if either is 0. Fractions are cut off first. A result past the int range wraps around. | `math.lcm(4, 6)` -> `12` |
+| `math.factorial(n)` | `n!` as an int, for `n` from 0 to 20. Raises for a negative number and for a result that does not fit in an int. | `math.factorial(5)` -> `120` |
+| `math.complex(re, im)` | A complex number, which is the list `[re, im]`. | `math.complex(1, 2)` -> `[1.0, 2.0]` |
+| `math.c_add(a, b)` | The sum of two complex numbers. Raises if one is not a list of two numbers. | `math.c_add([1, 2], [3, 4])` -> `[4.0, 6.0]` |
+| `math.c_sub(a, b)` | The difference `a - b`. | `math.c_sub([1, 2], [3, 4])` -> `[-2.0, -2.0]` |
+| `math.c_mul(a, b)` | The product. | `math.c_mul([1, 2], [3, 4])` -> `[-5.0, 10.0]` |
+| `math.c_div(a, b)` | The quotient `a / b`. Both parts are `NaN` or infinite if `b` is zero. | `math.c_div([2, 4], [2, 0])` -> `[1.0, 2.0]` |
+| `math.c_abs(a)` | The distance of the complex number from zero. | `math.c_abs([3, 4])` -> `5.0` |
+| `math.mean(list)` | The average of a list of numbers. `0.0` for an empty list. | `math.mean([1, 2, 6])` -> `3.0` |
+| `math.median(list)` | The middle value, or the average of the two middle ones. `0.0` for an empty list. | `math.median([3, 1, 2, 10])` -> `2.5` |
+| `math.variance(list)` | The population variance: the sum of squared differences from the mean, divided by the number of values. `0.0` for an empty list. | `math.variance([1, 2, 3, 4])` -> `1.25` |
+| `math.stdev(list)` | The population standard deviation, the square root of `variance`. | `math.stdev([2, 4, 4, 4, 5, 5, 7, 9])` -> `2.0` |
