@@ -50,7 +50,8 @@ class Service:
         self.log: list[str] = []
         self.p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
-                                  creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                                  creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                                  start_new_session=os.name != "nt")
         ready = threading.Event()
 
         def read():

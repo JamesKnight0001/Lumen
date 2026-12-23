@@ -33,6 +33,7 @@ tests/*
 !tests/expected/
 !tests/regressions/
 !tests/journeys/
+!tests/ports/
 !tests/abi/
 !tests/concurrency/
 !tests/diagnostics/

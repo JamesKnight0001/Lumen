@@ -133,6 +133,10 @@ in QEMU and finds the source line of each reported address.
 - `python tests/interop/bindgen_headers.py` runs `lumen bindgen` on `bindgen_sample.h` and, when the C compiler finds them, on the zlib, sqlite3 and curl headers. The bindings must compile, match C's record sizes and alignments, and give C's results on all four engines. A header that is not installed is reported as SKIP.
 - To prove a check compares something, run `--mutate CASE.INDEX=TYPE`, for example `--mutate mixed.1=f64`. That declares one parameter wrongly, and the run must fail.
 
+## Ports from Python
+
+- `python tests/ports/run_ports_test.py` compares the programs in `examples/ports` with the CPython 3.11 programs they were ported from, through `lumen run` and as LLVM builds: output, exit status and written files of `json.tool` and of the report script, and status, chosen headers and body of the replies of `http.server` on loopback ports. It says SKIP without a CPython 3.11; set `LUMEN_CPYTHON` to name one. `--only json_tool,report` picks ports. Run it after changes to `io`, `http`, `net`, `csv`, f-string formats or the examples. The gate's `python-ports` suite runs it at the full level.
+
 ## Optional C runtime checks
 
 The tracked C harness calls the runtime directly and checks ordered-map deletion, compaction, ordering, and GC roots on both the heap and the arena. Compile it separately with MinGW-w64 GCC. [Ordered-map harness](../../compiler/tests/ordered_map_runtime.c) · [C runtime](../../compiler/runtime/lumen_rt.c)
