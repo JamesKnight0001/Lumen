@@ -33,7 +33,8 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `is_alpha(c)` | test the first byte for an ASCII letter | `is_alpha("x")` -> `true` |
 | `is_space(c)` | test the first byte for ASCII whitespace | `is_space(" ")` -> `true` |
 | `input(prompt?)` | read a line, strip its newline, and return `nil` at EOF | `input("name? ")` -> `"Ada"` when the user enters Ada |
-| `round(x)` | round to the nearest integer | `round(3.6)` -> `4` |
+| `round(x)` | round to the nearest integer, halves away from zero | `round(3.6)` -> `4` |
+| `round(x, digits)` | round to that many decimals, or to tens and hundreds with `-1` and `-2`; a float stays a float | `round(2.567, 2)` -> `2.57` |
 | `enumerate(xs)` | `[index, value]` pairs for a list | `enumerate(["a","b"])` -> `[[0,"a"],[1,"b"]]` |
 | `zip(a, b)` | pair elements of two lists up to shorter length | `zip([1,2], ["a","b"])` -> `[[1,"a"],[2,"b"]]` |
 | `likely(cond)` / `unlikely(cond)` | branch-prediction hints for `@nogc` native LLVM | `if likely(ok): ...` |

@@ -176,6 +176,14 @@ impl Pass {
                     self.expr(callee);
                 }
                 args.iter_mut().for_each(|a| self.expr(a));
+                // With a number of digits, the result is no longer an integer.
+                if args.len() == 2 && matches!(&**callee, Expr::Ident(n) if n == "round") && self.is_builtin(callee) {
+                    *e = Expr::Method {
+                        obj: Box::new(Expr::Ident("#num".into())),
+                        name: "round".into(),
+                        args: std::mem::take(args),
+                    };
+                }
             }
             Expr::Method { obj, args, .. } => {
                 if !self.is_module(obj) {

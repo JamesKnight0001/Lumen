@@ -100,7 +100,8 @@ print(0 < x and x < 10)           # true
 print(f"{3.14159:.2f}|{42:>5}")   # 3.14|   42
 ```
 
-`round` returns a whole number. Use `f"{value:.2f}"` for decimals.
+`round(x)` and `round(x, digits)` round halves away from zero, so `round(2.5)`
+is 3 where Python gives 2.
 
 ## Closures
 

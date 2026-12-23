@@ -10,6 +10,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| format_spec::apply(arg(a, 0)?, &str_arg(a, 1)),
     },
     ModuleFn {
+        module: "#num",
+        name: "round",
+        arity: 2,
+        symbol: "lumen_round_digits",
+        eval: |a| round_digits(arg(a, 0)?, arg(a, 1)?),
+    },
+    ModuleFn {
         module: "#vars",
         name: "unset",
         arity: 1,
@@ -1409,3 +1416,68 @@ pub(super) const TABLE: &[ModuleFn] = &[
         },
     },
 ];
+
+/// `round(x, digits)`: to that many decimals, or to tens and hundreds with a
+/// negative number. Half goes away from zero, as in `round(x)`. The C runtime
+/// has the same steps in `lumen_round_digits`.
+fn round_digits(value: &Value, digits: &Value) -> Result<Value, String> {
+    let Value::Int(digits) = *digits else {
+        return Err("round(): the number of digits must be an integer".into());
+    };
+    match *value {
+        Value::Int(n) if digits >= 0 => Ok(Value::Int(n)),
+        Value::Int(n) => round_integer(n, digits)
+            .map(Value::Int)
+            .ok_or_else(|| "round(): the result does not fit in an integer".into()),
+        Value::Float(x) => Ok(Value::Float(round_float(x, digits))),
+        _ => Err("round(): expected a number".into()),
+    }
+}
+
+fn round_integer(n: i64, digits: i64) -> Option<i64> {
+    // Below half of 10^20 every integer is 0.
+    if digits < -19 {
+        return Some(0);
+    }
+    let unit = 10i128.pow(-digits as u32);
+    let (whole, rest) = (n as i128 / unit, n as i128 % unit);
+    let up = if rest.abs() * 2 >= unit { n.signum() as i128 } else { 0 };
+    i64::try_from((whole + up) * unit).ok()
+}
+
+fn round_float(x: f64, digits: i64) -> f64 {
+    // A double from 2^53 on has no decimals, and none has more than 323 zeros
+    // behind the point.
+    let unchanged = digits >= 0 && (x.abs() >= 9007199254740992.0 || digits > 323);
+    if !x.is_finite() || x == 0.0 || unchanged {
+        return x;
+    }
+    if digits < 0 {
+        let text = format!("{:.0}", x.trunc().abs());
+        let zeros = digits.unsigned_abs() as usize;
+        if zeros > text.len() {
+            return 0.0f64.copysign(x);
+        }
+        let (kept, cut) = text.split_at(text.len() - zeros);
+        // One more in front for the carry of 99 to 100.
+        let mut kept: Vec<u8> = [b"0", kept.as_bytes()].concat();
+        if cut.as_bytes()[0] >= b'5' {
+            let last = kept.iter().rposition(|&d| d != b'9').unwrap_or(0);
+            kept[last] += 1;
+            kept[last + 1..].fill(b'0');
+        }
+        kept.resize(kept.len() + zeros, b'0');
+        let rounded: f64 = String::from_utf8_lossy(&kept).parse().unwrap_or(x);
+        return rounded.copysign(x);
+    }
+    // A double lies in the middle of two results if it is an odd number of
+    // steps of 2^-(digits + 1). The next double decides that case, unless it is
+    // further away than the result: then x is the double next to the result.
+    let steps = x * 2f64.powi(digits as i32 + 1);
+    let middle = steps.is_finite() && steps.fract() == 0.0 && steps % 2.0 != 0.0;
+    let next = f64::from_bits(x.to_bits() + 1);
+    if middle && (next - x).abs() >= 10f64.powf(-digits as f64) {
+        return x;
+    }
+    format!("{:.*}", digits as usize, if middle { next } else { x }).parse().unwrap_or(x)
+}

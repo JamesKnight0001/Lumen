@@ -507,6 +507,55 @@ LumenVal lumen_round(LumenVal v) {
     return lumen_from_int(lumen_double_to_i64_sat(round(as_num(v))));
 }
 
+/* round(x, digits): see round_digits in src/builtins/base.rs. */
+static int64_t lumen_round_integer(int64_t n, int64_t digits) {
+    if (digits < -19) return 0;
+    uint64_t unit = 1, size = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+    for (int64_t i = digits; i < 0; i++) unit *= 10;
+    uint64_t rest = size % unit;
+    size -= rest;
+    if (rest >= unit - rest) size += unit;
+    /* 10^19 is more than any integer; a carry past 2^64 ends below `unit`. */
+    if (size > (uint64_t)INT64_MAX + (n < 0) || (size < unit && rest >= unit - rest))
+        lumen_die("round(): the result does not fit in an integer");
+    return n < 0 ? (int64_t)(0 - size) : (int64_t)size;
+}
+
+static double lumen_round_float(double x, int64_t digits) {
+    char text[768];
+    if (!isfinite(x) || x == 0.0) return x;
+    if (digits >= 0) {
+        if (fabs(x) >= 9007199254740992.0 || digits > 323) return x;
+        double steps = ldexp(x, (int)digits + 1);
+        if (isfinite(steps) && steps == trunc(steps) && fmod(steps, 2.0) != 0.0) {
+            double next = nextafter(x, x > 0 ? INFINITY : -INFINITY);
+            if (fabs(next - x) >= pow(10.0, (double)-digits)) return x;
+            x = next;
+        }
+        snprintf(text, sizeof text, "%.*f", (int)digits, x);
+        return strtod(text, NULL);
+    }
+    /* A zero in front takes the carry of 99 to 100. */
+    int len = snprintf(text, sizeof text, "0%.0f", trunc(fabs(x)));
+    if (digits < 1 - len) return copysign(0.0, x);
+    char *cut = text + len + digits;
+    if (*cut >= '5') {
+        char *last = cut - 1;
+        while (*last == '9') *last-- = '0';
+        ++*last;
+    }
+    memset(cut, '0', (size_t)-digits);
+    return copysign(strtod(text, NULL), x);
+}
+
+LumenVal lumen_round_digits(LumenVal v, LumenVal digits) {
+    if (!is_int(digits)) lumen_die("round(): the number of digits must be an integer");
+    int64_t n = lumen_to_int(digits);
+    if (is_int(v)) return n >= 0 ? v : lumen_from_int(lumen_round_integer(lumen_to_int(v), n));
+    if (!is_double(v)) lumen_die("round(): expected a number");
+    return lumen_from_double(lumen_round_float(lumen_to_double(v), n));
+}
+
 void lumen_assert(LumenVal cond) {
     if (!lumen_truthy(cond)) { lumen_die("assertion failed"); }
 }

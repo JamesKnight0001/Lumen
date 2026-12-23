@@ -219,6 +219,7 @@ CASES = [
     ("tests/regressions/builtin_values.lm", "both", None),
     ("tests/regressions/unset_variables.lm", "both", None),
     ("tests/regressions/format_specs.lm", "both", None),
+    ("tests/regressions/round_digits.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),
