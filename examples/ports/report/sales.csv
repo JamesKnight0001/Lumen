@@ -1,0 +1,58 @@
+order,region,rep,product,quantity,unit_price,note
+A001,East,"Eli, Jr.",bolt M8,42,19.79,"two
+lines"
+A002,North,Bo,Ünicode,4,363.93,rush
+A003,North,Ana,bolt M8,27,28.41,
+A004,Île-de-France,Émile,widget,37,49.96,rush
+A005,北海道,佐藤,Ünicode,38,158.97,rush
+A006,North,Ana,"the ""best"" one",27,58.13,
+A007,Île-de-France,Émile,Ünicode,44,72.70,"two
+lines"
+A008,Île-de-France,Zoë,"the ""best"" one",7,219.32,
+A009,Île-de-France,Zoë,Ünicode,14,198.82,"two
+lines"
+A010,West,Hana,bolt M8,38,369.41,"leave at door, please"
+A011,East,"Eli, Jr.","gadget, large",45,312.04,
+A012,Île-de-France,Émile,Ünicode,32,350.12,"said ""thanks"""
+A013,East,"Eli, Jr.",widget,33,167.54,"leave at door, please"
+A014,South,Dee,bolt M8,3,384.83,
+A015,Île-de-France,Émile,"the ""best"" one",45,140.40,"said ""thanks"""
+A016,Île-de-France,Émile,widget,6,377.90,"said ""thanks"""
+A017,北海道,佐藤,widget,47,280.75,"two
+lines"
+A018,北海道,鈴木,"the ""best"" one",46,154.62,"leave at door, please"
+A019,North,Bo,"the ""best"" one",11,244.56,"said ""thanks"""
+A020,North,Ana,"the ""best"" one",9,295.48,"said ""thanks"""
+A021,West,Hana,widget,11,179.95,"two
+lines"
+A022,East,"Eli, Jr.",bolt M8,36,111.73,"said ""thanks"""
+A023,East,Fay,"gadget, large",10,33.65,rush
+A024,South,Cy,widget,32,332.52,rush
+A025,East,Fay,widget,10,167.87,"leave at door, please"
+A026,Île-de-France,Émile,"gadget, large",45,343.75,"two
+lines"
+A027,北海道,佐藤,bolt M8,50,380.78,"two
+lines"
+A028,West,Hana,bolt M8,26,41.86,"said ""thanks"""
+A029,North,Ana,widget,14,176.53,
+A030,East,"Eli, Jr.",widget,1,226.93,"two
+lines"
+A031,North,Bo,Ünicode,2,28.59,rush
+A032,Île-de-France,Émile,"gadget, large",41,101.28,"leave at door, please"
+A033,Île-de-France,Émile,bolt M8,8,46.58,"said ""thanks"""
+A034,West,Hana,bolt M8,20,34.81,
+A035,北海道,鈴木,"the ""best"" one",31,331.63,rush
+A036,Île-de-France,Zoë,"gadget, large",34,145.02,"two
+lines"
+A037,North,Bo,widget,45,338.26,"two
+lines"
+A038,East,"Eli, Jr.","the ""best"" one",50,89.51,"two
+lines"
+A039,Île-de-France,Émile,"gadget, large",40,324.70,rush
+A040,South,Dee,"gadget, large",13,207.30,"leave at door, please"
+A041,North,Ana,widget,-3,19.99,return
+A042,,Ana,widget,1,1234567.5,
+A043,South,Cy,widget,two,5,bad quantity
+A044,South,Cy,widget,2,, no price
+
+A045,West,Gus

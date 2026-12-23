@@ -1,0 +1,128 @@
+# Sales by region: reads a CSV, prints a table and writes the figures as JSON.
+# A port of report.py in this folder.
+#
+#     lumen run main.lm sales.csv [report.json]
+import os
+import io
+import csv
+import json_tool.pyjson
+
+struct Order:
+    order: str
+    region: str
+    rep: str
+    product: str
+    value: f64
+    note: str
+
+# The value of `row` in the column `name`, or "" if the file has no such column.
+fn field(row, name):
+    return row.get(name, "")
+
+# The orders of the file and the numbers of the records that are not one.
+fn read_orders(text):
+    let orders = []
+    let bad = []
+    for number, row in csv.parse_records(text).enumerate():
+        try:
+            let quantity = int(field(row, "quantity"))
+            let price = float(field(row, "unit_price"))
+            let region = field(row, "region").trim()
+            if region == "":
+                region = "(none)"
+            orders.push(Order(field(row, "order"), region, field(row, "rep").trim(), field(row, "product"), quantity * price, field(row, "note")))
+        catch e:
+            bad.push(number + 1)
+    return [orders, bad]
+
+fn median(values):
+    let ordered = sorted(values)
+    let middle = len(ordered) / 2
+    if len(ordered) % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+fn summarize(region, orders):
+    let values = orders.map(fn(o) = o.value)
+    let by_rep = {}
+    for o in orders:
+        by_rep[o.rep] = by_rep.get(o.rep, 0.0) + o.value
+    let best = sorted(by_rep.items(), fn(item) = [-item[1], item[0]])[0]
+    let largest = orders[0]
+    for o in orders:
+        if o.value > largest.value:
+            largest = o
+    let products = {}
+    for o in orders:
+        products[o.product] = true
+    return {
+        "region": region,
+        "orders": len(orders),
+        "total": sum(values),
+        "mean": sum(values) / len(values),
+        "median": median(values),
+        "best_rep": best[0],
+        "largest": {"order": largest.order, "product": largest.product, "note": largest.note},
+        "products": sorted(products.keys())
+    }
+
+# `len` counts bytes; a column is as wide as its characters.
+fn width_of(text):
+    let count = 0
+    for i in 0..len(text):
+        let byte = ord(text[i])
+        if byte < 128 or byte >= 192:
+            count += 1
+    return count
+
+fn table(rows):
+    let headers = ["Region", "Orders", "Total", "Mean", "Median", "Best rep"]
+    let lines = [headers]
+    for r in rows:
+        lines.push([r["region"], str(r["orders"]), f"{r['total']:,.2f}", f"{r['mean']:,.2f}", f"{r['median']:,.2f}", r["best_rep"]])
+    let widths = [max([width_of(line[i]) for line in lines]) for i in 0..len(headers)]
+    lines.insert(1, ["-".repeat(w) for w in widths])
+    let right = [false, true, true, true, true, false]
+    let out = []
+    for line in lines:
+        let parts = []
+        for i, text in line.enumerate():
+            let align = "<"
+            if right[i]:
+                align = ">"
+            parts.push(f"{text:{align}{widths[i]}}")
+        out.push("  ".join(parts).rstrip())
+    return "\n".join(out)
+
+fn main():
+    let args = os.user_args()
+    if len(args) != 1 and len(args) != 2:
+        io.eprintln("usage: report.py sales.csv [report.json]")
+        os.exit(2)
+    let text = os.read(args[0])
+    if text == nil:
+        io.eprintln(f"cannot read {args[0]}")
+        os.exit(1)
+    if len(text) >= 3 and ord(text[0]) == 239 and ord(text[1]) == 187 and ord(text[2]) == 191:
+        text = text[3:]
+
+    let orders, bad = read_orders(text)
+    let groups = {}
+    for order in orders:
+        if not groups.has(order.region):
+            groups[order.region] = []
+        groups[order.region].push(order)
+    # A comprehension takes one name, so the pair is indexed.
+    let rows = [summarize(pair[0], pair[1]) for pair in groups.items()]
+    rows.sort_by(fn(r) = [-r["total"], r["region"]])
+    if len(rows) > 0:
+        print(table(rows))
+    else:
+        print("no orders")
+    for number in bad:
+        io.eprintln(f"skipped record {number}: quantity or price is not a number")
+    if len(args) == 2:
+        let report = {"orders": len(orders), "skipped": bad, "regions": rows}
+        if not os.write(args[1], dumps(report, Style("  ", ",", ": ", false, false)) + "\n"):
+            io.eprintln(f"cannot write {args[1]}")
+            os.exit(1)

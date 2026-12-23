@@ -7,7 +7,7 @@
 #
 # A parsed object is a map, an array is a list, and a number is a `Num` that
 # holds the text CPython would print for it. That keeps integers of any size
-# and the difference between `1` and `1.0`.
+# and the difference between `1` and `1.0`. `dumps` also takes Lumen numbers.
 import bytes
 import math
 
@@ -411,6 +411,10 @@ fn write_value(out, v, style, depth):
         out.push(str(v))
     elif kind == "struct":
         out.push(v.text)
+    elif kind == "i64":
+        out.push(str(v))
+    elif kind == "f64":
+        out.push(float_repr(v))
     else:
         let is_map = kind == "map"
         let open = "["
