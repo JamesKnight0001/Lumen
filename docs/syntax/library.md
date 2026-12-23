@@ -227,3 +227,53 @@ Arguments are ints or floats. Every result is a float, also for whole numbers, e
 | `math.median(list)` | The middle value, or the average of the two middle ones. `0.0` for an empty list. | `math.median([3, 1, 2, 10])` -> `2.5` |
 | `math.variance(list)` | The population variance: the sum of squared differences from the mean, divided by the number of values. `0.0` for an empty list. | `math.variance([1, 2, 3, 4])` -> `1.25` |
 | `math.stdev(list)` | The population standard deviation, the square root of `variance`. | `math.stdev([2, 4, 4, 4, 5, 5, 7, 9])` -> `2.0` |
+
+## os
+
+The process and simple file work. The functions that change something answer `false` when the system refuses, and the ones that read something answer `nil`. For more about files see [fs](#fs).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `os.read(path)` | The content of a file as a string, or `nil` if it cannot be read. | |
+| `os.write(path, data)` | Creates or replaces a file with a string or bytes. Returns whether it worked. | |
+| `os.append(path, data)` | Adds to the end of a file, and creates it if needed. Returns whether it worked. | |
+| `os.exists(path)` | Whether something exists at the path. | |
+| `os.is_file(path)` | Whether the path is a file. | |
+| `os.is_dir(path)` | Whether the path is a directory. | |
+| `os.remove(path)` | Deletes a file. Returns whether it worked. | |
+| `os.rmdir(path)` | Deletes an empty directory. Returns whether it worked. | |
+| `os.rename(from, to)` | Renames or moves a file or directory. Returns whether it worked. | |
+| `os.mkdir(path)` | Creates one directory; its parent must exist. Returns `false` if it could not, also when it already exists. | |
+| `os.listdir(path)` | The names in a directory, sorted, without `.` and `..`. `nil` if the directory cannot be read. | |
+| `os.cwd()` | The current directory, or `nil`. | |
+| `os.chdir(path)` | Changes the current directory. Returns whether it worked. | |
+| `os.homedir()` | The home directory of the user, or `""` if the system names none. | |
+| `os.getenv(name)` | The value of an environment variable, or `nil`. | `os.getenv("LUMEN_NO_SUCH_VARIABLE")` -> `nil` |
+| `os.setenv(name, value)` | Sets an environment variable for this process and the programs it starts. `false` for an empty name, or a name with `=`. | |
+| `os.environ()` | All environment variables as a map. | |
+| `os.time()` | The time in whole seconds since 1970-01-01 UTC. | |
+| `os.clock()` | Milliseconds since the first call of `os.clock` in this run. It never goes back, so use it to measure durations. | |
+| `os.getpid()` | The id of the process. | |
+| `os.platform()` | `"windows"`, `"macos"` or `"linux"`. | |
+| `os.sep()` | The path separator of the system: `\` on Windows, `/` elsewhere. | |
+| `os.system(command)` | Runs a command with the shell of the system (`cmd` or `sh`), with the terminal of the program. Returns the exit code. | |
+| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. Never put text from outside into the command; see [proc](#proc). | |
+| `os.exit(code)` | Ends the program with this exit code. A value that is not an int counts as 0. | |
+| `os.user_args()` | The words given to the program after its own name, as a list of strings. | |
+| `os.args()` | The whole command line of the running process. Under `lumen run` that is the command line of `lumen`, so use `user_args` for the arguments of a program. | |
+
+## path
+
+Text work on paths; nothing here reads the disk except `abs`, which asks for the current directory. `\` counts like `/`, and results use `/`.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `path.join(a, b)` | The two parts as one normalized path. If `b` is absolute, the result is `b`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
+| `path.dirname(path)` | The part before the last separator, or `""`. | `path.dirname("a/b/c.txt")` -> `a/b` |
+| `path.basename(path)` | The last part of the path. | `path.basename("a/b/c.txt")` -> `c.txt` |
+| `path.stem(path)` | The last part without its extension. | `path.stem("a/b.tar.gz")` -> `b.tar` |
+| `path.ext(path)` | The extension with its dot, or `""`. A name that starts with a dot has none. | `path.ext("a/b.tar.gz")` -> `.gz` |
+| `path.with_ext(path, ext)` | The path with another extension, given with or without its dot. `""` removes the extension. | `path.with_ext("a/b.txt", "md")` -> `a/b.md` |
+| `path.normalize(path)` | The path without `.`, empty and resolvable `..` parts. An empty result is `.`. | `path.normalize("a//./b/../c")` -> `a/c` |
+| `path.is_abs(path)` | Whether the path starts with a separator or a drive such as `C:/`. | `path.is_abs("docs/a.md")` -> `false` |
+| `path.abs(path)` | The path as an absolute, normalized path, from the current directory. | |
