@@ -1,0 +1,21 @@
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+deque: invalid handle
+1 nil
+heap: invalid handle
+heap: invalid handle
+1 nil
+bytes.buf: invalid handle
+bytes.buf_get: index out of range
+abc nil
+deque: invalid handle 0
+heap: invalid handle 0
+bytes.buf: invalid handle 0
+still here still here still here
+2000 deque: invalid handle

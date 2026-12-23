@@ -58,68 +58,133 @@ LumenVal lumen_set_clear(LumenVal sv) {
     return lumen_nil();
 }
 
+/* ---- Slots behind the handles of deque, heap and byte buffers ------------
+   A slot never moves, so a thread may use its own while another one asks for
+   a new slot. Part k of a table has room for 16 << k slots. A handle is the
+   number of a slot and, above 32 bits, how often that slot was freed before:
+   a freed handle stays invalid when its slot is used again. Handles<T> in
+   builtins/containers.rs gives the same numbers. */
+typedef struct { LumenLock lock; int live; uint32_t freed, next; } LumenSlot;
+typedef struct { LumenLock lock; size_t slot_size; uint32_t used, spare; uint8_t *part[29]; } LumenSlots;
+#define LUMEN_SLOTS(type) { LUMEN_LOCK_INIT, sizeof(type), 1, 0, {0} }
+
+static inline LumenSlot *slots_at(LumenSlots *t, uint32_t i) {
+    uint64_t at = (uint64_t)i + 16;
+    int k = 59 - __builtin_clzll(at);
+    uint8_t *part = __atomic_load_n(&t->part[k], __ATOMIC_ACQUIRE);
+    return part ? (LumenSlot *)(part + (size_t)(at - (UINT64_C(16) << k)) * t->slot_size) : NULL;
+}
+static inline int slot_holds(const LumenSlot *s, int64_t handle) {
+    return s->live && s->freed == (uint32_t)(handle >> 32);
+}
+/* The slot of a handle, or NULL when the handle was freed or never given. */
+static inline LumenSlot *slots_find(LumenSlots *t, int64_t handle) {
+    LumenSlot *s = handle > 0 ? slots_at(t, (uint32_t)handle) : NULL;
+    return s && slot_holds(s, handle) ? s : NULL;
+}
+/* The same, locked. The collections of all threads read the objects in a slot,
+   so only a thread that holds the lock may change them. */
+static LumenSlot *slots_lock(LumenSlots *t, int64_t handle) {
+    LumenSlot *s = handle > 0 ? slots_at(t, (uint32_t)handle) : NULL;
+    if (!s) return NULL;
+    lumen_lock_acq(&s->lock);
+    if (slot_holds(s, handle)) return s;
+    lumen_lock_rel(&s->lock);
+    return NULL;
+}
+/* A free slot, locked. The caller fills it, sets `live` and unlocks it. */
+static LumenSlot *slots_take(LumenSlots *t, int64_t *handle) {
+    lumen_lock_acq(&t->lock);
+    uint32_t i = t->spare;
+    LumenSlot *s;
+    if (i) {
+        s = slots_at(t, i);
+        t->spare = s->next;
+    } else {
+        i = t->used;
+        s = slots_at(t, i);
+        if (!s) {
+            int k = 59 - __builtin_clzll((uint64_t)i + 16);
+            size_t count = (size_t)16 << k;
+            uint8_t *part = (uint8_t *)rt_alloc(count * t->slot_size);
+            memset(part, 0, count * t->slot_size);
+            for (size_t j = 0; j < count; j++) lumen_lock_init(&((LumenSlot *)(part + j * t->slot_size))->lock);
+            __atomic_store_n(&t->part[k], part, __ATOMIC_RELEASE);
+            s = slots_at(t, i);
+        }
+        __atomic_store_n(&t->used, i + 1, __ATOMIC_RELEASE);
+    }
+    lumen_lock_rel(&t->lock);
+    lumen_lock_acq(&s->lock);
+    *handle = ((int64_t)s->freed << 32) | i;
+    return s;
+}
+/* Unlocks a slot whose content the caller has released, for the next one. */
+static void slots_give(LumenSlots *t, LumenSlot *s, int64_t handle) {
+    s->live = 0;
+    s->freed = (s->freed + 1) & 0x7fffffff;
+    lumen_lock_rel(&s->lock);
+    lumen_lock_acq(&t->lock);
+    s->next = t->spare;
+    t->spare = (uint32_t)handle;
+    lumen_lock_rel(&t->lock);
+}
+
 /* ---- deque.* & heap.* (GC-root-traced ring buffers & binary min-heaps) ---- */
 typedef struct {
-    int active;
+    LumenSlot slot;
     size_t cap;
     size_t head;
     size_t len;
     LumenVal *items;
 } LumenDequeSlot;
 
+/* A heap of numbers only has nothing for a collection, so its owner needs no
+   lock to change it. `objects` is set, under the lock, with the first object. */
 typedef struct {
-    int active;
+    LumenSlot slot;
+    int objects;
     size_t cap;
     size_t len;
     LumenVal *items;
 } LumenHeapSlot;
 
-static LumenDequeSlot *lumen_deques = NULL;
-static size_t lumen_deques_cap = 0;
-static LumenHeapSlot *lumen_heaps = NULL;
-static size_t lumen_heaps_cap = 0;
+static LumenSlots lumen_deques = LUMEN_SLOTS(LumenDequeSlot);
+static LumenSlots lumen_heaps = LUMEN_SLOTS(LumenHeapSlot);
 
 static void gc_mark_collection_roots(void) {
-    lumen_lock_acq(&lumen_l1_lock);
-    for (size_t i = 0; i < lumen_deques_cap; i++) {
-        LumenDequeSlot *d = &lumen_deques[i];
-        if (!d->active) continue;
-        for (size_t k = 0; k < d->len; k++) gc_mark_child(d->items[(d->head + k) % d->cap]);
+    for (uint32_t i = 1, n = __atomic_load_n(&lumen_deques.used, __ATOMIC_ACQUIRE); i < n; i++) {
+        LumenDequeSlot *d = (LumenDequeSlot *)slots_at(&lumen_deques, i);
+        lumen_lock_acq(&d->slot.lock);
+        if (d->slot.live)
+            for (size_t k = 0; k < d->len; k++) gc_mark_child(d->items[(d->head + k) % d->cap]);
+        lumen_lock_rel(&d->slot.lock);
     }
-    for (size_t i = 0; i < lumen_heaps_cap; i++) {
-        LumenHeapSlot *h = &lumen_heaps[i];
-        if (!h->active) continue;
-        for (size_t k = 0; k < h->len; k++) gc_mark_child(h->items[k]);
+    for (uint32_t i = 1, n = __atomic_load_n(&lumen_heaps.used, __ATOMIC_ACQUIRE); i < n; i++) {
+        LumenHeapSlot *h = (LumenHeapSlot *)slots_at(&lumen_heaps, i);
+        lumen_lock_acq(&h->slot.lock);
+        if (h->slot.live && h->objects)
+            for (size_t k = 0; k < h->len; k++) gc_mark_child(h->items[k]);
+        lumen_lock_rel(&h->slot.lock);
     }
-    lumen_lock_rel(&lumen_l1_lock);
 }
 
 LumenVal lumen_deque_new(void) {
-    lumen_lock_acq(&lumen_l1_lock);
-    for (size_t i = 1; i < lumen_deques_cap; i++) {
-        if (!lumen_deques[i].active) {
-            lumen_deques[i].active = 1; lumen_deques[i].cap = 16; lumen_deques[i].head = 0; lumen_deques[i].len = 0;
-            lumen_deques[i].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
-            lumen_lock_rel(&lumen_l1_lock);
-            return lumen_from_int((int64_t)i);
-        }
-    }
-    size_t old = lumen_deques_cap;
-    size_t ncap = old == 0 ? 16 : old * 2;
-    lumen_deques = (LumenDequeSlot *)rt_grow(lumen_deques, ncap * sizeof(LumenDequeSlot));
-    memset(lumen_deques + old, 0, (ncap - old) * sizeof(LumenDequeSlot));
-    lumen_deques_cap = ncap;
-    size_t id = old == 0 ? 1 : old;
-    lumen_deques[id].active = 1; lumen_deques[id].cap = 16; lumen_deques[id].head = 0; lumen_deques[id].len = 0;
-    lumen_deques[id].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
-    lumen_lock_rel(&lumen_l1_lock);
-    return lumen_from_int((int64_t)id);
+    int64_t handle;
+    LumenDequeSlot *d = (LumenDequeSlot *)slots_take(&lumen_deques, &handle);
+    d->cap = 16; d->head = 0; d->len = 0;
+    d->items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
+    d->slot.live = 1;
+    lumen_lock_rel(&d->slot.lock);
+    return lumen_from_int(handle);
 }
-static LumenDequeSlot *dq_get(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "deque: handle must be int");
-    if (id <= 0 || (size_t)id >= lumen_deques_cap || !lumen_deques[id].active) lumen_die("deque: invalid handle");
-    return &lumen_deques[id];
+/* The deque of a handle, locked until dq_unlock. */
+static LumenDequeSlot *dq_lock(LumenVal hv) {
+    LumenSlot *s = slots_lock(&lumen_deques, lumen_require_int(hv, "deque: handle must be int"));
+    if (!s) lumen_die("deque: invalid handle");
+    return (LumenDequeSlot *)s;
 }
+static inline void dq_unlock(LumenDequeSlot *d) { lumen_lock_rel(&d->slot.lock); }
 static void dq_grow(LumenDequeSlot *d) {
     size_t ncap = d->cap * 2;
     LumenVal *nb = (LumenVal *)rt_alloc(ncap * sizeof(LumenVal));
@@ -128,125 +193,113 @@ static void dq_grow(LumenDequeSlot *d) {
     d->items = nb; d->cap = ncap; d->head = 0;
 }
 LumenVal lumen_deque_push_back(LumenVal hv, LumenVal v) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
+    LumenDequeSlot *d = dq_lock(hv);
     if (d->len == d->cap) dq_grow(d);
     d->items[(d->head + d->len) % d->cap] = v;
     d->len++;
-    lumen_lock_rel(&lumen_l1_lock);
+    dq_unlock(d);
     return lumen_nil();
 }
 LumenVal lumen_deque_push_front(LumenVal hv, LumenVal v) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
+    LumenDequeSlot *d = dq_lock(hv);
     if (d->len == d->cap) dq_grow(d);
     d->head = (d->head + d->cap - 1) % d->cap;
     d->items[d->head] = v;
     d->len++;
-    lumen_lock_rel(&lumen_l1_lock);
+    dq_unlock(d);
     return lumen_nil();
 }
 LumenVal lumen_deque_pop_front(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
-    if (d->len == 0) { lumen_lock_rel(&lumen_l1_lock); return lumen_nil(); }
-    LumenVal v = d->items[d->head];
-    d->head = (d->head + 1) % d->cap;
-    d->len--;
-    lumen_lock_rel(&lumen_l1_lock);
+    LumenDequeSlot *d = dq_lock(hv);
+    LumenVal v = lumen_nil();
+    if (d->len) {
+        v = d->items[d->head];
+        d->head = (d->head + 1) % d->cap;
+        d->len--;
+    }
+    dq_unlock(d);
     return v;
 }
 LumenVal lumen_deque_pop_back(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
-    if (d->len == 0) { lumen_lock_rel(&lumen_l1_lock); return lumen_nil(); }
-    LumenVal v = d->items[(d->head + d->len - 1) % d->cap];
-    d->len--;
-    lumen_lock_rel(&lumen_l1_lock);
+    LumenDequeSlot *d = dq_lock(hv);
+    LumenVal v = lumen_nil();
+    if (d->len) {
+        v = d->items[(d->head + d->len - 1) % d->cap];
+        d->len--;
+    }
+    dq_unlock(d);
     return v;
 }
 LumenVal lumen_deque_peek_front(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
+    LumenDequeSlot *d = dq_lock(hv);
     LumenVal v = d->len ? d->items[d->head] : lumen_nil();
-    lumen_lock_rel(&lumen_l1_lock);
+    dq_unlock(d);
     return v;
 }
 LumenVal lumen_deque_peek_back(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
+    LumenDequeSlot *d = dq_lock(hv);
     LumenVal v = d->len ? d->items[(d->head + d->len - 1) % d->cap] : lumen_nil();
-    lumen_lock_rel(&lumen_l1_lock);
+    dq_unlock(d);
     return v;
 }
 LumenVal lumen_deque_len(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    size_t n = dq_get(hv)->len;
-    lumen_lock_rel(&lumen_l1_lock);
+    LumenDequeSlot *d = dq_lock(hv);
+    size_t n = d->len;
+    dq_unlock(d);
     return lumen_from_int((int64_t)n);
 }
 LumenVal lumen_deque_to_list(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
+    LumenDequeSlot *d = dq_lock(hv);
     size_t n = d->len;
     LumenVal *tmp = n ? (LumenVal *)rt_alloc(n * sizeof(LumenVal)) : NULL;
     for (size_t i = 0; i < n; i++) tmp[i] = d->items[(d->head + i) % d->cap];
-    lumen_lock_rel(&lumen_l1_lock);
+    dq_unlock(d);
     LumenVal lst = lumen_list_new((int64_t)n);
     for (size_t i = 0; i < n; i++) lumen_list_push(lst, tmp[i]);
     free(tmp);
     return lst;
 }
 LumenVal lumen_deque_clear(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    LumenDequeSlot *d = dq_get(hv);
+    LumenDequeSlot *d = dq_lock(hv);
     d->head = 0; d->len = 0;
-    lumen_lock_rel(&lumen_l1_lock);
+    dq_unlock(d);
     return lumen_nil();
 }
 LumenVal lumen_deque_free(LumenVal hv) {
-    lumen_lock_acq(&lumen_l1_lock);
-    int64_t id = lumen_require_int(hv, "deque.free: handle");
-    if (id > 0 && (size_t)id < lumen_deques_cap && lumen_deques[id].active) {
-        free(lumen_deques[id].items);
-        lumen_deques[id].items = NULL; lumen_deques[id].active = 0;
+    int64_t handle = lumen_require_int(hv, "deque.free: handle");
+    LumenDequeSlot *d = (LumenDequeSlot *)slots_lock(&lumen_deques, handle);
+    if (d) {
+        free(d->items);
+        d->items = NULL;
+        slots_give(&lumen_deques, &d->slot, handle);
     }
-    lumen_lock_rel(&lumen_l1_lock);
     return lumen_nil();
 }
 
 LumenVal lumen_heap_new(void) {
-    lumen_lock_acq(&lumen_l1_lock);
-    for (size_t i = 1; i < lumen_heaps_cap; i++) {
-        if (!lumen_heaps[i].active) {
-            lumen_heaps[i].active = 1; lumen_heaps[i].cap = 16; lumen_heaps[i].len = 0;
-            lumen_heaps[i].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
-            lumen_lock_rel(&lumen_l1_lock);
-            return lumen_from_int((int64_t)i);
-        }
-    }
-    size_t old = lumen_heaps_cap;
-    size_t ncap = old == 0 ? 16 : old * 2;
-    lumen_heaps = (LumenHeapSlot *)rt_grow(lumen_heaps, ncap * sizeof(LumenHeapSlot));
-    memset(lumen_heaps + old, 0, (ncap - old) * sizeof(LumenHeapSlot));
-    lumen_heaps_cap = ncap;
-    size_t id = old == 0 ? 1 : old;
-    lumen_heaps[id].active = 1; lumen_heaps[id].cap = 16; lumen_heaps[id].len = 0;
-    lumen_heaps[id].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
-    lumen_lock_rel(&lumen_l1_lock);
-    return lumen_from_int((int64_t)id);
+    int64_t handle;
+    LumenHeapSlot *h = (LumenHeapSlot *)slots_take(&lumen_heaps, &handle);
+    h->objects = 0; h->cap = 16; h->len = 0;
+    h->items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
+    h->slot.live = 1;
+    lumen_lock_rel(&h->slot.lock);
+    return lumen_from_int(handle);
 }
+/* Threads that share one heap need a mutex of their own: a comparison may run
+   an `__lt__`, so the heap is not locked while an item finds its place. */
 static LumenHeapSlot *hp_get(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "heap: handle must be int");
-    if (id <= 0 || (size_t)id >= lumen_heaps_cap || !lumen_heaps[id].active) lumen_die("heap: invalid handle");
-    return &lumen_heaps[id];
+    LumenSlot *s = slots_find(&lumen_heaps, lumen_require_int(hv, "heap: handle must be int"));
+    if (!s) lumen_die("heap: invalid handle");
+    return (LumenHeapSlot *)s;
 }
 /* The heap again after a comparison, which may have run an `__lt__`. */
-static inline LumenHeapSlot *hp_same(LumenHeapSlot *h, LumenVal hv, size_t len) {
-    if (!lumen_has_ops) return h;
-    h = hp_get(hv);
+static __attribute__((noinline)) LumenHeapSlot *hp_again(LumenVal hv, size_t len) {
+    LumenHeapSlot *h = hp_get(hv);
     if (h->len != len) lumen_die("heap: `__lt__` changed the heap it is called for");
     return h;
+}
+static inline LumenHeapSlot *hp_same(LumenHeapSlot *h, LumenVal hv, size_t len) {
+    return lumen_has_ops ? hp_again(hv, len) : h;
 }
 static inline int item_order(LumenVal a, LumenVal b) {
     if (both_int(a, b)) {
@@ -267,10 +320,16 @@ LumenVal lumen_heap_push(LumenVal hv, LumenVal v) {
         to = p;
     }
     h = hp_same(h, hv, n);
+    int locked = h->objects || lumen_is_ptr(v);
+    if (locked) {
+        lumen_lock_acq(&h->slot.lock);
+        h->objects = 1;
+    }
     if (h->len == h->cap) { h->cap *= 2; h->items = (LumenVal *)rt_grow(h->items, h->cap * sizeof(LumenVal)); }
     h->len++;
     for (size_t i = n; i > to; i = (i - 1) / 2) h->items[i] = h->items[(i - 1) / 2];
     h->items[to] = v;
+    if (locked) lumen_lock_rel(&h->slot.lock);
     return lumen_nil();
 }
 LumenVal lumen_heap_pop(LumenVal hv) {
@@ -287,6 +346,8 @@ LumenVal lumen_heap_pop(LumenVal hv) {
         if (best == last) break;
         way[steps++] = i = best;
     }
+    int locked = h->objects;
+    if (locked) lumen_lock_acq(&h->slot.lock);
     LumenVal top = h->items[0], item = h->items[last];
     size_t at = 0;
     for (size_t k = 0; k < steps; k++) {
@@ -295,6 +356,7 @@ LumenVal lumen_heap_pop(LumenVal hv) {
     }
     h->items[at] = item;
     h->len = last;
+    if (locked) lumen_lock_rel(&h->slot.lock);
     return top;
 }
 LumenVal lumen_heap_peek(LumenVal hv) {
@@ -310,44 +372,35 @@ LumenVal lumen_heap_to_list(LumenVal hv) {
     return lst;
 }
 LumenVal lumen_heap_free(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "heap.free: handle");
-    if (id > 0 && (size_t)id < lumen_heaps_cap && lumen_heaps[id].active) {
-        free(lumen_heaps[id].items);
-        lumen_heaps[id].items = NULL; lumen_heaps[id].active = 0;
+    int64_t handle = lumen_require_int(hv, "heap.free: handle");
+    LumenHeapSlot *h = (LumenHeapSlot *)slots_lock(&lumen_heaps, handle);
+    if (h) {
+        free(h->items);
+        h->items = NULL;
+        slots_give(&lumen_heaps, &h->slot, handle);
     }
     return lumen_nil();
 }
 
-/* ---- bytes.buf_* (1B/element growable ByteBuf) --------------------------- */
-typedef struct { int active; size_t len, cap; uint8_t *data; } LumenByteBuf;
-static LumenByteBuf *lumen_bbufs = NULL;
-static size_t lumen_bbufs_cap = 0;
+/* ---- bytes.buf_* (1B/element growable ByteBuf) ---------------------------
+   Threads that share one buffer need a mutex, as for lists. */
+typedef struct { LumenSlot slot; size_t len, cap; uint8_t *data; } LumenByteBuf;
+static LumenSlots lumen_bbufs = LUMEN_SLOTS(LumenByteBuf);
 
 static LumenVal bb_alloc_slot(const uint8_t *init, size_t n) {
-    size_t cap = n > 16 ? n : 16;
-    lumen_lock_acq(&lumen_l1_lock);
-    size_t id = 0;
-    for (size_t i = 1; i < lumen_bbufs_cap; i++) {
-        if (!lumen_bbufs[i].active) { id = i; break; }
-    }
-    if (id == 0) {
-        size_t old = lumen_bbufs_cap;
-        size_t ncap = old == 0 ? 16 : old * 2;
-        lumen_bbufs = (LumenByteBuf *)rt_grow(lumen_bbufs, ncap * sizeof(LumenByteBuf));
-        memset(lumen_bbufs + old, 0, (ncap - old) * sizeof(LumenByteBuf));
-        lumen_bbufs_cap = ncap;
-        id = old == 0 ? 1 : old;
-    }
-    lumen_bbufs[id].active = 1; lumen_bbufs[id].len = n; lumen_bbufs[id].cap = cap;
-    lumen_bbufs[id].data = (uint8_t *)rt_alloc(cap);
-    if (init && n) memcpy(lumen_bbufs[id].data, init, n);
-    lumen_lock_rel(&lumen_l1_lock);
-    return lumen_from_int((int64_t)id);
+    int64_t handle;
+    LumenByteBuf *b = (LumenByteBuf *)slots_take(&lumen_bbufs, &handle);
+    b->len = n; b->cap = n > 16 ? n : 16;
+    b->data = (uint8_t *)rt_alloc(b->cap);
+    if (init && n) memcpy(b->data, init, n);
+    b->slot.live = 1;
+    lumen_lock_rel(&b->slot.lock);
+    return lumen_from_int(handle);
 }
 static LumenByteBuf *bb_get(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "bytes.buf: handle must be int");
-    if (id <= 0 || (size_t)id >= lumen_bbufs_cap || !lumen_bbufs[id].active) lumen_die("bytes.buf: invalid handle");
-    return &lumen_bbufs[id];
+    LumenSlot *s = slots_find(&lumen_bbufs, lumen_require_int(hv, "bytes.buf: handle must be int"));
+    if (!s) lumen_die("bytes.buf: invalid handle");
+    return (LumenByteBuf *)s;
 }
 LumenVal lumen_bytes_buf_new(void) { return bb_alloc_slot(NULL, 0); }
 LumenVal lumen_bytes_buf_from(LumenVal xv) {
@@ -358,8 +411,9 @@ LumenVal lumen_bytes_buf_from(LumenVal xv) {
 }
 LumenVal lumen_bytes_buf_push(LumenVal hv, LumenVal bv) {
     LumenByteBuf *b = bb_get(hv);
+    uint8_t byte = (uint8_t)(lumen_require_int(bv, "bytes.buf_push") & 0xFF);
     if (b->len == b->cap) { b->cap *= 2; b->data = (uint8_t *)rt_grow(b->data, b->cap); }
-    b->data[b->len++] = (uint8_t)(lumen_require_int(bv, "bytes.buf_push") & 0xFF);
+    b->data[b->len++] = byte;
     return lumen_nil();
 }
 LumenVal lumen_bytes_buf_push_bytes(LumenVal hv, LumenVal xv) {
@@ -400,9 +454,12 @@ LumenVal lumen_bytes_buf_to_str(LumenVal hv) {
 }
 LumenVal lumen_bytes_buf_clear(LumenVal hv) { bb_get(hv)->len = 0; return lumen_nil(); }
 LumenVal lumen_bytes_buf_free(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "bytes.buf_free");
-    if (id > 0 && (size_t)id < lumen_bbufs_cap && lumen_bbufs[id].active) {
-        free(lumen_bbufs[id].data); lumen_bbufs[id].data = NULL; lumen_bbufs[id].active = 0;
+    int64_t handle = lumen_require_int(hv, "bytes.buf_free");
+    LumenByteBuf *b = (LumenByteBuf *)slots_lock(&lumen_bbufs, handle);
+    if (b) {
+        free(b->data);
+        b->data = NULL;
+        slots_give(&lumen_bbufs, &b->slot, handle);
     }
     return lumen_nil();
 }

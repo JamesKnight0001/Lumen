@@ -416,8 +416,8 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     if (!idx) {
         size_t nc = l2b_tls_cap ? l2b_tls_cap * 2 : 16;
         if (nc > LUMEN_HANDLE_SLOTS) nc = LUMEN_HANDLE_SLOTS;
-        if (l2b_tls_cap >= nc) lumen_die("too many open handles");
-        for (size_t j = l2b_tls_cap; j < nc; j++) { l2b_tls[j] = (L2TlsSlot *)calloc(1, sizeof(L2TlsSlot)); if (!l2b_tls[j]) lumen_die("out of memory"); }
+        if (l2b_tls_cap >= nc) lumen_die_unlock(&lumen_slot_tables_lock, "too many open handles");
+        for (size_t j = l2b_tls_cap; j < nc; j++) { l2b_tls[j] = (L2TlsSlot *)calloc(1, sizeof(L2TlsSlot)); if (!l2b_tls[j]) lumen_die_unlock(&lumen_slot_tables_lock, "out of memory"); }
         idx = l2b_tls_cap ? l2b_tls_cap : 1; l2b_tls_cap = nc;
     }
     l2b_tls[idx]->active = 1; l2b_tls[idx]->sock = s; l2b_tls[idx]->cred = cred;
@@ -609,8 +609,8 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     if (!idx) {
         size_t nc = l2b_ptls_cap ? l2b_ptls_cap * 2 : 16;
         if (nc > LUMEN_HANDLE_SLOTS) nc = LUMEN_HANDLE_SLOTS;
-        if (l2b_ptls_cap >= nc) lumen_die("too many open handles");
-        for (size_t j = l2b_ptls_cap; j < nc; j++) { l2b_ptls[j] = (L2PosixTlsSlot *)calloc(1, sizeof(L2PosixTlsSlot)); if (!l2b_ptls[j]) lumen_die("out of memory"); }
+        if (l2b_ptls_cap >= nc) lumen_die_unlock(&lumen_slot_tables_lock, "too many open handles");
+        for (size_t j = l2b_ptls_cap; j < nc; j++) { l2b_ptls[j] = (L2PosixTlsSlot *)calloc(1, sizeof(L2PosixTlsSlot)); if (!l2b_ptls[j]) lumen_die_unlock(&lumen_slot_tables_lock, "out of memory"); }
         idx = l2b_ptls_cap ? l2b_ptls_cap : 1; l2b_ptls_cap = nc;
     }
     l2b_ptls[idx]->active = 1; l2b_ptls[idx]->sock = fd; l2b_ptls[idx]->ctx = ctx; l2b_ptls[idx]->ssl = ssl;

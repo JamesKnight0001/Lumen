@@ -589,7 +589,7 @@ int64_t lumen_export_handle(LumenVal v) {
         if (lumen_handles_len == lumen_handles_cap) {
             lumen_handles_cap = lumen_handles_cap ? lumen_handles_cap * 2 : 64;
             lumen_handles = xrealloc(lumen_handles, lumen_handles_cap * sizeof(LumenHandle));
-            if (!lumen_handles) { lumen_lock_rel(&lumen_handles_lock); lumen_die("export: handle table out of memory"); }
+            if (!lumen_handles) lumen_die_unlock(&lumen_handles_lock, "export: handle table out of memory");
         }
         lumen_handles_len++;
         lumen_handles[idx].gen = 0;
@@ -606,7 +606,7 @@ LumenVal lumen_handle_get(LumenVal hv) {
     int64_t tok = lumen_require_int(hv, "handle_get: handle is not an integer token");
     lumen_lock_acq(&lumen_handles_lock);
     LumenHandle *h = lumen_handle_lookup((uint64_t)tok);
-    if (!h) { lumen_lock_rel(&lumen_handles_lock); lumen_die("handle_get: invalid or released handle"); }
+    if (!h) lumen_die_unlock(&lumen_handles_lock, "handle_get: invalid or released handle");
     LumenVal v = h->val;
     lumen_lock_rel(&lumen_handles_lock);
     return v;

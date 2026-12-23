@@ -447,7 +447,7 @@ void lumen_gc_add_global_root(LumenVal *slot) {
     if (lumen_static_roots_len == lumen_static_roots_cap) {
         size_t cap = lumen_static_roots_cap ? lumen_static_roots_cap * 2 : 16;
         LumenVal **grown = realloc(lumen_static_roots, cap * sizeof *grown);
-        if (!grown) { lumen_lock_rel(&lumen_static_roots_lock); lumen_die("out of memory registering a static"); }
+        if (!grown) lumen_die_unlock(&lumen_static_roots_lock, "out of memory registering a static");
         lumen_static_roots = grown;
         lumen_static_roots_cap = cap;
     }

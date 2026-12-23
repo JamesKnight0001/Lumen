@@ -648,6 +648,11 @@ static LUMEN_TLS char lumen_callback_err_buf[512];
 static LUMEN_TLS int lumen_callback_err_pending = 0;
 
 static void lumen_die(const char *msg);
+/* An error may be caught, so a lock must not stay taken when one is raised. */
+static void lumen_die_unlock(LumenLock *held, const char *msg) {
+    lumen_lock_rel(held);
+    lumen_die(msg);
+}
 
 LumenVal lumen_str_new(const char *cstr);           /* NUL-terminated (FFI) */
 LumenVal lumen_str_new_len(const char *p, size_t n); /* exact bytes, NUL-safe */

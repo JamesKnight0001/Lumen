@@ -514,8 +514,8 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     if (id == 0) {
         size_t old = lumen_spawns_cap, ncap = old == 0 ? 16 : old * 2;
         if (ncap > LUMEN_HANDLE_SLOTS) ncap = LUMEN_HANDLE_SLOTS;
-        if (old >= ncap) lumen_die("too many open handles");
-        for (size_t j = old; j < ncap; j++) { lumen_spawns[j] = (LumenSpawnSlot *)calloc(1, sizeof(LumenSpawnSlot)); if (!lumen_spawns[j]) lumen_die("out of memory"); }
+        if (old >= ncap) lumen_die_unlock(&lumen_l1_lock, "too many open handles");
+        for (size_t j = old; j < ncap; j++) { lumen_spawns[j] = (LumenSpawnSlot *)calloc(1, sizeof(LumenSpawnSlot)); if (!lumen_spawns[j]) lumen_die_unlock(&lumen_l1_lock, "out of memory"); }
         lumen_spawns_cap = ncap; id = old == 0 ? 1 : old;
     }
     lumen_spawns[id]->active = 1; lumen_spawns[id]->done = 0; lumen_spawns[id]->exit_code = -1;

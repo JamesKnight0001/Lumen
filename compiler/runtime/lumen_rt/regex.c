@@ -818,8 +818,8 @@ LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
     if (id == 0) {
         size_t old = lumen_rx_cap, ncap = old == 0 ? 16 : old * 2;
         if (ncap > LUMEN_HANDLE_SLOTS) ncap = LUMEN_HANDLE_SLOTS;
-        if (old >= ncap) lumen_die("too many open handles");
-        for (size_t j = old; j < ncap; j++) { lumen_rx_handles[j] = (LumenRxSlot *)calloc(1, sizeof(LumenRxSlot)); if (!lumen_rx_handles[j]) lumen_die("out of memory"); }
+        if (old >= ncap) lumen_die_unlock(&lumen_slot_tables_lock, "too many open handles");
+        for (size_t j = old; j < ncap; j++) { lumen_rx_handles[j] = (LumenRxSlot *)calloc(1, sizeof(LumenRxSlot)); if (!lumen_rx_handles[j]) lumen_die_unlock(&lumen_slot_tables_lock, "out of memory"); }
         lumen_rx_cap = ncap; id = old == 0 ? 1 : old;
     }
     lumen_rx_handles[id]->active = 1; lumen_rx_handles[id]->rx = rx;

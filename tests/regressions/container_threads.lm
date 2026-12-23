@@ -1,0 +1,29 @@
+# Each thread uses containers of its own while the others make new ones and
+# free them. A collection looks into the containers of all threads.
+import bytes
+import deque
+import heap
+import thread
+
+fn work(id: i64):
+    mut wrong = 0
+    for round in 0..150:
+        let h = heap.new()
+        let b = bytes.buf_new()
+        let d = deque.new()
+        for i in 0..200:
+            heap.push(h, [199 - i, f"thread {id}"])
+            bytes.buf_push(b, i)
+            deque.push_back(d, f"item {i}")
+        for i in 0..200:
+            if str(heap.pop(h)) != f"[{i}, \"thread {id}\"]" or bytes.buf_get(b, i) != i or deque.pop_front(d) != f"item {i}":
+                wrong += 1
+        if round % 3 > 0:
+            heap.free(h)
+            bytes.buf_free(b)
+            deque.free(d)
+    return wrong
+
+fn main():
+    let threads = [thread.spawn(work, id) for id in 0..8]
+    print([thread.join(t) for t in threads])

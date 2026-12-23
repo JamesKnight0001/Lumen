@@ -2,63 +2,79 @@
 use super::*;
 use crate::interp::order;
 
+/// The values behind the handles of deques, heaps and byte buffers.
+///
+/// A handle is the place of its value and, above 32 bits, how often that place
+/// was freed before. A freed handle stays invalid when its place is used again.
+/// `LumenSlots` in `runtime/lumen_rt/collections.c` gives the same numbers.
+struct Handles<T> {
+    places: Vec<(u32, Option<T>)>,
+    spare: Vec<u32>,
+}
+
+impl<T> Handles<T> {
+    const fn new() -> Self {
+        Handles { places: Vec::new(), spare: Vec::new() }
+    }
+
+    fn add(&mut self, value: T) -> i64 {
+        let place = self.spare.pop().unwrap_or_else(|| {
+            self.places.push((0, None));
+            self.places.len() as u32
+        });
+        let (freed, held) = &mut self.places[place as usize - 1];
+        *held = Some(value);
+        i64::from(*freed) << 32 | i64::from(place)
+    }
+
+    fn place(&mut self, handle: i64) -> Option<&mut (u32, Option<T>)> {
+        let index = (handle as u32 as usize).checked_sub(1)?;
+        self.places.get_mut(index).filter(|(freed, _)| i64::from(*freed) == handle >> 32)
+    }
+
+    fn get(&mut self, handle: i64) -> Option<&mut T> {
+        self.place(handle)?.1.as_mut()
+    }
+
+    fn free(&mut self, handle: i64) {
+        if let Some((freed, held @ Some(_))) = self.place(handle) {
+            *held = None;
+            *freed = (*freed + 1) & 0x7fff_ffff;
+            self.spare.push(handle as u32);
+        }
+    }
+}
+
 std::thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
-    static L1_DEQUES: std::cell::RefCell<Vec<Option<std::collections::VecDeque<Value>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static L1_DEQUES: std::cell::RefCell<Handles<std::collections::VecDeque<Value>>> = const { std::cell::RefCell::new(Handles::new()) };
     #[allow(clippy::missing_const_for_thread_local)]
-    static L1_HEAPS: std::cell::RefCell<Vec<Option<Vec<Value>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static L1_HEAPS: std::cell::RefCell<Handles<Vec<Value>>> = const { std::cell::RefCell::new(Handles::new()) };
 }
 
 pub(super) fn l1_deque_new() -> i64 {
-    L1_DEQUES.with(|d| {
-        let mut v = d.borrow_mut();
-        if v.is_empty() {
-            v.push(None);
-        }
-        v.push(Some(std::collections::VecDeque::new()));
-        (v.len() - 1) as i64
-    })
+    L1_DEQUES.with(|d| d.borrow_mut().add(std::collections::VecDeque::new()))
 }
 pub(super) fn l1_deque_op<R>(
     id: i64,
     f: impl FnOnce(&mut std::collections::VecDeque<Value>) -> R,
 ) -> Result<R, String> {
     L1_DEQUES.with(|d| {
-        let mut v = d.borrow_mut();
-        let dq = v
-            .get_mut(id.max(0) as usize)
-            .and_then(|s| s.as_mut())
-            .ok_or("deque: invalid handle")?;
-        Ok(f(dq))
+        let mut table = d.borrow_mut();
+        Ok(f(table.get(id).ok_or("deque: invalid handle")?))
     })
 }
 pub(super) fn l1_deque_free(id: i64) {
-    L1_DEQUES.with(|d| {
-        let mut v = d.borrow_mut();
-        if let Some(s) = v.get_mut(id.max(0) as usize) {
-            *s = None;
-        }
-    });
+    L1_DEQUES.with(|d| d.borrow_mut().free(id));
 }
 
 pub(super) fn l1_heap_new() -> i64 {
-    L1_HEAPS.with(|h| {
-        let mut v = h.borrow_mut();
-        if v.is_empty() {
-            v.push(None);
-        }
-        v.push(Some(Vec::new()));
-        (v.len() - 1) as i64
-    })
+    L1_HEAPS.with(|h| h.borrow_mut().add(Vec::new()))
 }
 pub(super) fn l1_heap_op<R>(id: i64, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, String> {
     L1_HEAPS.with(|h| {
-        let mut v = h.borrow_mut();
-        let hp = v
-            .get_mut(id.max(0) as usize)
-            .and_then(|s| s.as_mut())
-            .ok_or("heap: invalid handle")?;
-        Ok(f(hp))
+        let mut table = h.borrow_mut();
+        Ok(f(table.get(id).ok_or("heap: invalid handle")?))
     })
 }
 /// `heap_call` for a caller that has no engine at hand.
@@ -187,41 +203,18 @@ fn heap_pop(id: i64, engine: &mut dyn order::LessThan) -> Result<Value, String> 
     heap_change(id, n, |items| heap_remove(items, way))
 }
 pub(super) fn l1_heap_free(id: i64) {
-    L1_HEAPS.with(|h| {
-        let mut v = h.borrow_mut();
-        if let Some(s) = v.get_mut(id.max(0) as usize) {
-            *s = None;
-        }
-    });
+    L1_HEAPS.with(|h| h.borrow_mut().free(id));
 }
 
-pub(super) fn l1_bb_table() -> &'static std::sync::Mutex<Vec<Option<Vec<u8>>>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<Vec<Option<Vec<u8>>>>> =
-        std::sync::OnceLock::new();
-    T.get_or_init(|| std::sync::Mutex::new(vec![None]))
-}
+static BYTE_BUFFERS: std::sync::Mutex<Handles<Vec<u8>>> = std::sync::Mutex::new(Handles::new());
+
 pub(super) fn l1_bb_new(init: Vec<u8>) -> i64 {
-    let mut t = l1_bb_table().lock().unwrap();
-    for (i, s) in t.iter_mut().enumerate().skip(1) {
-        if s.is_none() {
-            *s = Some(init);
-            return i as i64;
-        }
-    }
-    t.push(Some(init));
-    (t.len() - 1) as i64
+    BYTE_BUFFERS.lock().unwrap().add(init)
 }
 pub(super) fn l1_bb_op<R>(id: i64, f: impl FnOnce(&mut Vec<u8>) -> R) -> Result<R, String> {
-    let mut t = l1_bb_table().lock().unwrap();
-    let v = t
-        .get_mut(id.max(0) as usize)
-        .and_then(|s| s.as_mut())
-        .ok_or("bytes.buf: invalid handle")?;
-    Ok(f(v))
+    let mut table = BYTE_BUFFERS.lock().unwrap();
+    Ok(f(table.get(id).ok_or("bytes.buf: invalid handle")?))
 }
 pub(super) fn l1_bb_free(id: i64) {
-    let mut t = l1_bb_table().lock().unwrap();
-    if let Some(s) = t.get_mut(id.max(0) as usize) {
-        *s = None;
-    }
+    BYTE_BUFFERS.lock().unwrap().free(id);
 }
