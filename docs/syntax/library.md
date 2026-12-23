@@ -433,3 +433,38 @@ A client for `http` and `https`, and a small server. The client waits up to 30 s
 | `http.server_next(conn)` | The next request on a connection that was kept open, or `nil` when there is none, which closes it. | |
 | `http.server_respond(conn, status, headers, body)` | Sends a response and closes the connection, unless `headers` has `Connection: keep-alive`. Adds `Content-Length`. Raises if a header holds a line break. Returns whether it was sent. | |
 | `http.server_close(server)` | Closes the server. | |
+
+## net
+
+TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in their result and do not raise: most give `-1`, and `net.errno()` then has the code of the system. An empty `host` in `listen` or `udp` means all addresses of the machine. `listen`, `connect` and `udp` use IPv4; the names with `6` use IPv6. [The standard library](stdlib.md#the-net-module-import-net) has complete programs.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `net.listen(host, port)` | A TCP server socket, or `-1`. Port `0` takes a free port; see `local_port`. | |
+| `net.accept(server)` | Waits for a connection and returns its socket, or `-1`. | |
+| `net.connect(host, port)` | A TCP connection, or `-1`. | |
+| `net.udp(host, port)` | A UDP socket, or `-1`. With `""` and `0` it is not bound to a port. | |
+| `net.send(socket, data)` | Sends a string or bytes. Returns the number of bytes sent, which can be less than all, or `-1`. | |
+| `net.recv(socket, max_bytes)` | Waits for data and returns up to `max_bytes` as a string: `""` when the other side has closed, `nil` on an error or a timeout. | |
+| `net.sendto(socket, data, host, port)` | Sends one UDP datagram. Returns the number of bytes, or `-1`. | |
+| `net.recvfrom(socket, max_bytes)` | Waits for one datagram and returns a map with `data`, `host` and `port`, or `nil`. | |
+| `net.close(socket)` | Closes a socket. | |
+| `net.shutdown(socket, how)` | Ends one direction of a connection: `0` receiving, `1` sending, `2` both. Returns `0` or `-1`. | |
+| `net.set_timeout(socket, ms)` | How long `recv` and `send` wait, in milliseconds; `0` for no limit. Returns `0` or `-1`. | |
+| `net.set_blocking(socket, blocking)` | `false` makes calls return at once instead of waiting. Returns `0` or `-1`. | |
+| `net.set_opt(socket, name, value)` | Sets `"reuseaddr"`, `"keepalive"`, `"broadcast"`, `"sndbuf"`, `"rcvbuf"` or `"nodelay"` to an int. Returns `0`, or `-1` also for another name. | |
+| `net.poll(socket, ms)` | Waits up to `ms` milliseconds, below 0 without limit. The result adds 1 if the socket can be read and 2 if it can be written; `0` at the timeout, `-1` on an error. | |
+| `net.poll_many(sockets, ms)` | Waits until one of a list of sockets can be read or has closed, and returns those. An empty list at the timeout; below 0 waits without limit. | |
+| `net.resolve(host)` | The first IPv4 address of a name as text, or `nil`. | |
+| `net.dns_lookup(host)` | All IPv4 and IPv6 addresses of a name as a list, empty if it is not found. | |
+| `net.local_port(socket)` | The port the socket is bound to, or `-1`. | |
+| `net.errno()` | The error code of the last socket call that failed, as the system numbers it. | |
+| `net.tcp_listen6(host, port)` | A TCP server socket for IPv6, or `-1`. | |
+| `net.tcp_connect6(host, port)` | A TCP connection over IPv6, or `-1`. | |
+| `net.udp_bind6(host, port)` | A UDP socket bound to an IPv6 address, or `-1`. | |
+| `net.unix_listen(path)` | A server socket at a path of the file system, or `-1`. A file already at the path is removed. The path has fewer than 107 bytes. | |
+| `net.unix_connect(path)` | A connection to such a socket, or `-1`. | |
+| `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked. The result is a TLS handle, which only the `tls_` functions accept. | |
+| `net.tls_send(tls, data)` | Sends a string or bytes over TLS. | |
+| `net.tls_recv(tls, max_bytes)` | Up to `max_bytes` of data as a string, `""` when the connection has ended or failed. | |
+| `net.tls_close(tls)` | Closes a TLS connection. | |
