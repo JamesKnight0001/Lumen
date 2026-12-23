@@ -1,4 +1,5 @@
 # Strings hold any bytes, and a piece of a character is a string too (LANG-57).
+import json
 import fs
 import io
 
@@ -7,6 +8,45 @@ fn codes(s):
     for i in 0..len(s):
         out.append(ord(s[i]))
     return str(out)
+
+fn fail(s):
+    raise s
+
+fn cleans_up(s):
+    defer:
+        try:
+            raise "other"
+        catch e:
+            print(e)
+    raise s
+
+fn raised_and_json(half: str):
+    try:
+        raise half
+    catch e:
+        print(codes(e), len(e))
+    try:
+        fail("a" + half + "b")
+    catch e:
+        print(codes(e))
+    try:
+        try:
+            fail(half)
+        catch e:
+            raise e + half
+    catch e:
+        print(codes(e))
+    print(codes(json.stringify(half)))
+    print(codes(json.stringify({"k": half})))
+    print(codes(json.stringify({half: 1})))
+    print(codes(json.stringify("é😀")))
+    print(codes(json.parse("[\"" + half + "\"]")[0]))
+
+fn through_defer(half: str):
+    try:
+        cleans_up(half)
+    catch e:
+        print(codes(e))
 
 fn main():
     let path = fs.temp_dir() + "/lumen_string_bytes"
@@ -31,3 +71,5 @@ fn main():
     print(len(half.split(",")), codes((half + "," + e).split(",")[0]), codes(",".join([half, half])))
     print(codes(f"{half}|"), {half: 1}[e[1]], half == e[1], half < e, half == face[1])
     print(codes(half.repeat(3)), codes(str(half)), codes(str([half])))
+    raised_and_json("é"[1])
+    through_defer("é"[1])

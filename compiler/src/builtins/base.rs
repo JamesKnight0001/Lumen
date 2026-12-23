@@ -761,7 +761,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_json_stringify",
         eval: |a| {
-            let mut out = String::new();
+            let mut out = Vec::new();
             json_write(a.first().unwrap_or(&Value::Nil), &mut out);
             Ok(str_val(out))
         },
@@ -772,8 +772,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_json_parse",
         eval: |a| {
-            let s = str_arg(a, 0);
-            let bytes = s.as_bytes();
+            let s = data_arg(a, 0);
+            let bytes = s.as_slice();
             let mut pos = 0usize;
             match json_val(bytes, &mut pos, 0) {
                 Some(v) => {

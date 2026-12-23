@@ -335,65 +335,65 @@ pub(crate) fn json_num(v: &Value) -> String {
     }
 }
 
-pub(crate) fn json_escape(s: &str, out: &mut String) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\u{0d}' => out.push_str("\\r"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+pub(crate) fn json_escape(s: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &b in s {
+        match b {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b if b < 0x20 => out.extend_from_slice(format!("\\u{b:04x}").as_bytes()),
+            b => out.push(b),
         }
     }
-    out.push('"');
+    out.push(b'"');
 }
 
-fn json_write(v: &Value, out: &mut String) {
+fn json_write(v: &Value, out: &mut Vec<u8>) {
     match v {
-        Value::Int(_) | Value::Float(_) => out.push_str(&json_num(v)),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Nil => out.push_str("null"),
-        Value::Str(s) => json_escape(&s.text(), out),
+        Value::Int(_) | Value::Float(_) => out.extend_from_slice(json_num(v).as_bytes()),
+        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Value::Nil => out.extend_from_slice(b"null"),
+        Value::Str(s) => json_escape(s.as_bytes(), out),
         Value::List(items) => {
-            out.push('[');
+            out.push(b'[');
             for (i, el) in items.borrow().iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 json_write(el, out);
             }
-            out.push(']');
+            out.push(b']');
         }
         Value::Map(entries) => {
-            out.push('{');
+            out.push(b'{');
             for (i, (k, val)) in entries.borrow().iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
 
-                json_escape(&json_key(k), out);
-                out.push(':');
+                json_escape(json_key(k).as_bytes(), out);
+                out.push(b':');
                 json_write(val, out);
             }
-            out.push('}');
+            out.push(b'}');
         }
 
-        _ => out.push_str("null"),
+        _ => out.extend_from_slice(b"null"),
     }
 }
 
-pub(crate) fn json_key(k: &Value) -> String {
+pub(crate) fn json_key(k: &Value) -> crate::lstr::LStr {
     match k {
-        Value::Str(s) => s.to_string(),
-        Value::Int(_) | Value::Float(_) => json_num(k),
-        Value::Bool(b) => b.to_string(),
-        Value::Nil => "nil".to_string(),
-        _ => String::new(),
+        Value::Str(s) => s.as_ref().clone(),
+        Value::Int(_) | Value::Float(_) => json_num(k).into(),
+        Value::Bool(b) => b.to_string().into(),
+        Value::Nil => "nil".into(),
+        _ => Default::default(),
     }
 }
 
@@ -432,7 +432,7 @@ pub(crate) fn json_val(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value>
     }
 }
 
-fn json_str(b: &[u8], pos: &mut usize) -> Option<String> {
+fn json_str(b: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     *pos += 1;
     let mut buf: Vec<u8> = Vec::new();
     while *pos < b.len() && b[*pos] != b'"' {
@@ -487,7 +487,7 @@ fn json_str(b: &[u8], pos: &mut usize) -> Option<String> {
         return None;
     }
     *pos += 1;
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Some(buf)
 }
 
 fn parse_num(b: &[u8], pos: &mut usize) -> Option<Value> {

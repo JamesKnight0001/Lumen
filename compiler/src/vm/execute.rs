@@ -1196,7 +1196,7 @@ impl Vm {
                 Op::Raise(r) => {
                     let v = regs[*r as usize].clone();
                     let msg = vm_try!('op, self.format_val(&v, true, 0));
-                    Err(msg.to_string())
+                    Err(self.raised.raise(msg))
                 }
                 Op::Reraise(r) => {
                     let Value::Str(msg) = regs[*r as usize].clone() else {
@@ -1212,7 +1212,7 @@ impl Vm {
                         self.error_trace = caught.trace;
                         reraised = true;
                     }
-                    Err(msg.to_string())
+                    Err(self.raised.raise(LStr::clone(&msg)))
                 }
                 Op::Return(r) => Ok(Some(regs[*r as usize].clone())),
             }
@@ -1238,7 +1238,7 @@ impl Vm {
                     if let Some((catch_reg, catch_pc, cleanup)) = handlers.pop() {
                         let mut trace = std::mem::take(&mut self.error_trace);
                         let line = std::mem::take(&mut self.error_line);
-                        let msg = Rc::new(LStr::from(err_msg));
+                        let msg = Rc::new(self.raised.catch(err_msg));
                         if cleanup {
                             // Raised in this frame: no callee recorded it.
                             let here = trace.is_empty();

@@ -189,6 +189,25 @@ pub fn find_bytes(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     }
 }
 
+/// The exact bytes of a raised string. Errors travel as `String`, which cannot
+/// hold all of them; `catch` puts them back.
+#[derive(Default, Clone)]
+pub struct Raised(Option<LStr>);
+
+impl Raised {
+    /// Remember `message` and give the text that travels.
+    pub fn raise(&mut self, message: LStr) -> String {
+        let text = message.to_string();
+        self.0 = message.as_utf8().is_none().then_some(message);
+        text
+    }
+
+    /// The message of an error that arrives as `text`.
+    pub fn catch(&mut self, text: String) -> LStr {
+        self.0.take().filter(|message| message.text() == text).unwrap_or_else(|| text.into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

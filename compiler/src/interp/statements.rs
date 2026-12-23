@@ -334,7 +334,8 @@ impl Interp {
             Stmt::Continue => Ok(Flow::Continue),
             Stmt::Raise(e) => {
                 let v = self.eval(e, env)?;
-                Err(self.format_val(&v, true, 0)?.to_string())
+                let message = self.format_val(&v, true, 0)?;
+                Err(self.raised.raise(message))
             }
             Stmt::Try {
                 body,
@@ -357,6 +358,7 @@ impl Interp {
                             if trace.is_empty() {
                                 trace = self.call_stack.iter().rev().cloned().collect();
                             }
+                            let raised = std::mem::take(&mut self.raised);
                             let flow = self.exec_block(cleanup, env)?;
                             self.cur_types.retain(|k, v| before_types.get(k) == Some(&*v));
                             if !matches!(flow, Flow::Normal) {
@@ -364,11 +366,12 @@ impl Interp {
                             }
                             self.current_line = line;
                             self.error_trace = trace;
+                            self.raised = raised;
                             return Err(msg);
                         }
                         self.cur_types = before_types.clone();
                         self.cur_types.remove(catch_var);
-                        store_var(env, catch_var, Value::text(msg));
+                        store_var(env, catch_var, Value::text(self.raised.catch(msg)));
                         self.exec_block(catch_body, env)
                     }
                 };

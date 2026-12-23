@@ -5,7 +5,7 @@
 use crate::builtins::{
     arg, as_f, as_str, b64_decode_vec, b64_encode_bytes, bytes_to_hex_str, crc32_bytes,
     fill_csprng, hmac_sha256_bytes, int_of, json_escape, json_key, json_num, json_val, json_ws,
-    list_val, str_arg, str_val, val_bytes,
+    data_arg, list_val, str_val, val_bytes,
 };
 use crate::interp::{LumenMap, Value};
 use crate::regex_engine::Regex;
@@ -43,84 +43,84 @@ fn map_val(pairs: Vec<(&str, Value)>) -> Value {
 // json.pretty & json.parse_result
 // ============================================================================
 
-fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut String) {
-    let pad = |d: usize, o: &mut String| {
+fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) {
+    let pad = |d: usize, o: &mut Vec<u8>| {
         for _ in 0..(d * indent) {
-            o.push(' ');
+            o.push(b' ');
         }
     };
     match v {
-        Value::Int(_) | Value::Float(_) => out.push_str(&json_num(v)),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Nil => out.push_str("null"),
-        Value::Str(s) => json_escape(&s.text(), out),
+        Value::Int(_) | Value::Float(_) => out.extend_from_slice(json_num(v).as_bytes()),
+        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Value::Nil => out.extend_from_slice(b"null"),
+        Value::Str(s) => json_escape(s.as_bytes(), out),
         Value::List(items) => {
             let b = items.borrow();
             if b.is_empty() {
-                out.push_str("[]");
+                out.extend_from_slice(b"[]");
                 return;
             }
-            out.push('[');
+            out.push(b'[');
             for (i, el) in b.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 if indent > 0 {
-                    out.push('\n');
+                    out.push(b'\n');
                     pad(depth + 1, out);
                 }
                 json_write_pretty(el, indent, depth + 1, out);
             }
             if indent > 0 {
-                out.push('\n');
+                out.push(b'\n');
                 pad(depth, out);
             }
-            out.push(']');
+            out.push(b']');
         }
         Value::Map(entries) => {
             let b = entries.borrow();
             if b.len() == 0 {
-                out.push_str("{}");
+                out.extend_from_slice(b"{}");
                 return;
             }
-            out.push('{');
+            out.push(b'{');
             for (i, (k, val)) in b.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 if indent > 0 {
-                    out.push('\n');
+                    out.push(b'\n');
                     pad(depth + 1, out);
                 }
-                json_escape(&json_key(k), out);
+                json_escape(json_key(k).as_bytes(), out);
                 if indent > 0 {
-                    out.push_str(": ");
+                    out.extend_from_slice(b": ");
                 } else {
-                    out.push(':');
+                    out.push(b':');
                 }
                 json_write_pretty(val, indent, depth + 1, out);
             }
             if indent > 0 {
-                out.push('\n');
+                out.push(b'\n');
                 pad(depth, out);
             }
-            out.push('}');
+            out.push(b'}');
         }
-        _ => out.push_str("null"),
+        _ => out.extend_from_slice(b"null"),
     }
 }
 
 pub(crate) fn json_pretty(a: &[Value]) -> Result<Value, String> {
     let v = arg(a, 0)?;
     let indent = int_of(arg(a, 1)?).clamp(0, 16) as usize;
-    let mut out = String::new();
+    let mut out = Vec::new();
     json_write_pretty(v, indent, 0, &mut out);
     Ok(str_val(out))
 }
 
 pub(crate) fn json_parse_result(a: &[Value]) -> Result<Value, String> {
-    let s = str_arg(a, 0);
-    let bytes = s.as_bytes();
+    let s = data_arg(a, 0);
+    let bytes = s.as_slice();
     let mut pos = 0usize;
     if let Some(v) = json_val(bytes, &mut pos, 0) {
         json_ws(bytes, &mut pos);

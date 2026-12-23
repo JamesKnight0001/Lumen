@@ -1053,6 +1053,7 @@ pub struct Vm {
     call_stack: Vec<Rc<str>>,
     error_line: u32,
     error_trace: Vec<String>,
+    raised: crate::lstr::Raised,
     frames: FrameStack,
 }
 
@@ -1097,6 +1098,7 @@ impl CallbackVmContext {
             call_stack: Vec::new(),
             error_line: 0,
             error_trace: Vec::new(),
+            raised: Default::default(),
             frames: FrameStack::new(),
         }
     }
@@ -1185,6 +1187,7 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
         call_stack: Vec::new(),
         error_line: 0,
         error_trace: Vec::new(),
+        raised: Default::default(),
         frames: FrameStack::new(),
     };
     let r = vm.execute_program();
@@ -1661,6 +1664,7 @@ mod tests {
             call_stack: Vec::new(),
             error_line: 0,
             error_trace: Vec::new(),
+            raised: Default::default(),
             frames: FrameStack::new(),
         };
         let context = CallbackVmContext::from_vm(&vm);
