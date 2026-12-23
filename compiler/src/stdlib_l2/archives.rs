@@ -261,7 +261,15 @@ impl<'a> BitReader<'a> {
     }
 }
 
-pub(crate) fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
+/// Stops unpacking when `size` goes over the largest size the caller takes.
+fn check_size(size: usize, max: usize) -> Result<(), String> {
+    if size > max {
+        return Err("compress: the data unpacks to more than max_bytes".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn deflate_decompress(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
     const LEN_BASE: [u16; 29] = [
         3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258,
     ];
@@ -292,6 +300,9 @@ pub(crate) fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
             let nlen = nl0 | (nl1 << 8);
             if len != !nlen {
                 return Err("compress.inflate: stored block length mismatch".into());
+            }
+            if br.pos + usize::from(len) <= data.len() {
+                check_size(out.len() + usize::from(len), max)?;
             }
             for _ in 0..len {
                 out.push(br.read_byte_aligned()?);
@@ -340,6 +351,7 @@ pub(crate) fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
             loop {
                 let sym = lit_h.decode(&mut br)?;
                 if sym < 256 {
+                    check_size(out.len() + 1, max)?;
                     out.push(sym as u8);
                 } else if sym == 256 {
                     break;
@@ -357,6 +369,7 @@ pub(crate) fn deflate_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
                     if dist > out.len() || dist == 0 {
                         return Err("compress.inflate: invalid backreference distance".into());
                     }
+                    check_size(out.len() + mlen, max)?;
                     for _ in 0..mlen {
                         let b = out[out.len() - dist];
                         out.push(b);
@@ -381,7 +394,7 @@ pub(crate) fn gzip_compress(data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn gzip_decompress(gz: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn gzip_decompress(gz: &[u8], max: usize) -> Result<Vec<u8>, String> {
     if gz.len() < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8 {
         return Err("compress.gunzip: invalid gzip header".into());
     }
@@ -406,7 +419,7 @@ pub(crate) fn gzip_decompress(gz: &[u8]) -> Result<Vec<u8>, String> {
     if pos + 8 > gz.len() {
         return Err("compress.gunzip: truncated".into());
     }
-    let raw = deflate_decompress(&gz[pos..gz.len() - 8])?;
+    let raw = deflate_decompress(&gz[pos..gz.len() - 8], max)?;
     let crc = u32::from_le_bytes(gz[gz.len() - 8..gz.len() - 4].try_into().unwrap());
     if crc32_bytes(&raw) != crc {
         return Err("compress.gunzip: CRC32 mismatch".into());
@@ -421,7 +434,7 @@ pub(crate) fn zlib_compress(data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn zlib_decompress(z: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn zlib_decompress(z: &[u8], max: usize) -> Result<Vec<u8>, String> {
     if z.len() < 6 || (z[0] & 0x0f) != 8 {
         return Err("compress.zlib_decompress: invalid zlib header".into());
     }
@@ -432,7 +445,7 @@ pub(crate) fn zlib_decompress(z: &[u8]) -> Result<Vec<u8>, String> {
     if pos + 4 > z.len() {
         return Err("compress.zlib_decompress: truncated".into());
     }
-    let raw = deflate_decompress(&z[pos..z.len() - 4])?;
+    let raw = deflate_decompress(&z[pos..z.len() - 4], max)?;
     let ad = u32::from_be_bytes(z[z.len() - 4..].try_into().unwrap());
     if adler32(&raw) != ad {
         return Err("compress.zlib_decompress: Adler-32 mismatch".into());
@@ -564,7 +577,7 @@ pub(crate) fn zip_pack(entries: &Value) -> Result<Value, String> {
     Ok(bytes_to_list(&out))
 }
 
-pub(crate) fn zip_unpack(data: &[u8]) -> Result<Value, String> {
+pub(crate) fn zip_unpack(data: &[u8], mut max: usize) -> Result<Value, String> {
     let mut m = LumenMap::default();
     let mut pos = 0usize;
     while pos + 30 <= data.len() {
@@ -587,10 +600,14 @@ pub(crate) fn zip_unpack(data: &[u8]) -> Result<Value, String> {
         let payload = &data[pos..pos + csz];
         pos += csz;
         let raw = match method {
-            0 => payload.to_vec(),
-            8 => deflate_decompress(payload)?,
+            0 => {
+                check_size(csz, max)?;
+                payload.to_vec()
+            }
+            8 => deflate_decompress(payload, max)?,
             _ => return Err(format!("compress.zip_unpack: unsupported method {method}")),
         };
+        max -= raw.len(); // what the other files may take
         if crc32_bytes(&raw) != crc {
             return Err("compress.zip_unpack: CRC32 mismatch".into());
         }
@@ -624,7 +641,7 @@ pub(crate) fn zstd_compress(data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn zstd_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn zstd_decompress(src: &[u8], max: usize) -> Result<Vec<u8>, String> {
     if src.len() < 9 || src[0..4] != [0x28, 0xb5, 0x2f, 0xfd] {
         return Err("compress.zstd_decompress: invalid zstd magic".into());
     }
@@ -657,6 +674,7 @@ pub(crate) fn zstd_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
         match btype {
             0 => {
                 if pos + bsz > src.len() { return Err("compress.zstd_decompress: truncated raw block".into()); }
+                check_size(out.len() + bsz, max)?;
                 out.extend_from_slice(&src[pos..pos + bsz]);
                 pos += bsz;
             }
@@ -664,6 +682,7 @@ pub(crate) fn zstd_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
                 if pos >= src.len() { return Err("compress.zstd_decompress: truncated rle block".into()); }
                 let b = src[pos];
                 pos += 1;
+                check_size(out.len() + bsz, max)?;
                 out.resize(out.len() + bsz, b);
             }
             _ => return Err("compress.zstd_decompress: compressed blocks are not supported".into()),

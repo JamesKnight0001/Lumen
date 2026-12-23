@@ -1,0 +1,34 @@
+# compress.*_max stop when the data unpacks to more than the caller takes. A
+# few bytes from outside could fill the memory before.
+import compress
+
+fn attempt(name, f):
+    try:
+        print(name, f())
+    catch e:
+        print(name, "refused:", e)
+
+fn main():
+    let data = "a".repeat(100000)
+    let packed = [
+        ["inflate", compress.deflate(data), fn(b, n) = compress.inflate_max(b, n)],
+        ["gunzip", compress.gzip(data), fn(b, n) = compress.gunzip_max(b, n)],
+        ["zlib", compress.zlib_compress(data), fn(b, n) = compress.zlib_decompress_max(b, n)],
+        ["zstd", compress.zstd_compress(data, 3), fn(b, n) = compress.zstd_decompress_max(b, n)],
+    ]
+    for row in packed:
+        let name, bytes, unpack = row
+        attempt(name, fn() = unpack(bytes, 100000).len())
+        attempt(name, fn() = unpack(bytes, 99999).len())
+        attempt(name, fn() = unpack(bytes, -1).len())
+        attempt(name, fn() = unpack(bytes, "9").len())
+
+    # One byte repeated 2,097,151 times, in 12 bytes: the limit comes first.
+    let bomb = [0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0xfb, 0xff, 0xff, 65]
+    attempt("bomb", fn() = compress.zstd_decompress_max(bomb, 1000).len())
+
+    # The limit of an archive is for all its files together.
+    let zip = compress.zip_pack({"a.txt": "a".repeat(600), "b.txt": "b".repeat(600)})
+    attempt("zip", fn() = compress.zip_unpack_max(zip, 1200).len())
+    attempt("zip", fn() = compress.zip_unpack_max(zip, 1199).len())
+    attempt("empty", fn() = compress.inflate_max(compress.deflate(""), 0).len())

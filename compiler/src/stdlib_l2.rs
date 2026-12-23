@@ -501,8 +501,8 @@ mod tests {
         assert!(!ed25519_verify(&epk, b"lumen!", &sig));
         // DEFLATE / gzip / zlib / zstd roundtrip
         let msg = b"Lumen Wave L2a repeated repeated repeated data!";
-        assert_eq!(gzip_decompress(&gzip_compress(msg)).unwrap(), msg);
-        assert_eq!(zlib_decompress(&zlib_compress(msg)).unwrap(), msg);
-        assert_eq!(zstd_decompress(&zstd_compress(msg)).unwrap(), msg);
+        assert_eq!(gzip_decompress(&gzip_compress(msg), usize::MAX).unwrap(), msg);
+        assert_eq!(zlib_decompress(&zlib_compress(msg), usize::MAX).unwrap(), msg);
+        assert_eq!(zstd_decompress(&zstd_compress(msg), usize::MAX).unwrap(), msg);
     }
 }

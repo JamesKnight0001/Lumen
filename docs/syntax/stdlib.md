@@ -621,6 +621,20 @@ print(unpack("93010203"))            # [1, 2, 3]
 print(unpack("ddffffffff"))          # encoding.msgpack_decode: truncated
 ```
 
+A small file can unpack to one that fills the memory. For data you did not pack yourself, use the functions with a largest size: `inflate_max`, `gunzip_max`, `zlib_decompress_max`, `zstd_decompress_max` and `zip_unpack_max`. They stop as soon as the result would be larger than `max_bytes`. For a zip file the size counts for all its files together.
+
+```lumen
+import compress
+
+let packed = compress.gzip("a".repeat(100000))
+print(packed.len() < 1000)                       # true
+print(compress.gunzip_max(packed, 100000).len())  # 100000
+try:
+    compress.gunzip_max(packed, 5000)
+catch e:
+    print(e)  # compress: the data unpacks to more than max_bytes
+```
+
 MessagePack may be nested 128 deep and XML 256 deep. There is no limit on the size of unpacked data: a small archive can grow to gigabytes, so check where it comes from. Strings hold any bytes, and `regex` matches byte by byte: `.` matches one byte of `é`, not the whole letter.
 
 A `regex` search reads the text at most once, so the time of `find`, `is_match` and `captures` grows with the length of the text, whatever the pattern. `find_all`, `replace_all` and `split` start a new search behind each match: with a pattern such as `a+b|a`, where each search looks ahead to the end, a long text takes much longer. A repeat such as `{1,1000}` goes up to 1,000, and a pattern whose repeats multiply to more than 50,000 steps is not valid. `find`, `is_match` and the others treat a pattern that is not valid as one that matches nothing, so check a pattern from outside with `regex.is_valid` first.

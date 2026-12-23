@@ -199,7 +199,18 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_compress_inflate",
         eval: |a| {
-            crate::stdlib_l2::deflate_decompress(&val_bytes(arg(a, 0)?, "compress.inflate")?)
+            crate::stdlib_l2::deflate_decompress(&val_bytes(arg(a, 0)?, "compress.inflate")?, usize::MAX)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "inflate_max",
+        arity: 2,
+        symbol: "lumen_compress_inflate_max",
+        eval: |a| {
+            let max = max_bytes(arg(a, 1)?, "compress.inflate_max")?;
+            crate::stdlib_l2::deflate_decompress(&val_bytes(arg(a, 0)?, "compress.inflate_max")?, max)
                 .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },
@@ -223,7 +234,18 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_compress_gunzip",
         eval: |a| {
-            crate::stdlib_l2::gzip_decompress(&val_bytes(arg(a, 0)?, "compress.gunzip")?)
+            crate::stdlib_l2::gzip_decompress(&val_bytes(arg(a, 0)?, "compress.gunzip")?, usize::MAX)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "gunzip_max",
+        arity: 2,
+        symbol: "lumen_compress_gunzip_max",
+        eval: |a| {
+            let max = max_bytes(arg(a, 1)?, "compress.gunzip_max")?;
+            crate::stdlib_l2::gzip_decompress(&val_bytes(arg(a, 0)?, "compress.gunzip_max")?, max)
                 .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },
@@ -247,7 +269,18 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_compress_zlib_decompress",
         eval: |a| {
-            crate::stdlib_l2::zlib_decompress(&val_bytes(arg(a, 0)?, "compress.zlib_decompress")?)
+            crate::stdlib_l2::zlib_decompress(&val_bytes(arg(a, 0)?, "compress.zlib_decompress")?, usize::MAX)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zlib_decompress_max",
+        arity: 2,
+        symbol: "lumen_compress_zlib_decompress_max",
+        eval: |a| {
+            let max = max_bytes(arg(a, 1)?, "compress.zlib_decompress_max")?;
+            crate::stdlib_l2::zlib_decompress(&val_bytes(arg(a, 0)?, "compress.zlib_decompress_max")?, max)
                 .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },
@@ -277,7 +310,19 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "zip_unpack",
         arity: 1,
         symbol: "lumen_compress_zip_unpack",
-        eval: |a| crate::stdlib_l2::zip_unpack(&val_bytes(arg(a, 0)?, "compress.zip_unpack")?),
+        eval: |a| {
+            crate::stdlib_l2::zip_unpack(&val_bytes(arg(a, 0)?, "compress.zip_unpack")?, usize::MAX)
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zip_unpack_max",
+        arity: 2,
+        symbol: "lumen_compress_zip_unpack_max",
+        eval: |a| {
+            let max = max_bytes(arg(a, 1)?, "compress.zip_unpack_max")?;
+            crate::stdlib_l2::zip_unpack(&val_bytes(arg(a, 0)?, "compress.zip_unpack_max")?, max)
+        },
     },
     ModuleFn {
         module: "compress",
@@ -306,7 +351,18 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_compress_zstd_decompress",
         eval: |a| {
-            crate::stdlib_l2::zstd_decompress(&val_bytes(arg(a, 0)?, "compress.zstd_decompress")?)
+            crate::stdlib_l2::zstd_decompress(&val_bytes(arg(a, 0)?, "compress.zstd_decompress")?, usize::MAX)
+                .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
+        },
+    },
+    ModuleFn {
+        module: "compress",
+        name: "zstd_decompress_max",
+        arity: 2,
+        symbol: "lumen_compress_zstd_decompress_max",
+        eval: |a| {
+            let max = max_bytes(arg(a, 1)?, "compress.zstd_decompress_max")?;
+            crate::stdlib_l2::zstd_decompress(&val_bytes(arg(a, 0)?, "compress.zstd_decompress_max")?, max)
                 .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },

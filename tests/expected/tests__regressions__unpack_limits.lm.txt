@@ -1,0 +1,20 @@
+inflate 100000
+inflate refused: compress: the data unpacks to more than max_bytes
+inflate refused: compress.inflate_max: max_bytes must be an int, 0 or more
+inflate refused: compress.inflate_max: max_bytes must be an int, 0 or more
+gunzip 100000
+gunzip refused: compress: the data unpacks to more than max_bytes
+gunzip refused: compress.gunzip_max: max_bytes must be an int, 0 or more
+gunzip refused: compress.gunzip_max: max_bytes must be an int, 0 or more
+zlib 100000
+zlib refused: compress: the data unpacks to more than max_bytes
+zlib refused: compress.zlib_decompress_max: max_bytes must be an int, 0 or more
+zlib refused: compress.zlib_decompress_max: max_bytes must be an int, 0 or more
+zstd 100000
+zstd refused: compress: the data unpacks to more than max_bytes
+zstd refused: compress.zstd_decompress_max: max_bytes must be an int, 0 or more
+zstd refused: compress.zstd_decompress_max: max_bytes must be an int, 0 or more
+bomb refused: compress: the data unpacks to more than max_bytes
+zip 2
+zip refused: compress: the data unpacks to more than max_bytes
+empty 0

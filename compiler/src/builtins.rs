@@ -732,6 +732,15 @@ fn fs_walk_collect(
     Ok(())
 }
 
+/// The `max_bytes` argument of the `compress` functions whose name ends in `_max`.
+fn max_bytes(v: &Value, who: &str) -> Result<usize, String> {
+    match v {
+        Value::Int(n) => usize::try_from(*n).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| format!("{who}: max_bytes must be an int, 0 or more"))
+}
+
 pub(crate) fn val_bytes(v: &Value, who: &str) -> Result<Vec<u8>, String> {
     match v {
         Value::Str(s) => Ok(s.as_bytes().to_vec()),

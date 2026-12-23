@@ -248,7 +248,21 @@ static uint16_t l2_dec_sym(L2BitR *r, const L2Huff *h) {
     return 0;
 }
 
-static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
+/* Stops unpacking when `size` goes over the largest size the caller takes. */
+static void l2_unpack_limit(size_t size, size_t max) {
+    if (size > max) lumen_die("compress: the data unpacks to more than max_bytes");
+}
+
+/* The `max_bytes` argument of the functions whose name ends in _max. */
+static size_t l2_max_bytes(LumenVal v, const char *name) {
+    if (is_int(v) && lumen_to_int(v) >= 0) return (size_t)lumen_to_int(v);
+    char msg[96];
+    snprintf(msg, sizeof msg, "%s: max_bytes must be an int, 0 or more", name);
+    lumen_die(msg);
+    return 0;
+}
+
+static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t max, size_t *out_len) {
     static const uint16_t LBASE[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
     static const uint8_t LEXT[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
     static const uint16_t DBASE[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
@@ -264,6 +278,7 @@ static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
             uint16_t blen = l2_r16le(r.d + r.pos), check = l2_r16le(r.d + r.pos + 2); r.pos += 4;
             if (blen != (uint16_t)~check) lumen_die("compress.inflate: stored block length mismatch");
             if (r.pos + blen > r.len) lumen_die("compress.inflate: unexpected EOF");
+            l2_unpack_limit(out.len + blen, max);
             l2b_mem(&out, r.d + r.pos, blen); r.pos += blen;
         } else if (btype == 1 || btype == 2) {
             L2Huff lit_h, dist_h;
@@ -295,7 +310,7 @@ static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
             }
             for (;;) {
                 uint16_t sym = l2_dec_sym(&r, &lit_h);
-                if (sym < 256) l2b_push(&out, (uint8_t)sym);
+                if (sym < 256) { l2_unpack_limit(out.len + 1, max); l2b_push(&out, (uint8_t)sym); }
                 else if (sym == 256) break;
                 else {
                     /* 286, 287 and distances 30, 31 have a code but no meaning. */
@@ -306,6 +321,7 @@ static uint8_t *l2_inflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
                     if (dsym >= 30) lumen_die("compress.inflate: bad distance symbol");
                     size_t mdist = DBASE[dsym] + (DEXT[dsym] ? l2br_bits(&r, DEXT[dsym]) : 0);
                     if (mdist > out.len) lumen_die("compress.inflate: invalid backreference distance");
+                    l2_unpack_limit(out.len + mlen, max);
                     for (size_t k = 0; k < mlen; k++) l2b_push(&out, out.p[out.len - mdist]);
                 }
             }
@@ -324,11 +340,16 @@ LumenVal lumen_compress_deflate(LumenVal xv) {
     LumenVal v = l2_bytes_to_list(c, on);
     free(c); rt_scratch_free(d); return v;
 }
-LumenVal lumen_compress_inflate(LumenVal xv) {
-    size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n, "compress.inflate");
-    uint8_t *u = l2_inflate_raw(d, n, &on);
+static LumenVal l2_inflate(LumenVal xv, size_t max, const char *who) {
+    size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n, who);
+    uint8_t *u = l2_inflate_raw(d, n, max, &on);
     LumenVal v = l2_bytes_to_list(u, on);
     free(u); rt_scratch_free(d); return v;
+}
+LumenVal lumen_compress_inflate(LumenVal xv) { return l2_inflate(xv, SIZE_MAX, "compress.inflate"); }
+LumenVal lumen_compress_inflate_max(LumenVal xv, LumenVal mv) {
+    const char *who = "compress.inflate_max";
+    return l2_inflate(xv, l2_max_bytes(mv, who), who);
 }
 LumenVal lumen_compress_gzip(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n, "compress.gzip");
@@ -341,8 +362,8 @@ LumenVal lumen_compress_gzip(LumenVal xv) {
     LumenVal v = l2_bytes_to_list(b.p, b.len);
     rt_scratch_free(b.p); free(c); rt_scratch_free(d); return v;
 }
-LumenVal lumen_compress_gunzip(LumenVal xv) {
-    size_t n = 0, on = 0; uint8_t *gz = rt_extract_bytes(xv, &n, "compress.gunzip");
+static LumenVal l2_gunzip(LumenVal xv, size_t max, const char *who) {
+    size_t n = 0, on = 0; uint8_t *gz = rt_extract_bytes(xv, &n, who);
     if (n < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8) { rt_scratch_free(gz); lumen_die("compress.gunzip: invalid gzip header"); }
     uint8_t flg = gz[3]; size_t pos = 10;
     if (flg & 4) { if (pos + 2 > n) { rt_scratch_free(gz); lumen_die("compress.gunzip: truncated extra"); } pos += 2 + l2_r16le(gz + pos); }
@@ -350,11 +371,16 @@ LumenVal lumen_compress_gunzip(LumenVal xv) {
     if (flg & 16) { while (pos < n && gz[pos] != 0) pos++; pos++; }
     if (flg & 2) pos += 2;
     if (pos + 8 > n) { rt_scratch_free(gz); lumen_die("compress.gunzip: truncated"); }
-    uint8_t *raw = l2_inflate_raw(gz + pos, n - pos - 8, &on);
+    uint8_t *raw = l2_inflate_raw(gz + pos, n - pos - 8, max, &on);
     uint32_t crc = l2_r32le(gz + n - 8);
     if (l2_crc32_raw(raw, on) != crc) { free(raw); rt_scratch_free(gz); lumen_die("compress.gunzip: CRC32 mismatch"); }
     LumenVal v = l2_bytes_to_list(raw, on);
     free(raw); rt_scratch_free(gz); return v;
+}
+LumenVal lumen_compress_gunzip(LumenVal xv) { return l2_gunzip(xv, SIZE_MAX, "compress.gunzip"); }
+LumenVal lumen_compress_gunzip_max(LumenVal xv, LumenVal mv) {
+    const char *who = "compress.gunzip_max";
+    return l2_gunzip(xv, l2_max_bytes(mv, who), who);
 }
 LumenVal lumen_compress_zlib_compress(LumenVal xv) {
     size_t n = 0, on = 0; uint8_t *d = rt_extract_bytes(xv, &n, "compress.zlib_compress");
@@ -365,16 +391,21 @@ LumenVal lumen_compress_zlib_compress(LumenVal xv) {
     LumenVal v = l2_bytes_to_list(b.p, b.len);
     rt_scratch_free(b.p); free(c); rt_scratch_free(d); return v;
 }
-LumenVal lumen_compress_zlib_decompress(LumenVal xv) {
-    size_t n = 0, on = 0; uint8_t *z = rt_extract_bytes(xv, &n, "compress.zlib_decompress");
+static LumenVal l2_zlib_decompress(LumenVal xv, size_t max, const char *who) {
+    size_t n = 0, on = 0; uint8_t *z = rt_extract_bytes(xv, &n, who);
     if (n < 6 || (z[0] & 0x0f) != 8) { rt_scratch_free(z); lumen_die("compress.zlib_decompress: invalid zlib header"); }
     size_t pos = (z[1] & 0x20) ? 6 : 2;
     if (pos + 4 > n) { rt_scratch_free(z); lumen_die("compress.zlib_decompress: truncated"); }
-    uint8_t *raw = l2_inflate_raw(z + pos, n - pos - 4, &on);
+    uint8_t *raw = l2_inflate_raw(z + pos, n - pos - 4, max, &on);
     uint32_t ad = l2_r32be(z + n - 4);
     if (l2_adler32(raw, on) != ad) { free(raw); rt_scratch_free(z); lumen_die("compress.zlib_decompress: Adler-32 mismatch"); }
     LumenVal v = l2_bytes_to_list(raw, on);
     free(raw); rt_scratch_free(z); return v;
+}
+LumenVal lumen_compress_zlib_decompress(LumenVal xv) { return l2_zlib_decompress(xv, SIZE_MAX, "compress.zlib_decompress"); }
+LumenVal lumen_compress_zlib_decompress_max(LumenVal xv, LumenVal mv) {
+    const char *who = "compress.zlib_decompress_max";
+    return l2_zlib_decompress(xv, l2_max_bytes(mv, who), who);
 }
 
 LumenVal lumen_compress_tar_pack(LumenVal mv) {
@@ -466,8 +497,8 @@ LumenVal lumen_compress_zip_pack(LumenVal mv) {
     rt_scratch_free(cd.p); rt_scratch_free(out.p); return v;
 }
 
-LumenVal lumen_compress_zip_unpack(LumenVal xv) {
-    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, "compress.zip_unpack");
+static LumenVal l2_zip_unpack(LumenVal xv, size_t max, const char *who) {
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, who);
     LumenVal m = lumen_map_new();
     size_t pos = 0;
     while (pos + 30 <= n) {
@@ -482,19 +513,25 @@ LumenVal lumen_compress_zip_unpack(LumenVal xv) {
         LumenVal name = lumen_str_new_len((const char *)(d + pos), nlen);
         pos += nlen + elen;
         uint8_t *raw = NULL; size_t rl = 0;
-        if (method == 0) { rl = csz; raw = (uint8_t *)malloc(rl ? rl : 1); if (rl) memcpy(raw, d + pos, rl); }
-        else if (method == 8) raw = l2_inflate_raw(d + pos, csz, &rl);
+        if (method == 0) { l2_unpack_limit(csz, max); rl = csz; raw = (uint8_t *)malloc(rl ? rl : 1); if (rl) memcpy(raw, d + pos, rl); }
+        else if (method == 8) raw = l2_inflate_raw(d + pos, csz, max, &rl);
         else {
             char msg[64];
             snprintf(msg, sizeof msg, "compress.zip_unpack: unsupported method %u", (unsigned)method);
             lumen_die(msg);
         }
         pos += csz;
+        max -= rl; /* what the other files may take */
         if (l2_crc32_raw(raw, rl) != crc) { free(raw); rt_scratch_free(d); lumen_die("compress.zip_unpack: CRC32 mismatch"); }
         lumen_map_set(m, name, l2_bytes_to_list(raw, rl));
         free(raw);
     }
     rt_scratch_free(d); return m;
+}
+LumenVal lumen_compress_zip_unpack(LumenVal xv) { return l2_zip_unpack(xv, SIZE_MAX, "compress.zip_unpack"); }
+LumenVal lumen_compress_zip_unpack_max(LumenVal xv, LumenVal mv) {
+    const char *who = "compress.zip_unpack_max";
+    return l2_zip_unpack(xv, l2_max_bytes(mv, who), who);
 }
 
 LumenVal lumen_compress_zstd_available(void) { return lumen_true(); }
@@ -517,8 +554,8 @@ LumenVal lumen_compress_zstd_compress(LumenVal xv, LumenVal lvl) {
     LumenVal v = l2_bytes_to_list(out.p, out.len);
     rt_scratch_free(out.p); rt_scratch_free(d); return v;
 }
-LumenVal lumen_compress_zstd_decompress(LumenVal xv) {
-    size_t n = 0; uint8_t *src = rt_extract_bytes(xv, &n, "compress.zstd_decompress");
+static LumenVal l2_zstd_decompress(LumenVal xv, size_t max, const char *who) {
+    size_t n = 0; uint8_t *src = rt_extract_bytes(xv, &n, who);
     if (n < 9 || src[0] != 0x28 || src[1] != 0xb5 || src[2] != 0x2f || src[3] != 0xfd) {
         rt_scratch_free(src); lumen_die("compress.zstd_decompress: invalid zstd magic");
     }
@@ -533,10 +570,12 @@ LumenVal lumen_compress_zstd_decompress(LumenVal xv) {
         uint32_t last = bh & 1U, bt = (bh >> 1) & 3U; size_t bsz = (size_t)(bh >> 3);
         if (bt == 0) {
             if (pos + bsz > n) { rt_scratch_free(out.p); rt_scratch_free(src); lumen_die("compress.zstd_decompress: truncated raw block"); }
+            l2_unpack_limit(out.len + bsz, max);
             l2b_mem(&out, src + pos, bsz); pos += bsz;
         } else if (bt == 1) {
             if (pos >= n) { rt_scratch_free(out.p); rt_scratch_free(src); lumen_die("compress.zstd_decompress: truncated rle block"); }
             uint8_t byte = src[pos++];
+            l2_unpack_limit(out.len + bsz, max);
             l2b_grow(&out, bsz); memset(out.p + out.len, byte, bsz); out.len += bsz;
         } else {
             rt_scratch_free(out.p); rt_scratch_free(src); lumen_die("compress.zstd_decompress: compressed blocks are not supported");
@@ -545,4 +584,9 @@ LumenVal lumen_compress_zstd_decompress(LumenVal xv) {
     }
     LumenVal v = l2_bytes_to_list(out.p, out.len);
     rt_scratch_free(out.p); rt_scratch_free(src); return v;
+}
+LumenVal lumen_compress_zstd_decompress(LumenVal xv) { return l2_zstd_decompress(xv, SIZE_MAX, "compress.zstd_decompress"); }
+LumenVal lumen_compress_zstd_decompress_max(LumenVal xv, LumenVal mv) {
+    const char *who = "compress.zstd_decompress_max";
+    return l2_zstd_decompress(xv, l2_max_bytes(mv, who), who);
 }

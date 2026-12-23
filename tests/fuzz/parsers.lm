@@ -89,6 +89,9 @@ fn readers():
         ["bigint", fn(t) = bigint.mul(t, "-123456789012345678901"), ["98765432109876543210", "-7"]],
         ["bigint.div", fn(t) = bigint.div(t, "123456789012345678"), ["9876543210987654321098765432109876543210", "-7"]],
         ["inflate", unpacked(fn(b) = compress.inflate(b)), [packed(fn(t) = compress.deflate(t), sample)]],
+        ["inflate_max", unpacked(fn(b) = compress.inflate_max(b, 40)), [packed(fn(t) = compress.deflate(t), sample)]],
+        ["zip_max", unpacked(fn(b) = compress.zip_unpack_max(b, 40)), [bytes.to_hex(compress.zip_pack({"a.txt": "one".repeat(9), "b/c": "two"}))]],
+        ["zstd_max", unpacked(fn(b) = compress.zstd_decompress_max(b, 40)), ["28b52ffd200b590000" + bytes.to_hex("hello world")]],
     ]
 
 fn main():
