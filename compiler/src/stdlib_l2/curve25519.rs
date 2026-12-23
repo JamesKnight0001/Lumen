@@ -223,11 +223,11 @@ pub(crate) fn ed25519_keypair_from_seed(seed: &[u8; 32]) -> ([u8; 32], [u8; 64])
 }
 
 pub(crate) fn ed25519_sign(sk: &[u8], msg: &[u8]) -> Result<[u8; 64], String> {
-    if sk.len() < 32 {
+    if !matches!(sk.len(), 32 | 64) {
         return Err("crypto.ed25519_sign: secret key must be 32 or 64 bytes".into());
     }
     let seed: [u8; 32] = sk[..32].try_into().unwrap();
-    let (pk, _) = if sk.len() >= 64 {
+    let (pk, _) = if sk.len() == 64 {
         (sk[32..64].try_into().unwrap(), [0u8; 64])
     } else {
         ed25519_keypair_from_seed(&seed)

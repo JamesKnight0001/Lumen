@@ -484,10 +484,17 @@ static void l2_ghash_auth(const uint8_t h[16], const uint8_t *aad, size_t alen, 
     l2_ghash_mul(tag, h);
 }
 
+/* The copies made by rt_extract_bytes need no release before lumen_die: they
+   are scratch memory, which goes when the error is caught. */
+static void l2_check_aes_key(size_t len) {
+    if (len != 16 && len != 24 && len != 32) lumen_die("crypto.aes_gcm: key must be 16, 24 or 32 bytes");
+}
+
 LumenVal lumen_crypto_aes_gcm_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, LumenVal av) {
     size_t kl=0, nl=0, pl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl, "crypto.aes_gcm"), *nonce=rt_extract_bytes(nv,&nl, "crypto.aes_gcm"), *pt=rt_extract_bytes(pv,&pl, "crypto.aes_gcm"), *aad=rt_extract_bytes(av,&al, "crypto.aes_gcm");
-    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12) { rt_scratch_free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.aes_gcm: key must be 16/24/32B and nonce 12B"); }
+    l2_check_aes_key(kl);
+    if (nl != 12) lumen_die("crypto.aes_gcm: nonce must be 12 bytes");
     uint32_t rk[60]; int nr = 0; l2_aes_expand(key, kl, rk, &nr);
     uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
     memcpy(j0, nonce, 12); j0[15] = 1;
@@ -501,20 +508,21 @@ LumenVal lumen_crypto_aes_gcm_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, Lum
     uint8_t s[16], e0[16]; l2_ghash_auth(h, aad, al, out, pl, s); l2_aes_encrypt_block(rk, nr, j0, e0);
     for (int i = 0; i < 16; i++) out[pl + i] = s[i] ^ e0[i];
     LumenVal v = l2_bytes_to_list(out, pl + 16);
-    free(out); rt_scratch_free(key); free(nonce); free(pt); free(aad); return v;
+    free(out); rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(pt); rt_scratch_free(aad); return v;
 }
 
 LumenVal lumen_crypto_aes_gcm_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, LumenVal av) {
     size_t kl=0, nl=0, ctl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl, "crypto.aes_gcm"), *nonce=rt_extract_bytes(nv,&nl, "crypto.aes_gcm"), *ct_tag=rt_extract_bytes(ctv,&ctl, "crypto.aes_gcm"), *aad=rt_extract_bytes(av,&al, "crypto.aes_gcm");
-    if ((kl != 16 && kl != 24 && kl != 32) || nl != 12 || ctl < 16) { rt_scratch_free(key); free(nonce); free(ct_tag); free(aad); lumen_die("crypto.aes_gcm: invalid key/nonce/ciphertext"); }
+    l2_check_aes_key(kl);
+    if (nl != 12 || ctl < 16) { rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(ct_tag); rt_scratch_free(aad); return lumen_nil(); }
     uint32_t rk[60]; int nr = 0; l2_aes_expand(key, kl, rk, &nr);
     uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
     memcpy(j0, nonce, 12); j0[15] = 1;
     size_t clen = ctl - 16;
     uint8_t exp[16], e0[16]; l2_ghash_auth(h, aad, al, ct_tag, clen, exp); l2_aes_encrypt_block(rk, nr, j0, e0);
     uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)((exp[i] ^ e0[i]) ^ ct_tag[clen + i]);
-    if (diff != 0) { rt_scratch_free(key); free(nonce); free(ct_tag); free(aad); return lumen_nil(); }
+    if (diff != 0) { rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(ct_tag); rt_scratch_free(aad); return lumen_nil(); }
     uint8_t *pt = (uint8_t *)rt_alloc(clen ? clen : 1);
     for (size_t off = 0, ctr = 2; off < clen; off += 16, ctr++) {
         uint8_t cb[16], ks[16]; memcpy(cb, j0, 12); l2_w32be(cb + 12, (uint32_t)ctr);
@@ -523,7 +531,7 @@ LumenVal lumen_crypto_aes_gcm_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, Lu
         for (size_t i = 0; i < take; i++) pt[off + i] = ct_tag[off + i] ^ ks[i];
     }
     LumenVal v = l2_bytes_to_list(pt, clen);
-    free(pt); rt_scratch_free(key); free(nonce); free(ct_tag); free(aad); return v;
+    free(pt); rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(ct_tag); rt_scratch_free(aad); return v;
 }
 
 /* ChaCha20-Poly1305 RFC 8439 */
@@ -590,7 +598,8 @@ static void l2_poly1305_mac(const uint8_t key[32], const uint8_t *aad, size_t al
 LumenVal lumen_crypto_chacha20_poly1305_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, LumenVal av) {
     size_t kl=0, nl=0, pl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl, "crypto.chacha20"), *nonce=rt_extract_bytes(nv,&nl, "crypto.chacha20"), *pt=rt_extract_bytes(pv,&pl, "crypto.chacha20"), *aad=rt_extract_bytes(av,&al, "crypto.chacha20");
-    if (kl != 32 || nl != 12) { rt_scratch_free(key); free(nonce); free(pt); free(aad); lumen_die("crypto.chacha20: key must be 32B and nonce 12B"); }
+    if (kl != 32) lumen_die("crypto.chacha20_poly1305: key must be 32 bytes");
+    if (nl != 12) lumen_die("crypto.chacha20_poly1305: nonce must be 12 bytes");
     uint8_t otk[64]; l2_chacha20_block(key, 0, nonce, otk);
     uint8_t *out = (uint8_t *)rt_alloc(pl + 16);
     for (size_t off = 0, ctr = 1; off < pl; off += 64, ctr++) {
@@ -600,17 +609,18 @@ LumenVal lumen_crypto_chacha20_poly1305_encrypt(LumenVal kv, LumenVal nv, LumenV
     }
     l2_poly1305_mac(otk, aad, al, out, pl, out + pl);
     LumenVal v = l2_bytes_to_list(out, pl + 16);
-    free(out); rt_scratch_free(key); free(nonce); free(pt); free(aad); return v;
+    free(out); rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(pt); rt_scratch_free(aad); return v;
 }
 
 LumenVal lumen_crypto_chacha20_poly1305_decrypt(LumenVal kv, LumenVal nv, LumenVal ctv, LumenVal av) {
     size_t kl=0, nl=0, ctl=0, al=0;
     uint8_t *key=rt_extract_bytes(kv,&kl, "crypto.chacha20"), *nonce=rt_extract_bytes(nv,&nl, "crypto.chacha20"), *ct=rt_extract_bytes(ctv,&ctl, "crypto.chacha20"), *aad=rt_extract_bytes(av,&al, "crypto.chacha20");
-    if (kl != 32 || nl != 12 || ctl < 16) { rt_scratch_free(key); free(nonce); free(ct); free(aad); lumen_die("crypto.chacha20: invalid key/nonce/ciphertext"); }
+    if (kl != 32) lumen_die("crypto.chacha20_poly1305: key must be 32 bytes");
+    if (nl != 12 || ctl < 16) { rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(ct); rt_scratch_free(aad); return lumen_nil(); }
     uint8_t otk[64], exp[16]; l2_chacha20_block(key, 0, nonce, otk);
     size_t clen = ctl - 16; l2_poly1305_mac(otk, aad, al, ct, clen, exp);
     uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)(exp[i] ^ ct[clen + i]);
-    if (diff != 0) { rt_scratch_free(key); free(nonce); free(ct); free(aad); return lumen_nil(); }
+    if (diff != 0) { rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(ct); rt_scratch_free(aad); return lumen_nil(); }
     uint8_t *pt = (uint8_t *)rt_alloc(clen ? clen : 1);
     for (size_t off = 0, ctr = 1; off < clen; off += 64, ctr++) {
         uint8_t ks[64]; l2_chacha20_block(key, (uint32_t)ctr, nonce, ks);
@@ -618,7 +628,7 @@ LumenVal lumen_crypto_chacha20_poly1305_decrypt(LumenVal kv, LumenVal nv, LumenV
         for (size_t i = 0; i < take; i++) pt[off + i] = ct[off + i] ^ ks[i];
     }
     LumenVal v = l2_bytes_to_list(pt, clen);
-    free(pt); rt_scratch_free(key); free(nonce); free(ct); free(aad); return v;
+    free(pt); rt_scratch_free(key); rt_scratch_free(nonce); rt_scratch_free(ct); rt_scratch_free(aad); return v;
 }
 
 /* Curve25519 + Ed25519 (TweetNaCl 64-bit gf) */
@@ -705,9 +715,9 @@ LumenVal lumen_crypto_x25519_keypair(void) {
 LumenVal lumen_crypto_x25519_shared(LumenVal skv, LumenVal pkv) {
     size_t skl=0, pkl=0;
     uint8_t *sk = rt_extract_bytes(skv, &skl, "crypto.x25519_shared"), *pk = rt_extract_bytes(pkv, &pkl, "crypto.x25519_shared");
-    if (skl != 32 || pkl != 32) { rt_scratch_free(sk); free(pk); lumen_die("crypto.x25519_shared: keys must be 32 bytes"); }
+    if (skl != 32 || pkl != 32) lumen_die("crypto.x25519_shared: keys must be 32 bytes");
     uint8_t sh[32]; l2_x25519_raw(sk, pk, sh);
-    rt_scratch_free(sk); free(pk);
+    rt_scratch_free(sk); rt_scratch_free(pk);
     return l2_bytes_to_list(sh, 32);
 }
 
@@ -800,7 +810,7 @@ LumenVal lumen_crypto_ed25519_keypair(void) {
 
 LumenVal lumen_crypto_ed25519_sign(LumenVal skv, LumenVal mv) {
     size_t skl=0, ml=0; uint8_t *sk=rt_extract_bytes(skv,&skl, "crypto.ed25519_sign"), *msg=rt_extract_bytes(mv,&ml, "crypto.ed25519_sign");
-    if (skl != 32 && skl != 64) { rt_scratch_free(sk); free(msg); lumen_die("crypto.ed25519_sign: secret key must be 32 or 64 bytes"); }
+    if (skl != 32 && skl != 64) lumen_die("crypto.ed25519_sign: secret key must be 32 or 64 bytes");
     uint8_t d[64], pk[32]; l2_sha512_raw(sk, 32, d);
     d[0] &= 248; d[31] = (d[31] & 63) | 64;
     if (skl == 64) memcpy(pk, sk + 32, 32);
@@ -816,16 +826,16 @@ LumenVal lumen_crypto_ed25519_sign(LumenVal skv, LumenVal mv) {
     for (int i = 0; i < 32; i++) x[i] = r[i];
     for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) x[i + j] += (int64_t)h[i] * (int64_t)d[j];
     l2_ed_modl(sig + 32, x);
-    rt_scratch_free(sk); free(msg);
+    rt_scratch_free(sk); rt_scratch_free(msg);
     return l2_bytes_to_list(sig, 64);
 }
 
 LumenVal lumen_crypto_ed25519_verify(LumenVal pkv, LumenVal mv, LumenVal sigv) {
     size_t pkl=0, ml=0, sigl=0;
     uint8_t *pk=rt_extract_bytes(pkv,&pkl, "crypto.ed25519_verify"), *msg=rt_extract_bytes(mv,&ml, "crypto.ed25519_verify"), *sig=rt_extract_bytes(sigv,&sigl, "crypto.ed25519_verify");
-    if (pkl != 32 || sigl != 64) { rt_scratch_free(pk); free(msg); free(sig); return lumen_false(); }
+    if (pkl != 32 || sigl != 64) { rt_scratch_free(pk); rt_scratch_free(msg); rt_scratch_free(sig); return lumen_false(); }
     l2_gf p[4], q[4];
-    if (!l2_ed_unpackneg(q, pk)) { rt_scratch_free(pk); free(msg); free(sig); return lumen_false(); }
+    if (!l2_ed_unpackneg(q, pk)) { rt_scratch_free(pk); rt_scratch_free(msg); rt_scratch_free(sig); return lumen_false(); }
     uint8_t *hbuf = (uint8_t *)rt_alloc(64 + ml);
     memcpy(hbuf, sig, 32); memcpy(hbuf + 32, pk, 32); if (ml) memcpy(hbuf + 64, msg, ml);
     uint8_t h[64]; l2_sha512_raw(hbuf, 64 + ml, h); free(hbuf); l2_ed_reduce(h);
@@ -833,7 +843,7 @@ LumenVal lumen_crypto_ed25519_verify(LumenVal pkv, LumenVal mv, LumenVal sigv) {
     l2_ed_scalarbase(q, sig + 32); l2_ed_add(p, q);
     uint8_t t[32]; l2_ed_pack(t, p);
     uint8_t diff = 0; for (int i = 0; i < 32; i++) diff |= (uint8_t)(t[i] ^ sig[i]);
-    rt_scratch_free(pk); free(msg); free(sig);
+    rt_scratch_free(pk); rt_scratch_free(msg); rt_scratch_free(sig);
     return lumen_bool(diff == 0);
 }
 

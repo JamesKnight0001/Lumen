@@ -1,0 +1,39 @@
+aes-128 23 message
+aes-128 other header nil
+aes-128 cut off nil
+aes-128 empty nil
+aes-128 crypto.aes_gcm: key must be 16, 24 or 32 bytes
+aes-128 crypto.aes_gcm: nonce must be 12 bytes
+aes-128 crypto.aes_gcm: key must be 16, 24 or 32 bytes
+aes-128 nil
+aes-192 23 message
+aes-192 other header nil
+aes-192 cut off nil
+aes-192 empty nil
+aes-192 crypto.aes_gcm: key must be 16, 24 or 32 bytes
+aes-192 crypto.aes_gcm: nonce must be 12 bytes
+aes-192 crypto.aes_gcm: key must be 16, 24 or 32 bytes
+aes-192 nil
+aes-256 23 message
+aes-256 other header nil
+aes-256 cut off nil
+aes-256 empty nil
+aes-256 crypto.aes_gcm: key must be 16, 24 or 32 bytes
+aes-256 crypto.aes_gcm: nonce must be 12 bytes
+aes-256 crypto.aes_gcm: key must be 16, 24 or 32 bytes
+aes-256 nil
+chacha20 23 message
+chacha20 other header nil
+chacha20 cut off nil
+chacha20 empty nil
+chacha20 crypto.chacha20_poly1305: key must be 32 bytes
+chacha20 crypto.chacha20_poly1305: nonce must be 12 bytes
+chacha20 crypto.chacha20_poly1305: key must be 32 bytes
+chacha20 nil
+98e7247c07f0fe411c267e4384b0f6002ff58d80033927ab8ef4d4587514f0fb
+crypto.x25519_shared: keys must be 32 bytes
+crypto.x25519_shared: keys must be 32 bytes
+crypto.ed25519_sign: secret key must be 32 or 64 bytes
+true false
+false false
+stopped after 64

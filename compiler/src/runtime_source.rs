@@ -64,4 +64,19 @@ mod tests {
             .collect();
         assert_eq!(included, super::PARTS);
     }
+
+    /// `rt_extract_bytes` records its copy, and a caught error releases every
+    /// recorded buffer. After a plain `free` that would be the second time.
+    #[test]
+    fn copies_of_bytes_are_released_through_the_record() {
+        let source = super::RUNTIME.replace("\r\n", "\n");
+        for function in source.split("\n}\n") {
+            for (at, _) in function.match_indices("=rt_extract_bytes(").chain(function.match_indices("= rt_extract_bytes(")) {
+                let name = function[..at].trim_end().rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap();
+                let freed = format!("free({name})");
+                let plain = function.match_indices(&freed).any(|(i, _)| !function[..i].ends_with('_'));
+                assert!(!plain, "use rt_scratch_free({name}) in\n{function}");
+            }
+        }
+    }
 }

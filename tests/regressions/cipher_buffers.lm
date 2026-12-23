@@ -1,0 +1,53 @@
+# The key functions copy their arguments. An error that is caught later must
+# not release a copy a second time, whether the call worked or not.
+import bytes
+import crypto
+
+const KEY = "0123456789abcdef0123456789abcdef"
+const NONCE = "0123456789ab"
+
+fn attempt(f):
+    try:
+        return f()
+    catch e:
+        return e
+
+fn stop(value):
+    raise f"stopped after {value.len()}"
+
+fn length(name, seal, open_, key):
+    let sealed = seal(key, NONCE, "message", "header")
+    let opened = open_(key, NONCE, sealed, "header")
+    print(name, sealed.len(), bytes.to_str(opened))
+    print(name, "other header", open_(key, NONCE, sealed, "other"))
+    print(name, "cut off", open_(key, NONCE, sealed[:10], "header"))
+    print(name, "empty", open_(key, NONCE, "", "header"))
+    print(name, attempt(fn() = seal("short", NONCE, "message", "")))
+    print(name, attempt(fn() = seal(key, "short", "message", "")))
+    print(name, attempt(fn() = open_("short", NONCE, sealed, "")))
+    print(name, attempt(fn() = open_(key, "short", sealed, "")))
+
+fn main():
+    let aes_seal = fn(k, n, m, a) = crypto.aes_gcm_encrypt(k, n, m, a)
+    let aes_open = fn(k, n, m, a) = crypto.aes_gcm_decrypt(k, n, m, a)
+    for size in [16, 24, 32]:
+        length(f"aes-{size * 8}", aes_seal, aes_open, "k".repeat(size))
+    length("chacha20", fn(k, n, m, a) = crypto.chacha20_poly1305_encrypt(k, n, m, a),
+        fn(k, n, m, a) = crypto.chacha20_poly1305_decrypt(k, n, m, a), KEY)
+    # NIST SP 800-38D, test case 8: AES-192 with a zero key and message.
+    let zero = bytes.from_hex("00".repeat(24))
+    print(bytes.to_hex(crypto.aes_gcm_encrypt(zero, zero[:12], zero[:16], "")))
+    print(attempt(fn() = crypto.x25519_shared("short", KEY)))
+    print(attempt(fn() = crypto.x25519_shared(KEY, "short")))
+    print(attempt(fn() = crypto.ed25519_sign("short", "message")))
+    let pair = crypto.ed25519_keypair()
+    let signature = crypto.ed25519_sign(pair["secret"], "message")
+    print(crypto.ed25519_verify(pair["public"], "message", signature), crypto.ed25519_verify(pair["public"], "other", signature))
+    print(crypto.ed25519_verify("short", "message", signature), crypto.ed25519_verify(pair["public"], "message", "short"))
+    for round in 0..300:
+        attempt(fn() = stop(crypto.aes_gcm_encrypt(KEY, NONCE, "a".repeat(round), "b")))
+        attempt(fn() = stop(crypto.aes_gcm_decrypt(KEY, NONCE, "a".repeat(round), "b")))
+        attempt(fn() = stop(crypto.chacha20_poly1305_encrypt(KEY, NONCE, "a".repeat(round), "b")))
+        attempt(fn() = stop(crypto.x25519_shared(KEY, KEY)))
+        attempt(fn() = stop([crypto.ed25519_verify(pair["public"], "a".repeat(round), signature)]))
+    print(attempt(fn() = stop(crypto.ed25519_sign(pair["secret"], "a"))))

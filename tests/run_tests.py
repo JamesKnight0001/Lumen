@@ -186,6 +186,7 @@ CASES = [
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
     ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
+    ("tests/regressions/cipher_buffers.lm", "both", None),  # a caught error releases each copy of a key once
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
     ("tests/regressions/calls_inside_casts.lm", "both", None),  # they count when a parameter gets a machine type

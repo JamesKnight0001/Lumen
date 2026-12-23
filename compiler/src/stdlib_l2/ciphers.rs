@@ -254,8 +254,9 @@ pub(super) fn xtime(a: u8) -> u8 {
 pub(super) fn aes_expand_key(key: &[u8]) -> Result<(usize, Vec<u8>), String> {
     let (nk, nr) = match key.len() {
         16 => (4, 10),
+        24 => (6, 12),
         32 => (8, 14),
-        _ => return Err("crypto.aes_gcm: key must be 16 or 32 bytes".into()),
+        _ => return Err("crypto.aes_gcm: key must be 16, 24 or 32 bytes".into()),
     };
     const RCON: [u8; 11] = [0, 1, 2, 4, 8, 16, 32, 64, 128, 27, 54];
     let mut w = vec![0u8; 16 * (nr + 1)];
@@ -340,10 +341,10 @@ pub(super) fn ghash_data(h: &[u8; 16], aad: &[u8], ct: &[u8]) -> [u8; 16] {
 }
 
 pub(crate) fn aes_gcm_encrypt(key: &[u8], nonce: &[u8], pt: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
+    let (nr, rk) = aes_expand_key(key)?;
     if nonce.len() != 12 {
         return Err("crypto.aes_gcm: nonce must be 12 bytes".into());
     }
-    let (nr, rk) = aes_expand_key(key)?;
     let h = aes_encrypt_block(nr, &rk, &[0u8; 16]);
     let mut j0 = [0u8; 16];
     j0[..12].copy_from_slice(nonce);
@@ -365,10 +366,10 @@ pub(crate) fn aes_gcm_encrypt(key: &[u8], nonce: &[u8], pt: &[u8], aad: &[u8]) -
 }
 
 pub(crate) fn aes_gcm_decrypt(key: &[u8], nonce: &[u8], ct_tag: &[u8], aad: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let (nr, rk) = aes_expand_key(key)?;
     if nonce.len() != 12 || ct_tag.len() < 16 {
         return Ok(None);
     }
-    let (nr, rk) = aes_expand_key(key)?;
     let h = aes_encrypt_block(nr, &rk, &[0u8; 16]);
     let (ct, tag) = ct_tag.split_at(ct_tag.len() - 16);
     let mut j0 = [0u8; 16];
@@ -500,11 +501,15 @@ pub(super) fn aead_chacha_poly_mac(otk: &[u8; 32], aad: &[u8], ct: &[u8]) -> [u8
     poly1305_mac(otk, &mac_in)
 }
 
+fn chacha_key(key: &[u8]) -> Result<&[u8; 32], String> {
+    key.try_into().map_err(|_| "crypto.chacha20_poly1305: key must be 32 bytes".to_string())
+}
+
 pub(crate) fn chacha20_poly1305_encrypt(key: &[u8], nonce: &[u8], pt: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
-    if key.len() != 32 || nonce.len() != 12 {
-        return Err("crypto.chacha20_poly1305: key must be 32 bytes, nonce 12 bytes".into());
+    let k = chacha_key(key)?;
+    if nonce.len() != 12 {
+        return Err("crypto.chacha20_poly1305: nonce must be 12 bytes".into());
     }
-    let k: &[u8; 32] = key.try_into().unwrap();
     let n: &[u8; 12] = nonce.try_into().unwrap();
     let otk: [u8; 32] = chacha20_block(k, 0, n)[0..32].try_into().unwrap();
     let mut ct = Vec::with_capacity(pt.len() + 16);
@@ -518,10 +523,10 @@ pub(crate) fn chacha20_poly1305_encrypt(key: &[u8], nonce: &[u8], pt: &[u8], aad
 }
 
 pub(crate) fn chacha20_poly1305_decrypt(key: &[u8], nonce: &[u8], ct_tag: &[u8], aad: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    if key.len() != 32 || nonce.len() != 12 || ct_tag.len() < 16 {
+    let k = chacha_key(key)?;
+    if nonce.len() != 12 || ct_tag.len() < 16 {
         return Ok(None);
     }
-    let k: &[u8; 32] = key.try_into().unwrap();
     let n: &[u8; 12] = nonce.try_into().unwrap();
     let otk: [u8; 32] = chacha20_block(k, 0, n)[0..32].try_into().unwrap();
     let (ct, tag) = ct_tag.split_at(ct_tag.len() - 16);
