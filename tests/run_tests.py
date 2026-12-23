@@ -262,6 +262,7 @@ CASES = [
     ("tests/regressions/assignment_order_static.lm", "both_llvm", None),
     ("tests/regressions/lib_factorial_range.lm", "both", None),
     ("tests/regressions/lib_io_modes.lm", "both", None),
+    ("tests/regressions/lib_url_query.lm", "both", None),
     # --- multi-file showcases (kept) ---
     ("project/main.lm",    "both",       None),
     ("relimports/main.lm", "both",       None),   # relative imports (.mod / ..mod)

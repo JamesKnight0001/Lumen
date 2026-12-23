@@ -1,0 +1,18 @@
+import url
+import bytes
+
+# url.query_build writes a value that is not a string as str writes it, and both
+# url functions keep bytes that are not UTF-8.
+struct P:
+    x: i64
+
+fn main():
+    print(url.query_build({"n": 5}))
+    print(url.query_build({"f": 2.5, "b": true, "z": nil, "big": 9223372036854775807}))
+    print(url.query_build({"l": [1, "a b", false, 0.5]}))
+    print(url.query_build({"nested": [[1, 2]], "m": {"a": 1}, "s": P(x: 1)}))
+    print(url.query_build({7: "seven"}))
+    print(url.query_build({"": "", "é": "ü&="}))
+    let raw = url.decode("%E9%00%FF")
+    print(url.encode(raw))
+    print(url.query_build({raw: [raw]}))

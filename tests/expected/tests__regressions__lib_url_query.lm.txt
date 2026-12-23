@@ -1,0 +1,8 @@
+n=5
+f=2.5&b=true&z=nil&big=9223372036854775807
+l=1&l=a%20b&l=false&l=0.5
+nested=%5B1%2C%202%5D&m=%7B%22a%22%3A%201%7D&s=P%28x%3A%201%29
+7=seven
+=&%C3%A9=%C3%BC%26%3D
+%E9%00%FF
+%E9%00%FF=%E9%00%FF

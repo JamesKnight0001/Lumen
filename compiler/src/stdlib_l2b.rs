@@ -936,17 +936,22 @@ pub(crate) fn url_query_build(params_v: &Value) -> Result<Value, String> {
     let Value::Map(m) = params_v else {
         return Err("url.query_build: expected map".into());
     };
+    // Keys and values are written as `str` writes them.
+    let encode = |v: &Value| match v {
+        Value::Str(s) => crate::http::url_encode(s.as_bytes()),
+        other => crate::http::url_encode(other.to_string()),
+    };
     let mut parts = Vec::new();
     for (k, v) in m.borrow().iter() {
-        let ek = crate::http::url_encode(&as_str(k));
+        let ek = encode(k);
         match v {
             Value::List(xs) => {
                 for item in xs.borrow().iter() {
-                    parts.push(format!("{ek}={}", crate::http::url_encode(&as_str(item))));
+                    parts.push(format!("{ek}={}", encode(item)));
                 }
             }
             other => {
-                parts.push(format!("{ek}={}", crate::http::url_encode(&as_str(other))));
+                parts.push(format!("{ek}={}", encode(other)));
             }
         }
     }
