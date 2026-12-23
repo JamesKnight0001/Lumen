@@ -31,11 +31,12 @@ fn main():
     t("inflate stored", fn() = compress.inflate(bytes.from_hex("010500fbff41")))
     t("inflate block 3", fn() = compress.inflate(bytes.from_hex("07")))
 
-    # Archives: a negative size, and a name that is not UTF-8.
-    let tar = bytes.to_hex(compress.tar_pack({"a.txt": "one"}))
-    let sized = tar[0:248] + bytes.to_hex("-0000000001") + tar[270:tar.len()]
+    # Archives: a negative size, and a name that is not UTF-8. Both changes
+    # keep the sum of the header.
+    let tar = bytes.to_hex(compress.tar_pack({"a~~~.txt": "one"}))
+    let sized = tar[0:248] + bytes.to_hex("-0000000006") + tar[270:tar.len()]
     t("tar size", fn() = compress.tar_unpack(bytes.from_hex(sized)))
-    let named = compress.tar_unpack(bytes.from_hex("e9" + tar[2:tar.len()]))
+    let named = compress.tar_unpack(bytes.from_hex("e9515150" + tar[8:tar.len()]))
     t("tar name", fn() = bytes.to_hex(named.keys()[0]))
 
     # A count larger than the data, and nesting without an end.

@@ -36,7 +36,8 @@
 #include "lumen_rt/io.c"            /* io, file extras and processes */
 #include "lumen_rt/json_encoding.c" /* json extras and encodings */
 #include "lumen_rt/json_parse.c"    /* json.parse */
-#include "lumen_rt/compress.c"      /* deflate, gzip, tar, zip and zstd */
+#include "lumen_rt/compress.c"      /* deflate, gzip and zstd */
+#include "lumen_rt/tar_zip.c"       /* tar and zip archives */
 #include "lumen_rt/crypto.c"        /* hashes, ciphers and signatures */
 #include "lumen_rt/datetime.c"      /* datetime and math extras */
 #include "lumen_rt/net.c"           /* net extras */

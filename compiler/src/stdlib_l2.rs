@@ -15,9 +15,11 @@ use std::sync::{Mutex, OnceLock};
 
 mod formats;
 mod archives;
+mod tar_zip;
 mod ciphers;
 pub(crate) use formats::*;
 pub(crate) use archives::*;
+pub(crate) use tar_zip::*;
 pub(crate) use ciphers::*;
 
 mod curve25519;

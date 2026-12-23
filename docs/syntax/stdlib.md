@@ -639,6 +639,30 @@ catch e:
     print(e)  # compress: the data unpacks to more than max_bytes
 ```
 
+`tar_unpack` and `zip_unpack` give a map from the names in the archive to the contents, as bytes. They read what other programs write: long names in tar files, zip files written as a stream, and a zip behind other data. The name of a folder ends with `/`. A hard link in a tar file has the contents of the file that it names; symbolic links and devices are left out. An archive that is cut off, changed or encrypted is an error, and so is a zip64 archive.
+
+A name in an archive can point outside the folder that you unpack to, for example `../../start.bat`. Check it before you write a file:
+
+```lumen
+import compress
+
+fn is_inside(name):
+    if name.starts_with("/") or name.contains("\\") or name.contains(":"):
+        return false
+    return not name.split("/").contains("..")
+
+let archive = compress.zip_pack({"notes/a.txt": "one", "../b.txt": "two"})
+let files = compress.zip_unpack(archive)
+for name in files.keys():
+    print(name, is_inside(name), files[name].len())
+# notes/a.txt true 3
+# ../b.txt false 3
+try:
+    compress.zip_unpack(archive[0:50])
+catch e:
+    print(e)  # compress.zip_unpack: not a zip archive, or cut off
+```
+
 MessagePack may be nested 128 deep and XML 256 deep. There is no limit on the size of unpacked data: a small archive can grow to gigabytes, so check where it comes from. Strings hold any bytes, and `regex` matches byte by byte: `.` matches one byte of `é`, not the whole letter.
 
 A `regex` search reads the text at most once, so the time of `find`, `is_match` and `captures` grows with the length of the text, whatever the pattern. `find_all`, `replace_all` and `split` start a new search behind each match: with a pattern such as `a+b|a`, where each search looks ahead to the end, a long text takes much longer. A repeat such as `{1,1000}` goes up to 1,000, and a pattern whose repeats multiply to more than 50,000 steps is not valid. `find`, `is_match` and the others treat a pattern that is not valid as one that matches nothing, so check a pattern from outside with `regex.is_valid` first.

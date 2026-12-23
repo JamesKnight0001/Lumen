@@ -1,0 +1,46 @@
+zip_plain 3
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    9 dir/b.txt b.txt 140 second secon
+zip_stream 3
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    9 dir/b.txt b.txt 140 second secon
+zip_comment 3
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    9 dir/b.txt b.txt 140 second secon
+zip_prefix 3
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    9 dir/b.txt b.txt 140 second secon
+tar_pax 5
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    162 dir/long/lon e.txt 4 deep
+    4 hard d 10 first file
+    4 last t 3 end
+tar_gnu 5
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    162 dir/long/lon e.txt 4 deep
+    4 hard d 10 first file
+    4 last t 3 end
+tar_ustar 5
+    5 a.txt a.txt 10 first file
+    4 dir/ / 0 
+    162 dir/long/lon e.txt 4 deep
+    4 hard d 10 first file
+    4 last t 3 end
+true 5
+tar 7680 a1ba4f299ac7ccb2eff0cdb91c8a198ad105ee2620ba89d81fa1b0657b7f6333
+zip 1275 33275fea1aa6f3757ea815c5fe29fee484abfa95ab986b977b6dbc97dd7b5261
+empty {} {}
+compress.tar_unpack: not a tar archive, or cut off | compress.zip_unpack: not a zip archive, or cut off
+compress.tar_unpack: not a tar archive, or cut off | compress.zip_unpack: not a zip archive, or cut off
+compress.tar_unpack: not a tar archive, or cut off | compress.zip_unpack: not a zip archive, or cut off
+tar 3072 cut 2560
+zip 198 cut true
+tar changes []
+zip changes []
+compress.zip_pack: a name is longer than 65535 bytes

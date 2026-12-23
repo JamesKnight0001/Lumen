@@ -1,4 +1,4 @@
-//! Deflate, gzip, zlib, zstd, tar and zip.
+//! Deflate, gzip, zlib and zstd.
 
 use super::*;
 
@@ -262,7 +262,7 @@ impl<'a> BitReader<'a> {
 }
 
 /// Stops unpacking when `size` goes over the largest size the caller takes.
-fn check_size(size: usize, max: usize) -> Result<(), String> {
+pub(super) fn check_size(size: usize, max: usize) -> Result<(), String> {
     if size > max {
         return Err("compress: the data unpacks to more than max_bytes".into());
     }
@@ -451,169 +451,6 @@ pub(crate) fn zlib_decompress(z: &[u8], max: usize) -> Result<Vec<u8>, String> {
         return Err("compress.zlib_decompress: Adler-32 mismatch".into());
     }
     Ok(raw)
-}
-
-pub(crate) fn tar_pack(entries: &Value) -> Result<Value, String> {
-    let Value::Map(m) = entries else {
-        return Err("compress.tar_pack: expected map<str, str|bytes>".into());
-    };
-    let mut out = Vec::new();
-    for (k, v) in m.borrow().iter() {
-        let name = as_str(k);
-        let payload = val_bytes(v, "compress.tar_pack")?;
-        let mut hdr = [0u8; 512];
-        let nb = name.as_bytes();
-        let nlen = nb.len().min(99);
-        hdr[..nlen].copy_from_slice(&nb[..nlen]);
-        hdr[100..108].copy_from_slice(b"0000644\0");
-        hdr[108..116].copy_from_slice(b"0000000\0");
-        hdr[116..124].copy_from_slice(b"0000000\0");
-        let sz_s = format!("{:011o}\0", payload.len());
-        hdr[124..136].copy_from_slice(sz_s.as_bytes());
-        hdr[136..148].copy_from_slice(b"00000000000\0");
-        hdr[148..156].copy_from_slice(b"        ");
-        hdr[156] = b'0';
-        hdr[257..263].copy_from_slice(b"ustar\0");
-        hdr[263..265].copy_from_slice(b"00");
-        let csum: u32 = hdr.iter().map(|&b| b as u32).sum();
-        let cs_s = format!("{:06o}\0 ", csum);
-        hdr[148..156].copy_from_slice(cs_s.as_bytes());
-        out.extend_from_slice(&hdr);
-        out.extend_from_slice(&payload);
-        let rem = payload.len() % 512;
-        if rem != 0 {
-            out.resize(out.len() + (512 - rem), 0);
-        }
-    }
-    out.resize(out.len() + 1024, 0);
-    Ok(bytes_to_list(&out))
-}
-
-pub(crate) fn tar_unpack(data: &[u8]) -> Result<Value, String> {
-    let mut m = LumenMap::default();
-    let mut pos = 0usize;
-    while pos + 512 <= data.len() {
-        let hdr = &data[pos..pos + 512];
-        pos += 512;
-        if hdr.iter().all(|&b| b == 0) {
-            break;
-        }
-        let nend = hdr[..100].iter().position(|&b| b == 0).unwrap_or(100);
-        let name = &hdr[..nend];
-        // Octal digits, with spaces or zero bytes around them.
-        let field = &hdr[124..136];
-        let start = field.iter().position(|&b| b != b' ').unwrap_or(12);
-        let end = start + field[start..].iter().take_while(|b| (b'0'..=b'7').contains(b)).count();
-        if !field[end..].iter().all(|b| matches!(b, b' ' | 0)) {
-            return Err("compress.tar_unpack: the size of an entry is not an octal number".into());
-        }
-        let sz = field[start..end].iter().fold(0, |n, d| n * 8 + usize::from(d - b'0'));
-        if sz > data.len() - pos {
-            return Err("compress.tar_unpack: truncated entry".into());
-        }
-        m.set(str_val(name), bytes_to_list(&data[pos..pos + sz]));
-        let blocks = sz.div_ceil(512) * 512;
-        pos += blocks;
-    }
-    Ok(Value::new_map(m))
-}
-
-pub(crate) fn zip_pack(entries: &Value) -> Result<Value, String> {
-    let Value::Map(m) = entries else {
-        return Err("compress.zip_pack: expected map<str, str|bytes>".into());
-    };
-    let mut out = Vec::new();
-    let mut cd = Vec::new();
-    let mut count = 0u16;
-    for (k, v) in m.borrow().iter() {
-        let name = as_str(k);
-        let nb = name.as_bytes();
-        let raw = val_bytes(v, "compress.zip_pack")?;
-        let comp = deflate_compress(&raw);
-        let crc = crc32_bytes(&raw);
-        let lhoff = out.len() as u32;
-        out.extend_from_slice(&0x04034b50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&8u16.to_le_bytes()); // DEFLATE
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(nb);
-        out.extend_from_slice(&comp);
-
-        cd.extend_from_slice(&0x02014b50u32.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&8u16.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&crc.to_le_bytes());
-        cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&lhoff.to_le_bytes());
-        cd.extend_from_slice(nb);
-        count += 1;
-    }
-    let cd_off = out.len() as u32;
-    let cd_sz = cd.len() as u32;
-    out.extend_from_slice(&cd);
-    out.extend_from_slice(&0x06054b50u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&cd_sz.to_le_bytes());
-    out.extend_from_slice(&cd_off.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(bytes_to_list(&out))
-}
-
-pub(crate) fn zip_unpack(data: &[u8], mut max: usize) -> Result<Value, String> {
-    let mut m = LumenMap::default();
-    let mut pos = 0usize;
-    while pos + 30 <= data.len() {
-        let sig = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-        if sig != 0x04034b50 {
-            break;
-        }
-        let method = u16::from_le_bytes(data[pos + 8..pos + 10].try_into().unwrap());
-        let crc = u32::from_le_bytes(data[pos + 14..pos + 18].try_into().unwrap());
-        let csz = u32::from_le_bytes(data[pos + 18..pos + 22].try_into().unwrap()) as usize;
-        let _usz = u32::from_le_bytes(data[pos + 22..pos + 26].try_into().unwrap()) as usize;
-        let nlen = u16::from_le_bytes(data[pos + 26..pos + 28].try_into().unwrap()) as usize;
-        let elen = u16::from_le_bytes(data[pos + 28..pos + 30].try_into().unwrap()) as usize;
-        pos += 30;
-        if pos + nlen + elen + csz > data.len() {
-            return Err("compress.zip_unpack: truncated local file".into());
-        }
-        let name = &data[pos..pos + nlen];
-        pos += nlen + elen;
-        let payload = &data[pos..pos + csz];
-        pos += csz;
-        let raw = match method {
-            0 => {
-                check_size(csz, max)?;
-                payload.to_vec()
-            }
-            8 => deflate_decompress(payload, max)?,
-            _ => return Err(format!("compress.zip_unpack: unsupported method {method}")),
-        };
-        max -= raw.len(); // what the other files may take
-        if crc32_bytes(&raw) != crc {
-            return Err("compress.zip_unpack: CRC32 mismatch".into());
-        }
-        m.set(str_val(name), bytes_to_list(&raw));
-    }
-    Ok(Value::new_map(m))
 }
 
 pub(crate) fn zstd_compress(data: &[u8]) -> Vec<u8> {

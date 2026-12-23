@@ -1,0 +1,94 @@
+# tar and zip: archives of other programs, long names, and damaged data.
+import bytes
+import compress
+import crypto
+
+# Made with tarfile and zipfile of Python 3.11, then packed with gzip:
+# zip_stream has its sizes behind the data, zip_prefix is a script with a zip
+# at its end. The tar files hold a directory, a name of 162 bytes, a hard link
+# to a.txt and a symbolic link.
+fn samples():
+    return [
+        ["zip_plain", "H4sIAAAAAAACCgvwZmYRYWBg4ABixRirf+8ZeIAsLiBmBeJEvZKKEu/TOlp6gR6nz3iyMgRAlTOAlTMgARYgTsks0g9AMVA65eMFkIE9QMwJVZEEMlTbz/fcee9ADTkeEaChjEwiDLhdAQMNjAwwNyG0YHcJQos+3F2olqC7DKEjENmdAd6sbCBhZiCcA6RbwIoAwK9ezDYBAAA="],
+        ["zip_stream", "H4sIAAAAAAACCgvwZmYRYeAAQgYGxRgGJMAKxIl6JRUl3qd1tPQCPU6f8WRlCPBm57D6956BByjJBcQBUO0MGNpZgDgls0gfpANZPACnhZxQHUkgS7X9fM+d9w7UkOMRAVsqnfLxAsjSHrARjEwiDAhDkB3EimRgAyMDzA8ILdhditBiD3c3qiXIDuBE0VGI7O4Ab1Y2kDAzEM4B0lvAigCCK0FhZgEAAA=="],
+        ["zip_comment", "H4sIAAAAAAACCgvwZmYRYWBg4ABixRirf+8ZeIAsLiBmBeJEvZKKEu/TOlp6gR6nz3iyMgRAlTOAlTMgARYgTsks0g9AMVA65eMFkIE9QMwJVZEEMlTbz/fcee9ADTkeEaChjEwiDLhdAQMNjAwwNyG0YHcJQos+3F2olqC7DKEjENmdAd6sbCBhZiCcA6RbgJiPASSqkKiQnJ+bm5pXAgC4OhyARAEAAA=="],
+        ["zip_prefix", "H4sIAAAAAAACClNW1E/KzNMvzuBKrcgs4QrwZmYRYWBg4ABixRirf+8ZeIAsLiBmBeJEvZKKEu/TOlp6gR6nz3iyMsCUM4CVMyABFiBOySzSRzVQOuXjBZCBPUDMCVWRBDJU28/33HnvQA05HhGgoYxMIgy4XQEDDYz8MDchtGB3CUKLHdxdqJaguwyhIwHZnQHerGwgYWYgnAOkJ4MVAQCimDARRQEAAA=="],
+        ["tar_pax", "H4sIAAAAAAACCu3XsQ6CMBAG4Jt9ij4BtJWWycTR0Ve4hKIkiKbUhMcXHDSiiVORyP8NbcPS4c8dV05CFygu2bNZdt97411KpZ/n+3ebq5yEpAlc28C+v5KWqax8G0RZ1Y5ggYrKp/Tr+n87W6MlCYP6jy5Jk3S7527nuHA+Xv4fcn9krk32mr+SWlkSHfKPTuVaXDgcN0MjqM/NYX5Lwyc3TCkrdOs4/T92iN/7/6j+19Ioiflvkvydu6AKluvIvpjf/JebfiQQiid4nC68/ttzGWaYv1WahEb+0dXcziD/9fj9Z3WG//8UXFMQAAAAAAAAAAAA/KcbM7akxAAoAAA="],
+        ["tar_gnu", "H4sIAAAAAAACCu3WTQ6CMBAF4DlKTwAF+rP1AFyiCUUbEU1bE48vYaERTVy1EnnfgjZsX950TBFvkdLiEyXEfE6WJ+dV/bzP/5WSmhinDK4hGs8YbVTvfIisd4Ml2KDO+ZJ+3f+3uxKKE5Pof3JFWZS79jzuWzceE+b/IfdH5rVoFvlrLQWxFvln6f8wxb++z2hONsNygvmfPM3v81+89r/hQnLsf1nyt/aCFmzXwfhuffufltX0/lcmw/zfeP/DuY9rzF/WxGrkn9xgwgryX+7/SiqB9z8HO3YEAAAAAAAAAAAA/+kO/G420wAoAAA="],
+        ["tar_ustar", "H4sIAAAAAAACCu3XQQ7CIBAF0DkKJ7CAQM9DUqpNajWAiccX68JYFy4MWOW/BRA2TfozA9hNvETKiydGqXlOljPnQj7W875pRUuMUwHnEK1Pn6Q69YMPkfXD6Agq1A2+oW/X/8vaaMmJadR/duNx2jVZhske3P1weZ+/es5fKWHEj/f/W2F98PuK1b9zJ3TBeu2t79bX/1utFTFhC1xOK+//4djHFeZv0pOASeSf//y3YQX5b5f3PyMV3n8luKkjAAAAAAAAAAAAAAD4L1dwDtW0ACgAAA=="],
+    ]
+
+fn unpack(name, data):
+    return compress.zip_unpack(data) if name.starts_with("zip") else compress.tar_unpack(data)
+
+fn attempt(f):
+    try:
+        return f()
+    catch e:
+        return e
+
+fn error_of(name, data):
+    try:
+        unpack(name, data)
+        return "no error"
+    catch e:
+        return e
+
+fn show(files):
+    mut text = ""
+    for k in files.keys():
+        text += f"{k}={bytes.to_str(files[k])};"
+    return text
+
+# Cuts the archive after every `step` bytes. Gives the shortest cut that is
+# read without an error.
+fn cuts(name, data, step):
+    for n in 0..data.len() / step:
+        if error_of(name, data[0:n * step]) == "no error":
+            return n * step
+    return data.len()
+
+# Changes one byte after the other. A change must raise or have no effect.
+fn silent_changes(name, data, end_):
+    let right = show(unpack(name, data))
+    mut silent = []
+    for i in 0..end_:
+        let old = data[i]
+        data[i] = (old + 1) % 256
+        try:
+            if show(unpack(name, data)) != right:
+                silent.push(i)
+        catch e:
+            silent = silent
+        data[i] = old
+    return silent
+
+fn main():
+    for sample in samples():
+        let files = unpack(sample[0], compress.gunzip(bytes.b64_decode_bytes(sample[1])))
+        print(sample[0], files.len())
+        for k in files.keys():
+            let text = bytes.to_str(files[k])
+            print("   ", k.len(), k[0:12], k[k.len() - 5:k.len()], text.len(), text[0:12])
+
+    # What we pack, we read, and so do other programs (checked with Python).
+    let long = "folder/".repeat(30) + "é.txt"
+    let entries = {"a.txt": "one", "b/c": "", "x".repeat(100): "100", "y".repeat(101): "101", long: "long"}
+    let tar = compress.tar_pack(entries)
+    let zip = compress.zip_pack(entries)
+    print(show(compress.tar_unpack(tar)) == show(compress.zip_unpack(zip)), compress.tar_unpack(tar).len())
+    print("tar", tar.len(), crypto.sha256(tar))
+    print("zip", zip.len(), crypto.sha256(zip))
+    print("empty", compress.tar_unpack(compress.tar_pack({})), compress.zip_unpack(compress.zip_pack({})))
+
+    # Not an archive, cut off, or changed.
+    for data in ["", "no", "no".repeat(400)]:
+        print(error_of("tar", data), "|", error_of("zip", data))
+    let small = {"a.txt": "one", "b": "two two two two two two"}
+    let small_tar = compress.tar_pack(small)
+    let small_zip = compress.zip_pack(small)
+    print("tar", small_tar.len(), "cut", cuts("tar", small_tar, 64))
+    print("zip", small_zip.len(), "cut", cuts("zip", small_zip, 1) == small_zip.len())
+    print("tar changes", silent_changes("tar", small_tar, 512))
+    print("zip changes", silent_changes("zip", small_zip, small_zip.len()))
+    print(attempt(fn() = compress.zip_pack({"n".repeat(65536): ""})))

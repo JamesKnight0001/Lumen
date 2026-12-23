@@ -48,6 +48,7 @@ runtime_parts![
     "json_encoding",
     "json_parse",
     "compress",
+    "tar_zip",
     "crypto",
     "datetime",
     "net",
