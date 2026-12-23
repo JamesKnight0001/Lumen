@@ -1,0 +1,73 @@
+# `[e for a, b in items if c]`, with the rules of the map form.
+struct Point:
+    x: int
+    y: int
+
+fn gen():
+    let first = [1, 2]
+    yield first
+    let second = [3, 4]
+    yield second
+
+fn logged(label, v):
+    print(f"eval {label}")
+    return v
+
+fn pairs_once():
+    print("items once")
+    return [[1, 2], [3, 4]]
+
+fn sums(pairs):
+    let k = 10
+    return [a + b + k for a, b in pairs]
+
+async fn d(x):
+    print(f"d {x}")
+    return x
+
+async fn main():
+    print([await d(a) + await d(b) for a, b in [[1, 2]] if await d(a) > 0])
+
+print([a + b for a, b in [[1, 2], [3, 4]]])
+print([a * b for a, b in [[1, 2], [3, 4]] if a > 1])
+print([c for a, b, c in [[1, 2, 3], [4, 5, 6]]])
+print([k for k, v in {"ab": 1, "cd": 2}.items()], [v for k, v in {"ab": 1}.items()])
+print([f"{i}{x}" for i, x in ["p", "q"].enumerate()])
+print([a + b for a, b in ["xy", "zw"]])
+print([a for a, b in []], [a for a, b in 0..0])
+print([a + b for a, b in gen()], sums(gen()), sums([[1, 2]]))
+# hidden and captured names
+let a = "A"
+let b = "B"
+let step = 5
+print([a * step for a, b in [[1, 2]]], a, b)
+# order: the iterable once, then per element the filter and the element
+print([logged("item", x + y) for x, y in pairs_once() if logged("if", x) > 0])
+# the result is a list
+let l = [a for a, b in [[1, 2], [3, 4]]]
+l.push(9)
+print(l, l.len(), [n for n, m in [[1, 2]]].map(fn(x) = x * 7))
+print([a for a, b in [[5, 6]]].filter(fn(x) = x > 0))
+# nested, and in a lambda
+print([[x * y for x, y in [[i, i + 1]]] for i in 0..3])
+print([{k: v for k, v in [[p, q]]} for p, q in [["m", 1]]][0]["m"])
+let f = fn(ps) = [Point(x: x, y: y) for x, y in ps]
+print(f([[1, 2]])[0].y)
+try:
+    print([a for a, b in [[1]]])
+catch e:
+    print(e)
+await main()
+# the methods of a list, beside a struct that has methods of the same names
+struct Other:
+    n: int
+
+impl Other:
+    fn map(self, f) = "mine"
+    fn filter(self, f) = "mine"
+    fn len(self) = 99
+
+print([a for a, b in [[1, 2]]].map(fn(x) = x + 1), [a for a, b in [[1, 2]]].len())
+print([a for a, b in [[1, 2]]].filter(fn(x) = x > 0), Other(n: 1).map(nil))
+let kept = [b for a, b in [[1, 2]]]
+print(kept.map(fn(x) = x + 1), {k: v for k, v in [["z", 1]]}.len())

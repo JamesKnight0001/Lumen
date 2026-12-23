@@ -13,7 +13,7 @@ use super::*;
 use crate::builtin_names::{children, parts, Part};
 
 /// The lambda that `parser/comprehension.rs` builds for a map comprehension.
-pub(super) fn is_map_comprehension(callee: &Expr) -> bool {
+pub(super) fn is_comprehension_call(callee: &Expr) -> bool {
     matches!(callee, Expr::Lambda { params, .. }
         if params.first().is_some_and(|p| p.starts_with("#mc")))
 }

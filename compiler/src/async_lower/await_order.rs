@@ -319,7 +319,7 @@ impl Lowerer {
                 self.anf_hoist_expr(lhs, out);
                 self.anf_hoist_expr(rhs, out);
             }
-            Expr::Call { callee, args } if comprehensions::is_map_comprehension(callee) => {
+            Expr::Call { callee, args } if comprehensions::is_comprehension_call(callee) => {
                 let awaits = matches!(&**callee, Expr::Lambda { body, .. }
                     if stmt_list_has_await(body));
                 if awaits {

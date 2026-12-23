@@ -146,7 +146,7 @@ fn expr_has_await(e: &Expr) -> bool {
             index: rhs,
         } => expr_has_await(lhs) || expr_has_await(rhs),
         // A map comprehension is a call of a lambda; its `await`s are its own.
-        Expr::Call { callee, args } if comprehensions::is_map_comprehension(callee) => {
+        Expr::Call { callee, args } if comprehensions::is_comprehension_call(callee) => {
             matches!(&**callee, Expr::Lambda { body, .. } if stmt_list_has_await(body))
                 || args.iter().any(expr_has_await)
         }
@@ -414,7 +414,7 @@ impl Lowerer {
                 self.rewrite_async_calls_expr(rhs, in_async)?;
             }
             Expr::Call { callee, args } => {
-                if comprehensions::is_map_comprehension(callee) {
+                if comprehensions::is_comprehension_call(callee) {
                     // The lambda of a map comprehension is part of the
                     // function around it, not a function of its own.
                     if let Expr::Lambda { body, .. } = &mut **callee {

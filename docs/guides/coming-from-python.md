@@ -22,6 +22,7 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `xs[-1]` | `xs[len(xs) - 1]` |
 | `sorted(xs, key=len)` | `sorted(xs, len)` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
+| `[a + b for a, b in pairs]` | `[a + b for a, b in pairs]` |
 | `{k: v for k, v in pairs if v}` | `{k: v for k, v in pairs if v > 0}` (the condition is a `bool`) |
 | `{x for x in xs}` | `set.from_list([x for x in xs])` |
 | `k in d` | `k in d` |

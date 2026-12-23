@@ -588,6 +588,7 @@ impl Parser {
                 }
             }
             Tok::LBracket => {
+                let line = self.line() as u32;
                 if self.check(&Tok::RBracket) {
                     self.advance();
                     return Ok(Expr::List(Vec::new()));
@@ -599,23 +600,7 @@ impl Parser {
                 // either way, then branch on what follows.
                 if self.check(&Tok::For) {
                     self.advance();
-                    let var = self.ident()?;
-                    self.expect(&Tok::In)?;
-
-                    let iter = self.parse_bp(0)?;
-                    let cond = if self.check(&Tok::If) {
-                        self.advance();
-                        Some(Box::new(self.parse_bp(0)?))
-                    } else {
-                        None
-                    };
-                    self.expect(&Tok::RBracket)?;
-                    return Ok(Expr::ListComp {
-                        elem: Box::new(first),
-                        var,
-                        iter: Box::new(iter),
-                        cond,
-                    });
+                    return self.list_comprehension(first, line);
                 }
                 let mut elems = vec![first];
                 if self.comma_continues(&Tok::RBracket) {

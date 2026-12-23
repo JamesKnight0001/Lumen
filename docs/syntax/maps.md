@@ -41,8 +41,8 @@ print(len(m))            # 1
 
 `{key: value for name in iterable}` builds a map. Add `if condition` to keep
 selected items. As in a [list comprehension](lists.md#list-comprehensions),
-there is one `for` clause, and its names are local to the comprehension. Unlike
-the list form, it takes several names, which unpack each item as in a
+there is one `for` clause, its names are local to the comprehension, and
+several names unpack each item as in a
 [`for` loop](variables.md#destructuring).
 
 ```lumen

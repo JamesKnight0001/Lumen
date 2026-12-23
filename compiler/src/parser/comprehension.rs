@@ -1,7 +1,10 @@
-//! Map comprehensions, and the error for a set comprehension.
+//! Map comprehensions, list comprehensions with several names, and the error
+//! for a set comprehension.
 //!
-//! `{k: v for a, b in items if c}` is rewritten here, so no engine knows the
-//! form. It becomes a lambda that is called once, with the iterable:
+//! A list comprehension with one name is `Expr::ListComp`, which every engine
+//! knows. The others are rewritten here, so no engine knows the form.
+//! `{k: v for a, b in items if c}` becomes a lambda that is called once, with
+//! the iterable:
 //!
 //! ```text
 //! (fn(#items):
@@ -17,22 +20,31 @@
 //! )(items)
 //! ```
 //!
+//! `[e for a, b in items]` is the same with a list: `let #out = []`, and
+//! `#out.push(e)` for each element.
+//!
 //! A range is passed as its two ends, so that the loop over it stays a
 //! counting loop and no list is built. The names starting with `#` cannot be
 //! written in source, so they cannot meet a name of the program.
 
 use super::*;
 
+/// What follows the `for` of a comprehension.
+struct Clause {
+    names: Vec<String>,
+    iter: Expr,
+    cond: Option<Expr>,
+}
+
+/// What a comprehension builds from each element that it keeps.
+enum Entry {
+    Item(Expr),
+    Pair(Expr, Expr),
+}
+
 impl Parser {
-    /// The rest of a map comprehension, from its `for` to the closing brace.
-    /// `line` is the line of the opening brace.
-    pub(super) fn map_comprehension(
-        &mut self,
-        key: Expr,
-        value: Expr,
-        line: u32,
-    ) -> Result<Expr, String> {
-        self.expect(&Tok::For)?;
+    /// `names in iter if cond`, after the `for`.
+    fn comprehension_clause(&mut self) -> Result<Clause, String> {
         let mut names = vec![self.ident()?];
         while self.eat(&Tok::Comma) {
             names.push(self.ident()?);
@@ -44,6 +56,35 @@ impl Parser {
         } else {
             None
         };
+        Ok(Clause { names, iter, cond })
+    }
+
+    /// The rest of a list comprehension, from after its `for` to the closing
+    /// bracket. `line` is the line of the opening bracket.
+    pub(super) fn list_comprehension(&mut self, elem: Expr, line: u32) -> Result<Expr, String> {
+        let mut clause = self.comprehension_clause()?;
+        self.expect(&Tok::RBracket)?;
+        if clause.names.len() > 1 {
+            return Ok(self.comprehension_loop(Entry::Item(elem), clause, line));
+        }
+        Ok(Expr::ListComp {
+            elem: Box::new(elem),
+            var: clause.names.remove(0),
+            iter: Box::new(clause.iter),
+            cond: clause.cond.map(Box::new),
+        })
+    }
+
+    /// The rest of a map comprehension, from its `for` to the closing brace.
+    /// `line` is the line of the opening brace.
+    pub(super) fn map_comprehension(
+        &mut self,
+        key: Expr,
+        value: Expr,
+        line: u32,
+    ) -> Result<Expr, String> {
+        self.expect(&Tok::For)?;
+        let clause = self.comprehension_clause()?;
         if self.check(&Tok::For) {
             return Err(format!(
                 "line {}: a comprehension takes one `for`; write nested `for` loops that fill the map",
@@ -51,7 +92,16 @@ impl Parser {
             ));
         }
         self.expect(&Tok::RBrace)?;
+        Ok(self.comprehension_loop(Entry::Pair(key, value), clause, line))
+    }
 
+    /// The lambda call that a comprehension stands for.
+    fn comprehension_loop(&mut self, entry: Entry, clause: Clause, line: u32) -> Expr {
+        let Clause {
+            mut names,
+            iter,
+            cond,
+        } = clause;
         let id = self.mtemp;
         self.mtemp += 1;
         let temp = |what: &str| format!("#mc{what}{id}");
@@ -62,20 +112,37 @@ impl Parser {
             ty: Type::Unknown,
             value,
         };
-        let (map, key_temp, value_temp) = (temp("map"), temp("key"), temp("value"));
+        let out = temp("out");
 
-        let mut entry = vec![
-            Stmt::SrcLine(line),
-            bind(key_temp.clone(), key),
-            bind(value_temp.clone(), value),
-            Stmt::Assign {
-                target: Expr::Index {
-                    obj: Box::new(ident(&map)),
-                    index: Box::new(ident(&key_temp)),
-                },
-                value: ident(&value_temp),
-            },
-        ];
+        let (empty, mut entry) = match entry {
+            Entry::Item(elem) => (
+                Expr::List(Vec::new()),
+                vec![
+                    Stmt::SrcLine(line),
+                    Stmt::ExprStmt(Expr::Method {
+                        obj: Box::new(ident(&out)),
+                        name: "push".to_string(),
+                        args: vec![elem],
+                    }),
+                ],
+            ),
+            Entry::Pair(key, value) => {
+                let (key_temp, value_temp) = (temp("key"), temp("value"));
+                let store = vec![
+                    Stmt::SrcLine(line),
+                    bind(key_temp.clone(), key),
+                    bind(value_temp.clone(), value),
+                    Stmt::Assign {
+                        target: Expr::Index {
+                            obj: Box::new(ident(&out)),
+                            index: Box::new(ident(&key_temp)),
+                        },
+                        value: ident(&value_temp),
+                    },
+                ];
+                (Expr::Map(Vec::new()), store)
+            }
+        };
         if let Some(cond) = cond {
             entry = vec![
                 Stmt::SrcLine(line),
@@ -122,19 +189,19 @@ impl Parser {
         };
         let body = vec![
             Stmt::SrcLine(line),
-            bind(map.clone(), Expr::Map(Vec::new())),
+            bind(out.clone(), empty),
             Stmt::For {
                 var,
                 iter,
                 body: entry,
             },
             Stmt::SrcLine(line),
-            Stmt::Return(Some(ident(&map))),
+            Stmt::Return(Some(ident(&out))),
         ];
-        Ok(Expr::Call {
+        Expr::Call {
             callee: Box::new(Expr::Lambda { params, body }),
             args,
-        })
+        }
     }
 
     /// `{x for x in xs}` builds a set in Python. Lumen has no such form.
@@ -158,6 +225,16 @@ mod tests {
             "let m = {x: x for x in [1]}\n",
             "let m = {k: v for k, v in [[1, 2]] if v > 1}\n",
             "let m = {\n    i: {j: i for j in 0..i}\n    for i in 0..3\n}\n",
+        ] {
+            assert_eq!(error(src), "", "{src}");
+        }
+    }
+
+    #[test]
+    fn list_comprehensions_parse_with_several_names() {
+        for src in [
+            "let l = [a + b for a, b in [[1, 2]]]\n",
+            "let l = [c for a, b, c in [[1, 2, 3]] if a]\n",
         ] {
             assert_eq!(error(src), "", "{src}");
         }

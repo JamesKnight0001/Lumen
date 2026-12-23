@@ -92,9 +92,19 @@ print(xs[:])       # [10, 20, 30, 40, 50]  (a full copy)
 ## List comprehensions
 
 Write `[expression for name in iterable]`. Add `if condition` after the
-iterable to keep selected items. A comprehension can visit a range, a list,
-a string's bytes, or a map's keys. Its loop variable is local to the
-comprehension. The element expression may include a [ternary](control-flow.md#the-ternary-expression).
+iterable to keep selected items. A comprehension can visit whatever a `for`
+loop can: a range, a list, a string's bytes, a map's keys, or a generator. Its
+names are local to the comprehension. The element expression may include a
+[ternary](control-flow.md#the-ternary-expression).
+
+With several names, each item is unpacked as in a
+[`for` loop](variables.md#destructuring):
+
+```lumen
+let pairs = [["ana", 31], ["bo", 25]]
+print([name for name, age in pairs if age > 30])   # ["ana"]
+print([f"{i}:{x}" for i, x in ["a", "b"].enumerate()])   # ["0:a", "1:b"]
+```
 
 ```lumen
 print([x * x for x in 0..6])              # [0, 1, 4, 9, 16, 25]
