@@ -1,0 +1,6 @@
+fn main():
+    let values = [[1, 2], 3]
+    print(values[1] as u8)
+    let first = values[0]
+    print("next")
+    print(first as u8)

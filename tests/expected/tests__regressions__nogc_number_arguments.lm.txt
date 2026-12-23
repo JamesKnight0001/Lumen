@@ -1,0 +1,6 @@
+list error: twice argument 1 ('n') expected a number, got list
+map error: half argument 1 ('x') expected a number, got map
+text error: half argument 1 ('x') expected a number, got str
+function error: byte argument 1 ('n') expected a number, got fn
+i64 42
+f64 2.5

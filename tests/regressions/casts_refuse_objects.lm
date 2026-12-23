@@ -1,0 +1,58 @@
+# A list, map, function or struct is not a number: a cast, a C field and a
+# number parameter of a compiled function say so instead of using its address.
+import cffi
+
+struct Point:
+    x: i64
+    y: i64
+
+fn id(v):
+    return v
+
+fn twice(n):
+    return n * 2
+
+fn show(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "error:", e)
+
+fn unused(v):
+    let n = v as u8
+    return "not used"
+
+fn main():
+    let values = [[1, 2], {"a": 1}, twice, Point(x: 1, y: 2)]
+    for v in values:
+        show("u8", fn() = v as u8)
+        show("i64", fn() = v as i64)
+        show("c_int", fn() = v as c_int)
+        show("f64", fn() = v as f64)
+        show("f32", fn() = v as f32)
+        show("bool", fn() = v as bool)
+        show("pointer", fn() = v as *u8)
+    show("unused", fn() = unused(id([1])))
+
+    # Any other type name leaves the value as it is.
+    let p = id(Point(x: 3, y: 4)) as Point
+    print(p.x, p.y, id("text") as str, id([1, 2]) as list)
+
+    # Numbers as before.
+    print(id(300) as u8, id(200) as i8, id(-1) as u32, id(2) as f64, id(2.5) as f32, id(7.9) as i64)
+
+    let b = cffi.cbuf(16)
+    show("set_i8", fn() = cffi.set_i8(b, 0, id([1])))
+    show("set_i16", fn() = cffi.set_i16(b, 0, id([1])))
+    show("set_i32", fn() = cffi.set_i32(b, 0, id({})))
+    show("set_i64", fn() = cffi.set_i64(b, 0, id([1])))
+    show("set_ptr", fn() = cffi.set_ptr(b, 0, id(twice)))
+    show("set_f32", fn() = cffi.set_f32(b, 0, id([1])))
+    show("set_f64", fn() = cffi.set_f64(b, 0, id("1.5")))
+    print(cffi.get_i64(b, 0))
+
+    # The place of a buffer is a number for C.
+    let inner = cffi.cbuf(8)
+    cffi.set_i64(inner, 0, 42)
+    cffi.set_ptr(b, 8, inner)
+    print(cffi.peek_i64(cffi.get_ptr(b, 8)), cffi.get_ptr(b, 8) == cffi.addr(inner), (inner as *u8) == cffi.addr(inner))

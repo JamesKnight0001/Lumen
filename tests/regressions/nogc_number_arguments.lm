@@ -1,0 +1,29 @@
+# A number parameter of a @nogc function refuses a value that has no number.
+@nogc
+fn twice(n: i64) -> i64:
+    return n * 2
+
+@nogc
+fn half(x: f64) -> f64:
+    return x * 0.5
+
+@nogc
+fn byte(n: u8) -> i64:
+    return n as i64
+
+fn id(v):
+    return v
+
+fn show(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "error:", e)
+
+fn main():
+    show("list", fn() = twice(id([1])))
+    show("map", fn() = half(id({"a": 1})))
+    show("text", fn() = half(id("1.5")))
+    show("function", fn() = byte(id(twice)))
+    show("i64", fn() = twice(id(21)))
+    show("f64", fn() = half(id(5)))

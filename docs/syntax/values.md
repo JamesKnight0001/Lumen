@@ -101,6 +101,31 @@ heap cell, so the range costs nothing for ordinary numbers. See
 [how memory works](../lumen/memory.md). Whether overflow should keep
 wrapping or become an error is open in decision 0002.
 
+### Casts with `as`
+
+`value as u8` cuts an integer to the width and sign of a machine type, as
+C does. `n as f64` makes a float. A list, map, function or struct has no
+number, so casting one to a number, `bool` or pointer is an error. A cast to
+any other type, such as a struct or `list`, leaves the value as it is.
+
+```lumen
+print(300 as u8)      # 44
+print(200 as i8)      # -56
+print((-1) as u32)    # 4294967295
+print(2 as f64)       # 2.0
+let word = [1, 2]
+try:
+    print(word as u8)
+catch e:
+    print(e)          # cast to u8 expected a number, got list
+```
+
+`as` binds before a minus sign, so `-1 as u32` is `-(1 as u32)`.
+
+Use `int(v)` and `float(v)` to convert ordinary values, including text. They
+give the same result everywhere, while some casts of floats and bools
+[depend on how the program runs](../lumen/limitations.md#hosted-integers-and-raw-memory).
+
 ## Booleans and nil
 
 `true` and `false` are booleans. Functions return `nil` when they reach the

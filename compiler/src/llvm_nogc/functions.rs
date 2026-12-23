@@ -309,28 +309,27 @@ impl LlvmGen {
             };
             let nty = NativeTy::from_ast(&effective_ty, &self.cabi)?;
             decl_tys.push(nty.llty().to_string());
+            let what = crate::casts::parameter_refusal(&f.name, i, p);
             let conv = match &nty {
                 NativeTy::F16 => {
-                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
                     let r = format!("%u{i}");
                     let t = format!("%t{i}");
                     let fv = format!("%f{i}");
                     let hv = format!("%h{i}");
-                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argf32(i64 %a{i})");
+                    self.nogc_argument("argf32", &r, i, what.as_deref(), &mut b);
                     let _ = writeln!(b, "  {t} = trunc i64 {r} to i32");
                     let _ = writeln!(b, "  {fv} = bitcast i32 {t} to float");
                     let _ = writeln!(b, "  {hv} = fptrunc float {fv} to half");
                     hv
                 }
                 NativeTy::Bf16 => {
-                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
                     self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
                     let r = format!("%u{i}");
                     let t = format!("%t{i}");
                     let fv = format!("%f{i}");
                     let bu = format!("%bu{i}");
                     let hv = format!("%h{i}");
-                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argf32(i64 %a{i})");
+                    self.nogc_argument("argf32", &r, i, what.as_deref(), &mut b);
                     let _ = writeln!(b, "  {t} = trunc i64 {r} to i32");
                     let _ = writeln!(b, "  {fv} = bitcast i32 {t} to float");
                     let _ = writeln!(b, "  {bu} = call i16 @lumen_raw_f32_to_bf16(float {fv})");
@@ -338,28 +337,25 @@ impl LlvmGen {
                     hv
                 }
                 NativeTy::F32 => {
-                    self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
                     let r = format!("%u{i}");
                     let t = format!("%t{i}");
                     let fv = format!("%f{i}");
-                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argf32(i64 %a{i})");
+                    self.nogc_argument("argf32", &r, i, what.as_deref(), &mut b);
                     let _ = writeln!(b, "  {t} = trunc i64 {r} to i32");
                     let _ = writeln!(b, "  {fv} = bitcast i32 {t} to float");
                     fv
                 }
                 NativeTy::F64 => {
-                    self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
                     let r = format!("%u{i}");
                     let dv = format!("%d{i}");
-                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argdouble(i64 %a{i})");
+                    self.nogc_argument("argdouble", &r, i, what.as_deref(), &mut b);
                     let _ = writeln!(b, "  {dv} = bitcast i64 {r} to double");
                     dv
                 }
                 NativeTy::Ptr(_) => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
                     let r = format!("%u{i}");
                     let pv = format!("%p{i}");
-                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argint(i64 %a{i})");
+                    self.nogc_argument("argint", &r, i, what.as_deref(), &mut b);
                     let _ = writeln!(b, "  {pv} = inttoptr i64 {r} to ptr");
                     pv
                 }
@@ -383,9 +379,8 @@ impl LlvmGen {
                     bv
                 }
                 _ => {
-                    self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
                     let r = format!("%u{i}");
-                    let _ = writeln!(b, "  {r} = call i64 @lumen_ffi_argint(i64 %a{i})");
+                    self.nogc_argument("argint", &r, i, what.as_deref(), &mut b);
                     let w = nty.bit_width();
                     if w > 0 && w < 64 {
                         let tv = format!("%t{i}");

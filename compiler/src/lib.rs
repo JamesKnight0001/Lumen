@@ -12,6 +12,7 @@ pub mod builtin_names;
 pub mod builtins;
 mod c_text;
 pub mod cabi;
+mod casts;
 pub mod codegen;
 mod compound;
 mod shadow;

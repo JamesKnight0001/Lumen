@@ -632,6 +632,8 @@ int64_t lumen_ffi_argint(LumenVal v);
 int64_t lumen_ffi_argdouble(LumenVal v);
 int64_t lumen_ffi_argf32(LumenVal v);
 int64_t lumen_ffi_argvar(LumenVal v);
+int64_t lumen_ffi_argint_of(LumenVal v, const char *what);
+int64_t lumen_ffi_argdouble_of(LumenVal v, const char *what);
 LumenVal lumen_cbuf_new_copy(const void *src, int64_t len);
 void lumen_export_struct_copy(LumenVal v, void *dst, int64_t len);
 LumenVal lumen_list_from_cbytes(const void *src, int64_t count, int64_t elem_size, int64_t elem_kind);

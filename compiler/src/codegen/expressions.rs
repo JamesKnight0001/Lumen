@@ -66,29 +66,32 @@ impl Codegen {
             }
             Expr::Cast { expr, ty } => {
                 self.gen_expr(expr, ctx, out)?;
+                let Some(what) = crate::casts::refusal(ty) else { return Ok(()) };
+                let what = self.add_string(&what);
+                let _ = write!(out, "    mov rcx, rax\n    lea rdx, [rip + {what}]\n");
                 match ty {
                     Type::Named(tn) if tn == "f64" => {
                         out.push_str(
-                            "    mov rcx, rax\n    call lumen_export_f64\n    call lumen_from_double\n",
+                            "    call lumen_cast_f64\n    call lumen_from_double\n",
                         );
                     }
                     Type::Named(tn) if tn == "f32" => {
                         out.push_str(
-                            "    mov rcx, rax\n    call lumen_export_f64\n    cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
+                            "    call lumen_cast_f64\n    cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
                         );
                     }
                     Type::Named(tn) if tn == "bool" => {
                         out.push_str(
-                            "    mov rcx, rax\n    call lumen_truthy\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",
+                            "    call lumen_cast_bool\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",
                         );
                     }
                     Type::Ptr(_) | Type::FnPtr { .. } => {
                         out.push_str(
-                            "    mov rcx, rax\n    call lumen_ffi_argint\n    mov rcx, rax\n    call lumen_from_int\n",
+                            "    call lumen_ffi_argint_of\n    mov rcx, rax\n    call lumen_from_int\n",
                         );
                     }
                     Type::Named(tn) => {
-                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
+                        out.push_str("    call lumen_ffi_argint_of\n");
                         match tn.as_str() {
                             "i8" => out.push_str("    movsx rcx, al\n"),
                             "u8" => out.push_str("    movzx rcx, al\n"),

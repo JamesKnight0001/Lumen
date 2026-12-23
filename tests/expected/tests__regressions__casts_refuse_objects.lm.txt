@@ -1,0 +1,40 @@
+u8 error: cast to u8 expected a number, got list
+i64 error: cast to i64 expected a number, got list
+c_int error: cast to c_int expected a number, got list
+f64 error: cast to f64 expected a number, got list
+f32 error: cast to f32 expected a number, got list
+bool error: cast to bool expected a bool, got list
+pointer error: cast to a pointer expected a number or buffer, got list
+u8 error: cast to u8 expected a number, got map
+i64 error: cast to i64 expected a number, got map
+c_int error: cast to c_int expected a number, got map
+f64 error: cast to f64 expected a number, got map
+f32 error: cast to f32 expected a number, got map
+bool error: cast to bool expected a bool, got map
+pointer error: cast to a pointer expected a number or buffer, got map
+u8 error: cast to u8 expected a number, got fn
+i64 error: cast to i64 expected a number, got fn
+c_int error: cast to c_int expected a number, got fn
+f64 error: cast to f64 expected a number, got fn
+f32 error: cast to f32 expected a number, got fn
+bool error: cast to bool expected a bool, got fn
+pointer error: cast to a pointer expected a number or buffer, got fn
+u8 error: cast to u8 expected a number, got Point
+i64 error: cast to i64 expected a number, got Point
+c_int error: cast to c_int expected a number, got Point
+f64 error: cast to f64 expected a number, got Point
+f32 error: cast to f32 expected a number, got Point
+bool error: cast to bool expected a bool, got Point
+pointer error: cast to a pointer expected a number or buffer, got Point
+unused error: cast to u8 expected a number, got list
+3 4 text [1, 2]
+44 -56 4294967295 2.0 2.5 7
+set_i8 error: cffi.set_i8 expected a number, got list
+set_i16 error: cffi.set_i16 expected a number, got list
+set_i32 error: cffi.set_i32 expected a number, got map
+set_i64 error: cffi.set_i64 expected a number or buffer, got list
+set_ptr error: cffi.set_ptr expected a number or buffer, got fn
+set_f32 error: cffi.set_f32 expected a number, got list
+set_f64 error: cffi.set_f64 expected a number, got str
+0
+42 true true

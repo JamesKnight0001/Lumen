@@ -185,6 +185,9 @@ CASES = [
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
+    ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
+    ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
+    ("tests/regressions/cast_error_line.lm", "error_line", 6),
     ("tests/regressions/closure_callbacks.lm", "both", None),  # C calls closures with captures, and reads strings by address
     ("tests/regressions/unicode_paths_env.lm", "both", None),  # environment variables and file paths are UTF-8 on every engine
     # One runtime error format on every engine (LANG-25)

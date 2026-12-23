@@ -12,6 +12,13 @@ impl Interp {
                 args.len()
             ));
         }
+        if f.has_attr("nogc") {
+            for (i, (p, a)) in f.params.iter().zip(&args).enumerate() {
+                if let Some(what) = crate::casts::parameter_refusal(&f.name, i, p) {
+                    crate::casts::check_parameter(a, &p.ty, &what)?;
+                }
+            }
+        }
         // Bound non-tail recursion so runaway recursion surfaces as a normal
         // catchable error instead of aborting the process with a stack
         // overflow (ROB-2). Self tail-calls trampoline below and do NOT grow

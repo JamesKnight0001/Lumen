@@ -31,29 +31,7 @@ impl Interp {
             }
             Expr::Cast { expr, ty } => {
                 let v = self.eval(expr, env)?;
-                match (&v, ty) {
-                    (Value::Int(n), Type::Named(t)) if t == "f32" || t == "f64" || t == "float" => {
-                        Ok(Value::Float(*n as f64))
-                    }
-                    (Value::Float(f), Type::Named(t))
-                        if matches!(
-                            t.as_str(),
-                            "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "int"
-                        ) =>
-                    {
-                        Ok(Value::Int(*f as i64))
-                    }
-                    (Value::Int(n), Type::Named(t)) if t == "u8" => Ok(Value::Int((*n as u8) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "i8" => Ok(Value::Int((*n as i8) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "u16" => Ok(Value::Int((*n as u16) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "i16" => Ok(Value::Int((*n as i16) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "u32" => Ok(Value::Int((*n as u32) as i64)),
-                    (Value::Int(n), Type::Named(t)) if t == "i32" => Ok(Value::Int((*n as i32) as i64)),
-                    (Value::CBuf(b), Type::Ptr(_) | Type::FnPtr { .. }) => {
-                        Ok(Value::Int(b.borrow().as_ptr() as i64))
-                    }
-                    _ => Ok(v),
-                }
+                crate::casts::cast(&v, ty)
             }
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Nil => Ok(Value::Nil),

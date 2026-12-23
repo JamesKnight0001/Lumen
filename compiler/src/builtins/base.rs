@@ -864,9 +864,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_i8",
         eval: |a| {
-            cset(a, 1, "set_i8", |s| {
-                s.copy_from_slice(&(int_of(&a[2]) as i8).to_le_bytes())
-            })
+            let x = c_word(arg(a, 2)?, "set_i8", "a number")? as i8;
+            cset(a, 1, "set_i8", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -875,9 +874,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_i16",
         eval: |a| {
-            cset(a, 2, "set_i16", |s| {
-                s.copy_from_slice(&(int_of(&a[2]) as i16).to_le_bytes())
-            })
+            let x = c_word(arg(a, 2)?, "set_i16", "a number")? as i16;
+            cset(a, 2, "set_i16", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -886,9 +884,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_i32",
         eval: |a| {
-            cset(a, 4, "set_i32", |s| {
-                s.copy_from_slice(&(int_of(&a[2]) as i32).to_le_bytes())
-            })
+            let x = c_word(arg(a, 2)?, "set_i32", "a number")? as i32;
+            cset(a, 4, "set_i32", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -897,9 +894,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_i64",
         eval: |a| {
-            cset(a, 8, "set_i64", |s| {
-                s.copy_from_slice(&int_of(&a[2]).to_le_bytes())
-            })
+            let x = c_word(arg(a, 2)?, "set_i64", "a number or buffer")?;
+            cset(a, 8, "set_i64", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -908,9 +904,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_ptr",
         eval: |a| {
-            cset(a, 8, "set_ptr", |s| {
-                s.copy_from_slice(&int_of(&a[2]).to_le_bytes())
-            })
+            let x = c_word(arg(a, 2)?, "set_ptr", "a number or buffer")?;
+            cset(a, 8, "set_ptr", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -919,9 +914,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_f32",
         eval: |a| {
-            cset(a, 4, "set_f32", |s| {
-                s.copy_from_slice(&(float_of(&a[2]) as f32).to_le_bytes())
-            })
+            let x = c_float(arg(a, 2)?, "set_f32")? as f32;
+            cset(a, 4, "set_f32", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -930,9 +924,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_cset_f64",
         eval: |a| {
-            cset(a, 8, "set_f64", |s| {
-                s.copy_from_slice(&float_of(&a[2]).to_le_bytes())
-            })
+            let x = c_float(arg(a, 2)?, "set_f64")?;
+            cset(a, 8, "set_f64", |s| s.copy_from_slice(&x.to_le_bytes()))
         },
     },
     ModuleFn {
@@ -1038,7 +1031,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_peek_i64",
         eval: |a| {
-            let addr = int_of(arg(a, 0)?);
+            let addr = c_word(arg(a, 0)?, "peek_i64", "an address")?;
             Ok(Value::Int(unsafe { *(addr as usize as *const i64) }))
         },
     },
@@ -1048,8 +1041,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_poke_i64",
         eval: |a| {
-            let addr = int_of(arg(a, 0)?);
-            let v = int_of(arg(a, 1)?);
+            let addr = c_word(arg(a, 0)?, "poke_i64", "an address")?;
+            let v = c_word(arg(a, 1)?, "poke_i64", "a number or buffer")?;
             unsafe { *(addr as usize as *mut i64) = v };
             Ok(Value::Nil)
         },
@@ -1060,7 +1053,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_peek_i32",
         eval: |a| {
-            let addr = int_of(arg(a, 0)?);
+            let addr = c_word(arg(a, 0)?, "peek_i32", "an address")?;
             Ok(Value::Int(unsafe { *(addr as usize as *const i32) } as i64))
         },
     },
@@ -1070,8 +1063,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_poke_i32",
         eval: |a| {
-            let addr = int_of(arg(a, 0)?);
-            let v = int_of(arg(a, 1)?) as i32;
+            let addr = c_word(arg(a, 0)?, "poke_i32", "an address")?;
+            let v = c_word(arg(a, 1)?, "poke_i32", "a number")? as i32;
             unsafe { *(addr as usize as *mut i32) = v };
             Ok(Value::Nil)
         },
@@ -1082,7 +1075,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_peek_i16",
         eval: |a| {
-            let addr = int_of(arg(a, 0)?);
+            let addr = c_word(arg(a, 0)?, "peek_i16", "an address")?;
             Ok(Value::Int(unsafe { *(addr as usize as *const i16) } as i64))
         },
     },

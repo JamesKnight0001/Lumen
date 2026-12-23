@@ -224,45 +224,16 @@ impl Vm {
                         }
                     }
                 }
-                Op::Cast { dst, src, ty } => {
-                    let v = &regs[*src as usize];
-                    let out = match (v, &**ty) {
-                        (Value::Int(n), Type::Named(t))
-                            if t == "f32" || t == "f64" || t == "float" =>
-                        {
-                            Value::Float(*n as f64)
-                        }
-                        (Value::Float(f), Type::Named(t))
-                            if matches!(
-                                t.as_str(),
-                                "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "int"
-                            ) =>
-                        {
-                            Value::Int(*f as i64)
-                        }
-                        (Value::Int(n), Type::Named(t)) if t == "u8" => {
-                            Value::Int((*n as u8) as i64)
-                        }
-                        (Value::Int(n), Type::Named(t)) if t == "i8" => {
-                            Value::Int((*n as i8) as i64)
-                        }
-                        (Value::Int(n), Type::Named(t)) if t == "u16" => {
-                            Value::Int((*n as u16) as i64)
-                        }
-                        (Value::Int(n), Type::Named(t)) if t == "i16" => {
-                            Value::Int((*n as i16) as i64)
-                        }
-                        (Value::Int(n), Type::Named(t)) if t == "u32" => {
-                            Value::Int((*n as u32) as i64)
-                        }
-                        (Value::Int(n), Type::Named(t)) if t == "i32" => {
-                            Value::Int((*n as i32) as i64)
-                        }
-                        _ => v.clone(),
-                    };
-                    Value::store(&mut regs[*dst as usize], out);
-                    init[*dst as usize] = true;
-                    Ok(None)
+                Op::Cast { dst, src, ty } => match crate::casts::cast(&regs[*src as usize], ty) {
+                    Ok(out) => {
+                        Value::store(&mut regs[*dst as usize], out);
+                        init[*dst as usize] = true;
+                        Ok(None)
+                    }
+                    Err(e) => Err(e),
+                },
+                Op::CheckParameter { src, check } => {
+                    crate::casts::check_parameter(&regs[*src as usize], &check.0, &check.1).map(|()| None)
                 }
                 Op::BinOp { dst, op, lhs, rhs } => {
                     let lv = &regs[*lhs as usize];

@@ -420,41 +420,32 @@ impl LlvmGen {
             }
             Expr::Cast { expr, ty } => {
                 let v = self.gen_expr(expr, ctx, out)?;
+                let Some(what) = crate::casts::refusal(ty) else { return Ok(v) };
                 match ty {
                     Type::Named(tn) if tn == "f64" => {
-                        self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
-                        let d = self.vreg();
-                        let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
+                        let d = self.checked("lumen_cast_f64", "double", &v, &what, out);
                         Ok(self.box_float(&d, out))
                     }
                     Type::Named(tn) if tn == "f32" => {
-                        self.need("lumen_export_f64", "double @lumen_export_f64(i64)");
-                        let d = self.vreg();
+                        let d = self.checked("lumen_cast_f64", "double", &v, &what, out);
                         let f = self.vreg();
                         let d2 = self.vreg();
-                        let _ = writeln!(out, "  {d} = call double @lumen_export_f64(i64 {v})");
                         let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
                         let _ = writeln!(out, "  {d2} = fpext float {f} to double");
                         Ok(self.box_float(&d2, out))
                     }
                     Type::Named(tn) if tn == "bool" => {
-                        self.need("lumen_truthy", "i32 @lumen_truthy(i64)");
-                        let t = self.vreg();
+                        let t = self.checked("lumen_cast_bool", "i32", &v, &what, out);
                         let c = self.vreg();
-                        let _ = writeln!(out, "  {t} = call i32 @lumen_truthy(i64 {v})");
                         let _ = writeln!(out, "  {c} = icmp ne i32 {t}, 0");
                         Ok(self.box_bool(&c, out))
                     }
                     Type::Ptr(_) | Type::FnPtr { .. } => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {v})");
+                        let raw = self.checked("lumen_ffi_argint_of", "i64", &v, &what, out);
                         Ok(self.box_int(&raw, out))
                     }
                     Type::Named(tn) => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {v})");
+                        let raw = self.checked("lumen_ffi_argint_of", "i64", &v, &what, out);
                         let out_i = match tn.as_str() {
                             "i8" => {
                                 let t = self.vreg();

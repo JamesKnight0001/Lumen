@@ -115,6 +115,8 @@ enum Op {
     BitNot { dst: u16, src: u16 },
     // Boxed: `Type` is 56 bytes and would make every op 64 bytes.
     Cast { dst: u16, src: u16, ty: Box<Type> },
+    /// The type and refusal of a number parameter of a `@nogc` function.
+    CheckParameter { src: u16, check: Box<(Type, String)> },
 
     BinOp { dst: u16, op: BinOp, lhs: u16, rhs: u16 },
     /// `lhs op imm` with an integer literal on the right: one dispatch
@@ -945,6 +947,13 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
             &fdef.params,
             tail_id,
         );
+        if fdef.has_attr("nogc") {
+            for (i, p) in fdef.params.iter().enumerate() {
+                if let Some(what) = crate::casts::parameter_refusal(&fdef.name, i, p) {
+                    fc.emit(Op::CheckParameter { src: i as u16, check: Box::new((p.ty.clone(), what)) });
+                }
+            }
+        }
         for s in &fdef.body {
             if let Err(e) = fc.compile_stmt(s) {
                 // A file may hold code for native builds only, such as a GPU

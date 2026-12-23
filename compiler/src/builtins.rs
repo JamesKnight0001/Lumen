@@ -162,6 +162,22 @@ fn float_of(v: &Value) -> f64 {
     }
 }
 
+/// The number that `cffi.<who>` stores or uses as an address. A buffer and a
+/// text stand for the place of their bytes, as in a compiled program.
+fn c_word(v: &Value, who: &str, expected: &str) -> Result<i64, String> {
+    crate::casts::refuse_object(v, &format!("cffi.{who} expected {expected}"))?;
+    Ok(match v {
+        Value::CBuf(b) => b.borrow().as_ptr() as i64,
+        Value::Str(s) => crate::c_text::address(s),
+        _ => int_of(v),
+    })
+}
+
+fn c_float(v: &Value, who: &str) -> Result<f64, String> {
+    crate::casts::refuse_no_float(v, &format!("cffi.{who} expected a number"))?;
+    Ok(float_of(v))
+}
+
 fn cbuf_bounds(len: usize, off: i64, width: usize, who: &str) -> Result<usize, String> {
     let Some(end) = usize::try_from(off)
         .ok()

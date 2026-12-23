@@ -141,39 +141,39 @@ static void cbuf_check(LumenCBuf *b, int64_t off, size_t width, const char *who)
 
 LumenVal lumen_cset_i8(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_i8"); int64_t off = lumen_ffi_argint(off_v);
-    cbuf_check(b, off, 1, "cset_i8"); int8_t x = (int8_t)lumen_ffi_argint(val);
+    cbuf_check(b, off, 1, "cset_i8"); int8_t x = (int8_t)lumen_ffi_argint_of(val, "cffi.set_i8 expected a number");
     memcpy(b->data + off, &x, 1); return lumen_nil();
 }
 LumenVal lumen_cset_i16(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_i16"); int64_t off = lumen_ffi_argint(off_v);
-    cbuf_check(b, off, 2, "cset_i16"); int16_t x = (int16_t)lumen_ffi_argint(val);
+    cbuf_check(b, off, 2, "cset_i16"); int16_t x = (int16_t)lumen_ffi_argint_of(val, "cffi.set_i16 expected a number");
     memcpy(b->data + off, &x, 2); return lumen_nil();
 }
 LumenVal lumen_cset_i32(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_i32"); int64_t off = lumen_ffi_argint(off_v);
-    cbuf_check(b, off, 4, "cset_i32"); int32_t x = (int32_t)lumen_ffi_argint(val);
+    cbuf_check(b, off, 4, "cset_i32"); int32_t x = (int32_t)lumen_ffi_argint_of(val, "cffi.set_i32 expected a number");
     memcpy(b->data + off, &x, 4); return lumen_nil();
 }
 LumenVal lumen_cset_i64(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_i64"); int64_t off = lumen_ffi_argint(off_v);
-    cbuf_check(b, off, 8, "cset_i64"); int64_t x = lumen_ffi_argint(val);
+    cbuf_check(b, off, 8, "cset_i64"); int64_t x = lumen_ffi_argint_of(val, "cffi.set_i64 expected a number or buffer");
     memcpy(b->data + off, &x, 8); return lumen_nil();
 }
 LumenVal lumen_cset_ptr(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_ptr"); int64_t off = lumen_ffi_argint(off_v);
-    cbuf_check(b, off, 8, "cset_ptr"); int64_t x = lumen_ffi_argint(val);
+    cbuf_check(b, off, 8, "cset_ptr"); int64_t x = lumen_ffi_argint_of(val, "cffi.set_ptr expected a number or buffer");
     memcpy(b->data + off, &x, 8); return lumen_nil();
 }
 LumenVal lumen_cset_f32(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_f32"); int64_t off = lumen_ffi_argint(off_v);
     cbuf_check(b, off, 4, "cset_f32");
-    double d; int64_t bits = lumen_ffi_argdouble(val); memcpy(&d, &bits, 8);
+    double d; int64_t bits = lumen_ffi_argdouble_of(val, "cffi.set_f32 expected a number"); memcpy(&d, &bits, 8);
     float f = (float)d; memcpy(b->data + off, &f, 4); return lumen_nil();
 }
 LumenVal lumen_cset_f64(LumenVal v, LumenVal off_v, LumenVal val) {
     LumenCBuf *b = as_cbuf(v, "cset_f64"); int64_t off = lumen_ffi_argint(off_v);
     cbuf_check(b, off, 8, "cset_f64");
-    int64_t bits = lumen_ffi_argdouble(val); memcpy(b->data + off, &bits, 8);
+    int64_t bits = lumen_ffi_argdouble_of(val, "cffi.set_f64 expected a number"); memcpy(b->data + off, &bits, 8);
     return lumen_nil();
 }
 
@@ -327,25 +327,25 @@ LumenVal lumen_cffi_utf16_read(LumenVal value) {
 }
 
 LumenVal lumen_peek_i64(LumenVal addr_v) {
-    int64_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint(addr_v), 8);
+    int64_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint_of(addr_v, "cffi.peek_i64 expected an address"), 8);
     return lumen_from_int(x);
 }
 LumenVal lumen_poke_i64(LumenVal addr_v, LumenVal val) {
-    int64_t x = lumen_ffi_argint(val);
-    memcpy((void *)(intptr_t)lumen_ffi_argint(addr_v), &x, 8);
+    int64_t x = lumen_ffi_argint_of(val, "cffi.poke_i64 expected a number or buffer");
+    memcpy((void *)(intptr_t)lumen_ffi_argint_of(addr_v, "cffi.poke_i64 expected an address"), &x, 8);
     return lumen_nil();
 }
 LumenVal lumen_peek_i32(LumenVal addr_v) {
-    int32_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint(addr_v), 4);
+    int32_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint_of(addr_v, "cffi.peek_i32 expected an address"), 4);
     return lumen_from_int((int64_t)x);
 }
 LumenVal lumen_poke_i32(LumenVal addr_v, LumenVal val) {
-    int32_t x = (int32_t)lumen_ffi_argint(val);
-    memcpy((void *)(intptr_t)lumen_ffi_argint(addr_v), &x, 4);
+    int32_t x = (int32_t)lumen_ffi_argint_of(val, "cffi.poke_i32 expected a number");
+    memcpy((void *)(intptr_t)lumen_ffi_argint_of(addr_v, "cffi.poke_i32 expected an address"), &x, 4);
     return lumen_nil();
 }
 LumenVal lumen_peek_i16(LumenVal addr_v) {
-    int16_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint(addr_v), 2);
+    int16_t x; memcpy(&x, (void *)(intptr_t)lumen_ffi_argint_of(addr_v, "cffi.peek_i16 expected an address"), 2);
     return lumen_from_int((int64_t)x);
 }
 

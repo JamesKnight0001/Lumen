@@ -323,13 +323,33 @@ impl LlvmGen {
     }
 
     /// The value of an argument, checked and converted by the runtime function
-    /// `lumen_ffi_<how>_of`. `what` begins its message for a wrong type.
+    /// `lumen_ffi_<how>_of`.
     fn ffi_arg(&mut self, how: &str, value: &str, what: &str, out: &mut String) -> String {
-        let f = format!("lumen_ffi_{how}_of");
-        self.need(&f, &format!("i64 @{f}(i64, ptr)"));
+        self.checked(&format!("lumen_ffi_{how}_of"), "i64", value, what, out)
+    }
+
+    /// `value` as an LLVM `ty`, from a function of the runtime that refuses a
+    /// value of the wrong type. `what` begins its message.
+    pub(crate) fn checked(&mut self, f: &str, ty: &str, value: &str, what: &str, out: &mut String) -> String {
+        self.need(f, &format!("{ty} @{f}(i64, ptr)"));
         let what = self.dyn_str(what);
         let raw = self.vreg();
-        let _ = writeln!(out, "  {raw} = call i64 @{f}(i64 {value}, ptr {what})");
+        let _ = writeln!(out, "  {raw} = call {ty} @{f}(i64 {value}, ptr {what})");
         raw
+    }
+
+    /// The managed argument `%a<i>` of a `@nogc` function, converted into `r`.
+    /// `what` is given for a number, which is checked.
+    pub(crate) fn nogc_argument(&mut self, how: &str, r: &str, i: usize, what: Option<&str>, out: &mut String) {
+        let mut f = format!("lumen_ffi_{how}");
+        if let Some(what) = what {
+            f.push_str("_of");
+            self.need(&f, &format!("i64 @{f}(i64, ptr)"));
+            let what = self.dyn_str(what);
+            let _ = writeln!(out, "  {r} = call i64 @{f}(i64 %a{i}, ptr {what})");
+        } else {
+            self.need(&f, &format!("i64 @{f}(i64)"));
+            let _ = writeln!(out, "  {r} = call i64 @{f}(i64 %a{i})");
+        }
     }
 }
