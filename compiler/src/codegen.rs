@@ -741,6 +741,7 @@ fn seh_prologue(
     if base == 0 {
         s.push_str("    mov rbp, rsp\n    .seh_setframe rbp, 0\n");
         if frame > 0 {
+            touch_stack_pages(&mut s, sym, frame);
             let _ = writeln!(s, "    sub rsp, {frame}\n    .seh_stackalloc {frame}");
         }
     } else {
@@ -748,6 +749,7 @@ fn seh_prologue(
         let _ = writeln!(s, "    lea rbp, [rsp+{base}]\n    .seh_setframe rbp, {base}");
         if frame > base {
             let rest = frame - base;
+            touch_stack_pages(&mut s, sym, rest);
             let _ = writeln!(s, "    sub rsp, {rest}\n    .seh_stackalloc {rest}");
         }
     }
@@ -761,6 +763,24 @@ fn seh_prologue(
     }
     s.push_str("    .seh_endprologue\n");
     s
+}
+
+/// Touches each page of a frame of `size` bytes, from the top down, before
+/// rsp moves. Windows adds a stack page when the guard page below the last one
+/// is touched; an access below the guard pages ends the program. Uses rax only:
+/// the other volatile registers hold arguments.
+fn touch_stack_pages(s: &mut String, sym: &str, size: i32) {
+    const PAGE: i32 = 4096;
+    let pages = size / PAGE;
+    if pages == 0 {
+        return;
+    }
+    let _ = write!(
+        s,
+        "    xor eax, eax\n.Lpages_{sym}:\n    sub rax, {PAGE}\n    test byte ptr [rsp+rax], al\n\
+         \x20   cmp rax, -{}\n    jne .Lpages_{sym}\n",
+        pages * PAGE
+    );
 }
 
 /// Marks the record of a function's source name that precedes its entry

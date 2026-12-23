@@ -723,3 +723,20 @@ fn loop_faults_report_their_own_line() {
     assert!(err.contains("--> main.lm:5:9"), "llvm: {err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Windows grows the stack one page at a time. The ASM backend moved rsp past
+/// the guard pages in one step, so a function with a large frame ended the
+/// program without a message.
+#[test]
+fn functions_with_large_frames_touch_every_stack_page() {
+    let mut src = String::from("fn large(depth):\n    let n = 0\n");
+    for i in 0..3000 {
+        src.push_str(&format!("    n += f\"[{{depth}}:{{{i}:>5}}]\".len()\n"));
+    }
+    let endless = format!("{src}    return large(depth + 1) + n\nprint(\"before\")\nlarge(0)\n");
+    src.push_str("    if depth > 0:\n        n += large(depth - 1)\n    return n\nprint(large(3))\n");
+    assert_eq!(run_lumen_all_backends("large_frames", &src).trim(), "108000");
+    if cfg!(windows) {
+        assert_native_fault_reported(&["asm"], "endless_frames", &endless, "stack overflow", "");
+    }
+}
