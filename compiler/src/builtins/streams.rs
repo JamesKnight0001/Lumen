@@ -68,6 +68,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "io",
+        name: "sync",
+        arity: 1,
+        symbol: "lumen_io_sync",
+        eval: |a| l1_io_sync(int_of(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "io",
         name: "close",
         arity: 1,
         symbol: "lumen_io_close",

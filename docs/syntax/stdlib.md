@@ -408,7 +408,7 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | Module | Functions |
 |---|---|
 | `path` | `join`, `dirname`, `basename`, `stem`, `ext`, `normalize`, `is_abs`, `with_ext`, `abs` |
-| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `embed_text`, `embed_bytes` ([packed files](../lumen/running.md#pack-files-into-the-program)), `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `funlock` |
+| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `embed_text`, `embed_bytes` ([packed files](../lumen/running.md#pack-files-into-the-program)), `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename` (replaces the target), `sync_dir`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `funlock` |
 | `bits` | `popcount`, `clz32`, `ctz32`, `rotl32`, `rotr32`, `bswap32`, `bit_len`, `get`, `set`, `clear`, `toggle`, `f64_to_u64`/`u64_to_f64`, `f32_to_u32`/`u32_to_f32`, `f16`/`bf16` conversions |
 | `bytes` | `from_str`, `to_str`, `to_hex`, `from_hex`, `b64_encode`, `b64_decode`, `b64_decode_bytes`, `pack_u32_le/be`, `unpack_u32_le/be`, mutable `buf_new`/`buf_from`/`buf_push`/`buf_to_bytes`/`buf_free` |
 | `crypto` | `sha256`, `sha512`, `blake3`, `hmac_sha256`, `hkdf_sha256`, `pbkdf2_sha256`, `argon2id`, `aes_gcm_encrypt`/`decrypt`, `chacha20_poly1305_encrypt`/`decrypt`, `x25519_*`, `ed25519_*`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq`, `zeroize` |
@@ -418,7 +418,7 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | `tensor` | 2D tensors (`zeros`, `ones`, `matmul`, `softmax`, …) and N-D tensors with autograd (`nd_zeros`, `nd_reshape`, `nd_transpose`, `nd_slice`, `nd_matmul`, `nd_set_requires_grad`, `nd_backward`, `nd_grad`) |
 | `set` / `deque` / `heap` | Hash set (`new`, `from_list`, `add`, `has`, `union`, `intersect`, `diff`), double-ended queue (`push_front/back`, `pop_front/back`), and binary min-heap (`push`, `pop`, `peek`) |
 | `bigint` / `decimal` | Arbitrary-precision integers (`from_int`, `from_hex`, `add`, `mul`, `pow`, …) and fixed-scale decimal arithmetic (`add`, `sub`, `mul`, `div`, `round`, `to_float`) |
-| `io` / `encoding` / `compress` | Buffered file/stdin streams (`open`, `read_line`, `write`, `flush_stdout`, `signal_trap`), `csv`/`toml`/`yaml`/`xml`/`msgpack`/`b64url`, `deflate`/`inflate`/`gzip`/`zlib`/`tar`/`zip`/`zstd` |
+| `io` / `encoding` / `compress` | Buffered file/stdin streams (`open`, `read_line`, `write`, `sync`, `flush_stdout`, `signal_trap`), `csv`/`toml`/`yaml`/`xml`/`msgpack`/`b64url`, `deflate`/`inflate`/`gzip`/`zlib`/`tar`/`zip`/`zstd` |
 | `datetime` / `log` / `cli` / `uuid` | UTC & monotonic clocks + date formatting/parsing, leveled logging, CLI flag parser, `v4`/`v7` UUIDs |
 | `url` / `ws` / `sqlite` | URL parser/builder/query strings, WebSocket client/server (`connect`, `accept`, `send_text`, `recv`), embedded SQLite (`open`, `exec`, `query`, `exec_params`, `query_params`, `error`, `close`) |
 | `atomic` / `thread` / `parallel` / `sync` / `simd` / `gpu` / `arena` | Lock-free atomics, OS threads, work pool, mutexes/barriers/channels, AVX2+FMA SIMD kernels, CUDA GPU compute, and bump arenas |
@@ -459,6 +459,31 @@ fn main():
                 else:
                     net.send(s, data)
 ```
+
+To replace a file so that a crash or power failure leaves the old or the new content, never half of it, write a new file, wait for the disk with `io.sync`, and rename it. `fs.rename` replaces the target in one step, and `fs.sync_dir` makes the rename itself safe on Linux and macOS. All three return `false` if they fail.
+
+```lumen
+import fs
+import io
+
+fn save(dir, name, text):
+    let target = dir + "/" + name
+    let file = io.open(target + ".new", "w")
+    if file == 0:
+        return false
+    let complete = io.write(file, text) == len(text) and io.sync(file)
+    io.close(file)
+    return complete and fs.rename(target + ".new", target) and fs.sync_dir(dir)
+
+fn main():
+    let dir = fs.temp_dir() + "/lumen_save_example"
+    fs.mkdir_all(dir)
+    print(save(dir, "settings", "first"), save(dir, "settings", "second"))   # true true
+    print(fs.read_text(dir + "/settings"))   # second
+    fs.remove_all(dir)
+```
+
+`examples/database` in the repository keeps its data this way.
 
 A native build buffers `print` output fully when stdout is a pipe or a file, and the interpreter and VM write each line. Call `io.flush_stdout()` after a line that another process waits for, such as the port a server prints.
 

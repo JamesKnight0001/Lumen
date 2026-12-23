@@ -390,8 +390,8 @@ LumenVal lumen_guid(LumenVal s_v) {
 LumenVal lumen_os_read(LumenVal path) {
     FILE *f = fopen(lumen_cstr(path), "rb");
     if (!f) return lumen_nil();
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return lumen_nil(); }
-    long n = ftell(f);
+    if (lumen_fseek(f, 0, SEEK_END) != 0) { fclose(f); return lumen_nil(); }
+    int64_t n = lumen_ftell(f);
     if (n < 0) { fclose(f); return lumen_nil(); }
     rewind(f);
     size_t file_len = (size_t)n;

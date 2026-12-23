@@ -1,0 +1,25 @@
+# Files a database can rely on: rename replaces, positions past 2 GiB, and
+# waiting for the disk.
+import fs
+import io
+
+fn main():
+    let dir = fs.temp_dir() + "/lumen_durable_filés ✓"
+    fs.remove_all(dir)
+    fs.mkdir_all(dir)
+    let old = dir + "/data"
+    let new = dir + "/data.new"
+    fs.write_text(old, "old")
+    let h = io.open(new, "w")
+    print(io.write(h, "new"), io.sync(h))
+    print(fs.size(new))
+    io.close(h)
+    print(fs.rename(new, old), fs.sync_dir(dir))
+    print(fs.read_text(old), fs.exists(new))
+    print(fs.rename(dir + "/missing", old), fs.read_text(old), fs.sync_dir(old))
+
+    let far = io.open(dir + "/far", "w+")
+    print(io.seek(far, 3000000000, 0), io.tell(far))
+    print(io.seek(far, 0, 0), io.write(far, "x"), io.tell(far))
+    io.close(far)
+    fs.remove_all(dir)

@@ -103,7 +103,7 @@ pub(super) fn l1_io_read_all(id: i64) -> Result<Value, String> {
 }
 pub(super) fn l1_io_write(id: i64, b: &[u8]) -> Result<Value, String> {
     use std::io::Write;
-    l1_io_op(id, |fp| Value::Int(fp.write(b).unwrap_or(0) as i64))
+    l1_io_op(id, |fp| Value::Int(if fp.write_all(b).is_ok() { b.len() as i64 } else { 0 }))
 }
 pub(super) fn l1_io_seek(id: i64, off: i64, whence: i64) -> Result<Value, String> {
     use std::io::{Seek, SeekFrom};
@@ -124,6 +124,18 @@ pub(super) fn l1_io_tell(id: i64) -> Result<Value, String> {
 pub(super) fn l1_io_flush(id: i64) -> Result<Value, String> {
     use std::io::Write;
     l1_io_op(id, |fp| Value::Bool(fp.flush().is_ok()))
+}
+/// Wait until the disk has everything written to `id`.
+pub(super) fn l1_io_sync(id: i64) -> Result<Value, String> {
+    l1_io_op(id, |fp| Value::Bool(fp.sync_all().is_ok()))
+}
+/// Make the names in directory `path` survive a power failure. Windows has no
+/// call for it, so there this only checks that the directory exists.
+pub(super) fn fs_sync_dir(path: &str) -> bool {
+    if cfg!(windows) {
+        return std::path::Path::new(path).is_dir();
+    }
+    std::path::Path::new(path).is_dir() && std::fs::File::open(path).is_ok_and(|d| d.sync_all().is_ok())
 }
 pub(super) fn l1_io_close(id: i64) {
     let mut t = l1_io_table().lock().unwrap();

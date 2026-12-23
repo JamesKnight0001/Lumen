@@ -30,8 +30,12 @@ LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
 }
 static FILE *io_get(LumenVal hv) {
     int64_t id = lumen_require_int(hv, "io: handle must be int");
-    if (id <= 0 || (size_t)id >= lumen_io_cap || !lumen_io_files[id].active) lumen_die("io: invalid file handle");
-    return lumen_io_files[id].fp;
+    /* Another thread may be opening a file, which can move the table. */
+    lumen_lock_acq(&lumen_l1_lock);
+    FILE *fp = id > 0 && (size_t)id < lumen_io_cap && lumen_io_files[id].active ? lumen_io_files[id].fp : NULL;
+    lumen_lock_rel(&lumen_l1_lock);
+    if (!fp) lumen_die("io: invalid file handle");
+    return fp;
 }
 LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
     FILE *fp = io_get(hv);
@@ -87,15 +91,34 @@ LumenVal lumen_io_seek(LumenVal hv, LumenVal ov, LumenVal wv) {
     int64_t off = lumen_require_int(ov, "io.seek: offset");
     int w = (int)lumen_require_int(wv, "io.seek: whence");
     int whence = (w == 1) ? SEEK_CUR : (w == 2) ? SEEK_END : SEEK_SET;
-    return lumen_bool(fseek(fp, (long)off, whence) == 0);
+    return lumen_bool(lumen_fseek(fp, off, whence) == 0);
 }
-LumenVal lumen_io_tell(LumenVal hv) { return lumen_from_int((int64_t)ftell(io_get(hv))); }
+LumenVal lumen_io_tell(LumenVal hv) { return lumen_from_int((int64_t)lumen_ftell(io_get(hv))); }
 LumenVal lumen_io_flush(LumenVal hv) { return lumen_bool(fflush(io_get(hv)) == 0); }
+/* Write everything out and wait until the disk has it. */
+LumenVal lumen_io_sync(LumenVal hv) {
+    FILE *fp = io_get(hv);
+    if (fflush(fp) != 0) return lumen_bool(0);
+#if defined(_WIN32)
+    return lumen_bool(_commit(_fileno(fp)) == 0);
+#elif defined(__APPLE__)
+    /* `fsync` on macOS leaves the data in the drive's own cache. */
+    if (fcntl(fileno(fp), F_FULLFSYNC) == 0) return lumen_bool(1);
+    return lumen_bool(fsync(fileno(fp)) == 0);
+#else
+    return lumen_bool(fsync(fileno(fp)) == 0);
+#endif
+}
 LumenVal lumen_io_close(LumenVal hv) {
     int64_t id = lumen_require_int(hv, "io.close");
+    lumen_lock_acq(&lumen_l1_lock);
+    FILE *fp = NULL;
     if (id > 0 && (size_t)id < lumen_io_cap && lumen_io_files[id].active) {
-        fclose(lumen_io_files[id].fp); lumen_io_files[id].fp = NULL; lumen_io_files[id].active = 0;
+        fp = lumen_io_files[id].fp;
+        lumen_io_files[id].fp = NULL; lumen_io_files[id].active = 0;
     }
+    lumen_lock_rel(&lumen_l1_lock);
+    if (fp) fclose(fp);
     return lumen_nil();
 }
 LumenVal lumen_io_eprint(LumenVal v) {

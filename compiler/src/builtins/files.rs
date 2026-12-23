@@ -287,6 +287,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "fs",
+        name: "sync_dir",
+        arity: 1,
+        symbol: "lumen_fs_sync_dir",
+        eval: |a| Ok(Value::Bool(fs_sync_dir(&str_arg(a, 0)))),
+    },
+    ModuleFn {
+        module: "fs",
         name: "list",
         arity: 1,
         symbol: "lumen_fs_list",

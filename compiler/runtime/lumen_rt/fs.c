@@ -307,15 +307,32 @@ LumenVal lumen_fs_append_text(LumenVal pv, LumenVal tv) { return lumen_os_append
 LumenVal lumen_fs_exists(LumenVal pv) { return lumen_os_exists(pv); }
 LumenVal lumen_fs_is_file(LumenVal pv) { return lumen_os_is_file(pv); }
 LumenVal lumen_fs_is_dir(LumenVal pv) { return lumen_os_is_dir(pv); }
+/* Make a new, renamed or removed name in directory `pv` survive a power
+ * failure. Windows has no call for it; there a rename is written through. */
+LumenVal lumen_fs_sync_dir(LumenVal pv) {
+    const char *p = lumen_cstr(pv);
+#ifdef _WIN32
+    wchar_t *wide = lumen_wide(p);
+    DWORD attributes = wide ? GetFileAttributesW(wide) : INVALID_FILE_ATTRIBUTES;
+    free(wide);
+    return lumen_bool(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    int fd = open(p, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return lumen_bool(0);
+    int ok = fsync(fd) == 0;
+    close(fd);
+    return lumen_bool(ok);
+#endif
+}
 LumenVal lumen_fs_rename(LumenVal a, LumenVal b) { return lumen_os_rename(a, b); }
 LumenVal lumen_fs_list(LumenVal pv) { return lumen_os_listdir(pv); }
 
 LumenVal lumen_fs_read_bytes(LumenVal pv) {
     FILE *f = fopen(lumen_cstr(pv), "rb");
     if (!f) return lumen_nil();
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    lumen_fseek(f, 0, SEEK_END);
+    int64_t sz = lumen_ftell(f);
+    lumen_fseek(f, 0, SEEK_SET);
     if (sz < 0) sz = 0;
     LumenVal lst = lumen_list_new((int64_t)sz);
     uint8_t buf[4096];

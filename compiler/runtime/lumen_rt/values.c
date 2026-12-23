@@ -38,6 +38,9 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+/* `long` has 32 bits on Windows, too few for a position past 2 GiB. */
+#define lumen_fseek(f, off, whence) _fseeki64((f), (off), (whence))
+#define lumen_ftell(f) _ftelli64(f)
 #include <process.h>
 #include <malloc.h>
 #include <fcntl.h>
@@ -105,9 +108,12 @@ static int lumen_win_open(const char *path, int flags, int mode) {
     free(w);
     return fd;
 }
+/* The C `rename` refuses an existing target on Windows. Everywhere else it
+ * replaces the file in one step, and so does this. */
 static int lumen_win_rename(const char *from, const char *to) {
     wchar_t *wf = lumen_wide(from), *wt = lumen_wide(to);
-    int rc = (wf && wt) ? _wrename(wf, wt) : -1;
+    int rc = (wf && wt) && MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)
+        ? 0 : -1;
     free(wf);
     free(wt);
     return rc;
@@ -234,6 +240,8 @@ static inline int64_t lumen_sock_errno(void) { return (int64_t)WSAGetLastError()
 #include <fcntl.h>
 #include <dirent.h>
 #include <unistd.h>
+#define lumen_fseek(f, off, whence) fseeko((f), (off_t)(off), (whence))
+#define lumen_ftell(f) ((int64_t)ftello(f))
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/time.h>
