@@ -473,91 +473,96 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "from_int",
         arity: 1,
         symbol: "lumen_bigint_from_int",
-        eval: |a| Ok(str_val(int_of(arg(a, 0)?).to_string())),
+        eval: |a| Ok(str_val(want_int(arg(a, 0)?, "bigint.from_int: the value")?.to_string())),
     },
     ModuleFn {
         module: "bigint",
         name: "to_int",
         arity: 1,
         symbol: "lumen_bigint_to_int",
-        eval: |a| Ok(Value::Int(str_arg(a, 0).trim().parse::<i64>().unwrap_or(0))),
+        eval: |a| {
+            big_arg(a, 0, "bigint.to_int")?
+                .parse::<i64>()
+                .map(Value::Int)
+                .map_err(|_| "bigint.to_int: the number does not fit in an int".into())
+        },
     },
     ModuleFn {
         module: "bigint",
         name: "from_hex",
         arity: 1,
         symbol: "lumen_bigint_from_hex",
-        eval: |a| Ok(str_val(l1_big_from_hex(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(l1_big_from_hex(&hex_arg(a, 0)?))),
     },
     ModuleFn {
         module: "bigint",
         name: "to_hex",
         arity: 1,
         symbol: "lumen_bigint_to_hex",
-        eval: |a| Ok(str_val(l1_big_to_hex(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(l1_big_to_hex(&big_arg(a, 0, "bigint.to_hex")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "add",
         arity: 2,
         symbol: "lumen_bigint_add",
-        eval: |a| Ok(str_val(l1_big_add(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(str_val(l1_big_add(&big_arg(a, 0, "bigint.add")?, &big_arg(a, 1, "bigint.add")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "sub",
         arity: 2,
         symbol: "lumen_bigint_sub",
-        eval: |a| Ok(str_val(l1_big_sub(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(str_val(l1_big_sub(&big_arg(a, 0, "bigint.sub")?, &big_arg(a, 1, "bigint.sub")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "mul",
         arity: 2,
         symbol: "lumen_bigint_mul",
-        eval: |a| Ok(str_val(l1_big_mul(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(str_val(l1_big_mul(&big_arg(a, 0, "bigint.mul")?, &big_arg(a, 1, "bigint.mul")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "div",
         arity: 2,
         symbol: "lumen_bigint_div",
-        eval: |a| l1_big_div(&str_arg(a, 0), &str_arg(a, 1)).map(str_val),
+        eval: |a| l1_big_div(&big_arg(a, 0, "bigint.div")?, &big_arg(a, 1, "bigint.div")?).map(str_val),
     },
     ModuleFn {
         module: "bigint",
         name: "mod",
         arity: 2,
         symbol: "lumen_bigint_mod",
-        eval: |a| l1_big_mod(&str_arg(a, 0), &str_arg(a, 1)).map(str_val),
+        eval: |a| l1_big_mod(&big_arg(a, 0, "bigint.mod")?, &big_arg(a, 1, "bigint.mod")?).map(str_val),
     },
     ModuleFn {
         module: "bigint",
         name: "pow",
         arity: 2,
         symbol: "lumen_bigint_pow",
-        eval: |a| Ok(str_val(l1_big_pow(&str_arg(a, 0), int_of(arg(a, 1)?)))),
+        eval: |a| Ok(str_val(l1_big_pow(&big_arg(a, 0, "bigint.pow")?, want_int(arg(a, 1)?, "bigint.pow: the exponent")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "cmp",
         arity: 2,
         symbol: "lumen_bigint_cmp",
-        eval: |a| Ok(Value::Int(l1_big_cmp(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(Value::Int(l1_big_cmp(&big_arg(a, 0, "bigint.cmp")?, &big_arg(a, 1, "bigint.cmp")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "abs",
         arity: 1,
         symbol: "lumen_bigint_abs",
-        eval: |a| Ok(str_val(l1_big_abs(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(l1_big_abs(&big_arg(a, 0, "bigint.abs")?))),
     },
     ModuleFn {
         module: "bigint",
         name: "neg",
         arity: 1,
         symbol: "lumen_bigint_neg",
-        eval: |a| Ok(str_val(l1_big_neg(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(l1_big_neg(&big_arg(a, 0, "bigint.neg")?))),
     },
     // ---- decimal.* ----------------------------------------------------------
     ModuleFn {
@@ -565,28 +570,28 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "add",
         arity: 2,
         symbol: "lumen_decimal_add",
-        eval: |a| Ok(str_val(l1_dec_add(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(str_val(l1_dec_add(&dec_arg(a, 0, "decimal.add")?, &dec_arg(a, 1, "decimal.add")?))),
     },
     ModuleFn {
         module: "decimal",
         name: "sub",
         arity: 2,
         symbol: "lumen_decimal_sub",
-        eval: |a| Ok(str_val(l1_dec_sub(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(str_val(l1_dec_sub(&dec_arg(a, 0, "decimal.sub")?, &dec_arg(a, 1, "decimal.sub")?))),
     },
     ModuleFn {
         module: "decimal",
         name: "mul",
         arity: 2,
         symbol: "lumen_decimal_mul",
-        eval: |a| Ok(str_val(l1_dec_mul(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(str_val(l1_dec_mul(&dec_arg(a, 0, "decimal.mul")?, &dec_arg(a, 1, "decimal.mul")?))),
     },
     ModuleFn {
         module: "decimal",
         name: "div",
         arity: 2,
         symbol: "lumen_decimal_div",
-        eval: |a| l1_dec_div(&str_arg(a, 0), &str_arg(a, 1), 28).map(str_val),
+        eval: |a| l1_dec_div(&dec_arg(a, 0, "decimal.div")?, &dec_arg(a, 1, "decimal.div")?, 28, "decimal.div").map(str_val),
     },
     ModuleFn {
         module: "decimal",
@@ -595,9 +600,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_decimal_div_scale",
         eval: |a| {
             l1_dec_div(
-                &str_arg(a, 0),
-                &str_arg(a, 1),
-                int_of(arg(a, 2)?).max(0) as usize,
+                &dec_arg(a, 0, "decimal.div_scale")?,
+                &dec_arg(a, 1, "decimal.div_scale")?,
+                want_int(arg(a, 2)?, "decimal.div_scale: scale")?.max(0) as usize,
+                "decimal.div_scale",
             )
             .map(str_val)
         },
@@ -609,8 +615,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_decimal_round",
         eval: |a| {
             Ok(str_val(l1_dec_round(
-                &str_arg(a, 0),
-                int_of(arg(a, 1)?).max(0) as usize,
+                &dec_arg(a, 0, "decimal.round")?,
+                want_int(arg(a, 1)?, "decimal.round: scale")?.max(0) as usize,
             )))
         },
     },
@@ -619,31 +625,27 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "cmp",
         arity: 2,
         symbol: "lumen_decimal_cmp",
-        eval: |a| Ok(Value::Int(l1_dec_cmp(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(Value::Int(l1_dec_cmp(&dec_arg(a, 0, "decimal.cmp")?, &dec_arg(a, 1, "decimal.cmp")?))),
     },
     ModuleFn {
         module: "decimal",
         name: "abs",
         arity: 1,
         symbol: "lumen_decimal_abs",
-        eval: |a| Ok(str_val(l1_dec_abs(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(l1_dec_abs(&dec_arg(a, 0, "decimal.abs")?))),
     },
     ModuleFn {
         module: "decimal",
         name: "neg",
         arity: 1,
         symbol: "lumen_decimal_neg",
-        eval: |a| Ok(str_val(l1_dec_neg(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(l1_dec_neg(&dec_arg(a, 0, "decimal.neg")?))),
     },
     ModuleFn {
         module: "decimal",
         name: "to_float",
         arity: 1,
         symbol: "lumen_decimal_to_float",
-        eval: |a| {
-            Ok(Value::Float(
-                str_arg(a, 0).trim().parse::<f64>().unwrap_or(0.0),
-            ))
-        },
+        eval: |a| dec_to_float(arg(a, 0)?).map(Value::Float),
     },
 ];

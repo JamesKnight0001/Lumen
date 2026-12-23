@@ -363,11 +363,14 @@ pub(super) fn l1_dec_mul(a: &str, b: &str) -> String {
     let (sb, db, scb) = l1_dec_parse(b);
     l1_dec_fmt(sa * sb, l1_mag_mul(&da, &db), sca + scb)
 }
-pub(super) fn l1_dec_div(a: &str, b: &str, sc: usize) -> Result<String, String> {
+pub(super) fn l1_dec_div(a: &str, b: &str, sc: usize, who: &str) -> Result<String, String> {
     let (sa, da, sca) = l1_dec_parse(a);
     let (sb, db, scb) = l1_dec_parse(b);
     let ad = l1_scale_up(da, scb + sc);
     let bd = l1_scale_up(db, sca);
+    if bd == [0] {
+        return Err(format!("{who}: division by zero"));
+    }
     Ok(l1_dec_fmt(sa * sb, l1_mag_divmod(&ad, &bd)?.0, sc))
 }
 pub(super) fn l1_dec_round(a: &str, sc: usize) -> String {
@@ -409,4 +412,86 @@ pub(super) fn l1_dec_abs(a: &str) -> String {
 pub(super) fn l1_dec_neg(a: &str) -> String {
     let (sa, da, sca) = l1_dec_parse(a);
     l1_dec_fmt(-sa, da, sca)
+}
+
+use crate::builtins::arg;
+use crate::interp::Value;
+
+/// A number in a string, with the spaces around it and the `_` between digits
+/// removed: an optional sign, then digits. `point` allows one decimal point,
+/// and `radix` is 10 or 16.
+fn number_text(text: &str, point: bool, radix: u32) -> Option<String> {
+    let body = text.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+    let (sign, mut body) = match body.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", body.strip_prefix('+').unwrap_or(body)),
+    };
+    if radix == 16 {
+        body = body
+            .strip_prefix("0x")
+            .or_else(|| body.strip_prefix("0X"))
+            .unwrap_or(body);
+    }
+    let mut out = String::from(sign);
+    let (mut digits, mut dot, mut last) = (0usize, false, ' ');
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_digit(radix) {
+            out.push(c);
+            digits += 1;
+        } else if c == '.' && point && !dot {
+            out.push(c);
+            dot = true;
+        } else if !(c == '_'
+            && last.is_digit(radix)
+            && chars.peek().is_some_and(|n| n.is_digit(radix)))
+        {
+            return None;
+        }
+        last = c;
+    }
+    (digits > 0).then_some(out)
+}
+
+/// An argument of `bigint.*`: an int, or a whole number in a string.
+pub(super) fn big_arg(a: &[Value], i: usize, who: &str) -> Result<String, String> {
+    let found = match arg(a, i)? {
+        Value::Int(n) => Some(n.to_string()),
+        Value::Str(s) => number_text(&s.text(), false, 10),
+        _ => None,
+    };
+    found.ok_or_else(|| format!("{who}: expected an int or a string of digits"))
+}
+
+/// An argument of `decimal.*`: an int, or a decimal number in a string.
+pub(super) fn dec_arg(a: &[Value], i: usize, who: &str) -> Result<String, String> {
+    let found = match arg(a, i)? {
+        Value::Int(n) => Some(n.to_string()),
+        Value::Str(s) => number_text(&s.text(), true, 10),
+        _ => None,
+    };
+    found.ok_or_else(|| format!("{who}: expected an int or a decimal number in a string"))
+}
+
+pub(super) fn hex_arg(a: &[Value], i: usize) -> Result<String, String> {
+    let found = match arg(a, i)? {
+        Value::Str(s) => number_text(&s.text(), false, 16),
+        _ => None,
+    };
+    found.ok_or_else(|| "bigint.from_hex: expected a string of hex digits".into())
+}
+
+/// `decimal.to_float` also takes a float and the text of one.
+pub(super) fn dec_to_float(v: &Value) -> Result<f64, String> {
+    let found = match v {
+        Value::Int(n) => Some(*n as f64),
+        Value::Float(x) => Some(*x),
+        Value::Str(s) => s
+            .text()
+            .trim_matches(|c| matches!(c, ' ' | '\t'..='\r'))
+            .parse::<f64>()
+            .ok(),
+        _ => None,
+    };
+    found.ok_or_else(|| "decimal.to_float: expected a number or a string with one".into())
 }

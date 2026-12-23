@@ -583,37 +583,89 @@ static LumenVal rt_big_add_signed(RtBig a, RtBig b) {
     }
     return out;
 }
+/* A number in a string, as in `number_text` of builtins/numbers.rs: spaces
+   around it, a sign, then digits with `_` between them. `point` allows one
+   decimal point and `radix` is 10 or 16. */
+static int rt_is_digit(char c, int radix) {
+    return (c >= '0' && c <= '9') || (radix == 16 && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+}
+static int rt_number_text_ok(const char *s, size_t n, int point, int radix) {
+    size_t i = 0;
+    while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r'))) i++;
+    while (n > i && (s[n - 1] == ' ' || (s[n - 1] >= '\t' && s[n - 1] <= '\r'))) n--;
+    if (i < n && (s[i] == '-' || s[i] == '+')) i++;
+    if (radix == 16 && i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i += 2;
+    size_t digits = 0, first = i; int dot = 0;
+    for (; i < n; i++) {
+        if (rt_is_digit(s[i], radix)) digits++;
+        else if (s[i] == '.' && point && !dot) dot = 1;
+        else if (!(s[i] == '_' && i > first && rt_is_digit(s[i - 1], radix) && i + 1 < n && rt_is_digit(s[i + 1], radix))) return 0;
+    }
+    return digits > 0;
+}
+static int rt_is_str(LumenVal v) { return lumen_is_ptr(v) && obj_kind(v) == OBJ_STR; }
+/* Raise unless `v` is an int or such a string. It allocates nothing, so a
+   function checks all its arguments before it parses one. */
+static void rt_number_check(LumenVal v, int point, const char *what) {
+    if (is_int(v)) return;
+    size_t n = 0;
+    const char *s = rt_is_str(v) ? rt_str_ptr(v, &n) : NULL;
+    if (s && rt_number_text_ok(s, n, point, 10)) return;
+    char msg[120];
+    snprintf(msg, sizeof msg, "%s: expected %s", what, point ? "an int or a decimal number in a string" : "an int or a string of digits");
+    lumen_die(msg);
+}
+static void rt_big_check(LumenVal v, const char *what) { rt_number_check(v, 0, what); }
 static RtBig rt_big_parse_val(LumenVal v) {
+    if (is_int(v)) {
+        char buf[32];
+        int len = snprintf(buf, sizeof buf, "%" PRId64, lumen_to_int(v));
+        return rt_big_parse(buf, (size_t)len);
+    }
     size_t n = 0;
     const char *s = rt_str_ptr(v, &n);
     return rt_big_parse(s, n);
 }
 LumenVal lumen_bigint_from_int(LumenVal nv) {
-    char buf[32]; snprintf(buf, sizeof(buf), "%" PRId64, lumen_require_int(nv, "bigint.from_int"));
+    char buf[32]; snprintf(buf, sizeof(buf), "%" PRId64, lumen_require_int(nv, "bigint.from_int: the value must be an int"));
     return lumen_str_new(buf);
 }
 LumenVal lumen_bigint_to_int(LumenVal sv) {
+    rt_big_check(sv, "bigint.to_int");
     RtBig a = rt_big_parse_val(sv);
-    int64_t val = 0;
-    for (size_t i = 0; i < a.len; i++) val = val * 10 + (a.dig[i] - '0');
-    val *= a.sign; free(a.dig);
-    return lumen_from_int(val);
+    uint64_t val = 0, max = (uint64_t)INT64_MAX + (a.sign < 0);
+    int fits = 1;
+    for (size_t i = 0; i < a.len && fits; i++) {
+        uint64_t d = (uint64_t)(a.dig[i] - '0');
+        if (val > (max - d) / 10) fits = 0; else val = val * 10 + d;
+    }
+    int sign = a.sign; free(a.dig);
+    if (!fits) lumen_die("bigint.to_int: the number does not fit in an int");
+    return lumen_from_int(sign < 0 ? (int64_t)(UINT64_C(0) - val) : (int64_t)val);
 }
 LumenVal lumen_bigint_add(LumenVal av, LumenVal bv) {
+    rt_big_check(av, "bigint.add");
+    rt_big_check(bv, "bigint.add");
     RtBig a = rt_big_parse_val(av), b = rt_big_parse_val(bv);
     LumenVal o = rt_big_add_signed(a, b); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_bigint_sub(LumenVal av, LumenVal bv) {
+    rt_big_check(av, "bigint.sub");
+    rt_big_check(bv, "bigint.sub");
     RtBig a = rt_big_parse_val(av), b = rt_big_parse_val(bv);
     b.sign = -b.sign; LumenVal o = rt_big_add_signed(a, b); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_bigint_mul(LumenVal av, LumenVal bv) {
+    rt_big_check(av, "bigint.mul");
+    rt_big_check(bv, "bigint.mul");
     RtBig a = rt_big_parse_val(av), b = rt_big_parse_val(bv);
     size_t nl = 0; char *nd = rt_mag_mul(a.dig, a.len, b.dig, b.len, &nl);
     LumenVal o = rt_big_finish(a.sign * b.sign, nd, nl);
     free(nd); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_bigint_div(LumenVal av, LumenVal bv) {
+    rt_big_check(av, "bigint.div");
+    rt_big_check(bv, "bigint.div");
     RtBig a = rt_big_parse_val(av), b = rt_big_parse_val(bv);
     char *q = NULL, *r = NULL; size_t ql = 0, rl = 0;
     rt_mag_divmod(a.dig, a.len, b.dig, b.len, &q, &ql, &r, &rl);
@@ -621,6 +673,8 @@ LumenVal lumen_bigint_div(LumenVal av, LumenVal bv) {
     free(q); free(r); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_bigint_mod(LumenVal av, LumenVal bv) {
+    rt_big_check(av, "bigint.mod");
+    rt_big_check(bv, "bigint.mod");
     RtBig a = rt_big_parse_val(av), b = rt_big_parse_val(bv);
     char *q = NULL, *r = NULL; size_t ql = 0, rl = 0;
     rt_mag_divmod(a.dig, a.len, b.dig, b.len, &q, &ql, &r, &rl);
@@ -628,7 +682,8 @@ LumenVal lumen_bigint_mod(LumenVal av, LumenVal bv) {
     free(q); free(r); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_bigint_pow(LumenVal av, LumenVal ev) {
-    int64_t e = lumen_require_int(ev, "bigint.pow: exp must be int");
+    rt_big_check(av, "bigint.pow");
+    int64_t e = lumen_require_int(ev, "bigint.pow: the exponent must be an int");
     if (e < 0) return lumen_str_new("0");
     if (e == 0) return lumen_str_new("1");
     RtBig base = rt_big_parse_val(av);
@@ -645,6 +700,8 @@ LumenVal lumen_bigint_pow(LumenVal av, LumenVal ev) {
     free(res); free(cur); return o;
 }
 LumenVal lumen_bigint_cmp(LumenVal av, LumenVal bv) {
+    rt_big_check(av, "bigint.cmp");
+    rt_big_check(bv, "bigint.cmp");
     RtBig a = rt_big_parse_val(av), b = rt_big_parse_val(bv);
     int r = 0;
     int az = (a.len == 1 && a.dig[0] == '0'), bz = (b.len == 1 && b.dig[0] == '0');
@@ -655,16 +712,20 @@ LumenVal lumen_bigint_cmp(LumenVal av, LumenVal bv) {
     return lumen_from_int(r);
 }
 LumenVal lumen_bigint_abs(LumenVal av) {
+    rt_big_check(av, "bigint.abs");
     RtBig a = rt_big_parse_val(av);
     LumenVal o = rt_big_finish(1, a.dig, a.len); free(a.dig); return o;
 }
 LumenVal lumen_bigint_neg(LumenVal av) {
+    rt_big_check(av, "bigint.neg");
     RtBig a = rt_big_parse_val(av);
     LumenVal o = rt_big_finish(-a.sign, a.dig, a.len); free(a.dig); return o;
 }
 LumenVal lumen_bigint_from_hex(LumenVal sv) {
-    size_t n = 0; const char *s = rt_str_ptr(sv, &n);
+    size_t n = 0; const char *s = rt_is_str(sv) ? rt_str_ptr(sv, &n) : NULL;
+    if (!s || !rt_number_text_ok(s, n, 0, 16)) lumen_die("bigint.from_hex: expected a string of hex digits");
     int sign = 1; size_t i = 0;
+    while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r') || s[i] == '+')) i++;
     if (i < n && s[i] == '-') { sign = -1; i++; }
     if (i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i += 2;
     char *acc = (char *)rt_alloc(2); acc[0] = '0'; acc[1] = '\0'; size_t alen = 1;
@@ -679,6 +740,7 @@ LumenVal lumen_bigint_from_hex(LumenVal sv) {
     LumenVal o = rt_big_finish(sign, acc, alen); free(acc); return o;
 }
 LumenVal lumen_bigint_to_hex(LumenVal av) {
+    rt_big_check(av, "bigint.to_hex");
     RtBig a = rt_big_parse_val(av);
     if (a.len == 1 && a.dig[0] == '0') { free(a.dig); return lumen_str_new("0"); }
     size_t cap = a.len + 4, hlen = 0;

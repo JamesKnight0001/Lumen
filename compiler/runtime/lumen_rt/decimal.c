@@ -77,41 +77,63 @@ static LumenVal rt_dec_add_signed(RtDec a, RtDec b) {
     return out;
 }
 static RtDec rt_dec_parse_val(LumenVal v) {
+    if (is_int(v)) {
+        char buf[32];
+        int len = snprintf(buf, sizeof buf, "%" PRId64, lumen_to_int(v));
+        return rt_dec_parse(buf, (size_t)len);
+    }
     size_t n = 0;
     const char *s = rt_str_ptr(v, &n);
     return rt_dec_parse(s, n);
 }
 LumenVal lumen_decimal_add(LumenVal av, LumenVal bv) {
+    rt_number_check(av, 1, "decimal.add");
+    rt_number_check(bv, 1, "decimal.add");
     RtDec a = rt_dec_parse_val(av), b = rt_dec_parse_val(bv);
     LumenVal o = rt_dec_add_signed(a, b); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_decimal_sub(LumenVal av, LumenVal bv) {
+    rt_number_check(av, 1, "decimal.sub");
+    rt_number_check(bv, 1, "decimal.sub");
     RtDec a = rt_dec_parse_val(av), b = rt_dec_parse_val(bv);
     b.sign = -b.sign; LumenVal o = rt_dec_add_signed(a, b); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_decimal_mul(LumenVal av, LumenVal bv) {
+    rt_number_check(av, 1, "decimal.mul");
+    rt_number_check(bv, 1, "decimal.mul");
     RtDec a = rt_dec_parse_val(av), b = rt_dec_parse_val(bv);
     size_t nl = 0; char *nd = rt_mag_mul(a.dig, a.len, b.dig, b.len, &nl);
     LumenVal o = rt_dec_format(a.sign * b.sign, nd, nl, a.scale + b.scale);
     free(nd); free(a.dig); free(b.dig); return o;
 }
-LumenVal lumen_decimal_div_scale(LumenVal av, LumenVal bv, LumenVal sv) {
-    int64_t sc = lumen_require_int(sv, "decimal.div_scale: scale");
+static LumenVal rt_dec_div(LumenVal av, LumenVal bv, int64_t sc, const char *what) {
+    rt_number_check(av, 1, what);
+    rt_number_check(bv, 1, what);
     if (sc < 0) sc = 0;
     RtDec a = rt_dec_parse_val(av), b = rt_dec_parse_val(bv);
     size_t al = 0, bl = 0;
     char *ad = rt_scale_up(a.dig, a.len, b.scale + (size_t)sc, &al);
     char *bd = rt_scale_up(b.dig, b.len, a.scale, &bl);
     char *q = NULL, *r = NULL; size_t ql = 0, rl = 0;
+    if (bl == 1 && bd[0] == '0') {
+        free(ad); free(bd); free(a.dig); free(b.dig);
+        char msg[64];
+        snprintf(msg, sizeof msg, "%s: division by zero", what);
+        lumen_die(msg);
+    }
     rt_mag_divmod(ad, al, bd, bl, &q, &ql, &r, &rl);
     LumenVal o = rt_dec_format(a.sign * b.sign, q, ql, (size_t)sc);
     free(q); free(r); free(ad); free(bd); free(a.dig); free(b.dig); return o;
 }
+LumenVal lumen_decimal_div_scale(LumenVal av, LumenVal bv, LumenVal sv) {
+    return rt_dec_div(av, bv, lumen_require_int(sv, "decimal.div_scale: scale must be an int"), "decimal.div_scale");
+}
 LumenVal lumen_decimal_div(LumenVal av, LumenVal bv) {
-    return lumen_decimal_div_scale(av, bv, lumen_from_int(28));
+    return rt_dec_div(av, bv, 28, "decimal.div");
 }
 LumenVal lumen_decimal_round(LumenVal av, LumenVal sv) {
-    int64_t sc = lumen_require_int(sv, "decimal.round: scale");
+    rt_number_check(av, 1, "decimal.round");
+    int64_t sc = lumen_require_int(sv, "decimal.round: scale must be an int");
     if (sc < 0) sc = 0;
     RtDec a = rt_dec_parse_val(av);
     if (a.scale <= (size_t)sc) {
@@ -130,6 +152,8 @@ LumenVal lumen_decimal_round(LumenVal av, LumenVal sv) {
     free(q); free(a.dig); return o;
 }
 LumenVal lumen_decimal_cmp(LumenVal av, LumenVal bv) {
+    rt_number_check(av, 1, "decimal.cmp");
+    rt_number_check(bv, 1, "decimal.cmp");
     RtDec a = rt_dec_parse_val(av), b = rt_dec_parse_val(bv);
     size_t s = a.scale > b.scale ? a.scale : b.scale;
     size_t al = 0, bl = 0;
@@ -140,16 +164,33 @@ LumenVal lumen_decimal_cmp(LumenVal av, LumenVal bv) {
     free(ad); free(bd); free(a.dig); free(b.dig); return lumen_from_int(r);
 }
 LumenVal lumen_decimal_abs(LumenVal av) {
+    rt_number_check(av, 1, "decimal.abs");
     RtDec a = rt_dec_parse_val(av);
     LumenVal o = rt_dec_format(1, a.dig, a.len, a.scale); free(a.dig); return o;
 }
 LumenVal lumen_decimal_neg(LumenVal av) {
+    rt_number_check(av, 1, "decimal.neg");
     RtDec a = rt_dec_parse_val(av);
     LumenVal o = rt_dec_format(-a.sign, a.dig, a.len, a.scale); free(a.dig); return o;
 }
 LumenVal lumen_decimal_to_float(LumenVal av) {
-    const char *s = lumen_cstr(av);
-    return lumen_from_double(s ? strtod(s, NULL) : 0.0);
+    if (is_int(av)) return lumen_from_double((double)lumen_to_int(av));
+    if (is_double(av)) return av;
+    /* What `float` reads in the other engines: no hex, nothing after it. */
+    size_t n = 0;
+    const char *s = rt_is_str(av) ? rt_str_ptr(av, &n) : NULL;
+    if (s) {
+        const char *end = s + n;
+        while (s < end && (*s == ' ' || (*s >= '\t' && *s <= '\r'))) s++;
+        while (end > s && (end[-1] == ' ' || (end[-1] >= '\t' && end[-1] <= '\r'))) end--;
+        size_t len = (size_t)(end - s);
+        if (len > 0 && !memchr(s, 'x', len) && !memchr(s, 'X', len) && !memchr(s, '(', len)) {
+            char *stop = NULL;
+            double x = strtod(s, &stop);
+            if (stop == end) return lumen_from_double(x);
+        }
+    }
+    lumen_die("decimal.to_float: expected a number or a string with one");
 }
 
 /* ---- 3-arg range + list combinators -------------------------------------- */
