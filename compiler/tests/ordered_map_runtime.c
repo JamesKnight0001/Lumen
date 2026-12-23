@@ -93,11 +93,34 @@ static void check_spread(const char *what, int kind, int64_t step) {
     }
 }
 
+/* The values are from DefaultHasher of the Rust library: SipHash-1-3, key 0. */
+static void check_text_hash(void) {
+    static const struct { size_t len; uint64_t hash; } known[] = {
+        {0, UINT64_C(0xd1fba762150c532c)},
+        {1, UINT64_C(0x625550452a3fa3ec)},
+        {7, UINT64_C(0xe5193d67edf17a4e)},
+        {8, UINT64_C(0x5d9863e1cf40f322)},
+        {9, UINT64_C(0x02b1e862855dcc04)},
+        {15, UINT64_C(0x928a235118f54292)},
+        {16, UINT64_C(0x474166703f79e928)},
+        {19, UINT64_C(0x5a17575ad3449cba)},
+    };
+    val_hash(lumen_str_new("x"));
+    assert(text_key_set && (text_key[0] || text_key[1]));
+    uint64_t key[2] = {text_key[0], text_key[1]};
+    text_key[0] = text_key[1] = 0;
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        assert(text_hash("the quick brown fox", known[i].len) == known[i].hash);
+    text_key[0] = key[0];
+    text_key[1] = key[1];
+}
+
 int main(void) {
     volatile uint64_t stack_anchor = 0;
     lumen_gc_init((void *)&stack_anchor);
     check_deletion(0);
     check_deletion(1);
+    check_text_hash();
     check_spread("i", 0, 1);
     check_spread("-i", 0, -1);
     check_spread("i * 10", 0, 10);

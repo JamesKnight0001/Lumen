@@ -22,6 +22,7 @@ runtime_parts![
     "shared",
     "faults",
     "objects",
+    "hash",
     "text",
     "exports",
     "sockets",

@@ -382,9 +382,7 @@ typedef struct {
     int gc_mark;
     size_t len;
     char *data;
-    /* Memoized FNV-1a hash for map keys (O2). 0 = not yet computed; a real
-       hash can never be 0 because the final multiply mixes in a nonzero
-       constant and the empty string hashes to that constant itself. */
+    /* The hash as a map key, 0 until it is needed (hash.c). */
     uint64_t hash;
 } LumenStr;
 
