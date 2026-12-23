@@ -804,3 +804,18 @@ Raw memory. An address is an int; `0` is the null address. Nothing checks that a
 | `mem.mmap_rw(path, size)` | Maps a file of `size` bytes for reading and writing, and creates it if needed. `0` if it cannot, or for a size of 0 or less. | |
 | `mem.mmap_size(address)` | The size of a mapping. | |
 | `mem.munmap(address)` | Ends a mapping. | |
+
+## simd
+
+Loops over arrays of floats in raw memory, written to use the vector units of the processor. The arguments `a`, `b`, `x`, `y` and `out` are addresses, and `n` is a number of elements. The `f32` names use 4-byte floats. Addresses are not checked.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `simd.dot_f32(a, b, n)` | The sum of `a[i] * b[i]`. | |
+| `simd.dot_f64(a, b, n)` | The same for 8-byte floats. | |
+| `simd.sum_f32(a, n)` | The sum of the elements. | |
+| `simd.axpy_f32(alpha, x, y, n)` | Adds `alpha * x[i]` to each `y[i]`. | |
+| `simd.add_f32(a, b, out, n)` | Writes `a[i] + b[i]` to `out`. | |
+| `simd.mul_f32(a, b, out, n)` | Writes `a[i] * b[i]` to `out`. | |
+| `simd.relu_f32(x, out, n)` | Writes `x[i]`, or 0 where it is not above 0, to `out`. | |
+| `simd.gemm_f32(m, n, k, a, b, c)` | The matrix product `c = a * b`, row by row: `a` is `m` by `k`, `b` is `k` by `n` and `c` is `m` by `n`. | |
