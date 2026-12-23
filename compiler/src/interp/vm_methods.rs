@@ -210,21 +210,18 @@ impl Interp {
                 Ok(Some(Value::Nil))
             }
             "drop" => Ok(Some(Value::Nil)),
-            "sum" | "min" | "max" => {
+            "sum" => {
                 if let Some(Value::List(items)) = argvals.first() {
                     let items = items.borrow();
-                    if name == "sum" {
-                        if items.iter().all(|v| matches!(v, Value::Int(_))) {
-                            let s = items.iter().fold(0i64, |acc, v| {
-                                let n = if let Value::Int(n) = v { *n } else { 0 };
-                                acc.wrapping_add(n)
-                            });
-                            return Ok(Some(Value::Int(s)));
-                        }
-                        let s: f64 = items.iter().map(num_of).sum();
-                        return Ok(Some(Value::Float(s)));
+                    if items.iter().all(|v| matches!(v, Value::Int(_))) {
+                        let s = items.iter().fold(0i64, |acc, v| {
+                            let n = if let Value::Int(n) = v { *n } else { 0 };
+                            acc.wrapping_add(n)
+                        });
+                        return Ok(Some(Value::Int(s)));
                     }
-                    return Ok(Some(order::pick(name, &items)?));
+                    let s: f64 = items.iter().map(num_of).sum();
+                    return Ok(Some(Value::Float(s)));
                 }
                 Ok(None)
             }
@@ -270,10 +267,6 @@ impl Interp {
                     }
                     "reverse" => {
                         items.borrow_mut().reverse();
-                        Ok(Some(Value::Nil))
-                    }
-                    "sort" => {
-                        order::sort(&mut items.borrow_mut())?;
                         Ok(Some(Value::Nil))
                     }
                     "pop" => items

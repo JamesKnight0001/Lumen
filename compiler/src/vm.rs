@@ -4,6 +4,7 @@
 //! register-based bytecode chunks and executes them reusing `Interp`'s `Value`,
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
+use crate::interp::order;
 use crate::interp::{
     check_range_size, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
 };
@@ -283,6 +284,10 @@ struct VmExtern {
 }
 
 impl CompiledProgram {
+    fn defines(&self, mname: &str) -> bool {
+        self.methods.values().any(|m| m.contains_key(mname))
+    }
+
     fn method_id(&self, sname: &str, mname: &str) -> Option<u32> {
         self.methods.get(sname)?.get(mname).copied()
     }

@@ -613,6 +613,36 @@ static int num_cmp_op(LumenVal a, LumenVal b, const char *op) {
 }
 int lumen_truthy(LumenVal v);
 
+#define NO_ORDER                                                                    \
+    "these values have no order: use all numbers, all strings, lists of these, or " \
+    "structs with `__lt__`"
+#define ORDER_DEPTH 200
+
+/* The order of two values for sort, min, max and heaps: numbers, strings, lists
+   item by item, and structs by their `__lt__`, which may run any code. */
+static int value_order(LumenVal a, LumenVal b, int depth) {
+    if (is_num(a) && is_num(b)) return num_order(a, b);
+    if (is_str(a) && is_str(b)) return str_cmp((LumenStr *)unbox_ptr(a), (LumenStr *)unbox_ptr(b));
+    if (lumen_is_ptr(a) && lumen_is_ptr(b) && ((LumenObj *)unbox_ptr(a))->kind == OBJ_LIST
+        && ((LumenObj *)unbox_ptr(b))->kind == OBJ_LIST) {
+        if (a == b) return 0;
+        if (depth == ORDER_DEPTH) lumen_die("lists are nested too deep to order them");
+        LumenList *x = (LumenList *)unbox_ptr(a), *y = (LumenList *)unbox_ptr(b);
+        for (size_t i = 0; i < x->len && i < y->len; i++) {
+            int order = value_order(x->items[i], y->items[i], depth + 1);
+            if (order != 0) return order;
+        }
+        return x->len < y->len ? -1 : x->len > y->len;
+    }
+    if (lumen_has_ops) {
+        void *less_a = lumen_find_op(a, LUMEN_OP_LT), *less_b = lumen_find_op(b, LUMEN_OP_LT);
+        if (less_a && lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))less_a)(a, b))) return -1;
+        if (less_b && lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))less_b)(b, a))) return 1;
+        if (less_a || less_b) return 0;
+    }
+    lumen_die(NO_ORDER);
+}
+
 LumenVal lumen_lt(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
         void *fn = lumen_find_op(a, LUMEN_OP_LT);

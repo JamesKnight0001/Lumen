@@ -77,7 +77,6 @@ static int int_order(const LumenVal *a, const LumenVal *b) {
     return x < y ? -1 : x > y;
 }
 static int number_order(const LumenVal *a, const LumenVal *b) { return num_order(a[0], b[0]); }
-static int operator_order(const LumenVal *a, const LumenVal *b) { return l1_val_cmp(a[0], b[0]); }
 /* Records of the first 8 bytes of a string, as a number, and the string. */
 static int str_order(const LumenVal *a, const LumenVal *b) {
     if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
@@ -105,30 +104,53 @@ SORT_INLINE void sort_strings(LumenVal *a, LumenVal *spare, size_t n, size_t w) 
     xfree(records);
 }
 
-/* Records with keys that have no common order are refused before any moves. */
-SORT_INLINE void sort_records(LumenVal *a, LumenVal *b, size_t n, size_t w, int operators) {
-    size_t ints = 0, nums = 0, strs = 0;
+/* Sorts records with numbers or strings as keys. For others it returns 0 and
+   leaves the records alone. */
+SORT_INLINE int sort_plain(LumenVal *a, LumenVal *b, size_t n, size_t w) {
+    size_t ints = 0, floats = 0, strs = 0;
     for (size_t i = 0; i < n; i++) {
         LumenVal key = a[i * w];
         if (is_int(key)) ints++;
-        else if (is_num(key)) nums++;
+        else if (is_double(key)) floats++;
         else if (is_str(key)) strs++;
-        else break;
+        else return 0;
     }
     if (ints == n) merge_sort(a, b, n, w, int_order);
-    else if (ints + nums == n) merge_sort(a, b, n, w, number_order);
+    else if (ints + floats == n) merge_sort(a, b, n, w, number_order);
     else if (strs == n) sort_strings(a, b, n, w);
-    else if (operators && lumen_has_ops) merge_sort(a, b, n, w, operator_order);
-    else lumen_die("sort requires all numbers or all strings");
+    else return 0;
+    return 1;
+}
+
+/* The sort for every other key. It compares in the same sequence as
+   `order::sort_any` in the compiler, because `__lt__` may have effects. */
+static void sort_any(LumenVal *a, LumenVal *b, size_t n, size_t w) {
+    if (n < 2) return;
+    size_t mid = n / 2;
+    sort_any(a, b, mid, w);
+    sort_any(a + mid * w, b + mid * w, n - mid, w);
+    size_t i = 0, j = mid, out = 0;
+    while (i < mid && j < n) {
+        size_t take = value_order(a[i * w], a[j * w], 0) > 0 ? j++ : i++;
+        for (size_t k = 0; k < w; k++) b[out * w + k] = a[take * w + k];
+        out++;
+    }
+    memcpy(b + out * w, a + i * w, (mid - i) * w * sizeof(LumenVal));
+    memcpy(b + (out + mid - i) * w, a + j * w, (n - j) * w * sizeof(LumenVal));
+    memcpy(a, b, n * w * sizeof(LumenVal));
 }
 
 void lumen_list_sort(LumenVal lst) {
     LumenList *l = (LumenList *)unbox_ptr(lst);
     if (l->len < 2) return;
-    volatile LumenVal keep;
-    LumenList *spare = l1_snapshot_list(lst, "sort() on non-list", (LumenVal *)&keep);
-    sort_records(l->items, spare->items, l->len, 1, 0);
-    (void)keep;
+    volatile LumenVal keep, keep_spare;
+    LumenList *s = l1_snapshot_list(lst, "sort() on non-list", (LumenVal *)&keep);
+    if (sort_plain(l->items, s->items, l->len, 1)) { (void)keep; return; }
+    /* The order may fail or run `__lt__`: the list changes when all is done. */
+    LumenList *spare = l1_snapshot_list(lst, "sort() on non-list", (LumenVal *)&keep_spare);
+    sort_any(s->items, spare->items, s->len, 1);
+    for (size_t i = 0; i < s->len && i < l->len; i++) l->items[i] = s->items[i];
+    (void)keep; (void)keep_spare;
 }
 
 LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
@@ -143,7 +165,8 @@ LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
     }
     LumenList *spare = l1_snapshot_list(records, "sort_by() on non-list", (LumenVal *)&keep_spare);
     LumenVal *sorted = ((LumenList *)unbox_ptr(records))->items;
-    sort_records(sorted, spare->items, s->len, 2, 1);
+    if (!sort_plain(sorted, spare->items, s->len, 2))
+        sort_any(sorted, spare->items, s->len, 2);
     LumenList *l = (LumenList *)unbox_ptr(lv);
     for (size_t i = 0; i < s->len && i < l->len; i++) l->items[i] = sorted[i * 2 + 1];
     (void)keep; (void)keep_spare;

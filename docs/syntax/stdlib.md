@@ -20,8 +20,8 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `int(v)` | truncate a float toward zero or parse integer text; text must be a whole integer after surrounding whitespace, or it raises | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
 | `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
-| `min(list)`, `min(a, b, ...)` | smallest number or string | `min([3,1,4])` -> `1` |
-| `max(list)`, `max(a, b, ...)` | largest number or string | `max(3, 4)` -> `4` |
+| `min(list)`, `min(a, b, ...)` | smallest item, in the order of `sort` | `min([3,1,4])` -> `1` |
+| `max(list)`, `max(a, b, ...)` | largest item, in the order of `sort` | `max(3, 4)` -> `4` |
 | `sum(list)` | sum (int if all ints, else float) | `sum([1,2,3])` -> `6` |
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
@@ -105,7 +105,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.zip(other)` / `xs.enumerate()` | pair elements or attach indices as `[idx, val]` | `["a","b"].enumerate()` |
 | `xs.repeat(n)` | repeat list contents `n` times | `[1,2].repeat(2)` -> `[1,2,1,2]` |
 | `xs.join(sep)` | join string elements | `["a","b"].join("-")` -> `"a-b"` |
-| `xs.sort()` | sort numbers numerically (NaN last) or strings by byte order, in place; other or mixed items are an error and leave the list as it was | `xs.sort()` |
+| `xs.sort()` | sort in place: numbers (NaN last), strings by byte order, lists item by item, structs by `__lt__`; items without a common order are an error and leave the list as it was | `xs.sort()` |
 | `xs.reverse()` | reverse in place | `xs.reverse()` |
 | `xs[i]` / `xs[lo:hi]` | index / slice | `[10,20][1]` -> `20` |
 
@@ -483,7 +483,7 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | `proc` | `run`, `shell`, `output`, `which`, streaming `spawn`/`write_stdin`/`close_stdin`/`read_stdout`/`read_stderr`/`try_wait`/`wait`/`kill` |
 | `http` | `url_encode`, `url_decode`, `get`, `post`, `request`, `request_ex`, HTTP server (`server_listen`, `server_accept`, `server_next`, `server_respond`, `server_close`) |
 | `tensor` | 2D tensors (`zeros`, `ones`, `matmul`, `softmax`, …) and N-D tensors with autograd (`nd_zeros`, `nd_reshape`, `nd_transpose`, `nd_slice`, `nd_matmul`, `nd_set_requires_grad`, `nd_backward`, `nd_grad`) |
-| `set` / `deque` / `heap` | Hash set (`new`, `from_list`, `add`, `has`, `union`, `intersect`, `diff`), double-ended queue (`push_front/back`, `pop_front/back`), and binary min-heap (`push`, `pop`, `peek`) |
+| `set` / `deque` / `heap` | Hash set (`new`, `from_list`, `add`, `has`, `union`, `intersect`, `diff`), double-ended queue (`push_front/back`, `pop_front/back`), and binary min-heap in the order of `sort`, so `[distance, node]` pairs work (`push`, `pop`, `peek`) |
 | `bigint` / `decimal` | Arbitrary-precision integers (`from_int`, `from_hex`, `add`, `mul`, `pow`, …) and fixed-scale decimal arithmetic (`add`, `sub`, `mul`, `div`, `round`, `to_float`) |
 | `io` / `encoding` / `compress` | Buffered file/stdin streams (`open`, `read_line`, `write`, `sync`, `flush_stdout`, `signal_trap`), `csv`/`toml`/`yaml`/`xml`/`msgpack`/`b64url`, `deflate`/`inflate`/`gzip`/`zlib`/`tar`/`zip`/`zstd` |
 | `datetime` / `log` / `cli` / `uuid` | UTC & monotonic clocks + date formatting/parsing, leveled logging, CLI flag parser, `v4`/`v7` UUIDs |

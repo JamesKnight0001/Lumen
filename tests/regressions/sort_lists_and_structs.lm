@@ -1,0 +1,102 @@
+# sort, sort_by, sorted, min, max and heaps order lists item by item, and
+# structs by their `__lt__`.
+import heap
+
+print(sorted([[2, "b"], [1, "z"], [2, "a"], [1], []]))
+print(min([[2, 0], [1, 9]]), max([1, 2], [1, 2, 0]), min([[1, [3]], [1, [2, 5]]]))
+let names = ["bob", "al", "cy", "di"]
+names.sort_by(fn(n) = [-len(n), n])
+print(names)
+
+struct Task:
+    rank: any
+    name: str
+
+impl Task:
+    fn __lt__(self, other): return self.rank < other.rank
+    fn show(self): return self.name + str(self.rank)
+
+fn show(tasks):
+    return tasks.map(fn(t) = t.show()).join(" ")
+
+let tasks = [Task(2, "a"), Task(1, "b"), Task(2, "c"), Task(0, "d"), Task(1, "e")]
+print(show(sorted(tasks)), "|", show(tasks))
+print(min(tasks).show(), max(tasks).show())
+let numbered = tasks.enumerate()
+numbered.sort_by(fn(p) = [p[1], -p[0]])
+print(numbered.map(fn(p) = p[0]))
+
+let todo = heap.new()
+for t in tasks:
+    heap.push(todo, t)
+print(show(heap.to_list(todo)))
+let done = []
+while heap.len(todo) > 0:
+    done.push(heap.pop(todo).rank)
+print(done)
+
+# The shortest paths of Dijkstra, with a heap of [distance, node].
+fn shortest(graph, start):
+    let best = {start: 0}
+    let open = heap.new()
+    heap.push(open, [0, start])
+    while heap.len(open) > 0:
+        let distance, node = heap.pop(open)
+        if distance > best[node]:
+            continue
+        for next, cost in graph[node]:
+            let sum = distance + cost
+            if not best.has(next) or sum < best[next]:
+                best[next] = sum
+                heap.push(open, [sum, next])
+    heap.free(open)
+    return best
+
+let roads = {
+    "a": [["b", 7], ["c", 3]],
+    "b": [["d", 2]],
+    "c": [["b", 1], ["d", 8.5]],
+    "d": [],
+}
+let far = shortest(roads, "a")
+print(far["a"], far["b"], far["c"], far["d"])
+
+# A list that contains itself, values without an order, and an `__lt__` that
+# fails or changes the list. Nothing moves when a comparison fails.
+let loop_list = [1]
+loop_list.push(loop_list)
+print(len(sorted([loop_list, loop_list])))
+let mixed = [[2, 1], [1, "a"], [1, 2]]
+let broken = [Task(2, "x"), Task("s", "y"), Task(1, "z")]
+let heap_of_lists = heap.new()
+for item in [[3], [2], [1]]:
+    heap.push(heap_of_lists, item)
+for wrong in [
+    fn() = mixed.sort(),
+    fn() = broken.sort(),
+    fn() = heap.push(heap_of_lists, ["a"]),
+    fn() = min([[1], ["a"]]),
+]:
+    try:
+        wrong()
+        print("no error")
+    catch e:
+        print("error:", e)
+print(mixed, broken.map(fn(t) = t.name), heap.to_list(heap_of_lists))
+print(heap.pop(heap_of_lists), heap.pop(heap_of_lists), heap.pop(heap_of_lists), heap.pop(heap_of_lists))
+
+struct Growing:
+    n: int
+    all: list
+
+impl Growing:
+    fn __lt__(self, other):
+        if len(self.all) < 50:
+            self.all.push(Growing(0, self.all))
+        return self.n < other.n
+
+let growing = []
+for n in [3, 1, 2]:
+    growing.push(Growing(n, growing))
+growing.sort()
+print(growing[0].n)

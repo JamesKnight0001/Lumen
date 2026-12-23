@@ -297,14 +297,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "push",
         arity: 2,
         symbol: "lumen_heap_push",
-        eval: |a| l1_heap_push(int_of(arg(a, 0)?), arg(a, 1)?.clone()),
+        eval: |a| without_operators("push", a),
     },
     ModuleFn {
         module: "heap",
         name: "pop",
         arity: 1,
         symbol: "lumen_heap_pop",
-        eval: |a| l1_heap_pop(int_of(arg(a, 0)?)),
+        eval: |a| without_operators("pop", a),
     },
     ModuleFn {
         module: "heap",
@@ -329,7 +329,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "to_list",
         arity: 1,
         symbol: "lumen_heap_to_list",
-        eval: |a| l1_heap_to_list(int_of(arg(a, 0)?)),
+        eval: |a| without_operators("to_list", a),
     },
     ModuleFn {
         module: "heap",

@@ -344,6 +344,11 @@ impl Interp {
                         for arg in args {
                             a.push(self.eval(arg, env)?);
                         }
+                        if modname == "heap" {
+                            if let Some(result) = crate::builtins::heap_call(name, &a, self) {
+                                return result;
+                            }
+                        }
                         return match crate::builtins::lookup(modname, name) {
                             Some(f) => {
                                 if !crate::builtins::accepts_arity(modname, name, f.arity, a.len()) {
@@ -387,7 +392,7 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         "sort" => {
-                            order::sort(&mut items.borrow_mut())?;
+                            order::sort(items, self)?;
                             return Ok(Value::Nil);
                         }
                         "pop" => {
@@ -518,7 +523,7 @@ impl Interp {
                                 let k = self.call_value(f.clone(), vec![v.clone()])?;
                                 keyed.push((k, v));
                             }
-                            let sorted = order::sort_by_key(keyed)?;
+                            let sorted = order::sort_by_key(keyed, self)?;
                             *items.borrow_mut() = sorted;
                             return Ok(Value::Nil);
                         }
@@ -838,22 +843,24 @@ impl Interp {
                     "drop" => {
                         return Ok(Value::Nil);
                     }
-                    "sum" | "min" | "max" => {
+                    "min" | "max" => {
+                        if let Some(Value::List(items)) = argvals.first() {
+                            return order::pick(&name, items, self);
+                        }
+                    }
+                    "sum" => {
                         if let Some(Value::List(items)) = argvals.first() {
                             let items = items.borrow();
-                            if name == "sum" {
-                                let all_int = items.iter().all(|v| matches!(v, Value::Int(_)));
-                                if all_int {
-                                    let s = items.iter().fold(0i64, |sum, v| {
-                                        let n = if let Value::Int(n) = v { *n } else { 0 };
-                                        sum.wrapping_add(n)
-                                    });
-                                    return Ok(Value::Int(s));
-                                }
-                                let s: f64 = items.iter().map(num_of).sum();
-                                return Ok(Value::Float(s));
+                            let all_int = items.iter().all(|v| matches!(v, Value::Int(_)));
+                            if all_int {
+                                let s = items.iter().fold(0i64, |sum, v| {
+                                    let n = if let Value::Int(n) = v { *n } else { 0 };
+                                    sum.wrapping_add(n)
+                                });
+                                return Ok(Value::Int(s));
                             }
-                            return order::pick(&name, &items);
+                            let s: f64 = items.iter().map(num_of).sum();
+                            return Ok(Value::Float(s));
                         }
                     }
                     "range" => {

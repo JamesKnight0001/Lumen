@@ -16,7 +16,7 @@ let xs = [3, 1, 4]
 xs.push(1)            # [3, 1, 4, 1]
 let last = xs.pop()   # last == 1; xs is back to [3, 1, 4]
 xs.insert(0, 99)      # [99, 3, 1, 4]
-xs.sort()             # ascending order, in place
+xs.sort()             # ascending order, in place; lists compare item by item
 xs.reverse()          # reverse, in place
 xs.extend([5, 9])     # append every item of another list
 xs.remove(99)         # delete the first item equal to 99

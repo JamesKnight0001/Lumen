@@ -5,19 +5,6 @@
 
 static LumenLock lumen_l1_lock = LUMEN_LOCK_INIT;
 
-/* ---- Collection order compare (uses num_cmp / __lt__) ---------------------- */
-static int l1_val_cmp(LumenVal a, LumenVal b) {
-    if (lumen_has_ops) {
-        void *fn = lumen_find_op(a, LUMEN_OP_LT);
-        if (fn) {
-            if (lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(a, b))) return -1;
-            if (lumen_truthy(((LumenVal (*)(LumenVal, LumenVal))fn)(b, a))) return 1;
-            return 0;
-        }
-    }
-    return num_cmp(a, b);
-}
-
 /* ---- set.* (backed by LumenMap mapping key -> true) ---------------------- */
 LumenVal lumen_set_new(void) { return lumen_map_new(); }
 LumenVal lumen_set_from_list(LumenVal lv) {
@@ -254,37 +241,60 @@ static LumenHeapSlot *hp_get(LumenVal hv) {
     if (id <= 0 || (size_t)id >= lumen_heaps_cap || !lumen_heaps[id].active) lumen_die("heap: invalid handle");
     return &lumen_heaps[id];
 }
+/* The heap again after a comparison, which may have run an `__lt__`. */
+static inline LumenHeapSlot *hp_same(LumenHeapSlot *h, LumenVal hv, size_t len) {
+    if (!lumen_has_ops) return h;
+    h = hp_get(hv);
+    if (h->len != len) lumen_die("heap: `__lt__` changed the heap it is called for");
+    return h;
+}
+static inline int item_order(LumenVal a, LumenVal b) {
+    if (both_int(a, b)) {
+        int64_t x = lumen_to_int(a), y = lumen_to_int(b);
+        return x < y ? -1 : x > y;
+    }
+    return value_order(a, b, 0);
+}
+/* push and pop find the way of an item first and move items after that, so a
+   comparison that fails leaves the heap as it was. */
 LumenVal lumen_heap_push(LumenVal hv, LumenVal v) {
     LumenHeapSlot *h = hp_get(hv);
-    if (h->len == h->cap) { h->cap *= 2; h->items = (LumenVal *)rt_grow(h->items, h->cap * sizeof(LumenVal)); }
-    size_t i = h->len++;
-    h->items[i] = v;
-    while (i > 0) {
-        size_t p = (i - 1) / 2;
-        if (l1_val_cmp(h->items[i], h->items[p]) < 0) {
-            LumenVal t = h->items[i]; h->items[i] = h->items[p]; h->items[p] = t;
-            i = p;
-        } else break;
+    size_t n = h->len, to = n;
+    while (to > 0) {
+        size_t p = (to - 1) / 2;
+        if (item_order(v, h->items[p]) >= 0) break;
+        h = hp_same(h, hv, n);
+        to = p;
     }
+    h = hp_same(h, hv, n);
+    if (h->len == h->cap) { h->cap *= 2; h->items = (LumenVal *)rt_grow(h->items, h->cap * sizeof(LumenVal)); }
+    h->len++;
+    for (size_t i = n; i > to; i = (i - 1) / 2) h->items[i] = h->items[(i - 1) / 2];
+    h->items[to] = v;
     return lumen_nil();
 }
 LumenVal lumen_heap_pop(LumenVal hv) {
     LumenHeapSlot *h = hp_get(hv);
     if (h->len == 0) return lumen_nil();
-    LumenVal top = h->items[0];
-    h->len--;
-    if (h->len > 0) {
-        h->items[0] = h->items[h->len];
-        size_t i = 0;
-        for (;;) {
-            size_t l = 2 * i + 1, r = 2 * i + 2, best = i;
-            if (l < h->len && l1_val_cmp(h->items[l], h->items[best]) < 0) best = l;
-            if (r < h->len && l1_val_cmp(h->items[r], h->items[best]) < 0) best = r;
-            if (best == i) break;
-            LumenVal t = h->items[i]; h->items[i] = h->items[best]; h->items[best] = t;
-            i = best;
+    /* The last item takes the place of the first and goes down this way. */
+    size_t n = h->len, last = n - 1, way[64], steps = 0;
+    for (size_t i = 0;;) {
+        size_t best = last;
+        for (size_t child = 2 * i + 1; child <= 2 * i + 2 && child < last; child++) {
+            if (item_order(h->items[child], h->items[best]) < 0) best = child;
+            h = hp_same(h, hv, n);
         }
+        if (best == last) break;
+        way[steps++] = i = best;
     }
+    LumenVal top = h->items[0], item = h->items[last];
+    size_t at = 0;
+    for (size_t k = 0; k < steps; k++) {
+        h->items[at] = h->items[way[k]];
+        at = way[k];
+    }
+    h->items[at] = item;
+    h->len = last;
     return top;
 }
 LumenVal lumen_heap_peek(LumenVal hv) {

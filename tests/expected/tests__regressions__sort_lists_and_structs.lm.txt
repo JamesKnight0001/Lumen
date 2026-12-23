@@ -1,0 +1,17 @@
+[[], [1], [1, "z"], [2, "a"], [2, "b"]]
+[1, 9] [1, 2, 0] [1, [2, 5]]
+["bob", "al", "cy", "di"]
+d0 b1 e1 a2 c2 | a2 b1 c2 d0 e1
+d0 a2
+[3, 4, 1, 2, 0]
+d0 b1 e1 c2 a2
+[0, 1, 1, 2, 2]
+0 4 3 6
+2
+error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+error: unsupported operands for <: str and i64
+error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+[[2, 1], [1, "a"], [1, 2]] ["x", "y", "z"] [[1], [2], [3]]
+[1] [2] [3] nil
+1

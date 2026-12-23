@@ -466,3 +466,10 @@ pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
     }
     format!("unsupported operand for {symbol}: {}", kind_name(v))
 }
+
+impl order::LessThan for Interp {
+    fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>> {
+        let result = self.call_dunder(a.clone(), "__lt__", vec![b.clone()])?;
+        Some(result.and_then(|v| self.value_truthy(&v)))
+    }
+}

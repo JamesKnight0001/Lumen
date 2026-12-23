@@ -61,62 +61,130 @@ pub(super) fn l1_heap_op<R>(id: i64, f: impl FnOnce(&mut Vec<Value>) -> R) -> Re
         Ok(f(hp))
     })
 }
-fn goes_before(a: &Value, b: &Value) -> bool {
-    order::compare(a, b) == Some(std::cmp::Ordering::Less)
+/// `heap_call` for a caller that has no engine at hand.
+pub(super) fn without_operators(name: &str, args: &[Value]) -> Result<Value, String> {
+    struct NoOperators;
+    impl order::LessThan for NoOperators {
+        fn less(&mut self, _: &Value, _: &Value) -> Option<Result<bool, String>> {
+            None
+        }
+    }
+    heap_call(name, args, &mut NoOperators).unwrap_or_else(|| Err(format!("heap.{name}: wrong arguments")))
 }
-pub(super) fn l1_heap_push(id: i64, val: Value) -> Result<Value, String> {
-    l1_heap_op(id, |hp| {
-        hp.push(val);
-        let mut i = hp.len() - 1;
-        while i > 0 {
-            let p = (i - 1) / 2;
-            if goes_before(&hp[i], &hp[p])
-            {
-                hp.swap(i, p);
-                i = p;
-            } else {
-                break;
+
+/// The heap functions that compare items. The engines call them here and not
+/// through the builtin table, because an item may have an `__lt__`.
+pub(crate) fn heap_call(
+    name: &str,
+    args: &[Value],
+    engine: &mut dyn order::LessThan,
+) -> Option<Result<Value, String>> {
+    match (name, args) {
+        ("push", [heap, item]) => Some(heap_push(int_of(heap), item, engine)),
+        ("pop", [heap]) => Some(heap_pop(int_of(heap), engine)),
+        ("to_list", [heap]) => Some(
+            l1_heap_op(int_of(heap), |items| items.clone())
+                .and_then(|items| order::heap_sorted(items, engine)),
+        ),
+        _ => None,
+    }
+}
+
+/// Where a new item belongs in a heap of `n` items: the place of one of the
+/// items above the end, or the end. `before(i)` tells whether it goes before
+/// item `i`.
+fn heap_place<E>(n: usize, mut before: impl FnMut(usize) -> Result<bool, E>) -> Result<usize, E> {
+    let mut to = n;
+    while to > 0 && before((to - 1) / 2)? {
+        to = (to - 1) / 2;
+    }
+    Ok(to)
+}
+
+/// The places that the last of `n` items goes through when it takes the place
+/// of the first and moves down. `before(i, j)` compares two items.
+fn heap_way<E>(n: usize, mut before: impl FnMut(usize, usize) -> Result<bool, E>) -> Result<Vec<usize>, E> {
+    let last = n - 1;
+    let mut way = Vec::new();
+    let mut i = 0;
+    loop {
+        let mut best = last;
+        for child in [2 * i + 1, 2 * i + 2] {
+            if child < last && before(child, best)? {
+                best = child;
             }
         }
-        Value::Nil
-    })
-}
-pub(super) fn l1_heap_pop(id: i64) -> Result<Value, String> {
-    l1_heap_op(id, |hp| {
-        if hp.is_empty() {
-            return Value::Nil;
+        if best == last {
+            return Ok(way);
         }
-        let top = hp.swap_remove(0);
-        let mut i = 0;
-        loop {
-            let (l, r) = (2 * i + 1, 2 * i + 2);
-            let mut best = i;
-            if l < hp.len()
-                && goes_before(&hp[l], &hp[best])
-            {
-                best = l;
-            }
-            if r < hp.len()
-                && goes_before(&hp[r], &hp[best])
-            {
-                best = r;
-            }
-            if best == i {
-                break;
-            }
-            hp.swap(i, best);
-            i = best;
-        }
-        top
-    })
+        way.push(best);
+        i = best;
+    }
 }
-pub(super) fn l1_heap_to_list(id: i64) -> Result<Value, String> {
-    l1_heap_op(id, |hp| {
-        let mut copy = hp.clone();
-        // Items without a common order stay as they are in the heap.
-        let _ = order::sort(&mut copy);
-        list_val(copy)
-    })
+
+fn heap_insert(items: &mut Vec<Value>, item: &Value, to: usize) -> Value {
+    let mut i = items.len();
+    items.push(item.clone());
+    while i > to {
+        items.swap(i, (i - 1) / 2);
+        i = (i - 1) / 2;
+    }
+    Value::Nil
+}
+
+fn heap_remove(items: &mut Vec<Value>, way: Vec<usize>) -> Value {
+    let top = items.swap_remove(0);
+    let mut i = 0;
+    for next in way {
+        items.swap(i, next);
+        i = next;
+    }
+    top
+}
+
+fn heap_item(id: i64, i: usize) -> Result<Value, String> {
+    l1_heap_op(id, |items| items.get(i).cloned().unwrap_or(Value::Nil))
+}
+
+/// Changes a heap of which `n` items were compared, unless an `__lt__` that
+/// ran for that has changed it.
+fn heap_change(id: i64, n: usize, change: impl FnOnce(&mut Vec<Value>) -> Value) -> Result<Value, String> {
+    l1_heap_op(id, |items| (items.len() == n).then(|| change(items)))?
+        .ok_or_else(|| "heap: `__lt__` changed the heap it is called for".into())
+}
+
+// push and pop find the way of an item first and move items after that, so a
+// comparison that fails leaves the heap as it was. Numbers and strings are
+// compared in place.
+fn heap_push(id: i64, item: &Value, engine: &mut dyn order::LessThan) -> Result<Value, String> {
+    let done = l1_heap_op(id, |items| {
+        let before = |i: usize| order::plain(item, &items[i]).map(|o| o.is_lt()).ok_or(items.len());
+        heap_place(items.len(), before).map(|to| heap_insert(items, item, to))
+    })?;
+    let n = match done {
+        Ok(result) => return Ok(result),
+        Err(n) => n,
+    };
+    let to = heap_place(n, |i| order::heap_before(item, &heap_item(id, i)?, engine))?;
+    heap_change(id, n, |items| heap_insert(items, item, to))
+}
+
+fn heap_pop(id: i64, engine: &mut dyn order::LessThan) -> Result<Value, String> {
+    let done = l1_heap_op(id, |items| {
+        if items.is_empty() {
+            return Ok(Value::Nil);
+        }
+        let before = |i: usize, j: usize| {
+            order::plain(&items[i], &items[j]).map(|o| o.is_lt()).ok_or(items.len())
+        };
+        heap_way(items.len(), before).map(|way| heap_remove(items, way))
+    })?;
+    let n = match done {
+        Ok(result) => return Ok(result),
+        Err(n) => n,
+    };
+    let way = heap_way(n, |i, j| order::heap_before(&heap_item(id, i)?, &heap_item(id, j)?, engine))?;
+    heap_change(id, n, |items| heap_remove(items, way))
 }
 pub(super) fn l1_heap_free(id: i64) {
     L1_HEAPS.with(|h| {

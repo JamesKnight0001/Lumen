@@ -478,9 +478,11 @@ LumenVal lumen_sum(LumenVal lst) {
 }
 /* Whether `v` goes before `best` (`sign` -1) or after it (1). */
 static int picks(LumenVal v, LumenVal best, int sign) {
-    if (is_str(v) && is_str(best)) return num_cmp(v, best) * sign > 0;
-    double x = as_num(v), y = as_num(best);
-    return x == x && y == y && num_order(v, best) * sign > 0;
+    if (is_num(v) && is_num(best)) {
+        double x = as_num(v), y = as_num(best);
+        if (x != x || y != y) return 0;
+    }
+    return value_order(v, best, 0) * sign > 0;
 }
 LumenVal lumen_min(LumenVal lst) {
     LumenList *l = unbox_ptr(lst);

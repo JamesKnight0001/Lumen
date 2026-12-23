@@ -982,6 +982,11 @@ impl Vm {
                         Value::store(&mut regs[*dst as usize], Value::Nil);
                         init[*dst as usize] = true;
                         Ok(None)
+                    } else if let ("min" | "max", Some(Value::List(items))) = (&*bname, args.first()) {
+                        let v = vm_try!('op, order::pick(&bname, items, self));
+                        Value::store(&mut regs[*dst as usize], v);
+                        init[*dst as usize] = true;
+                        Ok(None)
                     } else {
                         match Interp::vm_builtin(&bname, &args) {
                             Ok(Some(v)) => {
@@ -1127,7 +1132,7 @@ impl Vm {
                             Some(f) => *f,
                             None => {
                                 let m = &self.prog.names[*module_name as usize];
-                                let f = if m == "parallel" {
+                                let f = if m == "parallel" || (m == "heap" && self.prog.defines("__lt__")) {
                                     None
                                 } else {
                                     crate::builtins::lookup(m, &self.prog.names[*method as usize])

@@ -1,6 +1,6 @@
-error: sort requires all numbers or all strings
-error: sort requires all numbers or all strings
-error: sort requires all numbers or all strings
+error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
 [5, 4, "a", 3, 2, 1]
 [nil]
 [-1.0, 1, 2.5, 3.0, NaN, NaN]

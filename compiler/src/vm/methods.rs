@@ -9,6 +9,11 @@ impl Vm {
         fn_name: &str,
         args: Vec<Value>,
     ) -> Result<Value, String> {
+        if mod_name == "heap" {
+            if let Some(result) = crate::builtins::heap_call(fn_name, &args, self) {
+                return result;
+            }
+        }
         if mod_name == "parallel" && fn_name == "for_range" {
             if args.len() != 4 {
                 return Err(format!(
@@ -269,7 +274,7 @@ impl Vm {
                             let k = call_cb(self, &cb, vec![item.clone()])?;
                             keyed.push((k, item));
                         }
-                        let sorted = crate::interp::order::sort_by_key(keyed)?;
+                        let sorted = order::sort_by_key(keyed, self)?;
                         *items.borrow_mut() = sorted;
                         return Ok(Value::Nil);
                     }
@@ -325,6 +330,10 @@ impl Vm {
             }
         }
 
+        if let (Value::List(items), "sort", []) = (&recv, mname, args.as_slice()) {
+            order::sort(items, self)?;
+            return Ok(Value::Nil);
+        }
         if let Some(v) = Interp::vm_collection_method(&recv, mname, &args)? {
             return Ok(v);
         }
@@ -374,5 +383,12 @@ impl Vm {
             Some(h) => Err(format!("no method '{}' on {}; did you mean '{}'?", mname, kind, h)),
             None => Err(format!("no method '{}' on {}", mname, kind)),
         }
+    }
+}
+
+impl order::LessThan for Vm {
+    fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>> {
+        let result = self.try_dunder(a.clone(), "__lt__", vec![b.clone()])?;
+        Some(result.and_then(|v| self.value_truthy(&v)))
     }
 }

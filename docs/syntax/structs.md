@@ -121,7 +121,7 @@ formatting, and ordering by defining dunder methods inside `impl Type:`:
 
 - Binary arithmetic & matmul: `__add__`, `__sub__`, `__mul__`, `__div__`, `__mod__`, `__matmul__`
 - Unary & conversions: `__neg__`, `__len__`, `__str__`
-- Comparisons: `__eq__` (used by `==` and `!=`), `__lt__` (used by `<`, `<=`, `>`, `>=`)
+- Comparisons: `__eq__` (used by `==` and `!=`), `__lt__` (used by `<`, `<=`, `>`, `>=`, and by `sort`, `sort_by`, `sorted`, `min`, `max` and heaps)
 - Indexing & invocation: `__getitem__`, `__setitem__`, `__call__`
 
 ## Traits and monomorphized generics
