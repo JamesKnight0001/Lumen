@@ -326,8 +326,15 @@ static double l2c_quantize(L2CDType dt, double v) {
     return v;
 }
 
+/* The product, or one more than the largest tensor when it is larger. */
 static size_t l2c_shape_numel(const size_t *sh, size_t nd) {
-    size_t p = 1; for (size_t i = 0; i < nd; i++) p *= sh[i]; return p;
+    size_t p = 1;
+    for (size_t i = 0; i < nd; i++) if (!sh[i]) return 0;
+    for (size_t i = 0; i < nd; i++) {
+        if (sh[i] > RT_TENSOR_MAX / p) return RT_TENSOR_MAX + 1;
+        p *= sh[i];
+    }
+    return p;
 }
 static void l2c_strides(const size_t *sh, size_t nd, size_t *st) {
     if (nd == 0) return;
@@ -343,7 +350,9 @@ static size_t *l2c_parse_shape(LumenVal lv, size_t *out_nd, const char *who) {
         int64_t d = lumen_to_int(l->items[i]);
         if (d < 0) { free(sh); lumen_die("tensor.nd: negative dimension"); }
         sh[i] = (size_t)d;
+        if (sh[i] > RT_TENSOR_MAX) { free(sh); rt_handle_die("tensor.nd", "a tensor has at most 268435456 elements"); }
     }
+    if (l2c_shape_numel(sh, l->len) > RT_TENSOR_MAX) { free(sh); rt_handle_die("tensor.nd", "a tensor has at most 268435456 elements"); }
     return sh;
 }
 static int64_t l2c_alloc(size_t nd, const size_t *sh, L2CDType dt, size_t numel, double *data, int rg, L2CTapeOp op, int64_t p0, int64_t p1) {
@@ -363,7 +372,7 @@ static int64_t l2c_alloc(size_t nd, const size_t *sh, L2CDType dt, size_t numel,
     return id;
 }
 static L2CNdTensor *l2c_get(int64_t h, const char *who) {
-    if (h <= 0 || (size_t)h >= l2c_len || !l2c_tab[h].active) lumen_die(who);
+    if (h <= 0 || (size_t)h >= l2c_len || !l2c_tab[h].active) rt_handle_die(who, "invalid or freed tensor handle");
     return &l2c_tab[h];
 }
 

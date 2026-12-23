@@ -549,10 +549,40 @@ impl LlvmGen {
 
     pub(super) fn gen_mem_ptr(&mut self, addr: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
         let av = self.gen_expr(addr, ctx, out)?;
-        let raw_addr = self.unbox_int(&av, out);
+        let raw_addr = self.checked_address(&av, out);
         let p = self.vreg();
         let _ = writeln!(out, "  {p} = inttoptr i64 {raw_addr} to ptr");
         Ok(p)
+    }
+
+    /// The address in `v` for an inline memory access. A null pointer and a
+    /// value that is not an int raise, as they do on the other engines.
+    fn checked_address(&mut self, v: &str, out: &mut String) -> String {
+        self.need("lumen_mem_checked", "i64 @lumen_mem_checked(i64)");
+        let tag = self.vreg();
+        let is48 = self.vreg();
+        let fast = self.label("mp_fast");
+        let slow = self.label("mp_slow");
+        let end = self.label("mp_end");
+        let _ = writeln!(out, "  {tag} = lshr i64 {v}, 48");
+        let _ = writeln!(out, "  {is48} = icmp eq i64 {tag}, 32761");
+        let _ = writeln!(out, "  br i1 {is48}, label %{fast}, label %{slow}");
+        let _ = writeln!(out, "{fast}:");
+        let shifted = self.vreg();
+        let raw = self.vreg();
+        let some = self.vreg();
+        let _ = writeln!(out, "  {shifted} = shl i64 {v}, 16");
+        let _ = writeln!(out, "  {raw} = ashr i64 {shifted}, 16");
+        let _ = writeln!(out, "  {some} = icmp ne i64 {raw}, 0");
+        let _ = writeln!(out, "  br i1 {some}, label %{end}, label %{slow}");
+        let _ = writeln!(out, "{slow}:");
+        let checked = self.vreg();
+        let _ = writeln!(out, "  {checked} = call i64 @lumen_mem_checked(i64 {v})");
+        let _ = writeln!(out, "  br label %{end}");
+        let _ = writeln!(out, "{end}:");
+        let address = self.vreg();
+        let _ = writeln!(out, "  {address} = phi i64 [ {raw}, %{fast} ], [ {checked}, %{slow} ]");
+        address
     }
 
     pub(super) fn gen_mem_int_arg(
@@ -579,7 +609,7 @@ impl LlvmGen {
         match name {
             "alloc" | "realloc" | "free" | "cmp" | "alloc_aligned" | "free_aligned"
             | "virtual_alloc" | "virtual_free" | "protect" | "mmap_ro" | "mmap_rw"
-            | "mmap_size" | "munmap" => {
+            | "mmap_size" | "munmap" | "zero" | "copy" | "set" => {
                 let mut argvals = Vec::with_capacity(args.len());
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
@@ -593,26 +623,6 @@ impl LlvmGen {
                     .join(", ");
                 let r = self.vreg();
                 let _ = writeln!(out, "  {r} = call i64 @{sym}({sig})");
-                return Ok(r);
-            }
-            "zero" => {
-                let dp = self.gen_mem_ptr(&args[0], ctx, out)?;
-                let n = self.gen_mem_int_arg(&args[1], ctx, out)?;
-                let pos = self.vreg();
-                let _ = writeln!(out, "  {pos} = icmp sgt i64 {n}, 0");
-                let sz = self.vreg();
-                let _ = writeln!(out, "  {sz} = select i1 {pos}, i64 {n}, i64 0");
-                self.need(
-                    "llvm.memset.p0.i64",
-                    "void @llvm.memset.p0.i64(ptr, i8, i64, i1)",
-                );
-                let _ = writeln!(
-                    out,
-                    "  call void @llvm.memset.p0.i64(ptr {dp}, i8 0, i64 {sz}, i1 false)"
-                );
-                self.need("lumen_nil", "i64 @lumen_nil()");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
                 return Ok(r);
             }
             "ptr_add" => {
@@ -635,50 +645,6 @@ impl LlvmGen {
             "null" => return Ok("9221401712017801216".to_string()),
             "fence" => {
                 out.push_str("  fence seq_cst\n");
-                self.need("lumen_nil", "i64 @lumen_nil()");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
-                return Ok(r);
-            }
-            "copy" => {
-                let dp = self.gen_mem_ptr(&args[0], ctx, out)?;
-                let sp = self.gen_mem_ptr(&args[1], ctx, out)?;
-                let n = self.gen_mem_int_arg(&args[2], ctx, out)?;
-                let pos = self.vreg();
-                let _ = writeln!(out, "  {pos} = icmp sgt i64 {n}, 0");
-                let sz = self.vreg();
-                let _ = writeln!(out, "  {sz} = select i1 {pos}, i64 {n}, i64 0");
-                self.need(
-                    "llvm.memmove.p0.p0.i64",
-                    "void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
-                );
-                let _ = writeln!(
-                    out,
-                    "  call void @llvm.memmove.p0.p0.i64(ptr {dp}, ptr {sp}, i64 {sz}, i1 false)"
-                );
-                self.need("lumen_nil", "i64 @lumen_nil()");
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");
-                return Ok(r);
-            }
-            "set" => {
-                let dp = self.gen_mem_ptr(&args[0], ctx, out)?;
-                let b = self.gen_mem_int_arg(&args[1], ctx, out)?;
-                let n = self.gen_mem_int_arg(&args[2], ctx, out)?;
-                let b8 = self.vreg();
-                let _ = writeln!(out, "  {b8} = trunc i64 {b} to i8");
-                let pos = self.vreg();
-                let _ = writeln!(out, "  {pos} = icmp sgt i64 {n}, 0");
-                let sz = self.vreg();
-                let _ = writeln!(out, "  {sz} = select i1 {pos}, i64 {n}, i64 0");
-                self.need(
-                    "llvm.memset.p0.i64",
-                    "void @llvm.memset.p0.i64(ptr, i8, i64, i1)",
-                );
-                let _ = writeln!(
-                    out,
-                    "  call void @llvm.memset.p0.i64(ptr {dp}, i8 {b8}, i64 {sz}, i1 false)"
-                );
                 self.need("lumen_nil", "i64 @lumen_nil()");
                 let r = self.vreg();
                 let _ = writeln!(out, "  {r} = call i64 @lumen_nil()");

@@ -118,4 +118,4 @@ io: invalid file handle
 io: invalid file handle
 io.isatty: fd must be an int
 io.isatty: fd must be an int
-decimal.div_scale: scale must be at most 100000000
+decimal.div_scale: scale must be at most 1000000

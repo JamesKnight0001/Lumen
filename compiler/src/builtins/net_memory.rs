@@ -180,6 +180,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let dst = mem_addr(arg(a, 0)?, "copy")? as *mut u8;
             let src = mem_addr(arg(a, 1)?, "copy")? as *const u8;
             let n = mem_int(arg(a, 2)?, "copy")?;
+            if n > 0 && (dst.is_null() || src.is_null()) {
+                return Err("mem.copy: null pointer dereference".into());
+            }
             if n > 0 {
                 unsafe { std::ptr::copy(src, dst, n as usize) };
             }
@@ -195,6 +198,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let dst = mem_addr(arg(a, 0)?, "set")? as *mut u8;
             let b = mem_int(arg(a, 1)?, "set")? as u8;
             let n = mem_int(arg(a, 2)?, "set")?;
+            if n > 0 && (dst.is_null()) {
+                return Err("mem.set: null pointer dereference".into());
+            }
             if n > 0 {
                 unsafe { std::ptr::write_bytes(dst, b, n as usize) };
             }
@@ -210,6 +216,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let p1 = mem_addr(arg(a, 0)?, "cmp")? as *const u8;
             let p2 = mem_addr(arg(a, 1)?, "cmp")? as *const u8;
             let n = mem_int(arg(a, 2)?, "cmp")?;
+            if n > 0 && (p1.is_null() || p2.is_null()) {
+                return Err("mem.cmp: null pointer dereference".into());
+            }
             if n <= 0 {
                 return Ok(Value::Int(0));
             }
@@ -752,6 +761,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let sz = mem_int(arg(a, 0)?, "arena.new")?;
             let p = interp_arena_new(sz);
+            if p == 0 {
+                return Err("arena.new: out of memory".into());
+            }
             Ok(Value::Int(p as i64))
         },
     },
@@ -761,7 +773,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_bump_arena_alloc",
         eval: |a| {
-            let ap = mem_addr(arg(a, 0)?, "arena.alloc")?;
+            let ap = record_of(arg(a, 0)?, Record::Arena, "arena.alloc")?;
             let sz = mem_int(arg(a, 1)?, "arena.alloc")?;
             Ok(Value::Int(interp_arena_alloc(ap, sz) as i64))
         },
@@ -772,7 +784,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bump_arena_reset",
         eval: |a| {
-            let ap = mem_addr(arg(a, 0)?, "arena.reset")?;
+            let ap = record_of(arg(a, 0)?, Record::Arena, "arena.reset")?;
             interp_arena_reset(ap);
             Ok(Value::Nil)
         },
@@ -783,7 +795,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bump_arena_used",
         eval: |a| {
-            let ap = mem_addr(arg(a, 0)?, "arena.used")?;
+            let ap = record_of(arg(a, 0)?, Record::Arena, "arena.used")?;
             Ok(Value::Int(interp_arena_used(ap) as i64))
         },
     },
@@ -793,7 +805,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bump_arena_free",
         eval: |a| {
-            let ap = mem_addr(arg(a, 0)?, "arena.free")?;
+            let ap = take_record(arg(a, 0)?, Record::Arena, "arena.free")?;
             interp_arena_free(ap);
             Ok(Value::Nil)
         },
@@ -806,7 +818,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let dst = mem_addr(arg(a, 0)?, "zero")?;
             let n = mem_int(arg(a, 1)?, "zero")?;
-            if n > 0 && dst != 0 {
+            if n > 0 && (dst == 0) {
+                return Err("mem.zero: null pointer dereference".into());
+            }
+            if n > 0 {
                 unsafe { std::ptr::write_bytes(dst as *mut u8, 0, n as usize) };
             }
             Ok(Value::Nil)

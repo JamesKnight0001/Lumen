@@ -539,6 +539,14 @@ static inline int64_t lumen_i64_neg(int64_t a) {
 }
 
 int64_t lumen_to_int(LumenVal v) {
+    if (is_double(v)) {
+        /* Toward zero, and saturating, as `as i64` in the Rust engines. */
+        double d = lumen_to_double(v);
+        if (d != d) return 0;
+        if (d >= 9223372036854775807.0) return INT64_MAX;
+        if (d <= -9223372036854775808.0) return INT64_MIN;
+        return (int64_t)d;
+    }
     if (lumen_is_ptr(v)) {
         LumenObj *o = (LumenObj *)unbox_ptr(v);
         if (o && o->kind == OBJ_INT64) return ((LumenInt64 *)o)->val;

@@ -7,10 +7,24 @@ typedef struct {
     float *data;
 } LumenTensor;
 
+#define RT_TENSOR_MAX ((size_t)1 << 28)
+
+/* The number of elements of a tensor, or an error when it is too large. */
+static size_t rt_tensor_len(size_t rows, size_t cols, const char *who) {
+    if (rows > RT_TENSOR_MAX || cols > RT_TENSOR_MAX || (cols && rows > RT_TENSOR_MAX / cols))
+        rt_handle_die(who, "a tensor has at most 268435456 elements");
+    return rows * cols;
+}
+
+static double rt_tensor_number(LumenVal v, const char *who) {
+    if (!is_double(v) && !is_int(v)) rt_handle_die(who, "expected a number");
+    return lumen_export_f64(v);
+}
+
 static LumenTensor *rt_alloc_tensor(size_t rows, size_t cols) {
     LumenTensor *t = (LumenTensor *)malloc(sizeof(LumenTensor));
     if (!t) lumen_die("tensor: out of memory");
-    size_t n = rows * cols;
+    size_t n = rt_tensor_len(rows, cols, "tensor");
     size_t bytes = (n ? n : 1) * sizeof(float);
 #ifdef _WIN32
     t->data = (float *)_aligned_malloc(bytes, 32);
@@ -21,18 +35,20 @@ static LumenTensor *rt_alloc_tensor(size_t rows, size_t cols) {
     if (!t->data) lumen_die("tensor: aligned alloc failed");
     t->rows = rows;
     t->cols = cols;
+    rt_handle_add(t, RT_TENSOR);
     return t;
 }
 
 static LumenTensor *rt_req_tensor(LumenVal tv, const char *who) {
-    LumenTensor *t = (LumenTensor *)(uintptr_t)lumen_mem_addr(tv, who);
-    if (!t) lumen_die(who);
-    return t;
+    uintptr_t a = is_int(tv) ? (uintptr_t)lumen_to_int(tv) : 0;
+    if (!a || !rt_handle_live(a, RT_TENSOR)) rt_handle_die(who, "invalid or freed tensor handle");
+    return (LumenTensor *)a;
 }
 
 LumenVal lumen_tensor_zeros(LumenVal rv, LumenVal cv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
+    rt_tensor_len((size_t)r, (size_t)c, "tensor.zeros");
     LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
     memset(t->data, 0, t->rows * t->cols * sizeof(float));
     return lumen_from_int((int64_t)(uintptr_t)t);
@@ -41,6 +57,7 @@ LumenVal lumen_tensor_zeros(LumenVal rv, LumenVal cv) {
 LumenVal lumen_tensor_ones(LumenVal rv, LumenVal cv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
+    rt_tensor_len((size_t)r, (size_t)c, "tensor.ones");
     LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
     size_t n = t->rows * t->cols;
     for (size_t i = 0; i < n; i++) t->data[i] = 1.0f;
@@ -50,7 +67,8 @@ LumenVal lumen_tensor_ones(LumenVal rv, LumenVal cv) {
 LumenVal lumen_tensor_full(LumenVal rv, LumenVal cv, LumenVal vv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
-    float f = (float)lumen_export_f64(vv);
+    float f = (float)rt_tensor_number(vv, "tensor.full");
+    rt_tensor_len((size_t)r, (size_t)c, "tensor.full");
     LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
     size_t n = t->rows * t->cols;
     for (size_t i = 0; i < n; i++) t->data[i] = f;
@@ -62,10 +80,10 @@ LumenVal lumen_tensor_from_list(LumenVal rv, LumenVal cv, LumenVal lv) {
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("tensor.from_list: expected list");
     LumenList *lst = list_steady(lv);
-    size_t n = (size_t)r * (size_t)c;
+    size_t n = rt_tensor_len((size_t)r, (size_t)c, "tensor.from_list");
     if (lst->len != n) lumen_die("tensor.from_list: element count mismatch");
     LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
-    for (size_t i = 0; i < n; i++) t->data[i] = (float)lumen_export_f64(lst->items[i]);
+    for (size_t i = 0; i < n; i++) t->data[i] = (float)rt_tensor_number(lst->items[i], "tensor.from_list");
     return lumen_from_int((int64_t)(uintptr_t)t);
 }
 
@@ -78,8 +96,10 @@ LumenVal lumen_tensor_to_list(LumenVal tv) {
 }
 
 LumenVal lumen_tensor_free(LumenVal tv) {
+    if (!is_int(tv)) rt_handle_die("tensor.free", "invalid or freed tensor handle");
     uint64_t addr = (uint64_t)lumen_to_int(tv);
-    if (addr) {
+    if (addr && rt_handle_live((uintptr_t)addr, RT_TENSOR)) {
+        rt_handle_remove((void *)(uintptr_t)addr, RT_TENSOR);
         LumenTensor *t = (LumenTensor *)(uintptr_t)addr;
 #ifdef _WIN32
         _aligned_free(t->data);
@@ -113,7 +133,7 @@ LumenVal lumen_tensor_set(LumenVal tv, LumenVal rv, LumenVal cv, LumenVal vv) {
     LumenTensor *t = rt_req_tensor(tv, "tensor.set");
     int64_t r = lumen_to_int(rv), c = lumen_to_int(cv);
     if (r < 0 || c < 0 || (size_t)r >= t->rows || (size_t)c >= t->cols) lumen_die("tensor.set: index out of bounds");
-    t->data[(size_t)r * t->cols + (size_t)c] = (float)lumen_export_f64(vv);
+    t->data[(size_t)r * t->cols + (size_t)c] = (float)rt_tensor_number(vv, "tensor.set");
     return lumen_nil();
 }
 
@@ -146,7 +166,7 @@ LumenVal lumen_tensor_mul(LumenVal av, LumenVal bv) {
 
 LumenVal lumen_tensor_scale(LumenVal av, LumenVal sv) {
     LumenTensor *a = rt_req_tensor(av, "tensor.scale");
-    float s = (float)lumen_export_f64(sv);
+    float s = (float)rt_tensor_number(sv, "tensor.scale");
     LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] * s;

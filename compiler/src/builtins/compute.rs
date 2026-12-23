@@ -313,7 +313,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let r = int_of(arg(a, 0)?).max(0) as usize;
             let c = int_of(arg(a, 1)?).max(0) as usize;
-            alloc_tensor(r, c, vec![0.0f32; r * c])
+            let n = tensor_len(r, c, "tensor.zeros")?;
+            alloc_tensor(r, c, vec![0.0f32; n])
         },
     },
     ModuleFn {
@@ -324,7 +325,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let r = int_of(arg(a, 0)?).max(0) as usize;
             let c = int_of(arg(a, 1)?).max(0) as usize;
-            alloc_tensor(r, c, vec![1.0f32; r * c])
+            let n = tensor_len(r, c, "tensor.ones")?;
+            alloc_tensor(r, c, vec![1.0f32; n])
         },
     },
     ModuleFn {
@@ -335,8 +337,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let r = int_of(arg(a, 0)?).max(0) as usize;
             let c = int_of(arg(a, 1)?).max(0) as usize;
-            let v = float_of(arg(a, 2)?) as f32;
-            alloc_tensor(r, c, vec![v; r * c])
+            let v = tensor_number(arg(a, 2)?, "tensor.full")?;
+            let n = tensor_len(r, c, "tensor.full")?;
+            alloc_tensor(r, c, vec![v; n])
         },
     },
     ModuleFn {
@@ -351,7 +354,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 return Err("tensor.from_list: expected list".into());
             };
             let b = xs.borrow();
-            let n = r * c;
+            let n = tensor_len(r, c, "tensor.from_list")?;
             if b.len() != n {
                 return Err(format!(
                     "tensor.from_list: expected {} elements, got {}",
@@ -359,7 +362,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
                     b.len()
                 ));
             }
-            let data: Vec<f32> = b.iter().map(|v| float_of(v) as f32).collect();
+            let data = b
+                .iter()
+                .map(|v| tensor_number(v, "tensor.from_list"))
+                .collect::<Result<Vec<f32>, _>>()?;
             alloc_tensor(r, c, data)
         },
     },
@@ -382,7 +388,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_tensor_free",
         eval: |a| {
-            let addr = mem_addr(arg(a, 0)?, "tensor.free")?;
+            let addr = tensor_addr(arg(a, 0)?, "tensor.free")?;
             if addr != 0 && live_tensors().lock().unwrap().remove(&addr) {
                 unsafe { drop(Box::from_raw(addr as *mut LumenTensor)) };
             }
@@ -451,7 +457,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let r = int_of(arg(a, 1)?);
             let c = int_of(arg(a, 2)?);
-            let v = float_of(arg(a, 3)?) as f32;
+            let v = tensor_number(arg(a, 3)?, "tensor.set")?;
             with_tensor(arg(a, 0)?, "tensor.set", |t| {
                 if r < 0 || c < 0 || (r as usize) >= t.rows || (c as usize) >= t.cols {
                     return Err("tensor.set: index out of bounds".into());
@@ -512,7 +518,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_tensor_scale",
         eval: |a| {
-            let s = float_of(arg(a, 1)?) as f32;
+            let s = tensor_number(arg(a, 1)?, "tensor.scale")?;
             with_tensor(arg(a, 0)?, "tensor.scale", |x| {
                 let data: Vec<f32> = x.data.iter().map(|&u| u * s).collect();
                 alloc_tensor(x.rows, x.cols, data)
@@ -533,7 +539,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                     ));
                 }
                 let (m, k, n) = (x.rows, x.cols, y.cols);
-                let mut out = vec![0.0f32; m * n];
+                let mut out = vec![0.0f32; tensor_len(m, n, "tensor.matmul")?];
                 for i in 0..m {
                     for p in 0..k {
                         let aip = x.data[i * k + p];

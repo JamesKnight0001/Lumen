@@ -719,9 +719,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
             if hi < lo {
                 return Ok(Value::Int(lo));
             }
-            let span = (hi - lo) as u64 + 1;
-            let r = (rng_next() % span) as i64;
-            Ok(Value::Int(lo + r))
+            // As in `sockets.c`: the whole range of an int has no `span + 1`.
+            let span = hi.wrapping_sub(lo) as u64;
+            let draw = rng_next();
+            let r = if span == u64::MAX { draw } else { draw % (span + 1) } as i64;
+            Ok(Value::Int(lo.wrapping_add(r)))
         },
     },
     ModuleFn {
@@ -754,7 +756,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_time_format",
 
-        eval: |a| Ok(str_val(fmt_epoch(as_f(arg(a, 0)?)? as i64))),
+        eval: |a| {
+            let t = as_f(arg(a, 0)?)?;
+            // The range of an i64, as in the native runtime.
+            if !(t >= i64::MIN as f64 && t < i64::MAX as f64) {
+                return Err("time value out of range".into());
+            }
+            Ok(str_val(fmt_epoch(t as i64)))
+        },
     },
     ModuleFn {
         module: "time",

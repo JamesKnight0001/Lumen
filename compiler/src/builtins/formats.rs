@@ -1,6 +1,10 @@
 //! Builtin table: encoding, compress, crypto, datetime, log, cli and uuid, and more of json, regex and math.
 use super::*;
 
+fn byte_list(bytes: Vec<u8>) -> Value {
+    list_val(bytes.into_iter().map(|b| Value::Int(b as i64)).collect())
+}
+
 pub(super) const TABLE: &[ModuleFn] = &[
     // ---- Wave L.2a: json/regex upgrades, encoding, compress, crypto, datetime, math extras, log, cli, uuid ----
     ModuleFn {
@@ -429,17 +433,20 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 4,
         symbol: "lumen_crypto_hkdf_sha256",
         eval: |a| {
-            Ok(list_val(
-                crate::stdlib_l2::hkdf_sha256(
-                    &val_bytes(arg(a, 0)?, "crypto.hkdf_sha256")?,
-                    &val_bytes(arg(a, 1)?, "crypto.hkdf_sha256")?,
-                    &val_bytes(arg(a, 2)?, "crypto.hkdf_sha256")?,
-                    int_of(arg(a, 3)?).max(0) as usize,
-                )
-                .into_iter()
-                .map(|b| Value::Int(b as i64))
-                .collect(),
-            ))
+            let ikm = val_bytes(arg(a, 0)?, "crypto.hkdf_sha256")?;
+            let salt = val_bytes(arg(a, 1)?, "crypto.hkdf_sha256")?;
+            let info = val_bytes(arg(a, 2)?, "crypto.hkdf_sha256")?;
+            // RFC 5869: at most 255 blocks of 32 bytes.
+            let length = int_of(arg(a, 3)?).max(0);
+            if length > 255 * 32 {
+                return Err("crypto.hkdf_sha256: the length must be at most 8160 bytes".into());
+            }
+            Ok(byte_list(crate::stdlib_l2::hkdf_sha256(
+                &ikm,
+                &salt,
+                &info,
+                length as usize,
+            )))
         },
     },
     ModuleFn {
@@ -448,17 +455,22 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 4,
         symbol: "lumen_crypto_pbkdf2_sha256",
         eval: |a| {
-            Ok(list_val(
-                crate::stdlib_l2::pbkdf2_sha256(
-                    &val_bytes(arg(a, 0)?, "crypto.pbkdf2_sha256")?,
-                    &val_bytes(arg(a, 1)?, "crypto.pbkdf2_sha256")?,
-                    int_of(arg(a, 2)?).max(1) as u32,
-                    int_of(arg(a, 3)?).max(0) as usize,
-                )
-                .into_iter()
-                .map(|b| Value::Int(b as i64))
-                .collect(),
-            ))
+            let password = val_bytes(arg(a, 0)?, "crypto.pbkdf2_sha256")?;
+            let salt = val_bytes(arg(a, 1)?, "crypto.pbkdf2_sha256")?;
+            let rounds = int_of(arg(a, 2)?).max(1);
+            let length = int_of(arg(a, 3)?).max(0);
+            if length > 1 << 20 {
+                return Err("crypto.pbkdf2_sha256: the length must be at most 1048576 bytes".into());
+            }
+            if rounds.saturating_mul((length + 31) / 32) > 20_000_000 {
+                return Err("crypto.pbkdf2_sha256: too much work: the rounds times the length in blocks of 32 bytes must be at most 20000000".into());
+            }
+            Ok(byte_list(crate::stdlib_l2::pbkdf2_sha256(
+                &password,
+                &salt,
+                rounds.min(u32::MAX as i64) as u32,
+                length as usize,
+            )))
         },
     },
     ModuleFn {
@@ -467,18 +479,24 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 5,
         symbol: "lumen_crypto_argon2id",
         eval: |a| {
-            Ok(list_val(
-                crate::stdlib_l2::argon2id(
-                    &val_bytes(arg(a, 0)?, "crypto.argon2id")?,
-                    &val_bytes(arg(a, 1)?, "crypto.argon2id")?,
-                    int_of(arg(a, 2)?).max(8) as u32,
-                    int_of(arg(a, 3)?).max(1) as u32,
-                    int_of(arg(a, 4)?).max(4) as usize,
-                )
-                .into_iter()
-                .map(|b| Value::Int(b as i64))
-                .collect(),
-            ))
+            let password = val_bytes(arg(a, 0)?, "crypto.argon2id")?;
+            let salt = val_bytes(arg(a, 1)?, "crypto.argon2id")?;
+            let memory = int_of(arg(a, 2)?).max(8);
+            let rounds = int_of(arg(a, 3)?).max(1);
+            // 2 GiB is the larger of the two settings that RFC 9106 advises.
+            if memory > 1 << 21 {
+                return Err("crypto.argon2id: the memory must be at most 2097152 KiB".into());
+            }
+            if rounds.saturating_mul(memory) > 1 << 23 {
+                return Err("crypto.argon2id: too much work: the memory in KiB times the rounds must be at most 8388608".into());
+            }
+            Ok(byte_list(crate::stdlib_l2::argon2id(
+                &password,
+                &salt,
+                memory as u32,
+                rounds as u32,
+                int_of(arg(a, 4)?).max(4) as usize,
+            )))
         },
     },
     ModuleFn {
@@ -719,14 +737,16 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 6,
         symbol: "lumen_datetime_from_parts",
         eval: |a| {
-            Ok(Value::Int(crate::stdlib_l2::dt_from_parts(
+            crate::stdlib_l2::dt_from_parts(
                 int_of(arg(a, 0)?),
                 int_of(arg(a, 1)?),
                 int_of(arg(a, 2)?),
                 int_of(arg(a, 3)?),
                 int_of(arg(a, 4)?),
                 int_of(arg(a, 5)?),
-            )))
+            )
+            .map(Value::Int)
+            .ok_or_else(|| "datetime.from_parts: value out of range".into())
         },
     },
     ModuleFn {

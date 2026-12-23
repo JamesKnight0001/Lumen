@@ -1011,6 +1011,29 @@ fn live_tensors() -> &'static std::sync::Mutex<std::collections::HashSet<usize>>
     SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
+/// The largest number of elements of a tensor, in `tensor.c` too.
+pub(crate) const TENSOR_MAX: usize = 1 << 28;
+
+/// The number of elements of a tensor, or an error when it is too large.
+/// Each call that makes a tensor asks before it allocates.
+fn tensor_len(rows: usize, cols: usize, who: &str) -> Result<usize, String> {
+    rows.checked_mul(cols)
+        .filter(|&n| rows <= TENSOR_MAX && cols <= TENSOR_MAX && n <= TENSOR_MAX)
+        .ok_or_else(|| format!("{who}: a tensor has at most {TENSOR_MAX} elements"))
+}
+
+fn tensor_number(v: &Value, who: &str) -> Result<f32, String> {
+    match v {
+        Value::Int(n) => Ok(*n as f32),
+        Value::Float(x) => Ok(*x as f32),
+        _ => Err(format!("{who}: expected a number")),
+    }
+}
+
+fn tensor_addr(v: &Value, who: &str) -> Result<usize, String> {
+    Ok(handle_of(v, &format!("{who}: invalid or freed tensor handle"))? as usize)
+}
+
 fn alloc_tensor(rows: usize, cols: usize, data: Vec<f32>) -> Result<Value, String> {
     if rows.saturating_mul(cols) != data.len() {
         return Err("tensor: dimension mismatch".into());
@@ -1025,7 +1048,7 @@ fn with_tensor<R>(
     who: &str,
     f: impl FnOnce(&mut LumenTensor) -> Result<R, String>,
 ) -> Result<R, String> {
-    let addr = mem_addr(v, who)?;
+    let addr = tensor_addr(v, who)?;
     if !live_tensors().lock().unwrap().contains(&addr) {
         return Err(format!("{who}: invalid or freed tensor handle"));
     }
@@ -1039,8 +1062,8 @@ fn with_tensor_pair<R>(
     who: &str,
     f: impl FnOnce(&LumenTensor, &LumenTensor) -> Result<R, String>,
 ) -> Result<R, String> {
-    let a = mem_addr(av, who)?;
-    let b = mem_addr(bv, who)?;
+    let a = tensor_addr(av, who)?;
+    let b = tensor_addr(bv, who)?;
     let guard = live_tensors().lock().unwrap();
     if !guard.contains(&a) || !guard.contains(&b) {
         return Err(format!("{who}: invalid or freed tensor handle"));
@@ -1148,19 +1171,16 @@ pub(crate) fn f32_to_f16_bits(f: f32) -> u16 {
 
 pub(crate) fn f16_bits_to_f32(h: u16) -> f32 {
     let sign = ((h & 0x8000) as u32) << 16;
-    let mut exp = ((h >> 10) & 0x1F) as u32;
+    let exp = ((h >> 10) & 0x1F) as u32;
     let mut mant = (h & 0x03FF) as u32;
     let f = if exp == 0 {
         if mant == 0 {
             sign
         } else {
-            exp = 1;
-            while (mant & 0x0400) == 0 {
-                mant <<= 1;
-                exp -= 1;
-            }
-            mant &= 0x03FF;
-            sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+            // A subnormal: move the leading bit up, one exponent step for each.
+            let shift = mant.leading_zeros() - 21;
+            mant = (mant << shift) & 0x03FF;
+            sign | ((127 - 15 + 1 - shift) << 23) | (mant << 13)
         }
     } else if exp == 31 {
         sign | 0x7F80_0000 | (mant << 13)
@@ -1536,13 +1556,57 @@ struct InterpBumpArena {
     used: usize,
 }
 
+/// The records that `arena.*` and `sync.*` give the program the address of.
+/// A call checks that it got such an address, so that a number made up or
+/// freed earlier raises an error instead of a crash. `raw_memory.c` does the
+/// same for the native runtime.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Record {
+    Arena,
+    Mutex,
+    Spinlock,
+    Barrier,
+    Channel,
+}
+
+fn live_records() -> std::sync::MutexGuard<'static, std::collections::HashSet<(usize, Record)>> {
+    static SET: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<(usize, Record)>>,
+    > = std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn new_record<T>(value: T, kind: Record) -> usize {
+    let address = Box::into_raw(Box::new(value)) as usize;
+    live_records().insert((address, kind));
+    address
+}
+
+/// The record behind the handle `v`. The handle 0 gives 0.
+fn record_of(v: &Value, kind: Record, who: &str) -> Result<usize, String> {
+    let address = handle_of(v, &format!("{who}: handle must be int"))? as usize;
+    if address != 0 && !live_records().contains(&(address, kind)) {
+        return Err(format!("{who}: invalid or freed handle"));
+    }
+    Ok(address)
+}
+
+/// The record behind `v`, no longer a handle from now on. The caller drops it.
+fn take_record(v: &Value, kind: Record, who: &str) -> Result<usize, String> {
+    let address = record_of(v, kind, who)?;
+    live_records().remove(&(address, kind));
+    Ok(address)
+}
+
 fn interp_arena_new(cap: i64) -> usize {
     let cap = if cap > 0 { cap as usize } else { 64 };
     let base = unsafe { malloc(cap) as *mut u8 };
     if base.is_null() {
         return 0;
     }
-    Box::into_raw(Box::new(InterpBumpArena { base, cap, used: 0 })) as usize
+    new_record(InterpBumpArena { base, cap, used: 0 }, Record::Arena)
 }
 
 fn interp_arena_alloc(ap: usize, sz: i64) -> usize {

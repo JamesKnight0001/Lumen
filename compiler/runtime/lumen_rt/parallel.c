@@ -181,6 +181,7 @@ LumenVal lumen_parallel_for_range(LumenVal sv, LumenVal ev, LumenVal fnv, LumenV
         return lumen_nil();
     }
     void *fn_ptr = (void *)lumen_mem_addr(fnv, "parallel.for_range: fn must be pointer or closure");
+    if (!fn_ptr) lumen_die("parallel.for_range: null function pointer");
     void *ctx_ptr = is_int(ctxv) ? (void *)(uintptr_t)lumen_to_int(ctxv) : NULL;
     lumen_raw_parallel_for(s, e, fn_ptr, ctx_ptr);
     return lumen_nil();
@@ -192,23 +193,25 @@ LumenVal lumen_sync_mutex_new(void) {
     LumenSyncMutex *m = (LumenSyncMutex *)malloc(sizeof(LumenSyncMutex));
     if (!m) lumen_die("sync.mutex_new: out of memory");
     lumen_lock_init(&m->lk);
+    rt_handle_add(m, RT_MUTEX);
     return lumen_from_int((int64_t)(uintptr_t)m);
 }
 LumenVal lumen_sync_mutex_lock(LumenVal mv) {
-    LumenSyncMutex *m = (LumenSyncMutex *)lumen_mem_addr(mv, "sync.mutex_lock: handle must be int");
+    LumenSyncMutex *m = (LumenSyncMutex *)rt_handle(mv, RT_MUTEX, "sync.mutex_lock");
     if (m) lumen_lock_wait(&m->lk);
     return lumen_nil();
 }
 LumenVal lumen_sync_mutex_unlock(LumenVal mv) {
-    LumenSyncMutex *m = (LumenSyncMutex *)lumen_mem_addr(mv, "sync.mutex_unlock: handle must be int");
+    LumenSyncMutex *m = (LumenSyncMutex *)rt_handle(mv, RT_MUTEX, "sync.mutex_unlock");
     if (m) lumen_lock_rel(&m->lk);
     return lumen_nil();
 }
 LumenVal lumen_sync_mutex_free(LumenVal mv) {
-    LumenSyncMutex *m = (LumenSyncMutex *)lumen_mem_addr(mv, "sync.mutex_free: handle must be int");
+    LumenSyncMutex *m = (LumenSyncMutex *)rt_handle(mv, RT_MUTEX, "sync.mutex_free");
 #ifndef _WIN32
     if (m) pthread_mutex_destroy(&m->lk);
 #endif
+    if (m) rt_handle_remove(m, RT_MUTEX);
     free(m);
     return lumen_nil();
 }
@@ -220,7 +223,7 @@ LumenVal lumen_sync_spinlock_new(void) {
     return lumen_from_int((int64_t)(uintptr_t)s);
 }
 LumenVal lumen_sync_spinlock_lock(LumenVal sv) {
-    LumenSpinlock *s = (LumenSpinlock *)lumen_mem_addr(sv, "sync.spinlock_lock: handle must be int");
+    LumenSpinlock *s = (LumenSpinlock *)rt_handle(sv, RT_SPINLOCK, "sync.spinlock_lock");
     if (!s) return lumen_nil();
     while (__atomic_exchange_n(&s->state, 1, __ATOMIC_ACQUIRE) != 0) {
         while (__atomic_load_n(&s->state, __ATOMIC_RELAXED) != 0) {
@@ -234,12 +237,13 @@ LumenVal lumen_sync_spinlock_lock(LumenVal sv) {
     return lumen_nil();
 }
 LumenVal lumen_sync_spinlock_unlock(LumenVal sv) {
-    LumenSpinlock *s = (LumenSpinlock *)lumen_mem_addr(sv, "sync.spinlock_unlock: handle must be int");
+    LumenSpinlock *s = (LumenSpinlock *)rt_handle(sv, RT_SPINLOCK, "sync.spinlock_unlock");
     if (s) __atomic_store_n(&s->state, 0, __ATOMIC_RELEASE);
     return lumen_nil();
 }
 LumenVal lumen_sync_spinlock_free(LumenVal sv) {
-    LumenSpinlock *s = (LumenSpinlock *)lumen_mem_addr(sv, "sync.spinlock_free: handle must be int");
+    LumenSpinlock *s = (LumenSpinlock *)rt_handle(sv, RT_SPINLOCK, "sync.spinlock_free");
+    if (s) rt_handle_remove(s, RT_SPINLOCK);
     free(s);
     return lumen_nil();
 }
@@ -259,10 +263,11 @@ LumenVal lumen_sync_barrier_new(LumenVal cv) {
     lumen_lock_init(&b->mu);
     lumen_cond_init(&b->cv);
     b->count = c;
+    rt_handle_add(b, RT_BARRIER);
     return lumen_from_int((int64_t)(uintptr_t)b);
 }
 LumenVal lumen_sync_barrier_wait(LumenVal bv) {
-    LumenBarrier *b = (LumenBarrier *)lumen_mem_addr(bv, "sync.barrier_wait: handle must be int");
+    LumenBarrier *b = (LumenBarrier *)rt_handle(bv, RT_BARRIER, "sync.barrier_wait");
     if (!b) return lumen_nil();
     lumen_lock_acq(&b->mu);
     uint64_t g = b->gen;
@@ -278,10 +283,11 @@ LumenVal lumen_sync_barrier_wait(LumenVal bv) {
     return lumen_nil();
 }
 LumenVal lumen_sync_barrier_free(LumenVal bv) {
-    LumenBarrier *b = (LumenBarrier *)lumen_mem_addr(bv, "sync.barrier_free: handle must be int");
+    LumenBarrier *b = (LumenBarrier *)rt_handle(bv, RT_BARRIER, "sync.barrier_free");
 #ifndef _WIN32
     if (b) { pthread_cond_destroy(&b->cv); pthread_mutex_destroy(&b->mu); }
 #endif
+    if (b) rt_handle_remove(b, RT_BARRIER);
     free(b);
     return lumen_nil();
 }
@@ -339,6 +345,7 @@ static void gc_mark_thread_and_channel_roots(GcWalk *w) {
 LumenVal lumen_sync_channel_new(LumenVal capv) {
     int64_t c = lumen_require_int(capv, "sync.channel_new: cap must be int");
     if (c < 1) c = 1;
+    if (c > 1 << 24) lumen_die("sync.channel_new: the capacity must be at most 16777216");
     LumenChannel *ch = (LumenChannel *)calloc(1, sizeof(LumenChannel));
     if (!ch) lumen_die("sync.channel_new: out of memory");
     ch->buf = (LumenVal *)malloc((size_t)c * sizeof(LumenVal));
@@ -348,10 +355,11 @@ LumenVal lumen_sync_channel_new(LumenVal capv) {
     lumen_cond_init(&ch->cv_nf);
     ch->cap = (size_t)c;
     gc_register_channel_root(ch);
+    rt_handle_add(ch, RT_CHANNEL);
     return lumen_from_int((int64_t)(uintptr_t)ch);
 }
 LumenVal lumen_sync_channel_send(LumenVal chv, LumenVal v) {
-    LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_send: handle must be int");
+    LumenChannel *ch = (LumenChannel *)rt_handle(chv, RT_CHANNEL, "sync.channel_send");
     if (!ch) return lumen_bool(0);
     gc_publish(v);
     lumen_lock_acq(&ch->mu);
@@ -365,7 +373,7 @@ LumenVal lumen_sync_channel_send(LumenVal chv, LumenVal v) {
     return lumen_bool(1);
 }
 LumenVal lumen_sync_channel_recv(LumenVal chv) {
-    LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_recv: handle must be int");
+    LumenChannel *ch = (LumenChannel *)rt_handle(chv, RT_CHANNEL, "sync.channel_recv");
     if (!ch) return lumen_nil();
     lumen_lock_acq(&ch->mu);
     while (ch->len == 0 && !ch->closed) lumen_cond_wait_gc(&ch->cv_ne, &ch->mu);
@@ -378,7 +386,7 @@ LumenVal lumen_sync_channel_recv(LumenVal chv) {
     return v;
 }
 LumenVal lumen_sync_channel_try_recv(LumenVal chv) {
-    LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_try_recv: handle must be int");
+    LumenChannel *ch = (LumenChannel *)rt_handle(chv, RT_CHANNEL, "sync.channel_try_recv");
     if (!ch) return lumen_nil();
     lumen_lock_acq(&ch->mu);
     if (ch->len == 0) { lumen_lock_rel(&ch->mu); return lumen_nil(); }
@@ -390,7 +398,7 @@ LumenVal lumen_sync_channel_try_recv(LumenVal chv) {
     return v;
 }
 LumenVal lumen_sync_channel_close(LumenVal chv) {
-    LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_close: handle must be int");
+    LumenChannel *ch = (LumenChannel *)rt_handle(chv, RT_CHANNEL, "sync.channel_close");
     if (!ch) return lumen_nil();
     lumen_lock_acq(&ch->mu);
     ch->closed = 1;
@@ -400,8 +408,9 @@ LumenVal lumen_sync_channel_close(LumenVal chv) {
     return lumen_nil();
 }
 LumenVal lumen_sync_channel_free(LumenVal chv) {
-    LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_free: handle must be int");
+    LumenChannel *ch = (LumenChannel *)rt_handle(chv, RT_CHANNEL, "sync.channel_free");
     if (ch) {
+        rt_handle_remove(ch, RT_CHANNEL);
         gc_unregister_channel_root(ch);
 #ifndef _WIN32
         pthread_cond_destroy(&ch->cv_ne);
@@ -415,7 +424,7 @@ LumenVal lumen_sync_channel_free(LumenVal chv) {
 
 void *lumen_raw_sync_mutex_new(void) {
     LumenSyncMutex *m = (LumenSyncMutex *)rt_alloc(sizeof(LumenSyncMutex));
-    if (m) lumen_lock_init(&m->lk);
+    if (m) { lumen_lock_init(&m->lk); rt_handle_add(m, RT_MUTEX); }
     return m;
 }
 void lumen_raw_sync_mutex_lock(void *mv) {
@@ -428,10 +437,13 @@ void lumen_raw_sync_mutex_free(void *mv) {
 #ifndef _WIN32
     if (mv) pthread_mutex_destroy(&((LumenSyncMutex *)mv)->lk);
 #endif
+    if (mv) rt_handle_remove(mv, RT_MUTEX);
     free(mv);
 }
 void *lumen_raw_sync_spinlock_new(void) {
-    return calloc(1, sizeof(LumenSpinlock));
+    void *s = calloc(1, sizeof(LumenSpinlock));
+    if (s) rt_handle_add(s, RT_SPINLOCK);
+    return s;
 }
 void lumen_raw_sync_spinlock_lock(void *sv) {
     LumenSpinlock *s = (LumenSpinlock *)sv;
@@ -450,6 +462,7 @@ void lumen_raw_sync_spinlock_unlock(void *sv) {
     if (sv) __atomic_store_n(&((LumenSpinlock *)sv)->state, 0, __ATOMIC_RELEASE);
 }
 void lumen_raw_sync_spinlock_free(void *sv) {
+    if (sv) rt_handle_remove(sv, RT_SPINLOCK);
     free(sv);
 }
 void *lumen_raw_sync_barrier_new(int64_t count) {
@@ -459,6 +472,7 @@ void *lumen_raw_sync_barrier_new(int64_t count) {
     lumen_lock_init(&b->mu);
     lumen_cond_init(&b->cv);
     b->count = c;
+    rt_handle_add(b, RT_BARRIER);
     return b;
 }
 void lumen_raw_sync_barrier_wait(void *bv) {
@@ -477,5 +491,6 @@ void lumen_raw_sync_barrier_wait(void *bv) {
     lumen_lock_rel(&b->mu);
 }
 void lumen_raw_sync_barrier_free(void *bv) {
+    if (bv) rt_handle_remove(bv, RT_BARRIER);
     free(bv);
 }

@@ -88,9 +88,9 @@ Digests are text in hexadecimal. Keys, messages and other results are bytes. The
 | `crypto.sha512(bytes)` | The SHA-512 digest. | `crypto.sha512("abc")[:16]` -> `ddaf35a193617aba` |
 | `crypto.blake3(bytes)` | The BLAKE3 digest, with 32 bytes. | `crypto.blake3("abc")[:16]` -> `6437b3ac38465133` |
 | `crypto.hmac_sha256(key, message)` | A code that proves who wrote the message and that it did not change. | `crypto.hmac_sha256("key", "message")[:16]` -> `6e9ef29b75fffc5b` |
-| `crypto.hkdf_sha256(key, salt, info, length)` | `length` bytes of new key material from a key. | `crypto.hkdf_sha256("key", "salt", "", 4).len()` -> `4` |
-| `crypto.pbkdf2_sha256(password, salt, rounds, length)` | A key from a password. Prefer `argon2id`. | `bytes.to_hex(crypto.pbkdf2_sha256("password", "salt", 1, 8))` -> `120fb6cffcf8b32c` |
-| `crypto.argon2id(password, salt, memory_kib, rounds, length)` | A key from a password that is slow and needs memory, against guessing. Use it to store passwords. | `crypto.argon2id("password", "saltsalt", 64, 1, 16).len()` -> `16` |
+| `crypto.hkdf_sha256(key, salt, info, length)` | `length` bytes of new key material from a key. `length` is at most 8160. | `crypto.hkdf_sha256("key", "salt", "", 4).len()` -> `4` |
+| `crypto.pbkdf2_sha256(password, salt, rounds, length)` | A key from a password. Prefer `argon2id`. `length` is at most 1048576, and `rounds` times the number of 32-byte blocks in `length` at most 20000000. | `bytes.to_hex(crypto.pbkdf2_sha256("password", "salt", 1, 8))` -> `120fb6cffcf8b32c` |
+| `crypto.argon2id(password, salt, memory_kib, rounds, length)` | A key from a password that is slow and needs memory, against guessing. Use it to store passwords. `memory_kib` is at most 2097152 (2 GiB), and `memory_kib` times `rounds` at most 8388608. | `crypto.argon2id("password", "saltsalt", 64, 1, 16).len()` -> `16` |
 | `crypto.aes_gcm_encrypt(key, nonce, message, aad)` | The message encrypted with AES-GCM, and 16 bytes that prove it. The key has 16, 24 or 32 bytes, the nonce 12; other lengths raise. | `crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
 | `crypto.aes_gcm_decrypt(key, nonce, encrypted, aad)` | The message, or `nil` if anything was changed, the key is wrong or `encrypted` is too short. | `crypto.aes_gcm_decrypt("k".repeat(32), "n".repeat(12), crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", ""), "")` -> `[104, 105]` |
 | `crypto.chacha20_poly1305_encrypt(key, nonce, message, aad)` | The same with ChaCha20-Poly1305. The key has 32 bytes, the nonce 12; other lengths raise. | `crypto.chacha20_poly1305_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
@@ -100,7 +100,7 @@ Digests are text in hexadecimal. Keys, messages and other results are bytes. The
 | `crypto.ed25519_keypair()` | A map with a new `public` and `secret` key for signatures. | `crypto.ed25519_keypair()["secret"].len()` -> `64` |
 | `crypto.ed25519_sign(secret, message)` | A signature of 64 bytes. | `crypto.ed25519_sign(crypto.ed25519_keypair()["secret"], "hi").len()` -> `64` |
 | `crypto.ed25519_verify(public, message, signature)` | Whether the signature belongs to the message and the key. | `crypto.ed25519_verify("p".repeat(32), "hi", "s".repeat(64))` -> `false` |
-| `crypto.random_bytes(count)` | Random bytes from the operating system, fit for keys. | `crypto.random_bytes(12).len()` -> `12` |
+| `crypto.random_bytes(count)` | Random bytes from the operating system, fit for keys. `count` is at most 16777216. | `crypto.random_bytes(12).len()` -> `12` |
 | `crypto.random_hex(count)` | `count` such bytes as hexadecimal text. | `crypto.random_hex(8).len()` -> `16` |
 | `crypto.ct_eq(a, b)` | Whether two secrets are equal, in a time that does not tell where they differ. | `crypto.ct_eq("abc", "abd")` -> `false` |
 | `crypto.crc32(bytes)` | The CRC-32 check sum. Not for security. | `crypto.crc32("123456789")` -> `3421780262` |
@@ -119,7 +119,7 @@ A time is the number of seconds since 1970-01-01 00:00:00 UTC. All functions use
 | `datetime.format(time, format)` | A time as text. `%Y %m %d %H %M %S` stand for its parts, `%a %A` for the weekday, `%b %B` for the month name, `%j` for the day of the year, `%I %p` for the 12-hour clock and `%z %Z` for UTC. Names are English. `"iso"` gives the ISO 8601 form. | `datetime.format(0, "%d.%m.%Y %H:%M")` -> `01.01.1970 00:00` |
 | `datetime.parse(text, format)` | The time in a text, or `nil`. Without `format` the text is `2026-02-28`, `2026-02-28 12:30:00` or `2026-02-28T12:30:00+01:00`. With it the text has to fit the codes of `datetime.format`; a missing part counts as in 1970-01-01 00:00 UTC. | `datetime.parse("Tue, 15 Nov 1994 08:12:31 GMT", "%a, %d %b %Y %H:%M:%S %Z")` -> `784887151` |
 | `datetime.parts(time)` | A map with `year`, `month`, `day`, `hour`, `minute`, `second` and `weekday`, where Sunday is 0. | `datetime.parts(0)["weekday"]` -> `4` |
-| `datetime.from_parts(year, month, day, hour, minute, second)` | The time of a date. | `datetime.from_parts(1970, 1, 2, 0, 0, 1)` -> `86401` |
+| `datetime.from_parts(year, month, day, hour, minute, second)` | The time of a date. Raises if the seconds do not fit in an int. | `datetime.from_parts(1970, 1, 2, 0, 0, 1)` -> `86401` |
 | `datetime.tz_offset()` | Seconds to add to UTC for the local standard time. | `datetime.tz_offset() % 60` -> `0` |
 
 ## time
@@ -576,7 +576,7 @@ Whole numbers of any size, as strings of decimal digits with `-` for a negative 
 | `bigint.mul(a, b)` | The product. | `bigint.mul("4294967296", "4294967296")` -> `18446744073709551616` |
 | `bigint.div(a, b)` | The quotient, cut off towards zero. Raises for `b` zero. | `bigint.div("-7", "2")` -> `-3` |
 | `bigint.mod(a, b)` | The remainder, with the sign of `a`. Raises for `b` zero. | `bigint.mod("-7", "2")` -> `-1` |
-| `bigint.pow(a, exponent)` | `a` to an int power. A negative exponent gives `0`. | `bigint.pow("2", 70)` -> `1180591620717411303424` |
+| `bigint.pow(a, exponent)` | `a` to an int power. A negative exponent gives `0`. The number of digits of `a` times the exponent is at most 100000, unless `a` is `-1`, `0` or `1`. | `bigint.pow("2", 70)` -> `1180591620717411303424` |
 | `bigint.cmp(a, b)` | `-1`, `0` or `1` as `a` is less than, equal to or more than `b`. | `bigint.cmp("2", "10")` -> `-1` |
 | `bigint.abs(a)` | The number without its sign. | `bigint.abs("-5")` -> `5` |
 | `bigint.neg(a)` | The number with the other sign. | `bigint.neg("5")` -> `-5` |
@@ -591,7 +591,7 @@ Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums t
 | `decimal.sub(a, b)` | `a - b`. | `decimal.sub("1", "0.9")` -> `0.1` |
 | `decimal.mul(a, b)` | The exact product. | `decimal.mul("1.5", "2.0")` -> `3` |
 | `decimal.div(a, b)` | The quotient with up to 28 places, cut off. Raises for `b` zero. | `decimal.div("1", "3")` -> `0.3333333333333333333333333333` |
-| `decimal.div_scale(a, b, places)` | The quotient with up to `places` places, cut off, not rounded. | `decimal.div_scale("2", "3", 2)` -> `0.66` |
+| `decimal.div_scale(a, b, places)` | The quotient with up to `places` places, cut off, not rounded. `places` is at most 1000000. | `decimal.div_scale("2", "3", 2)` -> `0.66` |
 | `decimal.round(a, places)` | Rounded to at most `places` places. A half goes away from zero. | `decimal.round("-2.345", 2)` -> `-2.35` |
 | `decimal.cmp(a, b)` | `-1`, `0` or `1` as `a` is less than, equal to or more than `b`. | `decimal.cmp("1.0", "1")` -> `0` |
 | `decimal.abs(a)` | The number without its sign. | `decimal.abs("-1.50")` -> `1.5` |
@@ -624,7 +624,7 @@ A pool of threads that splits a range of ints, in native programs. `parallel for
 
 ## sync
 
-Locks, barriers and channels for threads, in native programs. Each `_new` gives a handle, which is released with the matching `_free`. A handle is an address: using one after it is freed, or another number, is not checked and can crash the program.
+Locks, barriers and channels for threads, in native programs. Each `_new` gives a handle, which is released with the matching `_free`. A function raises for a number that is not the handle of its kind, such as one that was freed. The handle `0` does nothing.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -639,7 +639,7 @@ Locks, barriers and channels for threads, in native programs. Each `_new` gives 
 | `sync.barrier_new(count)` | A barrier for `count` threads, at least 1. | |
 | `sync.barrier_wait(barrier)` | Waits until `count` threads have arrived. | |
 | `sync.barrier_free(barrier)` | Releases the handle. | |
-| `sync.channel_new(capacity)` | A queue between threads that holds up to `capacity` values, at least 1. | |
+| `sync.channel_new(capacity)` | A queue between threads that holds up to `capacity` values, at least 1 and at most 16777216. | |
 | `sync.channel_send(channel, value)` | Adds a value and waits while the channel is full. Returns `false` if the channel is closed. | |
 | `sync.channel_recv(channel)` | Takes the oldest value and waits while the channel is empty. `nil` when it is closed and empty. | |
 | `sync.channel_try_recv(channel)` | The oldest value, or `nil` at once if there is none. | |
@@ -648,7 +648,7 @@ Locks, barriers and channels for threads, in native programs. Each `_new` gives 
 
 ## atomic
 
-Operations on raw memory that no other thread can interrupt, and memory fences. `address` is an address from [mem](#mem) or an arena, aligned to the size of the value; it is not checked. `u32` is 4 bytes and `u64` and `i64` are 8. All operations are sequentially consistent.
+Operations on raw memory that no other thread can interrupt, and memory fences. `address` is an address from [mem](#mem) or an arena, aligned to the size of the value. The null address raises; any other address is not checked. `u32` is 4 bytes and `u64` and `i64` are 8. All operations are sequentially consistent.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -680,11 +680,11 @@ Operations on raw memory that no other thread can interrupt, and memory fences. 
 
 ## arena
 
-A block of raw memory that is handed out from the front and released all at once. An arena is an address, which is not checked.
+A block of raw memory that is handed out from the front and released all at once. An arena is a handle; a function raises for a number that is not one.
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `arena.new(capacity)` | An arena of `capacity` bytes; 64 if `capacity` is 0 or less. `0` if there is no memory. | |
+| `arena.new(capacity)` | An arena of `capacity` bytes; 64 if `capacity` is 0 or less. Raises if there is no memory. | |
 | `arena.alloc(arena, size)` | The address of the next `size` bytes, aligned to 16, or `0` if they do not fit or `size` is 0 or less. | |
 | `arena.used(arena)` | The number of bytes handed out. | |
 | `arena.reset(arena)` | Makes the whole arena free again. Addresses from before must not be used. | |
@@ -749,7 +749,7 @@ Buffers and pointers for calling C libraries. A *cbuf* is a buffer of a fixed si
 
 ## mem
 
-Raw memory. An address is an int; `0` is the null address. Nothing checks that an address is valid: a wrong one corrupts data or crashes the program. See [systems and memory](systems-and-memory.md).
+Raw memory. An address is an int; `0` is the null address. Reading or writing at the null address raises. Nothing else checks that an address is valid: a wrong one corrupts data or crashes the program. See [systems and memory](systems-and-memory.md).
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -810,7 +810,7 @@ Raw memory. An address is an int; `0` is the null address. Nothing checks that a
 
 ## simd
 
-Loops over arrays of floats in raw memory, written to use the vector units of the processor. The arguments `a`, `b`, `x`, `y` and `out` are addresses, and `n` is a number of elements. The `f32` names use 4-byte floats. Addresses are not checked.
+Loops over arrays of floats in raw memory, written to use the vector units of the processor. The arguments `a`, `b`, `x`, `y` and `out` are addresses, and `n` is a number of elements. The `f32` names use 4-byte floats. A null address raises when there is something to read or write; other addresses are not checked.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -825,7 +825,7 @@ Loops over arrays of floats in raw memory, written to use the vector units of th
 
 ## tensor
 
-Arrays of numbers for numeric work. There are two kinds, and their functions do not mix. A *tensor* is a matrix of 32-bit floats. An *N-D tensor*, with the `nd_` functions, has any number of dimensions, a type and gradients. Both are handles, numbers that stay valid until `free` or `nd_free`; a tensor function raises for a handle that is not valid, and for shapes that do not fit.
+Arrays of numbers for numeric work. There are two kinds, and their functions do not mix. A *tensor* is a matrix of 32-bit floats. An *N-D tensor*, with the `nd_` functions, has any number of dimensions, a type and gradients. Both are handles, numbers that stay valid until `free` or `nd_free`; a tensor function raises for a handle that is not valid, for shapes that do not fit, for a value that is not a number, and for a tensor of more than 268435456 elements.
 
 | Function | What it does | Example |
 | --- | --- | --- |

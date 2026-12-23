@@ -1,0 +1,61 @@
+get of a number: tensor.get: invalid or freed tensor handle
+add of a number: tensor.add: invalid or freed tensor handle
+rows of -1: tensor.rows: invalid or freed tensor handle
+to_list of text: tensor.to_list: invalid or freed tensor handle
+zeros too large: tensor.zeros: a tensor has at most 268435456 elements
+ones too large: tensor.ones: a tensor has at most 268435456 elements
+full too large: tensor.full: a tensor has at most 268435456 elements
+from_list too large: tensor.from_list: a tensor has at most 268435456 elements
+nd too large: tensor.nd: a tensor has at most 268435456 elements
+nd of no elements: 0
+full of nil: tensor.full: expected a number
+scale by text: tensor.scale: expected a number
+set to nil: tensor.set: expected a number
+from_list of text: tensor.from_list: expected a number
+row 0.5: 2.0
+after free: tensor.rows: invalid or freed tensor handle
+subnormal: 1.0
+popcount of 2.5: 1
+popcount of 1e300: 63
+year too large: datetime.from_parts: value out of range
+hour too large: datetime.from_parts: value out of range
+first year: -292277022657
+year 33658: 33658-09-27 01:46:40
+time too large: time value out of range
+any int: true
+hkdf: 8160
+hkdf too long: crypto.hkdf_sha256: the length must be at most 8160 bytes
+pbkdf2 rounds: crypto.pbkdf2_sha256: too much work: the rounds times the length in blocks of 32 bytes must be at most 20000000
+pbkdf2 length: crypto.pbkdf2_sha256: the length must be at most 1048576 bytes
+argon2 memory: crypto.argon2id: the memory must be at most 2097152 KiB
+argon2 rounds: crypto.argon2id: too much work: the memory in KiB times the rounds must be at most 8388608
+random bytes: crypto.random_bytes: the count must be at most 16777216
+random hex: crypto.random_hex: the count must be at most 16777216
+power: bigint.pow: the result is too large: the digits of the base times the exponent must be at most 100000
+power of 1: -1
+division: decimal.div_scale: scale must be at most 1000000
+freed mutex: sync.mutex_unlock: invalid or freed handle
+mutex 5: sync.mutex_free: invalid or freed handle
+spinlock 5: sync.spinlock_lock: invalid or freed handle
+barrier 5: sync.barrier_wait: invalid or freed handle
+channel 5: sync.channel_try_recv: invalid or freed handle
+channel of a mutex: sync.channel_close: invalid or freed handle
+channel 0: nil
+channel too large: sync.channel_new: the capacity must be at most 16777216
+arena 5: arena.used: invalid or freed handle
+freed arena: arena.alloc: invalid or freed handle
+gpu event: nil
+read of 0: raises
+read of nil: raises
+read of text: raises
+write of 0: raises
+copy to 0: raises
+set of 0: raises
+zero of 0: raises
+copy of nothing: nil
+atomic load of 0: raises
+atomic add of nil: raises
+sum of 0: raises
+sum of nothing: 0.0
+no function: raises
+read back: 7

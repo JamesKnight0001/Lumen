@@ -326,16 +326,15 @@ LumenVal lumen_time_now(void) {
 #endif
 }
 
+static void l2_split_unix(int64_t secs, int64_t *yr, int *mo, int *da, int *hr, int *mi, int *sc, int *wd);
+
 LumenVal lumen_time_format(LumenVal secs) {
-    time_t t = (time_t)lumen_double_to_i64(as_num(secs), "time value out of range");
-    struct tm tmv = {0};
-#ifdef _WIN32
-    if (gmtime_s(&tmv, &t) != 0) lumen_die("time value out of range");
-#else
-    if (!gmtime_r(&t, &tmv)) lumen_die("time value out of range");
-#endif
-    char buf[32];
-    strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tmv);
+    int64_t t = lumen_double_to_i64(as_num(secs), "time value out of range");
+    /* Not gmtime: its range differs from one system to another. */
+    int64_t yr = 0; int mo = 0, da = 0, hr = 0, mi = 0, sc = 0, wd = 0;
+    l2_split_unix(t, &yr, &mo, &da, &hr, &mi, &sc, &wd);
+    char buf[48];
+    snprintf(buf, sizeof buf, "%04lld-%02d-%02d %02d:%02d:%02d", (long long)yr, mo, da, hr, mi, sc);
     return lumen_str_new(buf);
 }
 

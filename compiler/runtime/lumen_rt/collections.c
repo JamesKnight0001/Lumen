@@ -700,6 +700,10 @@ LumenVal lumen_bigint_pow(LumenVal av, LumenVal ev) {
     if (e < 0) return lumen_str_new("0");
     if (e == 0) return lumen_str_new("1");
     RtBig base = rt_big_parse_val(av);
+    /* 0 and 1 stay small. The Rust engines have the same rule. */
+    int small = base.len == 1 && (base.dig[0] == '0' || base.dig[0] == '1');
+    if (!small && e > 100000 / (int64_t)base.len)
+        lumen_die("bigint.pow: the result is too large: the digits of the base times the exponent must be at most 100000");
     int rsign = (base.sign < 0 && (e & 1)) ? -1 : 1;
     char *res = (char *)rt_alloc(2); res[0] = '1'; res[1] = '\0'; size_t rlen = 1;
     char *cur = base.dig; size_t clen = base.len; base.dig = NULL;

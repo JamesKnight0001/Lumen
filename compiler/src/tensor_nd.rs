@@ -206,10 +206,19 @@ fn parse_shape(v: &Value, who: &str) -> Result<Vec<usize>, String> {
         }
         out.push(d as usize);
     }
+    let max = crate::builtins::TENSOR_MAX;
+    let numel = out.iter().try_fold(1usize, |p, &d| p.checked_mul(d.min(max + 1)));
+    let empty = out.contains(&0);
+    if out.iter().any(|&d| d > max) || (!empty && numel.map_or(true, |n| n > max)) {
+        return Err(format!("tensor.nd: a tensor has at most {max} elements"));
+    }
     Ok(out)
 }
 
 fn shape_numel(shape: &[usize]) -> usize {
+    if shape.contains(&0) {
+        return 0;
+    }
     shape.iter().copied().product::<usize>()
 }
 

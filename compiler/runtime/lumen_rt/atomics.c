@@ -12,12 +12,12 @@ LUMEN_ATOMIC_FENCE(lumen_atomic_fence_release, __ATOMIC_RELEASE)
 
 #define LUMEN_ATOMIC_LOAD(symbol, name, type) \
     LumenVal symbol(LumenVal pv) { \
-        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
         return lumen_from_int((int64_t)__atomic_load_n(p, __ATOMIC_SEQ_CST)); \
     }
 #define LUMEN_ATOMIC_STORE(symbol, name, type) \
     LumenVal symbol(LumenVal pv, LumenVal vv) { \
-        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
         type v = (type)lumen_require_int(vv, name ": val must be int"); \
         __atomic_store_n(p, v, __ATOMIC_SEQ_CST); \
         return lumen_nil(); \
@@ -25,13 +25,13 @@ LUMEN_ATOMIC_FENCE(lumen_atomic_fence_release, __ATOMIC_RELEASE)
 /* `op` changes the number and gives the one that was there before. */
 #define LUMEN_ATOMIC_CHANGE(symbol, name, type, op) \
     LumenVal symbol(LumenVal pv, LumenVal vv) { \
-        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
         type v = (type)lumen_require_int(vv, name ": val must be int"); \
         return lumen_from_int((int64_t)op(p, v, __ATOMIC_SEQ_CST)); \
     }
 #define LUMEN_ATOMIC_CAS(symbol, name, type) \
     LumenVal symbol(LumenVal pv, LumenVal ev, LumenVal nv) { \
-        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
         type e = (type)lumen_require_int(ev, name ": expected must be int"); \
         type n = (type)lumen_require_int(nv, name ": new must be int"); \
         return lumen_bool(__atomic_compare_exchange_n(p, &e, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); \
@@ -176,6 +176,7 @@ int64_t lumen_raw_thread_spawn(void *fn_ptr, int64_t arg) {
         free(t); lumen_die("thread.spawn: pthread_create failed");
     }
 #endif
+    rt_handle_add(t, RT_THREAD);
     return (int64_t)(uintptr_t)t;
 }
 
@@ -189,6 +190,7 @@ int64_t lumen_raw_thread_join(int64_t h) {
     pthread_join(t->handle, NULL);
 #endif
     int64_t res = t->raw_res;
+    rt_handle_remove(t, RT_THREAD);
     free(t);
     return res;
 }
@@ -204,6 +206,7 @@ LumenVal lumen_thread_spawn(LumenVal fn_val, LumenVal arg_val) {
         t->fn_val = fn_val;
         t->arg_val = arg_val;
         gc_register_thread_root(t);
+        rt_handle_add(t, RT_THREAD);
 #ifdef _WIN32
         uintptr_t h = _beginthreadex(NULL, 0, lumen_thread_trampoline, t, 0, NULL);
         if (!h) { gc_unregister_thread_root(t); free(t); lumen_die("thread.spawn: failed to start thread"); }
@@ -221,7 +224,7 @@ LumenVal lumen_thread_spawn(LumenVal fn_val, LumenVal arg_val) {
 }
 
 LumenVal lumen_thread_join(LumenVal hv) {
-    int64_t h = lumen_require_int(hv, "thread.join: handle must be int");
+    int64_t h = (int64_t)(uintptr_t)rt_handle(hv, RT_THREAD, "thread.join");
     if (!h) return lumen_nil();
     LumenThread *t = (LumenThread *)(uintptr_t)h;
 #ifdef _WIN32
@@ -232,6 +235,7 @@ LumenVal lumen_thread_join(LumenVal hv) {
 #endif
     LumenVal rv = t->is_closure ? __atomic_load_n(&t->result_val, __ATOMIC_ACQUIRE) : lumen_from_int(t->raw_res);
     gc_unregister_thread_root(t);
+    rt_handle_remove(t, RT_THREAD);
     free(t);
     return rv;
 }
@@ -240,9 +244,10 @@ LumenVal lumen_thread_join(LumenVal hv) {
    finishes, so a server that starts one thread per connection does not keep
    a handle per connection forever. The handle must not be joined after this. */
 LumenVal lumen_thread_detach_handle(LumenVal hv) {
-    int64_t h = lumen_require_int(hv, "thread.detach: handle must be int");
+    int64_t h = (int64_t)(uintptr_t)rt_handle(hv, RT_THREAD, "thread.detach");
     if (!h) return lumen_nil();
     LumenThread *t = (LumenThread *)(uintptr_t)h;
+    rt_handle_remove(t, RT_THREAD);
 #ifdef _WIN32
     CloseHandle(t->handle);
 #else

@@ -157,6 +157,8 @@ LumenVal lumen_crypto_hkdf_sha256(LumenVal ikmv, LumenVal saltv, LumenVal infov,
     uint8_t *salt = rt_extract_bytes(saltv, &sl, "crypto.hkdf_sha256");
     uint8_t *info = rt_extract_bytes(infov, &il, "crypto.hkdf_sha256");
     int64_t olen = lumen_to_int(lenv); if (olen < 0) olen = 0;
+    /* RFC 5869: at most 255 blocks of 32 bytes. */
+    if (olen > 255 * 32) lumen_die("crypto.hkdf_sha256: the length must be at most 8160 bytes");
     uint8_t zsalt[32] = {0}, prk[32];
     l2_hmac_sha256_raw(sl ? salt : zsalt, sl ? sl : 32, ikm, ikl, prk);
     uint8_t *okm = (uint8_t *)rt_alloc((size_t)olen ? (size_t)olen : 1);
@@ -181,6 +183,9 @@ LumenVal lumen_crypto_pbkdf2_sha256(LumenVal pv, LumenVal sv, LumenVal itv, Lume
     uint8_t *salt = rt_extract_bytes(sv, &sl, "crypto.pbkdf2_sha256");
     int64_t iters = lumen_to_int(itv); if (iters < 1) iters = 1;
     int64_t dklen = lumen_to_int(dklv); if (dklen < 0) dklen = 0;
+    if (dklen > 1 << 20) lumen_die("crypto.pbkdf2_sha256: the length must be at most 1048576 bytes");
+    if (dklen && iters > 20000000 / ((dklen + 31) / 32))
+        lumen_die("crypto.pbkdf2_sha256: too much work: the rounds times the length in blocks of 32 bytes must be at most 20000000");
     uint8_t *out = (uint8_t *)rt_alloc((size_t)dklen ? (size_t)dklen : 1);
     uint8_t *sb = (uint8_t *)rt_alloc(sl + 4);
     if (sl) memcpy(sb, salt, sl);
@@ -313,6 +318,10 @@ LumenVal lumen_crypto_argon2id(LumenVal pv, LumenVal sv, LumenVal mv, LumenVal i
     int64_t m_req = lumen_to_int(mv); if (m_req < 8) m_req = 8;
     size_t seg_len = (size_t)(m_req / 4), m_blocks = seg_len * 4;
     int64_t t_cost = lumen_to_int(itv); if (t_cost < 1) t_cost = 1;
+    /* 2 GiB is the larger of the two settings that RFC 9106 advises. */
+    if (m_req > 1 << 21) lumen_die("crypto.argon2id: the memory must be at most 2097152 KiB");
+    if (t_cost > (1 << 23) / m_req)
+        lumen_die("crypto.argon2id: too much work: the memory in KiB times the rounds must be at most 8388608");
     int64_t ol = lumen_to_int(olv); if (ol < 4) ol = 4; if (ol > 1024) ol = 1024;
 
     uint8_t *h0_in = (uint8_t *)rt_alloc(44 + pl + sl);

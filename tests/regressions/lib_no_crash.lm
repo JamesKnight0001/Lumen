@@ -1,0 +1,117 @@
+# LIB-24: a wrong argument raises an error. It does not crash the program, hang
+# it or take all its memory.
+import arena
+import atomic
+import bigint
+import bits
+import crypto
+import datetime
+import decimal
+import gpu
+import mem
+import parallel
+import rand
+import simd
+import sync
+import tensor
+import time
+
+fn show(name, f):
+    try:
+        let value = f()
+        print(f"{name}: {value}")
+    catch e:
+        print(f"{name}: {e}")
+
+# The message of these differs between the engines.
+fn raises(name, f):
+    try:
+        f()
+        print(f"{name}: no error")
+    catch e:
+        print(f"{name}: raises")
+
+fn tensors():
+    let t = tensor.from_list(1, 2, [1.0, 2.0])
+    show("get of a number", fn() = tensor.get(5, 0, 0))
+    show("add of a number", fn() = tensor.add(5, t))
+    show("rows of -1", fn() = tensor.rows(-1))
+    show("to_list of text", fn() = tensor.to_list("abc"))
+    show("zeros too large", fn() = tensor.zeros(9223372036854775807, 2))
+    show("ones too large", fn() = tensor.ones(100000, 100000))
+    show("full too large", fn() = tensor.full(1, 9223372036854775807, 1.0))
+    show("from_list too large", fn() = tensor.from_list(4294967296, 4294967296, []))
+    show("nd too large", fn() = tensor.nd_zeros([1000000, 1000000], "f32"))
+    show("nd of no elements", fn() = tensor.nd_numel(tensor.nd_zeros([0, 4], "f32")))
+    show("full of nil", fn() = tensor.full(1, 2, nil))
+    show("scale by text", fn() = tensor.scale(t, "abc"))
+    show("set to nil", fn() = tensor.set(t, 0, 0, nil))
+    show("from_list of text", fn() = tensor.from_list(1, 2, ["a", "b"]))
+    show("row 0.5", fn() = tensor.get(t, 0.5, 1))
+    tensor.free(t)
+    tensor.free(t)
+    show("after free", fn() = tensor.rows(t))
+
+fn numbers():
+    show("subnormal", fn() = bits.f16_to_f32(1) * 16777216.0)
+    show("popcount of 2.5", fn() = bits.popcount(2.5))
+    show("popcount of 1e300", fn() = bits.popcount(1e300))
+    show("year too large", fn() = datetime.from_parts(9223372036854775807, 1, 1, 1, 1, 1))
+    show("hour too large", fn() = datetime.from_parts(2000, 1, 1, 9223372036854775807, 1, 1))
+    show("first year", fn() = datetime.format(-9223372036854775807, "%Y"))
+    show("year 33658", fn() = time.format(1000000000000))
+    show("time too large", fn() = time.format(1e300))
+    show("any int", fn() = rand.int(-9223372036854775807, 9223372036854775807) != nil)
+    show("hkdf", fn() = crypto.hkdf_sha256("k", "s", "i", 8160).len())
+    show("hkdf too long", fn() = crypto.hkdf_sha256("k", "s", "i", 8161))
+    show("pbkdf2 rounds", fn() = crypto.pbkdf2_sha256("k", "s", 9223372036854775807, 8))
+    show("pbkdf2 length", fn() = crypto.pbkdf2_sha256("k", "s", 2, 9223372036854775807))
+    show("argon2 memory", fn() = crypto.argon2id("password", "saltsalt", 9223372036854775807, 1, 16))
+    show("argon2 rounds", fn() = crypto.argon2id("password", "saltsalt", 64, 9223372036854775807, 16))
+    show("random bytes", fn() = crypto.random_bytes(9223372036854775807))
+    show("random hex", fn() = crypto.random_hex(16777217))
+    show("power", fn() = bigint.pow("2", 9223372036854775807))
+    show("power of 1", fn() = bigint.pow("-1", 9223372036854775807))
+    show("division", fn() = decimal.div_scale("1", "3", 100000000))
+
+fn handles():
+    let m = sync.mutex_new()
+    sync.mutex_free(m)
+    show("freed mutex", fn() = sync.mutex_unlock(m))
+    show("mutex 5", fn() = sync.mutex_free(5))
+    show("spinlock 5", fn() = sync.spinlock_lock(5))
+    show("barrier 5", fn() = sync.barrier_wait(5))
+    show("channel 5", fn() = sync.channel_try_recv(5))
+    show("channel of a mutex", fn() = sync.channel_close(sync.mutex_new()))
+    show("channel 0", fn() = sync.channel_try_recv(0))
+    show("channel too large", fn() = sync.channel_new(9223372036854775807))
+    show("arena 5", fn() = arena.used(5))
+    let a = arena.new(64)
+    arena.free(a)
+    show("freed arena", fn() = arena.alloc(a, 8))
+    show("gpu event", fn() = gpu.event_destroy(5))
+
+fn pointers():
+    raises("read of 0", fn() = mem.read_u8(0))
+    raises("read of nil", fn() = mem.read_u8(nil))
+    raises("read of text", fn() = mem.read_i64("abc"))
+    raises("write of 0", fn() = mem.write_u32(0, 1))
+    raises("copy to 0", fn() = mem.copy(0, 0, 4))
+    raises("set of 0", fn() = mem.set(0, 1, 4))
+    raises("zero of 0", fn() = mem.zero(0, 4))
+    show("copy of nothing", fn() = mem.copy(0, 0, 0))
+    raises("atomic load of 0", fn() = atomic.load_u32(0))
+    raises("atomic add of nil", fn() = atomic.fetch_add_i64(nil, 1))
+    raises("sum of 0", fn() = simd.sum_f32(0, 4))
+    show("sum of nothing", fn() = simd.sum_f32(0, 0))
+    raises("no function", fn() = parallel.for_range(0, 1, 0, 0))
+    let p = mem.alloc(8)
+    mem.write_u32(p, 7)
+    show("read back", fn() = mem.read_u32(p))
+    mem.free(p)
+
+fn main():
+    tensors()
+    numbers()
+    handles()
+    pointers()

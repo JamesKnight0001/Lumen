@@ -527,10 +527,18 @@ LumenVal lumen_gpu_load_ptx(LumenVal ptxv) {
     if (!ptx || !ptx[0]) return lumen_from_int(0);
     void *mod = NULL;
     if (lumen_cu.cuModuleLoadData(&mod, ptx) != 0) return lumen_from_int(0);
+    if (mod) rt_handle_add(mod, RT_GPU_MODULE);
     return lumen_from_int((int64_t)(uintptr_t)mod);
 }
+/* A handle that the driver gave out. Any other number is taken as none, since
+   the driver reads through what it is given. */
+static void *rt_gpu_handle(LumenVal v, int kind, const char *who) {
+    uintptr_t a = (uintptr_t)lumen_require_int(v, who);
+    return rt_handle_live(a, kind) ? (void *)a : NULL;
+}
+
 LumenVal lumen_gpu_unload_module(LumenVal mv) {
-    void *m = (void *)(uintptr_t)lumen_require_int(mv, "gpu.unload_module");
+    void *m = rt_gpu_handle(mv, RT_GPU_MODULE, "gpu.unload_module");
     if (m) {
         lumen_lock_acq(&lumen_gpu_lock);
         for (int i = 0; i < lumen_gpu_fn_cache_len; i++) {
@@ -543,10 +551,11 @@ LumenVal lumen_gpu_unload_module(LumenVal mv) {
         if (lumen_cu.cuModuleUnload) lumen_cu.cuModuleUnload(m);
     }
     if (m == lumen_gpu_cur_mod) lumen_gpu_cur_mod = NULL;
+    if (m) rt_handle_remove(m, RT_GPU_MODULE);
     return lumen_nil();
 }
 LumenVal lumen_gpu_set_module(LumenVal mv) {
-    void *m = (void *)(uintptr_t)lumen_require_int(mv, "gpu.set_module");
+    void *m = rt_gpu_handle(mv, RT_GPU_MODULE, "gpu.set_module");
     lumen_gpu_cur_mod = m;
     return lumen_nil();
 }
@@ -588,22 +597,24 @@ LumenVal lumen_gpu_stream_create(void) {
     if (!lumen_gpu_load_driver() || !lumen_cu.cuStreamCreate) return lumen_from_int(0);
     void *s = NULL;
     if (lumen_cu.cuStreamCreate(&s, 0) != 0) return lumen_from_int(0);
+    if (s) rt_handle_add(s, RT_GPU_STREAM);
     return lumen_from_int((int64_t)(uintptr_t)s);
 }
 LumenVal lumen_gpu_stream_destroy(LumenVal sv) {
-    void *s = (void *)(uintptr_t)lumen_require_int(sv, "gpu.stream_destroy");
+    void *s = rt_gpu_handle(sv, RT_GPU_STREAM, "gpu.stream_destroy");
     if (s && lumen_cu.cuStreamDestroy) lumen_cu.cuStreamDestroy(s);
     if (s == lumen_gpu_cur_stream) lumen_gpu_cur_stream = NULL;
+    if (s) rt_handle_remove(s, RT_GPU_STREAM);
     return lumen_nil();
 }
 LumenVal lumen_gpu_stream_sync(LumenVal sv) {
-    void *s = (void *)(uintptr_t)lumen_require_int(sv, "gpu.stream_sync");
+    void *s = rt_gpu_handle(sv, RT_GPU_STREAM, "gpu.stream_sync");
     if (!lumen_cu.initialized || !lumen_cu.cuStreamSynchronize) return lumen_bool(0);
     return lumen_bool(lumen_cu.cuStreamSynchronize(s) == 0);
 }
 LumenVal lumen_gpu_set_stream(LumenVal sv) {
     int64_t h = lumen_require_int(sv, "gpu.set_stream");
-    lumen_gpu_cur_stream = (void *)(uintptr_t)h;
+    lumen_gpu_cur_stream = rt_handle_live((uintptr_t)h, RT_GPU_STREAM) ? (void *)(uintptr_t)h : NULL;
     return lumen_nil();
 }
 LumenVal lumen_gpu_copy_d2d_async(LumenVal dst_hv, LumenVal src_hv, LumenVal szv) {
@@ -622,25 +633,26 @@ LumenVal lumen_gpu_event_create(void) {
     void *ev = NULL;
     int rc = lumen_cu.cuEventCreate(&ev, 0);
     if (rc != 0) { lumen_gpu_record_error("cuEventCreate", rc); return lumen_from_int(0); }
+    if (ev) rt_handle_add(ev, RT_GPU_EVENT);
     return lumen_from_int((int64_t)(uintptr_t)ev);
 }
 LumenVal lumen_gpu_event_record(LumenVal evv) {
-    void *ev = (void *)(uintptr_t)lumen_require_int(evv, "gpu.event_record");
+    void *ev = rt_gpu_handle(evv, RT_GPU_EVENT, "gpu.event_record");
     if (!lumen_cu.initialized || !ev || !lumen_cu.cuEventRecord) return lumen_bool(0);
     int rc = lumen_cu.cuEventRecord(ev, lumen_gpu_cur_stream);
     if (rc != 0) { lumen_gpu_record_error("cuEventRecord", rc); return lumen_bool(0); }
     return lumen_bool(1);
 }
 LumenVal lumen_gpu_event_sync(LumenVal evv) {
-    void *ev = (void *)(uintptr_t)lumen_require_int(evv, "gpu.event_sync");
+    void *ev = rt_gpu_handle(evv, RT_GPU_EVENT, "gpu.event_sync");
     if (!lumen_cu.initialized || !ev || !lumen_cu.cuEventSynchronize) return lumen_bool(0);
     int rc = lumen_cu.cuEventSynchronize(ev);
     if (rc != 0) { lumen_gpu_record_error("cuEventSynchronize", rc); return lumen_bool(0); }
     return lumen_bool(1);
 }
 LumenVal lumen_gpu_event_elapsed_ms(LumenVal sv, LumenVal ev) {
-    void *a = (void *)(uintptr_t)lumen_require_int(sv, "gpu.event_elapsed_ms: start");
-    void *b = (void *)(uintptr_t)lumen_require_int(ev, "gpu.event_elapsed_ms: end");
+    void *a = rt_gpu_handle(sv, RT_GPU_EVENT, "gpu.event_elapsed_ms: start");
+    void *b = rt_gpu_handle(ev, RT_GPU_EVENT, "gpu.event_elapsed_ms: end");
     if (!lumen_cu.initialized || !a || !b || !lumen_cu.cuEventElapsedTime) return lumen_from_double(0.0);
     float ms = 0.0f;
     int rc = lumen_cu.cuEventElapsedTime(&ms, a, b);
@@ -648,8 +660,9 @@ LumenVal lumen_gpu_event_elapsed_ms(LumenVal sv, LumenVal ev) {
     return lumen_from_double((double)ms);
 }
 LumenVal lumen_gpu_event_destroy(LumenVal evv) {
-    void *ev = (void *)(uintptr_t)lumen_require_int(evv, "gpu.event_destroy");
+    void *ev = rt_gpu_handle(evv, RT_GPU_EVENT, "gpu.event_destroy");
     if (ev && lumen_cu.cuEventDestroy) lumen_cu.cuEventDestroy(ev);
+    if (ev) rt_handle_remove(ev, RT_GPU_EVENT);
     return lumen_nil();
 }
 LumenVal lumen_gpu_graph_begin(void) {
@@ -674,17 +687,19 @@ LumenVal lumen_gpu_graph_end(void) {
     rc = lumen_cu.cuGraphInstantiate(&exec, graph, NULL, NULL, 0);
     if (lumen_cu.cuGraphDestroy) lumen_cu.cuGraphDestroy(graph);
     if (rc != 0 || !exec) { lumen_gpu_record_error("cuGraphInstantiate", rc); return lumen_from_int(0); }
+    if (exec) rt_handle_add(exec, RT_GPU_GRAPH);
     return lumen_from_int((int64_t)(uintptr_t)exec);
 }
 LumenVal lumen_gpu_graph_launch(LumenVal gv) {
-    void *exec = (void *)(uintptr_t)lumen_require_int(gv, "gpu.graph_launch");
+    void *exec = rt_gpu_handle(gv, RT_GPU_GRAPH, "gpu.graph_launch");
     if (!lumen_cu.initialized || !exec || !lumen_cu.cuGraphLaunch) return lumen_bool(0);
     int rc = lumen_cu.cuGraphLaunch(exec, lumen_gpu_cur_stream);
     if (rc != 0) { lumen_gpu_record_error("cuGraphLaunch", rc); return lumen_bool(0); }
     return lumen_bool(1);
 }
 LumenVal lumen_gpu_graph_destroy(LumenVal gv) {
-    void *exec = (void *)(uintptr_t)lumen_require_int(gv, "gpu.graph_destroy");
+    void *exec = rt_gpu_handle(gv, RT_GPU_GRAPH, "gpu.graph_destroy");
     if (exec && lumen_cu.cuGraphExecDestroy) lumen_cu.cuGraphExecDestroy(exec);
+    if (exec) rt_handle_remove(exec, RT_GPU_GRAPH);
     return lumen_nil();
 }

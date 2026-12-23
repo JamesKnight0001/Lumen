@@ -1,4 +1,76 @@
 
+// --- handles: the sync, thread, arena and tensor modules give a program the
+// address of a record. A call checks that it got such an address, so that a
+// number made up or freed earlier raises an error instead of a crash.
+// Lookups take no lock. Each segment is twice as large as the one before it,
+// and at least half of its slots stay empty, so a probe ends.
+enum { RT_ARENA = 1, RT_MUTEX, RT_SPINLOCK, RT_BARRIER, RT_CHANNEL, RT_THREAD, RT_TENSOR,
+       RT_GPU_MODULE, RT_GPU_STREAM, RT_GPU_EVENT, RT_GPU_GRAPH };
+/* A table entry is an address with its kind above the bits that addresses use. */
+#define RT_HANDLE_KEY(address, kind) ((uintptr_t)(address) | ((uintptr_t)(kind) << 56))
+#define RT_HANDLE_GONE ((uintptr_t)1)
+#define RT_HANDLE_SEGMENTS 26
+static uintptr_t *rt_handle_table[RT_HANDLE_SEGMENTS];
+static size_t rt_handle_used[RT_HANDLE_SEGMENTS];
+static int rt_handle_lock;
+
+static uintptr_t *rt_handle_slot(uintptr_t key) {
+    for (int s = 0; s < RT_HANDLE_SEGMENTS; s++) {
+        uintptr_t *table = __atomic_load_n(&rt_handle_table[s], __ATOMIC_ACQUIRE);
+        if (!table) break;
+        size_t mask = ((size_t)64 << s) - 1;
+        for (size_t i = (size_t)(key >> 4) & mask;; i = (i + 1) & mask) {
+            uintptr_t e = __atomic_load_n(&table[i], __ATOMIC_ACQUIRE);
+            if (e == key) return &table[i];
+            if (!e) break;
+        }
+    }
+    return NULL;
+}
+static void rt_handle_add(void *record, int kind) {
+    uintptr_t key = RT_HANDLE_KEY(record, kind);
+    while (__atomic_exchange_n(&rt_handle_lock, 1, __ATOMIC_ACQUIRE)) {}
+    for (int s = 0; s < RT_HANDLE_SEGMENTS; s++) {
+        size_t size = (size_t)64 << s;
+        if (!rt_handle_table[s]) {
+            uintptr_t *table = (uintptr_t *)calloc(size, sizeof(uintptr_t));
+            if (!table) break;
+            __atomic_store_n(&rt_handle_table[s], table, __ATOMIC_RELEASE);
+        }
+        uintptr_t *table = rt_handle_table[s];
+        size_t i = (size_t)(key >> 4) & (size - 1);
+        while (table[i] && table[i] != RT_HANDLE_GONE) i = (i + 1) & (size - 1);
+        if (!table[i]) {
+            if (rt_handle_used[s] >= size / 2) continue;
+            rt_handle_used[s]++;
+        }
+        __atomic_store_n(&table[i], key, __ATOMIC_RELEASE);
+        __atomic_store_n(&rt_handle_lock, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&rt_handle_lock, 0, __ATOMIC_RELEASE);
+    lumen_die("out of memory");
+}
+static void rt_handle_remove(void *record, int kind) {
+    uintptr_t *slot = rt_handle_slot(RT_HANDLE_KEY(record, kind));
+    if (slot) __atomic_store_n(slot, RT_HANDLE_GONE, __ATOMIC_RELEASE);
+}
+static int rt_handle_live(uintptr_t record, int kind) {
+    return !(record >> 56) && rt_handle_slot(RT_HANDLE_KEY(record, kind)) != NULL;
+}
+static void rt_handle_die(const char *who, const char *what) {
+    static __thread char message[96];
+    snprintf(message, sizeof message, "%s: %s", who, what);
+    lumen_die(message);
+}
+/* The record behind the handle `v`. The handle 0 gives NULL. */
+static void *rt_handle(LumenVal v, int kind, const char *who) {
+    if (!is_int(v)) rt_handle_die(who, "handle must be int");
+    uintptr_t a = (uintptr_t)lumen_to_int(v);
+    if (a && !rt_handle_live(a, kind)) rt_handle_die(who, "invalid or freed handle");
+    return (void *)a;
+}
+
 // --- mem module: raw memory allocation, typed reads/writes, volatile MMIO, fence ---
 static inline uintptr_t lumen_mem_addr(LumenVal v, const char *who) {
     if (!is_int(v)) lumen_die(who);
@@ -8,6 +80,12 @@ static inline void *lumen_mem_ptr(LumenVal v, const char *who) {
     uintptr_t a = lumen_mem_addr(v, who);
     if (a == 0) lumen_die("mem: null pointer dereference");
     return (void *)a;
+}
+
+/* The address of an inline `mem` or `atomic` access of the LLVM backend, when
+   its value is not an int that is stored in the value itself. */
+int64_t lumen_mem_checked(LumenVal v) {
+    return (int64_t)(uintptr_t)lumen_mem_ptr(v, "mem: expected int");
 }
 
 LumenVal lumen_mem_alloc(LumenVal szv) {
@@ -37,6 +115,7 @@ LumenVal lumen_mem_copy(LumenVal dstv, LumenVal srcv, LumenVal nv) {
     int64_t n = lumen_require_int(nv, "mem.copy: size must be int");
     uintptr_t dst = lumen_mem_addr(dstv, "mem.copy: dst must be int");
     uintptr_t src = lumen_mem_addr(srcv, "mem.copy: src must be int");
+    if (n > 0 && (!dst || !src)) lumen_die("mem.copy: null pointer dereference");
     if (n > 0) memmove((void *)dst, (const void *)src, (size_t)n);
     return lumen_nil();
 }
@@ -44,6 +123,7 @@ LumenVal lumen_mem_set(LumenVal dstv, LumenVal bv, LumenVal nv) {
     int64_t b = lumen_require_int(bv, "mem.set: byte must be int");
     int64_t n = lumen_require_int(nv, "mem.set: size must be int");
     uintptr_t dst = lumen_mem_addr(dstv, "mem.set: dst must be int");
+    if (n > 0 && (!dst)) lumen_die("mem.set: null pointer dereference");
     if (n > 0) memset((void *)dst, (int)(unsigned char)b, (size_t)n);
     return lumen_nil();
 }
@@ -51,6 +131,7 @@ LumenVal lumen_mem_cmp(LumenVal av, LumenVal bv, LumenVal nv) {
     int64_t n = lumen_require_int(nv, "mem.cmp: size must be int");
     uintptr_t a = lumen_mem_addr(av, "mem.cmp: ptr a must be int");
     uintptr_t b = lumen_mem_addr(bv, "mem.cmp: ptr b must be int");
+    if (n > 0 && (!a || !b)) lumen_die("mem.cmp: null pointer dereference");
     if (n <= 0) return lumen_from_int(0);
     int r = memcmp((const void *)a, (const void *)b, (size_t)n);
     return lumen_from_int(r < 0 ? -1 : (r > 0 ? 1 : 0));
@@ -413,11 +494,12 @@ LumenVal lumen_bump_arena_new(LumenVal capv) {
     }
     a->cap = cap;
     a->used = 0;
+    rt_handle_add(a, RT_ARENA);
     return lumen_from_int((int64_t)(uintptr_t)a);
 }
 
 LumenVal lumen_bump_arena_alloc(LumenVal av, LumenVal szv) {
-    uintptr_t ap = lumen_mem_addr(av, "arena.alloc: arena ptr must be int");
+    uintptr_t ap = (uintptr_t)rt_handle(av, RT_ARENA, "arena.alloc");
     int64_t sz = lumen_require_int(szv, "arena.alloc: size must be int");
     if (!ap || sz <= 0) return lumen_from_int(0);
     LumenBumpArena *a = (LumenBumpArena *)ap;
@@ -430,20 +512,21 @@ LumenVal lumen_bump_arena_alloc(LumenVal av, LumenVal szv) {
 }
 
 LumenVal lumen_bump_arena_reset(LumenVal av) {
-    uintptr_t ap = lumen_mem_addr(av, "arena.reset: arena ptr must be int");
+    uintptr_t ap = (uintptr_t)rt_handle(av, RT_ARENA, "arena.reset");
     if (ap) ((LumenBumpArena *)ap)->used = 0;
     return lumen_nil();
 }
 
 LumenVal lumen_bump_arena_used(LumenVal av) {
-    uintptr_t ap = lumen_mem_addr(av, "arena.used: arena ptr must be int");
+    uintptr_t ap = (uintptr_t)rt_handle(av, RT_ARENA, "arena.used");
     return lumen_from_int(ap ? (int64_t)((LumenBumpArena *)ap)->used : 0);
 }
 
 LumenVal lumen_bump_arena_free(LumenVal av) {
-    uintptr_t ap = lumen_mem_addr(av, "arena.free: arena ptr must be int");
+    uintptr_t ap = (uintptr_t)rt_handle(av, RT_ARENA, "arena.free");
     if (ap) {
         LumenBumpArena *a = (LumenBumpArena *)ap;
+        rt_handle_remove(a, RT_ARENA);
         free(a->base);
         free(a);
     }
@@ -635,6 +718,7 @@ void *lumen_raw_arena_new(int64_t req) {
     }
     a->cap = cap;
     a->used = 0;
+    rt_handle_add(a, RT_ARENA);
     return a;
 }
 void *lumen_raw_arena_alloc(void *ap, int64_t sz) {
@@ -656,6 +740,7 @@ int64_t lumen_raw_arena_used(void *ap) {
 void lumen_raw_arena_free(void *ap) {
     if (ap) {
         LumenBumpArena *a = (LumenBumpArena *)ap;
+        rt_handle_remove(a, RT_ARENA);
         free(a->base);
         free(a);
     }
@@ -783,7 +868,8 @@ void lumen_raw_atomic_rmw_128(volatile void *ptr, int32_t op, uint64_t arg_lo, u
 LumenVal lumen_mem_zero(LumenVal dstv, LumenVal nv) {
     int64_t n = lumen_require_int(nv, "mem.zero: size must be int");
     uintptr_t dst = lumen_mem_addr(dstv, "mem.zero: dst must be int");
-    if (n > 0 && dst) memset((void *)dst, 0, (size_t)n);
+    if (n > 0 && (!dst)) lumen_die("mem.zero: null pointer dereference");
+    if (n > 0) memset((void *)dst, 0, (size_t)n);
     return lumen_nil();
 }
 

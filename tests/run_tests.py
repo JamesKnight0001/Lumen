@@ -282,6 +282,7 @@ CASES = [
     ("tests/regressions/lib_big_numbers.lm", "both", None),
     ("tests/regressions/lib_bytes_args.lm", "both", None),
     ("tests/regressions/lib_toml_old.lm", "both", None),
+    ("tests/regressions/lib_no_crash.lm", "both", None),
     ("tests/regressions/lib_level_and_pattern.lm", "both", None),
     ("tests/regressions/lib_handles_and_sizes.lm", "both", None),
     # --- multi-file showcases (kept) ---

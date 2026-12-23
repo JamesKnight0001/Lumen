@@ -404,51 +404,58 @@ void lumen_raw_simd_gemm_f32(int64_t m, int64_t n, int64_t k, void *ap, void *bp
     }
 }
 
+/* The pointer of a `simd.*` call. It is null only when there is nothing to do. */
+static void *rt_simd_ptr(LumenVal v, int64_t count, const char *who) {
+    uintptr_t a = lumen_mem_addr(v, who);
+    if (!a && count > 0) rt_handle_die(who, "null pointer dereference");
+    return (void *)a;
+}
+
 LumenVal lumen_simd_dot_f32(LumenVal av, LumenVal bv, LumenVal nv) {
     return lumen_from_double(lumen_raw_simd_dot_f32(
-        (void *)lumen_mem_addr(av, "simd.dot_f32"),
-        (void *)lumen_mem_addr(bv, "simd.dot_f32"),
+        rt_simd_ptr(av, lumen_to_int(nv), "simd.dot_f32"),
+        rt_simd_ptr(bv, lumen_to_int(nv), "simd.dot_f32"),
         lumen_require_int(nv, "simd.dot_f32: n must be int")));
 }
 LumenVal lumen_simd_dot_f64(LumenVal av, LumenVal bv, LumenVal nv) {
     return lumen_from_double(lumen_raw_simd_dot_f64(
-        (void *)lumen_mem_addr(av, "simd.dot_f64"),
-        (void *)lumen_mem_addr(bv, "simd.dot_f64"),
+        rt_simd_ptr(av, lumen_to_int(nv), "simd.dot_f64"),
+        rt_simd_ptr(bv, lumen_to_int(nv), "simd.dot_f64"),
         lumen_require_int(nv, "simd.dot_f64: n must be int")));
 }
 LumenVal lumen_simd_sum_f32(LumenVal av, LumenVal nv) {
     return lumen_from_double(lumen_raw_simd_sum_f32(
-        (void *)lumen_mem_addr(av, "simd.sum_f32"),
+        rt_simd_ptr(av, lumen_to_int(nv), "simd.sum_f32"),
         lumen_require_int(nv, "simd.sum_f32: n must be int")));
 }
 LumenVal lumen_simd_axpy_f32(LumenVal av, LumenVal xv, LumenVal yv, LumenVal nv) {
     lumen_raw_simd_axpy_f32(
         lumen_export_f64(av),
-        (void *)lumen_mem_addr(xv, "simd.axpy_f32"),
-        (void *)lumen_mem_addr(yv, "simd.axpy_f32"),
+        rt_simd_ptr(xv, lumen_to_int(nv), "simd.axpy_f32"),
+        rt_simd_ptr(yv, lumen_to_int(nv), "simd.axpy_f32"),
         lumen_require_int(nv, "simd.axpy_f32: n must be int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_add_f32(LumenVal av, LumenVal bv, LumenVal ov, LumenVal nv) {
     lumen_raw_simd_add_f32(
-        (void *)lumen_mem_addr(av, "simd.add_f32"),
-        (void *)lumen_mem_addr(bv, "simd.add_f32"),
-        (void *)lumen_mem_addr(ov, "simd.add_f32"),
+        rt_simd_ptr(av, lumen_to_int(nv), "simd.add_f32"),
+        rt_simd_ptr(bv, lumen_to_int(nv), "simd.add_f32"),
+        rt_simd_ptr(ov, lumen_to_int(nv), "simd.add_f32"),
         lumen_require_int(nv, "simd.add_f32: n must be int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_mul_f32(LumenVal av, LumenVal bv, LumenVal ov, LumenVal nv) {
     lumen_raw_simd_mul_f32(
-        (void *)lumen_mem_addr(av, "simd.mul_f32"),
-        (void *)lumen_mem_addr(bv, "simd.mul_f32"),
-        (void *)lumen_mem_addr(ov, "simd.mul_f32"),
+        rt_simd_ptr(av, lumen_to_int(nv), "simd.mul_f32"),
+        rt_simd_ptr(bv, lumen_to_int(nv), "simd.mul_f32"),
+        rt_simd_ptr(ov, lumen_to_int(nv), "simd.mul_f32"),
         lumen_require_int(nv, "simd.mul_f32: n must be int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_relu_f32(LumenVal xv, LumenVal ov, LumenVal nv) {
     lumen_raw_simd_relu_f32(
-        (void *)lumen_mem_addr(xv, "simd.relu_f32"),
-        (void *)lumen_mem_addr(ov, "simd.relu_f32"),
+        rt_simd_ptr(xv, lumen_to_int(nv), "simd.relu_f32"),
+        rt_simd_ptr(ov, lumen_to_int(nv), "simd.relu_f32"),
         lumen_require_int(nv, "simd.relu_f32: n must be int"));
     return lumen_nil();
 }
@@ -457,8 +464,8 @@ LumenVal lumen_simd_gemm_f32(LumenVal mv, LumenVal nv, LumenVal kv, LumenVal av,
         lumen_require_int(mv, "simd.gemm_f32: m"),
         lumen_require_int(nv, "simd.gemm_f32: n"),
         lumen_require_int(kv, "simd.gemm_f32: k"),
-        (void *)lumen_mem_addr(av, "simd.gemm_f32: a"),
-        (void *)lumen_mem_addr(bv, "simd.gemm_f32: b"),
-        (void *)lumen_mem_addr(cv, "simd.gemm_f32: c"));
+        rt_simd_ptr(av, (lumen_to_int(mv) > 0 ? lumen_to_int(nv) : 0), "simd.gemm_f32"),
+        rt_simd_ptr(bv, (lumen_to_int(mv) > 0 ? lumen_to_int(nv) : 0), "simd.gemm_f32"),
+        rt_simd_ptr(cv, (lumen_to_int(mv) > 0 ? lumen_to_int(nv) : 0), "simd.gemm_f32"));
     return lumen_nil();
 }

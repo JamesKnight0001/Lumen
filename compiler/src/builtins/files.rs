@@ -1,6 +1,16 @@
 //! Builtin table: path, fs, bits, bytes, crypto, regex, proc and http.
 use super::*;
 
+/// The count of `crypto.random_bytes` and `crypto.random_hex`. `bytes.c` has
+/// the same limit.
+fn random_count(v: &Value, who: &str) -> Result<usize, String> {
+    let n = int_of(v).max(0) as usize;
+    if n > 1 << 24 {
+        return Err(format!("{who}: the count must be at most 16777216"));
+    }
+    Ok(n)
+}
+
 pub(super) const TABLE: &[ModuleFn] = &[
     // ---- path.* -------------------------------------------------------------
     ModuleFn {
@@ -760,7 +770,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_crypto_random_bytes",
         eval: |a| {
-            let n = int_of(arg(a, 0)?).max(0) as usize;
+            let n = random_count(arg(a, 0)?, "crypto.random_bytes")?;
             let mut buf = vec![0u8; n];
             fill_csprng(&mut buf)?;
             Ok(list_val(
@@ -774,7 +784,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_crypto_random_hex",
         eval: |a| {
-            let n = int_of(arg(a, 0)?).max(0) as usize;
+            let n = random_count(arg(a, 0)?, "crypto.random_hex")?;
             let mut buf = vec![0u8; n];
             fill_csprng(&mut buf)?;
             Ok(str_val(bytes_to_hex_str(&buf)))

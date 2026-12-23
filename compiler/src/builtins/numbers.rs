@@ -367,8 +367,8 @@ pub(super) fn l1_dec_div(a: &str, b: &str, sc: usize, who: &str) -> Result<Strin
     let (sa, da, sca) = l1_dec_parse(a);
     let (sb, db, scb) = l1_dec_parse(b);
     // Far more digits than fit in memory would end the program.
-    if sc > 100_000_000 {
-        return Err(format!("{who}: scale must be at most 100000000"));
+    if sc > 1_000_000 {
+        return Err(format!("{who}: scale must be at most 1000000"));
     }
     let ad = l1_scale_up(da, scb + sc);
     let bd = l1_scale_up(db, sca);

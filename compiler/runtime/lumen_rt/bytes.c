@@ -362,6 +362,7 @@ static int rt_csprng(uint8_t *buf, size_t n) {
 LumenVal lumen_crypto_random_bytes(LumenVal nv) {
     int64_t n = lumen_to_int(nv);
     if (n < 0) n = 0;
+    if (n > 1 << 24) lumen_die("crypto.random_bytes: the count must be at most 16777216");
     uint8_t *buf = (uint8_t *)rt_alloc((size_t)n ? (size_t)n : 1);
     if (!rt_csprng(buf, (size_t)n)) { free(buf); lumen_die("crypto.random_bytes: OS CSPRNG failed"); }
     LumenVal lst = lumen_list_new(n);
@@ -373,6 +374,7 @@ LumenVal lumen_crypto_random_bytes(LumenVal nv) {
 LumenVal lumen_crypto_random_hex(LumenVal nv) {
     int64_t n = lumen_to_int(nv);
     if (n < 0) n = 0;
+    if (n > 1 << 24) lumen_die("crypto.random_hex: the count must be at most 16777216");
     uint8_t *buf = (uint8_t *)rt_alloc((size_t)n ? (size_t)n : 1);
     if (!rt_csprng(buf, (size_t)n)) { free(buf); lumen_die("crypto.random_hex: OS CSPRNG failed"); }
     LumenVal v = rt_bytes_to_hex_val(buf, (size_t)n);

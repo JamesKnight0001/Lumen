@@ -550,7 +550,16 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "pow",
         arity: 2,
         symbol: "lumen_bigint_pow",
-        eval: |a| Ok(str_val(l1_big_pow(&big_arg(a, 0, "bigint.pow")?, want_int(arg(a, 1)?, "bigint.pow: the exponent")?))),
+        eval: |a| {
+            let base = big_arg(a, 0, "bigint.pow")?;
+            let exponent = want_int(arg(a, 1)?, "bigint.pow: the exponent")?;
+            // 0 and 1 stay small. `collections.c` has the same rule.
+            let digits = base.trim_start_matches(['-', '+']).trim_start_matches('0');
+            if digits != "1" && exponent.saturating_mul(digits.len() as i64) > 100_000 {
+                return Err("bigint.pow: the result is too large: the digits of the base times the exponent must be at most 100000".into());
+            }
+            Ok(str_val(l1_big_pow(&base, exponent)))
+        },
     },
     ModuleFn {
         module: "bigint",

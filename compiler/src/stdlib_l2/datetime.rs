@@ -321,11 +321,15 @@ pub(crate) fn dt_parts(secs: i64) -> Value {
     ])
 }
 
-pub(crate) fn dt_from_parts(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
-    days_from_civil(y, mo.clamp(1, 12) as u32, d.clamp(1, 31) as u32) * 86400
-        + h * 3600
-        + mi * 60
-        + s
+/// `None` when the seconds since 1970 do not fit in an int.
+pub(crate) fn dt_from_parts(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<i64> {
+    if !(-100_000_000_000..=100_000_000_000).contains(&y) {
+        return None;
+    }
+    (days_from_civil(y, mo.clamp(1, 12) as u32, d.clamp(1, 31) as u32) * 86400)
+        .checked_add(h.checked_mul(3600)?)?
+        .checked_add(mi.checked_mul(60)?)?
+        .checked_add(s)
 }
 
 pub(crate) fn dt_tz_offset() -> i64 {

@@ -22,8 +22,8 @@ static int64_t l2_days_from_civil(int64_t y, int m, int d) {
     return era * 146097 + (int64_t)doe - 719468;
 }
 static void l2_split_unix(int64_t secs, int64_t *yr, int *mo, int *da, int *hr, int *mi, int *sc, int *wd) {
-    int64_t days = secs >= 0 ? (secs / 86400) : ((secs - 86399) / 86400);
-    int64_t rem = secs - days * 86400;
+    int64_t days = secs / 86400, rem = secs % 86400;
+    if (rem < 0) { days--; rem += 86400; }
     *hr = (int)(rem / 3600); *mi = (int)((rem % 3600) / 60); *sc = (int)(rem % 60);
     int w = (int)((days + 4) % 7); if (w < 0) w += 7; *wd = w;
     l2_civil_from_days(days, yr, mo, da);
@@ -141,7 +141,15 @@ LumenVal lumen_datetime_from_parts(LumenVal yv, LumenVal mov, LumenVal dav, Lume
     int64_t y = lumen_to_int(yv), mo = lumen_to_int(mov), da = lumen_to_int(dav);
     if (mo < 1) mo = 1; if (mo > 12) mo = 12;
     if (da < 1) da = 1; if (da > 31) da = 31;
-    return lumen_from_int(l2_days_from_civil(y, (int)mo, (int)da) * 86400 + lumen_to_int(hv)*3600 + lumen_to_int(miv)*60 + lumen_to_int(sv));
+    int64_t at = 0, hours = 0, minutes = 0;
+    if (y > INT64_C(100000000000) || y < -INT64_C(100000000000)
+        || __builtin_mul_overflow(lumen_to_int(hv), 3600, &hours)
+        || __builtin_mul_overflow(lumen_to_int(miv), 60, &minutes)
+        || __builtin_add_overflow(l2_days_from_civil(y, (int)mo, (int)da) * 86400, hours, &at)
+        || __builtin_add_overflow(at, minutes, &at)
+        || __builtin_add_overflow(at, lumen_to_int(sv), &at))
+        lumen_die("datetime.from_parts: value out of range");
+    return lumen_from_int(at);
 }
 LumenVal lumen_datetime_tz_offset(void) {
 #ifdef _WIN32
