@@ -396,3 +396,40 @@ Bit work on ints and the bit patterns of floats. The names with `32` use the low
 | `bits.f16_to_f32(n)` | The value of a 16-bit float, given by its bits. | `bits.f16_to_f32(15360)` -> `1.0` |
 | `bits.f32_to_bf16(x)` | The bits of `x` as a bfloat16. | `bits.f32_to_bf16(1.0)` -> `16256` |
 | `bits.bf16_to_f32(n)` | The value of a bfloat16, given by its bits. | `bits.bf16_to_f32(16256)` -> `1.0` |
+
+## proc
+
+Other programs. `args` is a list, one element for each argument, and no shell reads it. So text from outside is safe in `run`, `output` and `spawn`, and not in `shell`. A *result* is a map with `status` (the exit code, `-1` if there is none), `stdout`, `stderr` and `ok` (whether `status` is 0). A program that cannot start gives status `-1` and the reason in `stderr`.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `proc.run(program, args)` | Runs a program, waits for it and returns a result. | |
+| `proc.output(program, args)` | What the program wrote to standard output, or `nil` if it did not end with 0. | |
+| `proc.shell(command)` | Runs a command line with `cmd` or `/bin/sh` and returns a result. | |
+| `proc.which(name)` | The path of the program that `name` runs, found in `PATH`, or `nil`. | `proc.which("lumen-no-such-program")` -> `nil` |
+| `proc.spawn(program, args)` | Starts a program with pipes and returns a handle, or `0` if it cannot start. The other functions raise for a handle that is not open. | |
+| `proc.write_stdin(process, data)` | Writes a string or bytes to the input of the program. Returns the number of bytes written. | |
+| `proc.close_stdin(process)` | Ends the input of the program. | |
+| `proc.read_stdout(process, n)` | Waits for output and returns up to `n` bytes as a string, `""` when there is no more. | |
+| `proc.read_stderr(process, n)` | The same for the error output. | |
+| `proc.try_wait(process)` | The exit code, or `-1` while the program runs. It does not wait. | |
+| `proc.wait(process)` | Waits for the program, returns its exit code and closes the handle. | |
+| `proc.kill(process)` | Stops the program. Returns whether it worked. Call `wait` afterwards to close the handle. | |
+
+## http
+
+A client for `http` and `https`, and a small server. The client waits up to 30 seconds. `get`, `post` and `request` return `nil` when no response arrives, and otherwise a map with `status`, `body`, `headers` and `ok` (whether `status` is from 200 to 299).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `http.get(url)` | Sends a GET request. | |
+| `http.post(url, body, content_type)` | Sends a POST request. `""` as `content_type` sends none. | |
+| `http.request(method, url, headers, body)` | Sends a request with any method. `headers` is a map or `nil`. | |
+| `http.request_ex(method, url, headers, body, timeout_ms)` | Like `request` with your own timeout; 0 or less keeps 30 seconds. It always returns a map: with a response, `ok` is `true` whatever the status, and `headers_all` maps each name to a list; without one, `ok` is `false` and `error` says why. | |
+| `http.url_encode(text)` | The text for a part of a URL: letters, digits and `-_.~` stay, every other byte becomes `%XX`. | `http.url_encode("a b&c")` -> `a%20b%26c` |
+| `http.url_decode(text)` | The reverse; `+` becomes a space. A `%` without two hex digits after it stays. | `http.url_decode("a%20b+c")` -> `a b c` |
+| `http.server_listen(host, port)` | Opens a server and returns its socket, or a number below 0 if it cannot, as `net.listen` does. | |
+| `http.server_accept(server)` | Waits for a connection and reads its request: a map with `conn`, `method`, `path` (with the query), `version`, `headers` (names in lowercase) and `body`. `nil` if the connection fails or the request is bad or too large. | |
+| `http.server_next(conn)` | The next request on a connection that was kept open, or `nil` when there is none, which closes it. | |
+| `http.server_respond(conn, status, headers, body)` | Sends a response and closes the connection, unless `headers` has `Connection: keep-alive`. Adds `Content-Length`. Raises if a header holds a line break. Returns whether it was sent. | |
+| `http.server_close(server)` | Closes the server. | |
