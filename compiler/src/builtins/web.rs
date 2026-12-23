@@ -218,7 +218,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "connect",
         arity: 1,
         symbol: "lumen_ws_connect",
-        eval: |a| Ok(Value::Int(crate::stdlib_l2b::ws_connect(&str_arg(a, 0)))),
+        eval: |a| crate::stdlib_l2b::ws_connect(&str_arg(a, 0)).map(Value::Int),
     },
     ModuleFn {
         module: "ws",

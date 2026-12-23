@@ -66,7 +66,7 @@ Every function takes bytes and returns bytes. The ones that unpack raise if the 
 | `compress.zlib_compress(bytes)` | Data in the zlib format, as PNG and HTTP `deflate` use it. | `compress.zlib_compress("hi")[0]` -> `120` |
 | `compress.zlib_decompress(bytes)` | The data in zlib data. | `compress.zlib_decompress(compress.zlib_compress([7]))` -> `[7]` |
 | `compress.zlib_decompress_max(bytes, max_bytes)` | The same with a largest size. | `compress.zlib_decompress_max(compress.zlib_compress([7]), 1)` -> `[7]` |
-| `compress.zstd_compress(bytes, level)` | Data in the Zstandard format. | `compress.zstd_decompress(compress.zstd_compress([7, 7], 3))` -> `[7, 7]` |
+| `compress.zstd_compress(bytes, level)` | Data in the Zstandard format. It stores the bytes without making them smaller, at any `level`. | `compress.zstd_decompress(compress.zstd_compress([7, 7], 3))` -> `[7, 7]` |
 | `compress.zstd_decompress(bytes)` | The data in Zstandard data. | `compress.zstd_decompress(compress.zstd_compress("a", 1))` -> `[97]` |
 | `compress.zstd_decompress_max(bytes, max_bytes)` | The same with a largest size. | `compress.zstd_decompress_max(compress.zstd_compress("a", 1), 9)` -> `[97]` |
 | `compress.zstd_available()` | Always `true`: Zstandard is built in. | `compress.zstd_available()` -> `true` |
@@ -216,7 +216,7 @@ Arguments are ints or floats. Every result is a float, also for whole numbers, e
 | `math.lgamma(x)` | The natural logarithm of the absolute value of the gamma function. | |
 | `math.gcd(a, b)` | The greatest common divisor, never negative. Fractions are cut off first. | `math.gcd(-12, 18)` -> `6` |
 | `math.lcm(a, b)` | The least common multiple, never negative; 0 if either is 0. Fractions are cut off first. A result past the int range wraps around. | `math.lcm(4, 6)` -> `12` |
-| `math.factorial(n)` | `n!` as an int, for `n` from 0 to 20. Raises for a negative number and for a result that does not fit in an int. | `math.factorial(5)` -> `120` |
+| `math.factorial(n)` | `n!` as an int, for `n` from 0 to 20. `0` for a negative number. Raises above 20, because the result does not fit in an int. | `math.factorial(5)` -> `120` |
 | `math.complex(re, im)` | A complex number, which is the list `[re, im]`. | `math.complex(1, 2)` -> `[1.0, 2.0]` |
 | `math.c_add(a, b)` | The sum of two complex numbers. Raises if one is not a list of two numbers. | `math.c_add([1, 2], [3, 4])` -> `[4.0, 6.0]` |
 | `math.c_sub(a, b)` | The difference `a - b`. | `math.c_sub([1, 2], [3, 4])` -> `[-2.0, -2.0]` |
@@ -358,10 +358,10 @@ Binary data. Where a function takes bytes, a string or a list of numbers will do
 | `bytes.unpack_u32_be(bytes, offset)` | The same with the high byte first. | `bytes.unpack_u32_be([0, 0, 1, 0], 0)` -> `256` |
 | `bytes.buf_new()` | A new empty buffer. | |
 | `bytes.buf_from(bytes)` | A new buffer with a copy of the bytes. | |
-| `bytes.buf_push(buffer, byte)` | Adds one byte, from 0 to 255. Raises for another value. | |
+| `bytes.buf_push(buffer, byte)` | Adds one byte. Of a larger number it takes the lowest 8 bits. | |
 | `bytes.buf_push_bytes(buffer, bytes)` | Adds bytes or a string. | |
 | `bytes.buf_get(buffer, index)` | The byte at `index`, from 0. Raises if the index is out of range. | |
-| `bytes.buf_set(buffer, index, byte)` | Replaces the byte at `index`. Raises if the index is out of range or `byte` is not from 0 to 255. | |
+| `bytes.buf_set(buffer, index, byte)` | Replaces the byte at `index`. Raises if the index is out of range. Of a larger number it takes the lowest 8 bits. | |
 | `bytes.buf_len(buffer)` | The number of bytes. | |
 | `bytes.buf_to_bytes(buffer)` | A copy of the content as a list. | |
 | `bytes.buf_to_str(buffer)` | A copy of the content as a string. | |
@@ -525,7 +525,7 @@ A priority queue that gives the smallest value first, in the order of `sort`: nu
 | --- | --- | --- |
 | `url.parse(url)` | A map with `scheme` (in lowercase), `userinfo`, `host`, `port` (an int or `nil`), `path`, `query` and `fragment`. A missing part is `""`. Nothing is decoded. | `url.parse("HTTP://a.com:81/x?q=1")["port"]` -> `81` |
 | `url.build(parts)` | The URL from such a map; parts that are missing are left out. Nothing is encoded. | `url.build({"scheme": "https", "host": "a.com", "path": "x"})` -> `https://a.com/x` |
-| `url.encode(text)` | Like `http.url_encode`. Raises if `text` is not a string. | `url.encode("a b")` -> `a%20b` |
+| `url.encode(text)` | Like `http.url_encode`. Empty if `text` is not a string. | `url.encode("a b")` -> `a%20b` |
 | `url.decode(text)` | Like `http.url_decode`. | `url.decode("a%20b")` -> `a b` |
 | `url.query_parse(query)` | A map from each name of a query string to the list of its values, decoded. A leading `?` is skipped. | `url.query_parse("?a=1&a=2")` -> `{"a": ["1", "2"]}` |
 | `url.query_build(params)` | A query string from a map. A list value gives one pair for each element. Raises if `params` is not a map. | `url.query_build({"a": ["1", "2"], "b": "x y"})` -> `a=1&a=2&b=x%20y` |
@@ -536,7 +536,7 @@ A WebSocket client and server over TCP, without encryption. A connection is an i
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `ws.connect(url)` | Connects to a `ws://` address and returns the connection, or `-1`. TLS is not supported, so do not use a `wss://` address. | |
+| `ws.connect(url)` | Connects to a `ws://` address and returns the connection, or `-1`. TLS is not supported yet: a `wss://` address raises. | |
 | `ws.accept(server)` | Waits on a socket of `net.listen` for a client, answers the handshake and returns the connection, or `-1`. | |
 | `ws.send_text(conn, text)` | Sends a text message. Returns whether it worked. | |
 | `ws.send_binary(conn, bytes)` | Sends a binary message. Returns whether it worked. | |

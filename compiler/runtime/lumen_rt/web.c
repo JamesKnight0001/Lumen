@@ -736,6 +736,10 @@ static LumenVal l2b_ws_accept_str(const char *k) {
 
 LumenVal lumen_ws_connect(LumenVal uv) {
     LumenVal pm = lumen_url_parse(uv);
+    LumenVal scheme = lumen_str_lower(lumen_map_get(pm, lumen_str_new("scheme")));
+    const char *name = lumen_cstr(scheme);
+    if (!strcmp(name, "wss") || !strcmp(name, "https"))
+        lumen_die("ws.connect: this address needs TLS, which ws does not support; use a ws:// address");
     LumenVal hv = lumen_map_get(pm, lumen_str_new("host"));
     LumenVal pv = lumen_map_get(pm, lumen_str_new("port"));
     LumenVal pav = lumen_map_get(pm, lumen_str_new("path"));

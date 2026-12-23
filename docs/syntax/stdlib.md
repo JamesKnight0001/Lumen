@@ -518,13 +518,6 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | `url` / `ws` / `sqlite` | URL parser/builder/query strings, WebSocket client/server (`connect`, `accept`, `send_text`, `recv`), embedded SQLite (`open`, `exec`, `query`, `exec_params`, `query_params`, `error`, `close`) |
 | `atomic` / `thread` / `parallel` / `sync` / `simd` / `gpu` / `arena` | Lock-free atomics, OS threads, work pool, mutexes/barriers/channels, AVX2+FMA SIMD kernels, CUDA GPU compute, and bump arenas |
 
-A request is a map: `conn` (the socket), `method`, `path` (as sent, with the
-query, not decoded), `version`, `headers` (names in lower case) and `body`.
-`http.server_respond(conn, status, headers, body)` adds `Connection: close` and
-`Content-Length` when the headers have none; give `Content-Length` yourself to
-answer a `HEAD` request with an empty body. `http.url_decode` reads `+` as a
-space, as in a query string; in a path, replace `+` with `%2B` first.
-
 `bigint.*` and `decimal.*` take an int or a number in a string, such as `"-12"`
 or, for `decimal`, `"3.50"`. Spaces around the number and `_` between digits are
 allowed. Any other text or value is an error. `decimal.to_float` also takes a
@@ -541,6 +534,13 @@ try:
 catch e:
     print(e)  # bigint.add: expected an int or a string of digits
 ```
+
+A request is a map: `conn` (the socket), `method`, `path` (as sent, with the
+query, not decoded), `version`, `headers` (names in lower case) and `body`.
+`http.server_respond(conn, status, headers, body)` adds `Connection: close` and
+`Content-Length` when the headers have none; give `Content-Length` yourself to
+answer a `HEAD` request with an empty body. `http.url_decode` reads `+` as a
+space, as in a query string; in a path, replace `+` with `%2B` first.
 
 To serve several requests on one connection, respond with a `Connection: keep-alive` header and read the next request with `http.server_next(conn)`, which returns `nil` (and closes the connection) when the client is done. Clients must wait for each response before sending the next request; pipelined requests are not supported.
 

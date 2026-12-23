@@ -1265,7 +1265,17 @@ fn ws_alloc(conn: WsConn) -> i64 {
     (t.len() - 1) as i64
 }
 
-pub(crate) fn ws_connect(url: &str) -> i64 {
+/// The number of the connection, or -1. An address that asks for TLS is an
+/// error: going on without it would send everything in the clear.
+pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
+    let scheme = url.split(':').next().unwrap_or("").trim();
+    if scheme.eq_ignore_ascii_case("wss") || scheme.eq_ignore_ascii_case("https") {
+        return Err("ws.connect: this address needs TLS, which ws does not support; use a ws:// address".into());
+    }
+    Ok(ws_open(url))
+}
+
+fn ws_open(url: &str) -> i64 {
     #[cfg(any(windows, unix))]
     {
         let parsed = url_parse(url, str_val);
