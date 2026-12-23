@@ -1,0 +1,453 @@
+# The parts of CPython's `json` module that `json.tool` uses, written in Lumen.
+#
+# Ported from CPython 3.11: Lib/json/decoder.py, Lib/json/scanner.py and
+# Lib/json/encoder.py. Copyright (c) 2001-2023 Python Software Foundation; All
+# Rights Reserved. Used under the PSF License Agreement, see README.md for the
+# changes.
+#
+# A parsed object is a map, an array is a list, and a number is a `Num` that
+# holds the text CPython would print for it. That keeps integers of any size
+# and the difference between `1` and `1.0`.
+import bytes
+import math
+
+const MAX_DEPTH = 900
+const MAX_INT_DIGITS = 4300
+
+struct Num:
+    text: str
+
+struct Reader:
+    s: str
+    i: i64
+
+struct Style:
+    indent: str?
+    item_sep: str
+    key_sep: str
+    sort_keys: bool
+    ensure_ascii: bool
+
+# ---------------------------------------------------------------- errors
+
+# CPython counts characters, Lumen strings count bytes.
+fn count_chars(s, lo, hi):
+    let n = 0
+    for k in lo..hi:
+        let b = ord(s[k])
+        if b < 128 or b >= 192:
+            n += 1
+    return n
+
+fn fail(s, message, at):
+    let line = 1
+    let start = 0
+    for k in 0..at:
+        if s[k] == "\n":
+            line += 1
+            start = k + 1
+    let col = count_chars(s, start, at) + 1
+    let pos = count_chars(s, 0, at)
+    raise f"{message}: line {line} column {col} (char {pos})"
+
+# The first byte sequence that is not UTF-8, described as CPython does.
+# Gives "" for valid text.
+fn utf8_error(s):
+    let i = 0
+    let n = len(s)
+    while i < n:
+        let b = ord(s[i])
+        if b < 128:
+            i += 1
+            continue
+        let need = 0
+        let low = 128
+        let high = 191
+        if b >= 194 and b <= 223:
+            need = 1
+        elif b >= 224 and b <= 239:
+            need = 2
+            if b == 224:
+                low = 160
+            if b == 237:
+                high = 159
+        elif b >= 240 and b <= 244:
+            need = 3
+            if b == 240:
+                low = 144
+            if b == 244:
+                high = 143
+        else:
+            return f"'utf-8' codec can't decode byte 0x{b:02x} in position {i}: invalid start byte"
+        for k in 1..need + 1:
+            if i + k >= n:
+                if k > 1:
+                    return f"'utf-8' codec can't decode bytes in position {i}-{n - 1}: unexpected end of data"
+                return f"'utf-8' codec can't decode byte 0x{b:02x} in position {i}: unexpected end of data"
+            let c = ord(s[i + k])
+            if c < low or c > high:
+                return f"'utf-8' codec can't decode byte 0x{b:02x} in position {i}: invalid continuation byte"
+            low = 128
+            high = 191
+        i += need + 1
+    return ""
+
+# ---------------------------------------------------------------- numbers
+
+# `repr(float)`: the shortest digits that give the same float back.
+fn float_repr(x):
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        if x > 0.0:
+            return "Infinity"
+        return "-Infinity"
+    let short = ""
+    for precision in 0..17:
+        short = f"{x:.{precision}e}"
+        if float(short) == x:
+            break
+    let mantissa, exponent_text = short.split("e")
+    let sign = ""
+    if mantissa.starts_with("-"):
+        sign = "-"
+        mantissa = mantissa[1:]
+    let digits = mantissa.replace(".", "")
+    while len(digits) > 1 and digits.ends_with("0"):
+        digits = digits[0:len(digits) - 1]
+    let exponent = int(exponent_text.replace("+", ""))
+    if exponent < -4 or exponent >= 16:
+        let text = digits[0:1]
+        if len(digits) > 1:
+            text += "." + digits[1:]
+        let mark = "+"
+        if exponent < 0:
+            mark = "-"
+        return f"{sign}{text}e{mark}{abs(exponent):02}"
+    if exponent < 0:
+        return sign + "0." + "0".repeat(-exponent - 1) + digits
+    if len(digits) <= exponent + 1:
+        return sign + digits + "0".repeat(exponent + 1 - len(digits)) + ".0"
+    return sign + digits[0:exponent + 1] + "." + digits[exponent + 1:]
+
+fn digits_end(s, i):
+    while i < len(s) and is_digit(s[i]):
+        i += 1
+    return i
+
+# The number that starts at `r.i`, or nil if there is none.
+fn scan_number(r):
+    let s = r.s
+    let n = len(s)
+    let i = r.i
+    if i < n and s[i] == "-":
+        i += 1
+    if i >= n or not is_digit(s[i]):
+        return nil
+    if s[i] == "0":
+        i += 1
+    else:
+        i = digits_end(s, i)
+    let whole = true
+    if i + 1 < n and s[i] == "." and is_digit(s[i + 1]):
+        i = digits_end(s, i + 1)
+        whole = false
+    if i < n and (s[i] == "e" or s[i] == "E"):
+        let k = i + 1
+        if k < n and (s[k] == "+" or s[k] == "-"):
+            k += 1
+        if k < n and is_digit(s[k]):
+            i = digits_end(s, k)
+            whole = false
+    let text = s[r.i:i]
+    r.i = i
+    if not whole:
+        return Num(float_repr(float(text)))
+    let count = len(text)
+    if text.starts_with("-"):
+        count -= 1
+    if count > MAX_INT_DIGITS:
+        raise f"Exceeds the limit ({MAX_INT_DIGITS} digits) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"
+    if text == "-0":
+        text = "0"
+    return Num(text)
+
+# ---------------------------------------------------------------- strings
+
+# The bytes of one code point. A lone surrogate is kept as three bytes, so
+# that it can be written out as `\udxxx` again.
+fn utf8_of(code):
+    if code < 128:
+        return chr(code)
+    let hex = ""
+    if code < 2048:
+        hex = f"{192 + code / 64:02x}{128 + code % 64:02x}"
+    elif code < 65536:
+        hex = f"{224 + code / 4096:02x}{128 + code / 64 % 64:02x}{128 + code % 64:02x}"
+    else:
+        hex = f"{240 + code / 262144:02x}{128 + code / 4096 % 64:02x}{128 + code / 64 % 64:02x}{128 + code % 64:02x}"
+    return bytes.to_str(bytes.from_hex(hex))
+
+# Four hex digits at `at`, or -1.
+fn hex4(s, at):
+    if at + 4 > len(s):
+        return -1
+    let value = 0
+    for k in at..at + 4:
+        let digit = "0123456789abcdef".find(s[k].lower())
+        if digit < 0:
+            return -1
+        value = value * 16 + digit
+    return value
+
+# The string that starts with the quote at `r.i`.
+fn scan_string(r):
+    let s = r.s
+    let n = len(s)
+    let begin = r.i
+    let parts = []
+    let i = begin + 1
+    let plain = i
+    while true:
+        if i >= n:
+            fail(s, "Unterminated string starting at", begin)
+        let c = s[i]
+        if c == "\"":
+            break
+        if ord(c) < 32:
+            fail(s, "Invalid control character at", i)
+        if c != "\\":
+            i += 1
+            continue
+        parts.push(s[plain:i])
+        if i + 1 >= n:
+            fail(s, "Unterminated string starting at", begin)
+        let esc = s[i + 1]
+        if esc == "u":
+            let code = hex4(s, i + 2)
+            if code < 0:
+                fail(s, "Invalid \\uXXXX escape", i + 1)
+            i += 6
+            if code >= 55296 and code <= 56319 and i + 1 < n and s[i] == "\\" and s[i + 1] == "u":
+                let low = hex4(s, i + 2)
+                if low < 0:
+                    fail(s, "Invalid \\uXXXX escape", i + 1)
+                if low >= 56320 and low <= 57343:
+                    code = 65536 + (code - 55296) * 1024 + (low - 56320)
+                    i += 6
+            parts.push(utf8_of(code))
+        else:
+            let at = "\"\\/bfnrt".find(esc)
+            if at < 0:
+                fail(s, "Invalid \\escape", i)
+            parts.push(["\"", "\\", "/", chr(8), chr(12), "\n", "\r", "\t"][at])
+            i += 2
+        plain = i
+    parts.push(s[plain:i])
+    r.i = i + 1
+    return "".join(parts)
+
+# ---------------------------------------------------------------- values
+
+fn skip_space(r):
+    let s = r.s
+    while r.i < len(s):
+        let c = s[r.i]
+        if c != " " and c != "\t" and c != "\n" and c != "\r":
+            return
+        r.i += 1
+
+fn next_is(r, c):
+    return r.i < len(r.s) and r.s[r.i] == c
+
+fn take_word(r, word):
+    if r.s[r.i:r.i + len(word)] == word:
+        r.i += len(word)
+        return true
+    return false
+
+fn parse_value(r, depth):
+    if next_is(r, "\""):
+        return scan_string(r)
+    if next_is(r, "{") or next_is(r, "["):
+        if depth >= MAX_DEPTH:
+            raise "maximum recursion depth exceeded while decoding a JSON document"
+    if next_is(r, "{"):
+        r.i += 1
+        let object = {}
+        skip_space(r)
+        if next_is(r, "}"):
+            r.i += 1
+            return object
+        while true:
+            if not next_is(r, "\""):
+                fail(r.s, "Expecting property name enclosed in double quotes", r.i)
+            let key = scan_string(r)
+            skip_space(r)
+            if not next_is(r, ":"):
+                fail(r.s, "Expecting ':' delimiter", r.i)
+            r.i += 1
+            skip_space(r)
+            object[key] = parse_value(r, depth + 1)
+            skip_space(r)
+            if next_is(r, "}"):
+                r.i += 1
+                return object
+            if not next_is(r, ","):
+                fail(r.s, "Expecting ',' delimiter", r.i)
+            r.i += 1
+            skip_space(r)
+    if next_is(r, "["):
+        r.i += 1
+        let array = []
+        skip_space(r)
+        if next_is(r, "]"):
+            r.i += 1
+            return array
+        while true:
+            array.push(parse_value(r, depth + 1))
+            skip_space(r)
+            if next_is(r, "]"):
+                r.i += 1
+                return array
+            if not next_is(r, ","):
+                fail(r.s, "Expecting ',' delimiter", r.i)
+            r.i += 1
+            skip_space(r)
+    if take_word(r, "null"):
+        return nil
+    if take_word(r, "true"):
+        return true
+    if take_word(r, "false"):
+        return false
+    let number = scan_number(r)
+    if number != nil:
+        return number
+    for word in ["NaN", "Infinity", "-Infinity"]:
+        if take_word(r, word):
+            return Num(word)
+    fail(r.s, "Expecting value", r.i)
+
+# `json.loads(text)`. Raises the message of CPython's JSONDecodeError.
+fn loads(text):
+    if text.starts_with(utf8_of(65279)):
+        fail(text, "Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
+    let r = Reader(text, 0)
+    skip_space(r)
+    let value = parse_value(r, 0)
+    skip_space(r)
+    if r.i < len(text):
+        fail(text, "Extra data", r.i)
+    return value
+
+# ---------------------------------------------------------------- writing
+
+fn u_escape(code):
+    return f"\\u{code:04x}"
+
+fn quote(s, ensure_ascii):
+    let parts = ["\""]
+    let n = len(s)
+    let i = 0
+    let plain = 0
+    while i < n:
+        let b = ord(s[i])
+        let size = 1
+        let escaped = ""
+        if b == 34:
+            escaped = "\\\""
+        elif b == 92:
+            escaped = "\\\\"
+        elif b == 10:
+            escaped = "\\n"
+        elif b == 13:
+            escaped = "\\r"
+        elif b == 9:
+            escaped = "\\t"
+        elif b == 8:
+            escaped = "\\b"
+        elif b == 12:
+            escaped = "\\f"
+        elif b < 32:
+            escaped = u_escape(b)
+        elif b >= 127:
+            let code = b
+            if b >= 240:
+                size = 4
+                code = b - 240
+            elif b >= 224:
+                size = 3
+                code = b - 224
+            elif b >= 192:
+                size = 2
+                code = b - 192
+            for k in 1..size:
+                code = code * 64 + ord(s[i + k]) - 128
+            if ensure_ascii:
+                if code >= 65536:
+                    let rest = code - 65536
+                    escaped = u_escape(55296 + rest / 1024) + u_escape(56320 + rest % 1024)
+                else:
+                    escaped = u_escape(code)
+            elif code >= 55296 and code <= 57343:
+                let at = count_chars(s, 0, i)
+                raise f"'utf-8' codec can't encode character '{u_escape(code)}' in position {at}: surrogates not allowed"
+        if escaped != "":
+            parts.push(s[plain:i])
+            parts.push(escaped)
+            plain = i + size
+        i += size
+    parts.push(s[plain:n])
+    parts.push("\"")
+    return "".join(parts)
+
+fn write_value(out, v, style, depth):
+    let kind = type(v)
+    if kind == "str":
+        out.push(quote(v, style.ensure_ascii))
+    elif kind == "nil":
+        out.push("null")
+    elif kind == "bool":
+        out.push(str(v))
+    elif kind == "struct":
+        out.push(v.text)
+    else:
+        let is_map = kind == "map"
+        let open = "["
+        let close = "]"
+        if is_map:
+            open = "{"
+            close = "}"
+        if len(v) == 0:
+            out.push(open + close)
+            return
+        if depth >= MAX_DEPTH:
+            raise "maximum recursion depth exceeded while encoding a JSON object"
+        out.push(open)
+        let newline = ""
+        if style.indent != nil:
+            newline = "\n" + style.indent.repeat(depth + 1)
+        let entries = v
+        if is_map:
+            entries = v.keys()
+            if style.sort_keys:
+                entries = sorted(entries)
+        let separator = newline
+        for entry in entries:
+            out.push(separator)
+            separator = style.item_sep + newline
+            if is_map:
+                out.push(quote(entry, style.ensure_ascii))
+                out.push(style.key_sep)
+                write_value(out, v[entry], style, depth + 1)
+            else:
+                write_value(out, entry, style, depth + 1)
+        if style.indent != nil:
+            out.push("\n" + style.indent.repeat(depth))
+        out.push(close)
+
+# `json.dumps(value, ...)` with the settings in `style`.
+fn dumps(value, style):
+    let out = []
+    write_value(out, value, style, 0)
+    return "".join(out)

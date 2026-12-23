@@ -1,0 +1,205 @@
+# Command line tool to validate and pretty-print JSON.
+#
+# Ported from CPython 3.11: Lib/json/tool.py.
+# Copyright (c) 2001-2023 Python Software Foundation; All Rights Reserved.
+# Used under the PSF License Agreement, see README.md for the changes.
+#
+#     echo '{"json":"obj"}' | lumen run main.lm
+#     lumen run main.lm --sort-keys --indent 2 data.json pretty.json
+import os
+import io
+import fs
+import .pyjson
+
+const PROG = "python -m json.tool"
+const USAGE = "usage: python -m json.tool [-h] [--sort-keys] [--no-ensure-ascii]\n                           [--json-lines]\n                           [--indent INDENT | --tab | --no-indent | --compact]\n                           [infile] [outfile]"
+
+struct Options:
+    infile: str?
+    outfile: str?
+    sort_keys: bool
+    ensure_ascii: bool
+    json_lines: bool
+    indent: str?
+    compact: bool
+
+# argparse's way to stop: usage and message on stderr, status 2.
+fn usage_error(message):
+    io.eprintln(USAGE)
+    io.eprintln(f"{PROG}: error: {message}")
+    os.exit(2)
+
+fn help_text():
+    return USAGE + "\n\nA simple command line interface for json module to validate and pretty-print\nJSON objects.\n\npositional arguments:\n  infile             a JSON file to be validated or pretty-printed\n  outfile            write the output of infile to outfile\n\noptions:\n  -h, --help         show this help message and exit\n  --sort-keys        sort the output of dictionaries alphabetically by key\n  --no-ensure-ascii  disable escaping of non-ASCII characters\n  --json-lines       parse input using the JSON Lines format\n  --indent INDENT    separate items with newlines and use this number of\n                     spaces for indentation\n  --tab              separate items with newlines and use tabs for indentation\n  --no-indent        separate items with spaces rather than newlines\n  --compact          suppress all whitespace separation (most compact)"
+
+# `int(text)` as Python reads it for `--indent`, or nil.
+fn parse_int(text):
+    try:
+        return int(text.trim().replace("_", ""))
+    catch e:
+        return nil
+
+# The long option that `word` names; argparse accepts any unique prefix.
+fn long_option(word):
+    let names = ["--help", "--sort-keys", "--no-ensure-ascii", "--json-lines", "--indent", "--tab", "--no-indent", "--compact"]
+    if names.contains(word):
+        return word
+    let found = names.filter(fn(name) = name.starts_with(word))
+    if len(found) == 1:
+        return found[0]
+    if len(found) > 1:
+        usage_error(f"ambiguous option: {word} could match {', '.join(found)}")
+    return word
+
+fn parse_args(args):
+    let options = Options(nil, nil, false, true, false, "    ", false)
+    let files = []
+    let unknown = []
+    let group = nil
+    let only_files = false
+    let i = 0
+    while i < len(args):
+        let word = args[i]
+        i += 1
+        if only_files or word == "-" or not word.starts_with("-"):
+            files.push(word)
+            continue
+        if word == "--":
+            only_files = true
+            continue
+        let value = nil
+        if word.starts_with("--") and word.contains("="):
+            let at = word.find("=")
+            value = word[at + 1:]
+            word = word[0:at]
+        if word.starts_with("--"):
+            word = long_option(word)
+        if word == "-h" or word == "--help":
+            print(help_text())
+            os.exit(0)
+        if ["--indent", "--tab", "--no-indent", "--compact"].contains(word):
+            if group != nil and group != word:
+                usage_error(f"argument {word}: not allowed with argument {group}")
+            group = word
+        if word == "--indent":
+            if value == nil:
+                if i >= len(args):
+                    usage_error("argument --indent: expected one argument")
+                value = args[i]
+                i += 1
+            let width = parse_int(value)
+            if width == nil:
+                usage_error(f"argument --indent: invalid int value: '{value}'")
+            options.indent = " ".repeat(max(width, 0))
+            continue
+        if value != nil:
+            usage_error(f"argument {word}: ignored explicit argument '{value}'")
+        if word == "--sort-keys":
+            options.sort_keys = true
+        elif word == "--no-ensure-ascii":
+            options.ensure_ascii = false
+        elif word == "--json-lines":
+            options.json_lines = true
+        elif word == "--tab":
+            options.indent = "\t"
+        elif word == "--no-indent":
+            options.indent = nil
+        elif word == "--compact":
+            options.compact = true
+        else:
+            unknown.push(word)
+    if len(files) > 0:
+        options.infile = files[0]
+    if len(files) > 1:
+        options.outfile = files[1]
+    unknown.extend(files[2:])
+    # argparse opens the input while it reads the arguments, so a missing file
+    # is reported before words that it does not know.
+    if len(unknown) > 0 and options.infile != nil and options.infile != "-":
+        read_input(options.infile)
+    if len(unknown) > 0:
+        usage_error("unrecognized arguments: " + " ".join(unknown))
+    return options
+
+fn read_stdin():
+    let parts = []
+    while true:
+        let part = io.stdin_read(65536)
+        if part == "":
+            break
+        parts.push(part)
+    return "".join(parts)
+
+fn read_input(name):
+    if name == nil or name == "-":
+        return read_stdin()
+    let text = os.read(name)
+    if text == nil:
+        let why = "[Errno 2] No such file or directory"
+        if fs.exists(name):
+            why = "[Errno 13] Permission denied"
+        usage_error(f"argument infile: can't open '{name}': {why}: '{name}'")
+    return text
+
+# The documents in `text`: all of it, or one for each line.
+fn documents(text, json_lines):
+    if not json_lines:
+        return [text]
+    let lines = text.split("\n")
+    let last = lines.pop()
+    let found = lines.map(fn(line) = line + "\n")
+    if last != "":
+        found.push(last)
+    return found
+
+fn run(options):
+    let text = read_input(options.infile)
+    let broken = utf8_error(text)
+    if broken != "":
+        raise broken
+    # Python reads text files with universal newlines.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    let style = Style(options.indent, ",", ": ", options.sort_keys, options.ensure_ascii)
+    if style.indent == nil:
+        style.item_sep = ", "
+    if options.compact:
+        style.indent = nil
+        style.item_sep = ","
+        style.key_sep = ":"
+
+    let docs = documents(text, options.json_lines)
+    # Without --json-lines a broken input leaves the output file alone.
+    let ready = []
+    if not options.json_lines:
+        ready.push(loads(docs[0]))
+
+    let file = 0
+    if options.outfile != nil:
+        file = io.open(options.outfile, "w")
+        if file == 0:
+            raise f"can't open '{options.outfile}' for writing"
+    defer:
+        if file != 0:
+            io.close(file)
+
+    for k, doc in docs.enumerate():
+        let value = nil
+        if options.json_lines:
+            value = loads(doc)
+        else:
+            value = ready[k]
+        let line = dumps(value, style)
+        if file == 0:
+            print(line)
+        else:
+            io.write(file, line + "\n")
+
+fn main():
+    let options = parse_args(os.user_args())
+    try:
+        run(options)
+    catch e:
+        io.flush_stdout()
+        io.eprintln(e)
+        os.exit(1)
