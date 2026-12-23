@@ -12,6 +12,16 @@
 use crate::ast::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// The error for `name(field: value)` when no struct has that name.
+pub fn not_a_struct(name: &str, is_function: bool) -> String {
+    let shown = crate::imports::source_name(name);
+    if is_function {
+        format!("'{shown}' is a function, so its arguments have no names; pass them in order")
+    } else {
+        format!("no struct named '{shown}'")
+    }
+}
+
 /// All methods, by struct and method name. The order is fixed, so the generated
 /// code is the same in every build.
 #[derive(Default)]

@@ -135,6 +135,14 @@ pub mod srcmap {
         }
     }
 
+    /// `msg` with ` (line N)` at its end, unless it already says its line.
+    pub fn with_line(msg: String, line: usize) -> String {
+        if line == 0 || msg.starts_with("line ") || msg.contains(" (line ") {
+            return msg;
+        }
+        format!("{msg} (line {line})")
+    }
+
     /// An error message for a person: internal module prefixes are gone, and
     /// the number of a line in an imported file becomes that file and line.
     pub fn readable(msg: &str) -> String {

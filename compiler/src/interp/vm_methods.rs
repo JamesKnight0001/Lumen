@@ -21,7 +21,7 @@ impl Interp {
                 .ok_or_else(|| key_not_found(&key)),
             (Value::List(_), _) => Err("list index must be int".into()),
             (Value::Str(_), _) => Err("string index must be int".into()),
-            _ => Err("bad index operation".into()),
+            (other, _) => Err(super::operators::cannot_index(&other)),
         }
     }
 

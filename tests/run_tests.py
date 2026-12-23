@@ -210,6 +210,7 @@ CASES = [
     ("tests/regressions/http_incomplete_requests.lm", "both", None),
     ("tests/regressions/http_chunked_requests.lm", "both", None),
     ("tests/regressions/file_locks.lm", "both", None),
+    ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),
     ("tests/regressions/process_output_bytes.lm", "both", None),
     ("tests/regressions/assignment_order.lm", "both", None),

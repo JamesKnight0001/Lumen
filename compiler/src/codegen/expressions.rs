@@ -630,7 +630,7 @@ impl Codegen {
             _ => return Err(self.err("a constructor call must name a struct type")),
         };
         if !self.structs.contains_key(&name) {
-            return Err(self.err(format!("no struct type named '{name}'")));
+            return Err(self.err(crate::dispatch::not_a_struct(&name, self.fns.contains_key(&name))));
         }
         let sd = self.structs.get(&name).cloned().unwrap();
         if args.len() > sd.fields.len() {

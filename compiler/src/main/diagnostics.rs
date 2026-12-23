@@ -32,6 +32,7 @@ pub(super) fn error_code_for(kind: &str, msg: &str) -> &'static str {
         || msg.contains("mismatch")
         || msg.contains("undefined")
         || msg.contains("unknown")
+        || msg.contains("no struct named")
     {
         "E0004"
     } else {

@@ -251,15 +251,12 @@ impl Interp {
                         .map_get(&entries, &key)?
                         .ok_or_else(|| key_not_found(&key)),
                     (s @ Value::Struct { .. }, key) => {
-                        if let Some(res) = self.call_dunder(s, "__getitem__", vec![key]) {
-                            res
-                        } else {
-                            Err("bad index operation".into())
-                        }
+                        let error = super::operators::cannot_index(&s);
+                        self.call_dunder(s, "__getitem__", vec![key]).unwrap_or(Err(error))
                     }
                     (Value::List(_), _) => Err("list index must be int".into()),
                     (Value::Str(_), _) => Err("string index must be int".into()),
-                    _ => Err("bad index operation".into()),
+                    (other, _) => Err(super::operators::cannot_index(&other)),
                 }
             }
             Expr::Slice { obj, lo, hi } => {
@@ -1002,7 +999,7 @@ impl Interp {
                     .structs
                     .get(&name)
                     .cloned()
-                    .ok_or_else(|| format!("no struct named '{}'", name))?;
+                    .ok_or_else(|| crate::dispatch::not_a_struct(&name, self.funcs.contains_key(&name)))?;
                 let mut provided: Vec<(String, Value)> = Vec::new();
                 for (fname, fexpr) in args {
                     if !sd.fields.iter().any(|field| field.name == *fname) {

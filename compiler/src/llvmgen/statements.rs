@@ -161,7 +161,8 @@ impl LlvmGen {
         let mut bodytext = String::new();
         let mut terminated = false;
         for st in &f.body {
-            self.gen_stmt(st, &mut ctx, &mut bodytext, &mut terminated)?;
+            self.gen_stmt(st, &mut ctx, &mut bodytext, &mut terminated)
+                .map_err(|e| crate::srcmap::with_line(e, ctx.dbg_line))?;
             if terminated {
                 break;
             }
@@ -269,6 +270,16 @@ impl LlvmGen {
                 }
             }
             Stmt::Let { name, ty, value, .. } => {
+                let has_parts = match ty {
+                    Type::Array(..) => true,
+                    Type::Named(n) => self.structs.contains_key(n),
+                    _ => false,
+                };
+                if has_parts && matches!(value, Expr::Zeroed) {
+                    return Err(format!(
+                        "'{name}' cannot be zeroed(): that makes raw memory, which only @nogc functions can hold; write a list, or the struct with its fields"
+                    ));
+                }
                 // Evaluate RHS before updating var_types so `let p = p.x` sees the old type.
                 if ctx.raw_slots.contains(name) {
                     let rv = self.eval_int(value, ctx, out)?;

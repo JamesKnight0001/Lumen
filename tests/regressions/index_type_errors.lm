@@ -1,0 +1,14 @@
+# Indexing a value without elements names what it is, the same on every engine.
+struct P:
+    x: int
+
+fn first(v):
+    try:
+        return v[0]
+    catch e:
+        return str(e)
+
+fn main():
+    for v in [nil, 5, 1.5, true, P(x: 1), first]:
+        print(first(v))
+    print(first([7]), first("ab"), first({0: "zero"}))

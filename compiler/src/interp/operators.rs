@@ -409,6 +409,12 @@ fn kind_name(v: &Value) -> &str {
     }
 }
 
+/// The error for `v[key]` on a value without elements. `lumen_index` in the C
+/// runtime says the same.
+pub(super) fn cannot_index(v: &Value) -> String {
+    format!("cannot index {}", kind_name(v))
+}
+
 /// The error for `op` between these values. The C runtime's `operand_die`
 /// words it the same way.
 fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {

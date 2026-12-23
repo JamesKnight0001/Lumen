@@ -749,6 +749,12 @@ impl Parser {
             }
             let (fname, fidx) = self.ident_idx()?;
             self.rec(&fname, DeclKind::Field, fidx, Some(name.clone()));
+            if self.check(&Tok::Newline) {
+                return Err(format!(
+                    "{}: field `{fname}` needs a type, for example `{fname}: int`",
+                    self.place(self.pos)
+                ));
+            }
             self.expect(&Tok::Colon)?;
             let ty = self.parse_type()?;
             if self.check(&Tok::At) {

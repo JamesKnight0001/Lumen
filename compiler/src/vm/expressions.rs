@@ -450,7 +450,7 @@ impl<'a> FnCompiler<'a> {
                     .struct_ids
                     .get(&name)
                     .copied()
-                    .ok_or_else(|| format!("no struct named '{}'", name))?;
+                    .ok_or_else(|| crate::dispatch::not_a_struct(&name, self.shared.fn_ids.contains_key(&name)))?;
                 let mut fregs = Vec::with_capacity(args.len());
                 for (fname, fexpr) in args {
                     let fid = self.intern_name(fname);

@@ -1,0 +1,7 @@
+cannot index nil
+cannot index i64
+cannot index f64
+cannot index bool
+cannot index P
+cannot index fn
+7 a zero

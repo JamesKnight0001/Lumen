@@ -526,5 +526,7 @@ LumenVal lumen_type(LumenVal v) {
 
 static LumenStr *as_str(LumenVal v) {
     if (lumen_is_ptr(v)) { LumenObj *o = unbox_ptr(v); if (o->kind == OBJ_STR) return (LumenStr*)o; }
-    lumen_die("expected a string");
+    char msg[128];
+    snprintf(msg, sizeof msg, "expected a string, got %.80s", lumen_kind_name(v));
+    lumen_die(msg);
 }

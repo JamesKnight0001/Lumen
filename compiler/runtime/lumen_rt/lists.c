@@ -71,7 +71,9 @@ LumenVal lumen_index_get(LumenVal obj, LumenVal key) {
         char c = s->data[i];
         return lumen_str_new_len(&c, 1);
     }
-    lumen_die("cannot index this value");
+    char msg[128];
+    snprintf(msg, sizeof msg, "cannot index %.80s", lumen_kind_name(obj));
+    lumen_die(msg);
 }
 void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
     int k = obj_kind(obj);

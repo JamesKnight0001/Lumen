@@ -847,7 +847,7 @@ impl LlvmGen {
             .structs
             .get(&name)
             .cloned()
-            .ok_or(format!("no struct type named '{name}'"))?;
+            .ok_or_else(|| crate::dispatch::not_a_struct(&name, self.fns.contains_key(&name)))?;
         for (field, _) in args {
             if !sdef.fields.iter().any(|declared| declared.name == *field) {
                 return Err(format!("no field '{}' on struct '{}'", field, name));

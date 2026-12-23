@@ -87,6 +87,15 @@ fn compile_errors_mark_their_token() {
         ("fn main():\n\tlet s = \"😀\" + (1 22)\n", "2:19-21 line 2: expected `)`, found `22`"),
         ("if x\n    print(1)\n", "1:5-6 line 1: expected `:`, found the end of the line"),
         ("let xs = [1, 2  # open\n", "1:15-16 line 1: expected `]`, found the end of the file"),
+        (
+            "fn main():\n    fn inner():\n        print(1)\n",
+            "2:8-13 line 2: a function cannot be declared inside another; move `inner` out, or write `let inner = fn(...):`",
+        ),
+        (
+            "print(max(1, b=3))\n",
+            "1:15-16 line 1: arguments cannot be named with `=`; pass them in order, or write `name: value` for the fields of a struct",
+        ),
+        ("struct P:\n    x\n", "2:6-7 line 2: field `x` needs a type, for example `x: int`"),
         ("let let = 1\n", "1:5-8 line 1: `let` is a keyword and cannot be used as a name"),
         ("let x = 1 \"a b\"\n", "1:11-16 line 1: expected the end of the line, found a string"),
         ("fn main():\n    let gone: int = \"é\"\n", "2:9-13 'gone' in main: expected 'int', found 'str'"),
@@ -98,4 +107,42 @@ fn compile_errors_mark_their_token() {
         assert_eq!(check(&dir, source), want, "{source}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Errors found while an engine generates its code, in an imported file.
+#[test]
+fn errors_from_code_generation_name_their_line() {
+    for (call, want) in [
+        ("share(total: 1, n: 2)", "'share' is a function, so its arguments have no names; pass them in order"),
+        ("Missing(a: 1)", "no struct named 'Missing'"),
+    ] {
+        let helper = format!("fn share(total, n):\n    return total / n\n\nfn use():\n    let one = 1\n    return {call}\n");
+        let dir = project("generated", &helper, "import helper\n\nfn main():\n    print(helper.use())\n");
+        for args in [
+            &["run", "--interp", "main.lm"][..],
+            &["run", "--vm", "main.lm"],
+            &["build", "--backend", "llvm", "main.lm"],
+            &["build", "--backend", "asm", "main.lm"],
+        ] {
+            let out = lumen(&dir, args, true);
+            let err = stderr(&out);
+            assert!(!out.status.success(), "{args:?}");
+            assert!(err.contains(want) && err.contains("--> helper.lm:6:"), "{args:?}: {err}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// It used to build, and then fault on a null pointer.
+#[test]
+fn raw_memory_in_a_managed_function_is_a_compile_error() {
+    for ty in ["P", "[u8; 4]"] {
+        let main = format!("repr(C) struct P:\n    x: i32\n\nfn main():\n    let p: {ty} = zeroed()\n    print(p)\n");
+        let dir = project("managed_zeroed", "", &main);
+        let out = lumen(&dir, &["build", "--backend", "llvm", "main.lm"], true);
+        let err = stderr(&out);
+        assert!(!out.status.success());
+        assert!(err.contains("'p' cannot be zeroed()") && err.contains("--> main.lm:5:"), "{ty}: {err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

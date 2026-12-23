@@ -42,6 +42,14 @@ impl Parser {
         // self-terminating and return early. Leaf statements build `stmt` and
         // fall through to a shared end-of-line check that rejects trailing junk.
         let stmt = match self.peek() {
+            Tok::Fn if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
+                self.advance();
+                let at = self.place(self.pos);
+                let name = self.ident()?;
+                return Err(format!(
+                    "{at}: a function cannot be declared inside another; move `{name}` out, or write `let {name} = fn(...):`"
+                ));
+            }
             Tok::If => return self.parse_if(),
             Tok::Match => return self.parse_match(),
             Tok::While => {

@@ -388,6 +388,11 @@ impl<'a> FnCompiler<'a> {
     /// a loop that runs zero times, a `try` body cut short), so the set of
     /// certainly-assigned locals is restored afterwards. `bound` is a loop
     /// variable, assigned before each pass through the body.
+    /// The line of the statement that is being compiled, 0 if unknown.
+    fn last_line(&self) -> u32 {
+        self.lines.last().map_or(0, |&(_, line)| line)
+    }
+
     fn compile_block(&mut self, body: &[Stmt], bound: Option<u16>) -> Result<(), String> {
         let saved = self.def_init.clone();
         let saved_types = self.cur_types.clone();
@@ -804,7 +809,9 @@ fn writes_no_locals(e: &Expr) -> bool {
     }
 }
 
-fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
+/// Compile every function. After an error, `failed_line` is the line of the
+/// statement it is about, or 0.
+fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProgram, String> {
     let cabi = crate::cabi::CLayout::from_program(prog)?;
 
     let mut consts = Vec::new();
@@ -929,7 +936,10 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
             tail_id,
         );
         for s in &fdef.body {
-            fc.compile_stmt(s)?;
+            if let Err(e) = fc.compile_stmt(s) {
+                *failed_line = fc.last_line();
+                return Err(e);
+            }
         }
         let nil_r = fc.alloc_reg();
         fc.emit(Op::LoadNil { dst: nil_r });
@@ -953,7 +963,10 @@ fn compile_program(prog: &Program) -> Result<CompiledProgram, String> {
         None,
     );
     for s in &top_stmts {
-        top_fc.compile_stmt(s)?;
+        if let Err(e) = top_fc.compile_stmt(s) {
+            *failed_line = top_fc.last_line();
+            return Err(e);
+        }
     }
     let nil_r = top_fc.alloc_reg();
     top_fc.emit(Op::LoadNil { dst: nil_r });
@@ -1134,9 +1147,10 @@ pub fn run(prog: &Program) -> Result<(), String> {
 /// line where it was raised and the active functions, innermost first, in the
 /// same form the tree-walking interpreter reports them.
 pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<String>) {
-    let compiled = match compile_program(prog) {
+    let mut failed_line = 0;
+    let compiled = match compile_program(prog, &mut failed_line) {
         Ok(c) => c,
-        Err(e) => return (Err(e), 0, Vec::new()),
+        Err(e) => return (Err(e), failed_line, Vec::new()),
     };
     // LUMEN_VM_DUMP=1 prints each function's bytecode to stderr before the
     // program runs (for investigating VM code generation and performance).
@@ -1620,7 +1634,7 @@ mod tests {
             "    print(i)\n",
         );
         let prog = crate::compile(src, std::path::Path::new("."), false).expect("compile");
-        let cp = compile_program(&prog).expect("vm compile");
+        let cp = compile_program(&prog, &mut 0).expect("vm compile");
         let fib = cp.chunks.iter().find(|c| &*c.name == "fib").expect("fib chunk");
         let main = cp.chunks.iter().find(|c| &*c.name == "main").expect("main chunk");
         let count = |c: &Chunk, f: fn(&Op) -> bool| c.ops.iter().filter(|o| f(o)).count();
@@ -1635,7 +1649,7 @@ mod tests {
     #[test]
     fn callback_vm_context_is_separate_and_shares_global_store() {
         let ast = crate::compile("fn main():\n    pass\n", std::path::Path::new("."), false).unwrap();
-        let compiled = compile_program(&ast).unwrap();
+        let compiled = compile_program(&ast, &mut 0).unwrap();
         let helper_interp = Interp::new();
         let struct_meta = compiled
             .structs

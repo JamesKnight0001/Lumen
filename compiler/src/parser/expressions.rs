@@ -251,6 +251,27 @@ impl Parser {
         }
     }
 
+    /// The arguments of a call after its `(`, and the `)`.
+    fn parse_call_args(&mut self) -> PResult<Vec<Expr>> {
+        let mut args = Vec::new();
+        if !self.check(&Tok::RParen) {
+            loop {
+                args.push(self.parse_expr()?);
+                if !self.comma_continues(&Tok::RParen) {
+                    break;
+                }
+            }
+        }
+        if self.check(&Tok::Assign) {
+            return Err(format!(
+                "{}: arguments cannot be named with `=`; pass them in order, or write `name: value` for the fields of a struct",
+                self.place(self.pos)
+            ));
+        }
+        self.expect(&Tok::RParen)?;
+        Ok(args)
+    }
+
     pub(super) fn parse_postfix(&mut self) -> PResult<Expr> {
         let mut e = self.parse_primary()?;
         loop {
@@ -264,16 +285,7 @@ impl Parser {
                             args,
                         };
                     } else {
-                        let mut args = Vec::new();
-                        if !self.check(&Tok::RParen) {
-                            loop {
-                                args.push(self.parse_expr()?);
-                                if !self.comma_continues(&Tok::RParen) {
-                                    break;
-                                }
-                            }
-                        }
-                        self.expect(&Tok::RParen)?;
+                        let args = self.parse_call_args()?;
                         e = Expr::Call {
                             callee: Box::new(e),
                             args,
@@ -285,16 +297,7 @@ impl Parser {
                     let name = self.member_ident()?;
                     if self.check(&Tok::LParen) {
                         self.advance();
-                        let mut args = Vec::new();
-                        if !self.check(&Tok::RParen) {
-                            loop {
-                                args.push(self.parse_expr()?);
-                                if !self.comma_continues(&Tok::RParen) {
-                                    break;
-                                }
-                            }
-                        }
-                        self.expect(&Tok::RParen)?;
+                        let args = self.parse_call_args()?;
                         e = Expr::Method {
                             obj: Box::new(e),
                             name,
