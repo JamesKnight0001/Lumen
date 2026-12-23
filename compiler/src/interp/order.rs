@@ -194,10 +194,8 @@ pub(crate) fn pick(
 
 /// Whether `a` goes before `b` in a heap.
 pub(crate) fn heap_before(a: &Value, b: &Value, engine: &mut dyn LessThan) -> Result<bool, String> {
-    match compare(a, b, engine, 0)? {
-        None if both_lists(a, b) => Err(NO_ORDER.into()),
-        order => Ok(order == Some(Ordering::Less)),
-    }
+    let order = compare(a, b, engine, 0)?.ok_or(NO_ORDER)?;
+    Ok(order == Ordering::Less)
 }
 
 /// `heap.to_list`: the items in order.

@@ -1,0 +1,42 @@
+# LIB-24: the same call gives the same value on every engine.
+import bits
+import cli
+import crypto
+import datetime
+import heap
+import io
+import json
+import math
+
+fn floats():
+    print(bits.popcount(2.5), bits.clz32(2.5), bits.ctz32(2.5), bits.bit_len(2.5))
+    print(bits.rotl32(2.5, 5), bits.bswap32(2.5), bits.set(2.5, 5), bits.toggle(2.5, 5))
+    print(json.pretty([1], 2.5))
+    print(crypto.hkdf_sha256("k", "s", "i", 2.5))
+    print(crypto.pbkdf2_sha256("k", "s", 2.5, 4.5))
+    print(datetime.from_parts(2000.5, 1, 1, 1, 1, 1))
+
+fn special():
+    print(f"{math.erf(1.0):.12f} {math.erfc(5.0) * 1000000000000.0:.12f}")
+    print(math.tgamma(5.0), math.tgamma(0.5), math.tgamma(1000000000000.0))
+    print(f"{math.lgamma(5.0):.12f} {math.lgamma(-0.5):.12f}")
+
+fn others():
+    print(cli.parse([1, nil, 2.5, "a"], {"flags": ["a"]}))
+    print(io.isatty(-9223372036854775807), io.isatty(4294967296))
+
+fn heaps():
+    let h = heap.new()
+    for value in [2, "a", nil, [1], 1.5, true, 1]:
+        try:
+            heap.push(h, value)
+            print("pushed", value)
+        catch e:
+            print(e)
+    print(heap.to_list(h))
+
+fn main():
+    floats()
+    special()
+    others()
+    heaps()

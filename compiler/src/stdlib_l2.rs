@@ -241,44 +241,39 @@ pub(crate) fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
 // math.* extras (erf, erfc, tgamma, lgamma, complex, stats)
 // ============================================================================
 
-pub(crate) fn math_erf(x: f64) -> f64 {
-    // Abramowitz & Stegun 7.1.26 (max error ~1.5e-7) + high-precision continued fraction / Taylor cleanly
-    let s = if x < 0.0 { -1.0 } else { 1.0 };
-    let x = x.abs();
-    if x == 0.0 { return 0.0; }
-    if x > 6.0 { return s; }
-    let t = 1.0 / (1.0 + 0.3275911 * x);
-    let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * (-x * x).exp();
-    s * y
+// The functions of the C library, which native programs call too.
+mod libm {
+    extern "C" {
+        pub(super) fn erf(x: f64) -> f64;
+        pub(super) fn erfc(x: f64) -> f64;
+        pub(super) fn lgamma(x: f64) -> f64;
+        pub(super) fn tgamma(x: f64) -> f64;
+    }
 }
 
-#[allow(clippy::excessive_precision)]
+pub(crate) fn math_erf(x: f64) -> f64 {
+    // SAFETY: a function of one float without side effects on memory.
+    unsafe { libm::erf(x) }
+}
+
+pub(crate) fn math_erfc(x: f64) -> f64 {
+    // SAFETY: a function of one float without side effects on memory.
+    unsafe { libm::erfc(x) }
+}
+
 pub(crate) fn math_lgamma(x: f64) -> f64 {
-    const C: [f64; 9] = [
-        0.99999999999980993, 676.5203681218851, -1259.1392167224028,
-        771.32342877765313, -176.61502916214059, 12.507343278686905,
-        -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
-    ];
-    if x < 0.5 {
-        let s = (std::f64::consts::PI * x).sin().abs().ln();
-        std::f64::consts::PI.ln() - s - math_lgamma(1.0 - x)
-    } else {
-        let x = x - 1.0;
-        let mut a = C[0];
-        for (i, &ci) in C.iter().enumerate().skip(1) {
-            a += ci / (x + i as f64);
-        }
-        let t = x + 7.5;
-        0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
-    }
+    // SAFETY: a function of one float without side effects on memory.
+    unsafe { libm::lgamma(x) }
 }
 
 pub(crate) fn math_tgamma(x: f64) -> f64 {
-    if x < 0.5 {
-        std::f64::consts::PI / ((std::f64::consts::PI * x).sin() * math_tgamma(1.0 - x))
-    } else {
-        math_lgamma(x).exp()
+    // Too large for a float from here on. MinGW answers NaN far beyond it.
+    // `datetime.c` has the same rule.
+    if x > 171.7 {
+        return f64::INFINITY;
     }
+    // SAFETY: a function of one float without side effects on memory.
+    unsafe { libm::tgamma(x) }
 }
 
 fn c_pair(v: &Value) -> Result<(f64, f64), String> {
@@ -350,7 +345,8 @@ pub(crate) fn log_emit(lvl: i64, tag: &str, msg: &str) {
 
 pub(crate) fn cli_parse(args_v: &Value, spec_v: &Value) -> Result<Value, String> {
     let Value::List(args_l) = args_v else { return Err("cli.parse: arg 1 must be list<str>".into()); };
-    let args: Vec<String> = args_l.borrow().iter().map(as_str).collect();
+    // An argument that is not a string counts as its text, as natively.
+    let args: Vec<String> = args_l.borrow().iter().map(|v| v.to_string()).collect();
     let mut flag_names: Vec<String> = Vec::new();
     let mut opts = LumenMap::default();
     if let Value::Map(sm) = spec_v {

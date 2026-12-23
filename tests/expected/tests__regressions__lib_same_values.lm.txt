@@ -1,0 +1,21 @@
+1 30 1 2
+64 33554432 34 34
+[
+  1
+]
+[2, 176]
+[194, 8, 162, 129]
+946688461
+0.842700792950 1.537459794428
+24.0 1.7724538509055159 inf
+3.178053830348 1.265512123485
+{"flags": {"a": false}, "options": {}, "positionals": ["1", "nil", "2.5", "a"]}
+false false
+pushed 2
+these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+pushed 1.5
+these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+pushed 1
+[1, 1.5, 2]

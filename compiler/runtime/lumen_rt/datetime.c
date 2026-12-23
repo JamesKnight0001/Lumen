@@ -166,7 +166,11 @@ LumenVal lumen_datetime_tz_offset(void) {
 
 LumenVal lumen_math_erf(LumenVal xv) { return lumen_from_double(erf(as_num(xv))); }
 LumenVal lumen_math_erfc(LumenVal xv) { return lumen_from_double(erfc(as_num(xv))); }
-LumenVal lumen_math_tgamma(LumenVal xv) { return lumen_from_double(tgamma(as_num(xv))); }
+LumenVal lumen_math_tgamma(LumenVal xv) {
+    double x = as_num(xv);
+    /* Too large for a float from here on. MinGW answers NaN far beyond it. */
+    return lumen_from_double(x > 171.7 ? (double)INFINITY : tgamma(x));
+}
 LumenVal lumen_math_lgamma(LumenVal xv) { return lumen_from_double(lgamma(as_num(xv))); }
 LumenVal lumen_math_complex(LumenVal rv, LumenVal iv) {
     LumenVal l = lumen_list_new(2);

@@ -768,11 +768,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "erfc",
         arity: 1,
         symbol: "lumen_math_erfc",
-        eval: |a| {
-            Ok(Value::Float(
-                1.0 - crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?),
-            ))
-        },
+        eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erfc(as_f(arg(a, 0)?)?))),
     },
     ModuleFn {
         module: "math",

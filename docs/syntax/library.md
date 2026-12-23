@@ -164,7 +164,7 @@ Messages go to the error output, as `[INFO] text`.
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `cli.parse(args, spec)` | Splits command-line words, such as `os.user_args()`, into a map with `flags`, `options` and `positionals`. `spec` is a map: `flags` lists the names without a value, `defaults` maps option names to values. `--` ends the options. | `cli.parse(["-v", "--out", "x", "in"], {"flags": ["v"]})` -> `{"flags": {"v": true}, "options": {"out": "x"}, "positionals": ["in"]}` |
+| `cli.parse(args, spec)` | Splits command-line words, such as `os.user_args()`, into a map with `flags`, `options` and `positionals`. `spec` is a map: `flags` lists the names without a value, `defaults` maps option names to values. `--` ends the options. A word that is not a string counts as its text. | `cli.parse(["-v", "--out", "x", "in"], {"flags": ["v"]})` -> `{"flags": {"v": true}, "options": {"out": "x"}, "positionals": ["in"]}` |
 | `cli.args()` | The raw command line, the same as `os.args()`. | |
 
 ## math
@@ -373,7 +373,7 @@ Binary data. Where a function takes bytes, a string or a list of numbers will do
 
 ## bits
 
-Bit work on ints and the bit patterns of floats. The names with `32` use the lowest 32 bits of their argument and return a number from 0 to 4294967295.
+Bit work on ints and the bit patterns of floats. A float where an int is expected is cut toward zero. The names with `32` use the lowest 32 bits of their argument and return a number from 0 to 4294967295.
 
 | Function | What it does | Example |
 | --- | --- | --- |

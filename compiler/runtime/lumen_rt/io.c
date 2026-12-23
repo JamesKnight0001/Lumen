@@ -185,7 +185,9 @@ LumenVal lumen_io_stdin_read(LumenVal nv) {
     LumenVal v = lumen_str_new_len(buf, got); free(buf); return v;
 }
 LumenVal lumen_io_isatty(LumenVal fdv) {
-    int fd = (int)lumen_require_int(fdv, "io.isatty: fd must be an int");
+    int64_t given = lumen_require_int(fdv, "io.isatty: fd must be an int");
+    /* A number that no descriptor has, and would not survive as an `int`. */
+    int fd = given < 0 || given > INT32_MAX ? -1 : (int)given;
 #ifdef _WIN32
     return lumen_bool(_isatty(fd) != 0);
 #else
