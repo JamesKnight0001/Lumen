@@ -32,6 +32,8 @@ struct Lowerer {
     has_generators: bool,
     /// The program has an `async fn main`.
     has_async_main: bool,
+    /// The `static mut` names, which any function that runs can change.
+    mutable_statics: HashSet<String>,
 }
 
 impl Lowerer {
@@ -42,6 +44,7 @@ impl Lowerer {
             uses_async: false,
             has_generators: false,
             has_async_main: false,
+            mutable_statics: HashSet::new(),
         }
     }
 
@@ -190,6 +193,11 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
     let mut low = Lowerer::new();
     for item in prog.iter() {
         match item {
+            Item::Static {
+                name, mutable: true, ..
+            } => {
+                low.mutable_statics.insert(name.clone());
+            }
             Item::Fn(f) if f.is_async => low.uses_async = true,
             Item::Fn(f) if stmt_list_has_yield(&f.body) => low.has_generators = true,
             Item::Struct(s) => {

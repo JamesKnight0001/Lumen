@@ -1,0 +1,11 @@
+# A `static mut` to the left of an `await` is read before the function that is
+# awaited can change it.
+static mut counter: i64 = 10
+
+async fn bump():
+    counter += 100
+    return 1
+
+async fn main():
+    print(counter + await bump(), counter)
+    print([counter, await bump(), counter])

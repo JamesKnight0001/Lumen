@@ -143,6 +143,8 @@ CASES = [
     ("tests/regressions/map_index.lm",       "both", None),
     ("tests/regressions/yield_brackets.lm",  "both", None),
     ("tests/regressions/yield_as_name.lm",   "both", None),
+    ("tests/regressions/await_order_left_to_right.lm", "both", None),
+    ("tests/regressions/await_order_static.lm", "both_llvm", None),
     ("tests/regressions/list_fastpath.lm",   "both", None),
     ("tests/regressions/gc_churn.lm",        "both", None),
     # Pass-3 regressions (P3-01..P3-11). Each failed on the pre-fix tree.

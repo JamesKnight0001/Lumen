@@ -1,4 +1,8 @@
 //! Giving each `await` its own statement.
+//!
+//! The statement of an `await` runs before the one that holds it. What stands
+//! to the left of the `await` must still run first, so it is moved to earlier
+//! statements of its own.
 
 use super::*;
 
@@ -44,8 +48,10 @@ impl Lowerer {
                 } else {
                     self.anf_hoist_expr(value, out);
                 }
-                self.anf_hoist_expr(target, out);
-                if matches!(value, Expr::Await(_)) && !matches!(target, Expr::Ident(_)) {
+                // The value is computed first, then the target.
+                if expr_has_await(target) {
+                    self.spill(value, out);
+                } else if matches!(value, Expr::Await(_)) && !matches!(target, Expr::Ident(_)) {
                     let tmp = self.fresh("__lm_aw");
                     let val = std::mem::replace(value, Expr::Ident(tmp.clone()));
                     out.push(Stmt::Let {
@@ -55,14 +61,14 @@ impl Lowerer {
                         value: val,
                     });
                 }
+                self.anf_hoist_expr(target, out);
                 out.push(Stmt::Assign {
                     target: target.clone(),
                     value: value.clone(),
                 });
             }
             Stmt::DerefAssign { ptr, value } => {
-                self.anf_hoist_expr(ptr, out);
-                self.anf_hoist_expr(value, out);
+                self.hoist_in_order(vec![&mut *ptr, &mut *value], out);
                 out.push(Stmt::DerefAssign {
                     ptr: ptr.clone(),
                     value: value.clone(),
@@ -315,49 +321,35 @@ impl Lowerer {
             | Expr::Index {
                 obj: lhs,
                 index: rhs,
-            } => {
-                self.anf_hoist_expr(lhs, out);
-                self.anf_hoist_expr(rhs, out);
-            }
+            } => self.hoist_in_order(vec![&mut **lhs, &mut **rhs], out),
             Expr::Call { callee, args } if comprehensions::is_comprehension_call(callee) => {
                 let awaits = matches!(&**callee, Expr::Lambda { body, .. }
                     if stmt_list_has_await(body));
                 if awaits {
                     self.hoist_map_comprehension(e, out);
                 } else {
-                    for a in args.iter_mut() {
-                        self.anf_hoist_expr(a, out);
-                    }
+                    self.hoist_in_order(args.iter_mut().collect(), out);
                 }
             }
             Expr::Call { callee, args } => {
-                self.anf_hoist_expr(callee, out);
-                for a in args.iter_mut() {
-                    self.anf_hoist_expr(a, out);
-                }
+                let mut parts = vec![&mut **callee];
+                parts.extend(args.iter_mut());
+                self.hoist_in_order(parts, out);
             }
             Expr::NamedCall { callee, args } => {
-                self.anf_hoist_expr(callee, out);
-                for (_, a) in args.iter_mut() {
-                    self.anf_hoist_expr(a, out);
-                }
+                let mut parts = vec![&mut **callee];
+                parts.extend(args.iter_mut().map(|(_, a)| a));
+                self.hoist_in_order(parts, out);
             }
             Expr::Method { obj, args, .. } => {
-                self.anf_hoist_expr(obj, out);
-                for a in args.iter_mut() {
-                    self.anf_hoist_expr(a, out);
-                }
+                let mut parts = vec![&mut **obj];
+                parts.extend(args.iter_mut());
+                self.hoist_in_order(parts, out);
             }
-            Expr::List(xs) => {
-                for x in xs.iter_mut() {
-                    self.anf_hoist_expr(x, out);
-                }
-            }
+            Expr::List(xs) => self.hoist_in_order(xs.iter_mut().collect(), out),
             Expr::Map(kvs) => {
-                for (k, v) in kvs.iter_mut() {
-                    self.anf_hoist_expr(k, out);
-                    self.anf_hoist_expr(v, out);
-                }
+                let parts = kvs.iter_mut().flat_map(|(k, v)| [k, v]).collect();
+                self.hoist_in_order(parts, out);
             }
             Expr::IfElse { cond, then, els } => {
                 self.anf_hoist_expr(cond, out);
@@ -365,23 +357,61 @@ impl Lowerer {
                 self.anf_hoist_expr(els, out);
             }
             Expr::Slice { obj, lo, hi } => {
-                self.anf_hoist_expr(obj, out);
-                if let Some(l) = lo {
-                    self.anf_hoist_expr(l, out);
-                }
-                if let Some(h) = hi {
-                    self.anf_hoist_expr(h, out);
-                }
+                let mut parts = vec![&mut **obj];
+                parts.extend(lo.iter_mut().chain(hi.iter_mut()).map(|b| &mut **b));
+                self.hoist_in_order(parts, out);
             }
-            Expr::FStr(parts) => {
-                for p in parts.iter_mut() {
-                    if let FStrPart::Expr(pe) = p {
-                        self.anf_hoist_expr(pe, out);
-                    }
-                }
+            Expr::FStr(fstr) => {
+                let parts = fstr.iter_mut().filter_map(|p| match p {
+                    FStrPart::Expr(pe) => Some(pe),
+                    FStrPart::Lit(_) => None,
+                });
+                self.hoist_in_order(parts.collect(), out);
             }
             Expr::ListComp { .. } if expr_has_await(e) => self.hoist_list_comprehension(e, out),
             _ => {}
         }
+    }
+
+    /// Hoist the `await`s of `parts`, which run in this order. A part that
+    /// stands before an `await` is computed before it.
+    fn hoist_in_order(&mut self, parts: Vec<&mut Expr>, out: &mut Vec<Stmt>) {
+        let last = parts.iter().rposition(|p| expr_has_await(p));
+        for (i, part) in parts.into_iter().enumerate() {
+            self.anf_hoist_expr(part, out);
+            if last.is_some_and(|last| i < last) {
+                self.spill(part, out);
+            }
+        }
+    }
+
+    /// Move `e` to a statement of its own, unless it gives the same value and
+    /// does nothing at whatever time it runs.
+    fn spill(&mut self, e: &mut Expr, out: &mut Vec<Stmt>) {
+        let fixed = match e {
+            Expr::Nil
+            | Expr::Bool(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::Lambda { .. }
+            | Expr::TypeApp { .. }
+            | Expr::Zeroed => true,
+            // A local is out of reach of the awaited function. A name that is
+            // no variable, such as a module or a function, must stay.
+            Expr::Ident(name) => !self.mutable_statics.contains(name),
+            _ => false,
+        };
+        if fixed {
+            return;
+        }
+        let tmp = self.fresh("__lm_ord");
+        let value = std::mem::replace(e, Expr::Ident(tmp.clone()));
+        out.push(Stmt::Let {
+            name: tmp,
+            mutable: false,
+            ty: Type::Unknown,
+            value,
+        });
     }
 }

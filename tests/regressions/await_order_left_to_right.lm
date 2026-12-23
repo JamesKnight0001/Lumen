@@ -1,0 +1,49 @@
+# In an `async fn`, what stands before an `await` runs before it.
+struct Pair:
+    a: int
+    b: int
+
+fn e(n):
+    print("e", n)
+    return n
+
+async fn d(n):
+    print("d", n)
+    return n
+
+async fn bump(pair):
+    pair.a += 100
+    return 1
+
+fn box():
+    print("box")
+    return [0, 0]
+
+async fn main():
+    let sum = e(1) + await d(2)
+    print(sum)
+    print([e(3), await d(4), e(5), await d(6)])
+    print({e(7): e(8), await d(9): e(10)})
+    print(pick(e(11), await d(12)))
+    let p = Pair(a: e(13), b: await d(14))
+    print(p.a, p.b)
+    print(f"{e(15)} {await d(16)}")
+    box()[e(0)] = await d(17)
+    box()[await d(0)] = e(18)
+    box()[await d(1)] = await d(19)
+    box()[e(0)] += await d(20)
+    mut total = 0
+    total += await d(21)
+    print(total)
+    let c = Pair(a: 10, b: 0)
+    print(c.a + await bump(c), c.a)
+    print([1, 2, 3][e(1):await d(3)])
+    print([x * 10 for x in [e(22), await d(23)]])
+    print(e(24) + len([await d(x) for x in [25, 26]]))
+    print([e(x) + await d(x + 1) for x in [27, 29] if e(x) > await d(0)])
+    print(e(31) + len({x: await d(x) for x in [32]}))
+    print(e(33) > 0 and await d(34) > 0)
+    print(e(35) + (await d(36) if e(1) > 0 else 0))
+
+fn pick(x, y):
+    return x * 100 + y
