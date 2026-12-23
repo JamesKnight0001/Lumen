@@ -9,8 +9,8 @@ must pin the engine it claims to run.
 """
 import os
 import shutil
-import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -136,13 +136,36 @@ class ExactErrors(unittest.TestCase):
 
 
 class EngineSelection(unittest.TestCase):
+    def test_a_program_that_never_ends_is_named(self):
+        with tempfile.TemporaryDirectory() as td:
+            hang = os.path.join(td, "hang.lm")
+            with open(hang, "w") as fh:
+                fh.write("print(\"before\")\nwhile true:\n    let x = 1\n")
+            with mock.patch.object(rt, "TIME_LIMIT", 5):
+                code, out, err = rt.run_engine(hang, "vm")
+                ok, _, problems, _ = rt.check_case(hang, "build", None)
+        self.assertIsNone(code)
+        self.assertIn("no end after 5 s", err)
+        self.assertFalse(ok)
+        self.assertTrue(problems[0].startswith("llvm") and "no end after 5 s" in problems[0], problems)
+
+    def test_a_program_that_does_not_start_fails_its_case_only(self):
+        def run(cmd, **kw):
+            if cmd[1:2] == ["build"]:
+                return 0, "", ""
+            raise OSError("blocked")
+        with mock.patch.object(rt, "run_limited", run):
+            ok, _, problems, _ = rt.check_case(BOTH, "build", None)
+        self.assertFalse(ok)
+        self.assertRegex(problems[0], r"^llvm: cannot start t\d+.*: blocked")
+
     def capture(self, engine, optimize=True):
         seen = []
 
         def run(cmd, **kw):
             seen.append((cmd, kw.get("env", {})))
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        with mock.patch.object(rt.subprocess, "run", run), \
+            return 0, "", ""
+        with mock.patch.object(rt, "run_limited", run), \
                 mock.patch.dict(os.environ, {"LUMEN_VM_STRICT": "0", "LUMEN_NO_OPT": "1",
                                              "LUMEN_RUN_NATIVE": "1"}):
             rt.run_engine("case.lm", engine, optimize)

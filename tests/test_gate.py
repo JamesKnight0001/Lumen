@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -94,6 +95,14 @@ class GateContract(unittest.TestCase):
         rc, _, rep = self.run_gate([suite("build", "pass"), hang])
         self.assertEqual(rc, 1)
         self.assertEqual(self.rec(rep, "hang")["reason"], "timed out after 1s")
+
+    def test_timeout_ends_programs_that_the_suite_started(self):
+        code = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(20)'])"
+        start = time.monotonic()
+        rc, _, rep = self.run_gate([suite("build", "pass"), suite("hang", code, timeout=2)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.rec(rep, "hang")["reason"], "timed out after 2s")
+        self.assertLess(time.monotonic() - start, 15)
 
     def test_missing_required_input_is_a_failure(self):
         gone = os.path.join(self.tmp.name, "no_such_runner.py")

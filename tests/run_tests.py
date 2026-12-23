@@ -21,13 +21,14 @@ Usage:
 """
 
 import json
-import subprocess
 import sys
 import os
 import re
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+
+from processes import run_limited
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -276,6 +277,9 @@ def stderr_golden_path(fname):
 # Programs print UTF-8; a byte string cut inside a character does not decode,
 # and must survive the comparison and the golden file unchanged.
 UTF8 = {"encoding": "utf-8", "errors": "surrogateescape"}
+# Seconds for one build or one run of a case. A program that hangs is ended and
+# named, instead of holding up the suite until the gate gives up on all of it.
+TIME_LIMIT = int(os.environ.get("LUMEN_TEST_TIMEOUT", "300"))
 
 
 def load_expected(fname, path=None):
@@ -344,10 +348,22 @@ def engines_for(mode):
     return ("vm", "interp", "llvm", "asm") if IS_WIN else ("vm", "interp", "llvm")
 
 
+def run_limited_case(cmd, env, cwd, stdin=None):
+    """Returns (exit code, stdout, stderr); the code is None after TIME_LIMIT
+    and for a program that the system does not start (a virus scanner)."""
+    try:
+        code, out, err = run_limited(cmd, timeout=TIME_LIMIT, env=env, cwd=cwd, stdin=stdin, errors=UTF8["errors"])
+    except OSError as e:
+        return None, "", f"cannot start {os.path.basename(cmd[0])}: {e}"
+    if code is None:
+        err = f"no end after {TIME_LIMIT} s. {norm(out)[-200:]} {norm(err)[-200:]}"
+    return code, norm(out), norm(err)
+
+
 def run_engine(path, engine, optimize=True, stdin=None, in_dir=False):
     """Run `path` on one engine. Returns (exit code or None if the build
-    failed, stdout, stderr). With in_dir, the build and the run happen in the
-    file's directory and the compiler gets the bare file name."""
+    failed or the program did not start or end, stdout, stderr). With in_dir, the build and the
+    run happen in the file's directory and the compiler gets the bare file name."""
     cwd = None
     if in_dir:
         cwd, path = os.path.split(path)
@@ -361,18 +377,13 @@ def run_engine(path, engine, optimize=True, stdin=None, in_dir=False):
             env["LUMEN_VM_STRICT"] = "1"
         else:
             env.pop("LUMEN_VM_STRICT", None)
-        r = subprocess.run([LUMEN, "run", "--" + engine, path], capture_output=True, **UTF8,
-                           input=stdin, env=env, cwd=cwd)
-        return r.returncode, norm(r.stdout), norm(r.stderr)
+        return run_limited_case([LUMEN, "run", "--" + engine, path], env, cwd, stdin)
     exe = fresh_exe()
     debug = ["-g"] if engine == "llvm" and os.environ.get("LUMEN_TEST_DEBUG_BUILDS") else []
-    b = subprocess.run([LUMEN, "build", path, "-o", exe, "--backend", engine, *debug],
-                       capture_output=True, **UTF8, env=env, cwd=cwd)
-    if b.returncode != 0:
-        return None, "", "BUILD FAILED:\n" + norm(b.stderr)
-    r = subprocess.run([exe], capture_output=True, **UTF8, input=stdin, env=case_env(),
-                       cwd=cwd)
-    return r.returncode, norm(r.stdout), norm(r.stderr)
+    code, _, err = run_limited_case([LUMEN, "build", path, "-o", exe, "--backend", engine, *debug], env, cwd)
+    if code != 0:
+        return None, "", "BUILD FAILED:\n" + err
+    return run_limited_case([exe], case_env(), cwd, stdin)
 
 
 def combo_name(engine, optimize):

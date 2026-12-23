@@ -35,6 +35,8 @@ import sys
 import tempfile
 import time
 
+from processes import run_limited
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)              # the Lumen checkout
 WORKSPACE = os.path.dirname(ROOT)
@@ -309,12 +311,8 @@ def run_cmd(cmd, cwd, env, timeout, log_path):
     full_env.update(env)
     exe = shutil.which(cmd[0]) or cmd[0]
     try:
-        p = subprocess.run([exe] + cmd[1:], cwd=cwd, env=full_env, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
-        out, rc = p.stdout + p.stderr, p.returncode
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or "") if isinstance(e.stdout, str) else ""
-        rc = None
+        rc, out, err = run_limited([exe] + cmd[1:], cwd=cwd, env=full_env, timeout=timeout)
+        out += err
     except OSError as e:
         out, rc = f"cannot start {cmd[0]}: {e}", 127
     with open(log_path, "w", encoding="utf-8") as fh:

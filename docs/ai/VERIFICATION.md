@@ -61,7 +61,7 @@ The runner `tests/run_tests.py`, its cases, the goldens in `tests/expected/` and
 python .\tests\run_tests.py
 ```
 
-For each `both` case the runner compares the interpreter, explicit LLVM and ASM executables, and the expected text after normalizing newlines. It repeats the interpreter and LLVM runs with `LUMEN_NO_OPT=1`. For a release CLI, build with `cargo build --release --manifest-path .\compiler\Cargo.toml` and set `$env:LUMEN_TEST_COMPILER = (Resolve-Path .\compiler\target\release\lumen.exe).Path` before running the suite. The runner iterates its `CASES` list using a fixed temporary executable, so run one copy at a time.
+For each `both` case the runner runs the VM, the tree interpreter and the LLVM and ASM executables, each with the optimizer on and off, and compares every output with the expected text after normalizing newlines. A `native` case does so with LLVM and ASM only, for programs that `lumen run` does not run in process, such as those with `thread.spawn`. The comment above `CASES` lists all modes. For a release CLI, build with `cargo build --release --manifest-path .\compiler\Cargo.toml` and set `$env:LUMEN_TEST_COMPILER = (Resolve-Path .\compiler\target\release\lumen.exe).Path` before running the suite. A build or a run that has not ended after 300 seconds is stopped and fails its case; `LUMEN_TEST_TIMEOUT` sets another limit. Each run builds into a temporary folder of its own.
 
 ## Differential fuzzing
 

@@ -23,17 +23,17 @@ import concurrent.futures
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
 from gen import Gen  # noqa: E402
 from gen2 import Gen2  # noqa: E402
 from gen3 import Gen3  # noqa: E402
 from gen4 import Gen4  # noqa: E402
 from gen5 import Gen5  # noqa: E402
+from processes import run_limited  # noqa: E402
 
 GENERATORS = {"1": Gen, "2": Gen2, "3": Gen3, "4": Gen4, "5": Gen5}
 EXE = ".exe" if os.name == "nt" else ""
@@ -63,34 +63,9 @@ def norm(stdout, stderr, code):
     return out
 
 
-def kill_tree(proc):
-    """Kill proc and everything it started. subprocess.run's timeout kills only
-    the direct child, then waits for pipes that grandchildren (gcc, ld,
-    lto-wrapper) still hold, so a hung linker blocked a whole run."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-    else:
-        try:
-            os.killpg(proc.pid, 9)
-        except OSError:
-            proc.kill()
-
-
 def run_cmd(cmd, env, cwd, timeout):
     """Run one command; returns (code, stdout, stderr), code None on timeout."""
-    extra = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    proc = subprocess.Popen(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", **extra)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-        return proc.returncode, out, err
-    except subprocess.TimeoutExpired:
-        kill_tree(proc)
-        try:
-            out, err = proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            out, err = "", ""
-        return None, out or "", err or ""
+    return run_limited(cmd, timeout=timeout, env=env, cwd=cwd)
 
 
 def engine_env(overrides, no_opt):
