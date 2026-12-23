@@ -542,3 +542,18 @@ A WebSocket client and server over TCP, without encryption. A connection is an i
 | `ws.send_binary(conn, bytes)` | Sends a binary message. Returns whether it worked. | |
 | `ws.recv(conn)` | Waits for the next message and returns a map with `type` (`"text"`, `"binary"`, `"close"`, `"ping"` or `"pong"`) and `data`, which is a list for `"binary"` and a string otherwise. `nil` when the connection fails. | |
 | `ws.close(conn)` | Closes the connection. | |
+
+## sqlite
+
+SQLite, from the library of the system, loaded when first used. Put values into a statement with `?` and the `_params` functions, never into the SQL text. See [SQLite with parameters](stdlib.md#sqlite-with-parameters).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `sqlite.available()` | Whether the SQLite library can be loaded. | |
+| `sqlite.open(path)` | Opens or creates a database and returns its handle, or `-1`. `":memory:"` is a database in memory. | |
+| `sqlite.exec(db, sql)` | Runs one or more statements. Returns whether they worked. | |
+| `sqlite.exec_params(db, sql, params)` | Runs one statement with the list `params` in place of its `?`. A parameter is an int, float, string, bool or `nil`. Returns whether it worked. | |
+| `sqlite.query(db, sql)` | The rows of one statement, as a list of maps from column name to value. Text and blobs come as strings, SQL `NULL` as `nil`. Raises if the statement cannot be prepared. | |
+| `sqlite.query_params(db, sql, params)` | The same with parameters. | |
+| `sqlite.error(db)` | The message of the last error of the database. | |
+| `sqlite.close(db)` | Closes the database. | |
