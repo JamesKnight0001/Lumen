@@ -695,3 +695,51 @@ A block of raw memory that is handed out from the front and released all at once
 | `gc.pause()` | Stops the collector from running until `resume`. Calls can be nested. | |
 | `gc.resume()` | Ends one `pause`. | |
 | `gc.live()` | The number of objects that the collector knows to be alive. | |
+
+## cffi
+
+Buffers and pointers for calling C libraries. A *cbuf* is a buffer of a fixed size that a C function can write into. Offsets are in bytes, fields are little-endian, and an access outside the buffer raises. Raw addresses are not checked: a wrong one crashes the program. See [the standard library](stdlib.md#the-cffi-module-import-cffi) and [calling foreign code](../lumen/ffi.md).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `cffi.cbuf(size)` | A new buffer of `size` zero bytes. Raises for a negative size. | `cffi.len(cffi.cbuf(8))` -> `8` |
+| `cffi.len(buffer)` | The size of the buffer in bytes. | `cffi.len(cffi.cbuf(0))` -> `0` |
+| `cffi.addr(buffer)` | The address of its data, as an int. | |
+| `cffi.utf16_buf(text)` | A buffer with the text as UTF-16 and a final zero, for Windows functions. Raises if the text holds a zero character. | `cffi.len(cffi.utf16_buf("hi"))` -> `6` |
+| `cffi.utf16_read(buffer)` | The text in such a buffer, up to the first zero. Raises if there is none or the UTF-16 is not valid. | `cffi.utf16_read(cffi.utf16_buf("hi"))` -> `hi` |
+| `cffi.set_i8(buffer, offset, value)` | Writes a signed 8-bit integer; only the low 8 bits are kept. | |
+| `cffi.set_i16(buffer, offset, value)` | Writes a signed 16-bit integer; only the low 16 bits are kept. | |
+| `cffi.set_i32(buffer, offset, value)` | Writes a signed 32-bit integer; only the low 32 bits are kept. | |
+| `cffi.set_i64(buffer, offset, value)` | Writes a signed 64-bit integer; only the low 64 bits are kept. | |
+| `cffi.set_ptr(buffer, offset, value)` | Writes a 64-bit pointer or handle. | |
+| `cffi.set_f32(buffer, offset, value)` | Writes a 32-bit float. | |
+| `cffi.set_f64(buffer, offset, value)` | Writes a 64-bit float. | |
+| `cffi.get_i8(buffer, offset)` | Reads a signed 8-bit integer. | `cffi.get_i8(cffi.cbuf(8), 0)` -> `0` |
+| `cffi.get_i16(buffer, offset)` | Reads a signed 16-bit integer. | `cffi.get_i16(cffi.cbuf(8), 0)` -> `0` |
+| `cffi.get_i32(buffer, offset)` | Reads a signed 32-bit integer. | `cffi.get_i32(cffi.cbuf(8), 0)` -> `0` |
+| `cffi.get_i64(buffer, offset)` | Reads a signed 64-bit integer. | `cffi.get_i64(cffi.cbuf(8), 0)` -> `0` |
+| `cffi.get_ptr(buffer, offset)` | Reads a 64-bit pointer. | `cffi.get_ptr(cffi.cbuf(8), 0)` -> `0` |
+| `cffi.get_f32(buffer, offset)` | Reads a 32-bit float. | `cffi.get_f32(cffi.cbuf(4), 0)` -> `0.0` |
+| `cffi.get_f64(buffer, offset)` | Reads a 64-bit float. | `cffi.get_f64(cffi.cbuf(8), 0)` -> `0.0` |
+| `cffi.peek_i16(address)` | Reads a 16-bit integer at a raw address. | |
+| `cffi.peek_i32(address)` | Reads a 32-bit integer at a raw address. | |
+| `cffi.peek_i64(address)` | Reads a 64-bit integer at a raw address. | |
+| `cffi.poke_i32(address, value)` | Writes a 32-bit integer at a raw address. | |
+| `cffi.poke_i64(address, value)` | Writes a 64-bit integer at a raw address. | |
+| `cffi.str_ptr(text)` | The address of the bytes of a string, with a zero after them, valid while the string is in use. `0` for a value that is not a string. | |
+| `cffi.cstr_read(address)` | The zero-terminated string at an address; `""` for address 0. | `cffi.cstr_read(0)` -> `` |
+| `cffi.bytes_read(address, length)` | `length` bytes from an address as a string; `""` for address 0 or a length below 1. | |
+| `cffi.guid(text)` | A 16-byte buffer with a GUID such as `"00000000-0000-0000-C000-000000000046"`, in the layout of Windows. | `cffi.len(cffi.guid("00000000-0000-0000-C000-000000000046"))` -> `16` |
+| `cffi.vcall(object, slot, args, ret_kind)` | Calls method number `slot` of a COM object. `args` is a buffer of 8-byte words or `nil`; `ret_kind` is 0 for an int or pointer result and 1 for a float. | |
+| `cffi.dlopen(path)` | Loads a shared library and returns its handle, or `0`. | |
+| `cffi.dlsym(library, name)` | The address of an exported function, or `0`. | |
+| `cffi.dlclose(library)` | Closes the library. Its handle and addresses must not be used afterwards. | |
+| `cffi.dlerror()` | The message of the last failure of the loader. | |
+| `cffi.last_error()` | The error code of the system after the last foreign call. | |
+| `cffi.call_raw(address, args, ret_kind)` | Calls a function at an address with a list of up to 16 ints. `ret_kind` is 0 for a word, 1 for `f64`, 2 for `f32` and 3 for no result. Float arguments raise; use an `extern` declaration for them. | |
+| `cffi.callback(function, signature)` | An address that C code can call, which runs `function`. The signature may be left out, and then all arguments and the result are 64-bit words. See [callbacks](../lumen/ffi.md#callbacks). | |
+| `cffi.callback_f64(function)` | A callback with float arguments, in compiled programs only. | |
+| `cffi.callback_free(address)` | Releases a callback. Remove it from the library first. | |
+| `cffi.callback_stats(address)` | A map with `active`, `in_flight`, `rejected_calls` and `rejection_reason`, on the thread that made the callback. | |
+| `cffi.callback_error()` | The message of the first error that a callback raised, or `nil`. It is cleared by reading. | |
+| `cffi.callback_error_clear()` | Forgets that error. | |
