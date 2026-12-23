@@ -1,0 +1,226 @@
+# Commands typed on the serial port.
+import core
+import frames
+import heap
+import paging
+import serial
+import tasks
+
+static mut LINE: [u8; 64] = zeroed()
+static mut OUT: [u8; 128] = zeroed()
+static mut WORK: [u64; 2] = zeroed()
+
+fn row() -> core.Text:
+    return core.text(&OUT[0], 128)
+
+# Read a line into LINE, with echo and backspace. Its length.
+fn read_line() -> i64:
+    let n: i64 = 0
+    while true:
+        let c: u8 = serial.read()
+        if c == 13u8 or c == 10u8:
+            serial.write(b"\r\n")
+            return n
+        if (c == 8u8 or c == 127u8) and n > 0:
+            n = n - 1
+            serial.write(b"\x08 \x08")
+        elif c >= 32u8 and c < 127u8 and n < 64:
+            LINE[n] = c
+            n = n + 1
+            serial.put(c)
+    return n
+
+fn show_memory():
+    let t: core.Text = row()
+    t.uint(frames.free_count())
+    t.str(b" of ")
+    t.uint(frames.total_count())
+    t.str(b" frames free, heap has ")
+    t.uint(heap.in_use())
+    t.str(b" bytes in use")
+    serial.line(&t)
+
+fn show_tasks():
+    for i in 0..tasks.MAX:
+        let task: *tasks.Task = tasks.task(i)
+        if task.state != tasks.EMPTY:
+            let t: core.Text = row()
+            t.int(i)
+            t.pad(3)
+            t.str(task.name)
+            t.pad(14)
+            if task.state == tasks.READY:
+                t.str(b"ready")
+            elif task.state == tasks.ASLEEP:
+                t.str(b"asleep")
+            elif task.state == tasks.DONE:
+                t.str(b"done")
+            else:
+                t.str(b"faulted")
+            t.pad(24)
+            t.uint(task.turns)
+            t.str(b" turns")
+            serial.line(&t)
+
+# Adds floating-point numbers, so it also shows that tasks keep their SSE
+# registers. The two workers share no state but their results.
+fn sum_to(slot: i64):
+    let total: f64 = 0.0
+    let n: f64 = 0.0
+    for i in 0..60000000:
+        n = n + 1.0
+        total = total + n
+    WORK[slot] = total as u64
+
+fn worker_a():
+    sum_to(0)
+
+fn worker_b():
+    sum_to(1)
+
+fn run_workers():
+    let a: i64 = tasks.spawn(b"worker a", &worker_a as u64)
+    let b: i64 = tasks.spawn(b"worker b", &worker_b as u64)
+    if a < 0 or b < 0:
+        serial.write(b"no room for a task\r\n")
+        return
+    wait_for(a)
+    wait_for(b)
+    let t: core.Text = row()
+    if WORK[0] == 1800000030000000u64 and WORK[1] == WORK[0]:
+        t.str(b"both workers got ")
+        t.uint(WORK[0])
+    else:
+        t.str(b"wrong result")
+    serial.line(&t)
+
+fn wait_for(i: i64):
+    let task: *tasks.Task = tasks.task(i)
+    while task.state == tasks.READY or task.state == tasks.ASLEEP:
+        cpu.hlt()
+
+fn napper():
+    tasks.sleep(20u64)
+
+fn nap():
+    let before: u64 = tasks.ticks()
+    let i: i64 = tasks.spawn(b"napper", &napper as u64)
+    if i < 0:
+        return
+    wait_for(i)
+    let t: core.Text = row()
+    if tasks.ticks() - before >= 20u64:
+        t.str(b"slept 200 ms")
+    else:
+        t.str(b"woke early")
+    serial.line(&t)
+
+# Reads one byte after the heap, which is not mapped.
+fn bad_reader():
+    let p: *u8 = heap.limit()
+    WORK[0] = p[0] as u64
+
+fn divider():
+    WORK[0] = 1u64 / WORK[1]
+
+# Calls itself until its stack is full. Each call uses the one before it, so
+# the compiler cannot turn the calls into a loop.
+fn dig(above: *u8) -> u64:
+    let room: [u8; 256] = zeroed()
+    let p: *u8 = &room[0]
+    p[0] = above[0]
+    return dig(p) + (p[0] as u64)
+
+fn digger():
+    let first: [u8; 1] = [1u8]
+    WORK[0] = dig(&first[0])
+
+# Start a task that breaks, and go on when it has been stopped.
+fn break_task(name: *u8, entry: u64):
+    WORK[1] = 0u64
+    let i: i64 = tasks.spawn(name, entry)
+    if i >= 0:
+        wait_for(i)
+
+# Fill and check blocks of many sizes and alignments, then free them.
+fn check_heap() -> bool:
+    let before: u64 = heap.in_use()
+    let list: *u64 = heap.take(100u64 * 8u64, 8u64)
+    if (list as u64) == 0u64:
+        return false
+    for round in 0..3:
+        for i in 0..100:
+            let size: u64 = (i * 37 + round * 11 + 1) as u64
+            let align: u64 = 1u64 << ((i % 13) as u64)
+            let p: u64 = heap.take(size, align)
+            if p == 0u64 or p % align != 0u64:
+                return false
+            core.fill(p, i as u8, size as i64)
+            list[i] = p
+        # Free in another order than they were taken.
+        for k in 0..100:
+            let i: i64 = (k * 7) % 100
+            let size: i64 = i * 37 + round * 11 + 1
+            let p: *u8 = list[i]
+            for j in 0..size:
+                if p[j] != (i as u8):
+                    return false
+            if not heap.give(p as u64):
+                return false
+        if heap.give(list[5]):
+            return false
+    return heap.give(list as u64) and heap.in_use() == before
+
+fn check_pages() -> bool:
+    let page: u64 = 0x6000000000u64
+    if not paging.map(page) or paging.map(page):
+        return false
+    let free: u64 = frames.free_count()
+    let p: *u64 = page
+    p[511] = 77u64
+    if p[511] != 77u64 or p[0] != 0u64:
+        return false
+    return paging.unmap(page) and not paging.unmap(page) and frames.free_count() == free + 1u64
+
+fn verdict(name: *u8, ok: bool):
+    let t: core.Text = row()
+    t.str(name)
+    if ok:
+        t.str(b" ok")
+    else:
+        t.str(b" FAILED")
+    serial.line(&t)
+
+fn is(n: i64, word: *u8) -> bool:
+    return core.is_text(&LINE[0], n, word)
+
+# Run commands until `halt`.
+pub fn run():
+    serial.write(b"type help for the commands\r\n")
+    while true:
+        serial.write(b"> ")
+        let n: i64 = read_line()
+        if is(n, b"help"):
+            serial.write(b"help mem tasks work nap heap pages read divide stack halt\r\n")
+        elif is(n, b"mem"):
+            show_memory()
+        elif is(n, b"tasks"):
+            show_tasks()
+        elif is(n, b"work"):
+            run_workers()
+        elif is(n, b"nap"):
+            nap()
+        elif is(n, b"heap"):
+            verdict(b"heap", check_heap())
+        elif is(n, b"pages"):
+            verdict(b"pages", check_pages())
+        elif is(n, b"read"):
+            break_task(b"reader", &bad_reader as u64)
+        elif is(n, b"divide"):
+            break_task(b"divider", &divider as u64)
+        elif is(n, b"stack"):
+            break_task(b"digger", &digger as u64)
+        elif is(n, b"halt"):
+            return
+        elif n > 0:
+            serial.write(b"unknown command\r\n")

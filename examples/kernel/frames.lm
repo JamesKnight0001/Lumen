@@ -1,0 +1,99 @@
+# Physical memory in 4 KiB frames, one bit each, for the first GiB, which is
+# what the start code maps.
+import core
+import sync
+
+pub const FRAME: u64 = 4096u64
+const COUNT: u64 = 262144u64
+
+# A set bit is a frame that is in use or does not exist.
+static mut USED: [u8; 32768] = zeroed()
+static mut FREE: u64 = 0u64
+static mut TOTAL: u64 = 0u64
+static mut NEXT: u64 = 0u64
+
+extern "C":
+    static __bss_end: u8
+
+fn is_used(n: u64) -> bool:
+    return (USED[(n >> 3u64) as i64] & (1u64 << (n & 7u64)) as u8) != 0u8
+
+fn set_used(n: u64, used: bool):
+    let at: i64 = (n >> 3u64) as i64
+    let bit: u64 = 1u64 << (n & 7u64)
+    if used:
+        USED[at] = ((USED[at] as u64) | bit) as u8
+    else:
+        USED[at] = ((USED[at] as u64) & (255u64 - bit)) as u8
+
+fn add_free(start: u64, length: u64):
+    let n: u64 = (start + FRAME - 1u64) / FRAME
+    let stop: u64 = (start + length) / FRAME
+    while n < stop and n < COUNT:
+        if is_used(n):
+            set_used(n, false)
+            FREE = FREE + 1u64
+        n = n + 1u64
+
+fn reserve(start: u64, stop: u64):
+    let n: u64 = start / FRAME
+    while n * FRAME < stop and n < COUNT:
+        if not is_used(n):
+            set_used(n, true)
+            FREE = FREE - 1u64
+        n = n + 1u64
+
+# Take the memory map from the Multiboot information at `info`. False if the
+# boot loader gave none.
+pub fn start(info: u64) -> bool:
+    core.fill(&USED[0], 255u8, 32768)
+    let head: *u32 = info
+    if (head[0] & 64u32) == 0u32:
+        return false
+    let at: u64 = head[12] as u64
+    let stop: u64 = at + (head[11] as u64)
+    while at < stop:
+        # An entry is its size without this field, then base, length and type.
+        let words: *u32 = at
+        let base: u64 = (words[1] as u64) | ((words[2] as u64) << 32u64)
+        let length: u64 = (words[3] as u64) | ((words[4] as u64) << 32u64)
+        if words[5] == 1u32:
+            add_free(base, length)
+        at = at + (words[0] as u64) + 4u64
+    # Low memory, the kernel and the boot loader's information stay in use.
+    reserve(0u64, &__bss_end as u64)
+    reserve(info, info + 4096u64)
+    TOTAL = FREE
+    return true
+
+# The address of a free frame filled with zeros, or 0 if there is none.
+pub fn take() -> u64:
+    let held: u64 = sync.enter()
+    for i in 0..(COUNT as i64):
+        let n: u64 = (NEXT + (i as u64)) % COUNT
+        if not is_used(n):
+            set_used(n, true)
+            FREE = FREE - 1u64
+            NEXT = n + 1u64
+            sync.leave(held)
+            core.fill(n * FRAME, 0u8, 4096)
+            return n * FRAME
+    sync.leave(held)
+    return 0u64
+
+# Give back a frame from `take`. False if it is not in use.
+pub fn give(address: u64) -> bool:
+    let n: u64 = address / FRAME
+    let held: u64 = sync.enter()
+    let ok: bool = address % FRAME == 0u64 and n < COUNT and is_used(n)
+    if ok:
+        set_used(n, false)
+        FREE = FREE + 1u64
+    sync.leave(held)
+    return ok
+
+pub fn free_count() -> u64:
+    return FREE
+
+pub fn total_count() -> u64:
+    return TOTAL

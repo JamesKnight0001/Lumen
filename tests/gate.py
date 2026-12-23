@@ -222,6 +222,8 @@ def suites():
               min_cases=0, needs=[os.path.join(HERE, "freestanding", "run_os64_test.py")]),
         Suite("freestanding-core", py("freestanding", "run_core_test.py"), level="full", env=lumen_env,
               min_cases=0, needs=[os.path.join(HERE, "freestanding", "run_core_test.py")]),
+        Suite("kernel-example", py("freestanding", "run_kernel_example_test.py"), level="full", env=lumen_env,
+              min_cases=0, needs=[os.path.join(HERE, "freestanding", "run_kernel_example_test.py")]),
         Suite("baremetal-driver", py("freestanding", "run_baremetal_driver_test.py"), level="full",
               env=lumen_env, min_cases=0,
               needs=[os.path.join(HERE, "freestanding", "run_baremetal_driver_test.py")]),

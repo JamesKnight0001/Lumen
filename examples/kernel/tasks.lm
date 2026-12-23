@@ -1,0 +1,141 @@
+# Preemptive tasks. Each has its own stack with an unmapped page below it, so
+# an overflow faults instead of overwriting something else.
+import core
+import paging
+import sync
+
+pub const MAX: i64 = 8
+pub const EMPTY: u64 = 0u64
+pub const READY: u64 = 1u64
+pub const ASLEEP: u64 = 2u64
+pub const DONE: u64 = 3u64
+pub const FAULTED: u64 = 4u64
+
+const STACKS: u64 = 0x5000000000u64
+const STACK_STEP: u64 = 0x10000u64
+const STACK_PAGES: i64 = 4
+
+pub repr(C) struct Task:
+    # The saved registers while the task does not run (see interrupts.lm).
+    context: u64
+    state: u64
+    wake: u64
+    turns: u64
+    name: *u8
+
+static mut TASKS: [Task; 8] = zeroed()
+static mut CURRENT: i64 = 0
+static mut TICKS: u64 = 0u64
+
+# Make the code that is running task 0, which never ends or sleeps.
+pub fn start(name: *u8):
+    TASKS[0].state = READY
+    TASKS[0].name = name
+
+pub fn task(i: i64) -> *Task:
+    return &TASKS[i]
+
+pub fn current() -> i64:
+    return CURRENT
+
+pub fn ticks() -> u64:
+    return TICKS
+
+fn stack_top(i: i64) -> u64:
+    return STACKS + (i as u64 + 1u64) * STACK_STEP
+
+# Whether `address` is in the unmapped page below the current task's stack.
+pub fn below_stack(address: u64) -> bool:
+    let low: u64 = stack_top(CURRENT) - (STACK_PAGES as u64) * 4096u64
+    return CURRENT != 0 and address < low and address >= low - 4096u64
+
+# Where a task's function returns to.
+fn finish():
+    cpu.cli()
+    TASKS[CURRENT].state = DONE
+    while true:
+        yield_now()
+
+# Let another task run.
+pub fn yield_now():
+    unsafe:
+        asm("int $$0x40", "~{memory}")
+
+# Wait for `count` timer ticks of 10 ms.
+pub fn sleep(count: u64):
+    let held: u64 = sync.enter()
+    TASKS[CURRENT].wake = TICKS + count
+    TASKS[CURRENT].state = ASLEEP
+    yield_now()
+    sync.leave(held)
+
+# Run the function at `entry` as a task. The number of the task, or -1 if there
+# is no free place or no memory.
+pub fn spawn(name: *u8, entry: u64) -> i64:
+    let held: u64 = sync.enter()
+    let i: i64 = 1
+    while i < MAX and (TASKS[i].state == READY or TASKS[i].state == ASLEEP):
+        i = i + 1
+    if i == MAX or not prepare(i, entry):
+        sync.leave(held)
+        return -1
+    TASKS[i].name = name
+    TASKS[i].turns = 0u64
+    TASKS[i].state = READY
+    sync.leave(held)
+    return i
+
+# A stack that looks as if the task had been interrupted at its first
+# instruction. A place keeps its stack pages for the next task.
+fn prepare(i: i64, entry: u64) -> bool:
+    let top: u64 = stack_top(i)
+    if TASKS[i].state == EMPTY:
+        for page in 0..STACK_PAGES:
+            let address: u64 = top - (page as u64 + 1u64) * 4096u64
+            if not paging.map(address):
+                for made in 0..page:
+                    paging.unmap(top - (made as u64 + 1u64) * 4096u64)
+                return false
+    core.fill(top - 1024u64, 0u8, 1024)
+    let back: *u64 = top - 8u64
+    back[0] = &finish as u64
+    # 15 registers, vector, error code, then what iretq takes.
+    let frame: *u64 = top - 16u64 - 22u64 * 8u64
+    frame[17] = entry
+    frame[18] = 0x08u64
+    frame[19] = 0x202u64
+    frame[20] = back as u64
+    frame[21] = 0x10u64
+    # The x87 and SSE state with every exception masked.
+    let fpu: u64 = ((frame as u64) - 512u64) & ~15u64
+    let control: *u16 = fpu
+    control[0] = 0x37Fu16
+    let status: *u32 = fpu + 24u64
+    status[0] = 0x1F80u32
+    let context: *u64 = fpu - 16u64
+    context[0] = frame as u64
+    TASKS[i].context = context as u64
+    return true
+
+# One timer tick: wake the tasks whose time has come.
+pub fn tick():
+    TICKS = TICKS + 1u64
+    for i in 0..MAX:
+        if TASKS[i].state == ASLEEP and TASKS[i].wake <= TICKS:
+            TASKS[i].state = READY
+
+# Stop the current task after a CPU fault.
+pub fn fault():
+    TASKS[CURRENT].state = FAULTED
+
+# Save `context` and return the context of the task whose turn it is.
+pub fn switch(context: u64) -> u64:
+    TASKS[CURRENT].context = context
+    let i: i64 = CURRENT
+    while true:
+        i = (i + 1) % MAX
+        if TASKS[i].state == READY:
+            break
+    CURRENT = i
+    TASKS[i].turns = TASKS[i].turns + 1u64
+    return TASKS[i].context

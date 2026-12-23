@@ -1,0 +1,53 @@
+# Virtual memory: 4 KiB pages in the four-level tables that the start code left
+# in CR3. Tables are in the first GiB, where virtual and physical addresses are
+# the same.
+import frames
+import sync
+
+const PRESENT: u64 = 1u64
+const WRITABLE: u64 = 2u64
+const ADDRESS: u64 = 0x000FFFFFFFFFF000u64
+
+# The entry for `address` in the lowest table, or 0. `make` adds the tables
+# that are missing.
+fn entry_of(address: u64, make: bool) -> u64:
+    let table: u64 = (cpu.read_cr3() as u64) & ADDRESS
+    let shift: u64 = 39u64
+    while shift > 12u64:
+        let entries: *u64 = table
+        let i: i64 = ((address >> shift) & 511u64) as i64
+        if (entries[i] & PRESENT) == 0u64:
+            if not make:
+                return 0u64
+            let made: u64 = frames.take()
+            if made == 0u64:
+                return 0u64
+            entries[i] = made | PRESENT | WRITABLE
+        table = entries[i] & ADDRESS
+        shift = shift - 9u64
+    return table + ((address >> 12u64) & 511u64) * 8u64
+
+# Put a new frame at the page `address`. False if it is taken or memory is out.
+pub fn map(address: u64) -> bool:
+    let held: u64 = sync.enter()
+    let ok: bool = false
+    let entry: *u64 = entry_of(address, true)
+    if (entry as u64) != 0u64 and entry[0] == 0u64:
+        let frame: u64 = frames.take()
+        if frame != 0u64:
+            entry[0] = frame | PRESENT | WRITABLE
+            ok = true
+    sync.leave(held)
+    return ok
+
+# Remove the page `address` and free its frame. False if it has none.
+pub fn unmap(address: u64) -> bool:
+    let held: u64 = sync.enter()
+    let ok: bool = false
+    let entry: *u64 = entry_of(address, false)
+    if (entry as u64) != 0u64 and entry[0] != 0u64:
+        ok = frames.give(entry[0] & ADDRESS)
+        entry[0] = 0u64
+        cpu.invlpg(address)
+    sync.leave(held)
+    return ok

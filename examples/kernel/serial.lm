@@ -1,0 +1,63 @@
+# The first serial port: whole lines out, and typed bytes in from its interrupt.
+import core
+import sync
+
+const PORT: i64 = 0x3F8
+const ROOM: u64 = 256u64
+
+static mut INPUT: [u8; 256] = zeroed()
+static mut HEAD: u64 = 0u64
+static mut TAIL: u64 = 0u64
+
+# 115200 baud, 8 data bits, and an interrupt for each received byte.
+pub fn start():
+    io.out8(PORT + 1, 0)
+    io.out8(PORT + 3, 0x80)
+    io.out8(PORT, 1)
+    io.out8(PORT + 1, 0)
+    io.out8(PORT + 3, 3)
+    io.out8(PORT + 2, 0xC7)
+    io.out8(PORT + 4, 0x0B)
+    io.out8(PORT + 1, 1)
+
+pub fn put(c: u8):
+    while (io.in8(PORT + 5) & 0x20) == 0:
+        cpu.pause()
+    io.out8(PORT, c)
+
+# Text up to its zero byte, without other output in between.
+pub fn write(s: *u8):
+    let held: u64 = sync.enter()
+    for i in 0..core.length(s):
+        put(s[i])
+    sync.leave(held)
+
+# One line from a buffer.
+pub fn line(t: *core.Text):
+    let held: u64 = sync.enter()
+    for i in 0..t.written():
+        put(t.data[i])
+    put(13u8)
+    put(10u8)
+    sync.leave(held)
+
+# Called by the interrupt handler. A byte that finds the buffer full is lost.
+pub fn receive():
+    while (io.in8(PORT + 5) & 1) != 0:
+        let c: u8 = io.in8(PORT) as u8
+        if HEAD - TAIL < ROOM:
+            INPUT[(HEAD % ROOM) as i64] = c
+            HEAD = HEAD + 1u64
+
+# The next typed byte. Sleeps until there is one.
+pub fn read() -> u8:
+    while true:
+        let held: u64 = sync.enter()
+        if TAIL != HEAD:
+            let c: u8 = INPUT[(TAIL % ROOM) as i64]
+            TAIL = TAIL + 1u64
+            sync.leave(held)
+            return c
+        sync.leave(held)
+        cpu.hlt()
+    return 0u8

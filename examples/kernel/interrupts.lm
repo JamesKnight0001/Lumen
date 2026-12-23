@@ -1,0 +1,183 @@
+# CPU tables, and the one path that every interrupt and fault takes. The path
+# saves all registers of the interrupted task and restores those of the task
+# that `on_interrupt` picks, which may be another one.
+import core
+import serial
+import tasks
+
+const CODE: u16 = 0x08u16
+const TIMER: u64 = 32u64
+const SERIAL: u64 = 36u64
+const YIELD: u64 = 64u64
+
+repr(C, packed) struct Gate:
+    low: u16
+    selector: u16
+    stack: u8
+    kind: u8
+    middle: u16
+    high: u32
+    zero: u32
+
+repr(C, packed) struct Pointer:
+    limit: u16
+    base: u64
+
+static mut GATES: [Gate; 256] = zeroed()
+static mut SEGMENTS: [u64; 5] = zeroed()
+# The task state segment. The CPU reads only the fault stack from it.
+static mut STATE: [u32; 26] = zeroed()
+# Faults run here, because the fault may be that the task's stack is full.
+static mut FAULT_STACK: [u8; 16384] = zeroed()
+static mut MESSAGE: [u8; 96] = zeroed()
+
+@naked
+fn on_divide() -> void:
+    unsafe:
+        asm("push $$0\n push $$0\n jmp interrupt_entry", "")
+
+@naked
+fn on_opcode() -> void:
+    unsafe:
+        asm("push $$0\n push $$6\n jmp interrupt_entry", "")
+
+@naked
+fn on_double() -> void:
+    unsafe:
+        asm("push $$8\n jmp interrupt_entry", "")
+
+@naked
+fn on_protection() -> void:
+    unsafe:
+        asm("push $$13\n jmp interrupt_entry", "")
+
+@naked
+fn on_page() -> void:
+    unsafe:
+        asm("push $$14\n jmp interrupt_entry", "")
+
+@naked
+fn on_timer() -> void:
+    unsafe:
+        asm("push $$0\n push $$32\n jmp interrupt_entry", "")
+
+@naked
+fn on_serial() -> void:
+    unsafe:
+        asm("push $$0\n push $$36\n jmp interrupt_entry", "")
+
+@naked
+fn on_yield() -> void:
+    unsafe:
+        asm("push $$0\n push $$64\n jmp interrupt_entry", "")
+
+# In: the vector and an error code on the stack. The context given to
+# `on_interrupt` is the address of the saved registers, twice, then the 512
+# bytes of x87 and SSE state.
+@naked
+export fn interrupt_entry() -> void:
+    unsafe:
+        asm("push %rax\n push %rbx\n push %rcx\n push %rdx\n push %rsi\n push %rdi\n push %rbp\n push %r8\n push %r9\n push %r10\n push %r11\n push %r12\n push %r13\n push %r14\n push %r15\n mov %rsp, %rbx\n sub $$512, %rsp\n and $$-16, %rsp\n fxsave (%rsp)\n push %rbx\n push %rbx\n mov %rsp, %rdi\n cld\n call on_interrupt\n mov %rax, %rsp\n pop %rbx\n pop %rax\n fxrstor (%rsp)\n mov %rbx, %rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rbp\n pop %rdi\n pop %rsi\n pop %rdx\n pop %rcx\n pop %rbx\n pop %rax\n add $$16, %rsp\n iretq", "")
+
+export fn on_interrupt(context: u64) -> u64:
+    let saved: *u64 = context
+    let frame: *u64 = saved[0]
+    let vector: u64 = frame[15]
+    if vector == TIMER:
+        tasks.tick()
+        io.out8(0x20, 0x20)
+        return tasks.switch(context)
+    if vector == SERIAL:
+        serial.receive()
+        io.out8(0x20, 0x20)
+        return context
+    if vector == YIELD:
+        return tasks.switch(context)
+    report(vector, frame[17])
+    if tasks.current() == 0:
+        serial.write(b"kernel stopped\r\n")
+        cpu.cli()
+        while true:
+            cpu.hlt()
+    tasks.fault()
+    return tasks.switch(context)
+
+fn report(vector: u64, code: u64):
+    let t: core.Text = core.text(&MESSAGE[0], 96)
+    let task: *tasks.Task = tasks.task(tasks.current())
+    t.str(b"fault in ")
+    t.str(task.name)
+    if vector == 14u64:
+        let address: u64 = cpu.read_cr2() as u64
+        if tasks.below_stack(address):
+            t.str(b": stack overflow")
+        else:
+            t.str(b": no page at 0x")
+            t.hex(address, 16)
+    elif vector == 0u64:
+        t.str(b": division by zero")
+    else:
+        t.str(b": vector ")
+        t.uint(vector)
+    t.str(b", code at 0x")
+    t.hex(code, 8)
+    serial.line(&t)
+
+fn set_gate(vector: i64, handler: u64, stack: u8):
+    let g: *Gate = &GATES[vector]
+    g.low = (handler & 0xFFFFu64) as u16
+    g.selector = CODE
+    g.stack = stack
+    g.kind = 0x8Eu8
+    g.middle = ((handler >> 16u64) & 0xFFFFu64) as u16
+    g.high = (handler >> 32u64) as u32
+
+# Segments as the start code had them, plus the task state.
+fn load_segments():
+    let stack: u64 = (&FAULT_STACK[0] as u64) + 16384u64
+    STATE[9] = (stack & 0xFFFFFFFFu64) as u32
+    STATE[10] = (stack >> 32u64) as u32
+    STATE[25] = 104u32 << 16u32
+    let at: u64 = &STATE[0] as u64
+    SEGMENTS[1] = 0x00AF9A000000FFFFu64
+    SEGMENTS[2] = 0x00CF92000000FFFFu64
+    SEGMENTS[3] = 103u64 | ((at & 0xFFFFFFu64) << 16u64) | (0x89u64 << 40u64) | (((at >> 24u64) & 0xFFu64) << 56u64)
+    SEGMENTS[4] = at >> 32u64
+    let p: Pointer = zeroed()
+    p.limit = 39u16
+    p.base = &SEGMENTS[0] as u64
+    unsafe:
+        cpu.lgdt(&p)
+        asm("ltr ${0:w}", "r", 0x18u64)
+
+# Load the tables, send device interrupts to vectors 32 to 47, and start the
+# timer at 100 Hz. Interrupts stay off.
+pub fn start():
+    load_segments()
+    set_gate(0, &on_divide as u64, 1u8)
+    set_gate(6, &on_opcode as u64, 1u8)
+    set_gate(8, &on_double as u64, 1u8)
+    set_gate(13, &on_protection as u64, 1u8)
+    set_gate(14, &on_page as u64, 1u8)
+    set_gate(32, &on_timer as u64, 0u8)
+    set_gate(36, &on_serial as u64, 0u8)
+    set_gate(64, &on_yield as u64, 0u8)
+    let p: Pointer = zeroed()
+    p.limit = 4095u16
+    p.base = &GATES[0] as u64
+    unsafe:
+        cpu.lidt(&p)
+        io.out8(0x20, 0x11)
+        io.out8(0xA0, 0x11)
+        io.out8(0x21, 32)
+        io.out8(0xA1, 40)
+        io.out8(0x21, 4)
+        io.out8(0xA1, 2)
+        io.out8(0x21, 1)
+        io.out8(0xA1, 1)
+        # Only the timer (0) and the first serial port (4).
+        io.out8(0x21, 0xEE)
+        io.out8(0xA1, 0xFF)
+        io.out8(0x43, 0x34)
+        io.out8(0x40, 11932 & 0xFF)
+        io.out8(0x40, 11932 >> 8)

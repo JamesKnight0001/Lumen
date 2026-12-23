@@ -77,6 +77,10 @@ Use full-width 64-bit (and fixed-width `i8..i64`, `u8..u64`, `f32`, `f64`) integ
 - `atomic.*` lowers to LLVM hardware atomic instructions (`atomicrmw` / `cmpxchg` / `fence`).
 - Typed memory reads and writes, volatile fields, `as` casts, and byte pointer math work on caller-supplied storage; managed heap objects, lists, maps, closures, and `try`/`catch` remain rejected in freestanding mode.
 
+## A complete example
+
+[`examples/kernel`](../../examples/kernel/README.md) is an x86-64 kernel in nine files: physical memory, page tables, a heap, preemptive tasks with guarded stacks, fault reports and a serial shell.
+
 ## Text and memory without a heap
 
 `import core` gives a kernel or driver text formatting and byte operations. It is for `--kind freestanding` only. Nothing in it allocates or needs a runtime: you pass the buffer.
@@ -113,7 +117,7 @@ export fn kmain() -> i64:
 
 Writing past the end of the buffer is not possible: the text is cut off, and `t.fits()` is then `false`. No zero byte is added after the text.
 
-The compiler adds `memset`, `memcpy` and `memmove` to an image that needs them, for example for a large `zeroed()` array, and 64-bit division for i686. They are weak definitions, so your own version replaces them. Dividing by zero raises the CPU's divide error, vector 0, on x86.
+The compiler adds `memset`, `memcpy` and `memmove` to an image that needs them, for example for a large `zeroed()` array, and 64-bit division for i686. They are weak definitions, so your own version replaces them. Dividing by zero raises the CPU's divide error, vector 0, on x86, and traps on other CPUs.
 
 ## Interrupt handlers
 

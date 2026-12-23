@@ -1,0 +1,14 @@
+# Short critical sections on one CPU: interrupts are off between enter and
+# leave, so no other task or handler can run.
+
+# Turn interrupts off. Pass the result to `leave`.
+pub fn enter() -> u64:
+    unsafe:
+        let flags: u64 = asm("pushfq\n pop $0", "=r") as u64
+        cpu.cli()
+        return flags
+
+# Turn interrupts back on, if they were on at the matching `enter`.
+pub fn leave(flags: u64):
+    if (flags & 0x200u64) != 0u64:
+        cpu.sti()

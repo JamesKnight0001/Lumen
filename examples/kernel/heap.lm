@@ -1,0 +1,124 @@
+# A heap that grows one page at a time. Blocks lie next to each other in
+# address order, each behind a 16-byte header. The page after the last one is
+# never mapped, so running off the end faults.
+import paging
+import sync
+
+const BASE: u64 = 0x4000000000u64
+const LIMIT: u64 = 0x4010000000u64
+const HEADER: u64 = 16u64
+
+repr(C) struct Block:
+    size: u64
+    used: u64
+
+static mut END: u64 = 0x4000000000u64
+static mut LAST: u64 = 0u64
+static mut IN_USE: u64 = 0u64
+
+# Add pages until the last block is free and has `size` bytes.
+fn grow(size: u64) -> bool:
+    while true:
+        if LAST != 0u64:
+            let last: *Block = LAST
+            if last.used == 0u64 and last.size >= size:
+                return true
+        if END >= LIMIT or not paging.map(END):
+            return false
+        let page: *Block = END
+        END = END + 4096u64
+        if LAST != 0u64:
+            let last: *Block = LAST
+            if last.used == 0u64:
+                last.size = last.size + 4096u64
+                continue
+        LAST = page as u64
+        page.size = 4096u64 - HEADER
+        page.used = 0u64
+    return false
+
+# Join the free blocks that follow `b`.
+fn join(b: *Block):
+    while (b as u64) != LAST:
+        let next: *Block = (b as u64) + HEADER + b.size
+        if next.used != 0u64:
+            return
+        if (next as u64) == LAST:
+            LAST = b as u64
+        b.size = b.size + HEADER + next.size
+
+# Leave `size` bytes in `b` and make the rest a free block, if it is worth one.
+fn split(b: *Block, size: u64):
+    if b.size < size + HEADER + 16u64:
+        return
+    let rest: *Block = (b as u64) + HEADER + size
+    rest.size = b.size - size - HEADER
+    rest.used = 0u64
+    b.size = size
+    if (b as u64) == LAST:
+        LAST = rest as u64
+
+# Take `size` bytes at a multiple of `align` from the free block `b`, or 0.
+fn carve(b: *Block, size: u64, align: u64) -> u64:
+    let data: u64 = (b as u64) + HEADER
+    let at: u64 = (data + align - 1u64) & ~(align - 1u64)
+    # Bytes before the aligned address need a block of their own.
+    if at != data and at - data < HEADER + 16u64:
+        at = (data + HEADER + 16u64 + align - 1u64) & ~(align - 1u64)
+    if at + size > data + b.size:
+        return 0u64
+    let mine: *Block = b
+    if at != data:
+        split(b, at - data - HEADER)
+        mine = at - HEADER
+    split(mine, size)
+    mine.used = 1u64
+    IN_USE = IN_USE + mine.size
+    return at
+
+# `size` bytes at a multiple of `align`, a power of two, or 0 if there is no
+# room.
+pub fn take(size: u64, align: u64) -> u64:
+    if size == 0u64 or size > LIMIT - BASE or align == 0u64 or align > 4096u64 or (align & (align - 1u64)) != 0u64:
+        return 0u64
+    let want: u64 = (size + 15u64) & ~15u64
+    let step: u64 = align
+    if step < 16u64:
+        step = 16u64
+    let held: u64 = sync.enter()
+    let found: u64 = 0u64
+    let at: u64 = BASE
+    while found == 0u64 and at < END:
+        let b: *Block = at
+        if b.used == 0u64:
+            join(b)
+            found = carve(b, want, step)
+        at = at + HEADER + b.size
+    if found == 0u64 and grow(want + step + HEADER + 16u64):
+        found = carve(LAST, want, step)
+    sync.leave(held)
+    return found
+
+# Free a block from `take`. False if it is not one, or is free already.
+pub fn give(address: u64) -> bool:
+    let held: u64 = sync.enter()
+    let at: u64 = BASE
+    let ok: bool = false
+    while at < END and at + HEADER < address:
+        let b: *Block = at
+        at = at + HEADER + b.size
+    if at < END and at + HEADER == address:
+        let b: *Block = at
+        if b.used != 0u64:
+            b.used = 0u64
+            IN_USE = IN_USE - b.size
+            ok = true
+    sync.leave(held)
+    return ok
+
+pub fn in_use() -> u64:
+    return IN_USE
+
+# The first address after the heap.
+pub fn limit() -> u64:
+    return END

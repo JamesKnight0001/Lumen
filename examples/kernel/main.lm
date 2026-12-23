@@ -1,0 +1,21 @@
+# A small x86-64 kernel: physical and virtual memory, a heap, preemptive tasks,
+# fault reports and a shell on the serial port. README.md shows how to run it.
+import frames
+import interrupts
+import serial
+import shell
+import tasks
+
+export fn kmain(magic: u64, info: u64) -> i64:
+    serial.start()
+    serial.write(b"Lumen kernel\r\n")
+    if magic != 0x2BADB002u64 or not frames.start(info):
+        serial.write(b"no memory map from the boot loader\r\n")
+        return 1
+    tasks.start(b"shell")
+    interrupts.start()
+    cpu.sti()
+    shell.run()
+    cpu.cli()
+    serial.write(b"halted\r\n")
+    return 42
