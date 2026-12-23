@@ -58,6 +58,12 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
                 // An invalid interpolation is a parse error, not literal text:
                 // silently printing "{1 +}" hides typos (COR-2).
                 Err(reason) => {
+                    if let Some(value) = ["!r", "!s", "!a"].iter().find_map(|c| expr_src.strip_suffix(c)) {
+                        let conversion = &expr_src[value.len()..];
+                        return Err(format!(
+                            "line {line}: `{conversion}` is not supported; write {{str({value})}}"
+                        ));
+                    }
                     return Err(format!(
                         "line {line}: invalid expression in f-string {{{expr_src}}}: {reason}"
                     ))

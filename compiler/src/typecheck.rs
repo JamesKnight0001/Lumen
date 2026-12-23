@@ -791,10 +791,14 @@ fn check_expr_assign_compatibility(
     }
     let actual = infer_tc_expr(ctx, expr, env)?;
     if !types_compatible(expected, &actual) {
+        let (expected, actual) = (fmt_ty(expected), fmt_ty(&actual));
+        let help = if actual == "nil" {
+            format!("; write `{expected}?` for a value that may be nil")
+        } else {
+            String::new()
+        };
         return Err(format!(
-            "type error in {where_ctx}: expected '{}', found '{}'",
-            fmt_ty(expected),
-            fmt_ty(&actual)
+            "type error in {where_ctx}: expected '{expected}', found '{actual}'{help}"
         ));
     }
     Ok(())

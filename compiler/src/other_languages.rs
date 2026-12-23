@@ -101,6 +101,7 @@ pub fn syntax_help(tokens: &[Token], at: usize) -> Option<&'static str> {
     [before, here].into_iter().flatten().find_map(|t| match t {
         Tok::Ident(word) => keyword(word),
         Tok::With => keyword("with"),
+        Tok::Repr => Some("write `str(x)` for the text of a value"),
         _ => None,
     })
 }

@@ -261,6 +261,11 @@ impl Parser {
         let mut args = Vec::new();
         if !self.check(&Tok::RParen) {
             loop {
+                // `end=`: a word of Lumen as the name of an argument.
+                if self.toks.get(self.pos + 1).is_some_and(|t| t.tok == Tok::Assign) {
+                    self.advance();
+                    break;
+                }
                 args.push(self.parse_expr()?);
                 if !self.comma_continues(&Tok::RParen) {
                     break;
