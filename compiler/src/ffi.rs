@@ -14,6 +14,9 @@ mod symbols;
 mod handles;
 mod callbacks;
 use symbols::*;
+// TLS and SQLite load their libraries through it on Linux and macOS.
+#[cfg(unix)]
+pub(crate) use symbols::resolve_pinned_symbol;
 pub use handles::*;
 pub use callbacks::*;
 
