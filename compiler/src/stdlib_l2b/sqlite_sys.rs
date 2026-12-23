@@ -53,7 +53,7 @@ unsafe fn api() -> Option<&'static SqlApi> {
     API.get_or_init(|| {
         #[cfg(windows)]
         let sym = {
-            let mut m = win::LoadLibraryA(b"winsqlite3.dll\0".as_ptr() as *const c_char);
+            let mut m = win::system_library("winsqlite3.dll");
             if m.is_null() {
                 m = win::LoadLibraryA(b"sqlite3.dll\0".as_ptr() as *const c_char);
             }

@@ -189,7 +189,7 @@ static int lumen_gpu_load_driver(void) {
     if (lumen_cu.loaded) return lumen_cu.ok;
     lumen_cu.loaded = 1;
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA("nvcuda.dll");
+    HMODULE h = system_library("nvcuda.dll");
     if (!h) {
         snprintf(lumen_gpu_last_err_msg, sizeof(lumen_gpu_last_err_msg), "nvcuda.dll not found");
         return 0;

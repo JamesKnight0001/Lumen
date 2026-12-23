@@ -291,6 +291,12 @@ static inline int64_t lumen_sock_errno(void) { return (int64_t)errno; }
 #endif
 
 #ifdef _WIN32
+/* A library that belongs to Windows. LoadLibrary with a bare name looks beside
+   the program first, where anybody may have put a file of that name. */
+static HMODULE system_library(const char *name) {
+    return LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 typedef SRWLOCK LumenLock;
 typedef CONDITION_VARIABLE LumenCond;
 #define LUMEN_LOCK_INIT SRWLOCK_INIT

@@ -340,7 +340,7 @@ static L2SecApi l2b_sec = {0};
 static int l2b_load_sec(void) {
     if (l2b_sec.loaded) return l2b_sec.acq != NULL;
     l2b_sec.loaded = 1;
-    HMODULE m = LoadLibraryA("secur32.dll");
+    HMODULE m = system_library("secur32.dll");
     if (!m) return 0;
     l2b_sec.acq = (L2_AcqCredA)(void *)GetProcAddress(m, "AcquireCredentialsHandleA");
     l2b_sec.init = (L2_InitSecA)(void *)GetProcAddress(m, "InitializeSecurityContextA");

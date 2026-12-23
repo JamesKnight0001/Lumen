@@ -409,7 +409,7 @@ static LumenVal rt_winhttp_err(const char *msg, int wrap_result) {
 }
 
 static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, LumenVal headers_val, const char *body, size_t body_len, int64_t timeout_ms, int wrap_result) {
-    HMODULE hm = LoadLibraryA("winhttp.dll");
+    HMODULE hm = system_library("winhttp.dll");
     if (!hm) return rt_winhttp_err("could not load winhttp.dll", wrap_result);
     typedef LumenHInternet (WINAPI *F_Open)(const wchar_t*, DWORD, const wchar_t*, const wchar_t*, DWORD);
     typedef LumenHInternet (WINAPI *F_Connect)(LumenHInternet, const wchar_t*, WORD, DWORD);

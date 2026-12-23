@@ -36,7 +36,7 @@ static int l2b_load_sqlite(void) {
 #ifdef _WIN32
     /* Windows' own copy first, as the hosted engines do: some other program's
        sqlite3.dll on PATH may be any version or build. */
-    HMODULE m = LoadLibraryA("winsqlite3.dll");
+    HMODULE m = system_library("winsqlite3.dll");
     if (!m) m = LoadLibraryA("sqlite3.dll");
     if (!m) return 0;
     #define SQ_SYM(n) (void *)GetProcAddress(m, n)

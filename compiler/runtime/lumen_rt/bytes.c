@@ -320,13 +320,20 @@ LumenVal lumen_crypto_crc32(LumenVal xv) {
 static int rt_csprng(uint8_t *buf, size_t n) {
     if (n == 0) return 1;
 #ifdef _WIN32
-    HMODULE hb = LoadLibraryA("bcrypt.dll");
+    /* Of the sources of Windows this one loads by far the fastest. */
+    HMODULE hp = system_library("bcryptprimitives.dll");
+    if (hp) {
+        typedef BOOL (WINAPI *PFN_ProcessPrng)(uint8_t*, SIZE_T);
+        PFN_ProcessPrng fn = (PFN_ProcessPrng)(void *)GetProcAddress(hp, "ProcessPrng");
+        if (fn && fn(buf, n)) return 1;
+    }
+    HMODULE hb = system_library("bcrypt.dll");
     if (hb) {
         typedef LONG (WINAPI *PFN_BCryptGenRandom)(void*, uint8_t*, ULONG, ULONG);
         PFN_BCryptGenRandom fn = (PFN_BCryptGenRandom)(void *)GetProcAddress(hb, "BCryptGenRandom");
         if (fn && fn(NULL, buf, (ULONG)n, 2) >= 0) return 1;
     }
-    HMODULE ha = LoadLibraryA("advapi32.dll");
+    HMODULE ha = system_library("advapi32.dll");
     if (ha) {
         typedef BOOLEAN (WINAPI *PFN_RtlGenRandom)(void*, ULONG);
         PFN_RtlGenRandom fn = (PFN_RtlGenRandom)(void *)GetProcAddress(ha, "SystemFunction036");

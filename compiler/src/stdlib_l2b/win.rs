@@ -39,7 +39,16 @@ pub struct SockAddrUn {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn LoadLibraryExA(name: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
     pub fn GetProcAddress(mod_h: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
+/// Loads a library that belongs to Windows. `LoadLibraryA` with a bare name
+/// looks beside the program first, where anybody may have put a file.
+pub unsafe fn system_library(name: &str) -> *mut c_void {
+    const SEARCH_SYSTEM32: u32 = 0x800;
+    let Ok(name) = std::ffi::CString::new(name) else { return std::ptr::null_mut() };
+    LoadLibraryExA(name.as_ptr(), std::ptr::null_mut(), SEARCH_SYSTEM32)
 }
 
 pub unsafe fn bind_raw(s: Socket, addr: *const u8, len: c_int) -> c_int {
@@ -293,7 +302,7 @@ struct SecApi {
 unsafe fn sec_api() -> Option<&'static SecApi> {
     static API: OnceLock<Option<SecApi>> = OnceLock::new();
     API.get_or_init(|| {
-        let m = LoadLibraryA(b"secur32.dll\0".as_ptr() as *const c_char);
+        let m = system_library("secur32.dll");
         if m.is_null() {
             return None;
         }

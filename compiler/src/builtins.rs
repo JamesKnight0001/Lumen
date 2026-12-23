@@ -931,17 +931,11 @@ pub(crate) fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     {
         type BCryptGenRandomFn =
             unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, u32, u32) -> i32;
-        extern "system" {
-            fn LoadLibraryA(name: *const std::os::raw::c_char) -> *mut core::ffi::c_void;
-            fn GetProcAddress(
-                hmod: *mut core::ffi::c_void,
-                name: *const std::os::raw::c_char,
-            ) -> *mut core::ffi::c_void;
-        }
         unsafe {
-            let h = LoadLibraryA(c"bcrypt.dll".as_ptr());
+            let h = crate::stdlib_l2b::win::system_library("bcrypt.dll");
             if !h.is_null() {
-                let fp = GetProcAddress(h, c"BCryptGenRandom".as_ptr());
+                let name = b"BCryptGenRandom\0";
+                let fp = crate::stdlib_l2b::win::GetProcAddress(h, name.as_ptr().cast());
                 if !fp.is_null() {
                     let f: BCryptGenRandomFn = std::mem::transmute(fp);
                     if f(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, 2) >= 0 {

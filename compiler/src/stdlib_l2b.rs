@@ -87,7 +87,7 @@ fn ws_accept_key(key: &str) -> String {
 // ============================================================================
 
 #[cfg(windows)]
-mod win;
+pub(crate) mod win;
 
 #[cfg(unix)]
 pub(crate) mod unix {
