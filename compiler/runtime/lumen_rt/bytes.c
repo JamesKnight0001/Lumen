@@ -150,8 +150,18 @@ LumenVal lumen_bytes_b64_decode_bytes(LumenVal sv) {
 LumenVal lumen_fs_embed_text(LumenVal text) { return text; }
 LumenVal lumen_fs_embed_bytes(LumenVal content) { return lumen_bytes_b64_decode_bytes(content); }
 
+/* A float is cut to an int, as the interpreter and VM do. */
+static int64_t rt_u32_arg(LumenVal v) {
+    if (!is_double(v)) return lumen_to_int(v);
+    double x = lumen_to_double(v);
+    if (x != x) return 0;
+    if (x >= 9223372036854775807.0) return INT64_MAX;
+    if (x <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)x;
+}
+
 LumenVal lumen_bytes_pack_u32_le(LumenVal nv) {
-    uint32_t u = (uint32_t)lumen_to_int(nv);
+    uint32_t u = (uint32_t)rt_u32_arg(nv);
     LumenVal lst = lumen_list_new(4);
     lumen_list_push(lst, lumen_from_int(u & 0xFFU));
     lumen_list_push(lst, lumen_from_int((u >> 8) & 0xFFU));
@@ -161,7 +171,7 @@ LumenVal lumen_bytes_pack_u32_le(LumenVal nv) {
 }
 
 LumenVal lumen_bytes_pack_u32_be(LumenVal nv) {
-    uint32_t u = (uint32_t)lumen_to_int(nv);
+    uint32_t u = (uint32_t)rt_u32_arg(nv);
     LumenVal lst = lumen_list_new(4);
     lumen_list_push(lst, lumen_from_int((u >> 24) & 0xFFU));
     lumen_list_push(lst, lumen_from_int((u >> 16) & 0xFFU));
@@ -173,7 +183,7 @@ LumenVal lumen_bytes_pack_u32_be(LumenVal nv) {
 LumenVal lumen_bytes_unpack_u32_le(LumenVal xv, LumenVal ov) {
     size_t len = 0;
     uint8_t *d = rt_extract_bytes(xv, &len, "bytes.unpack_u32_le");
-    int64_t off = lumen_to_int(ov);
+    int64_t off = rt_u32_arg(ov);
     if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
         rt_scratch_free(d);
         return lumen_nil();
@@ -187,7 +197,7 @@ LumenVal lumen_bytes_unpack_u32_le(LumenVal xv, LumenVal ov) {
 LumenVal lumen_bytes_unpack_u32_be(LumenVal xv, LumenVal ov) {
     size_t len = 0;
     uint8_t *d = rt_extract_bytes(xv, &len, "bytes.unpack_u32_be");
-    int64_t off = lumen_to_int(ov);
+    int64_t off = rt_u32_arg(ov);
     if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
         rt_scratch_free(d);
         return lumen_nil();

@@ -393,7 +393,7 @@ static LumenVal bb_alloc_slot(const uint8_t *init, size_t n) {
     return lumen_from_int(handle);
 }
 static LumenByteBuf *bb_get(LumenVal hv) {
-    LumenSlot *s = slots_find(&lumen_bbufs, lumen_require_int(hv, "bytes.buf: handle must be int"));
+    LumenSlot *s = slots_find(&lumen_bbufs, lumen_require_int(hv, "bytes.buf: handle must be an int"));
     if (!s) lumen_die("bytes.buf: invalid handle");
     return (LumenByteBuf *)s;
 }
@@ -406,7 +406,7 @@ LumenVal lumen_bytes_buf_from(LumenVal xv) {
 }
 LumenVal lumen_bytes_buf_push(LumenVal hv, LumenVal bv) {
     LumenByteBuf *b = bb_get(hv);
-    uint8_t byte = (uint8_t)(lumen_require_int(bv, "bytes.buf_push") & 0xFF);
+    uint8_t byte = (uint8_t)(lumen_require_int(bv, "bytes.buf_push: byte must be an int") & 0xFF);
     if (b->len == b->cap) { b->cap *= 2; b->data = (uint8_t *)rt_grow(b->data, b->cap); }
     b->data[b->len++] = byte;
     return lumen_nil();
@@ -425,15 +425,15 @@ LumenVal lumen_bytes_buf_push_bytes(LumenVal hv, LumenVal xv) {
 }
 LumenVal lumen_bytes_buf_get(LumenVal hv, LumenVal iv) {
     LumenByteBuf *b = bb_get(hv);
-    int64_t idx = lumen_require_int(iv, "bytes.buf_get: idx");
+    int64_t idx = lumen_require_int(iv, "bytes.buf_get: index must be an int");
     if (idx < 0 || (size_t)idx >= b->len) lumen_die("bytes.buf_get: index out of range");
     return lumen_from_int(b->data[idx]);
 }
 LumenVal lumen_bytes_buf_set(LumenVal hv, LumenVal iv, LumenVal vv) {
     LumenByteBuf *b = bb_get(hv);
-    int64_t idx = lumen_require_int(iv, "bytes.buf_set: idx");
+    int64_t idx = lumen_require_int(iv, "bytes.buf_set: index must be an int");
     if (idx < 0 || (size_t)idx >= b->len) lumen_die("bytes.buf_set: index out of range");
-    b->data[idx] = (uint8_t)(lumen_require_int(vv, "bytes.buf_set: byte") & 0xFF);
+    b->data[idx] = (uint8_t)(lumen_require_int(vv, "bytes.buf_set: byte must be an int") & 0xFF);
     return lumen_nil();
 }
 LumenVal lumen_bytes_buf_len(LumenVal hv) { return lumen_from_int((int64_t)bb_get(hv)->len); }
@@ -449,7 +449,7 @@ LumenVal lumen_bytes_buf_to_str(LumenVal hv) {
 }
 LumenVal lumen_bytes_buf_clear(LumenVal hv) { bb_get(hv)->len = 0; return lumen_nil(); }
 LumenVal lumen_bytes_buf_free(LumenVal hv) {
-    int64_t handle = lumen_require_int(hv, "bytes.buf_free");
+    int64_t handle = lumen_require_int(hv, "bytes.buf: handle must be an int");
     LumenByteBuf *b = (LumenByteBuf *)slots_lock(&lumen_bbufs, handle);
     if (b) {
         free(b->data);

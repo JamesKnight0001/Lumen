@@ -208,6 +208,12 @@ pub(super) fn l1_heap_free(id: i64) {
 
 static BYTE_BUFFERS: std::sync::Mutex<Handles<Vec<u8>>> = std::sync::Mutex::new(Handles::new());
 
+pub(super) fn bb_handle(v: &Value) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err("bytes.buf: handle must be an int".into()),
+    }
+}
 pub(super) fn l1_bb_new(init: Vec<u8>) -> i64 {
     BYTE_BUFFERS.lock().unwrap().add(init)
 }

@@ -1,0 +1,72 @@
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: handle must be an int
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: invalid handle
+bytes.buf: handle must be an int
+bytes.buf_push: byte must be an int
+bytes.buf_get: index must be an int
+bytes.buf_set: index must be an int
+bytes.buf_set: byte must be an int
+bytes.buf_push: byte must be an int
+bytes.buf_get: index must be an int
+bytes.buf_set: index must be an int
+bytes.buf_set: byte must be an int
+bytes.buf_push: byte must be an int
+bytes.buf_get: index must be an int
+bytes.buf_set: index must be an int
+bytes.buf_set: byte must be an int
+bytes.buf_push: byte must be an int
+bytes.buf_get: index must be an int
+bytes.buf_set: index must be an int
+bytes.buf_set: byte must be an int
+bytes.buf_set: index out of range
+bytes.buf_get: index out of range
+bytes.buf_set: index out of range
+bytes.buf_push_bytes: expected string or list<int>
+[255, 98, 99, 1]
+2.5 [2, 0, 0, 0] [0, 0, 0, 2]
+-2.5 [254, 255, 255, 255] [255, 255, 255, 254]
+5000000000.0 [0, 242, 5, 42] [42, 5, 242, 0]
+-1 [255, 255, 255, 255] [255, 255, 255, 255]
+4294967297 [1, 0, 0, 0] [0, 0, 0, 1]
+9223372036854775807 [255, 255, 255, 255] [255, 255, 255, 255]
+0.5 67305985 16909060
+1.9 84148994 33752069
+-0.5 67305985 16909060
+4 nil nil

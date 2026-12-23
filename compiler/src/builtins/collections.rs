@@ -367,8 +367,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_bytes_buf_push",
         eval: |a| {
-            let b = (int_of(arg(a, 1)?) & 0xFF) as u8;
-            l1_bb_op(int_of(arg(a, 0)?), |v| v.push(b))?;
+            let id = bb_handle(arg(a, 0)?)?;
+            l1_bb_op(id, |_| ())?;
+            let b = want_int(arg(a, 1)?, "bytes.buf_push: byte")?;
+            l1_bb_op(id, |v| v.push(b as u8))?;
             Ok(Value::Nil)
         },
     },
@@ -378,8 +380,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_bytes_buf_push_bytes",
         eval: |a| {
+            let id = bb_handle(arg(a, 0)?)?;
+            l1_bb_op(id, |_| ())?;
             let bs = val_bytes(arg(a, 1)?, "bytes.buf_push_bytes")?;
-            l1_bb_op(int_of(arg(a, 0)?), |v| v.extend_from_slice(&bs))?;
+            l1_bb_op(id, |v| v.extend_from_slice(&bs))?;
             Ok(Value::Nil)
         },
     },
@@ -389,13 +393,15 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_bytes_buf_get",
         eval: |a| {
-            let idx = int_of(arg(a, 1)?);
-            l1_bb_op(int_of(arg(a, 0)?), |v| {
-                if idx < 0 || (idx as usize) >= v.len() {
-                    Err("bytes.buf_get: index out of range".to_string())
-                } else {
-                    Ok(Value::Int(v[idx as usize] as i64))
-                }
+            let id = bb_handle(arg(a, 0)?)?;
+            l1_bb_op(id, |_| ())?;
+            let idx = want_int(arg(a, 1)?, "bytes.buf_get: index")?;
+            l1_bb_op(id, |v| {
+                usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| v.get(i))
+                    .map(|&b| Value::Int(b as i64))
+                    .ok_or_else(|| "bytes.buf_get: index out of range".to_string())
             })?
         },
     },
@@ -405,16 +411,19 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_bytes_buf_set",
         eval: |a| {
-            let idx = int_of(arg(a, 1)?);
-            let b = (int_of(arg(a, 2)?) & 0xFF) as u8;
-            l1_bb_op(int_of(arg(a, 0)?), |v| {
-                if idx < 0 || (idx as usize) >= v.len() {
-                    Err("bytes.buf_set: index out of range".to_string())
-                } else {
-                    v[idx as usize] = b;
-                    Ok(())
+            let id = bb_handle(arg(a, 0)?)?;
+            let len = l1_bb_op(id, |v| v.len())?;
+            let idx = want_int(arg(a, 1)?, "bytes.buf_set: index")?;
+            let i = usize::try_from(idx)
+                .ok()
+                .filter(|&i| i < len)
+                .ok_or("bytes.buf_set: index out of range")?;
+            let b = want_int(arg(a, 2)?, "bytes.buf_set: byte")?;
+            l1_bb_op(id, |v| {
+                if let Some(slot) = v.get_mut(i) {
+                    *slot = b as u8;
                 }
-            })??;
+            })?;
             Ok(Value::Nil)
         },
     },
@@ -423,7 +432,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "buf_len",
         arity: 1,
         symbol: "lumen_bytes_buf_len",
-        eval: |a| l1_bb_op(int_of(arg(a, 0)?), |v| Value::Int(v.len() as i64)),
+        eval: |a| l1_bb_op(bb_handle(arg(a, 0)?)?, |v| Value::Int(v.len() as i64)),
     },
     ModuleFn {
         module: "bytes",
@@ -431,7 +440,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_buf_to_bytes",
         eval: |a| {
-            l1_bb_op(int_of(arg(a, 0)?), |v| {
+            l1_bb_op(bb_handle(arg(a, 0)?)?, |v| {
                 list_val(v.iter().map(|&b| Value::Int(b as i64)).collect())
             })
         },
@@ -442,7 +451,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_buf_to_str",
         eval: |a| {
-            l1_bb_op(int_of(arg(a, 0)?), |v| {
+            l1_bb_op(bb_handle(arg(a, 0)?)?, |v| {
                 str_val(v.as_slice())
             })
         },
@@ -453,7 +462,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_buf_clear",
         eval: |a| {
-            l1_bb_op(int_of(arg(a, 0)?), |v| v.clear())?;
+            l1_bb_op(bb_handle(arg(a, 0)?)?, |v| v.clear())?;
             Ok(Value::Nil)
         },
     },
@@ -463,7 +472,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_buf_free",
         eval: |a| {
-            l1_bb_free(int_of(arg(a, 0)?));
+            l1_bb_free(bb_handle(arg(a, 0)?)?);
             Ok(Value::Nil)
         },
     },

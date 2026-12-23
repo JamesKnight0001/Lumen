@@ -1,0 +1,40 @@
+import bytes
+
+# bytes.buf_* rejects a value of the wrong type with the same text on every
+# engine, and pack and unpack cut a float to an int on every engine.
+fn t(f):
+    try:
+        print(f())
+    catch e:
+        print(e)
+
+fn main():
+    let b = bytes.buf_from("abc")
+    for h in [nil, 2.5, true, "1", -1]:
+        t(fn() = bytes.buf_push(h, 1))
+        t(fn() = bytes.buf_push_bytes(h, 1))
+        t(fn() = bytes.buf_get(h, 0))
+        t(fn() = bytes.buf_set(h, 0, 1))
+        t(fn() = bytes.buf_len(h))
+        t(fn() = bytes.buf_to_bytes(h))
+        t(fn() = bytes.buf_to_str(h))
+        t(fn() = bytes.buf_clear(h))
+    t(fn() = bytes.buf_free(nil))
+    for x in [nil, 2.5, true, "1"]:
+        t(fn() = bytes.buf_push(b, x))
+        t(fn() = bytes.buf_get(b, x))
+        t(fn() = bytes.buf_set(b, x, 1))
+        t(fn() = bytes.buf_set(b, 1, x))
+    t(fn() = bytes.buf_set(b, 9, nil))
+    t(fn() = bytes.buf_get(b, -1))
+    t(fn() = bytes.buf_set(b, 3, 1))
+    t(fn() = bytes.buf_push_bytes(b, 5))
+    bytes.buf_push(b, 257)
+    bytes.buf_set(b, 0, -1)
+    print(bytes.buf_to_bytes(b))
+    bytes.buf_free(b)
+
+    for n in [2.5, -2.5, 5000000000.0, -1, 4294967297, 9223372036854775807]:
+        print(n, bytes.pack_u32_le(n), bytes.pack_u32_be(n))
+    for off in [0.5, 1.9, -0.5, 4]:
+        print(off, bytes.unpack_u32_le([1, 2, 3, 4, 5], off), bytes.unpack_u32_be([1, 2, 3, 4, 5], off))
