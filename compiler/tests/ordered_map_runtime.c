@@ -14,7 +14,7 @@ static void check_deletion(int arena) {
         char name[32];
         snprintf(name, sizeof name, "key-%d", candidate);
         LumenVal key = lumen_str_new(name);
-        if ((val_hash(key) & 31) != 31) continue;
+        if (idx_home(val_hash(key), 32) != 31) continue;
         keys[n] = key;
         values[n] = lumen_list_new(1);
         lumen_map_set(map, key, values[n]);
@@ -69,10 +69,44 @@ static void check_deletion(int arena) {
     lumen_arena_reset(frame);
 }
 
+/* Keys whose differences are in a few bits only: multiples of a power of two,
+   floats, text. A search must not walk past many buckets of other keys. */
+static int failed;
+static void check_spread(const char *what, int kind, int64_t step) {
+    enum { N = 20000 };
+    LumenVal map = lumen_map_new();
+    LumenMap *m = as_map(map);
+    for (int64_t i = 0; i < N; i++) {
+        char name[32];
+        snprintf(name, sizeof name, "key%lld", (long long)i);
+        lumen_map_set(map, kind == 0   ? lumen_from_int(i * step)
+                           : kind == 1 ? lumen_from_double((double)i / (double)step)
+                                       : lumen_str_new(name), lumen_from_int(i));
+    }
+    /* What a search for a missing key goes past, for each place to start. */
+    size_t steps = 0, mask = m->idx_cap - 1;
+    for (size_t i = 0; i <= mask; i++)
+        for (size_t at = i; m->buckets[at].slot; at = (at + 1) & mask) steps++;
+    if (steps > 4 * m->idx_cap) {
+        printf("%s: a search goes past %.1f buckets\n", what, (double)steps / (double)m->idx_cap);
+        failed = 1;
+    }
+}
+
 int main(void) {
     volatile uint64_t stack_anchor = 0;
     lumen_gc_init((void *)&stack_anchor);
     check_deletion(0);
     check_deletion(1);
-    return 0;
+    check_spread("i", 0, 1);
+    check_spread("-i", 0, -1);
+    check_spread("i * 10", 0, 10);
+    check_spread("i * 1024", 0, 1024);
+    check_spread("i * 2^20", 0, 1 << 20);
+    check_spread("i * 2^32", 0, INT64_C(1) << 32);
+    check_spread("i / 2", 1, 2);
+    check_spread("i / 10", 1, 10);
+    check_spread("i / 1024", 1, 1024);
+    check_spread("text", 2, 0);
+    return failed;
 }

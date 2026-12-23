@@ -5,9 +5,16 @@ static inline uint32_t hash_frag(size_t h) {
     return (uint32_t)(x ^ (x >> 32));
 }
 
+/* The bucket where the search for a hash starts. `hash_word` multiplies, which
+   mixes upwards only: the low bits of the hash of 1.5 or of 1 << 20 are zero.
+   So the bucket is the top bits. `cap` is a power of two, 8 or more. */
+static inline size_t idx_home(size_t h, size_t cap) {
+    return (size_t)((uint64_t)h >> (__builtin_clzll(cap) + 1));
+}
+
 static size_t idx_empty(const LumenMap *m, size_t h) {
     size_t mask = m->idx_cap - 1;
-    size_t i = h & mask;
+    size_t i = idx_home(h, m->idx_cap);
     while (m->buckets[i].slot) i = (i + 1) & mask;
     return i;
 }
@@ -28,7 +35,7 @@ static void idx_grow(LumenMap *m) {
     const LumenMapEntry *entry;
     while ((entry = map_next_entry(m, &cursor))) {
         size_t h = val_hash(entry->key);
-        size_t i = h & (cap - 1);
+        size_t i = idx_home(h, cap);
         while (buckets[i].slot) i = (i + 1) & (cap - 1);
         buckets[i] = (LumenMapBucket){(uint32_t)cursor, hash_frag(h)};
     }
@@ -53,7 +60,7 @@ static inline uint32_t idx_probe(const LumenMap *m, LumenVal key, size_t h, size
     const LumenMapBucket *buckets = m->buckets;
     size_t mask = m->idx_cap - 1;
     uint32_t frag = hash_frag(h);
-    size_t i = h & mask;
+    size_t i = idx_home(h, m->idx_cap);
     uint32_t slot;
     while ((slot = buckets[i].slot)) {
         if (buckets[i].frag == frag) {
@@ -72,7 +79,7 @@ static void idx_erase(LumenMap *m, size_t hole) {
     size_t mask = m->idx_cap - 1;
     for (size_t i = (hole + 1) & mask; m->buckets[i].slot; i = (i + 1) & mask) {
         size_t slot = m->buckets[i].slot - 1;
-        size_t home = val_hash(m->entries[slot].key) & mask;
+        size_t home = idx_home(val_hash(m->entries[slot].key), m->idx_cap);
         if (((hole - home) & mask) < ((i - home) & mask)) {
             m->buckets[hole] = m->buckets[i];
             hole = i;
@@ -88,7 +95,7 @@ static void map_compact(LumenMap *m) {
         if (write != cursor - 1) {
             // Match the old slot itself because NaN keys are unequal to themselves.
             size_t mask = m->idx_cap - 1;
-            size_t i = val_hash(entry->key) & mask;
+            size_t i = idx_home(val_hash(entry->key), m->idx_cap);
             while (m->buckets[i].slot != cursor) i = (i + 1) & mask;
             m->buckets[i].slot = (uint32_t)(write + 1);
             m->entries[write] = *entry;
@@ -206,7 +213,7 @@ static __attribute__((noinline)) int map_find_shared(LumenMap *m, LumenVal key, 
         size_t mask = __atomic_load_n(&m->idx_cap, __ATOMIC_ACQUIRE) - 1;
         const LumenMapBucket *buckets = __atomic_load_n(&m->buckets, __ATOMIC_ACQUIRE);
         int found = 0;
-        for (size_t n = 0, i = h & mask; n <= mask; n++, i = (i + 1) & mask) {
+        for (size_t n = 0, i = idx_home(h, mask + 1); n <= mask; n++, i = (i + 1) & mask) {
             uint32_t slot = __atomic_load_n(&buckets[i].slot, __ATOMIC_ACQUIRE);
             if (!slot) break;
             if (__atomic_load_n(&buckets[i].frag, __ATOMIC_RELAXED) != frag) continue;
