@@ -419,17 +419,6 @@ impl LlvmGen {
         }
     }
 
-    pub(super) fn user_method_candidates(&self, name: &str) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .methods
-            .keys()
-            .filter(|(_, m)| m == name)
-            .map(|(s, _)| s.clone())
-            .collect();
-        out.sort();
-        out
-    }
-
     pub(super) fn keep_only_stable_local_kinds(
         before: &HashMap<String, RecvKind>,
         before_types: &HashMap<String, Type>,
@@ -709,7 +698,7 @@ impl LlvmGen {
         // to list/map/string receivers; a user method with the same name must
         // not hijack them. Ambiguity is a compile error, never HashMap order.
         let recv_kind = self.infer_recv_kind(obj, ctx);
-        let candidates = self.user_method_candidates(name);
+        let candidates = if recv_kind.is_none() { self.methods.candidates(name) } else { Vec::new() };
         // P3-02 Stage B: an unproven receiver with user candidates dispatches on
         // the runtime value's type tag (struct name vs builtin). The static path
         // below stays untouched for proven receivers.

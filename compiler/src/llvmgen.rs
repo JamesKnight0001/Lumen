@@ -198,7 +198,7 @@ pub struct LlvmGen {
     pub(crate) globals: String, // private string/const globals
     pub(crate) body: String,    // all function definitions
 
-    pub(crate) declared: std::collections::HashSet<String>,
+    pub(crate) declared: std::collections::BTreeSet<String>,
     pub(crate) str_count: usize,
     str_cache: HashMap<String, String>,
     /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
@@ -211,7 +211,8 @@ pub struct LlvmGen {
 
     pub(crate) fns: HashMap<String, FnDef>,
     pub(crate) structs: HashMap<String, StructDef>,
-    pub(crate) methods: HashMap<(String, String), FnDef>,
+    field_hints: std::cell::OnceCell<crate::dispatch::FieldHints>,
+    pub(crate) methods: crate::dispatch::Methods,
     pub(crate) externs: HashMap<String, ExternFn>,
     /// The externs and the `@nogc` functions: what can return a C struct.
     struct_sources: HashMap<String, ExternFn>,
@@ -295,7 +296,7 @@ impl LlvmGen {
             decls: String::new(),
             globals: String::new(),
             body: String::new(),
-            declared: std::collections::HashSet::new(),
+            declared: std::collections::BTreeSet::new(),
             str_count: 0,
             str_cache: HashMap::new(),
             struct_descs: HashMap::new(),
@@ -304,7 +305,8 @@ impl LlvmGen {
             lbl: 0,
             fns: HashMap::new(),
             structs: HashMap::new(),
-            methods: HashMap::new(),
+            field_hints: Default::default(),
+            methods: Default::default(),
             externs: HashMap::new(),
             struct_sources: HashMap::new(),
             info: crate::types::IntInfo::default(),
@@ -452,20 +454,10 @@ impl LlvmGen {
             .unwrap_or_else(|| "null".to_string())
     }
 
-    /// Position of field `name` when every struct that declares it puts it
-    /// at the same index; -1 when they disagree or none declares it.
+    /// See `dispatch::FieldHints`. The table is built at the first field
+    /// access, when all structs are known.
     fn field_hint(&self, name: &str) -> i64 {
-        let mut pos: Option<usize> = None;
-        for sd in self.structs.values() {
-            if let Some(i) = sd.fields.iter().position(|f| f.name == name) {
-                match pos {
-                    None => pos = Some(i),
-                    Some(p) if p == i => {}
-                    Some(_) => return -1,
-                }
-            }
-        }
-        pos.map_or(-1, |p| p as i64)
+        self.field_hints.get_or_init(|| crate::dispatch::FieldHints::new(self.structs.values())).get(name)
     }
 
     /// The `lumen_ffi_struct_arg` descriptor global for repr(C) struct

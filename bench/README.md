@@ -33,3 +33,5 @@ Smoke results check the runner. They are not speed claims. To claim a speedup, w
 ## Adding a workload
 
 Add `workloads/<name>.lm`, plus a `.py` twin and a `.c` twin where one is meaningful, all reading `BENCH_N`. Add an entry to `WORKLOADS` with both sizes. Check the outputs on every engine with `--only <name> --rounds 1` before you commit them.
+
+`large_project.py` generates projects of 400 and 1,600 modules (67,000 and 269,000 lines) and times `check` and `run`; `--build` adds an LLVM build. Four times the modules should take about four times as long.

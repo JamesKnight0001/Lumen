@@ -247,7 +247,9 @@ impl Codegen {
         // (P3-02 Stage B) instead of choosing statically.
         let (recv_kind, candidates) = {
             let r = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns);
-            (r.infer(obj, &ctx.local_kinds), r.user_candidates(name))
+            let kind = r.infer(obj, &ctx.local_kinds);
+            let candidates = if kind.is_none() { r.user_candidates(name) } else { Vec::new() };
+            (kind, candidates)
         };
         if recv_kind.is_none()
             && !candidates.is_empty()

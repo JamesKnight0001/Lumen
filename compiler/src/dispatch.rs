@@ -10,7 +10,58 @@
 //! constructors, literals, `self`, annotated fields/params, and copies of those.
 
 use crate::ast::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// All methods, by struct and method name. The order is fixed, so the generated
+/// code is the same in every build.
+#[derive(Default)]
+pub struct Methods {
+    all: BTreeMap<(String, String), FnDef>,
+    structs_by_method: HashMap<String, BTreeSet<String>>,
+}
+
+impl Methods {
+    pub fn insert(&mut self, key: (String, String), method: FnDef) {
+        self.structs_by_method.entry(key.1.clone()).or_default().insert(key.0.clone());
+        self.all.insert(key, method);
+    }
+
+    /// The structs that have a method `name`, sorted.
+    pub fn candidates(&self, name: &str) -> Vec<String> {
+        self.structs_by_method.get(name).into_iter().flatten().cloned().collect()
+    }
+}
+
+impl std::ops::Deref for Methods {
+    type Target = BTreeMap<(String, String), FnDef>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+/// Where each field name stands in the structs that declare it. A native field
+/// access looks there first.
+#[derive(Default)]
+pub struct FieldHints(HashMap<String, i64>);
+
+impl FieldHints {
+    pub fn new<'a>(structs: impl Iterator<Item = &'a StructDef>) -> Self {
+        let mut hints: HashMap<String, i64> = HashMap::new();
+        for sd in structs {
+            for (i, f) in sd.fields.iter().enumerate() {
+                let at = i as i64;
+                hints.entry(f.name.clone()).and_modify(|p| if *p != at { *p = -1 }).or_insert(at);
+            }
+        }
+        FieldHints(hints)
+    }
+
+    /// The position if all structs that declare `name` agree on it, else -1.
+    pub fn get(&self, name: &str) -> i64 {
+        self.0.get(name).copied().unwrap_or(-1)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecvKind {
@@ -33,14 +84,14 @@ pub fn intersect_map<V: PartialEq + Clone>(maps: &[HashMap<String, V>]) -> HashM
 }
 
 pub struct Resolver<'a> {
-    pub methods: &'a HashMap<(String, String), FnDef>,
+    pub methods: &'a Methods,
     pub structs: &'a HashMap<String, StructDef>,
     pub fns: &'a HashMap<String, FnDef>,
 }
 
 impl<'a> Resolver<'a> {
     pub fn new(
-        methods: &'a HashMap<(String, String), FnDef>,
+        methods: &'a Methods,
         structs: &'a HashMap<String, StructDef>,
         fns: &'a HashMap<String, FnDef>,
     ) -> Self {
@@ -102,14 +153,7 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn user_candidates(&self, name: &str) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .methods
-            .keys()
-            .filter(|(_, m)| m == name)
-            .map(|(s, _)| s.clone())
-            .collect();
-        out.sort();
-        out
+        self.methods.candidates(name)
     }
 
     pub fn is_builtin_method(name: &str, nargs: usize) -> bool {
@@ -133,7 +177,6 @@ impl<'a> Resolver<'a> {
         locals: &HashMap<String, RecvKind>,
     ) -> Result<Option<String>, String> {
         let recv = self.infer(obj, locals);
-        let candidates = self.user_candidates(name);
         match recv {
             Some(RecvKind::Struct(sname)) => {
                 if self
@@ -146,7 +189,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             Some(RecvKind::List | RecvKind::Map | RecvKind::Str) => Ok(None),
-            None => resolve_unknown(name, nargs, &candidates),
+            None => resolve_unknown(name, nargs, &self.user_candidates(name)),
         }
     }
 }
@@ -213,7 +256,7 @@ pub fn plan_method_call(method: &FnDef, nargs: usize) -> Option<DynPlan> {
 
 /// Whether every candidate can be reached through runtime dispatch.
 pub fn dyn_candidates_eligible(
-    methods: &HashMap<(String, String), FnDef>,
+    methods: &Methods,
     name: &str,
     nargs: usize,
     candidates: &[String],
@@ -310,14 +353,14 @@ mod tests {
     use crate::parse_program;
 
     type Tables = (
-        HashMap<(String, String), FnDef>,
+        Methods,
         HashMap<String, StructDef>,
         HashMap<String, FnDef>,
     );
 
     fn tables(src: &str) -> Tables {
         let prog = parse_program(src).unwrap();
-        let mut methods = HashMap::new();
+        let mut methods = Methods::default();
         let mut structs = HashMap::new();
         let mut fns = HashMap::new();
         for item in prog {

@@ -30,7 +30,8 @@ pub struct Codegen {
     extern_libs: HashMap<String, String>,
     fns: HashMap<String, FnDef>,
     structs: HashMap<String, StructDef>,
-    methods: HashMap<(String, String), FnDef>,
+    field_hints: std::cell::OnceCell<crate::dispatch::FieldHints>,
+    methods: crate::dispatch::Methods,
     field_tables: String,
     /// Label of each string constant, so equal strings share one address
     /// (struct field names are matched by pointer before by text).
@@ -123,7 +124,8 @@ impl Codegen {
             extern_libs: HashMap::new(),
             fns: HashMap::new(),
             structs: HashMap::new(),
-            methods: HashMap::new(),
+            field_hints: Default::default(),
+            methods: Default::default(),
             field_tables: String::new(),
             str_labels: HashMap::new(),
             struct_descs: HashMap::new(),
@@ -266,20 +268,10 @@ impl Codegen {
         label
     }
 
-    /// Position of field `name` when every struct that declares it puts it
-    /// at the same index; -1 when they disagree or none declares it.
+    /// See `dispatch::FieldHints`. The table is built at the first field
+    /// access, when all structs are known.
     fn field_hint(&self, name: &str) -> i64 {
-        let mut pos: Option<usize> = None;
-        for sd in self.structs.values() {
-            if let Some(i) = sd.fields.iter().position(|f| f.name == name) {
-                match pos {
-                    None => pos = Some(i),
-                    Some(p) if p == i => {}
-                    Some(_) => return -1,
-                }
-            }
-        }
-        pos.map_or(-1, |p| p as i64)
+        self.field_hints.get_or_init(|| crate::dispatch::FieldHints::new(self.structs.values())).get(name)
     }
 
     // Load a string literal into rax. The runtime builds the string on first
