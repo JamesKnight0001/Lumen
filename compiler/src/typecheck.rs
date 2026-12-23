@@ -8,7 +8,6 @@
 
 use crate::ast::*;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 struct AliasDef {
     type_params: Vec<TypeParam>,
@@ -1409,7 +1408,7 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
                     callee: Box::new(Expr::Ident("type".into())),
                     args: vec![Expr::Ident("other".into())],
                 }),
-                rhs: Box::new(Expr::Str(Rc::new("struct".into()))),
+                rhs: Box::new(Expr::Str(std::sync::Arc::new("struct".into()))),
             },
             then: vec![Stmt::Return(Some(Expr::Bool(false)))],
             elifs: Vec::new(),
@@ -1797,7 +1796,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
             if !info.def.variants.iter().any(|v| **vn == *v.name) {
                 return Err(format!("{en} has no variant {vn}"));
             }
-            let tag_str = Expr::Str(Rc::new(format!("{en}.{vn}").into()));
+            let tag_str = Expr::Str(std::sync::Arc::new(format!("{en}.{vn}").into()));
             *e = if info.has_payload {
                 Expr::Binary {
                     op: BinOp::Eq,
@@ -1841,7 +1840,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(Rc::new(format!("{en}.{name}").into())));
+                full_args.push(Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into())));
                 full_args.append(args);
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
@@ -1865,7 +1864,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     .find(|v| v.name == *name)
                     .ok_or_else(|| format!("{en} has no variant {name}"))?;
                 if !info.has_payload {
-                    *e = Expr::Str(Rc::new(format!("{en}.{name}").into()));
+                    *e = Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into()));
                     return Ok(());
                 }
                 if !v.fields.is_empty() {
@@ -1875,7 +1874,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(Rc::new(format!("{en}.{name}").into())));
+                full_args.push(Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into())));
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
                 }

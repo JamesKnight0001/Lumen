@@ -49,7 +49,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
                         parts.push(FStrPart::Expr(Expr::Method {
                             obj: Box::new(Expr::Ident("#fmt".into())),
                             name: "spec".into(),
-                            args: vec![e, Expr::Str(std::rc::Rc::new(spec.trim().to_string().into()))],
+                            args: vec![e, Expr::Str(std::sync::Arc::new(spec.trim().to_string().into()))],
                         }));
                     } else {
                         parts.push(FStrPart::Expr(e));

@@ -24,7 +24,7 @@ impl Interp {
             }
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
-            Expr::Str(s) => Ok(Value::Str(s.clone())),
+            Expr::Str(s) => Ok(Value::text(s.as_ref().clone())),
             Expr::ByteStr(b) => Ok(Value::text(b)),
             Expr::Utf16Str(_) | Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
                 Err("this low-level construct requires native compilation (`lumen build`)".into())

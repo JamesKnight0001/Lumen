@@ -1092,7 +1092,7 @@ impl MonoCtx {
                             &args[2..],
                             vtypes,
                         )? {
-                            args[1] = Expr::Str(std::rc::Rc::new(mangled.into()));
+                            args[1] = Expr::Str(std::sync::Arc::new(mangled.into()));
                         }
                     }
                     return Ok(());

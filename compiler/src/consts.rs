@@ -10,14 +10,14 @@ use crate::ast::{
 };
 use std::collections::{HashMap, HashSet};
 use crate::lstr::LStr;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 enum ConstVal {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<LStr>),
+    Str(Arc<LStr>),
     Nil,
 }
 
@@ -27,7 +27,7 @@ impl ConstVal {
             ConstVal::Int(n) => Expr::Int(*n),
             ConstVal::Float(f) => Expr::Float(*f),
             ConstVal::Bool(b) => Expr::Bool(*b),
-            ConstVal::Str(s) => Expr::Str(Rc::clone(s)),
+            ConstVal::Str(s) => Expr::Str(Arc::clone(s)),
             ConstVal::Nil => Expr::Nil,
         }
     }
@@ -327,7 +327,7 @@ fn eval_expr(
         Expr::Int(n) => Ok(ConstVal::Int(wrap(*n))),
         Expr::Float(f) => Ok(ConstVal::Float(*f)),
         Expr::Bool(b) => Ok(ConstVal::Bool(*b)),
-        Expr::Str(s) => Ok(ConstVal::Str(Rc::clone(s))),
+        Expr::Str(s) => Ok(ConstVal::Str(Arc::clone(s))),
         Expr::Nil => Ok(ConstVal::Nil),
         Expr::Ident(name) => {
             if !raw.contains_key(name) {
@@ -529,7 +529,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
         (BinOp::Mod, Float(a), Float(b)) => Ok(Float(a % b)),
         (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b), full64),
         (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64), full64),
-        (BinOp::Add, Str(a), Str(b)) => Ok(Str(Rc::new(a.concat(&b)))),
+        (BinOp::Add, Str(a), Str(b)) => Ok(Str(Arc::new(a.concat(&b)))),
 
         (BinOp::Lt, Int(a), Int(b)) => Ok(Bool(a < b)),
         (BinOp::Le, Int(a), Int(b)) => Ok(Bool(a <= b)),

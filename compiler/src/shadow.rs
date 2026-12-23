@@ -22,7 +22,6 @@ use crate::ast::*;
 use crate::builtin_names::{children, is_builtin_fn, parts, Part};
 use crate::builtins;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 pub(crate) struct Options {
     /// The entry file, whose top-level variables only it can name. Other files
@@ -698,7 +697,7 @@ impl Pass {
                     callee: Box::new(Expr::Ident("type".to_string())),
                     args: vec![var],
                 }),
-                rhs: Box::new(Expr::Str(Rc::new(kind.to_string().into()))),
+                rhs: Box::new(Expr::Str(std::sync::Arc::new(kind.to_string().into()))),
             }),
             then: Box::new(method_call),
             els: Box::new(module_call),
@@ -734,7 +733,7 @@ impl Pass {
                         callee: Box::new(Expr::Ident("type".to_string())),
                         args: vec![var.clone()],
                     }),
-                    rhs: Box::new(Expr::Str(Rc::new(kind.to_string().into()))),
+                    rhs: Box::new(Expr::Str(std::sync::Arc::new(kind.to_string().into()))),
                 };
                 let mut callable = is_a("fn");
                 if self.callable_structs {

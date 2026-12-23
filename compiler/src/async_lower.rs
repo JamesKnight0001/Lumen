@@ -650,7 +650,7 @@ impl Lowerer {
                 callee: Box::new(Expr::Ident("type".into())),
                 args: vec![Expr::Ident(it_var.clone())],
             }),
-            rhs: Box::new(Expr::Str(std::rc::Rc::new("map".into()))),
+            rhs: Box::new(Expr::Str(std::sync::Arc::new("map".into()))),
         };
         let mut if_map = vec![Stmt::Assign {
             target: Expr::Ident(it_var.clone()),
@@ -669,7 +669,7 @@ impl Lowerer {
                         callee: Box::new(Expr::Ident("type".into())),
                         args: vec![Expr::Ident(it_var.clone())],
                     }),
-                    rhs: Box::new(Expr::Str(std::rc::Rc::new("struct".into()))),
+                    rhs: Box::new(Expr::Str(std::sync::Arc::new("struct".into()))),
                 },
                 vec![Stmt::Assign {
                     target: Expr::Ident(it_var.clone()),

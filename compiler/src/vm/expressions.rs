@@ -47,7 +47,7 @@ impl<'a> FnCompiler<'a> {
                 Ok(dst)
             }
             Expr::Str(s) => {
-                let idx = self.add_const(Value::Str(Rc::clone(s)));
+                let idx = self.add_const(Value::text(s.as_ref().clone()));
                 let dst = self.alloc_reg();
                 self.emit(Op::LoadConst { dst, idx });
                 Ok(dst)

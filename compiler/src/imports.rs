@@ -8,6 +8,7 @@
 //! `export fn` items keep their exact C ABI symbol names unmangled.
 
 use crate::ast::{Expr, FStrPart, ImportDef, Item, Program, Stmt, Type};
+use crate::file_lookup::Files;
 use crate::hosted_target::HostedTarget;
 use crate::manifest::{DepSpec, Manifest};
 use std::collections::{HashMap, HashSet};
@@ -64,6 +65,7 @@ struct Resolver<'a> {
     modules: HashMap<String, ModuleInfo>,
     emitted: Vec<Item>,
     target: Option<HostedTarget>,
+    files: Files,
 }
 
 /// Give an import error its source line, unless it has one already or `line`
@@ -98,8 +100,8 @@ fn private_message(key: &str, shown: &str, sym: &str, verb: &str) -> String {
     format!("'{sym}' is private in module '{shown}'; mark it with `pub` to {verb} it")
 }
 
-fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileError> {
-    std::fs::canonicalize(path).map_err(|e| {
+fn canonical_dir(files: &Files, path: &Path, label: &str) -> Result<PathBuf, crate::CompileError> {
+    files.canonicalize(path).map_err(|e| {
         crate::CompileError::Import(format!(
             "cannot canonicalize {label} '{}': {e}",
             path.display()
@@ -108,17 +110,18 @@ fn canonical_dir(path: &Path, label: &str) -> Result<PathBuf, crate::CompileErro
 }
 
 fn relative_root(
+    files: &Files,
     base_dir: &Path,
     root: &Path,
     project: Option<&(PathBuf, Manifest)>,
 ) -> Result<PathBuf, crate::CompileError> {
-    let root_canon = canonical_dir(root, "import root")?;
+    let root_canon = canonical_dir(files, root, "import root")?;
     if base_dir.starts_with(&root_canon) {
         return Ok(root_canon);
     }
 
     if let Some((proj_dir, manifest)) = project {
-        if let Ok(proj_canon) = std::fs::canonicalize(proj_dir) {
+        if let Ok(proj_canon) = files.canonicalize(proj_dir) {
             if base_dir.starts_with(&proj_canon) {
                 return Ok(proj_canon);
             }
@@ -126,7 +129,7 @@ fn relative_root(
         for spec in manifest.dependencies.values() {
             if let DepSpec::Path { path } = spec {
                 let dep_dir = proj_dir.join(path);
-                if let Ok(dep_canon) = std::fs::canonicalize(&dep_dir) {
+                if let Ok(dep_canon) = files.canonicalize(&dep_dir) {
                     if base_dir.starts_with(&dep_canon) {
                         return Ok(dep_canon);
                     }
@@ -138,7 +141,7 @@ fn relative_root(
     // Installed packages may live in LUMEN_VENV or lumen_modules/. Keep relative
     // imports bounded inside that installed package directory.
     for search in search_roots(project.map(|(d, _)| d.as_path())) {
-        let Ok(search) = std::fs::canonicalize(search) else {
+        let Ok(search) = files.canonicalize(&search) else {
             continue;
         };
         let Ok(rest) = base_dir.strip_prefix(&search) else {
@@ -168,10 +171,10 @@ fn search_roots(project_dir: Option<&Path>) -> Vec<PathBuf> {
     roots
 }
 
-fn resolve_pkg_entry(pkg_dir: &Path, pkg_name: &str) -> Option<PathBuf> {
+fn resolve_pkg_entry(files: &Files, pkg_dir: &Path, pkg_name: &str) -> Option<PathBuf> {
     if let Ok(Some(m)) = Manifest::load(pkg_dir) {
         let p = m.entry_path(pkg_dir);
-        if p.is_file() {
+        if files.is_file(&p) {
             return Some(p);
         }
     }
@@ -182,20 +185,20 @@ fn resolve_pkg_entry(pkg_dir: &Path, pkg_name: &str) -> Option<PathBuf> {
         "src/main.lm".to_string(),
     ] {
         let p = pkg_dir.join(rel);
-        if p.is_file() {
+        if files.is_file(&p) {
             return Some(p);
         }
     }
     None
 }
 
-fn resolve_pkg_submod(pkg_dir: &Path, rest: &[&str]) -> Option<PathBuf> {
+fn resolve_pkg_submod(files: &Files, pkg_dir: &Path, rest: &[&str]) -> Option<PathBuf> {
     let mut from_src = pkg_dir.join("src");
     for s in rest {
         from_src.push(s);
     }
     from_src.set_extension("lm");
-    if from_src.is_file() {
+    if files.is_file(&from_src) {
         return Some(from_src);
     }
 
@@ -204,13 +207,14 @@ fn resolve_pkg_submod(pkg_dir: &Path, rest: &[&str]) -> Option<PathBuf> {
         direct.push(s);
     }
     direct.set_extension("lm");
-    if direct.is_file() {
+    if files.is_file(&direct) {
         return Some(direct);
     }
     None
 }
 
 fn mod_path(
+    files: &Files,
     base_dir: &Path,
     root: &Path,
     project: Option<&(PathBuf, Manifest)>,
@@ -227,7 +231,7 @@ fn mod_path(
         if let Some(platform) = target.map(|t| if t.is_linux() { "linux" } else { "windows" }) {
             for start in [base_dir, root] {
                 let path = start.join(platform).join("ui.lm");
-                if path.is_file() {
+                if files.is_file(&path) {
                     return Ok((path, access));
                 }
             }
@@ -236,8 +240,8 @@ fn mod_path(
 
     // Relative import (`.mod`, `..mod`): anchor to the importing file's dir.
     if level > 0 {
-        let mut dir = canonical_dir(base_dir, "importing directory")?;
-        let boundary = relative_root(&dir, root, project)?;
+        let mut dir = canonical_dir(files, base_dir, "importing directory")?;
+        let boundary = relative_root(files, &dir, root, project)?;
         for _ in 1..level {
             if !dir.pop() || !dir.starts_with(&boundary) {
                 return Err(crate::CompileError::Import(format!(
@@ -264,13 +268,13 @@ fn mod_path(
 
     // 1. Sibling file in importing directory
     let sib = candidate(base_dir);
-    if sib.is_file() {
+    if files.is_file(&sib) {
         return Ok((sib, access));
     }
 
     // 2. Entry root directory
     let from_root = candidate(root);
-    if from_root.is_file() {
+    if files.is_file(&from_root) {
         return Ok((from_root, access));
     }
 
@@ -280,16 +284,16 @@ fn mod_path(
         if !segs.is_empty() && segs[0] == manifest.name {
             if segs.len() == 1 {
                 let entry = manifest.entry_path(proj_dir);
-                if entry.is_file() {
+                if files.is_file(&entry) {
                     return Ok((entry, access));
                 }
-            } else if let Some(sub) = resolve_pkg_submod(proj_dir, &segs[1..]) {
+            } else if let Some(sub) = resolve_pkg_submod(files, proj_dir, &segs[1..]) {
                 return Ok((sub, access));
             }
         }
         // `src/<segs>.lm` inside the project
         let from_src = candidate(&proj_dir.join("src"));
-        if from_src.is_file() {
+        if files.is_file(&from_src) {
             return Ok((from_src, access));
         }
         // Path dependencies declared in `lumen.toml`
@@ -297,10 +301,10 @@ fn mod_path(
             if let Some(DepSpec::Path { path }) = manifest.dependencies.get(*pkg) {
                 let dep_dir = proj_dir.join(path);
                 if segs.len() == 1 {
-                    if let Some(p) = resolve_pkg_entry(&dep_dir, pkg) {
+                    if let Some(p) = resolve_pkg_entry(files, &dep_dir, pkg) {
                         return Ok((p, access));
                     }
-                } else if let Some(p) = resolve_pkg_submod(&dep_dir, &segs[1..]) {
+                } else if let Some(p) = resolve_pkg_submod(files, &dep_dir, &segs[1..]) {
                     return Ok((p, access));
                 }
             }
@@ -313,16 +317,16 @@ fn mod_path(
             let pkg_dir = r.join(pkg);
             if pkg_dir.is_dir() {
                 if segs.len() == 1 {
-                    if let Some(p) = resolve_pkg_entry(&pkg_dir, pkg) {
+                    if let Some(p) = resolve_pkg_entry(files, &pkg_dir, pkg) {
                         return Ok((p, access));
                     }
-                } else if let Some(p) = resolve_pkg_submod(&pkg_dir, &segs[1..]) {
+                } else if let Some(p) = resolve_pkg_submod(files, &pkg_dir, &segs[1..]) {
                     return Ok((p, access));
                 }
             }
         }
         let flat = candidate(&r);
-        if flat.is_file() {
+        if files.is_file(&flat) {
             return Ok((flat, access));
         }
     }
@@ -435,6 +439,7 @@ pub fn resolve_program_for_target(
         modules: HashMap::new(),
         emitted: Vec::new(),
         target,
+        files: Files::default(),
     };
 
     let entry_bindings = resolver.collect_for_file(entry_program, base_dir, None)?;
@@ -509,8 +514,8 @@ impl<'a> Resolver<'a> {
             if imp.level == 0
                 && (self.is_builtin)(module)
                 && !matches!(
-                    mod_path(base_dir, self.root, self.project.as_ref(), module, 0, self.target),
-                    Ok((ref p, _)) if p.is_file()
+                    mod_path(&self.files, base_dir, self.root, self.project.as_ref(), module, 0, self.target),
+                    Ok((ref p, _)) if self.files.is_file(p)
                 )
             {
                 continue;
@@ -539,6 +544,7 @@ impl<'a> Resolver<'a> {
             // `from pkg import sub` when `pkg.lm` does not exist -> package dir submodules `pkg/sub.lm`
             if !module.is_empty() && !imp.names.is_empty() {
                 let (parent_path, _) = mod_path(
+                    &self.files,
                     base_dir,
                     self.root,
                     self.project.as_ref(),
@@ -547,7 +553,7 @@ impl<'a> Resolver<'a> {
                     self.target,
                 )?;
                 let embedded_parent = imp.level == 0 && crate::stdlib_lm::source(module).is_some();
-                if !parent_path.is_file() && !embedded_parent {
+                if !self.files.is_file(&parent_path) && !embedded_parent {
                     for name in &imp.names {
                         let submodule = format!("{module}.{name}");
                         let synthetic = vec![Item::Import(ImportDef {
@@ -569,6 +575,7 @@ impl<'a> Resolver<'a> {
             }
 
             let (path, access) = mod_path(
+                &self.files,
                 base_dir,
                 self.root,
                 self.project.as_ref(),
@@ -581,7 +588,7 @@ impl<'a> Resolver<'a> {
 
             // A stdlib module written in Lumen, when no file of that name is
             // on the search path (LIB-01).
-            let embedded = if imp.level == 0 && !path.is_file() {
+            let embedded = if imp.level == 0 && !self.files.is_file(&path) {
                 crate::stdlib_lm::source(module)
             } else {
                 None
@@ -589,7 +596,7 @@ impl<'a> Resolver<'a> {
             let canonical_path = if embedded.is_some() {
                 PathBuf::from(format!("{}/{module}.lm", crate::stdlib_lm::VIRTUAL_DIR))
             } else {
-                std::fs::canonicalize(&path).map_err(|e| {
+                self.files.canonicalize(&path).map_err(|e| {
                     let shown = path.display();
                     crate::CompileError::Import(if e.kind() == std::io::ErrorKind::NotFound && imp.level == 0 {
                         format!(
@@ -602,8 +609,8 @@ impl<'a> Resolver<'a> {
                 })?
             };
             if imp.level > 0 {
-                let canonical_base = canonical_dir(base_dir, "importing directory")?;
-                let boundary = relative_root(&canonical_base, self.root, self.project.as_ref())?;
+                let canonical_base = canonical_dir(&self.files, base_dir, "importing directory")?;
+                let boundary = relative_root(&self.files, &canonical_base, self.root, self.project.as_ref())?;
                 if !canonical_path.starts_with(&boundary) {
                     return Err(crate::CompileError::Import(format!(
                         "relative import '{module}' escapes allowed root '{}'",
@@ -650,20 +657,8 @@ impl<'a> Resolver<'a> {
                 };
                 let sub_bindings = self.collect_for_file(&sub, &sub_dir, Some(&key))?;
 
-                let mut sub_items = Vec::new();
-                for it in &sub {
-                    match it {
-                        Item::Fn(_)
-                        | Item::Struct(_)
-                        | Item::Enum(_)
-                        | Item::TypeAlias { .. }
-                        | Item::Trait(_)
-                        | Item::Const { .. }
-                        | Item::Static { .. }
-                        | Item::ExternBlock(_) => sub_items.push(it.clone()),
-                        Item::Import(_) | Item::Stmt(_) => {}
-                    }
-                }
+                let mut sub_items = sub;
+                sub_items.retain(|it| !matches!(it, Item::Import(_) | Item::Stmt(_)));
                 self.rewrite_slice(&sub_bindings, &mut sub_items)?;
                 self.emitted.extend(sub_items);
             }

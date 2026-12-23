@@ -227,6 +227,9 @@ fn vm_fallback_notice(reason: &str) -> String {
     )
 }
 
+/// Room for the deepest nesting that the compiler accepts.
+const COMPILER_STACK: usize = 512 * 1024 * 1024;
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
@@ -578,7 +581,7 @@ fn main() {
         let run_src = src.clone();
         let run_base = base_dir.clone();
         let result = std::thread::Builder::new()
-            .stack_size(512 * 1024 * 1024)
+            .stack_size(COMPILER_STACK)
             .spawn(move || match lumenc::compile(&run_src, &run_base, optimize) {
                 Err(e) => Err(e),
                 Ok(prog) => {
@@ -677,12 +680,26 @@ fn main() {
             // Validate every lowerer that `build` could use. Previously `check`
             // ran only the asm backend, so an LLVM-only rejection was invisible
             // (P3-13). Both backends now support FFI equally.
-            if let Err(e) = codegen::Codegen::new().generate(&prog) {
+            // They only read the program, so they run side by side.
+            let (asm, llvm) = std::thread::scope(|scope| {
+                let asm = std::thread::Builder::new()
+                    .stack_size(COMPILER_STACK)
+                    .spawn_scoped(scope, || codegen::Codegen::new().generate(&prog).err());
+                let llvm = lumenc::llvmgen::LlvmGen::new().generate(&prog).err();
+                let asm = match asm.map(|t| t.join()) {
+                    Ok(Ok(e)) => e,
+                    Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                    // No room for another thread.
+                    Err(_) => codegen::Codegen::new().generate(&prog).err(),
+                };
+                (asm, llvm)
+            });
+            if let Some(e) = asm {
                 if !e.contains("require the LLVM backend") && !e.contains("requires the LLVM backend") {
                     fatal_pretty("compile (asm backend)", &e, &src);
                 }
             }
-            if let Err(e) = lumenc::llvmgen::LlvmGen::new().generate(&prog) {
+            if let Some(e) = llvm {
                 fatal_pretty("compile (llvm backend)", &e, &src);
             }
             println!("{file}: OK (parses and compiles)");

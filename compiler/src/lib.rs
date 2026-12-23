@@ -25,6 +25,7 @@ pub mod escape;
 pub mod exports;
 #[cfg(any(windows, unix))]
 pub mod ffi;
+mod file_lookup;
 #[cfg(any(windows, unix))]
 pub mod ffi_callbacks;
 pub mod ffi_descriptor;
