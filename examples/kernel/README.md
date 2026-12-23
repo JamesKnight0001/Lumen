@@ -1,6 +1,6 @@
 # A small kernel
 
-An x86-64 kernel written only in Lumen. It boots in QEMU, manages memory, runs preemptive tasks and has a shell on the serial port. It also runs programs in user mode, each in an address space of its own. A task or program that breaks is stopped and reported, and the rest goes on.
+An x86-64 kernel written only in Lumen. It boots in QEMU, manages memory, runs preemptive tasks and has a shell on the serial port. It also reads files from a FAT16 disk and runs programs from it in user mode, each in an address space of its own. A task or program that breaks is stopped and reported, and the rest goes on.
 
 ## Run it
 
@@ -29,19 +29,24 @@ fault in digger: stack overflow, code at 0x00102b4b
 | `nap` | Runs a task that sleeps for 200 ms |
 | `heap`, `pages` | Check the heap and the page tables |
 | `read`, `divide`, `stack` | Run a task that reads a missing page, divides by zero, or fills its stack |
-| `programs`, `run <name>` | List the programs, or run one for at most a second |
+| `files`, `show <file>` | List the files on the disk, or print one |
+| `run <name>` | Runs the program `<name>.elf` for at most a second |
 | `halt` | Stops the kernel. With the debug exit device, QEMU then ends with status 85 |
 
 ## User programs
 
-A program is an ELF file that the boot loader passes to the kernel as a module. Build one with its own entry function and linker script, then name it after `-initrd` (separate several with commas):
+A program is an ELF file on the disk. Build one with its own entry function and linker script, and put it in a folder. QEMU shows the folder to the kernel as a FAT16 disk:
 
 ```powershell
 lumen build examples/kernel/programs/hello.lm --kind freestanding --target x86_64-unknown-none --no-start-stub --entry start --mcmodel large --linker-script examples/kernel/programs/program.ld -o hello.elf
-qemu-system-x86_64 -kernel kernel.elf -initrd hello.elf -m 128M -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04
+mkdir disk
+copy hello.elf disk
+qemu-system-x86_64 -kernel kernel.elf -drive "file=fat:16:disk,format=raw,if=ide,snapshot=on" -m 128M -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04
 ```
 
 ```text
+> files
+hello.elf     14336 bytes
 > run hello
 hello from user mode, 42 and 1000, slept 50 ms
 > run trespass
@@ -63,6 +68,8 @@ fault in trespass: not allowed at 0x0000000000100000, code at 0x000000800000160f
 | `heap.lm` | Memory blocks of any size and alignment |
 | `interrupts.lm` | CPU tables, saving and restoring tasks, fault reports |
 | `tasks.lm` | Starting, switching and sleeping |
+| `disk.lm` | Reading sectors from the first ATA disk |
+| `files.lm` | Files in the main folder of a FAT16 disk |
 | `programs.lm` | Loading ELF files |
 | `calls.lm` | The system calls |
 | `sync.lm` | Short sections that nothing interrupts |
@@ -72,6 +79,6 @@ Text formatting comes from the standard module `core`.
 
 ## What it does not do
 
-It uses one CPU, the first GiB of memory and the serial port. There are no disks, files or network, and a program cannot start another one or ask for more memory.
+It uses one CPU, the first GiB of memory and the serial port. It cannot write to the disk or read folders in it, and there is no network. A program cannot open files, start another program or ask for more memory.
 
 `python tests/freestanding/run_kernel_example_test.py` types all of these commands and checks that the same work done twice uses no more memory.

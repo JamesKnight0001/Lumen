@@ -1,0 +1,166 @@
+# Files in the main folder of a FAT16 disk, read only. The disk can have a
+# partition table; the first partition is used. A file is found by its short
+# name (8.3), and the case of the letters does not matter.
+#
+# Nothing on the disk is trusted: every number from it is checked before use.
+import core
+import disk
+import heap
+
+const ENTRY: i64 = 32
+const LARGEST: u64 = 1048576u64
+
+# What an entry of the folder says about a file.
+pub repr(C) struct File:
+    name: [u8; 13]
+    first: u64
+    size: u64
+
+static mut READY: bool = false
+static mut TABLE: u64 = 0u64
+static mut FOLDER: u64 = 0u64
+static mut FOLDER_ENTRIES: i64 = 0
+static mut CONTENT: u64 = 0u64
+static mut CLUSTER: u64 = 0u64
+static mut CLUSTERS: u64 = 0u64
+
+static mut BUFFER: [u8; 512] = zeroed()
+# One sector of the table that says which cluster follows which.
+static mut LINKS: [u8; 512] = zeroed()
+static mut LINKS_AT: u64 = 0u64
+
+fn word(p: *u8, at: i64) -> u64:
+    return (p[at] as u64) | ((p[at + 1] as u64) << 8u64)
+
+fn long(p: *u8, at: i64) -> u64:
+    return word(p, at) | (word(p, at + 2) << 16u64)
+
+# Find the file system. False if there is no disk, or not a FAT16 one.
+pub fn start() -> bool:
+    let b: *u8 = &BUFFER[0]
+    if not disk.start() or not disk.read(0u64, b) or word(b, 510) != 0xAA55u64:
+        return false
+    let first: u64 = 0u64
+    let kind: u8 = b[450]
+    # A file system starts with a jump. A partition table comes after code too,
+    # but only the file system has the sector size here.
+    if word(b, 11) != 512u64 and (kind == 4u8 or kind == 6u8 or kind == 14u8):
+        first = long(b, 454)
+        if not disk.read(first, b) or word(b, 510) != 0xAA55u64:
+            return false
+    let total: u64 = word(b, 19)
+    if total == 0u64:
+        total = long(b, 32)
+    CLUSTER = b[13] as u64
+    FOLDER_ENTRIES = word(b, 17) as i64
+    TABLE = first + word(b, 14)
+    FOLDER = TABLE + (b[16] as u64) * word(b, 22)
+    let folder_sectors: u64 = (FOLDER_ENTRIES as u64 * 32u64 + 511u64) / 512u64
+    CONTENT = FOLDER + folder_sectors
+    if word(b, 11) != 512u64 or CLUSTER == 0u64 or first + total <= CONTENT:
+        return false
+    CLUSTERS = (first + total - CONTENT) / CLUSTER
+    LINKS_AT = 0u64
+    READY = CLUSTERS >= 4085u64 and CLUSTERS < 65525u64 and word(b, 22) * 256u64 >= CLUSTERS + 2u64
+    return READY
+
+pub fn ready() -> bool:
+    return READY
+
+# The cluster after `n`, or 0 at the end of the file and after an error.
+fn next_cluster(n: u64) -> u64:
+    let at: u64 = TABLE + n / 256u64
+    if LINKS_AT != at:
+        LINKS_AT = 0u64
+        if not disk.read(at, &LINKS[0]):
+            return 0u64
+        LINKS_AT = at
+    let next: u64 = word(&LINKS[0], (n % 256u64) as i64 * 2)
+    if next < 2u64 or next >= CLUSTERS + 2u64:
+        return 0u64
+    return next
+
+fn lower(c: u8) -> u8:
+    if c >= 65u8 and c <= 90u8:
+        return c + 32u8
+    return c
+
+# "HELLO   ELF" as "hello.elf".
+fn read_name(entry: *u8, to: *u8):
+    let n: i64 = 0
+    for i in 0..11:
+        if i == 8 and entry[8] != 32u8:
+            to[n] = 46u8
+            n = n + 1
+        if entry[i] != 32u8:
+            to[n] = lower(entry[i])
+            n = n + 1
+    to[n] = 0u8
+
+# Fill `file` from the entry `i` of the folder or the next one that is a file.
+# The number to go on with, or -1 if there are no more.
+pub fn next(i: i64, file: *File) -> i64:
+    let loaded: i64 = -1
+    let at: i64 = i
+    while READY and at < FOLDER_ENTRIES:
+        let sector: i64 = at / 16
+        if sector != loaded:
+            if not disk.read(FOLDER + (sector as u64), &BUFFER[0]):
+                return -1
+            loaded = sector
+        let entry: *u8 = &BUFFER[(at % 16) * ENTRY]
+        if entry[0] == 0u8:
+            return -1
+        at = at + 1
+        # Not deleted, and not a folder, a disk name or part of a long name.
+        if entry[0] != 0xE5u8 and (entry[11] & 0x18u8) == 0u8:
+            read_name(entry, &file.name[0])
+            file.first = word(entry, 26)
+            file.size = long(entry, 28)
+            return at
+    return -1
+
+fn is_name(file: *File, name: *u8) -> bool:
+    let i: i64 = 0
+    while i < 12 and name[i] != 0u8:
+        if file.name[i] != lower(name[i]):
+            return false
+        i = i + 1
+    return name[i] == 0u8 and file.name[i] == 0u8
+
+pub fn find(name: *u8, file: *File) -> bool:
+    let i: i64 = next(0, file)
+    while i >= 0:
+        if is_name(file, name):
+            return true
+        i = next(i, file)
+    return false
+
+# The contents of `file` in a block from the heap, or 0 if it is empty, larger
+# than 1 MiB, damaged, or memory is out.
+pub fn load(file: *File) -> u64:
+    if file.size == 0u64 or file.size > LARGEST:
+        return 0u64
+    let to: u64 = heap.take(file.size, 16u64)
+    if to == 0u64:
+        return 0u64
+    let done: u64 = 0u64
+    let cluster: u64 = file.first
+    while done < file.size:
+        if cluster < 2u64 or cluster >= CLUSTERS + 2u64:
+            heap.give(to)
+            return 0u64
+        let sector: u64 = CONTENT + (cluster - 2u64) * CLUSTER
+        let stop: u64 = sector + CLUSTER
+        while sector < stop and done < file.size:
+            if not disk.read(sector, &BUFFER[0]):
+                heap.give(to)
+                return 0u64
+            let part: u64 = file.size - done
+            if part > 512u64:
+                part = 512u64
+            core.copy(to + done, &BUFFER[0], part as i64)
+            done = done + part
+            sector = sector + 1u64
+        cluster = next_cluster(cluster)
+    return to

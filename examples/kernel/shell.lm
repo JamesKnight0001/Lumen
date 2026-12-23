@@ -1,5 +1,6 @@
 # Commands typed on the serial port.
 import core
+import files
 import frames
 import heap
 import paging
@@ -7,7 +8,8 @@ import programs
 import serial
 import tasks
 
-static mut LINE: [u8; 64] = zeroed()
+# One more than the longest line, for the zero byte at the end.
+static mut LINE: [u8; 65] = zeroed()
 static mut OUT: [u8; 128] = zeroed()
 static mut WORK: [u64; 2] = zeroed()
 
@@ -21,6 +23,7 @@ fn read_line() -> i64:
         let c: u8 = serial.read()
         if c == 13u8 or c == 10u8:
             serial.write(b"\r\n")
+            LINE[n] = 0u8
             return n
         if (c == 8u8 or c == 127u8) and n > 0:
             n = n - 1
@@ -195,9 +198,42 @@ fn verdict(name: *u8, ok: bool):
 fn is(n: i64, word: *u8) -> bool:
     return core.is_text(&LINE[0], n, word)
 
+fn show_files():
+    if not files.ready():
+        serial.write(b"no FAT16 disk\r\n")
+        return
+    let file: files.File = zeroed()
+    let i: i64 = files.next(0, &file)
+    while i >= 0:
+        let t: core.Text = row()
+        t.str(&file.name[0])
+        t.pad(14)
+        t.uint(file.size)
+        t.str(b" bytes")
+        serial.line(&t)
+        i = files.next(i, &file)
+
+fn show_file(name: *u8):
+    let file: files.File = zeroed()
+    if not files.find(name, &file):
+        serial.write(b"no such file\r\n")
+        return
+    let data: *u8 = files.load(&file)
+    if (data as u64) == 0u64:
+        serial.write(b"cannot read the file\r\n")
+        return
+    let last: u8 = 0u8
+    for i in 0..(file.size as i64):
+        # A terminal needs both characters at the end of a line.
+        if data[i] == 10u8 and last != 13u8:
+            serial.put(13u8)
+        last = data[i]
+        serial.put(last)
+    heap.give(data as u64)
+
 # Run a program and wait for it, but not longer than a second.
-fn run_program(name: *u8, n: i64):
-    let id: i64 = programs.run(name, n)
+fn run_program(name: *u8):
+    let id: i64 = programs.run(name)
     if id == -1:
         serial.write(b"no such program\r\n")
         return
@@ -219,7 +255,7 @@ pub fn run():
         serial.write(b"> ")
         let n: i64 = read_line()
         if is(n, b"help"):
-            serial.write(b"help mem tasks work nap heap pages read divide stack programs run halt\r\n")
+            serial.write(b"help mem tasks work nap heap pages read divide stack files show run halt\r\n")
         elif is(n, b"mem"):
             show_memory()
         elif is(n, b"tasks"):
@@ -238,10 +274,12 @@ pub fn run():
             break_task(b"divider", &divider as u64)
         elif is(n, b"stack"):
             break_task(b"digger", &digger as u64)
-        elif is(n, b"programs"):
-            programs.write_names()
+        elif is(n, b"files"):
+            show_files()
+        elif n > 5 and core.equal(&LINE[0], b"show ", 5):
+            show_file(&LINE[5])
         elif n > 4 and core.equal(&LINE[0], b"run ", 4):
-            run_program(&LINE[4], n - 4)
+            run_program(&LINE[4])
         elif is(n, b"halt"):
             return
         elif n > 0:

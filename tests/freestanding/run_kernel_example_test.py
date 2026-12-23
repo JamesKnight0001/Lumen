@@ -3,6 +3,7 @@
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import hosttools  # noqa: E402
 
 LUMEN = str(hosttools.lumen_bin())
 KERNEL = os.path.join(HERE, "..", "..", "examples", "kernel")
+TEXT = "The disk works.\n"
 PROGRAMS = ("hello", "trespass", "patch", "seize", "spin")
 FREESTANDING = ("--kind", "freestanding", "--target", "x86_64-unknown-none")
 # Each command, and a pattern that its whole answer matches.
@@ -31,7 +33,11 @@ SESSION = [
     ("divide", r"fault in divider: division by zero, code at 0x[0-9a-f]{8}"),
     ("stack", r"fault in digger: stack overflow, code at 0x[0-9a-f]{8}"),
     ("tasks", r"0  shell      ready +\d+ turns\n1  digger     faulted +\d+ turns\n2  worker b   done +\d+ turns"),
-    ("programs", "\n".join(PROGRAMS)),
+    ("files", r"(?:(?:readme|broken|" + "|".join(PROGRAMS) + r")\.(?:elf|txt) +\d+ bytes\n?){7}"),
+    ("show README.txt", TEXT.strip()),
+    ("show nothing.txt", r"no such file"),
+    ("run readme", r"no such program"),
+    ("run broken", r"cannot load the program"),
     ("run hello", r"hello from user mode, 42 and 1000, slept 50 ms"),
     ("run trespass", r"the kernel does not print its memory\nreading it directly\n"
                      r"fault in trespass: not allowed at 0x0000000000100000, code at 0x0000008000[0-9a-f]{6}"),
@@ -44,16 +50,17 @@ SESSION = [
 ]
 # By now the heap and the task stacks have the pages they keep, so doing the
 # same work again must leave the same number of free frames.
-AGAIN = [entry for entry in SESSION[2:] if entry[0] not in ("tasks", "programs", "bogus")]
+AGAIN = [entry for entry in SESSION[2:] if entry[0] not in ("tasks", "bogus")]
 
 
 class Kernel:
     """A running QEMU, its serial port, and a deadline for each answer."""
 
-    def __init__(self, qemu, elf, programs):
+    def __init__(self, qemu, elf, disk=None):
+        drive = ["-drive", f"file={disk},format=raw,if=ide,snapshot=on"] if disk else []
         self.process = subprocess.Popen(
-            [str(qemu), "-kernel", elf, "-initrd", ",".join(programs), "-m", "128M", "-display", "none", "-serial", "stdio", "-monitor", "none",
-             "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"],
+            [str(qemu), "-kernel", elf, "-m", "128M", "-display", "none", "-serial", "stdio", "-monitor", "none",
+             "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", *drive],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.bytes = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -80,13 +87,55 @@ class Kernel:
         return text[:-len(mark)]
 
     def type(self, line):
-        # QEMU on Windows drops carriage returns that it reads from stdin.
-        self.process.stdin.write(line.encode("latin-1") + b"\n")
+        # QEMU on Windows drops carriage returns that it reads from stdin, and
+        # bytes that come while the serial port has 14 unread. So wait for the
+        # echo of a long line's start.
+        while len(line) > 8:
+            self._send(line[:8])
+            self.until(line[:8])
+            line = line[8:]
+        self._send(line + "\n")
+
+    def _send(self, text):
+        self.process.stdin.write(text.encode("latin-1"))
         self.process.stdin.flush()
 
 
-def session(qemu, elf, programs, label):
-    kernel = Kernel(qemu, elf, programs)
+def disks_without_files(qemu, elf, tmp):
+    """No disk, and disks whose contents make no sense."""
+    boot = bytearray(1 << 20)
+    boot[510:512] = b"\x55\xaa"
+    own = os.path.join(tmp, "odd.img")
+    # Zeros, a partition outside the disk, a file system larger than the disk.
+    partition = bytearray(boot)
+    partition[450] = 6
+    partition[454:458] = b"\xff\xff\xff\x7f"
+    system = bytearray(boot)
+    system[11:26] = b"\x00\x02\x01\x01\x00\x02\x00\x02\x00\x50\xf8\x50\x00\x00\x00"
+    system[512 * 161:512 * 161 + 32] = b"A       ELF" + bytes(15) + b"\xff\x4f\xff\xff\x00\x00"
+    for contents, files, run in ((None, "no FAT16 disk", "no such program"),
+                                 (boot, "no FAT16 disk", "no such program"),
+                                 (partition, "no FAT16 disk", "no such program"),
+                                 (system, r"a.elf +65535 bytes", "cannot load the program")):
+        if contents:
+            with open(own, "wb") as f:
+                f.write(contents)
+        kernel = Kernel(qemu, elf, own if contents else None)
+        try:
+            kernel.until("\r\n> ")
+            for command, pattern in (("files", files), ("run a", run), ("mem", r".*, heap has 0 bytes in use")):
+                kernel.type(command)
+                answer = kernel.until("\r\n> ").partition("\r\n")[2]
+                if not re.fullmatch(pattern, answer):
+                    sys.exit(f"FAIL: {command!r} with an odd disk answered {answer!r}")
+        finally:
+            kernel.process.kill()
+            kernel.process.wait()
+    print("[PASS] no disk, and three disks that make no sense")
+
+
+def session(qemu, elf, disk, label):
+    kernel = Kernel(qemu, elf, disk)
     try:
         kernel.until("\r\n> ")
         frames = []
@@ -107,6 +156,7 @@ def session(qemu, elf, programs, label):
             sys.exit(f"FAIL {label}: exit {code}")
     finally:
         kernel.process.kill()
+        kernel.process.wait()
     print(f"[PASS] {len(SESSION + AGAIN) + 1} shell commands, {label}")
 
 
@@ -126,15 +176,25 @@ def main():
             if not optimize:
                 env["LUMEN_NO_OPT"] = "1"
             build("main.lm", elf, env)
-            programs = []
+            # QEMU shows a folder as a FAT16 disk. It holds only the results, so
+            # the files that the build leaves next to them are elsewhere.
+            disk = os.path.join(tmp, "disk")
+            os.makedirs(disk, exist_ok=True)
             for name in PROGRAMS:
-                programs.append(os.path.join(tmp, name + ".elf"))
-                build(f"programs/{name}.lm", programs[-1], env, "--no-start-stub", "--entry", "start",
+                out = os.path.join(tmp, name + ".elf")
+                build(f"programs/{name}.lm", out, env, "--no-start-stub", "--entry", "start",
                       "--mcmodel", "large", "--linker-script", os.path.join(KERNEL, "programs", "program.ld"))
+                shutil.copy(out, disk)
+            with open(os.path.join(disk, "readme.txt"), "w", newline="") as f:
+                f.write(TEXT)
+            with open(os.path.join(disk, "broken.elf"), "wb") as f:
+                f.write(b"\x7fELF\x02\x01" + b"\xff" * 3000)
             label = f"optimizer {'on' if optimize else 'off'}"
             print(f"[PASS] built examples/kernel and {len(PROGRAMS)} programs, {label}")
             if qemu is not None:
-                session(qemu, elf, programs, label)
+                session(qemu, elf, "fat:16:" + disk.replace(os.sep, "/"), label)
+        if qemu is not None:
+            disks_without_files(qemu, elf, tmp)
     if qemu is None:
         print(hosttools.missing_qemu_line("the kernel example"))
 

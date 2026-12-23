@@ -1,0 +1,74 @@
+# The first ATA disk, read one sector at a time by polling. Only one task may
+# read at a time.
+import core
+
+pub const SECTOR: i64 = 512
+
+const DATA: i64 = 0x1F0
+const COUNT: i64 = 0x1F2
+const ADDRESS: i64 = 0x1F3
+const DRIVE: i64 = 0x1F6
+const COMMAND: i64 = 0x1F7
+const CONTROL: i64 = 0x3F6
+
+const FAILED: i64 = 0x21
+const HAS_DATA: i64 = 0x08
+const BUSY: i64 = 0x80
+
+# How often to ask before a disk that does not answer counts as broken.
+const TRIES: i64 = 10000000
+
+static mut SECTORS: u64 = 0u64
+static mut ABOUT: [u16; 256] = zeroed()
+
+# Wait until a sector can be taken from the data port. False after an error.
+fn has_sector() -> bool:
+    for i in 0..TRIES:
+        let status: i64 = io.in8(COMMAND)
+        if (status & BUSY) == 0:
+            if (status & FAILED) != 0:
+                return false
+            if (status & HAS_DATA) != 0:
+                return true
+        cpu.pause()
+    return false
+
+fn take_sector(to: *u16):
+    for i in 0..256:
+        to[i] = io.in16(DATA) as u16
+
+# Look for the disk. False if there is none.
+pub fn start() -> bool:
+    # Without interrupts from the disk.
+    io.out8(CONTROL, 2)
+    io.out8(DRIVE, 0xE0)
+    for i in 0..4:
+        io.out8(COUNT + i, 0)
+    io.out8(COMMAND, 0xEC)
+    let status: i64 = io.in8(COMMAND)
+    if status == 0 or status == 0xFF or not has_sector():
+        return false
+    take_sector(&ABOUT[0])
+    SECTORS = (ABOUT[60] as u64) | ((ABOUT[61] as u64) << 16u64)
+    return SECTORS != 0u64
+
+pub fn sectors() -> u64:
+    return SECTORS
+
+# Read the sector `n` to `to`, which has room for 512 bytes.
+pub fn read(n: u64, to: *u8) -> bool:
+    if n >= SECTORS:
+        return false
+    io.out8(DRIVE, 0xE0 | (((n >> 24u64) & 15u64) as i64))
+    io.out8(COUNT, 1)
+    io.out8(ADDRESS, (n & 255u64) as i64)
+    io.out8(ADDRESS + 1, ((n >> 8u64) & 255u64) as i64)
+    io.out8(ADDRESS + 2, ((n >> 16u64) & 255u64) as i64)
+    io.out8(COMMAND, 0x20)
+    # The status is valid 400 ns after a command.
+    for i in 0..4:
+        io.in8(CONTROL)
+    if not has_sector():
+        return false
+    take_sector(to as u64)
+    return true

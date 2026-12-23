@@ -1,17 +1,16 @@
-# User programs: ELF files that the boot loader passes as modules (`-initrd` in
-# QEMU). Each run gets an address space of its own.
+# User programs: ELF files on the disk. Each run gets an address space of its
+# own.
 import core
+import files
 import frames
+import heap
 import paging
-import serial
 import sync
 import tasks
 
 const STACK_PAGES: u64 = 4u64
 # Loaded and not yet closed, by task. The address space, or 0.
 static mut SPACES: [u64; 8] = zeroed()
-static mut MODULES: *u32 = zeroed()
-static mut COUNT: i64 = 0
 static mut NAMES: [[u8; 16]; 8] = zeroed()
 
 repr(C) struct Header:
@@ -40,40 +39,6 @@ repr(C) struct Segment:
     in_file: u64
     in_memory: u64
     align: u64
-
-# Take the list of modules from the Multiboot information at `info`.
-pub fn start(info: u64):
-    let head: *u32 = info
-    if (head[0] & 8u32) != 0u32:
-        COUNT = head[5] as i64
-        MODULES = head[6] as u64
-
-pub fn count() -> i64:
-    return COUNT
-
-# The name in the boot loader's text for module `i`: what follows the last
-# slash, without the ending.
-fn name_of(i: i64, n: *i64) -> *u8:
-    let s: *u8 = MODULES[i * 4 + 2] as u64
-    let first: i64 = 0
-    let at: i64 = 0
-    while s[at] != 0u8 and s[at] != 32u8:
-        if s[at] == 47u8 or s[at] == 92u8:
-            first = at + 1
-        at = at + 1
-    let length: i64 = 0
-    while first + length < at and s[first + length] != 46u8:
-        length = length + 1
-    n[0] = length
-    return &s[first]
-
-pub fn write_names():
-    for i in 0..COUNT:
-        let n: i64 = 0
-        let s: *u8 = name_of(i, &n)
-        let t: core.Text = core.text(&NAMES[0][0], 16)
-        t.bytes(s, n)
-        serial.line(&t)
 
 # Copy the part of a segment that is in the page `page`, which is new or, where
 # two segments meet, shared.
@@ -124,34 +89,44 @@ fn load(space: u64, file: u64, size: u64) -> u64:
         return 0u64
     return h.entry
 
-# Run the module with this name of `n` bytes. Its task, -1 if there is no such module, or
-# -2 if it cannot be loaded.
-pub fn run(name: *u8, n: i64) -> i64:
-    for i in 0..COUNT:
-        let length: i64 = 0
-        let s: *u8 = name_of(i, &length)
-        if length == n and n < 16 and core.equal(s, name, n):
-            let first: u64 = MODULES[i * 4] as u64
-            let space: u64 = paging.new_space()
-            if space == 0u64:
-                return -2
-            let entry: u64 = load(space, first, MODULES[i * 4 + 1] as u64 - first)
-            let id: i64 = -1
-            # The new task has to wait until it has its name.
-            let held: u64 = sync.enter()
-            if entry != 0u64:
-                id = tasks.spawn_user(space, entry, paging.USER_END - 8u64)
-            if id > 0:
-                SPACES[id] = space
-                core.fill(&NAMES[id][0], 0u8, 16)
-                core.copy(&NAMES[id][0], s, n)
-                tasks.task(id).name = &NAMES[id][0]
-            sync.leave(held)
-            if id < 0:
-                paging.free_space(space)
-                return -2
-            return id
-    return -1
+# Run the program in the file `name`.elf. Its task, -1 if there is no such file,
+# or -2 if it cannot be loaded.
+pub fn run(name: *u8) -> i64:
+    let path: [u8; 16] = zeroed()
+    let t: core.Text = core.text(&path[0], 13)
+    t.str(name)
+    t.str(b".elf")
+    let file: files.File = zeroed()
+    if not t.fits() or not files.find(&path[0], &file):
+        return -1
+    let data: u64 = files.load(&file)
+    if data == 0u64:
+        return -2
+    let space: u64 = paging.new_space()
+    let id: i64 = -1
+    if space != 0u64:
+        id = begin(space, load(space, data, file.size), name)
+        if id < 0:
+            paging.free_space(space)
+    heap.give(data)
+    if id < 0:
+        return -2
+    return id
+
+fn begin(space: u64, entry: u64, name: *u8) -> i64:
+    if entry == 0u64:
+        return -1
+    # The new task has to wait until it has its name.
+    let held: u64 = sync.enter()
+    let id: i64 = tasks.spawn_user(space, entry, paging.USER_END - 8u64)
+    if id > 0:
+        SPACES[id] = space
+        core.fill(&NAMES[id][0], 0u8, 16)
+        let t: core.Text = core.text(&NAMES[id][0], 15)
+        t.str(name)
+        tasks.task(id).name = &NAMES[id][0]
+    sync.leave(held)
+    return id
 
 # Free the memory of a program that has ended.
 pub fn close(id: i64):
