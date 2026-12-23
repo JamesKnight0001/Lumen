@@ -1,0 +1,21 @@
+# Prints the file that it is started with: `run show readme.txt`.
+import system
+
+static mut PART: [u8; 512] = zeroed()
+
+export fn start(name: *u8) -> void:
+    let at: u64 = 0u64
+    let last: u8 = 0u8
+    while true:
+        let n: i64 = system.read_file(name, at, &PART[0], 512)
+        if n < 0:
+            system.say(b"cannot read the file\r\n")
+        if n <= 0:
+            system.exit()
+        for i in 0..n:
+            # A terminal needs both characters at the end of a line.
+            if PART[i] == 10u8 and last != 13u8:
+                system.say(b"\r")
+            last = PART[i]
+            system.write(&PART[i], 1)
+        at = at + (n as u64)

@@ -29,8 +29,8 @@ fault in digger: stack overflow, code at 0x00102b4b
 | `nap` | Runs a task that sleeps for 200 ms |
 | `heap`, `pages` | Check the heap and the page tables |
 | `read`, `divide`, `stack` | Run a task that reads a missing page, divides by zero, or fills its stack |
-| `files`, `show <file>` | List the files on the disk, or print one |
-| `run <name>` | Runs the program `<name>.elf` for at most a second |
+| `files` | Lists the files on the disk |
+| `run <name> <text>` | Runs the program `<name>.elf` for at most a second. The program gets the text, which can be left out |
 | `halt` | Stops the kernel. With the debug exit device, QEMU then ends with status 85 |
 
 ## User programs
@@ -55,7 +55,15 @@ reading it directly
 fault in trespass: not allowed at 0x0000000000100000, code at 0x000000800000160f
 ```
 
-`programs/system.lm` has the system calls: end, write, sleep and read the clock. `trespass`, `patch`, `seize` and `spin` try to read kernel memory, change their own code, turn interrupts off, and never stop.
+`programs/system.lm` has the system calls: end, write, sleep, read the clock, read a file, start a program, wait for one, and get memory. When a program ends, the kernel takes back its memory and stops the programs that it started and did not wait for.
+
+| Program | What it does |
+| --- | --- |
+| `show` | Prints a file: `run show readme.txt` |
+| `family` | Starts other programs, uses a megabyte of memory, and checks that wrong requests are refused |
+| `hello` | Calculates, sleeps and writes a line |
+
+`trespass`, `patch`, `seize` and `spin` try to read kernel memory, change their own code, turn interrupts off, and never stop.
 
 ## The files
 
@@ -79,6 +87,6 @@ Text formatting comes from the standard module `core`.
 
 ## What it does not do
 
-It uses one CPU, the first GiB of memory and the serial port. It cannot write to the disk or read folders in it, and there is no network. A program cannot open files, start another program or ask for more memory.
+It uses one CPU, the first GiB of memory and the serial port. It cannot write to the disk or read folders in it, and there is no network. Programs cannot send each other anything.
 
 `python tests/freestanding/run_kernel_example_test.py` types all of these commands and checks that the same work done twice uses no more memory.

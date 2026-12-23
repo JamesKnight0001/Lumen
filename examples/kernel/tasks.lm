@@ -21,7 +21,8 @@ pub repr(C) struct Task:
     state: u64
     wake: u64
     turns: u64
-    # The address space of a program, or 0 for a task of the kernel.
+    # The address space of a program, or 0 for a task of the kernel. The place
+    # is not free before this is 0 again (see programs.lm).
     space: u64
     name: *u8
 
@@ -74,18 +75,19 @@ pub fn sleep(count: u64):
 # Run the function at `entry` as a task. The number of the task, or -1 if there
 # is no free place or no memory.
 pub fn spawn(name: *u8, entry: u64) -> i64:
-    return add(name, 0u64, entry, 0u64)
+    return add(name, 0u64, entry, 0u64, 0u64)
 
-# Run a program in user mode, in the address space `space`.
-pub fn spawn_user(space: u64, entry: u64, stack: u64) -> i64:
-    return add(b"program", space, entry, stack)
+# Run a program in user mode, in the address space `space`. Its first function
+# gets `argument`.
+pub fn spawn_user(space: u64, entry: u64, stack: u64, argument: u64) -> i64:
+    return add(b"program", space, entry, stack, argument)
 
-fn add(name: *u8, space: u64, entry: u64, stack: u64) -> i64:
+fn add(name: *u8, space: u64, entry: u64, stack: u64, argument: u64) -> i64:
     let held: u64 = sync.enter()
     let i: i64 = 1
-    while i < MAX and (TASKS[i].state == READY or TASKS[i].state == ASLEEP):
+    while i < MAX and (is_running(i) or TASKS[i].space != 0u64):
         i = i + 1
-    if i == MAX or not prepare(i, entry, stack):
+    if i == MAX or not prepare(i, entry, stack, argument):
         sync.leave(held)
         return -1
     TASKS[i].name = name
@@ -98,7 +100,7 @@ fn add(name: *u8, space: u64, entry: u64, stack: u64) -> i64:
 # A stack that looks as if the task had been interrupted at its first
 # instruction, in user mode if `user_stack` is not 0. A place keeps its stack
 # pages for the next task.
-fn prepare(i: i64, entry: u64, user_stack: u64) -> bool:
+fn prepare(i: i64, entry: u64, user_stack: u64, argument: u64) -> bool:
     let top: u64 = stack_top(i)
     if TASKS[i].state == EMPTY:
         for page in 0..STACK_PAGES:
@@ -112,6 +114,7 @@ fn prepare(i: i64, entry: u64, user_stack: u64) -> bool:
     back[0] = &finish as u64
     # 15 registers, vector, error code, then what iretq takes.
     let frame: *u64 = top - 16u64 - 22u64 * 8u64
+    frame[9] = argument
     frame[17] = entry
     frame[18] = 0x08u64
     frame[19] = 0x202u64

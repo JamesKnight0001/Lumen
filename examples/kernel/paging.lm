@@ -93,14 +93,21 @@ pub fn user_page(space: u64, page: u64, write: bool, execute: bool) -> u64:
         entry[0] = entry[0] & ~NO_EXECUTE
     return entry[0] & ADDRESS
 
-# Whether the current program can read the `n` bytes at `address`.
+# Whether the current program can read the `n` bytes at `address`, or also write
+# them.
 pub fn can_read(address: u64, n: u64) -> bool:
+    return allows(address, n, PRESENT)
+
+pub fn can_write(address: u64, n: u64) -> bool:
+    return allows(address, n, PRESENT | WRITABLE)
+
+fn allows(address: u64, n: u64, rights: u64) -> bool:
     if not is_user(address, n):
         return false
     let page: u64 = address & ~4095u64
     while page < address + n:
         let entry: *u64 = entry_of(space(), page, 0u64)
-        if (entry as u64) == 0u64 or (entry[0] & PRESENT) == 0u64:
+        if (entry as u64) == 0u64 or (entry[0] & rights) != rights:
             return false
         page = page + 4096u64
     return true

@@ -1,0 +1,56 @@
+# Starts other programs, uses more memory, and checks what the kernel refuses.
+import core
+import system
+
+static mut LINE: [u8; 96] = zeroed()
+
+fn check(name: *u8, ok: bool):
+    if not ok:
+        let t: core.Text = core.text(&LINE[0], 96)
+        t.str(b"wrong: ")
+        t.str(name)
+        t.str(b"\r\n")
+        system.write(&LINE[0], t.written())
+
+fn check_memory():
+    let a: *u64 = system.memory(1000000)
+    let b: *u64 = system.memory(1)
+    check(b"memory", (a as u64) != 0u64 and (b as u64) >= (a as u64) + 1000000u64)
+    let sum: u64 = 0u64
+    for i in 0..125000:
+        sum = sum | a[i]
+        a[i] = i as u64
+    check(b"new memory is zero", sum == 0u64 and b[0] == 0u64)
+    for i in 0..125000:
+        sum = sum + a[i]
+    check(b"memory keeps values", sum == 7812437500u64)
+    check(b"too much memory", (system.memory(1000000000) as u64) == 0u64)
+    check(b"negative memory", (system.memory(-1) as u64) == 0u64)
+
+fn check_refusals():
+    let kernel: *u8 = 0x100000u64
+    let code: *u8 = &check_memory as u64
+    check(b"read into the kernel", system.read_file(b"readme.txt", 0u64, kernel, 4) == -1)
+    check(b"read into code", system.read_file(b"readme.txt", 0u64, code, 4) == -1)
+    check(b"name in the kernel", system.read_file(kernel, 0u64, &LINE[0], 4) == -1)
+    check(b"long name", system.read_file(b"a-name-that-is-too-long.txt", 0u64, &LINE[0], 4) == -1)
+    check(b"after the end", system.read_file(b"readme.txt", 99999u64, &LINE[0], 4) == 0)
+    check(b"middle", system.read_file(b"readme.txt", 4u64, &LINE[0], 4) == 4 and core.equal(&LINE[0], b"disk", 4))
+    check(b"run nothing", system.run(b"nothing", b"") == -1)
+    check(b"run from the kernel", system.run(kernel, b"") == -1)
+    check(b"wait for the shell", system.wait(0) == -1)
+    check(b"wait for itself", system.wait(1) == -1)
+    check(b"wait for no task", system.wait(1000000) == -1 and system.wait(-1) == -1)
+
+export fn start(argument: *u8) -> void:
+    check(b"argument", core.equal(argument, b"two words", 10))
+    check_memory()
+    check_refusals()
+    let show: i64 = system.run(b"show", b"readme.txt")
+    check(b"show", system.wait(show) == 0)
+    check(b"wait again", system.wait(show) == -1)
+    check(b"patch", system.wait(system.run(b"patch", b"")) == 1)
+    # Nobody waits for this one. It has to end with this program.
+    check(b"spin", system.run(b"spin", b"") > 0)
+    system.say(b"family done\r\n")
+    system.exit()

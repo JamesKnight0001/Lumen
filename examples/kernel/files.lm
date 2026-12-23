@@ -3,9 +3,11 @@
 # name (8.3), and the case of the letters does not matter.
 #
 # Nothing on the disk is trusted: every number from it is checked before use.
+# The buffers are shared, so `next`, `find` and `read` keep interrupts off.
 import core
 import disk
 import heap
+import sync
 
 const ENTRY: i64 = 32
 const LARGEST: u64 = 1048576u64
@@ -69,6 +71,8 @@ pub fn ready() -> bool:
 
 # The cluster after `n`, or 0 at the end of the file and after an error.
 fn next_cluster(n: u64) -> u64:
+    if n < 2u64 or n >= CLUSTERS + 2u64:
+        return 0u64
     let at: u64 = TABLE + n / 256u64
     if LINKS_AT != at:
         LINKS_AT = 0u64
@@ -100,6 +104,12 @@ fn read_name(entry: *u8, to: *u8):
 # Fill `file` from the entry `i` of the folder or the next one that is a file.
 # The number to go on with, or -1 if there are no more.
 pub fn next(i: i64, file: *File) -> i64:
+    let held: u64 = sync.enter()
+    let at: i64 = next_file(i, file)
+    sync.leave(held)
+    return at
+
+fn next_file(i: i64, file: *File) -> i64:
     let loaded: i64 = -1
     let at: i64 = i
     while READY and at < FOLDER_ENTRIES:
@@ -136,31 +146,52 @@ pub fn find(name: *u8, file: *File) -> bool:
         i = next(i, file)
     return false
 
+# Copy up to `n` bytes of `file`, from `offset` on, to `to`. How many it copied,
+# or -1 if the disk is damaged.
+pub fn read(file: *File, offset: u64, to: *u8, n: u64) -> i64:
+    if offset >= file.size:
+        return 0
+    let count: u64 = file.size - offset
+    if count > n:
+        count = n
+    let held: u64 = sync.enter()
+    let ok: bool = copy_part(file.first, offset, to, count)
+    sync.leave(held)
+    if ok:
+        return count as i64
+    return -1
+
+fn copy_part(first: u64, offset: u64, to: *u8, n: u64) -> bool:
+    let cluster: u64 = first
+    for i in 0..((offset / (CLUSTER * 512u64)) as i64):
+        cluster = next_cluster(cluster)
+    let sector: u64 = offset / 512u64 % CLUSTER
+    let skip: u64 = offset % 512u64
+    let done: u64 = 0u64
+    while done < n:
+        if cluster < 2u64 or cluster >= CLUSTERS + 2u64:
+            return false
+        if not disk.read(CONTENT + (cluster - 2u64) * CLUSTER + sector, &BUFFER[0]):
+            return false
+        let part: u64 = 512u64 - skip
+        if part > n - done:
+            part = n - done
+        core.copy(&to[done as i64], &BUFFER[skip as i64], part as i64)
+        done = done + part
+        skip = 0u64
+        sector = sector + 1u64
+        if sector == CLUSTER:
+            sector = 0u64
+            cluster = next_cluster(cluster)
+    return true
+
 # The contents of `file` in a block from the heap, or 0 if it is empty, larger
 # than 1 MiB, damaged, or memory is out.
 pub fn load(file: *File) -> u64:
     if file.size == 0u64 or file.size > LARGEST:
         return 0u64
     let to: u64 = heap.take(file.size, 16u64)
-    if to == 0u64:
+    if to != 0u64 and read(file, 0u64, to, file.size) < 0:
+        heap.give(to)
         return 0u64
-    let done: u64 = 0u64
-    let cluster: u64 = file.first
-    while done < file.size:
-        if cluster < 2u64 or cluster >= CLUSTERS + 2u64:
-            heap.give(to)
-            return 0u64
-        let sector: u64 = CONTENT + (cluster - 2u64) * CLUSTER
-        let stop: u64 = sector + CLUSTER
-        while sector < stop and done < file.size:
-            if not disk.read(sector, &BUFFER[0]):
-                heap.give(to)
-                return 0u64
-            let part: u64 = file.size - done
-            if part > 512u64:
-                part = 512u64
-            core.copy(to + done, &BUFFER[0], part as i64)
-            done = done + part
-            sector = sector + 1u64
-        cluster = next_cluster(cluster)
     return to

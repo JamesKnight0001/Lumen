@@ -1,6 +1,11 @@
-# System calls: `int 0x80` with the number in rax and the arguments in rdi and
-# rsi. The result goes back in rax.
+# System calls: `int 0x80` with the number in rax and the arguments in rdi, rsi,
+# rdx and rcx. The result goes back in rax; a call that fails gives -1.
+#
+# Interrupts are off during a call, except while it waits. A program that is
+# stopped then holds nothing that others need.
+import files
 import paging
+import programs
 import serial
 import tasks
 
@@ -8,8 +13,13 @@ const EXIT: u64 = 0u64
 const WRITE: u64 = 1u64
 const SLEEP: u64 = 2u64
 const TICKS: u64 = 3u64
+const READ_FILE: u64 = 4u64
+const START: u64 = 5u64
+const WAIT: u64 = 6u64
+const MEMORY: u64 = 7u64
 
 const LONGEST_WRITE: u64 = 1024u64
+const LONGEST_READ: u64 = 65536u64
 
 # Do the call that the saved registers in `frame` ask for. True if another task
 # must run now.
@@ -21,19 +31,26 @@ pub fn handle(frame: *u64) -> bool:
     if number == EXIT:
         tasks.quit()
         return true
-    if number == WRITE:
-        frame[14] = write(a, b) as u64
-        return false
     if number == SLEEP:
         tasks.nap(a)
         return true
     if number == TICKS:
         frame[14] = tasks.ticks()
-        return false
-    frame[14] = ~0u64
+    elif number == WRITE:
+        frame[14] = write(a, b) as u64
+    elif number == READ_FILE:
+        frame[14] = read_file(a, b, frame[11], frame[12]) as u64
+    elif number == START:
+        frame[14] = start(a, b) as u64
+    elif number == WAIT:
+        frame[14] = wait(a as i64) as u64
+    elif number == MEMORY:
+        frame[14] = programs.more_memory(a)
+    else:
+        frame[14] = ~0u64
     return false
 
-# The program can pass any address, so check it before the kernel reads there.
+# A program can pass any address, so the calls check it before they use it.
 fn write(address: u64, n: u64) -> i64:
     if n > LONGEST_WRITE or not paging.can_read(address, n):
         return -1
@@ -41,3 +58,47 @@ fn write(address: u64, n: u64) -> i64:
     for i in 0..(n as i64):
         serial.put(p[i])
     return n as i64
+
+# Copy the text at `address` with its zero byte. False if it is longer than
+# `room` or the program may not read it.
+fn take_text(address: u64, to: *u8, room: i64) -> bool:
+    let p: *u8 = address
+    for i in 0..room:
+        if not paging.can_read(address + (i as u64), 1u64):
+            return false
+        to[i] = p[i]
+        if p[i] == 0u8:
+            return true
+    return false
+
+fn read_file(name: u64, offset: u64, to: u64, n: u64) -> i64:
+    let path: [u8; 16] = zeroed()
+    let file: files.File = zeroed()
+    if n > LONGEST_READ or not paging.can_write(to, n) or not take_text(name, &path[0], 13):
+        return -1
+    if not files.find(&path[0], &file):
+        return -1
+    return files.read(&file, offset, to, n)
+
+fn start(name: u64, argument: u64) -> i64:
+    let path: [u8; 16] = zeroed()
+    let text: [u8; 128] = zeroed()
+    if not take_text(name, &path[0], 9) or not take_text(argument, &text[0], 128):
+        return -1
+    let id: i64 = programs.run(&path[0], &text[0])
+    if id < 0:
+        return -1
+    return id
+
+# Wait for a program that this one started. 0 if it ended, 1 if it was stopped
+# after a fault.
+fn wait(id: i64) -> i64:
+    if not programs.is_mine(id):
+        return -1
+    while tasks.is_running(id):
+        tasks.yield_now()
+    let failed: bool = tasks.task(id).state == tasks.FAULTED
+    programs.close(id)
+    if failed:
+        return 1
+    return 0

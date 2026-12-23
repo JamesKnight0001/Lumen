@@ -213,27 +213,16 @@ fn show_files():
         serial.line(&t)
         i = files.next(i, &file)
 
-fn show_file(name: *u8):
-    let file: files.File = zeroed()
-    if not files.find(name, &file):
-        serial.write(b"no such file\r\n")
-        return
-    let data: *u8 = files.load(&file)
-    if (data as u64) == 0u64:
-        serial.write(b"cannot read the file\r\n")
-        return
-    let last: u8 = 0u8
-    for i in 0..(file.size as i64):
-        # A terminal needs both characters at the end of a line.
-        if data[i] == 10u8 and last != 13u8:
-            serial.put(13u8)
-        last = data[i]
-        serial.put(last)
-    heap.give(data as u64)
-
 # Run a program and wait for it, but not longer than a second.
-fn run_program(name: *u8):
-    let id: i64 = programs.run(name)
+fn run_program(name: *u8, n: i64):
+    # The rest of the line after the name is for the program.
+    let argument: i64 = core.find(name, n, 32u8)
+    if argument < 0:
+        argument = n
+    else:
+        name[argument] = 0u8
+        argument = argument + 1
+    let id: i64 = programs.run(name, &name[argument])
     if id == -1:
         serial.write(b"no such program\r\n")
         return
@@ -244,7 +233,6 @@ fn run_program(name: *u8):
     while tasks.is_running(id) and tasks.ticks() < limit:
         tasks.yield_now()
     if tasks.is_running(id):
-        tasks.stop(id)
         serial.write(b"stopped after 1 s\r\n")
     programs.close(id)
 
@@ -255,7 +243,7 @@ pub fn run():
         serial.write(b"> ")
         let n: i64 = read_line()
         if is(n, b"help"):
-            serial.write(b"help mem tasks work nap heap pages read divide stack files show run halt\r\n")
+            serial.write(b"help mem tasks work nap heap pages read divide stack files run halt\r\n")
         elif is(n, b"mem"):
             show_memory()
         elif is(n, b"tasks"):
@@ -276,10 +264,8 @@ pub fn run():
             break_task(b"digger", &digger as u64)
         elif is(n, b"files"):
             show_files()
-        elif n > 5 and core.equal(&LINE[0], b"show ", 5):
-            show_file(&LINE[5])
         elif n > 4 and core.equal(&LINE[0], b"run ", 4):
-            run_program(&LINE[4])
+            run_program(&LINE[4], n - 4)
         elif is(n, b"halt"):
             return
         elif n > 0:

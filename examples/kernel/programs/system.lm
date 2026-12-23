@@ -3,8 +3,11 @@
 import core
 
 fn call(number: i64, a: u64, b: u64) -> i64:
+    return call_with_four(number, a, b, 0u64, 0u64)
+
+fn call_with_four(number: i64, a: u64, b: u64, c: u64, d: u64) -> i64:
     unsafe:
-        return asm("int $$0x80", "={rax},{rax},{rdi},{rsi},~{memory}", number, a, b)
+        return asm("int $$0x80", "={rax},{rax},{rdi},{rsi},{rdx},{rcx},~{memory}", number, a, b, c, d)
 
 # End the program.
 pub fn exit():
@@ -24,3 +27,22 @@ pub fn sleep(count: u64):
 # Ticks since the kernel started.
 pub fn ticks() -> u64:
     return call(3, 0u64, 0u64) as u64
+
+# Copy up to `n` bytes (65536 at most) of a file on the disk, from `offset` on,
+# to `to`. How many it copied, 0 at the end of the file, or -1.
+pub fn read_file(name: *u8, offset: u64, to: *u8, n: i64) -> i64:
+    return call_with_four(4, name as u64, offset, to as u64, n as u64)
+
+# Run another program with a text of up to 127 bytes. Its number, or -1.
+pub fn run(name: *u8, argument: *u8) -> i64:
+    return call(5, name as u64, argument as u64)
+
+# Wait for a program from `run`. 0 if it ended, 1 if the kernel stopped it after
+# a fault, or -1. Programs that are not waited for stop with this one.
+pub fn wait(id: i64) -> i64:
+    return call(6, id as u64, 0u64)
+
+# Memory in whole pages, filled with zeros, or 0 if there is no more. It stays
+# with the program until the end.
+pub fn memory(n: i64) -> *u8:
+    return call(7, n as u64, 0u64) as u64

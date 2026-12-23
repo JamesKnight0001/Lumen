@@ -17,7 +17,7 @@ import hosttools  # noqa: E402
 LUMEN = str(hosttools.lumen_bin())
 KERNEL = os.path.join(HERE, "..", "..", "examples", "kernel")
 TEXT = "The disk works.\n"
-PROGRAMS = ("hello", "trespass", "patch", "seize", "spin")
+PROGRAMS = ("hello", "show", "family", "trespass", "patch", "seize", "spin")
 FREESTANDING = ("--kind", "freestanding", "--target", "x86_64-unknown-none")
 # Each command, and a pattern that its whole answer matches.
 SESSION = [
@@ -33,9 +33,10 @@ SESSION = [
     ("divide", r"fault in divider: division by zero, code at 0x[0-9a-f]{8}"),
     ("stack", r"fault in digger: stack overflow, code at 0x[0-9a-f]{8}"),
     ("tasks", r"0  shell      ready +\d+ turns\n1  digger     faulted +\d+ turns\n2  worker b   done +\d+ turns"),
-    ("files", r"(?:(?:readme|broken|" + "|".join(PROGRAMS) + r")\.(?:elf|txt) +\d+ bytes\n?){7}"),
-    ("show README.txt", TEXT.strip()),
-    ("show nothing.txt", r"no such file"),
+    ("files", r"(?:(?:readme|broken|" + "|".join(PROGRAMS) + r")\.(?:elf|txt) +\d+ bytes\n?){9}"),
+    ("run show README.txt", TEXT.strip()),
+    ("run show nothing.txt", r"cannot read the file"),
+    ("run family two words", TEXT + r"fault in patch: not allowed at .*\nfamily done"),
     ("run readme", r"no such program"),
     ("run broken", r"cannot load the program"),
     ("run hello", r"hello from user mode, 42 and 1000, slept 50 ms"),

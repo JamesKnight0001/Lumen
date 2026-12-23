@@ -9,8 +9,15 @@ import sync
 import tasks
 
 const STACK_PAGES: u64 = 4u64
-# Loaded and not yet closed, by task. The address space, or 0.
-static mut SPACES: [u64; 8] = zeroed()
+# The last bytes of the stack hold the text that a program is started with.
+const ARGUMENT: u64 = 128u64
+# Memory that programs ask for.
+const MEMORY: u64 = 0x8010000000u64
+const MOST_MEMORY: u64 = 0x1000000u64
+
+# By task: which task started it, and how much memory it asked for.
+static mut PARENTS: [i64; 8] = zeroed()
+static mut MEMORIES: [u64; 8] = zeroed()
 static mut NAMES: [[u8; 16]; 8] = zeroed()
 
 repr(C) struct Header:
@@ -70,7 +77,7 @@ fn load_segment(space: u64, file: u64, size: u64, s: *Segment) -> bool:
 
 # Put the program at `file` into `space`. Its entry address, or 0 if the file
 # is not a program for this kernel or memory is out.
-fn load(space: u64, file: u64, size: u64) -> u64:
+fn load(space: u64, file: u64, size: u64, argument: *u8) -> u64:
     let h: *Header = file
     if size < 64u64 or h.magic != 0x464C457Fu32 or h.class != 2u8 or h.kind != 2u16 or h.machine != 62u16:
         return 0u64
@@ -83,15 +90,19 @@ fn load(space: u64, file: u64, size: u64) -> u64:
             return 0u64
     for i in 0..(STACK_PAGES as i64):
         let page: u64 = paging.USER_END - (i as u64 + 1u64) * frames.FRAME
-        if paging.user_page(space, page, true, false) == 0u64:
+        let frame: u64 = paging.user_page(space, page, true, false)
+        if frame == 0u64:
             return 0u64
+        if i == 0:
+            let t: core.Text = core.text(frame + frames.FRAME - ARGUMENT, ARGUMENT as i64 - 1)
+            t.str(argument)
     if not paging.is_user(h.entry, 1u64):
         return 0u64
     return h.entry
 
 # Run the program in the file `name`.elf. Its task, -1 if there is no such file,
-# or -2 if it cannot be loaded.
-pub fn run(name: *u8) -> i64:
+# or -2 if it cannot be loaded. Call `close` when it has ended.
+pub fn run(name: *u8, argument: *u8) -> i64:
     let path: [u8; 16] = zeroed()
     let t: core.Text = core.text(&path[0], 13)
     t.str(name)
@@ -105,7 +116,7 @@ pub fn run(name: *u8) -> i64:
     let space: u64 = paging.new_space()
     let id: i64 = -1
     if space != 0u64:
-        id = begin(space, load(space, data, file.size), name)
+        id = begin(space, load(space, data, file.size, argument), name)
         if id < 0:
             paging.free_space(space)
     heap.give(data)
@@ -118,9 +129,11 @@ fn begin(space: u64, entry: u64, name: *u8) -> i64:
         return -1
     # The new task has to wait until it has its name.
     let held: u64 = sync.enter()
-    let id: i64 = tasks.spawn_user(space, entry, paging.USER_END - 8u64)
+    let argument: u64 = paging.USER_END - ARGUMENT
+    let id: i64 = tasks.spawn_user(space, entry, argument - 8u64, argument)
     if id > 0:
-        SPACES[id] = space
+        PARENTS[id] = tasks.current()
+        MEMORIES[id] = 0u64
         core.fill(&NAMES[id][0], 0u8, 16)
         let t: core.Text = core.text(&NAMES[id][0], 15)
         t.str(name)
@@ -128,7 +141,35 @@ fn begin(space: u64, entry: u64, name: *u8) -> i64:
     sync.leave(held)
     return id
 
-# Free the memory of a program that has ended.
+# Whether the current task started `id` and has not closed it.
+pub fn is_mine(id: i64) -> bool:
+    return id > 0 and id < tasks.MAX and tasks.task(id).space != 0u64 and PARENTS[id] == tasks.current()
+
+# Stop a program if it still runs, and free its memory. The same for those that
+# it started.
 pub fn close(id: i64):
-    paging.free_space(SPACES[id])
-    SPACES[id] = 0u64
+    let held: u64 = sync.enter()
+    if tasks.is_running(id):
+        tasks.stop(id)
+    for i in 1..tasks.MAX:
+        if tasks.task(i).space != 0u64 and PARENTS[i] == id:
+            close(i)
+    paging.free_space(tasks.task(id).space)
+    tasks.task(id).space = 0u64
+    sync.leave(held)
+
+# Give the current program `n` more bytes, in whole pages. Their address, or 0
+# if that is more than it may have or memory is out.
+pub fn more_memory(n: u64) -> u64:
+    let id: i64 = tasks.current()
+    let used: u64 = MEMORIES[id]
+    if n == 0u64 or n > MOST_MEMORY - used:
+        return 0u64
+    let stop: u64 = used + ((n + 4095u64) & ~4095u64)
+    let at: u64 = used
+    while at < stop:
+        if paging.user_page(tasks.task(id).space, MEMORY + at, true, false) == 0u64:
+            return 0u64
+        at = at + 4096u64
+    MEMORIES[id] = stop
+    return MEMORY + used
