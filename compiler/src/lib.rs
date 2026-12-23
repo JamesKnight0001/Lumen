@@ -15,6 +15,7 @@ pub mod codegen;
 mod compound;
 mod shadow;
 pub mod unset;
+pub mod other_languages;
 mod fn_values;
 pub mod consts;
 pub mod cycles;

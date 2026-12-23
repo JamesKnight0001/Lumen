@@ -452,3 +452,70 @@ fn main():
     .join("\n");
     assert_eq!(out, expected);
 }
+
+/// People write what their last language had. The error names Lumen's form.
+#[test]
+fn words_of_other_languages_name_the_lumen_form() {
+    let cases = [
+        ("def f(x):\n    return x\n", "`fn f(x):`", false),
+        ("async def f(x):\n    return x\n", "`fn f(x):`", false),
+        ("function f() {\n}\n", "`fn f(x):`", false),
+        ("class P:\n    x: int\n", "`struct P:`", false),
+        ("let f = lambda x: x + 1\n", "`fn(x) = x + 1`", false),
+        ("let f = lambda: 1\n", "`fn(x) = x + 1`", false),
+        ("let f = (x) => x\n", "`fn(x) = x + 1`", false),
+        ("try:\n    print(1)\nexcept e:\n    print(2)\n", "`catch e:`", false),
+        ("try:\n    print(1)\ncatch:\n    print(2)\n", "`catch e:`", false),
+        ("let x = 1\nif x == 2:\n    print(1)\nelse if x == 1:\n    print(2)\n", "`elif`", false),
+        ("let x = 1\nif x == 2:\n    print(1)\nelsif x == 1:\n    print(2)\n", "`elif`", false),
+        ("let d = {1: 2}\ndel d[1]\n", "`m.remove(key)`", false),
+        ("with open(\"a\") as f:\n    print(f)\n", "`defer f.close()`", false),
+        ("let x = nil\nprint(x is nil)\n", "`==`", false),
+        ("print \"a\"\n", "`print(x)`", false),
+        ("throw \"a\"\n", "`raise`", false),
+        ("int x = 1\n", "`let x = 1`", false),
+        ("let x = 1\nswitch x:\n    print(1)\n", "`match x:`", false),
+        ("for (let i = 0; i < 3; i += 1):\n    print(i)\n", "`for i in 0..n:`", false),
+        ("let x = 1\nif x == 1 {\n    print(1)\n}\n", "without braces", false),
+        ("let i = 1\ni++\nprint(i)\n", "`i += 1`", false),
+        ("let i = 1\ni--\nprint(i)\n", "`i -= 1`", false),
+        ("// text\nprint(1)\n", "`#`", false),
+        ("print(true && false)\n", "`and`", false),
+        ("print(true || false)\n", "`or`", false),
+        ("print(!true)\n", "`not`", false),
+        ("let x = None\n", "`nil`", true),
+        ("print(null)\n", "`nil`", true),
+        ("print(True)\n", "`true`", true),
+        ("if false:\n    print(1)\nelse:\n    pass\n", "`nil` for a block", true),
+        ("print(isinstance(1, 2))\n", "`type(x)`", true),
+        ("print(list(1..3))\n", "`xs.copy()`", true),
+        ("if __name__ == \"x\":\n    print(1)\n", "`main()`", true),
+    ];
+    let dir = temp_dir().join(format!("lumen_other_words_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lumen = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen")).args(args).current_dir(&dir).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let mut wrong = Vec::new();
+    for (src, wanted, at_run_time) in cases {
+        std::fs::write(dir.join("a.lm"), src).unwrap();
+        let mut runs = vec![vec!["check", "a.lm"], vec!["run", "a.lm"]];
+        if at_run_time {
+            runs.push(vec!["run", "--interp", "a.lm"]);
+        }
+        for args in runs {
+            let (ok, err) = lumen(&args);
+            if ok || !err.contains(wanted) {
+                wrong.push(format!("{args:?} of\n{src}{err}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The words stay free for names, and other mistakes get no such help.
+    std::fs::write(dir.join("a.lm"), "let this = 1\nlet var = this\nprint(var)\nlet x = [1\n").unwrap();
+    let (_, err) = lumen(&["check", "a.lm"]);
+    assert!(err.contains("expected") && !err.contains("; "), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -136,7 +136,8 @@ impl LlvmGen {
                     self.gen_closure(n, &[], ctx, out)
                 } else {
                     Err(format!(
-                        "undefined variable '{n}' - is it spelled correctly and in scope? (line {})",
+                        "undefined variable '{n}'{} (line {})",
+                        crate::other_languages::undefined_help(n, "is it spelled correctly and in scope?"),
                         ctx.dbg_line
                     ))
                 }

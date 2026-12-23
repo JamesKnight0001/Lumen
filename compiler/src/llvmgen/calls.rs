@@ -255,7 +255,10 @@ impl LlvmGen {
             let _ = writeln!(out, "  {r} = call i64 @{sym}({sig})");
             return Ok(r);
         }
-        Err(format!("undefined function '{name}'"))
+        Err(format!(
+            "undefined function '{name}'{}",
+            crate::other_languages::undefined_help(&name, "no such function, method, or builtin")
+        ))
     }
 
     /// A function named as the argument for a function-pointer parameter of a

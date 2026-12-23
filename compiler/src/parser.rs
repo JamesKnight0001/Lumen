@@ -178,6 +178,16 @@ impl Parser {
     }
 
     pub fn parse_program(&mut self) -> PResult<Program> {
+        self.parse_items().map_err(|error| {
+            let help = crate::other_languages::syntax_help(&self.toks, self.pos);
+            match help.filter(|_| error.contains(": expected ")) {
+                Some(help) => format!("{error}; {help}"),
+                None => error,
+            }
+        })
+    }
+
+    fn parse_items(&mut self) -> PResult<Program> {
         let mut items = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek(), Tok::Eof) {

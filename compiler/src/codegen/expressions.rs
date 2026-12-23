@@ -141,7 +141,8 @@ impl Codegen {
                     out.push_str("    call lumen_func_new\n");
                 } else {
                     return Err(self.err(format!(
-                        "undefined variable '{n}' - is it spelled correctly and in scope?"
+                        "undefined variable '{n}'{}",
+                        crate::other_languages::undefined_help(n, "is it spelled correctly and in scope?")
                     )));
                 }
             }

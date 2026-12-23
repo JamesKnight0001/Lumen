@@ -32,6 +32,12 @@ static HINTS: &[Hint] = &[
 
 /// The hint for an uncaught runtime error with this message, if there is one.
 pub fn runtime_hint(msg: &str) -> Option<&'static str> {
+    // Builds find these names, so the native runtime has no such hints.
+    for start in ["undefined variable: ", "undefined function: "] {
+        if let Some(name) = msg.strip_prefix(start) {
+            return crate::other_languages::undefined_name(name);
+        }
+    }
     HINTS
         .iter()
         .find(|h| if h.prefix { msg.starts_with(h.text) } else { msg == h.text })

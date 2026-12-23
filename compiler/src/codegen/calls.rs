@@ -679,7 +679,8 @@ impl Codegen {
             return Ok(());
         }
         Err(self.err(format!(
-            "undefined function '{name}' - no such function, method, or builtin"
+            "undefined function '{name}'{}",
+            crate::other_languages::undefined_help(&name, "no such function, method, or builtin")
         )))
     }
 

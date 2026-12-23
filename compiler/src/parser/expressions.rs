@@ -134,6 +134,11 @@ impl Parser {
                 break;
             }
             self.advance();
+            // `a && b` would be `a & (&b)`.
+            let (first, second) = (&self.toks[self.pos - 1], &self.toks[self.pos]);
+            if op == Tok::Amp && second.tok == Tok::Amp && first.line == second.line && first.col == second.start {
+                return Err(format!("{}: expected an expression, found `&`", self.place(self.pos)));
+            }
             if matches!(op, Tok::As) {
                 let ty = self.parse_type()?;
                 lhs = Expr::Cast {

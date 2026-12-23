@@ -659,7 +659,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     Tok::NotEq
                 } else {
-                    return Err(format!("line {}: unexpected '!'", self.line));
+                    return Err(format!("line {}: unexpected '!'; write `not`", self.line));
                 }
             }
             b'<' => {

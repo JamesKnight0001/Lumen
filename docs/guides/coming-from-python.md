@@ -3,6 +3,12 @@
 Indentation, `for`, `if`/`elif`/`else`, f-strings and list comprehensions work
 much as you expect. This page covers what differs.
 
+When you write a word from Python out of habit, the error names Lumen's:
+
+```text
+parse error[E0002]: line 1: expected the end of the line, found `f`; a function starts with `fn`: `fn f(x):`
+```
+
 ## Common idioms
 
 | Python | Lumen |
