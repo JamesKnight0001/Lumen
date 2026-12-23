@@ -35,6 +35,7 @@ runtime_parts![
     "cuda",
     "fs",
     "bytes",
+    "unicode",
     "regex",
     "process",
     "tensor",

@@ -623,7 +623,16 @@ print(unpack("ddffffffff"))          # encoding.msgpack_decode: truncated
 
 MessagePack may be nested 128 deep and XML 256 deep. There is no limit on the size of unpacked data: a small archive can grow to gigabytes, so check where it comes from. Strings hold any bytes, and `regex` matches byte by byte: `.` matches one byte of `é`, not the whole letter.
 
-A `regex` search reads the text once, so its time grows with the length of the text and no input can stall it, whatever the pattern. A repeat such as `{1,1000}` goes up to 1,000, and a pattern whose repeats multiply to more than 50,000 steps is not valid. `find`, `is_match` and the others treat a pattern that is not valid as one that matches nothing, so check a pattern from outside with `regex.is_valid` first.
+A `regex` search reads the text at most once, so the time of `find`, `is_match` and `captures` grows with the length of the text, whatever the pattern. `find_all`, `replace_all` and `split` start a new search behind each match: with a pattern such as `a+b|a`, where each search looks ahead to the end, a long text takes much longer. A repeat such as `{1,1000}` goes up to 1,000, and a pattern whose repeats multiply to more than 50,000 steps is not valid. `find`, `is_match` and the others treat a pattern that is not valid as one that matches nothing, so check a pattern from outside with `regex.is_valid` first.
+
+For letters of any language use the general categories of Unicode, alone or in brackets: `\p{L}` letters, `\p{Lu}` capitals, `\p{Ll}` small letters, `\p{M}` marks, `\p{N}` numbers, `\p{Nd}` digits, `\p{P}` punctuation, `\p{S}` symbols, `\p{Z}` spaces. `\P{L}` is everything else. These match whole characters.
+
+```lumen
+import regex
+
+print(regex.find_all("[\\p{L}\\d_]+", "Élan, naïve_2 – 中文"))  # ["Élan", "naïve_2", "中文"]
+print(regex.is_match("^\\p{Lu}", "Über"))  # true
+```
 
 ## SQLite with parameters
 

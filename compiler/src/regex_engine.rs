@@ -1,8 +1,10 @@
 //! Linear-time Pike VM regex engine (zero external dependencies).
 //! Supports capture groups, non-capturing `(?:...)`, `{m,n}` bounded repeats,
 //! lazy quantifiers (`*?`, `+?`, `??`, `{m,n}?`), `\b`/`\B` word boundaries,
-//! basic `\p{L}`/`\p{N}`/`\p{Z}`/`\p{P}` classes, `(?i)`/`(?m)`/`(?s)` flags,
+//! general categories (`\p{L}`, `\p{Lu}`, `\P{Nd}`), `(?i)`/`(?m)`/`(?s)` flags,
 //! and `$0`..`$9` / `${n}` capture expansion. Mirrors `lumen_rt.c`.
+
+use std::sync::OnceLock;
 
 pub const MAX_CAPS: usize = 16;
 
@@ -42,7 +44,9 @@ enum Inst {
     Byte { b: u8, icase: bool },
     Any { dotall: bool },
     Class { negate: bool, bitmap: [u64; 4] },
-    UClass { prop: u8, negate: bool },
+    /// A class with general categories in it: `mask` has one bit for each, in
+    /// the order of `CATEGORIES`, and `bitmap` the single bytes beside them.
+    UClass { mask: u32, bitmap: [u64; 4], negate: bool },
     Bol { multiline: bool },
     Eol { multiline: bool },
     WordBound { negate: bool },
@@ -97,14 +101,28 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn match_unicode_prop(prop: u8, ch: char) -> bool {
-    match prop {
-        b'L' => ch.is_alphabetic(),
-        b'N' => ch.is_numeric(),
-        b'Z' => ch.is_whitespace(),
-        b'P' => ch.is_ascii_punctuation() || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control()),
-        _ => false,
-    }
+/// The order of the general categories in the table of the runtime.
+const CATEGORIES: &[u8] = b"LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn";
+
+/// The categories that a name such as `L` or `Lu` stands for, one bit each,
+/// or 0 for a name that is none. Capitals and small letters are the same.
+fn category_mask(name: &[u8]) -> u32 {
+    let named = |c: &[u8]| c.eq_ignore_ascii_case(name) || (name.len() == 1 && c[0].eq_ignore_ascii_case(&name[0]));
+    let bits = CATEGORIES.chunks(2).enumerate().filter(|(_, c)| named(c));
+    bits.fold(0, |mask, (i, _)| mask | 1 << i)
+}
+
+/// The general category of a character, as its place in `CATEGORIES`. The
+/// numbers are read from the C file, so both sides have the same table.
+fn category(ch: char) -> u32 {
+    static RUNS: OnceLock<Vec<u32>> = OnceLock::new();
+    let runs = RUNS.get_or_init(|| {
+        let table = include_str!("../runtime/lumen_rt/unicode.c").lines().filter(|l| l.starts_with("    0x"));
+        let numbers = table.flat_map(|l| l.trim().split(',')).filter_map(|n| n.strip_prefix("0x"));
+        numbers.filter_map(|n| u32::from_str_radix(n, 16).ok()).collect()
+    });
+    let behind = runs.partition_point(|run| run >> 5 <= u32::from(ch));
+    runs[behind - 1] & 31
 }
 
 fn fill_escape_class(bm: &mut [u64; 4], esc: u8) -> bool {
@@ -237,24 +255,11 @@ impl<'a> Parser<'a> {
         if esc == b'B' {
             return Ok(Inst::WordBound { negate: true });
         }
-        if (esc == b'p' || esc == b'P') && self.pos < self.pat.len() && self.pat[self.pos] == b'{' {
-            self.pos += 1;
-            let start = self.pos;
-            while self.pos < self.pat.len() && self.pat[self.pos] != b'}' {
-                self.pos += 1;
-            }
-            if self.pos >= self.pat.len() {
-                return Err("regex: unclosed \\p{...}".into());
-            }
-            let name = &self.pat[start..self.pos];
-            self.pos += 1;
-            let prop = name.first().copied().unwrap_or(0).to_ascii_uppercase();
-            if !matches!(prop, b'L' | b'N' | b'Z' | b'P') {
-                return Err("regex: unsupported unicode property".into());
-            }
+        if let Some(mask) = self.category_escape(esc)? {
             return Ok(Inst::UClass {
-                prop,
-                negate: esc == b'P',
+                mask,
+                bitmap: [0; 4],
+                negate: false,
             });
         }
         let mut bm = [0u64; 4];
@@ -276,6 +281,24 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The categories of `\p{..}` or `\P{..}`, when `esc` is one of the two.
+    fn category_escape(&mut self, esc: u8) -> Result<Option<u32>, String> {
+        let rest = self.pat.get(self.pos..).unwrap_or_default();
+        if !matches!(esc, b'p' | b'P') || rest.first() != Some(&b'{') {
+            return Ok(None);
+        }
+        let end = rest.iter().position(|b| *b == b'}').ok_or("regex: unclosed \\p{...}")?;
+        let mut mask = category_mask(&rest[1..end]);
+        if mask == 0 {
+            return Err("regex: \\p{..} takes a general category such as L, Lu or Nd".into());
+        }
+        if self.flags.icase && mask & 7 != 0 {
+            mask |= 7; // Lu, Ll and Lt
+        }
+        self.pos += end + 1;
+        Ok(Some(if esc == b'P' { !mask } else { mask }))
+    }
+
     fn parse_class(&mut self) -> Result<Inst, String> {
         let mut negate = false;
         if self.pos < self.pat.len() && self.pat[self.pos] == b'^' {
@@ -283,12 +306,21 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         let mut bm = [0u64; 4];
+        let mut categories = 0;
         let mut first = true;
         let ic = self.flags.icase;
         while self.pos < self.pat.len() {
             if self.pat[self.pos] == b']' && !first {
                 self.pos += 1;
-                return Ok(Inst::Class { negate, bitmap: bm });
+                return Ok(if categories == 0 {
+                    Inst::Class { negate, bitmap: bm }
+                } else {
+                    Inst::UClass {
+                        mask: categories,
+                        bitmap: bm,
+                        negate,
+                    }
+                });
             }
             first = false;
             if self.pat[self.pos] == b'\\' {
@@ -299,6 +331,10 @@ impl<'a> Parser<'a> {
                 let esc = self.pat[self.pos];
                 self.pos += 1;
                 if fill_escape_class(&mut bm, esc) {
+                    continue;
+                }
+                if let Some(mask) = self.category_escape(esc)? {
+                    categories |= mask;
                     continue;
                 }
                 let c = match esc {
@@ -938,12 +974,20 @@ impl Regex {
             Inst::Byte { b, icase: false } => c == *b,
             Inst::Any { dotall } => *dotall || c != b'\n',
             Inst::Class { negate, bitmap } => bitmap_has(bitmap, c) ^ *negate,
-            Inst::UClass { prop, negate } => {
+            Inst::UClass { mask, bitmap, negate } => {
                 let size = after_empty(rest, 0);
                 let ch = std::str::from_utf8(&rest[..size]).ok().and_then(|s| s.chars().next());
-                return match ch {
-                    Some(ch) if match_unicode_prop(*prop, ch) ^ *negate => size,
+                let taken = match ch {
+                    _ if bitmap_has(bitmap, c) => 1,
+                    Some(ch) if mask >> category(ch) & 1 == 1 => size,
                     _ => 0,
+                };
+                return match (*negate, taken) {
+                    (false, taken) => taken,
+                    // Not half of a letter: a byte that is no character does
+                    // not match here either.
+                    (true, 0) => ch.map_or(0, char::len_utf8),
+                    (true, _) => 0,
                 };
             }
             _ => false,

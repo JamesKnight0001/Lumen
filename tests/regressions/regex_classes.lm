@@ -1,0 +1,17 @@
+# \p{..} classes: general categories with exact names, also in brackets.
+# `\p{Lu}` once matched every letter, `[\p{L}]` the characters p, {, L and },
+# and built programs took every character outside ASCII as a letter.
+import regex
+
+fn main():
+    let text = "Élan naïve_2 – €5 ½ 中文\tx"
+    print(regex.find_all("\\p{L}+", text))
+    print(regex.find_all("\\p{Lu}", text), regex.find_all("(?i)\\p{Lu}+", "aB é"))
+    print(regex.find_all("\\p{N}", text), regex.find_all("\\p{Nd}", text))
+    print(regex.find_all("\\p{P}|\\p{S}", text), regex.find_all("\\p{Z}+", text).len())
+    print(regex.find_all("[\\p{L}\\d_]+", text))
+    print(regex.find_all("[^\\p{L}\\p{N}]+", text))
+    print(regex.find_all("\\P{L}+", "a1é2"), regex.split("[\\p{Pd}\\s]+", "a – b-c"))
+    # A byte that is no character is in no category.
+    print(regex.is_match("\\p{L}|\\P{L}", "é"[0:1]), regex.find_all("[^\\p{L}]", "é!"))
+    print(regex.is_valid("\\p{Latin}"), regex.is_valid("\\p{X}"), regex.is_valid("[\\p{}]"), regex.is_valid("\\p{L"))

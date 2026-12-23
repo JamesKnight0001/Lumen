@@ -61,6 +61,7 @@ fn readers():
         ["regex.split", fn(t) = regex.split("[, é]*", t), ["a, bé,c"]],
         ["regex.replace", fn(t) = regex.replace_all("(b|é)?(.)", "abéc", t), ["<$1$2>", "${1}x$$"]],
         ["regex.captures", fn(t) = regex.captures(t, "2026-12 é"), ["(\\d+)-(\\d+)( é)?", "(?i)(É|e)"]],
+        ["regex.classes", fn(t) = regex.find_all(t, "Ab_1 é–Ü²€\u4e2d."), ["\\p{Lu}[\\p{Ll}\\d_-]*", "[^\\p{L}\\s]+", "(?i)\\P{N}\\p{lu}?"]],
         ["url.parse", fn(t) = url.parse(t), ["https://user:pw@example.org:8080/a/b%20c?x=1&y=%C3%A9#top", "http://[::1]:8080/x"]],
         ["url.decode", fn(t) = url.decode(t), ["a%20b%C3%A9+c%2"]],
         ["url.query", fn(t) = url.query_parse(t), ["a=1&b=%20x&&c&=d&a=2"]],

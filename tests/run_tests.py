@@ -214,6 +214,7 @@ CASES = [
     ("tests/regressions/broken_input.lm", "both", None),
     ("tests/regressions/toml_files.lm", "both", None),
     ("tests/regressions/regex_search.lm", "both", None),
+    ("tests/regressions/regex_classes.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),

@@ -32,6 +32,9 @@ typedef struct {
     int negate;
     int flags;
     uint64_t bm[4];
+    /* RX_UCLASS: one bit for each general category in the class, beside the
+       single bytes in `bm`. */
+    uint32_t mask;
     size_t a;
     size_t b;
 } RxInst;
@@ -136,6 +139,20 @@ typedef struct {
     int flags;
 } RxParse;
 
+/* The order of the general categories in rt_unicode_runs. */
+#define RX_CATEGORIES "LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn"
+
+/* The categories that a name such as `L` or `Lu` stands for, one bit each, or
+   0 for a name that is none. Capitals and small letters are the same. */
+static uint32_t rx_category_mask(const uint8_t *name, size_t n) {
+    uint32_t mask = 0;
+    if (n != 1 && n != 2) return 0;
+    for (int i = 0; RX_CATEGORIES[i * 2]; i++)
+        if (rx_tolower((uint8_t)RX_CATEGORIES[i * 2]) == rx_tolower(name[0]) &&
+            (n == 1 || (uint8_t)RX_CATEGORIES[i * 2 + 1] == rx_tolower(name[1]))) mask |= 1u << i;
+    return mask;
+}
+
 static int rx_parse_alt(RxParse *st, RxFrag *out);
 static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_pos);
 
@@ -152,6 +169,21 @@ static int rx_class_char(RxParse *st, uint8_t *out) {
     return 1;
 }
 
+/* Reads `{..}` behind \p or \P: 1 with the categories, 0 when `esc` is not one
+   of the two, -1 for a name that is no category. */
+static int rx_category_escape(RxParse *st, uint8_t esc, uint32_t *mask) {
+    if ((esc != 'p' && esc != 'P') || st->pos >= st->len || st->pat[st->pos] != '{') return 0;
+    size_t from = ++st->pos;
+    while (st->pos < st->len && st->pat[st->pos] != '}') st->pos++;
+    if (st->pos >= st->len) return -1;
+    uint32_t m = rx_category_mask(st->pat + from, st->pos - from);
+    st->pos++;
+    if (!m) return -1;
+    if ((st->flags & 1) && (m & 7)) m |= 7; /* no case: Lu, Ll and Lt */
+    *mask = esc == 'P' ? ~m : m;
+    return 1;
+}
+
 static int rx_parse_class(RxParse *st, RxInst *out) {
     memset(out, 0, sizeof(*out));
     out->op = RX_CLASS;
@@ -165,6 +197,10 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
             if (st->pos >= st->len) return 0;
             uint8_t esc = st->pat[st->pos++];
             if (rx_fill_esc_class(out->bm, esc)) continue;
+            uint32_t mask = 0;
+            int category = rx_category_escape(st, esc, &mask);
+            if (category < 0) return 0;
+            if (category) { out->op = RX_UCLASS; out->mask |= mask; continue; }
             uint8_t c = (esc == 'n') ? '\n' : (esc == 't') ? '\t' : (esc == 'r') ? '\r' : esc;
             if (st->pos + 1 < st->len && st->pat[st->pos] == '-' && st->pat[st->pos + 1] != ']') {
                 st->pos++;
@@ -268,18 +304,12 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_p
         st->pos++;
         if (st->pos >= st->len) return 0;
         uint8_t esc = st->pat[st->pos++];
+        int category = 0;
         if (esc == 'b' || esc == 'B') {
             ins.op = RX_WB; ins.negate = (esc == 'B');
-        } else if ((esc == 'p' || esc == 'P') && st->pos < st->len && st->pat[st->pos] == '{') {
-            st->pos++;
-            size_t ps = st->pos;
-            while (st->pos < st->len && st->pat[st->pos] != '}') st->pos++;
-            if (st->pos >= st->len || ps == st->pos) return 0;
-            uint8_t prop = st->pat[ps];
-            if (prop >= 'a' && prop <= 'z') prop -= 32;
-            st->pos++;
-            if (prop != 'L' && prop != 'N' && prop != 'Z' && prop != 'P') return 0;
-            ins.op = RX_UCLASS; ins.ch = prop; ins.negate = (esc == 'P');
+        } else if ((category = rx_category_escape(st, esc, &ins.mask)) != 0) {
+            if (category < 0) return 0;
+            ins.op = RX_UCLASS;
         } else if (rx_fill_esc_class(ins.bm, esc)) {
             ins.op = RX_CLASS;
         } else {
@@ -527,24 +557,31 @@ typedef struct {
     RxTodo *todo; size_t todo_cap;
 } RxSearch;
 
-static size_t rx_utf8_len_at(const uint8_t *t, size_t tlen, size_t pos, uint32_t *cp_out) {
-    uint8_t c = t[pos];
-    if (c < 0x80) { *cp_out = c; return 1; }
-    if ((c & 0xE0) == 0xC0 && pos + 1 < tlen) { *cp_out = ((uint32_t)(c & 0x1F) << 6) | (t[pos+1] & 0x3F); return 2; }
-    if ((c & 0xF0) == 0xE0 && pos + 2 < tlen) { *cp_out = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(t[pos+1] & 0x3F) << 6) | (t[pos+2] & 0x3F); return 3; }
-    if ((c & 0xF8) == 0xF0 && pos + 3 < tlen) { *cp_out = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(t[pos+1] & 0x3F) << 12) | ((uint32_t)(t[pos+2] & 0x3F) << 6) | (t[pos+3] & 0x3F); return 4; }
-    *cp_out = c; return 1;
-}
-static int rx_match_uprop(uint8_t prop, uint32_t cp) {
-    if (cp < 0x80) {
-        uint8_t b = (uint8_t)cp;
-        if (prop == 'L') return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z');
-        if (prop == 'N') return (b >= '0' && b <= '9');
-        if (prop == 'Z') return b == ' ' || b == '\t' || b == '\n' || b == '\r';
-        if (prop == 'P') return !rx_is_alnum(b) && b > ' ' && b < 0x7f;
-        return 0;
+/* The length of the UTF-8 character at the start of the `n` bytes, or 0 when
+   there is none. */
+static size_t rx_character(const uint8_t *t, size_t n, uint32_t *code) {
+    static const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
+    if (t[0] < 0x80) { *code = t[0]; return 1; }
+    size_t size = t[0] >= 0xf0 ? 4 : t[0] >= 0xe0 ? 3 : 2;
+    if (t[0] < 0xc0 || t[0] >= 0xf8 || size > n) return 0;
+    uint32_t c = t[0] & (0x7fu >> size);
+    for (size_t i = 1; i < size; i++) {
+        if ((t[i] & 0xc0) != 0x80) return 0;
+        c = c << 6 | (t[i] & 0x3fu);
     }
-    return prop == 'L';
+    if (c < least[size] || c > 0x10ffff || (c >= 0xd800 && c < 0xe000)) return 0;
+    *code = c;
+    return size;
+}
+
+/* The general category of a code point, as its place in RX_CATEGORIES. */
+static int rx_category(uint32_t code) {
+    size_t lo = 0, hi = sizeof rt_unicode_runs / sizeof rt_unicode_runs[0];
+    while (hi - lo > 1) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (rt_unicode_runs[mid] >> 5 <= code) lo = mid; else hi = mid;
+    }
+    return (int)(rt_unicode_runs[lo] & 31);
 }
 
 static void rx_push_thread(RxThreads *list, size_t pc, int wait, const ptrdiff_t *caps, size_t ncaps) {
@@ -612,8 +649,13 @@ static size_t rx_bytes_taken(const RxInst *ins, const uint8_t *txt, size_t tlen,
     if (ins->op == RX_ANY) return ins->flags || b != '\n';
     if (ins->op == RX_CLASS) return (size_t)(rx_bm_has(ins->bm, b) ^ ins->negate);
     if (ins->op == RX_UCLASS) {
-        uint32_t cp = 0; size_t size = rx_utf8_len_at(txt, tlen, i, &cp);
-        return (rx_match_uprop(ins->ch, cp) ^ ins->negate) ? size : 0;
+        uint32_t code = 0; size_t size = rx_character(txt + i, tlen - i, &code), taken = 0;
+        if (rx_bm_has(ins->bm, b)) taken = 1;
+        else if (size && (ins->mask >> rx_category(code) & 1)) taken = size;
+        if (!ins->negate) return taken;
+        /* Not half of a letter: a byte that is no character does not match
+           here either. */
+        return taken ? 0 : size;
     }
     return 0;
 }

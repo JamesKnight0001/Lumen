@@ -24,6 +24,7 @@
 #include "lumen_rt/cuda.c"          /* the NVIDIA driver bridge */
 #include "lumen_rt/fs.c"            /* path and fs */
 #include "lumen_rt/bytes.c"         /* bits and bytes */
+#include "lumen_rt/unicode.c"       /* the category of every code point */
 #include "lumen_rt/regex.c"         /* the linear-time regex engine */
 #include "lumen_rt/process.c"       /* proc and http */
 #include "lumen_rt/tensor.c"        /* tensor and dynamic libraries */
