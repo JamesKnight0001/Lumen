@@ -56,12 +56,38 @@ pub(super) fn l1_io_open(path: &str, mode: &str) -> i64 {
     t.push(Some(f));
     (t.len() - 1) as i64
 }
+/// The handle of an open file: an int, as `io.open` returns it.
+pub(super) fn io_id(v: &Value) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err("io: invalid file handle".into()),
+    }
+}
+/// The modes of `io.open`: `r`, `w` or `a`, then `+` and `b` or `t`. Every
+/// mode opens the file as bytes, so `b` and `t` change nothing.
+pub(super) fn io_mode(v: &Value) -> Result<String, String> {
+    if let Value::Str(s) = v {
+        let text = s.text();
+        let mode = match text.as_bytes() {
+            [first @ (b'r' | b'w' | b'a'), rest @ ..] => match rest {
+                b"" | b"b" | b"t" => Some((*first, false)),
+                b"+" | b"+b" | b"b+" | b"+t" | b"t+" => Some((*first, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((first, plus)) = mode {
+            return Ok(format!("{}{}", first as char, if plus { "+" } else { "" }));
+        }
+    }
+    Err("io.open: mode must be r, w or a, with an optional + and b".into())
+}
 pub(super) fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> Result<R, String> {
     let mut t = l1_io_table().lock().unwrap();
     let fp = t
         .get_mut(id.max(0) as usize)
         .and_then(|s| s.as_mut())
-        .ok_or("io: invalid handle")?;
+        .ok_or("io: invalid file handle")?;
     Ok(f(fp))
 }
 pub(super) fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {

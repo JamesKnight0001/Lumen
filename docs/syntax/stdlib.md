@@ -562,6 +562,11 @@ fn main():
 
 <a id="file-locks"></a>
 
+`io.open(path, mode)` returns a handle, or `0` if the file cannot be opened.
+The mode is `r`, `w` or `a`, with an optional `+` to both read and write. A
+`b` or `t` after it changes nothing, because every mode reads and writes bytes.
+Any other mode is an error, and so is a call with a handle that is not open.
+
 A file lock keeps programs from working on the same data at once. `fs.flock(file, exclusive)` locks a file from `io.open` and waits until it can. `fs.try_flock` returns `false` instead of waiting. With `true` only one handle can have the lock; with `false` it is shared with others that ask for it that way. `fs.funlock` and closing the file release it, and so does the end of the program. Release a lock before you ask for the other kind. On Linux and macOS a lock only stops programs that ask for it; on Windows it also stops others from reading or writing the file, so lock a separate file.
 
 ```lumen

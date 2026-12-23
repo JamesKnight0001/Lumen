@@ -1,0 +1,46 @@
+r true
+w true
+a true
+r+ true
+w+ true
+a+ true
+rb true
+wb true
+r+b true
+rb+ true
+ab+ true
+rt true
+wt true
+r+t true
+wx io.open: mode must be r, w or a, with an optional + and b
+R io.open: mode must be r, w or a, with an optional + and b
+br io.open: mode must be r, w or a, with an optional + and b
+ io.open: mode must be r, w or a, with an optional + and b
+zz io.open: mode must be r, w or a, with an optional + and b
+rz io.open: mode must be r, w or a, with an optional + and b
+rtb io.open: mode must be r, w or a, with an optional + and b
+w++ io.open: mode must be r, w or a, with an optional + and b
+io.open: mode must be r, w or a, with an optional + and b
+4
+4
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+nil
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io.read: count must be an int
+io.read_bytes: count must be an int
+io.seek: offset must be an int
+io.seek: whence must be an int

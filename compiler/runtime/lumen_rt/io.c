@@ -12,9 +12,15 @@ static void lumen_sig_handler(int sig) {
 
 LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
     const char *p = lumen_cstr(pv), *m = lumen_cstr(mv);
-    if (!p || !m) return lumen_from_int(0);
-    char mode[8];
-    snprintf(mode, sizeof(mode), "%.5s%s", m, strchr(m, 'b') ? "" : "b");
+    /* `r`, `w` or `a`, then `+` and `b` or `t`. Every mode opens the file as
+       bytes, so `b` and `t` change nothing. */
+    const char *rest = m && *m && strchr("rwa", *m) ? m + 1 : NULL;
+    int plus = 0;
+    if (rest && (!strcmp(rest, "+") || !strcmp(rest, "+b") || !strcmp(rest, "b+") || !strcmp(rest, "+t") || !strcmp(rest, "t+"))) plus = 1;
+    else if (!rest || (*rest && strcmp(rest, "b") && strcmp(rest, "t"))) lumen_die("io.open: mode must be r, w or a, with an optional + and b");
+    if (!p) return lumen_from_int(0);
+    char mode[4];
+    snprintf(mode, sizeof(mode), "%c%sb", *m, plus ? "+" : "");
     FILE *fp = fopen(p, mode);
     if (!fp) return lumen_from_int(0);
     lumen_lock_acq(&lumen_l1_lock);
@@ -35,7 +41,7 @@ LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
    from the buffer end up in the file. A seek to the same place in between
    makes it valid. */
 static FILE *io_get_for(LumenVal hv, int use) {
-    int64_t id = lumen_require_int(hv, "io: handle must be int");
+    int64_t id = lumen_require_int(hv, "io: invalid file handle");
     int turn = 0;
     /* Another thread may be opening a file, which can move the table. */
     lumen_lock_acq(&lumen_l1_lock);
@@ -53,7 +59,7 @@ static FILE *io_get(LumenVal hv) { return io_get_for(hv, IO_NOTHING); }
 
 LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
     FILE *fp = io_get_for(hv, IO_READING);
-    int64_t n = lumen_require_int(nv, "io.read: count must be int");
+    int64_t n = lumen_require_int(nv, "io.read: count must be an int");
     if (n <= 0) return lumen_str_new("");
     char *buf = (char *)rt_alloc((size_t)n + 1);
     size_t got = fread(buf, 1, (size_t)n, fp);
@@ -62,7 +68,7 @@ LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
 }
 LumenVal lumen_io_read_bytes(LumenVal hv, LumenVal nv) {
     FILE *fp = io_get_for(hv, IO_READING);
-    int64_t n = lumen_require_int(nv, "io.read_bytes: count must be int");
+    int64_t n = lumen_require_int(nv, "io.read_bytes: count must be an int");
     LumenVal lst = lumen_list_new(0);
     if (n <= 0) return lst;
     uint8_t *buf = (uint8_t *)rt_alloc((size_t)n);
@@ -102,8 +108,8 @@ LumenVal lumen_io_write(LumenVal hv, LumenVal dv) {
 }
 LumenVal lumen_io_seek(LumenVal hv, LumenVal ov, LumenVal wv) {
     FILE *fp = io_get(hv);
-    int64_t off = lumen_require_int(ov, "io.seek: offset");
-    int w = (int)lumen_require_int(wv, "io.seek: whence");
+    int64_t off = lumen_require_int(ov, "io.seek: offset must be an int");
+    int w = (int)lumen_require_int(wv, "io.seek: whence must be an int");
     int whence = (w == 1) ? SEEK_CUR : (w == 2) ? SEEK_END : SEEK_SET;
     return lumen_bool(lumen_fseek(fp, off, whence) == 0);
 }
@@ -124,7 +130,7 @@ LumenVal lumen_io_sync(LumenVal hv) {
 #endif
 }
 LumenVal lumen_io_close(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "io.close");
+    int64_t id = lumen_require_int(hv, "io: invalid file handle");
     lumen_lock_acq(&lumen_l1_lock);
     FILE *fp = NULL;
     if (id > 0 && (size_t)id < lumen_io_cap && lumen_io_files[id].active) {

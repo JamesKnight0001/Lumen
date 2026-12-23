@@ -8,70 +8,77 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "open",
         arity: 2,
         symbol: "lumen_io_open",
-        eval: |a| Ok(Value::Int(l1_io_open(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| {
+            let mode = io_mode(arg(a, 1)?)?;
+            Ok(Value::Int(l1_io_open(&str_arg(a, 0), &mode)))
+        },
     },
     ModuleFn {
         module: "io",
         name: "read",
         arity: 2,
         symbol: "lumen_io_read",
-        eval: |a| l1_io_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?)),
+        eval: |a| l1_io_read(io_id(arg(a, 0)?)?, want_int(arg(a, 1)?, "io.read: count")?),
     },
     ModuleFn {
         module: "io",
         name: "read_bytes",
         arity: 2,
         symbol: "lumen_io_read_bytes",
-        eval: |a| l1_io_read_bytes(int_of(arg(a, 0)?), int_of(arg(a, 1)?)),
+        eval: |a| l1_io_read_bytes(io_id(arg(a, 0)?)?, want_int(arg(a, 1)?, "io.read_bytes: count")?),
     },
     ModuleFn {
         module: "io",
         name: "read_line",
         arity: 1,
         symbol: "lumen_io_read_line",
-        eval: |a| l1_io_read_line(int_of(arg(a, 0)?)),
+        eval: |a| l1_io_read_line(io_id(arg(a, 0)?)?),
     },
     ModuleFn {
         module: "io",
         name: "read_all",
         arity: 1,
         symbol: "lumen_io_read_all",
-        eval: |a| l1_io_read_all(int_of(arg(a, 0)?)),
+        eval: |a| l1_io_read_all(io_id(arg(a, 0)?)?),
     },
     ModuleFn {
         module: "io",
         name: "write",
         arity: 2,
         symbol: "lumen_io_write",
-        eval: |a| l1_io_write(int_of(arg(a, 0)?), &val_bytes(arg(a, 1)?, "io.write")?),
+        eval: |a| l1_io_write(io_id(arg(a, 0)?)?, &val_bytes(arg(a, 1)?, "io.write")?),
     },
     ModuleFn {
         module: "io",
         name: "seek",
         arity: 3,
         symbol: "lumen_io_seek",
-        eval: |a| l1_io_seek(int_of(arg(a, 0)?), int_of(arg(a, 1)?), int_of(arg(a, 2)?)),
+        eval: |a| l1_io_seek(
+            io_id(arg(a, 0)?)?,
+            want_int(arg(a, 1)?, "io.seek: offset")?,
+            want_int(arg(a, 2)?, "io.seek: whence")?,
+        ),
     },
     ModuleFn {
         module: "io",
         name: "tell",
         arity: 1,
         symbol: "lumen_io_tell",
-        eval: |a| l1_io_tell(int_of(arg(a, 0)?)),
+        eval: |a| l1_io_tell(io_id(arg(a, 0)?)?),
     },
     ModuleFn {
         module: "io",
         name: "flush",
         arity: 1,
         symbol: "lumen_io_flush",
-        eval: |a| l1_io_flush(int_of(arg(a, 0)?)),
+        eval: |a| l1_io_flush(io_id(arg(a, 0)?)?),
     },
     ModuleFn {
         module: "io",
         name: "sync",
         arity: 1,
         symbol: "lumen_io_sync",
-        eval: |a| l1_io_sync(int_of(arg(a, 0)?)),
+        eval: |a| l1_io_sync(io_id(arg(a, 0)?)?),
     },
     ModuleFn {
         module: "io",
@@ -79,7 +86,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_io_close",
         eval: |a| {
-            l1_io_close(int_of(arg(a, 0)?));
+            l1_io_close(io_id(arg(a, 0)?)?);
             Ok(Value::Nil)
         },
     },

@@ -98,6 +98,14 @@ pub(crate) fn cbuf_of(v: &Value) -> Result<std::rc::Rc<std::cell::RefCell<Vec<u8
     }
 }
 
+/// An argument that must be an int. `what` names the function and the argument.
+pub(crate) fn want_int(v: &Value, what: &str) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err(format!("{what} must be an int")),
+    }
+}
+
 pub(crate) fn int_of(v: &Value) -> i64 {
     match v {
         Value::Int(n) => *n,

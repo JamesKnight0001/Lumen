@@ -1,0 +1,61 @@
+import io
+import os
+
+# io.open takes the same modes on every engine, and a call with a handle that is
+# not open fails with the same text.
+fn t(f):
+    try:
+        print(f())
+    catch e:
+        print(e)
+
+fn mode_works(path, mode):
+    try:
+        let seed = io.open(path, "w")
+        io.write(seed, "abc")
+        io.close(seed)
+        let h = io.open(path, mode)
+        print(mode, h > 0)
+        io.close(h)
+    catch e:
+        print(mode, e)
+
+fn line_bytes(path, mode):
+    let out = io.open(path, mode)
+    io.write(out, "a\nb\n")
+    io.close(out)
+    let back = io.open(path, "r")
+    let text = io.read_all(back)
+    io.close(back)
+    return text.len()
+
+fn main():
+    let path = "lib_io_modes.tmp"
+    for mode in ["r", "w", "a", "r+", "w+", "a+", "rb", "wb", "r+b", "rb+", "ab+", "rt", "wt", "r+t", "wx", "R", "br", "", "zz", "rz", "rtb", "w++"]:
+        mode_works(path, mode)
+    t(fn() = io.open(path, 5))
+    t(fn() = line_bytes(path, "w"))
+    t(fn() = line_bytes(path, "wt"))
+
+    let h = io.open(path, "w")
+    io.close(h)
+    t(fn() = io.read(h, 3))
+    t(fn() = io.read_line(h))
+    t(fn() = io.read_all(h))
+    t(fn() = io.write(h, "a"))
+    t(fn() = io.seek(h, 0, 0))
+    t(fn() = io.tell(h))
+    t(fn() = io.flush(h))
+    t(fn() = io.sync(h))
+    t(fn() = io.close(h))
+    for bad in [nil, "1", 1.5, true]:
+        t(fn() = io.tell(bad))
+        t(fn() = io.close(bad))
+
+    let g = io.open(path, "r")
+    t(fn() = io.read(g, "2"))
+    t(fn() = io.read_bytes(g, nil))
+    t(fn() = io.seek(g, nil, 0))
+    t(fn() = io.seek(g, 0, "0"))
+    io.close(g)
+    os.remove(path)
