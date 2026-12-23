@@ -1,0 +1,36 @@
+# The compiler looks at every call of a function before it stores a parameter
+# as a plain integer or float. A call inside a cast counts as well.
+fn same_text(v):
+    return v
+
+fn same_list(v):
+    return v
+
+fn same_float(v):
+    return v
+
+fn twice(v):
+    return v + v
+
+fn nested(v):
+    return v
+
+fn total(xs):
+    mut sum = 0.0
+    for i in 0..len(xs):
+        sum = sum + xs[i]
+    return sum
+
+fn main():
+    print(same_text("abc") as str)
+    print(same_list([1, 2]) as list)
+    print(same_float(2.5) as f64)
+    print(twice("ab") as str)
+    print(nested(nested("x") as str) as str)
+
+    # A list of floats that leaves the function through a cast.
+    let xs = [1.5, 2.5]
+    let ys = xs as list
+    ys.push("end")
+    print(xs[0] + xs[1], len(xs), xs[2], ys)
+    print(total([0.5, 0.25] as list))

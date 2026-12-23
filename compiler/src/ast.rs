@@ -384,6 +384,81 @@ pub enum Expr {
     Await(Box<Expr>),
 }
 
+impl Expr {
+    /// Calls `f` for every expression directly inside this one, in the order
+    /// of evaluation. The statements of a lambda are not included. There is no
+    /// catch-all arm, so that an analysis cannot overlook a new kind.
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match self {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::ByteStr(_)
+            | Expr::Utf16Str(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Zeroed
+            | Expr::Ident(_)
+            | Expr::SelfExpr
+            | Expr::SizeOf(_)
+            | Expr::AlignOf(_)
+            | Expr::OffsetOf { .. }
+            | Expr::Lambda { .. } => {}
+            Expr::Unary { expr, .. }
+            | Expr::Deref(expr)
+            | Expr::AddrOf(expr)
+            | Expr::Cast { expr, .. }
+            | Expr::Await(expr)
+            | Expr::TypeApp { callee: expr, .. }
+            | Expr::Field { obj: expr, .. } => f(expr),
+            Expr::InlineAsm { inputs: xs, .. }
+            | Expr::List(xs)
+            | Expr::Closure { captures: xs, .. } => xs.iter().for_each(f),
+            Expr::Binary { lhs: a, rhs: b, .. }
+            | Expr::Range { lo: a, hi: b }
+            | Expr::Index { obj: a, index: b } => {
+                f(a);
+                f(b);
+            }
+            Expr::Call { callee: first, args } | Expr::Method { obj: first, args, .. } => {
+                f(first);
+                args.iter().for_each(f);
+            }
+            Expr::NamedCall { callee, args } => {
+                f(callee);
+                args.iter().for_each(|(_, x)| f(x));
+            }
+            Expr::Map(pairs) => {
+                for (k, v) in pairs {
+                    f(k);
+                    f(v);
+                }
+            }
+            Expr::FStr(parts) => {
+                for part in parts {
+                    if let FStrPart::Expr(x) = part {
+                        f(x);
+                    }
+                }
+            }
+            Expr::IfElse { cond, then, els } => {
+                f(cond);
+                f(then);
+                f(els);
+            }
+            Expr::ListComp { elem, iter, cond, .. } => {
+                f(iter);
+                cond.iter().for_each(|x| f(x));
+                f(elem);
+            }
+            Expr::Slice { obj, lo, hi } => {
+                f(obj);
+                lo.iter().chain(hi).for_each(|x| f(x));
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum FStrPart {
     Lit(String),

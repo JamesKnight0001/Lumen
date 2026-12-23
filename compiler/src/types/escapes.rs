@@ -369,89 +369,16 @@ pub(super) fn fn_refs(body: &[Stmt], fn_names: &HashSet<String>, out: &mut HashS
 
 pub(super) fn collect_calls<'a>(body: &'a [Stmt], caller: &str, out: &mut Vec<CallSite<'a>>) {
     fn ve<'a>(e: &'a Expr, caller: &str, out: &mut Vec<CallSite<'a>>) {
-        match e {
-            Expr::Call { callee, args } => {
-                if let Expr::Ident(name) = &**callee {
-                    out.push(CallSite {
-                        callee: name.clone(),
-                        caller: caller.to_string(),
-                        args: args.iter().collect(),
-                    });
-                }
-                ve(callee, caller, out);
-                for a in args {
-                    ve(a, caller, out);
-                }
+        if let Expr::Call { callee, args } = e {
+            if let Expr::Ident(name) = &**callee {
+                out.push(CallSite {
+                    callee: name.clone(),
+                    caller: caller.to_string(),
+                    args: args.iter().collect(),
+                });
             }
-            Expr::Binary { lhs, rhs, .. } => {
-                ve(lhs, caller, out);
-                ve(rhs, caller, out);
-            }
-            Expr::Unary { expr, .. } | Expr::Deref(expr) => ve(expr, caller, out),
-            Expr::IfElse { cond, then, els } => {
-                ve(cond, caller, out);
-                ve(then, caller, out);
-                ve(els, caller, out);
-            }
-            Expr::ListComp {
-                elem, iter, cond, ..
-            } => {
-                ve(elem, caller, out);
-                ve(iter, caller, out);
-                if let Some(c) = cond {
-                    ve(c, caller, out);
-                }
-            }
-            Expr::Method { obj, args, .. } => {
-                ve(obj, caller, out);
-                for a in args {
-                    ve(a, caller, out);
-                }
-            }
-            Expr::Index { obj, index } => {
-                ve(obj, caller, out);
-                ve(index, caller, out);
-            }
-            Expr::List(xs) => {
-                for x in xs {
-                    ve(x, caller, out);
-                }
-            }
-            Expr::NamedCall { callee, args } => {
-                ve(callee, caller, out);
-                for (_, a) in args {
-                    ve(a, caller, out);
-                }
-            }
-            Expr::Field { obj, .. } => ve(obj, caller, out),
-            Expr::Range { lo, hi } => {
-                ve(lo, caller, out);
-                ve(hi, caller, out);
-            }
-            Expr::Slice { obj, lo, hi } => {
-                ve(obj, caller, out);
-                if let Some(lo) = lo {
-                    ve(lo, caller, out);
-                }
-                if let Some(hi) = hi {
-                    ve(hi, caller, out);
-                }
-            }
-            Expr::Map(kvs) => {
-                for (k, v) in kvs {
-                    ve(k, caller, out);
-                    ve(v, caller, out);
-                }
-            }
-            Expr::FStr(parts) => {
-                for p in parts {
-                    if let FStrPart::Expr(pe) = p {
-                        ve(pe, caller, out);
-                    }
-                }
-            }
-            _ => {}
         }
+        e.for_each_child(&mut |x| ve(x, caller, out));
     }
     fn vs<'a>(st: &'a Stmt, caller: &str, out: &mut Vec<CallSite<'a>>) {
         match st {

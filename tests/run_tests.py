@@ -188,6 +188,7 @@ CASES = [
     ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
+    ("tests/regressions/calls_inside_casts.lm", "both", None),  # they count when a parameter gets a machine type
     ("tests/regressions/closure_callbacks.lm", "both", None),  # C calls closures with captures, and reads strings by address
     ("tests/regressions/unicode_paths_env.lm", "both", None),  # environment variables and file paths are UTF-8 on every engine
     # One runtime error format on every engine (LANG-25)

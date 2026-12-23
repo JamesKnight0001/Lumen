@@ -24,88 +24,8 @@ pub(super) fn flist_bad(e: &Expr, facts: &mut FlistFacts) {
         Expr::Ident(n) => {
             facts.bad_use.insert(n.clone());
         }
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => flist_bad(expr, facts),
-        Expr::Binary { lhs, rhs, .. } => {
-            flist_bad(lhs, facts);
-            flist_bad(rhs, facts);
-        }
-        Expr::Call { callee, args } => {
-            flist_bad(callee, facts);
-            for a in args {
-                flist_bad(a, facts);
-            }
-        }
-        Expr::NamedCall { callee, args } => {
-            flist_bad(callee, facts);
-            for (_, a) in args {
-                flist_bad(a, facts);
-            }
-        }
-        Expr::Method { obj, args, .. } => {
-            flist_bad(obj, facts);
-            for a in args {
-                flist_bad(a, facts);
-            }
-        }
-        Expr::Field { obj, .. } => flist_bad(obj, facts),
-        Expr::Index { obj, index } => {
-            if !matches!(&**obj, Expr::Ident(_)) {
-                flist_bad(obj, facts);
-            }
-            flist_bad(index, facts);
-        }
-        Expr::Slice { obj, lo, hi } => {
-            flist_bad(obj, facts);
-            if let Some(lo) = lo {
-                flist_bad(lo, facts);
-            }
-            if let Some(hi) = hi {
-                flist_bad(hi, facts);
-            }
-        }
-        Expr::List(xs) => {
-            for x in xs {
-                flist_bad(x, facts);
-            }
-        }
-        Expr::Map(kvs) => {
-            for (k, v) in kvs {
-                flist_bad(k, facts);
-                flist_bad(v, facts);
-            }
-        }
-        Expr::Range { lo, hi } => {
-            flist_bad(lo, facts);
-            flist_bad(hi, facts);
-        }
-        Expr::IfElse { cond, then, els } => {
-            flist_bad(cond, facts);
-            flist_bad(then, facts);
-            flist_bad(els, facts);
-        }
-        Expr::ListComp {
-            elem, iter, cond, ..
-        } => {
-            flist_bad(elem, facts);
-            flist_bad(iter, facts);
-            if let Some(c) = cond {
-                flist_bad(c, facts);
-            }
-        }
-        Expr::Closure { captures, .. } => {
-            for c in captures {
-                flist_bad(c, facts);
-            }
-        }
-        Expr::FStr(parts) => {
-            for p in parts {
-                if let FStrPart::Expr(pe) = p {
-                    flist_bad(pe, facts);
-                }
-            }
-        }
-        Expr::Lambda { .. } => {}
-        _ => {}
+        Expr::Index { obj, index } if matches!(&**obj, Expr::Ident(_)) => flist_bad(index, facts),
+        _ => e.for_each_child(&mut |x| flist_bad(x, facts)),
     }
 }
 
@@ -149,75 +69,13 @@ pub(super) fn flist_visit(e: &Expr, facts: &mut FlistFacts) {
             facts.bad_use.insert(n.clone());
         }
 
-        Expr::Unary { expr, .. } | Expr::Deref(expr) => flist_visit(expr, facts),
+        Expr::Unary { expr, .. } | Expr::Deref(expr) | Expr::Cast { expr, .. } => flist_visit(expr, facts),
         Expr::Binary { lhs, rhs, .. } => {
             flist_visit(lhs, facts);
             flist_visit(rhs, facts);
         }
-        Expr::Call { callee, args } => {
-            flist_bad(callee, facts);
-            for a in args {
-                flist_bad(a, facts);
-            }
-        }
-        Expr::NamedCall { callee, args } => {
-            flist_bad(callee, facts);
-            for (_, a) in args {
-                flist_bad(a, facts);
-            }
-        }
-        Expr::Field { obj, .. } => flist_bad(obj, facts),
-        Expr::Slice { obj, lo, hi } => {
-            flist_bad(obj, facts);
-            if let Some(lo) = lo {
-                flist_bad(lo, facts);
-            }
-            if let Some(hi) = hi {
-                flist_bad(hi, facts);
-            }
-        }
-        Expr::List(xs) => {
-            for x in xs {
-                flist_bad(x, facts);
-            }
-        }
-        Expr::Map(kvs) => {
-            for (k, v) in kvs {
-                flist_bad(k, facts);
-                flist_bad(v, facts);
-            }
-        }
-        Expr::Range { lo, hi } => {
-            flist_bad(lo, facts);
-            flist_bad(hi, facts);
-        }
-        Expr::IfElse { cond, then, els } => {
-            flist_bad(cond, facts);
-            flist_bad(then, facts);
-            flist_bad(els, facts);
-        }
-        Expr::ListComp {
-            elem, iter, cond, ..
-        } => {
-            flist_bad(elem, facts);
-            flist_bad(iter, facts);
-            if let Some(c) = cond {
-                flist_bad(c, facts);
-            }
-        }
-        Expr::Closure { captures, .. } => {
-            for c in captures {
-                flist_bad(c, facts);
-            }
-        }
-        Expr::FStr(parts) => {
-            for p in parts {
-                if let FStrPart::Expr(pe) = p {
-                    flist_bad(pe, facts);
-                }
-            }
-        }
-        _ => {}
+        // Anything else can keep or change the list, or read it as a value.
+        _ => e.for_each_child(&mut |x| flist_bad(x, facts)),
     }
 }
 
