@@ -372,8 +372,12 @@ def github_annotation(name, reason, out):
     """
     lines = [ln.rstrip() for ln in out.splitlines() if ln.strip()]
     # A Rust panic states its message on the lines after "panicked at".
+    # The fixture runner explains a failure in the lines after "[FAIL]".
     failing = [ln[:300] for i, ln in enumerate(lines)
-               if FAILURE_LINE.search(ln) or any("panicked at" in p for p in lines[max(0, i - 8):i])][:40]
+               if not ln.startswith("[PASS]") and (
+                   FAILURE_LINE.search(ln)
+                   or any("panicked at" in p for p in lines[max(0, i - 8):i])
+                   or any(p.startswith("[FAIL]") for p in lines[max(0, i - 8):i]))][:40]
     text = "\n".join([reason, "-- failing lines --", *failing,
                       "-- end of output --", *(ln[:300] for ln in lines[-15:])])[:6000]
     text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

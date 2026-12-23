@@ -844,7 +844,7 @@ impl LlvmGen {
             self.need("lumen_user_main", "i64 @lumen_user_main()");
             self.need("llvm.frameaddress.p0", "ptr @llvm.frameaddress.p0(i32)");
             let mut m = String::new();
-            let unwind = if self.target_triple.contains("windows") { " uwtable" } else { "" };
+            let unwind = if ["windows", "linux"].iter().any(|os| self.target_triple.contains(os)) { " uwtable" } else { "" };
             let _ = write!(m, "define i32 @main(i32 %argc, ptr %argv){unwind} {{\nentry:\n");
             m.push_str("  call void @lumen_set_args(i32 %argc, ptr %argv)\n");
             m.push_str("  %fb = call ptr @llvm.frameaddress.p0(i32 0)\n");

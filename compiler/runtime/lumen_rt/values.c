@@ -1027,14 +1027,29 @@ LumenVal lumen_caught_msg(void) { return lumen_str_new(lumen_err_buf); }
 // frame as module+offset (and the name where known). With no named frame (a
 // fault in top-level code) nothing is printed, as on `lumen run`. Only kernel32 is used (no dbghelp dependency).
 // Set LUMEN_NO_STACKTRACE=1 to suppress.
-#ifdef _WIN32
-typedef USHORT(WINAPI *LumenCaptureStackBackTrace)(ULONG, ULONG, PVOID *, PULONG);
-typedef PRUNTIME_FUNCTION(WINAPI *LumenLookupFunctionEntry)(DWORD64, PDWORD64, PVOID);
 
 /* The bytes "LUMENFN1" that end the name record codegen.rs (fn_name_record)
    and llvmgen.rs (fn_name_prefix) place before a function's entry:
    [zero padding][name][u16 length][u64 magic]. */
 #define LUMEN_FN_NAME_MAGIC 0x314E464E454D554CULL
+
+/* The name in the record before a function's entry. The bytes before `entry`
+   must be mapped. */
+static inline int lumen_name_before(const unsigned char *entry, const char **name, unsigned *len) {
+    uint64_t magic;
+    memcpy(&magic, entry - 8, 8);
+    if (magic != LUMEN_FN_NAME_MAGIC) return 0;
+    uint16_t n;
+    memcpy(&n, entry - 10, 2);
+    if (n == 0 || n > 200) return 0;
+    *name = (const char *)(entry - 10 - n);
+    *len = n;
+    return 1;
+}
+
+#ifdef _WIN32
+typedef USHORT(WINAPI *LumenCaptureStackBackTrace)(ULONG, ULONG, PVOID *, PULONG);
+typedef PRUNTIME_FUNCTION(WINAPI *LumenLookupFunctionEntry)(DWORD64, PDWORD64, PVOID);
 
 static int lumen_frame_name(LumenLookupFunctionEntry lookup, void *ret, const char **name,
                             unsigned *len) {
@@ -1049,16 +1064,7 @@ static int lumen_frame_name(LumenLookupFunctionEntry lookup, void *ret, const ch
     /* Read only this module's code. Code starts at least a page into the
        image, so the record bytes before an entry are mapped. */
     if (!fe || base != (DWORD64)(uintptr_t)self || fe->BeginAddress < 4096) return 0;
-    const unsigned char *entry = (const unsigned char *)(uintptr_t)(base + fe->BeginAddress);
-    uint64_t magic;
-    memcpy(&magic, entry - 8, 8);
-    if (magic != LUMEN_FN_NAME_MAGIC) return 0;
-    uint16_t n;
-    memcpy(&n, entry - 10, 2);
-    if (n == 0 || n > 200) return 0;
-    *name = (const char *)(entry - 10 - n);
-    *len = n;
-    return 1;
+    return lumen_name_before((const unsigned char *)(uintptr_t)(base + fe->BeginAddress), name, len);
 }
 
 #define LUMEN_TRACE_FRAMES 64
@@ -1123,16 +1129,52 @@ static void lumen_print_stack_trace(void **frames, int n) {
 #else
 #if defined(__GLIBC__) || defined(__APPLE__)
 #include <execinfo.h>
-#define LUMEN_TRACE_FRAMES 32
+#define LUMEN_TRACE_FRAMES 64
 static int lumen_capture_frames(void **frames) {
     return backtrace(frames, LUMEN_TRACE_FRAMES);
 }
+
+/* From the unwinder that backtrace() uses: the entry of the function around a
+   code address, or NULL. */
+extern void *_Unwind_FindEnclosingFunction(void *pc);
+
+static int lumen_frame_name(void *ret, const char **name, unsigned *len) {
+    /* ret - 1: a call that ends a function returns past its last byte. */
+    const unsigned char *entry = _Unwind_FindEnclosingFunction((char *)ret - 1);
+    Dl_info self, at;
+    /* Read only this module's code. Code starts at least a page into the
+       image, so the record bytes before an entry are mapped. */
+    if (!entry || !dladdr((void *)&lumen_frame_name, &self) || !dladdr((void *)entry, &at) ||
+        self.dli_fbase != at.dli_fbase || entry - (const unsigned char *)at.dli_fbase < 4096)
+        return 0;
+    return lumen_name_before(entry, name, len);
+}
+
 static void lumen_print_stack_trace(void **frames, int n) {
     const char *off = getenv("LUMEN_NO_STACKTRACE");
     if (off && off[0] == '1') return;
-    if (n <= 0) return;
-    fprintf(stderr, "stack trace:\n");
-    backtrace_symbols_fd(frames, n, 2);
+    const char *bt = getenv("LUMEN_BACKTRACE");
+    int full = bt && strcmp(bt, "full") == 0;
+    unsigned named = 0;
+    for (int i = 0; i < n && (full || named < 16); i++) {
+        const char *name = "";
+        unsigned len = 0;
+        int has_name = lumen_frame_name(frames[i], &name, &len);
+        if (!full && !has_name) continue;
+        if (named == 0) fprintf(stderr, "stack trace:\n");
+        fprintf(stderr, "  #%u", named++);
+        if (full) {
+            Dl_info at;
+            fprintf(stderr, " %p", frames[i]);
+            if (dladdr(frames[i], &at) && at.dli_fname) {
+                const char *base = strrchr(at.dli_fname, '/');
+                fprintf(stderr, "  %s+0x%llx", base ? base + 1 : at.dli_fname,
+                        (unsigned long long)((const char *)frames[i] - (const char *)at.dli_fbase));
+            }
+        }
+        if (has_name) fprintf(stderr, "%s%.*s", full ? "  " : " ", (int)len, name);
+        fputc('\n', stderr);
+    }
 }
 #else
 #define LUMEN_TRACE_FRAMES 1

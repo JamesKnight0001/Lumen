@@ -59,7 +59,7 @@ def main():
             "interpreter": [lumen, "run", "--interp", SOURCE],
             "vm": [lumen, "run", "--vm", SOURCE],
         }
-        for backend in ("llvm", "asm"):
+        for backend in ("llvm", "asm") if os.name == "nt" else ("llvm",):
             program = os.path.join(folder, f"{backend}.exe")
             built = subprocess.run([lumen, "build", "--backend", backend, SOURCE, "-o", program],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -116,12 +116,12 @@ impl LlvmGen {
 
         let sig = params.join(", ");
         let fn_attrs = self.llvm_fn_attrs(f, sym == "lm_main");
-        // Windows: unwind tables on every function, as Clang emits them, so
+        // Windows and Linux: unwind tables on every function, as Clang emits them, so
         // stack walkers can get through functions LLVM proves cannot throw;
         // and the function's name before its entry for error traces
         // (codegen::FN_NAME_MAGIC). An explicit alignment would move the
         // entry off the aligned address, so those functions go unnamed.
-        let (unwind, name_prefix) = if self.target_triple.contains("windows") {
+        let (unwind, name_prefix) = if ["windows", "linux"].iter().any(|os| self.target_triple.contains(os)) {
             let prefix = if f.attr_arg("align").is_none() {
                 fn_name_prefix(&f.name)
             } else {

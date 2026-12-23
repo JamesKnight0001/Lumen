@@ -88,9 +88,10 @@ def main() -> int:
             full = run([exe], env=dict(os.environ, LUMEN_BACKTRACE="full"))
             lines = [l for l in full.stderr.splitlines() if l.strip().startswith("#")]
             require(any("+0x" in l for l in lines), f"{backend}: full trace lacks module offsets")
-            require(any(dll in l.lower() for l in lines for dll in ("kernel32.dll", "ntdll.dll")),
-                    f"{backend}: full trace stops before the system DLLs:\n{full.stderr}")
-            print(f"PASS: {backend} full trace unwinds to the system DLLs ({len(lines)} frames)")
+            system = ("kernel32.dll", "ntdll.dll") if os.name == "nt" else ("libc.so",)
+            require(any(library in l.lower() for l in lines for library in system),
+                    f"{backend}: full trace stops before the system libraries:\n{full.stderr}")
+            print(f"PASS: {backend} full trace unwinds to the system libraries ({len(lines)} frames)")
 
             muted = run([exe], env=dict(os.environ, LUMEN_NO_STACKTRACE="1"))
             require("stack trace:" not in muted.stderr, f"{backend}: opt-out ignored")

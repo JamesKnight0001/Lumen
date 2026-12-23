@@ -92,7 +92,7 @@ def main():
         source = os.path.join(folder, "specs.lm")
         with open(source, "w", encoding="utf-8", newline="\n") as out:
             out.write(write_program(rows))
-        for engine in ("interpreter", "vm", "llvm", "asm"):
+        for engine in ("interpreter", "vm", "llvm", *(["asm"] if os.name == "nt" else [])):
             program = os.path.join(folder, f"{engine}.exe")
             command = [lumen, "run", "--interp" if engine == "interpreter" else "--vm", source]
             if engine in ("llvm", "asm"):

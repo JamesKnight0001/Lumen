@@ -63,6 +63,7 @@ RUNS = {
 # Examples that a suite of the gate runs, by the start of their path.
 SUITES = {
     "17_ffi_linux.lm": "differential",
+    "17_ffi_float.lm": "differential",
     "database/": "database-journey",
     "dodge/server.lm": "dodge-service",
     "ffi/linux": "ffi-linux",
@@ -121,16 +122,27 @@ def watch(name, command):
     return None if code == 0 and titles == wanted else f"exit {code}, windows {titles}, wanted {wanted}"
 
 
+# What an example needs that its own text does not show, because an imported
+# module links it.
+NEEDS = {
+    "desktop/main.lm": "gtk",
+    "desktop/main_linux.lm": "gtk",
+    "dodge/game.lm": "windows",
+    "win32ui/demo.lm": "windows",
+}
+
+
 def skip_reason(name, source):
     """Why this machine cannot build the example, or None."""
     windows = sys.platform == "win32"
     if windows and ("linux" in name or re.search(r'from "[^"]+\.so\b', source)):
         return "Linux only"
-    if not windows and (re.search(r'from "\w+\.dll"', source) or "windows" in name):
+    if not windows and (re.search(r'from "\w+\.dll"', source) or "windows" in name or NEEDS.get(name) == "windows"):
         return "Windows only"
     if "lumen_ffi_fixture" in source or "no_such_library" in source:
         return "needs the FFI test library; the ffi suites build and run it"
-    if "gtk" in source.lower() and not shutil.which("gtk4-demo"):
+    uses_gtk = "gtk" in source.lower() or (NEEDS.get(name) == "gtk" and not windows)
+    if uses_gtk and not shutil.which("gtk4-demo"):
         return "GTK 4 is not installed"
     return None
 

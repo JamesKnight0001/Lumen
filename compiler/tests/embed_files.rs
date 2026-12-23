@@ -24,8 +24,10 @@ fn lumen(dir: &PathBuf, args: &[&str]) -> Output {
 
 #[test]
 fn a_built_program_does_not_need_its_embedded_files() {
-    if Command::new("gcc").arg("--version").output().is_err() {
-        eprintln!("SKIP embed_files: gcc not found");
+    // The assembly backend writes Windows programs only.
+    let (backend, linker) = if cfg!(windows) { ("asm", "gcc") } else { ("llvm", "clang") };
+    if Command::new(linker).arg("--version").output().is_err() {
+        eprintln!("SKIP embed_files: {linker} not found");
         return;
     }
     let source = b"import fs\nprint(fs.embed_text(\"a.txt\"), fs.embed_bytes(\"b.bin\"))\n";
@@ -34,7 +36,7 @@ fn a_built_program_does_not_need_its_embedded_files() {
         &[("app.lm", source), ("a.txt", b"one"), ("b.bin", &[0, 255, 13, 10])],
     );
     let exe = format!("app{}", std::env::consts::EXE_SUFFIX);
-    let built = lumen(&dir, &["build", "--backend", "asm", "app.lm", "-o", &exe]);
+    let built = lumen(&dir, &["build", "--backend", backend, "app.lm", "-o", &exe]);
     assert!(
         built.status.success(),
         "{}",
