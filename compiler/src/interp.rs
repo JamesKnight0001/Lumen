@@ -1040,7 +1040,7 @@ const MAP_METHODS: &[&str] = &[
 const STR_METHODS: &[&str] = &[
     "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
     "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
-    "swapcase", "title", "trim", "upper", "words", "zfill",
+    "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines",
 ];
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -1201,9 +1201,10 @@ pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Resu
         },
         "string" => match name {
             "len" | "upper" | "lower" | "trim" | "lstrip" | "rstrip" | "capitalize"
-            | "swapcase" | "title" | "words" => Some(MethodArity::Exact(0)),
+            | "swapcase" | "title" | "words" | "splitlines" => Some(MethodArity::Exact(0)),
             "find" => Some(MethodArity::Between(1, 2)),
-            "starts_with" | "ends_with" | "contains" | "split" | "count" | "rfind"
+            "split" | "rsplit" => Some(MethodArity::Between(1, 2)),
+            "starts_with" | "ends_with" | "contains" | "count" | "rfind" | "partition" | "rpartition"
             | "ljust" | "rjust" | "center" | "zfill" | "join" | "repeat" => {
                 Some(MethodArity::Exact(1))
             }

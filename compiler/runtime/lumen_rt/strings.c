@@ -81,6 +81,115 @@ LumenVal lumen_str_split(LumenVal v, LumenVal sepv) {
     return out;
 }
 
+/* ---- Python's line, split and partition methods ---- */
+static void push_part(LumenVal out, const char *p, size_t n) {
+    lumen_list_push(out, lumen_str_new_len(p, n));
+}
+
+/* The length of the line break at s[0], 0 if there is none. */
+static size_t line_break(const unsigned char *s, size_t n) {
+    unsigned char c = s[0];
+    if (c == '\r') return n > 1 && s[1] == '\n' ? 2 : 1;
+    if (c == '\n' || c == 0x0b || c == 0x0c || (c >= 0x1c && c <= 0x1e)) return 1;
+    if (c == 0xc2 && n > 1 && s[1] == 0x85) return 2;
+    if (c == 0xe2 && n > 2 && s[1] == 0x80 && (s[2] == 0xa8 || s[2] == 0xa9)) return 3;
+    return 0;
+}
+
+LumenVal lumen_str_splitlines(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal out = lumen_list_new(4);
+    size_t start = 0, at = 0;
+    while (at < s->len) {
+        size_t n = line_break((const unsigned char *)s->data + at, s->len - at);
+        if (!n) { at++; continue; }
+        push_part(out, s->data + start, at - start);
+        at += n;
+        start = at;
+    }
+    if (start < s->len) push_part(out, s->data + start, s->len - start);
+    return out;
+}
+
+void lumen_list_reverse(LumenVal lst);
+
+/* At most `max` cuts; a negative `max` is no limit. */
+LumenVal lumen_str_split_max(LumenVal v, LumenVal sepv, LumenVal maxv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sep = as_str(sepv);
+    if (!is_int(maxv)) lumen_die("the number of splits must be an int");
+    int64_t left = lumen_to_int(maxv);
+    LumenVal out = lumen_list_new(4);
+    size_t start = 0;
+    while (sep->len && left != 0) {
+        size_t p = sfind(s->data, s->len, start, sep->data, sep->len);
+        if (p == (size_t)-1) break;
+        push_part(out, s->data + start, p - start);
+        start = p + sep->len;
+        if (left > 0) left--;
+    }
+    push_part(out, s->data + start, s->len - start);
+    return out;
+}
+
+/* Where `sep`, which is not empty, last starts before `end`; -1 if nowhere. */
+static size_t sfind_last(const char *s, size_t end, const char *sep, size_t n) {
+    for (size_t at = end; at >= n; at--)
+        if (memcmp(s + at - n, sep, n) == 0) return at - n;
+    return (size_t)-1;
+}
+
+LumenVal lumen_str_rsplit_max(LumenVal v, LumenVal sepv, LumenVal maxv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sep = as_str(sepv);
+    if (!is_int(maxv)) lumen_die("the number of splits must be an int");
+    int64_t left = lumen_to_int(maxv);
+    LumenVal out = lumen_list_new(4);
+    size_t end = s->len;
+    while (sep->len && left != 0) {
+        size_t p = sfind_last(s->data, end, sep->data, sep->len);
+        if (p == (size_t)-1) break;
+        push_part(out, s->data + p + sep->len, end - p - sep->len);
+        end = p;
+        if (left > 0) left--;
+    }
+    push_part(out, s->data, end);
+    lumen_list_reverse(out);
+    return out;
+}
+
+LumenVal lumen_str_rsplit(LumenVal v, LumenVal sepv) {
+    return lumen_str_rsplit_max(v, sepv, lumen_from_int(-1));
+}
+
+static LumenVal partition_at(LumenStr *s, LumenStr *sep, size_t p, int last) {
+    LumenVal out = lumen_list_new(3);
+    if (p == (size_t)-1) {
+        push_part(out, s->data, last ? 0 : s->len);
+        push_part(out, s->data, 0);
+        push_part(out, s->data, last ? s->len : 0);
+    } else {
+        push_part(out, s->data, p);
+        push_part(out, sep->data, sep->len);
+        push_part(out, s->data + p + sep->len, s->len - p - sep->len);
+    }
+    return out;
+}
+
+LumenVal lumen_str_partition(LumenVal v, LumenVal sepv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sep = as_str(sepv);
+    if (!sep->len) lumen_die("partition: the separator is empty; give at least one character");
+    return partition_at(s, sep, sfind(s->data, s->len, 0, sep->data, sep->len), 0);
+}
+
+LumenVal lumen_str_rpartition(LumenVal v, LumenVal sepv) {
+    LumenStr *s = as_str(v);
+    LumenStr *sep = as_str(sepv);
+    if (!sep->len) lumen_die("rpartition: the separator is empty; give at least one character");
+    return partition_at(s, sep, sfind_last(s->data, s->len, sep->data, sep->len), 1);
+}
+
 /* s.split() without a separator: the parts between runs of blanks. */
 LumenVal lumen_str_words(LumenVal v) {
     LumenStr *s = as_str(v);

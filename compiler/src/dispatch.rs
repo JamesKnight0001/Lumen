@@ -216,6 +216,12 @@ pub const ADDED_METHODS: &[(&str, usize, &str)] = &[
     ("pop", 2, "lumen_map_pop_or"),
     ("update", 1, "lumen_map_update"),
     ("setdefault", 2, "lumen_map_setdefault"),
+    ("splitlines", 0, "lumen_str_splitlines"),
+    ("split", 2, "lumen_str_split_max"),
+    ("rsplit", 1, "lumen_str_rsplit"),
+    ("rsplit", 2, "lumen_str_rsplit_max"),
+    ("partition", 1, "lumen_str_partition"),
+    ("rpartition", 1, "lumen_str_rpartition"),
 ];
 
 pub fn added_method(name: &str, nargs: usize) -> Option<&'static str> {

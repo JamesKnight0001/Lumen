@@ -82,7 +82,21 @@ print("ab".repeat(3))           # ababab
 print(",".join(["a", "b", "c"])) # a,b,c        (glue a list with this string)
 let parts = "a,b,c".split(",")   # ["a", "b", "c"]
 print(" two  words ".split())   # ["two", "words"]  (at runs of blanks; also words())
+print("a,b,c".split(",", 1))    # ["a", "b,c"]
+print("a,b,c".rsplit(",", 1))   # ["a,b", "c"]
+print("k=v=w".partition("="))   # ["k", "=", "v=w"]
+print("k=v=w".rpartition("="))  # ["k=v", "=", "w"]
+print("one\r\ntwo\n".splitlines())  # ["one", "two"]
 ```
+
+These give what Python gives. `split` cuts from the left and `rsplit` from the
+right; `partition` cuts at the first separator and `rpartition` at the last.
+`partition` and `rpartition` return a list of
+three strings, so `let key, sep, value = line.partition("=")` works. A negative
+limit for `split` and `rsplit` means no limit. `splitlines` cuts at `\n`,
+`\r\n`, `\r` and Python's other line breaks, and does not keep them. An empty
+separator gives the whole string from `split` and `rsplit`, and is an error for
+`partition` and `rpartition`.
 
 ## Inspecting and transforming
 

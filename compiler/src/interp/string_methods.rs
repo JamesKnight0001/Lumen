@@ -7,7 +7,7 @@ use crate::lstr::{find_bytes, LStr};
 const NAMES: &[&str] = &[
     "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
-    "zfill", "words",
+    "zfill", "words", "splitlines", "rsplit", "partition", "rpartition",
 ];
 
 pub(crate) fn is_string_method(name: &str) -> bool {
@@ -43,6 +43,71 @@ fn find_from(s: &[u8], sub: &[u8], start: i64) -> i64 {
     find_bytes(s, sub, start as usize).map_or(-1, |i| i as i64)
 }
 
+/// The length of the line break at the start of `s`, 0 if there is none. The
+/// breaks are those of Python's `str.splitlines`.
+fn line_break(s: &[u8]) -> usize {
+    match s {
+        [b'\r', b'\n', ..] => 2,
+        [b'\n' | b'\r' | 0x0b | 0x0c | 0x1c..=0x1e, ..] => 1,
+        [0xc2, 0x85, ..] => 2,
+        [0xe2, 0x80, 0xa8 | 0xa9, ..] => 3,
+        _ => 0,
+    }
+}
+
+fn split_lines(s: &[u8]) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while at < s.len() {
+        let n = line_break(&s[at..]);
+        if n == 0 {
+            at += 1;
+            continue;
+        }
+        lines.push(&s[start..at]);
+        at += n;
+        start = at;
+    }
+    if start < s.len() {
+        lines.push(&s[start..]);
+    }
+    lines
+}
+
+/// The parts of `s` between `sep`, at most `max` cuts from the left, or from
+/// the right with `from_right`. A negative `max` is no limit.
+fn split_at_most<'a>(s: &'a [u8], sep: &[u8], max: i64, from_right: bool) -> Vec<&'a [u8]> {
+    let mut left = usize::try_from(max).unwrap_or(usize::MAX);
+    let mut parts = Vec::new();
+    if sep.is_empty() {
+        return vec![s];
+    }
+    if from_right {
+        let mut end = s.len();
+        let mut at = s.len();
+        while left > 0 && at >= sep.len() {
+            if s[at - sep.len()..at] == *sep {
+                parts.push(&s[at..end]);
+                at -= sep.len();
+                end = at;
+                left -= 1;
+            } else {
+                at -= 1;
+            }
+        }
+        parts.push(&s[..end]);
+        parts.reverse();
+    } else {
+        let mut from = 0;
+        for at in matches(s, sep).take(left) {
+            parts.push(&s[from..at]);
+            from = at + sep.len();
+        }
+        parts.push(&s[from..]);
+    }
+    parts
+}
+
 /// Calls method `name` of `text`. The caller has checked the number of arguments.
 /// `None` means that strings have no such method.
 pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
@@ -70,19 +135,28 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             let words = s.split(is_space).filter(|w| !w.is_empty());
             Value::new_list(words.map(|w| new(w.to_vec())).collect())
         }
-        "split" => {
+        "splitlines" => Value::new_list(split_lines(s).into_iter().map(|p| new(p.to_vec())).collect()),
+        "split" | "rsplit" => {
+            let max = if args.len() > 1 { int(1, "the number of splits must be an int")? } else { -1 };
+            let parts = split_at_most(s, sub(0)?, max, name == "rsplit");
+            Value::new_list(parts.into_iter().map(|p| new(p.to_vec())).collect())
+        }
+        "partition" | "rpartition" => {
             let sep = sub(0)?;
             if sep.is_empty() {
-                return Ok(Some(Value::new_list(vec![Value::Str(Rc::clone(text))])));
+                return Err(format!("{name}: the separator is empty; give at least one character"));
             }
-            let mut parts = Vec::new();
-            let mut from = 0;
-            for at in matches(s, sep) {
-                parts.push(new(s[from..at].to_vec()));
-                from = at + sep.len();
-            }
-            parts.push(new(s[from..].to_vec()));
-            Value::new_list(parts)
+            let at = if name == "partition" {
+                find_bytes(s, sep, 0)
+            } else {
+                s.windows(sep.len()).rposition(|w| w == sep)
+            };
+            let (before, found, after) = match at {
+                Some(at) => (&s[..at], sep, &s[at + sep.len()..]),
+                None if name == "partition" => (s, &s[..0], &s[..0]),
+                None => (&s[..0], &s[..0], s),
+            };
+            Value::new_list([before, found, after].into_iter().map(|p| new(p.to_vec())).collect())
         }
         "find" => {
             let start = if args.len() > 1 { int(1, "find start must be an int")? } else { 0 };

@@ -45,7 +45,7 @@ fn alias_method(obj: &Expr, name: &mut String, args: &[Expr]) {
     let target = match METHOD_ALIASES.iter().find(|(a, _)| *a == name.as_str()) {
         Some((_, target)) => target,
         // Without a separator, `split` cuts at runs of blanks.
-        None if name == "split" && args.is_empty() => "words",
+        None if matches!(name.as_str(), "split" | "rsplit") && args.is_empty() => "words",
         None => return,
     };
     if let Expr::Ident(m) = obj {

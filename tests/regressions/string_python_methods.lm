@@ -1,0 +1,34 @@
+# splitlines, split with a limit, rsplit, partition and rpartition, as in Python.
+struct Page:
+    n: int
+impl Page:
+    fn splitlines(self):
+        return "Page.splitlines"
+    fn partition(self, sep):
+        return f"Page.partition {sep}"
+
+fn show(x):
+    print(x.splitlines())
+    print(x.partition("="))
+
+fn main():
+    for text in ["", "\n", "a", "a\n", "a\r\nb\rc\nd", "a\n\nb\r\n", "\r\n\r\n", "a\u{b}b\u{c}c\u{1c}d\u{1d}e\u{1e}f", "x\u{85}y\u{2028}z\u{2029}é"]:
+        print(text.splitlines())
+    for text in ["", ",", "a,b,c", ",a,,b,", "plain"]:
+        for max in [0, 1, 2, -1]:
+            print(max, text.split(",", max), text.rsplit(",", max))
+        print(text.rsplit(","), text.partition(","), text.rpartition(","))
+    print("aaaaa".split("aa", 1), "aaaaa".rsplit("aa", 1), "aaaaa".rsplit("aa"))
+    print("aaaaa".partition("aa"), "aaaaa".rpartition("aa"))
+    print("k::v::w".partition("::"), "k::v::w".rpartition("::"), "ab".partition("abc"), "ab".rpartition("abc"))
+    print("abc".split("", 2), "abc".rsplit("", 2), " a  b ".rsplit())
+    let key, sep, value = "name=lumen".partition("=")
+    print(key, sep, value)
+    show(Page(n: 1))
+    show("a=1\nb=2")
+    try:
+        print("abc".partition(""))
+    catch e:
+        print("caught", e)
+
+main()
