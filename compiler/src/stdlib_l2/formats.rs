@@ -220,6 +220,8 @@ pub(crate) fn toml_parse(text: &str) -> Result<Value, String> {
     let root = Rc::new(RefCell::new(LumenMap::default()));
     crate::cycles::track_map(&root);
     let mut section: Vec<String> = Vec::new();
+    // The names of the `[[list]]` headers seen so far.
+    let mut lists: std::collections::HashSet<Vec<String>> = Default::default();
     for raw in text.lines() {
         let line = strip_hash_comment(raw).trim();
         if line.is_empty() {
@@ -228,9 +230,14 @@ pub(crate) fn toml_parse(text: &str) -> Result<Value, String> {
         if line.starts_with('[') && line.ends_with(']') {
             let inner = line[1..line.len() - 1].trim_matches(['[', ']', ' ']);
             section = inner.split('.').map(|p| p.trim().to_string()).collect();
+            if line.starts_with("[[") && !lists.insert(section.clone()) {
+                return Err(format!(
+                    "encoding.toml_parse: a second '{line}' would replace the first; use toml.parse"
+                ));
+            }
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else {
+        let Some((k, v)) = line.split_once('=').filter(|(_, v)| !v.trim().is_empty()) else {
             return Err(format!("encoding.toml_parse: invalid line '{line}'"));
         };
         let path_refs: Vec<&str> = section.iter().map(|s| s.as_str()).collect();

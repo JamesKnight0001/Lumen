@@ -353,11 +353,19 @@ static LumenVal l2_parse_scalar(const char *s, size_t n) {
     return lumen_str_new_len(s, n);
 }
 
+/* Raise with a line of the text between `head` and `tail`. */
+static void l2_toml_die(const char *head, const char *line, size_t n, const char *tail) {
+    char msg[300];
+    snprintf(msg, sizeof msg, "%s%.*s%s", head, (int)(n > 150 ? 150 : n), line, tail);
+    lumen_die(msg);
+}
 LumenVal lumen_encoding_toml_parse(LumenVal sv) {
     size_t n = 0;
     const char *src = rt_str_ptr(sv, &n);
     LumenVal root = lumen_map_new();
     char **sec = NULL; size_t sec_n = 0;
+    /* The names of the `[[list]]` headers seen so far. */
+    LumenVal lists = lumen_map_new();
     size_t pos = 0;
     while (pos < n) {
         size_t eol = pos;
@@ -388,13 +396,30 @@ LumenVal lumen_encoding_toml_parse(LumenVal sv) {
                     st = i + 1;
                 }
             }
+            if (cn >= 2 && line[1] == '[') {
+                /* The parts of the name, each ended by a newline, which no
+                   part can hold. */
+                JBuf name; jb_init(&name);
+                for (size_t k = 0; k < sec_n; k++) { jb_put_mem(&name, sec[k], strlen(sec[k])); jb_putc(&name, '\n'); }
+                LumenVal key = lumen_str_new_len(name.p, name.len);
+                rt_scratch_xfree(name.p);
+                if (lumen_is_ptr(lumen_map_get(lists, key))) {
+                    for (size_t k = 0; k < sec_n; k++) free(sec[k]);
+                    free(sec);
+                    l2_toml_die("encoding.toml_parse: a second '", line, cn, "' would replace the first; use toml.parse");
+                }
+                lumen_map_set(lists, key, lumen_str_new("x"));
+            }
             continue;
         }
         const char *eq = (const char *)memchr(line, '=', cn);
-        if (!eq) {
+        const char *value = eq ? eq + 1 : line;
+        size_t value_len = eq ? cn - (size_t)(value - line) : 0;
+        l2_trim(&value, &value_len);
+        if (value_len == 0) {
             for (size_t k = 0; k < sec_n; k++) free(sec[k]);
             free(sec);
-            lumen_die("encoding.toml_parse: invalid line");
+            l2_toml_die("encoding.toml_parse: invalid line '", line, cn, "'");
         }
         const char *kp = line; size_t kl = (size_t)(eq - line);
         l2_trim_quotes(&kp, &kl);

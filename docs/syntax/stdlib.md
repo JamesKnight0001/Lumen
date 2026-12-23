@@ -379,8 +379,9 @@ which `datetime.parse` takes. `toml.stringify(map)` puts plain values before
 tables, writes `nan` and `inf`, and raises an error for `nil`, functions and
 structs. Comments are not kept.
 
-`encoding.toml_parse` is an older reader for simple files. It keeps only the
-last table of a `[[list]]` and takes unknown words as text; use `toml`.
+`encoding.toml_parse` is an older reader for simple files. It takes unknown words
+as text and cannot read a `[[list]]` of more than one table: it raises an error
+there, and for a key with no value. Use `toml`.
 
 ## The `net` module (`import net`)
 

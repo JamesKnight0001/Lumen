@@ -1,0 +1,21 @@
+import encoding
+
+# encoding.toml_parse raises where it would lose data: a second table of a
+# [[list]], and a key with no value.
+fn t(text):
+    try:
+        print(encoding.toml_parse(text))
+    catch e:
+        print(e)
+
+fn main():
+    t("a = 1\nb = \"x\"")
+    t("[[t]]\nx = 1")
+    t("[[t]]\nx = 1\n[u]\ny = 2\n[[v]]\nz = 3")
+    t("[t]\nx = 1\n[t]\ny = 2")
+    t("a = null\nb = \"\"")
+    t("[[t]]\nx = 1\n[[t]]\nx = 2")
+    t("[[a.b]]\nx = 1\n[[ a . b ]]\nx = 2")
+    t("a = ")
+    t("a =   # nothing")
+    t("[s]\nkey")

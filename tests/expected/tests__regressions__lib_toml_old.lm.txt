@@ -1,0 +1,10 @@
+{"a": 1, "b": "x"}
+{"t": {"x": 1}}
+{"t": {"x": 1}, "u": {"y": 2}, "v": {"z": 3}}
+{"t": {"x": 1, "y": 2}}
+{"a": nil, "b": ""}
+encoding.toml_parse: a second '[[t]]' would replace the first; use toml.parse
+encoding.toml_parse: a second '[[ a . b ]]' would replace the first; use toml.parse
+encoding.toml_parse: invalid line 'a ='
+encoding.toml_parse: invalid line 'a ='
+encoding.toml_parse: invalid line 'key'
