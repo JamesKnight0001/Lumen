@@ -96,6 +96,7 @@ static void gc_thread_begin(void) {
     gc_self.queue = &async_spawn_q;
     lumen_lock_acq(&gc_world_lock);
     while (gc_stopping) lumen_cond_wait(&gc_world_cv, &gc_world_lock);
+    if (!alloc_counts.limit) count_begin();
     gc_self.known = 1;
     gc_self.waiting = 0;
     gc_self.tag = gc_tag();
@@ -124,6 +125,7 @@ static void gc_thread_end(void) {
         gc_free_dead(objects, dead);
         xfree(objects);
     }
+    count_end();
     /* This thread still counts as running, so no collection reads the list. */
     lumen_lock_acq(&gc_world_lock);
     LumenThreadHeap **at = &gc_world;
@@ -141,6 +143,9 @@ static void gc_thread_end(void) {
    objects whose contents a waiting thread points into. */
 static __attribute__((noinline)) void gc_wait_begin(void) {
     if (!gc_self.known || gc_self.waiting++) return;
+    count_flush();
+    /* It cannot collect now. It asks again at its next allocation. */
+    if (alloc_counts.since_gc >= alloc_counts.limit) gc_ask_over();
     uint64_t *r = gc_self.regs;
 #if defined(__x86_64__)
     __asm__ volatile(
@@ -227,8 +232,7 @@ static int gc_world_stop(void) {
     __atomic_store_n(&gc_stopping, 1, __ATOMIC_RELEASE);
     double start = gc_now_ms();
     while (gc_running > 1 && gc_now_ms() - start < GC_STOP_MS) {
-        /* Generated code calls the collector when this count is high. */
-        __atomic_store_n(&lumen_allocs_since_gc, INT64_C(1) << 40, __ATOMIC_RELAXED);
+        gc_ask();
         lumen_cond_wait_ms(&gc_world_cv, &gc_world_lock, 1);
     }
     int still = gc_running <= 1;
@@ -238,7 +242,7 @@ static int gc_world_stop(void) {
         __atomic_store_n(&gc_stopping, 0, __ATOMIC_RELEASE);
         lumen_cond_broadcast(&gc_world_cv);
     }
-    __atomic_store_n(&lumen_allocs_since_gc, 0, __ATOMIC_RELAXED);
+    gc_ask_over();
     lumen_lock_rel(&gc_world_lock);
     return still;
 }

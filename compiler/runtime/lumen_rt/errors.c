@@ -398,11 +398,66 @@ static int lumen_double_to_int(double d, const char *what) {
     return lumen_i64_to_int(lumen_double_to_i64(d, what), what);
 }
 
+/* The blocks of all threads. A counter that every thread changes at every
+   allocation would make them wait for each other, so a thread counts for
+   itself (count_begin) and adds its numbers here when it collects, waits or
+   ends (count_flush). Threads without a heap change the sums directly. */
 static int64_t lumen_live_allocs = 0;
 static int64_t lumen_total_allocs = 0;
 
+/* Generated code calls lumen_gc_collect at a safepoint when this is 512 or
+   more. It is not a count any more: gc_ask() sets it to ask for a collection. */
 int64_t lumen_allocs_since_gc = 0;
-static LUMEN_TLS int64_t tls_allocs_since_gc = 0;
+static void gc_ask(void) {
+    const int64_t asked = INT64_C(1) << 40;
+    if (__atomic_load_n(&lumen_allocs_since_gc, __ATOMIC_RELAXED) != asked)
+        __atomic_store_n(&lumen_allocs_since_gc, asked, __ATOMIC_RELAXED);
+}
+static void gc_ask_over(void) { __atomic_store_n(&lumen_allocs_since_gc, 0, __ATOMIC_RELAXED); }
+
+/* LUMEN_GC_STRESS=n: a collection after every n allocations, to find values
+   that the collector does not see. 0 is off. */
+static size_t gc_stress = 0;
+
+typedef struct {
+    size_t since_gc;       // allocations since the last collection of this thread
+    size_t limit;          // so many ask for the next one; 0 without a heap
+    int64_t live, total;   // not in the sums yet
+} LumenAllocCounts;
+static LUMEN_TLS LumenAllocCounts alloc_counts;
+
+static void count_begin(void) {
+    alloc_counts.since_gc = 0;
+    alloc_counts.limit = gc_stress ? gc_stress : 512;
+}
+static void count_flush(void) {
+    LumenAllocCounts *c = &alloc_counts;
+    if (c->live) __atomic_add_fetch(&lumen_live_allocs, c->live, __ATOMIC_RELAXED);
+    if (c->total) __atomic_add_fetch(&lumen_total_allocs, c->total, __ATOMIC_RELAXED);
+    c->live = c->total = 0;
+}
+static void count_end(void) {
+    count_flush();
+    alloc_counts.limit = 0;
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static void count_limit(LumenAllocCounts *c) {
+    if (c->limit) gc_ask();
+    else count_flush();
+}
+static inline void count_alloc(void) {
+    LumenAllocCounts *c = &alloc_counts;
+    c->live++;
+    c->total++;
+    if (__builtin_expect(++c->since_gc >= c->limit, 0)) count_limit(c);
+}
+static inline void count_free(void) {
+    LumenAllocCounts *c = &alloc_counts;
+    c->live--;
+    if (__builtin_expect(!c->limit, 0)) count_flush();
+}
 
 /* Optional allocator injection (ABI v3). A C host may install this before the
    first export call; every runtime allocation then goes through it. `alloc`
@@ -429,29 +484,30 @@ int32_t lumen_set_allocator(const LumenAllocator *a) {
     return 0;
 }
 
-static void *xalloc(size_t n) {
+/* These two stay calls: inlined into the rare path of a small function, such as
+   lumen_from_int, they would make its usual path save registers. */
+#if defined(__GNUC__) || defined(__clang__)
+#define XALLOC_CALL __attribute__((noinline))
+#else
+#define XALLOC_CALL
+#endif
+XALLOC_CALL static void *xalloc(size_t n) {
     void *p = lumen_allocator_set
                   ? lumen_allocator.alloc(lumen_allocator.ctx, n)
                   : calloc(1, n);
     if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
-    __atomic_add_fetch(&lumen_live_allocs, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&lumen_total_allocs, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&lumen_allocs_since_gc, 1, __ATOMIC_RELAXED);
-    tls_allocs_since_gc++;
+    count_alloc();
     return p;
 }
 
 /* xalloc without zeroing, for objects whose every byte the caller writes. A
    custom allocator is used as-is (it may or may not zero). */
-static void *xalloc_uninit(size_t n) {
+XALLOC_CALL static void *xalloc_uninit(size_t n) {
     void *p = lumen_allocator_set
                   ? lumen_allocator.alloc(lumen_allocator.ctx, n)
                   : malloc(n);
     if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
-    __atomic_add_fetch(&lumen_live_allocs, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&lumen_total_allocs, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&lumen_allocs_since_gc, 1, __ATOMIC_RELAXED);
-    tls_allocs_since_gc++;
+    count_alloc();
     return p;
 }
 
@@ -468,10 +524,7 @@ static void *xrealloc(void *p, size_t n) {
         /* realloc(NULL, n) allocates: count it like xalloc, so the xfree
            that releases it balances and lumen_set_allocator sees that the
            runtime has allocated. */
-        __atomic_add_fetch(&lumen_live_allocs, 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&lumen_total_allocs, 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&lumen_allocs_since_gc, 1, __ATOMIC_RELAXED);
-        tls_allocs_since_gc++;
+        count_alloc();
     }
     return q;
 }

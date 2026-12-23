@@ -120,8 +120,7 @@ static void test_arena_insert(void) {
 static void test_callback_root(void) {
     register_callback_and_forget();
     clobber_stack();
-    lumen_allocs_since_gc = 512;
-    lumen_gc_collect();
+    lumen_gc_force();
 
     /* Only the registered callback's function object survives. Count the
        collector's objects: lumen_live_count() also counts the runtime's own

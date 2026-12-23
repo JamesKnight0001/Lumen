@@ -84,14 +84,16 @@ LumenVal lumen_map_remove(LumenVal mv, LumenVal key) {
     return v;
 }
 
-LumenVal lumen_index_get(LumenVal obj, LumenVal key) {
-    int k = obj_kind(obj);
+/* `obj[key]` for what is no list or map. Apart from lumen_index_get, which every
+   `xs[i]` calls, so that its registers and buffers cost nothing there. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static LumenVal index_get_other(LumenVal obj, LumenVal key, int k) {
     if (k == OBJ_STRUCT && lumen_has_ops) {
         void *fn = lumen_find_op(obj, LUMEN_OP_GETITEM);
         if (fn) return run2(fn, obj, key);
     }
-    if (k == OBJ_MAP) return lumen_map_index_get(obj, key);
-    if (k == OBJ_LIST) return lumen_list_get(obj, lumen_require_int(key, "list index must be int"));
     if (k == OBJ_STR) {
         LumenStr *s = (LumenStr *)unbox_ptr(obj);
         int64_t i = lumen_require_int(key, "string index must be int");
@@ -102,6 +104,12 @@ LumenVal lumen_index_get(LumenVal obj, LumenVal key) {
     char msg[128];
     snprintf(msg, sizeof msg, "cannot index %.80s", lumen_kind_name(obj));
     lumen_die(msg);
+}
+LumenVal lumen_index_get(LumenVal obj, LumenVal key) {
+    int k = obj_kind(obj);
+    if (k == OBJ_LIST) return lumen_list_get(obj, lumen_require_int(key, "list index must be int"));
+    if (k == OBJ_MAP) return lumen_map_index_get(obj, key);
+    return index_get_other(obj, key, k);
 }
 void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
     int k = obj_kind(obj);

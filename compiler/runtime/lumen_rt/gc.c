@@ -8,27 +8,24 @@ static void xfree(void *p) {
     if (p) {
         if (lumen_allocator_set) lumen_allocator.free(lumen_allocator.ctx, p);
         else free(p);
-        __atomic_sub_fetch(&lumen_live_allocs, 1, __ATOMIC_RELAXED);
+        count_free();
     }
 }
 
-int64_t lumen_live_count(void) { return __atomic_load_n(&lumen_live_allocs, __ATOMIC_RELAXED); }
-int64_t lumen_total_count(void) { return __atomic_load_n(&lumen_total_allocs, __ATOMIC_RELAXED); }
+int64_t lumen_live_count(void) {
+    return __atomic_load_n(&lumen_live_allocs, __ATOMIC_RELAXED) + alloc_counts.live;
+}
+int64_t lumen_total_count(void) {
+    return __atomic_load_n(&lumen_total_allocs, __ATOMIC_RELAXED) + alloc_counts.total;
+}
 
 static LUMEN_TLS void **gc_objects = NULL;
 static LUMEN_TLS size_t gc_count = 0;
 static LUMEN_TLS size_t gc_cap = 0;
 static LUMEN_TLS void *gc_stack_bottom = NULL;
 static int gc_enabled = 0;
-// LUMEN_GC_STRESS=1: every cooperative safepoint becomes a full collection.
-// Useful for chasing conservative-scan misses; ~3-30x slower but correct.
-static int gc_stress = 0;
 
 static LUMEN_TLS uint32_t gc_pause_depth = 0;
-
-// Allocation budget between collections. Scales with live heap size so large
-// heaps don't pay a near-full trace every 512 allocations (PERF-4/O4).
-static LUMEN_TLS size_t gc_threshold = 512;
 
 // LUMEN_GC_STATS=1: at exit, report collection count, total/max pause, and a
 // pause histogram (O4). Diagnostic only; the timer is not read unless enabled.
@@ -76,7 +73,7 @@ typedef struct {
     int from, to;                // see gc_visit
     void **gray;                 // objects whose children are not visited yet
     size_t gray_len, gray_cap;
-    size_t work;                 // slots visited (see gc_threshold)
+    size_t work;                 // slots visited (see gc_collect_now)
     size_t found;                // objects visited
 } GcWalk;
 static LUMEN_TLS GcWalk gc_walk;
@@ -528,8 +525,8 @@ static void gc_free_dead(void **objects, size_t n) {
 
 // Collects the objects of this thread. Its stack is in the candidate set.
 static void gc_collect_local(GcWalk *walk) {
-    tls_allocs_since_gc = 0;
-    __atomic_store_n(&lumen_allocs_since_gc, 0, __ATOMIC_RELAXED);
+    alloc_counts.since_gc = 0;
+    gc_ask_over();
     int tag = gc_tag();
     void **objects = gc_objects;
     size_t n = gc_count;
@@ -609,7 +606,8 @@ static void gc_collect_now(int all, int local) {
     gc_cand_reset(w);
     gc_scan(w, lo, hi);
     gc_scan_vector_registers(w);
-    if (all && gc_collect_all(w)) tls_allocs_since_gc = 0;
+    count_flush();
+    if (all && gc_collect_all(w)) alloc_counts.since_gc = 0;
     else if (local) gc_collect_local(w);
     else return;
 
@@ -619,7 +617,7 @@ static void gc_collect_now(int all, int local) {
     // collections hold many slots: visiting a slot costs about a nanosecond
     // and an allocation tens, so one allocation per 16 traced slots bounds
     // marking to a small multiple of allocation cost (PERF-01).
-    gc_threshold = 512 + gc_count / 2 + w->work / 16;
+    alloc_counts.limit = gc_stress ? gc_stress : 512 + gc_count / 2 + w->work / 16;
 
     if (gc_stats_enabled) {
         double dt = gc_now_ms() - stat_t0;
@@ -646,9 +644,8 @@ void lumen_gc_collect(void) {
     // Amortize: only collect once enough has been allocated since the last
     // run. The budget starts at 512 and grows with the surviving heap, so a
     // 100k-object program collects roughly every 50k+ allocations instead of
-    // constantly re-tracing (heap-proportional amortization). Stress mode
-    // (LUMEN_GC_STRESS=1) skips the budget so every safepoint collects.
-    int local = gc_stress || (size_t)tls_allocs_since_gc >= gc_threshold || (size_t)lumen_allocs_since_gc >= gc_threshold;
+    // constantly re-tracing (heap-proportional amortization).
+    int local = alloc_counts.since_gc >= alloc_counts.limit;
     if (__builtin_expect(!all && !local, 1)) return;
     if (!gc_enabled || !gc_stack_bottom || gc_pause_depth > 0) return;
     gc_collect_now(all, local);
@@ -677,7 +674,7 @@ void lumen_gc_report(void) {
     }
     fprintf(stderr,
             "[lumen gc] total allocations: %" PRId64 ", still live at exit: %" PRId64 "\n",
-            lumen_total_allocs, lumen_live_allocs);
+            lumen_total_count(), lumen_live_count());
     static const char *names[8] = {"?", "str", "list", "struct", "map", "func", "cbuf", "?"};
     for (int k = 1; k < 7; k++) {
         if (by_kind[k])

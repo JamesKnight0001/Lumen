@@ -143,17 +143,14 @@ static void lumen_runtime_init(void *stack_bottom, int standalone) {
     if (e && e[0] == '0') gc_enabled = 0; // LUMEN_GC=0 disables collection (diag)
     if (stats && stats[0] == '1') gc_stats_enabled = 1;
     const char *s = getenv("LUMEN_GC_STRESS");
-    if (s && s[0] == '1') {
-        gc_stress = 1;
-        gc_threshold = 1; // every safepoint collects (see lumen_gc_collect)
-    }
+    if (s) gc_stress = (size_t)strtoul(s, NULL, 10);
+    count_begin();
     if (getenv("LUMEN_NO_ARENA")) arena_enabled = 0; // force all allocs to the heap (diag)
     if (!standalone) gc_threads_used = 1;   // the host may call from any thread
 }
 
 static void lumen_tls_thread_init(void *stack_anchor) {
     gc_stack_bottom = stack_anchor;
-    gc_threshold = 512;
     gc_pause_depth = 0;
     lumen_try_stack = NULL;
     lumen_try_arena = NULL;
@@ -161,7 +158,7 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     lumen_try_depth = 0;
     lumen_try_cap = 0;
     arena_depth = 0;
-    tls_allocs_since_gc = 0;
+    count_begin();
     lumen_line_put(0);
     async_spawn_q = 0;
 }
@@ -205,6 +202,7 @@ static void lumen_tls_free_tables(void) {
 
 static void lumen_tls_thread_cleanup(void) {
     gc_thread_end();
+    count_end();
     lumen_tls_free_tables();
     gc_stack_bottom = NULL;
 }

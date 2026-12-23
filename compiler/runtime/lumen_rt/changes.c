@@ -75,8 +75,7 @@ static void gc_retire(void *p, size_t bytes) {
     gc_retired[gc_retired_len++] = p;
     __atomic_store_n(&gc_retired_bytes, gc_retired_bytes + bytes, __ATOMIC_RELAXED);
     lumen_lock_rel(&gc_retired_lock);
-    /* Generated code calls the collector when this count is high. */
-    if (gc_retired_due()) __atomic_store_n(&lumen_allocs_since_gc, INT64_C(1) << 40, __ATOMIC_RELAXED);
+    if (gc_retired_due()) gc_ask();
 }
 
 /* ---- Items ---- */

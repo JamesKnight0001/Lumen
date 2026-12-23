@@ -89,7 +89,7 @@ Remove-Item Env:LUMEN_GC_STATS
 |---|---|
 | `LUMEN_GC=1` | Prints a live-object and allocation report on standalone executable exit. |
 | `LUMEN_GC_STATS=1` | Adds the number of collections with their total and longest time, and a histogram of the times. |
-| `LUMEN_GC_STRESS=1` | Requests a full collection at cooperative GC checkpoints for runtime testing. |
+| `LUMEN_GC_STRESS=1` | Collects at the first checkpoint after every allocation, to find values that the collector does not see. A larger number collects after that many allocations. |
 | `LUMEN_NO_ARENA=1` | Disables native arena placement at runtime so eligible allocations go through the heap. |
 
 The native marker uses a worklist to traverse deep graphs. Container display limits nesting to 64 levels. The native JSON writer also has a depth limit of 512. Use acyclic data for JSON serialization.

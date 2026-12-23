@@ -802,12 +802,12 @@ LumenVal lumen_mem_ptr_sub(LumenVal av, LumenVal bv) {
 LumenVal lumen_gc_pause(void) { gc_pause_depth++; return lumen_nil(); }
 LumenVal lumen_gc_resume(void) { if (gc_pause_depth > 0) gc_pause_depth--; return lumen_nil(); }
 LumenVal lumen_gc_force(void) {
-    int64_t saved = lumen_allocs_since_gc;
-    lumen_allocs_since_gc = (int64_t)gc_threshold + 1;
+    size_t since = alloc_counts.since_gc;
+    alloc_counts.since_gc = SIZE_MAX / 2;
     gc_shared_now = 1;
     lumen_gc_collect();
     gc_shared_now = 0;
-    if (gc_pause_depth > 0) lumen_allocs_since_gc = saved;
+    if (gc_pause_depth > 0) alloc_counts.since_gc = since;
     return lumen_nil();
 }
 /* Note: boxed i64 wrapper for lumen_live_count() when called from hosted Lumen */
