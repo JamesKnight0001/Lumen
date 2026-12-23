@@ -69,17 +69,15 @@ impl Codegen {
                 let Some(what) = crate::casts::refusal(ty) else { return Ok(()) };
                 let what = self.add_string(&what);
                 let _ = write!(out, "    mov rcx, rax\n    lea rdx, [rip + {what}]\n");
+                if let Some(float) = crate::casts::float_type(ty) {
+                    let (f, round) = match float {
+                        "f32" => ("f64", "    cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n"),
+                        _ => (float, ""),
+                    };
+                    let _ = write!(out, "    call lumen_cast_{f}\n{round}    call lumen_from_double\n");
+                    return Ok(());
+                }
                 match ty {
-                    Type::Named(tn) if tn == "f64" => {
-                        out.push_str(
-                            "    call lumen_cast_f64\n    call lumen_from_double\n",
-                        );
-                    }
-                    Type::Named(tn) if tn == "f32" => {
-                        out.push_str(
-                            "    call lumen_cast_f64\n    cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double\n",
-                        );
-                    }
                     Type::Named(tn) if tn == "bool" => {
                         out.push_str(
                             "    call lumen_cast_bool\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",

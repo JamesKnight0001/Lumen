@@ -31,6 +31,14 @@ fn is_float(name: &str) -> bool {
     matches!(scalar(name), "f16" | "bf16" | "f32" | "f64")
 }
 
+/// `f16`, `bf16`, `f32` or `f64` if `ty` is one of them or another name of it.
+pub fn float_type(ty: &Type) -> Option<&str> {
+    match ty {
+        Type::Named(name) if is_float(name) => Some(scalar(name)),
+        _ => None,
+    }
+}
+
 fn is_number(name: &str) -> bool {
     is_float(name)
         || matches!(
@@ -78,7 +86,7 @@ pub fn refuse_no_float(v: &Value, what: &str) -> Result<(), String> {
 pub fn cast(v: &Value, ty: &Type) -> Result<Value, String> {
     if let (Value::Int(n), Type::Named(t)) = (v, ty) {
         return Ok(match t.as_str() {
-            "f32" | "f64" | "float" => Value::Float(*n as f64),
+            name if is_float(name) => Value::Float(*n as f64),
             "u8" => Value::Int(i64::from(*n as u8)),
             "i8" => Value::Int(i64::from(*n as i8)),
             "u16" => Value::Int(i64::from(*n as u16)),

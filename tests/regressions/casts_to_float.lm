@@ -1,0 +1,12 @@
+# Every name of a float type gives a float, with its fraction.
+fn id(v):
+    return v
+
+fn main():
+    for v in [2.75, 3, -0.5]:
+        print(id(v) as float, id(v) as f64, id(v) as c_double)
+        print(id(v) as f32, id(v) as c_float, id(v) as f16, id(v) as bf16)
+    let x = 2.75
+    let n = 3
+    print(x as float, n as float, x as f16, n as f16, n as bf16, n as c_float)
+    print(type(n as float), type(n as f16), type(n as c_double))

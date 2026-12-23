@@ -89,11 +89,19 @@ int64_t lumen_ffi_argint_of(LumenVal v, const char *what) {
     return lumen_ffi_argint(v);
 }
 
-// `v as f64` and `v as bool`.
+// `v as f64`, `v as f16`, `v as bf16` and `v as bool`.
 double lumen_cast_f64(LumenVal v, const char *what) {
     if (is_double(v)) return lumen_to_double(v);
     if (!is_int(v)) ffi_refuse(what, v);
     return (double)lumen_to_int(v);
+}
+
+double lumen_cast_f16(LumenVal v, const char *what) {
+    return lumen_raw_f16_to_f32(lumen_raw_f32_to_f16((float)lumen_cast_f64(v, what)));
+}
+
+double lumen_cast_bf16(LumenVal v, const char *what) {
+    return lumen_raw_bf16_to_f32(lumen_raw_f32_to_bf16((float)lumen_cast_f64(v, what)));
 }
 
 int32_t lumen_cast_bool(LumenVal v, const char *what) {

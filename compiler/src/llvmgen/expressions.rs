@@ -421,19 +421,18 @@ impl LlvmGen {
             Expr::Cast { expr, ty } => {
                 let v = self.gen_expr(expr, ctx, out)?;
                 let Some(what) = crate::casts::refusal(ty) else { return Ok(v) };
+                if let Some(float) = crate::casts::float_type(ty) {
+                    let f = if float == "f32" { "f64" } else { float };
+                    let mut d = self.checked(&format!("lumen_cast_{f}"), "double", &v, &what, out);
+                    if float == "f32" {
+                        let (single, wide) = (self.vreg(), self.vreg());
+                        let _ = writeln!(out, "  {single} = fptrunc double {d} to float");
+                        let _ = writeln!(out, "  {wide} = fpext float {single} to double");
+                        d = wide;
+                    }
+                    return Ok(self.box_float(&d, out));
+                }
                 match ty {
-                    Type::Named(tn) if tn == "f64" => {
-                        let d = self.checked("lumen_cast_f64", "double", &v, &what, out);
-                        Ok(self.box_float(&d, out))
-                    }
-                    Type::Named(tn) if tn == "f32" => {
-                        let d = self.checked("lumen_cast_f64", "double", &v, &what, out);
-                        let f = self.vreg();
-                        let d2 = self.vreg();
-                        let _ = writeln!(out, "  {f} = fptrunc double {d} to float");
-                        let _ = writeln!(out, "  {d2} = fpext float {f} to double");
-                        Ok(self.box_float(&d2, out))
-                    }
                     Type::Named(tn) if tn == "bool" => {
                         let t = self.checked("lumen_cast_bool", "i32", &v, &what, out);
                         let c = self.vreg();

@@ -410,9 +410,6 @@ void lumen_ffi_struct_arg(LumenVal v, void *dst, int64_t len, const LumenCFieldD
     }
 }
 
-float lumen_raw_f16_to_f32(uint16_t h);
-float lumen_raw_bf16_to_f32(uint16_t b);
-
 LumenVal lumen_list_from_cbytes(const void *src, int64_t count, int64_t elem_size, int64_t elem_kind) {
     if (count < 0) count = 0;
     LumenVal out = lumen_list_new(count);

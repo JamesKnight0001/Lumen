@@ -1,0 +1,13 @@
+# In a compiled program a cast to a half-precision type rounds to it.
+fn id(v):
+    return v
+
+fn expect(got, wanted):
+    if got != wanted:
+        raise f"got {got}, expected {wanted}"
+
+fn main():
+    expect(id(2.9) as f16, 2.900390625)
+    expect(id(-0.1) as f16, -0.0999755859375)
+    expect(id(0.000000001) as f16, 0.0)
+    expect(id(2.9) as bf16, 2.90625)
