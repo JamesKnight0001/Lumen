@@ -885,3 +885,53 @@ In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`,
 | `tensor.nd_backward(loss)` | Computes the gradients of the tensors that `loss` was made from. | |
 | `tensor.nd_grad(t)` | The gradient as a new tensor, or `nil` if there is none. | `tensor.nd_grad(tensor.nd_ones([1], "f32"))` -> `nil` |
 | `tensor.nd_zero_grad(t)` | Forgets the gradient. Call it between training steps. | |
+
+## gpu
+
+NVIDIA GPUs through CUDA, in native programs. The interpreter and the VM have no GPU: there `available` is `false` and the other functions do nothing and give `false`, `0` or an empty value. A native program without the driver or without a GPU behaves the same way, so check `available` first. `gpu.last_error` says why a call failed. A *buffer* is a handle for memory on the GPU, a *host address* is memory of the program, and sizes are in bytes.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `gpu.available()` | Whether a GPU and its driver can be used. | |
+| `gpu.device_count()` | The number of GPUs. | |
+| `gpu.device_name(id)` | The name of a GPU, counted from 0. | |
+| `gpu.init(id)` | Makes a GPU the current one. Returns whether it worked. | |
+| `gpu.set_device(id)` | The same as `init`. | |
+| `gpu.alloc(size)` | A new buffer, or `0`. | |
+| `gpu.alloc_managed(size)` | A buffer of managed memory, which the program and the GPU can both address, or `0`. | |
+| `gpu.free(buffer)` | Releases a buffer. | |
+| `gpu.buf_ptr(buffer)` | The address of a buffer on the device, or `0`. | |
+| `gpu.copy_h2d(buffer, host_address, size)` | Copies from the program to the GPU. Returns whether it worked. | |
+| `gpu.copy_d2h(host_address, buffer, size)` | Copies from the GPU to the program. | |
+| `gpu.memset(buffer, byte, size)` | Fills a buffer with a byte. | |
+| `gpu.arg_clear()` | Empties the argument list of the next launch. | |
+| `gpu.arg_buf(buffer)` | Adds a buffer to the arguments. | |
+| `gpu.arg_i32(value)` | Adds a 32-bit int. | |
+| `gpu.arg_i64(value)` | Adds a 64-bit int. | |
+| `gpu.arg_f32(value)` | Adds a 32-bit float. | |
+| `gpu.arg_f64(value)` | Adds a 64-bit float. | |
+| `gpu.launch(kernel, grid_x, grid_y, grid_z, block_x, block_y, block_z)` | Starts the kernel with this name with the collected arguments, on a grid of blocks of threads. Returns whether it started. | |
+| `gpu.set_shared_mem(size)` | The dynamic shared memory of each block for later launches. | |
+| `gpu.sync()` | Waits until the GPU has finished. | |
+| `gpu.load_ptx(ptx)` | Loads PTX text as a module and returns its handle, or `0`. | |
+| `gpu.set_module(module)` | Makes later launches look for kernels in this module; `0` for the program's own. | |
+| `gpu.unload_module(module)` | Releases a loaded module. | |
+| `gpu.alloc_pinned(size)` | Memory of the program that does not move, for fast copies. Returns its host address. | |
+| `gpu.free_pinned(host_address)` | Releases it. | |
+| `gpu.copy_h2d_async(buffer, host_address, size)` | Like `copy_h2d`, without waiting, on the current stream. | |
+| `gpu.copy_d2h_async(host_address, buffer, size)` | Like `copy_d2h`, without waiting. | |
+| `gpu.copy_d2d_async(to_buffer, from_buffer, size)` | Copies between buffers, without waiting. | |
+| `gpu.stream_create()` | A new stream, an ordered queue of work. | |
+| `gpu.set_stream(stream)` | Puts later launches and copies on this stream; `0` for the default. | |
+| `gpu.stream_sync(stream)` | Waits for the work of a stream. | |
+| `gpu.stream_destroy(stream)` | Releases a stream. | |
+| `gpu.event_create()` | A new event, a mark in a stream. | |
+| `gpu.event_record(event)` | Puts the mark at the end of the current stream. | |
+| `gpu.event_sync(event)` | Waits until the work before the mark is done. | |
+| `gpu.event_elapsed_ms(start, end)` | The milliseconds between two recorded events. | |
+| `gpu.event_destroy(event)` | Releases an event. | |
+| `gpu.graph_begin()` | Starts to record work on a stream into a graph. | |
+| `gpu.graph_end()` | Ends the recording and returns the graph, or `0`. | |
+| `gpu.graph_launch(graph)` | Runs the recorded work again. | |
+| `gpu.graph_destroy(graph)` | Releases a graph. | |
+| `gpu.last_error()` | The message of the last CUDA call that failed, or `""`. | |
