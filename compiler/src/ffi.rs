@@ -984,18 +984,18 @@ pub fn call_dll_with_abi_and_cabi(
                     return Ok(Value::Nil);
                 }
                 if rax == 0 {
-                    return Err(format!("FFI: {}!{} returned NULL for str", lib, ef.name));
+                    return Err(format!("FFI: {} returned NULL for str", descriptor.name));
                 }
                 let text = std::ffi::CStr::from_ptr(rax as *const c_char)
                     .to_str()
                     .map_err(|_| {
-                        format!("FFI: {}!{} returned invalid UTF-8 for str", lib, ef.name)
+                        format!("FFI: {} returned invalid UTF-8 for str", descriptor.name)
                     })?;
                 Value::text(text.to_string())
             }
             kind @ FfiType::Integer { .. } => Value::Int(
                 kind.normalize_integer_return(rax)
-                    .map_err(|error| format!("FFI: {}!{}: {error}", lib, ef.name))?,
+                    .map_err(|error| format!("FFI: {}: {error}", descriptor.name))?,
             ),
             FfiType::Struct(_) => unreachable!("struct return handled above"),
         })

@@ -31,11 +31,11 @@ Use the exact C widths. extern C and extern system are accepted by the parser; o
 | Lumen type | C boundary behavior |
 |---|---|
 | nil | void return |
-| bool, i8/u8 through i64/u64, int | Arguments are checked against the declared width and sign; narrow returns are normalized |
+| bool, i8/u8 through i64/u64, int | `lumen run` checks arguments against the declared width and sign. A compiled program checks that they are no list, map, struct or function, and keeps the low bits of a number that does not fit; narrow returns are normalized |
 | c_int, c_uint, c_long, c_ulong, size_t, ssize_t | C widths: LP64 on Linux and LLP64 on Windows (long is 32-bit on Windows) |
 | f32, f64 | C float or double, including mixed integer and floating-point arguments |
 | ptr, typed pointer, function pointer | Native pointer word; `cffi.cbuf` can be passed to a pointer parameter |
-| str parameter | Temporary NUL-terminated UTF-8 copy, valid for the duration of the call; interior NUL is rejected |
+| str parameter | Temporary NUL-terminated UTF-8 copy, valid for the duration of the call; interior NUL is rejected. A compiled program passes the text itself without a copy, and does not look for a NUL in it |
 | str return | Copies borrowed NUL-terminated UTF-8 without freeing it; NULL and invalid UTF-8 are errors |
 | `str?` parameter or return | Like `str`, and `nil` stands for NULL in both directions |
 | repr(C) struct pointer | Pass a writable cbuf with the native size and layout |

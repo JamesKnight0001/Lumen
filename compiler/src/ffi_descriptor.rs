@@ -100,10 +100,45 @@ impl FfiType {
     }
 }
 
+/// A C function in a message: `library!function`, or its name alone if the
+/// program does not name a library.
+pub fn c_name(library: &str, function: &str) -> String {
+    if library.is_empty() {
+        function.to_string()
+    } else {
+        format!("{library}!{function}")
+    }
+}
+
+/// What a message says about an argument that has the wrong type, up to the
+/// type. A compiled program adds that, as `argument_error` does here.
+pub fn argument_text(library: &str, function: &ExternFn, index: usize) -> String {
+    let name = c_name(library, &function.name);
+    match function.params.get(index) {
+        Some(p) => expected(
+            &name,
+            index,
+            &p.name,
+            FfiType::from_type(&p.ty)
+                .as_ref()
+                .map_or("a C value", kind_name),
+        ),
+        None => expected(&name, index, "...", VARIADIC),
+    }
+}
+
+const VARIADIC: &str = "a scalar, pointer, or string";
+
+fn expected(function: &str, index: usize, param: &str, kind: &str) -> String {
+    format!(
+        "FFI: {function} argument {} ('{param}') expected {kind}",
+        index + 1
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct ExternDescriptor {
-    pub library: String,
-    pub symbol: String,
+    pub name: String,
     pub convention: FfiConvention,
     pub function: ExternFn,
     pub params: Vec<FfiType>,
@@ -112,13 +147,14 @@ pub struct ExternDescriptor {
 
 impl ExternDescriptor {
     pub fn new(library: &str, abi: &str, function: &ExternFn) -> Result<Self, String> {
+        let name = c_name(library, &function.name);
         let convention = match abi.to_ascii_lowercase().as_str() {
             "c" => FfiConvention::C,
             "system" => FfiConvention::System,
             other => {
                 return Err(format!(
-                    "FFI: unsupported calling convention '{other}' for {}!{}",
-                    library, function.name
+                    "FFI: unsupported calling convention '{other}' for {}",
+                    name
                 ));
             }
         };
@@ -126,18 +162,14 @@ impl ExternDescriptor {
             .params
             .iter()
             .map(|param| {
-                FfiType::from_type(&param.ty).map_err(|e| {
-                    format!(
-                        "FFI: {}!{} parameter '{}': {e}",
-                        library, function.name, param.name
-                    )
-                })
+                FfiType::from_type(&param.ty)
+                    .map_err(|e| format!("FFI: {} parameter '{}': {e}", name, param.name))
             })
             .collect::<Result<Vec<_>, _>>()?;
         if function.is_variadic {
             return Err(format!(
-                "FFI: variadic extern declaration {}!{} is unsupported; declare a fixed signature",
-                library, function.name
+                "FFI: variadic extern declaration {} is unsupported; declare a fixed signature",
+                name
             ));
         }
         if params
@@ -145,27 +177,23 @@ impl ExternDescriptor {
             .any(|param| matches!(param, FfiType::Struct(_)))
         {
             return Err(format!(
-                "FFI: by-value struct parameters are unsupported in {}!{}; pass a pointer instead",
-                library, function.name
+                "FFI: by-value struct parameters are unsupported in {}; pass a pointer instead",
+                name
             ));
         }
         if params.iter().any(|param| matches!(param, FfiType::Void)) {
-            return Err(format!(
-                "FFI: void parameter in {}!{}",
-                library, function.name
-            ));
+            return Err(format!("FFI: void parameter in {}", name));
         }
         let ret = FfiType::from_type(&function.ret)
-            .map_err(|e| format!("FFI: {}!{} return type: {e}", library, function.name))?;
+            .map_err(|e| format!("FFI: {} return type: {e}", name))?;
         if matches!(ret, FfiType::Struct(_)) {
             return Err(format!(
-                "FFI: by-value struct returns are unsupported in {}!{}; use an output pointer",
-                library, function.name
+                "FFI: by-value struct returns are unsupported in {}; use an output pointer",
+                name
             ));
         }
         Ok(Self {
-            library: library.to_string(),
-            symbol: function.name.clone(),
+            name,
             convention,
             function: function.clone(),
             params,
@@ -184,9 +212,8 @@ impl ExternDescriptor {
                 ""
             };
             return Err(format!(
-                "FFI: {}!{} expected {relation} {expected} arguments, got {}",
-                self.library,
-                self.symbol,
+                "FFI: {} expected {relation} {expected} arguments, got {}",
+                self.name,
                 args.len()
             ));
         }
@@ -199,8 +226,8 @@ impl ExternDescriptor {
         if let FfiType::Struct(name) = &self.ret {
             if cabi.get(name).is_none() {
                 return Err(format!(
-                    "FFI: {}!{} uses undeclared repr(C) return type '{name}'",
-                    self.library, self.symbol
+                    "FFI: {} uses undeclared repr(C) return type '{name}'",
+                    self.name
                 ));
             }
         }
@@ -220,7 +247,7 @@ impl ExternDescriptor {
             FfiType::Bool => matches!(value, Value::Bool(_)) || matches!(value, Value::Int(0 | 1)),
             FfiType::Integer { bits, signed } => {
                 let Some(n) = integer_value(value) else {
-                    return Err(self.argument_error(index, &param.name, "an integer", value));
+                    return Err(self.argument_error(index, &param.name, kind_name(kind), value));
                 };
                 integer_fits(n, *bits, *signed)
             }
@@ -236,14 +263,14 @@ impl ExternDescriptor {
             FfiType::Struct(name) => {
                 let Some(desc) = cabi.get(name) else {
                     return Err(format!(
-                        "FFI: {}!{} parameter '{}' uses undeclared repr(C) type '{name}'",
-                        self.library, self.symbol, param.name
+                        "FFI: {} parameter '{}' uses undeclared repr(C) type '{name}'",
+                        self.name, param.name
                     ));
                 };
                 if desc.pack_fields().is_none() {
                     return Err(format!(
-                        "FFI: {}!{} cannot pass nested, array, or bitfield struct '{name}' by value",
-                        self.library, self.symbol
+                        "FFI: {} cannot pass nested, array, or bitfield struct '{name}' by value",
+                        self.name
                     ));
                 }
                 match value {
@@ -260,16 +287,15 @@ impl ExternDescriptor {
             && matches!(value, Value::Str(s) if s.as_bytes().contains(&0))
         {
             return Err(format!(
-                "FFI: {}!{} parameter '{}' contains an interior NUL",
-                self.library, self.symbol, param.name
+                "FFI: {} parameter '{}' contains an interior NUL",
+                self.name, param.name
             ));
         }
         if let FfiType::Integer { bits, signed } = kind {
             if let Some(n) = integer_value(value) {
                 return Err(format!(
-                    "FFI: {}!{} parameter '{}' value {n} is outside {}{} range",
-                    self.library,
-                    self.symbol,
+                    "FFI: {} parameter '{}' value {n} is outside {}{} range",
+                    self.name,
                     param.name,
                     if *signed { "i" } else { "u" },
                     bits
@@ -282,8 +308,8 @@ impl ExternDescriptor {
     fn validate_variadic_value(&self, value: &Value, index: usize) -> Result<(), String> {
         match value {
             Value::Str(s) if s.as_bytes().contains(&0) => Err(format!(
-                "FFI: {}!{} variadic argument {index} contains an interior NUL",
-                self.library, self.symbol
+                "FFI: {} variadic argument {index} contains an interior NUL",
+                self.name
             )),
             Value::Int(_)
             | Value::Bool(_)
@@ -291,18 +317,15 @@ impl ExternDescriptor {
             | Value::Str(_)
             | Value::CBuf(_)
             | Value::Nil => Ok(()),
-            _ => Err(self.argument_error(index, "...", "a scalar, pointer, or string", value)),
+            _ => Err(self.argument_error(index, "...", VARIADIC, value)),
         }
     }
 
-    fn argument_error(&self, index: usize, name: &str, expected: &str, value: &Value) -> String {
+    fn argument_error(&self, index: usize, param: &str, kind: &str, value: &Value) -> String {
         format!(
-            "FFI: {}!{} argument {} ('{}') expected {expected}, got {}",
-            self.library,
-            self.symbol,
-            index + 1,
-            name,
-            value_kind(value)
+            "{}, got {}",
+            expected(&self.name, index, param, kind),
+            crate::interp::kind_name(value)
         )
     }
 }
@@ -334,27 +357,12 @@ fn kind_name(kind: &FfiType) -> &'static str {
     match kind {
         FfiType::Void => "void",
         FfiType::Bool => "a bool",
-        FfiType::Integer { .. } => "an in-range integer",
+        FfiType::Integer { .. } => "an integer",
         FfiType::Float { .. } => "a number",
         FfiType::Pointer => "a pointer, cbuf, or nil",
         FfiType::CString { nullable: false } => "a NUL-free string",
         FfiType::CString { nullable: true } => "a NUL-free string or nil",
         FfiType::Struct(_) => "a matching repr(C) value, cbuf, or pointer",
-    }
-}
-
-fn value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "str",
-        Value::Bool(_) => "bool",
-        Value::Nil => "nil",
-        Value::List(_) => "list",
-        Value::Map(_) => "map",
-        Value::Func(..) => "function",
-        Value::Struct { .. } => "struct",
-        Value::CBuf(_) => "cbuf",
     }
 }
 

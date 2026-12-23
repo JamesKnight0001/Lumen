@@ -1,0 +1,27 @@
+int error: FFI: llabs argument 1 ('n') expected an integer, got list
+str error: FFI: strlen argument 1 ('text') expected a NUL-free string, got list
+ptr error: FFI: memcmp argument 1 ('a') expected a pointer, cbuf, or nil, got list
+float error: FFI: sqrt argument 1 ('x') expected a number, got list
+int error: FFI: llabs argument 1 ('n') expected an integer, got map
+str error: FFI: strlen argument 1 ('text') expected a NUL-free string, got map
+ptr error: FFI: memcmp argument 1 ('a') expected a pointer, cbuf, or nil, got map
+float error: FFI: sqrt argument 1 ('x') expected a number, got map
+int error: FFI: llabs argument 1 ('n') expected an integer, got Point
+str error: FFI: strlen argument 1 ('text') expected a NUL-free string, got Point
+ptr error: FFI: memcmp argument 1 ('a') expected a pointer, cbuf, or nil, got Point
+float error: FFI: sqrt argument 1 ('x') expected a number, got Point
+int error: FFI: llabs argument 1 ('n') expected an integer, got fn
+str error: FFI: strlen argument 1 ('text') expected a NUL-free string, got fn
+ptr error: FFI: memcmp argument 1 ('a') expected a pointer, cbuf, or nil, got fn
+float error: FFI: sqrt argument 1 ('x') expected a number, got fn
+float error: FFI: sqrt argument 1 ('x') expected a number, got str
+float error: FFI: sqrt argument 1 ('x') expected a number, got cbuf
+int 5
+int 4611686018427387905
+int 1
+float 3.0
+float 3.0
+float 1.0
+str 4
+ptr 0
+ptr 0

@@ -394,7 +394,7 @@ impl Interp {
 }
 
 /// A value's type for an error message: what `type()` says, or a struct's name.
-fn kind_name(v: &Value) -> &str {
+pub(crate) fn kind_name(v: &Value) -> &str {
     match v {
         Value::Int(_) => "i64",
         Value::Float(_) => "f64",

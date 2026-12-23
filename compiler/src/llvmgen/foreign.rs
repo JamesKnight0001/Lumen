@@ -45,15 +45,15 @@ impl LlvmGen {
         } else {
             None
         };
+        let lib = self.extern_libs.get(&ef.name).cloned().unwrap_or_default();
         for (i, a) in args.iter().enumerate() {
             let av = self.gen_expr(a, ctx, out)?;
+            let what = crate::ffi_descriptor::argument_text(&lib, ef, i);
             let (llty, reg): (String, String) = if let Some(p) = ef.params.get(i) {
                 match &p.ty {
                     Type::Named(n) if n == "f16" => {
-                        self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
                         self.need("lumen_raw_f32_to_f16", "i16 @lumen_raw_f32_to_f16(float)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                        let raw = self.ffi_arg("argf32", &av, &what, out);
                         let bits = self.vreg();
                         let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
                         let f = self.vreg();
@@ -63,10 +63,8 @@ impl LlvmGen {
                         ("i16".into(), h)
                     }
                     Type::Named(n) if n == "bf16" => {
-                        self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
                         self.need("lumen_raw_f32_to_bf16", "i16 @lumen_raw_f32_to_bf16(float)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                        let raw = self.ffi_arg("argf32", &av, &what, out);
                         let bits = self.vreg();
                         let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
                         let f = self.vreg();
@@ -76,9 +74,7 @@ impl LlvmGen {
                         ("i16".into(), h)
                     }
                     Type::Named(n) if n == "f32" => {
-                        self.need("lumen_ffi_argf32", "i64 @lumen_ffi_argf32(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argf32(i64 {av})");
+                        let raw = self.ffi_arg("argf32", &av, &what, out);
                         let bits = self.vreg();
                         let _ = writeln!(out, "  {bits} = trunc i64 {raw} to i32");
                         let f = self.vreg();
@@ -86,49 +82,37 @@ impl LlvmGen {
                         ("float".into(), f)
                     }
                     Type::Named(n) if n == "f64" => {
-                        self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argdouble(i64 {av})");
+                        let raw = self.ffi_arg("argdouble", &av, &what, out);
                         let d = self.vreg();
                         let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
                         ("double".into(), d)
                     }
                     Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let raw = self.ffi_arg("argint", &av, &what, out);
                         let x = self.vreg();
                         let _ = writeln!(out, "  {x} = trunc i64 {raw} to i8");
                         ("i8".into(), x)
                     }
                     Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let raw = self.ffi_arg("argint", &av, &what, out);
                         let x = self.vreg();
                         let _ = writeln!(out, "  {x} = trunc i64 {raw} to i16");
                         ("i16".into(), x)
                     }
                     Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let raw = self.ffi_arg("argint", &av, &what, out);
                         let x = self.vreg();
                         let _ = writeln!(out, "  {x} = trunc i64 {raw} to i32");
                         ("i32".into(), x)
                     }
                     Type::Ptr(_) => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let raw = self.ffi_arg("argint", &av, &what, out);
                         let ptr_r = self.vreg();
                         let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
                         ("ptr".into(), ptr_r)
                     }
                     Type::Named(n) if matches!(n.as_str(), "ptr" | "str") => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let raw = self.ffi_arg("argint", &av, &what, out);
                         let ptr_r = self.vreg();
                         let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
                         ("ptr".into(), ptr_r)
@@ -160,30 +144,22 @@ impl LlvmGen {
                         }
                     }
                     _ => {
-                        self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                        let raw = self.vreg();
-                        let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                        let raw = self.ffi_arg("argint", &av, &what, out);
                         ("i64".into(), raw)
                     }
                 }
             } else if self.known_float(a, ctx) {
-                self.need("lumen_ffi_argdouble", "i64 @lumen_ffi_argdouble(i64)");
-                let raw = self.vreg();
-                let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argdouble(i64 {av})");
+                let raw = self.ffi_arg("argdouble", &av, &what, out);
                 let d = self.vreg();
                 let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
                 ("double".into(), d)
             } else if matches!(a, Expr::Str(_) | Expr::FStr(_)) {
-                self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                let raw = self.vreg();
-                let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                let raw = self.ffi_arg("argint", &av, &what, out);
                 let ptr_r = self.vreg();
                 let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
                 ("ptr".into(), ptr_r)
             } else {
-                self.need("lumen_ffi_argint", "i64 @lumen_ffi_argint(i64)");
-                let raw = self.vreg();
-                let _ = writeln!(out, "  {raw} = call i64 @lumen_ffi_argint(i64 {av})");
+                let raw = self.ffi_arg("argint", &av, &what, out);
                 ("i64".into(), raw)
             };
             let by_value = matches!(ef.params.get(i).map(|p| &p.ty), Some(Type::Named(n)) if self.cabi.get(n).is_some());
@@ -267,8 +243,7 @@ impl LlvmGen {
         }
         if let Some(nullable) = crate::cabi::extern_str_return(&ef.ret) {
             self.need("lumen_ffi_retstr", "i64 @lumen_ffi_retstr(i64, ptr, i64)");
-            let lib = self.extern_libs.get(&ef.name).map_or("", String::as_str);
-            let who = self.dyn_str(&format!("{lib}!{}", ef.name));
+            let who = self.dyn_str(&crate::ffi_descriptor::c_name(&lib, &ef.name));
             let r = self.vreg();
             let _ = writeln!(
                 out,
@@ -345,5 +320,16 @@ impl LlvmGen {
             }
         }
         Ok(r)
+    }
+
+    /// The value of an argument, checked and converted by the runtime function
+    /// `lumen_ffi_<how>_of`. `what` begins its message for a wrong type.
+    fn ffi_arg(&mut self, how: &str, value: &str, what: &str, out: &mut String) -> String {
+        let f = format!("lumen_ffi_{how}_of");
+        self.need(&f, &format!("i64 @{f}(i64, ptr)"));
+        let what = self.dyn_str(what);
+        let raw = self.vreg();
+        let _ = writeln!(out, "  {raw} = call i64 @{f}(i64 {value}, ptr {what})");
+        raw
     }
 }

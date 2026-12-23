@@ -68,6 +68,43 @@ int64_t lumen_ffi_argf32(LumenVal v) {
     return (int64_t)bits;
 }
 
+// The value of argument `v` of an extern call. A list, map, struct or function
+// is no C value, and text or a buffer is no number. `what` is the message up
+// to the type, from `argument_text` in ffi_descriptor.rs.
+static int ffi_is_object(LumenVal v) {
+    if (!lumen_is_ptr(v) || is_int(v)) return 0;
+    int kind = ((LumenObj *)unbox_ptr(v))->kind;
+    return kind != OBJ_STR && kind != OBJ_CBUF;
+}
+
+static void ffi_refuse(const char *what, LumenVal v) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s, got %s", what, lumen_kind_name(v));
+    lumen_die(msg);
+}
+
+int64_t lumen_ffi_argint_of(LumenVal v, const char *what) {
+    if (is_int(v)) return lumen_to_int(v);
+    if (ffi_is_object(v)) ffi_refuse(what, v);
+    return lumen_ffi_argint(v);
+}
+
+int64_t lumen_ffi_argdouble_of(LumenVal v, const char *what) {
+    if (is_double(v)) {
+        double d = lumen_to_double(v);
+        int64_t bits;
+        memcpy(&bits, &d, 8);
+        return bits;
+    }
+    if (lumen_is_ptr(v) && !is_int(v)) ffi_refuse(what, v);
+    return lumen_ffi_argdouble(v);
+}
+
+int64_t lumen_ffi_argf32_of(LumenVal v, const char *what) {
+    if (lumen_is_ptr(v) && !is_int(v)) ffi_refuse(what, v);
+    return lumen_ffi_argf32(v);
+}
+
 int64_t lumen_ffi_argvar(LumenVal v) {
     if (is_double(v)) {
         double d = lumen_to_double(v);
@@ -76,6 +113,11 @@ int64_t lumen_ffi_argvar(LumenVal v) {
         return bits;
     }
     return lumen_ffi_argint(v);
+}
+
+int64_t lumen_ffi_argvar_of(LumenVal v, const char *what) {
+    if (ffi_is_object(v)) ffi_refuse(what, v);
+    return lumen_ffi_argvar(v);
 }
 
 #if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))

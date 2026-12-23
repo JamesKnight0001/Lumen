@@ -457,6 +457,9 @@ impl LlvmGen {
     }
 
     pub(super) fn dyn_str(&mut self, s: &str) -> String {
+        if let Some(g) = self.dyn_strs.get(s) {
+            return g.clone();
+        }
         let (enc, n) = encode_cstr(s);
         let g = format!("@.dynstr{}", self.str_count);
         self.str_count += 1;
@@ -464,6 +467,7 @@ impl LlvmGen {
             self.globals,
             "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\""
         );
+        self.dyn_strs.insert(s.to_string(), g.clone());
         g
     }
 

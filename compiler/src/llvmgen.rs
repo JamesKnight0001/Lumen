@@ -74,6 +74,8 @@ pub struct LlvmGen {
 
     pub(crate) declared: std::collections::BTreeSet<String>,
     pub(crate) str_count: usize,
+    /// The texts for runtime messages, by their content.
+    pub(crate) dyn_strs: std::collections::HashMap<String, String>,
     str_cache: HashMap<String, String>,
     /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
     /// the struct has fields a Lumen value cannot fill).
@@ -189,6 +191,7 @@ impl LlvmGen {
             body: String::new(),
             declared: std::collections::BTreeSet::new(),
             str_count: 0,
+            dyn_strs: std::collections::HashMap::new(),
             str_cache: HashMap::new(),
             struct_descs: HashMap::new(),
             lit_slots: HashMap::new(),

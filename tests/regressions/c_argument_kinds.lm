@@ -1,0 +1,37 @@
+# A list, map, struct or function is no C value, and text is no C number. A
+# value whose type is known only at run time gets the same error everywhere.
+import cffi
+
+struct Point:
+    x: i64
+
+extern "C":
+    fn llabs(n: i64) -> i64
+    fn strlen(text: str) -> u64
+    fn memcmp(a: ptr, b: ptr, n: u64) -> i32
+    fn sqrt(x: f64) -> f64
+
+fn attempt(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "error:", e)
+
+fn main():
+    let buffer = cffi.cbuf(8)
+    let values = [[1, 2], {"a": 1}, Point(x: 1), attempt]
+    for v in values:
+        attempt("int", fn() = llabs(v))
+        attempt("str", fn() = strlen(v))
+        attempt("ptr", fn() = memcmp(v, buffer, 8))
+        attempt("float", fn() = sqrt(v))
+    for v in ["9", buffer]:
+        attempt("float", fn() = sqrt(v))
+    # These are fine.
+    for v in [-5, -4611686018427387905, true]:
+        attempt("int", fn() = llabs(v))
+    for v in [9, 9.0, true]:
+        attempt("float", fn() = sqrt(v))
+    attempt("str", fn() = strlen("four"))
+    for v in [buffer, cffi.addr(buffer)]:
+        attempt("ptr", fn() = memcmp(v, buffer, 8))

@@ -184,6 +184,7 @@ CASES = [
     ("tests/regressions/vm_catchable_loop_errors.lm", "both", None),
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
+    ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
     ("tests/regressions/closure_callbacks.lm", "both", None),  # C calls closures with captures, and reads strings by address
     ("tests/regressions/unicode_paths_env.lm", "both", None),  # environment variables and file paths are UTF-8 on every engine
     # One runtime error format on every engine (LANG-25)

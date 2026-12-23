@@ -51,28 +51,30 @@ impl Codegen {
             None
         };
 
+        let lib = self.extern_libs.get(&ef.name).cloned().unwrap_or_default();
         for (i, a) in args.iter().enumerate() {
             self.gen_expr(a, ctx, out)?;
+            let what = self.add_string(&crate::ffi_descriptor::argument_text(&lib, ef, i));
+            // The value in rax, checked and converted.
+            let checked = |how: &str| format!("    mov rcx, rax\n    lea rdx, [rip + {what}]\n    call lumen_ffi_{how}_of\n");
             if let Some(p) = ef.params.get(i) {
                 match &p.ty {
                     Type::Named(n) if n == "f16" => {
-                        out.push_str(
-                            "    mov rcx, rax\n    call lumen_ffi_argf32\n    movd xmm0, eax\n    call lumen_raw_f32_to_f16\n    movzx eax, ax\n",
-                        );
+                        out.push_str(&checked("argf32"));
+                        out.push_str("    movd xmm0, eax\n    call lumen_raw_f32_to_f16\n    movzx eax, ax\n");
                         arg_kind.push(0);
                     }
                     Type::Named(n) if n == "bf16" => {
-                        out.push_str(
-                            "    mov rcx, rax\n    call lumen_ffi_argf32\n    movd xmm0, eax\n    call lumen_raw_f32_to_bf16\n    movzx eax, ax\n",
-                        );
+                        out.push_str(&checked("argf32"));
+                        out.push_str("    movd xmm0, eax\n    call lumen_raw_f32_to_bf16\n    movzx eax, ax\n");
                         arg_kind.push(0);
                     }
                     Type::Named(n) if n == "f32" => {
-                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argf32\n");
+                        out.push_str(&checked("argf32"));
                         arg_kind.push(32);
                     }
                     Type::Named(n) if n == "f64" => {
-                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argdouble\n");
+                        out.push_str(&checked("argdouble"));
                         arg_kind.push(64);
                     }
                     Type::Named(n) if self.cabi.get(n).is_some() => {
@@ -109,12 +111,12 @@ impl Codegen {
                         arg_kind.push(0);
                     }
                     _ => {
-                        out.push_str("    mov rcx, rax\n    call lumen_ffi_argint\n");
+                        out.push_str(&checked("argint"));
                         arg_kind.push(0);
                     }
                 }
             } else {
-                out.push_str("    mov rcx, rax\n    call lumen_ffi_argvar\n");
+                out.push_str(&checked("argvar"));
                 arg_kind.push(255);
             }
             let t = self.temp(ctx);
@@ -174,8 +176,7 @@ impl Codegen {
             return Ok(());
         }
         if let Some(nullable) = crate::cabi::extern_str_return(&ef.ret) {
-            let lib = self.extern_libs.get(&ef.name).map_or("", String::as_str);
-            let who = self.add_string(&format!("{lib}!{}", ef.name));
+            let who = self.add_string(&crate::ffi_descriptor::c_name(&lib, &ef.name));
             let _ = writeln!(
                 out,
                 "    mov rcx, rax\n    lea rdx, [rip + {who}]\n    mov r8d, {}\n    call lumen_ffi_retstr",

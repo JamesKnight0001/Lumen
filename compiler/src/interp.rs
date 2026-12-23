@@ -15,7 +15,7 @@ mod statements;
 mod expressions;
 mod calls;
 mod operators;
-pub(crate) use operators::unary_error;
+pub(crate) use operators::{kind_name, unary_error};
 pub(crate) mod order;
 mod string_methods;
 mod vm_methods;
