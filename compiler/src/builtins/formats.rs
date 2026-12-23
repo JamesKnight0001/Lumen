@@ -122,6 +122,39 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "encoding",
+        name: "from_codepoint",
+        arity: 1,
+        symbol: "lumen_encoding_from_codepoint",
+        eval: |a| {
+            let Value::Int(n) = arg(a, 0)? else {
+                return Err("encoding.from_codepoint takes an int".into());
+            };
+            let c = u32::try_from(*n).ok().and_then(char::from_u32).ok_or(
+                "encoding.from_codepoint: not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF",
+            )?;
+            Ok(str_val(c.to_string()))
+        },
+    },
+    ModuleFn {
+        module: "encoding",
+        name: "codepoint",
+        arity: 1,
+        symbol: "lumen_encoding_codepoint",
+        eval: |a| {
+            let Value::Str(s) = arg(a, 0)? else {
+                return Err("encoding.codepoint takes a string".into());
+            };
+            // The first character, or one broken byte.
+            let first = s.pieces().into_iter().next();
+            let c = first.as_ref().and_then(|p| p.as_utf8()).and_then(|p| p.chars().next());
+            match c {
+                Some(c) => Ok(Value::Int(c as i64)),
+                None => Err("encoding.codepoint: the text does not start with a UTF-8 character".into()),
+            }
+        },
+    },
+    ModuleFn {
+        module: "encoding",
         name: "b64url_encode",
         arity: 1,
         symbol: "lumen_encoding_b64url_encode",

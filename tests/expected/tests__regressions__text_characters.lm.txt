@@ -1,0 +1,30 @@
+[] 0 0
+["a", "b", "c"] 3 3
+["h", "é", "l", "l", "o", " ", "€", "5", " ", "😀"] 10 16
+["日", "本", "語"] 3 9
+4 4 [1, 1, 1, 1]
+true
+65 1 1 65
+233 2 1 233
+8364 3 1 8364
+128512 4 1 128512
+0 1 1 0
+127 1 1 127
+128 2 1 128
+2047 2 1 2047
+2048 3 1 2048
+55295 3 1 55295
+57344 3 1 57344
+65535 3 1 65535
+65536 4 1 65536
+1114111 4 1 1114111
+€ 8364
+["é|", "€|"]
+["a|", "b|", "c|"]
+Word.chars
+["h", "é"]
+caught encoding.from_codepoint: not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF
+caught encoding.from_codepoint: not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF
+caught encoding.from_codepoint: not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF
+caught encoding.codepoint: the text does not start with a UTF-8 character
+caught encoding.codepoint: the text does not start with a UTF-8 character

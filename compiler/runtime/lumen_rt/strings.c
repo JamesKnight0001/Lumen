@@ -81,6 +81,52 @@ LumenVal lumen_str_split(LumenVal v, LumenVal sepv) {
     return out;
 }
 
+/* ---- Text by characters ----
+   The length of the UTF-8 character at the start of s[0..n], 0 if there is
+   none there: a broken or too long form, a surrogate, or above U+10FFFF. */
+static size_t utf8_char_len(const unsigned char *s, size_t n) {
+    unsigned char c = s[0], low = 0x80, high = 0xbf;
+    size_t len;
+    if (c < 0x80) return 1;
+    if (c >= 0xc2 && c <= 0xdf) len = 2;
+    else if (c >= 0xe0 && c <= 0xef) {
+        len = 3;
+        if (c == 0xe0) low = 0xa0;
+        if (c == 0xed) high = 0x9f;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        len = 4;
+        if (c == 0xf0) low = 0x90;
+        if (c == 0xf4) high = 0x8f;
+    } else return 0;
+    if (len > n || s[1] < low || s[1] > high) return 0;
+    for (size_t i = 2; i < len; i++)
+        if ((s[i] & 0xc0) != 0x80) return 0;
+    return len;
+}
+
+/* The characters of the string; a byte that belongs to none is one of its own. */
+LumenVal lumen_str_chars(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal out = lumen_list_new(4);
+    for (size_t at = 0; at < s->len;) {
+        size_t n = utf8_char_len((const unsigned char *)s->data + at, s->len - at);
+        if (!n) n = 1;
+        lumen_list_push(out, lumen_str_new_len(s->data + at, n));
+        at += n;
+    }
+    return out;
+}
+
+LumenVal lumen_str_char_count(LumenVal v) {
+    LumenStr *s = as_str(v);
+    int64_t count = 0;
+    for (size_t at = 0; at < s->len; count++) {
+        size_t n = utf8_char_len((const unsigned char *)s->data + at, s->len - at);
+        at += n ? n : 1;
+    }
+    return lumen_from_int(count);
+}
+
 /* ---- Python's line, split and partition methods ---- */
 static void push_part(LumenVal out, const char *p, size_t n) {
     lumen_list_push(out, lumen_str_new_len(p, n));

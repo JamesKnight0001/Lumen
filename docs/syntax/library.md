@@ -41,6 +41,8 @@ A search reads the text once, whatever the pattern. A pattern that is not valid 
 
 | Function | What it does | Example |
 | --- | --- | --- |
+| `encoding.codepoint(text)` | The code point of the first character. Raises if the text is empty or does not start with a UTF-8 character. | `encoding.codepoint("€")` -> `8364` |
+| `encoding.from_codepoint(code)` | The character with that code point, as UTF-8 text. Raises for a number that is no code point. | `encoding.from_codepoint(233)` -> `é` |
 | `encoding.b64url_encode(bytes)` | Base64 text for URLs and file names, without `=` at the end. | `encoding.b64url_encode("hi?>")` -> `aGk_Pg` |
 | `encoding.b64url_decode(text)` | The bytes in such a text. Raises if it is not valid. | `encoding.b64url_decode("aGk")` -> `[104, 105]` |
 | `encoding.csv_parse(text)` | Rows of CSV as lists of text. The [`csv`](#csv) module has more options. | `encoding.csv_parse("a,b\n1,2")` -> `[["a", "b"], ["1", "2"]]` |

@@ -216,6 +216,8 @@ pub const ADDED_METHODS: &[(&str, usize, &str)] = &[
     ("pop", 2, "lumen_map_pop_or"),
     ("update", 1, "lumen_map_update"),
     ("setdefault", 2, "lumen_map_setdefault"),
+    ("chars", 0, "lumen_str_chars"),
+    ("char_count", 0, "lumen_str_char_count"),
     ("splitlines", 0, "lumen_str_splitlines"),
     ("split", 2, "lumen_str_split_max"),
     ("rsplit", 1, "lumen_str_rsplit"),

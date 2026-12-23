@@ -7,7 +7,7 @@ use crate::lstr::{find_bytes, LStr};
 const NAMES: &[&str] = &[
     "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
-    "zfill", "words", "splitlines", "rsplit", "partition", "rpartition",
+    "zfill", "words", "chars", "char_count", "splitlines", "rsplit", "partition", "rpartition",
 ];
 
 pub(crate) fn is_string_method(name: &str) -> bool {
@@ -135,6 +135,8 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             let words = s.split(is_space).filter(|w| !w.is_empty());
             Value::new_list(words.map(|w| new(w.to_vec())).collect())
         }
+        "chars" => Value::new_list(text.pieces().into_iter().map(Value::text).collect()),
+        "char_count" => Value::Int(text.pieces().len() as i64),
         "splitlines" => Value::new_list(split_lines(s).into_iter().map(|p| new(p.to_vec())).collect()),
         "split" | "rsplit" => {
             let max = if args.len() > 1 { int(1, "the number of splits must be an int")? } else { -1 };

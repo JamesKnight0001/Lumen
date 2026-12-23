@@ -1,0 +1,39 @@
+# Text by characters: chars, char_count and the code point functions.
+import encoding
+
+struct Word:
+    n: int
+impl Word:
+    fn chars(self):
+        return "Word.chars"
+
+fn show(x):
+    print(x.chars())
+
+fn main():
+    for text in ["", "abc", "héllo €5 😀", "日本語"]:
+        print(text.chars(), text.char_count(), len(text))
+    # Bytes that are no UTF-8 come one by one.
+    let broken = "a€"[0:2] + "é"[1] + "z"
+    print(broken.char_count(), len(broken), [len(c) for c in broken.chars()])
+    print("".join(broken.chars()) == broken)
+    for code in [65, 233, 8364, 128512, 0, 127, 128, 2047, 2048, 55295, 57344, 65535, 65536, 1114111]:
+        let c = encoding.from_codepoint(code)
+        print(code, len(c), c.char_count(), encoding.codepoint(c))
+    print(encoding.from_codepoint(8364), encoding.codepoint("€uro"))
+    for text in ["é€", "abc"]:
+        print([f"{c}|" for c in text.chars()])
+    show(Word(n: 1))
+    show("hé")
+    for bad in [-1, 55296, 1114112]:
+        try:
+            print(encoding.from_codepoint(bad))
+        catch e:
+            print("caught", e)
+    for bad in ["", "é"[1]]:
+        try:
+            print(encoding.codepoint(bad))
+        catch e:
+            print("caught", e)
+
+main()

@@ -157,6 +157,31 @@ characters, while native builds emit one byte. A loop over a string gives whole 
 under `lumen run` and single bytes in a native build, so use `s[i]` when the
 text may not be ASCII.
 
+### Text by characters
+
+`len`, indexing and slicing count bytes. To work with characters, use
+`s.chars()`, a list with one string for each character, and `s.char_count()`,
+their number. A byte that belongs to no UTF-8 character is a piece of its own,
+so joining the list gives the string back. `encoding.codepoint` and
+`encoding.from_codepoint` convert between a character and its code point, for
+all of Unicode and on every engine.
+
+```lumen
+import encoding
+
+let price = "€5"
+print(len(price), price.char_count())   # 4 2
+print(price.chars())                    # ["€", "5"]
+print(encoding.codepoint(price))        # 8364
+print(encoding.from_codepoint(8364))    # €
+# Pad to a width in characters.
+let name = "Zoë"
+print(name + " ".repeat(6 - name.char_count()) + "|")  # Zoë   |
+```
+
+A character here is one code point. An accent that is written as a code point of
+its own counts as a character, and wide characters count once.
+
 ## Ordering
 
 Strings compare lexicographically by byte. Within ASCII, uppercase

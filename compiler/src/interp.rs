@@ -1040,7 +1040,7 @@ const MAP_METHODS: &[&str] = &[
 const STR_METHODS: &[&str] = &[
     "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
     "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
-    "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines",
+    "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines", "chars", "char_count",
 ];
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -1201,7 +1201,7 @@ pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Resu
         },
         "string" => match name {
             "len" | "upper" | "lower" | "trim" | "lstrip" | "rstrip" | "capitalize"
-            | "swapcase" | "title" | "words" | "splitlines" => Some(MethodArity::Exact(0)),
+            | "swapcase" | "title" | "words" | "splitlines" | "chars" | "char_count" => Some(MethodArity::Exact(0)),
             "find" => Some(MethodArity::Between(1, 2)),
             "split" | "rsplit" => Some(MethodArity::Between(1, 2)),
             "starts_with" | "ends_with" | "contains" | "count" | "rfind" | "partition" | "rpartition"
