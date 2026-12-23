@@ -232,9 +232,9 @@ print(Dog(name: "Rex").speak())   # Rex says woof
 
 ## Loops and tuples
 
-There is no `pass` or `with`. Lists and maps have
-[comprehensions](../syntax/maps.md#map-comprehensions) with one `for`. Use
-`defer` for cleanup. A pair is a two-element list, which a `for` loop and a
+`pass`, `a, b = b, a`, `0 < x < 10`, functions inside functions and
+[comprehensions](../syntax/maps.md#map-comprehensions) with several `for`
+clauses work as in Python. There is no `with`: use `defer` for cleanup. A pair is a two-element list, which a `for` loop and a
 comprehension take apart: `[k for k, v in d.items()]`.
 
 ```lumen

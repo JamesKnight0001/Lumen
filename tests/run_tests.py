@@ -267,6 +267,7 @@ CASES = [
     ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash
     ("tests/regressions/struct_keys_without_hash.lm", "both", None),
     ("tests/regressions/struct_sets.lm", "both", None),
+    ("tests/regressions/python_forms.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),

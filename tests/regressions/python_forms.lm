@@ -1,0 +1,109 @@
+# Forms that Lumen shares with Python: chained comparisons, swaps, functions
+# inside functions, `pass`, `else if` and several loops in a comprehension.
+
+struct Box:
+    lo: int
+    hi: int
+
+impl Box:
+    fn holds(self, x):
+        return self.lo <= x < self.hi
+
+fn say(x):
+    print("say", x)
+    return x
+
+fn chains():
+    let x = 5
+    print(0 < x < 10, 0 < x < 3, 9 > x >= 5 > 1, 1 < 2 < 3 < 3)
+    print(0 <= x - 5 < 1, not 0 < x < 3, (1 < 2) == true)
+    print("a" < "b" < "c", 0.5 < 1 < 1.5)
+    # Each operand runs once, and none after the first failure.
+    print(say(1) < say(2) < say(3))
+    print(say(1) < say(0) < say(3))
+    print(Box(1, 4).holds(3), Box(1, 4).holds(4))
+    mut n = 0
+    while 0 <= n < 3:
+        n += 1
+    print(n)
+
+fn swaps():
+    mut a = 1
+    mut b = 2
+    a, b = b, a
+    print(a, b)
+    let xs = [1, 2, 3]
+    xs[0], xs[2] = xs[2], xs[0]
+    print(xs)
+    let box = Box(1, 2)
+    box.lo, box.hi = box.hi, box.lo
+    print(box.lo, box.hi)
+    a, b, xs[1] = [7, 8, 9]
+    print(a, b, xs)
+    let c, d = 1, "two"
+    print(c, d)
+    # Fibonacci needs both old values.
+    mut p, q = 0, 1
+    for i in 0..10:
+        p, q = q, p + q
+    print(p, q)
+
+fn nested():
+    mut total = 0
+    fn add(n: int) -> int:
+        total += n
+        return total
+    fn fact(n):
+        if n < 2:
+            return 1
+        return n * fact(n - 1)
+    fn twice(f, x) = f(f(x))
+    fn nothing():
+        pass
+    add(2)
+    add(3)
+    print(total, fact(5), twice(fn(v): v * 3, 2), nothing())
+    if total > 1:
+        fn inner(): return "inner"
+        print(inner())
+    print([1, 2, 3].map(add))
+
+fn kind(n):
+    if n < 0:
+        return "negative"
+    else if n == 0:
+        return "zero"
+    else if 0 < n < 10:
+        return "small"
+    else:
+        return "large"
+
+enum Shape:
+    Dot
+    Circle(r: int)
+
+fn radius(s):
+    if s == nil:
+        return -1
+    else if let Shape.Circle(r) = s:
+        return r
+    else if true:
+        return 0
+
+fn loops():
+    print([a * b for a in [1, 2] for b in [3, 4]])
+    print([[a, b] for a in 0..3 for b in 0..a])
+    print([x for row in [[1, 2], [3], []] for x in row if x != 2])
+    print({a: b for a in 0..3 if a > 0 if a < 2 for b in ["x", "y"]})
+    print([k + v for m in [{"a": "1"}, {"b": "2"}] for k, v in m.items()])
+
+fn main():
+    chains()
+    swaps()
+    nested()
+    print(kind(-1), kind(0), kind(5), kind(50))
+    print(radius(nil), radius(Shape.Circle(4)), radius(Shape.Dot))
+    loops()
+    for i in 0..2:
+        pass
+    print("end")

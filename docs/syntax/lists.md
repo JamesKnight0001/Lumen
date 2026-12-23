@@ -115,6 +115,14 @@ print([key for key in {"a": 1, "b": 2}])  # ["a", "b"]
 print(["even" if n % 2 == 0 else "odd" for n in 0..3])
 ```
 
+A comprehension can have several `for` clauses, each with its own `if`. The
+first one is the outer loop:
+
+```lumen
+print([a * b for a in [1, 2] for b in [3, 4]])            # [3, 4, 6, 8]
+print([x for row in [[1, 2], [3]] for x in row if x > 1])   # [2, 3]
+```
+
 When joining mixed values, convert the elements explicitly, for example
 `[str(x) for x in [1, 2]].join(",")`. Native builds require string
 elements for `join`, while the interpreter also converts other values.

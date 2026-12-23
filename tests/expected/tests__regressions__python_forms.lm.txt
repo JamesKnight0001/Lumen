@@ -1,0 +1,29 @@
+true false true false
+true true true
+true true
+say 1
+say 2
+say 3
+true
+say 1
+say 0
+false
+true false
+3
+2 1
+[3, 2, 1]
+2 1
+7 8 [3, 9, 1]
+1 two
+55 89
+5 120 18 nil
+inner
+[6, 8, 11]
+negative zero small large
+-1 4 0
+[3, 4, 6, 8]
+[[1, 0], [2, 0], [2, 1]]
+[1, 3]
+{1: "y"}
+["a1", "b2"]
+end

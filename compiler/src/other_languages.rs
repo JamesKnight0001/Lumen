@@ -33,7 +33,7 @@ pub fn undefined_name(word: &str) -> Option<&'static str> {
         "None" | "null" | "NULL" | "nullptr" | "undefined" => "write `nil`",
         "True" => "write `true`",
         "False" => "write `false`",
-        "pass" => "write `nil` for a block that does nothing",
+        "pass" => "`pass` is a statement of its own; write `nil` for no value",
         "this" => "a method names its object: `fn area(self):`",
         "isinstance" | "typeof" => "`type(x)` gives the name of a type, such as \"i64\" or \"str\"",
         "list" => "`[]` is a list, and `xs.copy()` copies one",
@@ -70,7 +70,6 @@ pub fn syntax_help(tokens: &[Token], at: usize) -> Option<&'static str> {
         at >= 1 && (next_to(at - 1, at) || at >= 2 && next_to(at - 2, at - 1))
     };
     match (before, here) {
-        (Some(Tok::Else), Some(Tok::If)) => return Some("write `elif`"),
         (Some(Tok::For), Some(Tok::LParen)) | (Some(Tok::LParen), _) if first == Some(&Tok::For) || before == Some(&Tok::For) => {
             return Some("write `for i in 0..n:`")
         }

@@ -54,12 +54,11 @@ impl Parser {
         // fall through to a shared end-of-line check that rejects trailing junk.
         let stmt = match self.peek() {
             Tok::Fn if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
+                return self.nested_fn();
+            }
+            Tok::Ident(_) if self.at_pass() => {
                 self.advance();
-                let at = self.place(self.pos);
-                let name = self.ident()?;
-                return Err(format!(
-                    "{at}: a function cannot be declared inside another; move `{name}` out, or write `let {name} = fn(...):`"
-                ));
+                Stmt::ExprStmt(Expr::Nil)
             }
             Tok::If => return self.parse_if(),
             Tok::Match => return self.parse_match(),
@@ -295,7 +294,13 @@ impl Parser {
                         names.push(self.ident()?);
                     }
                     self.expect(&Tok::Assign)?;
-                    let value = self.parse_expr()?;
+                    let line = self.line();
+                    let mut values = self.values_for(names.len(), line)?;
+                    let value = if values.len() == 1 {
+                        values.remove(0)
+                    } else {
+                        Expr::List(values)
+                    };
                     let stmt = self.lower_destructure(names, value, mutable)?;
                     self.end_stmt()?;
                     return Ok(stmt);
@@ -381,7 +386,9 @@ impl Parser {
             }
             _ => {
                 let e = self.parse_expr()?;
-                if self.eat(&Tok::Assign) {
+                if self.check(&Tok::Comma) && self.assigns_on_this_line() {
+                    self.assign_several(e)?
+                } else if self.eat(&Tok::Assign) {
                     let value = self.parse_expr()?;
                     match e {
                         Expr::Deref(inner) => Stmt::DerefAssign {
@@ -641,8 +648,7 @@ impl Parser {
             let mut els = None;
             self.skip_newlines();
             if self.eat(&Tok::Else) {
-                self.expect(&Tok::Colon)?;
-                els = Some(self.parse_block()?);
+                els = Some(self.parse_else()?);
             }
             self.mprelude.push(Stmt::Let {
                 name: tname,
@@ -670,8 +676,7 @@ impl Parser {
                 let b = self.parse_block()?;
                 elifs.push((c, b));
             } else if self.eat(&Tok::Else) {
-                self.expect(&Tok::Colon)?;
-                els = Some(self.parse_block()?);
+                els = Some(self.parse_else()?);
                 break;
             } else {
                 break;
@@ -683,6 +688,21 @@ impl Parser {
             elifs,
             els,
         })
+    }
+
+    /// What follows an `else`: a block, or another `if`, which is then the only
+    /// statement of the block.
+    fn parse_else(&mut self) -> PResult<Vec<Stmt>> {
+        if !self.check(&Tok::If) {
+            self.expect(&Tok::Colon)?;
+            return self.parse_block();
+        }
+        let line = self.line() as u32;
+        let inner = self.parse_if()?;
+        let mut block = vec![Stmt::SrcLine(line)];
+        block.append(&mut self.mprelude);
+        block.push(inner);
+        Ok(block)
     }
 
     // `let a, b, c = expr`: bind RHS to a temp once, then bind each name to an

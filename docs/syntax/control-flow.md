@@ -12,7 +12,8 @@ else:
     print("C")
 ```
 
-`elif` and `else` are optional. Conditions accept a boolean or `nil`, which
+`elif` and `else` are optional, and `else if` is the same as `elif`. A block that
+does nothing is `pass`. Conditions accept a boolean or `nil`, which
 selects the false branch. To test a number or a collection, write the
 comparison explicitly, such as `count != 0` or `len(names) > 0`.
 

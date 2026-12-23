@@ -177,6 +177,25 @@ let evens = [1, 2, 3, 4, 5, 6].filter(fn(v) = v % 2 == 0)   # [2, 4, 6]
 let squares = [1, 2, 3, 4].map(fn(v) = v * v)               # [1, 4, 9, 16]
 ```
 
+### A function inside a function
+
+`fn name(params):` inside a function makes a closure with that name. It can call
+itself, and it is known from its own line on. Types of parameters are checked;
+the result type is a note for the reader. Default values, type parameters and
+`self` need a function outside.
+
+```lumen
+fn total(items):
+    mut sum = 0
+    fn add(price: int):
+        sum += price
+    for item in items:
+        add(item)
+    return sum
+
+print(total([3, 4]))              # 7
+```
+
 ## Exporting a function from a DLL
 
 `export fn` exposes a typed C entry point when building a library. For a

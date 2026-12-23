@@ -127,7 +127,21 @@ for x, y in points:
     print(x + y)              # 0, then 7
 ```
 
-Lumen evaluates the right side once, then reads indices `0`, `1`, and so
+The values can also stand one by one. An assignment without `let` takes several
+names, fields or elements in the same way. All values are computed before the
+first is stored, so two variables can swap:
+
+```lumen
+mut a, b = 1, 2
+a, b = b, a
+print(a, b)                   # 2 1
+
+let xs = [1, 2, 3]
+xs[0], xs[2] = xs[2], xs[0]
+print(xs)                     # [3, 2, 1]
+```
+
+With a single value on the right side, Lumen evaluates it once, then reads indices `0`, `1`, and so
 on, one per name. Extra elements are ignored. If an index is missing,
 destructuring raises an out-of-range error.
 

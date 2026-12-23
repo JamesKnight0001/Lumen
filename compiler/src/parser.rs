@@ -9,6 +9,7 @@ mod items;
 mod statements;
 mod expressions;
 mod comprehension;
+mod short_forms;
 mod enums;
 mod fstring;
 use enums::*;

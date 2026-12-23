@@ -187,6 +187,10 @@ impl Parser {
                 continue;
             }
             let rhs = self.parse_bp(rbp)?;
+            if let (Some(first), Some(_)) = (short_forms::ordering(&op), short_forms::ordering(self.peek())) {
+                lhs = self.comparison_chain(lhs, first, rhs)?;
+                continue;
+            }
             let bop = match op {
                 Tok::QuestionQuestion => BinOp::Coalesce,
                 Tok::Plus => BinOp::Add,

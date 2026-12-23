@@ -161,6 +161,16 @@ print(1 == 1.0)         # true
 print("Dog" < "dog")    # true   (uppercase 'D' sorts before lowercase 'd')
 ```
 
+`<`, `<=`, `>` and `>=` can stand in a chain. Each value is computed once, and
+none after the first comparison that fails. `==` and `!=` are not part of a
+chain: `a == b == c` compares the result of `a == b` with `c`.
+
+```lumen
+let x = 5
+print(0 < x < 10)                 # true
+print(0 <= x <= 3)                # false
+```
+
 Lists, maps, functions, byte buffers, and structs without an `__eq__` method
 compare by identity: `==` is true only when both sides are the same object. Two
 separately built lists with equal items are not `==`. The same rule applies when
