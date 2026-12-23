@@ -49,7 +49,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
                         parts.push(FStrPart::Expr(Expr::Method {
                             obj: Box::new(Expr::Ident("#fmt".into())),
                             name: "spec".into(),
-                            args: vec![e, Expr::Str(std::sync::Arc::new(spec.to_string().into()))],
+                            args: vec![e, spec_expr(spec, line)?],
                         }));
                     } else {
                         parts.push(FStrPart::Expr(e));
@@ -75,6 +75,16 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
         parts.push(FStrPart::Lit(lit));
     }
     Ok(parts)
+}
+
+/// The format spec as a value. As in Python, `{...}` inside it is replaced by
+/// what it evaluates to, so `{x:.{digits}f}` works.
+fn spec_expr(spec: &str, line: usize) -> PResult<Expr> {
+    if spec.contains('{') {
+        Ok(Expr::FStr(parse_fstring(spec, line)?))
+    } else {
+        Ok(Expr::Str(std::sync::Arc::new(spec.to_string().into())))
+    }
 }
 
 pub(super) fn split_fstring_format(s: &str) -> (&str, Option<&str>) {

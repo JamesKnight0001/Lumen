@@ -125,6 +125,7 @@ CASES = [
     ("tests/g_nan.lm",               "both", None),  # NaN printing + int/round(NaN)
     # --- regression corpus for the P0/P1 fixes ---
     ("tests/regressions/top_dce.lm",         "both", None),
+    ("tests/regressions/fstring_nested_spec.lm", "both", None),
     ("tests/regressions/main_once.lm",       "both", None),
     ("tests/regressions/method_dispatch.lm", "both", None),
     ("tests/regressions/list_and_arena.lm",  "both", None),

@@ -1,0 +1,12 @@
+# `{...}` inside a format spec is a value, as in Python.
+fn show(x, precision, width):
+    return f"[{x:.{precision}f}] [{x:>{width}.{precision + 1}f}]"
+
+fn main():
+    let x = 3.14159
+    let fill = "*"
+    let align = "^"
+    print(show(x, 2, 10))
+    print(f"[{'ab':{fill}{align}{2 * 3}}]")
+    for p in 0..3:
+        print(f"{x:.{p}e}")

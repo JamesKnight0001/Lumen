@@ -50,6 +50,15 @@ print(f"{12345.678:.2e} {1e10:g}")      # 1.23e+04 1e+10
 print(f"[{'name':8}] [{'name':.2}]")    # [name    ] [na]
 ```
 
+`{...}` inside a spec is replaced by its value first, so the width or the
+precision can be computed. There is no `!r` or `!s`; write `str(x)`.
+
+```lumen
+let width = 8
+let digits = 3
+print(f"[{3.14159:{width}.{digits}f}]")   # [   3.142]
+```
+
 | Part | Meaning |
 | --- | --- |
 | `<` `>` `^` `=` | left, right, centered, or padding between sign and digits; a character in front of it is the fill |
