@@ -7,7 +7,7 @@ pub(super) fn fatal(msg: &str) -> ! {
         let code = error_code_for("error", msg);
         let file = current_file();
         eprintln!(
-            "{{\"code\":\"{code}\",\"kind\":\"error\",\"message\":\"{}\",\"file\":\"{}\",\"line\":null,\"column\":null}}",
+            "{{\"code\":\"{code}\",\"kind\":\"error\",\"message\":\"{}\",\"file\":\"{}\",\"line\":null,\"column\":null,\"end_column\":null}}",
             json_escape(msg),
             json_escape(&file)
         );
@@ -69,6 +69,37 @@ pub(super) fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
     (None, None)
 }
 
+/// The part of source line `text` that an error is about, as 1-based character
+/// columns: the first one and the one after the last. `byte_col` is the start
+/// if the compiler pass knew it. Otherwise it is where the first name that the
+/// message quotes stands in the line, if there is no doubt which one is meant.
+fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, usize)> {
+    use lumenc::lexer::{Lexer, Tok};
+    let indent = text.len() - text.trim_start().len();
+    let tokens = Lexer::new(&text[indent..]).tokenize().unwrap_or_default();
+    let (start, end) = match byte_col {
+        Some(c) => {
+            let end = tokens.iter().find(|t| t.start + indent == c && t.start > 0).map(|t| t.col + indent);
+            (c, end.unwrap_or(c + 1))
+        }
+        None => {
+            let name = msg.split('\'').nth(1)?;
+            let mut places = tokens.iter().enumerate().filter(|(i, t)| {
+                let member = *i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
+                t.start > 0 && matches!(&t.tok, Tok::Ident(n) if n == name) && !(member && msg.contains("undefined"))
+            });
+            let (_, first) = places.next()?;
+            if !msg.contains("undefined") && places.next().is_some() {
+                return None;
+            }
+            (first.start + indent, first.col + indent)
+        }
+    };
+    let column = |byte: usize| text.char_indices().take_while(|(i, _)| *i + 1 < byte).count() + 1;
+    let first = column(start);
+    Some((first, column(end).max(first + 1)))
+}
+
 pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
     let msg = &lumenc::imports::demangle_message(msg);
     let (raw_line, col_no) = find_line_col(msg);
@@ -96,13 +127,19 @@ pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
         let shown = display_path(f);
         headline = headline.replace(&format!("line {raw}"), &format!("{shown} line {l}"));
     }
+    if let Some(c) = col_no {
+        headline = headline.replacen(&format!(", col {c}:"), ":", 1);
+    }
+    let text = line_no.and_then(|n| src.lines().nth(n.checked_sub(1)?));
+    let span = text.and_then(|t| error_span(t, col_no, msg));
     let code = error_code_for(kind, msg);
     if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
         let file = module_file.as_deref().map(display_path).unwrap_or_else(current_file);
         let line_j = line_no.map_or("null".to_string(), |n| n.to_string());
-        let col_j = col_no.map_or("null".to_string(), |c| c.to_string());
+        let (col_j, end_j) =
+            span.map_or(("null".to_string(), "null".to_string()), |(a, b)| (a.to_string(), b.to_string()));
         eprintln!(
-            "{{\"code\":\"{code}\",\"kind\":\"{}\",\"message\":\"{}\",\"file\":\"{}\",\"line\":{line_j},\"column\":{col_j}}}",
+            "{{\"code\":\"{code}\",\"kind\":\"{}\",\"message\":\"{}\",\"file\":\"{}\",\"line\":{line_j},\"column\":{col_j},\"end_column\":{end_j}}}",
             json_escape(kind),
             json_escape(&headline),
             json_escape(&file),
@@ -118,18 +155,18 @@ pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
     if let Some(l) = line_no {
         let file = module_file.as_deref().map(display_path).unwrap_or_else(current_file);
         if !file.is_empty() {
-            let col = col_no.map_or(String::new(), |c| format!(":{c}"));
+            let col = span.map_or(String::new(), |(c, _)| format!(":{c}"));
             eprintln!("  --> {file}:{l}{col}");
         }
     }
     if let Some(n) = line_no {
-        if let Some(text) = src.lines().nth(n - 1) {
+        if let Some(text) = text {
             eprintln!("  {n:>4} | {text}");
-            let pad = match col_no {
-                Some(c) => c.saturating_sub(1).min(text.len()),
-                None => text.len().saturating_sub(text.trim_start().len()),
-            };
-            eprintln!("       | {}^", " ".repeat(pad));
+            let indent = text.chars().take_while(|c| c.is_whitespace()).count();
+            let (first, end) = span.unwrap_or((indent + 1, indent + 2));
+            // Keep tabs, so that the marks stand under the text.
+            let pad: String = text.chars().take(first - 1).map(|c| if c == '\t' { c } else { ' ' }).collect();
+            eprintln!("       | {pad}{}", "^".repeat(end - first));
         } else {
             eprintln!("  (at line {n})");
         }

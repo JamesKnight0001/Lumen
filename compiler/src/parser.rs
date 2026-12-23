@@ -103,9 +103,25 @@ impl Parser {
     fn line(&self) -> usize {
         self.toks[self.pos].line
     }
-    /// Line of the token `advance` just returned, for errors about it.
-    fn prev_line(&self) -> usize {
-        self.toks[self.pos.saturating_sub(1)].line
+    /// `line N, col C` of the token at `idx`, for the start of an error.
+    fn place(&self, idx: usize) -> String {
+        let t = &self.toks[idx.min(self.toks.len() - 1)];
+        // The end of a line or block has no text. What is missing there belongs
+        // after the last token, not on the next line.
+        if matches!(t.tok, Tok::Newline | Tok::Dedent | Tok::Eof) {
+            if let Some(last) = self.toks[..idx.min(self.toks.len())].iter().rfind(|t| t.start > 0) {
+                return format!("line {}, col {}", last.line, last.col);
+            }
+        }
+        match t.start {
+            0 => format!("line {}", t.line),
+            c => format!("line {}, col {c}", t.line),
+        }
+    }
+    /// The place of `t`, which `advance` just returned. `advance` stays on the
+    /// end of the file.
+    fn place_of(&self, t: &Tok) -> String {
+        self.place(if *t == Tok::Eof { self.pos } else { self.pos.saturating_sub(1) })
     }
     fn advance(&mut self) -> Tok {
         let t = self.toks[self.pos].tok.clone();
@@ -130,8 +146,8 @@ impl Parser {
             Ok(())
         } else {
             Err(format!(
-                "line {}: expected {:?}, found {:?}",
-                self.line(),
+                "{}: expected {}, found {}",
+                self.place(self.pos),
                 t,
                 self.peek()
             ))
@@ -154,8 +170,8 @@ impl Parser {
             Ok(())
         } else {
             Err(format!(
-                "line {}: unexpected {:?} after statement (expected end of line)",
-                self.line(),
+                "{}: expected the end of the line, found {}",
+                self.place(self.pos),
                 self.peek()
             ))
         }
@@ -243,7 +259,7 @@ impl Parser {
     fn ident(&mut self) -> PResult<String> {
         match self.advance() {
             Tok::Ident(s) => Ok(s),
-            other => Err(ident_error(self.prev_line(), &other)),
+            other => Err(ident_error(self.place_of(&other), &other)),
         }
     }
 
@@ -258,7 +274,7 @@ impl Parser {
             Tok::Dynamic => Ok("dynamic".into()),
             Tok::Weak => Ok("weak".into()),
             Tok::Repr => Ok("repr".into()),
-            other => Err(ident_error(self.prev_line(), &other)),
+            other => Err(ident_error(self.place_of(&other), &other)),
         }
     }
 
@@ -480,10 +496,10 @@ fn validate_control_stmt(stmt: &Stmt, in_fn: bool, in_loop: bool) -> PResult<()>
 }
 
 /// Error text for an identifier position, using the spelling of reserved words.
-fn ident_error(line: usize, found: &Tok) -> String {
+fn ident_error(place: String, found: &Tok) -> String {
     match crate::lexer::keyword_spelling(found) {
-        Some(k) => format!("line {line}: `{k}` is a keyword and cannot be used as a name"),
-        None => format!("line {line}: expected identifier, found {found:?}"),
+        Some(k) => format!("{place}: `{k}` is a keyword and cannot be used as a name"),
+        None => format!("{place}: expected a name, found {found}"),
     }
 }
 
@@ -579,16 +595,19 @@ mod tests {
                 tok: crate::lexer::Tok::Ident("f".into()),
                 line: 1,
                 col: 1,
+                start: 1,
             },
             crate::lexer::Token {
                 tok: crate::lexer::Tok::LParen,
                 line: 1,
                 col: 2,
+                start: 2,
             },
             crate::lexer::Token {
                 tok: crate::lexer::Tok::Ident("x".into()),
                 line: 1,
                 col: 3,
+                start: 3,
             },
         ];
         let result = std::panic::catch_unwind(|| Parser::new(toks).parse_program());

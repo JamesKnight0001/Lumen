@@ -123,9 +123,78 @@ pub enum Tok {
     Eof,
 }
 
+/// The token as a reader of an error message knows it.
 impl fmt::Display for Tok {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self)
+        let symbol = match self {
+            Tok::Int(n) => return write!(f, "`{n}`"),
+            Tok::Float(x) => return write!(f, "`{x}`"),
+            Tok::Ident(n) => return write!(f, "`{n}`"),
+            Tok::Str(_) | Tok::FStr(_) | Tok::ByteStr(_) | Tok::Utf16Str(_) => return f.write_str("a string"),
+            Tok::Newline => return f.write_str("the end of the line"),
+            Tok::Indent => return f.write_str("an indented block"),
+            Tok::Dedent => return f.write_str("the end of the block"),
+            Tok::Eof => return f.write_str("the end of the file"),
+            Tok::SelfKw => "self",
+            Tok::TypeKw => "type",
+            Tok::Plus => "+",
+            Tok::Minus => "-",
+            Tok::Star => "*",
+            Tok::StarStar => "**",
+            Tok::Slash => "/",
+            Tok::Percent => "%",
+            Tok::PlusEq => "+=",
+            Tok::MinusEq => "-=",
+            Tok::StarEq => "*=",
+            Tok::SlashEq => "/=",
+            Tok::EqEq => "==",
+            Tok::NotEq => "!=",
+            Tok::Lt => "<",
+            Tok::LtEq => "<=",
+            Tok::Gt => ">",
+            Tok::GtEq => ">=",
+            Tok::Assign => "=",
+            Tok::Colon => ":",
+            Tok::Comma => ",",
+            Tok::Dot => ".",
+            Tok::Arrow => "->",
+            Tok::FatArrow => "=>",
+            Tok::LParen => "(",
+            Tok::RParen => ")",
+            Tok::LBracket => "[",
+            Tok::RBracket => "]",
+            Tok::LBrace => "{",
+            Tok::RBrace => "}",
+            Tok::DotDot => "..",
+            Tok::DotDotEq => "..=",
+            Tok::Ellipsis => "...",
+            Tok::Semi => ";",
+            Tok::At => "@",
+            Tok::AtEq => "@=",
+            Tok::Amp => "&",
+            Tok::Pipe => "|",
+            Tok::PipeGt => "|>",
+            Tok::Question => "?",
+            Tok::QuestionDot => "?.",
+            Tok::QuestionQuestion => "??",
+            Tok::QuestionQuestionEq => "??=",
+            Tok::Caret => "^",
+            Tok::Tilde => "~",
+            Tok::Shl => "<<",
+            Tok::Shr => ">>",
+            Tok::AmpEq => "&=",
+            Tok::PipeEq => "|=",
+            Tok::CaretEq => "^=",
+            Tok::ShlEq => "<<=",
+            Tok::ShrEq => ">>=",
+            Tok::PercentEq => "%=",
+            Tok::SlashSlash => "//",
+            Tok::SlashSlashEq => "//=",
+            Tok::StarStarEq => "**=",
+            // Every other token is a keyword, spelled like its variant.
+            keyword => return write!(f, "`{}`", format!("{keyword:?}").to_lowercase()),
+        };
+        write!(f, "`{symbol}`")
     }
 }
 
@@ -133,7 +202,11 @@ impl fmt::Display for Tok {
 pub struct Token {
     pub tok: Tok,
     pub line: usize,
+    /// Where the token ends: the 1-based byte column after it.
     pub col: usize,
+    /// The 1-based byte column where it starts, 0 if that is on another line
+    /// or the token has no text.
+    pub start: usize,
 }
 
 pub struct Lexer<'a> {
@@ -141,6 +214,8 @@ pub struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
+    /// Line and column where the current token starts.
+    start: (usize, usize),
     indents: Vec<usize>,
     pending: Vec<Token>,
     at_line_start: bool,
@@ -234,6 +309,7 @@ impl<'a> Lexer<'a> {
             pos,
             line: 1,
             col: 1,
+            start: (0, 0),
             indents: vec![0],
             pending: Vec::new(),
             at_line_start: true,
@@ -285,10 +361,12 @@ impl<'a> Lexer<'a> {
             tok,
             line: self.line,
             col: self.col,
+            start: if self.start.0 == self.line { self.start.1 } else { 0 },
         }
     }
 
     fn next_token(&mut self) -> Result<Token, String> {
+        self.start = (0, 0);
         if let Some(t) = self.pending.pop() {
             return Ok(t);
         }
@@ -331,6 +409,7 @@ impl<'a> Lexer<'a> {
             }
         }
 
+        self.start = (self.line, self.col);
         let c = self.peek();
         if c == 0 {
             // At end of input, flush any still-open indentation as Dedents

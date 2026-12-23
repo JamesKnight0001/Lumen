@@ -813,6 +813,6 @@ fn lumen_test_names_the_imported_file_and_line() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(text.contains("tests/broken.lm line 3: `end` is a keyword"), "{text}");
+    assert!(text.contains("tests/broken.lm line 3, col 5: `end` is a keyword"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }

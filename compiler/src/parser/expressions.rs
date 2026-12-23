@@ -442,7 +442,7 @@ impl Parser {
                     Tok::Str(t) => t,
                     other => {
                         return Err(format!(
-                            "line {}: asm() expects template string first, found {:?}",
+                            "line {}: asm() expects template string first, found {}",
                             self.line(),
                             other
                         ))
@@ -453,7 +453,7 @@ impl Parser {
                     Tok::Str(c) => c,
                     other => {
                         return Err(format!(
-                            "line {}: asm() expects constraint string second, found {:?}",
+                            "line {}: asm() expects constraint string second, found {}",
                             self.line(),
                             other
                         ))
@@ -532,6 +532,7 @@ impl Parser {
                                 tok: Tok::Newline,
                                 line: self.line(),
                                 col: 0,
+                                start: 0,
                             },
                         );
                     }
@@ -632,8 +633,8 @@ impl Parser {
                 Ok(Expr::Map(entries))
             }
             other => Err(format!(
-                "line {}: unexpected token in expression: {:?}",
-                self.prev_line(),
+                "{}: expected an expression, found {}",
+                self.place_of(&other),
                 other
             )),
         }

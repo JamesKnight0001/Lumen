@@ -14,7 +14,7 @@ impl Parser {
                     Tok::Int(n) => n.to_string(),
                     other => {
                         return Err(format!(
-                            "line {}: expected attribute argument, found {:?}",
+                            "line {}: expected attribute argument, found {}",
                             self.line(),
                             other
                         ))
@@ -125,7 +125,7 @@ impl Parser {
             )
         {
             return Err(format!(
-                "line {}: attribute '@{}' cannot be applied to {:?}",
+                "line {}: attribute '@{}' cannot be applied to {}",
                 self.line(),
                 attrs[0].name,
                 self.peek()
@@ -219,7 +219,7 @@ impl Parser {
                                 Tok::Str(s) => abi = Some(s),
                                 other => {
                                     return Err(format!(
-                                        "line {}: expected ABI string after extern, found {:?}",
+                                        "line {}: expected ABI string after extern, found {}",
                                         self.line(),
                                         other
                                     ))
@@ -312,7 +312,7 @@ impl Parser {
                             }
                             other => {
                                 return Err(format!(
-                                    "line {}: align(N) requires a positive power-of-two integer, found {:?}",
+                                    "line {}: align(N) requires a positive power-of-two integer, found {}",
                                     self.line(),
                                     other
                                 ))
@@ -427,7 +427,7 @@ impl Parser {
                     Tok::Ident(c) => crate::ast::ArrayLen::Const(c),
                     other => {
                         return Err(format!(
-                            "line {}: expected integer or const identifier for array length, found {:?}",
+                            "line {}: expected integer or const identifier for array length, found {}",
                             self.line(),
                             other
                         ));
@@ -485,8 +485,8 @@ impl Parser {
             Tok::Nil => Ok(Type::Nil),
             Tok::SelfKw => Ok(Type::Named("Self".into())),
             other => Err(format!(
-                "line {}: expected type, found {:?}",
-                self.prev_line(),
+                "{}: expected type, found {}",
+                self.place_of(&other),
                 other
             )),
         }
@@ -1010,7 +1010,7 @@ impl Parser {
             Tok::Str(s) => s,
             other => {
                 return Err(format!(
-                    "line {}: expected ABI string, found {:?}",
+                    "line {}: expected ABI string, found {}",
                     self.line(),
                     other
                 ))
@@ -1021,7 +1021,7 @@ impl Parser {
                 Tok::Str(s) => s,
                 other => {
                     return Err(format!(
-                        "line {}: expected library string, found {:?}",
+                        "line {}: expected library string, found {}",
                         self.line(),
                         other
                     ))
