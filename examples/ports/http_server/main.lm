@@ -45,8 +45,7 @@ fn quote(text):
 
 # `email.utils.formatdate(seconds, usegmt=True)`.
 fn http_date(seconds):
-    let t = datetime.parts(seconds)
-    return f"{days()[t['weekday']]}, {t['day']:02} {months()[t['month'] - 1]} {t['year']:04} {t['hour']:02}:{t['minute']:02}:{t['second']:02} GMT"
+    return datetime.format(seconds, "%a, %d %b %Y %H:%M:%S GMT")
 
 fn number(text):
     if len(text) == 0 or len(text) > 9:

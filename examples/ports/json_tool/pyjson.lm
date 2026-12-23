@@ -9,6 +9,7 @@
 # holds the text CPython would print for it. That keeps integers of any size
 # and the difference between `1` and `1.0`. `dumps` also takes Lumen numbers.
 import bytes
+import encoding
 import math
 
 const MAX_DEPTH = 900
@@ -30,15 +31,6 @@ struct Style:
 
 # ---------------------------------------------------------------- errors
 
-# CPython counts characters, Lumen strings count bytes.
-fn count_chars(s, lo, hi):
-    let n = 0
-    for k in lo..hi:
-        let b = ord(s[k])
-        if b < 128 or b >= 192:
-            n += 1
-    return n
-
 fn fail(s, message, at):
     let line = 1
     let start = 0
@@ -46,8 +38,9 @@ fn fail(s, message, at):
         if s[k] == "\n":
             line += 1
             start = k + 1
-    let col = count_chars(s, start, at) + 1
-    let pos = count_chars(s, 0, at)
+    let col = s[start:at].char_count() + 1
+    # CPython counts characters, `len` and `at` count bytes.
+    let pos = s[0:at].char_count()
     raise f"{message}: line {line} column {col} (char {pos})"
 
 # The first byte sequence that is not UTF-8, described as CPython does.
@@ -174,18 +167,13 @@ fn scan_number(r):
 
 # ---------------------------------------------------------------- strings
 
-# The bytes of one code point. A lone surrogate is kept as three bytes, so
-# that it can be written out as `\udxxx` again.
+# The bytes of one code point. A lone surrogate is no character, so
+# `encoding.from_codepoint` refuses it. It is kept as three bytes, so that it
+# can be written out as `\udxxx` again.
 fn utf8_of(code):
-    if code < 128:
-        return chr(code)
-    let hex = ""
-    if code < 2048:
-        hex = f"{192 + code / 64:02x}{128 + code % 64:02x}"
-    elif code < 65536:
-        hex = f"{224 + code / 4096:02x}{128 + code / 64 % 64:02x}{128 + code % 64:02x}"
-    else:
-        hex = f"{240 + code / 262144:02x}{128 + code / 4096 % 64:02x}{128 + code / 64 % 64:02x}{128 + code % 64:02x}"
+    if code < 55296 or code > 57343:
+        return encoding.from_codepoint(code)
+    let hex = f"{224 + code / 4096:02x}{128 + code / 64 % 64:02x}{128 + code % 64:02x}"
     return bytes.to_str(bytes.from_hex(hex))
 
 # Four hex digits at `at`, or -1.
@@ -390,7 +378,7 @@ fn quote(s, ensure_ascii):
                 else:
                     escaped = u_escape(code)
             elif code >= 55296 and code <= 57343:
-                let at = count_chars(s, 0, i)
+                let at = s[0:i].char_count()
                 raise f"'utf-8' codec can't encode character '{u_escape(code)}' in position {at}: surrogates not allowed"
         if escaped != "":
             parts.push(s[plain:i])

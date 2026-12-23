@@ -38,13 +38,24 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `print(x, file=sys.stderr)` | `io.eprintln(x)` |
 | `sys.exit(2)` | `os.exit(2)` |
 | `x if c else y` | `x if c else y` |
-| `s.splitlines()` | `s.split("\n")` |
+| `s.splitlines()` | `s.splitlines()` |
+| `s.split(sep, 1)`, `s.rsplit(sep, 1)` | `s.split(sep, 1)`, `s.rsplit(sep, 1)` |
+| `head, _, tail = s.partition(sep)` | `let head, found, tail = s.partition(sep)` (also `rpartition`) |
+| `len(s)`, `list(s)` for characters | `s.char_count()`, `s.chars()` (`len(s)` counts bytes) |
+| `chr(8364)`, `ord("€")` | `encoding.from_codepoint(8364)`, `encoding.codepoint("€")` |
+| `d.pop(k)`, `d.pop(k, None)` | `d.pop(k)`, `d.pop(k, nil)` |
+| `d.setdefault(k, [])`, `d.update(e)` | `d.setdefault(k, [])`, `d.update(e)` |
+| `d.copy()`, `d.clear()` | `d.copy()`, `d.clear()` |
+| `print(x, end="")` | `io.print(str(x))` |
+| `sys.stderr.write(s)` | `io.eprint(s)` |
+| `json.dumps(x, indent=2)` | `json.pretty(x, 2)` ([differences](../syntax/stdlib.md#the-json-module-import-json)) |
+| `t.strftime(f)`, `datetime.strptime(s, f)` | `datetime.format(t, f)`, `datetime.parse(s, f)` (UTC seconds, English names) |
 | `urllib.parse.unquote(s)` | `http.url_decode(s.replace("+", "%2B"))` |
 
 ## Input and output
 
 `print` always ends the line: there is no `end=`, `sep=` or `file=`. Build
-the whole line first. `input()` reads one line. To read all of standard input,
+the whole line first, or write without a line break with `io.print`. `input()` reads one line. To read all of standard input,
 collect parts until one is empty:
 
 ```lumen

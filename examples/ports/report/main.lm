@@ -66,21 +66,12 @@ fn summarize(region, orders):
         "products": sorted(products.keys())
     }
 
-# `len` counts bytes; a column is as wide as its characters.
-fn width_of(text):
-    let count = 0
-    for i in 0..len(text):
-        let byte = ord(text[i])
-        if byte < 128 or byte >= 192:
-            count += 1
-    return count
-
 fn table(rows):
     let headers = ["Region", "Orders", "Total", "Mean", "Median", "Best rep"]
     let lines = [headers]
     for r in rows:
         lines.push([r["region"], str(r["orders"]), f"{r['total']:,.2f}", f"{r['mean']:,.2f}", f"{r['median']:,.2f}", r["best_rep"]])
-    let widths = [max([width_of(line[i]) for line in lines]) for i in 0..len(headers)]
+    let widths = [max([line[i].char_count() for line in lines]) for i in 0..len(headers)]
     lines.insert(1, ["-".repeat(w) for w in widths])
     let right = [false, true, true, true, true, false]
     let out = []

@@ -15,7 +15,7 @@ which `lumen.toml` names as a path dependency: `import json_tool.pyjson`.
 What differs from the Python script:
 
 - `csv.parse_records` gives a map for each row, so `field` asks with a default.
-- `len` counts bytes, so `width_of` counts the characters of a column.
+- `len` counts bytes, so a column is measured with `char_count()`.
 - There is no `statistics` module; `median` is written out.
 - A comprehension takes one name: `for pair in groups.items()`.
 - A quantity that does not fit in 64 bits skips its record.
