@@ -248,6 +248,9 @@ CASES = [
     ("tests/regressions/sorted_any_all.lm", "both", None),
     ("tests/regressions/sort_order.lm", "both", None),
     ("tests/regressions/sort_lists_and_structs.lm", "both", None),
+    ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash
+    # "hosted": native programs lose these keys in maps with more than 8 entries (fixed separately).
+    ("tests/regressions/struct_keys_without_hash.lm", "hosted", "20 217\ntrue false 7\n30 nil 19\n"),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),

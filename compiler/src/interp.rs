@@ -15,6 +15,8 @@ mod statements;
 mod expressions;
 mod calls;
 mod operators;
+mod struct_keys;
+pub(crate) use struct_keys::MapHost;
 pub(crate) use operators::{kind_name, unary_error};
 pub(crate) mod order;
 mod string_methods;
@@ -90,6 +92,8 @@ pub struct LumenMap {
     // Every slot below this bound contains an integer key equal to its position.
     integer_prefix: usize,
     index: HashMap<MapKey, usize>,
+    // Only maps that hold struct keys have it.
+    structs: Option<Box<struct_keys::StructIndex>>,
     // Embedders can request a contiguous slice. Language operations use iter().
     ordered_pairs: OnceCell<Vec<(Value, Value)>>,
 }
@@ -121,29 +125,8 @@ impl LumenMap {
         }
     }
 
-    pub(crate) fn struct_keys(&self) -> Vec<(usize, Value)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| match e {
-                Some((k @ Value::Struct { .. }, _)) => Some((i, k.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub(crate) fn get_slot(&self, slot: usize) -> Option<Value> {
         Some(self.entries.get(slot)?.as_ref()?.1.clone())
-    }
-
-    pub(crate) fn set_slot_or_push(&mut self, slot: Option<usize>, key: Value, val: Value) {
-        self.ordered_pairs.take();
-        if let Some(i) = slot {
-            self.entries[i].as_mut().unwrap().1 = val;
-        } else {
-            self.entries.push(Some((key, val)));
-            self.len += 1;
-        }
     }
 
     pub(crate) fn remove_slot(&mut self, slot: usize) -> Option<Value> {
@@ -152,18 +135,29 @@ impl LumenMap {
         if let Some(k) = map_key(&key) {
             self.index.remove(&k);
         }
+        if let Some(structs) = &mut self.structs {
+            structs.removed(slot);
+        }
         self.integer_prefix = self.integer_prefix.min(slot);
         self.len -= 1;
         if self.len <= self.entries.len() / 2 {
             let mut next = 0;
+            let mut old = 0;
+            let mut moves = Vec::new();
             self.entries.retain(|entry| {
+                old += 1;
                 let Some((key, _)) = entry else { return false };
                 if let Some(k) = map_key(key) {
                     *self.index.get_mut(&k).unwrap() = next;
+                } else if matches!(key, Value::Struct { .. }) {
+                    moves.push((old - 1, next));
                 }
                 next += 1;
                 true
             });
+            if let Some(structs) = &mut self.structs {
+                structs.moved(&moves);
+            }
         }
         Some(value)
     }
@@ -193,8 +187,12 @@ impl LumenMap {
             if end == self.integer_prefix && matches!(&key, Value::Int(n) if usize::try_from(*n) == Ok(end)) {
                 self.integer_prefix += 1;
             }
+            let is_struct = matches!(key, Value::Struct { .. });
             self.entries.push(Some((key, val)));
             self.len += 1;
+            if is_struct {
+                self.added_struct(end);
+            }
         } else {
             self.entries[slot].as_mut().unwrap().1 = val;
         }

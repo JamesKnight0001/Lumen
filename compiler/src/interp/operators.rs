@@ -2,6 +2,20 @@
 
 use super::*;
 
+impl MapHost for Interp {
+    fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
+        self.call_dunder(recv, name, args)
+    }
+
+    fn has_key_method(&mut self, recv: &Value, name: &str) -> bool {
+        matches!(recv, Value::Struct { name: s, .. } if self.method(s, name).is_some())
+    }
+
+    fn key_truthy(&mut self, v: &Value) -> Result<bool, String> {
+        self.value_truthy(v)
+    }
+}
+
 impl Interp {
     pub(super) fn value_truthy(&mut self, v: &Value) -> Result<bool, String> {
         match v {
@@ -19,72 +33,6 @@ impl Interp {
             }
             _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
         }
-    }
-
-    pub(super) fn validate_map_key_hash(&mut self, k: &Value) -> Result<(), String> {
-        if matches!(k, Value::Struct { .. }) {
-            if let Some(res) = self.call_dunder(k.clone(), "__hash__", Vec::new()) {
-                if !matches!(res?, Value::Int(_)) {
-                    return Err("__hash__ must return int".into());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn map_keys_eq(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
-        if matches!(a, Value::Struct { .. }) {
-            if let Some(res) = self.call_dunder(a.clone(), "__eq__", vec![b.clone()]) {
-                let rv = res?;
-                return self.value_truthy(&rv);
-            }
-        }
-        Ok(values_eq(a, b))
-    }
-
-    pub(super) fn map_find_slot(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<usize>, String> {
-        self.validate_map_key_hash(key)?;
-        if !matches!(key, Value::Struct { .. }) {
-            return Ok(m.borrow().pos(key));
-        }
-        let cands = m.borrow().struct_keys();
-        for (slot, k) in cands {
-            if self.map_keys_eq(&k, key)? {
-                return Ok(Some(slot));
-            }
-        }
-        Ok(None)
-    }
-
-    pub(super) fn map_get(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
-        Ok(match self.map_find_slot(m, key)? {
-            Some(slot) => m.borrow().get_slot(slot),
-            None => None,
-        })
-    }
-
-    pub(super) fn map_has(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<bool, String> {
-        Ok(self.map_find_slot(m, key)?.is_some())
-    }
-
-    pub(super) fn map_set(&mut self, m: &Rc<RefCell<LumenMap>>, key: Value, val: Value) -> Result<(), String> {
-        if !matches!(key, Value::Struct { .. }) {
-            m.borrow_mut().set(key, val);
-            return Ok(());
-        }
-        let slot = self.map_find_slot(m, &key)?;
-        m.borrow_mut().set_slot_or_push(slot, key, val);
-        Ok(())
-    }
-
-    pub(super) fn map_remove(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
-        if !matches!(key, Value::Struct { .. }) {
-            return Ok(m.borrow_mut().remove(key));
-        }
-        Ok(match self.map_find_slot(m, key)? {
-            Some(slot) => m.borrow_mut().remove_slot(slot),
-            None => None,
-        })
     }
 
     pub(super) fn value_in(&mut self, x: &Value, container: &Value) -> Result<bool, String> {

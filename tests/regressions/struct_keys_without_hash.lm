@@ -1,0 +1,17 @@
+# A struct with __eq__ and no __hash__ still finds equal keys (PERF-37).
+struct E:
+    n: int
+impl E:
+    fn __eq__(self, other): return self.n == other.n
+
+fn main():
+    let m = {}
+    for i in 0..20:
+        m[E(n: i)] = i
+    m[E(n: 3)] = 30
+    mut sum = 0
+    for i in 0..20:
+        sum += m[E(n: i)]
+    print(len(m), sum)
+    print(E(n: 19) in m, E(n: 20) in m, m.get(E(n: 7), -1))
+    print(m.remove(E(n: 3)), m.remove(E(n: 3)), len(m))

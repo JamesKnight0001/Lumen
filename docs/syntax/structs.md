@@ -124,6 +124,42 @@ formatting, and ordering by defining dunder methods inside `impl Type:`:
 - Comparisons: `__eq__` (used by `==` and `!=`), `__lt__` (used by `<`, `<=`, `>`, `>=`, and by `sort`, `sort_by`, `sorted`, `min`, `max` and heaps)
 - Indexing & invocation: `__getitem__`, `__setitem__`, `__call__`
 
+## Struct keys in maps and sets
+
+A struct can be a key of a map, and so a member of a set. Give it both methods
+to find keys by their value:
+
+- `__eq__(self, other)` says whether two keys are the same key.
+- `__hash__(self)` returns an `int`. The map uses it to compare a key only with
+  the stored keys that have the same value.
+
+```lumen
+struct Point:
+    x: int
+    y: int
+
+impl Point:
+    fn __eq__(self, other): return self.x == other.x and self.y == other.y
+    fn __hash__(self): return self.x * 31 + self.y
+
+fn main():
+    let names = {Point(x: 0, y: 0): "origin"}
+    names[Point(x: 2, y: 3)] = "door"
+    print(names[Point(x: 2, y: 3)])      # door
+    print(Point(x: 0, y: 0) in names)    # true
+    print(Point(x: 1, y: 1) in names)    # false
+```
+
+Follow these rules:
+
+- **Equal keys must have equal hashes.** Compute the hash only from fields that
+  `__eq__` compares. Otherwise a key may not be found.
+- **Do not change a key while it is in a map.** The map keeps the hash from the
+  time of the insert. Remove the key, change it, and insert it again.
+- Without `__eq__`, a struct is found by identity: only the same value finds it.
+- With `__eq__` but without `__hash__`, equal keys are found, but each search
+  asks every such key, so a large map is slow.
+
 ## Traits and monomorphized generics
 
 Define shared interfaces (with required stubs and optional default methods) via
