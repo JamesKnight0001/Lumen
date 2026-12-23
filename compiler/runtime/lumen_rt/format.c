@@ -60,8 +60,18 @@ static FmtSpec fmt_parse(const char *s, size_t len) {
     return f;
 }
 
-static int fmt_kind_in(char kind, const char *kinds) {
-    return kind && strchr(kinds, kind) != NULL;
+/* What a type asks for. */
+enum { FMT_ANY, FMT_DECIMAL, FMT_BITS, FMT_FIXED, FMT_EXPONENT, FMT_GENERAL };
+
+static int fmt_class(char kind) {
+    switch (kind) {
+    case 'd': return FMT_DECIMAL;
+    case 'x': case 'X': case 'o': case 'b': return FMT_BITS;
+    case 'f': case 'F': case '%': return FMT_FIXED;
+    case 'e': case 'E': return FMT_EXPONENT;
+    case 'g': case 'G': return FMT_GENERAL;
+    default: return FMT_ANY;
+    }
 }
 
 /* The exponent of a "%e" text, which it cuts off. */
@@ -89,6 +99,7 @@ static void fmt_cut_zeros(char *text) {
 /* The text of a number with its sign, and what `#` puts in front of it. */
 static const char *fmt_number_text(LumenVal val, const FmtSpec *f, char *out, size_t size) {
     char kind = f->kind;
+    int class = fmt_class(kind);
     int whole = !is_double(val);
     int64_t n = whole ? (is_int(val) ? lumen_to_int(val) : val == lumen_true())
                       : lumen_double_to_i64_sat(lumen_to_double(val));
@@ -110,13 +121,15 @@ static const char *fmt_number_text(LumenVal val, const FmtSpec *f, char *out, si
         for (int i = 0; i < count; i++) out[i] = (char)('0' + (bits >> (count - 1 - i) & 1));
         out[count] = '\0';
         return "0b";
-    } else if (!fmt_kind_in(kind, "fFeEgG%") && !f->has_precision) {
+    } else if (class == FMT_ANY && !f->has_precision) {
         LumenStr *shown = (LumenStr *)unbox_ptr(lumen_to_str(val));
-        snprintf(out, size, "%s", shown->data);
+        size_t len = shown->len < size ? shown->len : size - 1;
+        memcpy(out, shown->data, len);
+        out[len] = '\0';
     } else if (!isfinite(x)) {
         snprintf(out, size, "%s%s", x != x ? "NaN" : x < 0 ? "-inf" : "inf", kind == '%' ? "%" : "");
-    } else if (fmt_kind_in(kind, "eEgG")) {
-        int general = kind == 'g' || kind == 'G';
+    } else if (class == FMT_EXPONENT || class == FMT_GENERAL) {
+        int general = class == FMT_GENERAL;
         if (general) precision = precision > 0 ? precision - 1 : 0;
         snprintf(out, size, "%.*e", precision, x);
         int exponent = fmt_cut_exponent(out);
@@ -184,7 +197,7 @@ LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
         snprintf(message, sizeof message, "format '%.60s': the width can be at most %zu", text->data, FMT_MAX_WIDTH);
         lumen_die(message);
     }
-    int needs_number = fmt_kind_in(f.kind, "dxXobfFeEgG%");
+    int needs_number = fmt_class(f.kind) != FMT_ANY;
     int is_number = is_int(val) || is_double(val);
     if (needs_number && !is_number && val != lumen_true() && val != lumen_false()) {
         snprintf(message, sizeof message, "format '%.60s' needs a number", text->data);
@@ -206,7 +219,7 @@ LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
         if (f.group) {
             int zeros = f.align == '=' && f.fill_len == 1 && *f.fill == '0';
             size_t used = strlen(front), width = zeros && f.width > used ? f.width - used : 0;
-            grouped = fmt_group(body, f.group, fmt_kind_in(f.kind, "xXob") ? 4 : 3, width);
+            grouped = fmt_group(body, f.group, fmt_class(f.kind) == FMT_BITS ? 4 : 3, width);
             body = grouped;
         }
         body_len = strlen(body);
@@ -226,8 +239,13 @@ LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
         }
     }
 
-    size_t front_len = strlen(front), used = front_len + fmt_characters(body, body_len);
+    size_t front_len = strlen(front), used = front_len;
+    if (f.width > 0) used += fmt_characters(body, body_len);
     size_t padding = f.width > used ? f.width - used : 0;
+    if (padding == 0 && front_len <= 1 && !grouped && body == number + front_len) {
+        if (front_len) number[0] = front[0];
+        return lumen_str_new_len(number, front_len + body_len);
+    }
     char align = f.align ? f.align : is_number || needs_number ? '>' : '<';
     size_t before = align == '^' ? padding / 2 : align == '<' || align == '=' ? 0 : padding;
     size_t between = align == '=' ? padding : 0;
