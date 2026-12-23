@@ -1,0 +1,12 @@
+# `yield` takes any expression, also one that starts with a bracket.
+fn forms():
+    yield [1, 2]
+    yield (1 + 2) * 3
+    yield {"a": 1}
+    yield -1
+    yield [x * 2 for x in 0..3]
+    yield []
+    yield (4)
+
+for value in forms():
+    print(value)

@@ -1,0 +1,14 @@
+# A program that gives the name `yield` to a value or function keeps its
+# meaning: brackets after it index or call.
+fn yield(x):
+    print("called", x)
+
+fn index():
+    let yield = [1, 2]
+    yield[0] = 3
+    yield [1] = 4
+    print(yield)
+
+yield(1)
+yield (2)
+index()

@@ -3,6 +3,17 @@
 use super::*;
 
 impl Parser {
+    /// True if the file seems to give `name` to a value or a function: it
+    /// follows `fn`, `let`, `mut`, `for`, `import`, `(` or `,`.
+    fn declares_name(&self, name: &str) -> bool {
+        self.toks.windows(2).any(|pair| {
+            matches!(
+                pair[0].tok,
+                Tok::Fn | Tok::Let | Tok::Mut | Tok::For | Tok::Import | Tok::LParen | Tok::Comma
+            ) && matches!(&pair[1].tok, Tok::Ident(n) if n == name)
+        })
+    }
+
     pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
         self.expect(&Tok::Newline)?;
         self.expect(&Tok::Indent)?;
@@ -348,11 +359,15 @@ impl Parser {
                                 | Tok::ShlEq
                                 | Tok::ShrEq
                                 | Tok::QuestionQuestionEq
-                                | Tok::LParen
                                 | Tok::Dot
-                                | Tok::LBracket
                         )
-                    ) =>
+                    )
+                    // `yield[0]` and `yield(x)` use a value of the program
+                    // that has this name. Without one they yield.
+                    && !(matches!(
+                        self.toks.get(self.pos + 1).map(|t| &t.tok),
+                        Some(Tok::LParen | Tok::LBracket)
+                    ) && self.declares_name("yield")) =>
             {
                 self.advance();
                 if matches!(
