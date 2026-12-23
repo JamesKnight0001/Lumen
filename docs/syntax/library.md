@@ -1,0 +1,166 @@
+# Library reference
+
+Every function of every module, by module. `import` a module before you use it. [The standard library](stdlib.md) explains the modules with longer examples, and lists the global functions and the methods of strings, lists and maps.
+
+`lumen doc json.pretty` prints one row of this page in the terminal, and `lumen doc json` a whole module.
+
+In these tables, *bytes* means a list of numbers from 0 to 255 as a result. As an argument it can also be a string. `path` is always text. "Raises" means an error that `catch` receives.
+
+## json
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `json.parse(text)` | The value in a JSON text: objects become maps, arrays lists. `nil` if the text is not valid, and for `null`. | `json.parse("[1, 2.5]")` -> `[1, 2.5]` |
+| `json.parse_result(text)` | A map: `ok`, `value` if it is valid, and `error` with the reason if it is not. | `json.parse_result("[1,")["ok"]` -> `false` |
+| `json.stringify(value)` | The shortest JSON text for a value, with map entries in their order. | `json.stringify({"b": 1, "a": nil})` -> `{"b":1,"a":null}` |
+| `json.pretty(value, indent)` | JSON text with line breaks and `indent` spaces for each level, at most 16. | `json.pretty([1], 2).split("\n")` -> `["[", "  1", "]"]` |
+
+## regex
+
+A search reads the text once, whatever the pattern. A pattern that is not valid matches nothing, so check one from outside with `is_valid`. Compiled patterns are numbers that stay valid until `regex.free`.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `regex.is_valid(pattern)` | Whether the pattern can be used. | `regex.is_valid("a(b")` -> `false` |
+| `regex.is_match(pattern, text)` | Whether the pattern matches anywhere in the text. | `regex.is_match("^[a-z]+$", "abc")` -> `true` |
+| `regex.find(pattern, text)` | The first match, or `nil`. | `regex.find("[0-9]+", "a12b3")` -> `12` |
+| `regex.find_all(pattern, text)` | A list of all matches that do not overlap. | `regex.find_all("[0-9]+", "a12b3")` -> `["12", "3"]` |
+| `regex.captures(pattern, text)` | The first match and its groups as a list, or `nil`. | `regex.captures("(\\w+)@(\\w+)", "to me@home")` -> `["me@home", "me", "home"]` |
+| `regex.replace(pattern, text, with)` | The text with the first match replaced. | `regex.replace("[0-9]", "a1b2", "_")` -> `a_b2` |
+| `regex.replace_all(pattern, text, with)` | The text with every match replaced. | `regex.replace_all("[0-9]", "a1b2", "_")` -> `a_b_` |
+| `regex.split(pattern, text)` | The parts of the text between the matches. | `regex.split(",\\s*", "a, b,c")` -> `["a", "b", "c"]` |
+| `regex.compile(pattern)` | A compiled pattern, to use many times. Raises if the pattern is not valid. | `regex.match_compiled(regex.compile("b+"), "abbc")` -> `true` |
+| `regex.compile_flags(pattern, flags)` | The same with flags: `i` ignores case, `m` lets `^` and `$` match at each line, `s` lets `.` match a line break. | `regex.find_compiled(regex.compile_flags("B+", "i"), "abbc")` -> `bb` |
+| `regex.match_compiled(compiled, text)` | Like `is_match`. | `regex.match_compiled(regex.compile("x"), "abc")` -> `false` |
+| `regex.find_compiled(compiled, text)` | Like `find`. | `regex.find_compiled(regex.compile("x"), "abc")` -> `nil` |
+| `regex.captures_compiled(compiled, text)` | Like `captures`. | `regex.captures_compiled(regex.compile("(a)(b)"), "ab")` -> `["ab", "a", "b"]` |
+| `regex.replace_compiled(compiled, text, with)` | Like `replace_all`. | `regex.replace_compiled(regex.compile("a"), "banana", "o")` -> `bonono` |
+| `regex.free(compiled)` | Releases a compiled pattern. | |
+
+## encoding
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `encoding.b64url_encode(bytes)` | Base64 text for URLs and file names, without `=` at the end. | `encoding.b64url_encode("hi?>")` -> `aGk_Pg` |
+| `encoding.b64url_decode(text)` | The bytes in such a text. Raises if it is not valid. | `encoding.b64url_decode("aGk")` -> `[104, 105]` |
+| `encoding.csv_parse(text)` | Rows of CSV as lists of text. The [`csv`](#csv) module has more options. | `encoding.csv_parse("a,b\n1,2")` -> `[["a", "b"], ["1", "2"]]` |
+| `encoding.csv_stringify(rows)` | CSV text of a list of rows. | `encoding.csv_stringify([["a", "b,c"]]).trim()` -> `a,"b,c"` |
+| `encoding.toml_parse(text)` | A map from TOML text. Raises if it is not valid. The [`toml`](#toml) module can also write TOML. | `encoding.toml_parse("a = 1")` -> `{"a": 1}` |
+| `encoding.yaml_parse(text)` | The value in simple YAML: nested maps, lists, numbers, text, `true`, `false` and `null`. Anchors, tags and text over several lines are not supported. | `encoding.yaml_parse("a: 1\nb:\n  - x\n  - y")` -> `{"a": 1, "b": ["x", "y"]}` |
+| `encoding.xml_parse(text)` | The root element as a map with `tag`, `attrs`, `children` and `text`. Raises if it is not valid. | `encoding.xml_parse("<a b='1'>hi</a>")["attrs"]` -> `{"b": "1"}` |
+| `encoding.msgpack_encode(value)` | MessagePack bytes of a value. | `encoding.msgpack_encode([1, "a"])` -> `[146, 1, 161, 97]` |
+| `encoding.msgpack_decode(bytes)` | The value in MessagePack bytes. Raises if they are cut off or damaged. | `encoding.msgpack_decode([146, 1, 161, 97])` -> `[1, "a"]` |
+
+## compress
+
+Every function takes bytes and returns bytes. The ones that unpack raise if the data is damaged. A small file can unpack to one that fills the memory, so use a function with `max_bytes` for data from outside: it raises as soon as the result would be larger.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `compress.gzip(bytes)` | Data in the gzip format. | `compress.gzip("a".repeat(1000)).len() < 100` -> `true` |
+| `compress.gunzip(bytes)` | The data in a gzip file. | `bytes.to_str(compress.gunzip(compress.gzip("hi")))` -> `hi` |
+| `compress.gunzip_max(bytes, max_bytes)` | The same with a largest size. | `compress.gunzip_max(compress.gzip("hi"), 10)` -> `[104, 105]` |
+| `compress.deflate(bytes)` | Raw deflate data, without a header. | `compress.inflate(compress.deflate("hi"))` -> `[104, 105]` |
+| `compress.inflate(bytes)` | The data in raw deflate data. | `compress.inflate(compress.deflate([1, 2]))` -> `[1, 2]` |
+| `compress.inflate_max(bytes, max_bytes)` | The same with a largest size. | `compress.inflate_max(compress.deflate([1, 2]), 2)` -> `[1, 2]` |
+| `compress.zlib_compress(bytes)` | Data in the zlib format, as PNG and HTTP `deflate` use it. | `compress.zlib_compress("hi")[0]` -> `120` |
+| `compress.zlib_decompress(bytes)` | The data in zlib data. | `compress.zlib_decompress(compress.zlib_compress([7]))` -> `[7]` |
+| `compress.zlib_decompress_max(bytes, max_bytes)` | The same with a largest size. | `compress.zlib_decompress_max(compress.zlib_compress([7]), 1)` -> `[7]` |
+| `compress.zstd_compress(bytes, level)` | Data in the Zstandard format. `level` has no effect yet. | `compress.zstd_decompress(compress.zstd_compress([7, 7], 3))` -> `[7, 7]` |
+| `compress.zstd_decompress(bytes)` | The data in Zstandard data. | `compress.zstd_decompress(compress.zstd_compress("a", 1))` -> `[97]` |
+| `compress.zstd_decompress_max(bytes, max_bytes)` | The same with a largest size. | `compress.zstd_decompress_max(compress.zstd_compress("a", 1), 9)` -> `[97]` |
+| `compress.zstd_available()` | Always `true`: Zstandard is built in. | `compress.zstd_available()` -> `true` |
+| `compress.tar_pack(files)` | A tar archive of a map from file names to contents. | `compress.tar_pack({"a.txt": "hi"}).len() % 512` -> `0` |
+| `compress.tar_unpack(bytes)` | A map from the names in a tar archive to the contents as bytes. | `compress.tar_unpack(compress.tar_pack({"a.txt": "hi"}))` -> `{"a.txt": [104, 105]}` |
+| `compress.zip_pack(files)` | A zip archive of a map from file names to contents. | `compress.zip_pack({"a.txt": "hi"})[0]` -> `80` |
+| `compress.zip_unpack(bytes)` | A map from the names in a zip archive to the contents as bytes. | `compress.zip_unpack(compress.zip_pack({"a.txt": "hi"}))` -> `{"a.txt": [104, 105]}` |
+| `compress.zip_unpack_max(bytes, max_bytes)` | The same with a largest size for all files together. | `compress.zip_unpack_max(compress.zip_pack({"a": "hi"}), 2)` -> `{"a": [104, 105]}` |
+
+## crypto
+
+Digests are text in hexadecimal. Keys, messages and other results are bytes. The two ciphers check that nothing was changed: `aad` is data that is protected but not encrypted, `""` if there is none. Never use a nonce twice with one key.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `crypto.sha256(bytes)` | The SHA-256 digest. | `crypto.sha256("abc")[:16]` -> `ba7816bf8f01cfea` |
+| `crypto.sha512(bytes)` | The SHA-512 digest. | `crypto.sha512("abc")[:16]` -> `ddaf35a193617aba` |
+| `crypto.blake3(bytes)` | The BLAKE3 digest, with 32 bytes. | `crypto.blake3("abc")[:16]` -> `6437b3ac38465133` |
+| `crypto.hmac_sha256(key, message)` | A code that proves who wrote the message and that it did not change. | `crypto.hmac_sha256("key", "message")[:16]` -> `6e9ef29b75fffc5b` |
+| `crypto.hkdf_sha256(key, salt, info, length)` | `length` bytes of new key material from a key. | `crypto.hkdf_sha256("key", "salt", "", 4).len()` -> `4` |
+| `crypto.pbkdf2_sha256(password, salt, rounds, length)` | A key from a password. Prefer `argon2id`. | `bytes.to_hex(crypto.pbkdf2_sha256("password", "salt", 1, 8))` -> `120fb6cffcf8b32c` |
+| `crypto.argon2id(password, salt, memory_kib, rounds, length)` | A key from a password that is slow and needs memory, against guessing. Use it to store passwords. | `crypto.argon2id("password", "saltsalt", 64, 1, 16).len()` -> `16` |
+| `crypto.aes_gcm_encrypt(key, nonce, message, aad)` | The message encrypted with AES-GCM, and 16 bytes that prove it. The key has 16 or 32 bytes, the nonce 12. | `crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
+| `crypto.aes_gcm_decrypt(key, nonce, encrypted, aad)` | The message, or `nil` if anything was changed or the key is wrong. | `crypto.aes_gcm_decrypt("k".repeat(32), "n".repeat(12), crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", ""), "")` -> `[104, 105]` |
+| `crypto.chacha20_poly1305_encrypt(key, nonce, message, aad)` | The same with ChaCha20-Poly1305. The key has 32 bytes, the nonce 12. | `crypto.chacha20_poly1305_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
+| `crypto.chacha20_poly1305_decrypt(key, nonce, encrypted, aad)` | The message, or `nil`. | `crypto.chacha20_poly1305_decrypt("k".repeat(32), "n".repeat(12), "wrong".repeat(5), "")` -> `nil` |
+| `crypto.x25519_keypair()` | A map with a new `public` and `secret` key, to agree on a shared key. | `crypto.x25519_keypair()["public"].len()` -> `32` |
+| `crypto.x25519_shared(secret, public)` | The key that both sides get from their own secret and the other's public key. | `crypto.x25519_shared("s".repeat(32), "p".repeat(32)).len()` -> `32` |
+| `crypto.ed25519_keypair()` | A map with a new `public` and `secret` key for signatures. | `crypto.ed25519_keypair()["secret"].len()` -> `64` |
+| `crypto.ed25519_sign(secret, message)` | A signature of 64 bytes. | `crypto.ed25519_sign(crypto.ed25519_keypair()["secret"], "hi").len()` -> `64` |
+| `crypto.ed25519_verify(public, message, signature)` | Whether the signature belongs to the message and the key. | `crypto.ed25519_verify("p".repeat(32), "hi", "s".repeat(64))` -> `false` |
+| `crypto.random_bytes(count)` | Random bytes from the operating system, fit for keys. | `crypto.random_bytes(12).len()` -> `12` |
+| `crypto.random_hex(count)` | `count` such bytes as hexadecimal text. | `crypto.random_hex(8).len()` -> `16` |
+| `crypto.ct_eq(a, b)` | Whether two secrets are equal, in a time that does not tell where they differ. | `crypto.ct_eq("abc", "abd")` -> `false` |
+| `crypto.crc32(bytes)` | The CRC-32 check sum. Not for security. | `crypto.crc32("123456789")` -> `3421780262` |
+| `crypto.fnv1a(bytes)` | The 32-bit FNV-1a hash. Not for security. | `crypto.fnv1a("a")` -> `3826002220` |
+| `crypto.zeroize(bytes)` | Overwrites a list or a `cffi.cbuf` with zeros. | |
+
+## datetime
+
+A time is the number of seconds since 1970-01-01 00:00:00 UTC. All functions use UTC.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `datetime.now_utc()` | The time now, in seconds. | `datetime.now_utc() > 1700000000` -> `true` |
+| `datetime.now_ms()` | The time now, in milliseconds. | `datetime.now_ms() > 1700000000000` -> `true` |
+| `datetime.monotonic_ns()` | Nanoseconds from a clock that never goes back, to measure how long something takes. | `datetime.monotonic_ns() >= 0` -> `true` |
+| `datetime.format(time, format)` | A time as text. `%Y %m %d %H %M %S` stand for its parts, and `"iso"` gives the ISO 8601 form. | `datetime.format(0, "%d.%m.%Y %H:%M")` -> `01.01.1970 00:00` |
+| `datetime.parse(text)` | The time in `2026-02-28`, `2026-02-28 12:30:00` or `2026-02-28T12:30:00+01:00`, or `nil`. | `datetime.parse("1970-01-02")` -> `86400` |
+| `datetime.parts(time)` | A map with `year`, `month`, `day`, `hour`, `minute`, `second` and `weekday`, where Sunday is 0. | `datetime.parts(0)["weekday"]` -> `4` |
+| `datetime.from_parts(year, month, day, hour, minute, second)` | The time of a date. | `datetime.from_parts(1970, 1, 2, 0, 0, 1)` -> `86401` |
+| `datetime.tz_offset()` | Seconds to add to UTC for the local standard time. | `datetime.tz_offset() % 60` -> `0` |
+
+## time
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `time.now()` | Milliseconds since 1970-01-01 UTC. | `time.now() > 1700000000000` -> `true` |
+| `time.format(seconds)` | A time as `YYYY-MM-DD HH:MM:SS` in UTC. | `time.format(0)` -> `1970-01-01 00:00:00` |
+| `time.sleep(ms)` | Waits for that many milliseconds. | |
+
+## rand
+
+These numbers are for games and simulations. Use `crypto.random_bytes` for keys and passwords.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `rand.seed(n)` | Starts the sequence that belongs to `n`, the same on every run. | |
+| `rand.int(low, high)` | A whole number from `low` to `high`, both included. | `rand.int(3, 3)` -> `3` |
+| `rand.float()` | A number from 0.0 up to, but not including, 1.0. | `rand.float() < 1.0` -> `true` |
+
+## uuid
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `uuid.v4()` | A random UUID. | `uuid.v4().len()` -> `36` |
+| `uuid.v7()` | A UUID that starts with the time, so that later ones sort behind earlier ones. | `uuid.is_valid(uuid.v7())` -> `true` |
+| `uuid.is_valid(text)` | Whether the text has the form of a UUID. | `uuid.is_valid("123")` -> `false` |
+
+## log
+
+Messages go to the error output, as `[INFO] text`.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `log.set_level(level)` | Drops messages below a level: 0 debug, 1 info (at the start), 2 warnings, 3 errors. | |
+| `log.debug(text)` | A message for the author of the program. | |
+| `log.info(text)` | A normal message. | |
+| `log.warn(text)` | Something that needs attention. | |
+| `log.error(text)` | Something that failed. | |
+
+## cli
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `cli.parse(args, spec)` | Splits command-line words, such as `os.user_args()`, into a map with `flags`, `options` and `positionals`. `spec` is a map: `flags` lists the names without a value, `defaults` maps option names to values. `--` ends the options. | `cli.parse(["-v", "--out", "x", "in"], {"flags": ["v"]})` -> `{"flags": {"v": true}, "options": {"out": "x"}, "positionals": ["in"]}` |
+| `cli.args()` | The raw command line, the same as `os.args()`. | |
