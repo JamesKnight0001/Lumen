@@ -102,14 +102,38 @@ fn static_only_libs(prog: &ast::Program, base_dir: &std::path::Path) -> Vec<(Str
 /// run thread before it returns NATIVE_RUN.
 static NATIVE_RUN_PLAN: OnceLock<(Vec<String>, String)> = OnceLock::new();
 
+/// Creates a directory in `parent` that did not exist before and that only this
+/// user can enter. The parent may be shared: a directory that is there already
+/// could belong to somebody who exchanges the program inside.
+fn new_private_dir(parent: &std::path::Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700);
+        private
+    };
+    let mut attempt = 0;
+    loop {
+        let dir = parent.join(if attempt == 0 { name.to_string() } else { format!("{name}-{attempt}") });
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => attempt += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// `lumen run` for a program that starts threads: build it with the LLVM
 /// backend into a temporary executable, run that with the program's
 /// arguments (those after the source file, minus engine flags), and exit
 /// with its status.
 fn run_native_build(file: &str, args: &[String]) -> ! {
     let exe_self = std::env::current_exe().unwrap_or_else(|e| fatal(&format!("cannot find lumen: {e}")));
-    let dir = std::env::temp_dir().join(format!("lumen-run-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = new_private_dir(&std::env::temp_dir(), &format!("lumen-run-{}", std::process::id()))
+        .unwrap_or_else(|e| fatal(&format!("cannot create a temporary directory: {e}")));
     let stem = std::path::Path::new(file)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -1327,6 +1351,22 @@ mod run_engine_cli_tests {
             .chain(rest.iter().copied())
             .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn a_native_run_never_uses_a_directory_that_was_there_before() {
+        let parent = std::env::temp_dir().join(format!("lumen-private-dir-{}", std::process::id()));
+        std::fs::create_dir_all(parent.join("run")).unwrap();
+        let dir = super::new_private_dir(&parent, "run").unwrap();
+        assert_eq!(dir, parent.join("run-1"));
+        assert!(dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        assert!(super::new_private_dir(&parent.join("missing"), "run").is_err());
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]
