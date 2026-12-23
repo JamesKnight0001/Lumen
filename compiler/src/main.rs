@@ -1267,6 +1267,7 @@ const USAGE: &[&str] = &[
     "  lumen emit   [file.lm] [-g] [--backend llvm|asm] [--target <t>]  print IR or asm",
     "  lumen fmt    [paths...] [--check] [--stdin]     format .lm sources",
     "  lumen doc    [path] [-o d] [--format md|html] [--pub-only]  generate API docs",
+    "  lumen doc    <module>[.<function>]   what a library function does",
     "  lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>] [-I dir] [-D mac] [--data-model lp64|llp64]  C header to FFI",
     "  lumen add    <pkg>[@ver]|--path <d>  add a dependency to lumen.toml + install",
     "  lumen remove <pkg...>                remove dependency from lumen.toml & lumen_modules/",

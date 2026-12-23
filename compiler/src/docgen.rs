@@ -791,6 +791,7 @@ pub fn run_doc(args: &[String]) -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!("usage: lumen doc [file_or_dir] [-o out_dir] [--format md|html] [--pub-only]");
+                println!("       lumen doc <module>[.<function>]   the library reference");
                 return Ok(());
             }
             a if a.starts_with('-') => return Err(format!("unknown flag `{a}`")),
@@ -805,6 +806,14 @@ pub fn run_doc(args: &[String]) -> Result<(), String> {
     }
 
     let target = input.unwrap_or_else(|| PathBuf::from("."));
+    // Not a file: a module or a function of the library, such as `json.pretty`.
+    if !target.exists() && target.extension().is_none_or(|e| e != "lm") {
+        let query = target.to_string_lossy();
+        if !query.contains(['/', '\\']) {
+            print!("{}", crate::library_docs::lookup(&query)?);
+            return Ok(());
+        }
+    }
     let rendered = generate_docs_with_options(&target, &format, opts)?;
     if let Some(dir) = out_dir {
         std::fs::create_dir_all(&dir)

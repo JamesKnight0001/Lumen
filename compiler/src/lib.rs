@@ -46,6 +46,7 @@ pub mod http;
 pub mod imports;
 pub mod stdlib_lm;
 pub mod interp;
+pub mod library_docs;
 pub mod lexer;
 pub mod lift;
 mod lines;
