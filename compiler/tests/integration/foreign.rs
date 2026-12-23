@@ -1050,3 +1050,60 @@ fn errors_name_a_function_that_reuses_a_builtin_name_as_the_source_does() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// C reads a variadic argument as the kind the caller passed. A program may
+/// know the kind only while it runs, and Linux keeps floats and integers in
+/// separate registers. This call has too many of both, with 16 arguments in all,
+/// the limit of the ASM backend.
+#[test]
+fn variadic_calls_pass_a_float_of_unknown_type_as_a_double() {
+    let dir = temp_dir().join(format!("lumen_variadic_kinds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let libc = if cfg!(windows) {
+        "msvcrt.dll"
+    } else if cfg!(target_os = "macos") {
+        "libSystem.B.dylib"
+    } else {
+        "libc.so.6"
+    };
+    let source = format!(
+        r#"import cffi
+
+extern "C" from "{libc}":
+    fn sprintf(out: ptr, format: str, ...) -> i32
+
+fn same(v):
+    return v
+
+fn main():
+    let out = cffi.cbuf(400)
+    sprintf(out, "%.1f %lld %s %g", same(2.5), same(7), same("text"), 0.25)
+    print(cffi.cstr_read(cffi.addr(out)))
+    let i = [n for n in 1..6]
+    let f = [n + 0.5 for n in 1..10]
+    sprintf(out, "%g %g %lld %g %lld %g %lld %g %lld %g %lld %g %g %g",
+        f[0], f[1], i[0], f[2], i[1], f[3], i[2], f[4], i[3], f[5], i[4], f[6], f[7], f[8])
+    print(cffi.cstr_read(cffi.addr(out)))
+"#
+    );
+    std::fs::write(dir.join("p.lm"), source).unwrap();
+    let want = "2.5 7 text 0.25\n1.5 2.5 1 3.5 2 4.5 3 5.5 4 6.5 5 7.5 8.5 9.5\n";
+    let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
+    for &backend in backends {
+        for optimize in [true, false] {
+            let exe = dir.join(format!("{backend}_{optimize}{}", std::env::consts::EXE_SUFFIX));
+            let mut build = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"));
+            build.args(["build", "p.lm", "--backend", backend, "-o"]).arg(&exe).current_dir(&dir);
+            if !optimize {
+                build.env("LUMEN_NO_OPT", "1");
+            }
+            let built = build.output().unwrap();
+            assert!(built.status.success(), "{backend}: {}", String::from_utf8_lossy(&built.stderr));
+            let ran = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
+            let text = String::from_utf8_lossy(&ran.stdout).replace('\r', "");
+            assert_eq!(text, want, "{backend}, optimizer {optimize}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

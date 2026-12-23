@@ -46,6 +46,9 @@ impl LlvmGen {
             None
         };
         let lib = self.extern_libs.get(&ef.name).cloned().unwrap_or_default();
+        // The value and the raw bits of every variadic argument.
+        let mut tail: Vec<(String, String)> = Vec::new();
+        let mut kinds_known = true;
         for (i, a) in args.iter().enumerate() {
             let av = self.gen_expr(a, ctx, out)?;
             let what = crate::ffi_descriptor::argument_text(&lib, ef, i);
@@ -152,18 +155,24 @@ impl LlvmGen {
                 let raw = self.ffi_arg("argdouble", &av, &what, out);
                 let d = self.vreg();
                 let _ = writeln!(out, "  {d} = bitcast i64 {raw} to double");
+                tail.push((av, raw));
                 ("double".into(), d)
             } else if matches!(a, Expr::Str(_) | Expr::FStr(_)) {
                 let raw = self.ffi_arg("argint", &av, &what, out);
                 let ptr_r = self.vreg();
                 let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
+                tail.push((av, raw));
                 ("ptr".into(), ptr_r)
             } else {
-                let raw = self.ffi_arg("argint", &av, &what, out);
+                // A float goes as its bits, which is right where a variadic
+                // argument has one place for both kinds.
+                let raw = self.ffi_arg("argvar", &av, &what, out);
+                tail.push((av, raw.clone()));
+                kinds_known = false;
                 ("i64".into(), raw)
             };
             let by_value = matches!(ef.params.get(i).map(|p| &p.ty), Some(Type::Named(n)) if self.cabi.get(n).is_some());
-            if !by_value {
+            if !by_value && i < ef.params.len() {
                 placer.scalar(&llty);
             }
             let extension = ef
@@ -175,6 +184,10 @@ impl LlvmGen {
         }
 
         let fixed_count = ef.params.len() + usize::from(sret_reg.is_some());
+        if let (false, Some(registers)) = (kinds_known, placer.variadic_registers()) {
+            call_args.truncate(fixed_count);
+            call_args.extend(self.sort_variadic(&tail, registers, out));
+        }
         let ret_llty: String = if sret_reg.is_some() {
             "void".into()
         } else if let Some(ty) = ret_struct_ty {
@@ -320,6 +333,45 @@ impl LlvmGen {
             }
         }
         Ok(r)
+    }
+
+    /// The variadic arguments `tail` for a target that passes integers and
+    /// floats in separate registers, when only the running program knows which
+    /// of them are floats. The runtime sorts them. The call then fills every
+    /// free register of both kinds, so that the rest goes on the stack in order.
+    fn sort_variadic(
+        &mut self,
+        tail: &[(String, String)],
+        (ints, floats): (usize, usize),
+        out: &mut String,
+    ) -> Vec<String> {
+        let n = tail.len();
+        let words = ints + floats + n.saturating_sub(ints.min(floats));
+        let (values, bits, sorted) = (self.vreg(), self.vreg(), self.vreg());
+        let _ = writeln!(out, "  {values} = alloca [{n} x i64], align 8");
+        let _ = writeln!(out, "  {bits} = alloca [{n} x i64], align 8");
+        let _ = writeln!(out, "  {sorted} = alloca [{words} x i64], align 8");
+        for (i, (value, raw)) in tail.iter().enumerate() {
+            for (array, word) in [(&values, value), (&bits, raw)] {
+                let slot = self.vreg();
+                let _ = writeln!(out, "  {slot} = getelementptr i64, ptr {array}, i64 {i}");
+                let _ = writeln!(out, "  store i64 {word}, ptr {slot}, align 8");
+            }
+        }
+        self.need("lumen_ffi_sort_variadic", "void @lumen_ffi_sort_variadic(ptr, ptr, i64, ptr, i64, i64, i64)");
+        let _ = writeln!(
+            out,
+            "  call void @lumen_ffi_sort_variadic(ptr {values}, ptr {bits}, i64 {n}, ptr {sorted}, i64 {words}, i64 {ints}, i64 {floats})"
+        );
+        let mut args = Vec::with_capacity(words);
+        for i in 0..words {
+            let (slot, word) = (self.vreg(), self.vreg());
+            let ty = if (ints..ints + floats).contains(&i) { "double" } else { "i64" };
+            let _ = writeln!(out, "  {slot} = getelementptr i64, ptr {sorted}, i64 {i}");
+            let _ = writeln!(out, "  {word} = load {ty}, ptr {slot}, align 8");
+            args.push(format!("{ty} {word}"));
+        }
+        args
     }
 
     /// The value of an argument, checked and converted by the runtime function

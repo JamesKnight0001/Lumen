@@ -140,6 +140,19 @@ int64_t lumen_ffi_argvar_of(LumenVal v, const char *what) {
     return lumen_ffi_argvar(v);
 }
 
+/* Sorts the variadic arguments of a C call, for a target that passes integers
+   and floats in separate registers. `words` gets `ints` integer registers,
+   `floats` float registers, and then the stack, in the order of the call. */
+void lumen_ffi_sort_variadic(const LumenVal *values, const int64_t *bits, int64_t n,
+                             int64_t *words, int64_t count, int64_t ints, int64_t floats) {
+    int64_t i = 0, f = ints, s = ints + floats;
+    memset(words, 0, (size_t)count * sizeof *words);
+    for (int64_t k = 0; k < n; k++) {
+        int64_t *next = is_double(values[k]) ? (f < ints + floats ? &f : &s) : (i < ints ? &i : &s);
+        words[(*next)++] = bits[k];
+    }
+}
+
 #if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 extern int64_t lumen_raw_ffi_call(void *fnptr, int64_t argc, const int64_t *args, int64_t *out_xmm);
 __asm__(

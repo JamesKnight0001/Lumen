@@ -98,14 +98,28 @@ pub struct ArgPlacer {
 impl ArgPlacer {
     /// `sret` is whether the call returns through a hidden pointer.
     pub fn new(triple: &str, sret: bool) -> Self {
+        let arch = Arch::of(triple);
         Self {
-            arch: Arch::of(triple),
-            apple_arm: Arch::of(triple) == Arch::Aapcs64 && triple.contains("apple"),
+            arch,
+            apple_arm: arch == Arch::Aapcs64 && triple.contains("apple"),
             free: Regs {
-                int: 6 - usize::from(sret),
+                // AAPCS64 has a register of its own for the hidden pointer.
+                int: if arch == Arch::Aapcs64 { 8 } else { 6 - usize::from(sret) },
                 sse: 8,
             },
         }
+    }
+
+    /// The free integer and float registers that the variadic arguments after
+    /// the arguments so far use first. None where a variadic argument is in the
+    /// same place whether it is an integer or a float.
+    pub fn variadic_registers(&self) -> Option<(usize, usize)> {
+        let separate = match self.arch {
+            Arch::SysV => true,
+            Arch::Aapcs64 => !self.apple_arm,
+            Arch::Win64 | Arch::Other => false,
+        };
+        separate.then_some((self.free.int, self.free.sse))
     }
 
     /// Record a scalar argument of LLVM type `llty`.
@@ -133,12 +147,15 @@ impl ArgPlacer {
                 st.fields.iter().map(|f| f.ty.align(layout)).max().unwrap_or(1)
             };
             if align == 16 {
+                self.free.int = (self.free.int & !1).saturating_sub(2);
                 return "i128".into();
             }
         }
         match register_type(self.arch, st, layout) {
             Some((ty, need)) => {
                 if self.arch != Arch::SysV {
+                    self.free.int = self.free.int.saturating_sub(need.int);
+                    self.free.sse = self.free.sse.saturating_sub(need.sse);
                     return ty;
                 }
                 // A struct is never split between registers and the stack.
@@ -149,7 +166,10 @@ impl ArgPlacer {
                 }
                 self.on_stack(st)
             }
-            None if matches!(self.arch, Arch::Win64 | Arch::Aapcs64) => "ptr".into(),
+            None if matches!(self.arch, Arch::Win64 | Arch::Aapcs64) => {
+                self.scalar("ptr");
+                "ptr".into()
+            }
             None => self.on_stack(st),
         }
     }
@@ -336,6 +356,27 @@ mod tests {
     fn arg(triple: &str, name: &str) -> String {
         let l = layout();
         ArgPlacer::new(triple, false).structure(l.get(name).expect(name), &l)
+    }
+
+    #[test]
+    fn variadic_arguments_start_after_the_registers_of_the_fixed_ones() {
+        let l = layout();
+        let free = |triple: &str, sret: bool, structure: &str| {
+            let mut placer = ArgPlacer::new(triple, sret);
+            placer.scalar("ptr");
+            placer.scalar("double");
+            placer.structure(l.get(structure).unwrap(), &l);
+            placer.variadic_registers()
+        };
+        assert_eq!(free(LINUX, false, "IntDouble"), Some((4, 6)));
+        assert_eq!(free(LINUX, true, "L3"), Some((4, 7)));
+        assert_eq!(free("x86_64-apple-darwin", false, "L2"), Some((3, 7)));
+        assert_eq!(free(ARM, true, "L2"), Some((5, 7)));
+        assert_eq!(free(ARM, false, "D4"), Some((7, 3)));
+        assert_eq!(free(ARM, false, "L3"), Some((6, 7)));
+        for one_place in [WIN, "aarch64-pc-windows-msvc", "aarch64-apple-darwin", "wasm32-wasi"] {
+            assert_eq!(free(one_place, false, "L2"), None, "{one_place}");
+        }
     }
 
     #[test]

@@ -43,6 +43,8 @@ Use the exact C widths. extern C and extern system are accepted by the parser; o
 
 The interpreted engines support up to 16 native argument words. Declarations with `...` are rejected before loading the library. A variadic C function can use a fixed declaration when every supplied variadic argument is an integer or pointer and the ABI contract matches.
 
+A compiled program can call a function declared with `...`. A float goes to C as a `double`, text as a pointer, and every other number as a 64-bit integer, also when only the running program knows which one a value is. As in C, the format has to match: `%f` needs a float, so write `3.0` or `n as f64`, not `3`.
+
 Hosted Lumen already stores signed 64-bit integers, with native OBJ_INT64 promotion beyond its inline representation. Signed i64 returns preserve all 64 bits. An unsigned return above i64::MAX raises an overflow error; use ptr for opaque words or a cbuf output parameter for arbitrary unsigned bits. Negative integers are rejected for unsigned parameters. Pointer words retain their full width.
 
 C must not retain a temporary string pointer after the call. A str is immutable and cannot be passed as writable pointer storage. Use a cbuf for writable memory or a pointer that must remain live beyond the call. Declare caller-owned heap strings as ptr and release them through the library's matching allocator. In particular, do not free a Windows CRT allocation through another runtime's allocator.
