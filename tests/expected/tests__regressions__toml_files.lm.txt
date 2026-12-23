@@ -1,0 +1,64 @@
+numbers {"a":1000,"b":255,"c":15,"d":5,"e":-0.5,"f":601999999999999995805696.0,"g":7}
+  read again {"a":1000,"b":255,"c":15,"d":5,"e":-0.5,"f":601999999999999995805696.0,"g":7}
+limits {"a":9223372036854775807,"b":-9223372036854775808,"c":9223372036854775807}
+  read again {"a":9223372036854775807,"b":-9223372036854775808,"c":9223372036854775807}
+not finite {"a":null,"b":null,"c":null}
+  read again {"a":null,"b":null,"c":null}
+dates {"a":"1979-05-27T07:32:00Z","b":"1979-05-27 07:32:00.5-07:00","c":"1979-05-27","d":"07:32:00"}
+  read again {"a":"1979-05-27T07:32:00Z","b":"1979-05-27 07:32:00.5-07:00","c":"1979-05-27","d":"07:32:00"}
+strings {"a":"tab\t é 😀 \"q\"","b":"C:\\dir"}
+  read again {"a":"tab\t é 😀 \"q\"","b":"C:\\dir"}
+long strings {"a":"first\nsecond joined \"\"","b":"raw \\n\n"}
+  read again {"a":"first\nsecond joined \"\"","b":"raw \\n\n"}
+keys {"a":{"b c":{"d":1},"e":4},"":2,"1234":3}
+  read again {"":2,"1234":3,"a":{"e":4,"b c":{"d":1}}}
+tables {"a":{"b":{"x":1},"y":2,"c":{}}}
+  read again {"a":{"y":2,"b":{"x":1},"c":{}}}
+list of tables {"p":[{"n":1,"sub":{"z":1}},{"n":2,"many":[{},{"k":3}]}]}
+  read again {"p":[{"n":1,"sub":{"z":1}},{"n":2,"many":[{},{"k":3}]}]}
+arrays {"a":[1,2,["x"]],"b":{"x":1,"y":{"z":[]}}}
+  read again {"a":[1,2,["x"]],"b":{"x":1,"y":{"z":[]}}}
+windows file {"a":1,"b":"x\ny"}
+  read again {"a":1,"b":"x\ny"}
+twice error: toml.parse: line 3: the key `a` is set twice
+table twice error: toml.parse: line 3: the table `a` is defined twice
+value as table error: toml.parse: line 2: `a` already has a value and cannot be a table
+inline is closed error: toml.parse: line 2: `a` is already set and cannot get the key `y` here
+no quotes error: toml.parse: line 1: `lumen` is not a value; write text in quotes: "lumen"
+no value error: toml.parse: line 1: expected a value, found the end of the line
+no equals error: toml.parse: line 2: expected `=` after the key `b`, found `1`
+open string error: toml.parse: line 1: the string has no closing quote on its line
+escape error: toml.parse: line 1: unknown escape `\d`; write `\\` for a backslash, or use a 'literal string'
+surrogate error: toml.parse: line 1: `\ud800` is not a character; write 4 hexadecimal digits
+too large error: toml.parse: line 1: the number `9223372036854775808` does not fit in 64 bits
+no such day error: toml.parse: line 1: `2026-02-30` is not a value; write text in quotes: "2026-02-30"
+leading zero error: toml.parse: line 1: `007` is not a value; write text in quotes: "007"
+control character error: toml.parse: line 2: control character 7; write it as the escape \u0007 in a "string"
+deep error: toml.parse: line 1: nested more than 128 deep
+more on the line error: toml.parse: line 1: expected the end of the line, found `b = 2`
+write
+title = "x"
+mixed = [{a = 1}, 2]
+
+[owner]
+name = "A \"B\"\n"
+tags = ["é", 1, 2.5, true]
+
+["a b".c]
+d = 1
+
+[[list]]
+n = 1
+
+[[list]]
+n = 2
+
+[list.in]
+k = []
+
+[empty]
+
+nil
+nil error: toml.stringify: `a.b` is nil, which TOML cannot hold
+not a map
+not a map error: toml.stringify: expected a map, got list

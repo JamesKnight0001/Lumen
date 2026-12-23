@@ -50,6 +50,8 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) 
         }
     };
     match v {
+        // JSON has no infinity and no NaN.
+        Value::Float(x) if !x.is_finite() => out.extend_from_slice(b"null"),
         Value::Int(_) | Value::Float(_) => out.extend_from_slice(json_num(v).as_bytes()),
         Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
         Value::Nil => out.extend_from_slice(b"null"),

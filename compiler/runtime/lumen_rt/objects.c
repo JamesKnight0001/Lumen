@@ -344,14 +344,13 @@ void lumen_struct_set_at(LumenVal sv, const char *fname, int64_t idx, LumenVal v
 }
 
 static double as_num(LumenVal v) {
-    if (v == LUMEN_CANON_NAN) return lumen_to_double(v); // canonical NaN reads as a double
     if (is_double(v)) return lumen_to_double(v);
     if (is_int(v))    return (double)lumen_to_int(v);
     lumen_die("arithmetic on non-number");
 }
 /* A value's type for an error message: what type() says, or a struct's name. */
 static const char *lumen_kind_name(LumenVal v) {
-    if (v == LUMEN_CANON_NAN || is_double(v)) return "f64";
+    if (is_double(v)) return "f64";
     if (is_int(v)) return "i64";
     if (lumen_is_bool(v)) return "bool";
     if (lumen_is_nil(v)) return "nil";
@@ -386,7 +385,7 @@ static _Noreturn void operand_die1(LumenVal a, const char *op) {
 }
 /* `v` as a number, where `a` and `b` are the operands of `op`. */
 static double num_of(LumenVal v, LumenVal a, LumenVal b, const char *op) {
-    if (v == LUMEN_CANON_NAN || is_double(v)) return lumen_to_double(v);
+    if (is_double(v)) return lumen_to_double(v);
     if (is_int(v)) return (double)lumen_to_int(v);
     operand_die(a, b, op);
 }
@@ -505,7 +504,7 @@ LumenVal lumen_neg(LumenVal a) {
         if (fn) return ((LumenVal (*)(LumenVal))fn)(a);
     }
     if (is_int(a)) return lumen_from_int(lumen_i64_neg(lumen_to_int(a)));
-    if (!is_double(a) && a != LUMEN_CANON_NAN) operand_die1(a, "-");
+    if (!is_double(a)) operand_die1(a, "-");
     return lumen_from_double(-as_num(a));
 }
 LumenVal lumen_bitnot(LumenVal a) {

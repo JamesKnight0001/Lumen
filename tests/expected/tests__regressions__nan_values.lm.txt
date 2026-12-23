@@ -1,0 +1,9 @@
+f64 NaN false NaN 0
+f64 NaN false NaN 0
+f64 NaN false NaN 0
+f64 NaN false NaN 0
+f64 NaN false NaN 0
+f64 f64 {"k": NaN}
+[null,null,null,1.5] {
+  "x": null
+}

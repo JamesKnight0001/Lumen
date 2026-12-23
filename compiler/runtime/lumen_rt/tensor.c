@@ -433,7 +433,7 @@ LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal args_v, LumenVal ret_kind_v
     for (int64_t i = 0; i < argc; i++) {
         LumenVal item = args->items[i];
         if (!is_int(item)) {
-            if (is_double(item) || item == LUMEN_CANON_NAN)
+            if (is_double(item))
                 lumen_die("cffi.call_raw: floating-point arguments are unsupported; use typed extern declarations");
             lumen_die("cffi.call_raw: arguments must be integer or pointer words");
         }

@@ -11,6 +11,7 @@ pub const VIRTUAL_DIR: &str = "<stdlib>";
 static MODULES: &[(&str, &str)] = &[
     ("core", include_str!("../stdlib/core.lm")),
     ("csv", include_str!("../stdlib/csv.lm")),
+    ("toml", include_str!("../stdlib/toml.lm")),
 ];
 
 /// The embedded source of module `name`, if the stdlib has one.

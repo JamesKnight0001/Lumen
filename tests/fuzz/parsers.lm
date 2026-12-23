@@ -12,6 +12,7 @@ import json
 import os
 import path
 import regex
+import toml
 import url
 
 # A small generator of its own: the same numbers on every engine.
@@ -80,6 +81,7 @@ fn readers():
         ["zip", unpacked(fn(b) = compress.zip_unpack(b)), [bytes.to_hex(compress.zip_pack({"a.txt": sample, "b/c": "two"}))]],
         ["zstd", unpacked(fn(b) = compress.zstd_decompress(b)), ["28b52ffd200b590000" + bytes.to_hex("hello world")]],
         ["msgpack", unpacked(fn(b) = encoding.msgpack_decode(b)), [bytes.to_hex(encoding.msgpack_encode({"a": [1, -2.5, nil, true], "b": sample}))]],
+        ["toml", fn(t) = toml.parse(t), ["title = \"x\"\nn = 0x1f\nf = 1.5e3\nok = true\n[a.b]\nlist = [1, 2,\n \"c\"]\nd = 'lit' # end\n[a]\nc.d = 1979-05-27T07:32:00Z\n", "a = \"\\u00e9\\n\"\n[[p]]\nq = {x = 1, y = -inf}\n[[p]]\nq = \"\"\"\ntwo \\\n lines\"\"\"\n"]],
         ["xml", fn(t) = encoding.xml_parse(t), ["<a x=\"1\"><b>t &amp; u</b><!-- c --><c/></a>", "<?xml version=\"1.0\"?><r>&#233;<![CDATA[x]]></r>"]],
         ["csv", fn(t) = encoding.csv_parse(t), ["a,b\n\"c \"\"d\",\"e\nf\"\r\n,\n"]],
         ["base64url", fn(t) = encoding.b64url_decode(t), ["aGVsbG8gd29ybGQ_-w"]],

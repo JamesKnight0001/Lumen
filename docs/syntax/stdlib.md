@@ -248,7 +248,7 @@ print(data["n"])                                  # 3
 ```
 
 `json.stringify(v)` (lists->arrays, maps->objects, `nil`->`null`, functions/structs
-->`null`) and `json.parse(s)` (objects->maps, arrays->lists, or `nil` if invalid).
+->`null`, and so are `inf` and `nan`, which JSON cannot write) and `json.parse(s)` (objects->maps, arrays->lists, or `nil` if invalid).
 An integer that does not fit in 64 bits becomes a float. Lists and objects can
 be 128 deep.
 
@@ -304,6 +304,53 @@ character raise an error that names the function. The names match the
 `csv` package, so a program that imports it runs the same without it. The
 native `encoding.csv_parse` and `encoding.csv_stringify` remain, and
 they are faster on inputs with many quoted fields.
+
+## The `toml` module (`import toml`)
+
+Reads and writes [TOML](https://toml.io) configuration files. Tables become
+maps and arrays become lists.
+
+```lumen
+import toml
+
+let config = toml.parse("""
+name = "shop"
+ports = [80, 443]
+
+[database]
+host = "localhost"
+timeout = 2.5
+
+[[worker]]
+queue = "mail"
+
+[[worker]]
+queue = "images"
+""")
+print(config["database"]["host"])        # localhost
+print(config["worker"].len())            # 2
+print(toml.stringify({"port": 80}).trim())  # port = 80
+```
+
+`toml.parse(text)` raises an error with the line for a mistake in the file:
+
+```lumen
+import toml
+
+try:
+    toml.parse("name = shop")
+catch e:
+    print(e)  # toml.parse: line 1: `shop` is not a value; write text in quotes: "shop"
+```
+
+The module reads TOML 1.0, and inline tables over several lines, `\e` and
+`\x41` from TOML 1.1. A date or time is checked and stays the text of the file,
+which `datetime.parse` takes. `toml.stringify(map)` puts plain values before
+tables, writes `nan` and `inf`, and raises an error for `nil`, functions and
+structs. Comments are not kept.
+
+`encoding.toml_parse` is an older reader for simple files. It keeps only the
+last table of a `[[list]]` and takes unknown words as text; use `toml`.
 
 ## The `net` module (`import net`)
 

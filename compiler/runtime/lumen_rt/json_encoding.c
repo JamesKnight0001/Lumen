@@ -83,8 +83,10 @@ static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
         snprintf(num, sizeof num, "%lld", (long long)lumen_to_int(v));
         jb_puts(b, num);
     } else if (is_double(v)) {
-        fmt_double(lumen_to_double(v), num, sizeof num);
-        jb_puts(b, num);
+        double d = lumen_to_double(v);
+        // JSON has no infinity and no NaN.
+        if (isfinite(d)) fmt_double(d, num, sizeof num);
+        jb_puts(b, isfinite(d) ? num : "null");
     } else if (lumen_is_bool(v)) {
         jb_puts(b, (v & 1) ? "true" : "false");
     } else if (lumen_is_nil(v)) {

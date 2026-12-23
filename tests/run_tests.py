@@ -212,6 +212,8 @@ CASES = [
     ("tests/regressions/file_locks.lm", "both", None),
     ("tests/regressions/json_wrong_texts.lm", "both", None),
     ("tests/regressions/broken_input.lm", "both", None),
+    ("tests/regressions/toml_files.lm", "both", None),
+    ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),
     ("tests/regressions/process_output_bytes.lm", "both", None),

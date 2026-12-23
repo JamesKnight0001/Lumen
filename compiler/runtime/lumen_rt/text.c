@@ -235,7 +235,7 @@ static void print_inner(LumenVal v, int depth) { print_val(v, 0, depth); }
 
 static void print_val(LumenVal v, int top, int depth) {
     if (depth >= LUMEN_REPR_DEPTH_LIMIT) { printf("..."); return; }
-    if (is_double(v) || v == LUMEN_CANON_NAN) {
+    if (is_double(v)) {
         char nb[LUMEN_FLOAT_BUF];
         fmt_double(lumen_to_double(v), nb, sizeof nb);
         printf("%s", nb);
@@ -329,7 +329,7 @@ static void sb_puts(SBuf *b, const char *s) {
 static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
     if (depth >= LUMEN_REPR_DEPTH_LIMIT) { sb_puts(b, "..."); return; }
     char nb[LUMEN_FLOAT_BUF];
-    if (is_double(v) || v == LUMEN_CANON_NAN) {
+    if (is_double(v)) {
         fmt_double(lumen_to_double(v), nb, sizeof nb);
         sb_puts(b, nb);
     } else if (is_int(v)) {
@@ -402,7 +402,7 @@ static LumenVal sfmt_str(LumenVal v) {
 
 LumenVal lumen_to_str(LumenVal v) {
     char buf[512];
-    if (is_double(v) || v == LUMEN_CANON_NAN) {
+    if (is_double(v)) {
         fmt_double(lumen_to_double(v), buf, sizeof buf);
     } else if (is_int(v)) {
         /* Digits by hand: snprintf dominated int-to-string in f-strings
@@ -505,9 +505,8 @@ static int rt_parse_f64(const char *p, size_t n, double *out) {
 
 LumenVal lumen_to_int_val(LumenVal v) {
     if (is_int(v)) return v;
-    // is_double() excludes the canonical NaN (it shares the QNAN tag space),
-    // so we accept it explicitly and route via the saturating helper (NaN→0).
-    if (is_double(v) || v == LUMEN_CANON_NAN)
+    // The saturating helper turns NaN into 0.
+    if (is_double(v))
         return lumen_from_int(lumen_double_to_i64_sat(lumen_to_double(v)));
     if (lumen_is_ptr(v)) {
         LumenObj *o = unbox_ptr(v);
@@ -544,7 +543,7 @@ int64_t lumen_export_i64(LumenVal v) {
 }
 
 double lumen_export_f64(LumenVal v) {
-    if (is_double(v) || v == LUMEN_CANON_NAN) return lumen_to_double(v);
+    if (is_double(v)) return lumen_to_double(v);
     if (is_int(v)) return (double)lumen_to_int(v);
     lumen_die("export: function declared -> f64 returned a non-number");
 }

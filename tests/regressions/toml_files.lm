@@ -1,0 +1,52 @@
+# The `toml` module: what it reads, what it writes, and how it refuses.
+import json
+import toml
+
+fn t(name, text):
+    try:
+        let table = toml.parse(text)
+        print(name, json.stringify(table))
+        print("  read again", json.stringify(toml.parse(toml.stringify(table))))
+    catch e:
+        print(name, "error:", e)
+
+fn write(name, value):
+    try:
+        print(name)
+        print(toml.stringify(value))
+    catch e:
+        print(name, "error:", e)
+
+fn main():
+    t("numbers", "a = 1_000\nb = 0xff\nc = 0o17\nd = 0b101\ne = -0.5\nf = 6.02e23\ng = +7\n")
+    t("limits", "a = 9223372036854775807\nb = -9223372036854775808\nc = 0x7fffffffffffffff\n")
+    t("not finite", "a = inf\nb = -inf\nc = nan\n")
+    t("dates", "a = 1979-05-27T07:32:00Z\nb = 1979-05-27 07:32:00.5-07:00\nc = 1979-05-27\nd = 07:32:00\n")
+    t("strings", "a = \"tab\\t \\u00e9 \\U0001F600 \\\"q\\\"\"\nb = 'C:\\dir'\n")
+    t("long strings", "a = \"\"\"\nfirst\nsecond \\\n   joined \"\"\"\"\"\nb = '''\nraw \\n\n'''\n")
+    t("keys", "a.\"b c\".d = 1\n\"\" = 2\n1234 = 3\na.e = 4\n")
+    t("tables", "[a.b]\nx = 1\n[a]\ny = 2\n[a.c]\n")
+    t("list of tables", "[[p]]\nn = 1\n[p.sub]\nz = 1\n[[p]]\nn = 2\n[[p.many]]\n[[p.many]]\nk = 3\n")
+    t("arrays", "a = [\n  1, 2, # two\n  [\"x\"],\n]\nb = {x = 1, y.z = []}\n")
+    t("windows file", "a = 1\r\n# note\r\nb = \"\"\"x\r\ny\"\"\"\r\n")
+
+    t("twice", "a = 1\n\na = 2\n")
+    t("table twice", "[a]\n[b]\n[a]\n")
+    t("value as table", "a = 1\n[a.b]\n")
+    t("inline is closed", "a = {x = 1}\na.y = 2\n")
+    t("no quotes", "name = lumen\n")
+    t("no value", "a =\n")
+    t("no equals", "[a]\nb 1\n")
+    t("open string", "a = \"b\nc = 1\n")
+    t("escape", "a = \"C:\\dir\"\n")
+    t("surrogate", "a = \"\\ud800\"\n")
+    t("too large", "a = 9223372036854775808\n")
+    t("no such day", "a = 2026-02-30\n")
+    t("leading zero", "a = 007\n")
+    t("control character", "a = 1\nb = \"x" + chr(7) + "\"\n")
+    t("deep", "a = " + "[".repeat(1000))
+    t("more on the line", "a = 1 b = 2\n")
+
+    write("write", {"title": "x", "owner": {"name": "A \"B\"\n", "tags": ["é", 1, 2.5, true]}, "a b": {"c": {"d": 1}}, "list": [{"n": 1}, {"n": 2, "in": {"k": []}}], "empty": {}, "mixed": [{"a": 1}, 2]})
+    write("nil", {"a": {"b": nil}})
+    write("not a map", [1])

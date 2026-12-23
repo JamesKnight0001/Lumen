@@ -1,0 +1,632 @@
+# toml: read and write TOML 1.0 configuration files, with the escapes and the
+# inline tables over several lines of TOML 1.1.
+# Part of the Lumen standard library, written in Lumen (LIB-09); it runs the
+# same way on every engine.
+#
+# Tables become maps, arrays lists, and dates and times stay the text they are
+# written as, because Lumen has no date type.
+
+import json
+
+# How deep arrays and inline tables may be nested.
+fn depth_limit():
+    return 128
+
+# A table while the file is read. `table` is the map the caller gets; `parts`
+# holds the tables below it that a later line may still add to:
+#   "path"    only named on the way to another table, as `a` by `[a.b]`
+#   "header"  has its own `[header]`
+#   "dotted"  made by a dotted key
+#   "array"   an array of tables; `last` is the newest one
+struct Node:
+    kind: str
+    table: any
+    parts: any
+    last: any
+
+fn new_node(kind):
+    return Node(kind, {}, {}, nil)
+
+struct Reader:
+    text: str
+    size: int
+    pos: int
+
+impl Reader:
+    fn fail(self, message):
+        let line = self.text[:self.pos].count("\n") + 1
+        raise f"toml.parse: line {line}: {message}"
+
+    # The character at `pos`, "" at the end.
+    fn peek(self):
+        return self.text[self.pos] if self.pos < self.size else ""
+
+    fn starts(self, piece):
+        return self.text[self.pos:self.pos + piece.len()] == piece
+
+    fn skip_spaces(self):
+        while self.pos < self.size and (self.text[self.pos] == " " or self.text[self.pos] == "\t"):
+            self.pos = self.pos + 1
+
+    fn skip_comment(self):
+        if self.peek() == "#":
+            let stop = self.text.find("\n", self.pos)
+            self.pos = self.size if stop < 0 else stop
+
+    # Spaces, comments and line ends.
+    fn skip_blank(self):
+        while true:
+            self.skip_spaces()
+            self.skip_comment()
+            if self.peek() != "\n":
+                return nil
+            self.pos = self.pos + 1
+
+    fn end_line(self):
+        self.skip_spaces()
+        self.skip_comment()
+        if self.pos < self.size:
+            if self.text[self.pos] != "\n":
+                self.fail(f"expected the end of the line, found {self.found()}")
+            self.pos = self.pos + 1
+
+    # What stands at `pos`, for a message.
+    fn found(self):
+        if self.pos >= self.size:
+            return "the end of the file"
+        if self.text[self.pos] == "\n":
+            return "the end of the line"
+        let stop = self.pos
+        while stop < self.size and stop < self.pos + 20 and self.text[stop] != "\n":
+            stop = stop + 1
+        # Do not cut a character of several bytes.
+        while stop < self.size and ord(self.text[stop]) >= 128 and ord(self.text[stop]) < 192:
+            stop = stop + 1
+        return f"`{self.text[self.pos:stop]}`"
+
+    # A file holds no control characters besides tabs and line ends.
+    fn check_characters(self):
+        for code in range(33):
+            code = 127 if code == 32 else code
+            if code == 9 or code == 10:
+                continue
+            let at = self.text.find(chr(code))
+            if at >= 0:
+                self.pos = at
+                self.fail(f"control character {code}; write it as the escape \\u00{hex_digit(code / 16)}{hex_digit(code % 16)} in a \"string\"")
+
+    # A key, as the list of its parts: `a."b c".d` has three.
+    fn key(self):
+        let parts = []
+        while true:
+            self.skip_spaces()
+            let c = self.peek()
+            if c == "\"" or c == "'":
+                if self.starts("\"\"\"") or self.starts("'''"):
+                    self.fail("a key cannot be a string over several lines")
+                parts.push(self.string(c))
+            else:
+                let from_pos = self.pos
+                while self.pos < self.size and is_bare(self.text[self.pos]):
+                    self.pos = self.pos + 1
+                if self.pos == from_pos:
+                    self.fail(f"expected a key, found {self.found()}")
+                parts.push(self.text[from_pos:self.pos])
+            self.skip_spaces()
+            if self.peek() != ".":
+                return parts
+            self.pos = self.pos + 1
+
+    # `key = value`, added to the table of `node`.
+    fn pair(self, node, depth):
+        let from_pos = self.pos
+        let parts = self.key()
+        if self.peek() != "=":
+            self.fail(f"expected `=` after the key `{shown(parts)}`, found {self.found()}")
+        self.pos = self.pos + 1
+        self.skip_spaces()
+        let after = self.pos
+        let last = parts.len() - 1
+        for i in range(last):
+            let name = parts[i]
+            if not node.table.contains(name):
+                let made = new_node("dotted")
+                node.table[name] = made.table
+                node.parts[name] = made
+            let below = node.parts.get(name)
+            # A table that was only named on the way to another one is still
+            # open; one with its own header is not.
+            if below != nil and below.kind == "path":
+                below.kind = "dotted"
+            if below == nil or below.kind != "dotted":
+                self.pos = from_pos
+                self.fail(f"`{shown(parts[:i + 1])}` is already set and cannot get the key `{parts[i + 1]}` here")
+            node = below
+        if node.table.contains(parts[last]):
+            self.pos = from_pos
+            self.fail(f"the key `{shown(parts)}` is set twice")
+        self.pos = after
+        node.table[parts[last]] = self.value(depth)
+
+    # `[a.b]` or `[[a.b]]`: the table that the lines below fill.
+    fn header(self, root):
+        let from_pos = self.pos
+        let many = self.starts("[[")
+        self.pos = self.pos + (2 if many else 1)
+        let parts = self.key()
+        let close = "]]" if many else "]"
+        if not self.starts(close):
+            self.fail(f"expected `{close}` after the table name `{shown(parts)}`, found {self.found()}")
+        let after = self.pos + close.len()
+        # Errors below are about the name, so they give its line.
+        self.pos = from_pos
+        let node = root
+        let last = parts.len() - 1
+        for i in range(last):
+            let name = parts[i]
+            if not node.table.contains(name):
+                let made = new_node("path")
+                node.table[name] = made.table
+                node.parts[name] = made
+            let below = node.parts.get(name)
+            if below == nil:
+                self.fail(f"`{shown(parts[:i + 1])}` already has a value and cannot be a table")
+            node = below.last if below.kind == "array" else below
+        let name = parts[last]
+        let old = node.parts.get(name)
+        if old == nil and node.table.contains(name):
+            self.fail(f"`{shown(parts)}` already has a value and cannot be a table")
+        if many:
+            if old == nil:
+                old = new_node("array")
+                node.table[name] = []
+                node.parts[name] = old
+            elif old.kind != "array":
+                self.fail(f"`{shown(parts)}` is a table and cannot be an array of tables too")
+            let made = new_node("header")
+            node.table[name].push(made.table)
+            old.last = made
+            node = made
+        elif old == nil:
+            let made = new_node("header")
+            node.table[name] = made.table
+            node.parts[name] = made
+            node = made
+        elif old.kind == "path":
+            old.kind = "header"
+            node = old
+        else:
+            self.fail(f"the table `{shown(parts)}` is defined twice")
+        self.pos = after
+        return node
+
+    fn value(self, depth):
+        if depth > depth_limit():
+            self.fail(f"nested more than {depth_limit()} deep")
+        let c = self.peek()
+        if c == "\"" or c == "'":
+            if self.starts("\"\"\"") or self.starts("'''"):
+                return self.long_string(c)
+            return self.string(c)
+        if c == "[":
+            return self.array(depth)
+        if c == "{":
+            return self.inline_table(depth)
+        return self.plain()
+
+    fn array(self, depth):
+        let items = []
+        self.pos = self.pos + 1
+        while true:
+            self.skip_blank()
+            if self.peek() == "]":
+                break
+            items.push(self.value(depth + 1))
+            self.skip_blank()
+            if self.peek() == ",":
+                self.pos = self.pos + 1
+            elif self.peek() != "]":
+                self.fail(f"expected `,` or `]` in an array, found {self.found()}")
+        self.pos = self.pos + 1
+        return items
+
+    fn inline_table(self, depth):
+        let node = new_node("header")
+        self.pos = self.pos + 1
+        while true:
+            self.skip_blank()
+            if self.peek() == "}":
+                break
+            self.pair(node, depth + 1)
+            self.skip_blank()
+            if self.peek() == ",":
+                self.pos = self.pos + 1
+            elif self.peek() != "}":
+                self.fail("expected `,` or `}` in an inline table, found " + self.found())
+        self.pos = self.pos + 1
+        return node.table
+
+    # A string on one line, in the quote `quote`.
+    fn string(self, quote):
+        self.pos = self.pos + 1
+        let pieces = []
+        while true:
+            let stop = self.text.find(quote, self.pos)
+            let piece = self.text[self.pos:] if stop < 0 else self.text[self.pos:stop]
+            let slash = piece.find("\\") if quote == "\"" else -1
+            if slash >= 0:
+                piece = piece[:slash]
+            if (stop < 0 and slash < 0) or piece.contains("\n"):
+                self.fail("the string has no closing quote on its line")
+            if slash < 0:
+                self.pos = stop + 1
+                if pieces.len() == 0:
+                    return piece
+                pieces.push(piece)
+                return pieces.join("")
+            self.pos = self.pos + slash
+            pieces.push(piece)
+            pieces.push(self.escape(false))
+
+    # A string between three quotes, over any number of lines.
+    fn long_string(self, quote):
+        let opened = self.pos
+        let close = quote + quote + quote
+        self.pos = self.pos + 3
+        if self.peek() == "\n":
+            self.pos = self.pos + 1
+        let pieces = []
+        while true:
+            let stop = self.text.find(close, self.pos)
+            if stop < 0:
+                self.pos = opened
+                self.fail(f"the string has no closing {close}")
+            let slash = self.text.find("\\", self.pos) if quote == "\"" else -1
+            if slash >= 0 and slash < stop:
+                pieces.push(self.text[self.pos:slash])
+                self.pos = slash
+                pieces.push(self.escape(true))
+                continue
+            # One or two quotes may stand right before the closing three.
+            for i in range(2):
+                if self.text[stop + 3:stop + 4] == quote:
+                    stop = stop + 1
+            pieces.push(self.text[self.pos:stop])
+            self.pos = stop + 3
+            return pieces.join("")
+
+    # The text that the escape at `pos` stands for.
+    fn escape(self, many_lines):
+        let c = self.text[self.pos + 1:self.pos + 2]
+        let simple = {"n": "\n", "t": "\t", "r": "\r", "\"": "\"", "\\": "\\", "b": chr(8), "f": chr(12), "e": chr(27)}
+        if c != "" and simple.contains(c):
+            self.pos = self.pos + 2
+            return simple[c]
+        let digits = {"x": 2, "u": 4, "U": 8}
+        if c != "" and digits.contains(c):
+            let code = 0
+            let hex = self.text[self.pos + 2:self.pos + 2 + digits[c]]
+            for h in hex:
+                let d = digit_value(h)
+                code = code * 16 + d if d < 16 and code >= 0 else -1
+            if hex.len() != digits[c] or code < 0 or code > 1114111 or (code >= 55296 and code <= 57343):
+                self.fail(f"`\\{c}{hex}` is not a character; write {digits[c]} hexadecimal digits")
+            self.pos = self.pos + 2 + digits[c]
+            return utf8(code)
+        # A backslash at the end of a line joins it to the next text.
+        let i = self.pos + 1
+        while i < self.size and (self.text[i] == " " or self.text[i] == "\t"):
+            i = i + 1
+        if many_lines and i < self.size and self.text[i] == "\n":
+            while i < self.size and (self.text[i] == " " or self.text[i] == "\t" or self.text[i] == "\n"):
+                i = i + 1
+            self.pos = i
+            return ""
+        self.fail(f"unknown escape `\\{c}`; write `\\\\` for a backslash, or use a 'literal string'")
+
+    # true, false, a number, a date or a time.
+    fn plain(self):
+        let from_pos = self.pos
+        self.skip_plain()
+        # A space may stand between a date and its time.
+        if self.pos == from_pos + 10 and is_date(self.text[from_pos:self.pos]):
+            let next = self.text[self.pos:self.pos + 4]
+            if next.len() == 4 and next[0] == " " and digit_value(next[1]) < 10 and digit_value(next[2]) < 10 and next[3] == ":":
+                self.pos = self.pos + 1
+                self.skip_plain()
+        let word = self.text[from_pos:self.pos]
+        if word == "true":
+            return true
+        if word == "false":
+            return false
+        if word != "":
+            if is_date_time(word):
+                return word
+            let number = to_number(word)
+            if number != nil:
+                return number
+        self.pos = from_pos
+        if word == "":
+            self.fail(f"expected a value, found {self.found()}")
+        if is_whole(word):
+            self.fail(f"the number `{word}` does not fit in 64 bits")
+        self.fail(f"`{word}` is not a value; write text in quotes: \"{word}\"")
+
+    fn skip_plain(self):
+        while self.pos < self.size:
+            let c = self.text[self.pos]
+            if not (is_bare(c) or c == "+" or c == "." or c == ":"):
+                return nil
+            self.pos = self.pos + 1
+
+fn hex_digit(n):
+    return "0123456789abcdef"[n]
+
+fn is_bare(c):
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_" or c == "-"
+
+# The value of a digit in a base up to 16, or 99.
+fn digit_value(c):
+    let code = ord(c)
+    if code >= 48 and code <= 57:
+        return code - 48
+    if code >= 97 and code <= 102:
+        return code - 87
+    if code >= 65 and code <= 70:
+        return code - 55
+    return 99
+
+# The character with this number, as UTF-8. (`chr` gives single bytes.)
+fn utf8(code):
+    if code < 128:
+        return chr(code)
+    if code < 65536:
+        return json.parse("\"" + json_escape(code) + "\"")
+    code = code - 65536
+    return json.parse("\"" + json_escape(55296 + code / 1024) + json_escape(56320 + code % 1024) + "\"")
+
+fn json_escape(code):
+    return "\\u" + hex_digit(code / 4096) + hex_digit(code / 256 % 16) + hex_digit(code / 16 % 16) + hex_digit(code % 16)
+
+# Whether `word` is digits, with single underscores between them.
+fn is_digits(word, base):
+    let before = false
+    for c in word:
+        if c == "_":
+            if not before:
+                return false
+            before = false
+        elif digit_value(c) < base:
+            before = true
+        else:
+            return false
+    return before
+
+fn unsigned(word):
+    return word[1:] if word.starts_with("+") or word.starts_with("-") else word
+
+fn is_whole(word):
+    let digits = unsigned(word)
+    if digits.len() > 2 and digits[0] == "0" and digits == word:
+        let base = {"x": 16, "o": 8, "b": 2}.get(digits[1])
+        return base != nil and is_digits(digits[2:], base)
+    return is_digits(digits, 10) and (digits.len() == 1 or digits[0] != "0")
+
+# The number that `word` writes, or nil.
+fn to_number(word):
+    let digits = unsigned(word)
+    let negative = word.starts_with("-")
+    if digits == "inf":
+        return float("-inf") if negative else float("inf")
+    if digits == "nan":
+        return float("nan")
+    if is_whole(word):
+        return whole_number(digits, negative)
+    let mark = digits.replace("E", "e").find("e")
+    let front = digits if mark < 0 else digits[:mark]
+    if mark >= 0 and not is_digits(unsigned(digits[mark + 1:]), 10):
+        return nil
+    let dot = front.find(".")
+    if dot < 0 and mark < 0:
+        return nil
+    if dot >= 0 and not is_digits(front[dot + 1:], 10):
+        return nil
+    let whole = front if dot < 0 else front[:dot]
+    if not is_digits(whole, 10) or (whole.len() > 1 and whole[0] == "0"):
+        return nil
+    return float(word.replace("_", ""))
+
+# nil when the number does not fit in 64 bits.
+fn whole_number(digits, negative):
+    let base = 10
+    if digits.len() > 2 and digits[0] == "0":
+        base = {"x": 16, "o": 8, "b": 2}[digits[1]]
+        digits = digits[2:]
+    # Counted below zero, where there is room for one more.
+    let least = -9223372036854775807 - 1
+    let n = 0
+    for c in digits:
+        if c != "_":
+            let d = digit_value(c)
+            if n < (least + d) / base:
+                return nil
+            n = n * base - d
+    if negative:
+        return n
+    return nil if n == least else -n
+
+fn all_digits(word):
+    for c in word:
+        if digit_value(c) > 9:
+            return false
+    return word != ""
+
+fn is_date(word):
+    if word.len() != 10 or word[4] != "-" or word[7] != "-":
+        return false
+    if not (all_digits(word[:4]) and all_digits(word[5:7]) and all_digits(word[8:])):
+        return false
+    let year = int(word[:4])
+    let month = int(word[5:7])
+    let day = int(word[8:])
+    if month < 1 or month > 12 or day < 1:
+        return false
+    let leap = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+    let days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return day <= days[month - 1]
+
+# hh:mm, hh:mm:ss or hh:mm:ss.fraction
+fn is_time(word):
+    if word.len() < 5 or word[2] != ":" or not all_digits(word[:2]) or not all_digits(word[3:5]):
+        return false
+    if int(word[:2]) > 23 or int(word[3:5]) > 59:
+        return false
+    if word.len() == 5:
+        return true
+    if word.len() < 8 or word[5] != ":" or not all_digits(word[6:8]) or int(word[6:8]) > 60:
+        return false
+    return word.len() == 8 or (word[8] == "." and all_digits(word[9:]))
+
+fn is_date_time(word):
+    if is_date(word) or is_time(word):
+        return true
+    if word.len() < 16 or not is_date(word[:10]) or not (word[10] == "T" or word[10] == "t" or word[10] == " "):
+        return false
+    let time = word[11:]
+    if time.ends_with("Z") or time.ends_with("z"):
+        return is_time(time[:time.len() - 1])
+    let n = time.len()
+    if n > 6 and (time[n - 6] == "+" or time[n - 6] == "-"):
+        return is_time(time[:n - 6]) and time[n - 5:].len() == 5 and is_time(time[n - 5:])
+    return is_time(time)
+
+# A key as it is written in a file: `a."b c"`.
+fn shown(parts):
+    let out = []
+    for part in parts:
+        out.push(key_text(part))
+    return out.join(".")
+
+fn key_text(name):
+    if type(name) != "str":
+        raise f"toml.stringify: a key must be a string, got {type(name)}"
+    for c in name:
+        if not is_bare(c):
+            return quoted(name)
+    return name if name != "" else "\"\""
+
+fn quoted(text):
+    let out = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    let clean = true
+    for c in out:
+        if ord(c) < 32 or ord(c) == 127:
+            clean = false
+            break
+    if clean:
+        return "\"" + out + "\""
+    let pieces = []
+    for c in out:
+        let code = ord(c)
+        if code < 32 or code == 127:
+            pieces.push(f"\\u00{hex_digit(code / 16)}{hex_digit(code % 16)}")
+        else:
+            pieces.push(c)
+    return "\"" + pieces.join("") + "\""
+
+# Read TOML text into a map. A mistake raises an error with its line.
+pub fn parse(text):
+    if type(text) != "str":
+        raise f"toml.parse: expected a string, got {type(text)}"
+    text = text.replace("\r\n", "\n")
+    # A byte order mark, as some Windows editors write it.
+    if text.starts_with(utf8(65279)):
+        text = text[3:]
+    let reader = Reader(text, text.len(), 0)
+    reader.check_characters()
+    let root = new_node("header")
+    let node = root
+    while true:
+        reader.skip_blank()
+        if reader.pos >= reader.size:
+            return root.table
+        if reader.peek() == "[":
+            node = reader.header(root)
+        else:
+            reader.pair(node, 0)
+        reader.end_line()
+
+# A list of maps, which is written as `[[name]]` tables.
+fn is_table_list(value):
+    if type(value) != "list" or value.len() == 0:
+        return false
+    for item in value:
+        if type(item) != "map":
+            return false
+    return true
+
+fn value_text(value, path, depth):
+    if depth > depth_limit():
+        raise f"toml.stringify: `{path}` is nested more than {depth_limit()} deep"
+    let kind = type(value)
+    if kind == "str":
+        return quoted(value)
+    if kind == "bool":
+        return "true" if value else "false"
+    if kind == "i64":
+        return str(value)
+    if kind == "f64":
+        return str(value) if value == value else "nan"
+    if kind == "list":
+        let items = []
+        for item in value:
+            items.push(value_text(item, path, depth + 1))
+        return "[" + items.join(", ") + "]"
+    if kind == "map":
+        let items = []
+        for name in value:
+            let key = key_text(name)
+            items.push(key + " = " + value_text(value[name], path + "." + key, depth + 1))
+        return "{" + items.join(", ") + "}"
+    raise f"toml.stringify: `{path}` is {kind}, which TOML cannot hold"
+
+fn write_table(table, path, out, depth):
+    if depth > depth_limit():
+        raise f"toml.stringify: `{path}` is nested more than {depth_limit()} deep"
+    let front = path + "." if path != "" else ""
+    for name in table:
+        let value = table[name]
+        if type(value) != "map" and not is_table_list(value):
+            let key = key_text(name)
+            out.push(key + " = " + value_text(value, front + key, 0))
+    for name in table:
+        let value = table[name]
+        let below = front + key_text(name)
+        if type(value) == "map":
+            if needs_header(value):
+                open_table(out, "[" + below + "]")
+            write_table(value, below, out, depth + 1)
+        elif is_table_list(value):
+            for item in value:
+                open_table(out, "[[" + below + "]]")
+                write_table(item, below, out, depth + 1)
+
+fn open_table(out, header):
+    if out.len() > 0:
+        out.push("")
+    out.push(header)
+
+# `[a]` can be left out when `a` holds only tables: `[a.b]` names it too.
+fn needs_header(table):
+    for name in table:
+        let value = table[name]
+        if type(value) != "map" and not is_table_list(value):
+            return true
+    return table.len() == 0
+
+# Write a map as TOML text, which `parse` reads back as the same map.
+pub fn stringify(table):
+    if type(table) != "map":
+        raise f"toml.stringify: expected a map, got {type(table)}"
+    let out = []
+    write_table(table, "", out, 0)
+    return out.join("\n") + "\n" if out.len() > 0 else ""

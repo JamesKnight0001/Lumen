@@ -448,7 +448,7 @@ typedef struct {
 // it as a real double. lumen_from_double folds every NaN onto it so NaN results
 // (log/sqrt of a negative, 0.0/0.0, ...) round-trip as doubles, matching interp.
 #define LUMEN_CANON_NAN 0x7FF8000000000000ULL
-static inline int is_double(LumenVal v) { return (v & QNAN) != QNAN; }
+static inline int is_double(LumenVal v) { return (v & QNAN) != QNAN || v == LUMEN_CANON_NAN; }
 static inline int is_boxed(LumenVal v)  { return (v & QNAN) == QNAN; }
 
 LumenVal lumen_from_double(double d) {

@@ -1,0 +1,18 @@
+# NaN is a float everywhere: in a list, in type(), in JSON. Built programs
+# called its type "unknown".
+import json
+import math
+
+fn minus(a, b):
+    return a - b
+
+fn main():
+    let inf = float("inf")
+    let made = [float("nan"), minus(inf, inf), -minus(inf, inf), inf * 0.0, math.sqrt(-1.0)]
+    for x in made:
+        print(type(x), x, x == x, x + 1, int(x))
+    let typed: float = inf
+    let result: float = typed - typed
+    print(type(result), type([result][0]), {"k": result})
+    # JSON has no such numbers.
+    print(json.stringify([inf, -inf, result, 1.5]), json.pretty({"x": inf}, 2))
