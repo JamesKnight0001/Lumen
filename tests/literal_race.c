@@ -11,23 +11,23 @@
 #include <stdlib.h>
 
 static atomic_long lit_live;
-static void *count_malloc(size_t n);
-static void count_free(void *p);
+static void *literal_malloc(size_t n);
+static void literal_free(void *p);
 
 /* Count only the literal path: lumen_str_lit is the one caller of malloc
    for a LumenStr header plus bytes that this harness drives. */
-#define LUMEN_LITERAL_MALLOC(n) count_malloc(n)
-#define LUMEN_LITERAL_FREE(p) count_free(p)
+#define LUMEN_LITERAL_MALLOC(n) literal_malloc(n)
+#define LUMEN_LITERAL_FREE(p) literal_free(p)
 #include "../compiler/runtime/lumen_rt.c"
 
 #include <stdio.h>
 
-static void *count_malloc(size_t n) {
+static void *literal_malloc(size_t n) {
     void *p = malloc(n);
     if (p) atomic_fetch_add(&lit_live, 1);
     return p;
 }
-static void count_free(void *p) {
+static void literal_free(void *p) {
     if (p) atomic_fetch_sub(&lit_live, 1);
     free(p);
 }
