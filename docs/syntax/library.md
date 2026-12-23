@@ -277,3 +277,39 @@ Text work on paths; nothing here reads the disk except `abs`, which asks for the
 | `path.normalize(path)` | The path without `.`, empty and resolvable `..` parts. An empty result is `.`. | `path.normalize("a//./b/../c")` -> `a/c` |
 | `path.is_abs(path)` | Whether the path starts with a separator or a drive such as `C:/`. | `path.is_abs("docs/a.md")` -> `false` |
 | `path.abs(path)` | The path as an absolute, normalized path, from the current directory. | |
+
+## fs
+
+Files and directories. A function that changes something returns `true` or `false`; one that reads returns `nil` when it cannot. To read a file in parts, use [io](#io).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `fs.read_text(path)` | The content of a file as a string, or `nil`. The bytes are not checked for UTF-8. | |
+| `fs.read_bytes(path)` | The content of a file as bytes, or `nil`. | |
+| `fs.write_text(path, data)` | Creates or replaces a file with a string or bytes. | |
+| `fs.write_bytes(path, bytes)` | Creates or replaces a file with bytes or a string. | |
+| `fs.append_text(path, data)` | Adds to the end of a file, and creates it if needed. | |
+| `fs.embed_text(path)` | The content of a UTF-8 file, read while the program is compiled. `path` is a string literal, relative to the source file. See [packed files](../lumen/running.md#pack-files-into-the-program). | |
+| `fs.embed_bytes(path)` | The same for any file, as bytes. | |
+| `fs.exists(path)` | Whether something exists at the path. | |
+| `fs.is_file(path)` | Whether the path is a file. | |
+| `fs.is_dir(path)` | Whether the path is a directory. | |
+| `fs.size(path)` | The size of a file in bytes, or `-1` if the path is not a file. | |
+| `fs.stat(path)` | A map with `size`, `is_file`, `is_dir`, `is_symlink`, `mtime` (seconds since 1970) and `mode`, or `nil`. A link is not followed. On Windows `mode` only tells whether the file is read-only. | |
+| `fs.mkdir_all(path)` | Creates a directory and the missing ones above it. `true` if it already exists. | |
+| `fs.remove(path)` | Deletes a file or an empty directory. | |
+| `fs.remove_all(path)` | Deletes a file, or a directory with everything in it. | |
+| `fs.copy(from, to)` | Copies one file and replaces the target. | |
+| `fs.rename(from, to)` | Renames or moves a file or directory. | |
+| `fs.list(path)` | The names in a directory, sorted, or `nil`. | |
+| `fs.walk(path)` | The paths of all files below a directory, relative to it, sorted, with `/`. Directories themselves are not listed. `nil` if `path` cannot be read. | |
+| `fs.glob(pattern)` | The paths that match a pattern, sorted. `*` and `?` work in the last part only. | |
+| `fs.temp_dir()` | The directory for temporary files. | |
+| `fs.mkstemp(prefix)` | Creates a new empty file in the temporary directory, with a name that starts with `prefix`, and returns its path, or `nil`. | |
+| `fs.symlink(target, link)` | Creates a symbolic link at `link` that points to `target`. Windows may refuse without developer mode. | |
+| `fs.readlink(path)` | The target of a symbolic link, or `nil` if the path is not a link. | |
+| `fs.chmod(path, mode)` | Sets the permission bits, such as `420` (octal 644). On Windows it only sets or clears read-only, from the write bit of the owner. | |
+| `fs.sync_dir(path)` | Makes new and renamed names in a directory survive a power failure. Windows cannot do this, so there it only answers whether the directory exists. | |
+| `fs.flock(file, exclusive)` | Locks a file opened with `io.open`, and waits until it can. Other processes can share a lock that is not exclusive. Raises for a handle that is not open. | |
+| `fs.try_flock(file, exclusive)` | Like `flock`, but returns `false` at once if the lock is taken. | |
+| `fs.funlock(file)` | Releases the lock. | |
