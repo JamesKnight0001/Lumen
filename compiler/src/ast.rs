@@ -213,7 +213,7 @@ pub struct ExternBlock {
     pub statics: Vec<ExternStatic>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImportDef {
     pub module: String,
     pub alias: Option<String>,

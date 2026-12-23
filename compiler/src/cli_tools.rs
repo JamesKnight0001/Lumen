@@ -1532,7 +1532,7 @@ pub fn run_repl_v2() {
         ) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("{}", lumenc::srcmap::readable(&e.to_string()));
                 continue;
             }
         };
@@ -1541,7 +1541,7 @@ pub fn run_repl_v2() {
             match interp.repl_exec(s, &mut env) {
                 Ok(Some(v)) if !matches!(v, interp::Value::Nil) => println!("{v}"),
                 Ok(_) => {}
-                Err(e) => eprintln!("runtime error: {}", lumenc::imports::demangle_message(&e)),
+                Err(e) => eprintln!("runtime error: {}", lumenc::imports::demangle_message(&lumenc::srcmap::readable(&e))),
             }
         }
     }

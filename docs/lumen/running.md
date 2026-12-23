@@ -100,7 +100,7 @@ Use `fs.read_text` or `fs.read_bytes` for a path known only at run time. An appl
 
 ## The REPL
 
-Start `lumen repl` for a prompt that remembers variables and function definitions. An expression prints its value. Closures can use variables from earlier submissions.
+Start `lumen repl` for a prompt that remembers variables, function definitions and imports. An expression prints its value. Closures can use variables from earlier submissions.
 
 ```text
 lumen> let x = 5

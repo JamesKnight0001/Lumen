@@ -22,9 +22,74 @@ pub struct ReplLifter {
     cells: HashSet<String>,
     /// Builtin names that earlier submissions defined.
     pub names: crate::builtin_names::UserNames,
+    /// Imports of earlier submissions, with the directory they start from.
+    imports: Vec<(ImportDef, std::path::PathBuf)>,
+    /// Module variables that are set up already.
+    statics: HashSet<String>,
 }
 
 impl ReplLifter {
+    /// Put the imports of earlier submissions ahead of this one.
+    pub fn add_imports(&self, prog: &mut Program, base: &std::path::Path) {
+        let usable = |(imp, from): &&(ImportDef, std::path::PathBuf)| {
+            from == base || imp.level == 0 && crate::builtins::is_module(&imp.module)
+        };
+        let earlier = self.imports.iter().filter(usable);
+        let earlier: Vec<Item> = earlier.map(|(imp, _)| Item::Import(imp.clone())).collect();
+        prog.splice(0..0, earlier);
+    }
+
+    /// Keep the imports of a submission that compiled. A name that it defines
+    /// no longer means what was imported.
+    pub fn keep_imports(&mut self, submission: &mut Program, base: &std::path::Path) {
+        let mut defined = HashSet::new();
+        crate::shadow::for_each_top_level_binding(submission, &mut |n| {
+            defined.insert(n.to_string());
+        });
+        for item in submission.iter() {
+            match item {
+                Item::Fn(f) => {
+                    defined.insert(f.name.clone());
+                }
+                Item::Struct(s) => {
+                    defined.insert(s.name.clone());
+                }
+                _ => {}
+            }
+        }
+        for item in submission.iter() {
+            if let Item::Import(imp) = item {
+                let mut imp = imp.clone();
+                imp.line = 0;
+                let entry = (imp, base.to_path_buf());
+                self.imports.retain(|e| *e != entry);
+                self.imports.push(entry);
+            }
+        }
+        self.imports.retain_mut(|(imp, _)| {
+            if imp.names.is_empty() {
+                let last = imp.module.rsplit('.').next().unwrap_or_default();
+                let local = imp.alias.as_deref().unwrap_or(last);
+                return imp.wildcard || !defined.contains(local);
+            }
+            let aliases = &imp.name_aliases;
+            imp.names.retain(|n| {
+                let alias = aliases.iter().find(|(from, _)| from == n);
+                !defined.contains(alias.map_or(n, |(_, to)| to))
+            });
+            !imp.names.is_empty()
+        });
+    }
+
+    /// Drop the module variables that an earlier submission set up, so they
+    /// keep their values.
+    pub fn keep_statics(&mut self, prog: &mut Program) {
+        prog.retain(|item| match item {
+            Item::Static { name, .. } if crate::imports::source_name(name) != name => self.statics.insert(name.clone()),
+            _ => true,
+        });
+    }
+
     pub fn lift_submission(&mut self, prog: &mut Program, bindings: HashSet<String>) {
         // A branch or failed initializer may never have produced its local.
         self.cells.retain(|name| bindings.contains(name));

@@ -507,6 +507,8 @@ pub fn compile_repl_submission(
     lifter: &mut lift::ReplLifter,
 ) -> Result<ast::Program, CompileError> {
     let mut program = parse_program(src)?;
+    let mut submission = program.clone();
+    lifter.add_imports(&mut program, base_dir);
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
@@ -521,6 +523,8 @@ pub fn compile_repl_submission(
     desugar::desugar_program(&mut program)?;
     async_lower::lower_program(&mut program)?;
     lifter.lift_submission(&mut program, extra_globals);
+    lifter.keep_imports(&mut submission, base_dir);
+    lifter.keep_statics(&mut program);
     Ok(program)
 }
 

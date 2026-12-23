@@ -549,6 +549,53 @@ fn diagnostic_span_names_the_imported_file_among_identical_basenames() {
 }
 
 #[test]
+fn repl_keeps_imports_for_later_lines() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("lumen_repl_imports_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("counter.lm"),
+        "static mut COUNT: int = 0\nfn next():\n    COUNT = COUNT + 1\n    return COUNT\n",
+    )
+    .unwrap();
+    let mut repl = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .arg("repl")
+        .current_dir(&dir)
+        .env("LUMEN_HISTORY", dir.join("history.txt"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = [
+        "import toml",
+        "toml.parse(\"a = 1\")",
+        "import math as m",
+        "m.sqrt(16.0)",
+        "from json import parse as read, stringify",
+        "read(\"[5, 6]\")",
+        "import counter",
+        "counter.next() + 100",
+        "counter.next() + 100",
+        "let read = 70",
+        "read + 7",
+        "stringify([8])",
+        "import nowhere",
+        "m.sqrt(81.0)",
+    ];
+    let mut stdin = repl.stdin.take().unwrap();
+    stdin.write_all((lines.join("\n") + "\n").as_bytes()).unwrap();
+    drop(stdin);
+    let out = repl.wait_with_output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).replace("lumen> ", "");
+    let values: Vec<&str> = shown.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let expected = ["{\"a\": 1}", "4.0", "[5, 6]", "101", "102", "77", "[8]", "9.0", "bye."];
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(values[1..], expected, "{errors}");
+    assert!(errors.contains("module 'nowhere' not found") && errors.lines().count() == 1, "{errors}");
+}
+
+#[test]
 fn builtins_that_cannot_be_values_say_what_to_write() {
     let cases = [
         ("let f = max", "pass a function that calls it, such as `fn(x) = max(x)`"),
