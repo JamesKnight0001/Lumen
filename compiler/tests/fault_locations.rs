@@ -115,6 +115,7 @@ fn errors_from_code_generation_name_their_line() {
     for (call, want) in [
         ("share(total: 1, n: 2)", "'share' is a function, so its arguments have no names; pass them in order"),
         ("Missing(a: 1)", "no struct named 'Missing'"),
+        ("[1].map(fn(x) = Missing(a: x))", "no struct named 'Missing'"),
     ] {
         let helper = format!("fn share(total, n):\n    return total / n\n\nfn use():\n    let one = 1\n    return {call}\n");
         let dir = project("generated", &helper, "import helper\n\nfn main():\n    print(helper.use())\n");

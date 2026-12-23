@@ -91,6 +91,19 @@ reasons and a `replay` line. Generation is deterministic, so the replay line
 regenerates the same program in any directory. Add `--no-opt` to compare with
 the Lumen optimizer off. `LUMEN_BIN` or `--lumen` selects the compiler.
 
+### Broken input
+
+The interpreter and the VM read formats in Rust, native programs in C.
+`tests/fuzz/parsers.py` gives the same damaged JSON, archives, dates, patterns,
+numbers, URLs and paths to all four engines and compares every answer. The full
+gate runs 400 texts per reader, the nightly gate 5,000 from another seed. A new
+function that reads a format gets a line in `readers()` in
+`tests/fuzz/parsers.lm`.
+
+```powershell
+python .\tests\fuzz\parsers.py --seed 7 --count 3000
+```
+
 ## C interop oracles
 
 - `python tests/interop/layout.py` compares repr(C) `sizeof`, `alignof` and `offsetof` with C. It runs on every host engine and, through clang, on every target.

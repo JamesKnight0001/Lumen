@@ -341,7 +341,7 @@ static LumenByteBuf *bb_get(LumenVal hv) {
 }
 LumenVal lumen_bytes_buf_new(void) { return bb_alloc_slot(NULL, 0); }
 LumenVal lumen_bytes_buf_from(LumenVal xv) {
-    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, "bytes.buf_from");
     LumenVal h = bb_alloc_slot(d, n);
     rt_scratch_free(d);
     return h;
@@ -354,7 +354,7 @@ LumenVal lumen_bytes_buf_push(LumenVal hv, LumenVal bv) {
 }
 LumenVal lumen_bytes_buf_push_bytes(LumenVal hv, LumenVal xv) {
     LumenByteBuf *b = bb_get(hv);
-    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n);
+    size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, "bytes.buf_push_bytes");
     if (b->len + n > b->cap) {
         while (b->cap < b->len + n) b->cap *= 2;
         b->data = (uint8_t *)realloc(b->data, b->cap);
@@ -402,13 +402,13 @@ typedef struct { int sign; char *dig; size_t len; } RtBig;
 static RtBig rt_big_parse(const char *s, size_t n) {
     RtBig r = {1, NULL, 0};
     size_t i = 0;
-    while (i < n && (s[i] == ' ' || s[i] == '\t')) i++;
+    while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r'))) i++;
     if (i < n && (s[i] == '-' || s[i] == '+')) { if (s[i] == '-') r.sign = -1; i++; }
-    while (i < n && s[i] == '0') i++;
+    while (i < n && !(s[i] >= '1' && s[i] <= '9')) i++;
     size_t rem = (i < n) ? (n - i) : 0;
     r.dig = (char *)malloc(rem + 2);
     size_t k = 0;
-    for (; i < n && s[i] >= '0' && s[i] <= '9'; i++) r.dig[k++] = s[i];
+    for (; i < n; i++) if (s[i] >= '0' && s[i] <= '9') r.dig[k++] = s[i];
     if (k == 0) { r.dig[0] = '0'; r.len = 1; r.sign = 1; } else { r.len = k; }
     r.dig[r.len] = '\0';
     return r;
@@ -482,7 +482,9 @@ static void rt_mag_divmod(const char *a, size_t la, const char *b, size_t lb, ch
         while (rt_mag_cmp(rem, rlen, b, lb) >= 0) {
             size_t nrl = 0;
             char *nr = rt_mag_sub(rem, rlen, b, lb, &nrl);
-            free(rem); rem = nr; rlen = nrl;
+            /* `rem` has room for every digit of `a`; `nr` only for its own. */
+            memcpy(rem, nr, nrl + 1); rlen = nrl;
+            free(nr);
             digit++;
         }
         if (qlen > 0 || digit > 0) q[qlen++] = (char)('0' + digit);

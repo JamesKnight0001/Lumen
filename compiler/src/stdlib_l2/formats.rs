@@ -2,11 +2,13 @@
 
 use super::*;
 
-pub(crate) fn csv_parse(s: &str) -> Value {
-    let b = s.as_bytes();
+pub(crate) fn csv_parse(b: &[u8]) -> Value {
     let mut rows: Vec<Value> = Vec::new();
     let mut row: Vec<Value> = Vec::new();
-    let mut field = String::new();
+    let mut field: Vec<u8> = Vec::new();
+    // A last row without a line end counts as soon as it has a field, also an
+    // empty one in quotes.
+    let mut started = false;
     let mut in_quotes = false;
     let mut i = 0usize;
     while i < b.len() {
@@ -14,7 +16,7 @@ pub(crate) fn csv_parse(s: &str) -> Value {
         if in_quotes {
             if c == b'"' {
                 if i + 1 < b.len() && b[i + 1] == b'"' {
-                    field.push('"');
+                    field.push(b'"');
                     i += 2;
                     continue;
                 }
@@ -22,13 +24,13 @@ pub(crate) fn csv_parse(s: &str) -> Value {
                 i += 1;
                 continue;
             }
-            let ch = s[i..].chars().next().unwrap();
-            field.push(ch);
-            i += ch.len_utf8();
+            field.push(c);
+            i += 1;
         } else {
             match c {
                 b'"' if field.is_empty() => {
                     in_quotes = true;
+                    started = true;
                     i += 1;
                 }
                 b',' => {
@@ -41,17 +43,17 @@ pub(crate) fn csv_parse(s: &str) -> Value {
                     }
                     row.push(str_val(std::mem::take(&mut field)));
                     rows.push(list_val(std::mem::take(&mut row)));
+                    started = false;
                     i += 1;
                 }
                 _ => {
-                    let ch = s[i..].chars().next().unwrap();
-                    field.push(ch);
-                    i += ch.len_utf8();
+                    field.push(c);
+                    i += 1;
                 }
             }
         }
     }
-    if !field.is_empty() || !row.is_empty() {
+    if started || !field.is_empty() || !row.is_empty() {
         row.push(str_val(field));
         rows.push(list_val(row));
     }
@@ -358,7 +360,7 @@ pub(crate) fn yaml_parse(text: &str) -> Value {
 
 pub(super) fn xml_skip_ws(b: &[u8], pos: &mut usize) {
     while *pos < b.len() {
-        while *pos < b.len() && b[*pos].is_ascii_whitespace() {
+        while *pos < b.len() && is_white(b[*pos]) {
             *pos += 1;
         }
         if b[*pos..].starts_with(b"<!--") {
@@ -377,20 +379,35 @@ pub(super) fn xml_skip_ws(b: &[u8], pos: &mut usize) {
     }
 }
 
-pub(super) fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String> {
+/// White space as XML has it: a form feed is text.
+fn is_white(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+/// `b` without the white space around it. (`trim_ascii` needs Rust 1.80.)
+fn trim_bytes(b: &[u8]) -> &[u8] {
+    let start = b.iter().position(|c| !is_white(*c)).unwrap_or(b.len());
+    let end = b.iter().rposition(|c| !is_white(*c)).map_or(start, |i| i + 1);
+    &b[start..end]
+}
+
+fn parse_xml_elem(b: &[u8], pos: &mut usize, depth: usize) -> Result<Value, String> {
+    if depth > 256 {
+        return Err("encoding.xml_parse: nested more than 256 deep".into());
+    }
     xml_skip_ws(b, pos);
     if *pos >= b.len() || b[*pos] != b'<' {
         return Err("encoding.xml_parse: expected '<'".into());
     }
     *pos += 1;
     let tstart = *pos;
-    while *pos < b.len() && !b[*pos].is_ascii_whitespace() && b[*pos] != b'>' && b[*pos] != b'/' {
+    while *pos < b.len() && !is_white(b[*pos]) && b[*pos] != b'>' && b[*pos] != b'/' {
         *pos += 1;
     }
-    let tag = std::str::from_utf8(&b[tstart..*pos]).unwrap_or("").to_string();
+    let tag = &b[tstart..*pos];
     let mut attrs = LumenMap::default();
     loop {
-        while *pos < b.len() && b[*pos].is_ascii_whitespace() {
+        while *pos < b.len() && is_white(b[*pos]) {
             *pos += 1;
         }
         if *pos >= b.len() {
@@ -401,7 +418,7 @@ pub(super) fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String>
             return Ok(map_val(vec![
                 ("tag", str_val(tag)),
                 ("attrs", Value::new_map(attrs)),
-                ("text", str_val(String::new())),
+                ("text", str_val(Vec::new())),
                 ("children", list_val(Vec::new())),
             ]));
         }
@@ -410,14 +427,14 @@ pub(super) fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String>
             break;
         }
         let ks = *pos;
-        while *pos < b.len() && b[*pos] != b'=' && !b[*pos].is_ascii_whitespace() && b[*pos] != b'>' {
+        while *pos < b.len() && b[*pos] != b'=' && !is_white(b[*pos]) && b[*pos] != b'>' {
             *pos += 1;
         }
-        let k = std::str::from_utf8(&b[ks..*pos]).unwrap_or("").to_string();
-        while *pos < b.len() && (b[*pos].is_ascii_whitespace() || b[*pos] == b'=') {
+        let k = &b[ks..*pos].to_vec();
+        while *pos < b.len() && (is_white(b[*pos]) || b[*pos] == b'=') {
             *pos += 1;
         }
-        let mut v = String::new();
+        let mut v = Vec::new();
         if *pos < b.len() && (b[*pos] == b'"' || b[*pos] == b'\'') {
             let q = b[*pos];
             *pos += 1;
@@ -425,14 +442,14 @@ pub(super) fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String>
             while *pos < b.len() && b[*pos] != q {
                 *pos += 1;
             }
-            v = std::str::from_utf8(&b[vs..*pos]).unwrap_or("").to_string();
+            v = b[vs..*pos].to_vec();
             if *pos < b.len() {
                 *pos += 1;
             }
         }
         attrs.set(str_val(k), str_val(v));
     }
-    let mut text = String::new();
+    let mut text: Vec<u8> = Vec::new();
     let mut children = Vec::new();
     loop {
         xml_skip_ws(b, pos);
@@ -450,18 +467,18 @@ pub(super) fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String>
             break;
         }
         if b[*pos] == b'<' {
-            children.push(parse_xml_elem(b, pos)?);
+            children.push(parse_xml_elem(b, pos, depth + 1)?);
         } else {
             let ts = *pos;
             while *pos < b.len() && b[*pos] != b'<' {
                 *pos += 1;
             }
-            let chunk = std::str::from_utf8(&b[ts..*pos]).unwrap_or("").trim();
+            let chunk = trim_bytes(&b[ts..*pos]);
             if !chunk.is_empty() {
                 if !text.is_empty() {
-                    text.push(' ');
+                    text.push(b' ');
                 }
-                text.push_str(chunk);
+                text.extend_from_slice(chunk);
             }
         }
     }
@@ -473,9 +490,9 @@ pub(super) fn parse_xml_elem(b: &[u8], pos: &mut usize) -> Result<Value, String>
     ]))
 }
 
-pub(crate) fn xml_parse(text: &str) -> Result<Value, String> {
+pub(crate) fn xml_parse(text: &[u8]) -> Result<Value, String> {
     let mut pos = 0usize;
-    parse_xml_elem(text.as_bytes(), &mut pos)
+    parse_xml_elem(text, &mut pos, 0)
 }
 
 pub(super) fn mp_encode_val(v: &Value, out: &mut Vec<u8>) {
@@ -558,7 +575,10 @@ pub(super) fn mp_encode_val(v: &Value, out: &mut Vec<u8>) {
     }
 }
 
-pub(super) fn mp_decode_val(b: &[u8], pos: &mut usize) -> Result<Value, String> {
+fn mp_decode_val(b: &[u8], pos: &mut usize, depth: usize) -> Result<Value, String> {
+    if depth > 128 {
+        return Err("encoding.msgpack_decode: nested more than 128 deep".into());
+    }
     if *pos >= b.len() {
         return Err("encoding.msgpack_decode: unexpected EOF".into());
     }
@@ -571,6 +591,13 @@ pub(super) fn mp_decode_val(b: &[u8], pos: &mut usize) -> Result<Value, String> 
         let s = &b[*pos..*pos + n];
         *pos += n;
         Ok(s)
+    };
+    // A list or map holds at least one byte for each part.
+    let count = |n: usize, pos: &usize| -> Result<usize, String> {
+        if n > b.len() - *pos {
+            return Err("encoding.msgpack_decode: truncated".into());
+        }
+        Ok(n)
     };
     match tag {
         0x00..=0x7f => Ok(Value::Int(tag as i64)),
@@ -613,27 +640,16 @@ pub(super) fn mp_decode_val(b: &[u8], pos: &mut usize) -> Result<Value, String> 
             let n = u32::from_be_bytes(take(4, pos)?.try_into().unwrap()) as usize;
             Ok(bytes_to_list(take(n, pos)?))
         }
-        0x90..=0x9f => {
-            let n = (tag & 0x0f) as usize;
-            let mut v = Vec::with_capacity(n);
-            for _ in 0..n {
-                v.push(mp_decode_val(b, pos)?);
-            }
-            Ok(list_val(v))
-        }
-        0xdc => {
-            let n = u16::from_be_bytes(take(2, pos)?.try_into().unwrap()) as usize;
-            let mut v = Vec::with_capacity(n);
-            for _ in 0..n {
-                v.push(mp_decode_val(b, pos)?);
-            }
-            Ok(list_val(v))
-        }
-        0xdd => {
-            let n = u32::from_be_bytes(take(4, pos)?.try_into().unwrap()) as usize;
+        0x90..=0x9f | 0xdc | 0xdd => {
+            let n = match tag {
+                0x90..=0x9f => (tag & 0x0f) as usize,
+                0xdc => u16::from_be_bytes(take(2, pos)?.try_into().unwrap()) as usize,
+                _ => u32::from_be_bytes(take(4, pos)?.try_into().unwrap()) as usize,
+            };
+            let n = count(n, pos)?;
             let mut v = Vec::with_capacity(n.min(65536));
             for _ in 0..n {
-                v.push(mp_decode_val(b, pos)?);
+                v.push(mp_decode_val(b, pos, depth + 1)?);
             }
             Ok(list_val(v))
         }
@@ -644,9 +660,9 @@ pub(super) fn mp_decode_val(b: &[u8], pos: &mut usize) -> Result<Value, String> 
                 _ => u32::from_be_bytes(take(4, pos)?.try_into().unwrap()) as usize,
             };
             let mut m = LumenMap::default();
-            for _ in 0..n {
-                let k = mp_decode_val(b, pos)?;
-                let val = mp_decode_val(b, pos)?;
+            for _ in 0..count(n, pos)? {
+                let k = mp_decode_val(b, pos, depth + 1)?;
+                let val = mp_decode_val(b, pos, depth + 1)?;
                 m.set(k, val);
             }
             Ok(Value::new_map(m))
@@ -663,5 +679,5 @@ pub(crate) fn msgpack_encode(v: &Value) -> Value {
 
 pub(crate) fn msgpack_decode(bytes: &[u8]) -> Result<Value, String> {
     let mut pos = 0usize;
-    mp_decode_val(bytes, &mut pos)
+    mp_decode_val(bytes, &mut pos, 0)
 }

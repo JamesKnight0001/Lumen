@@ -1,0 +1,30 @@
+sha256 nil error: crypto.sha256: expected string or list<int>
+ct_eq nil error: crypto.ct_eq: expected string or list<int>
+gzip int error: compress.gzip: expected string or list<int>
+inflate reserved error: compress.inflate: bad length symbol
+inflate cut error: compress.inflate: unexpected EOF
+inflate stored error: compress.inflate: stored block length mismatch
+inflate block 3 error: compress.inflate: reserved block type
+tar size error: compress.tar_unpack: the size of an entry is not an octal number
+tar name e92e747874
+msgpack count error: encoding.msgpack_decode: truncated
+msgpack deep error: encoding.msgpack_decode: nested more than 128 deep
+msgpack bin32 [1, 2]
+msgpack tag error: encoding.msgpack_decode: unsupported tag 0xc1
+xml deep error: encoding.xml_parse: nested more than 256 deep
+csv quote [["a", "b"], [""]]
+json key {"[1, nil]":"a"}
+date nil
+leap day true
+time nil
+decimal 142857142857142857142857142857142857142857142857142857142857
+bigint div 8100000072900000663405396036397074925899
+bigint mod 125718212577243000
+regex byte c3
+regex split ["é", "ü", "é"]
+regex replace -é-
+regex group <a>b
+url byte e9257a7a
+url port {"scheme": "http", "userinfo": "", "host": "h", "port": nil, "path": "/", "query": "", "fragment": ""}
+url address 8080
+path zero 63

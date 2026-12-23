@@ -36,6 +36,8 @@ impl ReplLifter {
 struct Lifter {
     counter: u64,
     comprehension: u64,
+    /// The line of the statement that is being read.
+    line: u32,
     generated: Vec<FnDef>,
     visible: HashSet<String>,
 }
@@ -234,7 +236,8 @@ impl Lifter {
                 }
             }
             Stmt::Raise(e) => self.lift_expr(e, celled),
-            Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
+            Stmt::SrcLine(n) => self.line = *n,
+            Stmt::Break | Stmt::Continue => {}
         }
     }
 
@@ -334,6 +337,7 @@ impl Lifter {
                 }
             }
             Expr::Lambda { params, body } => {
+                let line = self.line;
                 let mut captures = lambda_free_vars(params, body);
                 captures.retain(|n| self.visible.contains(n));
                 let mut lifted_body = std::mem::take(body);
@@ -357,7 +361,10 @@ impl Lifter {
                     is_method: false,
                     is_unsafe: false,
                     fallible: false,
-                    attrs: Vec::new(),
+                    attrs: vec![Attr {
+                        name: CLOSURE_LINE.into(),
+                        arg: Some(line.to_string()),
+                    }],
                     abi: None,
                     is_async: false,
                 };

@@ -95,7 +95,7 @@ LumenVal lumen_io_read_all(LumenVal hv) {
 }
 LumenVal lumen_io_write(LumenVal hv, LumenVal dv) {
     FILE *fp = io_get_for(hv, IO_WRITING);
-    size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n);
+    size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n, "io.write");
     size_t wr = n ? fwrite(d, 1, n, fp) : 0;
     rt_scratch_free(d);
     return lumen_from_int((int64_t)wr);

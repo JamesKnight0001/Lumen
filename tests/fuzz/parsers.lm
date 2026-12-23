@@ -1,0 +1,107 @@
+# Gives broken texts to every function that reads a format, and prints what
+# comes back. The program is the same on each run with the same seed, so the
+# output of two engines can be compared line by line (see parsers.py).
+import bigint
+import bytes
+import compress
+import datetime
+import decimal
+import encoding
+import http
+import json
+import os
+import path
+import regex
+import url
+
+# A small generator of its own: the same numbers on every engine.
+struct Dice:
+    state: int
+
+impl Dice:
+    fn roll(self, n):
+        self.state = (self.state * 1103515245 + 12345) & 0x7fffffff
+        return (self.state >> 8) % n
+
+fn odd_parts():
+    return ["\\", "\"", "%", "%4", "\\u", "\\ud83d", "{", "}", "[", "]", "(", ")", "*", "+", "?", "|", "^", "$", ",", ":", "/", "//", "@", "#", "&", "=", "-", ".", "e", "0", "9", "99999999999999999999", " ", "\n", "\t", "é", "{2,1}", "{,", "(?", "[^", "\\x", "\\d", "\\1", "z", ";"]
+
+fn changed(dice, text):
+    let out = text
+    let odd = odd_parts()
+    for i in range(1 + dice.roll(3)):
+        let at = dice.roll(len(out) + 1)
+        let kind = dice.roll(5)
+        if kind == 0:
+            out = out[0:at]
+        elif kind == 1:
+            out = out[at:len(out)]
+        elif kind == 2:
+            out = out[0:at] + odd[dice.roll(len(odd))] + out[at:len(out)]
+        elif kind == 3:
+            out = out[0:at] + chr(dice.roll(128)) + out[at:len(out)]
+        elif at < len(out):
+            out = out[0:at] + out[at + 1:len(out)]
+    return out
+
+fn packed(f, text):
+    return bytes.to_hex(f(text))
+
+fn unpacked(f):
+    return fn(text) = f(bytes.from_hex(text))
+
+fn readers():
+    let sample = "hello hello hello hello, world"
+    return [
+        ["json", fn(t) = json.parse_result(t), ["{\"a\": [1, -2.5e3, true, null], \"b\\n\": \"\\u00e9\\ud83d\\ude00\"}", "[[], {}, \"x\\\\\"]"]],
+        ["regex", fn(t) = regex.is_valid(t), ["^(a|b)+[c-f]*\\d{2,3}?$", "(?:x)(y)\\b[^\\]z]"]],
+        ["regex.find", fn(t) = regex.find_all(t, "abcab 12 xyz.x"), ["(a)(b)?", "[a-c]+|\\d", "x.z\\.x?"]],
+        ["regex.text", fn(t) = regex.find_all("[a-z]+|.|", t), ["ab é 12", "x\ny"]],
+        ["regex.split", fn(t) = regex.split("[, é]*", t), ["a, bé,c"]],
+        ["regex.replace", fn(t) = regex.replace_all("(b|é)?(.)", "abéc", t), ["<$1$2>", "${1}x$$"]],
+        ["regex.captures", fn(t) = regex.captures(t, "2026-12 é"), ["(\\d+)-(\\d+)( é)?", "(?i)(É|e)"]],
+        ["url.parse", fn(t) = url.parse(t), ["https://user:pw@example.org:8080/a/b%20c?x=1&y=%C3%A9#top", "http://[::1]:8080/x"]],
+        ["url.decode", fn(t) = url.decode(t), ["a%20b%C3%A9+c%2"]],
+        ["url.query", fn(t) = url.query_parse(t), ["a=1&b=%20x&&c&=d&a=2"]],
+        ["http.url_decode", fn(t) = http.url_decode(t), ["a%20b%C3%A9+c%2"]],
+        ["base64", fn(t) = bytes.b64_decode_bytes(t), ["aGVsbG8gd29ybGQ=", "/+8="]],
+        ["base64.str", fn(t) = bytes.b64_decode(t), ["aGVsbG8gd29ybGQ="]],
+        ["hex", fn(t) = bytes.from_hex(t), ["00ff10aB"]],
+        ["time", fn(t) = datetime.parse(t), ["2026-12-23T04:05:06Z", "1969-02-29T24:60:61.5+02:30"]],
+        ["time.format", fn(t) = datetime.format(86400, t), ["%Y-%m-%d %H:%M:%S %%", "%j %a %b %Z"]],
+        ["decimal", fn(t) = decimal.add(t, "1.005"), ["-123.4500", "0.1"]],
+        ["decimal.div", fn(t) = decimal.div(t, "3"), ["-123.4500", "10"]],
+        ["path", fn(t) = [path.normalize(t), path.dirname(t), path.basename(t), path.ext(t), path.stem(t)], ["a/b/../c.txt", "C:\\x\\..\\y.tar.gz", "/a//b/."]],
+        ["int", fn(t) = int(t), ["-12345", "0x1f", "9223372036854775807"]],
+        ["float", fn(t) = float(t), ["-1.5e10", "0.1"]],
+        ["gunzip", unpacked(fn(b) = compress.gunzip(b)), [packed(fn(t) = compress.gzip(t), sample)]],
+        ["zlib", unpacked(fn(b) = compress.zlib_decompress(b)), [packed(fn(t) = compress.zlib_compress(t), sample)]],
+        ["tar", unpacked(fn(b) = compress.tar_unpack(b)), [bytes.to_hex(compress.tar_pack({"a.txt": "one", "b/c": "two"}))]],
+        ["zip", unpacked(fn(b) = compress.zip_unpack(b)), [bytes.to_hex(compress.zip_pack({"a.txt": sample, "b/c": "two"}))]],
+        ["zstd", unpacked(fn(b) = compress.zstd_decompress(b)), ["28b52ffd200b590000" + bytes.to_hex("hello world")]],
+        ["msgpack", unpacked(fn(b) = encoding.msgpack_decode(b)), [bytes.to_hex(encoding.msgpack_encode({"a": [1, -2.5, nil, true], "b": sample}))]],
+        ["xml", fn(t) = encoding.xml_parse(t), ["<a x=\"1\"><b>t &amp; u</b><!-- c --><c/></a>", "<?xml version=\"1.0\"?><r>&#233;<![CDATA[x]]></r>"]],
+        ["csv", fn(t) = encoding.csv_parse(t), ["a,b\n\"c \"\"d\",\"e\nf\"\r\n,\n"]],
+        ["base64url", fn(t) = encoding.b64url_decode(t), ["aGVsbG8gd29ybGQ_-w"]],
+        ["bigint", fn(t) = bigint.mul(t, "-123456789012345678901"), ["98765432109876543210", "-7"]],
+        ["bigint.div", fn(t) = bigint.div(t, "123456789012345678"), ["9876543210987654321098765432109876543210", "-7"]],
+        ["inflate", unpacked(fn(b) = compress.inflate(b)), [packed(fn(t) = compress.deflate(t), sample)]],
+    ]
+
+fn main():
+    let args = os.user_args()
+    let dice = Dice(state: int(args[0]))
+    for reader in readers():
+        let name = reader[0]
+        let read = reader[1]
+        let samples = reader[2]
+        for i in range(int(args[1])):
+            let text = samples[i % len(samples)]
+            if i >= len(samples):
+                text = changed(dice, text)
+            let shown = ""
+            try:
+                shown = json.stringify(read(text))
+            catch e:
+                shown = "error " + str(e)
+            print(name, json.stringify(text), "->", shown)

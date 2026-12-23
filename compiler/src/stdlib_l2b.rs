@@ -780,8 +780,15 @@ pub(crate) fn net_tls_close(h: i64) {
 // url.*
 // ============================================================================
 
-pub(crate) fn url_parse(raw: &str) -> Value {
-    let mut s = raw.trim();
+/// A port is written in digits only.
+fn url_port(digits: &str) -> Option<i64> {
+    let valid = (1..=18).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    valid.then(|| digits.parse().ok()).flatten()
+}
+
+/// The parts of a URL, each made into a value by `text`.
+pub(crate) fn url_parse(raw: &str, text: fn(String) -> Value) -> Value {
+    let mut s = raw.trim_matches([' ', '\t', '\r', '\n']);
     let (mut scheme, mut userinfo, mut host, mut query, mut fragment) = (
         String::new(),
         String::new(),
@@ -817,7 +824,7 @@ pub(crate) fn url_parse(raw: &str) -> Value {
                 host = after_open[..close].to_string();
                 let tail = &after_open[close + 1..];
                 if let Some(pstr) = tail.strip_prefix(':') {
-                    port = pstr.parse::<i64>().ok();
+                    port = url_port(pstr);
                 }
             } else {
                 host = hostport.to_string();
@@ -825,7 +832,7 @@ pub(crate) fn url_parse(raw: &str) -> Value {
         } else if let Some((h, pstr)) = hostport.rsplit_once(':') {
             if pstr.chars().all(|c| c.is_ascii_digit()) && !pstr.is_empty() {
                 host = h.to_string();
-                port = pstr.parse::<i64>().ok();
+                port = url_port(pstr);
             } else {
                 host = hostport.to_string();
             }
@@ -835,13 +842,13 @@ pub(crate) fn url_parse(raw: &str) -> Value {
         s = path_part;
     }
     map_val(vec![
-        ("scheme", str_val(scheme)),
-        ("userinfo", str_val(userinfo)),
-        ("host", str_val(host)),
+        ("scheme", text(scheme)),
+        ("userinfo", text(userinfo)),
+        ("host", text(host)),
         ("port", port.map(Value::Int).unwrap_or(Value::Nil)),
-        ("path", str_val(s.to_string())),
-        ("query", str_val(query)),
-        ("fragment", str_val(fragment)),
+        ("path", text(s.to_string())),
+        ("query", text(query)),
+        ("fragment", text(fragment)),
     ])
 }
 
@@ -898,15 +905,18 @@ pub(crate) fn url_build(parts_v: &Value) -> Result<Value, String> {
     Ok(str_val(out))
 }
 
-pub(crate) fn url_query_parse(qs: &str) -> Value {
-    let q = qs.trim_start_matches('?');
-    let mut order: Vec<String> = Vec::new();
-    let mut map: HashMap<String, Vec<Value>> = HashMap::new();
-    for pair in q.split('&') {
+pub(crate) fn url_query_parse(qs: &[u8]) -> Value {
+    let start = qs.iter().position(|&b| b != b'?').unwrap_or(qs.len());
+    let mut order: Vec<Vec<u8>> = Vec::new();
+    let mut map: HashMap<Vec<u8>, Vec<Value>> = HashMap::new();
+    for pair in qs[start..].split(|&b| b == b'&') {
         if pair.is_empty() {
             continue;
         }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let (k, v) = match pair.iter().position(|&b| b == b'=') {
+            Some(i) => (&pair[..i], &pair[i + 1..]),
+            None => (pair, &b""[..]),
+        };
         let dk = crate::http::url_decode(k);
         let dv = crate::http::url_decode(v);
         if !map.contains_key(&dk) {
@@ -1253,7 +1263,7 @@ fn ws_alloc(conn: WsConn) -> i64 {
 pub(crate) fn ws_connect(url: &str) -> i64 {
     #[cfg(any(windows, unix))]
     {
-        let parsed = url_parse(url);
+        let parsed = url_parse(url, str_val);
         let Value::Map(m) = parsed else { return -1 };
         let mb = m.borrow();
         let host = mb.get(&str_val("host")).map(|v| as_str(&v)).unwrap_or_default();

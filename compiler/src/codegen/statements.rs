@@ -10,6 +10,7 @@ impl Codegen {
         struct_hint: Option<String>,
         raw_abi: bool,
     ) -> Result<String, String> {
+        self.cur_line = f.start_line();
         // MIR numeric tier (SSA + linear-scan regalloc), opt-in via LUMEN_MIR=1
         // while proven byte-identical against the AST path.
         let mir_on = std::env::var("LUMEN_MIR").as_deref() == Ok("1");

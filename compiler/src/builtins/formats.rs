@@ -24,7 +24,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_compile",
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2::regex_compile_h(
-                &str_arg(a, 0),
+                &data_arg(a, 0),
                 "",
             )))
         },
@@ -36,7 +36,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_compile_flags",
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2::regex_compile_h(
-                &str_arg(a, 0),
+                &data_arg(a, 0),
                 &str_arg(a, 1),
             )))
         },
@@ -58,8 +58,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_captures",
         eval: |a| {
             Ok(crate::stdlib_l2::regex_captures(
-                &str_arg(a, 0),
-                &str_arg(a, 1),
+                &data_arg(a, 0),
+                &data_arg(a, 1),
             ))
         },
     },
@@ -70,7 +70,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_match_compiled",
         eval: |a| {
             crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
-                Value::Bool(r.is_match(&str_arg(a, 1)))
+                Value::Bool(r.is_match(&data_arg(a, 1)))
             })
         },
     },
@@ -81,8 +81,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_find_compiled",
         eval: |a| {
             crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
-                match r.find_span(&str_arg(a, 1)) {
-                    Some((s, e)) => str_val(str_arg(a, 1)[s..e].to_string()),
+                match r.find_span(&data_arg(a, 1)) {
+                    Some((s, e)) => str_val(&data_arg(a, 1)[s..e]),
                     None => Value::Nil,
                 }
             })
@@ -93,7 +93,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "captures_compiled",
         arity: 2,
         symbol: "lumen_regex_captures_compiled",
-        eval: |a| crate::stdlib_l2::regex_captures_h(int_of(arg(a, 0)?), &str_arg(a, 1)),
+        eval: |a| crate::stdlib_l2::regex_captures_h(int_of(arg(a, 0)?), &data_arg(a, 1)),
     },
     ModuleFn {
         module: "regex",
@@ -102,7 +102,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_replace_compiled",
         eval: |a| {
             crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
-                str_val(r.replace_all(&str_arg(a, 1), &str_arg(a, 2)))
+                str_val(r.replace_all(&data_arg(a, 1), &data_arg(a, 2)))
             })
         },
     },
@@ -111,7 +111,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "csv_parse",
         arity: 1,
         symbol: "lumen_encoding_csv_parse",
-        eval: |a| Ok(crate::stdlib_l2::csv_parse(&str_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2::csv_parse(&data_arg(a, 0))),
     },
     ModuleFn {
         module: "encoding",
@@ -161,7 +161,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "xml_parse",
         arity: 1,
         symbol: "lumen_encoding_xml_parse",
-        eval: |a| crate::stdlib_l2::xml_parse(&str_arg(a, 0)),
+        eval: |a| crate::stdlib_l2::xml_parse(&data_arg(a, 0)),
     },
     ModuleFn {
         module: "encoding",
@@ -601,9 +601,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_datetime_format",
         eval: |a| {
-            Ok(str_val(crate::stdlib_l2::dt_format(
+            Ok(chars_val(crate::stdlib_l2::dt_format(
                 int_of(arg(a, 0)?),
-                &str_arg(a, 1),
+                &byte_chars_arg(a, 1),
             )))
         },
     },
@@ -612,7 +612,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "parse",
         arity: 1,
         symbol: "lumen_datetime_parse",
-        eval: |a| Ok(crate::stdlib_l2::dt_parse(&str_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2::dt_parse(&data_arg(a, 0))),
     },
     ModuleFn {
         module: "datetime",

@@ -4,6 +4,16 @@
 LumenVal lumen_url_encode(LumenVal sv) { return lumen_http_url_encode(sv); }
 LumenVal lumen_url_decode(LumenVal sv) { return lumen_http_url_decode(sv); }
 
+/* A port is written in digits only: nil for anything else. */
+static LumenVal l2_port(const char *s, size_t n) {
+    int64_t port = 0;
+    if (n < 1 || n > 18) return lumen_nil();
+    for (size_t i = 0; i < n; i++) {
+        if (!l2_is_digit(s[i])) return lumen_nil();
+        port = port * 10 + (s[i] - '0');
+    }
+    return lumen_from_int(port);
+}
 LumenVal lumen_url_parse(LumenVal sv) {
     size_t n = 0; const char *s = rt_str_ptr(sv, &n);
     l2_trim(&s, &n);
@@ -37,7 +47,7 @@ LumenVal lumen_url_parse(LumenVal sv) {
             if (rb) {
                 host = lumen_str_new_len(hp + 1, (size_t)(rb - (hp + 1)));
                 size_t tn = hpn - (size_t)(rb + 1 - hp);
-                if (tn >= 2 && rb[1] == ':') port = lumen_from_int(strtoll(rb + 2, NULL, 10));
+                if (tn >= 2 && rb[1] == ':') port = l2_port(rb + 2, tn - 1);
             } else { host = lumen_str_new_len(hp, hpn); }
         } else {
             const char *col = NULL;
@@ -47,7 +57,7 @@ LumenVal lumen_url_parse(LumenVal sv) {
                 for (size_t i = 0; i < pn; i++) if (!l2_is_digit(col[1 + i])) { alld = 0; break; }
                 if (alld) {
                     host = lumen_str_new_len(hp, (size_t)(col - hp));
-                    char pb[16]; if (pn < 15) { memcpy(pb, col + 1, pn); pb[pn] = 0; port = lumen_from_int(strtoll(pb, NULL, 10)); }
+                    port = l2_port(col + 1, pn);
                 } else host = lumen_str_new_len(hp, hpn);
             } else host = lumen_str_new_len(hp, hpn);
         }
@@ -384,7 +394,7 @@ LumenVal lumen_http_request_ex(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal b
     if (lumen_is_ptr(bv) && obj_kind(bv) == OBJ_STR) {
         bp = rt_str_ptr(bv, &bn);
     } else {
-        alloc_bp = rt_extract_bytes(bv, &bn);
+        alloc_bp = rt_extract_bytes(bv, &bn, "http.request_ex");
         bp = (const char *)alloc_bp;
     }
 #ifdef _WIN32
@@ -642,7 +652,7 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
     int64_t st = lumen_to_int(sv);
     uint8_t *bd = NULL; size_t bl = 0; int free_bd = 0;
     if (lumen_is_ptr(bv) && obj_kind(bv) == OBJ_STR) { bd = (uint8_t *)(uintptr_t)rt_str_ptr(bv, &bl); }
-    else { bd = rt_extract_bytes(bv, &bl); free_bd = 1; }
+    else { bd = rt_extract_bytes(bv, &bl, "http.server_respond"); free_bd = 1; }
     int keep = 0, has_cl = 0;
     JBuf hl; jb_init(&hl);
     if (lumen_is_ptr(hv) && obj_kind(hv) == OBJ_MAP) {
@@ -801,7 +811,7 @@ LumenVal lumen_ws_send_text(LumenVal hv, LumenVal tv) {
     return lumen_bool(l2b_ws_send_frame(lumen_to_int(hv), 1, (const uint8_t *)s, n));
 }
 LumenVal lumen_ws_send_binary(LumenVal hv, LumenVal dv) {
-    size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n);
+    size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n, "ws.send_binary");
     int ok = l2b_ws_send_frame(lumen_to_int(hv), 2, d, n);
     rt_scratch_free(d); return lumen_bool(ok);
 }

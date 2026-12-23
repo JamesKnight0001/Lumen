@@ -4,8 +4,9 @@
  * ========================================================================== */
 
 /* A malloc'd copy of a string or byte list, recorded as scratch: release it
-   with rt_scratch_free, never free(). */
-static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len) {
+   with rt_scratch_free, never free(). Any other value is an error in `who`,
+   as in val_bytes in builtins.rs: a missing key must not pass for an empty one. */
+static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len, const char *who) {
     if (lumen_is_ptr(v)) {
         LumenObj *o = (LumenObj *)unbox_ptr(v);
         if (o && o->kind == OBJ_STR) {
@@ -27,8 +28,9 @@ static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len) {
             return rt_scratch_add(buf);
         }
     }
-    *out_len = 0;
-    return rt_scratch_add(calloc(1, 1));
+    char msg[128];
+    snprintf(msg, sizeof msg, "%s: expected string or list<int>", who);
+    lumen_die(msg);
 }
 
 static const char *rt_str_ptr(LumenVal v, size_t *out_len) {
@@ -67,46 +69,34 @@ static char *rt_path_normalize_cstr(const char *p, size_t len, size_t *out_len) 
     size_t rlen = rt_path_root_len(fwd, len);
     int abs_root = (rlen == 1) || (rlen == 3 && fwd[1] == ':' && fwd[2] == '/');
 
-    size_t seg_cap = 16, nsegs = 0;
-    char **segs = (char **)malloc(seg_cap * sizeof(char *));
-    size_t i = rlen;
-    while (i <= len) {
-        size_t j = i;
-        while (j < len && fwd[j] != '/') j++;
-        size_t slen = j - i;
-        if (slen == 0 || (slen == 1 && fwd[i] == '.')) {
-            /* skip */
-        } else if (slen == 2 && fwd[i] == '.' && fwd[i + 1] == '.') {
-            if (nsegs > 0 && strcmp(segs[nsegs - 1], "..") != 0) {
-                nsegs--;
-            } else if (!abs_root) {
-                if (nsegs == seg_cap) { seg_cap *= 2; segs = (char **)realloc(segs, seg_cap * sizeof(char *)); }
-                fwd[j] = '\0';
-                segs[nsegs++] = fwd + i;
-            }
-        } else {
-            if (nsegs == seg_cap) { seg_cap *= 2; segs = (char **)realloc(segs, seg_cap * sizeof(char *)); }
-            fwd[j] = '\0';
-            segs[nsegs++] = fwd + i;
-        }
-        if (j >= len) break;
-        i = j + 1;
+    /* The parts of the result, each with its length: a name can hold any byte. */
+    typedef struct { const char *s; size_t len; } Part;
+    size_t cap = 16, count = 0, total = rlen + 2;
+    Part *parts = (Part *)malloc(cap * sizeof(Part));
+    for (size_t i = rlen; i < len;) {
+        const char *slash = (const char *)memchr(fwd + i, '/', len - i);
+        Part part = { fwd + i, slash ? (size_t)(slash - (fwd + i)) : len - i };
+        i += part.len + 1;
+        int up = part.len == 2 && part.s[0] == '.' && part.s[1] == '.';
+        if (part.len == 0 || (part.len == 1 && part.s[0] == '.')) continue;
+        if (up && count > 0 && !(parts[count - 1].len == 2 && memcmp(parts[count - 1].s, "..", 2) == 0)) { count--; continue; }
+        if (up && abs_root) continue;
+        if (count == cap) { cap *= 2; parts = (Part *)realloc(parts, cap * sizeof(Part)); }
+        parts[count++] = part;
+        total += part.len + 1;
     }
 
-    size_t total = rlen + 1;
-    for (size_t k = 0; k < nsegs; k++) total += strlen(segs[k]) + 1;
-    char *res = (char *)malloc(total + 2);
+    char *res = (char *)malloc(total);
     size_t pos = 0;
     for (size_t k = 0; k < rlen; k++) res[pos++] = fwd[k];
-    for (size_t k = 0; k < nsegs; k++) {
+    for (size_t k = 0; k < count; k++) {
         if (k > 0) res[pos++] = '/';
-        size_t kl = strlen(segs[k]);
-        memcpy(res + pos, segs[k], kl);
-        pos += kl;
+        memcpy(res + pos, parts[k].s, parts[k].len);
+        pos += parts[k].len;
     }
     if (pos == 0) { res[pos++] = '.'; }
     res[pos] = '\0';
-    free(segs);
+    free(parts);
     free(fwd);
     if (out_len) *out_len = pos;
     return res;
@@ -346,7 +336,7 @@ LumenVal lumen_fs_read_bytes(LumenVal pv) {
 
 LumenVal lumen_fs_write_bytes(LumenVal pv, LumenVal dv) {
     size_t len = 0;
-    uint8_t *data = rt_extract_bytes(dv, &len);
+    uint8_t *data = rt_extract_bytes(dv, &len, "fs.write_bytes");
     FILE *f = fopen(lumen_cstr(pv), "wb");
     if (!f) { rt_scratch_free(data); return lumen_false(); }
     size_t wrote = len ? fwrite(data, 1, len, f) : 0;

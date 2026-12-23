@@ -72,25 +72,33 @@ LumenVal lumen_datetime_format(LumenVal sv, LumenVal fv) {
     LumenVal res = lumen_str_new_len(out.p, out.len);
     rt_scratch_xfree(out.p); return res;
 }
-static int l2_p2(const char *s) { return (s[0] - '0') * 10 + (s[1] - '0'); }
-static int l2_is2d(const char *s) { return l2_is_digit(s[0]) && l2_is_digit(s[1]); }
+/* Two digits at `at`, from `low` to `high`, or -1. */
+static int l2_two_digits(const char *s, size_t n, size_t at, int low, int high) {
+    if (at + 2 > n || !l2_is_digit(s[at]) || !l2_is_digit(s[at + 1])) return -1;
+    int v = (s[at] - '0') * 10 + (s[at + 1] - '0');
+    return v >= low && v <= high ? v : -1;
+}
+/* The rules are those of parse_time in stdlib_l2/datetime.rs. */
 LumenVal lumen_datetime_parse(LumenVal sv) {
     size_t n = 0; const char *s = rt_str_ptr(sv, &n); l2_trim(&s, &n);
-    if (n < 10 || s[4] != '-' || s[7] != '-' || !l2_is2d(s) || !l2_is2d(s+2) || !l2_is2d(s+5) || !l2_is2d(s+8)) return lumen_nil();
-    int64_t y = l2_p2(s) * 100 + l2_p2(s+2); int mo = l2_p2(s+5), da = l2_p2(s+8);
-    int hr = 0, mi = 0, sc = 0; int64_t off_s = 0;
-    if (n >= 19 && (s[10] == 'T' || s[10] == ' ')) {
-        if (l2_is2d(s+11)) hr = l2_p2(s+11);
-        if (l2_is2d(s+14)) mi = l2_p2(s+14);
-        if (l2_is2d(s+17)) sc = l2_p2(s+17);
-        const char *tz = s + 19; size_t tzn = n - 19;
-        if (tzn >= 6 && (tz[0] == '+' || tz[0] == '-')) {
-            int64_t sign = (tz[0] == '-') ? -1 : 1;
-            int oh = l2_is2d(tz+1) ? l2_p2(tz+1) : 0, om = l2_is2d(tz+4) ? l2_p2(tz+4) : 0;
-            off_s = sign * (oh * 3600 + om * 60);
-        }
+    int century = l2_two_digits(s, n, 0, 0, 99), rest = l2_two_digits(s, n, 2, 0, 99);
+    int month = l2_two_digits(s, n, 5, 1, 12), day = l2_two_digits(s, n, 8, 1, 31);
+    if (century < 0 || rest < 0 || month < 0 || day < 0 || s[4] != '-' || s[7] != '-') return lumen_nil();
+    int year = century * 100 + rest, leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (day > (month == 2 ? 28 + leap : month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31)) return lumen_nil();
+    int64_t at = l2_days_from_civil(year, month, day) * 86400;
+    if (n < 19 || (s[10] != 'T' && s[10] != ' ')) return lumen_from_int(at);
+    int hour = l2_two_digits(s, n, 11, 0, 23), minute = l2_two_digits(s, n, 14, 0, 59), second = l2_two_digits(s, n, 17, 0, 60);
+    if (hour < 0 || minute < 0 || second < 0) return lumen_nil();
+    at += hour * 3600 + minute * 60 + second;
+    size_t z = 19;
+    if (z < n && s[z] == '.') do z++; while (z < n && l2_is_digit(s[z]));
+    if (z < n && (s[z] == '+' || s[z] == '-')) {
+        int h = l2_two_digits(s, n, z + 1, 0, 23), m = l2_two_digits(s, n, z + 4, 0, 59);
+        if (h < 0 || m < 0) return lumen_nil();
+        at -= (s[z] == '-' ? -1 : 1) * (h * 3600 + m * 60);
     }
-    return lumen_from_int(l2_days_from_civil(y, mo, da) * 86400 + hr * 3600 + mi * 60 + sc - off_s);
+    return lumen_from_int(at);
 }
 LumenVal lumen_datetime_parts(LumenVal sv) {
     int64_t yr=0; int mo=0, da=0, hr=0, mi=0, sc=0, wd=0;

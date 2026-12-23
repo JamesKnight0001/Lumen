@@ -31,7 +31,7 @@ LumenVal lumen_bytes_from_str(LumenVal sv) {
 
 LumenVal lumen_bytes_to_str(LumenVal xv) {
     size_t n = 0;
-    uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *d = rt_extract_bytes(xv, &n, "bytes.to_str");
     LumenVal v = lumen_str_new_len((const char *)d, n);
     rt_scratch_free(d);
     return v;
@@ -39,7 +39,7 @@ LumenVal lumen_bytes_to_str(LumenVal xv) {
 
 LumenVal lumen_bytes_to_hex(LumenVal xv) {
     size_t n = 0;
-    uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *d = rt_extract_bytes(xv, &n, "bytes.to_hex");
     LumenVal v = rt_bytes_to_hex_val(d, n);
     rt_scratch_free(d);
     return v;
@@ -62,7 +62,7 @@ LumenVal lumen_bytes_from_hex(LumenVal sv) {
 LumenVal lumen_bytes_b64_encode(LumenVal xv) {
     static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t n = 0;
-    uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *d = rt_extract_bytes(xv, &n, "bytes.b64_encode");
     size_t cap = ((n + 2) / 3) * 4 + 1;
     char *out = (char *)malloc(cap);
     size_t j = 0;
@@ -172,7 +172,7 @@ LumenVal lumen_bytes_pack_u32_be(LumenVal nv) {
 
 LumenVal lumen_bytes_unpack_u32_le(LumenVal xv, LumenVal ov) {
     size_t len = 0;
-    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint8_t *d = rt_extract_bytes(xv, &len, "bytes.unpack_u32_le");
     int64_t off = lumen_to_int(ov);
     if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
         rt_scratch_free(d);
@@ -186,7 +186,7 @@ LumenVal lumen_bytes_unpack_u32_le(LumenVal xv, LumenVal ov) {
 
 LumenVal lumen_bytes_unpack_u32_be(LumenVal xv, LumenVal ov) {
     size_t len = 0;
-    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint8_t *d = rt_extract_bytes(xv, &len, "bytes.unpack_u32_be");
     int64_t off = lumen_to_int(ov);
     if (off < 0 || (size_t)off + 4 > len || (size_t)off + 4 < (size_t)off) {
         rt_scratch_free(d);
@@ -259,7 +259,7 @@ static void rt_sha256_raw(const uint8_t *data, size_t len, uint8_t out[32]) {
 
 LumenVal lumen_crypto_sha256(LumenVal xv) {
     size_t len = 0;
-    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint8_t *d = rt_extract_bytes(xv, &len, "crypto.sha256");
     uint8_t digest[32];
     rt_sha256_raw(d, len, digest);
     rt_scratch_free(d);
@@ -268,8 +268,8 @@ LumenVal lumen_crypto_sha256(LumenVal xv) {
 
 LumenVal lumen_crypto_hmac_sha256(LumenVal kv, LumenVal mv) {
     size_t kl = 0, ml = 0;
-    uint8_t *k = rt_extract_bytes(kv, &kl);
-    uint8_t *m = rt_extract_bytes(mv, &ml);
+    uint8_t *k = rt_extract_bytes(kv, &kl, "crypto.hmac_sha256");
+    uint8_t *m = rt_extract_bytes(mv, &ml, "crypto.hmac_sha256");
     uint8_t kb[64];
     memset(kb, 0, sizeof(kb));
     if (kl > 64) rt_sha256_raw(k, kl, kb);
@@ -292,7 +292,7 @@ LumenVal lumen_crypto_hmac_sha256(LumenVal kv, LumenVal mv) {
 
 LumenVal lumen_crypto_fnv1a(LumenVal xv) {
     size_t len = 0;
-    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint8_t *d = rt_extract_bytes(xv, &len, "crypto.fnv1a");
     uint32_t h = 0x811c9dc5U;
     for (size_t i = 0; i < len; i++) {
         h ^= d[i];
@@ -304,7 +304,7 @@ LumenVal lumen_crypto_fnv1a(LumenVal xv) {
 
 LumenVal lumen_crypto_crc32(LumenVal xv) {
     size_t len = 0;
-    uint8_t *d = rt_extract_bytes(xv, &len);
+    uint8_t *d = rt_extract_bytes(xv, &len, "crypto.crc32");
     uint32_t crc = 0xFFFFFFFFU;
     for (size_t i = 0; i < len; i++) {
         crc ^= d[i];
@@ -365,8 +365,8 @@ LumenVal lumen_crypto_random_hex(LumenVal nv) {
 
 LumenVal lumen_crypto_ct_eq(LumenVal av, LumenVal bv) {
     size_t la = 0, lb = 0;
-    uint8_t *a = rt_extract_bytes(av, &la);
-    uint8_t *b = rt_extract_bytes(bv, &lb);
+    uint8_t *a = rt_extract_bytes(av, &la, "crypto.ct_eq");
+    uint8_t *b = rt_extract_bytes(bv, &lb, "crypto.ct_eq");
     int eq = 0;
     if (la == lb) {
         uint8_t diff = 0;

@@ -146,7 +146,7 @@ LumenVal lumen_json_pretty(LumenVal v, LumenVal iv) {
 LumenVal lumen_encoding_b64url_encode(LumenVal xv) {
     static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     size_t n = 0;
-    uint8_t *d = rt_extract_bytes(xv, &n);
+    uint8_t *d = rt_extract_bytes(xv, &n, "encoding.b64url_encode");
     size_t cap = ((n + 2) / 3) * 4 + 1;
     char *out = (char *)malloc(cap);
     size_t j = 0;
@@ -548,7 +548,8 @@ static void l2_xml_skip_ws(const char *s, size_t n, size_t *pos) {
     }
 }
 
-static LumenVal l2_parse_xml_elem(const char *s, size_t n, size_t *pos) {
+static LumenVal l2_parse_xml_elem(const char *s, size_t n, size_t *pos, int depth) {
+    if (depth > 256) lumen_die("encoding.xml_parse: nested more than 256 deep");
     l2_xml_skip_ws(s, n, pos);
     if (*pos >= n || s[*pos] != '<') lumen_die("encoding.xml_parse: expected '<'");
     (*pos)++;
@@ -595,7 +596,7 @@ static LumenVal l2_parse_xml_elem(const char *s, size_t n, size_t *pos) {
             break;
         }
         if (s[*pos] == '<') {
-            lumen_list_push(children, l2_parse_xml_elem(s, n, pos));
+            lumen_list_push(children, l2_parse_xml_elem(s, n, pos, depth + 1));
         } else {
             size_t cs = *pos;
             while (*pos < n && s[*pos] != '<') (*pos)++;
@@ -620,5 +621,5 @@ LumenVal lumen_encoding_xml_parse(LumenVal sv) {
     size_t n = 0;
     const char *s = rt_str_ptr(sv, &n);
     size_t pos = 0;
-    return l2_parse_xml_elem(s, n, &pos);
+    return l2_parse_xml_elem(s, n, &pos, 0);
 }

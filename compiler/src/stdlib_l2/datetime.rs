@@ -86,29 +86,56 @@ pub(crate) fn dt_format(secs: i64, fmt: &str) -> String {
     out
 }
 
-pub(crate) fn dt_parse(s: &str) -> Value {
-    let s = s.trim();
-    if s.len() < 10 || s.as_bytes()[4] != b'-' || s.as_bytes()[7] != b'-' {
+/// `YYYY-MM-DD`, then maybe `T` or a space and `HH:MM:SS`, a fraction (which
+/// is dropped) and `Z` or `+HH:MM`. A date or time that does not exist is nil.
+/// `lumen_datetime_parse` in the runtime has the same rules.
+pub(crate) fn dt_parse(text: &[u8]) -> Value {
+    let filled = |b: &u8| !matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let Some(start) = text.iter().position(filled) else {
         return Value::Nil;
+    };
+    let end = text.iter().rposition(filled).map_or(start, |i| i + 1);
+    parse_time(&text[start..end]).map_or(Value::Nil, Value::Int)
+}
+
+/// Two digits at `at`, from `low` to `high`.
+fn two_digits(s: &[u8], at: usize, low: i64, high: i64) -> Option<i64> {
+    let (Some(a @ b'0'..=b'9'), Some(b @ b'0'..=b'9')) = (s.get(at), s.get(at + 1)) else {
+        return None;
+    };
+    let n = i64::from(a - b'0') * 10 + i64::from(b - b'0');
+    (low..=high).contains(&n).then_some(n)
+}
+
+fn parse_time(s: &[u8]) -> Option<i64> {
+    let year = two_digits(s, 0, 0, 99)? * 100 + two_digits(s, 2, 0, 99)?;
+    let (month, day) = (two_digits(s, 5, 1, 12)?, two_digits(s, 8, 1, 31)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let long = match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if s[4] != b'-' || s[7] != b'-' || day > long {
+        return None;
     }
-    let Ok(y) = s[0..4].parse::<i64>() else { return Value::Nil; };
-    let Ok(mo) = s[5..7].parse::<u32>() else { return Value::Nil; };
-    let Ok(d) = s[8..10].parse::<u32>() else { return Value::Nil; };
-    let (mut h, mut mi, mut sec, mut off_s) = (0i64, 0i64, 0i64, 0i64);
-    if s.len() >= 19 && matches!(s.as_bytes()[10], b'T' | b' ') {
-        h = s[11..13].parse().unwrap_or(0);
-        mi = s[14..16].parse().unwrap_or(0);
-        sec = s[17..19].parse().unwrap_or(0);
-        let tz = &s[19..];
-        if tz.len() >= 6 && (tz.starts_with('+') || tz.starts_with('-')) {
-            let sign = if tz.starts_with('-') { -1 } else { 1 };
-            let oh: i64 = tz[1..3].parse().unwrap_or(0);
-            let om: i64 = tz[4..6].parse().unwrap_or(0);
-            off_s = sign * (oh * 3600 + om * 60);
-        }
+    let date = days_from_civil(year, month as u32, day as u32) * 86400;
+    if s.len() < 19 || !matches!(s[10], b'T' | b' ') {
+        return Some(date);
     }
-    let days = days_from_civil(y, mo, d);
-    Value::Int(days * 86400 + h * 3600 + mi * 60 + sec - off_s)
+    let time = two_digits(s, 11, 0, 23)? * 3600 + two_digits(s, 14, 0, 59)? * 60 + two_digits(s, 17, 0, 60)?;
+    let mut zone = &s[19..];
+    if zone.first() == Some(&b'.') {
+        let digits = zone[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        zone = &zone[1 + digits..];
+    }
+    let sign = match zone.first() {
+        Some(b'+') => 1,
+        Some(b'-') => -1,
+        _ => return Some(date + time),
+    };
+    let offset = two_digits(zone, 1, 0, 23)? * 3600 + two_digits(zone, 4, 0, 59)? * 60;
+    Some(date + time - sign * offset)
 }
 
 pub(crate) fn dt_parts(secs: i64) -> Value {

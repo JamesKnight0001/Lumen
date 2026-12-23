@@ -9,15 +9,15 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_path_join",
         eval: |a| {
-            let p1 = str_arg(a, 0);
-            let p2 = str_arg(a, 1);
+            let p1 = byte_chars_arg(a, 0);
+            let p2 = byte_chars_arg(a, 1);
             if p2.is_empty() {
-                return Ok(str_val(path_normalize_str(&p1)));
+                return Ok(chars_val(path_normalize_str(&p1)));
             }
             if path_is_abs_str(&p2) || p1.is_empty() {
-                return Ok(str_val(path_normalize_str(&p2)));
+                return Ok(chars_val(path_normalize_str(&p2)));
             }
-            Ok(str_val(path_normalize_str(&format!("{p1}/{p2}"))))
+            Ok(chars_val(path_normalize_str(&format!("{p1}/{p2}"))))
         },
     },
     ModuleFn {
@@ -25,14 +25,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "dirname",
         arity: 1,
         symbol: "lumen_path_dirname",
-        eval: |a| Ok(str_val(path_dirname_str(&str_arg(a, 0)))),
+        eval: |a| Ok(chars_val(path_dirname_str(&byte_chars_arg(a, 0)))),
     },
     ModuleFn {
         module: "path",
         name: "basename",
         arity: 1,
         symbol: "lumen_path_basename",
-        eval: |a| Ok(str_val(path_basename_str(&str_arg(a, 0)))),
+        eval: |a| Ok(chars_val(path_basename_str(&byte_chars_arg(a, 0)))),
     },
     ModuleFn {
         module: "path",
@@ -40,9 +40,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_path_stem",
         eval: |a| {
-            let base = path_basename_str(&str_arg(a, 0));
+            let base = path_basename_str(&byte_chars_arg(a, 0));
             let (stem, _) = path_split_ext_base(&base);
-            Ok(str_val(stem.to_string()))
+            Ok(chars_val(stem))
         },
     },
     ModuleFn {
@@ -51,9 +51,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_path_ext",
         eval: |a| {
-            let base = path_basename_str(&str_arg(a, 0));
+            let base = path_basename_str(&byte_chars_arg(a, 0));
             let (_, ext) = path_split_ext_base(&base);
-            Ok(str_val(ext.to_string()))
+            Ok(chars_val(ext))
         },
     },
     ModuleFn {
@@ -61,14 +61,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "normalize",
         arity: 1,
         symbol: "lumen_path_normalize",
-        eval: |a| Ok(str_val(path_normalize_str(&str_arg(a, 0)))),
+        eval: |a| Ok(chars_val(path_normalize_str(&byte_chars_arg(a, 0)))),
     },
     ModuleFn {
         module: "path",
         name: "is_abs",
         arity: 1,
         symbol: "lumen_path_is_abs",
-        eval: |a| Ok(Value::Bool(path_is_abs_str(&str_arg(a, 0)))),
+        eval: |a| Ok(Value::Bool(path_is_abs_str(&byte_chars_arg(a, 0)))),
     },
     ModuleFn {
         module: "path",
@@ -76,8 +76,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_path_with_ext",
         eval: |a| {
-            let p = str_arg(a, 0);
-            let ext_in = str_arg(a, 1);
+            let p = byte_chars_arg(a, 0);
+            let ext_in = byte_chars_arg(a, 1);
             let fwd = path_to_fwd(&p);
             let dir = path_dirname_str(&fwd);
             let base = path_basename_str(&fwd);
@@ -96,7 +96,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             } else {
                 format!("{dir}/{new_base}")
             };
-            Ok(str_val(combined))
+            Ok(chars_val(combined))
         },
     },
     ModuleFn {
@@ -806,7 +806,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_is_valid",
         eval: |a| {
             Ok(Value::Bool(
-                crate::regex_engine::Regex::compile(&str_arg(a, 0)).is_ok(),
+                crate::regex_engine::Regex::compile(data_arg(a, 0)).is_ok(),
             ))
         },
     },
@@ -816,10 +816,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_is_match",
         eval: |a| {
-            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
                 return Ok(Value::Bool(false));
             };
-            Ok(Value::Bool(re.is_match(&str_arg(a, 1))))
+            Ok(Value::Bool(re.is_match(&data_arg(a, 1))))
         },
     },
     ModuleFn {
@@ -828,12 +828,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find",
         eval: |a| {
-            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
                 return Ok(Value::Nil);
             };
-            let txt = str_arg(a, 1);
+            let txt = data_arg(a, 1);
             Ok(match re.find_span(&txt) {
-                Some((s, e)) => str_val(txt[s..e].to_string()),
+                Some((s, e)) => str_val(&txt[s..e]),
                 None => Value::Nil,
             })
         },
@@ -844,14 +844,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find_all",
         eval: |a| {
-            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
                 return Ok(list_val(Vec::new()));
             };
-            let txt = str_arg(a, 1);
+            let txt = data_arg(a, 1);
             Ok(list_val(
                 re.find_all(&txt)
                     .into_iter()
-                    .map(|s| str_val(s.to_string()))
+                    .map(str_val)
                     .collect(),
             ))
         },
@@ -862,11 +862,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_regex_replace",
         eval: |a| {
-            let txt = str_arg(a, 1);
-            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+            let txt = data_arg(a, 1);
+            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
                 return Ok(str_val(txt));
             };
-            Ok(str_val(re.replace(&txt, &str_arg(a, 2))))
+            Ok(str_val(re.replace(&txt, &data_arg(a, 2))))
         },
     },
     ModuleFn {
@@ -875,11 +875,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_regex_replace_all",
         eval: |a| {
-            let txt = str_arg(a, 1);
-            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+            let txt = data_arg(a, 1);
+            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
                 return Ok(str_val(txt));
             };
-            Ok(str_val(re.replace_all(&txt, &str_arg(a, 2))))
+            Ok(str_val(re.replace_all(&txt, &data_arg(a, 2))))
         },
     },
     ModuleFn {
@@ -888,14 +888,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_split",
         eval: |a| {
-            let txt = str_arg(a, 1);
-            let Ok(re) = crate::regex_engine::Regex::compile(&str_arg(a, 0)) else {
+            let txt = data_arg(a, 1);
+            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
                 return Ok(list_val(vec![str_val(txt)]));
             };
             Ok(list_val(
                 re.split(&txt)
                     .into_iter()
-                    .map(|s| str_val(s.to_string()))
+                    .map(str_val)
                     .collect(),
             ))
         },
@@ -1028,7 +1028,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "url_decode",
         arity: 1,
         symbol: "lumen_http_url_decode",
-        eval: |a| Ok(str_val(crate::http::url_decode(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_decode(&data_arg(a, 0)))),
     },
     ModuleFn {
         module: "http",

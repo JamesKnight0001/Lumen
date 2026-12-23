@@ -937,7 +937,7 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
         );
         for s in &fdef.body {
             if let Err(e) = fc.compile_stmt(s) {
-                *failed_line = fc.last_line();
+                *failed_line = fc.last_line().max(fdef.start_line());
                 return Err(e);
             }
         }

@@ -147,6 +147,23 @@ fn fill_escape_class(bm: &mut [u64; 4], esc: u8) -> bool {
     }
 }
 
+/// Where the search goes on after an empty match at `at`: behind the UTF-8
+/// character there. The runtime's `rx_utf8_step` does the same.
+fn after_empty(text: &[u8], at: usize) -> usize {
+    let step = match text[at] {
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => 1,
+    };
+    (at + step).min(text.len())
+}
+
+/// The value of ASCII digits; a number that is too large stays the largest.
+fn decimal(digits: &[u8]) -> usize {
+    digits.iter().fold(0, |n: usize, d| n.saturating_mul(10).saturating_add(usize::from(d - b'0')))
+}
+
 impl<'a> Parser<'a> {
     fn new(pat: &'a [u8], flags: Flags) -> Self {
         Self {
@@ -500,10 +517,7 @@ impl<'a> Parser<'a> {
             self.pos = save;
             return None;
         }
-        let min: usize = std::str::from_utf8(&self.pat[m_start..self.pos])
-            .ok()?
-            .parse()
-            .ok()?;
+        let min = decimal(&self.pat[m_start..self.pos]);
         if min > 64 {
             self.pos = save;
             return None;
@@ -529,10 +543,7 @@ impl<'a> Parser<'a> {
             self.pos = save;
             return None;
         }
-        let max: usize = std::str::from_utf8(&self.pat[n_start..self.pos])
-            .ok()?
-            .parse()
-            .ok()?;
+        let max = decimal(&self.pat[n_start..self.pos]);
         if max < min || max > 64 {
             self.pos = save;
             return None;
@@ -730,16 +741,16 @@ struct Thread {
 }
 
 impl Regex {
-    pub fn compile(pattern: &str) -> Result<Self, String> {
+    pub fn compile(pattern: impl AsRef<[u8]>) -> Result<Self, String> {
         Self::compile_with_flags(pattern, "")
     }
 
-    pub fn compile_with_flags(pattern: &str, flags: &str) -> Result<Self, String> {
-        Self::build_fixed(pattern, flags)
+    pub fn compile_with_flags(pattern: impl AsRef<[u8]>, flags: &str) -> Result<Self, String> {
+        Self::build_fixed(pattern.as_ref(), flags)
     }
 
-    fn build_fixed(pattern: &str, flags: &str) -> Result<Self, String> {
-        let mut p = Parser::new(pattern.as_bytes(), Flags::from_str(flags));
+    fn build_fixed(pattern: &[u8], flags: &str) -> Result<Self, String> {
+        let mut p = Parser::new(pattern, Flags::from_str(flags));
         let s_open = p.emit(Inst::Save(0));
         let j_start = p.emit(Inst::Jmp(usize::MAX));
         let root = p.parse_alt()?;
@@ -896,26 +907,25 @@ impl Regex {
         best
     }
 
-    pub fn is_match(&self, text: &str) -> bool {
+    pub fn is_match(&self, text: &[u8]) -> bool {
         self.find_span(text).is_some()
     }
 
-    pub fn find_span(&self, text: &str) -> Option<(usize, usize)> {
+    pub fn find_span(&self, text: &[u8]) -> Option<(usize, usize)> {
         self.find_captures_from(text, 0)
             .map(|c| (c[0] as usize, c[1] as usize))
     }
 
-    pub fn find_captures_from(&self, text: &str, from: usize) -> Option<[isize; MAX_CAPS * 2]> {
-        let bytes = text.as_bytes();
-        for start in from..=bytes.len() {
-            if let Some(c) = self.match_caps_at(bytes, start) {
+    pub fn find_captures_from(&self, text: &[u8], from: usize) -> Option<[isize; MAX_CAPS * 2]> {
+        for start in from..=text.len() {
+            if let Some(c) = self.match_caps_at(text, start) {
                 return Some(c);
             }
         }
         None
     }
 
-    pub fn captures<'t>(&self, text: &'t str) -> Vec<Option<&'t str>> {
+    pub fn captures<'t>(&self, text: &'t [u8]) -> Vec<Option<&'t [u8]>> {
         let Some(c) = self.find_captures_from(text, 0) else {
             return Vec::new();
         };
@@ -932,11 +942,10 @@ impl Regex {
         out
     }
 
-    pub fn find_all<'t>(&self, text: &'t str) -> Vec<&'t str> {
-        let bytes = text.as_bytes();
+    pub fn find_all<'t>(&self, text: &'t [u8]) -> Vec<&'t [u8]> {
         let mut out = Vec::new();
         let mut pos = 0usize;
-        while pos <= bytes.len() {
+        while pos <= text.len() {
             let Some(c) = self.find_captures_from(text, pos) else {
                 break;
             };
@@ -944,8 +953,8 @@ impl Regex {
             out.push(&text[s..e]);
             if e > s {
                 pos = e;
-            } else if s < bytes.len() {
-                pos = s + 1;
+            } else if s < text.len() {
+                pos = after_empty(text, s);
             } else {
                 break;
             }
@@ -953,109 +962,103 @@ impl Regex {
         out
     }
 
-    fn expand_repl(text: &str, caps: &[isize; MAX_CAPS * 2], repl: &str, out: &mut String) {
-        let rb = repl.as_bytes();
+    fn expand_repl(text: &[u8], caps: &[isize; MAX_CAPS * 2], repl: &[u8], out: &mut Vec<u8>) {
         let mut i = 0;
-        while i < rb.len() {
-            if rb[i] == b'$' && i + 1 < rb.len() {
-                let nxt = rb[i + 1];
+        while i < repl.len() {
+            if repl[i] == b'$' && i + 1 < repl.len() {
+                let nxt = repl[i + 1];
                 if nxt == b'$' {
-                    out.push('$');
+                    out.push(b'$');
                     i += 2;
                     continue;
                 }
                 if nxt.is_ascii_digit() {
                     let g = (nxt - b'0') as usize;
                     if g < MAX_CAPS && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2] {
-                        out.push_str(&text[caps[g * 2] as usize..caps[g * 2 + 1] as usize]);
+                        out.extend_from_slice(&text[caps[g * 2] as usize..caps[g * 2 + 1] as usize]);
                     }
                     i += 2;
                     continue;
                 }
                 if nxt == b'{' {
                     let mut j = i + 2;
-                    while j < rb.len() && rb[j].is_ascii_digit() {
+                    while j < repl.len() && repl[j].is_ascii_digit() {
                         j += 1;
                     }
-                    if j > i + 2 && j < rb.len() && rb[j] == b'}' {
-                        if let Ok(g) = std::str::from_utf8(&rb[i + 2..j]).unwrap_or("").parse::<usize>() {
-                            if g < MAX_CAPS && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2] {
-                                out.push_str(&text[caps[g * 2] as usize..caps[g * 2 + 1] as usize]);
-                            }
-                            i = j + 1;
-                            continue;
+                    if j > i + 2 && j < repl.len() && repl[j] == b'}' {
+                        let g = decimal(&repl[i + 2..j]);
+                        if g < MAX_CAPS && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2] {
+                            out.extend_from_slice(&text[caps[g * 2] as usize..caps[g * 2 + 1] as usize]);
                         }
+                        i = j + 1;
+                        continue;
                     }
                 }
             }
-            let ch = repl[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
+            out.push(repl[i]);
+            i += 1;
         }
     }
 
-    pub fn replace(&self, text: &str, repl: &str) -> String {
+    pub fn replace(&self, text: &[u8], repl: &[u8]) -> Vec<u8> {
         let Some(c) = self.find_captures_from(text, 0) else {
-            return text.to_string();
+            return text.to_vec();
         };
         let (s, e) = (c[0] as usize, c[1] as usize);
-        let mut out = String::with_capacity(text.len() + repl.len());
-        out.push_str(&text[..s]);
+        let mut out = Vec::with_capacity(text.len() + repl.len());
+        out.extend_from_slice(&text[..s]);
         Self::expand_repl(text, &c, repl, &mut out);
-        out.push_str(&text[e..]);
+        out.extend_from_slice(&text[e..]);
         out
     }
 
-    pub fn replace_all(&self, text: &str, repl: &str) -> String {
-        let bytes = text.as_bytes();
-        let mut out = String::with_capacity(text.len());
+    pub fn replace_all(&self, text: &[u8], repl: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len());
         let mut last_emit = 0usize;
         let mut pos = 0usize;
-        while pos <= bytes.len() {
+        while pos <= text.len() {
             let Some(c) = self.find_captures_from(text, pos) else {
                 break;
             };
             let (s, e) = (c[0] as usize, c[1] as usize);
-            out.push_str(&text[last_emit..s]);
+            out.extend_from_slice(&text[last_emit..s]);
             Self::expand_repl(text, &c, repl, &mut out);
             last_emit = e;
             if e > s {
                 pos = e;
-            } else if s < bytes.len() {
-                let step = text[s..].chars().next().map_or(1, char::len_utf8);
-                let end = (s + step).min(bytes.len());
-                out.push_str(&text[s..end]);
+            } else if s < text.len() {
+                let end = after_empty(text, s);
+                out.extend_from_slice(&text[s..end]);
                 last_emit = end;
                 pos = end;
             } else {
                 break;
             }
         }
-        if last_emit < bytes.len() {
-            out.push_str(&text[last_emit..]);
+        if last_emit < text.len() {
+            out.extend_from_slice(&text[last_emit..]);
         }
         out
     }
 
-    pub fn split<'t>(&self, text: &'t str) -> Vec<&'t str> {
-        let bytes = text.as_bytes();
+    pub fn split<'t>(&self, text: &'t [u8]) -> Vec<&'t [u8]> {
         let mut out = Vec::new();
         let mut last = 0usize;
         let mut pos = 0usize;
-        while pos <= bytes.len() {
+        while pos <= text.len() {
             let Some((s, e)) = self.find_captures_from(text, pos).map(|c| (c[0] as usize, c[1] as usize)) else {
                 break;
             };
-            if e == s && s == last && s < bytes.len() {
-                pos = s + 1;
+            if e == s && s == last && s < text.len() {
+                pos = after_empty(text, s);
                 continue;
             }
             out.push(&text[last..s]);
             last = e;
             if e > s {
                 pos = e;
-            } else if s < bytes.len() {
-                pos = s + 1;
+            } else if s < text.len() {
+                pos = after_empty(text, s);
             } else {
                 break;
             }
@@ -1069,56 +1072,75 @@ impl Regex {
 mod tests {
     use super::Regex;
 
+    fn rx(pattern: &str) -> Regex {
+        Regex::compile(pattern).unwrap()
+    }
+
+    fn text(parts: Vec<&[u8]>) -> Vec<&str> {
+        parts.into_iter().map(|p| std::str::from_utf8(p).unwrap()).collect()
+    }
+
     #[test]
     fn basic_and_redos_resistance() {
-        let re = Regex::compile(r"^[\w.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{0,}$|^[a-z0-9]+$").unwrap();
-        assert!(!re.is_match("bad@@"));
-        assert!(Regex::compile(r"\d+").unwrap().is_match("abc123def"));
+        let re = rx(r"^[\w.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{0,}$|^[a-z0-9]+$");
+        assert!(!re.is_match(b"bad@@"));
+        assert!(rx(r"\d+").is_match(b"abc123def"));
         assert_eq!(
-            Regex::compile(r"\d+").unwrap().find_all("a1b22c333"),
+            text(rx(r"\d+").find_all(b"a1b22c333")),
             vec!["1", "22", "333"]
         );
         assert_eq!(
-            Regex::compile(r",\s*").unwrap().split("a, b,c"),
+            text(rx(r",\s*").split(b"a, b,c")),
             vec!["a", "b", "c"]
         );
         assert_eq!(
-            Regex::compile("foo").unwrap().replace_all("foo bar foo", "baz"),
-            "baz bar baz"
+            rx("foo").replace_all(b"foo bar foo", b"baz"),
+            b"baz bar baz"
         );
         // Thompson/Pike VM linear-time ReDoS immunity test (a?^25 a^25):
         let pat = format!("{}{}", "a?".repeat(25), "a".repeat(25));
         let txt = "a".repeat(25);
-        assert!(Regex::compile(&pat).unwrap().is_match(&txt));
+        assert!(rx(&pat).is_match(txt.as_bytes()));
     }
 
     #[test]
     fn captures_lazy_bounds_flags_and_backrefs() {
-        let r1 = Regex::compile(r"(\w+)=(\d+)").unwrap();
+        let r1 = rx(r"(\w+)=(\d+)");
         assert_eq!(
-            r1.captures("x=42"),
-            vec![Some("x=42"), Some("x"), Some("42")]
+            r1.captures(b"x=42"),
+            vec![Some(&b"x=42"[..]), Some(b"x"), Some(b"42")]
         );
         assert_eq!(
-            r1.replace_all("a=1 b=2", "$2:$1"),
-            "1:a 2:b"
+            r1.replace_all(b"a=1 b=2", b"$2:$1"),
+            b"1:a 2:b"
         );
         assert_eq!(
-            Regex::compile(r"a+?").unwrap().find_all("aaa"),
+            text(rx(r"a+?").find_all(b"aaa")),
             vec!["a", "a", "a"]
         );
         assert_eq!(
-            Regex::compile(r"\bcat\b").unwrap().find_all("cat scatter cat"),
+            text(rx(r"\bcat\b").find_all(b"cat scatter cat")),
             vec!["cat", "cat"]
         );
         assert_eq!(
-            Regex::compile(r"(?i)hello").unwrap().find_all("HeLLo"),
+            text(rx(r"(?i)hello").find_all(b"HeLLo")),
             vec!["HeLLo"]
         );
         assert_eq!(
-            Regex::compile(r"\d{2,3}").unwrap().find_all("1 22 333 4444"),
+            text(rx(r"\d{2,3}").find_all(b"1 22 333 4444")),
             vec!["22", "333", "444"]
         );
-        assert!(Regex::compile(r"\p{L}+\p{N}+").unwrap().is_match("abc123"));
+        assert!(rx(r"\p{L}+\p{N}+").is_match(b"abc123"));
+    }
+
+    #[test]
+    fn text_of_any_bytes_is_searched_byte_by_byte() {
+        let e = "\u{e9}".as_bytes();
+        assert_eq!(rx(".").find_span(e), Some((0, 1)));
+        assert_eq!(rx("x?").find_all(e), vec![b"", b""]);
+        assert_eq!(rx("x*").replace_all(e, b"-"), b"-\xc3\xa9-");
+        assert_eq!(rx("a").split(b"\xffa\xfe"), vec![b"\xff", b"\xfe"]);
+        // A count that does not fit in a number is refused, like one above 64.
+        assert!(Regex::compile("a{99999999999999999999999}").is_err());
     }
 }

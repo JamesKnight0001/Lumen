@@ -157,7 +157,20 @@ impl FnDef {
             .find(|a| a.name == name)
             .and_then(|a| a.arg.as_deref())
     }
+
+    /// The line where the function starts to do something, 0 if unknown. A
+    /// closure of one expression has no `SrcLine`, so `lift.rs` notes its line.
+    pub fn start_line(&self) -> u32 {
+        let noted = self.attr_arg(CLOSURE_LINE).and_then(|n| n.parse().ok());
+        noted.unwrap_or(match self.body.first() {
+            Some(Stmt::SrcLine(n)) => *n,
+            _ => 0,
+        })
+    }
 }
+
+/// The attribute that holds the line of a lifted closure.
+pub const CLOSURE_LINE: &str = "closure line";
 
 #[derive(Debug, Clone)]
 pub struct StructDef {

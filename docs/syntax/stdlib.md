@@ -551,6 +551,31 @@ To stop cleanly, call `io.signal_trap(number)` for each signal at the start and 
 
 `proc.run` and `proc.shell` return `{"status": int, "stdout": str, "stderr": str, "ok": bool}`. `http.get/post/request` return `{"status": int, "body": str, "headers": map, "ok": bool}` (or `nil` on transport failure).
 
+## Data from outside
+
+Files and network messages can be cut off, damaged or made to do harm. The functions that read a format answer in one of two ways, the same on every engine:
+
+- `json.parse`, `regex.find`, `datetime.parse` and `url.parse(...)["port"]` give `nil` when there is no answer.
+- `encoding.msgpack_decode`, `encoding.xml_parse`, `encoding.toml_parse` and everything that unpacks in `compress` raise an error, which `catch` receives.
+
+```lumen
+import bytes
+import datetime
+import encoding
+
+fn unpack(hex):
+    try:
+        return encoding.msgpack_decode(bytes.from_hex(hex))
+    catch e:
+        return e
+
+print(datetime.parse("2026-02-30"))  # nil
+print(unpack("93010203"))            # [1, 2, 3]
+print(unpack("ddffffffff"))          # encoding.msgpack_decode: truncated
+```
+
+MessagePack may be nested 128 deep and XML 256 deep. There is no limit on the size of unpacked data: a small archive can grow to gigabytes, so check where it comes from. Strings hold any bytes, and `regex` matches byte by byte: `.` matches one byte of `é`, not the whole letter.
+
 ## SQLite with parameters
 
 `sqlite` loads the system SQLite library at run time (`winsqlite3.dll` ships with Windows; `libsqlite3` on Linux and macOS). Pass values through `?` placeholders with `exec_params` and `query_params` instead of building SQL text, so a value can never change the statement. Parameters may be `int`, `float`, `str`, `bool` or `nil`.

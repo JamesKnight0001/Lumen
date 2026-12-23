@@ -34,7 +34,10 @@ impl LlvmGen {
             && raw_var
             && !has_trybody(&f.body)
             && stmts_infallible(&f.body, &f.name, &raw_slots, &raw_fslots);
-        let fn_line = first_src_line(&f.body);
+        let fn_line = match f.start_line() {
+            0 => first_src_line(&f.body),
+            n => n as usize,
+        };
         let dbg_sp = self.dbg.as_mut().map(|d| d.alloc_subprogram(sym, fn_line));
         let mut ctx = Ctx {
             local_kinds: HashMap::new(),
@@ -162,7 +165,7 @@ impl LlvmGen {
         let mut terminated = false;
         for st in &f.body {
             self.gen_stmt(st, &mut ctx, &mut bodytext, &mut terminated)
-                .map_err(|e| crate::srcmap::with_line(e, ctx.dbg_line))?;
+                .map_err(|e| crate::srcmap::with_line(e, if f.start_line() == 0 { 0 } else { ctx.dbg_line }))?;
             if terminated {
                 break;
             }

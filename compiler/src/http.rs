@@ -20,8 +20,8 @@ pub fn url_encode(s: &str) -> String {
     out
 }
 
-pub fn url_decode(s: &str) -> String {
-    let b = s.as_bytes();
+/// The result can hold any byte: `%E9` alone is not UTF-8.
+pub fn url_decode(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -39,7 +39,7 @@ pub fn url_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn hex_val(b: u8) -> Option<u8> {

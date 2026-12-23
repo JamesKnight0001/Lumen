@@ -70,6 +70,17 @@ pub(crate) fn data_arg(args: &[Value], i: usize) -> Vec<u8> {
     args.get(i).map(as_data).unwrap_or_default()
 }
 
+/// The bytes of an argument, each as the character with that number. For
+/// functions that split text at ASCII characters and must keep every byte.
+pub(crate) fn byte_chars_arg(args: &[Value], i: usize) -> String {
+    data_arg(args, i).into_iter().map(char::from).collect()
+}
+
+/// The way back from `byte_chars_arg`.
+pub(crate) fn chars_val(s: impl AsRef<str>) -> Value {
+    str_val(s.as_ref().chars().map(|c| c as u8).collect::<Vec<u8>>())
+}
+
 pub(crate) fn str_val(s: impl Into<crate::lstr::LStr>) -> Value {
     Value::text(s)
 }
@@ -393,7 +404,7 @@ pub(crate) fn json_key(k: &Value) -> crate::lstr::LStr {
         Value::Int(_) | Value::Float(_) => json_num(k).into(),
         Value::Bool(b) => b.to_string().into(),
         Value::Nil => "nil".into(),
-        _ => Default::default(),
+        other => crate::interp::join_values(std::slice::from_ref(other), b""),
     }
 }
 

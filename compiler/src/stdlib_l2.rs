@@ -157,7 +157,7 @@ fn rx_table() -> &'static Mutex<Vec<Option<Regex>>> {
     T.get_or_init(|| Mutex::new(vec![None]))
 }
 
-pub(crate) fn regex_compile_h(pat: &str, flags: &str) -> i64 {
+pub(crate) fn regex_compile_h(pat: &[u8], flags: &str) -> i64 {
     let Ok(rx) = Regex::compile_with_flags(pat, flags) else {
         return 0;
     };
@@ -181,19 +181,19 @@ pub(crate) fn regex_free_h(h: i64) {
     }
 }
 
-fn caps_to_val(rx: &Regex, txt: &str) -> Value {
+fn caps_to_val(rx: &Regex, txt: &[u8]) -> Value {
     let caps = rx.captures(txt);
     let items: Vec<Value> = caps
         .into_iter()
         .map(|c| match c {
-            Some(s) => str_val(s.to_string()),
+            Some(s) => str_val(s),
             None => Value::Nil,
         })
         .collect();
     list_val(items)
 }
 
-pub(crate) fn regex_captures(pat: &str, txt: &str) -> Value {
+pub(crate) fn regex_captures(pat: &[u8], txt: &[u8]) -> Value {
     let Ok(rx) = Regex::compile(pat) else {
         return list_val(Vec::new());
     };
@@ -209,7 +209,7 @@ pub(crate) fn regex_with_h<R>(h: i64, f: impl FnOnce(&Regex) -> R) -> Result<R, 
     Ok(f(rx))
 }
 
-pub(crate) fn regex_captures_h(h: i64, txt: &str) -> Result<Value, String> {
+pub(crate) fn regex_captures_h(h: i64, txt: &[u8]) -> Result<Value, String> {
     regex_with_h(h, |rx| caps_to_val(rx, txt))
 }
 

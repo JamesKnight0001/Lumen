@@ -486,12 +486,16 @@ pub(crate) fn tar_unpack(data: &[u8]) -> Result<Value, String> {
             break;
         }
         let nend = hdr[..100].iter().position(|&b| b == 0).unwrap_or(100);
-        let name = String::from_utf8_lossy(&hdr[..nend]).into_owned();
-        let sz_s = std::str::from_utf8(&hdr[124..136])
-            .unwrap_or("0")
-            .trim_matches(['\0', ' ']);
-        let sz = usize::from_str_radix(sz_s, 8).unwrap_or(0);
-        if pos + sz > data.len() {
+        let name = &hdr[..nend];
+        // Octal digits, with spaces or zero bytes around them.
+        let field = &hdr[124..136];
+        let start = field.iter().position(|&b| b != b' ').unwrap_or(12);
+        let end = start + field[start..].iter().take_while(|b| (b'0'..=b'7').contains(b)).count();
+        if !field[end..].iter().all(|b| matches!(b, b' ' | 0)) {
+            return Err("compress.tar_unpack: the size of an entry is not an octal number".into());
+        }
+        let sz = field[start..end].iter().fold(0, |n, d| n * 8 + usize::from(d - b'0'));
+        if sz > data.len() - pos {
             return Err("compress.tar_unpack: truncated entry".into());
         }
         m.set(str_val(name), bytes_to_list(&data[pos..pos + sz]));
@@ -578,7 +582,7 @@ pub(crate) fn zip_unpack(data: &[u8]) -> Result<Value, String> {
         if pos + nlen + elen + csz > data.len() {
             return Err("compress.zip_unpack: truncated local file".into());
         }
-        let name = String::from_utf8_lossy(&data[pos..pos + nlen]).into_owned();
+        let name = &data[pos..pos + nlen];
         pos += nlen + elen;
         let payload = &data[pos..pos + csz];
         pos += csz;
@@ -662,7 +666,7 @@ pub(crate) fn zstd_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
                 pos += 1;
                 out.resize(out.len() + bsz, b);
             }
-            _ => return Err("compress.zstd_decompress: compressed block requires native libzstd".into()),
+            _ => return Err("compress.zstd_decompress: compressed blocks are not supported".into()),
         }
         if last == 1 {
             break;

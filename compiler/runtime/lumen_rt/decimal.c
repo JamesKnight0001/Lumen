@@ -4,6 +4,7 @@ typedef struct { int sign; char *dig; size_t len; size_t scale; } RtDec;
 static RtDec rt_dec_parse(const char *s, size_t n) {
     RtDec d = {1, NULL, 0, 0};
     size_t i = 0;
+    while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r'))) i++;
     if (i < n && (s[i] == '-' || s[i] == '+')) { if (s[i] == '-') d.sign = -1; i++; }
     char *buf = (char *)malloc(n + 2);
     size_t k = 0; int seen_dot = 0;

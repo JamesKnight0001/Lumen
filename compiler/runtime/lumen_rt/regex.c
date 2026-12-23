@@ -657,7 +657,7 @@ static void rx_expand_repl(const char *t, const ptrdiff_t caps[RX_MAX_CAPS * 2],
             }
             if (nx == '{') {
                 size_t j = i + 2; size_t g = 0;
-                while (j < rn && r[j] >= '0' && r[j] <= '9') { g = g * 10 + (size_t)(r[j] - '0'); j++; }
+                while (j < rn && r[j] >= '0' && r[j] <= '9') { if (g < RX_MAX_CAPS) g = g * 10 + (size_t)(r[j] - '0'); j++; }
                 if (j > i + 2 && j < rn && r[j] == '}') {
                     if (g < RX_MAX_CAPS && caps[g * 2] >= 0 && caps[g * 2 + 1] >= caps[g * 2])
                         jb_put_mem(out, t + caps[g * 2], (size_t)(caps[g * 2 + 1] - caps[g * 2]));

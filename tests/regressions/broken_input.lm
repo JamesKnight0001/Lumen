@@ -1,0 +1,71 @@
+# Input that is cut off, damaged or of the wrong type. Each line once crashed
+# an engine, read past a buffer, or gave another answer in a built program
+# than under `lumen run`. tests/fuzz/parsers.py found them.
+import bigint
+import bytes
+import compress
+import crypto
+import datetime
+import decimal
+import encoding
+import json
+import path
+import regex
+import url
+
+fn t(name, f):
+    try:
+        print(name, f())
+    catch e:
+        print(name, "error:", e)
+
+fn main():
+    # A wrong type is an error, not empty data.
+    t("sha256 nil", fn() = crypto.sha256(nil))
+    t("ct_eq nil", fn() = crypto.ct_eq(nil, ""))
+    t("gzip int", fn() = compress.gzip(5))
+
+    # Deflate data with symbols that do not exist, and cut in the middle.
+    t("inflate reserved", fn() = compress.inflate(bytes.from_hex("1b0300")))
+    t("inflate cut", fn() = compress.inflate(bytes.from_hex("cb48cd")))
+    t("inflate stored", fn() = compress.inflate(bytes.from_hex("010500fbff41")))
+    t("inflate block 3", fn() = compress.inflate(bytes.from_hex("07")))
+
+    # Archives: a negative size, and a name that is not UTF-8.
+    let tar = bytes.to_hex(compress.tar_pack({"a.txt": "one"}))
+    let sized = tar[0:248] + bytes.to_hex("-0000000001") + tar[270:tar.len()]
+    t("tar size", fn() = compress.tar_unpack(bytes.from_hex(sized)))
+    let named = compress.tar_unpack(bytes.from_hex("e9" + tar[2:tar.len()]))
+    t("tar name", fn() = bytes.to_hex(named.keys()[0]))
+
+    # A count larger than the data, and nesting without an end.
+    t("msgpack count", fn() = encoding.msgpack_decode(bytes.from_hex("ddffffffff")))
+    t("msgpack deep", fn() = encoding.msgpack_decode(bytes.from_hex("91".repeat(5000))))
+    t("msgpack bin32", fn() = encoding.msgpack_decode(bytes.from_hex("c6000000020102")))
+    t("msgpack tag", fn() = encoding.msgpack_decode(bytes.from_hex("c1")))
+    t("xml deep", fn() = encoding.xml_parse("<a>".repeat(5000)))
+    t("csv quote", fn() = encoding.csv_parse("a,b\n\""))
+
+    t("json key", fn() = json.stringify({[1, nil]: "a"}))
+
+    # Dates that do not exist.
+    t("date", fn() = datetime.parse("2026-02-30"))
+    t("leap day", fn() = datetime.parse("2024-02-29") != nil)
+    t("time", fn() = datetime.parse("2026-01-01T25:00:00Z"))
+
+    # Long numbers.
+    let long = "9".repeat(60)
+    t("decimal", fn() = decimal.div(long, "7"))
+    t("bigint div", fn() = bigint.div(long, "123456789012345678901"))
+    t("bigint mod", fn() = bigint.mod(long, "123456789012345678901"))
+
+    # Patterns and text of any bytes.
+    t("regex byte", fn() = bytes.to_hex(regex.find(".", "é")))
+    t("regex split", fn() = regex.split("[, ]+", "é, ü é"))
+    t("regex replace", fn() = regex.replace_all("x*", "é", "-"))
+    t("regex group", fn() = regex.replace_all("(a)", "ab", "<${1}${99999999999999999999999}>"))
+
+    t("url byte", fn() = bytes.to_hex(url.decode("%E9%zz")))
+    t("url port", fn() = url.parse("http://h:99999999999999999999/"))
+    t("url address", fn() = url.parse("http://[::1]:8080/")["port"])
+    t("path zero", fn() = bytes.to_hex(path.normalize("a\0b/../c")))

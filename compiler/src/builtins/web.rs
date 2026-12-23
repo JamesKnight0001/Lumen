@@ -131,7 +131,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "parse",
         arity: 1,
         symbol: "lumen_url_parse",
-        eval: |a| Ok(crate::stdlib_l2b::url_parse(&str_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2b::url_parse(&byte_chars_arg(a, 0), chars_val)),
     },
     ModuleFn {
         module: "url",
@@ -152,14 +152,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "decode",
         arity: 1,
         symbol: "lumen_url_decode",
-        eval: |a| Ok(str_val(crate::http::url_decode(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_decode(&data_arg(a, 0)))),
     },
     ModuleFn {
         module: "url",
         name: "query_parse",
         arity: 1,
         symbol: "lumen_url_query_parse",
-        eval: |a| Ok(crate::stdlib_l2b::url_query_parse(&str_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2b::url_query_parse(&data_arg(a, 0))),
     },
     ModuleFn {
         module: "url",
