@@ -468,3 +468,77 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.tls_send(tls, data)` | Sends a string or bytes over TLS. Returns the number of bytes, or `-1`. | |
 | `net.tls_recv(tls, max_bytes)` | Up to `max_bytes` of data as a string, `""` when the connection has ended or failed. | |
 | `net.tls_close(tls)` | Closes a TLS connection. | |
+
+## set
+
+A set is a map whose keys are the members, so `for x in s` goes through them in the order they were added. The functions raise for a value that is not a set.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `set.new()` | A new empty set. | `set.len(set.new())` -> `0` |
+| `set.from_list(list)` | A set of the values of a list. | `set.to_list(set.from_list([1, 2, 2]))` -> `[1, 2]` |
+| `set.add(set, value)` | Adds a value. | |
+| `set.has(set, value)` | Whether the value is a member. | `set.has(set.from_list([1]), 1)` -> `true` |
+| `set.remove(set, value)` | Removes a value. Returns whether it was there. | `set.remove(set.new(), 1)` -> `false` |
+| `set.len(set)` | The number of members. | `set.len(set.from_list(["a", "a"]))` -> `1` |
+| `set.to_list(set)` | The members as a list, in the order they were added. | `set.to_list(set.from_list([3, 1]))` -> `[3, 1]` |
+| `set.union(a, b)` | A new set with the members of both. | `set.to_list(set.union(set.from_list([1]), set.from_list([2])))` -> `[1, 2]` |
+| `set.intersect(a, b)` | A new set with the members that are in both. | `set.to_list(set.intersect(set.from_list([1, 2]), set.from_list([2])))` -> `[2]` |
+| `set.diff(a, b)` | A new set with the members of `a` that are not in `b`. | `set.to_list(set.diff(set.from_list([1, 2]), set.from_list([2])))` -> `[1]` |
+| `set.clear(set)` | Removes all members. | |
+
+## deque
+
+A queue that is open at both ends. `deque.new` gives a handle, a number; release it with `deque.free`. A function raises for a handle that is not a deque.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `deque.new()` | A new empty deque. | |
+| `deque.push_front(deque, value)` | Adds a value at the front. | |
+| `deque.push_back(deque, value)` | Adds a value at the back. | |
+| `deque.pop_front(deque)` | Removes and returns the front value, `nil` if the deque is empty. | `deque.pop_front(deque.new())` -> `nil` |
+| `deque.pop_back(deque)` | Removes and returns the back value, `nil` if empty. | `deque.pop_back(deque.new())` -> `nil` |
+| `deque.peek_front(deque)` | The front value without removing it, `nil` if empty. | `deque.peek_front(deque.new())` -> `nil` |
+| `deque.peek_back(deque)` | The back value without removing it, `nil` if empty. | `deque.peek_back(deque.new())` -> `nil` |
+| `deque.len(deque)` | The number of values. | `deque.len(deque.new())` -> `0` |
+| `deque.to_list(deque)` | The values from front to back, as a new list. | `deque.to_list(deque.new())` -> `[]` |
+| `deque.clear(deque)` | Removes all values. | |
+| `deque.free(deque)` | Releases the deque. | |
+
+## heap
+
+A priority queue that gives the smallest value first, in the order of `sort`: numbers, strings, lists of these, such as `[distance, node]`, or structs with `__lt__`. Values that have no order among each other raise. Release a heap with `heap.free`.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `heap.new()` | A new empty heap. | |
+| `heap.push(heap, value)` | Adds a value. | |
+| `heap.pop(heap)` | Removes and returns the smallest value, `nil` if the heap is empty. | `heap.pop(heap.new())` -> `nil` |
+| `heap.peek(heap)` | The smallest value without removing it, `nil` if empty. | `heap.peek(heap.new())` -> `nil` |
+| `heap.len(heap)` | The number of values. | `heap.len(heap.new())` -> `0` |
+| `heap.to_list(heap)` | All values in order, smallest first. The heap does not change. | `heap.to_list(heap.new())` -> `[]` |
+| `heap.free(heap)` | Releases the heap. | |
+
+## url
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `url.parse(url)` | A map with `scheme` (in lowercase), `userinfo`, `host`, `port` (an int or `nil`), `path`, `query` and `fragment`. A missing part is `""`. Nothing is decoded. | `url.parse("HTTP://a.com:81/x?q=1")["port"]` -> `81` |
+| `url.build(parts)` | The URL from such a map; parts that are missing are left out. Nothing is encoded. | `url.build({"scheme": "https", "host": "a.com", "path": "x"})` -> `https://a.com/x` |
+| `url.encode(text)` | Like `http.url_encode`. Raises if `text` is not a string. | `url.encode("a b")` -> `a%20b` |
+| `url.decode(text)` | Like `http.url_decode`. | `url.decode("a%20b")` -> `a b` |
+| `url.query_parse(query)` | A map from each name of a query string to the list of its values, decoded. A leading `?` is skipped. | `url.query_parse("?a=1&a=2")` -> `{"a": ["1", "2"]}` |
+| `url.query_build(params)` | A query string from a map. A list value gives one pair for each element. Raises if `params` is not a map. | `url.query_build({"a": ["1", "2"], "b": "x y"})` -> `a=1&a=2&b=x%20y` |
+
+## ws
+
+A WebSocket client and server over TCP, without encryption. A connection is an int.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `ws.connect(url)` | Connects to a `ws://` address and returns the connection, or `-1`. TLS is not supported, so do not use a `wss://` address. | |
+| `ws.accept(server)` | Waits on a socket of `net.listen` for a client, answers the handshake and returns the connection, or `-1`. | |
+| `ws.send_text(conn, text)` | Sends a text message. Returns whether it worked. | |
+| `ws.send_binary(conn, bytes)` | Sends a binary message. Returns whether it worked. | |
+| `ws.recv(conn)` | Waits for the next message and returns a map with `type` (`"text"`, `"binary"`, `"close"`, `"ping"` or `"pong"`) and `data`, which is a list for `"binary"` and a string otherwise. `nil` when the connection fails. | |
+| `ws.close(conn)` | Closes the connection. | |
