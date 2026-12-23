@@ -1,0 +1,18 @@
+import math
+import bigint
+
+# 20! is the largest factorial that fits in an int. A larger one is an error,
+# not a wrapped number, and it is found at once for any size of n.
+fn show(n):
+    try:
+        print(math.factorial(n))
+    catch e:
+        print(e)
+
+fn main():
+    for n in [-1, 0, 1, 5, 20, 21, 66, 9223372036854775807]:
+        show(n)
+    mut big = "1"
+    for i in 1..26:
+        big = bigint.mul(big, bigint.from_int(i))
+    print(big)

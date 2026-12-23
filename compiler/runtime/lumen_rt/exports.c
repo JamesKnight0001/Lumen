@@ -79,7 +79,12 @@ LumenVal lumen_math_lcm(LumenVal a, LumenVal b){
 LumenVal lumen_math_factorial(LumenVal n){
     int64_t k = lumen_num_to_i64(n, "factorial number out of range");
     if (k < 0) return lumen_from_int(0);
-    int64_t r = 1; for (int64_t i = 2; i <= k; i++) r = lumen_i64_mul(r, i);
+    if (k > 20) {
+        char msg[120];
+        snprintf(msg, sizeof msg, "math.factorial: %" PRId64 "! does not fit in an int; multiply with bigint.mul for larger results", k);
+        lumen_die(msg);
+    }
+    int64_t r = 1; for (int64_t i = 2; i <= k; i++) r *= i;
     return lumen_from_int(r);
 }
 

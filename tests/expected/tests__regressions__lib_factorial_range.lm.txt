@@ -1,0 +1,9 @@
+0
+1
+1
+120
+2432902008176640000
+math.factorial: 21! does not fit in an int; multiply with bigint.mul for larger results
+math.factorial: 66! does not fit in an int; multiply with bigint.mul for larger results
+math.factorial: 9223372036854775807! does not fit in an int; multiply with bigint.mul for larger results
+15511210043330985984000000

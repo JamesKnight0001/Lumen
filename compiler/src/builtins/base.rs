@@ -362,11 +362,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
             if k < 0 {
                 return Ok(Value::Int(0));
             }
-            let mut r: i64 = 1;
-            for i in 2..=k {
-                r = r.wrapping_mul(i);
+            if k > 20 {
+                return Err(format!(
+                    "math.factorial: {k}! does not fit in an int; multiply with bigint.mul for larger results"
+                ));
             }
-            Ok(Value::Int(r))
+            Ok(Value::Int((2..=k).product::<i64>().max(1)))
         },
     },
     ModuleFn {
