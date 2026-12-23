@@ -41,7 +41,7 @@ A legacy inline closure written `fn(n): n * n` returns that expression. For new 
 - Hosted integers have 64 signed bits, and arithmetic wraps. With two integers, `7 / 2` produces `3`. Use a float operand when you need a fractional result. [Numbers and operators](../syntax/values.md)
 - Maps iterate in insertion order. Overwriting a key keeps its position, and deleting then reinserting it appends it. An integer and an equal whole-valued float address the same key. Use scalar keys when the program must agree across engines. [Maps and key identity](../syntax/maps.md)
 - Import a sibling `helpers.lm` with `import .helpers` and call a definition as `helpers.name(...)`. Imported definitions share a program-wide namespace. Give routines distinct names across modules. [Imports](../syntax/imports.md) · [Working multi-file program](../../examples/relimports/main.lm)
-- Check builtin and method names in the reference before using a familiar Python, Rust, or Luau API. For example, a Lumen list grows with `items.push(value)`. [Standard library](../syntax/stdlib.md)
+- Check builtin and method names in the reference before using a familiar Python, Rust, or Luau API. For example, a Lumen list grows with `items.push(value)`. [Standard library](../syntax/stdlib.md). `lumen doc <module>.<function>` shows the parameters and behaviour of a library function ([library reference](../syntax/library.md)).
 - For C layout, put `repr(C) struct Header:` on one physical line and indent fields such as `length: u16` underneath. The packed spelling is `repr(C, packed) struct Header:`. [C layouts and pointers](../syntax/systems-and-memory.md)
 
 ## Pick an execution mode

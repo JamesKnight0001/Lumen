@@ -19,7 +19,7 @@ Start with a program you can run in both hosted modes. From the Lumen repository
 - **Writing statements** — [Layout, comments, and entry points](syntax/basics.md) · [Values and operators](syntax/values.md) · [Variables, constants, and destructuring](syntax/variables.md)
 - **Controlling execution** — [Branches, loops, and pattern matching](syntax/control-flow.md) · [Functions, closures, and defaults](syntax/functions.md) · [Errors and recovery](syntax/errors.md)
 - **Working with data** — [Strings and formatting](syntax/strings.md) · [Lists and comprehensions](syntax/lists.md) · [Ordered maps](syntax/maps.md) · [Structs, methods, and enums](syntax/structs.md)
-- **Organizing a program** — [Imports and packages](syntax/imports.md) · [Standard library and builtin methods](syntax/stdlib.md)
+- **Organizing a program** — [Imports and packages](syntax/imports.md) · [Standard library and builtin methods](syntax/stdlib.md) · [Every library function](syntax/library.md)
 - **Describing native data & compute** — [Pointers, memory, atomics, SIMD, threads, and `@gpu`](syntax/systems-and-memory.md)
 
 ## Execution and interop

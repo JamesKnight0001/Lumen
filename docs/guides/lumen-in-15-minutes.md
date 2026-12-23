@@ -148,3 +148,4 @@ On Linux, name the output `tour` and run `./tour`. See
 - [Build a JSON todo CLI](todo-cli.md), a small program that keeps data between runs.
 - [Coming from Python](coming-from-python.md) or [coming from C](coming-from-c.md).
 - [Language reference](../README.md#language-reference).
+- [Every library function](../syntax/library.md).

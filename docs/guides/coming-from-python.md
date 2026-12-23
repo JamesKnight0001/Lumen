@@ -246,4 +246,5 @@ server and a CSV report script next to their Lumen versions.
 
 [Lumen in 15 minutes](lumen-in-15-minutes.md) ·
 [standard library](../syntax/stdlib.md) ·
+[library reference](../syntax/library.md) ·
 [limitations](../lumen/limitations.md)

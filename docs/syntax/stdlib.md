@@ -1,7 +1,9 @@
 # The standard library
 
 Call global builtins directly and methods on their receiver. Use the module
-name for library functions.
+name for library functions. This page explains the modules with examples; the
+[library reference](library.md) has one row for every function, and
+`lumen doc <module>.<function>` prints a row in the terminal.
 
 ```lumen
 import math
@@ -193,7 +195,6 @@ os.rmdir("out")
 | `os.system(cmd)` | run via the shell, return exit code (int) |
 | `os.exec(cmd)` | run via the shell, return captured stdout (string, `nil` on failure) |
 | `os.exit(code)` | terminate immediately (never returns) |
-| `os.args()` | command-line arguments (program name first) |
 
 `os.args()` describes the running process. Under `lumen run`, its
 arguments include the CLI and the script. A native executable receives
