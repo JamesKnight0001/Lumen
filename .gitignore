@@ -14,7 +14,8 @@ bench/*
 # not listed here are local benchmark scratch; PERF-19 decides what to keep.
 tests/*
 !tests/gate.py
-!tests/examples_build.py
+!tests/examples.py
+!tests/windows_desktop.py
 !tests/test_gate.py
 !tests/test_run_tests.py
 !tests/check_versions.py

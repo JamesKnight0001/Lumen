@@ -640,10 +640,10 @@ impl<'a> FnCompiler<'a> {
 
     fn check_expr_supported(e: &Expr) -> Result<(), String> {
         match e {
-            Expr::AddrOf(_) => Err("unsupported in vm: address-of".into()),
-            Expr::Zeroed => Err("unsupported in vm: zeroed literal".into()),
-            Expr::Utf16Str(_) => Err("unsupported in vm: utf16 string literal".into()),
-            Expr::InlineAsm { .. } => Err("unsupported in vm: inline assembly".into()),
+            Expr::AddrOf(_) => Err(needs_build("the address of a variable")),
+            Expr::Zeroed => Err(needs_build("`zeroed()`")),
+            Expr::Utf16Str(_) => Err(needs_build("a UTF-16 string")),
+            Expr::InlineAsm { .. } => Err(needs_build("inline assembly")),
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => Ok(()),
             Expr::Lambda { .. } => Err("unsupported in vm: unlifted lambda".into()),
             Expr::TypeApp { .. } => {
@@ -816,6 +816,11 @@ fn writes_no_locals(e: &Expr) -> bool {
 
 /// Compile every function. After an error, `failed_line` is the line of the
 /// statement it is about, or 0.
+/// The error for code that neither `lumen run` engine can run.
+fn needs_build(what: &str) -> String {
+    format!("unsupported in vm: {what} needs a native program, use `lumen build`")
+}
+
 fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProgram, String> {
     let cabi = crate::cabi::CLayout::from_program(prog)?;
 
@@ -942,8 +947,13 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
         );
         for s in &fdef.body {
             if let Err(e) = fc.compile_stmt(s) {
-                *failed_line = fc.last_line().max(fdef.start_line());
-                return Err(e);
+                // A file may hold code for native builds only, such as a GPU
+                // kernel, as long as the program does not use it here.
+                if is_method || !e.starts_with("unsupported in vm:") || crate::refs::program_reaches(prog, &fdef.name) {
+                    *failed_line = fc.last_line().max(fdef.start_line());
+                    return Err(e);
+                }
+                break;
             }
         }
         let nil_r = fc.alloc_reg();

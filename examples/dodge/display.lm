@@ -4,6 +4,7 @@ import .sim
 
 extern "C" from "kernel32.dll":
     fn GetModuleHandleA(name: i64) -> i64
+    fn LoadLibraryA(name: str) -> i64
     fn GetProcAddress(module: i64, name: str) -> i64
     fn MultiByteToWideChar(cp: i64, flags: i64, src: str, n: i64, dest: i64, cap: i64) -> i64
     fn QueryPerformanceCounter(out: i64) -> i64
@@ -90,8 +91,10 @@ fn game_window(view):
     view.instance = GetModuleHandleA(0)
     let wc = cffi.cbuf(80)
     cffi.set_i32(wc, 0, 80)  # WNDCLASSEXA.cbSize
-    let user32 = GetModuleHandleA(cffi.str_ptr("user32.dll"))
-    cffi.set_ptr(wc, 8, GetProcAddress(user32, "DefWindowProcA"))
+    let procedure = GetProcAddress(LoadLibraryA("user32.dll"), "DefWindowProcA")
+    if procedure == 0:
+        raise "Unable to find DefWindowProcA in user32.dll"
+    cffi.set_ptr(wc, 8, procedure)
     cffi.set_ptr(wc, 24, view.instance)
     cffi.set_ptr(wc, 40, LoadCursorA(0, 32512))
     cffi.set_ptr(wc, 64, cffi.str_ptr("LumenDodgeWindow"))

@@ -162,6 +162,39 @@ fn typed_pointers_run_on_the_strict_vm() {
 }
 
 #[test]
+fn code_for_native_builds_only_stops_lumen_run_where_it_is_used() {
+    let dir = temp_dir().join(format!("lumen_low_level_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("low_level.lm");
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let run = |ending: &str| {
+        let source = format!("fn cycles():\n    return asm(\"nop\", \"=r\")\n\nfn timed():\n    return cycles()\n\n{ending}");
+        std::fs::write(&file, source).unwrap();
+        let out = std::process::Command::new(lumen)
+            .args(["run", "--vm", &file.to_string_lossy()])
+            .env("LUMEN_VM_STRICT", "1")
+            .env("LUMEN_RUN_NATIVE", "0")
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\r', "");
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    };
+    // No use of it: a file may have fast paths that only a build takes.
+    assert_eq!(run("print(\"ran\")\n"), (true, "ran\n".into(), String::new()));
+    // A use, direct or not, is reported before anything runs.
+    for ending in [
+        "print(\"ran\")\nprint(timed())\n",
+        "fn main():\n    print(\"ran\")\n    let f = timed\n    print(f())\n",
+    ] {
+        let (ok, stdout, stderr) = run(ending);
+        assert!(!ok && stdout.is_empty(), "{stdout}{stderr}");
+        assert!(stderr.contains("inline assembly") && stderr.contains("`lumen build`"), "{stderr}");
+        assert!(stderr.contains("low_level.lm:2:5"), "{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cffi_callback_errors_stop_at_the_callback_boundary() {
     // A raise inside a callback returns 0 to the C caller instead of
     // unwinding through C frames; the first message waits for

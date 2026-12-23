@@ -1092,7 +1092,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_str_ptr",
         eval: |a| match arg(a, 0)? {
-            Value::Str(s) => Ok(Value::Int(s.as_ptr() as i64)),
+            Value::Str(s) => Ok(Value::Int(crate::c_text::address(s))),
             _ => Ok(Value::Int(0)),
         },
     },

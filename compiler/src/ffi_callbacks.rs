@@ -319,7 +319,8 @@ pub fn free(pointer: i64) -> bool {
 
 pub fn register(callable: Value, signature: Option<&str>) -> Result<Value, String> {
     let inferred = match &callable {
-        Value::Func(def, _) => def.params.len(),
+        // The first parameters of a closure hold what it captured.
+        Value::Func(def, captures) => def.params.len() - captures.len(),
         _ => return Err("callback: argument must be a function".into()),
     };
     let engine_generation = CURRENT_ENGINE.with(Cell::get);

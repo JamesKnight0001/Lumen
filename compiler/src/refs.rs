@@ -13,6 +13,37 @@ pub fn program_references_main(prog: &Program) -> bool {
     })
 }
 
+/// Whether the program can come to the function `name`: the top level, `main`
+/// or a method names it, or a function that they can come to.
+pub fn program_reaches(prog: &Program, name: &str) -> bool {
+    let mut names = vec![name.to_string()];
+    let mut next = 0;
+    while let Some(name) = names.get(next).cloned() {
+        next += 1;
+        if name == "main" {
+            return true;
+        }
+        for item in prog {
+            let used = match item {
+                Item::Fn(f) if names.contains(&f.name) => false,
+                Item::Fn(f) if f.body.iter().any(|s| stmt_references_ident(s, &name)) => {
+                    names.push(f.name.clone());
+                    false
+                }
+                Item::Fn(_) => false,
+                Item::Struct(d) => d.methods.iter().any(|m| m.body.iter().any(|s| stmt_references_ident(s, &name))),
+                Item::Stmt(s) => stmt_references_ident(s, &name),
+                Item::Static { value, .. } => expr_references_ident(value, &name),
+                _ => false,
+            };
+            if used {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn stmt_references_ident(s: &Stmt, name: &str) -> bool {
     match s {
         Stmt::Let { value, .. } => expr_references_ident(value, name),

@@ -15,7 +15,7 @@ extern "system" from "user32.dll":
     fn GetMessageA(msg: ptr, hwnd: ptr, min_filter: u32, max_filter: u32) -> i32
     fn TranslateMessage(msg: ptr) -> bool
     fn DispatchMessageA(msg: ptr) -> i64
-    fn DefWindowProcA(hwnd: ptr, message: u32, wparam: u64, lparam: i64) -> i64
+    fn DefWindowProcA(hwnd: ptr, message: u32, wparam: i64, lparam: i64) -> i64
     fn PostQuitMessage(exit_code: i32) -> nil
     fn MessageBoxA(hwnd: ptr, text: str, caption: str, flags: u32) -> i32
 

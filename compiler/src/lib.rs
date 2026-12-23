@@ -10,6 +10,7 @@ pub mod async_lower;
 pub mod bindgen;
 pub mod builtin_names;
 pub mod builtins;
+mod c_text;
 pub mod cabi;
 pub mod codegen;
 mod compound;

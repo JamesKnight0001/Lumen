@@ -436,10 +436,10 @@ corrupting anything.
 | `cffi.get_ptr(b, off)` / `cffi.get_f32/f64(b, off)` | read pointer / float field |
 | `cffi.peek_i64/i32/i16(addr)` | read an integer through a raw pointer (e.g. a callback's `lParam`); caller must provide a valid readable address |
 | `cffi.poke_i64/i32(addr, v)` | write an int through a raw pointer |
-| `cffi.str_ptr(s)` | a Lumen string's `char*`, as an int (to store in a struct field) |
+| `cffi.str_ptr(s)` | a Lumen string's `char*` with a NUL at the end, as an int (to store in a struct field); valid while the string is in use |
 | `cffi.guid(s)` | parse `"xxxxxxxx-xxxx-…"` into a 16-byte cbuf in Windows GUID layout |
 | `cffi.vcall(obj, slot, args, ret_kind)` | call COM method `slot` on `obj` through its vtable |
-| cffi.callback(fn[, signature]) | experimental interpreter/VM bridge (Linux fixture passed; Windows gate pending); accepts up to eight integer, boolean, or pointer arguments and an integer, boolean, pointer, or void result; omitted signature assumes signed 64-bit words |
+| cffi.callback(fn[, signature]) | a C function pointer that calls `fn`; accepts up to eight integer, boolean, or pointer arguments and an integer, boolean, pointer, or void result; omitted signature assumes signed 64-bit words |
 | cffi.callback_f64(fn) | register a floating-point callback in compiled programs; interpreter and VM registration is rejected |
 | cffi.callback_free(ptr) | deactivate an interpreted callback; in-flight calls finish, stale calls return zero, and its thunk address is never reused; 64 registrations per arity and return class per process; disconnect native registrations first |
 | cffi.callback_stats(ptr) | read `active`, `in_flight`, `rejected_calls`, and last `rejection_reason` on the registering thread |

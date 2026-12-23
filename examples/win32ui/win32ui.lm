@@ -1,9 +1,9 @@
 # Win32 UI helpers
 
 extern "C" from "user32.dll":
-    fn MessageBoxA(hwnd: i64, text: i64, caption: i64, utype: i64) -> i64
-    fn MessageBeep(utype: i64) -> i64
-    fn GetSystemMetrics(idx: i64) -> i64
+    fn MessageBoxA(hwnd: ptr, text: str, caption: str, utype: u32) -> i32
+    fn MessageBeep(utype: u32) -> i32
+    fn GetSystemMetrics(idx: i32) -> i32
 
 fn MB_OK():            return 0
 fn MB_OKCANCEL():      return 1

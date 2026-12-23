@@ -1,0 +1,50 @@
+# C calls closures that captured variables, and reads strings by address.
+import cffi
+
+extern "C":
+    fn qsort(base: ptr, count: u64, size: u64, compare: ptr)
+    fn strlen(text: ptr) -> u64
+
+fn sorted_by_c(numbers, sign, seen):
+    let cells = cffi.cbuf(8 * len(numbers))
+    for i, n in numbers.enumerate():
+        cffi.set_i64(cells, 8 * i, n)
+    let compare = cffi.callback(fn(a, b) = ordered(a, b, sign, seen))
+    qsort(cells, len(numbers), 8, compare)
+    if cffi.callback_error() != nil:
+        print(cffi.callback_error())
+    cffi.callback_free(compare)
+    let out = []
+    for i in 0..len(numbers):
+        out.push(cffi.get_i64(cells, 8 * i))
+    return out
+
+fn ordered(a, b, sign, seen):
+    seen["calls"] = seen["calls"] + 1
+    let x = cffi.peek_i64(a)
+    let y = cffi.peek_i64(b)
+    if x == y:
+        return 0
+    return sign if x > y else -sign
+
+fn lengths():
+    let wrong = 0
+    let kept = []
+    for i in 0..500:
+        let text = "item " + str(i)
+        let at = cffi.str_ptr(text)
+        kept.push([text, at])
+        if strlen(at) != len(text):
+            wrong = wrong + 1
+    # An address stays good for as long as its string lives.
+    for pair in kept:
+        if strlen(pair[1]) != len(pair[0]):
+            wrong = wrong + 1
+    return wrong
+
+fn main():
+    let seen = {"calls": 0}
+    print(sorted_by_c([3, -1, 40, 7, 0], 1, seen))
+    print(sorted_by_c([3, -1, 40, 7, 0], -1, seen))
+    print(seen["calls"] > 8)
+    print(lengths(), strlen(cffi.str_ptr("")), cffi.str_ptr(5))

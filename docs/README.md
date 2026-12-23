@@ -29,6 +29,8 @@ Start with a program you can run in both hosted modes. From the Lumen repository
 - **Understanding runtime behavior** — [Memory management](lumen/memory.md) · [Performance measurements](lumen/performance.md)
 - **Crossing the native boundary** — [Calling C](lumen/ffi.md) · [Exporting a Windows library](lumen/dlls.md) · [Freestanding kernels and drivers](lumen/drivers-and-kernels.md)
 
+All programs in the repository, with what they show and where they run, are in [Examples](../examples/README.md).
+
 ## Writing examples in these pages
 
 Every Lumen block in these pages runs in the full test gate

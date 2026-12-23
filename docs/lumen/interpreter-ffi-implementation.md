@@ -28,7 +28,7 @@ This page records the WP0 decisions for the V3 interpreter FFI plan against the 
 
 ## Current gate status
 
-The release panic boundary change is implemented with release-mode tests for both callback bridges in the Linux and Windows CI jobs. The interpreter/VM callback bridge accepts mixed integer, boolean, and pointer shapes, normalizes narrow values, and scopes callback-error clearing across outer and nested native calls. An explicit dynamic library gets callback pins when `call_raw` uses it while callbacks are active; the Linux fixture verifies release through both `callback_free` and engine shutdown. Windows runtime CI has not run in this session; the real Windows fixture and Win64 stack-walk test remain required before making Windows runtime claims. Linux host tests and cross-builds do not prove Windows runtime behavior.
+The release panic boundary change is implemented with release-mode tests for both callback bridges in the Linux and Windows CI jobs. The interpreter/VM callback bridge accepts mixed integer, boolean, and pointer shapes, normalizes narrow values, and scopes callback-error clearing across outer and nested native calls. An explicit dynamic library gets callback pins when `call_raw` uses it while callbacks are active; the Linux fixture verifies release through both `callback_free` and engine shutdown. On Windows the gate runs the fixture (suite `ffi-windows`) and the examples with windows, whose window procedures are callbacks (suite `examples`).
 
 ## Linux verification snapshot
 

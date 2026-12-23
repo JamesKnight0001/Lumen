@@ -29,7 +29,8 @@ extern "system" from "user32.dll":
     fn TranslateMessage(msg: ptr) -> i32
     fn DispatchMessageW(msg: ptr) -> i64
     fn IsDialogMessageW(window: ptr, msg: ptr) -> bool
-    fn DefWindowProcW(hwnd: ptr, message: u32, wparam: u64, lparam: i64) -> i64
+    # i64, as a callback gets it: Windows passes some handles as negative words.
+    fn DefWindowProcW(hwnd: ptr, message: u32, wparam: i64, lparam: i64) -> i64
     fn PostQuitMessage(exit_code: i32) -> nil
     fn MessageBoxW(hwnd: ptr, text: ptr, caption: ptr, flags: u32) -> i32
     fn GetKeyState(key: i32) -> i16
@@ -41,7 +42,7 @@ extern "system" from "user32.dll":
     fn GetWindowTextLengthW(hwnd: ptr) -> i32
     fn GetWindowTextW(hwnd: ptr, text: ptr, max_count: i32) -> i32
     fn SetWindowTextW(hwnd: ptr, text: ptr) -> i32
-    fn SendMessageW(hwnd: ptr, message: u32, wparam: u64, lparam: i64) -> i64
+    fn SendMessageW(hwnd: ptr, message: u32, wparam: i64, lparam: i64) -> i64
     fn GetClientRect(hwnd: ptr, rect: ptr) -> i32
     fn MoveWindow(hwnd: ptr, x: i32, y: i32, width: i32, height: i32, repaint: i32) -> i32
     fn CreateMenu() -> ptr

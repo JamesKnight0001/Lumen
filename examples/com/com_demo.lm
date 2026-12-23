@@ -3,9 +3,9 @@
 import cffi
 
 extern "C" from "ole32.dll":
-    fn CoInitialize(reserved: i64) -> i64
+    fn CoInitialize(reserved: ptr) -> i32
 extern "C" from "shell32.dll":
-    fn SHGetDesktopFolder(ppshf: i64) -> i64   # out-param: IShellFolder**
+    fn SHGetDesktopFolder(ppshf: ptr) -> i32   # out-param: IShellFolder**
 
 fn main():
     CoInitialize(0)

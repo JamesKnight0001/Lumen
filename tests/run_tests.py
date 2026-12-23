@@ -110,6 +110,9 @@ CASES = [
     ("42_destructure.lm",  "both",       None),
     ("43_enum.lm",         "both",       None),
     ("44_map_items.lm",    "both",       None),
+    ("transformer_layer.lm", "both",     None),   # tensor kernels, generics, layers
+    ("lua_vm_mini.lm",     "both_llvm",  None),   # a bytecode loop with @nogc, f16 and bf16
+    ("flash_attention_rope.lm", "hosted", "flash_attn_rope ok=true o0=true\n"),   # its GPU kernel needs a build
     # --- edge-case goldens from tests/ (previously orphaned, never run) ---
     ("tests/golden_unicode.lm",      "both", None),  # bytes-everywhere string model
     ("tests/golden_int_edges.lm",    "both", None),  # int()/round() saturation edges
@@ -181,6 +184,7 @@ CASES = [
     ("tests/regressions/vm_catchable_loop_errors.lm", "both", None),
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
+    ("tests/regressions/closure_callbacks.lm", "both", None),  # C calls closures with captures, and reads strings by address
     ("tests/regressions/unicode_paths_env.lm", "both", None),  # environment variables and file paths are UTF-8 on every engine
     # One runtime error format on every engine (LANG-25)
     ("tests/regressions/fault_entry.lm", "error_exact", None),

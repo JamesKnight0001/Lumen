@@ -47,11 +47,12 @@ SIBLINGS = ("Lumenlance", "Lumen_lang", "packages")
 
 class Suite:
     def __init__(self, name, cmd, *, level, cwd=ROOT, env=None, timeout=1800,
-                 counter=None, needs=(), windows_only=False, workspace=False,
+                 counter=None, needs=(), windows_only=False, linux_only=False, workspace=False,
                  min_cases=1, why=""):
         self.name, self.cmd, self.level, self.cwd = name, cmd, level, cwd
         self.env, self.timeout, self.counter = env or {}, timeout, counter
-        self.needs, self.windows_only, self.workspace = needs, windows_only, workspace
+        self.needs, self.windows_only, self.linux_only = needs, windows_only, linux_only
+        self.workspace = workspace
         self.min_cases, self.why = min_cases, why
 
 
@@ -181,6 +182,10 @@ def suites():
               level="full", env={**lumen_env, "LUMEN_EXE": LUMEN}, min_cases=0, windows_only=True,
               needs=[os.path.join(ROOT, "examples", "ffi", "run-windows.ps1")],
               why="typed externs, call_raw and callbacks against a gcc-built DLL on both engines"),
+        Suite("ffi-linux", ["sh", os.path.join(ROOT, "examples", "ffi", "run-linux.sh")],
+              level="full", env={**lumen_env, "LUMEN_EXE": LUMEN}, min_cases=0, linux_only=True,
+              needs=[os.path.join(ROOT, "examples", "ffi", "run-linux.sh")],
+              why="the same against a shared library built by cc"),
         Suite("abi", py("abi", "run_abi_test.py"), level="full", env=lumen_env, min_cases=0,
               counter=count_pass_lines, needs=[os.path.join(HERE, "abi", "run_abi_test.py")]),
         Suite("stacktrace", py("diagnostics", "run_stacktrace_test.py"), level="full", env=lumen_env,
@@ -218,9 +223,9 @@ def suites():
         Suite("interop-layout", py("interop", "layout.py"), level="full", env=lumen_env, min_cases=0,
               needs=[os.path.join(HERE, "interop", "layout.py")],
               why="repr(C) sizeof/alignof/offsetof on every engine and target agree with C"),
-        Suite("examples-build", py("examples_build.py"), level="full", env=lumen_env,
-              min_cases=0, needs=[os.path.join(HERE, "examples_build.py")],
-              why="every example program still builds, including the windows and games no suite runs (TEST-17)"),
+        Suite("examples", py("examples.py"), level="full", env=lumen_env,
+              min_cases=0, needs=[os.path.join(HERE, "examples.py")],
+              why="every example builds, runs in some suite and is in the index; windows open and close (TEST-17, DEMO-02)"),
         Suite("interop-struct-regs", py("interop", "struct_regs.py"), level="full", env=lumen_env,
               min_cases=0, needs=[os.path.join(HERE, "interop", "struct_regs.py")],
               why="by-value structs use clang's registers on every hosted 64-bit target (COMPAT-15)"),
@@ -423,6 +428,8 @@ def main():
             rec = {"suite": s.name, "level": s.level, "status": "SKIP", "reason": "not selected by --only"}
         elif s.windows_only and not IS_WIN:
             rec = {"suite": s.name, "level": s.level, "status": "SKIP", "reason": "Windows-only suite"}
+        elif s.linux_only and sys.platform != "linux":
+            rec = {"suite": s.name, "level": s.level, "status": "SKIP", "reason": "Linux-only suite"}
         elif s.workspace and scope == "checkout":
             rec = {"suite": s.name, "level": s.level, "status": "SKIP",
                    "reason": "checkout scope: sibling repositories not required"}

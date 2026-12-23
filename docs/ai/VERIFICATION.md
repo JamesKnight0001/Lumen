@@ -155,6 +155,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Runtime harness build failed' }
 
 ## Dodge replay and service
 
+Build every example, run the ones that no other suite runs, and check that each one has a test and a line in `examples/README.md`. Programs with windows open on a desktop that nobody sees; the script checks their titles and closes them:
+
+```powershell
+python .\tests\examples.py
+```
+
 Check the graphics client through both hosted generators, run the deterministic replay fixture, and exercise the score server and wire client on loopback. The service test launches its own processes in interpreter, LLVM, and ASM modes. Append `--modes interp` to the Python command for an interpreter-only check. [Replay fixture](../../examples/dodge/replay_fixture.lm) · [Service test](../../examples/dodge/test_service.py) · [Running the game](../../examples/dodge/README.md)
 
 ```powershell
