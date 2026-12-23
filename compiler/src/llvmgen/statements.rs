@@ -965,12 +965,6 @@ impl LlvmGen {
         let Expr::Ident(list_var) = iter else {
             return None;
         };
-        // The iterable of a map comprehension (see `parser/comprehension.rs`)
-        // is often not a list. It takes the general path, which also steps a
-        // generator, as the list form does.
-        if list_var.starts_with("#mc") {
-            return None;
-        }
         if Self::stmts_readonly_for_list(list_var, body) {
             Some(list_var.clone())
         } else {
@@ -1140,8 +1134,8 @@ impl LlvmGen {
             && std::env::var("LUMEN_NO_FAST_ITER").is_err();
 
         if fast_readonly {
-            self.need("lumen_iter_prep", "i64 @lumen_iter_prep(i64)");
-            self.need("lumen_len", "i64 @lumen_len(i64)");
+            self.need("lumen_iter_start", "i64 @lumen_iter_start(i64)");
+            self.need("lumen_iter_next", "i64 @lumen_iter_next(i64, ptr, ptr)");
             self.need("lumen_list_len_fast", "i64 @lumen_list_len_fast(i64)");
             self.need("lumen_list_items_ptr", "ptr @lumen_list_items_ptr(i64)");
 
@@ -1164,6 +1158,10 @@ impl LlvmGen {
             // keeps a NaN-boxed reference visible to the stack scan for the
             // whole loop. The slow path's prepared copy has no other owner
             // at all, so it is pinned the same way.
+            //
+            // Only a list is read through its items. Any other value (a map,
+            // a string, a generator) is stepped by the runtime, as in the
+            // general loop below. Both kinds share one copy of the body.
             let keep = self.vreg();
             let _ = writeln!(out, "  {keep} = alloca i64");
 
@@ -1175,24 +1173,15 @@ impl LlvmGen {
 
             let _ = writeln!(out, "{slow_prep}:");
             let slst = self.vreg();
-            let _ = writeln!(out, "  {slst} = call i64 @lumen_iter_prep(i64 {it})");
+            let _ = writeln!(out, "  {slst} = call i64 @lumen_iter_start(i64 {it})");
             let _ = writeln!(out, "  store volatile i64 {slst}, ptr {keep}");
-            let slen = self.vreg();
-            let _ = writeln!(out, "  {slen} = call i64 @lumen_len(i64 {slst})");
-            let sptr = self.vreg();
-            let _ = writeln!(out, "  {sptr} = call ptr @lumen_list_items_ptr(i64 {slst})");
             let _ = writeln!(out, "  br label %{prep_join}");
 
             let _ = writeln!(out, "{prep_join}:");
             let data_ptr = self.vreg();
             let _ = writeln!(
                 out,
-                "  {data_ptr} = phi ptr [ {fptr}, %{fast_prep} ], [ {sptr}, %{slow_prep} ]"
-            );
-            let total_len = self.vreg();
-            let _ = writeln!(
-                out,
-                "  {total_len} = phi i64 [ {flen}, %{fast_prep} ], [ {slen}, %{slow_prep} ]"
+                "  {data_ptr} = phi ptr [ {fptr}, %{fast_prep} ], [ null, %{slow_prep} ]"
             );
 
             let islot = self.vreg();
@@ -1216,10 +1205,39 @@ impl LlvmGen {
             let _ = writeln!(out, "{top}:");
             let i = self.vreg();
             let _ = writeln!(out, "  {i} = load i64, ptr {islot}");
+            let list_test = self.label("llist");
+            let list_get = self.label("lget");
+            let step_test = self.label("lstep");
+            let _ = writeln!(out, "  br i1 {is_lst}, label %{list_test}, label %{step_test}");
+
+            let _ = writeln!(out, "{step_test}:");
+            let stepped = self.vreg();
+            let _ = writeln!(out, "  {stepped} = load volatile i64, ptr {keep}");
+            let ok = self.vreg();
+            let _ = writeln!(
+                out,
+                "  {ok} = call i64 @lumen_iter_next(i64 {stepped}, ptr {islot}, ptr {vslot})"
+            );
+            let more = self.vreg();
+            let _ = writeln!(out, "  {more} = icmp ne i64 {ok}, 0");
+            if ctx.raw_slots.contains(var) {
+                let unbox = self.label("lunbox");
+                let _ = writeln!(out, "  br i1 {more}, label %{unbox}, label %{end}");
+                let _ = writeln!(out, "{unbox}:");
+                let boxed = self.vreg();
+                let _ = writeln!(out, "  {boxed} = load i64, ptr {vslot}");
+                let u = self.unbox_int(&boxed, out);
+                let _ = writeln!(out, "  store i64 {u}, ptr {vslot}");
+                let _ = writeln!(out, "  br label %{bodyl}");
+            } else {
+                let _ = writeln!(out, "  br i1 {more}, label %{bodyl}, label %{end}");
+            }
+
+            let _ = writeln!(out, "{list_test}:");
             let cmp = self.vreg();
-            let _ = writeln!(out, "  {cmp} = icmp slt i64 {i}, {total_len}");
-            let _ = writeln!(out, "  br i1 {cmp}, label %{bodyl}, label %{end}");
-            let _ = writeln!(out, "{bodyl}:");
+            let _ = writeln!(out, "  {cmp} = icmp slt i64 {i}, {flen}");
+            let _ = writeln!(out, "  br i1 {cmp}, label %{list_get}, label %{end}");
+            let _ = writeln!(out, "{list_get}:");
             let ep = self.vreg();
             let _ = writeln!(out, "  {ep} = getelementptr i64, ptr {data_ptr}, i64 {i}");
             let el = self.vreg();
@@ -1230,6 +1248,8 @@ impl LlvmGen {
             } else {
                 let _ = writeln!(out, "  store i64 {el}, ptr {vslot}");
             }
+            let _ = writeln!(out, "  br label %{bodyl}");
+            let _ = writeln!(out, "{bodyl}:");
             if self.stmts_alloc(body, ctx) || std::env::var("LUMEN_NO_POLLSKIP").is_ok() {
                 self.gc_poll(out);
             }
@@ -1246,10 +1266,13 @@ impl LlvmGen {
                 let _ = writeln!(out, "  br label %{cont}");
             }
             let _ = writeln!(out, "{cont}:");
+            // The runtime moves the index of a stepped value itself.
+            let by = self.vreg();
+            let _ = writeln!(out, "  {by} = zext i1 {is_lst} to i64");
             let i2 = self.vreg();
             let _ = writeln!(out, "  {i2} = load i64, ptr {islot}");
             let inc = self.vreg();
-            let _ = writeln!(out, "  {inc} = add i64 {i2}, 1");
+            let _ = writeln!(out, "  {inc} = add i64 {i2}, {by}");
             let _ = writeln!(out, "  store i64 {inc}, ptr {islot}");
             let _ = writeln!(out, "  br label %{top}");
             let _ = writeln!(out, "{end}:");

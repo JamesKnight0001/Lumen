@@ -1,0 +1,139 @@
+# Every kind of iterable through `for`, the list form and the map form, once
+# written in place and once through a parameter, a field or a captured name.
+import bytes
+
+fn gen():
+    yield 1
+    yield 2
+
+struct Down:
+    n: int
+
+impl Down:
+    fn __next__(self):
+        if self.n == 0:
+            return nil
+        self.n -= 1
+        return self.n
+
+struct Bag:
+    items: dynamic
+
+fn loop_over(it):
+    let m = {}
+    for x in it:
+        m[x] = x
+    return m.keys()
+
+fn list_over(it):
+    return [x for x in it]
+
+fn map_over(it):
+    return {x: x for x in it}.keys()
+
+fn counted(it):
+    mut n = 0
+    for x in it:
+        n += 1
+    return n
+
+fn loop_field(b):
+    let m = {}
+    for x in b.items:
+        m[x] = x
+    return m.keys()
+
+fn loop_capture(it):
+    let f = fn():
+        let m = {}
+        for x in it:
+            m[x] = x
+        return m.keys()
+    return f()
+
+fn make_list():
+    return [1, 2]
+
+# list
+for x in [1, 2]:
+    print(x)
+print([x for x in [1, 2]], {x: x for x in [1, 2]}.keys())
+print(loop_over([1, 2]), list_over([1, 2]), map_over([1, 2]), counted([1, 2]))
+print(loop_field(Bag(items: [1, 2])), loop_capture([1, 2]), loop_over(make_list()))
+# map
+for x in {"a": 1, "b": 2}:
+    print(x)
+print([x for x in {"a": 1, "b": 2}], {x: x for x in {"a": 1}}.keys())
+print(loop_over({"a": 1}), list_over({"a": 1}), map_over({"a": 1}), counted({"a": 1}))
+print(loop_field(Bag(items: {"a": 1})), loop_capture({"a": 1}))
+# string
+for x in "hi":
+    print(x)
+print([x for x in "hi"], {x: x for x in "hi"}.keys())
+print(loop_over("hi"), list_over("hi"), map_over("hi"), counted("hi"))
+print(loop_field(Bag(items: "hi")), loop_capture("hi"))
+# range
+for x in 0..2:
+    print(x)
+print([x for x in 0..2], {x: x for x in 0..2}.keys())
+print(loop_over(0..2), list_over(0..2), map_over(0..2), counted(0..2))
+for x in range(1, 6, 2):
+    print(x)
+print([x for x in range(1, 6, 2)], loop_over(range(2)), counted(range(2)))
+# generator
+for x in gen():
+    print(x)
+print([x for x in gen()], {x: x for x in gen()}.keys())
+print(loop_over(gen()), list_over(gen()), map_over(gen()), counted(gen()))
+print(loop_field(Bag(items: gen())), loop_capture(gen()))
+# iterator struct
+for x in Down(n: 2):
+    print(x)
+print([x for x in Down(n: 2)], {x: x for x in Down(n: 2)}.keys())
+print(loop_over(Down(n: 2)), list_over(Down(n: 2)), map_over(Down(n: 2)), counted(Down(n: 2)))
+print(loop_field(Bag(items: Down(n: 2))), loop_capture(Down(n: 2)))
+# bytes
+for x in bytes.from_str("ab"):
+    print(x)
+print([x for x in bytes.from_str("ab")], {x: x for x in bytes.from_str("ab")}.keys())
+let raw = bytes.from_str("ab")
+print(loop_over(raw), list_over(raw), map_over(raw), counted(raw))
+# a generator is stepped one value at a time
+fn noisy():
+    print("make 1")
+    yield 1
+    print("make 2")
+    yield 2
+
+fn seen(x):
+    print(f"see {x}")
+    return x
+
+print([seen(x) for x in noisy()])
+print({x: seen(x) for x in noisy()}.keys())
+# nested loops over a parameter, many times
+fn pairs(a, b):
+    mut n = 0
+    for i in 0..200000:
+        for x in a:
+            n += b
+    return n
+
+print(pairs([1, 2], 1), pairs({"a": 1}, 1), pairs("ab", 1))
+# leaving a loop early
+fn first_over(it):
+    for x in it:
+        if x > 0:
+            return x
+    return nil
+
+print(first_over(gen()), first_over([0, 5]), first_over(Down(n: 3)))
+# not iterable
+fn bad(it):
+    for x in it:
+        print(x)
+
+try:
+    bad(3)
+catch e:
+    print(e)

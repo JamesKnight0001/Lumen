@@ -97,22 +97,21 @@ impl Interp {
                 iter,
                 cond,
             } => {
-                let items = self.eval_iter(iter, env)?;
                 let mut out = Vec::new();
                 let saved = env.get(var).cloned();
-                for item in items {
-                    store_var(env, var, item);
+                self.for_each(var, iter, env, &mut |interp, env| {
                     let keep = match cond {
                         Some(c) => {
-                            let cv = self.eval(c, env)?;
-                            self.value_truthy(&cv)?
+                            let cv = interp.eval(c, env)?;
+                            interp.value_truthy(&cv)?
                         }
                         None => true,
                     };
                     if keep {
-                        out.push(self.eval(elem, env)?);
+                        out.push(interp.eval(elem, env)?);
                     }
-                }
+                    Ok(Flow::Normal)
+                })?;
 
                 match saved {
                     Some(v) => {

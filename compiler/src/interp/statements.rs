@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// What a loop does with each element, after its variable is bound.
+type LoopStep<'a> =
+    &'a mut dyn FnMut(&mut Interp, &mut HashMap<String, Value>) -> Result<Flow, String>;
+
 impl Interp {
     pub(super) fn exec_block(
         &mut self,
@@ -195,139 +199,9 @@ impl Interp {
             }
             Stmt::For { var, iter, body } => {
                 let before_types = self.cur_types.clone();
-                let res = (|| -> Result<Flow, String> {
-                    // Range iteration is lazy here: `for i in 0..n` and
-                    // `for i in range(n)` must not build an n-element Vec before
-                    // the first iteration (LB-07 step 5, LB-26). Value-position
-                    // range() still materializes and is capped in eval_iter.
-                    let items: Box<dyn Iterator<Item = Value>> = match iter {
-                        Expr::Range { lo, hi } => {
-                            let lo = self.eval(lo, env)?;
-                            let hi = self.eval(hi, env)?;
-                            match (lo, hi) {
-                                (Value::Int(a), Value::Int(b)) => {
-                                    Box::new((a..b).map(Value::Int))
-                                }
-                                _ => return Err("range bounds must be ints".into()),
-                            }
-                        }
-                        Expr::Call { callee, args }
-                            if matches!(&**callee, Expr::Ident(n) if n == "range")
-                                && (1..=3).contains(&args.len()) =>
-                        {
-                            let a0 = self.eval(&args[0], env)?;
-                            let (lo, hi, step) = if args.len() == 1 {
-                                match a0 {
-                                    Value::Int(n) => (0i64, n, 1i64),
-                                    _ => return Err("range() takes 1, 2, or 3 ints".into()),
-                                }
-                            } else if args.len() == 2 {
-                                let a1 = self.eval(&args[1], env)?;
-                                match (a0, a1) {
-                                    (Value::Int(a), Value::Int(b)) => (a, b, 1i64),
-                                    _ => return Err("range() takes 1, 2, or 3 ints".into()),
-                                }
-                            } else {
-                                let a1 = self.eval(&args[1], env)?;
-                                let a2 = self.eval(&args[2], env)?;
-                                match (a0, a1, a2) {
-                                    (Value::Int(a), Value::Int(b), Value::Int(s)) => (a, b, s),
-                                    _ => return Err("range() takes 1, 2, or 3 ints".into()),
-                                }
-                            };
-                            if step == 0 {
-                                return Err("range(): step must not be zero".into());
-                            }
-                            let mut cur = lo;
-                            Box::new(std::iter::from_fn(move || {
-                                if (step > 0 && cur < hi) || (step < 0 && cur > hi) {
-                                    let v = cur;
-                                    cur = cur.wrapping_add(step);
-                                    Some(Value::Int(v))
-                                } else {
-                                    None
-                                }
-                            }))
-                        }
-                        _ => {
-                            let val = self.eval(iter, env)?;
-                            if matches!(val, Value::Struct { .. }) {
-                                let it = if let Some(res) =
-                                    self.call_dunder(val.clone(), "__iter__", Vec::new())
-                                {
-                                    res?
-                                } else {
-                                    val
-                                };
-                                let has_step = matches!(
-                                    &it,
-                                    Value::Struct { name, .. }
-                                        if self.has_method(name, "__lm_step")
-                                );
-                                let has_next = matches!(
-                                    &it,
-                                    Value::Struct { name, .. }
-                                        if self.has_method(name, "__next__")
-                                );
-                                if has_step || has_next {
-                                    loop {
-                                        let next_item = if has_step {
-                                            let res =
-                                                self.call_dunder(it.clone(), "__lm_step", Vec::new()).unwrap()?;
-                                            if !self.value_truthy(&res)? {
-                                                break;
-                                            }
-                                            match &it {
-                                                Value::Struct { fields, .. } => fields
-                                                    .borrow()
-                                                    .iter()
-                                                    .find(|(k, _)| &**k == "__val")
-                                                    .map(|(_, v)| v.clone())
-                                                    .unwrap_or(Value::Nil),
-                                                _ => unreachable!(),
-                                            }
-                                        } else {
-                                            let v =
-                                                self.call_dunder(it.clone(), "__next__", Vec::new()).unwrap()?;
-                                            if matches!(v, Value::Nil) {
-                                                break;
-                                            }
-                                            v
-                                        };
-                                        self.cur_types.remove(var);
-                                        store_var(env, var, next_item);
-                                        match self.exec_block(body, env)? {
-                                            Flow::Break => break,
-                                            Flow::Continue | Flow::Normal => {}
-                                            ret @ (Flow::Return(_) | Flow::TailCall(_)) => {
-                                                return Ok(ret)
-                                            }
-                                        }
-                                    }
-                                    return Ok(Flow::Normal);
-                                }
-                                return Err("for-loop target is not iterable".into());
-                            }
-                            let list_items = match val {
-                                Value::List(items) => items.borrow().clone(),
-                                Value::Map(entries) => entries.borrow().keys(),
-                                Value::Str(s) => s.pieces().into_iter().map(Value::text).collect(),
-                                _ => return Err("for-loop target is not iterable".into()),
-                            };
-                            Box::new(list_items.into_iter())
-                        }
-                    };
-                    for item in items {
-                        self.cur_types.remove(var);
-                        store_var(env, var, item);
-                        match self.exec_block(body, env)? {
-                            Flow::Break => break,
-                            Flow::Continue | Flow::Normal => {}
-                            ret @ (Flow::Return(_) | Flow::TailCall(_)) => return Ok(ret),
-                        }
-                    }
-                    Ok(Flow::Normal)
-                })();
+                let res = self.for_each(var, iter, env, &mut |interp, env| {
+                    interp.exec_block(body, env)
+                });
                 self.cur_types
                     .retain(|k, v| before_types.get(k) == Some(&*v));
                 res
@@ -393,6 +267,145 @@ impl Interp {
                 Ok(Flow::Normal)
             }
         }
+    }
+
+    /// Runs `step` once for each element of `iter`, with `var` bound to it.
+    /// The `for` statement and the list comprehension share it, so both take
+    /// the same iterables and step a generator one value at a time.
+    pub(super) fn for_each(
+        &mut self,
+        var: &str,
+        iter: &Expr,
+        env: &mut HashMap<String, Value>,
+        step: LoopStep<'_>,
+    ) -> Result<Flow, String> {
+        let items: Box<dyn Iterator<Item = Value>> = match iter {
+            Expr::Range { lo, hi } => {
+                let lo = self.eval(lo, env)?;
+                let hi = self.eval(hi, env)?;
+                match (lo, hi) {
+                    (Value::Int(a), Value::Int(b)) => {
+                        Box::new((a..b).map(Value::Int))
+                    }
+                    _ => return Err("range bounds must be ints".into()),
+                }
+            }
+            Expr::Call { callee, args }
+                if matches!(&**callee, Expr::Ident(n) if n == "range")
+                    && (1..=3).contains(&args.len()) =>
+            {
+                let a0 = self.eval(&args[0], env)?;
+                let (lo, hi, step) = if args.len() == 1 {
+                    match a0 {
+                        Value::Int(n) => (0i64, n, 1i64),
+                        _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                    }
+                } else if args.len() == 2 {
+                    let a1 = self.eval(&args[1], env)?;
+                    match (a0, a1) {
+                        (Value::Int(a), Value::Int(b)) => (a, b, 1i64),
+                        _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                    }
+                } else {
+                    let a1 = self.eval(&args[1], env)?;
+                    let a2 = self.eval(&args[2], env)?;
+                    match (a0, a1, a2) {
+                        (Value::Int(a), Value::Int(b), Value::Int(s)) => (a, b, s),
+                        _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                    }
+                };
+                if step == 0 {
+                    return Err("range(): step must not be zero".into());
+                }
+                let mut cur = lo;
+                Box::new(std::iter::from_fn(move || {
+                    if (step > 0 && cur < hi) || (step < 0 && cur > hi) {
+                        let v = cur;
+                        cur = cur.wrapping_add(step);
+                        Some(Value::Int(v))
+                    } else {
+                        None
+                    }
+                }))
+            }
+            _ => {
+                let val = self.eval(iter, env)?;
+                if matches!(val, Value::Struct { .. }) {
+                    let it = if let Some(res) =
+                        self.call_dunder(val.clone(), "__iter__", Vec::new())
+                    {
+                        res?
+                    } else {
+                        val
+                    };
+                    let has_step = matches!(
+                        &it,
+                        Value::Struct { name, .. }
+                            if self.has_method(name, "__lm_step")
+                    );
+                    let has_next = matches!(
+                        &it,
+                        Value::Struct { name, .. }
+                            if self.has_method(name, "__next__")
+                    );
+                    if has_step || has_next {
+                        loop {
+                            let next_item = if has_step {
+                                let res =
+                                    self.call_dunder(it.clone(), "__lm_step", Vec::new()).unwrap()?;
+                                if !self.value_truthy(&res)? {
+                                    break;
+                                }
+                                match &it {
+                                    Value::Struct { fields, .. } => fields
+                                        .borrow()
+                                        .iter()
+                                        .find(|(k, _)| &**k == "__val")
+                                        .map(|(_, v)| v.clone())
+                                        .unwrap_or(Value::Nil),
+                                    _ => unreachable!(),
+                                }
+                            } else {
+                                let v =
+                                    self.call_dunder(it.clone(), "__next__", Vec::new()).unwrap()?;
+                                if matches!(v, Value::Nil) {
+                                    break;
+                                }
+                                v
+                            };
+                            self.cur_types.remove(var);
+                            store_var(env, var, next_item);
+                            match step(self, env)? {
+                                Flow::Break => break,
+                                Flow::Continue | Flow::Normal => {}
+                                ret @ (Flow::Return(_) | Flow::TailCall(_)) => {
+                                    return Ok(ret)
+                                }
+                            }
+                        }
+                        return Ok(Flow::Normal);
+                    }
+                    return Err("for-loop target is not iterable".into());
+                }
+                let list_items = match val {
+                    Value::List(items) => items.borrow().clone(),
+                    Value::Map(entries) => entries.borrow().keys(),
+                    Value::Str(s) => s.pieces().into_iter().map(Value::text).collect(),
+                    _ => return Err("for-loop target is not iterable".into()),
+                };
+                Box::new(list_items.into_iter())
+            }
+        };
+        for item in items {
+            self.cur_types.remove(var);
+            store_var(env, var, item);
+            match step(self, env)? {
+                Flow::Break => break,
+                Flow::Continue | Flow::Normal => {}
+                ret @ (Flow::Return(_) | Flow::TailCall(_)) => return Ok(ret),
+            }
+        }
+        Ok(Flow::Normal)
     }
 
     pub(super) fn eval_iter(
