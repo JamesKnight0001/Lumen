@@ -66,14 +66,14 @@ Every function takes bytes and returns bytes. The ones that unpack raise if the 
 | `compress.zlib_compress(bytes)` | Data in the zlib format, as PNG and HTTP `deflate` use it. | `compress.zlib_compress("hi")[0]` -> `120` |
 | `compress.zlib_decompress(bytes)` | The data in zlib data. | `compress.zlib_decompress(compress.zlib_compress([7]))` -> `[7]` |
 | `compress.zlib_decompress_max(bytes, max_bytes)` | The same with a largest size. | `compress.zlib_decompress_max(compress.zlib_compress([7]), 1)` -> `[7]` |
-| `compress.zstd_compress(bytes, level)` | Data in the Zstandard format. `level` has no effect yet. | `compress.zstd_decompress(compress.zstd_compress([7, 7], 3))` -> `[7, 7]` |
+| `compress.zstd_compress(bytes, level)` | Data in the Zstandard format. | `compress.zstd_decompress(compress.zstd_compress([7, 7], 3))` -> `[7, 7]` |
 | `compress.zstd_decompress(bytes)` | The data in Zstandard data. | `compress.zstd_decompress(compress.zstd_compress("a", 1))` -> `[97]` |
 | `compress.zstd_decompress_max(bytes, max_bytes)` | The same with a largest size. | `compress.zstd_decompress_max(compress.zstd_compress("a", 1), 9)` -> `[97]` |
 | `compress.zstd_available()` | Always `true`: Zstandard is built in. | `compress.zstd_available()` -> `true` |
 | `compress.tar_pack(files)` | A tar archive of a map from file names to contents. | `compress.tar_pack({"a.txt": "hi"}).len() % 512` -> `0` |
-| `compress.tar_unpack(bytes)` | A map from the names in a tar archive to the contents as bytes. | `compress.tar_unpack(compress.tar_pack({"a.txt": "hi"}))` -> `{"a.txt": [104, 105]}` |
+| `compress.tar_unpack(bytes)` | A map from the names in a tar archive to the contents as bytes. Raises for data that is damaged or not a tar archive. | `compress.tar_unpack(compress.tar_pack({"a.txt": "hi"}))` -> `{"a.txt": [104, 105]}` |
 | `compress.zip_pack(files)` | A zip archive of a map from file names to contents. | `compress.zip_pack({"a.txt": "hi"})[0]` -> `80` |
-| `compress.zip_unpack(bytes)` | A map from the names in a zip archive to the contents as bytes. | `compress.zip_unpack(compress.zip_pack({"a.txt": "hi"}))` -> `{"a.txt": [104, 105]}` |
+| `compress.zip_unpack(bytes)` | A map from the names in a zip archive to the contents as bytes. Raises for data that is damaged or not a zip archive. | `compress.zip_unpack(compress.zip_pack({"a.txt": "hi"}))` -> `{"a.txt": [104, 105]}` |
 | `compress.zip_unpack_max(bytes, max_bytes)` | The same with a largest size for all files together. | `compress.zip_unpack_max(compress.zip_pack({"a": "hi"}), 2)` -> `{"a": [104, 105]}` |
 
 ## crypto
@@ -89,10 +89,10 @@ Digests are text in hexadecimal. Keys, messages and other results are bytes. The
 | `crypto.hkdf_sha256(key, salt, info, length)` | `length` bytes of new key material from a key. | `crypto.hkdf_sha256("key", "salt", "", 4).len()` -> `4` |
 | `crypto.pbkdf2_sha256(password, salt, rounds, length)` | A key from a password. Prefer `argon2id`. | `bytes.to_hex(crypto.pbkdf2_sha256("password", "salt", 1, 8))` -> `120fb6cffcf8b32c` |
 | `crypto.argon2id(password, salt, memory_kib, rounds, length)` | A key from a password that is slow and needs memory, against guessing. Use it to store passwords. | `crypto.argon2id("password", "saltsalt", 64, 1, 16).len()` -> `16` |
-| `crypto.aes_gcm_encrypt(key, nonce, message, aad)` | The message encrypted with AES-GCM, and 16 bytes that prove it. The key has 16 or 32 bytes, the nonce 12. | `crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
-| `crypto.aes_gcm_decrypt(key, nonce, encrypted, aad)` | The message, or `nil` if anything was changed or the key is wrong. | `crypto.aes_gcm_decrypt("k".repeat(32), "n".repeat(12), crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", ""), "")` -> `[104, 105]` |
-| `crypto.chacha20_poly1305_encrypt(key, nonce, message, aad)` | The same with ChaCha20-Poly1305. The key has 32 bytes, the nonce 12. | `crypto.chacha20_poly1305_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
-| `crypto.chacha20_poly1305_decrypt(key, nonce, encrypted, aad)` | The message, or `nil`. | `crypto.chacha20_poly1305_decrypt("k".repeat(32), "n".repeat(12), "wrong".repeat(5), "")` -> `nil` |
+| `crypto.aes_gcm_encrypt(key, nonce, message, aad)` | The message encrypted with AES-GCM, and 16 bytes that prove it. The key has 16, 24 or 32 bytes, the nonce 12; other lengths raise. | `crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
+| `crypto.aes_gcm_decrypt(key, nonce, encrypted, aad)` | The message, or `nil` if anything was changed, the key is wrong or `encrypted` is too short. | `crypto.aes_gcm_decrypt("k".repeat(32), "n".repeat(12), crypto.aes_gcm_encrypt("k".repeat(32), "n".repeat(12), "hi", ""), "")` -> `[104, 105]` |
+| `crypto.chacha20_poly1305_encrypt(key, nonce, message, aad)` | The same with ChaCha20-Poly1305. The key has 32 bytes, the nonce 12; other lengths raise. | `crypto.chacha20_poly1305_encrypt("k".repeat(32), "n".repeat(12), "hi", "").len()` -> `18` |
+| `crypto.chacha20_poly1305_decrypt(key, nonce, encrypted, aad)` | The message, or `nil` if it cannot be checked, as for `aes_gcm_decrypt`. | `crypto.chacha20_poly1305_decrypt("k".repeat(32), "n".repeat(12), "wrong".repeat(5), "")` -> `nil` |
 | `crypto.x25519_keypair()` | A map with a new `public` and `secret` key, to agree on a shared key. | `crypto.x25519_keypair()["public"].len()` -> `32` |
 | `crypto.x25519_shared(secret, public)` | The key that both sides get from their own secret and the other's public key. | `crypto.x25519_shared("s".repeat(32), "p".repeat(32)).len()` -> `32` |
 | `crypto.ed25519_keypair()` | A map with a new `public` and `secret` key for signatures. | `crypto.ed25519_keypair()["secret"].len()` -> `64` |
