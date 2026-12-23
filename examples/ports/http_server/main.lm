@@ -1,0 +1,362 @@
+# Serves the files of a folder over HTTP, as `python -m http.server` does.
+#
+# Ported from CPython 3.11: SimpleHTTPRequestHandler and the parts of
+# BaseHTTPRequestHandler, mimetypes, urllib.parse and email.utils that it uses.
+# Copyright (c) 2001-2023 Python Software Foundation; All Rights Reserved.
+# Used under the PSF License Agreement, see README.md for the changes.
+#
+#     lumen run main.lm 8000 --bind 127.0.0.1 --directory public
+import os
+import io
+import fs
+import net
+import http
+import thread
+import datetime
+import .mime
+
+fn months():
+    return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+fn days():
+    return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+# What goes back to the client. `length` is the size of the body, which a HEAD
+# request is told about without getting it.
+struct Reply:
+    status: i64
+    headers: dynamic
+    body: str
+
+# ---------------------------------------------------------------- text
+
+fn html_escape(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+# `urllib.parse.unquote`. `url_decode` reads `+` as a space, as in a query.
+fn unquote(text):
+    return http.url_decode(text.replace("+", "%2B"))
+
+# `urllib.parse.quote`, which leaves `/` as it is.
+fn quote(text):
+    return http.url_encode(text).replace("%2F", "/")
+
+# ---------------------------------------------------------------- dates
+
+# `email.utils.formatdate(seconds, usegmt=True)`.
+fn http_date(seconds):
+    let t = datetime.parts(seconds)
+    return f"{days()[t['weekday']]}, {t['day']:02} {months()[t['month'] - 1]} {t['year']:04} {t['hour']:02}:{t['minute']:02}:{t['second']:02} GMT"
+
+fn number(text):
+    if len(text) == 0 or len(text) > 9:
+        return -1
+    for i in 0..len(text):
+        if not is_digit(text[i]):
+            return -1
+    return int(text)
+
+# The time that an `If-Modified-Since` header names, in seconds, or nil for a
+# value that is ill formed or not in UTC. Reads the three forms of RFC 9110.
+fn parse_http_date(text):
+    let words = text.replace(",", " ").split()
+    if len(words) > 0 and words[0].rstrip() != "":
+        for day in days():
+            if words[0].lower().starts_with(day.lower()):
+                words = words[1:]
+                break
+    if len(words) == 0:
+        return nil
+    if words[0].contains("-"):
+        let date = words[0].split("-")
+        date.extend(words[1:])
+        words = date
+    if len(words) < 4:
+        return nil
+    let day = words[0]
+    let month = words[1]
+    let year = words[2]
+    let clock = words[3]
+    let zone = words[4:]
+    if number(day) < 0:
+        # asctime: month day time year
+        month = words[0]
+        day = words[1]
+        clock = words[2]
+        year = words[3]
+    if len(zone) > 0 and not ["GMT", "UT", "UTC", "Z", "+0000", "-0000"].contains(zone[0].upper()):
+        return nil
+    let at = months().index(month.title())
+    let time = clock.split(":")
+    if len(time) == 2:
+        time.push("00")
+    let d = number(day)
+    let y = number(year)
+    if at < 0 or len(time) != 3 or d < 1 or y < 0:
+        return nil
+    if len(year) <= 2:
+        if y > 68:
+            y += 1900
+        else:
+            y += 2000
+    let h = number(time[0])
+    let m = number(time[1])
+    let s = number(time[2])
+    if h < 0 or h > 23 or m < 0 or m > 59 or s < 0 or s > 59 or y < 1 or y > 9999:
+        return nil
+    let seconds = datetime.from_parts(y, at + 1, d, h, m, s)
+    # A day that the month does not have moves into the next one.
+    if datetime.parts(seconds)["day"] != d:
+        return nil
+    return seconds
+
+# ---------------------------------------------------------------- paths
+
+# `posixpath.normpath`, as far as the words of the result go.
+fn words_of(path):
+    let words = []
+    for word in path.split("/"):
+        if word == "" or word == ".":
+            continue
+        if word == ".." and len(words) > 0:
+            words.pop()
+        else:
+            words.push(word)
+    return words
+
+# A word that CPython leaves out: `.`, `..`, and on Windows one that holds `\`
+# or starts with a drive such as `c:`.
+fn is_skipped(word):
+    if word == "." or word == "..":
+        return true
+    return os.platform() == "windows" and (word.contains("\\") or len(word) >= 2 and word[1] == ":")
+
+# A word that CPython would open and that still does not name a plain file in
+# the folder. Windows reads `a:b` as a stream of the file `a`, drops dots and
+# spaces at the end of a name, and has devices with names such as `NUL`.
+fn is_refused(word):
+    if word.contains(chr(0)):
+        return true
+    if os.platform() != "windows":
+        return false
+    if word.contains(":") or word.ends_with(".") or word.ends_with(" "):
+        return true
+    let stem = word.split(".")[0].rstrip().upper()
+    if stem == "CON" or stem == "PRN" or stem == "AUX" or stem == "NUL":
+        return true
+    return len(stem) == 4 and (stem.starts_with("COM") or stem.starts_with("LPT")) and is_digit(stem[3])
+
+# The file that the target of a request names, inside `root`, or nil.
+fn translate_path(root, target):
+    let path = target.split("?")[0].split("#")[0]
+    let trailing_slash = path.rstrip().ends_with("/")
+    let result = root
+    for word in words_of(unquote(path)):
+        if is_skipped(word):
+            continue
+        if is_refused(word):
+            return nil
+        result = result.rstrip() + "/" + word
+    if trailing_slash:
+        result += "/"
+    return result
+
+# ---------------------------------------------------------------- replies
+
+fn explain(status):
+    if status == 404:
+        return "Nothing matches the given URI"
+    return "Server does not support this operation"
+
+fn error_reply(status, message):
+    let body = f"""<!DOCTYPE HTML>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <title>Error response</title>
+    </head>
+    <body>
+        <h1>Error response</h1>
+        <p>Error code: {status}</p>
+        <p>Message: {html_escape(message)}.</p>
+        <p>Error code explanation: {status} - {explain(status)}.</p>
+    </body>
+</html>
+"""
+    return Reply(status, {"Content-Type": "text/html;charset=utf-8", "Content-Length": str(len(body))}, body)
+
+fn guess_type(path):
+    let name = path[path.rfind("/") + 1:]
+    let dot = name.rfind(".")
+    # A name such as `.profile` has no extension.
+    if dot <= 0 or name[0:dot] == ".".repeat(dot):
+        return "application/octet-stream"
+    let base = name[0:dot]
+    let ext = name[dot:]
+    let own = {".gz": "application/gzip", ".Z": "application/octet-stream", ".bz2": "application/x-bzip2", ".xz": "application/x-xz"}
+    if own.has(ext):
+        return own[ext]
+    if own.has(ext.lower()):
+        return own[ext.lower()]
+    let suffixes = suffix_map()
+    if suffixes.has(ext.lower()):
+        let both = base + suffixes[ext.lower()]
+        dot = both.rfind(".")
+        base = both[0:dot]
+        ext = both[dot:]
+    if encodings_map().has(ext):
+        dot = base.rfind(".")
+        if dot < 0:
+            return "application/octet-stream"
+        ext = base[dot:]
+    let types = types_map()
+    return types.get(ext, types.get(ext.lower(), "application/octet-stream"))
+
+fn redirect(target):
+    let fragment = ""
+    let query = ""
+    let path = target
+    let at = path.find("#")
+    if at >= 0:
+        fragment = path[at:]
+        path = path[0:at]
+    at = path.find("?")
+    if at >= 0:
+        query = path[at:]
+        path = path[0:at]
+    if path.ends_with("/"):
+        return nil
+    if query == "?":
+        query = ""
+    if fragment == "#":
+        fragment = ""
+    return Reply(301, {"Location": path + "/" + query + fragment, "Content-Length": "0"}, "")
+
+fn list_directory(path, target):
+    let names = fs.list(path)
+    if names == nil:
+        return error_reply(404, "No permission to list directory")
+    names.sort_by(fn(name) = name.lower())
+    let title = f"Directory listing for {html_escape(unquote(target))}"
+    let lines = ["<!DOCTYPE HTML>", "<html lang=\"en\">", "<head>", "<meta charset=\"utf-8\">", f"<title>{title}</title>\n</head>", f"<body>\n<h1>{title}</h1>", "<hr>\n<ul>"]
+    for name in names:
+        let full = path.rstrip() + "/" + name
+        let shown = name
+        let link = name
+        if fs.is_dir(full):
+            shown = name + "/"
+            link = name + "/"
+        let about = fs.stat(full)
+        if about != nil and about["is_symlink"]:
+            shown = name + "@"
+        lines.push(f"<li><a href=\"{quote(link)}\">{html_escape(shown)}</a></li>")
+    lines.push("</ul>\n<hr>\n</body>\n</html>\n")
+    let body = "\n".join(lines)
+    return Reply(200, {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(body))}, body)
+
+# The reply to a GET; a HEAD gets the same one without its body.
+fn file_reply(root, target, headers):
+    let path = translate_path(root, target)
+    if path == nil:
+        return error_reply(404, "File not found")
+    if fs.is_dir(path):
+        let moved = redirect(target)
+        if moved != nil:
+            return moved
+        let index = nil
+        for name in ["index.html", "index.htm"]:
+            if fs.exists(path + name):
+                index = path + name
+                break
+        if index == nil:
+            return list_directory(path, target)
+        path = index
+    if path.ends_with("/") or not fs.is_file(path):
+        return error_reply(404, "File not found")
+    let about = fs.stat(path)
+    let body = os.read(path)
+    if about == nil or body == nil:
+        return error_reply(404, "File not found")
+    if headers.has("if-modified-since") and not headers.has("if-none-match"):
+        let since = parse_http_date(headers["if-modified-since"])
+        if since != nil and about["mtime"] <= since:
+            return Reply(304, {}, "")
+    let reply_headers = {"Content-Type": guess_type(path), "Content-Length": str(len(body)), "Last-Modified": http_date(about["mtime"])}
+    return Reply(200, reply_headers, body)
+
+fn handle(root, request):
+    let method = request["method"]
+    if method != "GET" and method != "HEAD":
+        return error_reply(501, f"Unsupported method ('{method}')")
+    let target = request["path"]
+    # `//host/x` would be read as another server.
+    if target.starts_with("//"):
+        let start = 0
+        while start < len(target) and target[start] == "/":
+            start += 1
+        target = "/" + target[start:]
+    return file_reply(root, target, request["headers"])
+
+# ---------------------------------------------------------------- server
+
+# One thread for each connection, as ThreadingHTTPServer. Like the HTTP/1.0 of
+# the original, a connection serves one request.
+fn serve(job):
+    let conn, root = job
+    net.set_timeout(conn, 30000)
+    let request = http.server_next(conn)
+    if request == nil:
+        return 0
+    try:
+        let reply = handle(root, request)
+        let body = reply.body
+        if request["method"] == "HEAD":
+            body = ""
+        reply.headers["Server"] = "LumenSimpleHTTP"
+        reply.headers["Date"] = http_date(os.time())
+        http.server_respond(conn, reply.status, reply.headers, body)
+        io.eprintln(f"127.0.0.1 - - [{http_date(os.time())}] \"{request['method']} {request['path']} {request['version']}\" {reply.status} -")
+    catch e:
+        io.eprintln(f"error while serving {request['path']}: {e}")
+        net.close(conn)
+    return 0
+
+fn usage_error(message):
+    io.eprintln("usage: main.lm [port] [--bind ADDRESS] [--directory DIRECTORY]")
+    io.eprintln(f"error: {message}")
+    os.exit(2)
+
+fn main():
+    let port = 8000
+    let bind = "0.0.0.0"
+    let directory = os.cwd()
+    let args = os.user_args()
+    let i = 0
+    while i < len(args):
+        let word = args[i]
+        i += 1
+        if word == "--bind" or word == "-b" or word == "--directory" or word == "-d":
+            if i >= len(args):
+                usage_error(f"argument {word}: expected one argument")
+            if word == "--bind" or word == "-b":
+                bind = args[i]
+            else:
+                directory = args[i]
+            i += 1
+        else:
+            port = number(word)
+            if port < 0 or port > 65535:
+                usage_error(f"argument port: invalid int value: '{word}'")
+
+    let root = directory.replace("\\", "/")
+    let server = net.listen(bind, port)
+    if server < 0:
+        io.eprintln(f"cannot listen on {bind} port {port}")
+        os.exit(1)
+    port = net.local_port(server)
+    print(f"Serving HTTP on {bind} port {port} (http://{bind}:{port}/) ...")
+    io.flush_stdout()
+    while true:
+        let conn = net.accept(server)
+        if conn >= 0:
+            thread.detach(thread.spawn(serve, [conn, root]))
