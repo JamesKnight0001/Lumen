@@ -35,6 +35,10 @@ foreach ($engine in @("--interp", "--vm")) {
     for ($i = 0; $i -lt $expected.Count; $i++) {
         if ($actual[$i] -ne $expected[$i]) { throw "FFI fixture output mismatch for $engine at line $($i + 1): '$($actual[$i])'" }
     }
+    $variadic = @(& $lumenExe run $engine examples/ffi/windows_variadic.lm | ForEach-Object { "$_".TrimEnd() }) -join "|"
+    if ($variadic -ne "60|value: 2.500, 9000000000|value: 10000000000.000, 9000000000|value: -0.125, 9000000000") {
+        throw "Variadic FFI fixture output mismatch for ${engine}: $variadic"
+    }
     $staleOutput = @(Invoke-LumenCapture run $engine examples/ffi/windows_stale_handle.lm)
     if ($LASTEXITCODE -eq 0) { throw "Stale symbol handle unexpectedly succeeded for $engine" }
     $staleText = $staleOutput -join "`n"
@@ -49,7 +53,6 @@ foreach ($engine in @("--interp", "--vm")) {
         @{ File = "windows_u64_max_return.lm"; Pattern = "outside Lumen's signed 64-bit range" },
         @{ File = "windows_u64_negative_arg.lm"; Pattern = "outside u64 range" },
         @{ File = "windows_wrong_type.lm"; Pattern = "expected 'i32', found 'str'" },
-        @{ File = "windows_variadic.lm"; Pattern = "variadic extern declaration" },
         @{ File = "windows_by_value_struct.lm"; Pattern = "by-value struct parameters are unsupported" },
         @{ File = "windows_call_raw_float.lm"; Pattern = "floating-point arguments are unsupported" }
     )

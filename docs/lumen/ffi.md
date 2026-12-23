@@ -41,9 +41,9 @@ Use the exact C widths. extern C and extern system are accepted by the parser; o
 | repr(C) struct pointer | Pass a writable cbuf with the native size and layout |
 | repr(C) struct by value | Native executables (LLVM and ASM) pass and return it with the platform C ABI; the interpreter and VM reject it, so pass a pointer there |
 
-The interpreted engines support up to 16 native argument words. Declarations with `...` are rejected before loading the library. A variadic C function can use a fixed declaration when every supplied variadic argument is an integer or pointer and the ABI contract matches.
+The interpreted engines support up to 16 native argument words.
 
-A compiled program can call a function declared with `...`. A float goes to C as a `double`, text as a pointer, and every other number as a 64-bit integer, also when only the running program knows which one a value is. As in C, the format has to match: `%f` needs a float, so write `3.0` or `n as f64`, not `3`.
+End a parameter list with `...` for a C function that takes any number of arguments, such as `printf`. A float goes to C as a `double`, text as a pointer, and every other number as a 64-bit integer. As in C, the format has to match: `%f` needs a float, so write `3.0` or `n as f64`, not `3`. `examples/ffi/windows_variadic.lm` and `linux_variadic.lm` call `sprintf`.
 
 Hosted Lumen already stores signed 64-bit integers, with native OBJ_INT64 promotion beyond its inline representation. Signed i64 returns preserve all 64 bits. An unsigned return above i64::MAX raises an overflow error; use ptr for opaque words or a cbuf output parameter for arbitrary unsigned bits. Negative integers are rejected for unsigned parameters. Pointer words retain their full width.
 

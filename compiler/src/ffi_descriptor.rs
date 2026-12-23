@@ -166,12 +166,6 @@ impl ExternDescriptor {
                     .map_err(|e| format!("FFI: {} parameter '{}': {e}", name, param.name))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if function.is_variadic {
-            return Err(format!(
-                "FFI: variadic extern declaration {} is unsupported; declare a fixed signature",
-                name
-            ));
-        }
         if params
             .iter()
             .any(|param| matches!(param, FfiType::Struct(_)))
@@ -308,8 +302,9 @@ impl ExternDescriptor {
     fn validate_variadic_value(&self, value: &Value, index: usize) -> Result<(), String> {
         match value {
             Value::Str(s) if s.as_bytes().contains(&0) => Err(format!(
-                "FFI: {} variadic argument {index} contains an interior NUL",
-                self.name
+                "FFI: {} argument {} ('...') contains an interior NUL",
+                self.name,
+                index + 1
             )),
             Value::Int(_)
             | Value::Bool(_)
@@ -439,12 +434,23 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_declarations_fail_before_library_resolution() {
+    fn variadic_calls_check_the_arguments_after_the_fixed_ones() {
         let mut variadic = function("f", vec![param("n", "i32")], Type::Nil);
         variadic.is_variadic = true;
-        assert!(ExternDescriptor::new("missing-library", "C", &variadic)
-            .unwrap_err()
-            .contains("variadic extern declaration"));
+        let variadic = ExternDescriptor::new("fixture", "C", &variadic).unwrap();
+        let cabi = CLayout::default();
+        let check = |args: &[Value]| variadic.validate_call(&cabi, args);
+        assert!(check(&[Value::Int(1), Value::Float(2.5), Value::Nil]).is_ok());
+        assert!(check(&[]).unwrap_err().contains("at least 1"));
+        assert!(
+            check(&[Value::Int(1), Value::Str(std::rc::Rc::new("a\0b".into()))])
+                .unwrap_err()
+                .contains("argument 2 ('...') contains an interior NUL")
+        );
+    }
+
+    #[test]
+    fn unsupported_declarations_fail_before_library_resolution() {
         let aggregate = function("f", vec![param("value", "Pair")], Type::Nil);
         assert!(ExternDescriptor::new("missing-library", "C", &aggregate)
             .unwrap_err()

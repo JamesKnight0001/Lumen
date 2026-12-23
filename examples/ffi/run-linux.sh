@@ -23,11 +23,17 @@ for engine in --interp --vm; do
     echo "FFI fixture output mismatch for $engine" >&2
     exit 1
   fi
+  variadic=$("$lumen_exe" run "$engine" examples/ffi/linux_variadic.lm)
+  if [ "$variadic" != "$(printf '%s\n' 60 'value: 2.500, 9000000000' \
+    'value: 10000000000.000, 9000000000' 'value: -0.125, 9000000000')" ]; then
+    echo "variadic FFI fixture output mismatch for $engine: $variadic" >&2
+    exit 1
+  fi
   for negative in \
     linux_wrong_arity.lm linux_range_error.lm linux_missing_symbol.lm \
     linux_interior_nul.lm linux_invalid_utf8.lm linux_stale_handle.lm \
     linux_u64_max_return.lm linux_u64_negative_arg.lm linux_wrong_type.lm \
-    linux_variadic.lm linux_by_value_struct.lm linux_call_raw_float.lm; do
+    linux_by_value_struct.lm linux_call_raw_float.lm; do
     if output=$("$lumen_exe" run "$engine" "examples/ffi/$negative" 2>&1); then
       echo "negative FFI fixture unexpectedly succeeded for $engine: $negative" >&2
       exit 1
@@ -43,7 +49,6 @@ for engine in --interp --vm; do
       linux_u64_max_return.lm:*"outside Lumen's signed 64-bit range"*) ;;
       linux_u64_negative_arg.lm:*"outside u64 range"*) ;;
       linux_wrong_type.lm:*"expected 'i32', found 'str'"*) ;;
-      linux_variadic.lm:*"variadic extern declaration"*) ;;
       linux_by_value_struct.lm:*"by-value struct parameters are unsupported"*) ;;
       linux_call_raw_float.lm:*"floating-point arguments are unsupported"*) ;;
       *) echo "unexpected diagnostic for $negative under $engine" >&2; exit 1 ;;

@@ -1,5 +1,15 @@
+# C functions that take any number of arguments.
+import cffi
+
 extern "C" from "examples/ffi/liblumen_ffi_fixture.so":
     fn lumen_ffi_fixed_var_sum(count: i32, ...) -> i32
 
+extern "C" from "libc.so.6":
+    fn sprintf(out: ptr, format: str, ...) -> i32
+
 fn main():
     print(lumen_ffi_fixed_var_sum(3, 10, 20, 30))
+    let out = cffi.cbuf(100)
+    for value in [2.5, 1.0e10, -0.125]:
+        sprintf(out, "%s: %.3f, %lld", "value", value, 9000000000)
+        print(cffi.cstr_read(cffi.addr(out)))

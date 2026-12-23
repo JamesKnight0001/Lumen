@@ -1,6 +1,6 @@
 # Interpreter and VM FFI fixture
 
-This fixture exercises typed C calls from both the tree-walking interpreter and strict bytecode VM. It covers scalar widths and return normalization, integer aliases, mixed integer/floating-point register placement and stack spill, stack alignment, string ownership and UTF-8 errors, writable struct out-parameters, UTF-16 buffers, OS error capture, and dynamic loading through dlopen, dlsym, call_raw, dlerror, and dlclose. The scripts also check deterministic rejection of unsupported variadic declarations and by-value structs.
+This fixture exercises typed C calls from both the tree-walking interpreter and strict bytecode VM. It covers scalar widths and return normalization, integer aliases, mixed integer/floating-point register placement and stack spill, variadic functions, stack alignment, string ownership and UTF-8 errors, writable struct out-parameters, UTF-16 buffers, OS error capture, and dynamic loading through dlopen, dlsym, call_raw, dlerror, and dlclose. The scripts also check deterministic rejection of by-value structs.
 
 From the repository root, run `sh examples/ffi/run-linux.sh` on x86-64 GNU/Linux with a C compiler and Lumen on `PATH`. On x86-64 Windows with MinGW GCC and Lumen on `PATH`, run `powershell -ExecutionPolicy Bypass -File examples/ffi/run-windows.ps1`. Set `LUMEN_EXE` to select a specific compiler binary. CI runs both scripts on native Linux and Windows runners.
 

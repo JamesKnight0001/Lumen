@@ -824,6 +824,11 @@ pub fn call_dll_with_abi_and_cabi(
                 Ok(())
             };
             for (i, v) in args.iter().enumerate() {
+                // Apple arm64 passes every variadic argument on the stack.
+                if i == ef.params.len() && cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+                    ngp = max_gp;
+                    nfp = fp.len();
+                }
                 if let Some(p) = ef.params.get(i) {
                     if let Type::Named(sn) = &p.ty {
                         if let Some(cst) = cabi.get(sn) {

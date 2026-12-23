@@ -679,13 +679,13 @@ fn main():
         .unwrap();
     assert!(
         !interp_out.status.success(),
-        "interpreter unexpectedly accepted V3-unsupported variadic declarations:\nstdout: {}\nstderr: {}",
+        "interpreter unexpectedly accepted structs by value:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&interp_out.stdout),
         String::from_utf8_lossy(&interp_out.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&interp_out.stderr).contains("variadic extern declaration"),
-        "interpreter rejection did not identify the unsupported variadic declaration:\n{}",
+        String::from_utf8_lossy(&interp_out.stderr).contains("by-value struct"),
+        "interpreter rejection did not identify the struct by value:\n{}",
         String::from_utf8_lossy(&interp_out.stderr)
     );
 
@@ -1089,6 +1089,16 @@ fn main():
     );
     std::fs::write(dir.join("p.lm"), source).unwrap();
     let want = "2.5 7 text 0.25\n1.5 2.5 1 3.5 2 4.5 3 5.5 4 6.5 5 7.5 8.5 9.5\n";
+    for engine in ["--interp", "--vm"] {
+        let ran = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+            .args(["run", engine, "p.lm"])
+            .env("LUMEN_RUN_NATIVE", "0")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&ran.stdout).replace('\r', "");
+        assert_eq!(text, want, "{engine}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
     let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
     for &backend in backends {
         for optimize in [true, false] {
