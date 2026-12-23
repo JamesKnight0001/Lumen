@@ -44,6 +44,11 @@ pub(crate) fn as_f(v: &Value) -> Result<f64, String> {
     }
 }
 
+/// Argument `i` of a `math.*` function as a float.
+pub(crate) fn math_arg(args: &[Value], i: usize, who: &str) -> Result<f64, String> {
+    as_f(arg(args, i)?).map_err(|_| format!("{who}: expected a number"))
+}
+
 pub(crate) fn arg(args: &[Value], i: usize) -> Result<&Value, String> {
     args.get(i)
         .ok_or_else(|| "math: missing argument".to_string())

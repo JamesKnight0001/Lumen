@@ -369,6 +369,14 @@ static double as_num(LumenVal v) {
     if (is_int(v))    return (double)lumen_to_int(v);
     lumen_die("arithmetic on non-number");
 }
+/* A number for a library function, which the error names. */
+static double rt_number(LumenVal v, const char *who) {
+    if (is_double(v)) return lumen_to_double(v);
+    if (is_int(v)) return (double)lumen_to_int(v);
+    static __thread char message[96];
+    snprintf(message, sizeof message, "%s: expected a number", who);
+    lumen_die(message);
+}
 /* A value's type for an error message: what type() says, or a struct's name. */
 static const char *lumen_kind_name(LumenVal v) {
     if (is_double(v)) return "f64";

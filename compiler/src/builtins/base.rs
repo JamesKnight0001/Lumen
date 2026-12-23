@@ -49,77 +49,77 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "sqrt",
         arity: 1,
         symbol: "lumen_math_sqrt",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.sqrt())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.sqrt")?.sqrt())),
     },
     ModuleFn {
         module: "math",
         name: "sin",
         arity: 1,
         symbol: "lumen_math_sin",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.sin())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.sin")?.sin())),
     },
     ModuleFn {
         module: "math",
         name: "cos",
         arity: 1,
         symbol: "lumen_math_cos",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.cos())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.cos")?.cos())),
     },
     ModuleFn {
         module: "math",
         name: "tan",
         arity: 1,
         symbol: "lumen_math_tan",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.tan())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.tan")?.tan())),
     },
     ModuleFn {
         module: "math",
         name: "abs",
         arity: 1,
         symbol: "lumen_math_abs",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.abs())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.abs")?.abs())),
     },
     ModuleFn {
         module: "math",
         name: "floor",
         arity: 1,
         symbol: "lumen_math_floor",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.floor())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.floor")?.floor())),
     },
     ModuleFn {
         module: "math",
         name: "ceil",
         arity: 1,
         symbol: "lumen_math_ceil",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.ceil())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.ceil")?.ceil())),
     },
     ModuleFn {
         module: "math",
         name: "pow",
         arity: 2,
         symbol: "lumen_math_pow",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.powf(as_f(arg(a, 1)?)?))),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.pow")?.powf(math_arg(a, 1, "math.pow")?))),
     },
     ModuleFn {
         module: "math",
         name: "log",
         arity: 1,
         symbol: "lumen_math_log",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.ln())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.log")?.ln())),
     },
     ModuleFn {
         module: "math",
         name: "log10",
         arity: 1,
         symbol: "lumen_math_log10",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.log10())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.log10")?.log10())),
     },
     ModuleFn {
         module: "math",
         name: "exp",
         arity: 1,
         symbol: "lumen_math_exp",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.exp())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.exp")?.exp())),
     },
     ModuleFn {
         module: "math",
@@ -154,70 +154,70 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "log2",
         arity: 1,
         symbol: "lumen_math_log2",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.log2())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.log2")?.log2())),
     },
     ModuleFn {
         module: "math",
         name: "cbrt",
         arity: 1,
         symbol: "lumen_math_cbrt",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.cbrt())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.cbrt")?.cbrt())),
     },
     ModuleFn {
         module: "math",
         name: "asin",
         arity: 1,
         symbol: "lumen_math_asin",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.asin())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.asin")?.asin())),
     },
     ModuleFn {
         module: "math",
         name: "acos",
         arity: 1,
         symbol: "lumen_math_acos",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.acos())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.acos")?.acos())),
     },
     ModuleFn {
         module: "math",
         name: "atan",
         arity: 1,
         symbol: "lumen_math_atan",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.atan())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.atan")?.atan())),
     },
     ModuleFn {
         module: "math",
         name: "atan2",
         arity: 2,
         symbol: "lumen_math_atan2",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.atan2(as_f(arg(a, 1)?)?))),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.atan2")?.atan2(math_arg(a, 1, "math.atan2")?))),
     },
     ModuleFn {
         module: "math",
         name: "sinh",
         arity: 1,
         symbol: "lumen_math_sinh",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.sinh())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.sinh")?.sinh())),
     },
     ModuleFn {
         module: "math",
         name: "cosh",
         arity: 1,
         symbol: "lumen_math_cosh",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.cosh())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.cosh")?.cosh())),
     },
     ModuleFn {
         module: "math",
         name: "tanh",
         arity: 1,
         symbol: "lumen_math_tanh",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.tanh())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.tanh")?.tanh())),
     },
     ModuleFn {
         module: "math",
         name: "hypot",
         arity: 2,
         symbol: "lumen_math_hypot",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.hypot(as_f(arg(a, 1)?)?))),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.hypot")?.hypot(math_arg(a, 1, "math.hypot")?))),
     },
     ModuleFn {
         module: "math",
@@ -225,14 +225,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_round",
 
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.round())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.round")?.round())),
     },
     ModuleFn {
         module: "math",
         name: "trunc",
         arity: 1,
         symbol: "lumen_math_trunc",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.trunc())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.trunc")?.trunc())),
     },
     ModuleFn {
         module: "math",
@@ -241,8 +241,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_math_min",
 
         eval: |a| {
-            let x = as_f(arg(a, 0)?)?;
-            let y = as_f(arg(a, 1)?)?;
+            let x = math_arg(a, 0, "math.min")?;
+            let y = math_arg(a, 1, "math.min")?;
             Ok(Value::Float(if x < y { x } else { y }))
         },
     },
@@ -252,8 +252,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_math_max",
         eval: |a| {
-            let x = as_f(arg(a, 0)?)?;
-            let y = as_f(arg(a, 1)?)?;
+            let x = math_arg(a, 0, "math.max")?;
+            let y = math_arg(a, 1, "math.max")?;
             Ok(Value::Float(if x > y { x } else { y }))
         },
     },
@@ -263,7 +263,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_sign",
         eval: |a| {
-            let x = as_f(arg(a, 0)?)?;
+            let x = math_arg(a, 0, "math.sign")?;
             Ok(Value::Float(if x > 0.0 {
                 1.0
             } else if x < 0.0 {
@@ -278,28 +278,28 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "deg",
         arity: 1,
         symbol: "lumen_math_deg",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.to_degrees())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.deg")?.to_degrees())),
     },
     ModuleFn {
         module: "math",
         name: "rad",
         arity: 1,
         symbol: "lumen_math_rad",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.to_radians())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.rad")?.to_radians())),
     },
     ModuleFn {
         module: "math",
         name: "isnan",
         arity: 1,
         symbol: "lumen_math_isnan",
-        eval: |a| Ok(Value::Bool(as_f(arg(a, 0)?)?.is_nan())),
+        eval: |a| Ok(Value::Bool(math_arg(a, 0, "math.isnan")?.is_nan())),
     },
     ModuleFn {
         module: "math",
         name: "isinf",
         arity: 1,
         symbol: "lumen_math_isinf",
-        eval: |a| Ok(Value::Bool(as_f(arg(a, 0)?)?.is_infinite())),
+        eval: |a| Ok(Value::Bool(math_arg(a, 0, "math.isinf")?.is_infinite())),
     },
     ModuleFn {
         module: "math",
@@ -310,7 +310,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let num = |v: &Value| -> Result<i64, String> {
                 match v {
                     Value::Int(n) => Ok(*n),
-                    _ => Ok(as_f(v)? as i64),
+                    _ => {
+                        let x = as_f(v).map_err(|_| "math.gcd: expected a number".to_string())?;
+                        // The range of an i64, as in the native runtime.
+                        if !(x >= i64::MIN as f64 && x < i64::MAX as f64) {
+                            return Err("gcd number out of range".into());
+                        }
+                        Ok(x as i64)
+                    }
                 }
             };
             let mut ux = num(arg(a, 0)?)?.unsigned_abs();
@@ -332,7 +339,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let num = |v: &Value| -> Result<i64, String> {
                 match v {
                     Value::Int(n) => Ok(*n),
-                    _ => Ok(as_f(v)? as i64),
+                    _ => {
+                        let x = as_f(v).map_err(|_| "math.lcm: expected a number".to_string())?;
+                        // The range of an i64, as in the native runtime.
+                        if !(x >= i64::MIN as f64 && x < i64::MAX as f64) {
+                            return Err("lcm number out of range".into());
+                        }
+                        Ok(x as i64)
+                    }
                 }
             };
             let ux = num(arg(a, 0)?)?.unsigned_abs();
@@ -375,35 +389,35 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "fmod",
         arity: 2,
         symbol: "lumen_math_fmod",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)? % as_f(arg(a, 1)?)?)),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.fmod")? % math_arg(a, 1, "math.fmod")?)),
     },
     ModuleFn {
         module: "math",
         name: "copysign",
         arity: 2,
         symbol: "lumen_math_copysign",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.copysign(as_f(arg(a, 1)?)?))),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.copysign")?.copysign(math_arg(a, 1, "math.copysign")?))),
     },
     ModuleFn {
         module: "math",
         name: "log1p",
         arity: 1,
         symbol: "lumen_math_log1p",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.ln_1p())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.log1p")?.ln_1p())),
     },
     ModuleFn {
         module: "math",
         name: "expm1",
         arity: 1,
         symbol: "lumen_math_expm1",
-        eval: |a| Ok(Value::Float(as_f(arg(a, 0)?)?.exp_m1())),
+        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.expm1")?.exp_m1())),
     },
     ModuleFn {
         module: "math",
         name: "isfinite",
         arity: 1,
         symbol: "lumen_math_isfinite",
-        eval: |a| Ok(Value::Bool(as_f(arg(a, 0)?)?.is_finite())),
+        eval: |a| Ok(Value::Bool(math_arg(a, 0, "math.isfinite")?.is_finite())),
     },
     ModuleFn {
         module: "os",

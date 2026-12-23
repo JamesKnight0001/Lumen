@@ -164,18 +164,18 @@ LumenVal lumen_datetime_tz_offset(void) {
 
 /* ---- math.* extras, log.*, cli.parse, uuid.* ---------------------------- */
 
-LumenVal lumen_math_erf(LumenVal xv) { return lumen_from_double(erf(as_num(xv))); }
-LumenVal lumen_math_erfc(LumenVal xv) { return lumen_from_double(erfc(as_num(xv))); }
+LumenVal lumen_math_erf(LumenVal xv) { return lumen_from_double(erf(rt_number(xv, "math.erf"))); }
+LumenVal lumen_math_erfc(LumenVal xv) { return lumen_from_double(erfc(rt_number(xv, "math.erfc"))); }
 LumenVal lumen_math_tgamma(LumenVal xv) {
-    double x = as_num(xv);
+    double x = rt_number(xv, "math.tgamma");
     /* Too large for a float from here on. MinGW answers NaN far beyond it. */
     return lumen_from_double(x > 171.7 ? (double)INFINITY : tgamma(x));
 }
-LumenVal lumen_math_lgamma(LumenVal xv) { return lumen_from_double(lgamma(as_num(xv))); }
+LumenVal lumen_math_lgamma(LumenVal xv) { return lumen_from_double(lgamma(rt_number(xv, "math.lgamma"))); }
 LumenVal lumen_math_complex(LumenVal rv, LumenVal iv) {
     LumenVal l = lumen_list_new(2);
-    lumen_list_push(l, lumen_from_double(as_num(rv)));
-    lumen_list_push(l, lumen_from_double(as_num(iv)));
+    lumen_list_push(l, lumen_from_double(rt_number(rv, "math.complex")));
+    lumen_list_push(l, lumen_from_double(rt_number(iv, "math.complex")));
     return l;
 }
 static void l2_c_pair(LumenVal v, double *re, double *im) {

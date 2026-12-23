@@ -761,14 +761,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "erf",
         arity: 1,
         symbol: "lumen_math_erf",
-        eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erf(as_f(arg(a, 0)?)?))),
+        eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erf(math_arg(a, 0, "math.erf")?))),
     },
     ModuleFn {
         module: "math",
         name: "erfc",
         arity: 1,
         symbol: "lumen_math_erfc",
-        eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erfc(as_f(arg(a, 0)?)?))),
+        eval: |a| Ok(Value::Float(crate::stdlib_l2::math_erfc(math_arg(a, 0, "math.erfc")?))),
     },
     ModuleFn {
         module: "math",
@@ -799,8 +799,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_math_complex",
         eval: |a| {
             Ok(list_val(vec![
-                Value::Float(as_f(arg(a, 0)?)?),
-                Value::Float(as_f(arg(a, 1)?)?),
+                Value::Float(math_arg(a, 0, "math.complex")?),
+                Value::Float(math_arg(a, 1, "math.complex")?),
             ]))
         },
     },

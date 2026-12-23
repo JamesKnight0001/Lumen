@@ -479,7 +479,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_f64_to_u64",
         eval: |a| {
-            let d = float_of(arg(a, 0)?);
+            let d = math_arg(a, 0, "bits.f64_to_u64")?;
             Ok(Value::Int(d.to_bits() as i64))
         },
     },
@@ -499,7 +499,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_f64_hi32",
         eval: |a| {
-            let d = float_of(arg(a, 0)?);
+            let d = math_arg(a, 0, "bits.f64_hi32")?;
             Ok(Value::Int(((d.to_bits() >> 32) & 0xFFFF_FFFF) as i64))
         },
     },
@@ -509,7 +509,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_f64_lo32",
         eval: |a| {
-            let d = float_of(arg(a, 0)?);
+            let d = math_arg(a, 0, "bits.f64_lo32")?;
             Ok(Value::Int((d.to_bits() & 0xFFFF_FFFF) as i64))
         },
     },
@@ -530,7 +530,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_f32_to_u32",
         eval: |a| {
-            let f = float_of(arg(a, 0)?) as f32;
+            let f = math_arg(a, 0, "bits.f32_to_u32")? as f32;
             Ok(Value::Int(f.to_bits() as i64))
         },
     },
@@ -550,7 +550,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_f32_to_f16",
         eval: |a| {
-            let f = float_of(arg(a, 0)?) as f32;
+            let f = math_arg(a, 0, "bits.f32_to_f16")? as f32;
             Ok(Value::Int(f32_to_f16_bits(f) as i64))
         },
     },
@@ -570,7 +570,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bits_f32_to_bf16",
         eval: |a| {
-            let f = float_of(arg(a, 0)?) as f32;
+            let f = math_arg(a, 0, "bits.f32_to_bf16")? as f32;
             Ok(Value::Int(f32_to_bf16_bits(f) as i64))
         },
     },

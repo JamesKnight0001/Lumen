@@ -15,37 +15,37 @@ void lumen_store_last_error(LumenVal v) {
 }
 
 #include <math.h>
-LumenVal lumen_math_sqrt(LumenVal v){ return lumen_from_double(sqrt(as_num(v))); }
-LumenVal lumen_math_sin(LumenVal v){ return lumen_from_double(sin(as_num(v))); }
-LumenVal lumen_math_cos(LumenVal v){ return lumen_from_double(cos(as_num(v))); }
-LumenVal lumen_math_tan(LumenVal v){ return lumen_from_double(tan(as_num(v))); }
-LumenVal lumen_math_abs(LumenVal v){ return lumen_from_double(fabs(as_num(v))); }
-LumenVal lumen_math_floor(LumenVal v){ return lumen_from_double(floor(as_num(v))); }
-LumenVal lumen_math_ceil(LumenVal v){ return lumen_from_double(ceil(as_num(v))); }
-LumenVal lumen_math_pow(LumenVal a, LumenVal b){ return lumen_from_double(pow(as_num(a), as_num(b))); }
-LumenVal lumen_math_log(LumenVal v){ return lumen_from_double(log(as_num(v))); }
-LumenVal lumen_math_log10(LumenVal v){ return lumen_from_double(log10(as_num(v))); }
-LumenVal lumen_math_exp(LumenVal v){ return lumen_from_double(exp(as_num(v))); }
+LumenVal lumen_math_sqrt(LumenVal v){ return lumen_from_double(sqrt(rt_number(v, "math.sqrt"))); }
+LumenVal lumen_math_sin(LumenVal v){ return lumen_from_double(sin(rt_number(v, "math.sin"))); }
+LumenVal lumen_math_cos(LumenVal v){ return lumen_from_double(cos(rt_number(v, "math.cos"))); }
+LumenVal lumen_math_tan(LumenVal v){ return lumen_from_double(tan(rt_number(v, "math.tan"))); }
+LumenVal lumen_math_abs(LumenVal v){ return lumen_from_double(fabs(rt_number(v, "math.abs"))); }
+LumenVal lumen_math_floor(LumenVal v){ return lumen_from_double(floor(rt_number(v, "math.floor"))); }
+LumenVal lumen_math_ceil(LumenVal v){ return lumen_from_double(ceil(rt_number(v, "math.ceil"))); }
+LumenVal lumen_math_pow(LumenVal a, LumenVal b){ return lumen_from_double(pow(rt_number(a, "math.pow"), rt_number(b, "math.pow"))); }
+LumenVal lumen_math_log(LumenVal v){ return lumen_from_double(log(rt_number(v, "math.log"))); }
+LumenVal lumen_math_log10(LumenVal v){ return lumen_from_double(log10(rt_number(v, "math.log10"))); }
+LumenVal lumen_math_exp(LumenVal v){ return lumen_from_double(exp(rt_number(v, "math.exp"))); }
 
-LumenVal lumen_math_log2(LumenVal v){ return lumen_from_double(log2(as_num(v))); }
-LumenVal lumen_math_cbrt(LumenVal v){ return lumen_from_double(cbrt(as_num(v))); }
-LumenVal lumen_math_asin(LumenVal v){ return lumen_from_double(asin(as_num(v))); }
-LumenVal lumen_math_acos(LumenVal v){ return lumen_from_double(acos(as_num(v))); }
-LumenVal lumen_math_atan(LumenVal v){ return lumen_from_double(atan(as_num(v))); }
-LumenVal lumen_math_atan2(LumenVal a, LumenVal b){ return lumen_from_double(atan2(as_num(a), as_num(b))); }
-LumenVal lumen_math_sinh(LumenVal v){ return lumen_from_double(sinh(as_num(v))); }
-LumenVal lumen_math_cosh(LumenVal v){ return lumen_from_double(cosh(as_num(v))); }
-LumenVal lumen_math_tanh(LumenVal v){ return lumen_from_double(tanh(as_num(v))); }
-LumenVal lumen_math_hypot(LumenVal a, LumenVal b){ return lumen_from_double(hypot(as_num(a), as_num(b))); }
-LumenVal lumen_math_round(LumenVal v){ return lumen_from_double(round(as_num(v))); }
-LumenVal lumen_math_trunc(LumenVal v){ return lumen_from_double(trunc(as_num(v))); }
-LumenVal lumen_math_min(LumenVal a, LumenVal b){ double x=as_num(a), y=as_num(b); return lumen_from_double(x<y?x:y); }
-LumenVal lumen_math_max(LumenVal a, LumenVal b){ double x=as_num(a), y=as_num(b); return lumen_from_double(x>y?x:y); }
-LumenVal lumen_math_sign(LumenVal v){ double x=as_num(v); return lumen_from_double(x>0?1.0:(x<0?-1.0:0.0)); }
-LumenVal lumen_math_deg(LumenVal v){ return lumen_from_double(as_num(v) * (180.0/3.14159265358979311600)); }
-LumenVal lumen_math_rad(LumenVal v){ return lumen_from_double(as_num(v) * (3.14159265358979311600/180.0)); }
-LumenVal lumen_math_isnan(LumenVal v){ double x=as_num(v); return lumen_bool(x != x); }
-LumenVal lumen_math_isinf(LumenVal v){ double x=as_num(v); return lumen_bool(x > 1.7976931348623157e308 || x < -1.7976931348623157e308); }
+LumenVal lumen_math_log2(LumenVal v){ return lumen_from_double(log2(rt_number(v, "math.log2"))); }
+LumenVal lumen_math_cbrt(LumenVal v){ return lumen_from_double(cbrt(rt_number(v, "math.cbrt"))); }
+LumenVal lumen_math_asin(LumenVal v){ return lumen_from_double(asin(rt_number(v, "math.asin"))); }
+LumenVal lumen_math_acos(LumenVal v){ return lumen_from_double(acos(rt_number(v, "math.acos"))); }
+LumenVal lumen_math_atan(LumenVal v){ return lumen_from_double(atan(rt_number(v, "math.atan"))); }
+LumenVal lumen_math_atan2(LumenVal a, LumenVal b){ return lumen_from_double(atan2(rt_number(a, "math.atan2"), rt_number(b, "math.atan2"))); }
+LumenVal lumen_math_sinh(LumenVal v){ return lumen_from_double(sinh(rt_number(v, "math.sinh"))); }
+LumenVal lumen_math_cosh(LumenVal v){ return lumen_from_double(cosh(rt_number(v, "math.cosh"))); }
+LumenVal lumen_math_tanh(LumenVal v){ return lumen_from_double(tanh(rt_number(v, "math.tanh"))); }
+LumenVal lumen_math_hypot(LumenVal a, LumenVal b){ return lumen_from_double(hypot(rt_number(a, "math.hypot"), rt_number(b, "math.hypot"))); }
+LumenVal lumen_math_round(LumenVal v){ return lumen_from_double(round(rt_number(v, "math.round"))); }
+LumenVal lumen_math_trunc(LumenVal v){ return lumen_from_double(trunc(rt_number(v, "math.trunc"))); }
+LumenVal lumen_math_min(LumenVal a, LumenVal b){ double x=rt_number(a, "math.min"), y=rt_number(b, "math.min"); return lumen_from_double(x<y?x:y); }
+LumenVal lumen_math_max(LumenVal a, LumenVal b){ double x=rt_number(a, "math.max"), y=rt_number(b, "math.max"); return lumen_from_double(x>y?x:y); }
+LumenVal lumen_math_sign(LumenVal v){ double x=rt_number(v, "math.sign"); return lumen_from_double(x>0?1.0:(x<0?-1.0:0.0)); }
+LumenVal lumen_math_deg(LumenVal v){ return lumen_from_double(rt_number(v, "math.deg") * (180.0/3.14159265358979311600)); }
+LumenVal lumen_math_rad(LumenVal v){ return lumen_from_double(rt_number(v, "math.rad") * (3.14159265358979311600/180.0)); }
+LumenVal lumen_math_isnan(LumenVal v){ double x=rt_number(v, "math.isnan"); return lumen_bool(x != x); }
+LumenVal lumen_math_isinf(LumenVal v){ double x=rt_number(v, "math.isinf"); return lumen_bool(x > 1.7976931348623157e308 || x < -1.7976931348623157e308); }
 
 LumenVal lumen_math_pi(void){ return lumen_from_double(3.14159265358979311600); }
 LumenVal lumen_math_e(void){ return lumen_from_double(2.71828182845904509080); }
@@ -58,6 +58,8 @@ static int64_t lumen_num_to_i64(LumenVal v, const char *what) {
 }
 
 LumenVal lumen_math_gcd(LumenVal a, LumenVal b){
+    rt_number(a, "math.gcd");
+    rt_number(b, "math.gcd");
     int64_t x = lumen_num_to_i64(a, "gcd number out of range");
     int64_t y = lumen_num_to_i64(b, "gcd number out of range");
     uint64_t ux = x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
@@ -67,6 +69,8 @@ LumenVal lumen_math_gcd(LumenVal a, LumenVal b){
 }
 
 LumenVal lumen_math_lcm(LumenVal a, LumenVal b){
+    rt_number(a, "math.lcm");
+    rt_number(b, "math.lcm");
     int64_t x = lumen_num_to_i64(a, "lcm number out of range");
     int64_t y = lumen_num_to_i64(b, "lcm number out of range");
     if (x == 0 || y == 0) return lumen_from_int(0);
@@ -88,11 +92,11 @@ LumenVal lumen_math_factorial(LumenVal n){
     return lumen_from_int(r);
 }
 
-LumenVal lumen_math_fmod(LumenVal a, LumenVal b){ return lumen_from_double(fmod(as_num(a), as_num(b))); }
-LumenVal lumen_math_copysign(LumenVal a, LumenVal b){ return lumen_from_double(copysign(as_num(a), as_num(b))); }
-LumenVal lumen_math_log1p(LumenVal v){ return lumen_from_double(log1p(as_num(v))); }
-LumenVal lumen_math_expm1(LumenVal v){ return lumen_from_double(expm1(as_num(v))); }
-LumenVal lumen_math_isfinite(LumenVal v){ double x=as_num(v); return lumen_bool(x==x && x<1.7976931348623157e308 && x>-1.7976931348623157e308); }
+LumenVal lumen_math_fmod(LumenVal a, LumenVal b){ return lumen_from_double(fmod(rt_number(a, "math.fmod"), rt_number(b, "math.fmod"))); }
+LumenVal lumen_math_copysign(LumenVal a, LumenVal b){ return lumen_from_double(copysign(rt_number(a, "math.copysign"), rt_number(b, "math.copysign"))); }
+LumenVal lumen_math_log1p(LumenVal v){ return lumen_from_double(log1p(rt_number(v, "math.log1p"))); }
+LumenVal lumen_math_expm1(LumenVal v){ return lumen_from_double(expm1(rt_number(v, "math.expm1"))); }
+LumenVal lumen_math_isfinite(LumenVal v){ double x=rt_number(v, "math.isfinite"); return lumen_bool(x==x && x<1.7976931348623157e308 && x>-1.7976931348623157e308); }
 
 const char *lumen_cstr(LumenVal v) {
     if (lumen_is_ptr(v)) {

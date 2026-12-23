@@ -1,0 +1,29 @@
+# LIB-24: where one engine raised, they all raise, with the same text.
+import bits
+import math
+
+fn show(name, f):
+    try:
+        let value = f()
+        print(f"{name}: {value}")
+    catch e:
+        print(f"{name}: {e}")
+
+fn main():
+    show("sin", fn() = math.sin("abc"))
+    show("pow", fn() = math.pow(2, nil))
+    show("floor", fn() = math.floor([1]))
+    show("min", fn() = math.min(true, 1))
+    show("hypot", fn() = math.hypot(nil, 1))
+    show("erf", fn() = math.erf("x"))
+    show("erfc", fn() = math.erfc({}))
+    show("isnan", fn() = math.isnan(nil))
+    show("gcd", fn() = math.gcd("a", 2))
+    show("gcd of 1e300", fn() = math.gcd(1e300, 2))
+    show("lcm of 1e300", fn() = math.lcm(2, 1e300))
+    show("f64_to_u64", fn() = bits.f64_to_u64(nil))
+    show("f64_hi32", fn() = bits.f64_hi32("abc"))
+    show("f64_lo32", fn() = bits.f64_lo32(true))
+    show("f32_to_u32", fn() = bits.f32_to_u32([1]))
+    show("f32_to_f16", fn() = bits.f32_to_f16({}))
+    show("f32_to_bf16", fn() = bits.f32_to_bf16(""))

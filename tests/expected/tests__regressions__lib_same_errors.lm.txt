@@ -1,0 +1,17 @@
+sin: math.sin: expected a number
+pow: math.pow: expected a number
+floor: math.floor: expected a number
+min: math.min: expected a number
+hypot: math.hypot: expected a number
+erf: math.erf: expected a number
+erfc: math.erfc: expected a number
+isnan: math.isnan: expected a number
+gcd: math.gcd: expected a number
+gcd of 1e300: gcd number out of range
+lcm of 1e300: lcm number out of range
+f64_to_u64: bits.f64_to_u64: expected a number
+f64_hi32: bits.f64_hi32: expected a number
+f64_lo32: bits.f64_lo32: expected a number
+f32_to_u32: bits.f32_to_u32: expected a number
+f32_to_f16: bits.f32_to_f16: expected a number
+f32_to_bf16: bits.f32_to_bf16: expected a number
