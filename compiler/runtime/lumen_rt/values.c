@@ -426,7 +426,7 @@ static const char *lumen_source_name(const char *name) {
 
 typedef struct {
     uint32_t slot; // 0 = empty, otherwise one plus the entry's order slot
-    uint32_t frag; // upper/folded hash fragment for fast rejection
+    uint32_t frag; // the top half of the hash
 } LumenMapBucket;
 
 typedef struct {

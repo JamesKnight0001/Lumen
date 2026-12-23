@@ -134,6 +134,34 @@ fn walk(k):
                 wrong += 1
     return wrong
 
+# The same keys without a mutex. `__eq__` waits for a lock that this thread
+# also takes around its own changes of the map.
+struct Cell:
+    x: int
+    gate: int
+
+impl Cell:
+    fn __eq__(self, other):
+        sync.mutex_lock(self.gate)
+        let same = self.x == other.x
+        sync.mutex_unlock(self.gate)
+        return same
+    fn __hash__(self):
+        return self.x % 50
+
+fn cells(k):
+    let gate, m = k["s"]
+    mut wrong = 0
+    for i in 0..400:
+        let mine = Cell(x: k["id"] * 1000 + i, gate: gate)
+        m[mine] = i
+        m[Cell(x: 5000 + i % 40, gate: gate)] = i
+        if m.get(mine) != i or not m.has(Cell(x: 5000 + i % 40, gate: gate)):
+            wrong += 1
+        if i % 2 == 1 and m.remove(mine) != i:
+            wrong += 1
+    return wrong
+
 fn main():
     let xs = []
     together(push, xs)
@@ -154,6 +182,9 @@ fn main():
     let by_point = {}
     let seen = {"n": 0}
     print("points", together(points, [sync.mutex_new(), by_point, seen]), by_point.len() < 25, by_point[Point(x: 499, seen: seen)], seen["n"] > 1000)
+
+    let by_cell = {}
+    print("cells", together(cells, [sync.mutex_new(), by_cell]), by_cell.len(), by_cell.keys().len())
 
     # A sort that runs code of the program loses nothing either.
     let sorted = [0 for _ in 0..40]

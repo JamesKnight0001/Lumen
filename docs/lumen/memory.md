@@ -47,7 +47,7 @@ print(k["done"].len(), k["totals"]["sum"])  # 4000 1998000
 
 - `for x in items`, `str`, `json.stringify` and other functions that go through a whole shared list or map use a copy from the moment when they start. For a large list that is read very often, pass each thread its own part.
 - `sort_by`, and `sort` with your `__lt__`, run your code. If another thread changes the list meanwhile, they start again, and they raise an error when that never ends.
-- A map or set whose keys are structs with your own `__eq__` or `__hash__` does need a mutex when several threads use it and one of them changes it.
+- Your `__eq__` for a key of a shared map runs without any lock of the map, so it can use a mutex or other maps. If another thread changes the map meanwhile, the search starts again, and `__eq__` runs again.
 
 The native compiler can place a local list, map or struct in a per-call arena when escape analysis can show that it stays inside that call. Returning it, capturing it in a closure or passing it to an unfamiliar method can require ordinary managed allocation. On return the runtime releases the call’s arena allocations together. [How it runs fast](performance.md)
 

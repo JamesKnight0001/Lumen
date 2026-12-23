@@ -13,8 +13,9 @@
      until all threads stand still.
 
    No error is raised and no code of the program runs while a lock is held. The
-   keys of a map can have an `__eq__` or `__hash__` of the program: such a map
-   (STATE_KEYS_RUN_CODE) takes no lock, and the program needs a mutex. */
+   keys of a map can have an `__eq__` of the program: a search in such a map
+   (STATE_KEYS_RUN_CODE) gives the lock back for each comparison and starts
+   again if the map has changed (idx_probe_code). */
 
 LumenVal lumen_list_new(int64_t n);
 LumenVal lumen_map_new(void);

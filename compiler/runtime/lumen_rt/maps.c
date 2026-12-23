@@ -1,21 +1,19 @@
 
-/* O2: 32-bit hash fragment stored alongside the slot inside LumenMapBucket. */
-static inline uint32_t hash_frag(size_t h) {
-    uint64_t x = (uint64_t)h;
-    return (uint32_t)(x ^ (x >> 32));
+/* A bucket keeps the top half of the hash. It rejects most other keys, and it
+   says where the search for this key starts, so that a table can grow and close
+   gaps without the keys: their `__hash__` runs once. */
+static inline uint32_t hash_frag(size_t h) { return (uint32_t)((uint64_t)h >> 32); }
+
+/* The bucket where a search starts. `hash_word` multiplies, which mixes upwards
+   only: the low bits of the hash of 1.5 or of 1 << 20 are zero. So it is the
+   top bits. `cap` is a power of two, 8 or more. */
+static inline size_t idx_home(uint32_t frag, size_t cap) {
+    return (size_t)((uint64_t)frag << 32 >> (__builtin_clzll(cap) + 1));
 }
 
-/* The bucket where the search for a hash starts. `hash_word` multiplies, which
-   mixes upwards only: the low bits of the hash of 1.5 or of 1 << 20 are zero.
-   So the bucket is the top bits. `cap` is a power of two, 8 or more. */
-static inline size_t idx_home(size_t h, size_t cap) {
-    return (size_t)((uint64_t)h >> (__builtin_clzll(cap) + 1));
-}
-
-static size_t idx_empty(const LumenMap *m, size_t h) {
-    size_t mask = m->idx_cap - 1;
-    size_t i = idx_home(h, m->idx_cap);
-    while (m->buckets[i].slot) i = (i + 1) & mask;
+static size_t idx_empty(const LumenMapBucket *buckets, size_t cap, uint32_t frag) {
+    size_t i = idx_home(frag, cap);
+    while (buckets[i].slot) i = (i + 1) & (cap - 1);
     return i;
 }
 
@@ -23,26 +21,20 @@ static size_t idx_empty(const LumenMap *m, size_t h) {
 __attribute__((noinline, cold))
 #endif
 static void idx_grow(LumenMap *m) {
-    size_t cap = lumen_size_mul(m->idx_cap, 2, "map index too large");
-    size_t bbytes = lumen_size_mul(cap, sizeof(LumenMapBucket), "map index too large");
+    size_t old_cap = m->idx_cap;
+    size_t cap = lumen_size_mul(old_cap, 2, "map index too large");
+    size_t bytes = lumen_size_mul(cap, sizeof(LumenMapBucket), "map index too large");
     LumenMapBucket *old = m->buckets;
-    int shared = is_shared(m);
-    LumenMapBucket *buckets = m->rc == ARENA_RC ? arena_alloc(bbytes)
-                              : shared          ? xalloc_uninit(bbytes)
-                                                : xrealloc(old, bbytes);
-    memset(buckets, 0, bbytes);
-    size_t cursor = 0;
-    const LumenMapEntry *entry;
-    while ((entry = map_next_entry(m, &cursor))) {
-        size_t h = val_hash(entry->key);
-        size_t i = idx_home(h, cap);
-        while (buckets[i].slot) i = (i + 1) & (cap - 1);
-        buckets[i] = (LumenMapBucket){(uint32_t)cursor, hash_frag(h)};
-    }
+    LumenMapBucket *buckets = m->rc == ARENA_RC ? arena_alloc(bytes) : xalloc_uninit(bytes);
+    memset(buckets, 0, bytes);
+    /* The old table is almost in the order of the hashes, and so is the new one. */
+    for (size_t i = 0; i < old_cap; i++)
+        if (old[i].slot) buckets[idx_empty(buckets, cap, old[i].frag)] = old[i];
     /* In this order for map_find_shared. */
     __atomic_store_n(&m->buckets, buckets, __ATOMIC_RELEASE);
     __atomic_store_n(&m->idx_cap, cap, __ATOMIC_RELEASE);
-    if (shared) gc_retire(old, cap / 2 * sizeof(LumenMapBucket));
+    if (is_shared(m)) gc_retire(old, old_cap * sizeof(LumenMapBucket));
+    else if (m->rc != ARENA_RC) xfree(old);
 }
 
 static inline int map_key_eq(LumenVal stored, LumenVal key, int int_key) {
@@ -60,7 +52,7 @@ static inline uint32_t idx_probe(const LumenMap *m, LumenVal key, size_t h, size
     const LumenMapBucket *buckets = m->buckets;
     size_t mask = m->idx_cap - 1;
     uint32_t frag = hash_frag(h);
-    size_t i = idx_home(h, m->idx_cap);
+    size_t i = idx_home(frag, m->idx_cap);
     uint32_t slot;
     while ((slot = buckets[i].slot)) {
         if (buckets[i].frag == frag) {
@@ -78,8 +70,7 @@ static inline uint32_t idx_probe(const LumenMap *m, LumenVal key, size_t h, size
 static void idx_erase(LumenMap *m, size_t hole) {
     size_t mask = m->idx_cap - 1;
     for (size_t i = (hole + 1) & mask; m->buckets[i].slot; i = (i + 1) & mask) {
-        size_t slot = m->buckets[i].slot - 1;
-        size_t home = idx_home(val_hash(m->entries[slot].key), m->idx_cap);
+        size_t home = idx_home(m->buckets[i].frag, m->idx_cap);
         if (((hole - home) & mask) < ((i - home) & mask)) {
             m->buckets[hole] = m->buckets[i];
             hole = i;
@@ -88,21 +79,20 @@ static void idx_erase(LumenMap *m, size_t hole) {
     m->buckets[hole].slot = 0;
 }
 
+/* Moves the entries together that deletions have left apart. */
 static void map_compact(LumenMap *m) {
+    uint32_t *moved = xalloc_uninit((m->used ? m->used : 1) * sizeof(uint32_t));
     size_t write = 0, cursor = 0;
     const LumenMapEntry *entry;
     while ((entry = map_next_entry(m, &cursor))) {
-        if (write != cursor - 1) {
-            // Match the old slot itself because NaN keys are unequal to themselves.
-            size_t mask = m->idx_cap - 1;
-            size_t i = idx_home(val_hash(entry->key), m->idx_cap);
-            while (m->buckets[i].slot != cursor) i = (i + 1) & mask;
-            m->buckets[i].slot = (uint32_t)(write + 1);
-            m->entries[write] = *entry;
-        }
+        moved[cursor - 1] = (uint32_t)(write + 1);
+        if (write != cursor - 1) m->entries[write] = *entry;
         write++;
     }
     m->used = write;
+    for (size_t i = 0; i < m->idx_cap; i++)
+        if (m->buckets[i].slot) m->buckets[i].slot = moved[m->buckets[i].slot - 1];
+    xfree(moved);
 }
 
 // Tiny maps use a short linear scan for reads. Writes always maintain the index.
@@ -143,19 +133,9 @@ static void map_grow_entries(LumenMap *m) {
     m->cap = ncap;
 }
 
-/* Whether to hash or compare this key may run code of the program. */
-static int key_runs_code(LumenVal key) {
-    return lumen_find_op(key, LUMEN_OP_EQ) || lumen_find_op(key, LUMEN_OP_HASH);
-}
-
-/* A change of a map, with its lock if it is shared. */
-static inline LumenLock *map_change_begin(LumenMap *m) {
-    return m->state & STATE_KEYS_RUN_CODE ? NULL : change_begin(m, &m->state);
-}
-
-static inline void map_put(LumenMap *m, LumenVal key, size_t h, LumenVal val) {
-    size_t i;
-    uint32_t slot = idx_probe(m, key, h, &i);
+/* Stores a value where idx_probe has looked: in entry `slot`, or in a new entry
+   for bucket `i` if that is 0. */
+static inline void map_put_at(LumenMap *m, LumenVal key, size_t h, LumenVal val, uint32_t slot, size_t i) {
     if (slot) {
         m->entries[slot - 1].val = val;
         return;
@@ -169,7 +149,7 @@ static inline void map_put(LumenMap *m, LumenVal key, size_t h, LumenVal val) {
     if (m->idx_cap > SIZE_MAX / 7 || len > SIZE_MAX / 10) lumen_die("map too large");
     if (len * 10 >= m->idx_cap * 7) {
         idx_grow(m);
-        i = idx_empty(m, h);
+        i = idx_empty(m->buckets, m->idx_cap, hash_frag(h));
     }
     m->entries[m->used++] = (LumenMapEntry){key, val};
     /* The slot last: map_find_shared goes from there to the entry. */
@@ -178,11 +158,115 @@ static inline void map_put(LumenMap *m, LumenVal key, size_t h, LumenVal val) {
     m->len = len;
 }
 
+static inline void map_put(LumenMap *m, LumenVal key, size_t h, LumenVal val) {
+    size_t i;
+    uint32_t slot = idx_probe(m, key, h, &i);
+    map_put_at(m, key, h, val, slot, i);
+}
+
+static void map_take_at(LumenMap *m, uint32_t slot, size_t i) {
+    idx_erase(m, i);
+    m->entries[slot - 1] = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
+    m->len--;
+    if (m->len <= m->used / 2) map_compact(m);
+}
+
+/* ---- Keys with an `__eq__` of their own ----
+   The method is code of the program. It can change or read this map, raise, or
+   wait for a lock that another thread holds while that thread waits for this
+   map. So it runs while no lock is held, and when the map has changed
+   meanwhile, the search starts again. */
+
+/* Begins to use such a map. The answer is the lock, or NULL if no other thread
+   can reach the map. */
+static LumenLock *map_enter(LumenMap *m) {
+    LumenLock *lock = is_shared(m) ? change_lock_of(m) : NULL;
+    if (lock) lumen_lock_acq(lock);
+    return lock;
+}
+static void map_leave(LumenLock *lock) {
+    if (lock) lumen_lock_rel(lock);
+}
+
+static uint32_t idx_probe_code(LumenMap *m, LumenVal key, size_t h, size_t *bucket, LumenLock **lock) {
+    uint32_t frag = hash_frag(h);
+again:;
+    uint32_t seen = m->state;
+    size_t i = idx_home(frag, m->idx_cap);
+    uint32_t slot;
+    for (; (slot = m->buckets[i].slot); i = (i + 1) & (m->idx_cap - 1)) {
+        if (m->buckets[i].frag != frag) continue;
+        LumenVal stored = m->entries[slot - 1].key;
+        /* A struct is equal to structs only: `__eq__` never gets a number. */
+        if ((obj_kind(stored) == OBJ_STRUCT) != (obj_kind(key) == OBJ_STRUCT)) continue;
+        map_leave(*lock);
+        int equal = vals_eq(stored, key);
+        *lock = map_enter(m);
+        if (m->state != seen) goto again;
+        if (equal) break;
+    }
+    *bucket = i;
+    return slot;
+}
+
+/* The steps of `state` tell idx_probe_code, and threads that copy the map, that
+   it changes. */
+static void map_step(LumenMap *m) {
+    __atomic_store_n(&m->state, m->state + STATE_STEP, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+static __attribute__((noinline)) void map_set_code(LumenMap *m, LumenVal key, LumenVal val) {
+    size_t i, h = val_hash(key);
+    LumenLock *lock;
+    uint32_t slot;
+    for (;;) {
+        int shared = is_shared(m);
+        if (shared) { gc_share(key); gc_share(val); }
+        lock = map_enter(m);
+        slot = idx_probe_code(m, key, h, &i, &lock);
+        if (shared == (lock != NULL)) break;
+        map_leave(lock); /* `__eq__` has given the map to another thread */
+    }
+    if (m->used >= UINT32_MAX - 1 && m->used == m->len) {
+        map_leave(lock);
+        lumen_die("map too large");
+    }
+    map_step(m);
+    m->state |= STATE_KEYS_RUN_CODE;
+    map_put_at(m, key, h, val, slot, i);
+    map_step(m);
+    map_leave(lock);
+}
+
+static __attribute__((noinline)) int map_find_code(LumenMap *m, LumenVal key, LumenVal *val) {
+    size_t i, h = val_hash(key);
+    LumenLock *lock = map_enter(m);
+    uint32_t slot = idx_probe_code(m, key, h, &i, &lock);
+    if (slot) *val = m->entries[slot - 1].val;
+    map_leave(lock);
+    return slot != 0;
+}
+
+static __attribute__((noinline)) LumenVal map_remove_code(LumenMap *m, LumenVal key) {
+    size_t i, h = val_hash(key);
+    LumenLock *lock = map_enter(m);
+    uint32_t slot = idx_probe_code(m, key, h, &i, &lock);
+    LumenVal val = slot ? m->entries[slot - 1].val : lumen_nil();
+    if (slot) {
+        map_step(m);
+        map_take_at(m, slot, i);
+        map_step(m);
+    }
+    map_leave(lock);
+    return val;
+}
+
 static __attribute__((noinline)) void map_set_shared(LumenMap *m, LumenVal key, LumenVal val) {
     gc_share(key);
     gc_share(val);
     size_t h = val_hash(key);
-    LumenLock *held = map_change_begin(m);
+    LumenLock *held = change_begin(m, &m->state);
     if (m->used >= UINT32_MAX - 1 && m->used == m->len) change_fail(held, &m->state, "map too large");
     map_put(m, key, h, val);
     change_end(held, &m->state);
@@ -190,10 +274,10 @@ static __attribute__((noinline)) void map_set_shared(LumenMap *m, LumenVal key, 
 
 void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
     LumenMap *m = as_map(mv);
-    if (__builtin_expect(lumen_has_ops, 0) && !(m->state & STATE_KEYS_RUN_CODE) && key_runs_code(key)) {
-        LumenLock *held = change_begin(m, &m->state);
-        m->state |= STATE_KEYS_RUN_CODE;
-        change_end(held, &m->state);
+    if (__builtin_expect(lumen_has_ops, 0)
+        && ((m->state & STATE_KEYS_RUN_CODE) || lumen_find_op(key, LUMEN_OP_EQ))) {
+        map_set_code(m, key, val);
+        return;
     }
     if (is_shared(m)) { map_set_shared(m, key, val); return; }
     map_put(m, key, val_hash(key), val);
@@ -213,12 +297,15 @@ static __attribute__((noinline)) int map_find_shared(LumenMap *m, LumenVal key, 
         size_t mask = __atomic_load_n(&m->idx_cap, __ATOMIC_ACQUIRE) - 1;
         const LumenMapBucket *buckets = __atomic_load_n(&m->buckets, __ATOMIC_ACQUIRE);
         int found = 0;
-        for (size_t n = 0, i = idx_home(h, mask + 1); n <= mask; n++, i = (i + 1) & mask) {
+        for (size_t n = 0, i = idx_home(frag, mask + 1); n <= mask; n++, i = (i + 1) & mask) {
             uint32_t slot = __atomic_load_n(&buckets[i].slot, __ATOMIC_ACQUIRE);
             if (!slot) break;
             if (__atomic_load_n(&buckets[i].frag, __ATOMIC_RELAXED) != frag) continue;
             const LumenMapEntry *entry = &__atomic_load_n(&m->entries, __ATOMIC_ACQUIRE)[slot - 1];
-            if (!map_key_eq(__atomic_load_n(&entry->key, __ATOMIC_RELAXED), key, int_key)) continue;
+            LumenVal stored = __atomic_load_n(&entry->key, __ATOMIC_RELAXED);
+            /* The collector may free `buckets` while the program runs. */
+            if (__builtin_expect(lumen_has_ops, 0) && lumen_find_op(stored, LUMEN_OP_EQ)) return map_find_code(m, key, val);
+            if (!map_key_eq(stored, key, int_key)) continue;
             *val = __atomic_load_n(&entry->val, __ATOMIC_RELAXED);
             found = 1;
             break;
@@ -226,14 +313,18 @@ static __attribute__((noinline)) int map_find_shared(LumenMap *m, LumenVal key, 
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&m->state, __ATOMIC_RELAXED) == seen) return found;
     }
-    LumenLock *held = m->state & STATE_KEYS_RUN_CODE ? NULL : change_lock_of(m);
-    if (held) lumen_lock_acq(held);
+    LumenLock *held = map_enter(m);
+    if (m->state & STATE_KEYS_RUN_CODE) {
+        map_leave(held);
+        return map_find_code(m, key, val);
+    }
     ptrdiff_t found = map_find(m, key);
     if (found >= 0) *val = m->entries[found].val;
-    if (held) lumen_lock_rel(held);
+    map_leave(held);
     return found >= 0;
 }
 static inline int map_read(LumenMap *m, LumenVal key, LumenVal *val) {
+    if (__builtin_expect(m->state & STATE_KEYS_RUN_CODE, 0)) return map_find_code(m, key, val);
     if (is_shared(m)) return map_find_shared(m, key, val);
     ptrdiff_t found = map_find(m, key);
     if (found < 0) return 0;

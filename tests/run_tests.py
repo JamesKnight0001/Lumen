@@ -199,6 +199,7 @@ CASES = [
     ("tests/regressions/thread_memory.lm", "native", None),  # shared objects are freed, also at the end of a thread
     ("tests/regressions/thread_waits.lm", "native", None),  # a collection while other threads wait
     ("tests/regressions/thread_statics.lm", "native_llvm", None),  # threads that write a static
+    ("tests/regressions/struct_key_methods.lm", "both", None),  # keys whose methods change the map, raise or have no hash
     ("tests/regressions/thread_races.lm", "native", None),  # threads that change one list, map or set
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
@@ -249,8 +250,7 @@ CASES = [
     ("tests/regressions/sort_order.lm", "both", None),
     ("tests/regressions/sort_lists_and_structs.lm", "both", None),
     ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash
-    # "hosted": native programs lose these keys in maps with more than 8 entries (fixed separately).
-    ("tests/regressions/struct_keys_without_hash.lm", "hosted", "20 217\ntrue false 7\n30 nil 19\n"),
+    ("tests/regressions/struct_keys_without_hash.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),

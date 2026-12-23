@@ -68,18 +68,12 @@ LumenVal lumen_map_remove(LumenVal mv, LumenVal key) {
     /* `remove` on a list removes the first equal element. */
     if (lumen_is_ptr(mv) && ((LumenObj *)unbox_ptr(mv))->kind == OBJ_LIST) return lumen_list_remove_value(mv, key);
     LumenMap *m = as_map(mv);
+    if (__builtin_expect(m->state & STATE_KEYS_RUN_CODE, 0)) return map_remove_code(m, key);
     size_t i, h = val_hash(key);
-    LumenLock *held = map_change_begin(m);
-    LumenVal v = lumen_nil();
+    LumenLock *held = change_begin(m, &m->state);
     uint32_t slot = idx_probe(m, key, h, &i);
-    if (slot) {
-        LumenMapEntry *entry = &m->entries[slot - 1];
-        v = entry->val;
-        idx_erase(m, i);
-        *entry = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
-        m->len--;
-        if (m->len <= m->used / 2) map_compact(m);
-    }
+    LumenVal v = slot ? m->entries[slot - 1].val : lumen_nil();
+    if (slot) map_take_at(m, slot, i);
     change_end(held, &m->state);
     return v;
 }

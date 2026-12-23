@@ -14,7 +14,7 @@ static void check_deletion(int arena) {
         char name[32];
         snprintf(name, sizeof name, "key-%d", candidate);
         LumenVal key = lumen_str_new(name);
-        if (idx_home(val_hash(key), 32) != 31) continue;
+        if (idx_home(hash_frag(val_hash(key)), 32) != 31) continue;
         keys[n] = key;
         values[n] = lumen_list_new(1);
         lumen_map_set(map, key, values[n]);

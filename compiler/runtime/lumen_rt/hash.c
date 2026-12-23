@@ -77,6 +77,9 @@ static size_t nonint_hash(LumenVal v) {
     } else if (lumen_has_ops) {
         void *fn = lumen_find_op(v, LUMEN_OP_HASH);
         if (fn) h = (uint64_t)lumen_require_int(run1(fn, v), "__hash__ must return int");
+        /* With `__eq__` alone nothing says which keys are equal, so all of them
+           start in one place and `__eq__` decides. */
+        else if (lumen_find_op(v, LUMEN_OP_EQ)) h = UINT64_C(0x6b65792d6f662d65);
     }
     return hash_word(h);
 }

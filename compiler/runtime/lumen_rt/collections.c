@@ -38,7 +38,8 @@ LumenVal lumen_set_intersect(LumenVal av, LumenVal bv) {
     LumenVal out = lumen_map_new();
     size_t c = 0; const LumenMapEntry *e;
     while ((e = map_next_entry(a, &c))) {
-        if (lumen_truthy(lumen_map_has(bv, e->key))) lumen_map_set(out, e->key, lumen_true());
+        LumenVal key = e->key; /* `__eq__` may change the map that `e` is in */
+        if (lumen_truthy(lumen_map_has(bv, key))) lumen_map_set(out, key, lumen_true());
     }
     return out;
 }
@@ -48,18 +49,21 @@ LumenVal lumen_set_diff(LumenVal av, LumenVal bv) {
     LumenVal out = lumen_map_new();
     size_t c = 0; const LumenMapEntry *e;
     while ((e = map_next_entry(a, &c))) {
-        if (!lumen_truthy(lumen_map_has(bv, e->key))) lumen_map_set(out, e->key, lumen_true());
+        LumenVal key = e->key; /* `__eq__` may change the map that `e` is in */
+        if (!lumen_truthy(lumen_map_has(bv, key))) lumen_map_set(out, key, lumen_true());
     }
     return out;
 }
 LumenVal lumen_set_clear(LumenVal sv) {
     LumenMap *m = as_map(sv);
-    LumenLock *held = map_change_begin(m);
+    LumenLock *held = map_enter(m);
+    map_step(m);
     for (size_t i = 0; i < m->used; i++) m->entries[i] = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
     if (m->buckets && m->idx_cap > 0) memset(m->buckets, 0, m->idx_cap * sizeof(LumenMapBucket));
     m->len = 0;
     m->used = 0;
-    change_end(held, &m->state);
+    map_step(m);
+    map_leave(held);
     return lumen_nil();
 }
 

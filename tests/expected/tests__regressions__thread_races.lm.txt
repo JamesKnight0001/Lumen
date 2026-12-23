@@ -9,4 +9,5 @@ remove 0 0
 mixed 0
 walk 0
 points 0 true 499 true
+cells 0 840 840
 sort_by 220 41310 359

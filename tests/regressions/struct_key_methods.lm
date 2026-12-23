@@ -1,0 +1,83 @@
+# Methods of struct keys that do more than compare: the map stays whole.
+
+# Equal without a hash: `__eq__` alone finds the key, in maps of any size.
+struct Name:
+    text: str
+
+impl Name:
+    fn __eq__(self, other): return self.text.lower() == other.text.lower()
+
+# `__eq__` puts new entries into the map that is searched, so it grows and moves.
+struct Busy:
+    x: int
+    owner: map
+
+impl Busy:
+    fn __hash__(self): return 1
+    fn __eq__(self, other):
+        if self.owner.len() < 200:
+            for i in 0..100:
+                self.owner[1000 + self.owner.len()] = i
+        return self.x == other.x
+
+struct Picky:
+    x: int
+
+impl Picky:
+    fn __hash__(self): return self.x % 4
+    fn __eq__(self, other):
+        if other.x > 100:
+            raise f"no {other.x}"
+        return self.x == other.x
+
+struct Untyped:
+    x: int
+
+impl Untyped:
+    fn __hash__(self): return "one"
+    fn __eq__(self, other): return true
+
+fn main():
+    for n in [1, 5, 40]:
+        let m = {}
+        for i in 0..n:
+            m[Name(text: f"Key{i}")] = i
+        m[Name(text: "KEY0")] = 70
+        print(n, m.len(), m[Name(text: "key0")], m.has(Name(text: "kEy4")), m.get(Name(text: "other")))
+        print(m.remove(Name(text: "KEY0")), m.len(), m.has(Name(text: "Key0")))
+
+    let owner = {}
+    for i in 0..12:
+        owner[Busy(x: i, owner: owner)] = i
+    print(owner.len(), owner.get(Busy(x: 11, owner: owner)), owner.get(Busy(x: 50, owner: owner)))
+    print(owner.remove(Busy(x: 3, owner: owner)), owner.len(), owner.get(Busy(x: 4, owner: owner)))
+
+    # Other keys with the same hash are not given to `__eq__`.
+    let mixed = {1: "int"}
+    mixed[Name(text: "a")] = "name"
+    mixed[Picky(x: 1)] = "picky"
+    mixed["a"] = "text"
+    print(mixed[1], mixed[Name(text: "A")], mixed[Picky(x: 1)], mixed["a"], mixed.has(2), mixed.len())
+
+    let picky = {}
+    for i in 0..20:
+        picky[Picky(x: i)] = i
+    for f in [fn(k) = picky.get(k), fn(k) = picky.remove(k), fn(k) = picky.has(k)]:
+        try:
+            f(Picky(x: 104))
+        catch e:
+            print(e)
+    try:
+        picky[Picky(x: 105)] = 1
+    catch e:
+        print(e)
+    print(picky.len(), [picky[Picky(x: i)] for i in 0..20])
+
+    try:
+        let m = {}
+        m[Untyped(x: 1)] = 1
+        print("stored")
+    catch e:
+        print(e)
+
+main()

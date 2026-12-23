@@ -1,0 +1,15 @@
+1 1 70 false nil
+70 0 false
+5 5 70 true nil
+70 4 false
+40 40 70 true nil
+70 39 false
+212 11 nil
+3 211 4
+int name picky text false 4
+no 104
+no 104
+no 104
+no 105
+20 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+__hash__ must return int
