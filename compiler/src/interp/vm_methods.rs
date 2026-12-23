@@ -224,21 +224,7 @@ impl Interp {
                         let s: f64 = items.iter().map(num_of).sum();
                         return Ok(Some(Value::Float(s)));
                     }
-                    if items.is_empty() {
-                        return Err(format!("{name}() of empty list"));
-                    }
-                    let mut best = items[0].clone();
-                    for v in items.iter().skip(1) {
-                        let take = if name == "min" {
-                            num_of(v) < num_of(&best)
-                        } else {
-                            num_of(v) > num_of(&best)
-                        };
-                        if take {
-                            best = v.clone();
-                        }
-                    }
-                    return Ok(Some(best));
+                    return Ok(Some(order::pick(name, &items)?));
                 }
                 Ok(None)
             }
@@ -287,19 +273,7 @@ impl Interp {
                         Ok(Some(Value::Nil))
                     }
                     "sort" => {
-                        let mut sort_err: Option<String> = None;
-                        items.borrow_mut().sort_by(|a, b| match cmp_values(a, b) {
-                            Ok(o) => o,
-                            Err(e) => {
-                                if sort_err.is_none() {
-                                    sort_err = Some(e);
-                                }
-                                std::cmp::Ordering::Equal
-                            }
-                        });
-                        if let Some(e) = sort_err {
-                            return Err(e);
-                        }
+                        order::sort(&mut items.borrow_mut())?;
                         Ok(Some(Value::Nil))
                     }
                     "pop" => items

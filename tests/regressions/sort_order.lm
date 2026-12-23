@@ -1,0 +1,75 @@
+# sort, sort_by, min and max use one order on every engine. Equal items keep
+# their places, NaN goes last, and a sort that fails leaves the list alone.
+let nan = 1e308 * 10.0 - 1e308 * 10.0
+
+let xs = [5, 4, "a", 3, 2, 1]
+for sort in [fn() = xs.sort(), fn() = xs.sort_by(fn(x) = x), fn() = [true, false].sort()]:
+    try:
+        sort()
+    catch e:
+        print("error:", e)
+print(xs)
+let one = [nil]
+one.sort()
+print(one)
+
+let ns = [3.0, nan, 1, 2.5, nan, -1.0]
+ns.sort()
+print(ns)
+
+# An integer and a float compare exactly, above 2 ** 53 too.
+let big = 9007199254740992
+let close = [big + 3, big + 1, 9007199254740994.0, big + 2, big, 1e20, -1e20]
+close.sort()
+print(close)
+print(min([big + 1, big]), max([big, big + 1]), max([big, 9007199254740992.0]))
+print(min(["b", "a", "c"]), max("b", "c", "a"), min(2, 1.5), max([1, 1.0]))
+
+# Pseudo-random numbers with many equal keys and some NaN.
+fn numbers(n, limit):
+    let out = []
+    let s = 12345
+    for i in 0..n:
+        s = (s * 1103515245 + 12345) % 2147483648
+        out.push((s / 65536) % limit)
+    return out
+
+fn in_order(items):
+    for i in 1..len(items):
+        if items[i - 1] > items[i]:
+            return false
+    return true
+
+for n in [2, 11, 12, 13, 24, 25, 100, 1000, 5000]:
+    let ints = numbers(n, 1000)
+    let mixed = []
+    for i, x in ints.enumerate():
+        mixed.push(nan if x % 50 == 7 else x if i % 2 == 0 else x * 1.0)
+    let strings = ints.map(fn(x) = str(x))
+    let total = sum(ints)
+    ints.sort()
+    mixed.sort()
+    strings.sort()
+    let rows = numbers(n, 10).enumerate()
+    rows.sort_by(fn(r) = r[1])
+    let stable = true
+    for i in 1..n:
+        let a, b = [rows[i - 1], rows[i]]
+        if a[1] > b[1] or (a[1] == b[1] and a[0] > b[0]):
+            stable = false
+    print(n, in_order(ints), sum(ints) == total, in_order(mixed), in_order(strings), stable)
+
+let ties = []
+for i in 0..20:
+    ties.push(i % 3)
+    ties.push((i % 3) * 1.0)
+ties.sort()
+print(ties)
+
+# Strings that differ late, at a zero byte or only in length.
+let words = ["abcdefghi", "é", "abcdefgh", "abcdefghb", "abcdefg", "b", "", "a\0", "a", "a\0b", "abcdefgh"]
+words.sort()
+print(words.map(fn(w) = len(w)), words[0], words[4], words[len(words) - 1])
+let people = [["bo", 2], ["al", 1], ["bo", 1], ["al", 0]]
+people.sort_by(fn(p) = p[0])
+print(people)

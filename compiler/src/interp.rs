@@ -16,6 +16,7 @@ mod expressions;
 mod calls;
 mod operators;
 pub(crate) use operators::unary_error;
+pub(crate) mod order;
 mod string_methods;
 mod vm_methods;
 pub(crate) use string_methods::{is_string_method, string_method};
@@ -948,20 +949,6 @@ pub(crate) fn num_of(v: &Value) -> f64 {
         Value::Int(n) => *n as f64,
         Value::Float(x) => *x,
         _ => 0.0,
-    }
-}
-
-// Total order for sort(): numbers (int/float mixed) numerically, strings
-// lexicographically, anything else an error.
-pub(crate) fn cmp_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
-    use Value::*;
-    match (a, b) {
-        (Int(x), Int(y)) => Ok(x.cmp(y)),
-        (Str(x), Str(y)) => Ok(x.cmp(y)),
-        (Int(_) | Float(_), Int(_) | Float(_)) => {
-            Ok(num_of(a).partial_cmp(&num_of(b)).unwrap_or(std::cmp::Ordering::Equal))
-        }
-        _ => Err("sort requires all numbers or all strings".into()),
     }
 }
 

@@ -255,78 +255,6 @@ void lumen_list_reverse(LumenVal lst) {
     }
 }
 
-// Forward declarations for the sort helpers (defined below lumen_list_sort).
-static void isort_range(LumenList *l, size_t lo, size_t hi);
-static void qsort_range(LumenList *l, ptrdiff_t lo, ptrdiff_t hi);
-
-// Threshold below which insertion sort is faster than quick sort recursion.
-#define SORT_ISORT_THRESHOLD 16
-
-void lumen_list_sort(LumenVal lst) {
-    LumenList *l = unbox_ptr(lst);
-    // Quick sort with median-of-three pivot and insertion sort for small
-    // partitions. Replaces the original O(n²) insertion sort that took
-    // ~3.4s on 50k reverse-sorted elements; this is O(n log n) average.
-    if (l->len < 2) return;
-    qsort_range(l, 0, (ptrdiff_t)l->len - 1);
-}
-
-static void isort_range(LumenList *l, size_t lo, size_t hi) {
-    for (size_t i = lo + 1; i <= hi; i++) {
-        LumenVal key = l->items[i];
-        size_t j = i;
-        while (j > lo && num_cmp(l->items[j - 1], key) > 0) {
-            l->items[j] = l->items[j - 1];
-            j--;
-        }
-        l->items[j] = key;
-    }
-}
-
-static void qsort_range(LumenList *l, ptrdiff_t lo, ptrdiff_t hi) {
-    while (lo < hi) {
-        // Insertion sort for small partitions — avoids quicksort's
-        // recursion overhead on tiny ranges.
-        if (hi - lo < SORT_ISORT_THRESHOLD) {
-            isort_range(l, (size_t)lo, (size_t)hi);
-            return;
-        }
-        // Median-of-three pivot selection: sort lo/mid/hi, then use mid as
-        // the pivot (moved to hi-1 for the Hoare-style partition loop).
-        size_t mid = lo + (hi - lo) / 2;
-        if (num_cmp(l->items[lo], l->items[mid]) > 0) {
-            LumenVal t = l->items[lo]; l->items[lo] = l->items[mid]; l->items[mid] = t;
-        }
-        if (num_cmp(l->items[lo], l->items[hi]) > 0) {
-            LumenVal t = l->items[lo]; l->items[lo] = l->items[hi]; l->items[hi] = t;
-        }
-        if (num_cmp(l->items[mid], l->items[hi]) > 0) {
-            LumenVal t = l->items[mid]; l->items[mid] = l->items[hi]; l->items[hi] = t;
-        }
-        LumenVal pivot = l->items[mid];
-        LumenVal tmp = l->items[mid]; l->items[mid] = l->items[hi - 1]; l->items[hi - 1] = tmp;
-        // Hoare partition: scan from both ends toward the middle.
-        ptrdiff_t i = lo, j = hi - 1;
-        while (1) {
-            do { i++; } while (num_cmp(l->items[i], pivot) < 0);
-            do { j--; } while (num_cmp(l->items[j], pivot) > 0);
-            if (i >= j) break;
-            LumenVal t = l->items[i]; l->items[i] = l->items[j]; l->items[j] = t;
-        }
-        // Restore pivot to position i.
-        tmp = l->items[i]; l->items[i] = l->items[hi - 1]; l->items[hi - 1] = tmp;
-        // Recurse on the smaller side, loop on the larger — bounds stack
-        // depth to O(log n) on the worst case instead of O(n).
-        if (i - lo < hi - i) {
-            qsort_range(l, lo, i - 1);
-            lo = i + 1;
-        } else {
-            qsort_range(l, i + 1, hi);
-            hi = i - 1;
-        }
-    }
-}
-
 LumenVal lumen_func_new(void *code, int64_t arity) {
     LumenFunc *fn = xalloc(sizeof(LumenFunc));
     gc_register(fn);
@@ -574,6 +502,7 @@ LumenVal lumen_builtin_push8(LumenVal v, LumenVal a, LumenVal b, LumenVal c, Lum
     lumen_list_push(v, g); lumen_list_push(v, h); return lumen_nil();
 }
 LumenVal lumen_builtin_reverse(LumenVal v) { lumen_list_reverse(v); return lumen_nil(); }
+void lumen_list_sort(LumenVal lst);
 LumenVal lumen_builtin_sort(LumenVal v) { lumen_list_sort(v); return lumen_nil(); }
 LumenVal lumen_builtin_insert(LumenVal v, LumenVal idx, LumenVal x) {
     lumen_list_insert(v, lumen_to_int(idx), x); return lumen_nil();

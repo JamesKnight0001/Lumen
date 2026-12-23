@@ -567,6 +567,32 @@ LumenVal lumen_shr(LumenVal a, LumenVal b) {
 
 static int num_cmp_op(LumenVal a, LumenVal b, const char *op);
 static int num_cmp(LumenVal a, LumenVal b) { return num_cmp_op(a, b, NULL); }
+static int is_str(LumenVal v) {
+    return lumen_is_ptr(v) && ((LumenObj *)unbox_ptr(v))->kind == OBJ_STR;
+}
+static int is_num(LumenVal v) { return is_int(v) || is_double(v); }
+/* The order of two numbers for sort, min and max. It is exact, also between a
+   large integer and a float, and NaN comes after every other number. The same
+   as `order::numbers` in the compiler. */
+static int num_order(LumenVal a, LumenVal b) {
+    if (both_int(a, b)) {
+        int64_t x = lumen_to_int(a), y = lumen_to_int(b);
+        return x < y ? -1 : x > y;
+    }
+    if (is_int(b)) return -num_order(b, a);
+    double y = lumen_to_double(b);
+    if (is_double(a)) {
+        double x = lumen_to_double(a);
+        if (x != x || y != y) return (x != x) - (y != y);
+        return x < y ? -1 : x > y;
+    }
+    if (y != y || y >= 9223372036854775808.0) return -1;
+    if (y < -9223372036854775808.0) return 1;
+    int64_t x = lumen_to_int(a), whole = (int64_t)y;
+    if (x != whole) return x < whole ? -1 : 1;
+    double rest = y - (double)whole;
+    return rest > 0 ? -1 : rest < 0;
+}
 /* Three-way compare for `<`, `<=`, `>`, `>=`; `op` names the operator in
    the error (NULL keeps the generic message, as list sorting reports). */
 static int num_cmp_op(LumenVal a, LumenVal b, const char *op) {

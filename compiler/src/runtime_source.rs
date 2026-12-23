@@ -42,6 +42,7 @@ runtime_parts![
     "tensor",
     "collections",
     "decimal",
+    "sort",
     "io",
     "json_encoding",
     "json_parse",

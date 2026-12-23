@@ -31,6 +31,7 @@
 #include "lumen_rt/tensor.c"        /* tensor and dynamic libraries */
 #include "lumen_rt/collections.c"   /* set, deque, heap and byte buffers */
 #include "lumen_rt/decimal.c"       /* decimal numbers */
+#include "lumen_rt/sort.c"          /* sort and sort_by */
 #include "lumen_rt/io.c"            /* io, file extras and processes */
 #include "lumen_rt/json_encoding.c" /* json extras and encodings */
 #include "lumen_rt/json_parse.c"    /* json.parse */

@@ -1,5 +1,6 @@
 //! Sets, deques, heaps and byte buffers for the interpreter and VM.
 use super::*;
+use crate::interp::order;
 
 std::thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
@@ -60,14 +61,16 @@ pub(super) fn l1_heap_op<R>(id: i64, f: impl FnOnce(&mut Vec<Value>) -> R) -> Re
         Ok(f(hp))
     })
 }
+fn goes_before(a: &Value, b: &Value) -> bool {
+    order::compare(a, b) == Some(std::cmp::Ordering::Less)
+}
 pub(super) fn l1_heap_push(id: i64, val: Value) -> Result<Value, String> {
     l1_heap_op(id, |hp| {
         hp.push(val);
         let mut i = hp.len() - 1;
         while i > 0 {
             let p = (i - 1) / 2;
-            if crate::interp::cmp_values(&hp[i], &hp[p]).unwrap_or(std::cmp::Ordering::Equal)
-                == std::cmp::Ordering::Less
+            if goes_before(&hp[i], &hp[p])
             {
                 hp.swap(i, p);
                 i = p;
@@ -89,14 +92,12 @@ pub(super) fn l1_heap_pop(id: i64) -> Result<Value, String> {
             let (l, r) = (2 * i + 1, 2 * i + 2);
             let mut best = i;
             if l < hp.len()
-                && crate::interp::cmp_values(&hp[l], &hp[best]).unwrap_or(std::cmp::Ordering::Equal)
-                    == std::cmp::Ordering::Less
+                && goes_before(&hp[l], &hp[best])
             {
                 best = l;
             }
             if r < hp.len()
-                && crate::interp::cmp_values(&hp[r], &hp[best]).unwrap_or(std::cmp::Ordering::Equal)
-                    == std::cmp::Ordering::Less
+                && goes_before(&hp[r], &hp[best])
             {
                 best = r;
             }
@@ -112,7 +113,8 @@ pub(super) fn l1_heap_pop(id: i64) -> Result<Value, String> {
 pub(super) fn l1_heap_to_list(id: i64) -> Result<Value, String> {
     l1_heap_op(id, |hp| {
         let mut copy = hp.clone();
-        copy.sort_by(|a, b| crate::interp::cmp_values(a, b).unwrap_or(std::cmp::Ordering::Equal));
+        // Items without a common order stay as they are in the heap.
+        let _ = order::sort(&mut copy);
         list_val(copy)
     })
 }

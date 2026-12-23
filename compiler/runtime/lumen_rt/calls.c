@@ -476,12 +476,18 @@ LumenVal lumen_sum(LumenVal lst) {
     for (size_t i = 0; i < l->len; i++) s += as_num(l->items[i]);
     return lumen_from_double(s);
 }
+/* Whether `v` goes before `best` (`sign` -1) or after it (1). */
+static int picks(LumenVal v, LumenVal best, int sign) {
+    if (is_str(v) && is_str(best)) return num_cmp(v, best) * sign > 0;
+    double x = as_num(v), y = as_num(best);
+    return x == x && y == y && num_order(v, best) * sign > 0;
+}
 LumenVal lumen_min(LumenVal lst) {
     LumenList *l = unbox_ptr(lst);
     if (l->len == 0) { lumen_die("min of empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
-        if (as_num(l->items[i]) < as_num(best)) best = l->items[i];
+        if (picks(l->items[i], best, -1)) best = l->items[i];
     return best;
 }
 LumenVal lumen_max(LumenVal lst) {
@@ -489,7 +495,7 @@ LumenVal lumen_max(LumenVal lst) {
     if (l->len == 0) { lumen_die("max of empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
-        if (as_num(l->items[i]) > as_num(best)) best = l->items[i];
+        if (picks(l->items[i], best, 1)) best = l->items[i];
     return best;
 }
 LumenVal lumen_abs(LumenVal v) {

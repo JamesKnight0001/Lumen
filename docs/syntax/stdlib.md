@@ -20,8 +20,8 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `int(v)` | truncate a float toward zero or parse integer text; text must be a whole integer after surrounding whitespace, or it raises | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
 | `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
-| `min(list)`, `min(a, b, ...)` | smallest number | `min([3,1,4])` -> `1` |
-| `max(list)`, `max(a, b, ...)` | largest number | `max(3, 4)` -> `4` |
+| `min(list)`, `min(a, b, ...)` | smallest number or string | `min([3,1,4])` -> `1` |
+| `max(list)`, `max(a, b, ...)` | largest number or string | `max(3, 4)` -> `4` |
 | `sum(list)` | sum (int if all ints, else float) | `sum([1,2,3])` -> `6` |
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
@@ -99,13 +99,13 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.reduce(init, f)` | fold elements left-to-right from `init` | `[1,2,3].reduce(0, fn(a,b) = a + b)` -> `6` |
 | `xs.flat_map(f)` | map and flatten one level of nested lists | `[[1],[2,3]].flat_map(fn(x) = x)` -> `[1,2,3]` |
 | `xs.any(p)` / `xs.all(p)` | true if any / every element matches predicate `p` | `[2,4].all(fn(x) = x % 2 == 0)` -> `true` |
-| `xs.sort_by(key_fn)` | sort in place using comparator/key function | `xs.sort_by(fn(x) = -x)` |
+| `xs.sort_by(key_fn)` | sort in place by what `key_fn(item)` returns; items with equal keys keep their order | `xs.sort_by(fn(x) = -x)` |
 | `xs.chunk(n)` | split list into chunks of size `n` | `[1,2,3,4].chunk(2)` -> `[[1,2],[3,4]]` |
 | `xs.group_by(key_fn)` | group elements into a map keyed by `key_fn(x)` | `xs.group_by(fn(s) = s.len())` |
 | `xs.zip(other)` / `xs.enumerate()` | pair elements or attach indices as `[idx, val]` | `["a","b"].enumerate()` |
 | `xs.repeat(n)` | repeat list contents `n` times | `[1,2].repeat(2)` -> `[1,2,1,2]` |
 | `xs.join(sep)` | join string elements | `["a","b"].join("-")` -> `"a-b"` |
-| `xs.sort()` | sort numbers numerically or strings by byte order, in place | `xs.sort()` |
+| `xs.sort()` | sort numbers numerically (NaN last) or strings by byte order, in place; other or mixed items are an error and leave the list as it was | `xs.sort()` |
 | `xs.reverse()` | reverse in place | `xs.reverse()` |
 | `xs[i]` / `xs[lo:hi]` | index / slice | `[10,20][1]` -> `20` |
 

@@ -5,7 +5,7 @@
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
 use crate::interp::{
-    check_range_size, cmp_values, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
+    check_range_size, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;

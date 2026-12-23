@@ -221,31 +221,6 @@ LumenVal lumen_list_all(LumenVal lv, LumenVal f) {
     (void)snap_keep;
     return lumen_true();
 }
-LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
-    volatile LumenVal snap_keep;
-    LumenList *s = l1_snapshot_list(lv, "sort_by() on non-list", (LumenVal *)&snap_keep);
-    if (s->len < 2) { (void)snap_keep; return lumen_nil(); }
-    LumenVal keys_val = lumen_list_new((int64_t)s->len);
-    LumenList *keys = (LumenList *)unbox_ptr(keys_val);
-    for (size_t i = 0; i < s->len; i++) lumen_list_push(keys_val, lumen_call1(f, s->items[i]));
-    /* Stable insertion-merge / insertion sort by precomputed keys. */
-    for (size_t i = 1; i < s->len; i++) {
-        LumenVal item = s->items[i], key = keys->items[i];
-        size_t j = i;
-        while (j > 0 && l1_val_cmp(keys->items[j - 1], key) > 0) {
-            s->items[j] = s->items[j - 1];
-            keys->items[j] = keys->items[j - 1];
-            j--;
-        }
-        s->items[j] = item;
-        keys->items[j] = key;
-    }
-    LumenList *orig = (LumenList *)unbox_ptr(lv);
-    size_t copy_n = orig->len < s->len ? orig->len : s->len;
-    if (copy_n > 0) memcpy(orig->items, s->items, copy_n * sizeof(LumenVal));
-    (void)snap_keep;
-    return lumen_nil();
-}
 LumenVal lumen_list_chunk(LumenVal lv, LumenVal nv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("chunk() on non-list");
     int64_t sz = lumen_require_int(nv, "chunk: size must be int");

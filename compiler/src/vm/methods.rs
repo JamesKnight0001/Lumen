@@ -269,20 +269,8 @@ impl Vm {
                             let k = call_cb(self, &cb, vec![item.clone()])?;
                             keyed.push((k, item));
                         }
-                        let mut sort_err: Option<String> = None;
-                        keyed.sort_by(|(ka, _), (kb, _)| match cmp_values(ka, kb) {
-                            Ok(o) => o,
-                            Err(e) => {
-                                if sort_err.is_none() {
-                                    sort_err = Some(e);
-                                }
-                                std::cmp::Ordering::Equal
-                            }
-                        });
-                        if let Some(e) = sort_err {
-                            return Err(e);
-                        }
-                        *items.borrow_mut() = keyed.into_iter().map(|(_, v)| v).collect();
+                        let sorted = crate::interp::order::sort_by_key(keyed)?;
+                        *items.borrow_mut() = sorted;
                         return Ok(Value::Nil);
                     }
                     "group_by" => {
@@ -369,7 +357,7 @@ impl Vm {
             return Err(msg);
         }
 
-        let _ = (values_eq, num_of, cmp_values, LumenMap::default);
+        let _ = (values_eq, num_of, LumenMap::default);
         let kind = match &recv {
             Value::List(_) => "list",
             Value::Map(_) => "map",
