@@ -11,6 +11,7 @@ mod compute;
 mod concurrency;
 mod containers;
 mod files;
+mod format_spec;
 mod formats;
 mod host_io;
 mod net_memory;
@@ -1026,102 +1027,6 @@ fn with_tensor_pair<R>(
 // The registry. Order doesn't matter; lookup is a linear scan. Each entry's
 // `symbol` is the runtime function the native backend links against, while
 // `eval` is what the interpreter runs, so the two backends stay in sync.
-fn fmt_value_spec(val: &Value, spec: &str) -> Result<Value, String> {
-    let chars: Vec<char> = spec.chars().collect();
-    let mut fill = ' ';
-    let mut align: Option<char> = None;
-    let mut i = 0;
-    if chars.len() >= 2 && matches!(chars[1], '<' | '>' | '^') {
-        fill = chars[0];
-        align = Some(chars[1]);
-        i = 2;
-    } else if !chars.is_empty() && matches!(chars[0], '<' | '>' | '^') {
-        align = Some(chars[0]);
-        i = 1;
-    }
-    if i < chars.len() && chars[i] == '0' && align.is_none() {
-        fill = '0';
-        align = Some('=');
-        i += 1;
-    }
-    let mut width: usize = 0;
-    while i < chars.len() && chars[i].is_ascii_digit() {
-        width = width * 10 + (chars[i] as u8 - b'0') as usize;
-        i += 1;
-    }
-    let mut has_prec = false;
-    let mut prec: usize = 6;
-    if i < chars.len() && chars[i] == '.' {
-        has_prec = true;
-        i += 1;
-        prec = 0;
-        while i < chars.len() && chars[i].is_ascii_digit() {
-            prec = prec * 10 + (chars[i] as u8 - b'0') as usize;
-            i += 1;
-        }
-        prec = prec.min(32);
-    }
-    let kind = chars.get(i).copied();
-    let is_num = matches!(val, Value::Int(_) | Value::Float(_));
-    let core = match kind {
-        Some('d') => {
-            let iv = int_of(val);
-            format!("{iv}")
-        }
-        Some('x') => format!("{:x}", int_of(val) as u64),
-        Some('X') => format!("{:X}", int_of(val) as u64),
-        Some('o') => format!("{:o}", int_of(val) as u64),
-        Some('b') => format!("{:b}", int_of(val) as u64),
-        Some('f') => format!("{:.*}", prec, as_f(val)?),
-        Some('e') => format!("{:.*e}", prec, as_f(val)?),
-        Some('E') => format!("{:.*E}", prec, as_f(val)?),
-        None if has_prec && is_num => format!("{:.*}", prec, as_f(val)?),
-        _ => {
-            let mut s = format!("{val}");
-            if has_prec {
-                s = s.chars().take(prec).collect();
-            }
-            s
-        }
-    };
-    let core_chars = core.chars().count();
-    if width <= core_chars {
-        return Ok(str_val(core));
-    }
-    let pad = width - core_chars;
-    let eff_align = align.unwrap_or(if kind.is_some() || is_num { '>' } else { '<' });
-    let mut out = String::with_capacity(core.len() + pad);
-    if eff_align == '<' {
-        out.push_str(&core);
-        for _ in 0..pad {
-            out.push(fill);
-        }
-    } else if eff_align == '^' {
-        let lp = pad / 2;
-        let rp = pad - lp;
-        for _ in 0..lp {
-            out.push(fill);
-        }
-        out.push_str(&core);
-        for _ in 0..rp {
-            out.push(fill);
-        }
-    } else if eff_align == '=' && (core.starts_with('-') || core.starts_with('+')) {
-        let mut it = core.chars();
-        out.push(it.next().unwrap());
-        for _ in 0..pad {
-            out.push(fill);
-        }
-        out.extend(it);
-    } else {
-        for _ in 0..pad {
-            out.push(fill);
-        }
-        out.push_str(&core);
-    }
-    Ok(str_val(out))
-}
-
 const TABLES: &[&[ModuleFn]] = &[
     base::TABLE,
     net_memory::TABLE,

@@ -34,7 +34,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
             }
             i = end + 1;
 
-            let (expr_src, spec_opt) = split_fstring_format(raw_trimmed);
+            let (expr_src, spec_opt) = split_fstring_format(&raw_interp);
             let expr_src = expr_src.trim();
             if expr_src.is_empty() {
                 return Err(format!("line {line}: empty expression in f-string"));
@@ -49,7 +49,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
                         parts.push(FStrPart::Expr(Expr::Method {
                             obj: Box::new(Expr::Ident("#fmt".into())),
                             name: "spec".into(),
-                            args: vec![e, Expr::Str(std::sync::Arc::new(spec.trim().to_string().into()))],
+                            args: vec![e, Expr::Str(std::sync::Arc::new(spec.to_string().into()))],
                         }));
                     } else {
                         parts.push(FStrPart::Expr(e));

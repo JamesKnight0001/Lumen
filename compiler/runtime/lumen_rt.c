@@ -14,6 +14,7 @@
 #include "lumen_rt/sockets.c"       /* TCP and UDP */
 #include "lumen_rt/calls.c"         /* calls between Lumen and native code */
 #include "lumen_rt/strings.c"       /* string methods */
+#include "lumen_rt/format.c"        /* format specs of f-strings */
 #include "lumen_rt/maps.c"          /* the hash map */
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */

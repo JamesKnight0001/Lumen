@@ -1,0 +1,37 @@
+# The part after `:` in an f-string, as in Python. Native programs counted
+# bytes and cut `é` in half; `%`, `,`, `+` and `#` were ignored.
+fn attempt(f):
+    try:
+        print(f())
+    catch e:
+        print("error:", e)
+
+let inf = 1e308 * 10.0
+let n = 1234567
+
+# Thousands, signs, percent and prefixes.
+print(f"{n:,}|{n:_}|{-1234567.891:,.2f}|{999:,}|{n:12,}|{1234:08,}|{1234:07,}")
+print(f"{5:+}|{-5:+}|{0:+}|{2.5:+.1f}|{5: d}|{0.256:.1%}|{0.5:%}|{-1.5:+.0%}")
+print(f"{255:#x}|{255:#X}|{8:#o}|{5:#b}|{255:#06x}|{65535:_x}|{255:#_b}|{-5:x}")
+
+# Exponents have a sign and at least two digits.
+print(f"{1e10:.2e}|{0.00012:E}|{0.0:e}|{1e100:.1e}|{12345.678:g}|{1e10:g}|{1e-7:G}|{100000:g}|{1000000:g}")
+
+# Width and precision count characters. A string keeps its bytes.
+print(f"{'é':>5}|{'héllo':.2}|{5:é>4}|{'日本語':^7}|{'é'.repeat(40):.35}|")
+print(f"{'\xff'.repeat(2):>4}".len(), f"{'x':ü<3}")
+
+# Text goes to the left, numbers to the right.
+print(f"{'ab':5s}|{'ab':5}|{'ab':>5s}|{42:5}|{4.5:6}|{'ab':.1s}|{'-5':05}|{'ab':05}|")
+print(f"{true:d}|{true:>6}|{nil:>5}|{[1, 'é']:>10}|{ {1: 2}:<8}|")
+
+# Zeros go behind the sign.
+print(f"{-5:05}|{5:>05}|{5:*=+6}|{-3.14159:09.3f}|{3:03d}|{0:0}|{7:<03}|")
+print(f"{inf - inf:.2f}|{inf:.1f}|{-inf:8.1f}|{inf:%}|{inf:,}|{-0.0:.1f}|{1e30:d}|{-1.5:d}")
+print(f"{1.0 / 3.0:.40f}|{2.675:.2f}|{0.125:.2f}|{0.375:.2f}|{2.5:.0f}|{3:.2}|{3:.2f}")
+
+attempt(fn() = f"{'ab':.1f}")
+attempt(fn() = f"{'ab':d}")
+attempt(fn() = f"{nil:,.2f}")
+attempt(fn() = f"{[1]:x}")
+attempt(fn() = f"{1:9999999999999999999999}")

@@ -32,6 +32,39 @@ let m = {"v": "x"}
 print(f"value: {m['v']}")       # value: x
 ```
 
+### Format specs
+
+A `:` after the expression says how to show the value. The form is Python's:
+`[[fill]align][sign][#][0][width][, or _][.precision][type]`, each part
+optional.
+
+```lumen
+let price = 1234.5
+print(f"{price:,.2f}")          # 1,234.50     (thousands, two decimals)
+print(f"{0.256:.1%}")           # 25.6%
+print(f"[{42:6}] [{42:<6}] [{42:^6}] [{42:*>6}]")  # [    42] [42    ] [  42  ] [****42]
+print(f"{7:03}")                # 007          (zeros in front)
+print(f"{5:+} {-5:+}")          # +5 -5
+print(f"{255:x} {255:#X} {5:b} {8:o}")  # ff 0XFF 101 10
+print(f"{12345.678:.2e} {1e10:g}")      # 1.23e+04 1e+10
+print(f"[{'name':8}] [{'name':.2}]")    # [name    ] [na]
+```
+
+| Part | Meaning |
+| --- | --- |
+| `<` `>` `^` `=` | left, right, centered, or padding between sign and digits; a character in front of it is the fill |
+| `+`, a space, `-` | a `+` or a space in front of numbers that are not negative; `-` is the default |
+| `#` | `0x`, `0o` or `0b` in front |
+| `0` | fill with zeros behind the sign |
+| `,` `_` | thousands; `_` makes groups of four in `x`, `o` and `b` |
+| `.n` | digits after the point (100 at most), or the first `n` characters of a text |
+| `d` `x` `X` `o` `b` | a whole number in base 10, 16, 8 or 2 |
+| `f` `e` `g` `%` | decimals, scientific, the shorter of the two, percent |
+
+Numbers go to the right and everything else to the left. Width and precision
+count characters, not bytes. A type for numbers raises an error for a value that
+is no number. `x`, `o` and `b` show the 64 bits of a negative number.
+
 ## Building and combining
 
 ```lumen

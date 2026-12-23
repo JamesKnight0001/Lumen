@@ -25,6 +25,7 @@ runtime_parts![
     "sockets",
     "calls",
     "strings",
+    "format",
     "maps",
     "lists",
     "dispatch",

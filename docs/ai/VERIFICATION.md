@@ -104,6 +104,9 @@ function that reads a format gets a line in `readers()` in
 python .\tests\fuzz\parsers.py --seed 7 --count 3000
 ```
 
+`tests/fuzz/format_specs.py` does the same for the format specs of f-strings
+and compares the engines with Python's `format`. The full gate runs 1,000 specs.
+
 ### Without memory
 
 `tests/memory/limits.py` runs native programs under memory limits from too small

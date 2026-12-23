@@ -7,7 +7,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "spec",
         arity: 2,
         symbol: "lumen_fmt_spec",
-        eval: |a| fmt_value_spec(arg(a, 0)?, &str_arg(a, 1)),
+        eval: |a| format_spec::apply(arg(a, 0)?, &str_arg(a, 1)),
     },
     ModuleFn {
         module: "#vars",
