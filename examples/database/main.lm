@@ -23,7 +23,8 @@ fn main():
     let guard = io.open(name + ".lock", "a")
     if guard == 0:
         fail(f"cannot write {name}.lock")
-    fs.flock(guard, true)
+    if not fs.try_flock(guard, true):
+        fail(f"another server uses {name}")
     let data = store.new_store()
     let damaged = 0
     try:

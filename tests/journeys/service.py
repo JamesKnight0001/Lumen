@@ -31,8 +31,9 @@ def environment(**extra):
     return env
 
 
-def run(cmd, cwd):
-    p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=environment(), capture_output=True, timeout=300)
+def run(cmd, cwd, env=None):
+    p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env or environment(),
+                       capture_output=True, timeout=300)
     out = (p.stdout + p.stderr).decode("utf-8", "replace")
     if p.returncode != 0:
         raise Failed(f"exit {p.returncode} from {' '.join(map(str, cmd[1:]))}:\n{out}")

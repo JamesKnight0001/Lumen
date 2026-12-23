@@ -1,0 +1,30 @@
+# File locks hold between two handles of one file, as between two programs.
+import fs
+import io
+
+fn main():
+    let path = "file_locks.tmp"
+    fs.write_text(path, "x")
+    let a = io.open(path, "r+")
+    let b = io.open(path, "r+")
+    print("exclusive:", fs.flock(a, true), fs.try_flock(b, true), fs.try_flock(b, false))
+    print("released:", fs.funlock(a), fs.try_flock(b, true), fs.funlock(b))
+    print("shared:", fs.flock(a, false), fs.try_flock(b, false))
+    print("released:", fs.funlock(b), fs.try_flock(b, true), fs.funlock(a), fs.try_flock(b, true))
+    io.close(b)
+    print("closed:", fs.try_flock(a, true))
+    io.close(a)
+    # A file that is open only for one thing can be locked too.
+    for mode in ["a", "w", "r"]:
+        let c = io.open(path, mode)
+        let d = io.open(path, mode)
+        print(mode, fs.try_flock(c, true), fs.try_flock(d, true), fs.funlock(c), fs.try_flock(d, false))
+        io.close(c)
+        io.close(d)
+    fs.write_text(path, "one ")
+    let e = io.open(path, "a")
+    io.write(e, "two")
+    print([io.read(e, 9)])
+    io.close(e)
+    print(fs.read_text(path))
+    fs.remove(path)

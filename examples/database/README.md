@@ -35,7 +35,7 @@ OK
 
 | File | Contents |
 | --- | --- |
-| `main.lm` | Starting: lock, replay, listen |
+| `main.lm` | Starting: lock, replay, listen. A second server on the same log is refused |
 | `server.lm` | One thread for all clients: read, run, wait for the disk, reply |
 | `commands.lm` | What each command does |
 | `store.lm` | The data in memory |

@@ -1,6 +1,8 @@
 
 /* ---- streaming io.*, fs.* extras, os.* extras, proc.spawn --------------- */
-typedef struct { int active; FILE *fp; } LumenIoSlot;
+/* What a file was last used for. */
+enum { IO_NOTHING, IO_READING, IO_WRITING };
+typedef struct { int active, last; FILE *fp; } LumenIoSlot;
 static LumenIoSlot *lumen_io_files = NULL;
 static size_t lumen_io_cap = 0;
 static volatile uint32_t lumen_sig_flags[64] = {0};
@@ -24,21 +26,33 @@ LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
         memset(lumen_io_files + old, 0, (ncap - old) * sizeof(LumenIoSlot));
         lumen_io_cap = ncap; id = old == 0 ? 1 : old;
     }
-    lumen_io_files[id].active = 1; lumen_io_files[id].fp = fp;
+    lumen_io_files[id].active = 1; lumen_io_files[id].last = IO_NOTHING; lumen_io_files[id].fp = fp;
     lumen_lock_rel(&lumen_l1_lock);
     return lumen_from_int((int64_t)id);
 }
-static FILE *io_get(LumenVal hv) {
+/* The file of a handle, for reading or writing if `use` says so. C does not
+   allow a read directly after a write, or the reverse: data is lost and bytes
+   from the buffer end up in the file. A seek to the same place in between
+   makes it valid. */
+static FILE *io_get_for(LumenVal hv, int use) {
     int64_t id = lumen_require_int(hv, "io: handle must be int");
+    int turn = 0;
     /* Another thread may be opening a file, which can move the table. */
     lumen_lock_acq(&lumen_l1_lock);
     FILE *fp = id > 0 && (size_t)id < lumen_io_cap && lumen_io_files[id].active ? lumen_io_files[id].fp : NULL;
+    if (fp && use != IO_NOTHING) {
+        turn = lumen_io_files[id].last != IO_NOTHING && lumen_io_files[id].last != use;
+        lumen_io_files[id].last = use;
+    }
     lumen_lock_rel(&lumen_l1_lock);
     if (!fp) lumen_die("io: invalid file handle");
+    if (turn) fseek(fp, 0, SEEK_CUR);
     return fp;
 }
+static FILE *io_get(LumenVal hv) { return io_get_for(hv, IO_NOTHING); }
+
 LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
-    FILE *fp = io_get(hv);
+    FILE *fp = io_get_for(hv, IO_READING);
     int64_t n = lumen_require_int(nv, "io.read: count must be int");
     if (n <= 0) return lumen_str_new("");
     char *buf = (char *)malloc((size_t)n + 1);
@@ -47,7 +61,7 @@ LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
     free(buf); return v;
 }
 LumenVal lumen_io_read_bytes(LumenVal hv, LumenVal nv) {
-    FILE *fp = io_get(hv);
+    FILE *fp = io_get_for(hv, IO_READING);
     int64_t n = lumen_require_int(nv, "io.read_bytes: count must be int");
     LumenVal lst = lumen_list_new(0);
     if (n <= 0) return lst;
@@ -57,7 +71,7 @@ LumenVal lumen_io_read_bytes(LumenVal hv, LumenVal nv) {
     free(buf); return lst;
 }
 LumenVal lumen_io_read_line(LumenVal hv) {
-    FILE *fp = io_get(hv);
+    FILE *fp = io_get_for(hv, IO_READING);
     size_t cap = 128, len = 0; char *buf = (char *)malloc(cap);
     int c;
     while ((c = fgetc(fp)) != EOF) {
@@ -69,7 +83,7 @@ LumenVal lumen_io_read_line(LumenVal hv) {
     LumenVal v = lumen_str_new_len(buf, len); free(buf); return v;
 }
 LumenVal lumen_io_read_all(LumenVal hv) {
-    FILE *fp = io_get(hv);
+    FILE *fp = io_get_for(hv, IO_READING);
     size_t cap = 4096, len = 0; char *buf = (char *)malloc(cap);
     for (;;) {
         if (len + 4096 > cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
@@ -80,7 +94,7 @@ LumenVal lumen_io_read_all(LumenVal hv) {
     LumenVal v = lumen_str_new_len(buf, len); free(buf); return v;
 }
 LumenVal lumen_io_write(LumenVal hv, LumenVal dv) {
-    FILE *fp = io_get(hv);
+    FILE *fp = io_get_for(hv, IO_WRITING);
     size_t n = 0; uint8_t *d = rt_extract_bytes(dv, &n);
     size_t wr = n ? fwrite(d, 1, n, fp) : 0;
     rt_scratch_free(d);
@@ -321,17 +335,20 @@ LumenVal lumen_fs_mkstemp(LumenVal prefv) {
     }
     return lumen_nil();
 }
-LumenVal lumen_fs_flock(LumenVal hv, LumenVal exv) {
+static LumenVal fs_lock(LumenVal hv, LumenVal exv, int wait) {
     FILE *fp = io_get(hv);
     int excl = lumen_truthy(exv);
 #ifdef _WIN32
     HANDLE h = (HANDLE)_get_osfhandle(_fileno(fp));
     OVERLAPPED ov; memset(&ov, 0, sizeof(ov));
-    return lumen_bool(LockFileEx(h, excl ? LOCKFILE_EXCLUSIVE_LOCK : 0, 0, MAXDWORD, MAXDWORD, &ov) != 0);
+    DWORD flags = (excl ? LOCKFILE_EXCLUSIVE_LOCK : 0) | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY);
+    return lumen_bool(LockFileEx(h, flags, 0, MAXDWORD, MAXDWORD, &ov) != 0);
 #else
-    return lumen_bool(flock(fileno(fp), excl ? LOCK_EX : LOCK_SH) == 0);
+    return lumen_bool(flock(fileno(fp), (excl ? LOCK_EX : LOCK_SH) | (wait ? 0 : LOCK_NB)) == 0);
 #endif
 }
+LumenVal lumen_fs_flock(LumenVal hv, LumenVal exv) { return fs_lock(hv, exv, 1); }
+LumenVal lumen_fs_try_flock(LumenVal hv, LumenVal exv) { return fs_lock(hv, exv, 0); }
 LumenVal lumen_fs_funlock(LumenVal hv) {
     FILE *fp = io_get(hv);
 #ifdef _WIN32

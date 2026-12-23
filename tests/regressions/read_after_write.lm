@@ -1,0 +1,28 @@
+# Reading and writing one open file in turn needs no seek in between.
+import fs
+import io
+fn main():
+    let p = "read_after_write.tmp"
+    fs.write_text(p, "0123456789")
+    let f = io.open(p, "r+")
+    print(io.read(f, 2))
+    io.write(f, "AB")
+    print(io.read(f, 2))
+    io.write(f, "C")
+    print(io.read_all(f), io.tell(f))
+    io.close(f)
+    print(fs.read_text(p))
+    let g = io.open(p, "w+")
+    io.write(g, "line\nnext")
+    print([io.read_line(g)], io.read_bytes(g, 4))
+    io.seek(g, 0, 0)
+    print([io.read_line(g)])
+    io.write(g, "NEXT!")
+    io.close(g)
+    print(fs.read_text(p))
+    let h = io.open(p, "a+")
+    io.write(h, "+")
+    print([io.read(h, 5)])
+    io.close(h)
+    print(len(fs.read_text(p)))
+    fs.remove(p)

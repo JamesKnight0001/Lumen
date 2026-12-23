@@ -24,6 +24,13 @@ pub(super) fn l1_io_open(path: &str, mode: &str) -> i64 {
         }
         "a" => {
             oo.append(true).create(true);
+            #[cfg(windows)]
+            {
+                // Appending alone does not allow LockFileEx; the right to read
+                // does. The rights are those of `append` with FILE_READ_DATA.
+                use std::os::windows::fs::OpenOptionsExt;
+                oo.access_mode(0x0012_0114 | 0x1);
+            }
         }
         "a+" => {
             oo.read(true).append(true).create(true);
@@ -32,9 +39,13 @@ pub(super) fn l1_io_open(path: &str, mode: &str) -> i64 {
             oo.read(true);
         }
     }
-    let Ok(f) = oo.open(path) else {
+    let Ok(mut f) = oo.open(path) else {
         return 0;
     };
+    if m == "a" {
+        // Nothing to read from here, as in a native program.
+        let _ = std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0));
+    }
     let mut t = l1_io_table().lock().unwrap();
     for (i, s) in t.iter_mut().enumerate().skip(1) {
         if s.is_none() {
@@ -143,10 +154,21 @@ pub(super) fn l1_io_close(id: i64) {
         *s = None;
     }
 }
-pub(super) fn l1_io_flock(id: i64, lock: bool) -> bool {
-    let t = l1_io_table().lock().unwrap();
-    let Some(Some(fp)) = t.get(id.max(0) as usize) else {
-        return false;
+/// What `fs.flock`, `fs.try_flock` and `fs.funlock` do to a whole file.
+#[derive(Clone, Copy)]
+pub(super) enum FileLock {
+    Take { exclusive: bool, wait: bool },
+    Release,
+}
+
+pub(super) fn l1_io_flock(id: i64, action: FileLock) -> Result<Value, String> {
+    // A copy of the handle, so that a wait does not stop other file calls.
+    let fp = match l1_io_table().lock().unwrap().get(id.max(0) as usize) {
+        Some(Some(fp)) => match fp.try_clone() {
+            Ok(fp) => fp,
+            Err(_) => return Ok(Value::Bool(false)),
+        },
+        _ => return Err("io: invalid file handle".into()),
     };
     #[cfg(unix)]
     {
@@ -154,17 +176,46 @@ pub(super) fn l1_io_flock(id: i64, lock: bool) -> bool {
         extern "C" {
             fn flock(fd: std::ffi::c_int, op: std::ffi::c_int) -> std::ffi::c_int;
         }
-        let op = if lock {
-            2 /* LOCK_EX */
-        } else {
-            8 /* LOCK_UN */
+        let op = match action {
+            FileLock::Take { exclusive, wait } => {
+                (if exclusive { 2 /* LOCK_EX */ } else { 1 /* LOCK_SH */ })
+                    | (if wait { 0 } else { 4 /* LOCK_NB */ })
+            }
+            FileLock::Release => 8, /* LOCK_UN */
         };
-        unsafe { flock(fp.as_raw_fd(), op) == 0 }
+        Ok(Value::Bool(unsafe { flock(fp.as_raw_fd(), op) == 0 }))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (fp, lock);
-        true
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        #[derive(Default)]
+        struct Overlapped {
+            internal: [usize; 2],
+            offset: [u32; 2],
+            event: usize,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LockFileEx(file: *mut std::ffi::c_void, flags: u32, reserved: u32, low: u32, high: u32, at: *mut Overlapped) -> i32;
+            fn UnlockFileEx(file: *mut std::ffi::c_void, reserved: u32, low: u32, high: u32, at: *mut Overlapped) -> i32;
+        }
+        let file = fp.as_raw_handle();
+        let mut at = Overlapped::default();
+        // The same range as lumen_fs_flock in io.c, so both see each other.
+        let done = match action {
+            FileLock::Take { exclusive, wait } => {
+                let flags = (if exclusive { 2 } else { 0 }) | (if wait { 0 } else { 1 });
+                unsafe { LockFileEx(file, flags, 0, u32::MAX, u32::MAX, &mut at) }
+            }
+            FileLock::Release => unsafe { UnlockFileEx(file, 0, u32::MAX, u32::MAX, &mut at) },
+        };
+        Ok(Value::Bool(done != 0))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (fp, action);
+        Ok(Value::Bool(false))
     }
 }
 

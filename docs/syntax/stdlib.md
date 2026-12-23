@@ -408,7 +408,7 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | Module | Functions |
 |---|---|
 | `path` | `join`, `dirname`, `basename`, `stem`, `ext`, `normalize`, `is_abs`, `with_ext`, `abs` |
-| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `embed_text`, `embed_bytes` ([packed files](../lumen/running.md#pack-files-into-the-program)), `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename` (replaces the target), `sync_dir`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `funlock` |
+| `fs` | `read_text`, `write_text`, `append_text`, `read_bytes`, `write_bytes`, `embed_text`, `embed_bytes` ([packed files](../lumen/running.md#pack-files-into-the-program)), `exists`, `is_file`, `is_dir`, `size`, `mkdir_all`, `remove`, `remove_all`, `copy`, `rename` (replaces the target), `sync_dir`, `list`, `walk`, `temp_dir`, `glob`, `symlink`, `readlink`, `stat`, `chmod`, `mkstemp`, `flock`, `try_flock`, `funlock` ([file locks](#file-locks)) |
 | `bits` | `popcount`, `clz32`, `ctz32`, `rotl32`, `rotr32`, `bswap32`, `bit_len`, `get`, `set`, `clear`, `toggle`, `f64_to_u64`/`u64_to_f64`, `f32_to_u32`/`u32_to_f32`, `f16`/`bf16` conversions |
 | `bytes` | `from_str`, `to_str`, `to_hex`, `from_hex`, `b64_encode`, `b64_decode`, `b64_decode_bytes`, `pack_u32_le/be`, `unpack_u32_le/be`, mutable `buf_new`/`buf_from`/`buf_push`/`buf_to_bytes`/`buf_free` |
 | `crypto` | `sha256`, `sha512`, `blake3`, `hmac_sha256`, `hkdf_sha256`, `pbkdf2_sha256`, `argon2id`, `aes_gcm_encrypt`/`decrypt`, `chacha20_poly1305_encrypt`/`decrypt`, `x25519_*`, `ed25519_*`, `fnv1a`, `crc32`, `random_bytes`, `random_hex`, `ct_eq`, `zeroize` |
@@ -458,6 +458,25 @@ fn main():
                     clients.remove(s)
                 else:
                     net.send(s, data)
+```
+
+<a id="file-locks"></a>
+
+A file lock keeps programs from working on the same data at once. `fs.flock(file, exclusive)` locks a file from `io.open` and waits until it can. `fs.try_flock` returns `false` instead of waiting. With `true` only one handle can have the lock; with `false` it is shared with others that ask for it that way. `fs.funlock` and closing the file release it, and so does the end of the program. Release a lock before you ask for the other kind. On Linux and macOS a lock only stops programs that ask for it; on Windows it also stops others from reading or writing the file, so lock a separate file.
+
+```lumen
+import fs
+import io
+
+fn main():
+    let name = fs.temp_dir() + "/lumen_lock_example"
+    let first = io.open(name, "w")
+    let second = io.open(name, "w")
+    print(fs.try_flock(first, true), fs.try_flock(second, true))    # true false
+    io.close(first)
+    print(fs.try_flock(second, true))    # true
+    io.close(second)
+    fs.remove(name)
 ```
 
 To replace a file so that a crash or power failure leaves the old or the new content, never half of it, write a new file, wait for the disk with `io.sync`, and rename it. `fs.rename` replaces the target in one step, and `fs.sync_dir` makes the rename itself safe on Linux and macOS. All three return `false` if they fail.

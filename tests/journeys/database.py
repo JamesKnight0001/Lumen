@@ -198,6 +198,23 @@ def kill_it(exe, work):
     return f"{sum(confirmed)} changes kept over 8 kills"
 
 
+def second_server(lumen, exe, source, work):
+    """Two servers never share a log, also when only one of them is native."""
+    log = work / "shared.log"
+    vm = [lumen, "run", "--vm", "main.lm"]
+    for first, first_dir, second, second_dir in (
+        (vm, source, [exe], work), ([exe], work, vm, source), (vm, source, vm, source),
+    ):
+        env = environment(LUMEN_RUN_NATIVE="0")
+        with Database([*first, log, "0"], first_dir, env):
+            try:
+                run([*second, log, "0"], second_dir, env)
+                raise Failed("two servers used one log")
+            except Failed as e:
+                if "another server uses" not in str(e):
+                    raise
+
+
 def cut_log(exe, work):
     """A log cut anywhere in its last record gives the data before it."""
     log = work / "cut.log"
@@ -300,6 +317,7 @@ def main() -> int:
         ("native build", lambda: run([lumen, "build", "--backend", "llvm", "main.lm", "-o", exe], source) and None),
         ("commands in the native build", lambda: use([exe], work, environment(), work / "native.log")),
         ("killed while writing", lambda: kill_it(exe, work)),
+        ("a second server on the same log", lambda: second_server(lumen, exe, source, work)),
         ("a log cut off or damaged", lambda: cut_log(exe, work)),
         ("many clients", lambda: load(exe, work)),
     ]

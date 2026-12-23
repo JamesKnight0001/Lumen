@@ -211,14 +211,27 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "flock",
         arity: 2,
         symbol: "lumen_fs_flock",
-        eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), true))),
+        eval: |a| {
+            let exclusive = arg(a, 1)?.truthy()?;
+            l1_io_flock(int_of(arg(a, 0)?), FileLock::Take { exclusive, wait: true })
+        },
+    },
+    ModuleFn {
+        module: "fs",
+        name: "try_flock",
+        arity: 2,
+        symbol: "lumen_fs_try_flock",
+        eval: |a| {
+            let exclusive = arg(a, 1)?.truthy()?;
+            l1_io_flock(int_of(arg(a, 0)?), FileLock::Take { exclusive, wait: false })
+        },
     },
     ModuleFn {
         module: "fs",
         name: "funlock",
         arity: 1,
         symbol: "lumen_fs_funlock",
-        eval: |a| Ok(Value::Bool(l1_io_flock(int_of(arg(a, 0)?), false))),
+        eval: |a| l1_io_flock(int_of(arg(a, 0)?), FileLock::Release),
     },
     // ---- os.* extras --------------------------------------------------------
     ModuleFn {

@@ -1,0 +1,10 @@
+exclusive: true false false
+released: true true true
+shared: true true
+released: true false true true
+closed: true
+a true false true true
+w true false true true
+r true false true true
+[""]
+one two
