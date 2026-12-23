@@ -1,0 +1,12 @@
+u32 4294967295
+4294967295 1 6
+6 4294967295 4294967294
+4294967294 false true 1
+u64 10
+10 12 17
+17 10 9
+9 false true 1
+i64 -3
+-3 2 -7
+false true 1
+fences nil nil nil nil

@@ -1,73 +1,66 @@
 
 // ───────────────────────── Atomics (boxed runtime fallback) ───────────────
-LumenVal lumen_atomic_fence(void) {
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    return lumen_nil();
-}
+#define LUMEN_ATOMIC_FENCE(symbol, order) \
+    LumenVal symbol(void) { \
+        __atomic_thread_fence(order); \
+        return lumen_nil(); \
+    }
+LUMEN_ATOMIC_FENCE(lumen_atomic_fence, __ATOMIC_SEQ_CST)
+LUMEN_ATOMIC_FENCE(lumen_atomic_fence_seq_cst, __ATOMIC_SEQ_CST)
+LUMEN_ATOMIC_FENCE(lumen_atomic_fence_acquire, __ATOMIC_ACQUIRE)
+LUMEN_ATOMIC_FENCE(lumen_atomic_fence_release, __ATOMIC_RELEASE)
 
-LumenVal lumen_atomic_load_u32(LumenVal pv) {
-    uint32_t *p = (uint32_t *)lumen_mem_addr(pv, "atomic.load_u32: ptr must be int");
-    return lumen_from_int((int64_t)__atomic_load_n(p, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_store_u32(LumenVal pv, LumenVal vv) {
-    uint32_t *p = (uint32_t *)lumen_mem_addr(pv, "atomic.store_u32: ptr must be int");
-    uint32_t v = (uint32_t)lumen_require_int(vv, "atomic.store_u32: val must be int");
-    __atomic_store_n(p, v, __ATOMIC_SEQ_CST);
-    return lumen_nil();
-}
-LumenVal lumen_atomic_add_u32(LumenVal pv, LumenVal vv) {
-    uint32_t *p = (uint32_t *)lumen_mem_addr(pv, "atomic.add_u32: ptr must be int");
-    uint32_t v = (uint32_t)lumen_require_int(vv, "atomic.add_u32: val must be int");
-    return lumen_from_int((int64_t)__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_sub_u32(LumenVal pv, LumenVal vv) {
-    uint32_t *p = (uint32_t *)lumen_mem_addr(pv, "atomic.sub_u32: ptr must be int");
-    uint32_t v = (uint32_t)lumen_require_int(vv, "atomic.sub_u32: val must be int");
-    return lumen_from_int((int64_t)__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_xchg_u32(LumenVal pv, LumenVal vv) {
-    uint32_t *p = (uint32_t *)lumen_mem_addr(pv, "atomic.xchg_u32: ptr must be int");
-    uint32_t v = (uint32_t)lumen_require_int(vv, "atomic.xchg_u32: val must be int");
-    return lumen_from_int((int64_t)__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_cas_u32(LumenVal pv, LumenVal ev, LumenVal nv) {
-    uint32_t *p = (uint32_t *)lumen_mem_addr(pv, "atomic.cas_u32: ptr must be int");
-    uint32_t e = (uint32_t)lumen_require_int(ev, "atomic.cas_u32: expected must be int");
-    uint32_t n = (uint32_t)lumen_require_int(nv, "atomic.cas_u32: new must be int");
-    return lumen_bool(__atomic_compare_exchange_n(p, &e, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
-}
+#define LUMEN_ATOMIC_LOAD(symbol, name, type) \
+    LumenVal symbol(LumenVal pv) { \
+        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        return lumen_from_int((int64_t)__atomic_load_n(p, __ATOMIC_SEQ_CST)); \
+    }
+#define LUMEN_ATOMIC_STORE(symbol, name, type) \
+    LumenVal symbol(LumenVal pv, LumenVal vv) { \
+        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type v = (type)lumen_require_int(vv, name ": val must be int"); \
+        __atomic_store_n(p, v, __ATOMIC_SEQ_CST); \
+        return lumen_nil(); \
+    }
+/* `op` changes the number and gives the one that was there before. */
+#define LUMEN_ATOMIC_CHANGE(symbol, name, type, op) \
+    LumenVal symbol(LumenVal pv, LumenVal vv) { \
+        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type v = (type)lumen_require_int(vv, name ": val must be int"); \
+        return lumen_from_int((int64_t)op(p, v, __ATOMIC_SEQ_CST)); \
+    }
+#define LUMEN_ATOMIC_CAS(symbol, name, type) \
+    LumenVal symbol(LumenVal pv, LumenVal ev, LumenVal nv) { \
+        type *p = (type *)lumen_mem_addr(pv, name ": ptr must be int"); \
+        type e = (type)lumen_require_int(ev, name ": expected must be int"); \
+        type n = (type)lumen_require_int(nv, name ": new must be int"); \
+        return lumen_bool(__atomic_compare_exchange_n(p, &e, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); \
+    }
 
-LumenVal lumen_atomic_load_u64(LumenVal pv) {
-    uint64_t *p = (uint64_t *)lumen_mem_addr(pv, "atomic.load_u64: ptr must be int");
-    return lumen_from_int((int64_t)__atomic_load_n(p, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_store_u64(LumenVal pv, LumenVal vv) {
-    uint64_t *p = (uint64_t *)lumen_mem_addr(pv, "atomic.store_u64: ptr must be int");
-    uint64_t v = (uint64_t)lumen_require_int(vv, "atomic.store_u64: val must be int");
-    __atomic_store_n(p, v, __ATOMIC_SEQ_CST);
-    return lumen_nil();
-}
-LumenVal lumen_atomic_add_u64(LumenVal pv, LumenVal vv) {
-    uint64_t *p = (uint64_t *)lumen_mem_addr(pv, "atomic.add_u64: ptr must be int");
-    uint64_t v = (uint64_t)lumen_require_int(vv, "atomic.add_u64: val must be int");
-    return lumen_from_int((int64_t)__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_sub_u64(LumenVal pv, LumenVal vv) {
-    uint64_t *p = (uint64_t *)lumen_mem_addr(pv, "atomic.sub_u64: ptr must be int");
-    uint64_t v = (uint64_t)lumen_require_int(vv, "atomic.sub_u64: val must be int");
-    return lumen_from_int((int64_t)__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_xchg_u64(LumenVal pv, LumenVal vv) {
-    uint64_t *p = (uint64_t *)lumen_mem_addr(pv, "atomic.xchg_u64: ptr must be int");
-    uint64_t v = (uint64_t)lumen_require_int(vv, "atomic.xchg_u64: val must be int");
-    return lumen_from_int((int64_t)__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST));
-}
-LumenVal lumen_atomic_cas_u64(LumenVal pv, LumenVal ev, LumenVal nv) {
-    uint64_t *p = (uint64_t *)lumen_mem_addr(pv, "atomic.cas_u64: ptr must be int");
-    uint64_t e = (uint64_t)lumen_require_int(ev, "atomic.cas_u64: expected must be int");
-    uint64_t n = (uint64_t)lumen_require_int(nv, "atomic.cas_u64: new must be int");
-    return lumen_bool(__atomic_compare_exchange_n(p, &e, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
-}
+/* The names are written out so that a search finds them. */
+LUMEN_ATOMIC_LOAD(lumen_atomic_load_u32, "atomic.load_u32", uint32_t)
+LUMEN_ATOMIC_STORE(lumen_atomic_store_u32, "atomic.store_u32", uint32_t)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_add_u32, "atomic.add_u32", uint32_t, __atomic_fetch_add)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_fetch_add_u32, "atomic.fetch_add_u32", uint32_t, __atomic_fetch_add)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_sub_u32, "atomic.sub_u32", uint32_t, __atomic_fetch_sub)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_fetch_sub_u32, "atomic.fetch_sub_u32", uint32_t, __atomic_fetch_sub)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_xchg_u32, "atomic.xchg_u32", uint32_t, __atomic_exchange_n)
+LUMEN_ATOMIC_CAS(lumen_atomic_cas_u32, "atomic.cas_u32", uint32_t)
+
+LUMEN_ATOMIC_LOAD(lumen_atomic_load_u64, "atomic.load_u64", uint64_t)
+LUMEN_ATOMIC_STORE(lumen_atomic_store_u64, "atomic.store_u64", uint64_t)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_add_u64, "atomic.add_u64", uint64_t, __atomic_fetch_add)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_fetch_add_u64, "atomic.fetch_add_u64", uint64_t, __atomic_fetch_add)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_sub_u64, "atomic.sub_u64", uint64_t, __atomic_fetch_sub)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_fetch_sub_u64, "atomic.fetch_sub_u64", uint64_t, __atomic_fetch_sub)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_xchg_u64, "atomic.xchg_u64", uint64_t, __atomic_exchange_n)
+LUMEN_ATOMIC_CAS(lumen_atomic_cas_u64, "atomic.cas_u64", uint64_t)
+
+LUMEN_ATOMIC_LOAD(lumen_atomic_load_i64, "atomic.load_i64", int64_t)
+LUMEN_ATOMIC_STORE(lumen_atomic_store_i64, "atomic.store_i64", int64_t)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_fetch_add_i64, "atomic.fetch_add_i64", int64_t, __atomic_fetch_add)
+LUMEN_ATOMIC_CHANGE(lumen_atomic_fetch_sub_i64, "atomic.fetch_sub_i64", int64_t, __atomic_fetch_sub)
+LUMEN_ATOMIC_CAS(lumen_atomic_cas_i64, "atomic.cas_i64", int64_t)
 
 // ───────────────────────── Multithreading (TLS + pool + sync) ──────────────
 static int64_t lumen_hw_cpu_count(void) {

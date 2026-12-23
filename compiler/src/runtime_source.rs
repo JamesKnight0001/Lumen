@@ -95,4 +95,29 @@ mod tests {
             }
         }
     }
+
+    /// The ASM backend calls every library function by the symbol in the
+    /// table. A name that the runtime does not have fails only when a program
+    /// that uses it is linked.
+    #[test]
+    fn the_runtime_has_every_library_function() {
+        let source = super::RUNTIME.replace("\r\n", "\n");
+        let mut words: std::collections::HashSet<String> =
+            source.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').map(str::to_string).collect();
+        // `#define READ(suffix, type)` with `lumen_read_##suffix(` makes a name of each `READ(u8, …)`.
+        for define in source.split("#define ").skip(1) {
+            let Some((name, rest)) = define.split_once('(') else { continue };
+            let Some((prefix, _)) = rest.split_once("_##suffix(") else { continue };
+            let prefix = prefix.rsplit(' ').next().unwrap_or("");
+            for line in source.lines().filter_map(|l| l.strip_prefix(name)?.strip_prefix('(')) {
+                words.insert(format!("{prefix}_{}", line.split(',').next().unwrap_or("")));
+            }
+        }
+        let missing: Vec<&str> = crate::builtins::MODULE_FUNCS
+            .iter()
+            .map(|f| f.symbol)
+            .filter(|s| !s.is_empty() && !words.contains(*s))
+            .collect();
+        assert!(missing.is_empty(), "missing in runtime/lumen_rt: {missing:?}");
+    }
 }

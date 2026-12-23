@@ -1,0 +1,27 @@
+# Every function of `atomic` on one address, with the values around the limits
+# of each type.
+import atomic
+import mem
+
+fn main():
+    let p = mem.alloc(8)
+
+    atomic.store_u32(p, 4294967295)
+    print("u32", atomic.load_u32(p))
+    print(atomic.add_u32(p, 2), atomic.fetch_add_u32(p, 5), atomic.load_u32(p))
+    print(atomic.sub_u32(p, 7), atomic.fetch_sub_u32(p, 1), atomic.load_u32(p))
+    print(atomic.xchg_u32(p, 40), atomic.cas_u32(p, 41, 1), atomic.cas_u32(p, 40, 1), atomic.load_u32(p))
+
+    atomic.store_u64(p, 10)
+    print("u64", atomic.load_u64(p))
+    print(atomic.add_u64(p, 2), atomic.fetch_add_u64(p, 5), atomic.load_u64(p))
+    print(atomic.sub_u64(p, 7), atomic.fetch_sub_u64(p, 1), atomic.load_u64(p))
+    print(atomic.xchg_u64(p, 40), atomic.cas_u64(p, 41, 1), atomic.cas_u64(p, 40, 1), atomic.load_u64(p))
+
+    atomic.store_i64(p, -3)
+    print("i64", atomic.load_i64(p))
+    print(atomic.fetch_add_i64(p, 5), atomic.fetch_sub_i64(p, 9), atomic.load_i64(p))
+    print(atomic.cas_i64(p, 7, 1), atomic.cas_i64(p, -7, 1), atomic.load_i64(p))
+
+    print("fences", atomic.fence(), atomic.fence_acquire(), atomic.fence_release(), atomic.fence_seq_cst())
+    mem.free(p)

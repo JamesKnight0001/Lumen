@@ -191,6 +191,7 @@ CASES = [
     ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
     ("tests/regressions/cipher_buffers.lm", "both", None),  # a caught error releases each copy of a key once
     ("tests/regressions/container_handles.lm", "both", None),  # wrong and freed handles of deque, heap and buffers
+    ("tests/regressions/atomic_operations.lm", "both", None),  # every function of `atomic`
     ("tests/regressions/container_threads.lm", "native", None),  # threads that each use containers of their own
     ("tests/regressions/thread_objects.lm", "native", None),  # objects that go from one thread to another
     ("tests/regressions/thread_memory.lm", "native", None),  # shared objects are freed, also at the end of a thread
