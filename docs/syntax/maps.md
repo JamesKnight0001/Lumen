@@ -88,6 +88,32 @@ ages["bo"] = 26
 print(ages.keys())       # ["ana", "cy", "bo"]  (reinsertion appends)
 ```
 
+## Changing and copying
+
+```lumen
+let ages = {"ana": 31, "bo": 25}
+print(ages.pop("bo"))          # 25   (takes the key out and returns its value)
+print(ages.pop("bo", 0))       # 0    (the default, because the key is gone)
+print(ages.setdefault("cy", 41))  # 41   (adds the key, because it was missing)
+print(ages.setdefault("cy", 50))  # 41   (keeps the value that is there)
+let copy = ages.copy()         # a new map with the same keys and values
+ages.update({"ana": 32, "di": 19})
+print(ages.items())            # [["ana", 32], ["cy", 41], ["di", 19]]
+print(copy.items())            # [["ana", 31], ["cy", 41]]
+ages.clear()
+print(ages.len())              # 0
+```
+
+`m.pop(key)` without a default raises an error if the map has no such key;
+`m.remove(key)` returns `nil` then. `copy` copies the map, not the lists and
+maps in it. Threads that share a map see each `pop`, `setdefault` and `clear`
+as one step, and `update` too unless a key has an `__eq__` of its own.
+
+A struct method of your own with one of these names (`update`, `pop`, ...) is
+still the one that is called on the struct. When a method of that name has a
+default that is not a literal, a native build sends a receiver of unknown type
+to the struct method, so give a map parameter its type: `m: map`.
+
 ## Iterating
 
 `for k in m:` walks the **keys** in insertion order:

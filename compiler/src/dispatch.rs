@@ -208,6 +208,23 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// Built-in methods of values that came after programs could have methods of
+/// their own with these names: name, argument count and runtime symbol. A
+/// struct method of the same name stays the one that is called.
+pub const ADDED_METHODS: &[(&str, usize, &str)] = &[
+    ("pop", 1, "lumen_map_pop"),
+    ("pop", 2, "lumen_map_pop_or"),
+    ("update", 1, "lumen_map_update"),
+    ("setdefault", 2, "lumen_map_setdefault"),
+];
+
+pub fn added_method(name: &str, nargs: usize) -> Option<&'static str> {
+    ADDED_METHODS
+        .iter()
+        .find(|(n, a, _)| *n == name && *a == nargs)
+        .map(|(_, _, symbol)| *symbol)
+}
+
 /// Maximum argument count (including padded defaults) handled by the runtime
 /// dispatch helpers. Larger calls fall back to the static policy below.
 pub const DYN_MAX_ARGS: usize = 8;
@@ -325,7 +342,10 @@ pub fn resolve_unknown(
     nargs: usize,
     candidates: &[String],
 ) -> Result<Option<String>, String> {
-    let has_builtin = Resolver::is_builtin_method(name, nargs);
+    // With a struct method of the same name, a later builtin does not count:
+    // programs that call their own method keep doing so.
+    let has_builtin = Resolver::is_builtin_method(name, nargs)
+        && (candidates.is_empty() || added_method(name, nargs).is_none());
     match (candidates.len(), has_builtin) {
         (0, _) => Ok(None),
         (1, false) => Ok(Some(candidates[0].clone())),

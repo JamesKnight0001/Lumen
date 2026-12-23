@@ -1,0 +1,20 @@
+1 gone nil
+2 3
+["b", "c"] [2, 3]
+2 3 false 4
+[["b", 2], ["c", 3], ["d", 4]]
+0 false 3
+[["again", 1]]
+50 300 false 398 -1
+[0, 1, 2, 3, 4] [3, 8, 13, 18]
+2 two three
+uno none 2 3 uno
+0 false
+Tool.update
+Tool.setdefault q 17
+1 Tool.copy Tool.clear
+nil
+17
+[["z", 26], ["q", 17]]
+Sim.pop k 2
+caught map.pop: the map has no such key; give a default: m.pop(key, default)

@@ -248,18 +248,18 @@ static __attribute__((noinline)) int map_find_code(LumenMap *m, LumenVal key, Lu
     return slot != 0;
 }
 
-static __attribute__((noinline)) LumenVal map_remove_code(LumenMap *m, LumenVal key) {
+static __attribute__((noinline)) int map_remove_code(LumenMap *m, LumenVal key, LumenVal *val) {
     size_t i, h = val_hash(key);
     LumenLock *lock = map_enter(m);
     uint32_t slot = idx_probe_code(m, key, h, &i, &lock);
-    LumenVal val = slot ? m->entries[slot - 1].val : lumen_nil();
     if (slot) {
+        *val = m->entries[slot - 1].val;
         map_step(m);
         map_take_at(m, slot, i);
         map_step(m);
     }
     map_leave(lock);
-    return val;
+    return slot != 0;
 }
 
 static __attribute__((noinline)) void map_set_shared(LumenMap *m, LumenVal key, LumenVal val) {
@@ -394,4 +394,126 @@ LumenVal lumen_map_items(LumenVal mv) {
         lumen_list_push(out, pair);
     }
     return out;
+}
+
+/* ---- Python's dict methods ---- */
+static LumenMap *map_only(LumenVal v, const char *msg) {
+    if (obj_kind(v) != OBJ_MAP) lumen_die(msg);
+    return (LumenMap *)unbox_ptr(v);
+}
+
+/* Takes `key` out and stores its value; 0 if the map has no such key. */
+static int map_take(LumenMap *m, LumenVal key, LumenVal *val) {
+    size_t i, h = val_hash(key);
+    if (__builtin_expect(m->state & STATE_KEYS_RUN_CODE, 0)) return map_remove_code(m, key, val);
+    LumenLock *held = change_begin(m, &m->state);
+    uint32_t slot = idx_probe(m, key, h, &i);
+    if (slot) {
+        *val = m->entries[slot - 1].val;
+        map_take_at(m, slot, i);
+    }
+    change_end(held, &m->state);
+    return slot != 0;
+}
+
+LumenVal lumen_map_pop_or(LumenVal mv, LumenVal key, LumenVal dflt) {
+    LumenVal val;
+    LumenMap *m = map_only(mv, "method 'pop' on list expects 0 argument(s)");
+    return map_take(m, key, &val) ? val : dflt;
+}
+
+LumenVal lumen_map_pop(LumenVal mv, LumenVal key) {
+    LumenVal val;
+    LumenMap *m = map_only(mv, "method 'pop' on list expects 0 argument(s), got 1");
+    if (!map_take(m, key, &val)) lumen_die("map.pop: the map has no such key; give a default: m.pop(key, default)");
+    return val;
+}
+
+/* The value of `key`; a map without it gets `val` first. One step. */
+LumenVal lumen_map_setdefault(LumenVal mv, LumenVal key, LumenVal val) {
+    LumenMap *m = as_map(mv);
+    size_t i, h = val_hash(key);
+    uint32_t slot;
+    if (__builtin_expect(lumen_has_ops, 0)
+        && ((m->state & STATE_KEYS_RUN_CODE) || lumen_find_op(key, LUMEN_OP_EQ))) {
+        LumenLock *lock;
+        for (;;) {
+            int shared = is_shared(m);
+            if (shared) { gc_share(key); gc_share(val); }
+            lock = map_enter(m);
+            slot = idx_probe_code(m, key, h, &i, &lock);
+            if (shared == (lock != NULL)) break;
+            map_leave(lock);
+        }
+        if (slot) {
+            val = m->entries[slot - 1].val;
+        } else {
+            if (m->used >= UINT32_MAX - 1 && m->used == m->len) {
+                map_leave(lock);
+                lumen_die("map too large");
+            }
+            map_step(m);
+            m->state |= STATE_KEYS_RUN_CODE;
+            map_put_at(m, key, h, val, 0, i);
+            map_step(m);
+        }
+        map_leave(lock);
+        return val;
+    }
+    if (is_shared(m)) { gc_share(key); gc_share(val); }
+    LumenLock *held = change_begin(m, &m->state);
+    slot = idx_probe(m, key, h, &i);
+    if (slot) {
+        val = m->entries[slot - 1].val;
+    } else {
+        if (m->used >= UINT32_MAX - 1 && m->used == m->len) change_fail(held, &m->state, "map too large");
+        map_put_at(m, key, h, val, 0, i);
+    }
+    change_end(held, &m->state);
+    return val;
+}
+
+static LumenVal lumen_map_clear(LumenVal mv) {
+    LumenMap *m = as_map(mv);
+    LumenLock *lock = map_enter(m);
+    map_step(m);
+    for (size_t i = 0; i < m->used; i++) m->entries[i] = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
+    for (size_t i = 0; i < m->idx_cap; i++) __atomic_store_n(&m->buckets[i].slot, 0, __ATOMIC_RELAXED);
+    m->used = 0;
+    m->len = 0;
+    map_step(m);
+    map_leave(lock);
+    return lumen_nil();
+}
+
+static LumenVal lumen_map_copy(LumenVal mv) {
+    LumenMap *m = map_steady(mv);
+    LumenVal out = lumen_map_new();
+    size_t cursor = 0;
+    const LumenMapEntry *entry;
+    while ((entry = map_next_entry(m, &cursor))) lumen_map_set(out, entry->key, entry->val);
+    return out;
+}
+
+/* One step for other threads, unless keys can run code of the program. */
+LumenVal lumen_map_update(LumenVal mv, LumenVal ov) {
+    LumenMap *m = map_only(mv, "update() requires a map");
+    (void)map_only(ov, "map.update expects a map");
+    if (mv == ov) return lumen_nil();
+    LumenMap *s = map_steady(ov);
+    size_t cursor = 0;
+    const LumenMapEntry *entry;
+    if (is_shared(m) && !lumen_has_ops) {
+        while ((entry = map_next_entry(s, &cursor))) { gc_share(entry->key); gc_share(entry->val); }
+        LumenLock *held = change_begin(m, &m->state);
+        cursor = 0;
+        while ((entry = map_next_entry(s, &cursor))) {
+            if (m->used >= UINT32_MAX - 1 && m->used == m->len) change_fail(held, &m->state, "map too large");
+            map_put(m, entry->key, val_hash(entry->key), entry->val);
+        }
+        change_end(held, &m->state);
+    } else {
+        while ((entry = map_next_entry(s, &cursor))) lumen_map_set(mv, entry->key, entry->val);
+    }
+    return lumen_nil();
 }

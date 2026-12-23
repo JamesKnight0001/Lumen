@@ -626,7 +626,11 @@ impl Pass {
                 args.iter_mut().for_each(|a| self.expr(a));
                 let module = self.module_name(obj).expect("checked above");
                 // `get` also takes a default.
-                let of_values = crate::llvmgen::builtin_method(name, args.len()).is_some()
+                // A later builtin does not take a call away from a module that
+                // has a function of that name.
+                let later = crate::dispatch::added_method(name, args.len()).is_some()
+                    && crate::builtins::lookup(&module, name).is_some();
+                let of_values = (crate::llvmgen::builtin_method(name, args.len()).is_some() && !later)
                     || (name == "get" && args.len() == 2);
                 // The kind a variable must not, or must, hold.
                 let test = match (of_values, self.methods.contains(name)) {

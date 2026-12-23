@@ -128,6 +128,7 @@ CASES = [
     ("tests/regressions/fstring_nested_spec.lm", "both", None),
     ("tests/regressions/main_once.lm",       "both", None),
     ("tests/regressions/method_dispatch.lm", "both", None),
+    ("tests/regressions/map_python_methods.lm", "both", None),
     ("tests/regressions/list_and_arena.lm",  "both", None),
     ("tests/regressions/fstr_nested.lm",     "both", None),
     ("tests/regressions/fromdot/main.lm",    "both", None),

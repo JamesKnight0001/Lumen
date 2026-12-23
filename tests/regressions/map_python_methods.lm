@@ -1,0 +1,87 @@
+# clear, copy, pop, update and setdefault of maps, as in Python.
+struct Id:
+    n: int
+impl Id:
+    fn __eq__(self, other):
+        return self.n == other.n
+    fn __hash__(self):
+        return self.n
+
+struct Tool:
+    log: list
+impl Tool:
+    fn update(self, x):
+        self.log.push(x)
+        return "Tool.update"
+    fn setdefault(self, a, b = len("ab")):
+        return f"Tool.setdefault {a} {b}"
+    fn copy(self):
+        return "Tool.copy"
+    fn clear(self):
+        return "Tool.clear"
+
+# The receiver is a struct or a map here; only the value tells.
+fn change(x):
+    print(x.update({"z": 26}))
+    print(x.setdefault("q", 17))
+
+fn typed(m: map):
+    print(m.pop("a"), m.pop("a", "gone"), m.pop("nope", nil))
+    print(m.setdefault("b", 100), m.setdefault("c", 3))
+    print(m.keys(), m.values())
+
+mut m = {"a": 1, "b": 2}
+typed(m)
+let c = m.copy()
+c["d"] = 4
+print(m.len(), c.len(), m.has("d"), c["d"])
+m.update(c)
+m.update(m)
+print(m.items())
+m.clear()
+print(m.len(), m.has("b"), c.len())
+m["again"] = 1
+print(m.items())
+
+mut big = {}
+for i in 0..200:
+    big[i] = i * 2
+for i in 0..150:
+    big.pop(i)
+print(big.len(), big.get(150), big.has(10), big.pop(199), big.pop(199, -1))
+big.clear()
+for i in 0..20:
+    big.setdefault(i % 5, []).push(i)
+print(big.keys(), big[3])
+
+mut keys = {Id(n: 1): "one"}
+keys.update({Id(n: 2): "two", Id(n: 1): "uno"})
+print(keys.len(), keys.setdefault(Id(n: 2), "x"), keys.setdefault(Id(n: 3), "three"))
+let kept = keys.copy()
+print(keys.pop(Id(n: 1)), keys.pop(Id(n: 1), "none"), keys.len(), kept.len(), kept[Id(n: 1)])
+keys.clear()
+print(keys.len(), keys.has(Id(n: 2)))
+
+let tool = Tool(log: [])
+change(tool)
+print(tool.log.len(), tool.copy(), tool.clear())
+let plain = {}
+change(plain)
+print(plain.items())
+
+# A default that is no literal: the only struct method of the name is meant.
+struct Sim:
+    n: int
+impl Sim:
+    fn pop(self, key, extra = len("ab")):
+        return f"Sim.pop {key} {extra}"
+fn step(x):
+    print(x.pop("k"))
+step(Sim(n: 1))
+
+fn miss(m: map):
+    try:
+        print(m.pop("missing"))
+    catch e:
+        print("caught", e)
+miss(plain)

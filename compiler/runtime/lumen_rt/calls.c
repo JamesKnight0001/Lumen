@@ -513,6 +513,7 @@ LumenVal lumen_com_vcall(LumenVal obj_v, LumenVal slot_v, LumenVal args_v, Lumen
 }
 
 LumenVal lumen_list_pop(LumenVal lst) {
+    if (lumen_is_ptr(lst) && ((LumenObj *)unbox_ptr(lst))->kind == OBJ_MAP) lumen_die("method 'pop' on map expects 1 or 2 argument(s), got 0");
     LumenList *l = unbox_ptr(lst);
     LumenLock *held = change_begin(l, &l->state);
     if (l->len == 0) change_fail(held, &l->state, "pop from empty list");

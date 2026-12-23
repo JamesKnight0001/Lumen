@@ -5,6 +5,7 @@ static LumenList *lumen_require_list(LumenVal v, const char *what) {
     return unbox_ptr(v);
 }
 LumenVal lumen_list_copy(LumenVal lv) {
+    if (obj_kind(lv) == OBJ_MAP) return lumen_map_copy(lv);
     LumenList *l = lumen_require_list(lv, "copy() requires a list");
     if (is_shared(l)) return box_ptr(list_copy_shared(l));
     LumenVal out = lumen_list_new((int64_t)(l->len ? l->len : 4));
@@ -33,9 +34,7 @@ LumenVal lumen_list_extend(LumenVal lv, LumenVal ov) {
     return lumen_nil();
 }
 LumenVal lumen_list_clear(LumenVal lv) {
-    if (lumen_is_ptr(lv) && ((LumenObj *)unbox_ptr(lv))->kind == OBJ_MAP) {
-        lumen_die("clear() requires a list");
-    }
+    if (obj_kind(lv) == OBJ_MAP) return lumen_map_clear(lv);
     LumenList *l = lumen_require_list(lv, "clear() requires a list");
     LumenLock *held = change_begin(l, &l->state);
     __atomic_store_n(&l->len, 0, __ATOMIC_RELEASE);
@@ -67,14 +66,8 @@ static LumenVal lumen_list_remove_value(LumenVal lv, LumenVal v) {
 LumenVal lumen_map_remove(LumenVal mv, LumenVal key) {
     /* `remove` on a list removes the first equal element. */
     if (lumen_is_ptr(mv) && ((LumenObj *)unbox_ptr(mv))->kind == OBJ_LIST) return lumen_list_remove_value(mv, key);
-    LumenMap *m = as_map(mv);
-    if (__builtin_expect(m->state & STATE_KEYS_RUN_CODE, 0)) return map_remove_code(m, key);
-    size_t i, h = val_hash(key);
-    LumenLock *held = change_begin(m, &m->state);
-    uint32_t slot = idx_probe(m, key, h, &i);
-    LumenVal v = slot ? m->entries[slot - 1].val : lumen_nil();
-    if (slot) map_take_at(m, slot, i);
-    change_end(held, &m->state);
+    LumenVal v = lumen_nil();
+    map_take(as_map(mv), key, &v);
     return v;
 }
 

@@ -547,6 +547,12 @@ impl Interp {
                 }
                 if let Value::Map(ref entries) = recv {
                     check_method_arity("map", name, args.len())?;
+                    if map_methods::NAMES.contains(&name.as_str()) {
+                        let vals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                        if let Some(v) = map_methods::call(self, entries, name, &vals)? {
+                            return Ok(v);
+                        }
+                    }
                     match name.as_str() {
                         "len" => return Ok(Value::Int(entries.borrow().len() as i64)),
                         "keys" => {

@@ -1,6 +1,7 @@
 //! Method calls and the operators structs define.
 
 use super::*;
+use crate::interp::map_methods;
 
 impl Vm {
     pub(super) fn dispatch_module_fn(
@@ -309,6 +310,9 @@ impl Vm {
         }
 
         if let Value::Map(ref entries) = recv {
+            if let Some(v) = map_methods::call(self, entries, mname, &args)? {
+                return Ok(v);
+            }
             if matches!(mname, "has" | "contains" | "get" | "remove") {
                 if let Some(key) = args.first() {
                     match mname {

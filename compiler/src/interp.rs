@@ -21,6 +21,7 @@ pub(crate) use operators::{kind_name, unary_error};
 pub(crate) mod order;
 mod string_methods;
 mod vm_methods;
+pub(crate) mod map_methods;
 pub(crate) use string_methods::{is_string_method, string_method};
 
 // Value-position `range()` materializes a list. Keep the same safety cap as
@@ -1032,7 +1033,10 @@ const LIST_METHODS: &[&str] = &[
     "flat_map", "group_by", "index", "insert", "join", "len", "map", "pop", "push", "reduce",
     "remove", "reverse", "sort", "sort_by", "zip",
 ];
-const MAP_METHODS: &[&str] = &["contains", "get", "has", "items", "keys", "len", "remove", "values"];
+const MAP_METHODS: &[&str] = &[
+    "clear", "contains", "copy", "get", "has", "items", "keys", "len", "pop", "remove", "setdefault", "update",
+    "values",
+];
 const STR_METHODS: &[&str] = &[
     "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
     "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
@@ -1188,7 +1192,10 @@ pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Resu
         },
         "map" => match name {
             "len" | "keys" | "values" | "items" => Some(MethodArity::Exact(0)),
-            "has" | "contains" | "remove" => Some(MethodArity::Exact(1)),
+            "has" | "contains" | "remove" | "update" => Some(MethodArity::Exact(1)),
+            "clear" | "copy" => Some(MethodArity::Exact(0)),
+            "pop" => Some(MethodArity::Between(1, 2)),
+            "setdefault" => Some(MethodArity::Exact(2)),
             "get" => Some(MethodArity::Between(1, 2)),
             _ => None,
         },

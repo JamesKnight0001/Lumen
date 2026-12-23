@@ -281,6 +281,17 @@ impl Codegen {
             self.win64_call(&sym, &slots, out);
             return Ok(());
         }
+        if let Some(rt) = crate::dispatch::added_method(name, args.len()) {
+            let mut slots = Vec::with_capacity(args.len() + 1);
+            for e in std::iter::once(obj).chain(args) {
+                self.gen_expr(e, ctx, out)?;
+                let t = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{t}], rax");
+                slots.push(t);
+            }
+            self.win64_call(rt, &slots, out);
+            return Ok(());
+        }
         // Runtime list methods (P3-03): legal on any list value, not only a
         // syntactically list-like receiver.
         if (name == "map" || name == "filter") && args.len() == 1 {

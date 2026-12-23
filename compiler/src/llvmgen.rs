@@ -971,6 +971,9 @@ pub(crate) fn builtin_method_symbol(name: &str, nargs: usize) -> Option<&'static
 
 // list/str/map instance methods -> (runtime symbol, total arg count incl recv)
 pub(crate) fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, usize)> {
+    if let Some(symbol) = crate::dispatch::added_method(name, nargs) {
+        return Some((symbol, nargs + 1));
+    }
     let (sym, want) = match name {
         "pop" => ("lumen_list_pop", 0),
         "map" => ("lumen_list_map", 1),
