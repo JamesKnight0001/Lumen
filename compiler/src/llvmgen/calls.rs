@@ -669,7 +669,9 @@ impl LlvmGen {
                 if !crate::builtins::accepts_arity(m, name, bf.arity, args.len()) {
                     self.check_arity(&format!("{m}.{name}"), args.len(), bf.arity as usize)?;
                 }
-                let builtin_symbol = if m == "cffi" && name == "callback" && args.len() == 2 {
+                let builtin_symbol = if m == "datetime" && name == "parse" && args.len() == 2 {
+                    "lumen_datetime_parse_format"
+                } else if m == "cffi" && name == "callback" && args.len() == 2 {
                     "lumen_cb_register_typed"
                 } else { bf.symbol };
                 if m == "mem" {

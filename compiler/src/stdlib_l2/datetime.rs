@@ -59,8 +59,24 @@ pub(crate) fn dt_monotonic_ns() -> i64 {
     t0.elapsed().as_nanos() as i64
 }
 
+// English names in every locale. The first three letters are the short form.
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+];
+
+fn month_length(year: i64, month: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 pub(crate) fn dt_format(secs: i64, fmt: &str) -> String {
-    let (y, mo, d, h, mi, s, _) = split_unix(secs);
+    let (y, mo, d, h, mi, s, wd) = split_unix(secs);
     if fmt.is_empty() || fmt == "iso" {
         return format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z");
     }
@@ -75,6 +91,19 @@ pub(crate) fn dt_format(secs: i64, fmt: &str) -> String {
                 Some('H') => out.push_str(&format!("{h:02}")),
                 Some('M') => out.push_str(&format!("{mi:02}")),
                 Some('S') => out.push_str(&format!("{s:02}")),
+                Some('a') => out.push_str(&WEEKDAYS[wd as usize][..3]),
+                Some('A') => out.push_str(WEEKDAYS[wd as usize]),
+                Some('b') => out.push_str(&MONTHS[mo as usize - 1][..3]),
+                Some('B') => out.push_str(MONTHS[mo as usize - 1]),
+                Some('j') => {
+                    let day = days_from_civil(y, mo, d) - days_from_civil(y, 1, 1) + 1;
+                    out.push_str(&format!("{day:03}"));
+                }
+                Some('I') => out.push_str(&format!("{:02}", (h + 11) % 12 + 1)),
+                Some('p') => out.push_str(if h < 12 { "AM" } else { "PM" }),
+                // Every time here is UTC.
+                Some('z') => out.push_str("+0000"),
+                Some('Z') => out.push_str("UTC"),
                 Some('%') => out.push('%'),
                 Some(o) => { out.push('%'); out.push(o); }
                 None => out.push('%'),
@@ -96,6 +125,147 @@ pub(crate) fn dt_parse(text: &[u8]) -> Value {
     };
     let end = text.iter().rposition(filled).map_or(start, |i| i + 1);
     parse_time(&text[start..end]).map_or(Value::Nil, Value::Int)
+}
+
+/// The text being read by `dt_parse_format`, from the left.
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    /// A number of 1 to `most` digits, from `low` to `high`; `exact` wants all of them.
+    fn number(&mut self, most: usize, exact: bool, low: i64, high: i64) -> Option<i64> {
+        let len = self.0.iter().take(most).take_while(|b| b.is_ascii_digit()).count();
+        if len == 0 || (exact && len < most) {
+            return None;
+        }
+        let n = self.0[..len].iter().fold(0, |n, b| n * 10 + i64::from(b - b'0'));
+        self.0 = &self.0[len..];
+        (low..=high).contains(&n).then_some(n)
+    }
+
+    /// Takes `word` from the front, in any case of letters.
+    fn word(&mut self, word: &str) -> bool {
+        let found = self.0.get(..word.len()).is_some_and(|s| s.eq_ignore_ascii_case(word.as_bytes()));
+        if found {
+            self.0 = &self.0[word.len()..];
+        }
+        found
+    }
+
+    /// The position of the name at the front, full or of three letters.
+    fn name(&mut self, names: &[&str]) -> Option<usize> {
+        let full = names.iter().position(|n| self.word(n));
+        full.or_else(|| names.iter().position(|n| self.word(&n[..3])))
+    }
+
+    /// `Z`, `+HHMM` or `+HH:MM`, in seconds east of UTC.
+    fn offset(&mut self) -> Option<i64> {
+        if self.word("Z") {
+            return Some(0);
+        }
+        let sign = if self.word("+") {
+            1
+        } else if self.word("-") {
+            -1
+        } else {
+            return None;
+        };
+        let hours = self.number(2, true, 0, 23)?;
+        self.word(":");
+        Some(sign * (hours * 3600 + self.number(2, true, 0, 59)? * 60))
+    }
+}
+
+/// `datetime.parse(text, format)`. `Ok(None)` is text that does not fit the
+/// format; an error is a format that has a letter with no meaning.
+/// `lumen_datetime_parse_format` in the runtime has the same rules.
+pub(crate) fn dt_parse_format(text: &[u8], fmt: &[u8]) -> Result<Value, String> {
+    const LETTERS: &[u8] = b"YmdHMSaAbBjIpzZ%";
+    let mut at = 0;
+    while at < fmt.len() {
+        if fmt[at] == b'%' {
+            if !fmt.get(at + 1).is_some_and(|c| LETTERS.contains(c)) {
+                return Err("datetime.parse: unknown % code in the format; use %Y %m %d %H %M %S %a %A %b %B %j %I %p %z %Z %%".into());
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    let filled = |b: &u8| !matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let start = text.iter().position(filled).unwrap_or(text.len());
+    let end = text.iter().rposition(filled).map_or(start, |i| i + 1);
+    Ok(read_time(Reader(&text[start..end]), fmt).map_or(Value::Nil, Value::Int))
+}
+
+fn read_time(mut r: Reader, fmt: &[u8]) -> Option<i64> {
+    let (mut year, mut month, mut day, mut yday) = (1970, 1, 1, 0);
+    let (mut hour, mut minute, mut second, mut offset) = (0, 0, 0, 0);
+    let mut half = None;
+    let mut twelve = false;
+    let mut codes = fmt.iter();
+    while let Some(&c) = codes.next() {
+        if c != b'%' {
+            if r.0.first() != Some(&c) {
+                return None;
+            }
+            r.0 = &r.0[1..];
+            continue;
+        }
+        match *codes.next()? {
+            b'Y' => year = r.number(4, true, 0, 9999)?,
+            b'm' => month = r.number(2, false, 1, 12)?,
+            b'd' => day = r.number(2, false, 1, 31)?,
+            b'H' => hour = r.number(2, false, 0, 23)?,
+            b'I' => {
+                hour = r.number(2, false, 1, 12)?;
+                twelve = true;
+            }
+            b'M' => minute = r.number(2, false, 0, 59)?,
+            b'S' => second = r.number(2, false, 0, 60)?,
+            b'j' => yday = r.number(3, false, 1, 366)?,
+            b'a' | b'A' => {
+                r.name(&WEEKDAYS)?;
+            }
+            b'b' | b'B' => month = r.name(&MONTHS)? as i64 + 1,
+            b'p' => {
+                half = Some(if r.word("AM") {
+                    0
+                } else if r.word("PM") {
+                    12
+                } else {
+                    return None;
+                });
+            }
+            b'z' => offset = r.offset()?,
+            b'Z' => {
+                if !(r.word("GMT") || r.word("UTC") || r.word("UT")) {
+                    return None;
+                }
+            }
+            _ => {
+                if !r.word("%") {
+                    return None;
+                }
+            }
+        }
+    }
+    if !r.0.is_empty() {
+        return None;
+    }
+    if twelve {
+        hour = hour % 12 + half.unwrap_or(0);
+    }
+    let days = if yday > 0 {
+        if yday > 337 + month_length(year, 2) {
+            return None;
+        }
+        days_from_civil(year, 1, 1) + yday - 1
+    } else {
+        if day > month_length(year, month) {
+            return None;
+        }
+        days_from_civil(year, month as u32, day as u32)
+    };
+    Some(days * 86400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 /// Two digits at `at`, from `low` to `high`.

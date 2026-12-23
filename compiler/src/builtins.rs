@@ -1766,7 +1766,7 @@ pub(crate) fn closest_function(module: &str, name: &str) -> Option<&'static str>
 }
 
 pub fn accepts_arity(module: &str, name: &str, declared: u8, actual: usize) -> bool {
-    if module == "cffi" && name == "callback" {
+    if (module == "cffi" && name == "callback") || (module == "datetime" && name == "parse") {
         matches!(actual, 1 | 2)
     } else {
         declared as usize == actual

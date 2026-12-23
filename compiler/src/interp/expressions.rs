@@ -338,7 +338,7 @@ impl Interp {
                                         "{}.{}: arity mismatch: expected {}, got {}",
                                         modname,
                                         name,
-                                        if modname == "cffi" && name == "callback" { "1 or 2".to_string() } else { f.arity.to_string() },
+                                        if f.arity != a.len() as u8 && matches!((modname.as_str(), name.as_str()), ("cffi", "callback") | ("datetime", "parse")) { "1 or 2".to_string() } else { f.arity.to_string() },
                                         a.len()
                                     ));
                                 }

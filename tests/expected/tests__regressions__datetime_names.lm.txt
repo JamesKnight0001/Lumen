@@ -1,0 +1,41 @@
+Thu Thursday Jan January 001 12 AM UTC +0000 % %q
+Thu, 01 Jan 1970 00:00:00 GMT true
+true
+true
+Tue Tuesday Nov November 319 08 AM UTC +0000 % %q
+Tue, 15 Nov 1994 08:12:31 GMT true
+true
+true
+Tue Tuesday Feb February 060 12 PM UTC +0000 % %q
+Tue, 29 Feb 2000 12:34:56 GMT true
+true
+true
+Thu Thursday Feb February 060 12 AM UTC +0000 % %q
+Thu, 29 Feb 2024 00:00:00 GMT true
+true
+true
+Tue Tuesday Dec December 366 11 PM UTC +0000 % %q
+Tue, 31 Dec 2024 23:59:59 GMT true
+true
+true
+Wed Wednesday Dec December 365 11 PM UTC +0000 % %q
+Wed, 31 Dec 1969 23:59:59 GMT true
+true
+true
+Thu Thursday Jan January 001 12 PM UTC +0000 % %q
+Thu, 01 Jan 1970 12:00:00 GMT true
+true
+true
+784887151
+784887151
+nil
+nil
+nil
+nil
+nil
+nil
+0 5400
+0 43200 nil 94608000
+0 1709337600 86400
+caught datetime.parse: unknown % code in the format; use %Y %m %d %H %M %S %a %A %b %B %j %I %p %z %Z %%
+caught datetime.parse: unknown % code in the format; use %Y %m %d %H %M %S %a %A %b %B %j %I %p %z %Z %%

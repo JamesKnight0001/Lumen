@@ -44,6 +44,18 @@ LumenVal lumen_datetime_monotonic_ns(void) {
     return lumen_from_int((int64_t)ts.tv_sec * INT64_C(1000000000) + (int64_t)ts.tv_nsec);
 #endif
 }
+/* English names in every locale. The first three letters are the short form. */
+static const char *const l2_weekdays[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+static const char *const l2_months[12] = {"January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"};
+static int l2_month_length(int64_t year, int month) {
+    if (month == 2) return 28 + (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    return month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
+}
+static void l2_put_n(JBuf *out, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) jb_putc(out, s[i]);
+}
+
 LumenVal lumen_datetime_format(LumenVal sv, LumenVal fv) {
     int64_t secs = lumen_to_int(sv);
     size_t fn = 0; const char *fmt = rt_str_ptr(fv, &fn);
@@ -63,6 +75,18 @@ LumenVal lumen_datetime_format(LumenVal sv, LumenVal fv) {
             else if (c == 'H') { snprintf(tmp, sizeof tmp, "%02d", hr); jb_puts(&out, tmp); }
             else if (c == 'M') { snprintf(tmp, sizeof tmp, "%02d", mi); jb_puts(&out, tmp); }
             else if (c == 'S') { snprintf(tmp, sizeof tmp, "%02d", sc); jb_puts(&out, tmp); }
+            else if (c == 'a') l2_put_n(&out, l2_weekdays[wd], 3);
+            else if (c == 'A') jb_puts(&out, l2_weekdays[wd]);
+            else if (c == 'b') l2_put_n(&out, l2_months[mo - 1], 3);
+            else if (c == 'B') jb_puts(&out, l2_months[mo - 1]);
+            else if (c == 'j') {
+                int64_t day = l2_days_from_civil(yr, mo, da) - l2_days_from_civil(yr, 1, 1) + 1;
+                snprintf(tmp, sizeof tmp, "%03d", (int)day); jb_puts(&out, tmp);
+            }
+            else if (c == 'I') { snprintf(tmp, sizeof tmp, "%02d", (hr + 11) % 12 + 1); jb_puts(&out, tmp); }
+            else if (c == 'p') jb_puts(&out, hr < 12 ? "AM" : "PM");
+            else if (c == 'z') jb_puts(&out, "+0000"); /* every time here is UTC */
+            else if (c == 'Z') jb_puts(&out, "UTC");
             else if (c == '%') jb_putc(&out, '%');
             else { jb_putc(&out, '%'); jb_putc(&out, c); }
         } else {
@@ -303,4 +327,109 @@ LumenVal lumen_uuid_is_valid(LumenVal sv) {
         else if (!l2_is_xdigit(s[i])) return lumen_false();
     }
     return lumen_true();
+}
+
+/* ---- datetime.parse(text, format): the rules of dt_parse_format ---- */
+typedef struct { const char *p; size_t n; } L2Reader;
+
+static int l2_number(L2Reader *r, size_t most, int exact, int64_t low, int64_t high, int64_t *out) {
+    size_t len = 0;
+    int64_t v = 0;
+    while (len < most && len < r->n && r->p[len] >= '0' && r->p[len] <= '9') v = v * 10 + (r->p[len++] - '0');
+    if (len == 0 || (exact && len < most) || v < low || v > high) return 0;
+    r->p += len; r->n -= len;
+    *out = v;
+    return 1;
+}
+static int l2_word(L2Reader *r, const char *word, size_t len) {
+    if (len > r->n) return 0;
+    for (size_t i = 0; i < len; i++) {
+        char a = r->p[i], b = word[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    r->p += len; r->n -= len;
+    return 1;
+}
+static int l2_name(L2Reader *r, const char *const *names, int count) {
+    for (int i = 0; i < count; i++) if (l2_word(r, names[i], strlen(names[i]))) return i;
+    for (int i = 0; i < count; i++) if (l2_word(r, names[i], 3)) return i;
+    return -1;
+}
+/* `Z`, `+HHMM` or `+HH:MM`, in seconds east of UTC. */
+static int l2_offset(L2Reader *r, int64_t *out) {
+    int64_t sign, hours, minutes;
+    if (l2_word(r, "Z", 1)) { *out = 0; return 1; }
+    if (l2_word(r, "+", 1)) sign = 1;
+    else if (l2_word(r, "-", 1)) sign = -1;
+    else return 0;
+    if (!l2_number(r, 2, 1, 0, 23, &hours)) return 0;
+    l2_word(r, ":", 1);
+    if (!l2_number(r, 2, 1, 0, 59, &minutes)) return 0;
+    *out = sign * (hours * 3600 + minutes * 60);
+    return 1;
+}
+
+static int l2_read_time(L2Reader r, const char *fmt, size_t fn, int64_t *out) {
+    int64_t year = 1970, month = 1, day = 1, yday = 0, hour = 0, minute = 0, second = 0, offset = 0;
+    int twelve = 0, half = 0, name;
+    for (size_t i = 0; i < fn; i++) {
+        if (fmt[i] != '%') {
+            if (!r.n || r.p[0] != fmt[i]) return 0;
+            r.p++; r.n--;
+            continue;
+        }
+        int ok = 1;
+        switch (fmt[++i]) {
+        case 'Y': ok = l2_number(&r, 4, 1, 0, 9999, &year); break;
+        case 'm': ok = l2_number(&r, 2, 0, 1, 12, &month); break;
+        case 'd': ok = l2_number(&r, 2, 0, 1, 31, &day); break;
+        case 'H': ok = l2_number(&r, 2, 0, 0, 23, &hour); break;
+        case 'I': ok = l2_number(&r, 2, 0, 1, 12, &hour); twelve = 1; break;
+        case 'M': ok = l2_number(&r, 2, 0, 0, 59, &minute); break;
+        case 'S': ok = l2_number(&r, 2, 0, 0, 60, &second); break;
+        case 'j': ok = l2_number(&r, 3, 0, 1, 366, &yday); break;
+        case 'a': case 'A': ok = l2_name(&r, l2_weekdays, 7) >= 0; break;
+        case 'b': case 'B': name = l2_name(&r, l2_months, 12); ok = name >= 0; month = name + 1; break;
+        case 'p':
+            if (l2_word(&r, "AM", 2)) half = 0;
+            else if (l2_word(&r, "PM", 2)) half = 12;
+            else ok = 0;
+            break;
+        case 'z': ok = l2_offset(&r, &offset); break;
+        case 'Z': ok = l2_word(&r, "GMT", 3) || l2_word(&r, "UTC", 3) || l2_word(&r, "UT", 2); break;
+        default: ok = l2_word(&r, "%", 1); break;
+        }
+        if (!ok) return 0;
+    }
+    if (r.n) return 0;
+    if (twelve) hour = hour % 12 + half;
+    int64_t days;
+    if (yday > 0) {
+        if (yday > 337 + l2_month_length(year, 2)) return 0;
+        days = l2_days_from_civil(year, 1, 1) + yday - 1;
+    } else {
+        if (day > l2_month_length(year, (int)month)) return 0;
+        days = l2_days_from_civil(year, (int)month, (int)day);
+    }
+    *out = days * 86400 + hour * 3600 + minute * 60 + second - offset;
+    return 1;
+}
+
+LumenVal lumen_datetime_parse_format(LumenVal sv, LumenVal fv) {
+    size_t n = 0, fn = 0;
+    const char *s = rt_str_ptr(sv, &n);
+    const char *fmt = rt_str_ptr(fv, &fn);
+    for (size_t i = 0; i < fn; i++) {
+        if (fmt[i] != '%') continue;
+        if (i + 1 >= fn || !fmt[i + 1] || !strchr("YmdHMSaAbBjIpzZ%", fmt[i + 1]))
+            lumen_die("datetime.parse: unknown % code in the format; use %Y %m %d %H %M %S %a %A %b %B %j %I %p %z %Z %%");
+        i++;
+    }
+    while (n && strchr(" \t\r\n", *s) && *s) { s++; n--; }
+    while (n && s[n - 1] && strchr(" \t\r\n", s[n - 1])) n--;
+    L2Reader r = {s, n};
+    int64_t out;
+    return l2_read_time(r, fmt, fn, &out) ? lumen_from_int(out) : lumen_nil();
 }

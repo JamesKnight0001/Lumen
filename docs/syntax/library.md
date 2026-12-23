@@ -116,8 +116,8 @@ A time is the number of seconds since 1970-01-01 00:00:00 UTC. All functions use
 | `datetime.now_utc()` | The time now, in seconds. | `datetime.now_utc() > 1700000000` -> `true` |
 | `datetime.now_ms()` | The time now, in milliseconds. | `datetime.now_ms() > 1700000000000` -> `true` |
 | `datetime.monotonic_ns()` | Nanoseconds from a clock that never goes back, to measure how long something takes. | `datetime.monotonic_ns() >= 0` -> `true` |
-| `datetime.format(time, format)` | A time as text. `%Y %m %d %H %M %S` stand for its parts, and `"iso"` gives the ISO 8601 form. | `datetime.format(0, "%d.%m.%Y %H:%M")` -> `01.01.1970 00:00` |
-| `datetime.parse(text)` | The time in `2026-02-28`, `2026-02-28 12:30:00` or `2026-02-28T12:30:00+01:00`, or `nil`. | `datetime.parse("1970-01-02")` -> `86400` |
+| `datetime.format(time, format)` | A time as text. `%Y %m %d %H %M %S` stand for its parts, `%a %A` for the weekday, `%b %B` for the month name, `%j` for the day of the year, `%I %p` for the 12-hour clock and `%z %Z` for UTC. Names are English. `"iso"` gives the ISO 8601 form. | `datetime.format(0, "%d.%m.%Y %H:%M")` -> `01.01.1970 00:00` |
+| `datetime.parse(text, format)` | The time in a text, or `nil`. Without `format` the text is `2026-02-28`, `2026-02-28 12:30:00` or `2026-02-28T12:30:00+01:00`. With it the text has to fit the codes of `datetime.format`; a missing part counts as in 1970-01-01 00:00 UTC. | `datetime.parse("Tue, 15 Nov 1994 08:12:31 GMT", "%a, %d %b %Y %H:%M:%S %Z")` -> `784887151` |
 | `datetime.parts(time)` | A map with `year`, `month`, `day`, `hour`, `minute`, `second` and `weekday`, where Sunday is 0. | `datetime.parts(0)["weekday"]` -> `4` |
 | `datetime.from_parts(year, month, day, hour, minute, second)` | The time of a date. | `datetime.from_parts(1970, 1, 2, 0, 0, 1)` -> `86401` |
 | `datetime.tz_offset()` | Seconds to add to UTC for the local standard time. | `datetime.tz_offset() % 60` -> `0` |

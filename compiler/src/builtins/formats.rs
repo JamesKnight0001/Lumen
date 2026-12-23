@@ -701,7 +701,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "parse",
         arity: 1,
         symbol: "lumen_datetime_parse",
-        eval: |a| Ok(crate::stdlib_l2::dt_parse(&data_arg(a, 0))),
+        eval: |a| match a.get(1) {
+            Some(_) => crate::stdlib_l2::dt_parse_format(&data_arg(a, 0), &data_arg(a, 1)),
+            None => Ok(crate::stdlib_l2::dt_parse(&data_arg(a, 0))),
+        },
     },
     ModuleFn {
         module: "datetime",
