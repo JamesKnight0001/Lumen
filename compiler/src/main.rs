@@ -26,6 +26,8 @@ mod doctor;
 mod link;
 #[path = "main/runtime_cache.rs"]
 mod runtime_cache;
+#[path = "main/run_child.rs"]
+mod run_child;
 #[path = "main/build_hosted.rs"]
 mod build_hosted;
 #[path = "main/build_freestanding.rs"]
@@ -131,12 +133,10 @@ fn run_native_build(file: &str, args: &[String]) -> ! {
         fatal(&format!("error: this program {reason}, so `lumen run` executes it as a native build, and the build failed (see above)"));
     }
     let prog_args = runtime_program_args(args);
-    let status = Command::new(&exe).args(&prog_args).status();
-    let _ = std::fs::remove_dir_all(&dir);
-    match status {
-        Ok(st) => std::process::exit(st.code().unwrap_or(1)),
-        Err(e) => fatal(&format!("cannot run native build: {e}")),
-    }
+    let mut program = Command::new(&exe);
+    program.args(&prog_args);
+    let error = run_child::run_and_exit(program, &dir);
+    fatal(&format!("cannot run native build: {error}"));
 }
 
 fn runtime_program_args(args: &[String]) -> Vec<&String> {
