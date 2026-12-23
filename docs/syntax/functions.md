@@ -82,6 +82,19 @@ fn main():
     print(type(add))             # fn
 ```
 
+Builtin functions and the functions of modules are values too:
+
+```lumen
+import math
+
+print(["kiwi", "fig"].map(len))        # [4, 3]
+print([4.0, 9.0].map(math.sqrt))       # [2.0, 3.0]
+let show = str
+print(show(12) + "!")                  # 12!
+```
+
+A builtin whose calls differ in their arguments, such as `max` or `range`, needs a function around it: `fn(a, b) = max(a, b)`.
+
 ## Variables named after a function
 
 A variable may reuse a function's name. The name means the variable from the line that binds it, so the right side of that line can still call the function:

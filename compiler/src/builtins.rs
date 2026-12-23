@@ -1823,6 +1823,16 @@ pub fn lookup(module: &str, name: &str) -> Option<&'static ModuleFn> {
     module_index().get(module)?.get(name).copied()
 }
 
+/// The names of a module's functions, in no order.
+pub(crate) fn function_names(module: &str) -> impl Iterator<Item = &'static str> {
+    module_index().get(module).into_iter().flat_map(|fns| fns.keys().copied())
+}
+
+/// The function of `module` with a name most like `name`.
+pub(crate) fn closest_function(module: &str, name: &str) -> Option<&'static str> {
+    crate::interp::closest_name(name, function_names(module))
+}
+
 pub fn accepts_arity(module: &str, name: &str, declared: u8, actual: usize) -> bool {
     if module == "cffi" && name == "callback" {
         matches!(actual, 1 | 2)

@@ -54,6 +54,45 @@ struct FileBindings {
     self_map: HashMap<String, String>,
     /// Names this file defines at top level.
     own: HashSet<String>,
+    /// `import math as m`: `m` -> `math`, for modules built into the runtime.
+    builtin_aliases: HashMap<String, String>,
+    /// `from math import sqrt as root`: `root` -> (`math`, `sqrt`).
+    builtin_names: HashMap<String, (String, String)>,
+}
+
+impl FileBindings {
+    /// Bind what `imp` takes from a module built into the runtime.
+    fn import_builtin(&mut self, imp: &ImportDef, own: &HashSet<String>) -> Result<(), crate::CompileError> {
+        let module = &imp.module;
+        if let Some(alias) = &imp.alias {
+            self.builtin_aliases.insert(alias.clone(), module.clone());
+        }
+        if imp.wildcard {
+            // A builtin of the language keeps its name, as `round` does.
+            for name in crate::builtins::function_names(module) {
+                if !own.contains(name) && !crate::builtin_names::is_builtin_fn(name) {
+                    let function = (module.clone(), name.to_string());
+                    self.builtin_names.entry(name.to_string()).or_insert(function);
+                }
+            }
+        }
+        for name in &imp.names {
+            if module != "async" && crate::builtins::lookup(module, name).is_none() {
+                let hint = crate::builtins::closest_function(module, name)
+                    .map(|c| format!("; did you mean '{c}'?"))
+                    .unwrap_or_default();
+                return Err(crate::CompileError::Import(format!(
+                    "module '{module}' has no function '{name}'{hint}"
+                )));
+            }
+            let alias = imp.name_aliases.iter().find(|(from, _)| from == name);
+            let local = alias.map_or(name, |(_, to)| to);
+            if !own.contains(local) {
+                self.builtin_names.insert(local.clone(), (module.clone(), name.clone()));
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Resolver<'a> {
@@ -518,6 +557,7 @@ impl<'a> Resolver<'a> {
                     Ok((ref p, _)) if self.files.is_file(p)
                 )
             {
+                bindings.import_builtin(imp, &own_defs)?;
                 continue;
             }
 
@@ -1136,12 +1176,51 @@ impl<'a> Resolver<'a> {
         Ok(None)
     }
 
+    /// Write a name from a builtin module the way the engines know it:
+    /// `m.sqrt` and `sqrt` become `math.sqrt`.
+    fn rewrite_builtin(bindings: &FileBindings, scopes: &[HashSet<String>], e: &mut Expr) {
+        match e {
+            Expr::Method { obj, .. } | Expr::Field { obj, .. } => {
+                if let Expr::Ident(m) = &mut **obj {
+                    if let Some(module) = bindings.builtin_aliases.get(m) {
+                        if !Self::is_shadowed(scopes, m) {
+                            *m = module.clone();
+                        }
+                    }
+                }
+            }
+            Expr::Ident(n) if !Self::is_shadowed(scopes, n) => {
+                if let Some((module, name)) = bindings.builtin_names.get(n) {
+                    *e = Expr::Field {
+                        obj: Box::new(Expr::Ident(module.clone())),
+                        name: name.clone(),
+                    };
+                }
+            }
+            Expr::Call { callee, args } => {
+                let Expr::Ident(n) = &**callee else { return };
+                if let Some((module, name)) = bindings.builtin_names.get(n) {
+                    if !Self::is_shadowed(scopes, n) {
+                        *e = Expr::Method {
+                            obj: Box::new(Expr::Ident(module.clone())),
+                            name: name.clone(),
+                            args: std::mem::take(args),
+                        };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn rewrite_expr(
         &self,
         bindings: &FileBindings,
         scopes: &mut Vec<HashSet<String>>,
         e: &mut Expr,
     ) -> Result<(), crate::CompileError> {
+        Self::rewrite_builtin(bindings, scopes, e);
+
         // `alias.sym(args)` -> qualified call into imported module
         if let Expr::Method { obj, name, args } = e {
             if let Expr::Ident(m) = obj.as_ref() {

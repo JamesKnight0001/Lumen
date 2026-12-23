@@ -148,6 +148,18 @@ fn for_each_binding(prog: &mut Program, f: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Call `f` with every constant, static and variable of the top level.
+pub(crate) fn for_each_top_level_binding(prog: &mut Program, f: &mut dyn FnMut(&str)) {
+    for item in prog.iter_mut() {
+        match item {
+            Item::Const { name, .. } | Item::Static { name, .. } => f(name),
+            Item::Stmt(s) => block_bindings(std::slice::from_mut(s), f),
+            _ => {}
+        }
+    }
+}
+
+/// Call `f` with every name that `block` binds, nested functions included.
 fn block_bindings(block: &mut [Stmt], f: &mut dyn FnMut(&str)) {
     for s in block {
         match s {

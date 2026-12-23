@@ -10,6 +10,8 @@
 //! - A top-level function wins over the builtin for the whole program.
 //! - Inside a function, a parameter or variable wins once it is bound, so
 //!   `let len = len(xs)` still calls the builtin on the right-hand side.
+//! - A name that is not called means the builtin too (see `fn_values`), unless
+//!   a variable of that name is bound, or can be in a later round of a loop.
 //! - At the top level a variable wins only when it is a function
 //!   (`let max = fn(a, b) = a`). `let max = max(xs)` leaves `max` callable.
 use crate::ast::*;
@@ -71,6 +73,8 @@ struct Frame {
     declared: HashSet<String>,
     /// Those bound so far, in source order.
     bound: HashSet<String>,
+    /// Those that an earlier round of a loop can have bound.
+    maybe: HashSet<String>,
     /// Those that get an internal name.
     renamed: HashSet<String>,
 }
@@ -116,6 +120,7 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
         frames: vec![Frame {
             declared: &top_scan.declared | &names.vars,
             bound: names.vars.clone(),
+            maybe: HashSet::new(),
             renamed: names.vars.clone(),
         }],
     };
@@ -173,7 +178,8 @@ struct Scan {
     declared: HashSet<String>,
     /// Declared names with a binding that is not visibly a function.
     not_functions: HashSet<String>,
-    /// Builtin names used as a callee, nested lambdas included.
+    /// Builtin names used as a callee, or as a value ahead of any variable of
+    /// that name, nested lambdas included.
     called: HashSet<String>,
     in_lambda: usize,
 }
@@ -195,12 +201,20 @@ impl Scan {
                 target: Expr::Ident(name),
                 value,
             } => {
+                let is_lambda = matches!(value, Expr::Lambda { .. });
+                if !is_lambda {
+                    self.expr(value);
+                }
                 let is_function = match value {
                     Expr::Lambda { .. } => true,
-                    Expr::Ident(n) => self.fns.contains(n),
+                    Expr::Ident(n) => self.fns.contains(n) || is_builtin_fn(n),
                     _ => false,
                 };
                 self.bind(name, is_function);
+                if is_lambda {
+                    self.expr(value);
+                }
+                return;
             }
             Stmt::For { var, .. } => self.bind(var, false),
             Stmt::Try { catch_var, .. } => self.bind(catch_var, false),
@@ -215,12 +229,18 @@ impl Scan {
     }
 
     fn expr(&mut self, e: &mut Expr) {
-        if let Expr::Call { callee, .. } = e {
-            if let Expr::Ident(name) = &**callee {
-                if is_builtin_fn(name) {
-                    self.called.insert(name.clone());
+        match e {
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident(name) = &**callee {
+                    if is_builtin_fn(name) {
+                        self.called.insert(name.clone());
+                    }
                 }
             }
+            Expr::Ident(name) if is_builtin_fn(name) && !self.declared.contains(name) => {
+                self.called.insert(name.clone());
+            }
+            _ => {}
         }
         if let Expr::Lambda { body, .. } = e {
             self.in_lambda += 1;
@@ -255,6 +275,7 @@ impl Renamer<'_> {
 
     fn body(&mut self, params: &mut [&mut String], body: &mut [Stmt]) {
         let mut scan = Scan::default();
+        params.iter().for_each(|p| scan.bind(p, false));
         body.iter_mut().for_each(|s| scan.stmt(s));
         // Assigning to an enclosing scope's variable declares nothing here.
         let mut let_scan = scan.declared;
@@ -281,6 +302,7 @@ impl Renamer<'_> {
         self.frames.push(Frame {
             declared,
             bound,
+            maybe: HashSet::new(),
             renamed,
         });
         for p in params {
@@ -305,13 +327,11 @@ impl Renamer<'_> {
             return;
         }
         for (depth, frame) in self.frames.iter().enumerate().rev() {
-            // Builtins are not values, so any other use means the variable.
-            let visible = if called {
-                &frame.bound
-            } else {
-                &frame.declared
-            };
-            if !visible.contains(name) || (called && depth == 0 && !self.callable.contains(name)) {
+            // A function does not follow the order of the top level.
+            let top = depth == 0 && self.frames.len() > 1;
+            let visible = frame.bound.contains(name)
+                || !called && (frame.maybe.contains(name) || top && frame.declared.contains(name));
+            if !visible || (called && depth == 0 && !self.callable.contains(name)) {
                 continue;
             }
             if frame.renamed.contains(name) {
@@ -327,6 +347,16 @@ impl Renamer<'_> {
 
     fn block(&mut self, body: &mut [Stmt]) {
         body.iter_mut().for_each(|s| self.stmt(s));
+    }
+
+    /// A loop's body or condition can run after the body has bound a name. A
+    /// `let` in the body is new in each round.
+    fn enter_loop(&mut self, body: &mut [Stmt]) {
+        let mut scan = Scan::default();
+        body.iter_mut().for_each(|s| scan.stmt(s));
+        scan.declared.retain(|n| !lets(body, n));
+        let frame = self.frames.last_mut().expect("the top-level frame");
+        frame.maybe.extend(scan.declared);
     }
 
     fn stmt(&mut self, s: &mut Stmt) {
@@ -358,7 +388,13 @@ impl Renamer<'_> {
             }
             Stmt::For { var, iter, body } => {
                 self.expr(iter);
+                self.enter_loop(body);
                 self.bind(var);
+                self.block(body);
+            }
+            Stmt::While { cond, body } => {
+                self.enter_loop(body);
+                self.expr(cond);
                 self.block(body);
             }
             Stmt::Try {
@@ -403,6 +439,7 @@ impl Renamer<'_> {
             } => {
                 self.expr(iter);
                 let mut scan = Scan::default();
+                scan.bind(var, false);
                 scan.expr(elem);
                 if let Some(c) = cond {
                     scan.expr(c);

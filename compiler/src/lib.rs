@@ -14,6 +14,7 @@ pub mod cabi;
 pub mod codegen;
 mod compound;
 mod shadow;
+mod fn_values;
 pub mod consts;
 pub mod cycles;
 pub mod defaults;
@@ -479,6 +480,9 @@ pub fn compile_with_target(
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
         .map_err(CompileError::Parse)?;
 
+    if target.is_some() {
+        fn_values::expand_program(&mut program, &Default::default())?;
+    }
     defaults::expand_program(&mut program)?;
     let mode = match target {
         Some(_) => compound::Mode::Hosted,
@@ -511,6 +515,7 @@ pub fn compile_repl_submission(
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;
+    fn_values::expand_program(&mut program, &extra_globals)?;
     defaults::expand_program(&mut program)?;
     compound::expand_program(&mut program, compound::Mode::Repl);
     desugar::desugar_program(&mut program)?;

@@ -549,6 +549,26 @@ fn diagnostic_span_names_the_imported_file_among_identical_basenames() {
 }
 
 #[test]
+fn builtins_that_cannot_be_values_say_what_to_write() {
+    let cases = [
+        ("let f = max", "pass a function that calls it, such as `fn(x) = max(x)`"),
+        ("let f = math.pi", "`math.pi` is a function: write `math.pi()` for its value"),
+        ("let f = math.sqroot", "module 'math' has no function 'sqroot'; did you mean 'sqrt'?"),
+        ("print(type(1) == int)", "write `type(x) == \"i64\"`"),
+        ("from math import sqroot", "module 'math' has no function 'sqroot'; did you mean 'sqrt'?"),
+    ];
+    for (line, expected) in cases {
+        let source = format!("import math\n{line}\n");
+        let message = match lumenc::compile(&source, std::path::Path::new("."), true) {
+            Ok(_) => panic!("{line} compiles"),
+            Err(e) => e.to_string(),
+        };
+        assert!(message.contains(expected), "{line}: {message}");
+        assert!(message.contains("line 2"), "{line}: {message}");
+    }
+}
+
+#[test]
 fn diagnostic_span_type_errors_carry_their_line_and_code() {
     let d = diagnostic_json(
         "type",

@@ -30,8 +30,18 @@ Run `lumen run main.lm` in that directory.
 | `import pkg.util` | `pkg/util.lm` | `util.format_name("Ada")` if the file defines `format_name` |
 | `from greet import shout` | `greet.lm` | `shout("ready")` |
 
-For built-in modules use the module's own name, such as `import math`
-and `math.sqrt(9)`. An unqualified import of a built-in module name takes
+Built-in modules take the same forms:
+
+```lumen
+import math as m
+from json import parse, stringify as write
+
+print(m.sqrt(9.0))           # 3.0
+print(parse("[1, 2]").len())  # 2
+print(write({"a": 1}))       # {"a":1}
+```
+
+An unqualified import of a built-in module name takes
 precedence over a file of that name. See [the standard library](stdlib.md).
 
 A leading dot makes the path relative to the importing file. One dot
