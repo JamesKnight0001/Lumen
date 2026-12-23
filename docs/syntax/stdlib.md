@@ -284,6 +284,16 @@ print(data["n"])                                  # 3
 An integer that does not fit in 64 bits becomes a float. Lists and objects can
 be 128 deep.
 
+`json.pretty(v, 2)` lays text out like Python's `json.dumps(v, indent=2)`: the
+same line breaks, the same spaces, and `[]` and `{}` for empty ones. It differs
+in these ways:
+
+- Characters above ASCII stay as they are, as with `ensure_ascii=False`.
+- Floats have no exponent: Python writes `1e-07` and `1e+100`, Lumen writes
+  `0.0000001` and all 101 digits.
+- `inf` and `nan` become `null`; Python writes `Infinity` and `NaN`.
+- An indent of `0` gives the compact form on one line; Python still breaks lines.
+
 `json.parse` also gives `nil` for the text `null`. `json.parse_result(s)` tells
 the two apart and says where a text is wrong:
 
