@@ -1,0 +1,24 @@
+if 5
+if error: undefined variable: a
+elif zero
+elif 1.5
+neither
+elif error: undefined variable: a
+loop [2, 4]
+loop error: undefined variable: x
+catch ["late", 7]
+catch error: undefined variable: value
+short big
+short error: undefined variable: n
+all paths [4, 3]
+pairs [3, 5]
+count [3, 1.5, 2, 1.0, 1]
+captured kept!
+captured error: undefined variable: word
+receiver 4
+receiver error: undefined variable: p
+comprehension [10, 20]
+comprehension []
+comprehension error: undefined variable: by
+too early error: undefined variable: seen
+undefined variable: top

@@ -10,6 +10,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| fmt_value_spec(arg(a, 0)?, &str_arg(a, 1)),
     },
     ModuleFn {
+        module: "#vars",
+        name: "unset",
+        arity: 1,
+        symbol: "lumen_vars_unset",
+        eval: |a| Err(format!("undefined variable: {}", str_arg(a, 0))),
+    },
+    ModuleFn {
         module: "#async",
         name: "push_spawn",
         arity: 1,

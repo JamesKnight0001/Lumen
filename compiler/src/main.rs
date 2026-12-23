@@ -584,7 +584,7 @@ fn main() {
             .stack_size(COMPILER_STACK)
             .spawn(move || match lumenc::compile(&run_src, &run_base, optimize) {
                 Err(e) => Err(e),
-                Ok(prog) => {
+                Ok(mut prog) => {
                     if native_threads && program_spawns_threads(&prog) {
                         return Ok((Err(NATIVE_RUN.to_string()), 0, Vec::new()));
                     }
@@ -600,6 +600,7 @@ fn main() {
                         return Ok((Err(NATIVE_RUN.to_string()), 0, Vec::new()));
                     }
                     if use_vm {
+                        lumenc::unset::check_program(&mut prog, lumenc::unset::Scope::Declared);
                         match lumenc::vm::run_with_diagnostics(&prog) {
                             (Ok(()), _, _) => return Ok((Ok(()), 0, Vec::new())),
                             (Err(ref e), _, _)
@@ -641,7 +642,8 @@ fn main() {
     } else {
         selected_hosted_target(&args)
     };
-    let prog = match lumenc::compile_with_target(
+    let hosted = compile_target.is_some();
+    let mut prog = match lumenc::compile_with_target(
         &src,
         &base_dir,
         optimize,
@@ -651,6 +653,9 @@ fn main() {
         Ok(p) => p,
         Err(e) => fatal_compile(e, &src),
     };
+    if hosted && cmd != "ast" {
+        lumenc::unset::check_program(&mut prog, lumenc::unset::Scope::All);
+    }
 
     match cmd {
         "ast" => println!("{prog:#?}"),

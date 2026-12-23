@@ -188,6 +188,8 @@ fn run_native_harness(
     use_llvm: bool,
     rt_src: &str,
 ) -> Result<(), String> {
+    let mut prog = prog.clone();
+    lumenc::unset::check_program(&mut prog, lumenc::unset::Scope::All);
     let _ = std::fs::create_dir_all(tmp_dir);
     let rt_path = tmp_dir.join("runner_rt.c");
     std::fs::write(&rt_path, rt_src).map_err(|e| format!("write rt: {e}"))?;
@@ -215,7 +217,7 @@ fn run_native_harness(
         };
         let ll = llvmgen::LlvmGen::new()
             .with_target(host_triple)
-            .generate(prog)
+            .generate(&prog)
             .map_err(|e| format!("llvm compile: {e}"))?;
         let ll_path = tmp_dir.join("runner.ll");
         std::fs::write(&ll_path, ll).map_err(|e| format!("write ll: {e}"))?;
@@ -252,7 +254,7 @@ fn run_native_harness(
     } else {
         let cc = lumenc::toolchain::find_cc().ok_or_else(|| "gcc not found".to_string())?;
         let asm = codegen::Codegen::new()
-            .generate(prog)
+            .generate(&prog)
             .map_err(|e| format!("asm compile: {e}"))?;
         let s_path = tmp_dir.join("runner.s");
         std::fs::write(&s_path, asm).map_err(|e| format!("write asm: {e}"))?;

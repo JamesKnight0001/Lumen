@@ -1,0 +1,138 @@
+# Reads of variables that no path has set. Built programs read whatever the
+# stack held, and refused a read above the assignment in a loop.
+fn attempt(name, f):
+    try:
+        print(name, f())
+    catch e:
+        print(name, "error:", e)
+
+fn after_if(c):
+    if c:
+        let a = 5
+    return a
+
+fn after_elif(n):
+    if n == 0:
+        let a = "zero"
+    elif n == 1:
+        let a = 1.5
+    else:
+        print("neither")
+    return a
+
+fn after_loop(xs):
+    for x in xs:
+        let last = x * 2
+    return [x, last]
+
+fn in_catch(fail):
+    try:
+        if fail:
+            raise "early"
+        let value = 7
+        raise "late"
+    catch e:
+        return [e, value]
+
+# Only the part that runs is checked.
+fn short(c):
+    if c:
+        let n = 3
+    if c and n > 2:
+        return "big"
+    let shown = n if c else 0
+    return [shown, c or n == 3]
+
+fn all_paths_set(n):
+    if n > 0:
+        let sign = 1
+    elif n < 0:
+        let sign = -1
+    else:
+        raise "zero"
+    while true:
+        let found = n * sign
+        if found > 1:
+            break
+        n = n + sign
+    return found
+
+# `previous` keeps its value for the next round.
+fn pairs(xs):
+    let out = []
+    for i in range(xs.len()):
+        if i > 0:
+            out.push(previous + xs[i])
+        previous = xs[i]
+    return out
+
+fn too_early(xs):
+    for x in xs:
+        print(seen)
+        seen = x
+
+fn count_down(n):
+    let out = []
+    while n > 0:
+        if out.len() > 0:
+            out.push(half)
+        half = n / 2.0
+        out.push(n)
+        n = n - 1
+    return out
+
+fn captured(c):
+    if c:
+        let word = "kept"
+    let f = fn() = word + "!"
+    if c:
+        return f()
+    return "not called"
+
+struct Point:
+    x: int
+    y: int
+
+impl Point:
+    fn sum(self): return self.x + self.y
+
+fn receiver(c):
+    if c:
+        let p = Point(1, 2)
+    return p.sum() + p.x
+
+fn comprehension(c, xs):
+    if c:
+        let by = 10
+    return [x * by for x in xs]
+
+fn main():
+    attempt("if", fn() = after_if(true))
+    attempt("if", fn() = after_if(false))
+    for n in range(3):
+        attempt("elif", fn() = after_elif(n))
+    attempt("loop", fn() = after_loop([1, 2]))
+    attempt("loop", fn() = after_loop([]))
+    attempt("catch", fn() = in_catch(false))
+    attempt("catch", fn() = in_catch(true))
+    attempt("short", fn() = short(true))
+    attempt("short", fn() = short(false))
+    attempt("all paths", fn() = [all_paths_set(4), all_paths_set(-3)])
+    attempt("pairs", fn() = pairs([1, 2, 3]))
+    attempt("count", fn() = count_down(3))
+    attempt("captured", fn() = captured(true))
+    attempt("captured", fn() = captured(false))
+    attempt("receiver", fn() = receiver(true))
+    attempt("receiver", fn() = receiver(false))
+    attempt("comprehension", fn() = comprehension(true, [1, 2]))
+    attempt("comprehension", fn() = comprehension(false, []))
+    attempt("comprehension", fn() = comprehension(false, [1]))
+    attempt("too early", fn() = too_early([1, 2]))
+
+main()
+for step in []:
+    let top = step
+try:
+    print(top)
+catch e:
+    print(e)

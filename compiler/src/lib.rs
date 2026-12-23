@@ -14,6 +14,7 @@ pub mod cabi;
 pub mod codegen;
 mod compound;
 mod shadow;
+pub mod unset;
 mod fn_values;
 pub mod consts;
 pub mod cycles;

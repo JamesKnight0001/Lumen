@@ -7,6 +7,14 @@ static const char *str_bytes(LumenVal v, size_t *len_out) {
     return s->data;
 }
 
+/* Raised in front of a read that no assignment has reached (src/unset.rs). */
+LumenVal lumen_vars_unset(LumenVal name) {
+    char msg[256];
+    snprintf(msg, sizeof msg, "undefined variable: %s", ((LumenStr *)unbox_ptr(name))->data);
+    lumen_die(msg);
+    return lumen_nil();
+}
+
 LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
     LumenStr *ss = (lumen_is_ptr(spec_v) && ((LumenObj *)unbox_ptr(spec_v))->kind == OBJ_STR)
         ? (LumenStr *)unbox_ptr(spec_v) : NULL;

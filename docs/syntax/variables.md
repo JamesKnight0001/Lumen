@@ -14,6 +14,26 @@ An assignment to an undeclared name is accepted. The interpreter creates a
 global in that case, and the native backends allocate a slot in the current
 function. Declare new names with `let` for consistent scope across backends.
 
+A variable has no value before the first assignment that runs. Reading it then
+is an error that names it, on every engine:
+
+```lumen
+fn last_even(xs):
+    for x in xs:
+        if x % 2 == 0:
+            let found = x
+    return found
+
+print(last_even([1, 4, 7]))  # 4
+try:
+    print(last_even([1, 3]))
+catch e:
+    print(e)  # undefined variable: found
+```
+
+Give such a variable a value first, for example `let found = nil`, when "none"
+is a normal answer.
+
 ## Compound assignment
 
 The arithmetic and bitwise compound shorthands are all available:
