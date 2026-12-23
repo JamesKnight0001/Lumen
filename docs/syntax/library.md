@@ -557,3 +557,40 @@ SQLite, from the library of the system, loaded when first used. Put values into 
 | `sqlite.query_params(db, sql, params)` | The same with parameters. | |
 | `sqlite.error(db)` | The message of the last error of the database. | |
 | `sqlite.close(db)` | Closes the database. | |
+
+## bigint
+
+Whole numbers of any size, as strings of decimal digits with `-` for a negative number. A text that is not such a number raises.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `bigint.from_int(n)` | An int as a bigint string. | `bigint.from_int(-3)` -> `-3` |
+| `bigint.to_int(a)` | The value as an int. Raises if it does not fit. | `bigint.to_int("42")` -> `42` |
+| `bigint.from_hex(text)` | The number in hex text, with or without `0x`, as decimal digits. | `bigint.from_hex("0xff")` -> `255` |
+| `bigint.to_hex(a)` | The number in lowercase hex, without `0x`. | `bigint.to_hex("-255")` -> `-ff` |
+| `bigint.add(a, b)` | The sum. | `bigint.add("9223372036854775807", "1")` -> `9223372036854775808` |
+| `bigint.sub(a, b)` | `a - b`. | `bigint.sub("1", "5")` -> `-4` |
+| `bigint.mul(a, b)` | The product. | `bigint.mul("4294967296", "4294967296")` -> `18446744073709551616` |
+| `bigint.div(a, b)` | The quotient, cut off towards zero. Raises for `b` zero. | `bigint.div("-7", "2")` -> `-3` |
+| `bigint.mod(a, b)` | The remainder, with the sign of `a`. Raises for `b` zero. | `bigint.mod("-7", "2")` -> `-1` |
+| `bigint.pow(a, exponent)` | `a` to an int power. A negative exponent gives `0`. | `bigint.pow("2", 70)` -> `1180591620717411303424` |
+| `bigint.cmp(a, b)` | `-1`, `0` or `1` as `a` is less than, equal to or more than `b`. | `bigint.cmp("2", "10")` -> `-1` |
+| `bigint.abs(a)` | The number without its sign. | `bigint.abs("-5")` -> `5` |
+| `bigint.neg(a)` | The number with the other sign. | `bigint.neg("5")` -> `-5` |
+
+## decimal
+
+Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums that floats get wrong. Results have no trailing zeros. A text that is not such a number raises.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `decimal.add(a, b)` | The exact sum. | `decimal.add("0.1", "0.2")` -> `0.3` |
+| `decimal.sub(a, b)` | `a - b`. | `decimal.sub("1", "0.9")` -> `0.1` |
+| `decimal.mul(a, b)` | The exact product. | `decimal.mul("1.5", "2.0")` -> `3` |
+| `decimal.div(a, b)` | The quotient with up to 28 places, cut off. Raises for `b` zero. | `decimal.div("1", "3")` -> `0.3333333333333333333333333333` |
+| `decimal.div_scale(a, b, places)` | The quotient with up to `places` places, cut off, not rounded. | `decimal.div_scale("2", "3", 2)` -> `0.66` |
+| `decimal.round(a, places)` | Rounded to at most `places` places. A half goes away from zero. | `decimal.round("-2.345", 2)` -> `-2.35` |
+| `decimal.cmp(a, b)` | `-1`, `0` or `1` as `a` is less than, equal to or more than `b`. | `decimal.cmp("1.0", "1")` -> `0` |
+| `decimal.abs(a)` | The number without its sign. | `decimal.abs("-1.50")` -> `1.5` |
+| `decimal.neg(a)` | The number with the other sign. | `decimal.neg("2")` -> `-2` |
+| `decimal.to_float(a)` | The nearest float. | `decimal.to_float("2.5")` -> `2.5` |
