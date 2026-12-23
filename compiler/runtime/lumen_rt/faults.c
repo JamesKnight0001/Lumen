@@ -131,9 +131,11 @@ static void lumen_runtime_init(void *stack_bottom, int standalone) {
     if (standalone) {
         lumen_install_fault_handlers();
 #ifdef _WIN32
-        // Emit LF, not the CRT's text-mode CRLF, so compiled output is byte-identical
-        // to `lumen run` and to every other platform (P3-12).
+        // Emit LF on both streams, not the CRT's text-mode CRLF, so compiled
+        // output is byte-identical to `lumen run` and to every other platform
+        // (P3-12).
         _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
 #endif
     }
     const char *e = getenv("LUMEN_GC");
