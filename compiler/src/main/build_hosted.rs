@@ -703,54 +703,25 @@ pub(super) fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[Str
         None
     };
 
-    // Per-module incremental object cache (.lumen_cache/<hash>.o).
-    let module_input = if !flags.no_cache && flags.sanitizers.is_empty() && !want_lto && pgo_gen.is_none() && pgo_use.is_none() {
-        let mut ckey = Vec::with_capacity(ll.len() + 128);
-        ckey.extend_from_slice(ll.as_bytes());
-        ckey.extend_from_slice(target.as_bytes());
-        ckey.extend_from_slice(opt.as_bytes());
-        ckey.extend_from_slice(march_flag.as_deref().unwrap_or("").as_bytes());
-        ckey.extend_from_slice(if flags.debug { b"|dbg=1" } else { b"|dbg=0" });
-        ckey.extend_from_slice(if fast_math { b"|fm=1" } else { b"|fm=0" });
-        ckey.extend_from_slice(if pic { b"|pic=1" } else { b"|pic=0" });
-        ckey.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
-        let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&ckey));
-        let cdir = std::path::Path::new(".lumen_cache");
-        let cached_obj = cdir.join(format!("{}.o", &hex[..16]));
-        if cached_obj.is_file() {
-            cached_obj.to_string_lossy().into_owned()
-        } else if std::fs::create_dir_all(cdir).is_ok() {
-            let mut ocmd = Command::new(&clang.program);
-            prepend_path(&mut ocmd, clang.bin_dir.as_deref());
-            ocmd.arg(format!("--target={}", lumenc::llvmgen::llvm_triple(&target)));
-            for f in opt.split_whitespace() {
-                ocmd.arg(f);
-            }
-            if pic {
-                ocmd.arg("-fPIC");
-            }
-            if flags.debug {
-                ocmd.arg("-g");
-            }
-            if let Some(m) = &march_flag {
-                ocmd.arg(m);
-            }
-            if fast_math {
-                ocmd.arg("-ffast-math");
-            }
-            ocmd.args(["-Wno-override-module", "-c", &ll_path, "-o"]);
-            ocmd.arg(&cached_obj);
-            if ocmd.status().is_ok_and(|s| s.success()) && cached_obj.is_file() {
-                cached_obj.to_string_lossy().into_owned()
-            } else {
-                ll_path.clone()
-            }
-        } else {
-            ll_path.clone()
-        }
+    // Objects are cached by content in .lumen_cache. A large program is split
+    // into units, so an edit compiles only the unit it is in (PERF-28).
+    let cacheable = !flags.no_cache
+        && flags.sanitizers.is_empty()
+        && !want_lto
+        && pgo_gen.is_none()
+        && pgo_use.is_none();
+    let objects = if cacheable {
+        let mut unit_flags = vec![format!("--target={}", lumenc::llvmgen::llvm_triple(&target))];
+        unit_flags.extend(opt.split_whitespace().map(String::from));
+        unit_flags.extend(pic.then(|| "-fPIC".into()));
+        unit_flags.extend(flags.debug.then(|| "-g".into()));
+        unit_flags.extend(march_flag.clone());
+        unit_flags.extend(fast_math.then(|| "-ffast-math".into()));
+        cached_objects(&clang, &ll, &ll_path, &unit_flags)
     } else {
-        ll_path.clone()
+        None
     };
+    let module_inputs = objects.unwrap_or_else(|| vec![ll_path.clone()]);
 
     let mut cmd = Command::new(&clang.program);
     prepend_path(&mut cmd, clang.bin_dir.as_deref());
@@ -798,7 +769,7 @@ pub(super) fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[Str
             cmd.arg("-s");
         }
     }
-    cmd.args(["-Wno-override-module", "-o", &out, &module_input, &rt_input]);
+    cmd.args(["-Wno-override-module", "-o", &out]).args(&module_inputs).arg(&rt_input);
     if let Some(obj) = &icon_obj {
         cmd.arg(obj);
     }
@@ -830,4 +801,70 @@ pub(super) fn build_llvm(prog: &ast::Program, file: &str, src: &str, args: &[Str
             "could not run clang (is the LLVM toolchain installed?): {e}"
         )),
     }
+}
+
+/// The objects of the program `ll`, compiled now or taken from the cache. None
+/// when a unit does not compile: the link step then compiles `ll_path` itself
+/// and shows clang's messages.
+fn cached_objects(
+    clang: &lumenc::toolchain::Tool,
+    ll: &str,
+    ll_path: &str,
+    flags: &[String],
+) -> Option<Vec<String>> {
+    let forced: Option<usize> = std::env::var("LUMEN_LLVM_UNITS").ok().and_then(|n| n.parse().ok());
+    let count = forced.map_or_else(|| lumenc::llvm_units::unit_count(ll), |n| n.clamp(1, 64));
+    let units = (count > 1).then(|| lumenc::llvm_units::split(ll, count)).flatten();
+    if units.is_none() && count > 1 && forced.is_some() && !flags.iter().any(|f| f == "-g") {
+        fatal("error: LUMEN_LLVM_UNITS: this program cannot be split into units");
+    }
+    let cache = std::path::Path::new(".lumen_cache");
+    std::fs::create_dir_all(cache).ok()?;
+    let compile = |i: usize, text: &str, source: Option<&str>| -> Option<String> {
+        let key = [text, &flags.join(" "), env!("CARGO_PKG_VERSION")].join("\0");
+        let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(key.as_bytes()));
+        let object = cache.join(format!("{}.o", &hex[..16]));
+        if !object.is_file() {
+            let unit_path = cache.join(format!("{}.{}.{i}.ll", &hex[..16], std::process::id()));
+            let input = match source {
+                Some(path) => std::path::Path::new(path),
+                None => {
+                    std::fs::write(&unit_path, text).ok()?;
+                    &unit_path
+                }
+            };
+            let mut cmd = Command::new(&clang.program);
+            prepend_path(&mut cmd, clang.bin_dir.as_deref());
+            cmd.args(flags).args(["-Wno-override-module", "-c"]).arg(input).arg("-o").arg(&object);
+            let done = cmd.status();
+            let _ = std::fs::remove_file(&unit_path);
+            if !done.is_ok_and(|s| s.success()) {
+                return None;
+            }
+        }
+        Some(object.to_string_lossy().into_owned())
+    };
+    let Some(units) = units else {
+        return Some(vec![compile(0, ll, Some(ll_path))?]);
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let objects: Vec<std::sync::OnceLock<Option<String>>> = units.iter().map(|_| Default::default()).collect();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(units.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(text) = units.get(i) else { break };
+                let _ = objects[i].set(compile(i, text, None));
+            });
+        }
+    });
+    let objects: Option<Vec<String>> = objects.into_iter().map(|o| o.into_inner().flatten()).collect();
+    if objects.is_none() {
+        if forced.is_some() {
+            fatal("error: LUMEN_LLVM_UNITS: a unit did not compile");
+        }
+        eprintln!("warning: could not compile the program in units; compiling it as one, which takes longer");
+    }
+    objects
 }

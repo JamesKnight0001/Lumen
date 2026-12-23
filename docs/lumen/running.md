@@ -65,6 +65,8 @@ Lumen chooses LLVM when it detects both Clang and an LLVM linker. Otherwise it s
 
 The hosted LLVM executable build passes `-O3` to Clang by default, configurable with `LUMEN_LLVM_OPT`. The hosted assembly executable build passes `-O3 -flto=auto` to GCC by default (link-time optimization in parallel jobs), configurable with `LUMEN_CC_OPT`. Set `LUMEN_NO_OPT=1` to disable the shared AST optimizer when comparing behavior. [Performance](performance.md)
 
+A program with more than 4 MB of LLVM IR, about 25,000 lines of Lumen, is compiled in parts on all processor cores. The parts are cached in `.lumen_cache` in the current directory, so the next build compiles only the parts that changed. `--no-cache`, `--lto`, sanitizers and profiles compile the program as one part. Set `LUMEN_LLVM_UNITS` to a number from 1 to 64 to choose how many parts there are; `1` can give slightly faster programs and slower builds.
+
 ### Pack files into the program
 
 `fs.embed_text("file")` and `fs.embed_bytes("file")` read a file while compiling and put its content in the program. The finished executable does not need the file, so templates, SQL, shaders, images and sounds can ship inside one binary. The path starts at the folder of the source file that names it, in imported modules too.

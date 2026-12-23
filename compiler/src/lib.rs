@@ -39,6 +39,7 @@ pub mod stdlib_lm;
 pub mod interp;
 pub mod lexer;
 pub mod lift;
+pub mod llvm_units;
 pub mod lstr;
 pub mod llvm;
 pub mod llvm_nogc;
