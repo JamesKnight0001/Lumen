@@ -313,3 +313,57 @@ Files and directories. A function that changes something returns `true` or `fals
 | `fs.flock(file, exclusive)` | Locks a file opened with `io.open`, and waits until it can. Other processes can share a lock that is not exclusive. Raises for a handle that is not open. | |
 | `fs.try_flock(file, exclusive)` | Like `flock`, but returns `false` at once if the lock is taken. | |
 | `fs.funlock(file)` | Releases the lock. | |
+
+## io
+
+Files that are read and written in parts, the terminal and signals. `io.open` gives a handle, a number above zero, which stays open until `io.close`. The functions that take a handle raise if it is not open.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `io.open(path, mode)` | Opens a file and returns its handle, or `0` if the file cannot be opened. `mode` is `"r"` read, `"r+"` read and write, `"w"` create or empty and write, `"w+"` the same and read, `"a"` add to the end, `"a+"` the same and read. A `b` in the mode changes nothing. Another mode raises. | |
+| `io.read(file, n)` | Up to `n` bytes as a string. `""` at the end of the file, and for `n` below 1. | |
+| `io.read_bytes(file, n)` | Up to `n` bytes as a list, empty at the end of the file. | |
+| `io.read_line(file)` | The next line with its line break, or `nil` at the end of the file. | |
+| `io.read_all(file)` | The rest of the file as a string. | |
+| `io.write(file, data)` | Writes a string or bytes. Returns the number of bytes, or `0` if the write failed. | |
+| `io.seek(file, offset, whence)` | Moves the position: `whence` 0 counts from the start, 1 from the current position, 2 from the end. Returns whether it worked. | |
+| `io.tell(file)` | The current position in bytes. | |
+| `io.flush(file)` | Hands buffered output to the system. | |
+| `io.sync(file)` | Waits until the disk has everything written to the file. Returns whether it worked. | |
+| `io.close(file)` | Closes the file. A handle that is not open is ignored. | |
+| `io.eprint(value)` | Writes to standard error, without a line break. | |
+| `io.eprintln(value)` | Writes a line to standard error. | |
+| `io.flush_stdout()` | Writes out what `print` has buffered. | |
+| `io.stdin_read(n)` | Waits for input and returns up to `n` bytes of standard input as a string, `""` at its end. | |
+| `io.isatty(fd)` | Whether 0 (input), 1 (output) or 2 (error) is a terminal. `false` for another number. | `io.isatty(7)` -> `false` |
+| `io.signal_trap(signal)` | Records a signal in place of its usual effect, such as `2` for Ctrl+C. Returns whether the system allows it. Numbers outside 1 to 63 give `false`. | |
+| `io.signal_poll(signal)` | Whether the trapped signal has arrived since the last call. | |
+
+## bytes
+
+Binary data. Where a function takes bytes, a string or a list of numbers will do; a list value counts by its lowest 8 bits. Results are lists of numbers from 0 to 255. A *buffer* is a number that stands for a growing block of bytes, for data built in steps; release it with `bytes.buf_free`. A buffer function raises for a handle that is not a buffer.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `bytes.from_str(text)` | The UTF-8 bytes of a string. | `bytes.from_str("Hi")` -> `[72, 105]` |
+| `bytes.to_str(bytes)` | The bytes as a string. They are not checked for UTF-8. | `bytes.to_str([72, 105])` -> `Hi` |
+| `bytes.to_hex(bytes)` | Two lowercase hex digits for each byte. | `bytes.to_hex("Hi")` -> `4869` |
+| `bytes.from_hex(text)` | The bytes of hex text, or `nil` if it is not valid. | `bytes.from_hex("4869")` -> `[72, 105]` |
+| `bytes.b64_encode(bytes)` | Standard base64 text with `=` padding. | `bytes.b64_encode("Hi")` -> `SGk=` |
+| `bytes.b64_decode(text)` | The decoded data as a string, or `nil` if the text is not base64. Spaces and line breaks are skipped. | `bytes.b64_decode("SGk=")` -> `Hi` |
+| `bytes.b64_decode_bytes(text)` | Like `b64_decode`, but the result is bytes. | `bytes.b64_decode_bytes("SGk=")` -> `[72, 105]` |
+| `bytes.pack_u32_le(n)` | The 4 bytes of `n` with the low byte first. Only the low 32 bits of `n` are used. | `bytes.pack_u32_le(1)` -> `[1, 0, 0, 0]` |
+| `bytes.pack_u32_be(n)` | The same with the high byte first. | `bytes.pack_u32_be(1)` -> `[0, 0, 0, 1]` |
+| `bytes.unpack_u32_le(bytes, offset)` | The number in the 4 bytes at `offset`, low byte first. `nil` if 4 bytes are not there. | `bytes.unpack_u32_le([1, 0, 0, 0], 0)` -> `1` |
+| `bytes.unpack_u32_be(bytes, offset)` | The same with the high byte first. | `bytes.unpack_u32_be([0, 0, 1, 0], 0)` -> `256` |
+| `bytes.buf_new()` | A new empty buffer. | |
+| `bytes.buf_from(bytes)` | A new buffer with a copy of the bytes. | |
+| `bytes.buf_push(buffer, byte)` | Adds one byte, from 0 to 255. Raises for another value. | |
+| `bytes.buf_push_bytes(buffer, bytes)` | Adds bytes or a string. | |
+| `bytes.buf_get(buffer, index)` | The byte at `index`, from 0. Raises if the index is out of range. | |
+| `bytes.buf_set(buffer, index, byte)` | Replaces the byte at `index`. Raises if the index is out of range or `byte` is not from 0 to 255. | |
+| `bytes.buf_len(buffer)` | The number of bytes. | |
+| `bytes.buf_to_bytes(buffer)` | A copy of the content as a list. | |
+| `bytes.buf_to_str(buffer)` | A copy of the content as a string. | |
+| `bytes.buf_clear(buffer)` | Empties the buffer. | |
+| `bytes.buf_free(buffer)` | Releases the buffer. | |
