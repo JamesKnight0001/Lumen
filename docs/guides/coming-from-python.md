@@ -28,8 +28,39 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `raise ValueError("x")` | `raise "x"` |
 | `class P:` with `__init__` | `struct P:` and `impl P:` |
 | `import json` / `json.loads(s)` | `import json` / `json.parse(s)` |
-| `open(p).read()` | `os.read(p)` |
+| `open(p).read()` | `os.read(p)`, `nil` if it cannot be read |
+| `open(p, "w").write(s)` | `os.write(p, s)`, `false` if it fails |
 | `sys.argv[1:]` | `os.user_args()` |
+| `sys.stdin.read()` | `io.stdin_read(n)` until it gives `""` |
+| `print(x, file=sys.stderr)` | `io.eprintln(x)` |
+| `sys.exit(2)` | `os.exit(2)` |
+| `x if c else y` | `x if c else y` |
+| `s.splitlines()` | `s.split("\n")` |
+| `urllib.parse.unquote(s)` | `http.url_decode(s.replace("+", "%2B"))` |
+
+## Input and output
+
+`print` always ends the line: there is no `end=`, `sep=` or `file=`. Build
+the whole line first. `input()` reads one line. To read all of standard input,
+collect parts until one is empty:
+
+```lumen
+import io
+
+fn read_stdin():
+    let parts = []
+    while true:
+        let part = io.stdin_read(65536)
+        if part == "":
+            return "".join(parts)
+        parts.push(part)
+
+io.eprintln("reading...")
+print(len(read_stdin()) >= 0)     # true
+```
+
+`lumen run` reads `--vm` and `--interp` itself, also behind the file name, so a
+program cannot take options with these names.
 
 ## Conditions need a boolean
 
@@ -78,19 +109,38 @@ print(-7 / 2)                     # -3
 print(2 ** 10)                    # 1024
 ```
 
-Division truncates toward zero, where Python's `//` rounds down.
+`/` between integers truncates toward zero. `//` rounds down, as in Python.
+`%` takes the sign of the left side, where Python takes the right one.
+
+```lumen
+print(-7 / 2, -7 // 2, -7 % 2)    # -3 -4 -1
+```
+
+A float prints without an exponent: `str(1e16)` is `10000000000000000.0`. Use
+`f"{x:e}"` or `f"{x:g}"` for one. `int(text)` takes no `_` between digits.
 
 ## Strings are bytes
 
 `len`, indexing and slicing count UTF-8 bytes, so an index can land inside a
-character. A `for` loop visits characters.
+character. A `for` loop visits characters under `lumen run`, and single bytes
+in a built executable. Code that must do the same in both reads bytes with
+`s[i]`. A byte from 128 to 191 continues a character:
 
 ```lumen
-let word = "café"
-print(len(word))                  # 5
-for ch in word:
-    print(ch)
+fn count_chars(s):
+    let n = 0
+    for i in 0..len(s):
+        let b = ord(s[i])
+        if b < 128 or b >= 192:
+            n += 1
+    return n
+
+print(count_chars("café"))        # 4
 ```
+
+`ord` gives the first byte, not the code point, and `chr` is portable only
+below 128. The width of a [format spec](../syntax/strings.md#format-specs)
+does count characters.
 
 ## No chained comparisons, no `%` formatting
 
@@ -139,6 +189,19 @@ print(add(2))                     # [2]
 ## Structs instead of classes
 
 Construct with field names or with positions. There is no inheritance.
+A typed field does not take `nil`, the usual `None` of an `__init__`: write
+the type with a `?`.
+
+```lumen
+struct Job:
+    name: str
+    log_file: str?
+
+print(Job("build", nil).log_file)    # nil
+```
+
+A top-level `const` holds a value that is known when the program is compiled,
+such as a number. For a list, write a function that returns it.
 
 ```lumen
 struct Dog:
@@ -154,7 +217,9 @@ print(Dog(name: "Rex").speak())   # Rex says woof
 ## Loops and tuples
 
 There is no `pass`, `with` or dictionary comprehension. Build a map with a
-loop. Use `defer` for cleanup. A pair is a two-element list.
+loop. Use `defer` for cleanup. A pair is a two-element list. A `for` loop takes
+it apart into two names; a comprehension takes one name, so write
+`[pair[0] for pair in d.items()]`.
 
 ```lumen
 let squares = {}
@@ -168,6 +233,11 @@ fn min_max(xs):
 let low, high = min_max([3, 1, 2])
 print(low, high)                  # 1 3
 ```
+
+## Programs ported from Python
+
+[`examples/ports`](../../examples/ports/) holds CPython's `json.tool`, its file
+server and a CSV report script next to their Lumen versions.
 
 ## Next
 

@@ -211,6 +211,16 @@ print(os.exists("menu ✓.txt"), os.remove("menu ✓.txt"))  # true true
 
 `os.setenv` returns `false` for a name that is empty or contains `=`.
 
+## The `io` module (`import io`)
+
+| Function | Does |
+| --- | --- |
+| `io.eprint(x)` / `io.eprintln(x)` | write to standard error, the second with a newline |
+| `io.stdin_read(n)` | up to `n` bytes of standard input; `""` at its end |
+| `io.flush_stdout()` | send buffered output now |
+| `io.open(path, mode)` | a file handle, or `0` if it cannot be opened |
+| `io.read_all(f)` / `io.write(f, s)` / `io.close(f)` | work on a handle from `io.open` |
+
 ## The `rand` module (`import rand`)
 
 The generator uses SplitMix64. Set a seed to repeat a sequence.
@@ -235,6 +245,22 @@ time.sleep(100)         # pause 100 ms
 
 `time.now()` (epoch milliseconds, int), `time.format(secs)` (UTC
 `"YYYY-MM-DD HH:MM:SS"`), `time.sleep(ms)`.
+
+For other forms of a date there is `datetime`. `datetime.format(secs, fmt)`
+knows `%Y %m %d %H %M %S %%` and leaves everything else as it is, so names of
+days and months come from a list of your own. `datetime.parts(secs)` gives the
+UTC fields, with `weekday` 0 for Sunday, and
+`datetime.from_parts(year, month, day, hour, minute, second)` the seconds.
+`datetime.parse` reads ISO 8601, such as `2023-11-14T22:13:20Z`.
+
+```lumen
+import datetime
+
+let t = datetime.parts(1700000000)
+print(t["year"], t["month"], t["day"], t["weekday"])   # 2023 11 14 2
+print(datetime.format(1700000000, "%d.%m.%Y %H:%M"))    # 14.11.2023 22:13
+print(datetime.from_parts(2023, 11, 14, 22, 13, 20))    # 1700000000
+```
 
 ## The `json` module (`import json`)
 
@@ -489,6 +515,13 @@ Working examples cover [COM](../../examples/com/com_demo.lm),
 | `datetime` / `log` / `cli` / `uuid` | UTC & monotonic clocks + date formatting/parsing, leveled logging, CLI flag parser, `v4`/`v7` UUIDs |
 | `url` / `ws` / `sqlite` | URL parser/builder/query strings, WebSocket client/server (`connect`, `accept`, `send_text`, `recv`), embedded SQLite (`open`, `exec`, `query`, `exec_params`, `query_params`, `error`, `close`) |
 | `atomic` / `thread` / `parallel` / `sync` / `simd` / `gpu` / `arena` | Lock-free atomics, OS threads, work pool, mutexes/barriers/channels, AVX2+FMA SIMD kernels, CUDA GPU compute, and bump arenas |
+
+A request is a map: `conn` (the socket), `method`, `path` (as sent, with the
+query, not decoded), `version`, `headers` (names in lower case) and `body`.
+`http.server_respond(conn, status, headers, body)` adds `Connection: close` and
+`Content-Length` when the headers have none; give `Content-Length` yourself to
+answer a `HEAD` request with an empty body. `http.url_decode` reads `+` as a
+space, as in a query string; in a path, replace `+` with `%2B` first.
 
 To serve several requests on one connection, respond with a `Connection: keep-alive` header and read the next request with `http.server_next(conn)`, which returns `nil` (and closes the connection) when the client is done. Clients must wait for each response before sending the next request; pipelined requests are not supported.
 

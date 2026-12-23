@@ -48,7 +48,19 @@ A leading dot makes the path relative to the importing file. One dot
 starts in that file's directory, and each additional dot goes up one
 level. For example, `import .util` loads a sibling and `import ..common`
 loads `common.lm` in the parent directory. A relative path must stay
-inside the permitted project or package root.
+inside the permitted project or package root. For a program that is the folder
+of the file that you run, so `..` from a file in that folder is refused. To use
+modules of a folder next to it, name that folder as a path dependency in
+`lumen.toml` and import `name.file`:
+
+```text
+# report/lumen.toml
+[dependencies]
+json_tool = { path = "../json_tool" }
+
+# report/main.lm
+import json_tool.pyjson         # loads ../json_tool/pyjson.lm
+```
 
 `from . import helper` loads `helper.lm` as a sibling module. With
 `from pkg import sub`, Lumen first looks for `pkg.lm`. If it exists,
