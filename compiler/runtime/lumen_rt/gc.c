@@ -17,11 +17,6 @@ int64_t lumen_total_count(void) { return __atomic_load_n(&lumen_total_allocs, __
 
 static LUMEN_TLS void **gc_objects = NULL;
 static LUMEN_TLS size_t gc_count = 0;
-// gc_old marks the boundary between the "old" generation (indices < gc_old,
-// already survived a major collection) and the young nursery (>= gc_old).
-// Minor collections only sweep the nursery; every 8th run promotes via a major.
-static LUMEN_TLS size_t gc_old = 0;
-static LUMEN_TLS uint64_t gc_minor_runs = 0;
 static LUMEN_TLS size_t gc_cap = 0;
 static LUMEN_TLS void *gc_stack_bottom = NULL;
 static int gc_enabled = 0;
@@ -39,7 +34,6 @@ static LUMEN_TLS size_t gc_threshold = 512;
 // pause histogram (O4). Diagnostic only; the timer is not read unless enabled.
 static int gc_stats_enabled = 0;
 static int64_t gc_stat_collections = 0;
-static int64_t gc_stat_major = 0;
 static double gc_stat_total_ms = 0.0;
 static double gc_stat_max_ms = 0.0;
 static size_t gc_stat_hist[8] = {0};
@@ -67,14 +61,25 @@ static uint8_t lumen_cb_used[LUMEN_CB_POOL];
 
 // Root candidates of the running collection: every word that may point at a
 // managed object, in an open-addressed set. A candidate is a root only if it
-// equals the address of a registered object, which lumen_gc_collect checks
-// while it walks gc_objects. A stack word that merely looks like a pointer
+// equals the address of a registered object, which the collection checks while
+// it walks the object list. A stack word that merely looks like a pointer
 // matches nothing. Roots are few, so the set stays small however large the
 // heap is, and an allocation does not touch it (PERF-26).
-static LUMEN_TLS void **gc_cand = NULL;
-static LUMEN_TLS size_t gc_cand_cap = 0;
-static LUMEN_TLS size_t gc_cand_len = 0;
-static LUMEN_TLS uintptr_t gc_cand_lo = UINTPTR_MAX, gc_cand_hi = 0;
+//
+// The state of a walk is in one struct that the functions hand on: with GCC on
+// Windows each access to a thread-local variable is a function call.
+typedef struct {
+    void **cand;                 // the candidate set
+    size_t cand_cap, cand_len;
+    uintptr_t cand_lo, cand_hi;  // the lowest and highest candidate
+    uintptr_t min, max;          // only words in this range can be candidates
+    int from, to;                // see gc_visit
+    void **gray;                 // objects whose children are not visited yet
+    size_t gray_len, gray_cap;
+    size_t work;                 // slots visited (see gc_threshold)
+    size_t found;                // objects visited
+} GcWalk;
+static LUMEN_TLS GcWalk gc_walk;
 
 static inline size_t gc_hash(void *p) {
     uint64_t x = (uint64_t)(uintptr_t)p;
@@ -82,52 +87,52 @@ static inline size_t gc_hash(void *p) {
     return (size_t)(x >> 32);
 }
 
-static void gc_cand_reset(void) {
+static void gc_cand_reset(GcWalk *w) {
     // Give back a table that one deep stack or large root collection grew.
-    if (gc_cand_cap > 1024 && gc_cand_len < gc_cand_cap / 16) {
-        free(gc_cand);
-        gc_cand = NULL;
-        gc_cand_cap = 0;
+    if (w->cand_cap > 1024 && w->cand_len < w->cand_cap / 16) {
+        free(w->cand);
+        w->cand = NULL;
+        w->cand_cap = 0;
     }
-    if (gc_cand) memset(gc_cand, 0, gc_cand_cap * sizeof(void *));
-    gc_cand_len = 0;
-    gc_cand_lo = UINTPTR_MAX;
-    gc_cand_hi = 0;
+    if (w->cand) memset(w->cand, 0, w->cand_cap * sizeof(void *));
+    w->cand_len = 0;
+    w->cand_lo = UINTPTR_MAX;
+    w->cand_hi = 0;
 }
 
-static void gc_cand_grow(void) {
-    size_t cap = gc_cand_cap ? lumen_size_mul(gc_cand_cap, 2, "gc root set too large") : 1024;
+static void gc_cand_grow(GcWalk *w) {
+    size_t cap = w->cand_cap ? lumen_size_mul(w->cand_cap, 2, "gc root set too large") : 1024;
     void **tbl = calloc(cap, sizeof(void *));
     if (!tbl) { fprintf(stderr, "lumen: gc oom\n"); exit(1); }
-    for (size_t i = 0; i < gc_cand_cap; i++) {
-        if (!gc_cand[i]) continue;
-        size_t k = gc_hash(gc_cand[i]) & (cap - 1);
+    for (size_t i = 0; i < w->cand_cap; i++) {
+        if (!w->cand[i]) continue;
+        size_t k = gc_hash(w->cand[i]) & (cap - 1);
         while (tbl[k]) k = (k + 1) & (cap - 1);
-        tbl[k] = gc_cand[i];
+        tbl[k] = w->cand[i];
     }
-    free(gc_cand);
-    gc_cand = tbl;
-    gc_cand_cap = cap;
+    free(w->cand);
+    w->cand = tbl;
+    w->cand_cap = cap;
 }
 
-static void gc_cand_add(void *p) {
-    if (!p) return;
-    if ((gc_cand_len + 1) * 2 > gc_cand_cap) gc_cand_grow();
-    size_t mask = gc_cand_cap - 1;
+static void gc_cand_add(GcWalk *w, void *p) {
+    if ((uintptr_t)p < w->min || (uintptr_t)p > w->max || !p) return;
+    if ((w->cand_len + 1) * 2 > w->cand_cap) gc_cand_grow(w);
+    size_t mask = w->cand_cap - 1;
     size_t i = gc_hash(p) & mask;
-    while (gc_cand[i]) { if (gc_cand[i] == p) return; i = (i + 1) & mask; }
-    gc_cand[i] = p;
-    gc_cand_len++;
-    if ((uintptr_t)p < gc_cand_lo) gc_cand_lo = (uintptr_t)p;
-    if ((uintptr_t)p > gc_cand_hi) gc_cand_hi = (uintptr_t)p;
+    while (w->cand[i]) { if (w->cand[i] == p) return; i = (i + 1) & mask; }
+    w->cand[i] = p;
+    w->cand_len++;
+    if ((uintptr_t)p < w->cand_lo) w->cand_lo = (uintptr_t)p;
+    if ((uintptr_t)p > w->cand_hi) w->cand_hi = (uintptr_t)p;
 }
 
-static inline int gc_cand_has(void *p) {
-    if ((uintptr_t)p < gc_cand_lo || (uintptr_t)p > gc_cand_hi) return 0;
-    size_t mask = gc_cand_cap - 1;
+static inline int gc_cand_has(const GcWalk *w, void *p) {
+    if ((uintptr_t)p < w->cand_lo || (uintptr_t)p > w->cand_hi) return 0;
+    size_t mask = w->cand_cap - 1;
     size_t i = gc_hash(p) & mask;
-    while (gc_cand[i]) {
-        if (gc_cand[i] == p) return 1;
+    while (w->cand[i]) {
+        if (w->cand[i] == p) return 1;
         i = (i + 1) & mask;
     }
     return 0;
@@ -136,10 +141,13 @@ static inline int gc_cand_has(void *p) {
 // Each thread's heap tags the objects it registers: gc_mark holds
 // (heap id << 1) | mark bit. A precise child (a slot of a list, map, struct
 // or closure) belongs to this heap exactly when its tag matches, so marking
-// needs no lookup. Arena objects and cached literals keep tag 0, and another
-// thread's objects carry that heap's tag; both are skipped (PERF-26).
+// needs no lookup. Arena objects and cached literals keep tag 0, and objects
+// that several threads can reach have the tag GC_SHARED (see shared.c); both
+// are skipped (PERF-26). Outside of a collection the mark bit is clear.
+#define GC_SHARED 2
 static LUMEN_TLS int gc_heap_tag = 0;
-static int gc_next_heap_id = 0;
+static int gc_next_heap_id = 1;   // 1 stands for the shared objects
+static int gc_threads_used = 0;   // set before a second thread can exist
 
 static inline int gc_tag(void) {
     if (!gc_heap_tag) gc_heap_tag = __atomic_add_fetch(&gc_next_heap_id, 1, __ATOMIC_RELAXED) << 1;
@@ -162,12 +170,11 @@ static void gc_register(void *o) {
 // here instead of on the GC heap, and freed wholesale when the function returns
 // (or unwinds). They are NEVER gc_register'd, so the sweep never frees them
 // individually; the collector instead treats every live arena object's direct
-// referents as roots (arena_roots) so heap objects they uniquely hold stay
+// referents as roots (gc_visit_arena) so heap objects they uniquely hold stay
 // alive across a mid-function collection. Arena chunks never move, so pointers
 // into them stay valid for the object's whole (scope-bounded) lifetime.
 #define ARENA_CHUNK (64 * 1024)
 #define ARENA_RC (-1)   // sentinel rc marking an arena (non-GC) object
-static void gc_mark_child(LumenVal v); // defined with the GC, used by arena roots
 typedef struct ArenaChunk { struct ArenaChunk *next; size_t used, cap; char *base; } ArenaChunk;
 static LUMEN_TLS ArenaChunk *arena_head = NULL;   // current chunk
 static LUMEN_TLS void **arena_objs = NULL;        // every live arena object pointer
@@ -248,125 +255,96 @@ void lumen_arena_reset(int64_t tok) {
 // Slots visited by the last mark phase (list items, map entries, struct
 // fields, captures). A list of a million integers is one object but a million
 // slots of tracing work, so the budget must scale with this too (PERF-01).
-static LUMEN_TLS size_t gc_trace_work = 0;
-
-// Mark phase hook: every live arena object's direct referents are roots, so the
-// heap objects an arena object uniquely holds survive a mid-function collection.
-// We do NOT recurse into arena objects here (they aren't gc_objects); iterating
-// the full arena_objs list covers arena->arena->heap chains, and gc_markval
-// already skips non-heap pointers, so this is cycle-safe.
-static void arena_roots(void) {
-    for (size_t i = 0; i < arena_objs_len; i++) {
-        LumenObj *o = (LumenObj *)arena_objs[i];
-        switch (o->kind) {
-            case OBJ_LIST: { LumenList *l = (LumenList *)o;
-                gc_trace_work += l->len;
-                for (size_t k = 0; k < l->len; k++) gc_mark_child(l->items[k]);
-                break; }
-            case OBJ_MAP: { LumenMap *m = (LumenMap *)o;
-                size_t cursor = 0;
-                const LumenMapEntry *entry;
-                while ((entry = map_next_entry(m, &cursor))) {
-                    gc_trace_work += 2;
-                    gc_mark_child(entry->key);
-                    gc_mark_child(entry->val);
-                }
-                break; }
-            case OBJ_STRUCT: { LumenStruct *s = (LumenStruct *)o;
-                gc_trace_work += s->nfields;
-                for (size_t k = 0; k < s->nfields; k++) gc_mark_child(s->field_vals[k]);
-                break; }
-            default: break;
-        }
-    }
-}
-
-static void gc_markval(LumenVal v);
-
 // Explicit gray worklist for the mark phase. Recursive marking used one C
 // stack frame per nesting level, so a deeply nested (but perfectly valid)
 // value overflowed the native stack at ~30k levels (P3-07). The worklist is
 // reused across collections and bounded by the live heap, not by stack size.
-static LUMEN_TLS void **gc_gray = NULL;
-static LUMEN_TLS size_t gc_gray_len = 0, gc_gray_cap = 0;
-
-static void gc_gray_push(LumenObj *o) {
-    if (gc_gray_len == gc_gray_cap) {
-        gc_gray_cap = gc_gray_cap ? lumen_size_mul(gc_gray_cap, 2, "gc worklist too large") : 256;
-        size_t bytes = lumen_size_mul(gc_gray_cap, sizeof(void *), "gc worklist too large");
-        gc_gray = xrealloc(gc_gray, bytes);
-        if (!gc_gray) { fprintf(stderr, "lumen: gc oom\n"); exit(1); }
-    }
-    gc_gray[gc_gray_len++] = o;
+static __attribute__((noinline)) void gc_gray_grow(GcWalk *w) {
+    w->gray_cap = w->gray_cap ? lumen_size_mul(w->gray_cap, 2, "gc worklist too large") : 256;
+    size_t bytes = lumen_size_mul(w->gray_cap, sizeof(void *), "gc worklist too large");
+    w->gray = xrealloc(w->gray, bytes);
+    if (!w->gray) { fprintf(stderr, "lumen: gc oom\n"); exit(1); }
+}
+static inline void gc_gray_push(GcWalk *w, LumenObj *o) {
+    if (__builtin_expect(w->gray_len == w->gray_cap, 0)) gc_gray_grow(w);
+    w->gray[w->gray_len++] = o;
 }
 
-static void gc_visit(LumenVal v) {
-    if (!lumen_is_ptr(v)) return;
-    LumenObj *o = (LumenObj *)unbox_ptr(v);
-    // A precise child: its header says whether this heap owns it (see gc_tag).
-    if (o->gc_mark != gc_heap_tag) return;   // another heap's, untracked, or marked
-    o->gc_mark = gc_heap_tag | 1;
-    gc_gray_push(o);
+// gc_visit gives an object with the tag `from` the tag `to` and puts it on
+// the worklist. One walk so serves three uses: marking the objects of this
+// thread, marking shared objects, and sharing an object with all it refers to.
+static inline void gc_visit_object(GcWalk *w, LumenObj *o) {
+    if (o->gc_mark != w->from) return;
+    o->gc_mark = w->to;
+    w->found++;
+    if (o->kind >= OBJ_LIST && o->kind <= OBJ_FUNC) gc_gray_push(w, o);   // the others have no children
+}
+static inline void gc_visit(GcWalk *w, LumenVal v) {
+    if (lumen_is_ptr(v)) gc_visit_object(w, (LumenObj *)unbox_ptr(v));
+}
+// Starts a walk that changes the tag `from` to `to`.
+static void gc_walk_begin(GcWalk *w, int from, int to) {
+    w->from = from;
+    w->to = to;
+    w->gray_len = 0;
+    w->work = 0;
+    w->found = 0;
 }
 
-static void gc_drain(void) {
-    while (gc_gray_len) {
-        LumenObj *o = (LumenObj *)gc_gray[--gc_gray_len];
-        switch (o->kind) {
-            case OBJ_LIST: {
-                LumenList *l = (LumenList *)o;
-                gc_trace_work += l->len;
-                for (size_t i = 0; i < l->len; i++) gc_visit(l->items[i]);
-                break;
-            }
-            case OBJ_MAP: {
-                LumenMap *m = (LumenMap *)o;
-                size_t cursor = 0;
-                const LumenMapEntry *entry;
-                while ((entry = map_next_entry(m, &cursor))) {
-                    gc_trace_work += 2;
-                    gc_visit(entry->key);
-                    gc_visit(entry->val);
-                }
-                break;
-            }
-            case OBJ_STRUCT: {
-                LumenStruct *s = (LumenStruct *)o;
-                gc_trace_work += s->nfields;
-                for (size_t i = 0; i < s->nfields; i++) gc_visit(s->field_vals[i]);
-                break;
-            }
-            case OBJ_FUNC: {
-                LumenFunc *f = (LumenFunc *)o;
-                gc_trace_work += (size_t)f->ncap;
-                for (int i = 0; i < f->ncap; i++) gc_visit(f->caps[i]);
-                break;
-            }
-            default: break;
+static void gc_visit_children(GcWalk *w, LumenObj *o) {
+    switch (o->kind) {
+        case OBJ_LIST: {
+            LumenList *l = (LumenList *)o;
+            w->work += l->len;
+            for (size_t i = 0; i < l->len; i++) gc_visit(w, l->items[i]);
+            break;
         }
+        case OBJ_MAP: {
+            LumenMap *m = (LumenMap *)o;
+            size_t cursor = 0;
+            const LumenMapEntry *entry;
+            while ((entry = map_next_entry(m, &cursor))) {
+                w->work += 2;
+                gc_visit(w, entry->key);
+                gc_visit(w, entry->val);
+            }
+            break;
+        }
+        case OBJ_STRUCT: {
+            LumenStruct *s = (LumenStruct *)o;
+            w->work += s->nfields;
+            for (size_t i = 0; i < s->nfields; i++) gc_visit(w, s->field_vals[i]);
+            break;
+        }
+        case OBJ_FUNC: {
+            LumenFunc *f = (LumenFunc *)o;
+            w->work += (size_t)f->ncap;
+            for (int i = 0; i < f->ncap; i++) gc_visit(w, f->caps[i]);
+            break;
+        }
+        default: break;
     }
 }
 
-// Mark a value held by an arena object, a deque or a heap queue. Such a slot is
-// exact, like a slot of a heap object, and there can be millions of them, so
-// they are marked by tag instead of becoming candidates. Draining each one at
-// once keeps the worklist short. Only valid after the marks were cleared.
-static void gc_mark_child(LumenVal v) {
-    gc_visit(v);
-    if (gc_gray_len) gc_drain();
+// Follows everything on the worklist.
+static void gc_drain(GcWalk *w) {
+    while (w->gray_len) gc_visit_children(w, (LumenObj *)w->gray[--w->gray_len]);
 }
 
-// Name a value as a root. It is marked later, once lumen_gc_collect finds it
-// among this heap's objects.
-static void gc_markval(LumenVal v) {
-    if (lumen_is_ptr(v)) gc_cand_add(unbox_ptr(v));
+// Heap objects that only an arena object refers to stay alive. The list holds
+// every arena object of a thread, so chains of them need no recursion.
+static void gc_visit_arena(GcWalk *w, void **objects, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        gc_visit_children(w, (LumenObj *)objects[i]);
+        if (w->gray_len) gc_drain(w);
+    }
 }
 
-static void gc_mark_callback_roots(void) {
-    lumen_lock_acq(&lumen_cb_lock);
-    for (uint32_t i = 0; i < LUMEN_CB_POOL; i++)
-        if (lumen_cb_used[i]) gc_markval(lumen_cb_fns[i]);
-    lumen_lock_rel(&lumen_cb_lock);
+// Visit a value held by a deque, a heap queue or another root. There can be
+// millions of them. Draining each one at once keeps the worklist short.
+static void gc_mark_child(GcWalk *w, LumenVal v) {
+    gc_visit(w, v);
+    if (w->gray_len) gc_drain(w);
 }
 
 // ---- Opaque handles -------------------------------------------------------
@@ -388,53 +366,8 @@ static LumenLock lumen_handles_lock = LUMEN_LOCK_INIT;
 static LumenHandle *lumen_handles = NULL;
 static size_t lumen_handles_len = 0, lumen_handles_cap = 0;
 
-static LUMEN_TLS int gc_is_main_thread = 0;
-static LumenLock gc_adopt_lock = LUMEN_LOCK_INIT;
-static void **gc_adopted = NULL;
-static size_t gc_adopted_count = 0, gc_adopted_cap = 0;
-
-static void gc_adopt_donate_tls(void) {
-    if (!gc_count) return;
-    lumen_lock_acq(&gc_adopt_lock);
-    size_t need = gc_adopted_count + gc_count;
-    if (need > gc_adopted_cap) {
-        size_t cap = gc_adopted_cap ? gc_adopted_cap : 256;
-        while (cap < need) cap *= 2;
-        gc_adopted = (void **)xrealloc(gc_adopted, cap * sizeof(void *));
-        gc_adopted_cap = cap;
-    }
-    memcpy(gc_adopted + gc_adopted_count, gc_objects, gc_count * sizeof(void *));
-    gc_adopted_count += gc_count;
-    lumen_lock_rel(&gc_adopt_lock);
-}
-
-static size_t gc_adopt_drain(void) {
-    if (!gc_is_main_thread) return 0;
-    lumen_lock_acq(&gc_adopt_lock);
-    size_t n = gc_adopted_count;
-    if (n == 0) {
-        lumen_lock_rel(&gc_adopt_lock);
-        return 0;
-    }
-    void **tmp = (void **)malloc(n * sizeof(void *));
-    if (!tmp) { lumen_lock_rel(&gc_adopt_lock); return 0; }
-    memcpy(tmp, gc_adopted, n * sizeof(void *));
-    gc_adopted_count = 0;
-    lumen_lock_rel(&gc_adopt_lock);
-    for (size_t i = 0; i < n; i++) gc_register(tmp[i]);
-    free(tmp);
-    return n;
-}
-
-static void gc_mark_thread_and_channel_roots(void);
-static void gc_mark_collection_roots(void);
-
-static void gc_mark_handle_roots(void) {
-    lumen_lock_acq(&lumen_handles_lock);
-    for (size_t i = 0; i < lumen_handles_len; i++)
-        if (lumen_handles[i].used) gc_markval(lumen_handles[i].val);
-    lumen_lock_rel(&lumen_handles_lock);
-}
+static void gc_mark_thread_and_channel_roots(GcWalk *w);
+static void gc_mark_collection_roots(GcWalk *w);
 
 /* Module-level `static` slots holding Lumen values (lists, maps, strings,
    structs). Compiled programs register each slot once at startup; every
@@ -454,10 +387,17 @@ void lumen_gc_add_global_root(LumenVal *slot) {
     lumen_static_roots[lumen_static_roots_len++] = slot;
     lumen_lock_rel(&lumen_static_roots_lock);
 }
-static void gc_mark_static_roots(void) {
-    lumen_lock_acq(&lumen_static_roots_lock);
-    for (size_t i = 0; i < lumen_static_roots_len; i++) gc_markval(*lumen_static_roots[i]);
-    lumen_lock_rel(&lumen_static_roots_lock);
+/* Everything that is not in the hands of one thread: callbacks, handles,
+   statics, threads, channels, deques and heaps. No other thread runs when this
+   is called, so it takes no locks. */
+static void gc_visit_roots(GcWalk *w) {
+    for (uint32_t i = 0; i < LUMEN_CB_POOL; i++)
+        if (lumen_cb_used[i]) gc_mark_child(w, lumen_cb_fns[i]);
+    for (size_t i = 0; i < lumen_handles_len; i++)
+        if (lumen_handles[i].used) gc_mark_child(w, lumen_handles[i].val);
+    for (size_t i = 0; i < lumen_static_roots_len; i++) gc_mark_child(w, *lumen_static_roots[i]);
+    gc_mark_thread_and_channel_roots(w);
+    gc_mark_collection_roots(w);
 }
 
 static uint64_t lumen_handle_token(size_t idx, uint32_t gen) {
@@ -474,11 +414,12 @@ static LumenHandle *lumen_handle_lookup(uint64_t token) {
     return &lumen_handles[idx];
 }
 
-static void gc_scan(uintptr_t a, uintptr_t b) {
+static void gc_scan(GcWalk *w, uintptr_t a, uintptr_t b) {
     // Conservative scan: walk the stack range one aligned word at a time. A word
-    // that looks NaN-boxed and is a registered object is a root. We never move
-    // objects, so treating an ambiguous word as a root is always safe (at worst it
-    // keeps something alive a little longer).
+    // that is a registered object, NaN-boxed or as a plain address, is a root:
+    // optimized code may keep only the address of an object and box it again
+    // where it is used. We never move objects, so treating an ambiguous word as
+    // a root is always safe (at worst it keeps something alive a little longer).
     if (b < a) return;
     const uintptr_t word = (uintptr_t)sizeof(uint64_t);
     uintptr_t rem = a % word;
@@ -490,9 +431,10 @@ static void gc_scan(uintptr_t a, uintptr_t b) {
     b -= b % word;
     if (b < word || b < a || b - a < word) return;
     for (uintptr_t cur = a; cur <= b - word;) {
-        LumenVal w;
-        memcpy(&w, (const void *)(uintptr_t)cur, sizeof w);
-        gc_markval(w);
+        LumenVal v;
+        memcpy(&v, (const void *)(uintptr_t)cur, sizeof v);
+        if (lumen_is_ptr(v)) gc_cand_add(w, unbox_ptr(v));
+        else if (!(v >> 48) && !(v & 7)) gc_cand_add(w, (void *)(uintptr_t)v);
         if (cur > UINTPTR_MAX - word) break;
         cur += word;
     }
@@ -508,7 +450,7 @@ static void gc_scan(uintptr_t a, uintptr_t b) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static void gc_scan_vector_registers(void) {
+static void gc_scan_vector_registers(GcWalk *w) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     uint64_t xs[16];
     __asm__ volatile(
@@ -517,18 +459,22 @@ static void gc_scan_vector_registers(void) {
         "movq %%xmm8, 64(%0)\n\tmovq %%xmm9, 72(%0)\n\tmovq %%xmm10, 80(%0)\n\tmovq %%xmm11, 88(%0)\n\t"
         "movq %%xmm12, 96(%0)\n\tmovq %%xmm13, 104(%0)\n\tmovq %%xmm14, 112(%0)\n\tmovq %%xmm15, 120(%0)"
         : : "r"(xs) : "memory");
-    gc_scan((uintptr_t)xs, (uintptr_t)(xs + 16));
+    gc_scan(w, (uintptr_t)xs, (uintptr_t)(xs + 16));
 #elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
     uint64_t ds[8];
     __asm__ volatile(
         "str d8, [%0, #0]\n\tstr d9, [%0, #8]\n\tstr d10, [%0, #16]\n\tstr d11, [%0, #24]\n\t"
         "str d12, [%0, #32]\n\tstr d13, [%0, #40]\n\tstr d14, [%0, #48]\n\tstr d15, [%0, #56]"
         : : "r"(ds) : "memory");
-    gc_scan((uintptr_t)ds, (uintptr_t)(ds + 8));
+    gc_scan(w, (uintptr_t)ds, (uintptr_t)(ds + 8));
 #endif
 }
 
-static void gc_run_finalizers(size_t start, size_t end);
+static int lumen_has_ops;   // a struct has operators or a __drop__ (objects.c)
+static void gc_run_finalizer(LumenObj *o);
+static void gc_safepoint(void);
+static int gc_shared_due(void);
+static int gc_collect_all(GcWalk *w);
 
 static void gc_free(LumenObj *o) {
     switch (o->kind) {
@@ -547,6 +493,83 @@ static void gc_free(LumenObj *o) {
     xfree(o);
 }
 
+// The shared objects, except those that are still in the list of the thread
+// that made them.
+static LumenLock gc_shared_lock = LUMEN_LOCK_INIT;
+static void **gc_shared = NULL;
+static size_t gc_shared_count = 0, gc_shared_cap = 0;
+
+// The caller holds gc_shared_lock, or all other threads stand still.
+static void gc_shared_add(void *o) {
+    if (gc_shared_count == gc_shared_cap) {
+        gc_shared_cap = gc_shared_cap ? gc_shared_cap * 2 : 1024;
+        gc_shared = (void **)xrealloc(gc_shared, gc_shared_cap * sizeof(void *));
+    }
+    gc_shared[gc_shared_count++] = o;
+}
+
+// Frees objects that nothing refers to. They have the tag of this thread, so
+// an object is shared again when a finalizer puts it where others reach it.
+static void gc_free_dead(void **objects, size_t n) {
+    if (!lumen_has_ops) {
+        for (size_t i = 0; i < n; i++) gc_free((LumenObj *)objects[i]);
+        return;
+    }
+    gc_pause_depth++;
+    for (size_t i = 0; i < n; i++) gc_run_finalizer((LumenObj *)objects[i]);
+    gc_pause_depth--;
+    lumen_lock_acq(&gc_shared_lock);
+    for (size_t i = 0; i < n; i++) {
+        if (((LumenObj *)objects[i])->gc_mark == GC_SHARED) gc_shared_add(objects[i]);
+        else gc_free((LumenObj *)objects[i]);
+    }
+    lumen_lock_rel(&gc_shared_lock);
+}
+
+// Collects the objects of this thread. Its stack is in the candidate set.
+static void gc_collect_local(GcWalk *walk) {
+    tls_allocs_since_gc = 0;
+    __atomic_store_n(&lumen_allocs_since_gc, 0, __ATOMIC_RELAXED);
+    int tag = gc_tag();
+    void **objects = gc_objects;
+    size_t n = gc_count;
+    gc_walk_begin(walk, tag, tag | 1);
+    for (size_t i = 0; i < n; i++)
+        if (gc_cand_has(walk, objects[i])) gc_visit_object(walk, (LumenObj *)objects[i]);
+    gc_drain(walk);
+    gc_visit_arena(walk, arena_objs, arena_objs_len);
+    gc_mark_child(walk, async_spawn_q);
+    if (!gc_threads_used) gc_visit_roots(walk);   // else they hold shared objects only
+
+    // Sweep. Every collection looks at all objects: one that stayed behind
+    // would refer to freed objects, and a stale word on the stack could make
+    // a later collection follow it.
+    size_t w = 0, dead = 0;
+    void **garbage = NULL;
+    int locked = 0, finalizers = lumen_has_ops;
+    for (size_t i = 0; i < n; i++) {
+        LumenObj *o = (LumenObj *)objects[i];
+        if (o->gc_mark == (tag | 1)) {
+            o->gc_mark = tag;
+            objects[w++] = o;
+        } else if (o->gc_mark == GC_SHARED) {
+            if (!locked) lumen_lock_acq(&gc_shared_lock);
+            locked = 1;
+            gc_shared_add(o);
+        } else if (finalizers) {
+            if (!garbage) garbage = (void **)xalloc_uninit((n - i) * sizeof(void *));
+            garbage[dead++] = o;
+        } else {
+            gc_free(o);
+        }
+    }
+    if (locked) lumen_lock_rel(&gc_shared_lock);
+    gc_count = w;
+    // Finalizers may allocate; their objects join the list.
+    gc_free_dead(garbage, dead);
+    xfree(garbage);
+}
+
 // noinline: with LTO enabled (asm backend uses -O3 -flto), the compiler could
 // inline this into a caller. Inlining would let a LumenVal live in a caller-saved
 // register across the (inlined) collection — __builtin_unwind_init only spills
@@ -555,18 +578,7 @@ static void gc_free(LumenObj *o) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-void lumen_gc_collect(void) {
-    if (!gc_enabled || !gc_stack_bottom) return;
-    if (gc_pause_depth > 0) return;
-
-    // Amortize: only collect once enough has been allocated since the last
-    // run. The budget starts at 512 and grows with the surviving heap, so a
-    // 100k-object program collects roughly every 50k+ allocations instead of
-    // constantly re-tracing (heap-proportional amortization). Stress mode
-    // (LUMEN_GC_STRESS=1) skips the budget so every safepoint collects.
-    if (!gc_stress && (size_t)tls_allocs_since_gc < gc_threshold && (size_t)lumen_allocs_since_gc < gc_threshold) return;
-    tls_allocs_since_gc = 0;
-    lumen_allocs_since_gc = 0;
+static void gc_collect_now(int all, int local) {
     double stat_t0 = gc_stats_enabled ? gc_now_ms() : 0.0;
 
     // Roots are found by conservatively scanning the live C stack. At -O1+ a
@@ -581,54 +593,25 @@ void lumen_gc_collect(void) {
     uintptr_t hi = (uintptr_t)gc_stack_bottom;
     if (lo > hi) { uintptr_t t = lo; lo = hi; hi = t; }
 
-    // Every 8th collection is a major (whole heap); the rest are minor (nursery
-    // only). Roots are found by scanning the live C stack conservatively.
-    // Stress mode runs a full major every time: maximizes the chance a missing
-    // root turns into a visible crash instead of hiding in old-gen silence.
-    gc_adopt_drain();
-    int major = gc_stress ? 1 : (++gc_minor_runs >= 8);
-
-    gc_cand_reset();
-    gc_scan(lo, hi);
-    gc_scan_vector_registers();
-    gc_mark_callback_roots();
-    gc_mark_handle_roots();
-    gc_mark_static_roots();
-    gc_mark_thread_and_channel_roots();
-    if (async_spawn_q) gc_markval(async_spawn_q);
-
-    // Clear every mark before tracing, and pick out the roots on the way.
-    int tag = gc_tag();
-    gc_gray_len = 0;
-    gc_trace_work = 0;
-    for (size_t i = 0; i < gc_count; i++) {
-        LumenObj *o = (LumenObj *)gc_objects[i];
-        o->gc_mark = tag;
-        if (gc_cand_has(o)) {
-            o->gc_mark = tag | 1;
-            gc_gray_push(o);
+    // A collection of this thread alone needs only candidates between its first
+    // and its last object.
+    GcWalk *w = &gc_walk;
+    w->min = all ? 0 : UINTPTR_MAX;
+    w->max = all ? UINTPTR_MAX : 0;
+    if (!all) {
+        void **objects = gc_objects;
+        for (size_t i = 0, n = gc_count; i < n; i++) {
+            uintptr_t at = (uintptr_t)objects[i];
+            if (at < w->min) w->min = at;
+            if (at > w->max) w->max = at;
         }
     }
-    gc_drain();
-    arena_roots(); // keep heap objects that only an arena object references
-    gc_mark_collection_roots();
-
-    size_t sweep_start = major ? 0 : gc_old;
-    size_t end = gc_count;
-    gc_run_finalizers(sweep_start, end);
-    size_t w = sweep_start;
-    for (size_t i = sweep_start; i < end; i++) {
-        LumenObj *o = (LumenObj *)gc_objects[i];
-        if (o->gc_mark & 1) gc_objects[w++] = o;
-        else gc_free(o);
-    }
-    // Preserve any heap objects allocated while running __drop__ finalizers.
-    for (size_t i = end; i < gc_count; i++) {
-        gc_objects[w++] = gc_objects[i];
-    }
-    gc_count = w;
-    gc_old = w;
-    if (major) gc_minor_runs = 0;
+    gc_cand_reset(w);
+    gc_scan(w, lo, hi);
+    gc_scan_vector_registers(w);
+    if (all && gc_collect_all(w)) tls_allocs_since_gc = 0;
+    else if (local) gc_collect_local(w);
+    else return;
 
     // Next collection waits until roughly half the surviving heap has been
     // allocated again (floor 512 keeps tiny heaps responsive). The trace-work
@@ -636,18 +619,39 @@ void lumen_gc_collect(void) {
     // collections hold many slots: visiting a slot costs about a nanosecond
     // and an allocation tens, so one allocation per 16 traced slots bounds
     // marking to a small multiple of allocation cost (PERF-01).
-    gc_threshold = 512 + gc_count / 2 + gc_trace_work / 16;
+    gc_threshold = 512 + gc_count / 2 + w->work / 16;
 
     if (gc_stats_enabled) {
         double dt = gc_now_ms() - stat_t0;
         gc_stat_collections++;
-        if (major) gc_stat_major++;
         gc_stat_total_ms += dt;
         if (dt > gc_stat_max_ms) gc_stat_max_ms = dt;
         size_t b = 0;
         while (b < 7 && dt >= gc_stat_edges[b]) b++;
         gc_stat_hist[b]++;
     }
+}
+
+/* Every turn of a loop comes here. The registers are saved in gc_collect_now,
+   so that a call with nothing to do costs a few comparisons. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void lumen_gc_collect(void) {
+    int all = 0;
+    if (__builtin_expect(gc_threads_used, 0)) {
+        gc_safepoint();
+        all = gc_shared_due();
+    }
+    // Amortize: only collect once enough has been allocated since the last
+    // run. The budget starts at 512 and grows with the surviving heap, so a
+    // 100k-object program collects roughly every 50k+ allocations instead of
+    // constantly re-tracing (heap-proportional amortization). Stress mode
+    // (LUMEN_GC_STRESS=1) skips the budget so every safepoint collects.
+    int local = gc_stress || (size_t)tls_allocs_since_gc >= gc_threshold || (size_t)lumen_allocs_since_gc >= gc_threshold;
+    if (__builtin_expect(!all && !local, 1)) return;
+    if (!gc_enabled || !gc_stack_bottom || gc_pause_depth > 0) return;
+    gc_collect_now(all, local);
 }
 
 void lumen_gc_report(void) {
@@ -682,11 +686,8 @@ void lumen_gc_report(void) {
     }
     if (gc_stats_enabled) {
         fprintf(stderr,
-                "[lumen gc] collections: %" PRId64 " (major %" PRId64 ", minor %" PRId64
-                "), total %.2f ms, max %.2f ms\n",
-                gc_stat_collections, gc_stat_major,
-                gc_stat_collections - gc_stat_major,
-                gc_stat_total_ms, gc_stat_max_ms);
+                "[lumen gc] collections: %" PRId64 ", total %.2f ms, max %.2f ms\n",
+                gc_stat_collections, gc_stat_total_ms, gc_stat_max_ms);
         fprintf(stderr,
                 "[lumen gc] pauses (ms): <0.05=%zu 0.05-0.1=%zu 0.1-0.25=%zu "
                 "0.25-0.5=%zu 0.5-1=%zu 1-2=%zu 2-5=%zu >=5=%zu\n",

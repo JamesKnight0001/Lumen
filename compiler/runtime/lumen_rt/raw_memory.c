@@ -804,7 +804,9 @@ LumenVal lumen_gc_resume(void) { if (gc_pause_depth > 0) gc_pause_depth--; retur
 LumenVal lumen_gc_force(void) {
     int64_t saved = lumen_allocs_since_gc;
     lumen_allocs_since_gc = (int64_t)gc_threshold + 1;
+    gc_shared_now = 1;
     lumen_gc_collect();
+    gc_shared_now = 0;
     if (gc_pause_depth > 0) lumen_allocs_since_gc = saved;
     return lumen_nil();
 }

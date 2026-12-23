@@ -65,6 +65,7 @@ static void lumen_list_grow(LumenList *l, size_t next_len) {
 
 void lumen_list_push(LumenVal lst, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
+    gc_write(l, v);
     size_t next_len = lumen_size_add(l->len, 1, "list too large");
     if (l->len == l->cap) {
         lumen_list_grow(l, next_len);
@@ -80,6 +81,7 @@ LumenVal lumen_list_get(LumenVal lst, int64_t i) {
 void lumen_list_set(LumenVal lst, int64_t i, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     if (i < 0 || (size_t)i >= l->len) { lumen_die("index out of range"); }
+    gc_write(l, v);
     l->items[i] = v;
 }
 enum {
@@ -164,20 +166,11 @@ static void *lumen_find_op(LumenVal v, int op_id) {
     return t->ops[op_id];
 }
 
-static void gc_run_finalizers(size_t start, size_t end) {
-    if (!lumen_has_ops) return;
-    gc_pause_depth++;
-    for (size_t i = start; i < end; i++) {
-        LumenObj *o = (LumenObj *)gc_objects[i];
-        if (!(o->gc_mark & 1) && o->kind == OBJ_STRUCT) {
-            LumenVal sv = box_ptr(o);
-            void *drop_fn = lumen_find_op(sv, LUMEN_OP_DROP);
-            if (drop_fn) {
-                run1(drop_fn, sv);
-            }
-        }
-    }
-    gc_pause_depth--;
+static void gc_run_finalizer(LumenObj *o) {
+    if (o->kind != OBJ_STRUCT) return;
+    LumenVal sv = box_ptr(o);
+    void *drop_fn = lumen_find_op(sv, LUMEN_OP_DROP);
+    if (drop_fn) run1(drop_fn, sv);
 }
 
 void lumen_register_op(const char *struct_name, int32_t op_id, void *fn_ptr, int32_t arity) {
@@ -313,6 +306,7 @@ void lumen_struct_set(LumenVal sv, const char *fname, LumenVal v) {
     LumenStruct *s = lumen_as_struct("set", sv, fname);
     int i = field_index(s, fname);
     if (i < 0) lumen_die_no_field(s, fname);
+    gc_write(s, v);
     s->field_vals[i] = v;
 }
 LumenVal lumen_struct_get(LumenVal sv, const char *fname) {
@@ -336,6 +330,7 @@ void lumen_struct_set_at(LumenVal sv, const char *fname, int64_t idx, LumenVal v
     if (lumen_is_ptr(sv)) {
         LumenStruct *s = unbox_ptr(sv);
         if (s->kind == OBJ_STRUCT && (uint64_t)idx < s->nfields && s->field_names[idx] == fname) {
+            gc_write(s, v);
             s->field_vals[idx] = v;
             return;
         }

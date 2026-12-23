@@ -12,6 +12,10 @@ gc_host.c against it:
   allocated afterwards must not grow with the call count (exports collect
   after converting their result), and every block the runtime frees must be
   one the installed allocator returned.
+* threads: 400 and 20,000 threads of the host, eight at a time, call exports
+  and end without a word to the library. Each adds to an object that another
+  thread made. No result may be wrong, also under stress, and no block may
+  stay behind for each thread.
 """
 from __future__ import annotations
 
@@ -32,6 +36,9 @@ HOST = HERE / "gc_host.c"
 # a collection budget's worth of garbage. Without collection the 20,000-call
 # run alone leaves 80,000.
 MAX_LIVE = 6000
+# After the threads runs up to about 4,100 objects that threads shared may wait
+# for the next collection, each with one to three blocks.
+MAX_LIVE_THREADS = 14000
 
 
 def run(cmd, cwd=None, env=None):
@@ -85,8 +92,18 @@ def main() -> int:
                     failures.append(f"{backend}: churn {n}: {foreign} frees of blocks the allocator never returned")
                 if live > MAX_LIVE:
                     failures.append(f"{backend}: churn {n}: {live} blocks still live (limit {MAX_LIVE})")
+            for n, stress in ((400, "0"), (20000, "0"), (400, "1")):
+                r = run([exe, "threads", n], cwd=out, env=dict(os.environ, LUMEN_GC_STRESS=stress))
+                text = r.stdout.strip()
+                if r.returncode != 0 or not text.startswith("threads wrong=0 "):
+                    failures.append(f"{backend}: threads {n} (stress={stress}) exit {r.returncode}: {text} {r.stderr.strip()}")
+                    continue
+                fields = dict(kv.split("=") for kv in text.split()[1:])
+                lives.append(int(fields["live"]))
+                if int(fields["foreign"]) or lives[-1] > MAX_LIVE_THREADS:
+                    failures.append(f"{backend}: threads {n} (stress={stress}): {text} (limit {MAX_LIVE_THREADS} live)")
             if not failures:
-                print(f"PASS: {backend} depth and churn (live blocks {lives})")
+                print(f"PASS: {backend} depth, churn and threads (live blocks {lives})")
     for f in failures:
         print(f"FAIL: {f}", file=sys.stderr)
     return 1 if failures else 0

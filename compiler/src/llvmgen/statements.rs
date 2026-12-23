@@ -1427,7 +1427,8 @@ impl LlvmGen {
                 if let Some(slot) = ctx.locals.get(n) {
                     let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
                 } else if let Some(sym) = self.value_static_sym(n) {
-                    let _ = writeln!(out, "  store i64 {v}, ptr @{sym}, align 8");
+                    self.need("lumen_static_set", "void @lumen_static_set(ptr, i64)");
+                    let _ = writeln!(out, "  call void @lumen_static_set(ptr @{sym}, i64 {v})");
                 } else if let Some((sym, _, nty)) = self.statics.get(n).cloned() {
                     use crate::llvm_nogc::NativeTy;
                     if nty.is_aggregate() {

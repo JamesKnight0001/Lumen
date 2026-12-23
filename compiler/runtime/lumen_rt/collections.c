@@ -82,8 +82,7 @@ static inline LumenSlot *slots_find(LumenSlots *t, int64_t handle) {
     LumenSlot *s = handle > 0 ? slots_at(t, (uint32_t)handle) : NULL;
     return s && slot_holds(s, handle) ? s : NULL;
 }
-/* The same, locked. The collections of all threads read the objects in a slot,
-   so only a thread that holds the lock may change them. */
+/* The same, locked, for containers that several threads use. */
 static LumenSlot *slots_lock(LumenSlots *t, int64_t handle) {
     LumenSlot *s = handle > 0 ? slots_at(t, (uint32_t)handle) : NULL;
     if (!s) return NULL;
@@ -139,11 +138,8 @@ typedef struct {
     LumenVal *items;
 } LumenDequeSlot;
 
-/* A heap of numbers only has nothing for a collection, so its owner needs no
-   lock to change it. `objects` is set, under the lock, with the first object. */
 typedef struct {
     LumenSlot slot;
-    int objects;
     size_t cap;
     size_t len;
     LumenVal *items;
@@ -152,20 +148,16 @@ typedef struct {
 static LumenSlots lumen_deques = LUMEN_SLOTS(LumenDequeSlot);
 static LumenSlots lumen_heaps = LUMEN_SLOTS(LumenHeapSlot);
 
-static void gc_mark_collection_roots(void) {
-    for (uint32_t i = 1, n = __atomic_load_n(&lumen_deques.used, __ATOMIC_ACQUIRE); i < n; i++) {
+static void gc_mark_collection_roots(GcWalk *w) {
+    for (uint32_t i = 1; i < lumen_deques.used; i++) {
         LumenDequeSlot *d = (LumenDequeSlot *)slots_at(&lumen_deques, i);
-        lumen_lock_acq(&d->slot.lock);
         if (d->slot.live)
-            for (size_t k = 0; k < d->len; k++) gc_mark_child(d->items[(d->head + k) % d->cap]);
-        lumen_lock_rel(&d->slot.lock);
+            for (size_t k = 0; k < d->len; k++) gc_mark_child(w, d->items[(d->head + k) % d->cap]);
     }
-    for (uint32_t i = 1, n = __atomic_load_n(&lumen_heaps.used, __ATOMIC_ACQUIRE); i < n; i++) {
+    for (uint32_t i = 1; i < lumen_heaps.used; i++) {
         LumenHeapSlot *h = (LumenHeapSlot *)slots_at(&lumen_heaps, i);
-        lumen_lock_acq(&h->slot.lock);
-        if (h->slot.live && h->objects)
-            for (size_t k = 0; k < h->len; k++) gc_mark_child(h->items[k]);
-        lumen_lock_rel(&h->slot.lock);
+        if (h->slot.live)
+            for (size_t k = 0; k < h->len; k++) gc_mark_child(w, h->items[k]);
     }
 }
 
@@ -193,6 +185,7 @@ static void dq_grow(LumenDequeSlot *d) {
     d->items = nb; d->cap = ncap; d->head = 0;
 }
 LumenVal lumen_deque_push_back(LumenVal hv, LumenVal v) {
+    gc_publish(v);
     LumenDequeSlot *d = dq_lock(hv);
     if (d->len == d->cap) dq_grow(d);
     d->items[(d->head + d->len) % d->cap] = v;
@@ -201,6 +194,7 @@ LumenVal lumen_deque_push_back(LumenVal hv, LumenVal v) {
     return lumen_nil();
 }
 LumenVal lumen_deque_push_front(LumenVal hv, LumenVal v) {
+    gc_publish(v);
     LumenDequeSlot *d = dq_lock(hv);
     if (d->len == d->cap) dq_grow(d);
     d->head = (d->head + d->cap - 1) % d->cap;
@@ -279,14 +273,14 @@ LumenVal lumen_deque_free(LumenVal hv) {
 LumenVal lumen_heap_new(void) {
     int64_t handle;
     LumenHeapSlot *h = (LumenHeapSlot *)slots_take(&lumen_heaps, &handle);
-    h->objects = 0; h->cap = 16; h->len = 0;
+    h->cap = 16; h->len = 0;
     h->items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
     h->slot.live = 1;
     lumen_lock_rel(&h->slot.lock);
     return lumen_from_int(handle);
 }
 /* Threads that share one heap need a mutex of their own: a comparison may run
-   an `__lt__`, so the heap is not locked while an item finds its place. */
+   an `__lt__`, so a push or pop does not lock the heap. */
 static LumenHeapSlot *hp_get(LumenVal hv) {
     LumenSlot *s = slots_find(&lumen_heaps, lumen_require_int(hv, "heap: handle must be int"));
     if (!s) lumen_die("heap: invalid handle");
@@ -320,16 +314,11 @@ LumenVal lumen_heap_push(LumenVal hv, LumenVal v) {
         to = p;
     }
     h = hp_same(h, hv, n);
-    int locked = h->objects || lumen_is_ptr(v);
-    if (locked) {
-        lumen_lock_acq(&h->slot.lock);
-        h->objects = 1;
-    }
+    gc_publish(v);
     if (h->len == h->cap) { h->cap *= 2; h->items = (LumenVal *)rt_grow(h->items, h->cap * sizeof(LumenVal)); }
     h->len++;
     for (size_t i = n; i > to; i = (i - 1) / 2) h->items[i] = h->items[(i - 1) / 2];
     h->items[to] = v;
-    if (locked) lumen_lock_rel(&h->slot.lock);
     return lumen_nil();
 }
 LumenVal lumen_heap_pop(LumenVal hv) {
@@ -346,8 +335,6 @@ LumenVal lumen_heap_pop(LumenVal hv) {
         if (best == last) break;
         way[steps++] = i = best;
     }
-    int locked = h->objects;
-    if (locked) lumen_lock_acq(&h->slot.lock);
     LumenVal top = h->items[0], item = h->items[last];
     size_t at = 0;
     for (size_t k = 0; k < steps; k++) {
@@ -356,7 +343,6 @@ LumenVal lumen_heap_pop(LumenVal hv) {
     }
     h->items[at] = item;
     h->len = last;
-    if (locked) lumen_lock_rel(&h->slot.lock);
     return top;
 }
 LumenVal lumen_heap_peek(LumenVal hv) {

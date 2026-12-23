@@ -169,7 +169,7 @@ static int rt_posix_http_io_send(int fd, void *ssl, const char *p, size_t n) {
     size_t off = 0;
     while (off < n) {
         int ch = (n - off) > 32768 ? 32768 : (int)(n - off);
-        int w = ssl ? l2b_ossl.ssl_write(ssl, p + off, ch)
+        int w = ssl ? gc_ossl_write(ssl, p + off, ch)
                     : (int)send(fd, p + off, (size_t)ch, LUMEN_SEND_FLAGS);
         if (w <= 0) {
             if (!ssl && w < 0 && errno == EINTR) continue;
@@ -181,7 +181,7 @@ static int rt_posix_http_io_send(int fd, void *ssl, const char *p, size_t n) {
 }
 static int rt_posix_http_io_recv(int fd, void *ssl, char *buf, int cap) {
     for (;;) {
-        int r = ssl ? l2b_ossl.ssl_read(ssl, buf, cap)
+        int r = ssl ? gc_ossl_read(ssl, buf, cap)
                     : (int)recv(fd, buf, (size_t)cap, 0);
         if (!ssl && r < 0 && errno == EINTR) continue;
         return r;

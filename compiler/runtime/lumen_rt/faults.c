@@ -115,12 +115,17 @@ static void lumen_install_fault_handlers(void) {
 }
 #endif
 
+// Set on a thread whose whole stack belongs to Lumen: the main thread of a
+// program and threads that the runtime starts. Export calls on it are made by
+// C code that Lumen called, so the frames below them hold live values.
+static LUMEN_TLS int gc_own_stack = 0;
+
 // Shared runtime initialization. `standalone` means the runtime owns the
 // process (an .exe): it may put stdout in binary mode and register its exit
 // reporter. A DLL must not mutate its host's stdout mode or install host-wide
 // exit hooks, so it passes 0 and skips both.
 static void lumen_runtime_init(void *stack_bottom, int standalone) {
-    gc_is_main_thread = 1;
+    gc_own_stack = standalone;
     gc_stack_bottom = stack_bottom;
     gc_enabled = 1;
     if (standalone) {
@@ -143,10 +148,10 @@ static void lumen_runtime_init(void *stack_bottom, int standalone) {
         gc_threshold = 1; // every safepoint collects (see lumen_gc_collect)
     }
     if (getenv("LUMEN_NO_ARENA")) arena_enabled = 0; // force all allocs to the heap (diag)
+    if (!standalone) gc_threads_used = 1;   // the host may call from any thread
 }
 
 static void lumen_tls_thread_init(void *stack_anchor) {
-    gc_is_main_thread = 0;
     gc_stack_bottom = stack_anchor;
     gc_threshold = 512;
     gc_pause_depth = 0;
@@ -162,21 +167,15 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     async_spawn_q = 0;
 }
 
-static void lumen_tls_thread_cleanup(void) {
-    gc_adopt_donate_tls();
+/* Gives back the tables of this thread. A later call makes new ones. */
+static void lumen_tls_free_tables(void) {
     xfree(gc_objects);
     gc_objects = NULL;
     gc_count = 0;
-    gc_old = 0;
     gc_cap = 0;
-    free(gc_cand);
-    gc_cand = NULL;
-    gc_cand_cap = 0;
-    gc_cand_len = 0;
-    xfree(gc_gray);
-    gc_gray = NULL;
-    gc_gray_len = 0;
-    gc_gray_cap = 0;
+    free(gc_walk.cand);
+    xfree(gc_walk.gray);
+    memset(&gc_walk, 0, sizeof gc_walk);
     while (arena_head) {
         ArenaChunk *c = arena_head;
         arena_head = c->next;
@@ -194,15 +193,30 @@ static void lumen_tls_thread_cleanup(void) {
     lumen_try_arena = NULL;
     free(lumen_try_cleanup);
     lumen_try_cleanup = NULL;
+    free(lumen_try_scratch);
+    lumen_try_scratch = NULL;
     lumen_try_depth = 0;
     lumen_try_cap = 0;
+    free(lumen_scratch);
+    lumen_scratch = NULL;
+    lumen_scratch_n = 0;
+    lumen_scratch_cap = 0;
     async_spawn_q = 0;
+}
+
+static void lumen_tls_thread_cleanup(void) {
+    gc_thread_end();
+    lumen_tls_free_tables();
     gc_stack_bottom = NULL;
 }
 
 void lumen_gc_init(void *stack_bottom) {
     lumen_runtime_init(stack_bottom, 1);
 }
+
+/* A thread of the host that keeps its tables between two export calls: the one
+   that made the first call, and those that called lumen_thread_attach. */
+static LUMEN_TLS int lumen_thread_attached = 0;
 
 // Lazy DLL entry. Called by every generated export wrapper with that wrapper's
 // frame address, which becomes the conservatively scanned stack bottom. Returns
@@ -211,38 +225,47 @@ void lumen_gc_init(void *stack_bottom) {
 // arbitrary initialization (Microsoft DLL best practices).
 static int lumen_dll_initialized = 0;
 int lumen_dll_begin(void *stack_bottom) {
-    if (lumen_dll_initialized) return 0;
-    lumen_dll_initialized = 1;
-    lumen_runtime_init(stack_bottom, 0);
-    return 1;
+    static LumenLock lock = LUMEN_LOCK_INIT;
+    if (__atomic_load_n(&lumen_dll_initialized, __ATOMIC_ACQUIRE)) return 0;
+    lumen_lock_acq(&lock);
+    int first = !lumen_dll_initialized;
+    if (first) {
+        lumen_runtime_init(stack_bottom, 0);
+        lumen_thread_attached = 1;
+        __atomic_store_n(&lumen_dll_initialized, 1, __ATOMIC_RELEASE);
+    }
+    lumen_lock_rel(&lock);
+    return first;
 }
 
 /* Every generated export wrapper brackets its work with these two calls.
-   The outermost export frame on a thread is that thread's scanned stack
-   bottom for the length of the call: keeping the first call's frame would
+   The outermost export frame on a thread of the host is the bottom of the
+   stack that collections look through: keeping the first call's frame would
    leave a later call made from a shallower host frame unscanned, so the
    collector could free objects that call still uses. After the result has
-   been converted to its C form, no Lumen value of the call is live, and the
-   runtime collects if enough has been allocated; otherwise an export
-   without loops never reaches a safepoint and its garbage accumulates.
-   Nested exports (Lumen calls C, which calls another export) leave both
-   steps to the outer call. Keying on the frame instead of a depth counter
-   stays correct when an error unwinds an inner export with longjmp. */
+   been converted to its C form, no Lumen value of the call is live. What
+   other calls can reach is shared, so all other objects are freed then.
+   Between two calls the runtime keeps no pointer to the thread, and no memory
+   for it unless it is attached: the host may end it at any time. Nested exports (Lumen calls C, which calls
+   another export) leave both steps to the outer call. Keying on the frame
+   instead of a depth counter stays correct when an error unwinds an inner
+   export with longjmp. */
 static LUMEN_TLS void *lumen_export_outer = NULL;
 static LUMEN_TLS void *lumen_export_saved_bottom = NULL;
 int lumen_export_enter(void *frame) {
     int first = lumen_dll_begin(frame);
-    if (!lumen_export_outer) {
+    if (!lumen_export_outer && !gc_own_stack) {
         lumen_export_outer = frame;
         lumen_export_saved_bottom = gc_stack_bottom;
-        // A thread that never attached has no bottom: it does not collect.
-        if (gc_stack_bottom) gc_stack_bottom = frame;
+        gc_stack_bottom = frame;
+        gc_thread_begin();
     }
     return first;
 }
 void lumen_export_leave(void *frame) {
     if (frame != lumen_export_outer) return;
-    if (gc_stack_bottom) lumen_gc_collect();
+    gc_thread_end();
+    if (!lumen_thread_attached) lumen_tls_free_tables();
     gc_stack_bottom = lumen_export_saved_bottom;
     lumen_export_outer = NULL;
 }
@@ -258,6 +281,7 @@ int32_t lumen_thread_attach(void) {
     } else if (!gc_stack_bottom) {
         lumen_tls_thread_init(anchor);
     }
+    lumen_thread_attached = 1;
     return 0;
 }
 
@@ -265,6 +289,7 @@ void lumen_thread_detach(void) {
     if (gc_stack_bottom) {
         lumen_tls_thread_cleanup();
     }
+    lumen_thread_attached = 0;
 }
 
 void lumen_release(LumenVal v);

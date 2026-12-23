@@ -1,0 +1,50 @@
+# Threads that write and read a static, under a mutex. The object that a static
+# held before must stay valid for a thread that has just read it.
+import thread
+import gc
+import sync
+
+struct Job:
+    id: i64
+    text: str
+
+static mut LAST: any = nil
+static mut LOG: list = []
+
+fn waste(n):
+    mut size = 0
+    for i in 0..n:
+        size += [f"waste {i}", {"i": i}].len()
+    return size
+
+fn write(k):
+    let m = k["m"]
+    for i in 0..400:
+        let j = Job(id: i, text: f"job {i}")
+        sync.mutex_lock(m)
+        LAST = {"by": k["id"], "job": j, "note": f"note {i}"}
+        LOG.push(j)
+        sync.mutex_unlock(m)
+        waste(8)
+    return 0
+
+fn main():
+    let m = sync.mutex_new()
+    LOG.push(Job(id: 0, text: "job 0"))
+    let ts = [thread.spawn(write, {"m": m, "id": id}) for id in 0..4]
+    mut bad = 0
+    for _ in 0..400:
+        sync.mutex_lock(m)
+        let l = LAST
+        sync.mutex_unlock(m)
+        waste(8)
+        if l != nil and (l["job"].text != f"job {l["job"].id}" or l["note"] != f"note {l["job"].id}"):
+            bad += 1
+    for t in ts:
+        thread.join(t)
+    waste(3000)
+    gc.collect()
+    for j in LOG:
+        if j.text != f"job {j.id}":
+            bad += 1
+    print("statics", LOG.len(), LAST["note"], bad)

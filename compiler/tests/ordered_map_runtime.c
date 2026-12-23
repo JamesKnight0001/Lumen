@@ -31,8 +31,9 @@ static void check_deletion(int arena) {
     }
     // Invoke only the relevant root traversal, so the test's local keys and
     // values cannot mask a missing map edge through conservative stack roots.
-    if (arena) arena_roots();
-    else gc_mark_child(map);
+    gc_walk_begin(&gc_walk, gc_tag(), gc_tag() | 1);
+    if (arena) gc_visit_arena(&gc_walk, arena_objs, arena_objs_len);
+    else gc_mark_child(&gc_walk, map);
     for (size_t i = 0; i < 12; i++) {
         assert((((LumenObj *)unbox_ptr(keys[i]))->gc_mark & 1) == (i >= 5));   // bit 0 is the mark; the rest is the heap tag
         assert((((LumenObj *)unbox_ptr(values[i]))->gc_mark & 1) == (i >= 5));

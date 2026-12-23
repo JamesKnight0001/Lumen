@@ -18,6 +18,7 @@ runtime_parts![
     "values",
     "errors",
     "gc",
+    "shared",
     "faults",
     "objects",
     "text",

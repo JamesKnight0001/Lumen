@@ -128,6 +128,10 @@ static void map_grow_entries(LumenMap *m) {
 
 void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
     LumenMap *m = as_map(mv);
+    if (__builtin_expect(m->gc_mark == GC_SHARED, 0)) {
+        gc_share(key);
+        gc_share(val);
+    }
     size_t h = val_hash(key);
     size_t i;
     uint32_t slot = idx_probe(m, key, h, &i);

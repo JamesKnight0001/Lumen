@@ -284,6 +284,7 @@ void lumen_closure_set_cap(LumenVal clo, int64_t i, LumenVal v) {
     /* A codegen bug or a hostile caller could pass an out-of-range index;
        bounds-check before the write to avoid a stack/heap OOB. */
     if (i < 0 || i >= fn->ncap) lumen_die("closure capture index out of range");
+    gc_write(fn, v);
     fn->caps[i] = v;
 }
 

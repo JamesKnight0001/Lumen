@@ -154,6 +154,7 @@ LumenVal lumen_cb_register(LumenVal fn) {
     for (int i = 0; i < LUMEN_CB_POOL; i++) {
         if (!lumen_cb_used[i]) {
             lumen_cb_used[i] = 1;
+            gc_publish(fn);
             lumen_cb_fns[i] = fn;
             void *thunk = lumen_cb_thunks[i];
             lumen_lock_rel(&lumen_cb_lock);
@@ -296,6 +297,7 @@ LumenVal lumen_cb_register_f64(LumenVal fn) {
     for (int i = 0; i < LUMEN_CB_POOL; i++) {
         if (!lumen_cb_used[i]) {
             lumen_cb_used[i] = 1;
+            gc_publish(fn);
             lumen_cb_fns[i] = fn;
             void *thunk = lumen_cb_f64_thunks[i];
             lumen_lock_rel(&lumen_cb_lock);
@@ -583,6 +585,7 @@ LumenVal lumen_input(LumenVal prompt) {
     size_t cap = 128, len = 0;
     char *buf = xalloc(cap);
     int ch;
+    lumen_stdin_wait();
     while ((ch = fgetc(stdin)) != EOF && ch != '\n') {
         if (ch == '\r') continue;
         if (len + 1 >= cap) {

@@ -298,8 +298,10 @@ typedef CONDITION_VARIABLE LumenCond;
 static inline void lumen_lock_init(LumenLock *l) { InitializeSRWLock(l); }
 static inline void lumen_lock_acq(LumenLock *l) { AcquireSRWLockExclusive(l); }
 static inline void lumen_lock_rel(LumenLock *l) { ReleaseSRWLockExclusive(l); }
+static inline int lumen_lock_try(LumenLock *l) { return TryAcquireSRWLockExclusive(l) != 0; }
 static inline void lumen_cond_init(LumenCond *c) { InitializeConditionVariable(c); }
 static inline void lumen_cond_wait(LumenCond *c, LumenLock *l) { SleepConditionVariableSRW(c, l, INFINITE, 0); }
+static inline void lumen_cond_wait_ms(LumenCond *c, LumenLock *l, int ms) { SleepConditionVariableSRW(c, l, (DWORD)ms, 0); }
 static inline void lumen_cond_broadcast(LumenCond *c) { WakeAllConditionVariable(c); }
 static inline void lumen_cond_signal(LumenCond *c) { WakeConditionVariable(c); }
 #else
@@ -310,8 +312,17 @@ typedef pthread_cond_t LumenCond;
 static inline void lumen_lock_init(LumenLock *l) { pthread_mutex_init(l, NULL); }
 static inline void lumen_lock_acq(LumenLock *l) { pthread_mutex_lock(l); }
 static inline void lumen_lock_rel(LumenLock *l) { pthread_mutex_unlock(l); }
+static inline int lumen_lock_try(LumenLock *l) { return pthread_mutex_trylock(l) == 0; }
 static inline void lumen_cond_init(LumenCond *c) { pthread_cond_init(c, NULL); }
 static inline void lumen_cond_wait(LumenCond *c, LumenLock *l) { pthread_cond_wait(c, l); }
+static inline void lumen_cond_wait_ms(LumenCond *c, LumenLock *l, int ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += ms * 1000000L;
+    until.tv_sec += until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_cond_timedwait(c, l, &until);
+}
 static inline void lumen_cond_broadcast(LumenCond *c) { pthread_cond_broadcast(c); }
 static inline void lumen_cond_signal(LumenCond *c) { pthread_cond_signal(c); }
 #endif

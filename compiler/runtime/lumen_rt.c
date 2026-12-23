@@ -7,6 +7,7 @@
 #include "lumen_rt/values.c"        /* NaN-boxed values, tags and object layouts */
 #include "lumen_rt/errors.c"        /* raise, try and error traces */
 #include "lumen_rt/gc.c"            /* allocation and the garbage collector */
+#include "lumen_rt/shared.c"        /* objects that several threads can reach */
 #include "lumen_rt/faults.c"        /* memory faults, DLL entry and program start */
 #include "lumen_rt/objects.c"       /* string building, structs and maps of fields */
 #include "lumen_rt/text.c"          /* hashing, printing and parsing numbers */

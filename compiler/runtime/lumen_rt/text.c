@@ -579,7 +579,9 @@ int64_t lumen_export_ptr(LumenVal v) {
 
 int64_t lumen_export_handle(LumenVal v) {
     if (!lumen_is_ptr(v)) lumen_die("export: function declared -> handle returned a non-managed value");
-    if ((((LumenObj *)unbox_ptr(v))->gc_mark & ~1) != gc_tag()) lumen_die("export: handle value is not a live managed object");
+    int tag = ((LumenObj *)unbox_ptr(v))->gc_mark;
+    if (tag != gc_tag() && tag != GC_SHARED) lumen_die("export: handle value is not a live managed object");
+    gc_publish(v);
     lumen_lock_acq(&lumen_handles_lock);
     size_t idx = lumen_handles_len;
     for (size_t i = 0; i < lumen_handles_len; i++) {

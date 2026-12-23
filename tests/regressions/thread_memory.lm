@@ -1,0 +1,89 @@
+# Memory that threads share is freed while they run, and what a thread leaves
+# behind is freed when it ends.
+import atomic
+import gc
+import mem
+import sync
+import thread
+
+struct Ticket:
+    id: i64
+    dropped: any
+
+impl Ticket:
+    fn __drop__(self):
+        atomic.add_u64(self.dropped, 1)
+
+fn produce(ch):
+    mut i = 0
+    while sync.channel_send(ch, {"id": i, "name": f"record {i}", "tags": [f"a{i}", f"b{i}"]}):
+        i += 1
+    return i
+
+# Two threads that never end pass objects on. The number of blocks in use
+# depends on what is alive, not on how many objects there were.
+fn stream():
+    let ch = sync.channel_new(64)
+    let t = thread.spawn(produce, ch)
+    mut most = 0
+    mut wrong = 0
+    for i in 0..200000:
+        let r = sync.channel_recv(ch)
+        if r["id"] != i or r["tags"][1] != f"b{i}":
+            wrong += 1
+        if i % 5000 == 0:
+            most = max(most, gc.live())
+    sync.channel_close(ch)
+    thread.join(t)
+    print("stream", wrong, most < 100000)
+
+fn leave(k):
+    let rows = [{"row": i, "text": f"{k} {i}"} for i in 0..2000]
+    return rows.len()
+
+fn ended():
+    gc.collect()
+    let before = gc.live()
+    mut rows = 0
+    for k in 0..40:
+        rows += thread.join(thread.spawn(leave, k))
+    gc.collect()
+    print("ended", rows, gc.live() - before < 5000)
+
+fn use_tickets(job):
+    let dropped = job["dropped"]
+    for i in 0..300:
+        sync.channel_send(job["tickets"], Ticket(id: i, dropped: dropped))
+    let own = [Ticket(id: i, dropped: dropped) for i in 0..100]
+    return own.len()
+
+# Each object is dropped once: those that another thread took, and those that
+# the thread kept to its end.
+fn drops():
+    let dropped = mem.alloc(8)
+    atomic.store_u64(dropped, 0)
+    let tickets = sync.channel_new(16)
+    let t = thread.spawn(use_tickets, {"dropped": dropped, "tickets": tickets})
+    print("sum", take(tickets))
+    thread.join(t)
+    settle(100)
+    print("dropped", atomic.load_u64(dropped) >= 395, atomic.load_u64(dropped) <= 400)
+
+fn take(ch) -> i64:
+    mut sum = 0
+    for i in 0..300:
+        sum += sync.channel_recv(ch).id
+    return sum
+
+# Writes over old values on the stack before it collects.
+fn settle(depth) -> i64:
+    let filler = [depth, depth + 1]
+    if depth == 0:
+        gc.collect()
+        return 0
+    return settle(depth - 1) + filler[0] - depth
+
+fn main():
+    stream()
+    ended()
+    drops()

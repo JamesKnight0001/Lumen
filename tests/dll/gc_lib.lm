@@ -1,6 +1,7 @@
 # Exports for run_dll_gc_test.py. `build` keeps a heap list alive across
 # collections inside a loop; `format_pair` is straight-line and allocates;
-# `checked` raises for a negative argument.
+# `checked` raises for a negative argument. A bag behind a handle is used by
+# threads that did not make it.
 struct Bag:
     items: list
 
@@ -24,3 +25,19 @@ export fallible fn checked(x: int) -> int:
     if x < 0:
         raise "negative: " + note
     return x * 2
+
+export fn bag_open(n: int) -> handle:
+    let b = bag()
+    for i in 0..n:
+        b.items.push([i, str(i)])
+    return b
+
+export fallible fn bag_add(h: handle, text: str) -> int:
+    let items = handle_get(h).items
+    items.push([len(items), text])
+    let total = 0
+    for i, item in items.enumerate():
+        if item[0] != i:
+            raise "item " + str(i) + " is " + str(item)
+        total += len(item[1])
+    return total

@@ -533,6 +533,7 @@ void lumen_list_insert(LumenVal lst, int64_t idx, LumenVal v) {
         l->cap = ncap;
     }
     for (size_t i = l->len; i > (size_t)idx; i--) l->items[i] = l->items[i-1];
+    gc_write(l, v);
     l->items[idx] = v;
     l->len++;
 }

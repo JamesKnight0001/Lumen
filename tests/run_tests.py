@@ -43,7 +43,10 @@ EXPECTED_DIR = os.path.join(HERE, "expected")
 #                        both == the golden expected output (tests/expected/*.txt)
 #   mode "both_llvm"  -> "both" without the hosted assembly backend, for programs
 #                        using constructs it does not support (`static`)
-#   mode "build"      -> native must build + run with exit 0
+#   mode "native"     -> both native backends == the golden, for programs that
+#                        `lumen run` does not run in process (`thread.spawn`)
+#   mode "native_llvm"-> "native" without the hosted assembly backend
+#   mode "build"      -> LLVM must build + run with exit 0; the output is not checked
 #   mode "error_line" -> runtime error must report the given source line (both backends)
 #   mode "error_exact"-> runtime error: exit 1, golden stdout, and stderr equal to
 #                        tests/expected/<name>.stderr on every engine. The case
@@ -188,7 +191,11 @@ CASES = [
     ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
     ("tests/regressions/cipher_buffers.lm", "both", None),  # a caught error releases each copy of a key once
     ("tests/regressions/container_handles.lm", "both", None),  # wrong and freed handles of deque, heap and buffers
-    ("tests/regressions/container_threads.lm", "build", None),  # threads that each use containers of their own
+    ("tests/regressions/container_threads.lm", "native", None),  # threads that each use containers of their own
+    ("tests/regressions/thread_objects.lm", "native", None),  # objects that go from one thread to another
+    ("tests/regressions/thread_memory.lm", "native", None),  # shared objects are freed, also at the end of a thread
+    ("tests/regressions/thread_waits.lm", "native", None),  # a collection while other threads wait
+    ("tests/regressions/thread_statics.lm", "native_llvm", None),  # threads that write a static
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
     ("tests/regressions/calls_inside_casts.lm", "both", None),  # they count when a parameter gets a machine type
@@ -329,6 +336,10 @@ def engines_for(mode):
         return (only,)
     if mode == "both_llvm":
         return ("vm", "interp", "llvm")
+    if mode == "native_llvm":
+        return ("llvm",)
+    if mode == "native":
+        return ("llvm", "asm") if IS_WIN else ("llvm",)
     return ("vm", "interp", "llvm", "asm") if IS_WIN else ("vm", "interp", "llvm")
 
 
@@ -410,7 +421,7 @@ def check_case(fname, mode, expected, runner=None):
     runner = runner or run_engine
     path = case_path(fname)
     stdin = STDIN.get(fname) if mode == "both_stdin" else None
-    if mode in ("both", "both_llvm", "both_stdin", "error_line", "error_exact"):
+    if mode in ("both", "both_llvm", "both_stdin", "error_line", "error_exact", "native", "native_llvm"):
         engines = engines_for(mode)
     elif mode == "build":
         engines = ("llvm",)
@@ -422,7 +433,7 @@ def check_case(fname, mode, expected, runner=None):
         want = load_expected(fname)
         want_err = load_expected(fname, stderr_golden_path(fname))
         run_args = {"in_dir": True}
-    elif mode in ("both", "both_llvm"):
+    elif mode in ("both", "both_llvm", "native", "native_llvm"):
         want = load_expected("17_ffi_float.lm" if fname == "17_ffi_linux.lm" else fname)
     elif mode not in ("both_stdin", "build", "error_line"):
         want = expected
@@ -457,7 +468,7 @@ def check_case(fname, mode, expected, runner=None):
         for name, out in outs.items():
             if out != want:
                 problems.append(f"{name}: got {out!r}, expected {want!r}")
-    elif mode in ("both", "both_llvm", "error_exact"):
+    elif mode in ("both", "both_llvm", "native", "native_llvm", "error_exact"):
         problems.append(f"MISSING golden: {golden_path(fname)} (run: python run_tests.py "
                         "--update-golden)")
     else:
@@ -481,9 +492,9 @@ def main():
         os.makedirs(EXPECTED_DIR, exist_ok=True)
         n = 0
         for fname, mode, _ in CASES:
-            if mode not in ("both", "build"):
+            if mode not in ("both", "native", "native_llvm"):
                 continue
-            _, io, _ = run_engine(case_path(fname), "vm")
+            _, io, _ = run_engine(case_path(fname), "vm" if mode == "both" else "llvm")
             with open(golden_path(fname), "w", newline="", **UTF8) as fh:
                 fh.write(io)
             n += 1

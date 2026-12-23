@@ -1,0 +1,13 @@
+socket 0 true
+socket 1 true
+socket 2 true
+socket 3 true
+socket 4 true
+socket 5 true
+http 0 true
+http 1 true
+http 2 true
+http 3 true
+http 4 true
+http 5 true
+threads 20

@@ -16,7 +16,13 @@ At loop back-edges and calls, the collector periodically examines the objects cr
 
 `gc.collect()` runs a full pass. `gc.live()` counts the registered objects that are still alive, and `gc.pause()` and `gc.resume()` stop and restart automatic passes. `LUMEN_CYCLE_STRESS=1` collects at every safe point after a registration, which is useful for testing.
 
-**Native executables and hosted libraries.** The C runtime uses a non-moving, generational mark-and-sweep collector backed by thread-local GC, arena, exception, and PRNG state (`LUMEN_TLS`) with mutex-protected global symbol/handle/callback tables (`256`-slot CFFI callback pool with `cffi.callback_free`). At collection points each OS thread scans its own stack, arenas, and global roots under stop-the-world coordination, traces live collections, and sweeps unreachable objects. Minor collections sweep the young generation; major collections sweep older survivors. Use `gc.pause()`, `gc.resume()`, `gc.collect()`, and `gc.live()` to control collections around real-time frames, or annotate latency-critical routines with `@nogc` so they never touch managed storage.
+**Native executables and hosted libraries.** The C runtime uses a non-moving mark-and-sweep collector. Each OS thread has a heap of its own and collects it without stopping the others: it scans its own stack, registers and arenas, and frees the objects that nothing reaches. Use `gc.pause()`, `gc.resume()`, `gc.collect()`, and `gc.live()` to control collections around real-time frames, or annotate latency-critical routines with `@nogc` so they never touch managed storage.
+
+**Objects between threads.** An object becomes shared, with everything it refers to, when another thread can reach it: when it goes into a channel, a `deque`, a `heap` or a `static`, when it is the function, argument or result of a thread, and when it is stored in an object that is shared already. No code is needed for this. After enough new shared objects, or on `gc.collect()`, one thread asks the others to stand still for a moment and collects the objects of all of them. A thread that waits for a lock, a channel, a socket or a timer in the runtime stands still already. When a thread does not stop within 10 ms, the collection frees nothing and is tried again 100 ms later at the earliest.
+
+- A thread that stays for long inside a C function called through `extern "C"`, or in a `@nogc` loop, cannot stand still. The program runs on, but shared objects are not freed until the thread returns. Call `gc.collect()` afterwards if the memory has to go back at once.
+- The collector keeps objects valid. It does not order their use: when two threads change one list, map or struct, protect it with `sync.mutex_*`, or hand it over through a channel.
+- A thread of a C host can call the exports of a Lumen DLL without any preparation and can end at any time. [Hosted DLLs](dlls.md)
 
 The native compiler can place a local list, map or struct in a per-call arena when escape analysis can show that it stays inside that call. Returning it, capturing it in a closure or passing it to an unfamiliar method can require ordinary managed allocation. On return the runtime releases the call’s arena allocations together. [How it runs fast](performance.md)
 
@@ -57,7 +63,7 @@ Remove-Item Env:LUMEN_GC_STATS
 | Variable | Effect |
 |---|---|
 | `LUMEN_GC=1` | Prints a live-object and allocation report on standalone executable exit. |
-| `LUMEN_GC_STATS=1` | Adds collection counts, total and maximum pause time, and a pause histogram. |
+| `LUMEN_GC_STATS=1` | Adds the number of collections with their total and longest time, and a histogram of the times. |
 | `LUMEN_GC_STRESS=1` | Requests a full collection at cooperative GC checkpoints for runtime testing. |
 | `LUMEN_NO_ARENA=1` | Disables native arena placement at runtime so eligible allocations go through the heap. |
 

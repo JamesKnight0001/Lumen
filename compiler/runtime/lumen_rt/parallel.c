@@ -31,6 +31,8 @@ static void *lumen_par_worker(void *param) {
     int wid = (int)(intptr_t)param;
     volatile int stack_anchor = 0;
     lumen_tls_thread_init((void *)&stack_anchor);
+    gc_own_stack = 1;
+    gc_thread_begin();
     uint64_t seen = 0;
     for (;;) {
         lumen_lock_acq(&lumen_par.mu);
@@ -38,7 +40,7 @@ static void *lumen_par_worker(void *param) {
             if (lumen_par.job_seq > seen && wid >= lumen_par.active_threads) {
                 seen = lumen_par.job_seq;
             }
-            lumen_cond_wait(&lumen_par.cv_work, &lumen_par.mu);
+            lumen_cond_wait_gc(&lumen_par.cv_work, &lumen_par.mu);
         }
         seen = lumen_par.job_seq;
         int64_t total = lumen_par.end - lumen_par.start;
@@ -76,6 +78,7 @@ static void lumen_par_ensure_threads(int32_t want) {
         lumen_par.initialized = 1;
     }
     if (want > 0) {
+        if (lumen_par.spawned_workers < lumen_par.num_threads - 1) gc_threads_begin();
         while (lumen_par.spawned_workers < lumen_par.num_threads - 1) {
             int wid = lumen_par.spawned_workers + 1;
 #ifdef _WIN32
@@ -130,7 +133,7 @@ void lumen_raw_parallel_for(int64_t start, int64_t end, void *fn_ptr, void *ctx_
 
     lumen_lock_acq(&lumen_par.mu);
     while (lumen_par.remaining > 0) {
-        lumen_cond_wait(&lumen_par.cv_done, &lumen_par.mu);
+        lumen_cond_wait_gc(&lumen_par.cv_done, &lumen_par.mu);
     }
     lumen_par.busy = 0;
     lumen_lock_rel(&lumen_par.mu);
@@ -171,6 +174,9 @@ LumenVal lumen_parallel_for_range(LumenVal sv, LumenVal ev, LumenVal fnv, LumenV
     int64_t e = lumen_require_int(ev, "parallel.for_range: end must be int");
     if (lumen_is_ptr(fnv) && obj_kind(fnv) == OBJ_FUNC) {
         LumenParClosureArgs ca = { fnv, ctxv };
+        lumen_par_ensure_threads(1);
+        gc_publish(fnv);
+        gc_publish(ctxv);
         lumen_raw_parallel_for(s, e, (void *)lumen_par_closure_trampoline, &ca);
         return lumen_nil();
     }
@@ -190,7 +196,7 @@ LumenVal lumen_sync_mutex_new(void) {
 }
 LumenVal lumen_sync_mutex_lock(LumenVal mv) {
     LumenSyncMutex *m = (LumenSyncMutex *)lumen_mem_addr(mv, "sync.mutex_lock: handle must be int");
-    if (m) lumen_lock_acq(&m->lk);
+    if (m) lumen_lock_wait(&m->lk);
     return lumen_nil();
 }
 LumenVal lumen_sync_mutex_unlock(LumenVal mv) {
@@ -266,7 +272,7 @@ LumenVal lumen_sync_barrier_wait(LumenVal bv) {
         b->gen++;
         lumen_cond_broadcast(&b->cv);
     } else {
-        while (b->gen == g) lumen_cond_wait(&b->cv, &b->mu);
+        while (b->gen == g) lumen_cond_wait_gc(&b->cv, &b->mu);
     }
     lumen_lock_rel(&b->mu);
     return lumen_nil();
@@ -317,24 +323,17 @@ static void gc_unregister_channel_root(LumenChannel *ch) {
     lumen_lock_rel(&gc_roots_lock);
 }
 
-static void gc_mark_thread_and_channel_roots(void) {
-    lumen_lock_acq(&gc_roots_lock);
+static void gc_mark_thread_and_channel_roots(GcWalk *w) {
     for (size_t i = 0; i < gc_thread_roots_len; i++) {
         LumenThread *t = gc_thread_roots[i];
-        gc_markval(t->fn_val);
-        gc_markval(t->arg_val);
-        gc_markval(__atomic_load_n(&t->result_val, __ATOMIC_ACQUIRE));
+        gc_mark_child(w, t->fn_val);
+        gc_mark_child(w, t->arg_val);
+        gc_mark_child(w, t->result_val);
     }
     for (size_t i = 0; i < gc_chan_roots_len; i++) {
         LumenChannel *ch = gc_chan_roots[i];
-        lumen_lock_acq(&ch->mu);
-        for (size_t j = 0; j < ch->len; j++) {
-            size_t idx = (ch->head + j) % ch->cap;
-            gc_markval(ch->buf[idx]);
-        }
-        lumen_lock_rel(&ch->mu);
+        for (size_t j = 0; j < ch->len; j++) gc_mark_child(w, ch->buf[(ch->head + j) % ch->cap]);
     }
-    lumen_lock_rel(&gc_roots_lock);
 }
 
 LumenVal lumen_sync_channel_new(LumenVal capv) {
@@ -354,8 +353,9 @@ LumenVal lumen_sync_channel_new(LumenVal capv) {
 LumenVal lumen_sync_channel_send(LumenVal chv, LumenVal v) {
     LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_send: handle must be int");
     if (!ch) return lumen_bool(0);
+    gc_publish(v);
     lumen_lock_acq(&ch->mu);
-    while (ch->len == ch->cap && !ch->closed) lumen_cond_wait(&ch->cv_nf, &ch->mu);
+    while (ch->len == ch->cap && !ch->closed) lumen_cond_wait_gc(&ch->cv_nf, &ch->mu);
     if (ch->closed) { lumen_lock_rel(&ch->mu); return lumen_bool(0); }
     ch->buf[ch->tail] = v;
     ch->tail = (ch->tail + 1) % ch->cap;
@@ -368,7 +368,7 @@ LumenVal lumen_sync_channel_recv(LumenVal chv) {
     LumenChannel *ch = (LumenChannel *)lumen_mem_addr(chv, "sync.channel_recv: handle must be int");
     if (!ch) return lumen_nil();
     lumen_lock_acq(&ch->mu);
-    while (ch->len == 0 && !ch->closed) lumen_cond_wait(&ch->cv_ne, &ch->mu);
+    while (ch->len == 0 && !ch->closed) lumen_cond_wait_gc(&ch->cv_ne, &ch->mu);
     if (ch->len == 0 && ch->closed) { lumen_lock_rel(&ch->mu); return lumen_nil(); }
     LumenVal v = ch->buf[ch->head];
     ch->head = (ch->head + 1) % ch->cap;
@@ -472,7 +472,7 @@ void lumen_raw_sync_barrier_wait(void *bv) {
         b->gen++;
         lumen_cond_broadcast(&b->cv);
     } else {
-        while (b->gen == g) lumen_cond_wait(&b->cv, &b->mu);
+        while (b->gen == g) lumen_cond_wait_gc(&b->cv, &b->mu);
     }
     lumen_lock_rel(&b->mu);
 }

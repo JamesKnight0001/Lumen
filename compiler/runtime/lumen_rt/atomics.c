@@ -135,12 +135,15 @@ static void *lumen_thread_trampoline(void *param) {
 #endif
     volatile int stack_anchor = 0;
     lumen_tls_thread_init((void *)&stack_anchor);
+    gc_own_stack = 1;
+    gc_thread_begin();
     LumenThread *t = (LumenThread *)param;
     if (t->is_closure) {
         LumenFunc *fn = as_func(t->fn_val);
         LumenVal av[1] = { t->arg_val };
         int n = fn->arity > 0 ? 1 : 0;
         LumenVal res = call_closure(t->fn_val, av, n);
+        gc_publish(res);
         __atomic_store_n(&t->result_val, res, __ATOMIC_RELEASE);
         t->raw_res = lumen_to_int(res);
     } else {
@@ -165,6 +168,7 @@ static void *lumen_thread_trampoline(void *param) {
 
 int64_t lumen_raw_thread_spawn(void *fn_ptr, int64_t arg) {
     if (!fn_ptr) lumen_die("thread.spawn: null function pointer");
+    gc_threads_begin();
     LumenThread *t = (LumenThread *)calloc(1, sizeof(LumenThread));
     if (!t) lumen_die("thread.spawn: out of memory");
     t->is_closure = 0;
@@ -201,6 +205,9 @@ LumenVal lumen_thread_spawn(LumenVal fn_val, LumenVal arg_val) {
         LumenThread *t = (LumenThread *)calloc(1, sizeof(LumenThread));
         if (!t) lumen_die("thread.spawn: out of memory");
         t->is_closure = 1;
+        gc_threads_begin();
+        gc_publish(fn_val);
+        gc_publish(arg_val);
         t->fn_val = fn_val;
         t->arg_val = arg_val;
         gc_register_thread_root(t);
@@ -230,7 +237,6 @@ LumenVal lumen_thread_join(LumenVal hv) {
 #else
     pthread_join(t->handle, NULL);
 #endif
-    gc_adopt_drain();
     LumenVal rv = t->is_closure ? __atomic_load_n(&t->result_val, __ATOMIC_ACQUIRE) : lumen_from_int(t->raw_res);
     gc_unregister_thread_root(t);
     free(t);
@@ -239,8 +245,7 @@ LumenVal lumen_thread_join(LumenVal hv) {
 
 /* thread.detach(h): the thread keeps running and frees its own record when it
    finishes, so a server that starts one thread per connection does not keep
-   a handle per connection forever. The handle must not be joined after this.
-   Objects the thread allocated are adopted by the main thread's collector. */
+   a handle per connection forever. The handle must not be joined after this. */
 LumenVal lumen_thread_detach_handle(LumenVal hv) {
     int64_t h = lumen_require_int(hv, "thread.detach: handle must be int");
     if (!h) return lumen_nil();
@@ -254,7 +259,6 @@ LumenVal lumen_thread_detach_handle(LumenVal hv) {
     if (!__atomic_compare_exchange_n(&t->state, &expected, LUMEN_THREAD_DETACHED, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         /* Already finished: release the record now. */
-        gc_adopt_drain();
         if (t->is_closure) gc_unregister_thread_root(t);
         free(t);
     }

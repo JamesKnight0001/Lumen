@@ -535,6 +535,9 @@ typedef struct {
     L2SslSet1HostFn ssl_set1_host;
 } L2OpenSslApi;
 static L2OpenSslApi l2b_ossl = {0};
+GC_WAITING(int, ossl_connect, (void *ssl), l2b_ossl.ssl_connect(ssl))
+GC_WAITING(int, ossl_read, (void *ssl, void *p, int n), l2b_ossl.ssl_read(ssl, p, n))
+GC_WAITING(int, ossl_write, (void *ssl, const void *p, int n), l2b_ossl.ssl_write(ssl, p, n))
 static int l2b_load_openssl(void) {
     if (l2b_ossl.loaded) return l2b_ossl.ssl_new != NULL;
     l2b_ossl.loaded = 1;
@@ -593,7 +596,7 @@ static int l2b_posix_tls_open(const char *host, uint16_t port, int64_t timeout_m
     l2b_ossl.ssl_set_fd(ssl, fd);
     if (l2b_ossl.ssl_ctrl) l2b_ossl.ssl_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)(uintptr_t)host);
     if (l2b_ossl.ssl_set1_host) l2b_ossl.ssl_set1_host(ssl, host);
-    if (l2b_ossl.ssl_connect(ssl) != 1) {
+    if (gc_ossl_connect(ssl) != 1) {
         l2b_ossl.ssl_free(ssl); l2b_ossl.ctx_free(ctx); lumen_sock_close(fd); return 0;
     }
     *out_fd = fd; *out_ctx = ctx; *out_ssl = ssl;
@@ -624,7 +627,7 @@ LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
     size_t off = 0;
     while (off < dn) {
         int ch = (dn - off) > 16384 ? 16384 : (int)(dn - off);
-        int w = l2b_ossl.ssl_write(l2b_ptls[h]->ssl, d + off, ch);
+        int w = gc_ossl_write(l2b_ptls[h]->ssl, d + off, ch);
         if (w <= 0) return lumen_from_int(-1);
         off += (size_t)w;
     }
@@ -638,7 +641,7 @@ LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
     if (maxb > 1048576) maxb = 1048576;
     char *buf = (char *)malloc((size_t)maxb);
     if (!buf) return lumen_str_new("");
-    int r = l2b_ossl.ssl_read(l2b_ptls[h]->ssl, buf, (int)maxb);
+    int r = gc_ossl_read(l2b_ptls[h]->ssl, buf, (int)maxb);
     LumenVal v = r > 0 ? lumen_str_new_len(buf, (size_t)r) : lumen_str_new("");
     free(buf);
     return v;

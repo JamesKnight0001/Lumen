@@ -1,0 +1,166 @@
+# An object stays alive as long as any thread can reach it, however it got
+# there. All threads make garbage meanwhile, so that they collect often.
+import deque
+import heap
+import parallel
+import sync
+import thread
+
+struct Node:
+    name: str
+    next: any
+
+fn waste(n):
+    mut size = 0
+    for i in 0..n:
+        size += [f"waste {i}", {"i": i}].len()
+    return size
+
+fn record(i):
+    return {"id": i, "name": f"record {i}", "tags": [f"a{i}", f"b{i}"]}
+
+fn is_right(r, i) -> bool:
+    return r["id"] == i and r["name"] == f"record {i}" and r["tags"][1] == f"b{i}"
+
+fn wrong(records) -> i64:
+    mut n = 0
+    for i, r in records.enumerate():
+        if not is_right(r, i):
+            n += 1
+    return n
+
+fn produce(ch):
+    for i in 0..3000:
+        sync.channel_send(ch, record(i))
+        waste(5)
+    sync.channel_close(ch)
+    return waste(3000)
+
+fn through_channel():
+    let ch = sync.channel_new(16)
+    let t = thread.spawn(produce, ch)
+    mut kept = []
+    while true:
+        let r = sync.channel_recv(ch)
+        if r == nil:
+            break
+        kept.push(r)
+    thread.join(t)
+    waste(3000)
+    print("channel", kept.len(), wrong(kept))
+
+fn through_deque():
+    let q = deque.new()
+    let t = thread.spawn(fn(_) = [deque.push_back(q, record(i)) for i in 0..3000].len() + waste(3000), 0)
+    mut kept = []
+    while kept.len() < 3000:
+        let r = deque.pop_front(q)
+        if r != nil:
+            kept.push(r)
+        else:
+            thread.yield()
+    waste(3000)
+    thread.join(t)
+    print("deque", kept.len(), wrong(kept))
+
+fn through_heap():
+    let h = heap.new()
+    thread.join(thread.spawn(fn(_) = [heap.push(h, [i, record(i)]) for i in 0..500].len() + waste(2000), 0))
+    waste(2000)
+    print("heap", wrong([heap.pop(h)[1] for _ in 0..500]))
+
+fn results():
+    let threads = [thread.spawn(fn(k) = [record(i) for i in 0..k], 200 + k) for k in 0..8]
+    waste(2000)
+    let lists = [thread.join(t) for t in threads]
+    waste(2000)
+    print("results", [l.len() for l in lists], [wrong(l) for l in lists])
+
+# Both sides write into objects that the other one can reach.
+fn under_mutex():
+    let m = sync.mutex_new()
+    let all = {"list": [], "map": {}, "chain": nil}
+    let add = fn(id):
+        for i in 0..500:
+            let r = record(i)
+            sync.mutex_lock(m)
+            all["list"].push(r)
+            all["map"][f"{id}-{i}"] = r
+            all["chain"] = Node(name: f"node {id}-{i}", next: all["chain"])
+            sync.mutex_unlock(m)
+            waste(10)
+        return 0
+    let threads = [thread.spawn(add, id) for id in 0..4]
+    add(4)
+    for t in threads:
+        thread.join(t)
+    waste(3000)
+    mut length = 0
+    mut bad = 0
+    mut node = all["chain"]
+    while node != nil:
+        length += 1
+        if not node.name.starts_with("node "):
+            bad += 1
+        node = node.next
+    for key, r in all["map"].items():
+        if not is_right(r, int(key.split("-")[1])):
+            bad += 1
+    print("mutex", all["list"].len(), all["map"].len(), length, bad)
+
+# A thread that is the only one to know an object passes it on.
+fn relay():
+    let first = sync.channel_new(4)
+    let second = sync.channel_new(4)
+    let pass_on = fn(_):
+        while true:
+            let r = sync.channel_recv(first)
+            if r == nil:
+                sync.channel_close(second)
+                return waste(100)
+            r["tags"].push(f"seen {r["id"]}")
+            sync.channel_send(second, r)
+            waste(5)
+    let t = thread.spawn(pass_on, 0)
+    let t2 = thread.spawn(produce, first)
+    mut bad = 0
+    mut n = 0
+    while true:
+        let r = sync.channel_recv(second)
+        if r == nil:
+            break
+        if not is_right(r, n) or r["tags"][2] != f"seen {n}":
+            bad += 1
+        n += 1
+    thread.join(t)
+    thread.join(t2)
+    print("relay", n, bad)
+
+# The threads of a parallel loop read a list and add to a map.
+fn in_parallel():
+    let m = sync.mutex_new()
+    let found = {}
+    let records = [record(i) for i in 0..2000]
+    let work = fn(lo, hi, list):
+        for i in lo..hi:
+            let text = f"{i}: {list[i]["name"]}"
+            sync.mutex_lock(m)
+            found[i] = [text, list[i]]
+            sync.mutex_unlock(m)
+            waste(3)
+    parallel.for_range(0, 2000, work, records)
+    waste(3000)
+    mut bad = 0
+    for i in 0..2000:
+        if found[i][0] != f"{i}: record {i}" or not is_right(found[i][1], i):
+            bad += 1
+    print("parallel", found.len(), bad)
+
+fn main():
+    in_parallel()
+    through_channel()
+    through_deque()
+    through_heap()
+    results()
+    under_mutex()
+    relay()
