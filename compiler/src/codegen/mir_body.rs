@@ -363,7 +363,7 @@ impl Codegen {
                 let _ = writeln!(out, "    mov [rbp{nt}], rax");
                 self.load_val(b, "rax", ra, vslot, pslot, ctx, out);
                 if let Some(line) = mir.div_lines.get(&dst) {
-                    let _ = writeln!(out, "    mov dword ptr [rip + lumen_current_line], {line}");
+                    Self::store_line_number(*line, out);
                 }
                 let nz = self.new_label("mdivnz");
                 let slow = self.new_label("mdivslow");

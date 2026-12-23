@@ -239,19 +239,27 @@ impl LlvmGen {
         if ctx.infallible {
             return;
         }
-        // store directly to the runtime's line global instead of calling
-        // lumen_set_line - a call is an optimization barrier on every
-        // statement. Matches the asm backend (mov [rip+lumen_current_line]).
+        // Store it directly instead of calling lumen_set_line - a call is an
+        // optimization barrier on every statement. `lumen_line_slot` in the
+        // runtime (values.c) says why Windows has a way of its own.
         // In try-functions we keep the CALL: a bare store can be sunk or
         // reordered across the custom setjmp/longjmp, scrambling which
         // line a fault reports. The call is opaque, so it stays put.
         if ctx.has_try {
             self.need("lumen_set_line", "void @lumen_set_line(i32)");
             let _ = writeln!(out, "  call void @lumen_set_line(i32 {line})");
+        } else if self.is_windows_target() && !self.target_triple.starts_with("aarch64") {
+            if self.declared.insert("@lumen_line_slot".into()) {
+                self.decls.push_str("@lumen_line_slot = external constant i64\n");
+            }
+            let (slot, at) = (self.vreg(), self.vreg());
+            let _ = writeln!(out, "  {slot} = load i64, ptr @lumen_line_slot");
+            let _ = writeln!(out, "  {at} = inttoptr i64 {slot} to ptr addrspace(256)");
+            let _ = writeln!(out, "  store i32 {line}, ptr addrspace(256) {at}");
         } else {
             if self.declared.insert("@lumen_current_line".into()) {
                 self.decls
-                    .push_str("@lumen_current_line = external global i32\n");
+                    .push_str("@lumen_current_line = external thread_local(initialexec) global i32\n");
             }
             let _ = writeln!(out, "  store i32 {line}, ptr @lumen_current_line");
         }

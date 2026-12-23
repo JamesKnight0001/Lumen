@@ -103,9 +103,6 @@ static size_t lumen_fmt_location(char *buf, size_t cap, size_t n, uint32_t line)
     }
     return lumen_fmt_str(buf, cap, n, "\n");
 }
-static uint32_t lumen_error_line(void) {
-    return (lumen_tls_worker && lumen_tls_line) ? lumen_tls_line : lumen_current_line;
-}
 
 static void lumen_err_put(const char *p, size_t n) {
 #if defined(_WIN32) || defined(__wasm__)
@@ -281,7 +278,7 @@ static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
             if (origin) {
                 lumen_err_origin = *origin;
             } else {
-                lumen_err_origin.line = lumen_error_line();
+                lumen_err_origin.line = lumen_line();
                 lumen_err_origin.nframes = lumen_capture_frames(lumen_err_origin.frames);
             }
         }
@@ -292,7 +289,7 @@ static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
     fflush(stdout);
     LumenErrOrigin here;
     if (!origin) {
-        here.line = lumen_error_line();
+        here.line = lumen_line();
         here.nframes = lumen_capture_frames(here.frames);
         origin = &here;
     }

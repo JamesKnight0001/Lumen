@@ -20,9 +20,9 @@ static void lumen_fault_report(const char *what, const char *help) {
     size_t n = lumen_fmt_str(lumen_fault_msg, cap, 0, LUMEN_ERR_HEADING);
     n = lumen_fmt_str(lumen_fault_msg, cap, n, what);
     n = lumen_fmt_str(lumen_fault_msg, cap, n, "\n");
-    n = lumen_fmt_location(lumen_fault_msg, cap, n, lumen_error_line());
+    n = lumen_fmt_location(lumen_fault_msg, cap, n, lumen_line());
     lumen_err_put(lumen_fault_msg, n);
-    lumen_print_source_line(lumen_error_line());
+    lumen_print_source_line(lumen_line());
     lumen_err_put(help, strlen(help));
 }
 
@@ -162,8 +162,7 @@ static void lumen_tls_thread_init(void *stack_anchor) {
     lumen_try_cap = 0;
     arena_depth = 0;
     tls_allocs_since_gc = 0;
-    lumen_tls_line = 0;
-    lumen_tls_worker = 1;
+    lumen_line_put(0);
     async_spawn_q = 0;
 }
 

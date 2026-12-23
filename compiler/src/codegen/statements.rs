@@ -303,7 +303,13 @@ impl Codegen {
 
     /// Notes the line that an error reports from here on.
     fn store_line(&self, out: &mut String) {
-        let _ = writeln!(out, "    mov dword ptr [rip + lumen_current_line], {}", self.cur_line);
+        Self::store_line_number(self.cur_line, out);
+    }
+
+    /// See `lumen_line_slot` in the runtime (values.c). It uses only r11.
+    pub(super) fn store_line_number(line: u32, out: &mut String) {
+        out.push_str("    mov r11, [rip + lumen_line_slot]\n");
+        let _ = writeln!(out, "    mov dword ptr gs:[r11], {line}");
     }
 
     /// Stores the line of the statement again after the call `e`.

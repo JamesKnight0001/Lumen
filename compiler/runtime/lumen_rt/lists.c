@@ -409,15 +409,15 @@ LumenVal lumen_call2(LumenVal f, LumenVal a, LumenVal b) { LumenVal v[2] = {a, b
 // The same for a call that the runtime makes for `map`, `sort_by` and others:
 // the line goes back to the statement that called them, see run1.
 static LumenVal ask1(LumenVal f, LumenVal a) {
-    uint32_t line = lumen_current_line;
+    uint32_t line = lumen_line();
     LumenVal v = lumen_call1(f, a);
-    lumen_current_line = line;
+    lumen_line_put(line);
     return v;
 }
 static LumenVal ask2(LumenVal f, LumenVal a, LumenVal b) {
-    uint32_t line = lumen_current_line;
+    uint32_t line = lumen_line();
     LumenVal v = lumen_call2(f, a, b);
-    lumen_current_line = line;
+    lumen_line_put(line);
     return v;
 }
 LumenVal lumen_call3(LumenVal f, LumenVal a, LumenVal b, LumenVal c) { LumenVal v[3] = {a, b, c}; return call_closure(f, v, 3); }

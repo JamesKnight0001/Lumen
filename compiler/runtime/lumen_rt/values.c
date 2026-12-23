@@ -580,47 +580,76 @@ int is_int(LumenVal v) {
 int lumen_is_bool(LumenVal v)  { return is_boxed(v) && !(v & SIGN) && tag_of(v) == TAG_BOOL; }
 int lumen_is_nil(LumenVal v)   { return is_boxed(v) && !(v & SIGN) && tag_of(v) == TAG_NIL; }
 
-// volatile so the line update can't be reordered/elided across the custom
-// setjmp/longjmp. noinline so LTO can't inline it into a caller (which would
-// turn the call into a reorderable store and scramble the reported fault line).
-// Keep lumen_current_line non-TLS so asm/llvm direct symbol stores stay ABI-compatible,
-// while worker threads also update lumen_tls_line via lumen_set_line.
-volatile uint32_t lumen_current_line = 0;
-static LUMEN_TLS uint32_t lumen_tls_line = 0;
-/* Set on threads started by thread.spawn. Only they report lumen_tls_line:
-   on the main thread, functions without `try` update lumen_current_line
-   alone, so the thread-local copy would name a stale line. */
-static LUMEN_TLS int lumen_tls_worker = 0;
+/* The line of the statement that this thread runs, for errors. Generated code
+   stores it before most statements, so that has to be cheap, also for a program
+   with many threads. On Windows the thread-locals of a compiler take three
+   loads (Clang) or a call (GCC). A slot from TlsAlloc is a field of the block
+   that `gs` points to: the first 64 are at 0x1480. Without a free one the field
+   for any use by the program, at 0x28, takes its place. Go stores its `g` the
+   same way. The slot is chosen before any generated code runs. */
+#if defined(_WIN32) && defined(__x86_64__)
+uint64_t lumen_line_slot = 0x28;
+static DWORD lumen_line_index = TLS_OUT_OF_INDEXES;
+__attribute__((constructor)) static void lumen_line_begin(void) {
+    DWORD i = TlsAlloc();
+    if (i < 64) {
+        lumen_line_index = i;
+        lumen_line_slot = 0x1480 + (uint64_t)i * 8;
+    } else if (i != TLS_OUT_OF_INDEXES) {
+        TlsFree(i);
+    }
+}
+/* A host may load and unload a DLL many times. */
+__attribute__((destructor)) static void lumen_line_end(void) {
+    lumen_line_slot = 0x28;
+    if (lumen_line_index != TLS_OUT_OF_INDEXES) TlsFree(lumen_line_index);
+}
+static inline uint32_t lumen_line(void) {
+    uint32_t line;
+    __asm__ volatile("movl %%gs:(%1), %0" : "=r"(line) : "r"(lumen_line_slot) : "memory");
+    return line;
+}
+static inline void lumen_line_put(uint32_t line) {
+    __asm__ volatile("movl %0, %%gs:(%1)" : : "r"(line), "r"(lumen_line_slot) : "memory");
+}
+#else
+#if defined(__ELF__)
+__attribute__((tls_model("initial-exec")))
+#endif
+LUMEN_TLS volatile uint32_t lumen_current_line = 0;
+static inline uint32_t lumen_line(void) { return lumen_current_line; }
+static inline void lumen_line_put(uint32_t line) { lumen_current_line = line; }
+#endif
+
+/* For functions with `try`. A call cannot be moved across the setjmp, as a
+   store in the caller could be; not inlined, so that it stays a call with LTO. */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-void lumen_set_line(uint32_t n) {
-    lumen_tls_line = n;
-    lumen_current_line = n;
-}
+void lumen_set_line(uint32_t n) { lumen_line_put(n); }
 
 /* The runtime runs Lumen code through these: operators and methods that a
    struct defines, and functions passed to `map`, `sort_by` and others. That
    code stores lines of its own, so the line of the statement that asked for it
    is put back. An error leaves with a longjmp and keeps the line it names. */
 static LumenVal run1(void *fn, LumenVal a) {
-    uint32_t line = lumen_current_line;
+    uint32_t line = lumen_line();
     LumenVal v = ((LumenVal (*)(LumenVal))fn)(a);
-    lumen_current_line = line;
+    lumen_line_put(line);
     return v;
 }
 
 static LumenVal run2(void *fn, LumenVal a, LumenVal b) {
-    uint32_t line = lumen_current_line;
+    uint32_t line = lumen_line();
     LumenVal v = ((LumenVal (*)(LumenVal, LumenVal))fn)(a, b);
-    lumen_current_line = line;
+    lumen_line_put(line);
     return v;
 }
 
 static LumenVal run3(void *fn, LumenVal a, LumenVal b, LumenVal c) {
-    uint32_t line = lumen_current_line;
+    uint32_t line = lumen_line();
     LumenVal v = ((LumenVal (*)(LumenVal, LumenVal, LumenVal))fn)(a, b, c);
-    lumen_current_line = line;
+    lumen_line_put(line);
     return v;
 }
 
