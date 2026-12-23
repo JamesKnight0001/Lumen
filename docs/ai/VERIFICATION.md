@@ -104,6 +104,14 @@ function that reads a format gets a line in `readers()` in
 python .\tests\fuzz\parsers.py --seed 7 --count 3000
 ```
 
+### Without memory
+
+`tests/memory/limits.py` runs native programs under memory limits from too small
+to large enough. Each run must give the right answer or end with
+`lumen: out of memory`. In the C runtime use `rt_alloc`, `rt_alloc_zero` and
+`rt_grow` for buffers: they never return NULL. The limit is a Windows job
+object, so the suite reports SKIP on other systems.
+
 ## C interop oracles
 
 - `python tests/interop/layout.py` compares repr(C) `sizeof`, `alignof` and `offsetof` with C. It runs on every host engine and, through clang, on every target.

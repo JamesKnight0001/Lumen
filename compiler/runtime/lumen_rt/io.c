@@ -22,7 +22,7 @@ LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
     for (size_t i = 1; i < lumen_io_cap; i++) { if (!lumen_io_files[i].active) { id = i; break; } }
     if (id == 0) {
         size_t old = lumen_io_cap, ncap = old == 0 ? 16 : old * 2;
-        lumen_io_files = (LumenIoSlot *)realloc(lumen_io_files, ncap * sizeof(LumenIoSlot));
+        lumen_io_files = (LumenIoSlot *)rt_grow(lumen_io_files, ncap * sizeof(LumenIoSlot));
         memset(lumen_io_files + old, 0, (ncap - old) * sizeof(LumenIoSlot));
         lumen_io_cap = ncap; id = old == 0 ? 1 : old;
     }
@@ -55,7 +55,7 @@ LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
     FILE *fp = io_get_for(hv, IO_READING);
     int64_t n = lumen_require_int(nv, "io.read: count must be int");
     if (n <= 0) return lumen_str_new("");
-    char *buf = (char *)malloc((size_t)n + 1);
+    char *buf = (char *)rt_alloc((size_t)n + 1);
     size_t got = fread(buf, 1, (size_t)n, fp);
     LumenVal v = lumen_str_new_len(buf, got);
     free(buf); return v;
@@ -65,17 +65,17 @@ LumenVal lumen_io_read_bytes(LumenVal hv, LumenVal nv) {
     int64_t n = lumen_require_int(nv, "io.read_bytes: count must be int");
     LumenVal lst = lumen_list_new(0);
     if (n <= 0) return lst;
-    uint8_t *buf = (uint8_t *)malloc((size_t)n);
+    uint8_t *buf = (uint8_t *)rt_alloc((size_t)n);
     size_t got = fread(buf, 1, (size_t)n, fp);
     for (size_t i = 0; i < got; i++) lumen_list_push(lst, lumen_from_int(buf[i]));
     free(buf); return lst;
 }
 LumenVal lumen_io_read_line(LumenVal hv) {
     FILE *fp = io_get_for(hv, IO_READING);
-    size_t cap = 128, len = 0; char *buf = (char *)malloc(cap);
+    size_t cap = 128, len = 0; char *buf = (char *)rt_alloc(cap);
     int c;
     while ((c = fgetc(fp)) != EOF) {
-        if (len + 1 >= cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
+        if (len + 1 >= cap) { cap *= 2; buf = (char *)rt_grow(buf, cap); }
         buf[len++] = (char)c;
         if (c == '\n') break;
     }
@@ -84,9 +84,9 @@ LumenVal lumen_io_read_line(LumenVal hv) {
 }
 LumenVal lumen_io_read_all(LumenVal hv) {
     FILE *fp = io_get_for(hv, IO_READING);
-    size_t cap = 4096, len = 0; char *buf = (char *)malloc(cap);
+    size_t cap = 4096, len = 0; char *buf = (char *)rt_alloc(cap);
     for (;;) {
-        if (len + 4096 > cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
+        if (len + 4096 > cap) { cap *= 2; buf = (char *)rt_grow(buf, cap); }
         size_t got = fread(buf + len, 1, 4096, fp);
         len += got;
         if (got < 4096) break;
@@ -153,7 +153,7 @@ LumenVal lumen_io_flush_stdout(void) {
 LumenVal lumen_io_stdin_read(LumenVal nv) {
     int64_t n = lumen_require_int(nv, "io.stdin_read");
     if (n <= 0) return lumen_str_new("");
-    char *buf = (char *)malloc((size_t)n);
+    char *buf = (char *)rt_alloc((size_t)n);
     size_t got = fread(buf, 1, (size_t)n, stdin);
     LumenVal v = lumen_str_new_len(buf, got); free(buf); return v;
 }
@@ -215,7 +215,7 @@ LumenVal lumen_fs_glob(LumenVal pv) {
     const char *file_pat = pat;
     if (slash) {
         size_t dl = (size_t)(slash - pat);
-        dir = (char *)malloc(dl + 2);
+        dir = (char *)rt_alloc(dl + 2);
         memcpy(dir, pat, dl ? dl : 1);
         dir[dl ? dl : 1] = '\0';
         file_pat = slash + 1;
@@ -229,7 +229,7 @@ LumenVal lumen_fs_glob(LumenVal pv) {
             if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
             if (rt_glob_match(file_pat, ent->d_name)) {
                 size_t pl = strlen(dir) + strlen(ent->d_name) + 4;
-                char *full = (char *)malloc(pl);
+                char *full = (char *)rt_alloc(pl);
                 if (strcmp(dir, ".") == 0 && !slash) snprintf(full, pl, "%s", ent->d_name);
                 else snprintf(full, pl, "%s/%s", dir, ent->d_name);
                 lumen_list_push(out, lumen_str_new(full));
@@ -467,10 +467,10 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     size_t cn = 0;
     const char *cmd_p = rt_str_ptr(cmdv, &cn);
     size_t cap = cn + 128, len = 0;
-    char *cmdline = (char *)malloc(cap);
+    char *cmdline = (char *)rt_alloc(cap);
     rt_win_quote_arg(cmd_p, cn, &cmdline, &len, &cap);
     for (size_t i = 0; i < al->len; i++) {
-        if (len + 2 > cap) { cap *= 2; cmdline = (char *)realloc(cmdline, cap); }
+        if (len + 2 > cap) { cap *= 2; cmdline = (char *)rt_grow(cmdline, cap); }
         cmdline[len++] = ' ';
         size_t an = 0;
         const char *ap = rt_str_ptr(al->items[i], &an);
@@ -562,7 +562,7 @@ static LumenVal sp_read_pipe(
     LumenVal nv) {
     int64_t n = lumen_require_int(nv, "proc: read size");
     if (n <= 0) return lumen_str_new("");
-    char *buf = (char *)malloc((size_t)n);
+    char *buf = (char *)rt_alloc((size_t)n);
 #ifdef _WIN32
     DWORD rd = 0;
     if (!h || !ReadFile(h, buf, (DWORD)n, &rd, NULL)) { free(buf); return lumen_str_new(""); }

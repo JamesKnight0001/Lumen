@@ -20,11 +20,11 @@ typedef struct {
 static DWORD WINAPI rt_pipe_reader(LPVOID p) {
     RtPipeRead *rp = (RtPipeRead *)p;
     size_t cap = 256, len = 0;
-    char *buf = (char *)malloc(cap);
+    char *buf = (char *)rt_alloc(cap);
     char tmp[4096];
     DWORD got = 0;
     while (ReadFile(rp->h, tmp, sizeof(tmp), &got, NULL) && got > 0) {
-        if (len + got + 1 > cap) { while (cap < len + got + 1) cap *= 2; buf = (char *)realloc(buf, cap); }
+        if (len + got + 1 > cap) { while (cap < len + got + 1) cap *= 2; buf = (char *)rt_grow(buf, cap); }
         memcpy(buf + len, tmp, got);
         len += got;
     }
@@ -40,7 +40,7 @@ static void rt_win_quote_arg(const char *s, size_t slen, char **out, size_t *len
         if (s[i] == ' ' || s[i] == '\t' || s[i] == '"') need_q = 1;
     }
     size_t worst = *len + slen * 2 + 8;
-    if (worst > *cap) { while (*cap < worst) *cap *= 2; *out = (char *)realloc(*out, *cap); }
+    if (worst > *cap) { while (*cap < worst) *cap *= 2; *out = (char *)rt_grow(*out, *cap); }
     if (!need_q) {
         memcpy(*out + *len, s, slen);
         *len += slen;
@@ -159,10 +159,10 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     const char *cmd = rt_str_ptr(cmdv, &cn);
 #ifdef _WIN32
     size_t cap = cn + 128, len = 0;
-    char *cmdline = (char *)malloc(cap);
+    char *cmdline = (char *)rt_alloc(cap);
     rt_win_quote_arg(cmd, cn, &cmdline, &len, &cap);
     for (size_t i = 0; i < args->len; i++) {
-        if (len + 2 > cap) { cap *= 2; cmdline = (char *)realloc(cmdline, cap); }
+        if (len + 2 > cap) { cap *= 2; cmdline = (char *)rt_grow(cmdline, cap); }
         cmdline[len++] = ' ';
         size_t an = 0;
         const char *ap = rt_str_ptr(args->items[i], &an);
@@ -200,7 +200,7 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
         return rt_proc_map(-1, "", 0, "fork failed", 11);
     }
     size_t ocap=256, olen=0, ecap=256, elen=0;
-    char *ob = (char *)malloc(ocap), *eb = (char *)malloc(ecap), tmp[4096];
+    char *ob = (char *)rt_alloc(ocap), *eb = (char *)rt_alloc(ecap), tmp[4096];
     struct pollfd fds[2];
     fds[0].fd = op[0]; fds[0].events = POLLIN;
     fds[1].fd = ep[0]; fds[1].events = POLLIN;
@@ -217,10 +217,10 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
                 if (r < 0 && errno == EINTR) continue;
                 if (r > 0) {
                     if (k == 0) {
-                        if (olen + (size_t)r + 1 > ocap) { while (ocap < olen + (size_t)r + 1) ocap *= 2; ob = (char *)realloc(ob, ocap); }
+                        if (olen + (size_t)r + 1 > ocap) { while (ocap < olen + (size_t)r + 1) ocap *= 2; ob = (char *)rt_grow(ob, ocap); }
                         memcpy(ob + olen, tmp, (size_t)r); olen += (size_t)r;
                     } else {
-                        if (elen + (size_t)r + 1 > ecap) { while (ecap < elen + (size_t)r + 1) ecap *= 2; eb = (char *)realloc(eb, ecap); }
+                        if (elen + (size_t)r + 1 > ecap) { while (ecap < elen + (size_t)r + 1) ecap *= 2; eb = (char *)rt_grow(eb, ecap); }
                         memcpy(eb + elen, tmp, (size_t)r); elen += (size_t)r;
                     }
                 } else {
@@ -247,7 +247,7 @@ LumenVal lumen_proc_shell(LumenVal cmdv) {
     const char *cmd = rt_str_ptr(cmdv, &cn);
 #ifdef _WIN32
     size_t total = cn + 16;
-    char *cmdline = (char *)malloc(total);
+    char *cmdline = (char *)rt_alloc(total);
     snprintf(cmdline, total, "cmd.exe /C %s", cmd);
     int64_t st = -1;
     char *so = NULL, *se = NULL;
@@ -309,7 +309,7 @@ LumenVal lumen_proc_which(LumenVal nv) {
         size_t dl = strlen(dir);
         for (int ei = 0; ei < nexts; ei++) {
             size_t el = strlen(exts[ei]);
-            char *cand = (char *)malloc(dl + nn + el + 4);
+            char *cand = (char *)rt_alloc(dl + nn + el + 4);
             snprintf(cand, dl + nn + el + 4, "%s/%s%s", dir, name, exts[ei]);
             struct stat st;
             if (stat(cand, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
@@ -341,7 +341,7 @@ LumenVal lumen_http_url_encode(LumenVal sv) {
     static const char HEX[] = "0123456789ABCDEF";
     size_t n = 0;
     const char *s = rt_str_ptr(sv, &n);
-    char *out = (char *)malloc(n * 3 + 1);
+    char *out = (char *)rt_alloc(n * 3 + 1);
     size_t j = 0;
     for (size_t i = 0; i < n; i++) {
         uint8_t c = (uint8_t)s[i];
@@ -363,7 +363,7 @@ LumenVal lumen_http_url_encode(LumenVal sv) {
 LumenVal lumen_http_url_decode(LumenVal sv) {
     size_t n = 0;
     const char *s = rt_str_ptr(sv, &n);
-    char *out = (char *)malloc(n + 1);
+    char *out = (char *)rt_alloc(n + 1);
     size_t j = 0;
     for (size_t i = 0; i < n; i++) {
         if (s[i] == '%' && i + 2 < n) {
@@ -467,7 +467,7 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     pSetOpt(req, 88, &redir, sizeof(redir));
 
     size_t hcap = 64, hlen_str = 0;
-    char *hdrs = (char *)calloc(1, hcap);
+    char *hdrs = (char *)rt_alloc_zero(1, hcap);
     if (lumen_is_ptr(headers_val) && ((LumenObj *)unbox_ptr(headers_val))->kind == OBJ_MAP) {
         LumenMap *mp = (LumenMap *)unbox_ptr(headers_val);
         size_t cur = 0;
@@ -477,7 +477,7 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
             const char *ks = rt_str_ptr(ent->key, &kn);
             const char *vs = rt_str_ptr(ent->val, &vn);
             size_t need = hlen_str + kn + vn + 8;
-            if (need > hcap) { while (hcap < need) hcap *= 2; hdrs = (char *)realloc(hdrs, hcap); }
+            if (need > hcap) { while (hcap < need) hcap *= 2; hdrs = (char *)rt_grow(hdrs, hcap); }
             if (kn) memcpy(hdrs + hlen_str, ks, kn); hlen_str += kn;
             hdrs[hlen_str++] = ':'; hdrs[hlen_str++] = ' ';
             if (vn) memcpy(hdrs + hlen_str, vs, vn); hlen_str += vn;
@@ -503,11 +503,11 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     DWORD rhl = 0;
     pQryHdr(req, 22U, NULL, NULL, &rhl, NULL);
     if (rhl > 2) {
-        wchar_t *rhw = (wchar_t *)calloc((size_t)(rhl / 2) + 2, sizeof(wchar_t));
+        wchar_t *rhw = (wchar_t *)rt_alloc_zero((size_t)(rhl / 2) + 2, sizeof(wchar_t));
         if (pQryHdr(req, 22U, NULL, rhw, &rhl, NULL)) {
             int utf8l = WideCharToMultiByte(CP_UTF8, 0, rhw, (int)(rhl / 2), NULL, 0, NULL, NULL);
             if (utf8l > 0) {
-                char *u8 = (char *)malloc((size_t)utf8l + 1);
+                char *u8 = (char *)rt_alloc((size_t)utf8l + 1);
                 WideCharToMultiByte(CP_UTF8, 0, rhw, (int)(rhl / 2), u8, utf8l, NULL, NULL);
                 u8[utf8l] = '\0';
                 char *line = strtok(u8, "\r\n");
@@ -541,12 +541,12 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     }
 
     size_t dcap = 4096, dlen = 0;
-    char *dbuf = (char *)malloc(dcap);
+    char *dbuf = (char *)rt_alloc(dcap);
     for (;;) {
         DWORD avail = 0;
         if (!pQryAvail(req, &avail)) { free(dbuf); pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("could not read response", wrap_result); }
         if (avail == 0) break;
-        if (dlen + avail + 1 > dcap) { while (dcap < dlen + avail + 1) dcap *= 2; dbuf = (char *)realloc(dbuf, dcap); }
+        if (dlen + avail + 1 > dcap) { while (dcap < dlen + avail + 1) dcap *= 2; dbuf = (char *)rt_grow(dbuf, dcap); }
         DWORD got = 0;
         if (!pRead(req, dbuf + dlen, avail, &got) || got == 0) { free(dbuf); pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("could not read response body", wrap_result); }
         dlen += got;

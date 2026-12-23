@@ -62,7 +62,7 @@ static size_t rt_path_root_len(const char *s, size_t len) {
 }
 
 static char *rt_path_normalize_cstr(const char *p, size_t len, size_t *out_len) {
-    char *fwd = (char *)malloc(len + 1);
+    char *fwd = (char *)rt_alloc(len + 1);
     for (size_t i = 0; i < len; i++) fwd[i] = (p[i] == '\\') ? '/' : p[i];
     fwd[len] = '\0';
 
@@ -72,7 +72,7 @@ static char *rt_path_normalize_cstr(const char *p, size_t len, size_t *out_len) 
     /* The parts of the result, each with its length: a name can hold any byte. */
     typedef struct { const char *s; size_t len; } Part;
     size_t cap = 16, count = 0, total = rlen + 2;
-    Part *parts = (Part *)malloc(cap * sizeof(Part));
+    Part *parts = (Part *)rt_alloc(cap * sizeof(Part));
     for (size_t i = rlen; i < len;) {
         const char *slash = (const char *)memchr(fwd + i, '/', len - i);
         Part part = { fwd + i, slash ? (size_t)(slash - (fwd + i)) : len - i };
@@ -81,12 +81,12 @@ static char *rt_path_normalize_cstr(const char *p, size_t len, size_t *out_len) 
         if (part.len == 0 || (part.len == 1 && part.s[0] == '.')) continue;
         if (up && count > 0 && !(parts[count - 1].len == 2 && memcmp(parts[count - 1].s, "..", 2) == 0)) { count--; continue; }
         if (up && abs_root) continue;
-        if (count == cap) { cap *= 2; parts = (Part *)realloc(parts, cap * sizeof(Part)); }
+        if (count == cap) { cap *= 2; parts = (Part *)rt_grow(parts, cap * sizeof(Part)); }
         parts[count++] = part;
         total += part.len + 1;
     }
 
-    char *res = (char *)malloc(total);
+    char *res = (char *)rt_alloc(total);
     size_t pos = 0;
     for (size_t k = 0; k < rlen; k++) res[pos++] = fwd[k];
     for (size_t k = 0; k < count; k++) {
@@ -130,7 +130,7 @@ LumenVal lumen_path_join(LumenVal av, LumenVal bv) {
     const char *p2 = rt_str_ptr(bv, &n2);
     if (n2 == 0) return lumen_path_normalize(av);
     if (rt_path_is_abs_c(p2, n2) || n1 == 0) return lumen_path_normalize(bv);
-    char *tmp = (char *)malloc(n1 + n2 + 2);
+    char *tmp = (char *)rt_alloc(n1 + n2 + 2);
     memcpy(tmp, p1, n1);
     tmp[n1] = '/';
     memcpy(tmp + n1 + 1, p2, n2);
@@ -146,7 +146,7 @@ LumenVal lumen_path_join(LumenVal av, LumenVal bv) {
 LumenVal lumen_path_dirname(LumenVal pv) {
     size_t n = 0;
     const char *p = rt_str_ptr(pv, &n);
-    char *fwd = (char *)malloc(n + 1);
+    char *fwd = (char *)rt_alloc(n + 1);
     for (size_t i = 0; i < n; i++) fwd[i] = (p[i] == '\\') ? '/' : p[i];
     fwd[n] = '\0';
     size_t rlen = rt_path_root_len(fwd, n);
@@ -171,7 +171,7 @@ LumenVal lumen_path_dirname(LumenVal pv) {
 }
 
 static char *rt_basename_alloc(const char *p, size_t n, size_t *out_len) {
-    char *fwd = (char *)malloc(n + 1);
+    char *fwd = (char *)rt_alloc(n + 1);
     for (size_t i = 0; i < n; i++) fwd[i] = (p[i] == '\\') ? '/' : p[i];
     fwd[n] = '\0';
     size_t rlen = rt_path_root_len(fwd, n);
@@ -179,7 +179,7 @@ static char *rt_basename_alloc(const char *p, size_t n, size_t *out_len) {
     while (end > rlen && fwd[end - 1] == '/') end--;
     char *res;
     if (end == rlen) {
-        res = (char *)malloc(1);
+        res = (char *)rt_alloc(1);
         res[0] = '\0';
         *out_len = 0;
     } else {
@@ -188,7 +188,7 @@ static char *rt_basename_alloc(const char *p, size_t n, size_t *out_len) {
             if (fwd[i - 1] == '/') { start = i; break; }
         }
         size_t bl = end - start;
-        res = (char *)malloc(bl + 1);
+        res = (char *)rt_alloc(bl + 1);
         memcpy(res, fwd + start, bl);
         res[bl] = '\0';
         *out_len = bl;
@@ -249,7 +249,7 @@ LumenVal lumen_path_with_ext(LumenVal pv, LumenVal ev) {
     const char *stem = rt_str_ptr(stemv, &sn);
     (void)p; (void)pn;
     size_t cap = dn + sn + en + 4;
-    char *buf = (char *)malloc(cap);
+    char *buf = (char *)rt_alloc(cap);
     size_t pos = 0;
     if (dn > 0) {
         memcpy(buf + pos, dir, dn);
@@ -276,7 +276,7 @@ LumenVal lumen_path_abs(LumenVal pv) {
     char cwd[4096];
     if (!getcwd(cwd, sizeof(cwd))) return lumen_path_normalize(pv);
     size_t cn = strlen(cwd);
-    char *tmp = (char *)malloc(cn + n + 2);
+    char *tmp = (char *)rt_alloc(cn + n + 2);
     memcpy(tmp, cwd, cn);
     tmp[cn] = '/';
     memcpy(tmp + cn + 1, p, n);
@@ -364,7 +364,7 @@ LumenVal lumen_fs_mkdir_all(LumenVal pv) {
     size_t n = 0;
     const char *p = rt_str_ptr(pv, &n);
     if (n == 0) return lumen_false();
-    char *buf = (char *)malloc(n + 1);
+    char *buf = (char *)rt_alloc(n + 1);
     for (size_t i = 0; i < n; i++) buf[i] = (p[i] == '\\') ? '/' : p[i];
     buf[n] = '\0';
     size_t rlen = rt_path_root_len(buf, n);
@@ -405,7 +405,7 @@ static int rt_remove_all_rec(const char *p) {
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         size_t lp = strlen(p), ln = strlen(e->d_name);
-        char *sub = (char *)malloc(lp + ln + 2);
+        char *sub = (char *)rt_alloc(lp + ln + 2);
         snprintf(sub, lp + ln + 2, "%s/%s", p, e->d_name);
         if (!rt_remove_all_rec(sub)) ok = 0;
         free(sub);
@@ -443,9 +443,9 @@ static int rt_walk_collect(const char *base, const char *rel, char ***arr, size_
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         size_t lb = strlen(base), ln = strlen(e->d_name), lr = strlen(rel);
-        char *full = (char *)malloc(lb + ln + 2);
+        char *full = (char *)rt_alloc(lb + ln + 2);
         snprintf(full, lb + ln + 2, "%s/%s", base, e->d_name);
-        char *nrel = (char *)malloc(lr + ln + 2);
+        char *nrel = (char *)rt_alloc(lr + ln + 2);
         if (lr == 0) snprintf(nrel, lr + ln + 2, "%s", e->d_name);
         else snprintf(nrel, lr + ln + 2, "%s/%s", rel, e->d_name);
         struct stat st;

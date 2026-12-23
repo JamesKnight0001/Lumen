@@ -3,7 +3,7 @@
 
 static LumenVal rt_bytes_to_hex_val(const uint8_t *d, size_t n) {
     static const char HEX[] = "0123456789abcdef";
-    char *out = (char *)malloc(n * 2 + 1);
+    char *out = (char *)rt_alloc(n * 2 + 1);
     for (size_t i = 0; i < n; i++) {
         out[i * 2] = HEX[(d[i] >> 4) & 0xF];
         out[i * 2 + 1] = HEX[d[i] & 0xF];
@@ -64,7 +64,7 @@ LumenVal lumen_bytes_b64_encode(LumenVal xv) {
     size_t n = 0;
     uint8_t *d = rt_extract_bytes(xv, &n, "bytes.b64_encode");
     size_t cap = ((n + 2) / 3) * 4 + 1;
-    char *out = (char *)malloc(cap);
+    char *out = (char *)rt_alloc(cap);
     size_t j = 0;
     for (size_t i = 0; i < n; i += 3) {
         uint32_t a = d[i];
@@ -93,14 +93,14 @@ static int rt_b64_idx(char c) {
 }
 
 static uint8_t *rt_b64_decode_raw(const char *s, size_t n, size_t *out_len, int *ok) {
-    char *clean = (char *)malloc(n + 1);
+    char *clean = (char *)rt_alloc(n + 1);
     size_t cn = 0;
     for (size_t i = 0; i < n; i++) {
         char c = s[i];
         if (c != ' ' && c != '\n' && c != '\r' && c != '\t') clean[cn++] = c;
     }
     if (cn % 4 != 0) { free(clean); *ok = 0; *out_len = 0; return NULL; }
-    uint8_t *out = (uint8_t *)malloc((cn / 4) * 3 + 1);
+    uint8_t *out = (uint8_t *)rt_alloc((cn / 4) * 3 + 1);
     size_t j = 0;
     for (size_t i = 0; i < cn; i += 4) {
         int is_last = (i + 4 == cn);
@@ -218,7 +218,7 @@ static void rt_sha256_raw(const uint8_t *data, size_t len, uint8_t out[32]) {
         0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
     };
     size_t plen = len + 1 + ((56 - ((len + 1) % 64) + 64) % 64) + 8;
-    uint8_t *pad = (uint8_t *)calloc(1, plen);
+    uint8_t *pad = (uint8_t *)rt_alloc_zero(1, plen);
     if (len) memcpy(pad, data, len);
     pad[len] = 0x80;
     uint64_t bitlen = (uint64_t)len * 8ULL;
@@ -274,7 +274,7 @@ LumenVal lumen_crypto_hmac_sha256(LumenVal kv, LumenVal mv) {
     memset(kb, 0, sizeof(kb));
     if (kl > 64) rt_sha256_raw(k, kl, kb);
     else if (kl > 0) memcpy(kb, k, kl);
-    uint8_t *ipad = (uint8_t *)malloc(64 + ml);
+    uint8_t *ipad = (uint8_t *)rt_alloc(64 + ml);
     uint8_t opad[96];
     for (int i = 0; i < 64; i++) {
         ipad[i] = kb[i] ^ 0x36U;
@@ -345,7 +345,7 @@ static int rt_csprng(uint8_t *buf, size_t n) {
 LumenVal lumen_crypto_random_bytes(LumenVal nv) {
     int64_t n = lumen_to_int(nv);
     if (n < 0) n = 0;
-    uint8_t *buf = (uint8_t *)malloc((size_t)n ? (size_t)n : 1);
+    uint8_t *buf = (uint8_t *)rt_alloc((size_t)n ? (size_t)n : 1);
     if (!rt_csprng(buf, (size_t)n)) { free(buf); lumen_die("crypto.random_bytes: OS CSPRNG failed"); }
     LumenVal lst = lumen_list_new(n);
     for (int64_t i = 0; i < n; i++) lumen_list_push(lst, lumen_from_int(buf[i]));
@@ -356,7 +356,7 @@ LumenVal lumen_crypto_random_bytes(LumenVal nv) {
 LumenVal lumen_crypto_random_hex(LumenVal nv) {
     int64_t n = lumen_to_int(nv);
     if (n < 0) n = 0;
-    uint8_t *buf = (uint8_t *)malloc((size_t)n ? (size_t)n : 1);
+    uint8_t *buf = (uint8_t *)rt_alloc((size_t)n ? (size_t)n : 1);
     if (!rt_csprng(buf, (size_t)n)) { free(buf); lumen_die("crypto.random_hex: OS CSPRNG failed"); }
     LumenVal v = rt_bytes_to_hex_val(buf, (size_t)n);
     free(buf);

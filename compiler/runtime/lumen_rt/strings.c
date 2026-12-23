@@ -93,7 +93,7 @@ LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
     }
     size_t pad = width - core_len;
     size_t total = core_len + pad;
-    char *out = (char *)malloc(total + 1);
+    char *out = (char *)rt_alloc(total + 1);
     char eff_align = align ? align : ((kind || is_num_v) ? '>' : '<');
     if (eff_align == '<') {
         memcpy(out, core_p, core_len);

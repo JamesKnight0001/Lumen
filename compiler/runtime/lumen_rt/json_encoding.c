@@ -26,7 +26,7 @@ static void l2_hmac_sha256_raw(const uint8_t *k, size_t kl, const uint8_t *m, si
     memset(kb, 0, sizeof kb);
     if (kl > 64) rt_sha256_raw(k, kl, kb);
     else if (kl > 0) memcpy(kb, k, kl);
-    uint8_t *ipad = (uint8_t *)malloc(64 + ml);
+    uint8_t *ipad = (uint8_t *)rt_alloc(64 + ml);
     uint8_t opad[96];
     for (int i = 0; i < 64; i++) { ipad[i] = kb[i] ^ 0x36U; opad[i] = kb[i] ^ 0x5cU; }
     if (ml) memcpy(ipad + 64, m, ml);
@@ -150,7 +150,7 @@ LumenVal lumen_encoding_b64url_encode(LumenVal xv) {
     size_t n = 0;
     uint8_t *d = rt_extract_bytes(xv, &n, "encoding.b64url_encode");
     size_t cap = ((n + 2) / 3) * 4 + 1;
-    char *out = (char *)malloc(cap);
+    char *out = (char *)rt_alloc(cap);
     size_t j = 0;
     for (size_t i = 0; i < n; i += 3) {
         uint32_t a = d[i];
@@ -173,7 +173,7 @@ LumenVal lumen_encoding_b64url_decode(LumenVal sv) {
     size_t n = 0;
     const char *s = rt_str_ptr(sv, &n);
     size_t pad = (4 - (n % 4)) % 4;
-    char *std_s = (char *)malloc(n + pad + 1);
+    char *std_s = (char *)rt_alloc(n + pad + 1);
     for (size_t i = 0; i < n; i++) {
         char c = s[i];
         std_s[i] = (c == '-') ? '+' : ((c == '_') ? '/' : c);
@@ -380,8 +380,8 @@ LumenVal lumen_encoding_toml_parse(LumenVal sv) {
                 if (i == il || in[i] == '.') {
                     const char *sg = in + st; size_t sl = i - st;
                     l2_trim(&sg, &sl);
-                    sec = (char **)realloc(sec, (sec_n + 1) * sizeof(char *));
-                    char *dup = (char *)malloc(sl + 1);
+                    sec = (char **)rt_grow(sec, (sec_n + 1) * sizeof(char *));
+                    char *dup = (char *)rt_alloc(sl + 1);
                     if (sl) memcpy(dup, sg, sl);
                     dup[sl] = 0;
                     sec[sec_n++] = dup;
@@ -510,7 +510,7 @@ LumenVal lumen_encoding_yaml_parse(LumenVal sv) {
     size_t n = 0;
     const char *src = rt_str_ptr(sv, &n);
     size_t cap = 16, cnt = 0, pos = 0;
-    L2Line *lines = (L2Line *)malloc(cap * sizeof(L2Line));
+    L2Line *lines = (L2Line *)rt_alloc(cap * sizeof(L2Line));
     while (pos < n) {
         size_t eol = pos;
         while (eol < n && src[eol] != '\n') eol++;
@@ -520,7 +520,7 @@ LumenVal lumen_encoding_yaml_parse(LumenVal sv) {
         const char *tp = src + pos; size_t tn = cn;
         l2_trim(&tp, &tn);
         if (tn > 0 && !(tn == 3 && strncmp(tp, "---", 3) == 0)) {
-            if (cnt == cap) { cap *= 2; lines = (L2Line *)realloc(lines, cap * sizeof(L2Line)); }
+            if (cnt == cap) { cap *= 2; lines = (L2Line *)rt_grow(lines, cap * sizeof(L2Line)); }
             lines[cnt].p = src + pos;
             lines[cnt].n = cn;
             cnt++;

@@ -95,7 +95,7 @@ static int rx_fill_esc_class(uint64_t bm[4], uint8_t esc) {
 static size_t rx_emit(RxProg *p, RxInst inst) {
     if (p->len == p->cap) {
         p->cap = p->cap ? p->cap * 2 : 32;
-        p->prog = (RxInst *)realloc(p->prog, p->cap * sizeof(RxInst));
+        p->prog = (RxInst *)rt_grow(p->prog, p->cap * sizeof(RxInst));
     }
     p->prog[p->len] = inst;
     return p->len++;
@@ -105,7 +105,7 @@ static RxFrag rx_frag_one(size_t start, size_t out_idx) {
     RxFrag f;
     f.start = start;
     f.cap = 4;
-    f.outs = (size_t *)malloc(f.cap * sizeof(size_t));
+    f.outs = (size_t *)rt_alloc(f.cap * sizeof(size_t));
     f.outs[0] = out_idx;
     f.nouts = 1;
     return f;
@@ -114,7 +114,7 @@ static RxFrag rx_frag_one(size_t start, size_t out_idx) {
 static void rx_frag_push(RxFrag *f, size_t idx) {
     if (f->nouts == f->cap) {
         f->cap = f->cap ? f->cap * 2 : 4;
-        f->outs = (size_t *)realloc(f->outs, f->cap * sizeof(size_t));
+        f->outs = (size_t *)rt_grow(f->outs, f->cap * sizeof(size_t));
     }
     f->outs[f->nouts++] = idx;
 }
@@ -492,8 +492,8 @@ static int rx_parse_alt(RxParse *st, RxFrag *out) {
 
 /* Find the bytes that a match can start with. */
 static void rx_first_bytes(RxProg *p) {
-    uint8_t *seen = (uint8_t *)calloc(p->len, 1);
-    size_t *todo = (size_t *)malloc((p->len * 2 + 1) * sizeof(size_t));
+    uint8_t *seen = (uint8_t *)rt_alloc_zero(p->len, 1);
+    size_t *todo = (size_t *)rt_alloc((p->len * 2 + 1) * sizeof(size_t));
     size_t len = 0;
     p->has_first = seen && todo;
     if (p->has_first) todo[len++] = p->start;

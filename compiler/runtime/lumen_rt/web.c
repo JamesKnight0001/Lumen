@@ -30,7 +30,7 @@ LumenVal lumen_url_parse(LumenVal sv) {
     LumenVal scheme = lumen_str_new(""), userinfo = lumen_str_new(""), host = lumen_str_new(""), port = lumen_nil(), path;
     if (sc) {
         size_t sn = (size_t)(sc - s);
-        char *ls = (char *)malloc(sn + 1);
+        char *ls = (char *)rt_alloc(sn + 1);
         for (size_t i = 0; i < sn; i++) ls[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + 32) : s[i];
         ls[sn] = 0; scheme = lumen_str_new_len(ls, sn); free(ls);
         const char *rest = sc + 3; size_t rn = n - (size_t)(rest - s);
@@ -309,7 +309,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
             rt_scratch_free(raw.p); free(cur_url); free(cur_method);
             return rt_posix_http_err("malformed HTTP response", wrap_result);
         }
-        char *head = (char *)malloc(hdr_end + 1);
+        char *head = (char *)rt_alloc(hdr_end + 1);
         memcpy(head, raw.p, hdr_end); head[hdr_end] = 0;
         const char *sp = strchr(head, ' ');
         int status = sp ? atoi(sp + 1) : 0;
@@ -328,7 +328,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
                 while (kl > 0 && (cur_h[kl - 1] == ' ' || cur_h[kl - 1] == '\t')) kl--;
                 const char *vp = col + 1; size_t vl = ll - (size_t)(col + 1 - cur_h);
                 l2_trim(&vp, &vl);
-                char *lk = (char *)malloc(kl + 1);
+                char *lk = (char *)rt_alloc(kl + 1);
                 for (size_t i = 0; i < kl; i++) lk[i] = (cur_h[i] >= 'A' && cur_h[i] <= 'Z') ? (char)(cur_h[i] + 32) : cur_h[i];
                 lk[kl] = 0;
                 LumenVal ks = lumen_str_new_len(lk, kl);
@@ -341,7 +341,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
                 lumen_list_push(lst, vs);
                 if (strcmp(lk, "transfer-encoding") == 0 && strstr(lumen_cstr(vs), "chunked")) is_chunked = 1;
                 if (strcmp(lk, "location") == 0 && !location) {
-                    location = (char *)malloc(vl + 1); memcpy(location, vp, vl); location[vl] = 0;
+                    location = (char *)rt_alloc(vl + 1); memcpy(location, vp, vl); location[vl] = 0;
                 }
                 free(lk);
             }
@@ -537,7 +537,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
         if (r <= 0 || raw.len + (size_t)r > 262144) { rt_scratch_free(raw.p); return 0; }
         l2b_mem(&raw, tmp, (size_t)r);
     }
-    char *head = (char *)malloc(hdr_end + 1);
+    char *head = (char *)rt_alloc(hdr_end + 1);
     memcpy(head, raw.p, hdr_end); head[hdr_end] = 0;
     size_t body_have = raw.len - (hdr_end + 4);
     L2BBuf body; l2b_init(&body);
@@ -550,7 +550,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
     char *wskey = NULL;
     char *crlf = strstr(head, "\r\n");
     size_t fl = crlf ? (size_t)(crlf - head) : strlen(head);
-    char *first = (char *)malloc(fl + 1); memcpy(first, head, fl); first[fl] = 0;
+    char *first = (char *)rt_alloc(fl + 1); memcpy(first, head, fl); first[fl] = 0;
     char *cur = crlf ? (crlf + 2) : NULL;
     while (cur && *cur) {
         char *nxt = strstr(cur, "\r\n");
@@ -561,7 +561,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
             while (kl > 0 && (cur[kl - 1] == ' ' || cur[kl - 1] == '\t')) kl--;
             const char *vp = col + 1; size_t vl = ll - (size_t)(col + 1 - cur);
             l2_trim(&vp, &vl);
-            char *lk = (char *)malloc(kl + 1);
+            char *lk = (char *)rt_alloc(kl + 1);
             for (size_t i = 0; i < kl; i++) lk[i] = (cur[i] >= 'A' && cur[i] <= 'Z') ? (char)(cur[i] + 32) : cur[i];
             lk[kl] = 0;
             lumen_map_set(hdrs, lumen_str_new_len(lk, kl), lumen_str_new_len(vp, vl));
@@ -574,7 +574,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
                 if (chunked || !l2b_ci_eq(vp, vl, "chunked")) refused = 1;
                 chunked = 1;
             } else if (strcmp(lk, "sec-websocket-key") == 0 && !wskey) {
-                wskey = (char *)malloc(vl + 1); memcpy(wskey, vp, vl); wskey[vl] = 0;
+                wskey = (char *)rt_alloc(vl + 1); memcpy(wskey, vp, vl); wskey[vl] = 0;
             }
             free(lk);
         }
@@ -716,7 +716,7 @@ static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
     for (size_t i = 1; i < l2b_ws_cap; i++) if (!l2b_ws[i].active) { idx = i; break; }
     if (!idx) {
         size_t nc = l2b_ws_cap ? l2b_ws_cap * 2 : 16;
-        l2b_ws = (L2WsSlot *)realloc(l2b_ws, nc * sizeof(L2WsSlot));
+        l2b_ws = (L2WsSlot *)rt_grow(l2b_ws, nc * sizeof(L2WsSlot));
         for (size_t i = l2b_ws_cap; i < nc; i++) memset(&l2b_ws[i], 0, sizeof(L2WsSlot));
         idx = l2b_ws_cap ? l2b_ws_cap : 1; l2b_ws_cap = nc;
     }
@@ -727,7 +727,7 @@ static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
 static LumenVal l2b_ws_accept_str(const char *k) {
     size_t kl = strlen(k); while (kl > 0 && l2_is_ws(k[kl-1])) kl--;
     const char *guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    char *buf = (char *)malloc(kl + 36);
+    char *buf = (char *)rt_alloc(kl + 36);
     memcpy(buf, k, kl); memcpy(buf + kl, guid, 36);
     uint8_t dig[20]; l2b_sha1_raw((const uint8_t *)buf, kl + 36, dig);
     free(buf);
@@ -826,7 +826,7 @@ LumenVal lumen_ws_recv(LumenVal hv) {
     else if (plen == 127) { uint8_t b8[8]; if (!l2b_recv_exact(sock, b8, 8)) return lumen_nil(); plen = (size_t)l2_r64be(b8); }
     uint8_t mk[4] = {0};
     if (masked && !l2b_recv_exact(sock, mk, 4)) return lumen_nil();
-    uint8_t *pay = (uint8_t *)malloc(plen ? plen : 1);
+    uint8_t *pay = (uint8_t *)rt_alloc(plen ? plen : 1);
     if (plen > 0 && !l2b_recv_exact(sock, pay, plen)) { free(pay); return lumen_nil(); }
     if (masked) for (size_t i = 0; i < plen; i++) pay[i] ^= mk[i & 3];
     const char *kind = (op==2)?"binary":(op==8)?"close":(op==9)?"ping":(op==10)?"pong":"text";

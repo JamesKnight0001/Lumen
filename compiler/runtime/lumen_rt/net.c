@@ -6,7 +6,7 @@
 static void l2b_sha1_raw(const uint8_t *d, size_t len, uint8_t out[20]) {
     size_t rem = (len + 9) % 64;
     size_t plen = len + 9 + (rem ? (64 - rem) : 0);
-    uint8_t *m = (uint8_t *)calloc(plen, 1);
+    uint8_t *m = (uint8_t *)rt_alloc_zero(plen, 1);
     if (len) memcpy(m, d, len);
     m[len] = 0x80;
     l2_w64be(m + plen - 8, (uint64_t)len * 8ULL);
@@ -33,7 +33,7 @@ static void l2b_sha1_raw(const uint8_t *d, size_t len, uint8_t out[20]) {
 
 static LumenVal l2b_b64_encode_str(const uint8_t *d, size_t n) {
     static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    char *out = (char *)malloc(((n + 2) / 3) * 4 + 1);
+    char *out = (char *)rt_alloc(((n + 2) / 3) * 4 + 1);
     size_t j = 0;
     for (size_t i = 0; i < n; i += 3) {
         uint32_t a = d[i], b = (i + 1 < n) ? d[i+1] : 0, c = (i + 2 < n) ? d[i+2] : 0;
@@ -437,7 +437,7 @@ LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
     while (off < dn) {
         size_t ch = dn - off < maxm ? dn - off : maxm;
         size_t hsz = sl->sizes.cbHeader, tsz = sl->sizes.cbTrailer;
-        uint8_t *io = (uint8_t *)malloc(hsz + ch + tsz);
+        uint8_t *io = (uint8_t *)rt_alloc(hsz + ch + tsz);
         memcpy(io + hsz, d + off, ch);
         L2SecBuffer bufs[4] = {
             {(uint32_t)hsz, 7, io}, {(uint32_t)ch, 1, io + hsz},
@@ -470,7 +470,7 @@ LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
                 for (int i = 0; i < 4; i++) {
                     if (bufs[i].BufferType == 1 && bufs[i].cbBuffer > 0 && bufs[i].pvBuffer) l2b_mem(&out, bufs[i].pvBuffer, bufs[i].cbBuffer);
                     else if (bufs[i].BufferType == 5 && bufs[i].cbBuffer > 0 && bufs[i].pvBuffer) {
-                        nel = bufs[i].cbBuffer; ne = (uint8_t *)malloc(nel); memcpy(ne, bufs[i].pvBuffer, nel);
+                        nel = bufs[i].cbBuffer; ne = (uint8_t *)rt_alloc(nel); memcpy(ne, bufs[i].pvBuffer, nel);
                     }
                 }
                 free(sl->extra); sl->extra = ne; sl->extra_len = nel; sl->extra_cap = nel;
@@ -484,7 +484,7 @@ LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
         if (r <= 0) return lumen_str_new("");
         if (sl->extra_len + (size_t)r > sl->extra_cap) {
             while (sl->extra_cap < sl->extra_len + (size_t)r) sl->extra_cap = sl->extra_cap ? sl->extra_cap * 2 : 4096;
-            sl->extra = (uint8_t *)realloc(sl->extra, sl->extra_cap);
+            sl->extra = (uint8_t *)rt_grow(sl->extra, sl->extra_cap);
         }
         memcpy(sl->extra + sl->extra_len, tmp, (size_t)r); sl->extra_len += (size_t)r;
     }

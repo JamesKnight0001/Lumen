@@ -112,19 +112,19 @@ LumenVal lumen_deque_new(void) {
     for (size_t i = 1; i < lumen_deques_cap; i++) {
         if (!lumen_deques[i].active) {
             lumen_deques[i].active = 1; lumen_deques[i].cap = 16; lumen_deques[i].head = 0; lumen_deques[i].len = 0;
-            lumen_deques[i].items = (LumenVal *)malloc(16 * sizeof(LumenVal));
+            lumen_deques[i].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
             lumen_lock_rel(&lumen_l1_lock);
             return lumen_from_int((int64_t)i);
         }
     }
     size_t old = lumen_deques_cap;
     size_t ncap = old == 0 ? 16 : old * 2;
-    lumen_deques = (LumenDequeSlot *)realloc(lumen_deques, ncap * sizeof(LumenDequeSlot));
+    lumen_deques = (LumenDequeSlot *)rt_grow(lumen_deques, ncap * sizeof(LumenDequeSlot));
     memset(lumen_deques + old, 0, (ncap - old) * sizeof(LumenDequeSlot));
     lumen_deques_cap = ncap;
     size_t id = old == 0 ? 1 : old;
     lumen_deques[id].active = 1; lumen_deques[id].cap = 16; lumen_deques[id].head = 0; lumen_deques[id].len = 0;
-    lumen_deques[id].items = (LumenVal *)malloc(16 * sizeof(LumenVal));
+    lumen_deques[id].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
     lumen_lock_rel(&lumen_l1_lock);
     return lumen_from_int((int64_t)id);
 }
@@ -135,7 +135,7 @@ static LumenDequeSlot *dq_get(LumenVal hv) {
 }
 static void dq_grow(LumenDequeSlot *d) {
     size_t ncap = d->cap * 2;
-    LumenVal *nb = (LumenVal *)malloc(ncap * sizeof(LumenVal));
+    LumenVal *nb = (LumenVal *)rt_alloc(ncap * sizeof(LumenVal));
     for (size_t i = 0; i < d->len; i++) nb[i] = d->items[(d->head + i) % d->cap];
     free(d->items);
     d->items = nb; d->cap = ncap; d->head = 0;
@@ -202,7 +202,7 @@ LumenVal lumen_deque_to_list(LumenVal hv) {
     lumen_lock_acq(&lumen_l1_lock);
     LumenDequeSlot *d = dq_get(hv);
     size_t n = d->len;
-    LumenVal *tmp = n ? (LumenVal *)malloc(n * sizeof(LumenVal)) : NULL;
+    LumenVal *tmp = n ? (LumenVal *)rt_alloc(n * sizeof(LumenVal)) : NULL;
     for (size_t i = 0; i < n; i++) tmp[i] = d->items[(d->head + i) % d->cap];
     lumen_lock_rel(&lumen_l1_lock);
     LumenVal lst = lumen_list_new((int64_t)n);
@@ -233,19 +233,19 @@ LumenVal lumen_heap_new(void) {
     for (size_t i = 1; i < lumen_heaps_cap; i++) {
         if (!lumen_heaps[i].active) {
             lumen_heaps[i].active = 1; lumen_heaps[i].cap = 16; lumen_heaps[i].len = 0;
-            lumen_heaps[i].items = (LumenVal *)malloc(16 * sizeof(LumenVal));
+            lumen_heaps[i].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
             lumen_lock_rel(&lumen_l1_lock);
             return lumen_from_int((int64_t)i);
         }
     }
     size_t old = lumen_heaps_cap;
     size_t ncap = old == 0 ? 16 : old * 2;
-    lumen_heaps = (LumenHeapSlot *)realloc(lumen_heaps, ncap * sizeof(LumenHeapSlot));
+    lumen_heaps = (LumenHeapSlot *)rt_grow(lumen_heaps, ncap * sizeof(LumenHeapSlot));
     memset(lumen_heaps + old, 0, (ncap - old) * sizeof(LumenHeapSlot));
     lumen_heaps_cap = ncap;
     size_t id = old == 0 ? 1 : old;
     lumen_heaps[id].active = 1; lumen_heaps[id].cap = 16; lumen_heaps[id].len = 0;
-    lumen_heaps[id].items = (LumenVal *)malloc(16 * sizeof(LumenVal));
+    lumen_heaps[id].items = (LumenVal *)rt_alloc(16 * sizeof(LumenVal));
     lumen_lock_rel(&lumen_l1_lock);
     return lumen_from_int((int64_t)id);
 }
@@ -256,7 +256,7 @@ static LumenHeapSlot *hp_get(LumenVal hv) {
 }
 LumenVal lumen_heap_push(LumenVal hv, LumenVal v) {
     LumenHeapSlot *h = hp_get(hv);
-    if (h->len == h->cap) { h->cap *= 2; h->items = (LumenVal *)realloc(h->items, h->cap * sizeof(LumenVal)); }
+    if (h->len == h->cap) { h->cap *= 2; h->items = (LumenVal *)rt_grow(h->items, h->cap * sizeof(LumenVal)); }
     size_t i = h->len++;
     h->items[i] = v;
     while (i > 0) {
@@ -323,13 +323,13 @@ static LumenVal bb_alloc_slot(const uint8_t *init, size_t n) {
     if (id == 0) {
         size_t old = lumen_bbufs_cap;
         size_t ncap = old == 0 ? 16 : old * 2;
-        lumen_bbufs = (LumenByteBuf *)realloc(lumen_bbufs, ncap * sizeof(LumenByteBuf));
+        lumen_bbufs = (LumenByteBuf *)rt_grow(lumen_bbufs, ncap * sizeof(LumenByteBuf));
         memset(lumen_bbufs + old, 0, (ncap - old) * sizeof(LumenByteBuf));
         lumen_bbufs_cap = ncap;
         id = old == 0 ? 1 : old;
     }
     lumen_bbufs[id].active = 1; lumen_bbufs[id].len = n; lumen_bbufs[id].cap = cap;
-    lumen_bbufs[id].data = (uint8_t *)malloc(cap);
+    lumen_bbufs[id].data = (uint8_t *)rt_alloc(cap);
     if (init && n) memcpy(lumen_bbufs[id].data, init, n);
     lumen_lock_rel(&lumen_l1_lock);
     return lumen_from_int((int64_t)id);
@@ -348,7 +348,7 @@ LumenVal lumen_bytes_buf_from(LumenVal xv) {
 }
 LumenVal lumen_bytes_buf_push(LumenVal hv, LumenVal bv) {
     LumenByteBuf *b = bb_get(hv);
-    if (b->len == b->cap) { b->cap *= 2; b->data = (uint8_t *)realloc(b->data, b->cap); }
+    if (b->len == b->cap) { b->cap *= 2; b->data = (uint8_t *)rt_grow(b->data, b->cap); }
     b->data[b->len++] = (uint8_t)(lumen_require_int(bv, "bytes.buf_push") & 0xFF);
     return lumen_nil();
 }
@@ -357,7 +357,7 @@ LumenVal lumen_bytes_buf_push_bytes(LumenVal hv, LumenVal xv) {
     size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, "bytes.buf_push_bytes");
     if (b->len + n > b->cap) {
         while (b->cap < b->len + n) b->cap *= 2;
-        b->data = (uint8_t *)realloc(b->data, b->cap);
+        b->data = (uint8_t *)rt_grow(b->data, b->cap);
     }
     if (n) memcpy(b->data + b->len, d, n);
     b->len += n;
@@ -406,7 +406,7 @@ static RtBig rt_big_parse(const char *s, size_t n) {
     if (i < n && (s[i] == '-' || s[i] == '+')) { if (s[i] == '-') r.sign = -1; i++; }
     while (i < n && !(s[i] >= '1' && s[i] <= '9')) i++;
     size_t rem = (i < n) ? (n - i) : 0;
-    r.dig = (char *)malloc(rem + 2);
+    r.dig = (char *)rt_alloc(rem + 2);
     size_t k = 0;
     for (; i < n; i++) if (s[i] >= '0' && s[i] <= '9') r.dig[k++] = s[i];
     if (k == 0) { r.dig[0] = '0'; r.len = 1; r.sign = 1; } else { r.len = k; }
@@ -420,7 +420,7 @@ static int rt_mag_cmp(const char *a, size_t la, const char *b, size_t lb) {
 }
 static char *rt_mag_add(const char *a, size_t la, const char *b, size_t lb, size_t *out_len) {
     size_t mx = (la > lb ? la : lb) + 1;
-    char *res = (char *)malloc(mx + 1);
+    char *res = (char *)rt_alloc(mx + 1);
     size_t ia = la, ib = lb, k = mx;
     int carry = 0;
     while (ia > 0 || ib > 0 || carry) {
@@ -435,7 +435,7 @@ static char *rt_mag_add(const char *a, size_t la, const char *b, size_t lb, size
     return res;
 }
 static char *rt_mag_sub(const char *a, size_t la, const char *b, size_t lb, size_t *out_len) {
-    char *res = (char *)malloc(la + 1);
+    char *res = (char *)rt_alloc(la + 1);
     size_t ia = la, ib = lb, k = la;
     int borrow = 0;
     while (ia > 0) {
@@ -456,7 +456,7 @@ static char *rt_mag_mul(const char *a, size_t la, const char *b, size_t lb, size
         *out_len = 1; char *z = (char *)malloc(2); z[0] = '0'; z[1] = '\0'; return z;
     }
     size_t tot = la + lb;
-    int *acc = (int *)calloc(tot, sizeof(int));
+    int *acc = (int *)rt_alloc_zero(tot, sizeof(int));
     for (size_t i = la; i-- > 0;) {
         for (size_t j = lb; j-- > 0;) acc[i + j + 1] += (a[i] - '0') * (b[j] - '0');
     }
@@ -464,7 +464,7 @@ static char *rt_mag_mul(const char *a, size_t la, const char *b, size_t lb, size
     size_t z = 0;
     while (z + 1 < tot && acc[z] == 0) z++;
     size_t len = tot - z;
-    char *res = (char *)malloc(len + 1);
+    char *res = (char *)rt_alloc(len + 1);
     for (size_t i = 0; i < len; i++) res[i] = (char)('0' + acc[z + i]);
     res[len] = '\0';
     free(acc);
@@ -473,8 +473,8 @@ static char *rt_mag_mul(const char *a, size_t la, const char *b, size_t lb, size
 }
 static void rt_mag_divmod(const char *a, size_t la, const char *b, size_t lb, char **q_out, size_t *ql_out, char **r_out, size_t *rl_out) {
     if (lb == 1 && b[0] == '0') lumen_die("bigint: division by zero");
-    char *rem = (char *)calloc(la + 2, 1); size_t rlen = 0;
-    char *q = (char *)malloc(la + 2); size_t qlen = 0;
+    char *rem = (char *)rt_alloc_zero(la + 2, 1); size_t rlen = 0;
+    char *q = (char *)rt_alloc(la + 2); size_t qlen = 0;
     for (size_t i = 0; i < la; i++) {
         if (!(rlen == 1 && rem[0] == '0')) { rem[rlen++] = a[i]; rem[rlen] = '\0'; }
         else { rem[0] = a[i]; rlen = 1; rem[1] = '\0'; }
@@ -497,7 +497,7 @@ static void rt_mag_divmod(const char *a, size_t la, const char *b, size_t lb, ch
 static LumenVal rt_big_finish(int sign, const char *dig, size_t len) {
     if (len == 1 && dig[0] == '0') return lumen_str_new("0");
     if (sign > 0) return lumen_str_new_len(dig, len);
-    char *s = (char *)malloc(len + 2);
+    char *s = (char *)rt_alloc(len + 2);
     s[0] = '-'; memcpy(s + 1, dig, len); s[len + 1] = '\0';
     LumenVal v = lumen_str_new_len(s, len + 1);
     free(s);
@@ -571,7 +571,7 @@ LumenVal lumen_bigint_pow(LumenVal av, LumenVal ev) {
     if (e == 0) return lumen_str_new("1");
     RtBig base = rt_big_parse_val(av);
     int rsign = (base.sign < 0 && (e & 1)) ? -1 : 1;
-    char *res = (char *)malloc(2); res[0] = '1'; res[1] = '\0'; size_t rlen = 1;
+    char *res = (char *)rt_alloc(2); res[0] = '1'; res[1] = '\0'; size_t rlen = 1;
     char *cur = base.dig; size_t clen = base.len; base.dig = NULL;
     uint64_t ue = (uint64_t)e;
     while (ue > 0) {
@@ -605,7 +605,7 @@ LumenVal lumen_bigint_from_hex(LumenVal sv) {
     int sign = 1; size_t i = 0;
     if (i < n && s[i] == '-') { sign = -1; i++; }
     if (i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i += 2;
-    char *acc = (char *)malloc(2); acc[0] = '0'; acc[1] = '\0'; size_t alen = 1;
+    char *acc = (char *)rt_alloc(2); acc[0] = '0'; acc[1] = '\0'; size_t alen = 1;
     const char *sixteen = "16";
     for (; i < n; i++) {
         int d = rt_hex_nibble(s[i]);
@@ -620,7 +620,7 @@ LumenVal lumen_bigint_to_hex(LumenVal av) {
     RtBig a = rt_big_parse_val(av);
     if (a.len == 1 && a.dig[0] == '0') { free(a.dig); return lumen_str_new("0"); }
     size_t cap = a.len + 4, hlen = 0;
-    char *hex = (char *)malloc(cap);
+    char *hex = (char *)rt_alloc(cap);
     char *cur = a.dig; size_t clen = a.len;
     while (!(clen == 1 && cur[0] == '0')) {
         char *q = NULL, *r = NULL; size_t ql = 0, rl = 0;
@@ -630,7 +630,7 @@ LumenVal lumen_bigint_to_hex(LumenVal av) {
         free(r); free(cur); cur = q; clen = ql;
     }
     free(cur);
-    char *out = (char *)malloc(hlen + 4);
+    char *out = (char *)rt_alloc(hlen + 4);
     size_t p = 0;
     if (a.sign < 0) out[p++] = '-';
     for (size_t k = hlen; k-- > 0;) out[p++] = hex[k];

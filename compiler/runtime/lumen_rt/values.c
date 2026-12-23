@@ -31,6 +31,18 @@
 #include <arm_neon.h>
 #endif
 
+/* malloc, calloc and realloc that never return NULL: a program without memory
+   ends with a message, not with a write through a null pointer. For buffers of
+   the runtime itself; `free` releases them. Call the C functions only where
+   the code after them handles NULL. */
+static void *rt_memory(void *p) {
+    if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    return p;
+}
+static void *rt_alloc(size_t n) { return rt_memory(malloc(n ? n : 1)); }
+static void *rt_alloc_zero(size_t n, size_t each) { return rt_memory(calloc(n ? n : 1, each)); }
+static void *rt_grow(void *p, size_t n) { return rt_memory(realloc(p, n ? n : 1)); }
+
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
@@ -60,7 +72,7 @@
  * out of memory. */
 static wchar_t *rt_to_wide(const char *s, size_t len, size_t *wlen) {
     if (wlen) *wlen = 0;
-    if (!s || len == 0) return (wchar_t *)calloc(1, sizeof(wchar_t));
+    if (!s || len == 0) return (wchar_t *)rt_alloc_zero(1, sizeof(wchar_t));
     int need = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, NULL, 0);
     if (need <= 0) need = (int)len;
     wchar_t *w = (wchar_t *)calloc((size_t)need + 1, sizeof(wchar_t));
@@ -77,7 +89,7 @@ static wchar_t *lumen_wide(const char *s) { return rt_to_wide(s, s ? strlen(s) :
  * NULL on failure. */
 static char *lumen_narrow(const wchar_t *w, DWORD flags) {
     int need = WideCharToMultiByte(CP_UTF8, flags, w, -1, NULL, 0, NULL, NULL);
-    char *s = need > 0 ? (char *)malloc((size_t)need) : NULL;
+    char *s = need > 0 ? (char *)rt_alloc((size_t)need) : NULL;
     if (s) WideCharToMultiByte(CP_UTF8, flags, w, -1, s, need, NULL, NULL);
     return s;
 }

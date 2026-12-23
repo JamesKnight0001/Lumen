@@ -6,7 +6,7 @@ static RtDec rt_dec_parse(const char *s, size_t n) {
     size_t i = 0;
     while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r'))) i++;
     if (i < n && (s[i] == '-' || s[i] == '+')) { if (s[i] == '-') d.sign = -1; i++; }
-    char *buf = (char *)malloc(n + 2);
+    char *buf = (char *)rt_alloc(n + 2);
     size_t k = 0; int seen_dot = 0;
     for (; i < n; i++) {
         if (s[i] == '.' && !seen_dot) { seen_dot = 1; continue; }
@@ -20,8 +20,8 @@ static RtDec rt_dec_parse(const char *s, size_t n) {
     return d;
 }
 static char *rt_scale_up(const char *dig, size_t len, size_t add_z, size_t *out_len) {
-    if (len == 1 && dig[0] == '0') { char *z = (char *)malloc(2); z[0] = '0'; z[1] = '\0'; *out_len = 1; return z; }
-    char *out = (char *)malloc(len + add_z + 1);
+    if (len == 1 && dig[0] == '0') { char *z = (char *)rt_alloc(2); z[0] = '0'; z[1] = '\0'; *out_len = 1; return z; }
+    char *out = (char *)rt_alloc(len + add_z + 1);
     memcpy(out, dig, len);
     memset(out + len, '0', add_z);
     out[len + add_z] = '\0';
@@ -33,7 +33,7 @@ static LumenVal rt_dec_format(int sign, const char *dig, size_t len, size_t scal
     size_t eff_len = len, eff_scale = scale;
     while (eff_scale > 0 && eff_len > 0 && dig[eff_len - 1] == '0') { eff_len--; eff_scale--; }
     if (eff_len == 0) return lumen_str_new("0");
-    char *out = (char *)malloc(eff_len + eff_scale + 8);
+    char *out = (char *)rt_alloc(eff_len + eff_scale + 8);
     size_t p = 0;
     if (sign < 0) out[p++] = '-';
     if (eff_scale == 0) {
@@ -120,7 +120,7 @@ LumenVal lumen_decimal_round(LumenVal av, LumenVal sv) {
     size_t drop = a.scale - (size_t)sc;
     size_t ql = a.len > drop ? a.len - drop : 0;
     int round_up = (a.len >= drop && a.dig[a.len - drop] >= '5');
-    char *q = (char *)malloc(ql + 2);
+    char *q = (char *)rt_alloc(ql + 2);
     if (ql == 0) { q[0] = '0'; ql = 1; } else memcpy(q, a.dig, ql);
     q[ql] = '\0';
     if (round_up) {

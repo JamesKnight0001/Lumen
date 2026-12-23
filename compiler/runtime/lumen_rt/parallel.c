@@ -414,7 +414,7 @@ LumenVal lumen_sync_channel_free(LumenVal chv) {
 }
 
 void *lumen_raw_sync_mutex_new(void) {
-    LumenSyncMutex *m = (LumenSyncMutex *)malloc(sizeof(LumenSyncMutex));
+    LumenSyncMutex *m = (LumenSyncMutex *)rt_alloc(sizeof(LumenSyncMutex));
     if (m) lumen_lock_init(&m->lk);
     return m;
 }

@@ -494,7 +494,7 @@ static int rt_parse_f64(const char *p, size_t n, double *out) {
     if (q != e) return 0;
     char small[64];
     size_t len = (size_t)(e - b);
-    char *buf = len < sizeof small ? small : malloc(len + 1);
+    char *buf = len < sizeof small ? small : rt_alloc(len + 1);
     if (!buf) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
     memcpy(buf, b, len);
     buf[len] = 0;

@@ -179,7 +179,7 @@ static uint8_t *l2_deflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
     static const uint8_t LEXT[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
     static const uint16_t DBASE[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
     static const uint8_t DEXT[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
-    int *head = (int *)malloc(32768 * sizeof(int));
+    int *head = (int *)rt_alloc(32768 * sizeof(int));
     for (int i = 0; i < 32768; i++) head[i] = -1;
     size_t pos = 0;
     while (pos < n) {
@@ -513,7 +513,7 @@ static LumenVal l2_zip_unpack(LumenVal xv, size_t max, const char *who) {
         LumenVal name = lumen_str_new_len((const char *)(d + pos), nlen);
         pos += nlen + elen;
         uint8_t *raw = NULL; size_t rl = 0;
-        if (method == 0) { l2_unpack_limit(csz, max); rl = csz; raw = (uint8_t *)malloc(rl ? rl : 1); if (rl) memcpy(raw, d + pos, rl); }
+        if (method == 0) { l2_unpack_limit(csz, max); rl = csz; raw = (uint8_t *)rt_alloc(rl ? rl : 1); if (rl) memcpy(raw, d + pos, rl); }
         else if (method == 8) raw = l2_inflate_raw(d + pos, csz, max, &rl);
         else {
             char msg[64];
