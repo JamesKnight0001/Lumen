@@ -1,6 +1,6 @@
 # A small kernel
 
-An x86-64 kernel written only in Lumen. It boots in QEMU, manages memory, runs preemptive tasks and has a shell on the serial port. It also reads files from a FAT16 disk and runs programs from it in user mode, each in an address space of its own. A task or program that breaks is stopped and reported, and the rest goes on.
+An x86-64 kernel written only in Lumen. It boots in QEMU, manages memory, runs preemptive tasks and has a shell on the serial port. It also reads and writes files on a FAT16 disk and runs programs from it in user mode, each in an address space of its own. A task or program that breaks is stopped and reported, and the rest goes on.
 
 ## Run it
 
@@ -55,15 +55,19 @@ reading it directly
 fault in trespass: not allowed at 0x0000000000100000, code at 0x000000800000160f
 ```
 
-`programs/system.lm` has the system calls: end, write, sleep, read the clock, read a file, start a program, wait for one, and get memory. When a program ends, the kernel takes back its memory and stops the programs that it started and did not wait for.
+`programs/system.lm` has the system calls: end, write, sleep, read the clock, read, write and remove a file, start a program, wait for one, and get memory. When a program ends, the kernel takes back its memory and stops the programs that it started and did not wait for.
 
 | Program | What it does |
 | --- | --- |
 | `show` | Prints a file: `run show readme.txt` |
 | `family` | Starts other programs, uses a megabyte of memory, and checks that wrong requests are refused |
+| `save` | Writes a text to a file: `run save note.txt buy milk` |
+| `storage` | Writes, replaces and removes files, and checks that wrong requests are refused |
 | `hello` | Calculates, sleeps and writes a line |
 
 `trespass`, `patch`, `seize` and `spin` try to read kernel memory, change their own code, turn interrupts off, and never stop.
+
+With `snapshot=on`, QEMU forgets what the kernel wrote when it ends. To keep it, use a FAT16 image: `-drive file=disk.img,format=raw,if=ide`. A new version of a file is written completely before the old one is given up, so a power cut should leave one of the two, and perhaps some space that belongs to no file. That order is by design; no test cuts the power.
 
 ## The files
 
@@ -76,7 +80,7 @@ fault in trespass: not allowed at 0x0000000000100000, code at 0x000000800000160f
 | `heap.lm` | Memory blocks of any size and alignment |
 | `interrupts.lm` | CPU tables, saving and restoring tasks, fault reports |
 | `tasks.lm` | Starting, switching and sleeping |
-| `disk.lm` | Reading sectors from the first ATA disk |
+| `disk.lm` | Reading and writing sectors of the first ATA disk |
 | `files.lm` | Files in the main folder of a FAT16 disk |
 | `programs.lm` | Loading ELF files |
 | `calls.lm` | The system calls |
@@ -87,6 +91,6 @@ Text formatting comes from the standard module `core`.
 
 ## What it does not do
 
-It uses one CPU, the first GiB of memory and the serial port. It cannot write to the disk or read folders in it, and there is no network. Programs cannot send each other anything.
+It uses one CPU, the first GiB of memory and the serial port. It reads only the main folder of the disk, does not know the date, and has no network. Programs cannot send each other anything.
 
 `python tests/freestanding/run_kernel_example_test.py` types all of these commands and checks that the same work done twice uses no more memory.

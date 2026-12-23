@@ -1,0 +1,60 @@
+# Writes, replaces and removes files, and checks what the kernel refuses.
+import core
+import system
+
+const LARGE: i64 = 200000
+
+static mut LINE: [u8; 96] = zeroed()
+
+fn check(name: *u8, ok: bool):
+    if not ok:
+        let t: core.Text = core.text(&LINE[0], 96)
+        t.str(b"wrong: ")
+        t.str(name)
+        t.str(b"\r\n")
+        system.write(&LINE[0], t.written())
+
+fn byte_at(i: i64) -> u8:
+    return ((i * 7 + i / 512) & 255) as u8
+
+fn has(name: *u8, text: *u8) -> bool:
+    let n: i64 = system.read_file(name, 0u64, &LINE[0], 96)
+    return n == core.length(text) and core.equal(&LINE[0], text, n)
+
+export fn start() -> void:
+    let a: *u8 = system.memory(LARGE)
+    let b: *u8 = system.memory(LARGE)
+    for i in 0..LARGE:
+        a[i] = byte_at(i)
+    check(b"large", system.write_file(b"large.bin", a, LARGE))
+    let at: i64 = 0
+    while at < LARGE:
+        let n: i64 = system.read_file(b"large.bin", at as u64, &b[at], 50000)
+        if n <= 0:
+            break
+        at = at + n
+    check(b"large comes back", at == LARGE and core.equal(a, b, LARGE))
+
+    check(b"new", system.write_file(b"a.txt", b"one", 3) and has(b"a.txt", b"one"))
+    check(b"replace", system.write_file(b"A.TXT", b"three", 5) and has(b"a.txt", b"three"))
+    check(b"empty", system.write_file(b"a.txt", a, 0) and system.read_file(b"a.txt", 0u64, &LINE[0], 9) == 0)
+    check(b"no ending", system.write_file(b"name", b"x", 1) and has(b"name", b"x"))
+    check(b"remove", system.remove_file(b"a.txt") and system.read_file(b"a.txt", 0u64, &LINE[0], 9) == -1)
+    check(b"remove again", not system.remove_file(b"a.txt"))
+    check(b"remove name", system.remove_file(b"name"))
+    for i in 0..20:
+        check(b"again", system.write_file(b"again.bin", a, 5000 + i))
+    check(b"last one stays", system.read_file(b"again.bin", 5000u64, &LINE[0], 90) == 19)
+
+    let kernel: *u8 = 0x100000u64
+    check(b"kernel data", not system.write_file(b"x.bin", kernel, 16))
+    check(b"kernel name", not system.write_file(kernel, a, 16))
+    check(b"too large", not system.write_file(b"x.bin", a, 2000000))
+    check(b"negative write", not system.write(a, -1))
+    check(b"negative", not system.write_file(b"x.bin", a, -1))
+    check(b"no name", not system.write_file(b"", a, 1) and not system.write_file(b".txt", a, 1))
+    check(b"long name", not system.write_file(b"ninechars.txt", a, 1) and not system.write_file(b"a.html", a, 1))
+    check(b"bad name", not system.write_file(b"a/b.txt", a, 1) and not system.write_file(b"a.b.c", a, 1))
+    check(b"nothing was made", system.read_file(b"x.bin", 0u64, &LINE[0], 9) == -1)
+    system.say(b"storage done\r\n")
+    system.exit()

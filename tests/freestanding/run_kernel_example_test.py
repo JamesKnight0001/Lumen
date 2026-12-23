@@ -12,12 +12,13 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import fat16  # noqa: E402
 import hosttools  # noqa: E402
 
 LUMEN = str(hosttools.lumen_bin())
 KERNEL = os.path.join(HERE, "..", "..", "examples", "kernel")
 TEXT = "The disk works.\n"
-PROGRAMS = ("hello", "show", "family", "trespass", "patch", "seize", "spin")
+PROGRAMS = ("hello", "show", "family", "save", "storage", "trespass", "patch", "seize", "spin")
 FREESTANDING = ("--kind", "freestanding", "--target", "x86_64-unknown-none")
 # Each command, and a pattern that its whole answer matches.
 SESSION = [
@@ -33,7 +34,7 @@ SESSION = [
     ("divide", r"fault in divider: division by zero, code at 0x[0-9a-f]{8}"),
     ("stack", r"fault in digger: stack overflow, code at 0x[0-9a-f]{8}"),
     ("tasks", r"0  shell      ready +\d+ turns\n1  digger     faulted +\d+ turns\n2  worker b   done +\d+ turns"),
-    ("files", r"(?:(?:readme|broken|" + "|".join(PROGRAMS) + r")\.(?:elf|txt) +\d+ bytes\n?){9}"),
+    ("files", r"(?:(?:readme|broken|" + "|".join(PROGRAMS) + r")\.(?:elf|txt) +\d+ bytes\n?){11}"),
     ("run show README.txt", TEXT.strip()),
     ("run show nothing.txt", r"cannot read the file"),
     ("run family two words", TEXT + r"fault in patch: not allowed at .*\nfamily done"),
@@ -57,8 +58,8 @@ AGAIN = [entry for entry in SESSION[2:] if entry[0] not in ("tasks", "bogus")]
 class Kernel:
     """A running QEMU, its serial port, and a deadline for each answer."""
 
-    def __init__(self, qemu, elf, disk=None):
-        drive = ["-drive", f"file={disk},format=raw,if=ide,snapshot=on"] if disk else []
+    def __init__(self, qemu, elf, disk=None, keep=False):
+        drive = ["-drive", f"file={disk},format=raw,if=ide,snapshot={'off' if keep else 'on'}"] if disk else []
         self.process = subprocess.Popen(
             [str(qemu), "-kernel", elf, "-m", "128M", "-display", "none", "-serial", "stdio", "-monitor", "none",
              "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", *drive],
@@ -135,6 +136,70 @@ def disks_without_files(qemu, elf, tmp):
     print("[PASS] no disk, and three disks that make no sense")
 
 
+def written_files(qemu, elf, folder, tmp, label):
+    """Write files, check the disk without the kernel, and start it again."""
+    files = {"readme.txt": TEXT.encode()}
+    for name in ("show", "save", "storage"):
+        with open(os.path.join(folder, name + ".elf"), "rb") as f:
+            files[name + ".elf"] = f.read()
+    image = os.path.join(tmp, "written.img")
+    with open(image, "wb") as f:
+        f.write(fat16.make(files))
+    first = [("run storage", "storage done"), ("run save note.txt buy milk", "saved"),
+             ("run save README.txt new text", "saved"), ("run save a/b.txt x", "cannot write the file")]
+    again = [("run show note.txt", "buy milk"), ("run show readme.txt", "new text"), ("run storage", "storage done")]
+    for commands in (first, again):
+        kernel = Kernel(qemu, elf, image, keep=True)
+        try:
+            kernel.until("\r\n> ")
+            for command, expected in commands:
+                kernel.type(command)
+                answer = kernel.until("\r\n> ").partition("\r\n")[2]
+                if answer != expected:
+                    sys.exit(f"FAIL {label}: {command!r} answered {answer!r}")
+            kernel.type("halt")
+            kernel.until("halted\r\n")
+            kernel.process.wait(timeout=20)
+        finally:
+            kernel.process.kill()
+            kernel.process.wait()
+        with open(image, "rb") as f:
+            found = fat16.read(f.read())
+        numbers = bytes((i * 7 + i // 512) & 255 for i in range(200000))
+        wanted = {**files, "readme.txt": b"new text\n", "note.txt": b"buy milk\n",
+                  "large.bin": numbers, "again.bin": numbers[:5019]}
+        if found != wanted:
+            sys.exit(f"FAIL {label}: the disk has {[(k, len(v)) for k, v in found.items()]}")
+    print(f"[PASS] files written, checked and read after a restart, {label}")
+
+
+def full_disk(qemu, elf, folder, tmp):
+    """A write that does not fit changes nothing."""
+    with open(os.path.join(folder, "storage.elf"), "rb") as f:
+        files = {"storage.elf": f.read()}
+    files["large.bin"] = b"old"
+    files["filler.bin"] = bytes((fat16.CLUSTERS - 60) * fat16.SECTOR)
+    image = os.path.join(tmp, "full.img")
+    with open(image, "wb") as f:
+        f.write(fat16.make(files))
+    kernel = Kernel(qemu, elf, image, keep=True)
+    try:
+        kernel.until("\r\n> ")
+        kernel.type("run storage")
+        answer = kernel.until("\r\n> ")
+        kernel.type("halt")
+        kernel.until("halted\r\n")
+        kernel.process.wait(timeout=20)
+    finally:
+        kernel.process.kill()
+        kernel.process.wait()
+    with open(image, "rb") as f:
+        found = fat16.read(f.read())
+    if "wrong: large\r\n" not in answer or found["large.bin"] != b"old" or found["filler.bin"] != files["filler.bin"]:
+        sys.exit(f"FAIL: a full disk gave {answer!r}")
+    print("[PASS] a write that does not fit changes nothing")
+
+
 def session(qemu, elf, disk, label):
     kernel = Kernel(qemu, elf, disk)
     try:
@@ -194,7 +259,9 @@ def main():
             print(f"[PASS] built examples/kernel and {len(PROGRAMS)} programs, {label}")
             if qemu is not None:
                 session(qemu, elf, "fat:16:" + disk.replace(os.sep, "/"), label)
+                written_files(qemu, elf, disk, tmp, label)
         if qemu is not None:
+            full_disk(qemu, elf, disk, tmp)
             disks_without_files(qemu, elf, tmp)
     if qemu is None:
         print(hosttools.missing_qemu_line("the kernel example"))

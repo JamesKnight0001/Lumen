@@ -1,9 +1,10 @@
-# Files in the main folder of a FAT16 disk, read only. The disk can have a
-# partition table; the first partition is used. A file is found by its short
-# name (8.3), and the case of the letters does not matter.
+# Files in the main folder of a FAT16 disk. The disk can have a partition table;
+# the first partition is used. A file is found by its short name (8.3), and the
+# case of the letters does not matter.
 #
 # Nothing on the disk is trusted: every number from it is checked before use.
-# The buffers are shared, so `next`, `find` and `read` keep interrupts off.
+# The buffers are shared, so every `pub` function keeps interrupts off
+# while it uses them.
 import core
 import disk
 import heap
@@ -17,9 +18,13 @@ pub repr(C) struct File:
     name: [u8; 13]
     first: u64
     size: u64
+    # The number of its entry in the folder.
+    entry: i64
 
 static mut READY: bool = false
 static mut TABLE: u64 = 0u64
+static mut TABLE_SECTORS: u64 = 0u64
+static mut TABLES: u64 = 0u64
 static mut FOLDER: u64 = 0u64
 static mut FOLDER_ENTRIES: i64 = 0
 static mut CONTENT: u64 = 0u64
@@ -30,6 +35,9 @@ static mut BUFFER: [u8; 512] = zeroed()
 # One sector of the table that says which cluster follows which.
 static mut LINKS: [u8; 512] = zeroed()
 static mut LINKS_AT: u64 = 0u64
+static mut LINKS_CHANGED: bool = false
+# Where to look for the next free cluster.
+static mut NEXT_FREE: u64 = 2u64
 
 fn word(p: *u8, at: i64) -> u64:
     return (p[at] as u64) | ((p[at + 1] as u64) << 8u64)
@@ -56,33 +64,86 @@ pub fn start() -> bool:
     CLUSTER = b[13] as u64
     FOLDER_ENTRIES = word(b, 17) as i64
     TABLE = first + word(b, 14)
-    FOLDER = TABLE + (b[16] as u64) * word(b, 22)
+    TABLES = b[16] as u64
+    TABLE_SECTORS = word(b, 22)
+    FOLDER = TABLE + TABLES * TABLE_SECTORS
     let folder_sectors: u64 = (FOLDER_ENTRIES as u64 * 32u64 + 511u64) / 512u64
     CONTENT = FOLDER + folder_sectors
     if word(b, 11) != 512u64 or CLUSTER == 0u64 or first + total <= CONTENT:
         return false
     CLUSTERS = (first + total - CONTENT) / CLUSTER
     LINKS_AT = 0u64
-    READY = CLUSTERS >= 4085u64 and CLUSTERS < 65525u64 and word(b, 22) * 256u64 >= CLUSTERS + 2u64
+    READY = CLUSTERS >= 4085u64 and CLUSTERS < 65525u64 and TABLES != 0u64 and TABLE_SECTORS * 256u64 >= CLUSTERS + 2u64
     return READY
 
 pub fn ready() -> bool:
     return READY
 
-# The cluster after `n`, or 0 at the end of the file and after an error.
-fn next_cluster(n: u64) -> u64:
-    if n < 2u64 or n >= CLUSTERS + 2u64:
-        return 0u64
+fn is_cluster(n: u64) -> bool:
+    return n >= 2u64 and n < CLUSTERS + 2u64
+
+# Write the changed sector of the table to each copy of the table.
+fn save_links() -> bool:
+    if LINKS_CHANGED:
+        LINKS_CHANGED = false
+        for i in 0..(TABLES as i64):
+            if not disk.write(LINKS_AT + (i as u64) * TABLE_SECTORS, &LINKS[0]):
+                LINKS_AT = 0u64
+                return false
+    return true
+
+# Have the sector of the table with the cluster `n` in LINKS.
+fn load_links(n: u64) -> bool:
     let at: u64 = TABLE + n / 256u64
     if LINKS_AT != at:
+        if not save_links():
+            return false
         LINKS_AT = 0u64
         if not disk.read(at, &LINKS[0]):
-            return 0u64
+            return false
         LINKS_AT = at
+    return true
+
+fn set_link(n: u64, value: u64) -> bool:
+    if not load_links(n):
+        return false
+    let at: i64 = (n % 256u64) as i64 * 2
+    LINKS[at] = (value & 255u64) as u8
+    LINKS[at + 1] = (value >> 8u64) as u8
+    LINKS_CHANGED = true
+    return true
+
+# The cluster after `n`, or 0 at the end of the file and after an error.
+fn next_cluster(n: u64) -> u64:
+    if not is_cluster(n) or not load_links(n):
+        return 0u64
     let next: u64 = word(&LINKS[0], (n % 256u64) as i64 * 2)
-    if next < 2u64 or next >= CLUSTERS + 2u64:
+    if not is_cluster(next):
         return 0u64
     return next
+
+# Take a free cluster and mark it as the last of a file. 0 if the disk is full.
+fn take_cluster() -> u64:
+    for i in 0..(CLUSTERS as i64):
+        let n: u64 = 2u64 + (NEXT_FREE - 2u64 + (i as u64)) % CLUSTERS
+        if not load_links(n):
+            return 0u64
+        if word(&LINKS[0], (n % 256u64) as i64 * 2) == 0u64:
+            if not set_link(n, 0xFFFFu64):
+                return 0u64
+            NEXT_FREE = 2u64 + (n - 1u64) % CLUSTERS
+            return n
+    return 0u64
+
+# Free a file's clusters. The count stops a damaged table that has a circle.
+fn give_clusters(first: u64):
+    let n: u64 = first
+    for i in 0..(CLUSTERS as i64):
+        if not is_cluster(n):
+            return
+        let next: u64 = next_cluster(n)
+        set_link(n, 0u64)
+        n = next
 
 fn lower(c: u8) -> u8:
     if c >= 65u8 and c <= 90u8:
@@ -127,6 +188,7 @@ fn next_file(i: i64, file: *File) -> i64:
             read_name(entry, &file.name[0])
             file.first = word(entry, 26)
             file.size = long(entry, 28)
+            file.entry = at - 1
             return at
     return -1
 
@@ -169,7 +231,7 @@ fn copy_part(first: u64, offset: u64, to: *u8, n: u64) -> bool:
     let skip: u64 = offset % 512u64
     let done: u64 = 0u64
     while done < n:
-        if cluster < 2u64 or cluster >= CLUSTERS + 2u64:
+        if not is_cluster(cluster):
             return false
         if not disk.read(CONTENT + (cluster - 2u64) * CLUSTER + sector, &BUFFER[0]):
             return false
@@ -195,3 +257,135 @@ pub fn load(file: *File) -> u64:
         heap.give(to)
         return 0u64
     return to
+
+# "hello.elf" as "HELLO   ELF". False if it is not a name like that.
+fn make_entry_name(name: *u8, to: *u8) -> bool:
+    core.fill(to, 32u8, 11)
+    let at: i64 = 0
+    let stop: i64 = 8
+    let i: i64 = 0
+    while name[i] != 0u8:
+        let c: u8 = lower(name[i])
+        i = i + 1
+        if c == 46u8 and stop == 8 and at > 0:
+            at = 8
+            stop = 11
+            continue
+        let is_letter: bool = c >= 97u8 and c <= 122u8
+        if at == stop or not (is_letter or (c >= 48u8 and c <= 57u8) or c == 45u8 or c == 95u8):
+            return false
+        if is_letter:
+            c = c - 32u8
+        to[at] = c
+        at = at + 1
+    return at > 0
+
+# The number of an entry in the folder that is free, or -1.
+fn free_entry() -> i64:
+    for i in 0..FOLDER_ENTRIES:
+        if i % 16 == 0 and not disk.read(FOLDER + (i as u64) / 16u64, &BUFFER[0]):
+            return -1
+        let first: u8 = BUFFER[i % 16 * ENTRY]
+        if first == 0u8 or first == 0xE5u8:
+            return i
+    return -1
+
+# Copy `n` bytes at `data` to new clusters. The first one, or 0 if the disk is
+# full or failed.
+fn store(data: *u8, n: u64) -> u64:
+    let first: u64 = 0u64
+    let last: u64 = 0u64
+    let done: u64 = 0u64
+    while done < n:
+        let cluster: u64 = take_cluster()
+        let ok: bool = cluster != 0u64 and (last == 0u64 or set_link(last, cluster))
+        if first == 0u64:
+            first = cluster
+        last = cluster
+        let sector: u64 = 0u64
+        while ok and sector < CLUSTER and done < n:
+            let part: u64 = n - done
+            if part > 512u64:
+                part = 512u64
+            core.fill(&BUFFER[0], 0u8, 512)
+            core.copy(&BUFFER[0], &data[done as i64], part as i64)
+            ok = disk.write(CONTENT + (cluster - 2u64) * CLUSTER + sector, &BUFFER[0])
+            done = done + part
+            sector = sector + 1u64
+        if not ok:
+            give_clusters(first)
+            save_links()
+            return 0u64
+    return first
+
+# Make the file `name` with `n` bytes, or replace all of it. The old contents
+# stay until the new ones are on the disk, so that a power cut leaves one of the
+# two, and at worst clusters that belong to no file.
+pub fn write(name: *u8, data: *u8, n: u64) -> bool:
+    let held: u64 = sync.enter()
+    let ok: bool = READY and n <= LARGEST and replace(name, data, n)
+    sync.leave(held)
+    return ok
+
+fn replace(name: *u8, data: *u8, n: u64) -> bool:
+    let entry_name: [u8; 11] = zeroed()
+    let old: File = zeroed()
+    if not make_entry_name(name, &entry_name[0]):
+        return false
+    let exists: bool = find(name, &old)
+    if not exists:
+        old.entry = free_entry()
+        if old.entry < 0:
+            return false
+    let first: u64 = 0u64
+    if n > 0u64:
+        first = store(data, n)
+        if first == 0u64 or not save_links() or not disk.flush():
+            return false
+    let sector: u64 = FOLDER + (old.entry as u64) / 16u64
+    if not disk.read(sector, &BUFFER[0]):
+        return false
+    let e: *u8 = &BUFFER[old.entry % 16 * ENTRY]
+    if not exists:
+        core.fill(e, 0u8, ENTRY)
+        core.copy(e, &entry_name[0], 11)
+        # A normal file of 1 January 1980. The kernel does not know the date.
+        e[11] = 0x20u8
+        e[16] = 0x21u8
+        e[18] = 0x21u8
+        e[24] = 0x21u8
+    e[26] = (first & 255u64) as u8
+    e[27] = (first >> 8u64) as u8
+    for i in 0..4:
+        e[28 + i] = ((n >> ((i * 8) as u64)) & 255u64) as u8
+    if not disk.write(sector, &BUFFER[0]) or not disk.flush():
+        return false
+    if exists:
+        give_clusters(old.first)
+    return save_links() and disk.flush()
+
+pub fn remove(name: *u8) -> bool:
+    let file: File = zeroed()
+    let held: u64 = sync.enter()
+    let ok: bool = find(name, &file) and remove_entry(file.entry)
+    if ok:
+        give_clusters(file.first)
+        ok = save_links() and disk.flush()
+    sync.leave(held)
+    return ok
+
+# Mark an entry as deleted, and the parts of its long name before it.
+fn remove_entry(entry: i64) -> bool:
+    let i: i64 = entry
+    while i >= 0:
+        let sector: u64 = FOLDER + (i as u64) / 16u64
+        if not disk.read(sector, &BUFFER[0]):
+            return false
+        let e: *u8 = &BUFFER[i % 16 * ENTRY]
+        if i != entry and (e[11] != 0x0Fu8 or e[0] == 0xE5u8):
+            return true
+        e[0] = 0xE5u8
+        if not disk.write(sector, &BUFFER[0]):
+            return false
+        i = i - 1
+    return true

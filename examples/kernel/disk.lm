@@ -1,5 +1,5 @@
-# The first ATA disk, read one sector at a time by polling. Only one task may
-# read at a time.
+# The first ATA disk, one sector at a time, by polling. Only one task may use it
+# at a time.
 import core
 
 pub const SECTOR: i64 = 512
@@ -21,8 +21,17 @@ const TRIES: i64 = 10000000
 static mut SECTORS: u64 = 0u64
 static mut ABOUT: [u16; 256] = zeroed()
 
-# Wait until a sector can be taken from the data port. False after an error.
-fn has_sector() -> bool:
+# Wait until the disk has done what it was told. False after an error.
+fn is_idle() -> bool:
+    for i in 0..TRIES:
+        let status: i64 = io.in8(COMMAND)
+        if (status & BUSY) == 0:
+            return (status & FAILED) == 0
+        cpu.pause()
+    return false
+
+# Wait until a sector can go through the data port. False after an error.
+fn can_transfer() -> bool:
     for i in 0..TRIES:
         let status: i64 = io.in8(COMMAND)
         if (status & BUSY) == 0:
@@ -46,7 +55,7 @@ pub fn start() -> bool:
         io.out8(COUNT + i, 0)
     io.out8(COMMAND, 0xEC)
     let status: i64 = io.in8(COMMAND)
-    if status == 0 or status == 0xFF or not has_sector():
+    if status == 0 or status == 0xFF or not can_transfer():
         return false
     take_sector(&ABOUT[0])
     SECTORS = (ABOUT[60] as u64) | ((ABOUT[61] as u64) << 16u64)
@@ -55,20 +64,46 @@ pub fn start() -> bool:
 pub fn sectors() -> u64:
     return SECTORS
 
-# Read the sector `n` to `to`, which has room for 512 bytes.
-pub fn read(n: u64, to: *u8) -> bool:
-    if n >= SECTORS:
-        return false
+# Tell the disk to do `command` for the sector `n`.
+fn begin(n: u64, command: i64):
     io.out8(DRIVE, 0xE0 | (((n >> 24u64) & 15u64) as i64))
     io.out8(COUNT, 1)
     io.out8(ADDRESS, (n & 255u64) as i64)
     io.out8(ADDRESS + 1, ((n >> 8u64) & 255u64) as i64)
     io.out8(ADDRESS + 2, ((n >> 16u64) & 255u64) as i64)
-    io.out8(COMMAND, 0x20)
-    # The status is valid 400 ns after a command.
+    io.out8(COMMAND, command)
+    pause()
+
+# The status is valid 400 ns after a command.
+fn pause():
     for i in 0..4:
         io.in8(CONTROL)
-    if not has_sector():
+
+# Read the sector `n` to `to`, which has room for 512 bytes.
+pub fn read(n: u64, to: *u8) -> bool:
+    if n >= SECTORS:
+        return false
+    begin(n, 0x20)
+    if not can_transfer():
         return false
     take_sector(to as u64)
     return true
+
+# Write the 512 bytes at `data` to the sector `n`.
+pub fn write(n: u64, data: *u8) -> bool:
+    if n >= SECTORS:
+        return false
+    begin(n, 0x30)
+    if not can_transfer():
+        return false
+    let words: *u16 = data as u64
+    for i in 0..256:
+        io.out16(DATA, words[i] as i64)
+    pause()
+    return is_idle()
+
+# Wait until everything written is on the disk and not only in its memory.
+pub fn flush() -> bool:
+    io.out8(COMMAND, 0xE7)
+    pause()
+    return is_idle()

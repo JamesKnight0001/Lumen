@@ -17,9 +17,12 @@ const READ_FILE: u64 = 4u64
 const START: u64 = 5u64
 const WAIT: u64 = 6u64
 const MEMORY: u64 = 7u64
+const WRITE_FILE: u64 = 8u64
+const REMOVE_FILE: u64 = 9u64
 
 const LONGEST_WRITE: u64 = 1024u64
 const LONGEST_READ: u64 = 65536u64
+const LARGEST_FILE: u64 = 1048576u64
 
 # Do the call that the saved registers in `frame` ask for. True if another task
 # must run now.
@@ -46,6 +49,10 @@ pub fn handle(frame: *u64) -> bool:
         frame[14] = wait(a as i64) as u64
     elif number == MEMORY:
         frame[14] = programs.more_memory(a)
+    elif number == WRITE_FILE:
+        frame[14] = write_file(a, b, frame[11]) as u64
+    elif number == REMOVE_FILE:
+        frame[14] = remove_file(a) as u64
     else:
         frame[14] = ~0u64
     return false
@@ -79,6 +86,20 @@ fn read_file(name: u64, offset: u64, to: u64, n: u64) -> i64:
     if not files.find(&path[0], &file):
         return -1
     return files.read(&file, offset, to, n)
+
+fn write_file(name: u64, address: u64, n: u64) -> i64:
+    let path: [u8; 16] = zeroed()
+    if n > LARGEST_FILE or not paging.can_read(address, n) or not take_text(name, &path[0], 13):
+        return -1
+    if not files.write(&path[0], address, n):
+        return -1
+    return n as i64
+
+fn remove_file(name: u64) -> i64:
+    let path: [u8; 16] = zeroed()
+    if not take_text(name, &path[0], 13) or not files.remove(&path[0]):
+        return -1
+    return 0
 
 fn start(name: u64, argument: u64) -> i64:
     let path: [u8; 16] = zeroed()

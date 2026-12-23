@@ -15,7 +15,7 @@ pub fn exit():
 
 # Write `n` bytes to the terminal. False if the kernel refuses the address.
 pub fn write(p: *u8, n: i64) -> bool:
-    return call(1, p as u64, n as u64) == n
+    return n >= 0 and call(1, p as u64, n as u64) == n
 
 pub fn say(s: *u8):
     write(s, core.length(s))
@@ -32,6 +32,14 @@ pub fn ticks() -> u64:
 # to `to`. How many it copied, 0 at the end of the file, or -1.
 pub fn read_file(name: *u8, offset: u64, to: *u8, n: i64) -> i64:
     return call_with_four(4, name as u64, offset, to as u64, n as u64)
+
+# Make a file of `n` bytes (1 MiB at most), or replace all of it. If this fails,
+# the file is as it was.
+pub fn write_file(name: *u8, p: *u8, n: i64) -> bool:
+    return n >= 0 and call_with_four(8, name as u64, p as u64, n as u64, 0u64) == n
+
+pub fn remove_file(name: *u8) -> bool:
+    return call(9, name as u64, 0u64) == 0
 
 # Run another program with a text of up to 127 bytes. Its number, or -1.
 pub fn run(name: *u8, argument: *u8) -> i64:

@@ -1,0 +1,18 @@
+# Writes a text to a file: `run save note.txt some words`.
+import core
+import system
+
+export fn start(argument: *u8) -> void:
+    let n: i64 = core.length(argument)
+    let space: i64 = core.find(argument, n, 32u8)
+    if space < 0:
+        system.say(b"give a file name and a text\r\n")
+        system.exit()
+    argument[space] = 0u8
+    # The end of the text becomes the end of a line.
+    argument[n] = 10u8
+    if system.write_file(argument, &argument[space + 1], n - space):
+        system.say(b"saved\r\n")
+    else:
+        system.say(b"cannot write the file\r\n")
+    system.exit()
