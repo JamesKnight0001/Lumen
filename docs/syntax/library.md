@@ -935,3 +935,23 @@ NVIDIA GPUs through CUDA, in native programs. The interpreter and the VM have no
 | `gpu.graph_launch(graph)` | Runs the recorded work again. | |
 | `gpu.graph_destroy(graph)` | Releases a graph. | |
 | `gpu.last_error()` | The message of the last CUDA call that failed, or `""`. | |
+
+## csv
+
+Written in Lumen, so it is the same on every engine. See [the standard library](stdlib.md#the-csv-module-import-csv). `delimiter` is one character, and a text argument that is not a string raises.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `csv.parse(text, delimiter = ",")` | A list of rows, each a list of strings. Raises for a quoted field without its closing quote. | `csv.parse("a,b\n1,2")` -> `[["a", "b"], ["1", "2"]]` |
+| `csv.parse_records(text, delimiter = ",")` | One map for each row, keyed by the first row. A short row gets `""` for its missing fields, extra fields are dropped and blank lines skipped. | `csv.parse_records("n\n1")` -> `[{"n": "1"}]` |
+| `csv.stringify(rows, delimiter = ",")` | The text for a list of rows, with quotes only where a field needs them. `nil` writes an empty field. | `csv.stringify([["a", "b c"]]).trim()` -> `a,b c` |
+| `csv.stringify_records(records, fields, delimiter = ",")` | A header line of `fields`, then one line for each map. A missing key writes an empty field. | `csv.stringify_records([{"n": 1}], ["n"]).split("\n")` -> `["n", "1"]` |
+
+## toml
+
+[TOML](https://toml.io) 1.0, written in Lumen. See [the standard library](stdlib.md#the-toml-module-import-toml).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `toml.parse(text)` | The document as a map; tables become maps and arrays lists. A date or time stays the text of the file. Raises with the line of a mistake. | `toml.parse("a = 1")` -> `{"a": 1}` |
+| `toml.stringify(table)` | The TOML text of a map, with plain values before tables. Raises for `nil`, functions and structs. | `toml.stringify({"port": 80}).trim()` -> `port = 80` |
