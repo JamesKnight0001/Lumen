@@ -326,6 +326,11 @@ impl Interp {
                                 return result;
                             }
                         }
+                        if modname == "set" {
+                            if let Some(result) = self.set_call(name, &a) {
+                                return result;
+                            }
+                        }
                         return match crate::builtins::lookup(modname, name) {
                             Some(f) => {
                                 if !crate::builtins::accepts_arity(modname, name, f.arity, a.len()) {
@@ -511,16 +516,12 @@ impl Interp {
                         "group_by" => {
                             let f = self.eval(&args[0], env)?;
                             let snapshot: Vec<Value> = items.borrow().clone();
-                            let mut map = LumenMap::default();
+                            let groups = crate::interp::lumen_map(Vec::new());
                             for v in snapshot {
                                 let k = self.call_value(f.clone(), vec![v.clone()])?;
-                                if let Some(Value::List(grp)) = map.get(&k) {
-                                    grp.borrow_mut().push(v);
-                                } else {
-                                    map.set(k, Value::new_list(vec![v]));
-                                }
+                                self.group_add(&groups, k, v)?;
                             }
-                            return Ok(Value::new_map(map));
+                            return Ok(Value::Map(groups));
                         }
                         "zip" => {
                             let other = match self.eval(&args[0], env)? {

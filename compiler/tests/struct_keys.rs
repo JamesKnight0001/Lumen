@@ -66,7 +66,7 @@ fn main():
 }
 
 #[test]
-fn keys_added_by_the_set_module_are_hashed_once_at_the_next_search() {
+fn keys_added_by_the_set_module_are_hashed_once() {
     let main = r#"
 fn main():
     let calls = {"eq": 0, "hash": 0}
@@ -79,7 +79,7 @@ fn main():
             print("lost", i)
     print(calls["hash"], calls["eq"])
 "#;
-    check("set_add", &format!("{COUNTED}{main}"), "0 0\n200 100\n");
+    check("set_add", &format!("{COUNTED}{main}"), "100 0\n200 100\n");
 }
 
 #[test]

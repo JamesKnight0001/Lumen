@@ -1103,7 +1103,10 @@ impl Vm {
                             Some(f) => *f,
                             None => {
                                 let m = &self.prog.names[*module_name as usize];
-                                let f = if m == "parallel" || (m == "heap" && self.prog.defines("__lt__")) {
+                                let f = if m == "parallel"
+                                    || (m == "heap" && self.prog.defines("__lt__"))
+                                    || (m == "set" && self.prog.defines("__eq__"))
+                                {
                                     None
                                 } else {
                                     crate::builtins::lookup(m, &self.prog.names[*method as usize])

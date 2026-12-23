@@ -1,0 +1,11 @@
+from_list ["a", "c"]
+add ["a"] true false
+union ["a", "c"]
+intersect ["a"]
+diff ["c"]
+remove true false 0
+no hash 2 true
+identity 2
+mixed 4
+group_by 2 ["a", "b"]
+raised cannot compare

@@ -156,6 +156,8 @@ Follow these rules:
   `__eq__` compares. Otherwise a key may not be found.
 - **Do not change a key while it is in a map.** The map keeps the hash from the
   time of the insert. Remove the key, change it, and insert it again.
+- Sets and `group_by` follow the same rule: two equal structs are one member of a
+  set, and the first one stays.
 - Without `__eq__`, a struct is found by identity: only the same value finds it.
 - With `__eq__` but without `__hash__`, equal keys are found, but each search
   asks every such key, so a large map is slow.

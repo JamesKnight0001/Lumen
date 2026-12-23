@@ -14,6 +14,11 @@ impl Vm {
                 return result;
             }
         }
+        if mod_name == "set" {
+            if let Some(result) = self.set_call(fn_name, &args) {
+                return result;
+            }
+        }
         if mod_name == "parallel" && fn_name == "for_range" {
             if args.len() != 4 {
                 return Err(format!(
@@ -279,16 +284,12 @@ impl Vm {
                         return Ok(Value::Nil);
                     }
                     "group_by" => {
-                        let mut map = LumenMap::default();
+                        let groups = crate::interp::lumen_map(Vec::new());
                         for item in snapshot {
                             let k = call_cb(self, &cb, vec![item.clone()])?;
-                            if let Some(Value::List(grp)) = map.get(&k) {
-                                grp.borrow_mut().push(item);
-                            } else {
-                                map.set(k, Value::new_list(vec![item]));
-                            }
+                            self.group_add(&groups, k, item)?;
                         }
-                        return Ok(Value::new_map(map));
+                        return Ok(Value::Map(groups));
                     }
                     _ => unreachable!(),
                 }

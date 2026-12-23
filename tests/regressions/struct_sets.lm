@@ -1,0 +1,64 @@
+# Sets and group_by find equal structs through `__eq__` on every engine.
+
+struct Point:
+    x: int
+    tag: str
+
+impl Point:
+    fn __eq__(self, other):
+        return self.x == other.x
+    fn __hash__(self):
+        return self.x
+
+# No `__hash__`: still found, by `__eq__` alone.
+struct Name:
+    text: str
+
+impl Name:
+    fn __eq__(self, other):
+        return self.text.lower() == other.text.lower()
+
+# No `__eq__`: each one is its own member.
+struct Plain:
+    x: int
+
+struct Bad:
+    x: int
+
+impl Bad:
+    fn __eq__(self, other):
+        raise "cannot compare"
+
+fn tags(s):
+    return set.to_list(s).map(fn(p): p.tag)
+
+fn main():
+    let a = Point(1, "a")
+    let b = Point(1, "b")
+    let c = Point(2, "c")
+
+    print("from_list", tags(set.from_list([a, b, c])))
+    let s = set.new()
+    set.add(s, a)
+    set.add(s, b)
+    print("add", tags(s), set.has(s, b), set.has(s, c))
+    print("union", tags(set.union(set.from_list([a]), set.from_list([b, c]))))
+    print("intersect", tags(set.intersect(set.from_list([a, c]), set.from_list([b]))))
+    print("diff", tags(set.diff(set.from_list([a, c]), set.from_list([b]))))
+    print("remove", set.remove(s, b), set.remove(s, b), set.len(s))
+
+    let names = set.from_list([Name("Ann"), Name("ANN"), Name("Bob")])
+    print("no hash", set.len(names), set.has(names, Name("bob")))
+
+    let p = Plain(1)
+    print("identity", set.len(set.from_list([p, p, Plain(1)])))
+    print("mixed", set.len(set.from_list([1, a, "1", b, 1, p])))
+
+    let groups = [a, b, c].group_by(fn(q): q)
+    print("group_by", groups.len(), groups[b].map(fn(q): q.tag))
+
+    try:
+        print(set.len(set.from_list([Bad(1), Bad(2)])))
+    catch e:
+        print("raised", e)
+

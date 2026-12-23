@@ -27,7 +27,7 @@ enum Tag {
     Unhashed,
     /// Has no `__eq__`: found by the address of its fields.
     Identity(usize),
-    /// Added without calling user code (`set.add`, `set.union`, `group_by`).
+    /// Added by a builtin that has no engine and so cannot call user code.
     /// The next search of a struct key files it.
     Pending,
 }
@@ -256,6 +256,82 @@ pub(crate) trait MapHost {
             None => None,
         })
     }
+
+    /// The `set` functions that search, for members that are structs: they may
+    /// have an `__eq__`, which only an engine can run. `None` leaves the call to
+    /// the builtin table.
+    fn set_call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        match (name, args) {
+            ("from_list", [Value::List(items)]) => {
+                let items = items.borrow();
+                if !items.iter().any(is_struct) {
+                    return None;
+                }
+                let items = items.clone();
+                Some(self.set_of(items))
+            }
+            ("add", [Value::Map(set), item]) if is_struct(item) => {
+                Some(self.map_set(set, item.clone(), Value::Bool(true)).map(|()| Value::Nil))
+            }
+            ("has", [Value::Map(set), item]) if is_struct(item) => Some(self.map_has(set, item).map(Value::Bool)),
+            ("remove", [Value::Map(set), item]) if is_struct(item) => {
+                Some(self.map_remove(set, item).map(|old| Value::Bool(old.is_some())))
+            }
+            ("union" | "intersect" | "diff", [Value::Map(a), Value::Map(b)]) => {
+                if a.borrow().structs.is_none() && b.borrow().structs.is_none() {
+                    return None;
+                }
+                let mut members = keys(a);
+                if name == "union" {
+                    members.extend(keys(b));
+                    return Some(self.set_of(members));
+                }
+                Some(self.set_filter(members, b, name == "intersect"))
+            }
+            _ => None,
+        }
+    }
+
+    fn set_of(&mut self, members: Vec<Value>) -> Result<Value, String> {
+        let set = super::lumen_map(Vec::new());
+        for member in members {
+            self.map_set(&set, member, Value::Bool(true))?;
+        }
+        Ok(Value::Map(set))
+    }
+
+    /// The members whose presence in `other` is `wanted`.
+    fn set_filter(
+        &mut self,
+        members: Vec<Value>,
+        other: &Rc<RefCell<LumenMap>>,
+        wanted: bool,
+    ) -> Result<Value, String> {
+        let mut kept = Vec::new();
+        for member in members {
+            if self.map_has(other, &member)? == wanted {
+                kept.push(member);
+            }
+        }
+        self.set_of(kept)
+    }
+
+    /// Adds `item` to the list that `groups` has for `key` (`group_by`).
+    fn group_add(&mut self, groups: &Rc<RefCell<LumenMap>>, key: Value, item: Value) -> Result<(), String> {
+        if let Some(Value::List(group)) = self.map_get(groups, &key)? {
+            group.borrow_mut().push(item);
+            return Ok(());
+        }
+        self.map_set(groups, key, Value::new_list(vec![item]))
+    }
+}
+
+fn is_struct(v: &Value) -> bool {
+    matches!(v, Value::Struct { .. })
+}
+
+fn keys(m: &Rc<RefCell<LumenMap>>) -> Vec<Value> {
+    m.borrow().iter().map(|(k, _)| k.clone()).collect()
 }
 
 /// The tag of a searched key, opaque outside this module.
