@@ -76,18 +76,13 @@ done:
 }
 
 /// 64-bit division for 32-bit x86, which has no instruction for it. LLVM calls
-/// these four names. Dividing by zero raises the CPU's divide error (vector 0),
-/// as the instruction does on x86-64.
+/// these four names. `gen_division` has already stopped a zero divisor.
 pub(super) fn division_routines(defined: &dyn Fn(&str) -> bool) -> String {
     let attrs = NO_BUILTINS;
     let mut out = format!(
         "define internal i64 @fs.udivmod(i64 %n, i64 %d, i1 %want_rest){attrs} {{
 entry:
-  %zero = icmp eq i64 %d, 0
-  br i1 %zero, label %trap, label %next
-trap:
-  call void asm sideeffect \"int $$0\", \"~{{memory}}\"()
-  ret i64 0
+  br label %next
 next:
   %i = phi i32 [ 0, %entry ], [ %i1, %next ]
   %q = phi i64 [ %n, %entry ], [ %q2, %next ]

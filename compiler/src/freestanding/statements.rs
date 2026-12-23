@@ -447,7 +447,11 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                     }
                 }
             }
-            let _ = writeln!(out, "{end}:");
+            // Nothing follows when every branch leaves, and an empty block at the
+            // end of a function is not valid IR.
+            if !all_term {
+                let _ = writeln!(out, "{end}:");
+            }
             ctx.keep_only_stable_var_types(&before_types);
             Ok(all_term)
         }

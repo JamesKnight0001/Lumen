@@ -576,17 +576,7 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                     let _ = writeln!(out, "  {r} = select i1 {in_range}, i64 {shifted}, i64 {fallback}");
                     Ok(r)
                 }
-                BinOp::Div | BinOp::Mod => {
-                    let opn = if matches!(op, BinOp::Div) {
-                        if unsigned { "udiv" } else { "sdiv" }
-                    } else if unsigned {
-                        "urem"
-                    } else {
-                        "srem"
-                    };
-                    let _ = writeln!(out, "  {r} = {opn} i64 {a}, {b}");
-                    Ok(r)
-                }
+                BinOp::Div | BinOp::Mod => Ok(gen_division(matches!(op, BinOp::Div), unsigned, &a, &b, ctx, out)),
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let cc = match (op, unsigned) {
                         (BinOp::Eq, _) => "eq",
@@ -777,4 +767,47 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                 .into(),
         ),
     }
+}
+
+/// `a / b` or `a % b`. LLVM leaves a zero divisor, and the smallest number
+/// divided by -1, undefined and may remove the code around them. Here the first
+/// stops with the CPU's divide error (a trap on other CPUs), and the second
+/// wraps, as in a hosted program.
+fn gen_division(quotient: bool, unsigned: bool, a: &str, b: &str, ctx: &mut Ctx, out: &mut String) -> String {
+    let name = match (quotient, unsigned) {
+        (true, true) => "udiv",
+        (true, false) => "sdiv",
+        (false, true) => "urem",
+        (false, false) => "srem",
+    };
+    let known = b.parse::<i64>().ok();
+    if !known.is_some_and(|n| n != 0) {
+        let zero = ctx.reg();
+        let (stop, go) = (ctx.lbl("div.zero"), ctx.lbl("div.go"));
+        let _ = writeln!(out, "  {zero} = icmp eq i64 {b}, 0");
+        let _ = writeln!(out, "  br i1 {zero}, label %{stop}, label %{go}");
+        let _ = writeln!(out, "{stop}:");
+        if ctx.target.starts_with("x86_64") || ctx.target.starts_with("i686") {
+            out.push_str("  call void asm sideeffect \"int $$0\", \"~{memory}\"()\n");
+        }
+        ctx.need("llvm.trap", "void @llvm.trap()");
+        out.push_str("  call void @llvm.trap()\n  unreachable\n");
+        let _ = writeln!(out, "{go}:");
+    }
+    let r = ctx.reg();
+    if unsigned || known.is_some_and(|n| n != -1) {
+        let _ = writeln!(out, "  {r} = {name} i64 {a}, {b}");
+        return r;
+    }
+    let (minus, by, q) = (ctx.reg(), ctx.reg(), ctx.reg());
+    let _ = writeln!(out, "  {minus} = icmp eq i64 {b}, -1");
+    let _ = writeln!(out, "  {by} = select i1 {minus}, i64 1, i64 {b}");
+    let _ = writeln!(out, "  {q} = {name} i64 {a}, {by}");
+    if quotient {
+        let negated = ctx.reg();
+        let _ = writeln!(out, "  {negated} = sub i64 0, {q}");
+        let _ = writeln!(out, "  {r} = select i1 {minus}, i64 {negated}, i64 {q}");
+        return r;
+    }
+    q
 }

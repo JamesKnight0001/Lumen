@@ -12,6 +12,9 @@ fn last(s: *u8) -> u8:
 fn last_wide(s: *u16) -> u16:
     return s[2]
 
+fn divisor_one() -> i64:
+    return cpu.read_cr0() & 1
+
 fn half(n: i64) -> i64:
     return n >> 1u64
 
@@ -50,6 +53,8 @@ export fn kmain() -> i64:
     if not divides(9223372036854775807, 4294967297, 2147483647, 6442450944 - 4294967296) or not divides(0, 5, 0, 0):
         return 10
     let small: i64 = -9223372036854775807 - 1
+    if small / (0 - divisor_one()) != small or small % (0 - divisor_one()) != 0:
+        return 13
     if not divides(small, 10, -922337203685477580, -8) or not divides(5, small, 0, 5) or not divides(small, small, 1, 0):
         return 11
     let high: u64 = 9223372036854775809u64
