@@ -168,6 +168,7 @@ CASES = [
     ("tests/regressions/top_level_comprehensions.lm", "both", None),  # comprehensions and map/filter work in top-level code on the VM
     ("tests/regressions/map_comprehensions.lm", "both", None),  # LANG-81
     ("tests/regressions/iterable_kinds.lm", "both", None),  # LANG-82
+    ("tests/regressions/await_in_comprehensions.lm", "both", None),  # LANG-83
     ("tests/regressions/stdlib_csv.lm", "both", None),  # the csv module is written in Lumen and embedded in the compiler
     ("tests/regressions/stdlib_csv_wrong_types.lm", "both", None),  # csv names the argument type it got, in one message on every engine
     ("tests/regressions/str_find_start.lm", "both", None),  # str.find(sub, start) follows Python on every engine

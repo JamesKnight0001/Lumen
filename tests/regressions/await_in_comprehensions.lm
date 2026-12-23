@@ -1,0 +1,110 @@
+# `await` in a comprehension: in the element, key, value, filter and iterable,
+# inside and outside an `async fn`.
+async fn d(x):
+    print(f"d {x}")
+    return x
+
+async fn items(n):
+    print(f"items {n}")
+    return [i for i in 1..n]
+
+fn seen(x):
+    print(f"seen {x}")
+    return x
+
+fn gen():
+    yield 1
+    yield 2
+
+struct Stack:
+    xs: list
+
+impl Stack:
+    # A user method with the name the loop uses on its list.
+    fn push(self, x):
+        self.xs.push(x)
+
+struct Worker:
+    k: int
+
+impl Worker:
+    async fn run(self, xs):
+        return [await d(x * self.k) for x in xs]
+
+async fn element():
+    print([await d(x) for x in [1, 2, 3]])
+    print({await d(x): await d(x * 10) for x in [1, 2]}.values())
+
+async fn filtering():
+    print([seen(x) for x in [1, 2, 3] if await d(x) != 2])
+    print({x: seen(x) for x in [1, 2, 3] if await d(x) != 2}.keys())
+
+async fn iterable():
+    print([seen(x) for x in await items(3)])
+    print({x: seen(x) for x in await items(3)}.keys())
+
+async fn all_at_once():
+    print([await d(x) for x in await items(4) if await d(x) > 1])
+    print({await d(a): await d(b) for a, b in [[1, 2], [3, 4]] if await d(a) > 0}.values())
+
+async fn kinds():
+    print([await d(x) for x in gen()])
+    print([await d(k) for k in {"a": 1, "b": 2}])
+    print([await d(c) for c in "xy"])
+    print({i: await d(i) for i in 0..2}.keys())
+    print([await d(i) for i in range(5, 0, -2)])
+
+async fn nested():
+    let x = "outer"
+    let a = "kept"
+    print([[await d(x * 10 + y) for y in 0..2] for x in 1..3])
+    print([await d(y) for y in [await d(x) for x in [7]]])
+    let m = {a: {b: await d(a + b) for b in [1]} for a in [1, 2]}
+    print(m[1][1], m[2][1])
+    let fs = [fn() = x * 2 for x in [await d(4)]]
+    print(fs[0]())
+    print(x, a)
+
+async fn places():
+    let n = len([await d(x) for x in [1]]) + 1
+    print(n)
+    if false:
+        print("no")
+    elif len([await d(x) for x in [2]]) == 1:
+        print("elif")
+    print(false and len([await d(x) for x in [3]]) > 0)
+    print([] if false else [await d(x) for x in [4]])
+    mut i = 0
+    while len([await d(x) for x in [i]]) == 1 and i < 2:
+        i += 1
+    for v in [await d(x) for x in [5]]:
+        print(v)
+    print(f"{[await d(x) for x in [6]]}")
+    print([1, 2].map(fn(x) = await d(x)))
+    let s = Stack(xs: [])
+    s.push([await d(x) for x in [8]])
+    print(s.xs)
+    return [await d(x) for x in [9]]
+
+async fn main():
+    await element()
+    await filtering()
+    await iterable()
+    await all_at_once()
+    await kinds()
+    await nested()
+    print(await places())
+    print(await Worker(k: 3).run([1, 2]))
+    return "done"
+
+# Outside an `async fn` an `await` blocks.
+print([await d(x) for x in [1, 2]])
+print({x: await d(x) for x in await items(3) if await d(x) > 0}.keys())
+
+fn plain():
+    return [await d(x) for x in [3]]
+
+print(plain())
+let f = fn(): await d(5)
+print(f())
+print(await main())

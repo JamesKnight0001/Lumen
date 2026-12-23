@@ -16,6 +16,7 @@ use crate::CompileError;
 use std::collections::HashSet;
 
 mod await_order;
+mod comprehensions;
 mod frames;
 mod runtime;
 use runtime::*;
@@ -29,6 +30,8 @@ struct Lowerer {
     extra_items: Vec<Item>,
     uses_async: bool,
     has_generators: bool,
+    /// The program has an `async fn main`.
+    has_async_main: bool,
 }
 
 impl Lowerer {
@@ -38,6 +41,7 @@ impl Lowerer {
             extra_items: Vec::new(),
             uses_async: false,
             has_generators: false,
+            has_async_main: false,
         }
     }
 
@@ -141,6 +145,11 @@ fn expr_has_await(e: &Expr) -> bool {
             obj: lhs,
             index: rhs,
         } => expr_has_await(lhs) || expr_has_await(rhs),
+        // A map comprehension is a call of a lambda; its `await`s are its own.
+        Expr::Call { callee, args } if comprehensions::is_map_comprehension(callee) => {
+            matches!(&**callee, Expr::Lambda { body, .. } if stmt_list_has_await(body))
+                || args.iter().any(expr_has_await)
+        }
         Expr::Call { callee, args } => {
             expr_has_await(callee) || args.iter().any(expr_has_await)
         }
@@ -196,6 +205,10 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
             _ => {}
         }
     }
+
+    low.has_async_main = prog
+        .iter()
+        .any(|item| matches!(item, Item::Fn(f) if f.is_async && f.name == "main"));
 
     // Also rewrite `async.<name>(...)` and sync `await expr` anywhere in the program.
     for item in prog.iter_mut() {
@@ -361,6 +374,16 @@ impl Lowerer {
             Expr::Await(inner) => {
                 self.rewrite_async_calls_expr(inner, in_async)?;
                 self.uses_async = true;
+                // `main` of an `async fn main` already waits for it and gives
+                // its value, so awaiting that value again would fail.
+                if self.has_async_main
+                    && matches!(&**inner, Expr::Call { callee, .. }
+                        if matches!(&**callee, Expr::Ident(n) if n == "main"))
+                {
+                    let call = std::mem::replace(&mut **inner, Expr::Nil);
+                    *e = call;
+                    return Ok(());
+                }
                 if !in_async {
                     let arg = std::mem::replace(&mut **inner, Expr::Nil);
                     *e = Expr::Call {
@@ -391,7 +414,17 @@ impl Lowerer {
                 self.rewrite_async_calls_expr(rhs, in_async)?;
             }
             Expr::Call { callee, args } => {
-                self.rewrite_async_calls_expr(callee, in_async)?;
+                if comprehensions::is_map_comprehension(callee) {
+                    // The lambda of a map comprehension is part of the
+                    // function around it, not a function of its own.
+                    if let Expr::Lambda { body, .. } = &mut **callee {
+                        for st in body.iter_mut() {
+                            self.rewrite_async_calls_stmt(st, in_async)?;
+                        }
+                    }
+                } else {
+                    self.rewrite_async_calls_expr(callee, in_async)?;
+                }
                 for a in args.iter_mut() {
                     self.rewrite_async_calls_expr(a, in_async)?;
                 }

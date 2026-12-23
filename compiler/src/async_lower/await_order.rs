@@ -319,6 +319,17 @@ impl Lowerer {
                 self.anf_hoist_expr(lhs, out);
                 self.anf_hoist_expr(rhs, out);
             }
+            Expr::Call { callee, args } if comprehensions::is_map_comprehension(callee) => {
+                let awaits = matches!(&**callee, Expr::Lambda { body, .. }
+                    if stmt_list_has_await(body));
+                if awaits {
+                    self.hoist_map_comprehension(e, out);
+                } else {
+                    for a in args.iter_mut() {
+                        self.anf_hoist_expr(a, out);
+                    }
+                }
+            }
             Expr::Call { callee, args } => {
                 self.anf_hoist_expr(callee, out);
                 for a in args.iter_mut() {
@@ -369,6 +380,7 @@ impl Lowerer {
                     }
                 }
             }
+            Expr::ListComp { .. } if expr_has_await(e) => self.hoist_list_comprehension(e, out),
             _ => {}
         }
     }
