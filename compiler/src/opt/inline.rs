@@ -19,6 +19,23 @@ fn signature_has_width(f: &FnDef) -> bool {
     })
 }
 
+/// Whether evaluating `e` can never report an error. An inlined body has no
+/// line and no stack frame of its own, so a fault in it would be reported at
+/// the caller. `params` are the only names that are known to exist here.
+fn cannot_fault(e: &Expr, params: &[String]) -> bool {
+    match e {
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => true,
+        Expr::Ident(n) => params.contains(n),
+        Expr::Unary { op: UnOp::Not, expr } => cannot_fault(expr, params),
+        Expr::Binary { op: BinOp::And | BinOp::Or, lhs, rhs } => {
+            cannot_fault(lhs, params) && cannot_fault(rhs, params)
+        }
+        Expr::IfElse { cond, then, els } => [cond, then, els].into_iter().all(|x| cannot_fault(x, params)),
+        Expr::List(xs) => xs.iter().all(|x| cannot_fault(x, params)),
+        _ => false,
+    }
+}
+
 pub(super) fn inline_program(prog: &mut Program) -> bool {
     let mut boxed_cands: HashMap<String, Inlinable> = HashMap::new();
     let mut native_cands: HashMap<String, Inlinable> = HashMap::new();
@@ -43,7 +60,7 @@ pub(super) fn inline_program(prog: &mut Program) -> bool {
                 };
                 if f.has_attr("nogc") && f.has_attr("inline") && f.abi.is_none() {
                     native_cands.insert(f.name.clone(), inl);
-                } else if !is_native_unboxed_fn(f) {
+                } else if !is_native_unboxed_fn(f) && (f.has_attr("inline") || cannot_fault(&inl.body, &inl.params)) {
                     boxed_cands.insert(f.name.clone(), inl);
                 }
             }

@@ -135,7 +135,10 @@ impl LlvmGen {
                     // bare function reference -> closure with 0 captures
                     self.gen_closure(n, &[], ctx, out)
                 } else {
-                    Err(format!("undefined name '{n}'"))
+                    Err(format!(
+                        "undefined variable '{n}' - is it spelled correctly and in scope? (line {})",
+                        ctx.dbg_line
+                    ))
                 }
             }
             Expr::SelfExpr => {
