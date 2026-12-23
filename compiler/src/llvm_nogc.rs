@@ -606,6 +606,7 @@ impl LlvmGen {
         Ok(())
     }
 
+    /// The bytes of a `b"..."` literal, followed by a zero byte.
     pub(crate) fn add_bytes_global(&mut self, bytes: &[u8]) -> String {
         let g = format!("@.bstr{}", self.str_count);
         self.str_count += 1;
@@ -617,19 +618,20 @@ impl LlvmGen {
                 let _ = write!(enc, "\\{b:02X}");
             }
         }
-        let n = bytes.len();
+        let n = bytes.len() + 1;
         let _ = writeln!(
             self.globals,
-            "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\", align 1"
+            "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\\00\", align 1"
         );
         g
     }
 
+    /// The units of a `u"..."` literal, followed by a zero unit.
     pub(crate) fn add_utf16_global(&mut self, units: &[u16]) -> String {
         let g = format!("@.ustr{}", self.str_count);
         self.str_count += 1;
-        let elems: Vec<String> = units.iter().map(|u| format!("i16 {u}")).collect();
-        let n = units.len();
+        let elems: Vec<String> = units.iter().chain(&[0]).map(|u| format!("i16 {u}")).collect();
+        let n = elems.len();
         let _ = writeln!(
             self.globals,
             "{g} = private unnamed_addr constant [{n} x i16] [{}], align 2",

@@ -23,6 +23,19 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     MODULES.iter().map(|(n, _)| *n)
 }
 
+/// Names of the `pub` structs of module `name`, such as `core.Text`.
+pub fn exported_types(name: &str) -> Vec<String> {
+    let Some(Ok(prog)) = source(name).map(crate::parse_program) else {
+        return Vec::new();
+    };
+    prog.into_iter()
+        .filter_map(|item| match item {
+            crate::ast::Item::Struct(s) if s.is_pub => Some(s.name),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A `pub` function of an embedded module, as editor tooling shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {

@@ -111,6 +111,7 @@ pub enum Item {
         ty: Type,
         value: Expr,
         is_pub: bool,
+        line: usize,
     },
     Static {
         name: String,

@@ -1,0 +1,25 @@
+# A static may hold functions: named ones, and lambdas, in lists and maps.
+# Their parameters take any value, like those of any function that is passed on.
+fn count(work, args):
+    return len(args)
+
+fn double(x):
+    return x * 2
+
+fn twice(x):
+    return [x, x]
+
+static TABLE: map = {"count": [count, 1], "double": double, "next": fn(x) = x + 1}
+static STEPS: list = [fn(x) = x - 1, double]
+static FIRST: list = twice("a")
+static BIGGER: any = fn(x) = x * len(NAMES)
+static NAMES: list = ["a", "b"]
+
+fn main():
+    let f = TABLE["count"][0]
+    print(f(1, ["x", "y"]), f("none", []))
+    let g = TABLE["double"]
+    let h = TABLE["next"]
+    print(g(4), g(1.5), h(1))
+    print(STEPS.map(fn(s) = s(10)))
+    print(FIRST, BIGGER(3))

@@ -364,7 +364,7 @@ fn collect_module_docs(path: &Path, root: &Path, opts: DocOptions) -> Result<Mod
                 });
             }
             Item::Const {
-                name, ty, value, is_pub,
+                name, ty, value, is_pub, ..
             } => {
                 let line = find_item_line(&decls, DeclKind::Const, name, None).unwrap_or(0);
                 let t = fmt_type(ty);

@@ -14,8 +14,11 @@ impl LlvmGen {
             Expr::Ident(n) => n.clone(),
             other => return self.gen_indirect(other, args, ctx, out),
         };
-        // local var holding a callable -> indirect (shadows global functions/structs)
-        if ctx.locals.contains_key(&name) {
+        // A local or static that holds a callable (shadows global functions/structs).
+        if ctx.locals.contains_key(&name)
+            || self.statics.contains_key(&name)
+            || self.value_statics.iter().any(|(n, _)| *n == name)
+        {
             return self.gen_indirect(callee, args, ctx, out);
         }
 

@@ -56,6 +56,7 @@ impl Lifter {
                         self.process_unit(&mut m.body, &m.params, &[], &HashSet::new());
                     }
                 }
+                Item::Static { value, .. } => self.lift_expr(value, &HashSet::new()),
                 _ => {}
             }
         }

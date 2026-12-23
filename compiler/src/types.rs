@@ -261,7 +261,19 @@ fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
 
 pub fn analyze(prog: &Program) -> IntInfo {
     let mut fns: Vec<FnView> = Vec::new();
-    let mut top_stmts: Vec<&Stmt> = Vec::new();
+    // A static is set by a top-level assignment. The functions that its value
+    // names or calls are used there as in any other statement.
+    let statics: Vec<Stmt> = prog
+        .iter()
+        .filter_map(|item| match item {
+            Item::Static { name, value, .. } => Some(Stmt::Assign {
+                target: Expr::Ident(name.clone()),
+                value: value.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let mut top_stmts: Vec<&Stmt> = statics.iter().collect();
     for item in prog {
         if let Item::Fn(f) = item {
             fns.push(FnView {

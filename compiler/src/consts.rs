@@ -116,14 +116,14 @@ fn collect_and_eval(
     ptr_size: usize,
 ) -> Result<HashMap<String, ConstVal>, String> {
     let mut raw: HashMap<String, (Type, Expr)> = HashMap::new();
-    let mut order: Vec<String> = Vec::new();
+    let mut order: Vec<(String, usize)> = Vec::new();
     for item in program {
-        if let Item::Const { name, ty, value, .. } = item {
+        if let Item::Const { name, ty, value, line, .. } = item {
             if raw.contains_key(name) {
-                return Err(format!("duplicate const `{name}`"));
+                return Err(format!("duplicate const `{name}` (line {line})"));
             }
             raw.insert(name.clone(), (ty.clone(), value.clone()));
-            order.push(name.clone());
+            order.push((name.clone(), *line));
         }
     }
     if order.is_empty() {
@@ -132,8 +132,9 @@ fn collect_and_eval(
 
     let mut resolved: HashMap<String, ConstVal> = HashMap::new();
     let mut visiting: HashSet<String> = HashSet::new();
-    for name in &order {
-        resolve_const(name, &raw, &mut resolved, &mut visiting, program, ptr_size)?;
+    for (name, line) in &order {
+        resolve_const(name, &raw, &mut resolved, &mut visiting, program, ptr_size)
+            .map_err(|e| format!("const `{name}`: {e} (line {line})"))?;
     }
     Ok(resolved)
 }
@@ -425,7 +426,10 @@ fn eval_expr(
                 (v, _) => Ok(v),
             }
         }
-        _ => Err("expression is not a compile-time constant".into()),
+        _ => Err(
+            "the value is not known at compile time; use `static`, or a function that makes the value"
+                .into(),
+        ),
     }
 }
 

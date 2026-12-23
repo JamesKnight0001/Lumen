@@ -136,6 +136,7 @@ impl Parser {
         }
         match self.peek() {
             Tok::Const => {
+                let line = self.line();
                 self.advance();
                 let name_idx = self.pos;
                 let name = self.ident()?;
@@ -153,6 +154,7 @@ impl Parser {
                     ty,
                     value,
                     is_pub,
+                    line,
                 })
             }
             Tok::Static => {

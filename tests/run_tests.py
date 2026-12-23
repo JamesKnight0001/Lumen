@@ -204,6 +204,8 @@ CASES = [
     ("tests/regressions/shadow_module_names.lm", "both", None),
     ("tests/regressions/imported_struct_names.lm", "both", None),
     ("tests/regressions/operand_types_in_errors.lm", "both", None),
+    ("tests/regressions/durable_files.lm", "both", None),
+    ("tests/regressions/functions_in_statics.lm", "both_llvm", None),
     ("tests/regressions/http_incomplete_requests.lm", "both", None),
     ("tests/regressions/assignment_order.lm", "both", None),
     ("tests/regressions/assignment_order_faults.lm", "both", None),
