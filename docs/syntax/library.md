@@ -743,3 +743,64 @@ Buffers and pointers for calling C libraries. A *cbuf* is a buffer of a fixed si
 | `cffi.callback_stats(address)` | A map with `active`, `in_flight`, `rejected_calls` and `rejection_reason`, on the thread that made the callback. | |
 | `cffi.callback_error()` | The message of the first error that a callback raised, or `nil`. It is cleared by reading. | |
 | `cffi.callback_error_clear()` | Forgets that error. | |
+
+## mem
+
+Raw memory. An address is an int; `0` is the null address. Nothing checks that an address is valid: a wrong one corrupts data or crashes the program. See [systems and memory](systems-and-memory.md).
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `mem.alloc(size)` | A block of `size` bytes, with unknown content. `0` for a size of 0 or less. | `mem.alloc(0)` -> `0` |
+| `mem.realloc(address, size)` | Changes the size of a block and returns its new address. A size of 0 or less frees it and gives `0`. | |
+| `mem.free(address)` | Releases a block from `alloc` or `realloc`. | |
+| `mem.alloc_aligned(size, align)` | A block whose address is a multiple of `align`, a power of two. Raises for another `align`. | |
+| `mem.free_aligned(address)` | Releases a block from `alloc_aligned`. | |
+| `mem.null()` | The address 0. | `mem.null()` -> `0` |
+| `mem.ptr_add(address, offset)` | The address `offset` bytes further on. | `mem.ptr_add(100, -4)` -> `96` |
+| `mem.ptr_sub(a, b)` | The distance `a - b` in bytes. | `mem.ptr_sub(100, 96)` -> `4` |
+| `mem.copy(to, from, size)` | Copies `size` bytes. The two areas may overlap. | |
+| `mem.set(address, byte, size)` | Fills `size` bytes with a byte. | |
+| `mem.zero(address, size)` | Fills `size` bytes with zero. | |
+| `mem.cmp(a, b, size)` | Compares `size` bytes: `-1`, `0` or `1`. | |
+| `mem.fence()` | A full memory fence. | |
+| `mem.read_i8(address)` | Reads a signed 8-bit integer. | |
+| `mem.write_i8(address, value)` | Writes a 8-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_u8(address)` | Reads a unsigned 8-bit integer. | |
+| `mem.write_u8(address, value)` | Writes a 8-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_i16(address)` | Reads a signed 16-bit integer. | |
+| `mem.write_i16(address, value)` | Writes a 16-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_u16(address)` | Reads a unsigned 16-bit integer. | |
+| `mem.write_u16(address, value)` | Writes a 16-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_i32(address)` | Reads a signed 32-bit integer. | |
+| `mem.write_i32(address, value)` | Writes a 32-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_u32(address)` | Reads a unsigned 32-bit integer. | |
+| `mem.write_u32(address, value)` | Writes a 32-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_i64(address)` | Reads a signed 64-bit integer. | |
+| `mem.write_i64(address, value)` | Writes a 64-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_u64(address)` | Reads a unsigned 64-bit integer. A value above the int range reads as a negative int. | |
+| `mem.write_u64(address, value)` | Writes a 64-bit integer; the higher bits of `value` are dropped. | |
+| `mem.read_f32(address)` | Reads a 32-bit float. | |
+| `mem.read_f64(address)` | Reads a 64-bit float. | |
+| `mem.read_ptr(address)` | Reads an address. | |
+| `mem.write_f32(address, value)` | Writes a 32-bit float. | |
+| `mem.write_f64(address, value)` | Writes a 64-bit float. | |
+| `mem.write_ptr(address, value)` | Writes an address. | |
+| `mem.vread_u8(address)` | Like `read_u8`, as a volatile access, which the compiler does not remove or merge. For device registers. | |
+| `mem.vwrite_u8(address, value)` | Like `write_u8`, as a volatile access. | |
+| `mem.vread_u16(address)` | Like `read_u16`, as a volatile access, which the compiler does not remove or merge. For device registers. | |
+| `mem.vwrite_u16(address, value)` | Like `write_u16`, as a volatile access. | |
+| `mem.vread_u32(address)` | Like `read_u32`, as a volatile access, which the compiler does not remove or merge. For device registers. | |
+| `mem.vwrite_u32(address, value)` | Like `write_u32`, as a volatile access. | |
+| `mem.vread_u64(address)` | Like `read_u64`, as a volatile access, which the compiler does not remove or merge. For device registers. | |
+| `mem.vwrite_u64(address, value)` | Like `write_u64`, as a volatile access. | |
+| `mem.vread_i32(address)` | Like `read_i32`, as a volatile access, which the compiler does not remove or merge. For device registers. | |
+| `mem.vwrite_i32(address, value)` | Like `write_i32`, as a volatile access. | |
+| `mem.vread_i64(address)` | Like `read_i64`, as a volatile access, which the compiler does not remove or merge. For device registers. | |
+| `mem.vwrite_i64(address, value)` | Like `write_i64`, as a volatile access. | |
+| `mem.virtual_alloc(size, protection)` | Pages from the system. `protection` is 1 read, 2 read and write, 4 read and run, 6 all; another number means 2. Raises if the system refuses. | |
+| `mem.virtual_free(address, size)` | Releases such pages. | |
+| `mem.protect(address, size, protection)` | Changes the protection of pages. Returns whether it worked. | |
+| `mem.mmap_ro(path)` | Maps a file into memory for reading and returns the address, or `0`, also for an empty file. | |
+| `mem.mmap_rw(path, size)` | Maps a file of `size` bytes for reading and writing, and creates it if needed. `0` if it cannot, or for a size of 0 or less. | |
+| `mem.mmap_size(address)` | The size of a mapping. | |
+| `mem.munmap(address)` | Ends a mapping. | |
