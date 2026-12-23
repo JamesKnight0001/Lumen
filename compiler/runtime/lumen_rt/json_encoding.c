@@ -141,38 +141,6 @@ LumenVal lumen_json_pretty(LumenVal v, LumenVal iv) {
     return s;
 }
 
-LumenVal lumen_json_parse_result(LumenVal sv) {
-    size_t n = 0;
-    const char *src = rt_str_ptr(sv, &n);
-    JP p = { src, 1 };
-    LumenVal v = jp_value(&p);
-    LumenVal m = lumen_map_new();
-    if (p.ok) {
-        jp_ws(&p);
-        if (*p.s == 0) {
-            lumen_map_set(m, lumen_str_new("ok"), lumen_true());
-            lumen_map_set(m, lumen_str_new("value"), v);
-            return m;
-        }
-    }
-    size_t off = (p.s >= src) ? (size_t)(p.s - src) : 0;
-    if (off > n) off = n;
-    size_t line = 1, last_nl = (size_t)-1;
-    for (size_t i = 0; i < off; i++) {
-        if (src[i] == '\n') { line++; last_nl = i; }
-    }
-    size_t col = (last_nl == (size_t)-1) ? (off + 1) : (off - last_nl);
-    char msg[160];
-    if (off >= n) {
-        snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected end of JSON", line, col);
-    } else {
-        snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected byte '%c'", line, col, src[off]);
-    }
-    lumen_map_set(m, lumen_str_new("ok"), lumen_false());
-    lumen_map_set(m, lumen_str_new("error"), lumen_str_new(msg));
-    return m;
-}
-
 /* ---- encoding.* --------------------------------------------------------- */
 
 LumenVal lumen_encoding_b64url_encode(LumenVal xv) {

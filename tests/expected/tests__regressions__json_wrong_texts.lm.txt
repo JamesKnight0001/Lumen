@@ -1,0 +1,64 @@
+"null" is null
+"{bad" fails at line 1, col 2: unexpected byte 'b'
+"[1," fails at line 1, col 4: unexpected end of JSON
+"[1] x" fails at line 1, col 5: unexpected byte 'x'
+"{\"a\": 01}" is {"a":1}
+"" fails at line 1, col 1: unexpected end of JSON
+"  " fails at line 1, col 3: unexpected end of JSON
+"[1,\n 2,\n x]" fails at line 3, col 2: unexpected byte 'x'
+"{\"a\":1,}" fails at line 1, col 8: unexpected byte '}'
+"\"abc" fails at line 1, col 5: unexpected end of JSON
+"[tru]" fails at line 1, col 2: unexpected byte 't'
+"{\"a\" 1}" fails at line 1, col 6: unexpected byte '1'
+"1.5e" fails at line 1, col 5: unexpected end of JSON
+"[1.5e+]" fails at line 1, col 7: unexpected byte ']'
+"\"\\q\"" is "q"
+"-" fails at line 1, col 2: unexpected end of JSON
+"[-]" fails at line 1, col 3: unexpected byte ']'
+"-.5" is -0.5
+"-." fails at line 1, col 3: unexpected end of JSON
+"[1 2]" fails at line 1, col 4: unexpected byte '2'
+"\"a\tb\"" is "a\tb"
+"nul" fails at line 1, col 1: unexpected byte 'n'
+"{1:2}" fails at line 1, col 2: unexpected byte '1'
+"+1" fails at line 1, col 1: unexpected byte '+'
+".5" fails at line 1, col 1: unexpected byte '.'
+"1." is 1.0
+"\"\\u12\"" fails at line 1, col 4: unexpected byte '1'
+"\"\\u12zz\"" fails at line 1, col 4: unexpected byte '1'
+"\"\\u+123\"" fails at line 1, col 4: unexpected byte '+'
+"\"\\u" fails at line 1, col 4: unexpected end of JSON
+"\"abc\\" fails at line 1, col 6: unexpected end of JSON
+"[\"é\", é]" fails at line 1, col 8: unexpected byte 0xc3
+"[1]\u0000x" fails at line 1, col 4: unexpected byte 0x00
+"[1\u0000" fails at line 1, col 3: unexpected byte 0x00
+"\"a\u0000b\"" is "a\u0000b"
+"\"\u0001\"" is "\u0001"
+"\"\\ud83d\\ude00\"" is "😀"
+"\"\\ud83d\"" is "�"
+"\"\\ud83dx\"" is "�x"
+"\"\\ud83d\\u0041\"" is "�A"
+"\"\\ude00\"" is "�"
+"1e999" is inf
+"-0" is 0
+"12345678901234567890" is 12345678901234567168.0
+"-12345678901234567890" is -12345678901234567168.0
+"9223372036854775807" is 9223372036854775807
+"9223372036854775808" is 9223372036854775808.0
+"-9223372036854775808" is -9223372036854775808
+"0.1e1" is 1.0
+"1E5" is 100000.0
+"0.1111111111111111111111111111111111111... is 0.1111111111111111
+"100000000000000000000000000000000000000... is 100000000000000000026609864708367276537402401181200809098131
+"{\"a\":1,\"a\":2}" is {"a":2}
+"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... fails at line 1, col 130: unexpected end of JSON
+"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... is [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[
+"{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a... fails at line 1, col 646: unexpected byte '{'
+"tru" fails at line 1, col 1: unexpected byte 't'
+"true" is true
+"[true,false,null]" is [true,false,null]
+"\"\\u0000\"" is "\u0000"
+"{\"\":[]}" is {"":[]}
+"[]]" fails at line 1, col 3: unexpected byte ']'
+"\r\n\t[1]\r\n" is [1]
+1 {"ké":[1500.0,true,"a\\"],"n":null}

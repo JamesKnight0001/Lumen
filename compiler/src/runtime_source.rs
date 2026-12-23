@@ -42,6 +42,7 @@ runtime_parts![
     "decimal",
     "io",
     "json_encoding",
+    "json_parse",
     "compress",
     "crypto",
     "datetime",

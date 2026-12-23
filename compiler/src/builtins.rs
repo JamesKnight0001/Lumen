@@ -432,6 +432,13 @@ pub(crate) fn json_val(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value>
     }
 }
 
+/// Four hex digits at `at`.
+fn json_hex4(b: &[u8], at: usize) -> Option<u32> {
+    let digits = b.get(at..at + 4)?;
+    digits.iter().try_fold(0, |v, &d| Some(v * 16 + (d as char).to_digit(16)?))
+}
+
+// The native runtime has the same rules in lumen_rt/json_parse.c.
 fn json_str(b: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     *pos += 1;
     let mut buf: Vec<u8> = Vec::new();
@@ -454,19 +461,12 @@ fn json_str(b: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
                 b'b' => buf.push(0x08),
                 b'f' => buf.push(0x0c),
                 b'u' => {
-                    if *pos + 4 > b.len() {
-                        return None;
-                    }
-                    let hex = std::str::from_utf8(&b[*pos..*pos + 4]).ok()?;
-                    let mut cp = u32::from_str_radix(hex, 16).ok()?;
+                    let mut cp = json_hex4(b, *pos)?;
                     *pos += 4;
                     if (0xD800..=0xDBFF).contains(&cp)
-                        && *pos + 6 <= b.len()
-                        && b[*pos] == b'\\'
-                        && b[*pos + 1] == b'u'
+                        && b[*pos..].starts_with(b"\\u")
                     {
-                        let lo_hex = std::str::from_utf8(&b[*pos + 2..*pos + 6]).ok()?;
-                        if let Ok(lo) = u32::from_str_radix(lo_hex, 16) {
+                        if let Some(lo) = json_hex4(b, *pos + 2) {
                             if (0xDC00..=0xDFFF).contains(&lo) {
                                 *pos += 6;
                                 cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
@@ -517,11 +517,13 @@ fn parse_num(b: &[u8], pos: &mut usize) -> Option<Value> {
         }
     }
     let tok = std::str::from_utf8(&b[start..*pos]).ok()?;
-    if is_float {
-        tok.parse::<f64>().ok().map(Value::Float)
-    } else {
-        tok.parse::<i64>().ok().map(Value::Int)
+    if !is_float {
+        if let Ok(whole) = tok.parse::<i64>() {
+            return Some(Value::Int(whole));
+        }
     }
+    // Also an integer that is too large.
+    tok.parse::<f64>().ok().map(Value::Float)
 }
 
 fn parse_arr(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {

@@ -137,11 +137,10 @@ pub(crate) fn json_parse_result(a: &[Value]) -> Result<Value, String> {
         .unwrap_or(prefix.len() + 1);
     let err = if pos >= bytes.len() {
         format!("line {line}, col {col}: unexpected end of JSON")
+    } else if matches!(bytes[pos], b' '..=b'~') {
+        format!("line {line}, col {col}: unexpected byte '{}'", bytes[pos] as char)
     } else {
-        format!(
-            "line {line}, col {col}: unexpected byte '{}'",
-            bytes[pos] as char
-        )
+        format!("line {line}, col {col}: unexpected byte 0x{:02x}", bytes[pos])
     };
     Ok(map_val(vec![
         ("ok", Value::Bool(false)),

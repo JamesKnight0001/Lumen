@@ -249,6 +249,22 @@ print(data["n"])                                  # 3
 
 `json.stringify(v)` (lists->arrays, maps->objects, `nil`->`null`, functions/structs
 ->`null`) and `json.parse(s)` (objects->maps, arrays->lists, or `nil` if invalid).
+An integer that does not fit in 64 bits becomes a float. Lists and objects can
+be 128 deep.
+
+`json.parse` also gives `nil` for the text `null`. `json.parse_result(s)` tells
+the two apart and says where a text is wrong:
+
+```lumen
+import json
+
+for text in ["null", "[1, 2,]"]:
+    let got = json.parse_result(text)
+    if got["ok"]:
+        print("value:", got["value"])    # value: nil
+    else:
+        print(got["error"])    # line 1, col 7: unexpected byte ']'
+```
 
 ## The `csv` module (`import csv`)
 
