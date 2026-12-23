@@ -50,4 +50,5 @@ fn main():
         net.set_timeout(peer, SCORE_TIMEOUT_MS)
         wire.write_score_message(peer, response)
         net.shutdown(peer, 1)
+        wire.discard_input(peer)
         net.close(peer)

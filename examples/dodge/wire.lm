@@ -66,6 +66,16 @@ fn decode_score_frame(line):
         return nil
     return json.parse(line)
 
+# Read and drop what the peer still sends, for a limited time and size. If a
+# connection is closed with unread input, the system may cancel it, and the
+# peer then loses the answer that is on its way.
+fn discard_input(sock):
+    net.set_timeout(sock, 200)
+    for i in 0..32:
+        let data = net.recv(sock, SCORE_FRAME_BYTES)
+        if data == nil or data == "":
+            return
+
 fn read_score_message(sock):
     let parts = []
     let size = 0
