@@ -1,0 +1,54 @@
+# A request body sent in chunks arrives whole, and every byte of a body is
+# kept. One that is not well formed is refused, and so is a request that gives
+# its length in two ways, because a proxy could read it differently.
+import http
+import net
+
+fn received(server, port, text):
+    let client = net.connect("127.0.0.1", port)
+    net.send(client, text)
+    net.shutdown(client, 1)
+    let req = http.server_accept(server)
+    if req == nil:
+        net.close(client)
+        return "refused"
+    http.server_respond(req["conn"], 200, {}, "")
+    net.close(client)
+    return req["body"]
+
+fn chunked(server, port, body):
+    return received(server, port, "POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + body)
+
+fn main():
+    let server = http.server_listen("127.0.0.1", 0)
+    let port = net.local_port(server)
+    print(chunked(server, port, "2\r\nhi\r\n0\r\n\r\n"))
+    print(chunked(server, port, "5\r\nhello\r\n1;name=\"v\"\r\n \r\n00a\r\n0123456789\r\n0\r\nTrailer: x\r\n\r\n"))
+    print("empty:", len(chunked(server, port, "0\r\n\r\n")))
+    print("crlf inside:", len(chunked(server, port, "4\r\n\r\n\r\n\r\n0\r\n\r\n")))
+    let big = "0123456789abcdef".repeat(1024)
+    let body = chunked(server, port, "4000\r\n" + big + "\r\n3FFF\r\n" + big[1:] + "\r\n0\r\n\r\n")
+    print("large:", len(body), body == big + big[1:])
+
+    let half = "é"[0:1]
+    let raw = chunked(server, port, "2\r\n" + half + chr(0) + "\r\n0\r\n\r\n")
+    print("bytes, chunked:", len(raw), raw == half + chr(0))
+    let plain = received(server, port, "POST /a HTTP/1.1\r\nContent-Length: 2\r\n\r\n" + half + chr(0))
+    print("bytes, plain:", len(plain), plain == half + chr(0))
+
+    print("cut off in a chunk:", chunked(server, port, "5\r\nhel"))
+    print("no last chunk:", chunked(server, port, "2\r\nhi\r\n"))
+    print("no end after the last chunk:", chunked(server, port, "0\r\n"))
+    print("no size:", chunked(server, port, "\r\nhi\r\n0\r\n\r\n"))
+    print("bad size:", chunked(server, port, "2x\r\nhi\r\n0\r\n\r\n"))
+    print("negative size:", chunked(server, port, "-2\r\nhi\r\n0\r\n\r\n"))
+    print("size too small:", chunked(server, port, "1\r\nhi\r\n0\r\n\r\n"))
+    print("too large:", chunked(server, port, "4000001\r\nhi"))
+    print("size overflows:", chunked(server, port, "10000000000000002\r\nhi\r\n0\r\n\r\n"))
+    let start = "POST /a HTTP/1.1\r\n"
+    let rest = "\r\n\r\n2\r\nhi\r\n0\r\n\r\n"
+    print("both lengths:", received(server, port, start + "Content-Length: 2\r\nTransfer-Encoding: chunked" + rest))
+    print("twice:", received(server, port, start + "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked" + rest))
+    print("other coding:", received(server, port, start + "Transfer-Encoding: gzip, chunked" + rest))
+    print("case:", received(server, port, start + "transfer-encoding: Chunked" + rest))
+    http.server_close(server)

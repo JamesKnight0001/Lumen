@@ -1,0 +1,11 @@
+# What another program prints is kept byte for byte.
+import fs
+import proc
+
+fn main():
+    let path = "process_output_bytes.tmp"
+    fs.write_bytes(path, [200, 65, 255])
+    # Windows has `type`, and `cat` only with extra tools.
+    let shown = proc.shell("cat " + path + " || type " + path)["stdout"]
+    print(len(shown), shown == fs.read_text(path))
+    fs.remove(path)

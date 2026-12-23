@@ -8,5 +8,4 @@ not a number: refused
 negative: refused
 empty: refused
 two lengths: refused
-chunked: refused
 silent: refused

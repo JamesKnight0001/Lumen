@@ -915,10 +915,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
             match std::process::Command::new(&cmd).args(&arg_list).output() {
                 Ok(out) => Ok(proc_result_map(
                     out.status.code().unwrap_or(-1) as i64,
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                    out.stdout,
+                    out.stderr,
                 )),
-                Err(e) => Ok(proc_result_map(-1, String::new(), e.to_string())),
+                Err(e) => Ok(proc_result_map(-1, Vec::new(), e.to_string().into_bytes())),
             }
         },
     },
@@ -940,10 +940,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
             match res {
                 Ok(out) => Ok(proc_result_map(
                     out.status.code().unwrap_or(-1) as i64,
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                    out.stdout,
+                    out.stderr,
                 )),
-                Err(e) => Ok(proc_result_map(-1, String::new(), e.to_string())),
+                Err(e) => Ok(proc_result_map(-1, Vec::new(), e.to_string().into_bytes())),
             }
         },
     },

@@ -29,6 +29,5 @@ fn main():
     print("negative:", received(server, port, post + "Content-Length: -5\r\n\r\nhello"))
     print("empty:", received(server, port, post + "Content-Length:\r\n\r\nhello"))
     print("two lengths:", received(server, port, post + "Content-Length: 5\r\nContent-Length: 2\r\n\r\nhello"))
-    print("chunked:", received(server, port, post + "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"))
     print("silent:", received(server, port, ""))
     http.server_close(server)

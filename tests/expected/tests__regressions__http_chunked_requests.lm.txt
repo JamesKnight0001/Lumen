@@ -1,0 +1,20 @@
+hi
+hello 0123456789
+empty: 0
+crlf inside: 4
+large: 32767 true
+bytes, chunked: 2 true
+bytes, plain: 2 true
+cut off in a chunk: refused
+no last chunk: refused
+no end after the last chunk: refused
+no size: refused
+bad size: refused
+negative size: refused
+size too small: refused
+too large: refused
+size overflows: refused
+both lengths: refused
+twice: refused
+other coding: refused
+case: hi

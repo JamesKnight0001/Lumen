@@ -1020,7 +1020,7 @@ fn http_reason(status: i64) -> &'static str {
     }
 }
 
-fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, String>, String)> {
+fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, String>, Vec<u8>)> {
     // With a timeout (net.set_timeout), the whole message has to arrive in
     // that time plus 1 ms for each 10 bytes of body, so that a client cannot
     // hold a thread by sending a byte now and then.
@@ -1053,6 +1053,7 @@ fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, St
     let first = lines.next()?.to_string();
     let mut hdrs = HashMap::new();
     let mut declared: Option<usize> = None;
+    let mut chunked = false;
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
             let lk = k.trim().to_ascii_lowercase();
@@ -1067,10 +1068,30 @@ fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, St
                 }
                 declared = Some(n);
             } else if lk == "transfer-encoding" {
-                return None; // chunked bodies are not supported
+                // Another coding, or a second header.
+                if chunked || !lv.eq_ignore_ascii_case("chunked") {
+                    return None;
+                }
+                chunked = true;
             }
             hdrs.insert(lk, lv);
         }
+    }
+    if chunked {
+        // With a length too, a proxy may see another request than this one.
+        if declared.is_some() {
+            return None;
+        }
+        let mut decoder = crate::chunked::Decoder::new(HTTP_MAX_BODY);
+        let mut done = decoder.feed(&body)?;
+        while !done {
+            let n = unsafe { os_net::recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as i32) };
+            if n <= 0 || late(decoder.body.len() as u64 / 10) {
+                return None;
+            }
+            done = decoder.feed(&tmp[..n as usize])?;
+        }
+        return Some((first, hdrs, decoder.body));
     }
     let content_len = declared.unwrap_or(0);
     if content_len > HTTP_MAX_BODY {
@@ -1086,7 +1107,7 @@ fn read_http_message(sock: os_net::Socket) -> Option<(String, HashMap<String, St
         body.extend_from_slice(&tmp[..n as usize]);
     }
     body.truncate(content_len);
-    Some((first, hdrs, String::from_utf8_lossy(&body).into_owned()))
+    Some((first, hdrs, body))
 }
 
 pub(crate) fn http_server_accept(listener: i64) -> Value {

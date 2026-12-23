@@ -508,7 +508,7 @@ fn main():
         thread.detach(thread.spawn(serve, net.accept(srv)))
 ```
 
-`server_accept` and `server_next` return `nil` and close the connection when a request is not complete and well formed: the client stopped halfway, `Content-Length` is not one plain number or exceeds 64 MiB, or the body is sent with `Transfer-Encoding: chunked`, which is not supported. After `net.set_timeout(conn, ms)`, the whole request has to arrive within that time plus 1 ms for each 10 bytes of body, so a slow client cannot hold a thread.
+`server_accept` and `server_next` return `nil` and close the connection when a request is not complete and well formed: the client stopped halfway, `Content-Length` is not one plain number, the body exceeds 64 MiB, or a body sent with `Transfer-Encoding: chunked` is damaged or has a `Content-Length` too. After `net.set_timeout(conn, ms)`, the whole request has to arrive within that time plus 1 ms for each 10 bytes of body, so a slow client cannot hold a thread.
 
 To stop cleanly, call `io.signal_trap(number)` for each signal at the start and check `io.signal_poll(number)` in the loop. It returns `true` once for each time the signal arrived. 2 is Ctrl+C, 15 is `kill` on Linux and macOS, and 21 is Ctrl+Break or a closed console on Windows. The [notes service](../../examples/notes/README.md) combines this with `net.poll_many` and a bounded queue of worker threads.
 

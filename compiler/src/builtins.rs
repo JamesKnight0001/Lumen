@@ -920,7 +920,7 @@ pub(crate) fn fill_csprng(buf: &mut [u8]) -> Result<(), String> {
     }
 }
 
-fn proc_result_map(status: i64, stdout: String, stderr: String) -> Value {
+fn proc_result_map(status: i64, stdout: Vec<u8>, stderr: Vec<u8>) -> Value {
     let ok = status == 0;
     Value::Map(crate::interp::lumen_map(vec![
         (str_val("status"), Value::Int(status)),

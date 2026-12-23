@@ -33,6 +33,7 @@ pub mod hosted_target;
 pub mod fmt;
 pub mod freestanding;
 pub mod gpugen;
+pub mod chunked;
 pub mod http;
 pub mod imports;
 pub mod stdlib_lm;

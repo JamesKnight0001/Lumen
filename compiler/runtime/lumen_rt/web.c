@@ -194,6 +194,7 @@ static int rt_posix_decode_chunked(const char *in, size_t len, L2BBuf *out) {
             else if (c == ' ' || c == '\t') continue;
             else return 0;
             any = 1; clen = (clen << 4) | (size_t)d;
+            if (clen > len) return 0;   /* also keeps clen from wrapping */
         }
         if (!any) return 0;
         pos = le + 2;
@@ -442,6 +443,72 @@ static int64_t l2b_content_length(const char *v, size_t n) {
     return out;
 }
 
+/* Bodies sent with `Transfer-Encoding: chunked`, decoded while they arrive.
+   chunked.rs in the compiler has the same steps for `lumen run`. */
+enum { CH_SIZE, CH_EXTENSION, CH_SIZE_END, CH_DATA, CH_DATA_CR, CH_DATA_LF,
+       CH_TRAILER, CH_TRAILER_TEXT, CH_TRAILER_END, CH_TRAILER_TEXT_END, CH_DONE };
+typedef struct { int state, digits; size_t size, extra; } L2BChunks;
+
+/* Take the next bytes. 1 at the end of the body, what follows is ignored; 0 if
+   there is more to come; -1 if it is not well formed or too large. */
+static int l2b_chunks_feed(L2BChunks *d, L2BBuf *body, const char *p, size_t n) {
+    size_t i = 0;
+    while (i < n && d->state != CH_DONE) {
+        if (d->state == CH_DATA) {
+            size_t part = d->size < n - i ? d->size : n - i;
+            l2b_mem(body, p + i, part);
+            i += part; d->size -= part;
+            if (d->size == 0) d->state = CH_DATA_CR;
+            continue;
+        }
+        char c = p[i++];
+        int digit = -1;
+        switch (d->state) {
+        case CH_SIZE:
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            if (digit >= 0) {
+                d->size = d->size * 16 + (size_t)digit;
+                if (++d->digits > 16 || d->size > L2B_HTTP_MAX_BODY - body->len) return -1;
+                break;
+            }
+            if (d->digits == 0 || (c != '\r' && c != ';' && c != ' ' && c != '\t')) return -1;
+            d->state = c == '\r' ? CH_SIZE_END : CH_EXTENSION;
+            break;
+        case CH_EXTENSION:
+            if (c == '\n') return -1;
+            if (c == '\r') d->state = CH_SIZE_END;
+            break;
+        case CH_SIZE_END:
+            if (c != '\n') return -1;
+            d->digits = 0;
+            d->state = d->size ? CH_DATA : CH_TRAILER;
+            break;
+        case CH_DATA_CR:
+            if (c != '\r') return -1;
+            d->state = CH_DATA_LF;
+            break;
+        case CH_DATA_LF:
+            if (c != '\n') return -1;
+            d->state = CH_SIZE;
+            break;
+        case CH_TRAILER:
+        case CH_TRAILER_TEXT:
+            if (c == '\n') return -1;
+            if (c == '\r') d->state = d->state == CH_TRAILER ? CH_TRAILER_END : CH_TRAILER_TEXT_END;
+            else d->state = CH_TRAILER_TEXT;
+            break;
+        default:
+            if (c != '\n') return -1;
+            d->state = d->state == CH_TRAILER_END ? CH_DONE : CH_TRAILER;
+        }
+        if ((d->state == CH_EXTENSION || d->state == CH_TRAILER || d->state == CH_TRAILER_TEXT)
+            && ++d->extra > 262144) return -1;
+    }
+    return d->state == CH_DONE;
+}
+
 static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, char **out_sec_ws_key, char **out_body, size_t *out_blen) {
     L2BBuf raw; l2b_init(&raw);
     char tmp[4096]; size_t hdr_end = (size_t)-1, seen = 0;
@@ -469,7 +536,7 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
 
     LumenVal hdrs = lumen_map_new();
     int64_t clen = -1;
-    int refused = 0;
+    int refused = 0, chunked = 0;
     char *wskey = NULL;
     char *crlf = strstr(head, "\r\n");
     size_t fl = crlf ? (size_t)(crlf - head) : strlen(head);
@@ -493,7 +560,9 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
                 if (v < 0 || (clen >= 0 && v != clen)) refused = 1;
                 clen = v;
             } else if (strcmp(lk, "transfer-encoding") == 0) {
-                refused = 1;    /* chunked bodies are not supported */
+                /* Another coding, or a second header. */
+                if (chunked || !l2b_ci_eq(vp, vl, "chunked")) refused = 1;
+                chunked = 1;
             } else if (strcmp(lk, "sec-websocket-key") == 0 && !wskey) {
                 wskey = (char *)malloc(vl + 1); memcpy(wskey, vp, vl); wskey[vl] = 0;
             }
@@ -506,6 +575,20 @@ static int l2b_read_http_msg(LumenSock s, char **out_first, LumenVal *out_hdrs, 
        client cannot make the server buffer an unbounded body. */
     if (clen > (int64_t)L2B_HTTP_MAX_BODY) refused = 1;
     size_t need = clen > 0 ? (size_t)clen : 0;
+    if (chunked && !refused) {
+        L2BBuf raw_body = body; l2b_init(&body);
+        L2BChunks d = {0};
+        /* With a length too, a proxy may see another request than this one. */
+        int got = clen >= 0 ? -1 : l2b_chunks_feed(&d, &body, (const char *)raw_body.p, raw_body.len);
+        rt_scratch_free(raw_body.p);
+        while (got == 0) {
+            int r = (int)recv(s, tmp, sizeof tmp, 0);
+            if (r <= 0 || (limit > 0 && gc_now_ms() - start > limit + (double)body.len / 10.0)) got = -1;
+            else got = l2b_chunks_feed(&d, &body, tmp, (size_t)r);
+        }
+        refused = got < 0;
+        need = body.len;
+    }
     limit = limit > 0 ? limit + (double)need / 10.0 : 0;
     while (!refused && body.len < need) {
         size_t want = need - body.len; if (want > sizeof tmp) want = sizeof tmp;
