@@ -103,3 +103,11 @@ These run on all systems, and print the same on every engine.
 | [notes/](notes/README.md) | A web service: pages, a JSON API and SQLite | All |
 | [database/](database/README.md) | A key-value database that speaks the Redis protocol | All |
 | [kernel/](kernel/README.md) | A small kernel: memory, preemptive tasks, files, programs from a disk, a shell | QEMU, x86-64 |
+
+## Programs ported from Python
+
+| Example | What it shows | Runs on |
+| --- | --- | --- |
+| [ports/json_tool/](ports/json_tool/README.md) | `python -m json.tool`, with its own JSON reader and writer | All |
+| [ports/http_server/](ports/http_server/README.md) | The file server of `python -m http.server` | All |
+| [ports/report/](ports/report/README.md) | A CSV report: group, sort, mean and median, a table and JSON | All |

@@ -69,6 +69,7 @@ SUITES = {
     "ffi/windows": "ffi-windows",
     "kernel/": "kernel-example",
     "notes/": "notes-journey",
+    "ports/": "python-ports",
 }
 
 # Examples that nothing runs, and why.
