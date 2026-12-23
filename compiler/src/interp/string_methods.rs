@@ -7,7 +7,7 @@ use crate::lstr::{find_bytes, LStr};
 const NAMES: &[&str] = &[
     "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
-    "zfill",
+    "zfill", "words",
 ];
 
 pub(crate) fn is_string_method(name: &str) -> bool {
@@ -66,6 +66,10 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
         "starts_with" => Value::Bool(s.starts_with(sub(0)?)),
         "ends_with" => Value::Bool(s.ends_with(sub(0)?)),
         "contains" => Value::Bool(find_bytes(s, sub(0)?, 0).is_some()),
+        "words" => {
+            let words = s.split(is_space).filter(|w| !w.is_empty());
+            Value::new_list(words.map(|w| new(w.to_vec())).collect())
+        }
         "split" => {
             let sep = sub(0)?;
             if sep.is_empty() {

@@ -26,6 +26,8 @@ pub struct ReplLifter {
     imports: Vec<(ImportDef, std::path::PathBuf)>,
     /// Module variables that are set up already.
     statics: HashSet<String>,
+    /// Functions and variables that earlier submissions defined.
+    pub(crate) defined: HashSet<String>,
 }
 
 impl ReplLifter {
@@ -79,6 +81,7 @@ impl ReplLifter {
             });
             !imp.names.is_empty()
         });
+        self.defined.extend(defined);
     }
 
     /// Drop the module variables that an earlier submission set up, so they

@@ -15,6 +15,7 @@ pub mod codegen;
 mod compound;
 mod shadow;
 pub mod unset;
+pub mod prelude;
 pub mod other_languages;
 mod fn_values;
 pub mod consts;
@@ -470,6 +471,9 @@ pub fn compile_with_target(
         entry: true,
         hosted: target.is_some(),
     };
+    if target.is_some() {
+        prelude::add_import(&mut program, &Default::default());
+    }
     shadow::separate_names(&mut program, &options);
     imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
@@ -511,6 +515,7 @@ pub fn compile_repl_submission(
     let mut program = parse_program(src)?;
     let mut submission = program.clone();
     lifter.add_imports(&mut program, base_dir);
+    prelude::add_import(&mut program, &(&extra_globals | &lifter.defined));
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;

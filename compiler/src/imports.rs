@@ -680,6 +680,9 @@ impl<'a> Resolver<'a> {
                     entry: false,
                     hosted: self.target.is_some(),
                 };
+                if self.target.is_some() && module != crate::prelude::MODULE {
+                    crate::prelude::add_import(&mut sub, &HashSet::new());
+                }
                 crate::shadow::separate_names(&mut sub, &options);
                 let id = self.next_id;
                 self.next_id += 1;

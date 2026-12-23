@@ -237,7 +237,24 @@ impl ValueRefs {
                     self.walk_expr(a, defs);
                 }
             }
-            Expr::Ident(name) => self.reflect_call_arg(name, defs),
+            // As a value, the function takes the arguments without a default.
+            Expr::Ident(name) if !self.is_shadowed(name) && defs.contains_key(name) => {
+                let name = name.clone();
+                let required = defs[&name].iter().filter(|d| d.is_none()).count();
+                *e = crate::fn_values::function(required, |mut args| {
+                    pad(&name, &mut args, defs);
+                    Expr::Call {
+                        callee: Box::new(Expr::Ident(name)),
+                        args,
+                    }
+                });
+            }
+            Expr::Ident(_) => {}
+            Expr::AddrOf(inner) if matches!(**inner, Expr::Ident(_)) => {
+                if let Expr::Ident(name) = &**inner {
+                    self.reflect_call_arg(name, defs);
+                }
+            }
             Expr::Unary { expr, .. }
             | Expr::Deref(expr)
             | Expr::AddrOf(expr)

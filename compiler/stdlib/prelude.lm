@@ -1,0 +1,31 @@
+# Functions that every hosted program can call without an import. A file gets
+# the ones it uses, unless it defines the name itself (src/prelude.rs).
+
+# A new sorted list of the items. With `key`, sorts by what it returns.
+pub fn sorted(items, key = nil):
+    let out = [x for x in items]
+    if key == nil:
+        out.sort()
+    else:
+        out.sort_by(key)
+    return out
+
+# A new list of the items, last one first.
+pub fn reversed(items):
+    let out = [x for x in items]
+    out.reverse()
+    return out
+
+# Whether one of the booleans is true. Stops at the first.
+pub fn any(items):
+    for x in items:
+        if x:
+            return true
+    return false
+
+# Whether no boolean is false. Stops at the first that is.
+pub fn all(items):
+    for x in items:
+        if not x:
+            return false
+    return true

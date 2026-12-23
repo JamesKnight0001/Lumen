@@ -81,6 +81,19 @@ LumenVal lumen_str_split(LumenVal v, LumenVal sepv) {
     return out;
 }
 
+/* s.split() without a separator: the parts between runs of blanks. */
+LumenVal lumen_str_words(LumenVal v) {
+    LumenStr *s = as_str(v);
+    LumenVal out = lumen_list_new(4);
+    for (size_t i = 0; i < s->len;) {
+        size_t start = i;
+        while (i < s->len && !is_wsch(s->data[i])) i++;
+        if (i > start) lumen_list_push(out, lumen_str_new_len(s->data + start, i - start));
+        else i++;
+    }
+    return out;
+}
+
 LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
     LumenStr *s = as_str(v);
     LumenStr *sub = as_str(subv);

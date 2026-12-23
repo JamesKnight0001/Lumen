@@ -12,6 +12,7 @@ static MODULES: &[(&str, &str)] = &[
     ("core", include_str!("../stdlib/core.lm")),
     ("csv", include_str!("../stdlib/csv.lm")),
     ("toml", include_str!("../stdlib/toml.lm")),
+    (crate::prelude::MODULE, include_str!("../stdlib/prelude.lm")),
 ];
 
 /// The embedded source of module `name`, if the stdlib has one.
@@ -19,9 +20,9 @@ pub fn source(name: &str) -> Option<&'static str> {
     MODULES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
-/// Names of every embedded module.
+/// Names of every embedded module that a program can import.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    MODULES.iter().map(|(n, _)| *n)
+    MODULES.iter().map(|(n, _)| *n).filter(|n| *n != crate::prelude::MODULE)
 }
 
 /// Names of the `pub` structs of module `name`, such as `core.Text`.

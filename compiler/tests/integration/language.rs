@@ -519,3 +519,28 @@ fn words_of_other_languages_name_the_lumen_form() {
     assert!(err.contains("expected") && !err.contains("; "), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `sorted`, `reversed`, `any` and `all` come without an import, and a name
+/// of the program's own always wins.
+#[test]
+fn prelude_functions_give_way_to_own_names() {
+    let files = [
+        ("own.lm", "pub fn sorted(xs):\n    return \"mine\"\npub fn other():\n    return sorted([1])\n"),
+        ("helper.lm", "pub fn top(xs):\n    return reversed(sorted(xs))\n"),
+        ("prelude.lm", "pub fn hi(): return 1\n"),
+    ];
+    let cases = [
+        ("from helper import top\nprint(top([1, 3, 2]), sorted([2, 1]))\n", "[3, 2, 1] [1, 2]"),
+        ("from own import *\nprint(sorted([2, 1]), other(), any([true]))\n", "mine mine true"),
+        ("import own\nprint(own.sorted([2, 1]), sorted([2, 1]))\n", "mine [1, 2]"),
+        ("import prelude\nprint(prelude.hi(), all([true]))\n", "1 true"),
+        ("let sorted = 5\nprint(sorted)\n", "5"),
+        ("fn any(a, b): return a + b\nprint(any(1, 2))\n", "3"),
+    ];
+    for (i, (main, wanted)) in cases.iter().enumerate() {
+        let mut all = files.to_vec();
+        all.push(("main.lm", main));
+        let (out, err) = run_in_dir(&format!("prelude_{i}"), &all, "main.lm");
+        assert_eq!(out.trim(), *wanted, "{main}{err}");
+    }
+}

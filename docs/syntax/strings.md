@@ -72,6 +72,7 @@ print("ab" + "cd")              # abcd          (concatenation)
 print("ab".repeat(3))           # ababab
 print(",".join(["a", "b", "c"])) # a,b,c        (glue a list with this string)
 let parts = "a,b,c".split(",")   # ["a", "b", "c"]
+print(" two  words ".split())   # ["two", "words"]  (at runs of blanks; also words())
 ```
 
 ## Inspecting and transforming

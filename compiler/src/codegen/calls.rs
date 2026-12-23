@@ -342,6 +342,7 @@ impl Codegen {
             "capitalize" => Some("lumen_str_capitalize"),
             "swapcase" => Some("lumen_str_swapcase"),
             "trim" => Some("lumen_str_trim"),
+            "words" => Some("lumen_str_words"),
             "title" => Some("lumen_str_title"),
             "lstrip" => Some("lumen_str_lstrip"),
             "rstrip" => Some("lumen_str_rstrip"),

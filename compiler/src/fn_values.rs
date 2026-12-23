@@ -176,6 +176,11 @@ impl Pass {
                     self.expr(callee);
                 }
                 args.iter_mut().for_each(|a| self.expr(a));
+                // `min(a, b)` is `min([a, b])`.
+                let picks = matches!(&**callee, Expr::Ident(n) if n == "min" || n == "max");
+                if picks && args.len() >= 2 && self.is_builtin(callee) {
+                    *args = vec![Expr::List(std::mem::take(args))];
+                }
                 // With a number of digits, the result is no longer an integer.
                 if args.len() == 2 && matches!(&**callee, Expr::Ident(n) if n == "round") && self.is_builtin(callee) {
                     *e = Expr::Method {
@@ -236,7 +241,7 @@ impl Pass {
 }
 
 /// `fn(a0, a1) = call(a0, a1)`.
-fn function(count: usize, call: impl FnOnce(Vec<Expr>) -> Expr) -> Expr {
+pub(crate) fn function(count: usize, call: impl FnOnce(Vec<Expr>) -> Expr) -> Expr {
     let params: Vec<String> = (0..count).map(|i| format!("a{i}")).collect();
     let args = params.iter().cloned().map(Expr::Ident).collect();
     Expr::Lambda {

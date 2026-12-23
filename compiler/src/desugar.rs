@@ -41,9 +41,12 @@ fn record_user_methods(prog: &Program) {
     });
 }
 
-fn alias_method(obj: &Expr, name: &mut String) {
-    let Some(&(_, target)) = METHOD_ALIASES.iter().find(|(a, _)| *a == name.as_str()) else {
-        return;
+fn alias_method(obj: &Expr, name: &mut String, args: &[Expr]) {
+    let target = match METHOD_ALIASES.iter().find(|(a, _)| *a == name.as_str()) {
+        Some((_, target)) => target,
+        // Without a separator, `split` cuts at runs of blanks.
+        None if name == "split" && args.is_empty() => "words",
+        None => return,
     };
     if let Expr::Ident(m) = obj {
         if crate::builtins::is_module(m) {
@@ -438,8 +441,8 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
     // [#mf for #mf in xs if f(#mf)], but only when xs is provably list-like.
     // The `#mf{n}` name is unspellable in source, so it can't collide with a
     // user variable. Children are desugared first so nested map/filter compose.
-    if let Expr::Method { obj, name, .. } = e {
-        alias_method(obj, name);
+    if let Expr::Method { obj, name, args } = e {
+        alias_method(obj, name, args);
     }
 
     if let Expr::Method { obj, name, args } = e {

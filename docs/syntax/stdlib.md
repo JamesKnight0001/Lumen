@@ -20,8 +20,8 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `int(v)` | truncate a float toward zero or parse integer text; text must be a whole integer after surrounding whitespace, or it raises | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
 | `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
-| `min(list)` | smallest numeric element | `min([3,1,4])` -> `1` |
-| `max(list)` | largest numeric element | `max([3,1,4])` -> `4` |
+| `min(list)`, `min(a, b, ...)` | smallest number | `min([3,1,4])` -> `1` |
+| `max(list)`, `max(a, b, ...)` | largest number | `max(3, 4)` -> `4` |
 | `sum(list)` | sum (int if all ints, else float) | `sum([1,2,3])` -> `6` |
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
@@ -35,6 +35,9 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `input(prompt?)` | read a line, strip its newline, and return `nil` at EOF | `input("name? ")` -> `"Ada"` when the user enters Ada |
 | `round(x)` | round to the nearest integer, halves away from zero | `round(3.6)` -> `4` |
 | `round(x, digits)` | round to that many decimals, or to tens and hundreds with `-1` and `-2`; a float stays a float | `round(2.567, 2)` -> `2.57` |
+| `sorted(items)`, `sorted(items, key)` | a new sorted list, by what `key(item)` returns if given | `sorted(["bb","a"], len)` -> `["a","bb"]` |
+| `reversed(items)` | a new list, last item first | `reversed([1,2])` -> `[2,1]` |
+| `any(items)`, `all(items)` | whether one boolean is true, whether none is false | `any([false,true])` -> `true` |
 | `enumerate(xs)` | `[index, value]` pairs for a list | `enumerate(["a","b"])` -> `[[0,"a"],[1,"b"]]` |
 | `zip(a, b)` | pair elements of two lists up to shorter length | `zip([1,2], ["a","b"])` -> `[[1,"a"],[2,"b"]]` |
 | `likely(cond)` / `unlikely(cond)` | branch-prediction hints for `@nogc` native LLVM | `if likely(ok): ...` |
