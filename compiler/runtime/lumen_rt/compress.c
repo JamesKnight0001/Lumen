@@ -46,13 +46,13 @@ static void l2_mp_enc(LumenVal v, L2BBuf *b) {
             else { uint8_t t[5]; t[0] = 0xdb; l2_w32be(t + 1, (uint32_t)s->len); l2b_mem(b, t, 5); }
             l2b_mem(b, s->data, s->len);
         } else if (o->kind == OBJ_LIST) {
-            LumenList *l = (LumenList *)o;
+            LumenList *l = list_steady(box_ptr(o));
             if (l->len <= 15) l2b_push(b, (uint8_t)(0x90 | l->len));
             else if (l->len <= 0xffff) { uint8_t t[3] = { 0xdc, (uint8_t)(l->len >> 8), (uint8_t)l->len }; l2b_mem(b, t, 3); }
             else { uint8_t t[5]; t[0] = 0xdd; l2_w32be(t + 1, (uint32_t)l->len); l2b_mem(b, t, 5); }
             for (size_t i = 0; i < l->len; i++) l2_mp_enc(l->items[i], b);
         } else if (o->kind == OBJ_MAP) {
-            LumenMap *m = (LumenMap *)o;
+            LumenMap *m = map_steady(box_ptr(o));
             if (m->len <= 15) l2b_push(b, (uint8_t)(0x80 | m->len));
             else if (m->len <= 0xffff) { uint8_t t[3] = { 0xde, (uint8_t)(m->len >> 8), (uint8_t)m->len }; l2b_mem(b, t, 3); }
             else { uint8_t t[5]; t[0] = 0xdf; l2_w32be(t + 1, (uint32_t)m->len); l2b_mem(b, t, 5); }

@@ -1,0 +1,162 @@
+# Threads that change one list, map or set without a mutex. Each operation is
+# one step for the others: nothing is lost, nothing comes twice, and a thread
+# that reads never sees a list or map in the middle of a change.
+import json
+import set
+import sync
+import thread
+
+const THREADS = 4
+
+# Keys that run code of the program, which uses a shared map itself.
+struct Point:
+    x: int
+    seen: map
+
+impl Point:
+    fn __eq__(self, other):
+        self.seen["n"] = self.seen["n"] + 1
+        return self.x == other.x
+    fn __hash__(self):
+        return self.x * 7 if self.seen.has("n") else 0
+
+fn together(work, state):
+    let ts = [thread.spawn(work, {"id": id, "s": state}) for id in 0..THREADS]
+    mut sum = 0
+    for t in ts:
+        sum += thread.join(t)
+    return sum
+
+fn push(k):
+    let xs = k["s"]
+    for i in 0..10000:
+        xs.push(k["id"] * 10000 + i)
+    return 0
+
+fn set_keys(k):
+    let m = k["s"]
+    mut wrong = 0
+    for i in 0..5000:
+        let key = f"{k["id"]}-{i}"
+        m[key] = [k["id"], i]
+        # Other threads make the table grow and move meanwhile.
+        if m[key][1] != i or not m.has(f"{k["id"]}-{i / 2}"):
+            wrong += 1
+    return wrong
+
+fn remove_keys(k):
+    let m = k["s"]
+    mut wrong = 0
+    for i in 0..5000:
+        let old = m.remove(f"{k["id"]}-{i}")
+        if old == nil or old[1] != i:
+            wrong += 1
+    return wrong
+
+fn pop(k):
+    mut sum = 0
+    while true:
+        try:
+            sum += k["s"].pop()
+        catch e:
+            return sum
+
+fn change(k):
+    let xs = k["s"]
+    for i in 0..600:
+        xs.insert(0, i)
+        xs.push(i)
+        xs[i % 50] = i
+        if i % 7 == 0:
+            xs.sort()
+        if i % 11 == 0:
+            xs.reverse()
+        xs.extend([1, 2, 3])
+        try:
+            xs.remove(3)
+        catch e:
+            assert(e == "list.remove: value not in list")
+        if xs.len() > 3000:
+            for _ in 0..1000:
+                xs.pop()
+    return 0
+
+fn read(k):
+    let xs = k["s"]
+    mut wrong = 0
+    for i in 0..300:
+        for x in xs:
+            if x < 0 or x > 600:
+                wrong += 1
+        let copy = xs.copy()
+        if copy.len() < 50 or min(xs) < 0 or max(xs) > 600 or sum(xs) < 0:
+            wrong += 1
+        if json.parse(json.stringify(xs)) == nil or not f"{xs}".ends_with("]"):
+            wrong += 1
+        wrong += xs.map(fn(x) = x).filter(fn(x) = x > 600).len()
+        if xs[49] > 600 or xs.contains(-1):
+            wrong += 1
+    return wrong
+
+fn by_key(k):
+    let xs = k["s"]
+    for i in 0..60:
+        if k["id"] == 0:
+            xs.sort_by(fn(x) = -x)
+        else:
+            xs.push(k["id"] * 100 + i)
+    return 0
+
+fn mixed(k):
+    return change(k) if k["id"] % 2 == 0 else read(k)
+
+fn points(k):
+    for i in 0..500:
+        sync.mutex_lock(k["s"][0])
+        k["s"][1][Point(x: i, seen: k["s"][2])] = i
+        k["s"][1].remove(Point(x: i - 5, seen: k["s"][2]))
+        sync.mutex_unlock(k["s"][0])
+    return 0
+
+fn walk(k):
+    let m = k["s"]
+    mut wrong = 0
+    for i in 0..300:
+        if k["id"] % 2 == 0:
+            for j in 0..40:
+                m[f"{j}"] = f"{j}"
+                m.remove(f"{j - 20}")
+        else:
+            for key, value in m.items():
+                if key != value:
+                    wrong += 1
+            if json.parse(json.stringify(m)) == nil or m.keys().len() > 41:
+                wrong += 1
+    return wrong
+
+fn main():
+    let xs = []
+    together(push, xs)
+    print("push", xs.len(), sum(xs))
+    for id in 0..THREADS:
+        let own = xs.filter(fn(x) = x / 10000 == id)
+        print("order", id, own.len(), own.enumerate().all(fn(p) = p[1] == id * 10000 + p[0]))
+    print("pop", together(pop, xs), xs.len())
+
+    let m = {}
+    print("set", together(set_keys, m), m.len())
+    print("remove", together(remove_keys, m), m.len())
+
+    let shared = [0 for _ in 0..60]
+    print("mixed", together(mixed, shared))
+    print("walk", together(walk, {}))
+
+    let by_point = {}
+    let seen = {"n": 0}
+    print("points", together(points, [sync.mutex_new(), by_point, seen]), by_point.len() < 25, by_point[Point(x: 499, seen: seen)], seen["n"] > 1000)
+
+    # A sort that runs code of the program loses nothing either.
+    let sorted = [0 for _ in 0..40]
+    together(by_key, sorted)
+    sorted.sort()
+    print("sort_by", sorted.len(), sum(sorted), sorted[219])

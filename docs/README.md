@@ -47,6 +47,7 @@ Some blocks cannot run on their own. Mark them after the opening
 | Fence | Meaning |
 | --- | --- |
 | `lumen,no-run: <reason>` | Shown but not run, such as a server that never exits. The reason is required. |
+| `lumen,native` | Runs only as a native program, for code that starts threads. |
 | `lumen,after-previous` | Runs after the page's previous Lumen block, for a section that uses earlier declarations. |
 | `lumen,file: <name>.lm` | Saved as that file next to the page's later blocks, for multi-file examples. |
 | `lumen,error` | Must fail. Its last `# error: <text>` comment must appear in the error. |

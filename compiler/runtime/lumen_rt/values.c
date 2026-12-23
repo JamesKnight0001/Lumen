@@ -386,6 +386,7 @@ typedef struct {
     int kind;
     int rc;
     int gc_mark;
+    uint32_t state;  // see changes.c
     size_t len;
     size_t cap;
     LumenVal *items;
@@ -433,6 +434,7 @@ typedef struct {
     int kind;
     int rc;
     int gc_mark;
+    uint32_t state;  // see changes.c
     size_t len;
     size_t used; // order slots, including deletions
     size_t cap;

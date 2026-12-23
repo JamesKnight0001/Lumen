@@ -269,7 +269,7 @@ LumenVal lumen_net_unix_connect(LumenVal pv) {
 LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
     LumenVal out = lumen_list_new(0);
     if (!lumen_is_ptr(fv) || obj_kind(fv) != OBJ_LIST) return out;
-    LumenList *fl = (LumenList *)unbox_ptr(fv);
+    LumenList *fl = list_steady(fv);
     if (fl->len == 0) return out;
     int64_t ms = lumen_to_int(tv);
 #ifdef _WIN32

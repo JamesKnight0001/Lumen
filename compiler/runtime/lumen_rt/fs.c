@@ -18,7 +18,7 @@ static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len, const char *who) {
             return rt_scratch_add(buf);
         }
         if (o && o->kind == OBJ_LIST) {
-            LumenList *l = (LumenList *)o;
+            LumenList *l = list_steady(box_ptr(o));
             uint8_t *buf = (uint8_t *)malloc(l->len ? l->len : 1);
             if (!buf) { *out_len = 0; return NULL; }
             for (size_t i = 0; i < l->len; i++) {

@@ -27,6 +27,7 @@ LumenVal lumen_list_new(int64_t n) {
     gc_register(l);
     l->kind = OBJ_LIST;
     l->rc = 1;
+    l->state = 0;
     l->len = 0;
     l->cap = n > 0 ? (size_t)n : (size_t)4;
     l->items = xalloc(lumen_size_mul(l->cap, sizeof(LumenVal), "list too large"));
@@ -42,6 +43,7 @@ LumenVal lumen_list_new_arena(int64_t n) {
     arena_track(l);
     l->kind = OBJ_LIST;
     l->rc = ARENA_RC;
+    l->state = 0;
     l->len = 0;
     l->cap = n > 0 ? (size_t)n : (size_t)4;
     l->items = arena_alloc(lumen_size_mul(l->cap, sizeof(LumenVal), "list too large"));
@@ -57,15 +59,31 @@ static void lumen_list_grow(LumenList *l, size_t next_len) {
         LumenVal *ni = arena_alloc(bytes);
         memcpy(ni, l->items, lumen_size_mul(l->len, sizeof(LumenVal), "list too large"));
         l->items = ni;
+    } else if (is_shared(l)) {
+        /* All of the old memory: a reader may have an earlier, higher length. */
+        LumenVal *ni = xalloc_uninit(bytes), *old = l->items;
+        memcpy(ni, old, l->cap * sizeof(LumenVal));
+        __atomic_store_n(&l->items, ni, __ATOMIC_RELEASE);
+        gc_retire(old, l->cap * sizeof(LumenVal));
     } else {
         l->items = xrealloc(l->items, bytes);
     }
     l->cap = ncap;
 }
 
+/* An item that comes last needs no mark in `state`: those before it stay. */
+static __attribute__((noinline)) void list_push_shared(LumenList *l, LumenVal v) {
+    gc_share(v);
+    LumenLock *held = change_lock_of(l);
+    lumen_lock_acq(held);
+    if (l->len == l->cap) lumen_list_grow(l, l->len + 1);
+    __atomic_store_n(&l->items[l->len], v, __ATOMIC_RELAXED);
+    __atomic_store_n(&l->len, l->len + 1, __ATOMIC_RELEASE);
+    lumen_lock_rel(held);
+}
 void lumen_list_push(LumenVal lst, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
-    gc_write(l, v);
+    if (is_shared(l)) { list_push_shared(l, v); return; }
     size_t next_len = lumen_size_add(l->len, 1, "list too large");
     if (l->len == l->cap) {
         lumen_list_grow(l, next_len);
@@ -75,13 +93,21 @@ void lumen_list_push(LumenVal lst, LumenVal v) {
 }
 LumenVal lumen_list_get(LumenVal lst, int64_t i) {
     LumenList *l = unbox_ptr(lst);
-    if (i < 0 || (size_t)i >= l->len) { lumen_die("index out of range"); }
-    return l->items[i];
+    LumenVal v;
+    if (i < 0 || !list_at(l, (size_t)i, &v)) lumen_die("index out of range");
+    return v;
+}
+static __attribute__((noinline)) void list_set_shared(LumenList *l, int64_t i, LumenVal v) {
+    gc_share(v);
+    LumenLock *held = change_begin(l, &l->state);
+    if (i < 0 || (size_t)i >= l->len) change_fail(held, &l->state, "index out of range");
+    __atomic_store_n(&l->items[i], v, __ATOMIC_RELAXED);
+    change_end(held, &l->state);
 }
 void lumen_list_set(LumenVal lst, int64_t i, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
+    if (is_shared(l)) { list_set_shared(l, i, v); return; }
     if (i < 0 || (size_t)i >= l->len) { lumen_die("index out of range"); }
-    gc_write(l, v);
     l->items[i] = v;
 }
 enum {
@@ -623,11 +649,13 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
         if (a == b) return 0;
         if (depth == ORDER_DEPTH) lumen_die("lists are nested too deep to order them");
         LumenList *x = (LumenList *)unbox_ptr(a), *y = (LumenList *)unbox_ptr(b);
-        for (size_t i = 0; i < x->len && i < y->len; i++) {
-            int order = value_order(x->items[i], y->items[i], depth + 1);
+        LumenVal xi, yi;
+        for (size_t i = 0; ; i++) {
+            int more_x = list_at(x, i, &xi), more_y = list_at(y, i, &yi);
+            if (!more_x || !more_y) return more_x - more_y;
+            int order = value_order(xi, yi, depth + 1);
             if (order != 0) return order;
         }
-        return x->len < y->len ? -1 : x->len > y->len;
     }
     if (lumen_has_ops) {
         void *less_a = lumen_find_op(a, LUMEN_OP_LT), *less_b = lumen_find_op(b, LUMEN_OP_LT);

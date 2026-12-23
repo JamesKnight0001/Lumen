@@ -18,19 +18,24 @@ __attribute__((noinline, cold))
 static void idx_grow(LumenMap *m) {
     size_t cap = lumen_size_mul(m->idx_cap, 2, "map index too large");
     size_t bbytes = lumen_size_mul(cap, sizeof(LumenMapBucket), "map index too large");
-    if (m->rc == ARENA_RC) {
-        m->buckets = arena_alloc(bbytes);
-    } else {
-        m->buckets = xrealloc(m->buckets, bbytes);
-    }
-    m->idx_cap = cap;
-    memset(m->buckets, 0, bbytes);
+    LumenMapBucket *old = m->buckets;
+    int shared = is_shared(m);
+    LumenMapBucket *buckets = m->rc == ARENA_RC ? arena_alloc(bbytes)
+                              : shared          ? xalloc_uninit(bbytes)
+                                                : xrealloc(old, bbytes);
+    memset(buckets, 0, bbytes);
     size_t cursor = 0;
     const LumenMapEntry *entry;
     while ((entry = map_next_entry(m, &cursor))) {
         size_t h = val_hash(entry->key);
-        m->buckets[idx_empty(m, h)] = (LumenMapBucket){(uint32_t)cursor, hash_frag(h)};
+        size_t i = h & (cap - 1);
+        while (buckets[i].slot) i = (i + 1) & (cap - 1);
+        buckets[i] = (LumenMapBucket){(uint32_t)cursor, hash_frag(h)};
     }
+    /* In this order for map_find_shared. */
+    __atomic_store_n(&m->buckets, buckets, __ATOMIC_RELEASE);
+    __atomic_store_n(&m->idx_cap, cap, __ATOMIC_RELEASE);
+    if (shared) gc_retire(old, cap / 2 * sizeof(LumenMapBucket));
 }
 
 static inline int map_key_eq(LumenVal stored, LumenVal key, int int_key) {
@@ -120,19 +125,28 @@ static void map_grow_entries(LumenMap *m) {
         LumenMapEntry *ne = arena_alloc(bytes);
         memcpy(ne, m->entries, lumen_size_mul(m->used, sizeof(LumenMapEntry), "map too large"));
         m->entries = ne;
+    } else if (is_shared(m)) {
+        LumenMapEntry *ne = xalloc_uninit(bytes), *old = m->entries;
+        memcpy(ne, old, m->cap * sizeof(LumenMapEntry));
+        __atomic_store_n(&m->entries, ne, __ATOMIC_RELEASE);
+        gc_retire(old, m->cap * sizeof(LumenMapEntry));
     } else {
         m->entries = xrealloc(m->entries, bytes);
     }
     m->cap = ncap;
 }
 
-void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
-    LumenMap *m = as_map(mv);
-    if (__builtin_expect(m->gc_mark == GC_SHARED, 0)) {
-        gc_share(key);
-        gc_share(val);
-    }
-    size_t h = val_hash(key);
+/* Whether to hash or compare this key may run code of the program. */
+static int key_runs_code(LumenVal key) {
+    return lumen_find_op(key, LUMEN_OP_EQ) || lumen_find_op(key, LUMEN_OP_HASH);
+}
+
+/* A change of a map, with its lock if it is shared. */
+static inline LumenLock *map_change_begin(LumenMap *m) {
+    return m->state & STATE_KEYS_RUN_CODE ? NULL : change_begin(m, &m->state);
+}
+
+static inline void map_put(LumenMap *m, LumenVal key, size_t h, LumenVal val) {
     size_t i;
     uint32_t slot = idx_probe(m, key, h, &i);
     if (slot) {
@@ -151,21 +165,83 @@ void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
         i = idx_empty(m, h);
     }
     m->entries[m->used++] = (LumenMapEntry){key, val};
-    m->buckets[i] = (LumenMapBucket){(uint32_t)m->used, hash_frag(h)};
+    /* The slot last: map_find_shared goes from there to the entry. */
+    m->buckets[i].frag = hash_frag(h);
+    __atomic_store_n(&m->buckets[i].slot, (uint32_t)m->used, __ATOMIC_RELEASE);
     m->len = len;
 }
 
-LumenVal lumen_map_get(LumenVal mv, LumenVal key) {
+static __attribute__((noinline)) void map_set_shared(LumenMap *m, LumenVal key, LumenVal val) {
+    gc_share(key);
+    gc_share(val);
+    size_t h = val_hash(key);
+    LumenLock *held = map_change_begin(m);
+    if (m->used >= UINT32_MAX - 1 && m->used == m->len) change_fail(held, &m->state, "map too large");
+    map_put(m, key, h, val);
+    change_end(held, &m->state);
+}
+
+void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
     LumenMap *m = as_map(mv);
+    if (__builtin_expect(lumen_has_ops, 0) && !(m->state & STATE_KEYS_RUN_CODE) && key_runs_code(key)) {
+        LumenLock *held = change_begin(m, &m->state);
+        m->state |= STATE_KEYS_RUN_CODE;
+        change_end(held, &m->state);
+    }
+    if (is_shared(m)) { map_set_shared(m, key, val); return; }
+    map_put(m, key, val_hash(key), val);
+}
+
+/* Finds a key while other threads may change the map. All that it can come
+   across is valid memory: slots belong to entries that exist, and larger
+   tables are stored before their sizes. The answer counts if `state` is the
+   same before and after. */
+static __attribute__((noinline)) int map_find_shared(LumenMap *m, LumenVal key, LumenVal *val) {
+    size_t h = val_hash(key);
+    uint32_t frag = hash_frag(h);
+    int int_key = is_int(key);
+    for (int tries = 0; tries < 8; tries++) {
+        uint32_t seen = __atomic_load_n(&m->state, __ATOMIC_ACQUIRE);
+        if (seen & (STATE_CHANGING | STATE_KEYS_RUN_CODE)) break;
+        size_t mask = __atomic_load_n(&m->idx_cap, __ATOMIC_ACQUIRE) - 1;
+        const LumenMapBucket *buckets = __atomic_load_n(&m->buckets, __ATOMIC_ACQUIRE);
+        int found = 0;
+        for (size_t n = 0, i = h & mask; n <= mask; n++, i = (i + 1) & mask) {
+            uint32_t slot = __atomic_load_n(&buckets[i].slot, __ATOMIC_ACQUIRE);
+            if (!slot) break;
+            if (__atomic_load_n(&buckets[i].frag, __ATOMIC_RELAXED) != frag) continue;
+            const LumenMapEntry *entry = &__atomic_load_n(&m->entries, __ATOMIC_ACQUIRE)[slot - 1];
+            if (!map_key_eq(__atomic_load_n(&entry->key, __ATOMIC_RELAXED), key, int_key)) continue;
+            *val = __atomic_load_n(&entry->val, __ATOMIC_RELAXED);
+            found = 1;
+            break;
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&m->state, __ATOMIC_RELAXED) == seen) return found;
+    }
+    LumenLock *held = m->state & STATE_KEYS_RUN_CODE ? NULL : change_lock_of(m);
+    if (held) lumen_lock_acq(held);
     ptrdiff_t found = map_find(m, key);
-    if (found >= 0) return m->entries[found].val;
-    return lumen_nil();
+    if (found >= 0) *val = m->entries[found].val;
+    if (held) lumen_lock_rel(held);
+    return found >= 0;
+}
+static inline int map_read(LumenMap *m, LumenVal key, LumenVal *val) {
+    if (is_shared(m)) return map_find_shared(m, key, val);
+    ptrdiff_t found = map_find(m, key);
+    if (found < 0) return 0;
+    *val = m->entries[found].val;
+    return 1;
+}
+
+LumenVal lumen_map_get(LumenVal mv, LumenVal key) {
+    LumenVal val;
+    return map_read(as_map(mv), key, &val) ? val : lumen_nil();
 }
 
 LumenVal lumen_map_index_get(LumenVal mv, LumenVal key) {
-    LumenMap *m = as_map(mv);
-    ptrdiff_t found = map_find(m, key);
-    if (found < 0) {
+    LumenVal val;
+    if (!map_read(as_map(mv), key, &val)) {
         /* Name the key, quoting strings, as the interpreter and VM do. */
         char msg[160];
         LumenVal ks = lumen_to_str(key);
@@ -174,22 +250,22 @@ LumenVal lumen_map_index_get(LumenVal mv, LumenVal key) {
         else snprintf(msg, sizeof msg, "key not found: %.120s", k);
         lumen_die(msg);
     }
-    return m->entries[found].val;
+    return val;
 }
 
 LumenVal lumen_map_get_or(LumenVal mv, LumenVal key, LumenVal dflt) {
-    LumenMap *m = as_map(mv);
-    ptrdiff_t found = map_find(m, key);
-    return found >= 0 ? m->entries[found].val : dflt;
+    LumenVal val;
+    return map_read(as_map(mv), key, &val) ? val : dflt;
 }
 
 LumenVal lumen_map_has(LumenVal mv, LumenVal key) {
-    LumenMap *m = as_map(mv);
-    return map_find(m, key) >= 0 ? lumen_true() : lumen_false();
+    LumenVal val;
+    return lumen_bool(map_read(as_map(mv), key, &val));
 }
 
 LumenVal lumen_map_keys(LumenVal mv) {
-    LumenMap *m = as_map(mv);
+    (void)as_map(mv);
+    LumenMap *m = map_steady(mv);
     LumenVal out = lumen_list_new((int64_t)m->len);
     size_t cursor = 0;
     const LumenMapEntry *entry;
@@ -197,7 +273,8 @@ LumenVal lumen_map_keys(LumenVal mv) {
     return out;
 }
 LumenVal lumen_map_values(LumenVal mv) {
-    LumenMap *m = as_map(mv);
+    (void)as_map(mv);
+    LumenMap *m = map_steady(mv);
     LumenVal out = lumen_list_new((int64_t)m->len);
     size_t cursor = 0;
     const LumenMapEntry *entry;
@@ -207,7 +284,8 @@ LumenVal lumen_map_values(LumenVal mv) {
 // items() -> list of [key, value] pairs, in insertion order. Pairs with
 // destructuring so `for k, v in m.items()` works.
 LumenVal lumen_map_items(LumenVal mv) {
-    LumenMap *m = as_map(mv);
+    (void)as_map(mv);
+    LumenMap *m = map_steady(mv);
     LumenVal out = lumen_list_new((int64_t)m->len);
     size_t cursor = 0;
     const LumenMapEntry *entry;

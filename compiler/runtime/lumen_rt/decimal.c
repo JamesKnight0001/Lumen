@@ -173,6 +173,11 @@ LumenVal lumen_range_step(LumenVal lov, LumenVal hiv, LumenVal stv) {
 static LumenList *l1_snapshot_list(LumenVal lv, const char *who, LumenVal *snap_out) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die(who);
     LumenList *l = (LumenList *)unbox_ptr(lv);
+    if (is_shared(l)) {
+        LumenList *copy = list_copy_shared(l);
+        *snap_out = box_ptr(copy);
+        return copy;
+    }
     LumenVal snap = lumen_list_new((int64_t)l->len);
     LumenList *s = (LumenList *)unbox_ptr(snap);
     if (l->len > 0) { memcpy(s->items, l->items, l->len * sizeof(LumenVal)); s->len = l->len; }
@@ -194,7 +199,7 @@ LumenVal lumen_list_flat_map(LumenVal lv, LumenVal f) {
     for (size_t i = 0; i < s->len; i++) {
         LumenVal r = ask1(f, s->items[i]);
         if (lumen_is_ptr(r) && obj_kind(r) == OBJ_LIST) {
-            LumenList *sub = (LumenList *)unbox_ptr(r);
+            LumenList *sub = list_steady(r);
             for (size_t j = 0; j < sub->len; j++) lumen_list_push(out, sub->items[j]);
         } else {
             lumen_list_push(out, r);
@@ -225,7 +230,7 @@ LumenVal lumen_list_chunk(LumenVal lv, LumenVal nv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("chunk() on non-list");
     int64_t sz = lumen_require_int(nv, "chunk: size must be int");
     if (sz <= 0) lumen_die("chunk(): size must be > 0");
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new(0);
     for (size_t i = 0; i < l->len; i += (size_t)sz) {
         size_t end = i + (size_t)sz; if (end > l->len) end = l->len;
@@ -251,7 +256,7 @@ LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
 LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
     if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arg 1 must be list");
     if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) lumen_die("zip() arg 2 must be list");
-    LumenList *a = (LumenList *)unbox_ptr(av), *b = (LumenList *)unbox_ptr(bv);
+    LumenList *a = list_steady(av), *b = list_steady(bv);
     size_t n = a->len < b->len ? a->len : b->len;
     LumenVal out = lumen_list_new((int64_t)n);
     for (size_t i = 0; i < n; i++) {
@@ -263,7 +268,7 @@ LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
 }
 LumenVal lumen_list_enumerate(LumenVal lv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("enumerate() requires a list");
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new((int64_t)l->len);
     for (size_t i = 0; i < l->len; i++) {
         LumenVal pair = lumen_list_new(2);

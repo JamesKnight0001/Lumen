@@ -140,7 +140,7 @@ static void *l2b_sq_prepare_bound(void *db, LumenVal sv, LumenVal params, const 
         *err = l2b_sq.errmsg ? l2b_sq.errmsg(db) : "prepare failed";
         return NULL;
     }
-    LumenList *l = (LumenList *)unbox_ptr(params);
+    LumenList *l = list_steady(params);
     for (size_t i = 0; i < l->len; i++) {
         LumenVal v = l->items[i];
         int idx = (int)i + 1, rc;
@@ -336,7 +336,7 @@ static void l2c_strides(const size_t *sh, size_t nd, size_t *st) {
 }
 static size_t *l2c_parse_shape(LumenVal lv, size_t *out_nd, const char *who) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die(who);
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     *out_nd = l->len;
     size_t *sh = (size_t *)rt_alloc((l->len ? l->len : 1) * sizeof(size_t));
     for (size_t i = 0; i < l->len; i++) {
@@ -426,7 +426,7 @@ LumenVal lumen_tensor_nd_from_list(LumenVal sv, LumenVal dv, LumenVal vv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_from_list");
     L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) { free(sh); lumen_die("tensor.nd_from_list: unknown dtype"); }
     if (!lumen_is_ptr(vv) || obj_kind(vv) != OBJ_LIST) { free(sh); lumen_die("tensor.nd_from_list: expected list"); }
-    LumenList *vs = (LumenList *)unbox_ptr(vv);
+    LumenList *vs = list_steady(vv);
     size_t n = l2c_shape_numel(sh, nd);
     if (vs->len != n) { free(sh); lumen_die("tensor.nd_from_list: element count mismatch"); }
     double *data = (double *)rt_alloc((n ? n : 1) * sizeof(double));

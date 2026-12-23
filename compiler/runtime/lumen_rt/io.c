@@ -454,7 +454,7 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     const char *cmd = lumen_cstr(cmdv);
     if (!cmd) return lumen_from_int(0);
     if (!lumen_is_ptr(argsv) || obj_kind(argsv) != OBJ_LIST) return lumen_from_int(0);
-    LumenList *al = (LumenList *)unbox_ptr(argsv);
+    LumenList *al = list_steady(argsv);
 #ifdef _WIN32
     SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
     HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;

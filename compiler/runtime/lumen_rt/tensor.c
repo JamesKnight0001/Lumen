@@ -61,7 +61,7 @@ LumenVal lumen_tensor_from_list(LumenVal rv, LumenVal cv, LumenVal lv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("tensor.from_list: expected list");
-    LumenList *lst = (LumenList *)unbox_ptr(lv);
+    LumenList *lst = list_steady(lv);
     size_t n = (size_t)r * (size_t)c;
     if (lst->len != n) lumen_die("tensor.from_list: element count mismatch");
     LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
@@ -426,7 +426,7 @@ LumenVal lumen_cffi_call_raw(LumenVal fn_v, LumenVal args_v, LumenVal ret_kind_v
     int64_t rk = lumen_require_int(ret_kind_v, "cffi.call_raw: ret_kind must be int");
     if (!lumen_is_ptr(args_v) || obj_kind(args_v) != OBJ_LIST)
         lumen_die("cffi.call_raw: args must be a list of integer or pointer words");
-    LumenList *args = (LumenList *)unbox_ptr(args_v);
+    LumenList *args = list_steady(args_v);
     if (args->len > 16) lumen_die("cffi.call_raw: max 16 arguments");
     int64_t argc = (int64_t)args->len;
     int64_t words[16] = {0};

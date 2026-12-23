@@ -21,8 +21,33 @@ At loop back-edges and calls, the collector periodically examines the objects cr
 **Objects between threads.** An object becomes shared, with everything it refers to, when another thread can reach it: when it goes into a channel, a `deque`, a `heap` or a `static`, when it is the function, argument or result of a thread, and when it is stored in an object that is shared already. No code is needed for this. After enough new shared objects, or on `gc.collect()`, one thread asks the others to stand still for a moment and collects the objects of all of them. A thread that waits for a lock, a channel, a socket or a timer in the runtime stands still already. When a thread does not stop within 10 ms, the collection frees nothing and is tried again 100 ms later at the earliest.
 
 - A thread that stays for long inside a C function called through `extern "C"`, or in a `@nogc` loop, cannot stand still. The program runs on, but shared objects are not freed until the thread returns. Call `gc.collect()` afterwards if the memory has to go back at once.
-- The collector keeps objects valid. It does not order their use: when two threads change one list, map or struct, protect it with `sync.mutex_*`, or hand it over through a channel.
 - A thread of a C host can call the exports of a Lumen DLL without any preparation and can end at any time. [Hosted DLLs](dlls.md)
+
+**Changes by several threads.** Threads may change one list, map or set without a mutex. Each operation, such as `push`, `pop`, `insert`, `remove`, `sort` or `m[key] = value`, is one step for the other threads: no item is lost, and no thread sees half of a change. Only shared objects pay for this. A thread that reads does not wait for others that read.
+
+Several operations together are not one step. Between `m[key]` and `m[key] = ...` another thread can store its own value, so a counter or a "look first, then store" needs a mutex:
+
+```lumen,native
+import sync
+import thread
+
+fn count(k):
+    for i in 0..1000:
+        k["done"].push(i)                # one operation: no mutex
+        sync.mutex_lock(k["lock"])       # read, add and store: a mutex
+        k["totals"]["sum"] += i
+        sync.mutex_unlock(k["lock"])
+
+let k = {"done": [], "totals": {"sum": 0}, "lock": sync.mutex_new()}
+let threads = [thread.spawn(count, k) for _ in 0..4]
+for t in threads:
+    thread.join(t)
+print(k["done"].len(), k["totals"]["sum"])  # 4000 1998000
+```
+
+- `for x in items`, `str`, `json.stringify` and other functions that go through a whole shared list or map use a copy from the moment when they start. For a large list that is read very often, pass each thread its own part.
+- `sort_by`, and `sort` with your `__lt__`, run your code. If another thread changes the list meanwhile, they start again, and they raise an error when that never ends.
+- A map or set whose keys are structs with your own `__eq__` or `__hash__` does need a mutex when several threads use it and one of them changes it.
 
 The native compiler can place a local list, map or struct in a per-call arena when escape analysis can show that it stays inside that call. Returning it, capturing it in a closure or passing it to an unfamiliar method can require ordinary managed allocation. On return the runtime releases the call’s arena allocations together. [How it runs fast](performance.md)
 

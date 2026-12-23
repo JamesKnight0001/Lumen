@@ -140,12 +140,58 @@ static void sort_any(LumenVal *a, LumenVal *b, size_t n, size_t w) {
     memcpy(a, b, n * w * sizeof(LumenVal));
 }
 
+static __attribute__((noinline)) int sort_plain_items(LumenVal *a, LumenVal *b, size_t n) {
+    return sort_plain(a, b, n, 1);
+}
+
+/* ---- Lists that several threads can change ----
+   The order may run code of the program, so a copy is sorted without a lock.
+   It counts only if the list is the same as before; otherwise all is done
+   again. Items that were added at the end meanwhile stay there. */
+#define SORT_TRIES 100
+#define SORT_CHANGED \
+    "other threads changed the list each time while it was sorted: use a mutex"
+
+static int list_put_sorted(LumenList *l, uint32_t seen, const LumenVal *sorted, size_t n, size_t w) {
+    LumenLock *held = change_begin(l, &l->state);
+    int same = !held || l->state == seen + STATE_STEP;
+    if (same)
+        for (size_t i = 0; i < n && i < l->len; i++)
+            __atomic_store_n(&l->items[i], sorted[i * w + w - 1], __ATOMIC_RELAXED);
+    change_end(held, &l->state);
+    return same;
+}
+/* Numbers and strings can be sorted in place, because no code runs. */
+static int list_sort_locked(LumenList *l) {
+    LumenLock *held = change_begin(l, &l->state);
+    LumenVal *spare = xalloc_uninit((l->len + 1) * sizeof(LumenVal));
+    int done = sort_plain_items(l->items, spare, l->len);
+    change_end(held, &l->state);
+    xfree(spare);
+    return done;
+}
+static void list_sort_shared(LumenVal lst) {
+    LumenList *l = (LumenList *)unbox_ptr(lst);
+    volatile LumenVal keep, keep_spare;
+    for (int tries = 0; tries < SORT_TRIES; tries++) {
+        if (tries == 3 && list_sort_locked(l)) return;
+        LumenList *s = l1_snapshot_list(lst, "sort() on non-list", (LumenVal *)&keep);
+        LumenList *spare = l1_snapshot_list(box_ptr(s), "sort() on non-list", (LumenVal *)&keep_spare);
+        if (!sort_plain_items(s->items, spare->items, s->len)) sort_any(s->items, spare->items, s->len, 1);
+        int done = list_put_sorted(l, s->state, s->items, s->len, 1);
+        (void)keep; (void)keep_spare;
+        if (done) return;
+    }
+    lumen_die(SORT_CHANGED);
+}
+
 void lumen_list_sort(LumenVal lst) {
     LumenList *l = (LumenList *)unbox_ptr(lst);
     if (l->len < 2) return;
+    if (is_shared(l)) { list_sort_shared(lst); return; }
     volatile LumenVal keep, keep_spare;
     LumenList *s = l1_snapshot_list(lst, "sort() on non-list", (LumenVal *)&keep);
-    if (sort_plain(l->items, s->items, l->len, 1)) { (void)keep; return; }
+    if (sort_plain_items(l->items, s->items, l->len)) { (void)keep; return; }
     /* The order may fail or run `__lt__`: the list changes when all is done. */
     LumenList *spare = l1_snapshot_list(lst, "sort() on non-list", (LumenVal *)&keep_spare);
     sort_any(s->items, spare->items, s->len, 1);
@@ -153,10 +199,10 @@ void lumen_list_sort(LumenVal lst) {
     (void)keep; (void)keep_spare;
 }
 
-LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
+static int list_sort_by_once(LumenVal lv, LumenVal f) {
     volatile LumenVal keep, keep_spare;
     LumenList *s = l1_snapshot_list(lv, "sort_by() on non-list", (LumenVal *)&keep);
-    if (s->len < 2) { (void)keep; return lumen_nil(); }
+    if (s->len < 2) { (void)keep; return 1; }
     /* Records of a key and its item. */
     LumenVal records = lumen_list_new((int64_t)s->len * 2);
     for (size_t i = 0; i < s->len; i++) {
@@ -167,8 +213,12 @@ LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
     LumenVal *sorted = ((LumenList *)unbox_ptr(records))->items;
     if (!sort_plain(sorted, spare->items, s->len, 2))
         sort_any(sorted, spare->items, s->len, 2);
-    LumenList *l = (LumenList *)unbox_ptr(lv);
-    for (size_t i = 0; i < s->len && i < l->len; i++) l->items[i] = sorted[i * 2 + 1];
+    int done = list_put_sorted((LumenList *)unbox_ptr(lv), s->state, sorted, s->len, 2);
     (void)keep; (void)keep_spare;
+    return done;
+}
+LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
+    for (int tries = 0; !list_sort_by_once(lv, f); tries++)
+        if (tries == SORT_TRIES) lumen_die(SORT_CHANGED);
     return lumen_nil();
 }

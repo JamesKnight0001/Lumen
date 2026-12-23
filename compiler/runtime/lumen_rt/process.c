@@ -154,7 +154,7 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     if (!lumen_is_ptr(argsv) || ((LumenObj *)unbox_ptr(argsv))->kind != OBJ_LIST) {
         lumen_die("proc.run: second argument must be list<str>");
     }
-    LumenList *args = (LumenList *)unbox_ptr(argsv);
+    LumenList *args = list_steady(argsv);
     size_t cn = 0;
     const char *cmd = rt_str_ptr(cmdv, &cn);
 #ifdef _WIN32
@@ -469,7 +469,7 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     size_t hcap = 64, hlen_str = 0;
     char *hdrs = (char *)rt_alloc_zero(1, hcap);
     if (lumen_is_ptr(headers_val) && ((LumenObj *)unbox_ptr(headers_val))->kind == OBJ_MAP) {
-        LumenMap *mp = (LumenMap *)unbox_ptr(headers_val);
+        LumenMap *mp = map_steady(headers_val);
         size_t cur = 0;
         const LumenMapEntry *ent;
         while ((ent = map_next_entry(mp, &cur)) != NULL) {

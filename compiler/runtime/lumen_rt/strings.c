@@ -298,7 +298,7 @@ LumenVal lumen_str_zfill(LumenVal v, LumenVal wv) {
 
 LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
     LumenStr *sep = as_str(sepv);
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     size_t total = 0;
     for (size_t i = 0; i < l->len; i++) {
         LumenStr *e = as_str(l->items[i]);
@@ -322,13 +322,13 @@ LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
 }
 
 LumenVal lumen_list_contains(LumenVal lst, LumenVal v) {
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     for (size_t i = 0; i < l->len; i++) if (vals_eq(l->items[i], v)) return lumen_true();
     return lumen_false();
 }
 
 LumenVal lumen_list_index(LumenVal lst, LumenVal v) {
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     for (size_t i = 0; i < l->len; i++) if (vals_eq(l->items[i], v)) return lumen_from_int((int64_t)i);
     return lumen_from_int(-1);
 }
@@ -339,7 +339,7 @@ LumenVal lumen_list_count(LumenVal lst, LumenVal v) {
     if (lumen_is_ptr(lst) && ((LumenObj *)unbox_ptr(lst))->kind == OBJ_STR) {
         return lumen_str_count(lst, v);
     }
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     int64_t n = 0;
     for (size_t i = 0; i < l->len; i++) if (vals_eq(l->items[i], v)) n++;
     return lumen_from_int(n);
@@ -382,6 +382,7 @@ LumenVal lumen_map_new(void) {
     gc_register(m);
     m->kind = OBJ_MAP;
     m->rc = 1;
+    m->state = 0;
     m->len = 0;
     m->used = 0;
     m->cap = 4;
@@ -397,6 +398,7 @@ LumenVal lumen_map_new_arena(void) {
     arena_track(m);
     m->kind = OBJ_MAP;
     m->rc = ARENA_RC;
+    m->state = 0;
     m->len = 0;
     m->used = 0;
     m->cap = 4;

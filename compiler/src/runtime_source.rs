@@ -18,6 +18,7 @@ runtime_parts![
     "values",
     "errors",
     "gc",
+    "changes",
     "shared",
     "faults",
     "objects",
@@ -88,11 +89,16 @@ mod tests {
     fn errors_are_not_raised_while_a_lock_is_held() {
         let source = super::RUNTIME.replace("\r\n", "\n");
         for function in source.split("\n}\n") {
-            let Some(taken) = function.find("lumen_lock_acq(") else { continue };
-            let Some(released) = function.rfind("lumen_lock_rel(") else { continue };
-            let held = function.get(taken..released).unwrap_or("");
-            for raising in ["lumen_die(", "lumen_require_"] {
-                assert!(!held.contains(raising), "use lumen_die_unlock, or check before the lock, in\n{function}");
+            for (take, release) in [("lumen_lock_acq(", "lumen_lock_rel("), ("change_begin(", "change_end(")] {
+                let Some(taken) = function.find(take) else { continue };
+                let Some(released) = function.rfind(release) else { continue };
+                let held = function.get(taken..released).unwrap_or("");
+                for raising in ["lumen_die(", "lumen_require_"] {
+                    assert!(
+                        !held.contains(raising),
+                        "use lumen_die_unlock or change_fail, or check before the lock, in\n{function}"
+                    );
+                }
             }
         }
     }

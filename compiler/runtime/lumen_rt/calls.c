@@ -514,33 +514,29 @@ LumenVal lumen_com_vcall(LumenVal obj_v, LumenVal slot_v, LumenVal args_v, Lumen
 
 LumenVal lumen_list_pop(LumenVal lst) {
     LumenList *l = unbox_ptr(lst);
-    if (l->len == 0) { lumen_die("pop from empty list"); }
-    return l->items[--l->len];
+    LumenLock *held = change_begin(l, &l->state);
+    if (l->len == 0) change_fail(held, &l->state, "pop from empty list");
+    LumenVal last = l->items[l->len - 1];
+    __atomic_store_n(&l->len, l->len - 1, __ATOMIC_RELEASE);
+    change_end(held, &l->state);
+    return last;
 }
 void lumen_list_insert(LumenVal lst, int64_t idx, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
-    if (idx < 0 || (size_t)idx > l->len) { lumen_die("insert index out of range"); }
-    if (l->len == l->cap) {
-        if (l->cap > SIZE_MAX / 2) lumen_die("list too large");
-        size_t ncap = l->cap * 2;
-        if (l->rc == ARENA_RC) {
-            LumenVal *ni = arena_alloc(lumen_size_mul(ncap, sizeof(LumenVal), "list too large"));
-            memcpy(ni, l->items, l->len * sizeof(LumenVal));
-            l->items = ni;
-        } else {
-            l->items = xrealloc(l->items, lumen_size_mul(ncap, sizeof(LumenVal), "list too large"));
-        }
-        l->cap = ncap;
-    }
-    for (size_t i = l->len; i > (size_t)idx; i--) l->items[i] = l->items[i-1];
     gc_write(l, v);
-    l->items[idx] = v;
-    l->len++;
+    LumenLock *held = change_begin(l, &l->state);
+    if (idx < 0 || (size_t)idx > l->len) change_fail(held, &l->state, "insert index out of range");
+    if (l->len == l->cap) lumen_list_grow(l, l->len + 1);
+    LumenVal *at = &l->items[idx];
+    items_move(l, at + 1, at, l->len - (size_t)idx);
+    __atomic_store_n(at, v, __ATOMIC_RELAXED);
+    __atomic_store_n(&l->len, l->len + 1, __ATOMIC_RELEASE);
+    change_end(held, &l->state);
 }
 LumenVal lumen_list_contains(LumenVal lst, LumenVal v);
 
 LumenVal lumen_sum(LumenVal lst) {
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     int all_int = 1;
     for (size_t i = 0; i < l->len; i++) if (!is_int(l->items[i])) { all_int = 0; break; }
     if (all_int) {
@@ -561,7 +557,7 @@ static int picks(LumenVal v, LumenVal best, int sign) {
     return value_order(v, best, 0) * sign > 0;
 }
 LumenVal lumen_min(LumenVal lst) {
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     if (l->len == 0) { lumen_die("min of empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
@@ -569,7 +565,7 @@ LumenVal lumen_min(LumenVal lst) {
     return best;
 }
 LumenVal lumen_max(LumenVal lst) {
-    LumenList *l = unbox_ptr(lst);
+    LumenList *l = list_steady(lst);
     if (l->len == 0) { lumen_die("max of empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)

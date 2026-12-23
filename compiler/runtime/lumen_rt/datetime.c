@@ -144,7 +144,7 @@ LumenVal lumen_math_complex(LumenVal rv, LumenVal iv) {
 }
 static void l2_c_pair(LumenVal v, double *re, double *im) {
     if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_LIST) lumen_die("math.complex: expected [re, im]");
-    LumenList *l = (LumenList *)unbox_ptr(v);
+    LumenList *l = list_steady(v);
     if (l->len < 2) lumen_die("math.complex: expected [re, im]");
     *re = as_num(l->items[0]); *im = as_num(l->items[1]);
 }
@@ -159,7 +159,7 @@ static int l2_cmp_dbl(const void *pa, const void *pb) {
 }
 static LumenVal l2_stats(LumenVal lv, int op) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("math: expected list of numbers");
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     if (l->len == 0) return lumen_from_double(0.0);
     double *xs = (double *)rt_alloc(l->len * sizeof(double));
     double sum = 0.0;
@@ -203,23 +203,23 @@ LumenVal lumen_log_error(LumenVal mv) { return l2_log_emit(3, "ERROR", mv); }
 
 LumenVal lumen_cli_parse(LumenVal av, LumenVal sv) {
     if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("cli.parse: arg 1 must be list<str>");
-    LumenList *al = (LumenList *)unbox_ptr(av);
+    LumenList *al = list_steady(av);
     LumenVal flag_names = lumen_list_new(0);
     LumenVal opts = lumen_map_new();
     if (lumen_is_ptr(sv) && obj_kind(sv) == OBJ_MAP) {
         LumenVal fv = lumen_map_get(sv, lumen_str_new("flags"));
         if (lumen_is_ptr(fv) && obj_kind(fv) == OBJ_LIST) {
-            LumenList *fl = (LumenList *)unbox_ptr(fv);
+            LumenList *fl = list_steady(fv);
             for (size_t i = 0; i < fl->len; i++) lumen_list_push(flag_names, lumen_to_str(fl->items[i]));
         }
         LumenVal dv = lumen_map_get(sv, lumen_str_new("defaults"));
         if (lumen_is_ptr(dv) && obj_kind(dv) == OBJ_MAP) {
-            LumenMap *dm = (LumenMap *)unbox_ptr(dv);
+            LumenMap *dm = map_steady(dv);
             size_t cursor = 0; const LumenMapEntry *e;
             while ((e = map_next_entry(dm, &cursor))) lumen_map_set(opts, e->key, e->val);
         }
     } else if (lumen_is_ptr(sv) && obj_kind(sv) == OBJ_LIST) {
-        LumenList *fl = (LumenList *)unbox_ptr(sv);
+        LumenList *fl = list_steady(sv);
         for (size_t i = 0; i < fl->len; i++) lumen_list_push(flag_names, lumen_to_str(fl->items[i]));
     }
     LumenVal flags = lumen_map_new();

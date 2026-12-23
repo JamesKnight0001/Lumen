@@ -97,7 +97,7 @@ static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
             LumenStr *s = (LumenStr *)o;
             jb_putstr_len(b, s->data, s->len);
         } else if (o->kind == OBJ_LIST) {
-            LumenList *l = (LumenList *)o;
+            LumenList *l = list_steady(box_ptr(o));
             if (l->len == 0) { jb_puts(b, "[]"); return; }
             jb_putc(b, '[');
             for (size_t i = 0; i < l->len; i++) {
@@ -108,7 +108,7 @@ static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
             if (indent > 0) { jb_putc(b, '\n'); l2_jb_pad(b, indent, depth); }
             jb_putc(b, ']');
         } else if (o->kind == OBJ_MAP) {
-            LumenMap *m = (LumenMap *)o;
+            LumenMap *m = map_steady(box_ptr(o));
             if (m->len == 0) { jb_puts(b, "{}"); return; }
             jb_putc(b, '{');
             size_t cursor = 0, remaining = m->len;
@@ -233,13 +233,13 @@ LumenVal lumen_encoding_csv_parse(LumenVal sv) {
 
 LumenVal lumen_encoding_csv_stringify(LumenVal rv) {
     if (!lumen_is_ptr(rv) || obj_kind(rv) != OBJ_LIST) lumen_die("encoding.csv_stringify: expected list of lists");
-    LumenList *rs = (LumenList *)unbox_ptr(rv);
+    LumenList *rs = list_steady(rv);
     JBuf out; jb_init(&out);
     for (size_t ri = 0; ri < rs->len; ri++) {
         if (ri > 0) jb_putc(&out, '\n');
         LumenVal r = rs->items[ri];
         if (!lumen_is_ptr(r) || obj_kind(r) != OBJ_LIST) { rt_scratch_xfree(out.p); lumen_die("encoding.csv_stringify: row must be a list"); }
-        LumenList *cols = (LumenList *)unbox_ptr(r);
+        LumenList *cols = list_steady(r);
         for (size_t ci = 0; ci < cols->len; ci++) {
             if (ci > 0) jb_putc(&out, ',');
             LumenVal cs = lumen_to_str(cols->items[ci]);

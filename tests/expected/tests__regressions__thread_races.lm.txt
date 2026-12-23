@@ -1,0 +1,12 @@
+push 40000 799980000
+order 0 10000 true
+order 1 10000 true
+order 2 10000 true
+order 3 10000 true
+pop 799980000 0
+set 0 20000
+remove 0 0
+mixed 0
+walk 0
+points 0 true 499 true
+sort_by 220 41310 359

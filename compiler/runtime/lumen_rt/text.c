@@ -255,7 +255,7 @@ static void print_val(LumenVal v, int top, int depth) {
             fwrite(s->data, 1, s->len, stdout);
             if (!top) printf("\"");
         } else if (o->kind == OBJ_LIST) {
-            LumenList *l = (LumenList*)o;
+            LumenList *l = list_steady(box_ptr(o));
             printf("[");
             for (size_t i = 0; i < l->len; i++) { if (i) printf(", "); print_inner(l->items[i], depth + 1); }
             printf("]");
@@ -279,7 +279,7 @@ static void print_val(LumenVal v, int top, int depth) {
             }
             printf(")");
         } else if (o->kind == OBJ_MAP) {
-            LumenMap *m = (LumenMap*)o;
+            LumenMap *m = map_steady(box_ptr(o));
             printf("{");
             size_t cursor = 0, remaining = m->len;
             const LumenMapEntry *entry;
@@ -347,7 +347,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
             if (top) { sb_puts_len(b, s->data, s->len); }
             else { sb_puts(b, "\""); sb_puts_len(b, s->data, s->len); sb_puts(b, "\""); }
         } else if (o->kind == OBJ_LIST) {
-            LumenList *l = (LumenList *)o;
+            LumenList *l = list_steady(box_ptr(o));
             sb_puts(b, "[");
             for (size_t i = 0; i < l->len; i++) { if (i) sb_puts(b, ", "); sfmt_val(b, l->items[i], 0, depth + 1); }
             sb_puts(b, "]");
@@ -371,7 +371,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
             }
             sb_puts(b, ")");
         } else if (o->kind == OBJ_MAP) {
-            LumenMap *m = (LumenMap *)o;
+            LumenMap *m = map_steady(box_ptr(o));
             sb_puts(b, "{");
             size_t cursor = 0, remaining = m->len;
             const LumenMapEntry *entry;

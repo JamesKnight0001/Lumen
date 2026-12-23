@@ -53,7 +53,8 @@ LumenVal lumen_compress_tar_pack(LumenVal mv) {
     l2b_init(&out);
     size_t cursor = 0;
     const LumenMapEntry *e;
-    while ((e = map_next_entry((LumenMap *)unbox_ptr(mv), &cursor))) {
+    LumenMap *m = map_steady(mv);
+    while ((e = map_next_entry(m, &cursor))) {
         size_t nl = 0, n = 0;
         LumenVal key = lumen_to_str(e->key);
         const char *name = rt_str_ptr(key, &nl);
@@ -210,7 +211,7 @@ LumenVal lumen_compress_tar_unpack(LumenVal xv) {
 
 LumenVal lumen_compress_zip_pack(LumenVal mv) {
     if (!lumen_is_ptr(mv) || obj_kind(mv) != OBJ_MAP) lumen_die("compress.zip_pack: expected map<str, str|bytes>");
-    LumenMap *m = (LumenMap *)unbox_ptr(mv);
+    LumenMap *m = map_steady(mv);
     if (m->len > 65535) lumen_die("compress.zip_pack: more than 65535 files");
     L2BBuf out, table;
     l2b_init(&out);

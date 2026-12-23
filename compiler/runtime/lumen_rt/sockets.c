@@ -427,12 +427,12 @@ static void json_write(JBuf *b, LumenVal v, int depth) {
             LumenStr *s = (LumenStr *)o;
             jb_putstr_len(b, s->data, s->len);
         } else if (o->kind == OBJ_LIST) {
-            LumenList *l = (LumenList *)o;
+            LumenList *l = list_steady(box_ptr(o));
             jb_putc(b, '[');
             for (size_t i = 0; i < l->len; i++) { if (i) jb_putc(b, ','); json_write(b, l->items[i], depth + 1); }
             jb_putc(b, ']');
         } else if (o->kind == OBJ_MAP) {
-            LumenMap *m = (LumenMap *)o;
+            LumenMap *m = map_steady(box_ptr(o));
             jb_putc(b, '{');
             size_t cursor = 0, remaining = m->len;
             const LumenMapEntry *entry;

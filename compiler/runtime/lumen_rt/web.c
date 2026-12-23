@@ -130,14 +130,14 @@ LumenVal lumen_url_query_parse(LumenVal sv) {
 
 LumenVal lumen_url_query_build(LumenVal mv) {
     if (!lumen_is_ptr(mv) || obj_kind(mv) != OBJ_MAP) lumen_die("url.query_build: expected map");
-    LumenMap *m = (LumenMap *)unbox_ptr(mv);
+    LumenMap *m = map_steady(mv);
     JBuf b; jb_init(&b);
     size_t cursor = 0; const LumenMapEntry *e; int first = 1;
     while ((e = map_next_entry(m, &cursor))) {
         LumenVal ek = lumen_http_url_encode(lumen_to_str(e->key));
         size_t ekn = 0; const char *eks = rt_str_ptr(ek, &ekn);
         if (lumen_is_ptr(e->val) && obj_kind(e->val) == OBJ_LIST) {
-            LumenList *xl = (LumenList *)unbox_ptr(e->val);
+            LumenList *xl = list_steady(e->val);
             for (size_t i = 0; i < xl->len; i++) {
                 if (!first) jb_putc(&b, '&'); first = 0;
                 LumenVal ev = lumen_http_url_encode(lumen_to_str(xl->items[i]));
@@ -266,7 +266,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
         jb_puts(&req, "\r\nUser-Agent: Lumen-HTTP/1.0\r\nConnection: close\r\n");
         int has_cl = 0;
         if (lumen_is_ptr(headers_val) && obj_kind(headers_val) == OBJ_MAP) {
-            LumenMap *hm = (LumenMap *)unbox_ptr(headers_val);
+            LumenMap *hm = map_steady(headers_val);
             size_t cur = 0; const LumenMapEntry *e;
             while ((e = map_next_entry(hm, &cur))) {
                 LumenVal ks = lumen_to_str(e->key), vs = lumen_to_str(e->val);
@@ -656,7 +656,7 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
     int keep = 0, has_cl = 0;
     JBuf hl; jb_init(&hl);
     if (lumen_is_ptr(hv) && obj_kind(hv) == OBJ_MAP) {
-        LumenMap *mp = (LumenMap *)unbox_ptr(hv);
+        LumenMap *mp = map_steady(hv);
         size_t cur = 0; const LumenMapEntry *e;
         while ((e = map_next_entry(mp, &cur))) {
             LumenVal ks = lumen_to_str(e->key), vs = lumen_to_str(e->val);

@@ -8,6 +8,7 @@
 Fence info strings (the text after the opening ```):
   lumen                  runs on its own and must exit 0
   lumen,no-run: <why>    listed but not run; the reason is required
+  lumen,native           runs only as a native program (thread.spawn)
   lumen,after-previous   runs after the page's previous Lumen block
   lumen,error            must fail; its last `# error: <text>` comment must
                          appear in the diagnostic
@@ -48,7 +49,7 @@ class Block:
     line: int
     info: str
     body: str
-    mode: str = "run"          # run | no-run | error | file
+    mode: str = "run"          # run | native | no-run | error | file
     reason: str = ""
     after_previous: bool = False
     source: str = ""           # what actually runs (with previous blocks if asked)
@@ -69,6 +70,8 @@ def parse_info(info):
         return "run", "", False
     if rest == "after-previous":
         return "run", "", True
+    if rest == "native":
+        return "native", "", False
     if rest == "error":
         return "error", "", False
     if rest.startswith("file:"):
@@ -76,7 +79,7 @@ def parse_info(info):
     if rest.startswith("no-run"):
         reason = rest[len("no-run"):].lstrip(":").strip()
         return "no-run", reason, False
-    raise DocError(f"unknown fence option {rest!r} (use no-run: <why>, after-previous or error)")
+    raise DocError(f"unknown fence option {rest!r} (use no-run: <why>, native, after-previous or error)")
 
 
 def expectations(body):
@@ -119,7 +122,7 @@ def discover(page, text):
                 b.source = previous.source + "\n" + b.body
         else:
             b.source = b.body
-        if mode == "run":
+        if mode in ("run", "native"):
             # Combined source: earlier blocks' annotated prints run again.
             b.expected = expectations(b.source)
         blocks.append(b)
@@ -239,8 +242,13 @@ def main(argv=None, runner_factory=engine_runner):
                 if b.mode == "file":
                     files.setdefault(b.page, []).append(b)
                 continue
+            if b.mode == "native" and "llvm" not in runners:
+                counts["no-run"] += 1
+                continue
             counts["error" if b.mode == "error" else ("checked" if b.expected else "run-only")] += 1
             for e, go in runners.items():
+                if b.mode == "native" and e != "llvm":
+                    continue
                 f = check_block(b, e, go, tmp, n, files.get(b.page, ()))
                 if f:
                     failures.append(f)

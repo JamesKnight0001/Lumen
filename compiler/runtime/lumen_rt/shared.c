@@ -55,7 +55,8 @@ static double gc_retry_at = 0.0;           /* after an attempt that failed */
 static int gc_shared_due(void) {
     if (!gc_self.known) return 0;
     if (gc_shared_now) return 1;
-    if (__atomic_load_n(&gc_shared_new, __ATOMIC_RELAXED) < __atomic_load_n(&gc_shared_limit, __ATOMIC_RELAXED)) return 0;
+    if (__atomic_load_n(&gc_shared_new, __ATOMIC_RELAXED) < __atomic_load_n(&gc_shared_limit, __ATOMIC_RELAXED)
+        && !gc_retired_due()) return 0;
     double retry;
     __atomic_load(&gc_retry_at, &retry, __ATOMIC_RELAXED);
     return retry == 0.0 || gc_now_ms() >= retry;
@@ -364,10 +365,16 @@ static int gc_collect_all(GcWalk *walk) {
     gc_shared_count = w;
     gc_shared_new = 0;
     gc_shared_limit = gc_stress ? 64 : GC_SHARED_MIN + (live + w) / 2;
+    void **retired = gc_retired;       /* nobody reads it now */
+    size_t retired_len = gc_retired_len;
+    gc_retired = NULL;
+    gc_retired_len = gc_retired_cap = gc_retired_bytes = 0;
     gc_world_start();
 
     gc_free_dead(garbage, dead);
     xfree(garbage);
+    for (size_t i = 0; i < retired_len; i++) xfree(retired[i]);
+    xfree(retired);
     return 1;
 }
 

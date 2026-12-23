@@ -34,12 +34,12 @@ def fake_factory(outputs, seen=None):
     return factory
 
 
-def check(text, outputs, seen=None):
+def check(text, outputs, seen=None, engines="vm"):
     with tempfile.TemporaryDirectory() as d:
         Path(d, "p.md").write_text(text, encoding="utf-8")
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = rd.main(["--docs", d, "--engines", "vm"], runner_factory=fake_factory(outputs, seen))
+            rc = rd.main(["--docs", d, "--engines", engines], runner_factory=fake_factory(outputs, seen))
         return rc, buf.getvalue()
 
 
@@ -86,6 +86,14 @@ class FenceOptions(unittest.TestCase):
         rc, out = check(page(("lumen,skip", "x\n")), {})
         self.assertEqual(rc, 1)
         self.assertIn("unknown fence option", out)
+
+    def test_native_blocks_run_only_as_native_programs(self):
+        text = page(("lumen,native", "print(1)  # 1\n"))
+        for engines, runs in (("vm", 0), ("llvm", 1), ("vm,llvm", 1)):
+            seen = []
+            rc, out = check(text, {"print(1)": (0, "1\n", "")}, seen, engines)
+            self.assertEqual((rc, len(seen)), (0, runs), out)
+        self.assertEqual(check(text, {"print(1)": (0, "2\n", "")}, None, "llvm")[0], 1)
 
     def test_after_previous_runs_the_earlier_block_first(self):
         seen = []

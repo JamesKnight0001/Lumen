@@ -852,7 +852,9 @@ LumenVal lumen_crypto_zeroize(LumenVal xv) {
         LumenObj *o = (LumenObj *)unbox_ptr(xv);
         if (o->kind == OBJ_LIST) {
             LumenList *l = (LumenList *)o;
+            LumenLock *held = change_begin(l, &l->state);
             for (size_t i = 0; i < l->len; i++) l->items[i] = lumen_from_int(0);
+            change_end(held, &l->state);
         } else if (o->kind == OBJ_CBUF) {
             LumenCBuf *cb = (LumenCBuf *)o;
             volatile uint8_t *vp = (volatile uint8_t *)cb->data;

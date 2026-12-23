@@ -9,7 +9,7 @@ static LumenLock lumen_l1_lock = LUMEN_LOCK_INIT;
 LumenVal lumen_set_new(void) { return lumen_map_new(); }
 LumenVal lumen_set_from_list(LumenVal lv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("set.from_list: expected list");
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     LumenVal m = lumen_map_new();
     for (size_t i = 0; i < l->len; i++) lumen_map_set(m, l->items[i], lumen_true());
     return m;
@@ -23,7 +23,8 @@ LumenVal lumen_set_remove(LumenVal sv, LumenVal xv) {
 LumenVal lumen_set_len(LumenVal sv) { return lumen_from_int((int64_t)as_map(sv)->len); }
 LumenVal lumen_set_to_list(LumenVal sv) { return lumen_map_keys(sv); }
 LumenVal lumen_set_union(LumenVal av, LumenVal bv) {
-    LumenMap *a = as_map(av), *b = as_map(bv);
+    (void)as_map(av), (void)as_map(bv);
+    LumenMap *a = map_steady(av), *b = map_steady(bv);
     LumenVal out = lumen_map_new();
     size_t c = 0; const LumenMapEntry *e;
     while ((e = map_next_entry(a, &c))) lumen_map_set(out, e->key, lumen_true());
@@ -32,7 +33,8 @@ LumenVal lumen_set_union(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_set_intersect(LumenVal av, LumenVal bv) {
-    LumenMap *a = as_map(av);
+    (void)as_map(av);
+    LumenMap *a = map_steady(av);
     LumenVal out = lumen_map_new();
     size_t c = 0; const LumenMapEntry *e;
     while ((e = map_next_entry(a, &c))) {
@@ -41,7 +43,8 @@ LumenVal lumen_set_intersect(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_set_diff(LumenVal av, LumenVal bv) {
-    LumenMap *a = as_map(av);
+    (void)as_map(av);
+    LumenMap *a = map_steady(av);
     LumenVal out = lumen_map_new();
     size_t c = 0; const LumenMapEntry *e;
     while ((e = map_next_entry(a, &c))) {
@@ -51,10 +54,12 @@ LumenVal lumen_set_diff(LumenVal av, LumenVal bv) {
 }
 LumenVal lumen_set_clear(LumenVal sv) {
     LumenMap *m = as_map(sv);
+    LumenLock *held = map_change_begin(m);
     for (size_t i = 0; i < m->used; i++) m->entries[i] = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
     if (m->buckets && m->idx_cap > 0) memset(m->buckets, 0, m->idx_cap * sizeof(LumenMapBucket));
     m->len = 0;
     m->used = 0;
+    change_end(held, &m->state);
     return lumen_nil();
 }
 

@@ -6,6 +6,7 @@ static LumenList *lumen_require_list(LumenVal v, const char *what) {
 }
 LumenVal lumen_list_copy(LumenVal lv) {
     LumenList *l = lumen_require_list(lv, "copy() requires a list");
+    if (is_shared(l)) return box_ptr(list_copy_shared(l));
     LumenVal out = lumen_list_new((int64_t)(l->len ? l->len : 4));
     LumenList *o = unbox_ptr(out);
     if (l->len) memcpy(o->items, l->items, l->len * sizeof(LumenVal));
@@ -15,44 +16,71 @@ LumenVal lumen_list_copy(LumenVal lv) {
 LumenVal lumen_list_extend(LumenVal lv, LumenVal ov) {
     LumenList *l = lumen_require_list(lv, "extend() requires a list");
     LumenList *o = lumen_require_list(ov, "list.extend expects a list");
+    if (is_shared(l)) {
+        o = list_steady(ov);
+        for (size_t i = 0; i < o->len; i++) gc_share(o->items[i]);
+        LumenLock *held = change_begin(l, &l->state);
+        size_t len = l->len + o->len;
+        if (len > l->cap) lumen_list_grow(l, len);
+        items_move(l, l->items + l->len, o->items, o->len);
+        __atomic_store_n(&l->len, len, __ATOMIC_RELEASE);
+        change_end(held, &l->state);
+        return lumen_nil();
+    }
+    o = list_steady(ov);
     size_t n = o->len; /* fixed first: xs.extend(xs) grows the same list */
     for (size_t i = 0; i < n; i++) lumen_list_push(lv, o->items[i]);
-    (void)l;
     return lumen_nil();
 }
 LumenVal lumen_list_clear(LumenVal lv) {
     if (lumen_is_ptr(lv) && ((LumenObj *)unbox_ptr(lv))->kind == OBJ_MAP) {
         lumen_die("clear() requires a list");
     }
-    lumen_require_list(lv, "clear() requires a list")->len = 0;
+    LumenList *l = lumen_require_list(lv, "clear() requires a list");
+    LumenLock *held = change_begin(l, &l->state);
+    __atomic_store_n(&l->len, 0, __ATOMIC_RELEASE);
+    change_end(held, &l->state);
     return lumen_nil();
 }
 static LumenVal lumen_list_remove_value(LumenVal lv, LumenVal v) {
     LumenList *l = unbox_ptr(lv);
-    for (size_t i = 0; i < l->len; i++) {
-        if (vals_eq(l->items[i], v)) {
-            memmove(&l->items[i], &l->items[i + 1], (l->len - i - 1) * sizeof(LumenVal));
-            l->len--;
-            return lumen_nil();
+    for (;;) {
+        /* The search may run an `__eq__`, so it takes no lock. */
+        LumenList *s = list_steady(lv);
+        size_t i = 0;
+        while (i < s->len && !vals_eq(s->items[i], v)) i++;
+        if (i >= s->len) lumen_die("list.remove: value not in list");
+        LumenVal item = s->items[i];
+        LumenLock *held = change_begin(l, &l->state);
+        if (s != l) for (i = 0; i < l->len && l->items[i] != item;) i++;
+        int found = i < l->len;
+        if (found) {
+            items_move(l, &l->items[i], &l->items[i + 1], l->len - i - 1);
+            __atomic_store_n(&l->len, l->len - 1, __ATOMIC_RELEASE);
         }
+        change_end(held, &l->state);
+        if (found) return lumen_nil();
+        /* Another thread has removed it: is there one more? */
     }
-    lumen_die("list.remove: value not in list");
-    return lumen_nil();
 }
 
 LumenVal lumen_map_remove(LumenVal mv, LumenVal key) {
     /* `remove` on a list removes the first equal element. */
     if (lumen_is_ptr(mv) && ((LumenObj *)unbox_ptr(mv))->kind == OBJ_LIST) return lumen_list_remove_value(mv, key);
     LumenMap *m = as_map(mv);
-    size_t i;
-    uint32_t slot = idx_probe(m, key, val_hash(key), &i);
-    if (!slot) return lumen_nil();
-    LumenMapEntry *entry = &m->entries[slot - 1];
-    LumenVal v = entry->val;
-    idx_erase(m, i);
-    *entry = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
-    m->len--;
-    if (m->len <= m->used / 2) map_compact(m);
+    size_t i, h = val_hash(key);
+    LumenLock *held = map_change_begin(m);
+    LumenVal v = lumen_nil();
+    uint32_t slot = idx_probe(m, key, h, &i);
+    if (slot) {
+        LumenMapEntry *entry = &m->entries[slot - 1];
+        v = entry->val;
+        idx_erase(m, i);
+        *entry = (LumenMapEntry){MAP_VACANT_KEY, lumen_nil()};
+        m->len--;
+        if (m->len <= m->used / 2) map_compact(m);
+    }
+    change_end(held, &m->state);
     return v;
 }
 
@@ -117,8 +145,10 @@ LumenVal *lumen_list_items_ptr(LumenVal obj) {
     return ((LumenList *)unbox_ptr(obj))->items;
 }
 
+/* The length of a list that a loop may read through lumen_list_items_ptr. For
+   one that other threads can change it is -1, and the loop uses a copy. */
 int64_t lumen_list_len_fast(LumenVal obj) {
-    if (obj_kind(obj) != OBJ_LIST) return -1;
+    if (obj_kind(obj) != OBJ_LIST || is_shared(unbox_ptr(obj))) return -1;
     return (int64_t)((LumenList *)unbox_ptr(obj))->len;
 }
 
@@ -137,6 +167,7 @@ LumenVal lumen_iter_prep(LumenVal obj) {
     }
     if (obj_kind(obj) == OBJ_LIST) {
         LumenList *l = (LumenList *)unbox_ptr(obj);
+        if (is_shared(l)) return box_ptr(list_copy_shared(l));
         LumenVal out = lumen_list_new((int64_t)l->len);
         if (l->len > 0) {
             LumenList *out_l = (LumenList *)unbox_ptr(out);
@@ -167,8 +198,8 @@ int64_t lumen_iter_next(LumenVal it, int64_t *idx, LumenVal *out) {
     int k = obj_kind(it);
     if (k == OBJ_LIST) {
         LumenList *l = (LumenList *)unbox_ptr(it);
-        if ((size_t)*idx >= l->len) return 0;
-        *out = l->items[(*idx)++];
+        if (!list_at(l, (size_t)*idx, out)) return 0;
+        ++*idx;
         return 1;
     }
     if (lumen_has_ops && k == OBJ_STRUCT) {
@@ -223,7 +254,8 @@ static void slice_bounds(int64_t lo, int64_t hi, int64_t len, int64_t *pa, int64
 LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     int kind = obj_kind(obj);
     int64_t len = 0;
-    if (kind == OBJ_LIST) len = (int64_t)((LumenList *)unbox_ptr(obj))->len;
+    LumenList *l = kind == OBJ_LIST ? list_steady(obj) : NULL;
+    if (l) len = (int64_t)l->len;
     else if (kind == OBJ_STR) len = (int64_t)((LumenStr *)unbox_ptr(obj))->len;
     else { lumen_die("can only slice a list or string"); return lumen_nil(); }
 
@@ -233,7 +265,6 @@ LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     slice_bounds(lo, hi, len, &a, &z);
 
     if (kind == OBJ_LIST) {
-        LumenList *l = (LumenList *)unbox_ptr(obj);
         LumenVal out = lumen_list_new(z - a);
         for (int64_t i = a; i < z; i++) lumen_list_push(out, l->items[i]);
         return out;
@@ -248,11 +279,13 @@ LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
 }
 void lumen_list_reverse(LumenVal lst) {
     LumenList *l = unbox_ptr(lst);
+    LumenLock *held = change_begin(l, &l->state);
     for (size_t i = 0, j = l->len ? l->len - 1 : 0; i < j; i++, j--) {
         LumenVal t = l->items[i];
         l->items[i] = l->items[j];
         l->items[j] = t;
     }
+    change_end(held, &l->state);
 }
 
 LumenVal lumen_func_new(void *code, int64_t arity) {
@@ -399,7 +432,7 @@ LumenVal lumen_call4(LumenVal f, LumenVal a, LumenVal b, LumenVal c, LumenVal d)
 LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
     if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
         lumen_die("map() on non-list");
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     LumenVal snap = lumen_list_new((int64_t)l->len);
     volatile LumenVal snap_keep = snap;  /* f may run the collector */
     LumenList *s = (LumenList *)unbox_ptr(snap);
@@ -419,7 +452,7 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
 LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
     if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
         lumen_die("filter() on non-list");
-    LumenList *l = (LumenList *)unbox_ptr(lv);
+    LumenList *l = list_steady(lv);
     LumenVal snap = lumen_list_new((int64_t)l->len);
     volatile LumenVal snap_keep = snap;  /* f may run the collector */
     LumenList *s = (LumenList *)unbox_ptr(snap);
