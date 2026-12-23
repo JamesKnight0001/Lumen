@@ -144,6 +144,11 @@ fn runtime_program_args(args: &[String]) -> Vec<&String> {
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
+            // `--` and everything after it go to the program unchanged.
+            "--" => {
+                out.extend(&args[i..]);
+                break;
+            }
             "--vm" | "--interp" | "--allow-fallback" => i += 1,
             "--engine" => i = (i + 2).min(args.len()),
             value if value.starts_with("--engine=") => i += 1,
@@ -170,6 +175,7 @@ fn parse_run_engine_options(args: &[String], default_vm: bool) -> Result<RunEngi
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => break,
             "--vm" => force_vm = true,
             "--interp" => force_interp = true,
             "--allow-fallback" => allow_fallback = true,
@@ -235,6 +241,11 @@ fn main() {
     let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
     let mut i = 0;
     while i < raw_args.len() {
+        // What follows `--` belongs to the program that `run` starts.
+        if raw_args[i] == "--" {
+            args.extend_from_slice(&raw_args[i..]);
+            break;
+        }
         if raw_args[i] == "--message-format" {
             if let Some(fmt) = raw_args.get(i + 1) {
                 if fmt.eq_ignore_ascii_case("json") {
@@ -439,6 +450,13 @@ fn main() {
             let mut found_pos = None;
             while k < args.len() {
                 let a = args[k].as_str();
+                // Stop at `--`, unless the file is still to come.
+                if a == "--"
+                    && (found_pos.is_some()
+                        || !args.get(k + 1).is_some_and(|f| f.ends_with(".lm")))
+                {
+                    break;
+                }
                 if matches!(
                     a,
                     "-o" | "--kind"
@@ -1360,6 +1378,19 @@ mod run_engine_cli_tests {
                 .map(|s| s.as_str())
                 .collect::<Vec<_>>(),
             ["first"]
+        );
+    }
+
+    #[test]
+    fn flags_after_two_dashes_belong_to_the_program() {
+        let command = args(&["app.lm", "--vm", "--", "--interp", "--engine=x"]);
+        assert!(parse_run_engine_options(&command, false).unwrap().use_vm);
+        assert_eq!(
+            runtime_program_args(&command)
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>(),
+            ["--", "--interp", "--engine=x"]
         );
     }
 

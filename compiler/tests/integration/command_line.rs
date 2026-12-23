@@ -883,3 +883,43 @@ fn lumen_test_names_the_imported_file_and_line() {
     assert!(text.contains("tests/broken.lm line 3, col 5: `end` is a keyword"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `lumen run` reads its own flags only before `--`. What follows belongs to
+/// the program, also when it looks like a flag of `lumen`.
+#[test]
+fn run_passes_everything_after_two_dashes_to_the_program() {
+    let dir = temp_dir().join(format!("lumen_run_dashes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("args.lm"), "import os\nprint(\",\".join(os.user_args()))\n").unwrap();
+    // A program with threads runs as a native build.
+    std::fs::write(
+        dir.join("threads.lm"),
+        "import os\nimport thread\n\nfn idle(n):\n    return n\n\nthread.join(thread.spawn(idle, 1))\nprint(\",\".join(os.user_args()))\n",
+    )
+    .unwrap();
+    let flags = [
+        "--", "--vm", "--interp", "--allow-fallback", "--engine", "x", "--engine=y",
+        "--message-format", "json", "--",
+    ];
+    for file in ["args.lm", "threads.lm"] {
+        for engine in ["--vm", "--interp"] {
+            if file == "threads.lm" && engine == "--interp" {
+                continue;
+            }
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+                .args(["run", engine, file])
+                .args(flags)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{file} {engine}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                flags.join(","),
+                "{file} {engine}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

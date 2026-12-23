@@ -62,8 +62,10 @@ io.eprintln("reading...")
 print(len(read_stdin()) >= 0)     # true
 ```
 
-`lumen run` reads `--vm` and `--interp` itself, also behind the file name, so a
-program cannot take options with these names.
+`lumen run` reads its own flags, such as `--vm` and `--interp`, also behind the
+file name. Put `--` before the words that are meant for the program. `lumen run`
+reads nothing after it, and `os.user_args()` gets the `--` and what follows:
+`lumen run app.lm -- --vm` gives `["--", "--vm"]`.
 
 ## Conditions need a boolean
 
