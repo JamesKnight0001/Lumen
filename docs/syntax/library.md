@@ -819,3 +819,69 @@ Loops over arrays of floats in raw memory, written to use the vector units of th
 | `simd.mul_f32(a, b, out, n)` | Writes `a[i] * b[i]` to `out`. | |
 | `simd.relu_f32(x, out, n)` | Writes `x[i]`, or 0 where it is not above 0, to `out`. | |
 | `simd.gemm_f32(m, n, k, a, b, c)` | The matrix product `c = a * b`, row by row: `a` is `m` by `k`, `b` is `k` by `n` and `c` is `m` by `n`. | |
+
+## tensor
+
+Arrays of numbers for numeric work. There are two kinds, and their functions do not mix. A *tensor* is a matrix of 32-bit floats. An *N-D tensor*, with the `nd_` functions, has any number of dimensions, a type and gradients. Both are handles, numbers that stay valid until `free` or `nd_free`; a tensor function raises for a handle that is not valid, and for shapes that do not fit.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `tensor.zeros(rows, cols)` | A new matrix of zeros. | `tensor.to_list(tensor.zeros(1, 2))` -> `[0.0, 0.0]` |
+| `tensor.ones(rows, cols)` | A new matrix of ones. | `tensor.to_list(tensor.ones(1, 2))` -> `[1.0, 1.0]` |
+| `tensor.full(rows, cols, value)` | A new matrix filled with one value. | `tensor.to_list(tensor.full(1, 2, 3))` -> `[3.0, 3.0]` |
+| `tensor.from_list(rows, cols, values)` | A matrix from a list, row by row. Raises unless the list has `rows * cols` elements. | `tensor.sum(tensor.from_list(2, 1, [1, 2]))` -> `3.0` |
+| `tensor.to_list(t)` | The elements as a list, row by row. | `tensor.to_list(tensor.ones(2, 1))` -> `[1.0, 1.0]` |
+| `tensor.free(t)` | Releases the matrix. | |
+| `tensor.rows(t)` | The number of rows. | `tensor.rows(tensor.ones(2, 3))` -> `2` |
+| `tensor.cols(t)` | The number of columns. | `tensor.cols(tensor.ones(2, 3))` -> `3` |
+| `tensor.numel(t)` | The number of elements. | `tensor.numel(tensor.ones(2, 3))` -> `6` |
+| `tensor.data_ptr(t)` | The address of the elements, for [simd](#simd) and foreign code. | |
+| `tensor.get(t, row, col)` | One element. Raises outside the matrix. | `tensor.get(tensor.full(2, 2, 5), 1, 1)` -> `5.0` |
+| `tensor.set(t, row, col, value)` | Changes one element. | |
+| `tensor.add(a, b)` | A new matrix with the sums of the elements. The shapes must be equal. | `tensor.to_list(tensor.add(tensor.ones(1, 1), tensor.ones(1, 1)))` -> `[2.0]` |
+| `tensor.sub(a, b)` | The differences. | `tensor.to_list(tensor.sub(tensor.ones(1, 1), tensor.ones(1, 1)))` -> `[0.0]` |
+| `tensor.mul(a, b)` | The products, element by element. | `tensor.to_list(tensor.mul(tensor.full(1, 1, 3), tensor.full(1, 1, 4)))` -> `[12.0]` |
+| `tensor.scale(t, factor)` | A new matrix with each element times `factor`. | `tensor.to_list(tensor.scale(tensor.ones(1, 1), 4))` -> `[4.0]` |
+| `tensor.matmul(a, b)` | The matrix product. The columns of `a` must be as many as the rows of `b`. | `tensor.to_list(tensor.matmul(tensor.ones(1, 2), tensor.ones(2, 1)))` -> `[2.0]` |
+| `tensor.transpose(t)` | A new matrix with rows and columns exchanged. | `tensor.rows(tensor.transpose(tensor.ones(2, 3)))` -> `3` |
+| `tensor.relu(t)` | Each element, or 0 where it is below 0. | `tensor.to_list(tensor.relu(tensor.full(1, 1, -2)))` -> `[0.0]` |
+| `tensor.sigmoid(t)` | `1 / (1 + e^-x)` of each element. | `tensor.to_list(tensor.sigmoid(tensor.zeros(1, 1)))` -> `[0.5]` |
+| `tensor.softmax(t)` | Each row turned into positive numbers with the sum 1. | `tensor.to_list(tensor.softmax(tensor.zeros(1, 2)))` -> `[0.5, 0.5]` |
+| `tensor.sum(t)` | The sum of all elements. | `tensor.sum(tensor.ones(2, 3))` -> `6.0` |
+| `tensor.mean(t)` | The average, `0.0` for an empty matrix. | `tensor.mean(tensor.full(2, 2, 3))` -> `3.0` |
+| `tensor.dot(a, b)` | The sum of the products of the elements. Both need the same number of elements. | `tensor.dot(tensor.ones(1, 3), tensor.ones(1, 3))` -> `3.0` |
+| `tensor.argmax(t)` | The position of the first largest element, counted row by row. | `tensor.argmax(tensor.from_list(1, 3, [1, 9, 2]))` -> `1` |
+
+In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`, `"f16"`, `"bf16"`, `"i32"` or `"i64"`. A result is a new N-D tensor.
+
+| Function | What it does | Example |
+| --- | --- | --- |
+| `tensor.nd_zeros(shape, dtype)` | Zeros. | `tensor.nd_to_list(tensor.nd_zeros([2], "i32"))` -> `[0, 0]` |
+| `tensor.nd_ones(shape, dtype)` | Ones. | `tensor.nd_to_list(tensor.nd_ones([2], "f64"))` -> `[1.0, 1.0]` |
+| `tensor.nd_from_list(shape, dtype, values)` | A tensor from a flat list, the last dimension varying fastest. Raises if the count does not fit the shape. | `tensor.nd_to_list(tensor.nd_from_list([2], "i64", [3, 4]))` -> `[3, 4]` |
+| `tensor.nd_shape(t)` | The shape as a list. | `tensor.nd_shape(tensor.nd_zeros([2, 3], "f32"))` -> `[2, 3]` |
+| `tensor.nd_ndim(t)` | The number of dimensions. | `tensor.nd_ndim(tensor.nd_zeros([2, 3], "f32"))` -> `2` |
+| `tensor.nd_dtype(t)` | The type name. | `tensor.nd_dtype(tensor.nd_zeros([1], "bf16"))` -> `bf16` |
+| `tensor.nd_numel(t)` | The number of elements. | `tensor.nd_numel(tensor.nd_zeros([2, 3], "f32"))` -> `6` |
+| `tensor.nd_to_list(t)` | The elements as a flat list: ints for the int types, floats otherwise. | `tensor.nd_to_list(tensor.nd_ones([1], "i32"))` -> `[1]` |
+| `tensor.nd_free(t)` | Releases the tensor. | |
+| `tensor.nd_reshape(t, shape)` | The same elements in another shape of the same size. | `tensor.nd_shape(tensor.nd_reshape(tensor.nd_ones([2, 3], "f32"), [6]))` -> `[6]` |
+| `tensor.nd_transpose(t, axes)` | The dimensions in the order `axes`, a list with each dimension once. | `tensor.nd_shape(tensor.nd_transpose(tensor.nd_ones([2, 3], "f32"), [1, 0]))` -> `[3, 2]` |
+| `tensor.nd_slice(t, dim, start, end)` | The part from `start` to `end - 1` along one dimension. The bounds are cut to the size. | `tensor.nd_shape(tensor.nd_slice(tensor.nd_ones([4, 2], "f32"), 0, 1, 3))` -> `[2, 2]` |
+| `tensor.nd_cast(t, dtype)` | The elements as another type. | `tensor.nd_dtype(tensor.nd_cast(tensor.nd_ones([1], "f32"), "i32"))` -> `i32` |
+| `tensor.nd_add(a, b)` | Sums, element by element. Shapes broadcast: a dimension of size 1, or a missing one in front, is repeated. | `tensor.nd_to_list(tensor.nd_add(tensor.nd_ones([2], "f32"), tensor.nd_ones([1], "f32")))` -> `[2.0, 2.0]` |
+| `tensor.nd_sub(a, b)` | Differences, with broadcasting. | `tensor.nd_to_list(tensor.nd_sub(tensor.nd_ones([1], "f32"), tensor.nd_ones([1], "f32")))` -> `[0.0]` |
+| `tensor.nd_mul(a, b)` | Products, with broadcasting. | `tensor.nd_to_list(tensor.nd_mul(tensor.nd_ones([1], "i32"), tensor.nd_ones([1], "i32")))` -> `[1]` |
+| `tensor.nd_div(a, b)` | Quotients, with broadcasting. | `tensor.nd_to_list(tensor.nd_div(tensor.nd_ones([1], "f32"), tensor.nd_ones([1], "f32")))` -> `[1.0]` |
+| `tensor.nd_exp(t)` | e to the power of each element. | `tensor.nd_to_list(tensor.nd_exp(tensor.nd_zeros([1], "f32")))` -> `[1.0]` |
+| `tensor.nd_log(t)` | The natural logarithm of each element. | `tensor.nd_to_list(tensor.nd_log(tensor.nd_ones([1], "f32")))` -> `[0.0]` |
+| `tensor.nd_relu(t)` | Each element, or 0 where it is below 0. | `tensor.nd_to_list(tensor.nd_relu(tensor.nd_from_list([2], "f32", [-1, 2])))` -> `[0.0, 2.0]` |
+| `tensor.nd_softmax(t)` | Softmax along the last dimension. | `tensor.nd_to_list(tensor.nd_softmax(tensor.nd_zeros([2], "f32")))` -> `[0.5, 0.5]` |
+| `tensor.nd_sum(t)` | The sum of all elements, as an N-D tensor. | `tensor.nd_to_list(tensor.nd_sum(tensor.nd_ones([2, 2], "f32")))` -> `[4.0]` |
+| `tensor.nd_mean(t)` | The average, as an N-D tensor. | `tensor.nd_to_list(tensor.nd_mean(tensor.nd_ones([2, 2], "f32")))` -> `[1.0]` |
+| `tensor.nd_matmul(a, b)` | The matrix product over the last two dimensions; both need at least two. | `tensor.nd_shape(tensor.nd_matmul(tensor.nd_ones([2, 3], "f32"), tensor.nd_ones([3, 4], "f32")))` -> `[2, 4]` |
+| `tensor.nd_set_requires_grad(t, flag)` | Says whether `nd_backward` computes a gradient for this tensor. Set it before the tensor is used. | |
+| `tensor.nd_requires_grad(t)` | Whether it does. Results of such tensors do too. | `tensor.nd_requires_grad(tensor.nd_ones([1], "f32"))` -> `false` |
+| `tensor.nd_backward(loss)` | Computes the gradients of the tensors that `loss` was made from. | |
+| `tensor.nd_grad(t)` | The gradient as a new tensor, or `nil` if there is none. | `tensor.nd_grad(tensor.nd_ones([1], "f32"))` -> `nil` |
+| `tensor.nd_zero_grad(t)` | Forgets the gradient. Call it between training steps. | |
