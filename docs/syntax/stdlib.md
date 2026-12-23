@@ -662,7 +662,7 @@ To stop cleanly, call `io.signal_trap(number)` for each signal at the start and 
 
 Files and network messages can be cut off, damaged or made to do harm. The functions that read a format answer in one of two ways, the same on every engine:
 
-- `json.parse`, `regex.find`, `datetime.parse` and `url.parse(...)["port"]` give `nil` when there is no answer.
+- `json.parse`, `regex.find`, `datetime.parse` and `url.parse(...)["port"]` give `nil` when there is no answer. `regex.compile` gives `0` for a pattern that is not valid.
 - `encoding.msgpack_decode`, `encoding.xml_parse`, `encoding.toml_parse` and everything that unpacks in `compress` raise an error, which `catch` receives.
 
 ```lumen
@@ -680,6 +680,10 @@ print(datetime.parse("2026-02-30"))  # nil
 print(unpack("93010203"))            # [1, 2, 3]
 print(unpack("ddffffffff"))          # encoding.msgpack_decode: truncated
 ```
+
+`compress.zstd_compress(data, level)` writes a Zstandard frame that stores the
+data without making it smaller, so `level` has no effect. Use `gzip` or
+`deflate` to make data smaller.
 
 A small file can unpack to one that fills the memory. For data you did not pack yourself, use the functions with a largest size: `inflate_max`, `gunzip_max`, `zlib_decompress_max`, `zstd_decompress_max` and `zip_unpack_max`. They stop as soon as the result would be larger than `max_bytes`. For a zip file the size counts for all its files together.
 
