@@ -1,0 +1,153 @@
+# One thread serves all clients. Each round reads what has arrived, runs it,
+# waits once for the disk, and only then sends the replies. So a reply means
+# that the change is safe, and many clients share one wait.
+import .commands
+import .resp
+import io
+import net
+import time
+
+const INTERRUPT = 2
+const TERMINATE = 15
+const BREAK = 21
+const READ_SIZE = 65536
+# A client that does not read its replies is dropped at this many bytes.
+const MOST_UNSENT = 64 * 1024 * 1024
+const MOST_CLIENTS = 1000
+
+struct Client:
+    sock: int
+    # Bytes that are not a whole command yet, and replies not sent yet.
+    input: str
+    output: str
+    # The commands after MULTI, or nil.
+    queued: any
+    # Whether a command after MULTI was wrong, so EXEC must refuse.
+    spoiled: bool
+    closing: bool
+
+fn stopping():
+    return io.signal_poll(INTERRUPT) or io.signal_poll(TERMINATE) or io.signal_poll(BREAK)
+
+# Run commands as one group: the log gets all their changes or none.
+fn commit(store, log, group):
+    let work = commands.new_work(store)
+    let replies = group.map(fn(words) = commands.run(work, words))
+    if len(work.changes) > 0:
+        log.append(work.changes)
+    return replies
+
+fn answer(client, store, log, words):
+    let name = words[0].lower()
+    if name == "quit":
+        client.closing = true
+        return resp.simple("OK")
+    if name == "multi":
+        if client.queued != nil:
+            return resp.failure("ERR MULTI calls can not be nested")
+        client.queued = []
+        client.spoiled = false
+        return resp.simple("OK")
+    if client.queued == nil:
+        if name == "exec" or name == "discard":
+            return resp.failure(f"ERR {words[0].upper()} without MULTI")
+        if name == "bgrewriteaof":
+            log.rewrite(store)
+            return resp.simple("OK")
+        return commit(store, log, [words])[0]
+    if name == "discard":
+        client.queued = nil
+        return resp.simple("OK")
+    if name == "exec":
+        let group = client.queued
+        client.queued = nil
+        if client.spoiled:
+            return resp.failure("EXECABORT Transaction discarded because of previous errors.")
+        return resp.array(commit(store, log, group))
+    let wrong = commands.problem(words)
+    if wrong != nil:
+        client.spoiled = true
+        return wrong
+    client.queued.push(words)
+    return resp.simple("QUEUED")
+
+# Run every whole command that has arrived.
+fn run_input(client, store, log):
+    let replies = []
+    let at = 0
+    while at < len(client.input) and not client.closing:
+        let got = resp.read(client.input, at)
+        if got == nil:
+            break
+        if got.has("error"):
+            replies.push(resp.failure("ERR Protocol error: " + got["error"]))
+            client.closing = true
+            break
+        at = got["next"]
+        if len(got["words"]) > 0:
+            replies.push(answer(client, store, log, got["words"]))
+    client.input = client.input[at:]
+    client.output += replies.join("")
+
+# Send what the client takes without waiting. False if the client is gone.
+fn send_output(client):
+    while client.output != "":
+        let ready = net.poll(client.sock, 0)
+        if ready < 0:
+            return false
+        if (ready & 2) == 0:
+            return len(client.output) <= MOST_UNSENT
+        let sent = net.send(client.sock, client.output)
+        if sent <= 0:
+            return false
+        client.output = client.output[sent:]
+    return not client.closing
+
+pub fn serve(listener, store, log):
+    for s in [INTERRUPT, TERMINATE, BREAK]:
+        io.signal_trap(s)
+    let clients = {}
+    let swept = time.now()
+    while not stopping():
+        let watched = [listener]
+        let wait_ms = 250
+        for sock, client in clients.items():
+            if client.output == "":
+                watched.push(sock)
+            else:
+                # Its replies come before more of its commands.
+                wait_ms = 5
+        for sock in net.poll_many(watched, wait_ms):
+            if sock == listener:
+                let conn = net.accept(listener)
+                if conn >= 0 and len(clients) >= MOST_CLIENTS:
+                    net.close(conn)
+                elif conn >= 0:
+                    net.set_opt(conn, "nodelay", 1)
+                    net.set_blocking(conn, 0)
+                    clients[conn] = Client(conn, "", "", nil, false, false)
+                continue
+            let client = clients[sock]
+            let data = net.recv(sock, READ_SIZE)
+            if data == nil or data == "":
+                net.close(sock)
+                clients.remove(sock)
+                continue
+            client.input += data
+            run_input(client, store, log)
+        log.sync()
+        let gone = []
+        for sock, client in clients.items():
+            if (client.output != "" or client.closing) and not send_output(client):
+                gone.push(sock)
+        for sock in gone:
+            net.close(sock)
+            clients.remove(sock)
+        if time.now() - swept > 1000:
+            store.sweep()
+            swept = time.now()
+            if log.is_wasteful():
+                log.rewrite(store)
+    for sock in clients:
+        net.close(sock)
+    net.close(listener)

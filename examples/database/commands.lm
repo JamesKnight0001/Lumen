@@ -1,0 +1,245 @@
+# What each command does. A command reads the store, and changes it only with
+# `Work.change`, which also collects the changes for the log.
+import .resp
+import time
+
+pub struct Work:
+    store: any
+    changes: list
+
+pub fn new_work(store):
+    return Work(store, [])
+
+impl Work:
+    fn change(self, words):
+        self.store.apply(words)
+        self.changes.push(words)
+
+fn wrong_count(name):
+    return resp.failure(f"ERR wrong number of arguments for '{name}' command")
+
+const NOT_A_NUMBER = "-ERR value is not an integer or out of range\r\n"
+const SYNTAX = "-ERR syntax error\r\n"
+const OK = "+OK\r\n"
+const MOST = 9223372036854775807
+
+fn yes(answer):
+    if answer:
+        return resp.integer(1)
+    return resp.integer(0)
+
+fn on_ping(work, args):
+    if len(args) == 0:
+        return resp.simple("PONG")
+    return resp.bulk(args[0])
+
+fn on_echo(work, args):
+    return resp.bulk(args[0])
+
+fn on_get(work, args):
+    return resp.bulk(work.store.value(args[0]))
+
+# SET key value [EX seconds | PX milliseconds] [NX | XX]
+fn on_set(work, args):
+    let key = args[0]
+    let until = nil
+    let only = nil
+    let i = 2
+    while i < len(args):
+        let option = args[i].lower()
+        if (option == "ex" or option == "px") and until == nil and i + 1 < len(args):
+            let amount = resp.number(args[i + 1])
+            if amount == nil:
+                return NOT_A_NUMBER
+            if amount <= 0 or amount > 1000000000000:
+                return resp.failure("ERR invalid expire time in 'set' command")
+            if option == "ex":
+                amount = amount * 1000
+            until = time.now() + amount
+            i += 2
+        elif (option == "nx" or option == "xx") and only == nil:
+            only = option
+            i += 1
+        else:
+            return SYNTAX
+    if only != nil and work.store.has(key) != (only == "xx"):
+        return resp.bulk(nil)
+    if until == nil:
+        work.change(["set", key, args[1]])
+    else:
+        work.change(["set", key, args[1], str(until)])
+    return OK
+
+fn on_mget(work, args):
+    return resp.array(args.map(fn(key) = resp.bulk(work.store.value(key))))
+
+fn on_mset(work, args):
+    if len(args) % 2 != 0:
+        return wrong_count("mset")
+    for i in range(0, len(args), 2):
+        work.change(["set", args[i], args[i + 1]])
+    return OK
+
+fn on_del(work, args):
+    let count = 0
+    for key in args:
+        if work.store.has(key):
+            work.change(["del", key])
+            count += 1
+    return resp.integer(count)
+
+fn on_exists(work, args):
+    return resp.integer(len(args.filter(fn(key) = work.store.has(key))))
+
+fn add(work, key, amount):
+    let value = resp.number(work.store.value(key) ?? "0")
+    if value == nil or amount == nil:
+        return NOT_A_NUMBER
+    if (amount > 0 and value > MOST - amount) or (amount < 0 and value < -MOST - 1 - amount):
+        return resp.failure("ERR increment or decrement would overflow")
+    let words = ["set", key, str(value + amount)]
+    if work.store.has(key) and work.store.expiry.has(key):
+        words.push(str(work.store.expiry[key]))
+    work.change(words)
+    return resp.integer(value + amount)
+
+fn on_incr(work, args):
+    return add(work, args[0], 1)
+
+fn on_decr(work, args):
+    return add(work, args[0], -1)
+
+fn on_incrby(work, args):
+    return add(work, args[0], resp.number(args[1]))
+
+fn on_expire(work, args):
+    let seconds = resp.number(args[1])
+    if seconds == nil:
+        return NOT_A_NUMBER
+    if seconds > 1000000000000 or seconds < -1000000000000:
+        return resp.failure("ERR invalid expire time in 'expire' command")
+    if not work.store.has(args[0]):
+        return resp.integer(0)
+    if seconds <= 0:
+        work.change(["del", args[0]])
+    else:
+        work.change(["expire", args[0], str(time.now() + seconds * 1000)])
+    return resp.integer(1)
+
+fn on_pttl(work, args):
+    if not work.store.has(args[0]):
+        return resp.integer(-2)
+    if not work.store.expiry.has(args[0]):
+        return resp.integer(-1)
+    return resp.integer(work.store.expiry[args[0]] - time.now())
+
+fn on_ttl(work, args):
+    if not work.store.has(args[0]):
+        return resp.integer(-2)
+    if not work.store.expiry.has(args[0]):
+        return resp.integer(-1)
+    return resp.integer((work.store.expiry[args[0]] - time.now() + 500) // 1000)
+
+fn on_persist(work, args):
+    let timed = work.store.has(args[0]) and work.store.expiry.has(args[0])
+    if timed:
+        work.change(["persist", args[0]])
+    return yes(timed)
+
+# Whether `text` matches `pattern`, where * is any text and ? is one byte.
+fn matches(pattern, text):
+    let p = 0
+    let t = 0
+    let star = -1
+    let retry = 0
+    while t < len(text):
+        if p < len(pattern) and pattern[p:p + 1] == "*":
+            star = p
+            retry = t
+            p += 1
+        elif p < len(pattern) and (pattern[p:p + 1] == "?" or pattern[p:p + 1] == text[t:t + 1]):
+            p += 1
+            t += 1
+        elif star >= 0:
+            p = star + 1
+            retry += 1
+            t = retry
+        else:
+            return false
+    while p < len(pattern) and pattern[p:p + 1] == "*":
+        p += 1
+    return p == len(pattern)
+
+fn on_keys(work, args):
+    let found = []
+    for key in work.store.data:
+        if work.store.has(key) and matches(args[0], key):
+            found.push(key)
+    return resp.strings(found)
+
+fn on_dbsize(work, args):
+    work.store.sweep()
+    return resp.integer(len(work.store.data))
+
+fn on_flush(work, args):
+    work.change(["clear"])
+    return OK
+
+# Clients send these when they connect. There is one database and nothing to
+# configure.
+fn on_select(work, args):
+    if args[0] == "0":
+        return OK
+    return resp.failure("ERR DB index is out of range")
+
+fn on_client(work, args):
+    return OK
+
+fn on_command(work, args):
+    return resp.array([])
+
+# Name: the function, and the least and most arguments (-1: no limit).
+static COMMANDS: map = {
+    "ping": [on_ping, 0, 1],
+    "echo": [on_echo, 1, 1],
+    "get": [on_get, 1, 1],
+    "set": [on_set, 2, -1],
+    "mget": [on_mget, 1, -1],
+    "mset": [on_mset, 2, -1],
+    "del": [on_del, 1, -1],
+    "exists": [on_exists, 1, -1],
+    "incr": [on_incr, 1, 1],
+    "decr": [on_decr, 1, 1],
+    "incrby": [on_incrby, 2, 2],
+    "expire": [on_expire, 2, 2],
+    "ttl": [on_ttl, 1, 1],
+    "pttl": [on_pttl, 1, 1],
+    "persist": [on_persist, 1, 1],
+    "keys": [on_keys, 1, 1],
+    "dbsize": [on_dbsize, 0, 0],
+    "flushall": [on_flush, 0, 1],
+    "flushdb": [on_flush, 0, 1],
+    "select": [on_select, 1, 1],
+    "client": [on_client, 1, -1],
+    "command": [on_command, 0, -1],
+}
+
+# An error reply if `words` is not a command with the right number of
+# arguments, else nil.
+pub fn problem(words):
+    let name = words[0].lower()
+    if not COMMANDS.has(name):
+        return resp.failure(f"ERR unknown command '{words[0][:64]}'")
+    let entry = COMMANDS[name]
+    let count = len(words) - 1
+    if count < entry[1] or (entry[2] >= 0 and count > entry[2]):
+        return wrong_count(name)
+    return nil
+
+pub fn run(work, words):
+    let wrong = problem(words)
+    if wrong != nil:
+        return wrong
+    let entry = COMMANDS[words[0].lower()]
+    let call = entry[0]
+    return call(work, words[1:])

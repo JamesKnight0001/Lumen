@@ -1,0 +1,137 @@
+# The log on disk. A record is a group of changes that happened together:
+#
+#   <CRC-32 of the body, 8 hex digits> <bytes in the body>\n<body>\n
+#
+# A change is safe once `sync` has returned. If the computer stops while a
+# record is being written, `replay` finds the damaged end and drops it. Damage
+# before a good record is an error, because that record may depend on it.
+import .resp
+import crypto
+import fs
+import io
+import path
+
+pub struct Log:
+    name: str
+    file: int
+    # Bytes in the file, and how many there were after the last rewrite.
+    size: int
+    base: int
+    # Whether something was written after the last `sync`.
+    dirty: bool
+
+fn encode(changes):
+    let body = changes.map(resp.strings).join("")
+    return f"{crypto.crc32(body):08x} {len(body)}\n" + body + "\n"
+
+fn decode(body):
+    let changes = []
+    let at = 0
+    while at < len(body):
+        let got = resp.read(body, at)
+        if got == nil or got.has("error"):
+            return nil
+        changes.push(got["words"])
+        at = got["next"]
+    return changes
+
+# The changes in the record at the position of `file`, or nil if there is no
+# good record.
+fn read_record(file, total):
+    let head = io.read_line(file)
+    if head == nil or not head.ends_with("\n"):
+        return nil
+    let parts = head.trim().split(" ")
+    if len(parts) != 2:
+        return nil
+    let size = resp.number(parts[1])
+    if size == nil or size < 0 or size > total - io.tell(file):
+        return nil
+    let body = io.read(file, size)
+    if io.read(file, 1) != "\n" or f"{crypto.crc32(body):08x}" != parts[0]:
+        return nil
+    return decode(body)
+
+# Whether a good record starts at any line after byte `at`.
+fn good_after(file, at, total):
+    io.seek(file, at, 0)
+    while io.read_line(file) != nil:
+        let line = io.tell(file)
+        if read_record(file, total) != nil:
+            return true
+        io.seek(file, line, 0)
+    return false
+
+# Call `take` with each change in the log `name`, in order. Gives the number of
+# damaged bytes at the end, which is 0 for a log that was closed properly.
+pub fn replay(name, take):
+    if not fs.exists(name):
+        return 0
+    let file = io.open(name, "r")
+    if file == 0:
+        raise f"cannot read {name}"
+    let total = fs.size(name)
+    let at = 0
+    while at < total:
+        let changes = read_record(file, total)
+        if changes == nil:
+            break
+        for change in changes:
+            take(change)
+        at = io.tell(file)
+    let damaged = at < total and good_after(file, at, total)
+    io.close(file)
+    if damaged:
+        raise f"{name} is damaged at byte {at}, and there are good records after it"
+    return total - at
+
+pub fn open_log(name):
+    let file = io.open(name, "a")
+    if file == 0:
+        raise f"cannot write {name}"
+    fs.sync_dir(path.dirname(path.abs(name)))
+    let size = fs.size(name)
+    return Log(name, file, size, size, false)
+
+impl Log:
+    # Add one record. It is not safe before the next `sync`.
+    fn append(self, changes):
+        let record = encode(changes)
+        self.dirty = true
+        if io.write(self.file, record) != len(record):
+            raise f"cannot write {self.name}"
+        self.size += len(record)
+
+    fn sync(self):
+        if not self.dirty:
+            return
+        if not io.sync(self.file):
+            raise f"the disk did not take {self.name}"
+        self.dirty = false
+
+    # Replace the log with a shorter one that gives the same data. The old one
+    # stays valid until the new one is complete.
+    fn rewrite(self, store):
+        self.sync()
+        let next = self.name + ".new"
+        fs.remove(next)
+        let fresh = open_log(next)
+        store.snapshot(1000, fn(group) = fresh.append(group))
+        fresh.dirty = true
+        fresh.sync()
+        io.close(fresh.file)
+        io.close(self.file)
+        if not fs.rename(next, self.name):
+            raise f"cannot replace {self.name}"
+        let now = open_log(self.name)
+        self.file = now.file
+        self.size = now.size
+        self.base = now.size
+
+    # Whether a rewrite would probably save much.
+    fn is_wasteful(self):
+        return self.size > 64 * 1024 * 1024 and self.size > self.base * 2
+
+    fn close(self):
+        self.sync()
+        io.close(self.file)

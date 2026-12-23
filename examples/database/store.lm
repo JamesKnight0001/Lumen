@@ -1,0 +1,81 @@
+# The data in memory. It changes only through `apply`, with the same changes
+# that the log keeps, so replaying the log gives the same data.
+import time
+
+pub struct Store:
+    data: map
+    # When a key expires, in milliseconds since 1970, for keys that do.
+    expiry: map
+
+pub fn new_store():
+    return Store({}, {})
+
+impl Store:
+    # A change is a list of strings:
+    #   set KEY VALUE        set KEY VALUE MS      del KEY
+    #   expire KEY MS        persist KEY           clear
+    fn apply(self, change):
+        let key = ""
+        if len(change) > 1:
+            key = change[1]
+        match change[0]:
+            case "set":
+                self.data[key] = change[2]
+                self.forget_expiry(key)
+                if len(change) == 4:
+                    self.expiry[key] = int(change[3])
+            case "del":
+                if self.data.has(key):
+                    self.data.remove(key)
+                self.forget_expiry(key)
+            case "expire":
+                self.expiry[key] = int(change[2])
+            case "persist":
+                self.forget_expiry(key)
+            case "clear":
+                self.data = {}
+                self.expiry = {}
+            case _:
+                raise f"unknown change '{change[0]}'"
+
+    fn forget_expiry(self, key):
+        if self.expiry.has(key):
+            self.expiry.remove(key)
+
+    fn expired(self, key):
+        return self.expiry.has(key) and self.expiry[key] <= time.now()
+
+    fn has(self, key):
+        return self.data.has(key) and not self.expired(key)
+
+    fn value(self, key):
+        if self.has(key):
+            return self.data[key]
+        return nil
+
+    # Remove keys that have expired. The log needs no record of it: the time
+    # is in the log already.
+    fn sweep(self):
+        let gone = []
+        for key in self.expiry:
+            if self.expired(key):
+                gone.push(key)
+        for key in gone:
+            self.data.remove(key)
+            self.expiry.remove(key)
+
+    # The shortest list of changes that gives this data, in groups.
+    fn snapshot(self, group_size, take):
+        let group = []
+        for key in self.data:
+            if self.expired(key):
+                continue
+            let change = ["set", key, self.data[key]]
+            if self.expiry.has(key):
+                change.push(str(self.expiry[key]))
+            group.push(change)
+            if len(group) == group_size:
+                take(group)
+                group = []
+        if len(group) > 0:
+            take(group)

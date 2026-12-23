@@ -1,0 +1,79 @@
+# RESP2, the protocol that Redis clients speak. The log uses it too, for the
+# changes inside a record. Lengths count bytes.
+
+const MAX_WORDS = 1000000
+const MAX_BYTES = 64 * 1024 * 1024
+
+pub fn simple(text):
+    return "+" + text + "\r\n"
+
+pub fn failure(text):
+    return "-" + text + "\r\n"
+
+pub fn integer(n):
+    return f":{n}\r\n"
+
+# A string, or the null reply for `nil`.
+pub fn bulk(text):
+    if text == nil:
+        return "$-1\r\n"
+    return f"${len(text)}\r\n" + text + "\r\n"
+
+# Replies that are already encoded, as one array.
+pub fn array(replies):
+    return f"*{len(replies)}\r\n" + replies.join("")
+
+# A list of strings.
+pub fn strings(words):
+    return array(words.map(bulk))
+
+# The whole number that `text` is, or nil.
+pub fn number(text):
+    let digits = text
+    if text.starts_with("-"):
+        digits = text[1:]
+    if digits == "" or len(digits) > 19:
+        return nil
+    for c in digits:
+        if c < "0" or c > "9":
+            return nil
+    # int() refuses what does not fit 64 bits.
+    try:
+        return int(text)
+    catch e:
+        return nil
+
+# Read one command at byte `at` of `text`. Gives {words, next}; nil if more
+# bytes are needed; or {error} if this is not RESP.
+pub fn read(text, at):
+    let line_end = text.find("\r\n", at)
+    if line_end < 0:
+        if len(text) - at > 65536:
+            return {"error": "too big inline request"}
+        return nil
+    if text[at:at + 1] != "*":
+        # A line typed by hand: words between spaces.
+        let words = text[at:line_end].split(" ").filter(fn(w) = w != "")
+        return {"words": words, "next": line_end + 2}
+    let count = number(text[at + 1:line_end])
+    if count == nil or count > MAX_WORDS:
+        return {"error": "invalid multibulk length"}
+    let words = []
+    let here = line_end + 2
+    while len(words) < count:
+        let stop = text.find("\r\n", here)
+        if stop < 0:
+            return nil
+        if text[here:here + 1] != "$":
+            return {"error": "expected '$'"}
+        let size = number(text[here + 1:stop])
+        if size == nil or size < 0 or size > MAX_BYTES:
+            return {"error": "invalid bulk length"}
+        let start = stop + 2
+        if len(text) < start + size + 2:
+            return nil
+        if text[start + size:start + size + 2] != "\r\n":
+            return {"error": "expected a line end after a string"}
+        words.push(text[start:start + size])
+        here = start + size + 2
+    return {"words": words, "next": here}
