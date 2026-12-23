@@ -88,6 +88,10 @@ pub(super) fn without_operators(name: &str, args: &[Value]) -> Result<Value, Str
     heap_call(name, args, &mut NoOperators).unwrap_or_else(|| Err(format!("heap.{name}: wrong arguments")))
 }
 
+fn heap_id(v: &Value) -> Result<i64, String> {
+    handle_of(v, "heap: handle must be an int")
+}
+
 /// The heap functions that compare items. The engines call them here and not
 /// through the builtin table, because an item may have an `__lt__`.
 pub(crate) fn heap_call(
@@ -96,10 +100,11 @@ pub(crate) fn heap_call(
     engine: &mut dyn order::LessThan,
 ) -> Option<Result<Value, String>> {
     match (name, args) {
-        ("push", [heap, item]) => Some(heap_push(int_of(heap), item, engine)),
-        ("pop", [heap]) => Some(heap_pop(int_of(heap), engine)),
+        ("push", [heap, item]) => Some(heap_id(heap).and_then(|id| heap_push(id, item, engine))),
+        ("pop", [heap]) => Some(heap_id(heap).and_then(|id| heap_pop(id, engine))),
         ("to_list", [heap]) => Some(
-            l1_heap_op(int_of(heap), |items| items.clone())
+            heap_id(heap)
+                .and_then(|id| l1_heap_op(id, |items| items.clone()))
                 .and_then(|items| order::heap_sorted(items, engine)),
         ),
         _ => None,

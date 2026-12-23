@@ -90,26 +90,27 @@ pub(super) fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> R
         .ok_or("io: invalid file handle")?;
     Ok(f(fp))
 }
-pub(super) fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
+/// The next `n` bytes, or what is left of the file. `n` can be far more than
+/// fits in memory, so the buffer grows with what was read.
+fn read_up_to(fp: &mut std::fs::File, n: i64) -> Vec<u8> {
     use std::io::Read;
+    let mut buf = Vec::new();
+    let _ = fp.take(n as u64).read_to_end(&mut buf);
+    buf
+}
+pub(super) fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
     if n <= 0 {
         return Ok(str_val(String::new()));
     }
-    l1_io_op(id, |fp| {
-        let mut buf = vec![0u8; n as usize];
-        let got = fp.read(&mut buf).unwrap_or(0);
-        str_val(&buf[..got])
-    })
+    l1_io_op(id, |fp| str_val(read_up_to(fp, n)))
 }
 pub(super) fn l1_io_read_bytes(id: i64, n: i64) -> Result<Value, String> {
-    use std::io::Read;
     if n <= 0 {
         return Ok(list_val(Vec::new()));
     }
     l1_io_op(id, |fp| {
-        let mut buf = vec![0u8; n as usize];
-        let got = fp.read(&mut buf).unwrap_or(0);
-        list_val(buf[..got].iter().map(|&b| Value::Int(b as i64)).collect())
+        let got = read_up_to(fp, n);
+        list_val(got.into_iter().map(|b| Value::Int(b as i64)).collect())
     })
 }
 pub(super) fn l1_io_read_line(id: i64) -> Result<Value, String> {
@@ -144,10 +145,14 @@ pub(super) fn l1_io_write(id: i64, b: &[u8]) -> Result<Value, String> {
 }
 pub(super) fn l1_io_seek(id: i64, off: i64, whence: i64) -> Result<Value, String> {
     use std::io::{Seek, SeekFrom};
+    // A place before the start is no place, as in a native program.
+    if !matches!(whence, 1 | 2) && off < 0 {
+        return l1_io_op(id, |_| Value::Bool(false));
+    }
     let pos = match whence {
         1 => SeekFrom::Current(off),
         2 => SeekFrom::End(off),
-        _ => SeekFrom::Start(off.max(0) as u64),
+        _ => SeekFrom::Start(off as u64),
     };
     l1_io_op(id, |fp| Value::Bool(fp.seek(pos).is_ok()))
 }

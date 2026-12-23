@@ -110,6 +110,12 @@ static LumenVal rt_dec_div(LumenVal av, LumenVal bv, int64_t sc, const char *wha
     rt_number_check(av, 1, what);
     rt_number_check(bv, 1, what);
     if (sc < 0) sc = 0;
+    /* Far more digits than fit in memory would end the program. */
+    if (sc > 100000000) {
+        char msg[80];
+        snprintf(msg, sizeof msg, "%s: scale must be at most 100000000", what);
+        lumen_die(msg);
+    }
     RtDec a = rt_dec_parse_val(av), b = rt_dec_parse_val(bv);
     size_t al = 0, bl = 0;
     char *ad = rt_scale_up(a.dig, a.len, b.scale + (size_t)sc, &al);

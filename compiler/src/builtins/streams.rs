@@ -46,7 +46,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "write",
         arity: 2,
         symbol: "lumen_io_write",
-        eval: |a| l1_io_write(io_id(arg(a, 0)?)?, &val_bytes(arg(a, 1)?, "io.write")?),
+        eval: |a| {
+            let id = io_id(arg(a, 0)?)?;
+            l1_io_op(id, |_| ())?;
+            l1_io_write(id, &val_bytes(arg(a, 1)?, "io.write")?)
+        },
     },
     ModuleFn {
         module: "io",
@@ -144,7 +148,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_io_isatty",
         eval: |a| {
             use std::io::IsTerminal;
-            let res = match int_of(arg(a, 0)?) {
+            let res = match want_int(arg(a, 0)?, "io.isatty: fd")? {
                 0 => std::io::stdin().is_terminal(),
                 1 => std::io::stdout().is_terminal(),
                 2 => std::io::stderr().is_terminal(),

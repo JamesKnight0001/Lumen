@@ -106,6 +106,14 @@ pub(crate) fn want_int(v: &Value, what: &str) -> Result<i64, String> {
     }
 }
 
+/// The number of a handle. `error` is what a value of another type raises.
+pub(crate) fn handle_of(v: &Value, error: &str) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err(error.into()),
+    }
+}
+
 pub(crate) fn int_of(v: &Value) -> i64 {
     match v {
         Value::Int(n) => *n,

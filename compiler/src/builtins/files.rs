@@ -1021,7 +1021,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "url_encode",
         arity: 1,
         symbol: "lumen_http_url_encode",
-        eval: |a| Ok(str_val(crate::http::url_encode(&str_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_encode(data_arg(a, 0)))),
     },
     ModuleFn {
         module: "http",

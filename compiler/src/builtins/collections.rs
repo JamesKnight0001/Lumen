@@ -188,7 +188,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_deque_push_front",
         eval: |a| {
-            let id = int_of(arg(a, 0)?);
+            let id = handle_of(arg(a, 0)?, "deque: handle must be an int")?;
             let v = arg(a, 1)?.clone();
             l1_deque_op(id, |dq| dq.push_front(v))?;
             Ok(Value::Nil)
@@ -200,7 +200,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_deque_push_back",
         eval: |a| {
-            let id = int_of(arg(a, 0)?);
+            let id = handle_of(arg(a, 0)?, "deque: handle must be an int")?;
             let v = arg(a, 1)?.clone();
             l1_deque_op(id, |dq| dq.push_back(v))?;
             Ok(Value::Nil)
@@ -212,7 +212,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_deque_pop_front",
         eval: |a| {
-            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+            l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| {
                 dq.pop_front().unwrap_or(Value::Nil)
             })
         },
@@ -222,7 +222,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "pop_back",
         arity: 1,
         symbol: "lumen_deque_pop_back",
-        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| dq.pop_back().unwrap_or(Value::Nil)),
+        eval: |a| l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| dq.pop_back().unwrap_or(Value::Nil)),
     },
     ModuleFn {
         module: "deque",
@@ -230,7 +230,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_deque_peek_front",
         eval: |a| {
-            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+            l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| {
                 dq.front().cloned().unwrap_or(Value::Nil)
             })
         },
@@ -241,7 +241,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_deque_peek_back",
         eval: |a| {
-            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+            l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| {
                 dq.back().cloned().unwrap_or(Value::Nil)
             })
         },
@@ -251,7 +251,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "len",
         arity: 1,
         symbol: "lumen_deque_len",
-        eval: |a| l1_deque_op(int_of(arg(a, 0)?), |dq| Value::Int(dq.len() as i64)),
+        eval: |a| l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| Value::Int(dq.len() as i64)),
     },
     ModuleFn {
         module: "deque",
@@ -259,7 +259,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_deque_to_list",
         eval: |a| {
-            l1_deque_op(int_of(arg(a, 0)?), |dq| {
+            l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| {
                 list_val(dq.iter().cloned().collect())
             })
         },
@@ -270,7 +270,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_deque_clear",
         eval: |a| {
-            l1_deque_op(int_of(arg(a, 0)?), |dq| dq.clear())?;
+            l1_deque_op(handle_of(arg(a, 0)?, "deque: handle must be an int")?, |dq| dq.clear())?;
             Ok(Value::Nil)
         },
     },
@@ -280,7 +280,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_deque_free",
         eval: |a| {
-            l1_deque_free(int_of(arg(a, 0)?));
+            l1_deque_free(handle_of(arg(a, 0)?, "deque: handle must be an int")?);
             Ok(Value::Nil)
         },
     },
@@ -312,7 +312,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_heap_peek",
         eval: |a| {
-            l1_heap_op(int_of(arg(a, 0)?), |h| {
+            l1_heap_op(handle_of(arg(a, 0)?, "heap: handle must be an int")?, |h| {
                 h.first().cloned().unwrap_or(Value::Nil)
             })
         },
@@ -322,7 +322,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "len",
         arity: 1,
         symbol: "lumen_heap_len",
-        eval: |a| l1_heap_op(int_of(arg(a, 0)?), |h| Value::Int(h.len() as i64)),
+        eval: |a| l1_heap_op(handle_of(arg(a, 0)?, "heap: handle must be an int")?, |h| Value::Int(h.len() as i64)),
     },
     ModuleFn {
         module: "heap",
@@ -337,7 +337,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_heap_free",
         eval: |a| {
-            l1_heap_free(int_of(arg(a, 0)?));
+            l1_heap_free(handle_of(arg(a, 0)?, "heap: handle must be an int")?);
             Ok(Value::Nil)
         },
     },

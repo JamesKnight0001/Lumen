@@ -57,12 +57,27 @@ static FILE *io_get_for(LumenVal hv, int use) {
 }
 static FILE *io_get(LumenVal hv) { return io_get_for(hv, IO_NOTHING); }
 
+/* The next `n` bytes, or what is left of the file. `n` can be far more than
+   fits in memory, so the buffer grows with what was read. */
+static char *io_read_up_to(FILE *fp, int64_t n, size_t *len) {
+    size_t cap = (uint64_t)n < 4096 ? (size_t)n : 4096, got = 0;
+    char *buf = (char *)rt_alloc(cap + 1);
+    for (;;) {
+        size_t r = fread(buf + got, 1, cap - got, fp);
+        got += r;
+        if (got < cap || (uint64_t)got >= (uint64_t)n) break;
+        cap = (uint64_t)n - cap < cap ? (size_t)n : cap * 2;
+        buf = (char *)rt_grow(buf, cap + 1);
+    }
+    *len = got;
+    return buf;
+}
 LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
     FILE *fp = io_get_for(hv, IO_READING);
     int64_t n = lumen_require_int(nv, "io.read: count must be an int");
     if (n <= 0) return lumen_str_new("");
-    char *buf = (char *)rt_alloc((size_t)n + 1);
-    size_t got = fread(buf, 1, (size_t)n, fp);
+    size_t got = 0;
+    char *buf = io_read_up_to(fp, n, &got);
     LumenVal v = lumen_str_new_len(buf, got);
     free(buf); return v;
 }
@@ -71,8 +86,8 @@ LumenVal lumen_io_read_bytes(LumenVal hv, LumenVal nv) {
     int64_t n = lumen_require_int(nv, "io.read_bytes: count must be an int");
     LumenVal lst = lumen_list_new(0);
     if (n <= 0) return lst;
-    uint8_t *buf = (uint8_t *)rt_alloc((size_t)n);
-    size_t got = fread(buf, 1, (size_t)n, fp);
+    size_t got = 0;
+    uint8_t *buf = (uint8_t *)io_read_up_to(fp, n, &got);
     for (size_t i = 0; i < got; i++) lumen_list_push(lst, lumen_from_int(buf[i]));
     free(buf); return lst;
 }
@@ -164,7 +179,7 @@ LumenVal lumen_io_stdin_read(LumenVal nv) {
     LumenVal v = lumen_str_new_len(buf, got); free(buf); return v;
 }
 LumenVal lumen_io_isatty(LumenVal fdv) {
-    int fd = (int)lumen_require_int(fdv, "io.isatty");
+    int fd = (int)lumen_require_int(fdv, "io.isatty: fd must be an int");
 #ifdef _WIN32
     return lumen_bool(_isatty(fd) != 0);
 #else

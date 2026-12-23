@@ -1,0 +1,121 @@
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+deque: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+heap: handle must be an int
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+regex: invalid handle
+set.add: expected set
+set.has: expected set
+set.remove: expected set
+set.len: expected set
+set.to_list: expected set
+set.clear: expected set
+set.union: expected two sets
+set.intersect: expected two sets
+set.diff: expected two sets
+set.add: expected set
+set.has: expected set
+set.remove: expected set
+set.len: expected set
+set.to_list: expected set
+set.clear: expected set
+set.union: expected two sets
+set.intersect: expected two sets
+set.diff: expected two sets
+set.add: expected set
+set.has: expected set
+set.remove: expected set
+set.len: expected set
+set.to_list: expected set
+set.clear: expected set
+set.union: expected two sets
+set.intersect: expected two sets
+set.diff: expected two sets
+ab
+cdef
+0
+[97, 98, 99, 100, 101, 102]
+false
+6
+true
+ef
+io: invalid file handle
+io: invalid file handle
+io: invalid file handle
+io.isatty: fd must be an int
+io.isatty: fd must be an int
+decimal.div_scale: scale must be at most 100000000

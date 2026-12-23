@@ -14,15 +14,23 @@ LumenVal lumen_set_from_list(LumenVal lv) {
     for (size_t i = 0; i < l->len; i++) lumen_map_set(m, l->items[i], lumen_true());
     return m;
 }
-LumenVal lumen_set_add(LumenVal sv, LumenVal xv) { lumen_map_set(sv, xv, lumen_true()); return lumen_nil(); }
-LumenVal lumen_set_has(LumenVal sv, LumenVal xv) { return lumen_map_has(sv, xv); }
+/* A set is a map. */
+static void set_check(LumenVal v, const char *error) {
+    if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_MAP) lumen_die(error);
+}
+LumenVal lumen_set_add(LumenVal sv, LumenVal xv) {
+    set_check(sv, "set.add: expected set"); lumen_map_set(sv, xv, lumen_true()); return lumen_nil(); }
+LumenVal lumen_set_has(LumenVal sv, LumenVal xv) { set_check(sv, "set.has: expected set"); return lumen_map_has(sv, xv); }
 LumenVal lumen_set_remove(LumenVal sv, LumenVal xv) {
+    set_check(sv, "set.remove: expected set");
     LumenVal prev = lumen_map_remove(sv, xv);
     return lumen_bool(!lumen_is_nil(prev));
 }
-LumenVal lumen_set_len(LumenVal sv) { return lumen_from_int((int64_t)as_map(sv)->len); }
-LumenVal lumen_set_to_list(LumenVal sv) { return lumen_map_keys(sv); }
+LumenVal lumen_set_len(LumenVal sv) { set_check(sv, "set.len: expected set"); return lumen_from_int((int64_t)as_map(sv)->len); }
+LumenVal lumen_set_to_list(LumenVal sv) { set_check(sv, "set.to_list: expected set"); return lumen_map_keys(sv); }
 LumenVal lumen_set_union(LumenVal av, LumenVal bv) {
+    set_check(av, "set.union: expected two sets");
+    set_check(bv, "set.union: expected two sets");
     (void)as_map(av), (void)as_map(bv);
     LumenMap *a = map_steady(av), *b = map_steady(bv);
     LumenVal out = lumen_map_new();
@@ -33,6 +41,8 @@ LumenVal lumen_set_union(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_set_intersect(LumenVal av, LumenVal bv) {
+    set_check(av, "set.intersect: expected two sets");
+    set_check(bv, "set.intersect: expected two sets");
     (void)as_map(av);
     LumenMap *a = map_steady(av);
     LumenVal out = lumen_map_new();
@@ -44,6 +54,8 @@ LumenVal lumen_set_intersect(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_set_diff(LumenVal av, LumenVal bv) {
+    set_check(av, "set.diff: expected two sets");
+    set_check(bv, "set.diff: expected two sets");
     (void)as_map(av);
     LumenMap *a = map_steady(av);
     LumenVal out = lumen_map_new();
@@ -55,6 +67,7 @@ LumenVal lumen_set_diff(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_set_clear(LumenVal sv) {
+    set_check(sv, "set.clear: expected set");
     LumenMap *m = as_map(sv);
     LumenLock *held = map_enter(m);
     map_step(m);
@@ -181,7 +194,7 @@ LumenVal lumen_deque_new(void) {
 }
 /* The deque of a handle, locked until dq_unlock. */
 static LumenDequeSlot *dq_lock(LumenVal hv) {
-    LumenSlot *s = slots_lock(&lumen_deques, lumen_require_int(hv, "deque: handle must be int"));
+    LumenSlot *s = slots_lock(&lumen_deques, lumen_require_int(hv, "deque: handle must be an int"));
     if (!s) lumen_die("deque: invalid handle");
     return (LumenDequeSlot *)s;
 }
@@ -269,7 +282,7 @@ LumenVal lumen_deque_clear(LumenVal hv) {
     return lumen_nil();
 }
 LumenVal lumen_deque_free(LumenVal hv) {
-    int64_t handle = lumen_require_int(hv, "deque.free: handle");
+    int64_t handle = lumen_require_int(hv, "deque: handle must be an int");
     LumenDequeSlot *d = (LumenDequeSlot *)slots_lock(&lumen_deques, handle);
     if (d) {
         free(d->items);
@@ -291,7 +304,7 @@ LumenVal lumen_heap_new(void) {
 /* Threads that share one heap need a mutex of their own: a comparison may run
    an `__lt__`, so a push or pop does not lock the heap. */
 static LumenHeapSlot *hp_get(LumenVal hv) {
-    LumenSlot *s = slots_find(&lumen_heaps, lumen_require_int(hv, "heap: handle must be int"));
+    LumenSlot *s = slots_find(&lumen_heaps, lumen_require_int(hv, "heap: handle must be an int"));
     if (!s) lumen_die("heap: invalid handle");
     return (LumenHeapSlot *)s;
 }
@@ -367,7 +380,7 @@ LumenVal lumen_heap_to_list(LumenVal hv) {
     return lst;
 }
 LumenVal lumen_heap_free(LumenVal hv) {
-    int64_t handle = lumen_require_int(hv, "heap.free: handle");
+    int64_t handle = lumen_require_int(hv, "heap: handle must be an int");
     LumenHeapSlot *h = (LumenHeapSlot *)slots_lock(&lumen_heaps, handle);
     if (h) {
         free(h->items);

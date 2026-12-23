@@ -1,0 +1,73 @@
+import io
+import os
+import set
+import deque
+import heap
+import regex
+import decimal
+
+# A handle of the wrong type, a set that is none and a size that fits no memory
+# behave the same on every engine.
+fn t(f):
+    try:
+        print(f())
+    catch e:
+        print(e)
+
+fn main():
+    for h in [nil, 2.5, true, "1"]:
+        t(fn() = deque.push_back(h, 1))
+        t(fn() = deque.push_front(h, 1))
+        t(fn() = deque.pop_front(h))
+        t(fn() = deque.pop_back(h))
+        t(fn() = deque.peek_front(h))
+        t(fn() = deque.peek_back(h))
+        t(fn() = deque.len(h))
+        t(fn() = deque.to_list(h))
+        t(fn() = deque.clear(h))
+        t(fn() = deque.free(h))
+        t(fn() = heap.push(h, 1))
+        t(fn() = heap.pop(h))
+        t(fn() = heap.peek(h))
+        t(fn() = heap.len(h))
+        t(fn() = heap.to_list(h))
+        t(fn() = heap.free(h))
+        t(fn() = regex.match_compiled(h, "a"))
+        t(fn() = regex.find_compiled(h, "a"))
+        t(fn() = regex.captures_compiled(h, "a"))
+        t(fn() = regex.replace_compiled(h, "a", "b"))
+
+    let s = set.from_list([1])
+    for x in [nil, [1], "a"]:
+        t(fn() = set.add(x, 1))
+        t(fn() = set.has(x, 1))
+        t(fn() = set.remove(x, 1))
+        t(fn() = set.len(x))
+        t(fn() = set.to_list(x))
+        t(fn() = set.clear(x))
+        t(fn() = set.union(x, s))
+        t(fn() = set.intersect(s, x))
+        t(fn() = set.diff(s, x))
+
+    let path = "lib_handles.tmp"
+    let w = io.open(path, "w")
+    io.write(w, "abcdef")
+    io.close(w)
+    let r = io.open(path, "r")
+    t(fn() = io.read(r, 2))
+    t(fn() = io.read(r, 9223372036854775807))
+    t(fn() = io.read(r, 1).len())
+    io.seek(r, 0, 0)
+    t(fn() = io.read_bytes(r, 9223372036854775807))
+    t(fn() = io.seek(r, -1, 0))
+    t(fn() = io.tell(r))
+    t(fn() = io.seek(r, -2, 2))
+    t(fn() = io.read(r, 100000))
+    io.close(r)
+    os.remove(path)
+    t(fn() = io.seek(r, -1, 0))
+    t(fn() = io.write(5000, 1))
+    t(fn() = io.write(nil, 1))
+    t(fn() = io.isatty(nil))
+    t(fn() = io.isatty("1"))
+    t(fn() = decimal.div_scale("1", "3", 9223372036854775807))

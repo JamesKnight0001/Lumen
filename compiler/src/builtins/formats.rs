@@ -69,7 +69,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_match_compiled",
         eval: |a| {
-            crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
+            crate::stdlib_l2::regex_with_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, |r| {
                 Value::Bool(r.is_match(&data_arg(a, 1)))
             })
         },
@@ -80,7 +80,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find_compiled",
         eval: |a| {
-            crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
+            crate::stdlib_l2::regex_with_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, |r| {
                 match r.find_span(&data_arg(a, 1)) {
                     Some((s, e)) => str_val(&data_arg(a, 1)[s..e]),
                     None => Value::Nil,
@@ -93,7 +93,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "captures_compiled",
         arity: 2,
         symbol: "lumen_regex_captures_compiled",
-        eval: |a| crate::stdlib_l2::regex_captures_h(int_of(arg(a, 0)?), &data_arg(a, 1)),
+        eval: |a| crate::stdlib_l2::regex_captures_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, &data_arg(a, 1)),
     },
     ModuleFn {
         module: "regex",
@@ -101,7 +101,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_regex_replace_compiled",
         eval: |a| {
-            crate::stdlib_l2::regex_with_h(int_of(arg(a, 0)?), |r| {
+            crate::stdlib_l2::regex_with_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, |r| {
                 str_val(r.replace_all(&data_arg(a, 1), &data_arg(a, 2)))
             })
         },
