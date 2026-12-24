@@ -31,7 +31,7 @@ argon2 memory: crypto.argon2id: the memory must be at most 2097152 KiB
 argon2 rounds: crypto.argon2id: too much work: the memory in KiB times the rounds must be at most 8388608
 random bytes: crypto.random_bytes: the count must be at most 16777216
 random hex: crypto.random_hex: the count must be at most 16777216
-power: bigint.pow: the result is too large: the digits of the base times the exponent must be at most 100000
+power: bigint.pow: the result is too large: the digits of the base times the exponent must be at most 1000000
 power of 1: -1
 division: decimal.div_scale: scale must be at most 1000000
 freed mutex: sync.mutex_unlock: invalid or freed handle

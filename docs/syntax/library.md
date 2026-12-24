@@ -576,7 +576,7 @@ Whole numbers of any size, as strings of decimal digits with `-` for a negative 
 | `bigint.mul(a, b)` | The product. | `bigint.mul("4294967296", "4294967296")` -> `18446744073709551616` |
 | `bigint.div(a, b)` | The quotient, cut off towards zero. Raises for `b` zero. | `bigint.div("-7", "2")` -> `-3` |
 | `bigint.mod(a, b)` | The remainder, with the sign of `a`. Raises for `b` zero. | `bigint.mod("-7", "2")` -> `-1` |
-| `bigint.pow(a, exponent)` | `a` to an int power. A negative exponent gives `0`. The number of digits of `a` times the exponent is at most 100000, unless `a` is `-1`, `0` or `1`. | `bigint.pow("2", 70)` -> `1180591620717411303424` |
+| `bigint.pow(a, exponent)` | `a` to an int power. A negative exponent gives `0`. The number of digits of `a` times the exponent is at most 1000000, unless `a` is `-1`, `0` or `1`. | `bigint.pow("2", 70)` -> `1180591620717411303424` |
 | `bigint.cmp(a, b)` | `-1`, `0` or `1` as `a` is less than, equal to or more than `b`. | `bigint.cmp("2", "10")` -> `-1` |
 | `bigint.abs(a)` | The number without its sign. | `bigint.abs("-5")` -> `5` |
 | `bigint.neg(a)` | The number with the other sign. | `bigint.neg("5")` -> `-5` |
