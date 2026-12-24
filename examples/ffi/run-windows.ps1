@@ -1,4 +1,9 @@
 $ErrorActionPreference = "Stop"
+# GitHub shows an annotation to everybody, and the log only after a login.
+trap {
+    if ($env:GITHUB_ACTIONS) { Write-Host "::error file=examples/ffi/run-windows.ps1::$("$_" -replace "\r?\n", "%0A")" }
+    break
+}
 # Lumen writes UTF-8; Windows PowerShell 5 would otherwise decode it with the console code page.
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -92,3 +97,5 @@ try {
 } finally {
     Remove-Item -LiteralPath $callbackProgram -Force -ErrorAction SilentlyContinue
 }
+# The last fixture fails on purpose, and a caller may look at its exit code.
+exit 0
