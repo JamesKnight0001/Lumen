@@ -211,7 +211,7 @@ impl Interp {
             Stmt::Raise(e) => {
                 let v = self.eval(e, env)?;
                 let message = self.format_val(&v, true, 0)?;
-                Err(self.raised.raise(message))
+                Err(self.raised.raise(v, message))
             }
             Stmt::Try {
                 body,
@@ -247,7 +247,7 @@ impl Interp {
                         }
                         self.cur_types = before_types.clone();
                         self.cur_types.remove(catch_var);
-                        store_var(env, catch_var, Value::text(self.raised.catch(msg)));
+                        store_var(env, catch_var, self.raised.catch(msg));
                         self.exec_block(catch_body, env)
                     }
                 };

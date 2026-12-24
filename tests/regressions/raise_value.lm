@@ -1,0 +1,110 @@
+# `catch` binds the value that was raised, not its text, on every engine.
+import async
+import parallel
+
+struct NotFound:
+    path: str
+    code: int
+
+struct Denied:
+    who: str
+
+impl Denied:
+    fn __str__(self):
+        return f"{self.who} may not"
+
+fn find(path):
+    raise NotFound(path, 404)
+
+fn through(path):
+    # Neither a cleanup nor a second raise changes the value.
+    defer print("cleanup", path)
+    errdefer:
+        print("undo", path)
+    try:
+        find(path)
+    catch e:
+        e.code += 1
+        raise e
+
+async fn fetch(path):
+    await async.sleep_ms(1)
+    raise NotFound(path, 500)
+
+async fn fetch_all():
+    try:
+        await fetch("c.txt")
+    catch e:
+        print("async", e.path, e.code)
+        raise e
+
+fn part(lo, hi, context):
+    raise NotFound("part", lo)
+
+fn numbers(n):
+    for i in 0..n:
+        yield i
+    raise [n, "end"]
+
+async fn main():
+    try:
+        find("a.txt")
+    catch e:
+        print(e.path, e.code, type(e), e)
+    try:
+        through("b.txt")
+    catch e:
+        print(e.path, e.code)
+    try:
+        raise Denied("Bo")
+    catch e:
+        print(e, e.who, "text: " + str(e))
+    for v in [404, 1.5, true, nil, "text", [1, [2]], {"k": 1}, fn(x) = x + 1]:
+        try:
+            raise v
+        catch e:
+            print(type(e), type(e) == type(v))
+            if type(e) == "fn":
+                print(e(1))
+    let samples = [0.5, 1.5, 2.5]
+    try:
+        raise samples
+    catch e:
+        e.push(3.5)
+    print(samples)
+    # The value of an earlier raise does not come back with a runtime error.
+    try:
+        raise [1]
+    catch e:
+        pass
+    try:
+        print([1][5])
+    catch e:
+        print(type(e), e)
+    try:
+        for n in numbers(2):
+            print("number", n)
+    catch e:
+        print("from a generator", e[0], e[1])
+    try:
+        await fetch_all()
+    catch e:
+        print("after async", e.path)
+    try:
+        parallel.for_range(0, 1000, part, nil)
+    catch e:
+        print("from a part", e.path, e.code)
+    let long = "ab".repeat(1000)
+    try:
+        raise long + "!"
+    catch e:
+        print(len(e), e.ends_with("!"))
+    # Many errors, and a collection while one is held.
+    mut sum = 0
+    for i in 0..2000:
+        try:
+            raise {"i": i, "rows": [i, i + 1]}
+        catch e:
+            let more = [str(k) for k in 0..5]
+            sum += e["rows"][1] - e["i"] + len(more)
+    print(sum)

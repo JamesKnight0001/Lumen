@@ -23,11 +23,13 @@ typedef struct {
     int32_t failed_part;     /* LUMEN_PAR_MAX: none */
     char err_msg[sizeof lumen_err_buf];
     LumenErrOrigin err_origin;
+    int32_t err_has_value;
+    LumenVal err_value;      /* what the part raised; a root of the collector */
 } LumenParPool;
 
 static LumenParPool lumen_par = {
     LUMEN_LOCK_INIT, LUMEN_COND_INIT, LUMEN_COND_INIT,
-    0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, LUMEN_PAR_MAX, {0}, {0}
+    0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, LUMEN_PAR_MAX, {0}, {0}, 0, 0
 };
 
 static void par_run_part(void (*fn)(int64_t, int64_t, void *), int64_t lo, int64_t hi, void *ctx,
@@ -35,8 +37,13 @@ static void par_run_part(void (*fn)(int64_t, int64_t, void *), int64_t lo, int64
     LumenJmp *guard = lumen_try_push_cleanup();
     if (lumen_setjmp(guard) != 0) {
         lumen_try_unwind_arena();
+        int has_value = lumen_err_has_value;
+        LumenVal value = has_value ? lumen_caught() : lumen_nil();
+        gc_publish(value);
         lumen_lock_acq(&lumen_par.mu);
         if (part < lumen_par.failed_part) {
+            lumen_par.err_has_value = has_value;
+            lumen_par.err_value = value;
             lumen_par.failed_part = part;
             memcpy(lumen_par.err_msg, lumen_err_buf, sizeof lumen_par.err_msg);
             lumen_par.err_origin = lumen_err_origin;
@@ -107,7 +114,10 @@ static void lumen_par_ensure_threads(int32_t want) {
         lumen_par.initialized = 1;
     }
     if (want > 0) {
-        if (lumen_par.spawned_workers < lumen_par.num_threads - 1) gc_threads_begin();
+        if (lumen_par.spawned_workers < lumen_par.num_threads - 1) {
+            if (lumen_par.spawned_workers == 0) lumen_gc_add_global_root(&lumen_par.err_value);
+            gc_threads_begin();
+        }
         while (lumen_par.spawned_workers < lumen_par.num_threads - 1) {
             int wid = lumen_par.spawned_workers + 1;
 #ifdef _WIN32
@@ -177,8 +187,11 @@ void lumen_raw_parallel_for(int64_t start, int64_t end, void *fn_ptr, void *ctx_
     char msg[sizeof lumen_par.err_msg];
     memcpy(msg, lumen_par.err_msg, sizeof msg);
     LumenErrOrigin origin = lumen_par.err_origin;
+    int has_value = lumen_par.err_has_value;
+    LumenVal value = lumen_par.err_value;
+    lumen_par.err_value = lumen_nil();
     lumen_lock_rel(&lumen_par.mu);
-    lumen_die_from(msg, &origin);
+    lumen_die_with(msg, &origin, has_value ? &value : NULL);
 }
 
 LumenVal lumen_parallel_num_threads(void) {

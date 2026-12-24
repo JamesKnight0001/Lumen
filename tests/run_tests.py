@@ -211,6 +211,7 @@ CASES = [
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
     ("tests/regressions/argument_counts.lm", "both", None),  # a wrong count or receiver raises the same text
     ("tests/regressions/pointer_item_fields.lm", "both", None),
+    ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value
     ("tests/regressions/async_try_in_for.lm", "both", None),
     ("tests/regressions/cast_rules.lm", "both", None),  # `v as T` has one rule on every engine
     ("tests/regressions/cast_rules_nogc.lm", "both_llvm", None),

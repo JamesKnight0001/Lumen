@@ -68,6 +68,7 @@ pub mod parser;
 pub mod pkg;
 pub mod refs;
 pub mod regex_engine;
+pub mod raised;
 pub mod runtime_source;
 pub mod sha256;
 #[cfg(all(windows, target_arch = "x86_64"))]

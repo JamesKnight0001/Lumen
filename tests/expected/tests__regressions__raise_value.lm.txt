@@ -1,0 +1,24 @@
+a.txt 404 struct NotFound(path: "a.txt", code: 404)
+undo b.txt
+cleanup b.txt
+b.txt 405
+Bo may not Bo text: Bo may not
+i64 true
+f64 true
+bool true
+nil true
+str true
+list true
+map true
+fn true
+2
+[0.5, 1.5, 2.5, 3.5]
+str index out of range
+number 0
+number 1
+from a generator 2 end
+async c.txt 500
+after async c.txt
+from a part part 0
+2001 true
+12000

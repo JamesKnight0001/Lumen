@@ -524,7 +524,7 @@ pub struct Interp {
     // boundary. Frames are popped during unwinding, so this must be recorded
     // at the point of failure, not after `run` returns.
     error_trace: Vec<String>,
-    raised: crate::lstr::Raised,
+    raised: crate::raised::Raised,
     covered_lines: Option<std::collections::HashSet<u32>>,
 }
 

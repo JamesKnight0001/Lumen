@@ -1094,7 +1094,7 @@ pub struct Vm {
     call_stack: Vec<Rc<str>>,
     error_line: u32,
     error_trace: Vec<String>,
-    raised: crate::lstr::Raised,
+    raised: crate::raised::Raised,
     frames: FrameStack,
 }
 
@@ -1242,7 +1242,7 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
 /// An error whose `defer` or `errdefer` cleanup is running.
 struct CaughtError {
     /// The value in the catch register; its identity finds the entry.
-    msg: Rc<LStr>,
+    value: Value,
     line: u32,
     trace: Vec<String>,
 }
