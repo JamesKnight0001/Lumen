@@ -1,0 +1,77 @@
+# A function inside another function takes default values, `*rest` and named
+# arguments like one at the top level (LANG-94).
+
+fn tick(log, value):
+    log.push(value)
+    return value
+
+fn add(n): return n + 1
+
+fn literals():
+    fn inner(a, b=2, c="x"): return [a, b, c]
+    print(inner(1), inner(1, 5), inner(1, c="z"), inner(b=7, a=8))
+    let xs = [1, 2]
+    print(xs.map(inner), xs.map(fn(x) = inner(x, c=x)))
+    let same = inner
+    print(same(4))
+
+fn computed(start):
+    let log = []
+    let step = start
+    # The value is computed for each call that needs it, with the names of the
+    # place where the function is defined.
+    fn next(n=tick(log, step * 10), list=[]):
+        list.push(n)
+        return list
+    print(next(), next(), next(1), log)
+    step = 3
+    fn caller(step): return next()
+    print(caller(100), log)
+
+fn recursive():
+    fn count(n, seen=[]):
+        if n == 0: return seen
+        seen.push(n)
+        return count(n - 1, seen)
+    print(count(3), count(2))
+    fn down(n, by=2):
+        if n <= 0: return n
+        return down(n - by)
+    print(down(5), down(5, by=5))
+
+fn collected():
+    fn all(first, *rest, sep="-"):
+        return str(first) + sep + str(len(rest)) + sep + str(rest)
+    print(all(1), all(1, 2, 3), all(1, 2, sep="+"))
+    let xs = [5, 6]
+    print(all(0, *xs))
+
+fn typed():
+    fn area(w: int, h: int = 4) -> int: return w * h
+    fn deeper(w=2):
+        fn area(h=w): return h * 100
+        return area() + area(1)
+    print(area(3), area(3, 5), area(h=1, w=9), deeper(), deeper(3))
+
+fn shadows():
+    fn add(n, by=10): return n + by
+    print(add(1), add(1, by=2))
+
+struct Shop:
+    tax: int
+
+impl Shop:
+    fn total(self, prices):
+        fn with_tax(price, tax=self.tax): return price + tax
+        return [[with_tax(p) for p in prices], with_tax(1, tax=0)]
+
+literals()
+computed(2)
+recursive()
+collected()
+typed()
+shadows()
+print(add(1), Shop(5).total([10, 20]))
+if true:
+    fn local(a, b=add(1)): return a + b
+    print(local(1), local(1, b=1))

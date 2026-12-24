@@ -15,6 +15,8 @@ pub(super) enum Kind {
     Builtin,
     /// `xs.sort(key=f)`.
     Sort,
+    /// A function inside a function. No other pass adds its defaults.
+    Local,
 }
 
 #[derive(Clone, Debug)]
@@ -40,12 +42,18 @@ pub(super) struct Signature {
 /// A name as the source writes it: without the prefixes that `imports`,
 /// `shadow` and the prelude give it.
 pub(super) fn shown(name: &str) -> &str {
-    let name = match name.strip_prefix("#arg") {
+    let name = match name.strip_prefix("#arg").or_else(|| name.strip_prefix("#rest")) {
         Some(rest) => rest.split_once('_').map_or(rest, |(_, name)| name),
         None => name,
     };
     let name = source_name(name);
     name.strip_prefix("__").unwrap_or(name)
+}
+
+/// The variable that holds the default value of a parameter of the function
+/// `function` inside another function.
+pub(crate) fn default_holder(function: &str, param: &str) -> String {
+    format!("{}#default_{param}", source_name(function))
 }
 
 impl Signature {
@@ -92,6 +100,10 @@ impl Signature {
 
     /// Whether a call with `count` arguments, none of them named, is not
     /// complete as it is written. Other passes add the defaults of functions.
+    pub fn has_defaults(&self) -> bool {
+        self.rest().is_some() || self.params.iter().any(|p| p.default.is_some())
+    }
+
     pub fn needs_binding(&self, count: usize) -> bool {
         self.rest().is_some()
             || self.kind == Kind::Struct && self.params.iter().skip(count).any(|p| p.default.is_some())
@@ -225,6 +237,8 @@ fn check_rest(f: &FnDef, method: bool) -> Result<(), String> {
 pub(super) struct Binding {
     /// The parameters of a function that never changes.
     pub function: Option<Vec<String>>,
+    /// The value, if it is a literal.
+    pub literal: Option<Expr>,
     pub of_struct: Option<String>,
 }
 
@@ -232,6 +246,7 @@ impl Binding {
     pub fn of_type(ty: &Type) -> Binding {
         Binding {
             function: None,
+            literal: None,
             of_struct: match ty {
                 Type::Named(name) | Type::Generic(name, _) => Some(name.clone()),
                 _ => None,
@@ -251,7 +266,11 @@ impl Binding {
             Expr::Lambda { params, .. } => Some(params.clone()),
             _ => None,
         };
-        Binding { function, of_struct }
+        let literal = match value {
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => Some(value.clone()),
+            _ => None,
+        };
+        Binding { function, literal, of_struct }
     }
 }
 

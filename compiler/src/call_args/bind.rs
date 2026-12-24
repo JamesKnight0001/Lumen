@@ -117,7 +117,7 @@ impl Pass<'_> {
             }
             match &sig.params[i].default {
                 // Other passes add the defaults behind the last argument.
-                Some(_) if i >= last && !self.hides_a_default(sig, last) => {}
+                Some(_) if sig.kind != Kind::Local && i >= last && !self.hides_a_default(sig, last) => {}
                 Some(_) => *place = Some((count + i, self.default_of(sig, i))),
                 None if sig.kind == Kind::Builtin && i >= last => {}
                 None => missing.push(format!("`{}`", sig.params[i].name)),
@@ -234,6 +234,9 @@ impl Pass<'_> {
     fn default_of(&mut self, sig: &Signature, at: usize) -> Expr {
         let param = &sig.params[at];
         let mut value = param.default.clone().expect("a parameter with a default");
+        if sig.kind == Kind::Local {
+            return value;
+        }
         if self.depth > 16 {
             self.fail(format!("the default of `{}` of `{}` needs itself", param.name, sig.shown()));
             return Expr::Nil;

@@ -88,8 +88,8 @@ fn compile_errors_mark_their_token() {
         ("if x\n    print(1)\n", "1:5-6 line 1: expected `:`, found the end of the line"),
         ("let xs = [1, 2  # open\n", "1:10-11 line 1: this `[` is never closed; add the missing `]`"),
         (
-            "fn main():\n    fn inner(a = 1):\n        print(a)\n",
-            "2:8-13 line 2: `inner` is inside another function and cannot have default values; move it out",
+            "fn main():\n    fn inner[T](a: T):\n        print(a)\n",
+            "2:8-13 line 2: `inner` is inside another function and cannot have type parameters; move it out",
         ),
         (
             "print(max(1, b=3))\n",

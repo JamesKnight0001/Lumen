@@ -231,7 +231,10 @@ impl Parser {
     }
 
     /// `fn f(a, b): …` inside a function is `let f = fn(a, b): …`. A parameter
-    /// with a type becomes a `let` of that type at the start of the body.
+    /// with a type becomes a `let` of that type at the start of the body. A
+    /// default value goes into a variable before `f`, where call_args.rs finds
+    /// it: `f#default_b`, which holds a literal, or a function that gives the
+    /// value.
     pub(super) fn nested_fn(&mut self) -> PResult<Stmt> {
         self.expect(&Tok::Fn)?;
         let at = self.place(self.pos);
@@ -248,23 +251,27 @@ impl Parser {
         if is_method {
             return refuse("a `self`");
         }
-        if params.iter().any(|p| p.is_rest) {
-            return refuse("a `*` parameter");
-        }
-        if params.iter().any(|p| p.default.is_some()) {
-            return refuse("default values");
-        }
         if self.eat(&Tok::Arrow) {
             self.parse_type()?;
         }
         let mut names = Vec::new();
         let mut typed = Vec::new();
+        let mut defaults = Vec::new();
         for p in params {
-            if p.ty == Type::Unknown {
+            if let Some(value) = p.default {
+                let value = match value {
+                    Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => value,
+                    value => Expr::Lambda { params: Vec::new(), body: vec![Stmt::Return(Some(value))] },
+                };
+                let holder = crate::call_args::default_holder(&name, &p.name);
+                defaults.push(bind(holder, Type::Unknown, value));
+            }
+            if p.ty == Type::Unknown && !p.is_rest {
                 names.push(p.name);
                 continue;
             }
-            let raw = format!("#arg{}_{}", self.mtemp, p.name);
+            let kind = if p.is_rest { "rest" } else { "arg" };
+            let raw = format!("#{kind}{}_{}", self.mtemp, p.name);
             typed.push(bind(p.name, p.ty, Expr::Ident(raw.clone())));
             names.push(raw);
         }
@@ -283,6 +290,7 @@ impl Parser {
             params: names,
             body: typed,
         };
+        self.mprelude.append(&mut defaults);
         Ok(bind(name, Type::Unknown, function))
     }
 
@@ -309,7 +317,6 @@ mod tests {
             ("let a, b, c = 1, 2\n", "3 names stand before `=` and 2 values behind it"),
             ("a, 1 = 1, 2\n", "only names, fields and elements"),
             ("a, b\n", "expected the end of the line, found `,`"),
-            ("fn f():\n    fn g(a = 1): a\n", "cannot have default values"),
             ("fn f():\n    fn g[T](a: T): a\n", "cannot have type parameters"),
             ("fn f():\n    fn g(self): 1\n", "cannot have a `self`"),
             ("fn f():\n    while true:\n        fn g():\n            break\n", "break outside loop"),
