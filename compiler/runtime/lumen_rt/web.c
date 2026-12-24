@@ -698,21 +698,42 @@ LumenVal lumen_http_server_respond(LumenVal cv, LumenVal sv, LumenVal hv, LumenV
 
 LumenVal lumen_http_server_close(LumenVal lv) { lumen_sock_close((LumenSock)lumen_to_int(lv)); return lumen_nil(); }
 
-typedef struct { int active, is_client; LumenSock sock; } L2WsSlot;
+typedef struct { int active, is_client; LumenSock sock; L2WsTls *tls; } L2WsSlot;
 /* Handle table shared by every thread: ws.accept on a server thread and
    ws.connect on another once picked the same free slot, so both ends used
    one socket and ws.recv waited forever. Every access holds the lock, and
    readers copy the slot out, because growing the table moves it. */
 static L2WsSlot *l2b_ws = NULL; static size_t l2b_ws_cap = 0;
 static LumenLock l2b_ws_lock = LUMEN_LOCK_INIT;
-static int l2b_ws_get(int64_t h, LumenSock *sock, int *is_client) {
+/* Copies the slot out. Each 1 needs an l2b_ws_put: another thread may close
+   the connection meanwhile. */
+static int l2b_ws_get(int64_t h, L2WsSlot *out) {
     lumen_lock_acq(&l2b_ws_lock);
     int ok = h > 0 && (size_t)h < l2b_ws_cap && l2b_ws[h].active;
-    if (ok) { *sock = l2b_ws[h].sock; if (is_client) *is_client = l2b_ws[h].is_client; }
+    if (ok) { *out = l2b_ws[h]; if (out->tls) out->tls->users++; }
     lumen_lock_rel(&l2b_ws_lock);
     return ok;
 }
-static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
+static void l2b_ws_put(const L2WsSlot *c) {
+    if (!c->tls) return;
+    lumen_lock_acq(&l2b_ws_lock);
+    int last = --c->tls->users == 0;
+    lumen_lock_rel(&l2b_ws_lock);
+    if (last) l2b_wss_free(c->tls);
+}
+static int l2b_ws_write(const L2WsSlot *c, const uint8_t *d, size_t n) {
+    return c->tls ? l2b_wss_send(c->tls, d, n) : l2b_send_all(c->sock, d, n);
+}
+static int l2b_ws_read(const L2WsSlot *c, uint8_t *out, size_t n) {
+    if (!c->tls) return l2b_recv_exact(c->sock, out, n);
+    while (n) {
+        size_t got = l2b_wss_recv(c->tls, out, n);
+        if (!got) return 0;
+        out += got; n -= got;
+    }
+    return 1;
+}
+static int64_t l2b_ws_alloc(LumenSock s, L2WsTls *tls, int is_client) {
     lumen_lock_acq(&l2b_ws_lock);
     size_t idx = 0;
     for (size_t i = 1; i < l2b_ws_cap; i++) if (!l2b_ws[i].active) { idx = i; break; }
@@ -722,7 +743,7 @@ static int64_t l2b_ws_alloc(LumenSock s, int is_client) {
         for (size_t i = l2b_ws_cap; i < nc; i++) memset(&l2b_ws[i], 0, sizeof(L2WsSlot));
         idx = l2b_ws_cap ? l2b_ws_cap : 1; l2b_ws_cap = nc;
     }
-    l2b_ws[idx].active = 1; l2b_ws[idx].sock = s; l2b_ws[idx].is_client = is_client;
+    l2b_ws[idx].active = 1; l2b_ws[idx].sock = s; l2b_ws[idx].tls = tls; l2b_ws[idx].is_client = is_client;
     lumen_lock_rel(&l2b_ws_lock);
     return (int64_t)idx;
 }
@@ -740,15 +761,14 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     LumenVal pm = lumen_url_parse(uv);
     LumenVal scheme = lumen_str_lower(lumen_map_get(pm, lumen_str_new("scheme")));
     const char *name = lumen_cstr(scheme);
-    if (!strcmp(name, "wss") || !strcmp(name, "https"))
-        lumen_die("ws.connect: this address needs TLS, which ws does not support; use a ws:// address");
+    int secure = !strcmp(name, "wss") || !strcmp(name, "https");
     LumenVal hv = lumen_map_get(pm, lumen_str_new("host"));
     LumenVal pv = lumen_map_get(pm, lumen_str_new("port"));
     LumenVal pav = lumen_map_get(pm, lumen_str_new("path"));
     LumenVal qv = lumen_map_get(pm, lumen_str_new("query"));
     size_t hn = 0; const char *host = rt_str_ptr(hv, &hn);
     if (hn == 0) return lumen_from_int(-1);
-    uint16_t port = (is_int(pv) && lumen_to_int(pv) > 0) ? (uint16_t)lumen_to_int(pv) : 80;
+    uint16_t port = (is_int(pv) && lumen_to_int(pv) > 0) ? (uint16_t)lumen_to_int(pv) : secure ? 443 : 80;
     LumenSock sock = l2b_tcp_connect_any(host, port);
     if (sock == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     uint8_t nonce[16];
@@ -764,6 +784,13 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     char pb[16]; snprintf(pb, sizeof pb, ":%u", (unsigned)port); jb_puts(&req, pb);
     jb_puts(&req, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
     jb_put_mem(&req, ks, kn); jb_puts(&req, "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+    if (secure) {
+        L2WsTls *tls = l2b_wss_open(sock, host);
+        int agreed = l2b_wss_send(tls, (const uint8_t *)req.p, req.len) && l2b_wss_accepted(tls, lumen_cstr(exp_acc));
+        rt_scratch_xfree(req.p);
+        if (!agreed) { l2b_wss_free(tls); return lumen_from_int(-1); }
+        return lumen_from_int(l2b_ws_alloc(sock, tls, 1));
+    }
     int sent = l2b_send_all(sock, (const uint8_t *)req.p, req.len);
     rt_scratch_xfree(req.p);
     if (!sent) { lumen_sock_close(sock); return lumen_from_int(-1); }
@@ -773,7 +800,7 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     int ok = (strstr(first, "101") != NULL) && !lumen_is_nil(got_acc) && strcmp(lumen_cstr(got_acc), lumen_cstr(exp_acc)) == 0;
     free(first);
     if (!ok) { lumen_sock_close(sock); return lumen_from_int(-1); }
-    return lumen_from_int(l2b_ws_alloc(sock, 1));
+    return lumen_from_int(l2b_ws_alloc(sock, NULL, 1));
 }
 
 LumenVal lumen_ws_accept(LumenVal lv) {
@@ -792,24 +819,26 @@ LumenVal lumen_ws_accept(LumenVal lv) {
     int ok = l2b_send_all(sock, (const uint8_t *)resp.p, resp.len);
     rt_scratch_xfree(resp.p);
     if (!ok) { lumen_sock_close(sock); return lumen_from_int(-1); }
-    return lumen_from_int(l2b_ws_alloc(sock, 0));
+    return lumen_from_int(l2b_ws_alloc(sock, NULL, 0));
 }
 
 static int l2b_ws_send_frame(int64_t h, uint8_t opcode, const uint8_t *pay, size_t len) {
-    LumenSock sock; int is_cli = 0;
-    if (!l2b_ws_get(h, &sock, &is_cli)) return 0;
-    L2BBuf f; l2b_init(&f);
-    l2b_push(&f, (uint8_t)(0x80U | (opcode & 0x0fU)));
-    uint8_t mb = is_cli ? 0x80U : 0U;
-    if (len <= 125) l2b_push(&f, (uint8_t)(mb | len));
-    else if (len <= 65535) { l2b_push(&f, mb | 126); uint8_t b2[2] = {(uint8_t)(len>>8),(uint8_t)len}; l2b_mem(&f, b2, 2); }
-    else { l2b_push(&f, mb | 127); uint8_t b8[8]; l2_w64be(b8, (uint64_t)len); l2b_mem(&f, b8, 8); }
-    if (is_cli) {
-        uint8_t mk[4] = {0}; rt_csprng(mk, 4); l2b_mem(&f, mk, 4);
-        for (size_t i = 0; i < len; i++) l2b_push(&f, pay[i] ^ mk[i & 3]);
-    } else l2b_mem(&f, pay, len);
-    int ok = l2b_send_all(sock, f.p, f.len);
-    rt_scratch_free(f.p); return ok;
+    uint8_t *f = (uint8_t *)rt_alloc(len + 14);   /* first, because it can raise */
+    L2WsSlot c;
+    if (!l2b_ws_get(h, &c)) { free(f); return 0; }
+    size_t n = 0;
+    uint8_t mb = c.is_client ? 0x80U : 0U;
+    f[n++] = (uint8_t)(0x80U | (opcode & 0x0fU));
+    if (len <= 125) f[n++] = (uint8_t)(mb | len);
+    else if (len <= 65535) { f[n++] = mb | 126; f[n++] = (uint8_t)(len >> 8); f[n++] = (uint8_t)len; }
+    else { f[n++] = mb | 127; l2_w64be(f + n, (uint64_t)len); n += 8; }
+    uint8_t mk[4] = {0};
+    if (c.is_client) { rt_csprng(mk, 4); memcpy(f + n, mk, 4); n += 4; }
+    for (size_t i = 0; i < len; i++) f[n + i] = pay[i] ^ mk[i & 3];
+    int ok = l2b_ws_write(&c, f, n + len);
+    free(f);
+    l2b_ws_put(&c);
+    return ok;
 }
 
 LumenVal lumen_ws_send_text(LumenVal hv, LumenVal tv) {
@@ -821,20 +850,29 @@ LumenVal lumen_ws_send_binary(LumenVal hv, LumenVal dv) {
     int ok = l2b_ws_send_frame(lumen_to_int(hv), 2, d, n);
     rt_scratch_free(d); return lumen_bool(ok);
 }
+/* Reads the next message, whose `pay` the caller frees. A length that does not
+   fit in memory ends the connection, not the program. */
+static int l2b_ws_read_frame(const L2WsSlot *c, uint8_t *op, uint8_t **pay, size_t *len) {
+    uint8_t h2[2], ext[8], mk[4] = {0};
+    if (!l2b_ws_read(c, h2, 2)) return 0;
+    *op = h2[0] & 0x0fU;
+    size_t plen = h2[1] & 0x7fU;
+    if (plen == 126) { if (!l2b_ws_read(c, ext, 2)) return 0; plen = ((size_t)ext[0] << 8) | ext[1]; }
+    else if (plen == 127) { if (!l2b_ws_read(c, ext, 8)) return 0; plen = (size_t)l2_r64be(ext); }
+    if ((h2[1] & 0x80U) && !l2b_ws_read(c, mk, 4)) return 0;
+    *len = plen;
+    *pay = (uint8_t *)malloc(plen ? plen : 1);
+    if (!*pay || !l2b_ws_read(c, *pay, plen)) { free(*pay); return 0; }
+    for (size_t i = 0; i < plen; i++) (*pay)[i] ^= mk[i & 3];
+    return 1;
+}
 LumenVal lumen_ws_recv(LumenVal hv) {
-    int64_t h = lumen_to_int(hv);
-    LumenSock sock;
-    if (!l2b_ws_get(h, &sock, NULL)) return lumen_nil();
-    uint8_t h2[2];
-    if (!l2b_recv_exact(sock, h2, 2)) return lumen_nil();
-    uint8_t op = h2[0] & 0x0fU; int masked = (h2[1] & 0x80U) != 0; size_t plen = h2[1] & 0x7fU;
-    if (plen == 126) { uint8_t b2[2]; if (!l2b_recv_exact(sock, b2, 2)) return lumen_nil(); plen = ((size_t)b2[0]<<8)|b2[1]; }
-    else if (plen == 127) { uint8_t b8[8]; if (!l2b_recv_exact(sock, b8, 8)) return lumen_nil(); plen = (size_t)l2_r64be(b8); }
-    uint8_t mk[4] = {0};
-    if (masked && !l2b_recv_exact(sock, mk, 4)) return lumen_nil();
-    uint8_t *pay = (uint8_t *)rt_alloc(plen ? plen : 1);
-    if (plen > 0 && !l2b_recv_exact(sock, pay, plen)) { free(pay); return lumen_nil(); }
-    if (masked) for (size_t i = 0; i < plen; i++) pay[i] ^= mk[i & 3];
+    L2WsSlot c;
+    if (!l2b_ws_get(lumen_to_int(hv), &c)) return lumen_nil();
+    uint8_t op = 0, *pay = NULL; size_t plen = 0;
+    int ok = l2b_ws_read_frame(&c, &op, &pay, &plen);
+    l2b_ws_put(&c);
+    if (!ok) return lumen_nil();
     const char *kind = (op==2)?"binary":(op==8)?"close":(op==9)?"ping":(op==10)?"pong":"text";
     LumenVal data = (op == 2) ? l2_bytes_to_list(pay, plen) : lumen_str_new_len((const char *)pay, plen);
     free(pay);
@@ -845,13 +883,18 @@ LumenVal lumen_ws_recv(LumenVal hv) {
 }
 LumenVal lumen_ws_close(LumenVal hv) {
     int64_t h = lumen_to_int(hv);
-    LumenSock sock;
-    if (l2b_ws_get(h, &sock, NULL)) {
-        l2b_ws_send_frame(h, 8, (const uint8_t *)"", 0);
-        lumen_lock_acq(&l2b_ws_lock);
+    L2WsSlot c;
+    l2b_ws_send_frame(h, 8, (const uint8_t *)"", 0);
+    lumen_lock_acq(&l2b_ws_lock);
+    int open = h > 0 && (size_t)h < l2b_ws_cap && l2b_ws[h].active;
+    if (open) {
+        c = l2b_ws[h];
         l2b_ws[h].active = 0;
-        lumen_lock_rel(&l2b_ws_lock);
-        lumen_sock_close(sock);
+        /* A thread that still waits in ws.recv gives up its share then. */
+        if (c.tls && c.tls->users > 1) shutdown(c.sock, 2 /* both ways */);
     }
+    lumen_lock_rel(&l2b_ws_lock);
+    if (open && c.tls) l2b_ws_put(&c);
+    else if (open) lumen_sock_close(c.sock);
     return lumen_nil();
 }

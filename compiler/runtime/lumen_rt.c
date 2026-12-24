@@ -43,6 +43,8 @@
 #include "lumen_rt/tar_zip.c"       /* tar and zip archives */
 #include "lumen_rt/crypto.c"        /* hashes, ciphers and signatures */
 #include "lumen_rt/datetime.c"      /* datetime and math extras */
+#include "lumen_rt/certificates.c"  /* certificate checks on Windows */
 #include "lumen_rt/net.c"           /* net extras */
+#include "lumen_rt/ws_tls.c"        /* encrypted web sockets */
 #include "lumen_rt/web.c"           /* url, http servers and web sockets */
 #include "lumen_rt/sqlite.c"        /* sqlite and the last tensor kernels */

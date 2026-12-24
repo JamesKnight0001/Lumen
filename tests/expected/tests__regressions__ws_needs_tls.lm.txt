@@ -1,4 +1,0 @@
-wss://127.0.0.1:1/ ws.connect: this address needs TLS, which ws does not support; use a ws:// address
-WSS://example.invalid/chat ws.connect: this address needs TLS, which ws does not support; use a ws:// address
-https://127.0.0.1:1/ ws.connect: this address needs TLS, which ws does not support; use a ws:// address
--1 -1

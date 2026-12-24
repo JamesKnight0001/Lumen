@@ -287,6 +287,7 @@ type FnEncrypt = unsafe extern "system" fn(*const SecHandle, u32, *mut SecBuffer
 type FnDecrypt = unsafe extern "system" fn(*const SecHandle, *mut SecBufferDesc, u32, *mut u32) -> i32;
 type FnFree = unsafe extern "system" fn(*mut SecHandle) -> i32;
 type FnFreeBuf = unsafe extern "system" fn(*mut c_void) -> i32;
+type FnApply = unsafe extern "system" fn(*mut SecHandle, *mut SecBufferDesc) -> i32;
 
 struct SecApi {
     acq: FnAcqCred,
@@ -297,6 +298,7 @@ struct SecApi {
     del_ctx: FnFree,
     free_cred: FnFree,
     free_buf: FnFreeBuf,
+    apply: FnApply,
 }
 
 unsafe fn sec_api() -> Option<&'static SecApi> {
@@ -315,7 +317,8 @@ unsafe fn sec_api() -> Option<&'static SecApi> {
         let del_ctx = sym(b"DeleteSecurityContext\0");
         let free_cred = sym(b"FreeCredentialsHandle\0");
         let free_buf = sym(b"FreeContextBuffer\0");
-        if [acq, init, qry, enc, dec, del_ctx, free_cred, free_buf]
+        let apply = sym(b"ApplyControlToken\0");
+        if [acq, init, qry, enc, dec, del_ctx, free_cred, free_buf, apply]
             .iter()
             .any(|p| p.is_null())
         {
@@ -330,6 +333,7 @@ unsafe fn sec_api() -> Option<&'static SecApi> {
             del_ctx: std::mem::transmute::<*mut c_void, FnFree>(del_ctx),
             free_cred: std::mem::transmute::<*mut c_void, FnFree>(free_cred),
             free_buf: std::mem::transmute::<*mut c_void, FnFreeBuf>(free_buf),
+            apply: std::mem::transmute::<*mut c_void, FnApply>(apply),
         })
     })
     .as_ref()
@@ -348,151 +352,261 @@ fn tls_table() -> &'static Mutex<Vec<Option<TlsSession>>> {
     T.get_or_init(|| Mutex::new(vec![None]))
 }
 
-pub fn tls_connect(host: &str, port: u16) -> i64 {
-    let Some(api) = (unsafe { sec_api() }) else { return -1 };
-    let Some(sock) = tcp_connect_any(host, port) else { return -1 };
-    let Ok(target) = CString::new(host) else {
-        unsafe { closesocket(sock); }
-        return -1;
-    };
-    let cred_cfg = SchannelCred {
-        dw_version: 4,
-        dw_flags: 0x00000010 | 0x00000080,
-        ..Default::default()
-    };
-    let mut cred = SecHandle::default();
-    let mut ts = TimeStamp::default();
-    let pkg = b"Microsoft Unified Security Protocol Provider\0";
-    let rc = unsafe {
-        (api.acq)(
-            std::ptr::null(),
-            pkg.as_ptr(),
-            2,
-            std::ptr::null(),
-            &cred_cfg as *const SchannelCred as *const c_void,
-            std::ptr::null(),
-            std::ptr::null(),
-            &mut cred,
-            &mut ts,
-        )
-    };
-    if rc != 0 {
-        unsafe { closesocket(sock); }
-        return -1;
-    }
-    let mut ctx = SecHandle::default();
-    let mut has_ctx = false;
-    let mut in_buf: Vec<u8> = Vec::new();
-    let mut attrs = 0u32;
-    let flags = 0x0000_811cu32;
-    const SEC_I_CONTINUE_NEEDED: i32 = 0x00090312;
-    const SEC_E_INCOMPLETE_MESSAGE: i32 = -2146893032; // 0x80090318
+const SEC_E_INCOMPLETE_MESSAGE: i32 = 0x80090318u32 as i32;
+const TLS_REQUEST: u32 = 0x0000_811c;
+/// The connection ended in the handshake.
+const TLS_CUT: i32 = 0x80090304u32 as i32;
 
-    let mut ok = false;
-    let mut extra = Vec::new();
+fn empty_buffer(buffer_type: u32) -> SecBuffer {
+    SecBuffer { cb_buffer: 0, buffer_type, pv_buffer: std::ptr::null_mut() }
+}
+
+impl TlsSession {
+    /// Makes the connected `sock` a TLS connection to `host`, whose certificate
+    /// is checked. The socket stays with the caller after an error.
+    pub(super) fn open(sock: Socket, host: &str) -> Result<TlsSession, i32> {
+        let api = unsafe { sec_api() }.ok_or(TLS_CUT)?;
+        let target = CString::new(host).map_err(|_| TLS_CUT)?;
+        let authorities = certificates::Authorities::private();
+        let cred_cfg = SchannelCred {
+            dw_version: 4,
+            // Schannel checks the certificate, unless the program has to (0x8).
+            dw_flags: 0x00000010 | 0x00000080 | if authorities.is_some() { 0x8 } else { 0 },
+            ..Default::default()
+        };
+        let mut cred = SecHandle::default();
+        let mut ts = TimeStamp::default();
+        let pkg = b"Microsoft Unified Security Protocol Provider\0";
+        let rc = unsafe {
+            (api.acq)(
+                std::ptr::null(),
+                pkg.as_ptr(),
+                2,
+                std::ptr::null(),
+                &cred_cfg as *const SchannelCred as *const c_void,
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut cred,
+                &mut ts,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        let mut ctx = SecHandle::default();
+        let mut has_ctx = false;
+        let mut in_buf: Vec<u8> = Vec::new();
+        let mut result = handshake(api, sock, &target, &cred, &mut ctx, &mut has_ctx, &mut in_buf);
+        if let (Ok(()), Some(authorities)) = (result, &authorities) {
+            let mut certificate: *mut c_void = std::ptr::null_mut();
+            let rc = unsafe { (api.qry)(&ctx, 0x53, (&raw mut certificate).cast()) };
+            result = if rc != 0 {
+                Err(rc)
+            } else if certificate.is_null() {
+                Err(TLS_CUT)
+            } else {
+                unsafe { authorities.check(certificate, host) }
+            };
+        }
+        let mut sizes = StreamSizes::default();
+        if result.is_ok() {
+            let rc = unsafe { (api.qry)(&ctx, 4, &mut sizes as *mut StreamSizes as *mut c_void) };
+            if rc != 0 {
+                result = Err(rc);
+            }
+        }
+        if let Err(error) = result {
+            unsafe {
+                if has_ctx { (api.del_ctx)(&mut ctx); }
+                (api.free_cred)(&mut cred);
+            }
+            return Err(error);
+        }
+        Ok(TlsSession { sock, cred, ctx, sizes, extra: in_buf })
+    }
+
+    pub(super) fn send(&mut self, data: &[u8]) -> bool {
+        let Some(api) = (unsafe { sec_api() }) else { return false };
+        let hdr_sz = self.sizes.cb_header as usize;
+        let trl_sz = self.sizes.cb_trailer as usize;
+        for chunk in data.chunks((self.sizes.cb_max_msg as usize).max(1024)) {
+            let mut io = vec![0u8; hdr_sz + chunk.len() + trl_sz];
+            io[hdr_sz..hdr_sz + chunk.len()].copy_from_slice(chunk);
+            let at = |i: usize| unsafe { io.as_ptr().add(i) as *mut c_void };
+            let mut bufs = [
+                SecBuffer { cb_buffer: hdr_sz as u32, buffer_type: 7, pv_buffer: at(0) },
+                SecBuffer { cb_buffer: chunk.len() as u32, buffer_type: 1, pv_buffer: at(hdr_sz) },
+                SecBuffer { cb_buffer: trl_sz as u32, buffer_type: 6, pv_buffer: at(hdr_sz + chunk.len()) },
+                empty_buffer(0),
+            ];
+            let mut desc = SecBufferDesc { ul_version: 0, c_buffers: 4, p_buffers: bufs.as_mut_ptr() };
+            if unsafe { (api.enc)(&self.ctx, 0, &mut desc, 0) } != 0 {
+                return false;
+            }
+            let total = (bufs[0].cb_buffer + bufs[1].cb_buffer + bufs[2].cb_buffer) as usize;
+            if !send_all(self.sock, &io[..total]) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Waits for a record and returns its bytes, which may be none. `None` at
+    /// the end of the connection and after an error.
+    pub(super) fn recv_record(&mut self) -> Option<Vec<u8>> {
+        let api = unsafe { sec_api() }?;
+        loop {
+            if !self.extra.is_empty() {
+                let mut bufs = [
+                    SecBuffer {
+                        cb_buffer: self.extra.len() as u32,
+                        buffer_type: 1,
+                        pv_buffer: self.extra.as_mut_ptr() as *mut c_void,
+                    },
+                    empty_buffer(0),
+                    empty_buffer(0),
+                    empty_buffer(0),
+                ];
+                let mut desc = SecBufferDesc { ul_version: 0, c_buffers: 4, p_buffers: bufs.as_mut_ptr() };
+                let rc = unsafe { (api.dec)(&self.ctx, &mut desc, 0, std::ptr::null_mut()) };
+                if rc == 0 {
+                    let part = |kind: u32| {
+                        bufs.iter()
+                            .filter(|b| b.buffer_type == kind && b.cb_buffer > 0 && !b.pv_buffer.is_null())
+                            .flat_map(|b| unsafe {
+                                std::slice::from_raw_parts(b.pv_buffer as *const u8, b.cb_buffer as usize)
+                            })
+                            .copied()
+                            .collect::<Vec<u8>>()
+                    };
+                    let (plain, next) = (part(1), part(5));
+                    self.extra = next;
+                    return Some(plain);
+                }
+                if rc != SEC_E_INCOMPLETE_MESSAGE {
+                    self.extra.clear();
+                    return None;
+                }
+            }
+            let mut tmp = [0u8; 4096];
+            let n = unsafe { recv_raw(self.sock, tmp.as_mut_ptr(), tmp.len() as c_int) };
+            if n <= 0 {
+                return None;
+            }
+            self.extra.extend_from_slice(&tmp[..n as usize]);
+        }
+    }
+
+    /// Tells the peer that this is the end, and not a cut in the line.
+    pub(super) fn goodbye(&mut self) {
+        let Some(api) = (unsafe { sec_api() }) else { return };
+        let mut shut_down = 1u32;
+        let mut token =
+            SecBuffer { cb_buffer: 4, buffer_type: 2, pv_buffer: &mut shut_down as *mut u32 as *mut c_void };
+        let mut out = empty_buffer(2);
+        let mut in_desc = SecBufferDesc { ul_version: 0, c_buffers: 1, p_buffers: &mut token };
+        let mut out_desc = SecBufferDesc { ul_version: 0, c_buffers: 1, p_buffers: &mut out };
+        let (mut attrs, mut ts) = (0u32, TimeStamp::default());
+        unsafe {
+            if (api.apply)(&mut self.ctx, &mut in_desc) != 0 {
+                return;
+            }
+            let ctx: *mut SecHandle = &mut self.ctx;
+            (api.init)(
+                &self.cred, ctx, std::ptr::null(), TLS_REQUEST, 0, 0, std::ptr::null_mut(), 0, ctx, &mut out_desc,
+                &mut attrs, &mut ts,
+            );
+            if !out.pv_buffer.is_null() {
+                send_all(self.sock, std::slice::from_raw_parts(out.pv_buffer as *const u8, out.cb_buffer as usize));
+                (api.free_buf)(out.pv_buffer);
+            }
+        }
+    }
+
+    pub(super) fn close(mut self) {
+        unsafe {
+            if let Some(api) = sec_api() {
+                (api.del_ctx)(&mut self.ctx);
+                (api.free_cred)(&mut self.cred);
+            }
+            closesocket(self.sock);
+        }
+    }
+}
+
+fn handshake(
+    api: &SecApi,
+    sock: Socket,
+    target: &CString,
+    cred: &SecHandle,
+    ctx: &mut SecHandle,
+    has_ctx: &mut bool,
+    in_buf: &mut Vec<u8>,
+) -> Result<(), i32> {
+    const SEC_I_CONTINUE_NEEDED: i32 = 0x00090312;
+    let (mut attrs, mut ts) = (0u32, TimeStamp::default());
     loop {
-        let mut in_secs = [
-            SecBuffer {
-                cb_buffer: in_buf.len() as u32,
-                buffer_type: 2, // SECBUFFER_TOKEN
-                pv_buffer: if in_buf.is_empty() {
-                    std::ptr::null_mut()
-                } else {
-                    in_buf.as_mut_ptr() as *mut c_void
-                },
-            },
-            SecBuffer {
-                cb_buffer: 0,
-                buffer_type: 0, // SECBUFFER_EMPTY
-                pv_buffer: std::ptr::null_mut(),
-            },
-        ];
-        let mut in_desc = SecBufferDesc {
-            ul_version: 0,
-            c_buffers: 2,
-            p_buffers: in_secs.as_mut_ptr(),
-        };
-        let mut out_sec = SecBuffer {
-            cb_buffer: 0,
-            buffer_type: 2,
-            pv_buffer: std::ptr::null_mut(),
-        };
-        let mut out_desc = SecBufferDesc {
-            ul_version: 0,
-            c_buffers: 1,
-            p_buffers: &mut out_sec,
-        };
+        let mut in_secs = [empty_buffer(2 /* SECBUFFER_TOKEN */), empty_buffer(0)];
+        if !in_buf.is_empty() {
+            in_secs[0].cb_buffer = in_buf.len() as u32;
+            in_secs[0].pv_buffer = in_buf.as_mut_ptr() as *mut c_void;
+        }
+        let mut in_desc = SecBufferDesc { ul_version: 0, c_buffers: 2, p_buffers: in_secs.as_mut_ptr() };
+        let mut out_sec = empty_buffer(2);
+        let mut out_desc = SecBufferDesc { ul_version: 0, c_buffers: 1, p_buffers: &mut out_sec };
+        let ctx: *mut SecHandle = ctx;
         let status = unsafe {
             (api.init)(
-                &cred,
-                if has_ctx { &ctx } else { std::ptr::null() },
+                cred,
+                if *has_ctx { ctx } else { std::ptr::null() },
                 target.as_ptr() as *const u8,
-                flags,
+                TLS_REQUEST,
                 0,
                 0,
-                if has_ctx { &mut in_desc } else { std::ptr::null_mut() },
+                if *has_ctx { &mut in_desc } else { std::ptr::null_mut() },
                 0,
-                &mut ctx,
+                ctx,
                 &mut out_desc,
                 &mut attrs,
                 &mut ts,
             )
         };
-        has_ctx = true;
+        *has_ctx = true;
         if out_sec.cb_buffer > 0 && !out_sec.pv_buffer.is_null() {
-            let bytes = unsafe {
-                std::slice::from_raw_parts(out_sec.pv_buffer as *const u8, out_sec.cb_buffer as usize)
-            };
+            let bytes =
+                unsafe { std::slice::from_raw_parts(out_sec.pv_buffer as *const u8, out_sec.cb_buffer as usize) };
             let sent_ok = send_all(sock, bytes);
             unsafe { (api.free_buf)(out_sec.pv_buffer); }
             if !sent_ok {
-                break;
+                return Err(TLS_CUT);
             }
         }
-        if status == SEC_E_INCOMPLETE_MESSAGE {
-            let mut tmp = [0u8; 4096];
-            let n = unsafe { recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as c_int) };
-            if n <= 0 {
-                break;
+        if status != SEC_E_INCOMPLETE_MESSAGE {
+            // What follows the part that was used (SECBUFFER_EXTRA) stays.
+            let rest = if in_secs[1].buffer_type == 5 { in_secs[1].cb_buffer as usize } else { 0 };
+            in_buf.drain(..in_buf.len().saturating_sub(rest));
+            if status != SEC_I_CONTINUE_NEEDED {
+                return if status == 0 { Ok(()) } else { Err(status) };
             }
-            in_buf.extend_from_slice(&tmp[..n as usize]);
-            continue;
-        }
-        if in_secs[1].buffer_type == 5 && in_secs[1].cb_buffer > 0 {
-            let rem = in_secs[1].cb_buffer as usize;
-            let keep_start = in_buf.len().saturating_sub(rem);
-            in_buf = in_buf[keep_start..].to_vec();
-        } else {
-            in_buf.clear();
-        }
-        if status == 0 {
-            extra = in_buf;
-            ok = true;
-            break;
-        }
-        if status != SEC_I_CONTINUE_NEEDED {
-            break;
-        }
-        if in_buf.is_empty() {
-            let mut tmp = [0u8; 4096];
-            let n = unsafe { recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as c_int) };
-            if n <= 0 {
-                break;
+            if !in_buf.is_empty() {
+                continue;
             }
-            in_buf.extend_from_slice(&tmp[..n as usize]);
         }
+        let mut tmp = [0u8; 4096];
+        let n = unsafe { recv_raw(sock, tmp.as_mut_ptr(), tmp.len() as c_int) };
+        if n <= 0 {
+            return Err(TLS_CUT);
+        }
+        in_buf.extend_from_slice(&tmp[..n as usize]);
     }
-    if !ok {
-        unsafe {
-            if has_ctx { (api.del_ctx)(&mut ctx); }
-            (api.free_cred)(&mut cred);
-            closesocket(sock);
-        }
+}
+
+pub fn tls_connect(host: &str, port: u16) -> i64 {
+    let Some(sock) = tcp_connect_any(host, port) else { return -1 };
+    let Ok(sess) = TlsSession::open(sock, host) else {
+        unsafe { closesocket(sock); }
         return -1;
-    }
-    let mut sizes = StreamSizes::default();
-    unsafe { (api.qry)(&ctx, 4, &mut sizes as *mut StreamSizes as *mut c_void); }
-    let sess = TlsSession { sock, cred, ctx, sizes, extra };
+    };
     let mut t = tls_table().lock().unwrap();
     for (i, slot) in t.iter_mut().enumerate().skip(1) {
         if slot.is_none() {
@@ -505,101 +619,22 @@ pub fn tls_connect(host: &str, port: u16) -> i64 {
 }
 
 pub fn tls_send(h: i64, data: &[u8]) -> i64 {
-    let Some(api) = (unsafe { sec_api() }) else { return -1 };
     let mut t = tls_table().lock().unwrap();
     let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else { return -1 };
-    let max_msg = (sess.sizes.cb_max_msg as usize).max(1024);
-    let mut off = 0usize;
-    while off < data.len() {
-        let chunk = (data.len() - off).min(max_msg);
-        let hdr_sz = sess.sizes.cb_header as usize;
-        let trl_sz = sess.sizes.cb_trailer as usize;
-        let mut io = vec![0u8; hdr_sz + chunk + trl_sz];
-        io[hdr_sz..hdr_sz + chunk].copy_from_slice(&data[off..off + chunk]);
-        let mut bufs = [
-            SecBuffer { cb_buffer: hdr_sz as u32, buffer_type: 7, pv_buffer: io.as_mut_ptr() as *mut c_void },
-            SecBuffer { cb_buffer: chunk as u32, buffer_type: 1, pv_buffer: unsafe { io.as_mut_ptr().add(hdr_sz) } as *mut c_void },
-            SecBuffer { cb_buffer: trl_sz as u32, buffer_type: 6, pv_buffer: unsafe { io.as_mut_ptr().add(hdr_sz + chunk) } as *mut c_void },
-            SecBuffer { cb_buffer: 0, buffer_type: 0, pv_buffer: std::ptr::null_mut() },
-        ];
-        let mut desc = SecBufferDesc { ul_version: 0, c_buffers: 4, p_buffers: bufs.as_mut_ptr() };
-        let rc = unsafe { (api.enc)(&sess.ctx, 0, &mut desc, 0) };
-        if rc != 0 {
-            return -1;
-        }
-        let total = (bufs[0].cb_buffer + bufs[1].cb_buffer + bufs[2].cb_buffer) as usize;
-        if !send_all(sess.sock, &io[..total]) {
-            return -1;
-        }
-        off += chunk;
-    }
-    data.len() as i64
+    if sess.send(data) { data.len() as i64 } else { -1 }
 }
 
 pub fn tls_recv(h: i64, max_bytes: usize) -> Vec<u8> {
-    let Some(api) = (unsafe { sec_api() }) else { return Vec::new() };
     let mut t = tls_table().lock().unwrap();
     let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else { return Vec::new() };
-    const SEC_E_INCOMPLETE_MESSAGE: i32 = -2146893032;
-    const SEC_I_CONTEXT_EXPIRED: i32 = 0x00090317;
-    loop {
-        if !sess.extra.is_empty() {
-            let len = sess.extra.len();
-            let mut bufs = [
-                SecBuffer { cb_buffer: len as u32, buffer_type: 1, pv_buffer: sess.extra.as_mut_ptr() as *mut c_void },
-                SecBuffer { cb_buffer: 0, buffer_type: 0, pv_buffer: std::ptr::null_mut() },
-                SecBuffer { cb_buffer: 0, buffer_type: 0, pv_buffer: std::ptr::null_mut() },
-                SecBuffer { cb_buffer: 0, buffer_type: 0, pv_buffer: std::ptr::null_mut() },
-            ];
-            let mut desc = SecBufferDesc { ul_version: 0, c_buffers: 4, p_buffers: bufs.as_mut_ptr() };
-            let rc = unsafe { (api.dec)(&sess.ctx, &mut desc, 0, std::ptr::null_mut()) };
-            if rc == 0 {
-                let mut out = Vec::new();
-                let mut next_extra = Vec::new();
-                for b in &bufs {
-                    if b.buffer_type == 1 && b.cb_buffer > 0 && !b.pv_buffer.is_null() {
-                        let s = unsafe { std::slice::from_raw_parts(b.pv_buffer as *const u8, b.cb_buffer as usize) };
-                        out.extend_from_slice(s);
-                    } else if b.buffer_type == 5 && b.cb_buffer > 0 && !b.pv_buffer.is_null() {
-                        let s = unsafe { std::slice::from_raw_parts(b.pv_buffer as *const u8, b.cb_buffer as usize) };
-                        next_extra.extend_from_slice(s);
-                    }
-                }
-                sess.extra = next_extra;
-                if out.len() > max_bytes {
-                    out.truncate(max_bytes);
-                }
-                return out;
-            }
-            if rc == SEC_I_CONTEXT_EXPIRED {
-                sess.extra.clear();
-                return Vec::new();
-            }
-            if rc != SEC_E_INCOMPLETE_MESSAGE {
-                sess.extra.clear();
-                return Vec::new();
-            }
-        }
-        let mut tmp = [0u8; 4096];
-        let n = unsafe { recv_raw(sess.sock, tmp.as_mut_ptr(), tmp.len() as c_int) };
-        if n <= 0 {
-            return Vec::new();
-        }
-        sess.extra.extend_from_slice(&tmp[..n as usize]);
-    }
+    let mut out = sess.recv_record().unwrap_or_default();
+    out.truncate(max_bytes);
+    out
 }
 
 pub fn tls_close(h: i64) {
-    if let Some(api) = unsafe { sec_api() } {
-        let mut t = tls_table().lock().unwrap();
-        if let Some(slot) = t.get_mut(h as usize) {
-            if let Some(mut sess) = slot.take() {
-                unsafe {
-                    (api.del_ctx)(&mut sess.ctx);
-                    (api.free_cred)(&mut sess.cred);
-                    closesocket(sess.sock);
-                }
-            }
-        }
+    let mut t = tls_table().lock().unwrap();
+    if let Some(sess) = t.get_mut(h as usize).and_then(|slot| slot.take()) {
+        sess.close();
     }
 }

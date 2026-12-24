@@ -467,7 +467,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.udp_bind6(host, port)` | A UDP socket bound to an IPv6 address, or `-1`. | |
 | `net.unix_listen(path)` | A server socket at a path of the file system, or `-1`. A file already at the path is removed. The path has fewer than 107 bytes. | |
 | `net.unix_connect(path)` | A connection to such a socket, or `-1`. | |
-| `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked. The result is a TLS handle, which only the `tls_` functions accept. | |
+| `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked; [private authorities](#ws) can be trusted too. The result is a TLS handle, which only the `tls_` functions accept. | |
 | `net.tls_send(tls, data)` | Sends a string or bytes over TLS. Returns the number of bytes, or `-1`. | |
 | `net.tls_recv(tls, max_bytes)` | Up to `max_bytes` of data as a string, `""` when the connection has ended or failed. | |
 | `net.tls_close(tls)` | Closes a TLS connection. | |
@@ -535,16 +535,35 @@ A priority queue that gives the smallest value first, in the order of `sort`: nu
 
 ## ws
 
-A WebSocket client and server over TCP, without encryption. A connection is an int.
+A WebSocket client and server. A connection is an int. A client can use TLS with a `wss://` address; the server side has no TLS.
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `ws.connect(url)` | Connects to a `ws://` address and returns the connection, or `-1`. TLS is not supported yet: a `wss://` address raises. | |
+| `ws.connect(url)` | Connects to a `ws://` address, or with TLS to a `wss://` address, and returns the connection, or `-1`. Without a port it uses 80, or 443 with TLS. Raises if the certificate of the server is wrong or the TLS handshake fails. | |
 | `ws.accept(server)` | Waits on a socket of `net.listen` for a client, answers the handshake and returns the connection, or `-1`. | |
 | `ws.send_text(conn, text)` | Sends a text message. Returns whether it worked. | |
 | `ws.send_binary(conn, bytes)` | Sends a binary message. Returns whether it worked. | |
 | `ws.recv(conn)` | Waits for the next message and returns a map with `type` (`"text"`, `"binary"`, `"close"`, `"ping"` or `"pong"`) and `data`, which is a list for `"binary"` and a string otherwise. `nil` when the connection fails. | |
 | `ws.close(conn)` | Closes the connection. | |
+
+`ws.connect` always checks the certificate of a `wss://` server: an authority that the computer trusts has to have signed it, it has to be valid today, and it has to be for the host in the address. The error says which of these is wrong. There is no way to turn the check off.
+
+```lumen,no-run: needs a server on the network
+import ws
+
+try:
+    let chat = ws.connect("wss://chat.example.com/room")
+    if chat > 0:
+        ws.send_text(chat, "hello")
+        print(ws.recv(chat))
+        ws.close(chat)
+    else:
+        print("nobody answers")
+catch e:
+    print(e)    # such as: ws.connect: the certificate of chat.example.com has expired or is not valid yet; ...
+```
+
+For a server of your own, whose certificate a private authority signed, set the environment variable `SSL_CERT_FILE` to a PEM file with the certificate of that authority before the program starts. `ws.connect` and `net.tls_connect` then trust it. On Windows they also go on trusting the authorities of the system. On Linux the file takes the place of the system's own, as for every program that uses OpenSSL.
 
 ## sqlite
 

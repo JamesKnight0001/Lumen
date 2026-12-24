@@ -310,6 +310,9 @@ LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
     return out;
 }
 
+/* Held while the TLS library is loaded: a second thread must not see half of it. */
+static LumenLock l2b_tls_lock = LUMEN_LOCK_INIT;
+
 #ifdef _WIN32
 
 /* Minimal Schannel TLS client over runtime-loaded secur32.dll */
@@ -332,12 +335,15 @@ typedef int32_t (WINAPI *L2_Encrypt)(const L2SecHandle*,uint32_t,L2SecBufferDesc
 typedef int32_t (WINAPI *L2_Decrypt)(const L2SecHandle*,L2SecBufferDesc*,uint32_t,uint32_t*);
 typedef int32_t (WINAPI *L2_FreeH)(L2SecHandle*);
 typedef int32_t (WINAPI *L2_FreeB)(void*);
+typedef int32_t (WINAPI *L2_Apply)(L2SecHandle*,L2SecBufferDesc*);
 typedef struct {
     int loaded; L2_AcqCredA acq; L2_InitSecA init; L2_QryAttrA qry;
     L2_Encrypt enc; L2_Decrypt dec; L2_FreeH del_ctx; L2_FreeH free_cred; L2_FreeB free_buf;
+    L2_Apply apply;
 } L2SecApi;
 static L2SecApi l2b_sec = {0};
-static int l2b_load_sec(void) {
+/* Under l2b_tls_lock. */
+static int l2b_load_sec_once(void) {
     if (l2b_sec.loaded) return l2b_sec.acq != NULL;
     l2b_sec.loaded = 1;
     HMODULE m = system_library("secur32.dll");
@@ -350,10 +356,17 @@ static int l2b_load_sec(void) {
     l2b_sec.del_ctx = (L2_FreeH)(void *)GetProcAddress(m, "DeleteSecurityContext");
     l2b_sec.free_cred = (L2_FreeH)(void *)GetProcAddress(m, "FreeCredentialsHandle");
     l2b_sec.free_buf = (L2_FreeB)(void *)GetProcAddress(m, "FreeContextBuffer");
-    if (!l2b_sec.acq || !l2b_sec.init || !l2b_sec.qry || !l2b_sec.enc || !l2b_sec.dec || !l2b_sec.del_ctx || !l2b_sec.free_cred || !l2b_sec.free_buf) {
+    l2b_sec.apply = (L2_Apply)(void *)GetProcAddress(m, "ApplyControlToken");
+    if (!l2b_sec.acq || !l2b_sec.init || !l2b_sec.qry || !l2b_sec.enc || !l2b_sec.dec || !l2b_sec.del_ctx || !l2b_sec.free_cred || !l2b_sec.free_buf || !l2b_sec.apply) {
         l2b_sec.acq = NULL; return 0;
     }
     return 1;
+}
+static int l2b_load_sec(void) {
+    lumen_lock_acq(&l2b_tls_lock);
+    int ok = l2b_load_sec_once();
+    lumen_lock_rel(&l2b_tls_lock);
+    return ok;
 }
 typedef struct {
     int active; SOCKET sock; L2SecHandle cred; L2SecHandle ctx; L2StreamSizes sizes;
@@ -361,52 +374,76 @@ typedef struct {
 } L2TlsSlot;
 static L2TlsSlot *l2b_tls[LUMEN_HANDLE_SLOTS]; static size_t l2b_tls_cap = 0;
 
+#define L2_TLS_REQUEST 0x0000811cU
+#define L2_TLS_CUT ((int32_t)0x80090304)   /* the connection ended in the handshake */
+
+/* 0 if the certificate of the server is for `host` and signed by one of
+   `authorities` or by an authority of the system, else the error. */
+static int32_t l2b_schannel_check(const L2SecHandle *ctx, void *authorities, const char *host) {
+    const L2Certificate *certificate = NULL;
+    int32_t st = l2b_sec.qry(ctx, 0x53 /* the certificate of the peer */, (void *)&certificate);
+    if (st != 0 || !certificate) return st ? st : L2_TLS_CUT;
+    st = (int32_t)l2b_certificate_error(authorities, certificate, host);
+    l2b_crypt.free_certificate(certificate);
+    return st;
+}
+
+/* Makes the connected `s` a TLS connection to `host`, whose certificate is
+   checked. Returns 0 or the error; `cred` and `ctx` are only in use after a 0.
+   What the server sent after the handshake is in `inb`. */
+static int32_t l2b_schannel_open(SOCKET s, const char *host, L2SecHandle *cred, L2SecHandle *ctx, L2BBuf *inb) {
+    void *authorities = l2b_private_authorities();
+    L2SchannelCred cfg; memset(&cfg, 0, sizeof cfg);
+    /* Schannel checks the certificate, unless the program has to (0x8). */
+    cfg.dwVersion = 4; cfg.dwFlags = 0x10U | 0x80U | (authorities ? 0x8U : 0);
+    L2TimeStamp ts = {0, 0};
+    int32_t st = l2b_sec.acq(NULL, "Microsoft Unified Security Protocol Provider", 2, NULL, &cfg, NULL, NULL, cred, &ts);
+    int has_cred = st == 0, has_ctx = 0;
+    while (has_cred) {
+        L2SecBuffer ins[2] = { {(uint32_t)inb->len, 2, inb->len ? inb->p : NULL}, {0, 0, NULL} };
+        L2SecBufferDesc ind = {0, 2, ins};
+        L2SecBuffer outb = {0, 2, NULL};
+        L2SecBufferDesc outd = {0, 1, &outb};
+        uint32_t attrs = 0;
+        st = l2b_sec.init(cred, has_ctx ? ctx : NULL, host, L2_TLS_REQUEST, 0, 0, has_ctx ? &ind : NULL, 0, ctx, &outd, &attrs, &ts);
+        has_ctx = 1;
+        if (outb.cbBuffer > 0 && outb.pvBuffer) {
+            int sent = l2b_send_all(s, (const uint8_t *)outb.pvBuffer, outb.cbBuffer);
+            l2b_sec.free_buf(outb.pvBuffer);
+            if (!sent) { st = L2_TLS_CUT; break; }
+        }
+        if (st != (int32_t)0x80090318) {
+            if (ins[1].BufferType == 5 && ins[1].cbBuffer > 0 && ins[1].cbBuffer <= inb->len) {
+                size_t rem = ins[1].cbBuffer;
+                memmove(inb->p, inb->p + (inb->len - rem), rem); inb->len = rem;
+            } else { inb->len = 0; }
+            if (st != 0x00090312) break;
+            if (inb->len > 0) continue;
+        }
+        uint8_t tmp[4096]; int r = recv(s, (char *)tmp, sizeof tmp, 0);
+        if (r <= 0) { st = L2_TLS_CUT; break; }
+        l2b_mem(inb, tmp, (size_t)r);
+    }
+    if (authorities) {
+        if (st == 0) st = l2b_schannel_check(ctx, authorities, host);
+        l2b_crypt.close_store(authorities, 0);
+    }
+    if (st != 0) {
+        if (has_ctx) l2b_sec.del_ctx(ctx);
+        if (has_cred) l2b_sec.free_cred(cred);
+    }
+    return st;
+}
+
 LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     if (!l2b_load_sec()) return lumen_from_int(-1);
     const char *host = lumen_cstr(hv); uint16_t port = (uint16_t)lumen_to_int(pv);
     SOCKET s = l2b_tcp_connect_any(host, port);
     if (s == INVALID_SOCKET) return lumen_from_int(-1);
-    L2SchannelCred cfg; memset(&cfg, 0, sizeof cfg);
-    cfg.dwVersion = 4; cfg.dwFlags = 0x10U | 0x80U;
-    L2SecHandle cred = {0, 0}, ctx = {0, 0}; L2TimeStamp ts = {0, 0};
-    if (l2b_sec.acq(NULL, "Microsoft Unified Security Protocol Provider", 2, NULL, &cfg, NULL, NULL, &cred, &ts) != 0) {
-        closesocket(s); return lumen_from_int(-1);
-    }
-    int has_ctx = 0, ok = 0;
+    L2SecHandle cred = {0, 0}, ctx = {0, 0};
     L2BBuf inb; l2b_init(&inb);
-    for (;;) {
-        L2SecBuffer ins[2] = { {(uint32_t)inb.len, 2, inb.len ? inb.p : NULL}, {0, 0, NULL} };
-        L2SecBufferDesc ind = {0, 2, ins};
-        L2SecBuffer outb = {0, 2, NULL};
-        L2SecBufferDesc outd = {0, 1, &outb};
-        uint32_t attrs = 0;
-        int32_t st = l2b_sec.init(&cred, has_ctx ? &ctx : NULL, host, 0x0000811cU, 0, 0, has_ctx ? &ind : NULL, 0, &ctx, &outd, &attrs, &ts);
-        has_ctx = 1;
-        if (outb.cbBuffer > 0 && outb.pvBuffer) {
-            int sent = l2b_send_all(s, (const uint8_t *)outb.pvBuffer, outb.cbBuffer);
-            l2b_sec.free_buf(outb.pvBuffer);
-            if (!sent) break;
-        }
-        if (st == (int32_t)0x80090318) {
-            uint8_t tmp[4096]; int r = recv(s, (char *)tmp, sizeof tmp, 0);
-            if (r <= 0) break;
-            l2b_mem(&inb, tmp, (size_t)r); continue;
-        }
-        if (ins[1].BufferType == 5 && ins[1].cbBuffer > 0 && ins[1].cbBuffer <= inb.len) {
-            size_t rem = ins[1].cbBuffer;
-            memmove(inb.p, inb.p + (inb.len - rem), rem); inb.len = rem;
-        } else { inb.len = 0; }
-        if (st == 0) { ok = 1; break; }
-        if (st != 0x00090312) break;
-        if (inb.len == 0) {
-            uint8_t tmp[4096]; int r = recv(s, (char *)tmp, sizeof tmp, 0);
-            if (r <= 0) break;
-            l2b_mem(&inb, tmp, (size_t)r);
-        }
-    }
-    if (!ok) {
-        if (has_ctx) l2b_sec.del_ctx(&ctx);
-        l2b_sec.free_cred(&cred); closesocket(s); rt_scratch_free(inb.p); return lumen_from_int(-1);
+    if (l2b_schannel_open(s, host, &cred, &ctx, &inb) != 0) {
+        closesocket(s); rt_scratch_free(inb.p); return lumen_from_int(-1);
     }
     L2StreamSizes sizes; memset(&sizes, 0, sizeof sizes);
     l2b_sec.qry(&ctx, 4, &sizes);
@@ -517,6 +554,9 @@ typedef int (*L2SslWriteFn)(void *, const void *, int);
 typedef int (*L2SslShutdownFn)(void *);
 typedef long (*L2SslCtrlFn)(void *, int, long, void *);
 typedef int (*L2SslSet1HostFn)(void *, const char *);
+typedef int (*L2SslGetErrorFn)(const void *, int);
+typedef long (*L2SslVerifyResultFn)(const void *);
+typedef void (*L2ErrClearFn)(void);
 typedef struct {
     int loaded;
     L2SslMethodFn tls_client_method;
@@ -533,12 +573,16 @@ typedef struct {
     L2SslShutdownFn ssl_shutdown;
     L2SslCtrlFn ssl_ctrl;
     L2SslSet1HostFn ssl_set1_host;
+    L2SslGetErrorFn ssl_get_error;
+    L2SslVerifyResultFn ssl_verify_result;
+    L2ErrClearFn err_clear;
 } L2OpenSslApi;
 static L2OpenSslApi l2b_ossl = {0};
 GC_WAITING(int, ossl_connect, (void *ssl), l2b_ossl.ssl_connect(ssl))
 GC_WAITING(int, ossl_read, (void *ssl, void *p, int n), l2b_ossl.ssl_read(ssl, p, n))
 GC_WAITING_ON(int, ossl_write, (void *ssl, const void *p, int n), l2b_ossl.ssl_write(ssl, p, n), p)
-static int l2b_load_openssl(void) {
+/* Under l2b_tls_lock. */
+static int l2b_load_openssl_once(void) {
     if (l2b_ossl.loaded) return l2b_ossl.ssl_new != NULL;
     l2b_ossl.loaded = 1;
     static const char *CANDS[] = { "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.dylib" };
@@ -566,12 +610,38 @@ static int l2b_load_openssl(void) {
     l2b_ossl.ssl_shutdown = (L2SslShutdownFn)(uintptr_t)dlsym(h, "SSL_shutdown");
     l2b_ossl.ssl_ctrl = (L2SslCtrlFn)(uintptr_t)dlsym(h, "SSL_ctrl");
     l2b_ossl.ssl_set1_host = (L2SslSet1HostFn)(uintptr_t)dlsym(h, "SSL_set1_host");
+    l2b_ossl.ssl_get_error = (L2SslGetErrorFn)(uintptr_t)dlsym(h, "SSL_get_error");
+    l2b_ossl.ssl_verify_result = (L2SslVerifyResultFn)(uintptr_t)dlsym(h, "SSL_get_verify_result");
+    l2b_ossl.err_clear = (L2ErrClearFn)(uintptr_t)dlsym(h, "ERR_clear_error");   /* of libcrypto, which libssl needs */
     if (!l2b_ossl.tls_client_method || !l2b_ossl.ctx_new || !l2b_ossl.ctx_free ||
         !l2b_ossl.ssl_new || !l2b_ossl.ssl_free || !l2b_ossl.ssl_set_fd ||
         !l2b_ossl.ssl_connect || !l2b_ossl.ssl_read || !l2b_ossl.ssl_write) {
         l2b_ossl.ssl_new = NULL;
         return 0;
     }
+    return 1;
+}
+static int l2b_load_openssl(void) {
+    lumen_lock_acq(&l2b_tls_lock);
+    int ok = l2b_load_openssl_once();
+    lumen_lock_rel(&l2b_tls_lock);
+    return ok;
+}
+/* A TLS client on the connected `fd` that checks the certificate and the name
+   of the server. Returns 0 without memory. */
+static int l2b_ossl_prepare(int fd, const char *host, void **out_ctx, void **out_ssl) {
+    void *ctx = l2b_ossl.ctx_new(l2b_ossl.tls_client_method());
+    if (!ctx) return 0;
+    if (l2b_ossl.ctx_default_paths) l2b_ossl.ctx_default_paths(ctx);
+    if (l2b_ossl.ctx_set_verify) l2b_ossl.ctx_set_verify(ctx, 1, NULL);
+    void *ssl = l2b_ossl.ssl_new(ctx);
+    if (!ssl) { l2b_ossl.ctx_free(ctx); return 0; }
+    l2b_ossl.ssl_set_fd(ssl, fd);
+    if (l2b_ossl.ssl_ctrl) l2b_ossl.ssl_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)(uintptr_t)host);
+    if (l2b_ossl.ssl_set1_host && !l2b_ossl.ssl_set1_host(ssl, host)) {
+        l2b_ossl.ssl_free(ssl); l2b_ossl.ctx_free(ctx); return 0;
+    }
+    *out_ctx = ctx; *out_ssl = ssl;
     return 1;
 }
 typedef struct { int active; int sock; void *ctx; void *ssl; } L2PosixTlsSlot;
@@ -587,15 +657,8 @@ static int l2b_posix_tls_open(const char *host, uint16_t port, int64_t timeout_m
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     }
-    void *ctx = l2b_ossl.ctx_new(l2b_ossl.tls_client_method());
-    if (!ctx) { lumen_sock_close(fd); return 0; }
-    if (l2b_ossl.ctx_default_paths) l2b_ossl.ctx_default_paths(ctx);
-    if (l2b_ossl.ctx_set_verify) l2b_ossl.ctx_set_verify(ctx, 1, NULL);
-    void *ssl = l2b_ossl.ssl_new(ctx);
-    if (!ssl) { l2b_ossl.ctx_free(ctx); lumen_sock_close(fd); return 0; }
-    l2b_ossl.ssl_set_fd(ssl, fd);
-    if (l2b_ossl.ssl_ctrl) l2b_ossl.ssl_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)(uintptr_t)host);
-    if (l2b_ossl.ssl_set1_host) l2b_ossl.ssl_set1_host(ssl, host);
+    void *ctx = NULL, *ssl = NULL;
+    if (!l2b_ossl_prepare(fd, host, &ctx, &ssl)) { lumen_sock_close(fd); return 0; }
     if (gc_ossl_connect(ssl) != 1) {
         l2b_ossl.ssl_free(ssl); l2b_ossl.ctx_free(ctx); lumen_sock_close(fd); return 0;
     }
