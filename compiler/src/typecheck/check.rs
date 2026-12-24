@@ -776,6 +776,10 @@ impl<'a> Checker<'a> {
                     if self.enums.contains_key(en) {
                         return named(en);
                     }
+                    let is_module = !env.types.contains_key(en) && crate::builtins::is_module(en) && en != "async";
+                    if is_module && self.is_hosted && !self.is_low_level && crate::builtins::lookup(en, name).is_none() {
+                        self.fail(crate::builtins::unknown_module_fn(en, name));
+                    }
                 }
                 let Type::Named(owner) = self.infer(obj, env) else {
                     return Type::Unknown;
@@ -1126,6 +1130,8 @@ impl<'a> Checker<'a> {
                 let want = usize::from(f.arity);
                 self.fail(arity::mismatch(&format!("function '{module}.{name}'"), (want, want), got));
             }
+        } else if module != "async" {
+            self.fail(crate::builtins::unknown_module_fn(module, name));
         }
     }
 

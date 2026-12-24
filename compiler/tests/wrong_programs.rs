@@ -461,6 +461,17 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("require(\"math\")\n", "1:1", "write `import name`, or `from name import f`"),
     ("let x = new P()\n", "1:9", "a struct is made with its name alone: `P(1, 2)`"),
     ("assert 1 == 1\n", "1:1", "write `assert(x == 1, \"message\")`"),
+    // Functions and modules of other languages. A unit test of
+    // `other_languages/modules.rs` looks at all of them.
+    ("import fs\nfn f():\n    return fs.list_dir(\".\")\n", "3:12", "module 'fs' has no function 'list_dir'; write `fs.list(...)`"),
+    ("import os\nprint(os.path.join(\"a\", \"b\"))\n", "2:7", "write `import path`, then `path.join(a, b)`"),
+    ("import os\nprint(os.getcwd())\n", "2:7", "write `os.cwd()`"),
+    ("import os\nprint(os.argv)\n", "2:7", "write `os.user_args()`"),
+    ("import json\nprint(json.loads(\"1\"))\n", "2:7", "write `json.parse(...)`"),
+    ("import math\nprint(math.PI)\n", "2:7", "write `math.pi`"),
+    ("import toml\ntoml.loads(\"\")\n", "2:1", "write `toml.parse(...)`"),
+    ("from regex import findall\n", "1:6", "write `regex.find_all(...)`"),
+    ("import random\n", "1:8", "Lumen has `rand` for this"),
     // Methods of other languages.
     ("let v = \"abc\"\nv.size()\n", "2:3", "write `len(x)`"),
     ("let v = [3, 1, 2]\nv.length()\n", "2:3", "write `len(x)`"),

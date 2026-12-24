@@ -113,7 +113,7 @@ pub fn kind_and_message(err: &CompileError) -> (&'static str, &str) {
         // type errors (E0004) without repeating the word in the headline.
         CompileError::Parse(m) => match m.strip_prefix("type error in ") {
             Some(rest) => ("type", rest),
-            None if [" argument(s)", "unknown type '", " in brackets", "'list' takes", "'map' takes", "no method '", "no type has a method '", "and is no function"]
+            None if [" argument(s)", "unknown type '", " in brackets", "'list' takes", "'map' takes", "no method '", "no type has a method '", "and is no function", "' has no function '"]
                 .iter()
                 .any(|text| m.contains(text)) =>
             {

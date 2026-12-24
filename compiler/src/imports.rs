@@ -79,12 +79,7 @@ impl FileBindings {
         }
         for name in &imp.names {
             if module != "async" && crate::builtins::lookup(module, name).is_none() {
-                let hint = crate::builtins::closest_function(module, name)
-                    .map(|c| format!("; did you mean '{c}'?"))
-                    .unwrap_or_default();
-                return Err(crate::CompileError::Import(format!(
-                    "module '{module}' has no function '{name}'{hint}"
-                )));
+                return Err(crate::CompileError::Import(crate::builtins::unknown_module_fn(module, name)));
             }
             let alias = imp.name_aliases.iter().find(|(from, _)| from == name);
             let local = alias.map_or(name, |(_, to)| to);
@@ -678,10 +673,13 @@ impl<'a> Resolver<'a> {
                 self.files.canonicalize(&path).map_err(|e| {
                     let shown = path.display();
                     crate::CompileError::Import(if e.kind() == std::io::ErrorKind::NotFound && imp.level == 0 {
-                        format!(
-                            "module '{module}' not found: there is no {shown}, and lumen.toml has no such \
-                             dependency (`lumen add {module}` adds a package)"
-                        )
+                        match crate::other_languages::module(module) {
+                            Some(own) => format!("module '{module}' not found; Lumen has `{own}` for this"),
+                            None => format!(
+                                "module '{module}' not found: there is no {shown}, and lumen.toml has no such \
+                                 dependency (`lumen add {module}` adds a package)"
+                            ),
+                        }
                     } else {
                         format!("cannot read module '{module}' ({shown}): {e}")
                     })
@@ -942,13 +940,11 @@ impl<'a> Resolver<'a> {
         {
             return Ok(());
         }
-        let hint = match crate::interp::closest_name(
-            sym,
-            target.public_names.iter().map(String::as_str),
-        ) {
-            Some(h) => format!("; did you mean '{h}'?"),
-            None => String::new(),
-        };
+        let known = target.public_names.iter().map(String::as_str);
+        // The file of a program can have the name of a standard module.
+        let is_standard = bindings.aliases.get(alias).is_some_and(|k| k.starts_with(crate::stdlib_lm::VIRTUAL_DIR));
+        let module = if is_standard { alias } else { "" };
+        let hint = crate::builtins::function_hint(module, sym, known);
         Err(crate::CompileError::Import(format!(
             "module '{alias}' has no function '{sym}'{hint}{}",
             self.hides_standard_module(bindings, alias)
