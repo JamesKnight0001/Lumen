@@ -460,17 +460,13 @@ pub mod srcmap {
 }
 
 /// Parse an imported module whose lines are numbered from `line_base`.
-pub fn parse_program_at(src: &str, line_base: usize) -> Result<ast::Program, CompileError> {
-    parse::parse(src, line_base, false).map(|(program, _)| program)
-}
-
 pub fn parse_program(src: &str) -> Result<ast::Program, CompileError> {
-    parse_program_at(src, 0)
+    parse::parse(src, 0, false).map(|parsed| parsed.program)
 }
 
 // Parse + collect declaration name spans (tooling/LSP). Returns (program, decls).
 pub fn parse_spanned(src: &str) -> Result<(ast::Program, Vec<ast::DeclSpan>), CompileError> {
-    parse::parse(src, 0, true)
+    parse::parse(src, 0, true).map(|parsed| (parsed.program, parsed.names))
 }
 
 pub fn compile(src: &str, base_dir: &Path, optimize: bool) -> Result<ast::Program, CompileError> {
@@ -502,7 +498,7 @@ pub fn compile_with_target(
     ptr_size: usize,
     target: Option<hosted_target::HostedTarget>,
 ) -> Result<ast::Program, CompileError> {
-    let mut program = parse_program(src)?;
+    let parse::Parsed { mut program, unknown_types, .. } = parse::parse(src, 0, false)?;
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     let options = shadow::Options {
         entry: true,
@@ -513,7 +509,7 @@ pub fn compile_with_target(
         None => prelude::refuse(&mut program).map_err(CompileError::Parse)?,
     }
     shadow::separate_names(&mut program, &options);
-    imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
+    imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target, &unknown_types)?;
     if target.is_some() {
         scope::resolve_program(&mut program)?;
     }
@@ -544,8 +540,9 @@ pub fn compile_with_target(
     stdlib_lm::hide_lines(&mut program);
     async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
+    unset::refuse_in_low_level(&program, target.is_none()).map_err(CompileError::Parse)?;
     if optimize {
-        opt::optimize_program(&mut program);
+        opt::optimize_program(&mut program, target.is_none());
     }
     Ok(program)
 }

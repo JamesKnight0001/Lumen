@@ -66,6 +66,8 @@ fn check_statics(prog: &mut Program, late: &BTreeSet<String>) {
             loops: Vec::new(),
             checked: BTreeSet::new(),
             early: BTreeSet::new(),
+            line: 0,
+            first: None,
         };
         flow.block(&mut f.body, States::new());
         set_flags(&mut f.body, late);
@@ -101,6 +103,49 @@ fn check_statics(prog: &mut Program, late: &BTreeSet<String>) {
 
 fn is_low_level(f: &FnDef) -> bool {
     f.abi.is_some() || ["nogc", "gpu", "gpu_device"].iter().any(|a| f.has_attr(a))
+}
+
+/// Code without a runtime cannot check a variable when it runs, and would read
+/// whatever its slot holds. There such a read is an error of the program.
+pub fn refuse_in_low_level(prog: &Program, freestanding: bool) -> Result<(), String> {
+    let fixed: HashSet<&str> = prog
+        .iter()
+        .filter_map(|item| match item {
+            Item::Static { name, .. } | Item::Const { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for item in prog {
+        let fns = match item {
+            Item::Fn(f) => std::slice::from_ref(f),
+            Item::Struct(s) => s.methods.as_slice(),
+            _ => continue,
+        };
+        for f in fns.iter().filter(|f| freestanding || is_low_level(f)) {
+            let mut names = Names::default();
+            names.block(&f.body);
+            let bound = &names.declared | &names.assigned;
+            let params: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+            let mut flow = Flow {
+                names: bound.into_iter().filter(|n| !fixed.contains(n.as_str())).collect(),
+                seen: params.clone(),
+                loops: Vec::new(),
+                checked: BTreeSet::new(),
+                early: BTreeSet::new(),
+                line: 0,
+                first: None,
+            };
+            let start = params.into_iter().map(|p| (p, State::Set)).collect();
+            flow.block(&mut f.body.clone(), start);
+            if let Some((name, line)) = flow.first {
+                let name = crate::imports::source_name(&name);
+                return Err(format!(
+                    "line {line}: '{name}' may have no value here; give it one before, as in `let {name} = 0`"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_function(f: &mut FnDef, fixed: &HashSet<String>, scope: Scope) {
@@ -148,6 +193,8 @@ fn check_body(body: &mut Vec<Stmt>, params: HashSet<String>, fixed: &HashSet<Str
         loops: Vec::new(),
         checked: BTreeSet::new(),
         early: BTreeSet::new(),
+        line: 0,
+        first: None,
     };
     let start = params.into_iter().map(|p| (p, State::Set)).collect();
     flow.block(body, start);
@@ -234,6 +281,10 @@ struct Flow {
     checked: BTreeSet<String>,
     /// Read above their first assignment, in a loop.
     early: BTreeSet<String>,
+    /// The source line that the walk has reached.
+    line: usize,
+    /// The first variable that needs a check, and its line.
+    first: Option<(String, usize)>,
 }
 
 impl Flow {
@@ -244,6 +295,9 @@ impl Flow {
             if let Some(now) = states {
                 let mut missing = Vec::new();
                 states = self.stmt(&mut s, now, &mut missing);
+                if let (Some(name), None) = (missing.first(), &self.first) {
+                    self.first = Some((name.clone(), self.line));
+                }
                 out.extend(missing.iter().map(|n| check(n)));
             }
             out.push(s);
@@ -286,7 +340,8 @@ impl Flow {
                 return None;
             }
             Stmt::Continue => return None,
-            Stmt::Yield(None) | Stmt::SrcLine(_) => {}
+            Stmt::SrcLine(line) => self.line = *line as usize,
+            Stmt::Yield(None) => {}
             Stmt::If {
                 cond,
                 then,

@@ -409,9 +409,11 @@ impl Parser {
     }
 
     pub(super) fn parse_type_primary(&mut self) -> PResult<Type> {
+        self.refuse_foreign_type()?;
         match self.advance() {
             Tok::Ident(word) if word == "dynamic" => Ok(Type::Dynamic),
             Tok::Ident(mut s) => {
+                self.type_names.push(self.pos - 1);
                 while self.eat(&Tok::Dot) {
                     let seg = self.ident()?;
                     s.push('.');
@@ -705,6 +707,7 @@ impl Parser {
                         bounds.push(self.ident()?);
                     }
                 }
+                self.type_params.push(name.clone());
                 tparams.push(TypeParam { name, bounds });
                 if !self.comma_continues(&Tok::RBracket) {
                     break;

@@ -189,8 +189,12 @@ pub fn check_unknown(name: &str, got: usize) -> Option<String> {
 pub fn no_method(kind: Kind, name: &str) -> String {
     let others: Vec<&str> = Kind::ALL.into_iter().filter(|k| method(*k, name).is_some()).map(Kind::name).collect();
     let start = format!("no method '{name}' on {}", kind.name());
+    let foreign = crate::other_languages::method(Some(kind), name);
     if !others.is_empty() {
-        return format!("{start}, only on {}", others.join(" and "));
+        return format!("{start}, only on {}{foreign}", others.join(" and "));
+    }
+    if !foreign.is_empty() {
+        return start + &foreign;
     }
     let known = match kind {
         Kind::Str => STR_METHODS,

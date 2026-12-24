@@ -1,12 +1,14 @@
 list error: no method 'upper' on list, only on str
-str error: no method 'push' on str, only on list
-map error: no method 'upper' on map, only on str
+list error: no method 'find' on list, only on str; write `xs.index(x)` for the place of a value, or `xs.filter(f)`
+str error: no method 'push' on str, only on list; write `s + text`
+map error: no method 'insert' on map, only on list; write `m[key] = value`
 int error: no method 'upper' on int
+float error: no method 'upper' on float
+bool error: no method 'upper' on bool
+nil error: no method 'upper' on nil; the value is nil (check an optional or a missing return)
 struct error: no method 'upper' on struct 'Box'
 struct error: no method 'turn' on struct 'Box'
 list error: no method 'turn' on list
-list error: no method 'turn' on list
 no method 'turn' on list
-no method 'turn' on struct 'Box'
 no method 'turn' on str
 2 3

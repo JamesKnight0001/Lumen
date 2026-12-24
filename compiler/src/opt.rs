@@ -14,13 +14,15 @@ pub(crate) use inline::*;
 use walk::*;
 use native::*;
 
-pub fn optimize_program(prog: &mut Program) {
+/// `structs_are_values` is for freestanding programs, where `let b = a` copies
+/// a struct or an array. In a hosted program that holds in `@nogc` functions.
+pub fn optimize_program(prog: &mut Program, structs_are_values: bool) {
     // Run the pass pipeline to a fixpoint: folds expose new inlines, inlines
     // expose new folds/const-prop/CSE/DCE. Each pass reports whether it mutated
     // the AST so convergence needs no O(AST) Debug-formatting snapshot.
     const MAX_ROUNDS: usize = 5;
     for _ in 0..MAX_ROUNDS {
-        if !opt_round(prog) {
+        if !opt_round(prog, structs_are_values) {
             break;
         }
     }
@@ -30,12 +32,12 @@ fn is_native_unboxed_fn(f: &FnDef) -> bool {
     f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") || f.abi.is_some()
 }
 
-fn opt_round(prog: &mut Program) -> bool {
+fn opt_round(prog: &mut Program, structs_are_values: bool) -> bool {
     let mut changed = inline_program(prog);
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => {
-                if const_prop_fn(f) {
+                if const_prop_fn(f, structs_are_values || is_native_unboxed_fn(f)) {
                     changed = true;
                 }
                 if is_native_unboxed_fn(f) {
@@ -62,7 +64,7 @@ fn opt_round(prog: &mut Program) -> bool {
             }
             Item::Struct(s) => {
                 for m in s.methods.iter_mut() {
-                    if const_prop_fn(m) {
+                    if const_prop_fn(m, structs_are_values || is_native_unboxed_fn(m)) {
                         changed = true;
                     }
                     if is_native_unboxed_fn(m) || s.repr_c {
@@ -861,7 +863,7 @@ mod tests {
             .unwrap();
         let adds = |program: &Program| format!("{program:?}").matches("op: Add,").count();
         let before = adds(&program);
-        optimize_program(&mut program);
+        optimize_program(&mut program, false);
         assert_eq!((before, adds(&program)), (3, 3));
     }
 
@@ -972,7 +974,7 @@ mod tests {
              @nogc\nfn entry(v: i64) -> i64:\n    let k = {big} + 7\n    if false:\n        return 999\n    return sq_plus_one(v) + k * 1 + 0\n"
         );
         let mut prog = crate::parse_program(&src).unwrap();
-        optimize_program(&mut prog);
+        optimize_program(&mut prog, false);
         let dbg = format!("{prog:?}");
         assert!(dbg.contains(&format!("Int({})", big + 7)), "prog:\n{dbg}");
         assert!(!dbg.contains("Int(999)"), "prog still has Int(999):\n{dbg}");

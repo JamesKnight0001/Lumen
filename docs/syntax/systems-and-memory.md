@@ -72,7 +72,7 @@ specifier and `struct`/`union` on the same physical line.
 
 Static C globals use `static [mut] NAME: T = init`, and UTF-8 byte / UTF-16
 wide string literals use `b"..."` and `u"..."` (null-terminated). Use `&x`
-to take the address of a variable or function (`&fn`), and `expr as T` for
+to take the address of a variable or function (`&name`), and `expr as T` for
 explicit scalar or pointer casts.
 
 ```lumen

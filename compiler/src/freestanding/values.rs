@@ -2,23 +2,18 @@
 
 use super::*;
 
-/// `Some(true)` for f64, `Some(false)` for f32.
-fn float_type(ty: &Type) -> Option<bool> {
-    match ty {
-        Type::Named(t) if t == "f32" => Some(false),
-        Type::Named(t) if t == "f64" || t == "float" => Some(true),
-        _ => None,
-    }
-}
-
 /// `value` for a place of type `ty`.
 pub(super) fn gen_expr_as(value: &Expr, ty: &Type, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
     gen_float_as(value, float_type(ty), ctx, out)
 }
 
-/// `value`, converted when the place is a float of the other size or `value`
-/// is an integer literal.
+/// `value`, converted when the place is a float and `value` is an integer or a
+/// float of the other size.
 fn gen_float_as(value: &Expr, wanted: Option<bool>, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
+    if let Expr::IfElse { cond, then, els } = value {
+        let kind = wanted.or_else(|| ctx.float_kind(value));
+        return gen_choice(cond, then, els, kind, ctx, out);
+    }
     let Some(is_f64) = wanted else {
         return gen_expr(value, ctx, out);
     };
@@ -38,6 +33,13 @@ fn gen_float_as(value: &Expr, wanted: Option<bool>, ctx: &mut Ctx, out: &mut Str
     }
     let has = ctx.float_kind(value);
     let v = gen_expr(value, ctx, out)?;
+    if has.is_none() && ctx.is_integer_expr(value) {
+        let r = ctx.reg();
+        let from = if ctx.is_unsigned_expr(value) { "uitofp" } else { "sitofp" };
+        let to = if is_f64 { "double" } else { "float" };
+        let _ = writeln!(out, "  {r} = {from} i64 {v} to {to}");
+        return Ok(fp_to_i64(&r, is_f64, ctx, out));
+    }
     if has.is_none() || has == wanted {
         return Ok(v);
     }
@@ -47,6 +49,47 @@ fn gen_float_as(value: &Expr, wanted: Option<bool>, ctx: &mut Ctx, out: &mut Str
     let to = if is_f64 { "double" } else { "float" };
     let _ = writeln!(out, "  {r} = {change} {from} to {to}");
     Ok(fp_to_i64(&r, is_f64, ctx, out))
+}
+
+/// `then if cond else els`. Only the chosen side runs.
+fn gen_choice(
+    cond: &Expr,
+    then: &Expr,
+    els: &Expr,
+    kind: Option<bool>,
+    ctx: &mut Ctx,
+    out: &mut String,
+) -> Result<String, String> {
+    let sides: [&dyn Fn(&mut Ctx, &mut String) -> Result<String, String>; 2] = [
+        &|ctx, out| gen_float_as(then, kind, ctx, out),
+        &|ctx, out| gen_float_as(els, kind, ctx, out),
+    ];
+    choose(cond, sides, ctx, out)
+}
+
+/// The 64 bits of the side that `cond` chooses.
+fn choose(
+    cond: &Expr,
+    sides: [&dyn Fn(&mut Ctx, &mut String) -> Result<String, String>; 2],
+    ctx: &mut Ctx,
+    out: &mut String,
+) -> Result<String, String> {
+    let c = gen_expr(cond, ctx, out)?;
+    let (test, slot) = (ctx.reg(), ctx.reg());
+    let (yes, no, end) = (ctx.lbl("if.yes"), ctx.lbl("if.no"), ctx.lbl("if.end"));
+    let _ = writeln!(out, "  {test} = icmp ne i64 {c}, 0");
+    let _ = writeln!(out, "  {slot} = alloca i64");
+    let _ = writeln!(out, "  br i1 {test}, label %{yes}, label %{no}");
+    for (label, side) in [&yes, &no].into_iter().zip(sides) {
+        let _ = writeln!(out, "{label}:");
+        let v = side(ctx, out)?;
+        let _ = writeln!(out, "  store i64 {v}, ptr {slot}");
+        let _ = writeln!(out, "  br label %{end}");
+    }
+    let _ = writeln!(out, "{end}:");
+    let r = ctx.reg();
+    let _ = writeln!(out, "  {r} = load i64, ptr {slot}");
+    Ok(r)
 }
 
 /// Store `value` through the resolved access `acc`.
@@ -83,6 +126,11 @@ pub(super) fn constructed<'e>(value: &'e Expr, ctx: &Ctx) -> Option<&'e str> {
     (ctx.cabi.get(name).is_some() && !ctx.fns.contains_key(name)).then_some(name)
 }
 
+/// Any `then if cond else els`.
+pub(super) fn gen_if_else(value: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
+    gen_float_as(value, None, ctx, out)
+}
+
 /// The address of `value`, a struct or an array of type `ty`.
 pub(super) fn gen_aggregate(ty: &CType, value: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
     if constructed(value, ctx).is_some() || matches!(value, Expr::Zeroed | Expr::List(_)) {
@@ -91,6 +139,18 @@ pub(super) fn gen_aggregate(ty: &CType, value: &Expr, ctx: &mut Ctx, out: &mut S
         let _ = writeln!(out, "  {buf} = alloca [{size} x i8], align {align}");
         gen_init(&buf, ty, align, value, ctx, out)?;
         return Ok(buf);
+    }
+    if let Expr::IfElse { cond, then, els } = value {
+        let address = |side: &Expr, ctx: &mut Ctx, out: &mut String| {
+            gen_aggregate(ty, side, ctx, out).map(|p| ptr_to_int(&p, ctx, out))
+        };
+        let chosen = choose(
+            cond,
+            [&|ctx, out| address(then, ctx, out), &|ctx, out| address(els, ctx, out)],
+            ctx,
+            out,
+        )?;
+        return Ok(int_to_ptr(&chosen, ctx, out));
     }
     let found = match value {
         Expr::Ident(name) => ctx.var_types.get(name).and_then(|t| ctx.cabi.resolve_type(t).ok()),
