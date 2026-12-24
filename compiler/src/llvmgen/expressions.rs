@@ -292,24 +292,13 @@ impl LlvmGen {
             }
             Expr::Slice { obj, lo, hi } => {
                 self.need("lumen_slice", "i64 @lumen_slice(i64, i64, i64)");
-                self.need("lumen_nil", "i64 @lumen_nil()");
                 let o = self.gen_expr(obj, ctx, out)?;
-                let lov = match lo {
-                    Some(e) => self.gen_expr(e, ctx, out)?,
-                    None => {
-                        let n = self.vreg();
-                        let _ = writeln!(out, "  {n} = call i64 @lumen_nil()");
-                        n
-                    }
-                };
-                let hiv = match hi {
-                    Some(e) => self.gen_expr(e, ctx, out)?,
-                    None => {
-                        let n = self.vreg();
-                        let _ = writeln!(out, "  {n} = call i64 @lumen_nil()");
-                        n
-                    }
-                };
+                let lov = self.gen_expr(lo.as_deref().unwrap_or(&Expr::Int(0)), ctx, out)?;
+                let hiv = self.gen_expr(
+                    hi.as_deref().unwrap_or(&Expr::Int(crate::dispatch::NO_SLICE_END)),
+                    ctx,
+                    out,
+                )?;
                 let r = self.vreg();
                 let _ = writeln!(
                     out,

@@ -308,6 +308,7 @@ CASES = [
     ("tests/regressions/several_values.lm", "both", None),
     ("tests/regressions/named_arguments.lm", "both", None),
     ("tests/regressions/methods_of_one_name.lm", "both", None),
+    ("tests/regressions/operands_without_meaning.lm", "both", None),
     ("tests/regressions/defaults_inside_await.lm", "both", None),
     ("tests/regressions/names_of_builtins_stay_apart.lm", "both", None),
     ("tests/regressions/words_as_names.lm", "both", None),

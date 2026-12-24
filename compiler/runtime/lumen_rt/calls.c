@@ -609,7 +609,7 @@ static int picks(LumenVal v, LumenVal best, int sign) {
 }
 LumenVal lumen_min(LumenVal lst) {
     LumenList *l = list_steady(lst);
-    if (l->len == 0) { lumen_die("min of empty list"); }
+    if (l->len == 0) { lumen_die("min() of an empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
         if (picks(l->items[i], best, -1)) best = l->items[i];
@@ -617,7 +617,7 @@ LumenVal lumen_min(LumenVal lst) {
 }
 LumenVal lumen_max(LumenVal lst) {
     LumenList *l = list_steady(lst);
-    if (l->len == 0) { lumen_die("max of empty list"); }
+    if (l->len == 0) { lumen_die("max() of an empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
         if (picks(l->items[i], best, 1)) best = l->items[i];

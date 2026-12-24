@@ -236,37 +236,10 @@ impl Interp {
             }
             Expr::Slice { obj, lo, hi } => {
                 let o = self.eval(obj, env)?;
-
-                let lo = match lo {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                let hi = match hi {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                match o {
-                    Value::List(items) => {
-                        let b = items.borrow();
-                        let len = b.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::new_list(b[a..z].to_vec()))
-                    }
-
-                    Value::Str(s) => {
-                        let bytes = s.as_bytes();
-                        let len = bytes.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::text(&bytes[a..z]))
-                    }
-                    _ => Err("can only slice a list or string".into()),
-                }
+                let mut bound = |e: &Option<Box<Expr>>| e.as_ref().map(|e| self.eval(e, env)).transpose();
+                let lo = bound(lo)?;
+                let hi = bound(hi)?;
+                Self::vm_slice(o, lo, hi)
             }
             Expr::Field { obj, name } => {
                 if let Some(acc) = self.c_access(e, env)? {

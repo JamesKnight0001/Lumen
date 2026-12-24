@@ -197,15 +197,6 @@ pub(crate) fn sort_by_key(
     Ok(pairs.into_iter().map(|(_, item)| item).collect())
 }
 
-// Values without an order, such as a number and a string, are errors in builds
-// for `min`, `max` and heaps. Decision 0019 asks whether they should be here
-// too. Until then they count as 0 for `min` and `max`, and as equal in a heap.
-// Lists of such values are an error.
-
-fn both_lists(a: &Value, b: &Value) -> bool {
-    matches!((a, b), (Value::List(_), Value::List(_)))
-}
-
 /// `min(items)` and `max(items)`: the first of the smallest or largest items.
 pub(crate) fn pick(
     name: &str,
@@ -213,16 +204,16 @@ pub(crate) fn pick(
     engine: &mut dyn LessThan,
 ) -> Result<Value, String> {
     let wanted = if name == "min" { Ordering::Less } else { Ordering::Greater };
+    let number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
     let nan = |v: &Value| matches!(v, Value::Float(x) if x.is_nan());
     let first = items.borrow().first().cloned();
-    let mut best = first.ok_or_else(|| format!("{name}() of empty list"))?;
+    let mut best = first.ok_or_else(|| format!("{name}() of an empty list"))?;
     for i in 1.. {
         // `__lt__` may change the list, so no borrow lasts.
         let Some(item) = items.borrow().get(i).cloned() else { break };
         let order = match compare(&item, &best, engine, 0)? {
             Some(_) if nan(&item) || nan(&best) => None,
-            None if both_lists(&item, &best) => return Err(NO_ORDER.into()),
-            None => super::num_of(&item).partial_cmp(&super::num_of(&best)),
+            None if !(number(&item) && number(&best)) => return Err(NO_ORDER.into()),
             order => order,
         };
         if order == Some(wanted) {

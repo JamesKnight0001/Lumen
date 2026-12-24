@@ -234,13 +234,13 @@ impl Codegen {
                 let _ = writeln!(out, "    mov [rbp{o}], rax");
                 match lo {
                     Some(e) => self.gen_expr(e, ctx, out)?,
-                    None => out.push_str("    call lumen_nil\n"),
+                    None => self.gen_expr(&Expr::Int(0), ctx, out)?,
                 }
                 let lt = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{lt}], rax");
                 match hi {
                     Some(e) => self.gen_expr(e, ctx, out)?,
-                    None => out.push_str("    call lumen_nil\n"),
+                    None => self.gen_expr(&Expr::Int(crate::dispatch::NO_SLICE_END), ctx, out)?,
                 }
                 let ht = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{ht}], rax");

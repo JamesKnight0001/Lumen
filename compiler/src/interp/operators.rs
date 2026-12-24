@@ -337,6 +337,12 @@ pub(crate) fn kind_name(v: &Value) -> &str {
     }
 }
 
+/// The error for `xs[v:]`. `slice_bound` in the C runtime says the same.
+pub(crate) fn slice_bound_error(v: &Value) -> String {
+    let hint = if matches!(v, Value::Nil) { "; leave it out for the start or the end, as in `xs[:]`" } else { "" };
+    format!("a slice bound must be an int, got {}{hint}", kind_name(v))
+}
+
 /// The error for `v[key]` on a value without elements. `lumen_index` in the C
 /// runtime says the same.
 pub(super) fn cannot_index(v: &Value) -> String {

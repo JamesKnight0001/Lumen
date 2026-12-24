@@ -247,6 +247,17 @@ static void slice_bounds(int64_t lo, int64_t hi, int64_t len, int64_t *pa, int64
     *pz = z;
 }
 
+static int64_t slice_bound(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[256];
+    const char *hint = lumen_is_nil(v) ? "; leave it out for the start or the end, as in `xs[:]`" : "";
+    snprintf(msg, sizeof msg, "a slice bound must be an int, got %.80s%s", lumen_kind_name(v), hint);
+    lumen_die(msg);
+    return 0;
+}
+
+/* `obj[lo:hi]`. For a bound that is absent, the compiler gives 0 or a number
+   larger than every length. */
 LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     int kind = obj_kind(obj);
     int64_t len = 0;
@@ -255,8 +266,8 @@ LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     else if (kind == OBJ_STR) len = (int64_t)((LumenStr *)unbox_ptr(obj))->len;
     else { lumen_die("can only slice a list or string"); return lumen_nil(); }
 
-    int64_t lo = lumen_is_nil(lov) ? 0 : lumen_require_int(lov, "slice bounds must be integers");
-    int64_t hi = lumen_is_nil(hiv) ? len : lumen_require_int(hiv, "slice bounds must be integers");
+    int64_t lo = slice_bound(lov);
+    int64_t hi = slice_bound(hiv);
     int64_t a, z;
     slice_bounds(lo, hi, len, &a, &z);
 

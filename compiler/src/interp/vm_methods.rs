@@ -46,17 +46,15 @@ impl Interp {
         }
     }
 
+    /// `o[lo:hi]`. A bound that is absent is `None`.
     pub(crate) fn vm_slice(o: Value, lo: Option<Value>, hi: Option<Value>) -> Result<Value, String> {
-        let lo = match lo {
-            None => None,
-            Some(Value::Int(n)) => Some(n),
-            Some(_) => return Err("slice bounds must be integers".into()),
+        let bound = |v: Option<Value>| match v {
+            None => Ok(None),
+            Some(Value::Int(n)) => Ok(Some(n)),
+            Some(v) => Err(slice_bound_error(&v)),
         };
-        let hi = match hi {
-            None => None,
-            Some(Value::Int(n)) => Some(n),
-            Some(_) => return Err("slice bounds must be integers".into()),
-        };
+        let lo = bound(lo)?;
+        let hi = bound(hi)?;
         match o {
             Value::List(items) => {
                 let b = items.borrow();
