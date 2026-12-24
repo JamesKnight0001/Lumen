@@ -517,7 +517,7 @@ fn lets(body: &mut [Stmt], name: &str) -> bool {
 
 pub(crate) enum Part<'a> {
     Expr(&'a mut Expr),
-    Block(&'a mut [Stmt]),
+    Block(&'a mut Vec<Stmt>),
 }
 
 /// The expressions and blocks directly inside a statement, in source order.

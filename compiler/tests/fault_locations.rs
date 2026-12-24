@@ -150,3 +150,43 @@ fn raw_memory_in_a_managed_function_is_a_compile_error() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// A program, the line of its fault, and a part of the message.
+const FAULTS_IN_THE_LIBRARY: &[(&str, &str, &str)] = &[
+    ("fn cut(xs, n):\n    let a = 1\n    return xs[0:2:n]\n\nprint(cut([1], 0))\n", "3:5", "the step of a slice cannot be 0"),
+    ("let empty = []\nprint(1)\nprint(max(empty, key=fn(x) = x))\n", "3:1", "give it a `default`"),
+    ("let xs = [1]\nlet a, *b, c = xs\nprint(a)\n", "2:1", "at least 2 values"),
+    ("print(1, sep=\"\")\nprint(1, sep=3)\n", "2:1", "must be strings"),
+    ("import csv\n\nfn load():\n    return csv.parse(5)\n\nload()\n", "4:5", "expected a string"),
+    ("import toml\nlet text = \"a = \"\nprint(toml.parse(text))\n", "3:1", "toml.parse"),
+    // The key function runs lines of its own before the error.
+    ("let xs = [1, \"a\"]\nprint(sorted(xs, key=fn(x):\n    let y = x\n    return y\n))\n", "2:1", "no order"),
+    // The program's own function keeps its line, and a caught error leaves none behind.
+    ("print(sorted([1, 2], key=fn(x):\n    let y = 0\n    return x / y\n))\n", "3:5", "zero"),
+    ("try: print([1][::0])\ncatch e: print(e)\nlet n = 0\nprint(1 / n)\n", "4:1", "zero"),
+];
+
+#[test]
+fn a_fault_in_the_library_names_the_line_that_called_it() {
+    for (i, (source, place, message)) in FAULTS_IN_THE_LIBRARY.iter().enumerate() {
+        let dir = project(&format!("library_fault{i}"), "", source);
+        for optimize in [true, false] {
+            for engine in ["--interp", "--vm", "llvm", "asm"] {
+                let out = if engine.starts_with("--") {
+                    lumen(&dir, &["run", engine, "main.lm"], optimize)
+                } else {
+                    let exe = dir.join(format!("{engine}{optimize}.exe"));
+                    let built = lumen(&dir, &["build", "--backend", engine, "main.lm", "-o", exe.to_str().unwrap()], optimize);
+                    assert!(built.status.success(), "{}", stderr(&built));
+                    Command::new(exe).current_dir(&dir).output().unwrap()
+                };
+                let err = stderr(&out);
+                assert!(
+                    err.contains(&format!("--> main.lm:{place}\n")) && err.contains(message),
+                    "{engine}, optimizer {optimize}, {source}: {err}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
