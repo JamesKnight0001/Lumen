@@ -1,0 +1,20 @@
+# @nogc code takes the same cube root as other code.
+import math
+
+@nogc
+fn wide(x: f64) -> f64:
+    return math.cbrt(x)
+
+@nogc
+fn narrow(x: f32) -> f32:
+    return math.cbrt(x)
+
+fn main():
+    mut wrong = 0
+    for i in -200..201:
+        let cube = i * i * i * 1.0
+        if wide(cube) != i or narrow(cube) != i:
+            wrong += 1
+    print("wrong", wrong)
+    for x in [27.0, 2.0, 0.001, -10.5, 1.7e308, 5e-324, 0.0]:
+        print(wide(x) == math.cbrt(x))

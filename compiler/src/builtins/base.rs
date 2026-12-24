@@ -161,7 +161,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "cbrt",
         arity: 1,
         symbol: "lumen_math_cbrt",
-        eval: |a| Ok(Value::Float(math_arg(a, 0, "math.cbrt")?.cbrt())),
+        eval: |a| Ok(Value::Float(cube_root(math_arg(a, 0, "math.cbrt")?))),
     },
     ModuleFn {
         module: "math",

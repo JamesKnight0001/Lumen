@@ -28,7 +28,18 @@ LumenVal lumen_math_log10(LumenVal v){ return lumen_from_double(log10(rt_number(
 LumenVal lumen_math_exp(LumenVal v){ return lumen_from_double(exp(rt_number(v, "math.exp"))); }
 
 LumenVal lumen_math_log2(LumenVal v){ return lumen_from_double(log2(rt_number(v, "math.log2"))); }
-LumenVal lumen_math_cbrt(LumenVal v){ return lumen_from_double(cbrt(rt_number(v, "math.cbrt"))); }
+
+/* The nearest double to the cube root. C libraries differ in the last digit:
+   glibc gives 3.0000000000000004 for 27. One Newton step with the exact error
+   of r * r * r corrects it. The same as `builtins::cube_root` in the compiler. */
+double lumen_cbrt(double x) {
+    double r = cbrt(x);
+    double square = r * r, cube = square * r;
+    double error = (cube - x) + (fma(square, r, -cube) + fma(r, r, -square) * r);
+    double better = r - error / (3 * square);
+    return x != 0 && isfinite(better) ? better : r;
+}
+LumenVal lumen_math_cbrt(LumenVal v){ return lumen_from_double(lumen_cbrt(rt_number(v, "math.cbrt"))); }
 LumenVal lumen_math_asin(LumenVal v){ return lumen_from_double(asin(rt_number(v, "math.asin"))); }
 LumenVal lumen_math_acos(LumenVal v){ return lumen_from_double(acos(rt_number(v, "math.acos"))); }
 LumenVal lumen_math_atan(LumenVal v){ return lumen_from_double(atan(rt_number(v, "math.atan"))); }

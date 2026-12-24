@@ -752,8 +752,21 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {fv})");
                 return Ok((r, fty));
             }
+            if name == "cbrt" {
+                // The runtime's own, which is exact to the last digit.
+                let (v, ty) = self.ng_expr(&args[0], None, ctx, out)?;
+                let x = self.ng_coerce(&v, &ty, &NativeTy::F64, out)?;
+                self.need("lumen_cbrt", "double @lumen_cbrt(double)");
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = call double @lumen_cbrt(double {x})");
+                if !matches!(ty, NativeTy::F32) {
+                    return Ok((r, NativeTy::F64));
+                }
+                let narrow = self.ng_coerce(&r, &NativeTy::F64, &NativeTy::F32, out)?;
+                return Ok((narrow, NativeTy::F32));
+            }
             let libm_unary = match name {
-                "tan" | "asin" | "acos" | "atan" | "cbrt" | "sinh" | "cosh" | "tanh"
+                "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh"
                 | "expm1" | "log1p" => Some(name),
                 _ => None,
             };

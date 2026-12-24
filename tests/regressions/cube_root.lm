@@ -1,0 +1,11 @@
+# The cube root is the nearest float on every engine.
+import math
+
+fn main():
+    mut wrong = 0
+    for i in -200..201:
+        if math.cbrt(i * i * i) != i:
+            wrong += 1
+    print("wrong", wrong)
+    for x in [27, 2, 0.001, -10.5, 1.7e308, 5e-324, 0.0]:
+        print(math.cbrt(x))

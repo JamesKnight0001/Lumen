@@ -44,6 +44,31 @@ pub(crate) fn as_f(v: &Value) -> Result<f64, String> {
     }
 }
 
+/// The nearest float to the cube root of `x`. Math libraries differ in the last
+/// digit; one Newton step with the exact error of `r * r * r` corrects it. The
+/// same as `lumen_cbrt` in the C runtime.
+pub(crate) fn cube_root(x: f64) -> f64 {
+    let r = x.cbrt();
+    let square = r * r;
+    let cube = square * r;
+    let error = (cube - x) + (square.mul_add(r, -cube) + r.mul_add(r, -square) * r);
+    let better = r - error / (3.0 * square);
+    if x != 0.0 && better.is_finite() {
+        better
+    } else {
+        r
+    }
+}
+
+/// What `io.eprint` writes for a value: a string as its bytes, anything else as
+/// `print` shows it.
+pub(crate) fn shown(v: &Value) -> Vec<u8> {
+    match v {
+        Value::Str(s) => s.as_bytes().to_vec(),
+        other => other.to_string().into_bytes(),
+    }
+}
+
 /// Argument `i` of a `math.*` function as a float.
 pub(crate) fn math_arg(args: &[Value], i: usize, who: &str) -> Result<f64, String> {
     as_f(arg(args, i)?).map_err(|_| format!("{who}: expected a number"))

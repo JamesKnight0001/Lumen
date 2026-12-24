@@ -217,6 +217,8 @@ CASES = [
     ("tests/regressions/struct_key_methods.lm", "both", None),  # keys whose methods change the map, raise or have no hash
     ("tests/regressions/thread_races.lm", "native", None),  # threads that change one list, map or set
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
+    ("tests/regressions/cube_root.lm", "both", None),  # the nearest float, whatever the C library rounds to
+    ("tests/regressions/nogc_cube_root.lm", "both_llvm", None),  # and the same in @nogc code
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
     ("tests/regressions/calls_inside_casts.lm", "both", None),  # they count when a parameter gets a machine type
     ("tests/regressions/casts_to_float.lm", "both", None),
