@@ -53,7 +53,7 @@ fn make_table() -> map[int, Op]:
         ("BNE", [(0xD0, "rel", 2)]), ("BPL", [(0x10, "rel", 2)]), ("BVC", [(0x50, "rel", 2)]), ("BVS", [(0x70, "rel", 2)]),
         ("BIT", [(0x24, "zp", 3), (0x2C, "abs", 4)]), ("BRK", [(0x00, "imp", 7)]),
         ("CLC", [(0x18, "imp", 2)]), ("SEC", [(0x38, "imp", 2)]), ("CLV", [(0xB8, "imp", 2)]),
-        ("CMP", [(0xC9, "imm", 2), (0xC5, "zp", 3), (0xD5, "zpx", 4), (0xCD, "abs", 4), (0xDD, "absx", 4), (0xD9, "absy", 4)]),
+        ("CMP", [(0xC9, "imm", 2), (0xC5, "zp", 3), (0xD5, "zpx", 4), (0xCD, "abs", 4), (0xDD, "absx", 4), (0xD9, "absy", 4), (0xC1, "indx", 6), (0xD1, "indy", 5)]),
         ("CPX", [(0xE0, "imm", 2), (0xE4, "zp", 3)]), ("CPY", [(0xC0, "imm", 2), (0xC4, "zp", 3)]),
         ("DEC", [(0xC6, "zp", 5), (0xCE, "abs", 6)]), ("INC", [(0xE6, "zp", 5), (0xEE, "abs", 6)]),
         ("DEX", [(0xCA, "imp", 2)]), ("DEY", [(0x88, "imp", 2)]), ("INX", [(0xE8, "imp", 2)]), ("INY", [(0xC8, "imp", 2)]),
