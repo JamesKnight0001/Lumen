@@ -8,6 +8,8 @@ In these tables, *bytes* means a list of numbers from 0 to 255 as a result. As a
 
 ## json
 
+Text is read and written up to 512 lists and maps inside each other. Deeper text is not valid, and a deeper value raises, also one that contains itself.
+
 | Function | What it does | Example |
 | --- | --- | --- |
 | `json.parse(text)` | The value in a JSON text: objects become maps, arrays lists. `nil` if the text is not valid, and for `null`. | `json.parse("[1, 2.5]")` -> `[1, 2.5]` |
@@ -17,7 +19,7 @@ In these tables, *bytes* means a list of numbers from 0 to 255 as a result. As a
 
 ## regex
 
-A search reads the text once, whatever the pattern. A pattern that is not valid matches nothing, so check one from outside with `is_valid`. Compiled patterns are numbers that stay valid until `regex.free`.
+A search reads the text once, whatever the pattern. A pattern that is not valid raises an error that says what is wrong with it; check one from outside with `is_valid`. Compiled patterns are numbers that stay valid until `regex.free`.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -217,7 +219,10 @@ Arguments are ints or floats. Every result is a float, also for whole numbers, e
 | `math.tgamma(x)` | The gamma function. | |
 | `math.lgamma(x)` | The natural logarithm of the absolute value of the gamma function. | |
 | `math.gcd(a, b)` | The greatest common divisor, never negative. Fractions are cut off first. | `math.gcd(-12, 18)` -> `6` |
-| `math.lcm(a, b)` | The least common multiple, never negative; 0 if either is 0. Fractions are cut off first. A result past the int range wraps around. | `math.lcm(4, 6)` -> `12` |
+| `math.lcm(a, b)` | The least common multiple, never negative; 0 if either is 0. Fractions are cut off first. A result that does not fit in an int raises an error. | `math.lcm(4, 6)` -> `12` |
+| `math.wrapping_add(a, b)` | `a + b` of two ints, wrapped around to 64 bits instead of an overflow error. | `math.wrapping_add(9223372036854775807, 1)` -> `-9223372036854775808` |
+| `math.wrapping_sub(a, b)` | `a - b`, wrapped around to 64 bits. | `math.wrapping_sub(2, 3)` -> `-1` |
+| `math.wrapping_mul(a, b)` | `a * b`, wrapped around to 64 bits. | `math.wrapping_mul(9223372036854775807, 2)` -> `-2` |
 | `math.factorial(n)` | `n!` as an int, for `n` from 0 to 20. `0` for a negative number. Raises above 20, because the result does not fit in an int. | `math.factorial(5)` -> `120` |
 | `math.complex(re, im)` | A complex number, which is the list `[re, im]`. | `math.complex(1, 2)` -> `[1.0, 2.0]` |
 | `math.c_add(a, b)` | The sum of two complex numbers. Raises if one is not a list of two numbers. | `math.c_add([1, 2], [3, 4])` -> `[4.0, 6.0]` |
@@ -582,7 +587,7 @@ SQLite, from the library of the system, loaded when first used. Put values into 
 
 ## bigint
 
-Whole numbers of any size, as strings of decimal digits with `-` for a negative number. A text that is not such a number raises.
+Whole numbers of any size, as strings of decimal digits with `-` for a negative number. A text that is not such a number, such as `"12abc"` or `"1e5"`, raises an error that shows it.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -602,7 +607,7 @@ Whole numbers of any size, as strings of decimal digits with `-` for a negative 
 
 ## decimal
 
-Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums that floats get wrong. Results have no trailing zeros. A text that is not such a number raises.
+Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums that floats get wrong. Results have no trailing zeros. A text that is not such a number, such as `"12abc"` or `"1e5"`, raises an error that shows it.
 
 | Function | What it does | Example |
 | --- | --- | --- |

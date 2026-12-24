@@ -5,6 +5,7 @@
 //! checks, substitutes constant identifiers everywhere they are not shadowed,
 //! and removes `Item::Const` from the compiled AST.
 
+use crate::int_ops::{self, arithmetic, IntOp};
 use crate::ast::{
     ArrayLen, BinOp, Expr, FStrPart, FnDef, Item, Program, Stmt, Type, UnOp,
 };
@@ -400,7 +401,8 @@ fn eval_expr(
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, raw, resolved, visiting, program, ptr_size, full64)?;
             match (op, v) {
-                (UnOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(wrap(n.wrapping_neg()))),
+                (UnOp::Neg, ConstVal::Int(n)) if full64 => Ok(ConstVal::Int(n.wrapping_neg())),
+                (UnOp::Neg, ConstVal::Int(n)) => int_ops::negate(n).map(ConstVal::Int),
                 (UnOp::Neg, ConstVal::Float(f)) => Ok(ConstVal::Float(-f)),
                 (UnOp::Not, ConstVal::Bool(b)) => Ok(ConstVal::Bool(!b)),
                 (UnOp::Not, ConstVal::Nil) => Ok(ConstVal::Bool(true)),
@@ -447,28 +449,15 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
     let wrap = |n: i64| n;
     let max_shift = 64i64;
     match (op, lhs, rhs) {
-        (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
-        (BinOp::Sub, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_sub(b)))),
-        (BinOp::Mul, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_mul(b)))),
-        (BinOp::Pow, Int(a), Int(b)) => {
-            if b >= 0 {
-                let mut acc: i64 = 1;
-                let mut base = a;
-                let mut e = b as u64;
-                while e > 0 {
-                    if e & 1 == 1 {
-                        acc = acc.wrapping_mul(base);
-                    }
-                    e >>= 1;
-                    if e > 0 {
-                        base = base.wrapping_mul(base);
-                    }
-                }
-                Ok(Int(wrap(acc)))
-            } else {
-                Ok(Float((a as f64).powf(b as f64)))
-            }
-        }
+        // A `u64` constant wraps like the type, for hashes and masks.
+        (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) if full64 => Ok(Int(a.wrapping_add(b))),
+        (BinOp::Sub, Int(a), Int(b)) if full64 => Ok(Int(a.wrapping_sub(b))),
+        (BinOp::Mul, Int(a), Int(b)) if full64 => Ok(Int(a.wrapping_mul(b))),
+        (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => arithmetic(IntOp::Add, a, b).map(Int),
+        (BinOp::Sub, Int(a), Int(b)) => arithmetic(IntOp::Sub, a, b).map(Int),
+        (BinOp::Mul, Int(a), Int(b)) => arithmetic(IntOp::Mul, a, b).map(Int),
+        (BinOp::Pow, Int(a), Int(b)) if b >= 0 => arithmetic(IntOp::Pow, a, b).map(Int),
+        (BinOp::Pow, Int(a), Int(b)) => Ok(Float((a as f64).powf(b as f64))),
         (BinOp::Div, Int(a), Int(b)) => {
             if b == 0 {
                 return Err("division by zero in const".into());
@@ -476,7 +465,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
             if full64 {
                 Ok(Int(((a as u64) / (b as u64)) as i64))
             } else {
-                Ok(Int(wrap(a.wrapping_div(b))))
+                arithmetic(IntOp::Div, a, b).map(Int)
             }
         }
         (BinOp::FloorDiv, Int(a), Int(b)) => {
@@ -485,12 +474,8 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
             }
             if full64 {
                 Ok(Int(((a as u64) / (b as u64)) as i64))
-            } else if a == i64::MIN && b == -1 {
-                Ok(Int(i64::MIN))
             } else {
-                let q = a / b;
-                let r = a % b;
-                Ok(Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q }))
+                arithmetic(IntOp::FloorDiv, a, b).map(Int)
             }
         }
         (BinOp::Mod, Int(a), Int(b)) => {

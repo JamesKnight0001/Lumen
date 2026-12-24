@@ -1,0 +1,116 @@
+# `int` has 64 bits. A result that does not fit raises an error on every engine;
+# math.wrapping_add, wrapping_sub and wrapping_mul wrap around instead.
+import math
+
+const MAX = 9223372036854775807
+const MIN = -9223372036854775807 - 1
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raised:", e)
+
+# Loops and typed locals, whose arithmetic native code does in registers.
+fn triangle(n):
+    let total = 1
+    for i in 0..n:
+        total = total * 3 + i
+    return total
+
+fn factorial(n):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+
+fn count_down(start, step):
+    let x = start
+    let steps = 0
+    while steps < 3:
+        x = x - step
+        steps += 1
+    return x
+
+fn power(n):
+    return n ** 4
+
+fn opposite(n):
+    let m = 0 - n
+    return -m
+
+fn hash(text):
+    let h = 5381
+    for c in text:
+        h = math.wrapping_add(math.wrapping_mul(h, 1099511628211), ord(c))
+    return h
+
+struct Point:
+    x: int
+
+impl Point:
+    fn __add__(self, other):
+        return Point(self.x + other.x)
+
+fn main():
+    attempt("max + 1", fn() = MAX + 1)
+    attempt("max + -1", fn() = MAX + -1)
+    attempt("min - 1", fn() = MIN - 1)
+    attempt("max * 2", fn() = MAX * 2)
+    attempt("min * -1", fn() = MIN * -1)
+    attempt("2 ** 62", fn() = 2 ** 62)
+    attempt("2 ** 63", fn() = 2 ** 63)
+    attempt("(-2) ** 63", fn() = (-2) ** 63)
+    attempt("1 ** big", fn() = [1 ** MAX, (-1) ** MAX, 0 ** MAX])
+    attempt("2 ** -1", fn() = 2 ** -1)
+    attempt("-min", fn() = -MIN)
+    attempt("abs min", fn() = abs(MIN))
+    attempt("min // -1", fn() = MIN // -1)
+    attempt("min / -1", fn() = MIN / -1)
+    attempt("min % -1", fn() = MIN % -1)
+    attempt("sum", fn() = sum([MAX, 1]))
+    attempt("sum of floats", fn() = sum([MAX, 1.0]))
+    attempt("lcm", fn() = math.lcm(MAX, 2))
+    attempt("folded", fn() = 9223372036854775807 + 1)
+    attempt("folded *", fn() = 4611686018427387904 * 2)
+
+    attempt("triangle 39", fn() = triangle(39))
+    attempt("triangle 45", fn() = triangle(45))
+    attempt("factorial 20", fn() = factorial(20))
+    attempt("factorial 21", fn() = factorial(21))
+    attempt("count down", fn() = count_down(-9223372036854775800, 3))
+    attempt("power", fn() = [power(55108), power(-55108)])
+    attempt("power +", fn() = power(55109))
+    attempt("opposite", fn() = opposite(MAX))
+
+    let x = MAX
+    try:
+        x += 1
+        print("no error", x)
+    catch e:
+        print("+=", e, x == MAX)
+    let xs = [MAX, 2]
+    attempt("items", fn() = xs[0] + xs[1])
+    attempt("items *", fn() = xs[0] * xs[1])
+    attempt("struct", fn() = (Point(MAX) + Point(1)).x)
+
+    # A range whose next step does not fit ends.
+    let step = 4
+    let seen = []
+    for i in range(MAX - 5, MAX, step):
+        seen.push(i - MAX)
+    for i in range(MIN + 5, MIN, -4):
+        seen.push(i - MIN)
+    for i in range(MAX - 2, MAX):
+        seen.push(i - MAX)
+    print(seen, len(range(MAX - 5, MAX, step)), len(range(MIN + 5, MIN, -4)), len(range(MAX - 2, MAX)))
+
+    # Bits never overflow, and floats have their own range.
+    print(1 << 63 == MIN, MAX << 1, ~MIN == MAX, MAX ^ MIN)
+    print(MAX + 1.0, MAX * 2.0)
+
+    print(math.wrapping_add(MAX, 1) == MIN, math.wrapping_sub(MIN, 1) == MAX, math.wrapping_mul(MAX, 3))
+    print(math.wrapping_add(2, 3), math.wrapping_sub(2, 3), math.wrapping_mul(-2, 3))
+    print(hash("Lumen é"), [1, 2].map(fn(n) = math.wrapping_mul(n, MAX)))
+    attempt("wrapping float", fn() = math.wrapping_add(1.5, 1))
+
+main()

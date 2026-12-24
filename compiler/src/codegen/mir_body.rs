@@ -1,6 +1,7 @@
 //! Functions generated from the mid-level representation.
 
 use super::*;
+use crate::int_ops::IntOp;
 
 impl Codegen {
     pub(super) fn mir_allint(mir: &crate::mir::MirFn) -> bool {
@@ -99,7 +100,12 @@ impl Codegen {
                         let _ = wrap;
                         self.load_val(a, "rax", ra, &mut vslot, &pslot, ctx, &mut out);
                         match op {
-                            UnKind::INeg => out.push_str("    neg rax\n"),
+                            UnKind::INeg => {
+                                out.push_str("    neg rax\n");
+                                if let Some(line) = mir.fault_lines.get(dst) {
+                                    self.raise_on_overflow(IntOp::Neg, *line, &mut out);
+                                }
+                            }
                             UnKind::FNeg => unreachable!("int-only MIR has no FNeg"),
                         }
                         store_dst(ra, &mut vslot, ctx, &mut out, *dst);
@@ -337,6 +343,15 @@ impl Codegen {
                     IMul => out.push_str("    imul rax, rcx\n"),
                     _ => unreachable!(),
                 }
+                // The step of a `for` has no line, it cannot overflow. Nor has `math.wrapping_*`.
+                if let Some(line) = mir.fault_lines.get(&dst) {
+                    let what = match op {
+                        IAdd => IntOp::Add,
+                        ISub => IntOp::Sub,
+                        _ => IntOp::Mul,
+                    };
+                    self.raise_on_overflow(what, *line, out);
+                }
                 let _ = wrap;
                 store(out, vslot, ctx);
             }
@@ -362,7 +377,7 @@ impl Codegen {
                 let nt = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{nt}], rax");
                 self.load_val(b, "rax", ra, vslot, pslot, ctx, out);
-                if let Some(line) = mir.div_lines.get(&dst) {
+                if let Some(line) = mir.fault_lines.get(&dst) {
                     Self::store_line_number(*line, out);
                 }
                 let nz = self.new_label("mdivnz");

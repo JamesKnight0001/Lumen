@@ -18,6 +18,7 @@ use std::fmt::Write;
 mod contracts;
 mod exports;
 mod memory;
+mod recursion;
 mod statements;
 mod allocation;
 mod expressions;
@@ -707,8 +708,11 @@ impl LlvmGen {
                 let def = self.gen_fn(&Self::sym(&f.name), f, None, false)?;
                 self.body.push_str(&def);
                 if self.raw_syms.contains(&f.name) {
-                    let def = self.gen_fn(&format!("lmraw_{}", f.name), f, None, true)?;
-                    self.body.push_str(&def);
+                    let sym = format!("lmraw_{}", f.name);
+                    let def = self.gen_fn(&sym, f, None, true)?;
+                    // Debug information describes one function, not two.
+                    let pair = recursion::with_twin(&sym, &def).filter(|_| self.dbg.is_none());
+                    self.body.push_str(&pair.unwrap_or(def));
                 }
             }
         }
@@ -1416,7 +1420,8 @@ mod backend_regression_tests {
             "    print(fib(int(os.getenv(\"N\"))))\n",
         );
         let ir = generate(src).expect("fib codegen");
-        assert!(ir.contains("define internal fastcc i64 @lmraw_fib"), "{ir}");
+        assert!(ir.contains("define internal fastcc i64 @lmraw_fib("), "{ir}");
+        assert!(ir.contains("define internal fastcc i64 @lmraw_fib.twin(i64 %a0) alwaysinline"), "{ir}");
         // A program that binds its own `int` gets no such proof.
         let shadowed = generate(&src.replace("fn main():\n", "fn int(x):\n    return x\nfn main():\n"))
             .expect("shadowed int codegen");

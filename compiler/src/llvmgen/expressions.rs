@@ -433,6 +433,10 @@ impl LlvmGen {
                 self.line_after(e, ctx, out);
                 Ok(v)
             }
+            Expr::Method { .. } if !ctx.has_try && !unbox_off() && self.wrapping_ints(e, ctx).is_some() => {
+                let r = self.eval_int(e, ctx, out)?;
+                Ok(self.box_int(&r, out))
+            }
             Expr::Method { obj, name, args } => {
                 let v = self.gen_method(obj, name, args, ctx, out)?;
                 self.line_after(e, ctx, out);

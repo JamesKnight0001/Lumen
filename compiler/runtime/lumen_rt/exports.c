@@ -90,7 +90,9 @@ LumenVal lumen_math_lcm(LumenVal a, LumenVal b){
     uint64_t ux = x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
     uint64_t uy = y < 0 ? UINT64_C(0) - (uint64_t)y : (uint64_t)y;
     uint64_t g = ux, h = uy; while (h) { uint64_t t = g % h; g = h; h = t; }
-    return lumen_from_int((int64_t)((ux / g) * uy));
+    uint64_t r;
+    if (__builtin_mul_overflow(ux / g, uy, &r) || r > INT64_MAX) lumen_int_overflow(INT_LCM, 0);
+    return lumen_from_int((int64_t)r);
 }
 
 LumenVal lumen_math_factorial(LumenVal n){

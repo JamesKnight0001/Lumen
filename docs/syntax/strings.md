@@ -70,6 +70,11 @@ print(f"[{3.14159:{width}.{digits}f}]")   # [   3.142]
 | `.n` | digits after the point (100 at most), or the first `n` characters of a text |
 | `d` `x` `X` `o` `b` | a whole number in base 10, 16, 8 or 2 |
 | `f` `e` `g` `%` | decimals, scientific, the shorter of the two, percent |
+| `s` | a text |
+
+Any other type is an error, also at compile time where the spec is written out.
+`d`, `x`, `o` and `b` do not cut the fraction of a float: write
+`{int(x):d}`, or `{x:.0f}` to round.
 
 Numbers go to the right and everything else to the left. Width and precision
 count characters, not bytes. A type for numbers raises an error for a value that

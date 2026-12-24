@@ -82,6 +82,7 @@ pub(super) fn is_iexpr(
             Expr::Ident(n) => env.fns.contains(n) && ret.contains(n),
             _ => false,
         },
+        Expr::Method { .. } => env.math_free && wrapping_math(e).is_some(),
         Expr::Field { .. } | Expr::Deref(_) => {
             resolve_caccess_ty(e, func, env).is_some_and(|t| ctype_is_int(&t))
         }
@@ -227,6 +228,20 @@ pub(super) fn idx_intish(
             }
             _ => false,
         }
+}
+
+/// The operation and the operands of `math.wrapping_add(a, b)` and the like.
+/// They return an int or raise. The caller checks that `math` is the module.
+pub fn wrapping_math(e: &Expr) -> Option<(&'static str, &Expr, &Expr)> {
+    let Expr::Method { obj, name, args } = e else { return None };
+    let ([a, b], Expr::Ident(module)) = (&args[..], &**obj) else { return None };
+    let inst = match name.as_str() {
+        "wrapping_add" => "add",
+        "wrapping_sub" => "sub",
+        "wrapping_mul" => "mul",
+        _ => return None,
+    };
+    (module == "math").then_some((inst, a, b))
 }
 
 /// `math` functions, with their arity, that return a float for every numeric

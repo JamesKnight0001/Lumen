@@ -26,40 +26,40 @@ ff
 -0.25
 inf
 0.5
+bigint.add: "abc" is not a whole number such as "-120"
+bigint.add: "12abc" is not a whole number such as "-120"
+bigint.add: "" is not a whole number such as "-120"
+bigint.add: " " is not a whole number such as "-120"
+bigint.add: "1,000" is not a whole number such as "-120"
+bigint.add: "1.5" is not a whole number such as "-120"
+bigint.add: "_1" is not a whole number such as "-120"
+bigint.add: "1_" is not a whole number such as "-120"
+bigint.add: "1__0" is not a whole number such as "-120"
+bigint.add: "0x10" is not a whole number such as "-120"
+bigint.add: "--1" is not a whole number such as "-120"
 bigint.add: expected an int or a string of digits
 bigint.add: expected an int or a string of digits
 bigint.add: expected an int or a string of digits
 bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
-bigint.add: expected an int or a string of digits
+decimal.add: "abc" is not a decimal number such as "12.50"
+decimal.add: "1.2.3" is not a decimal number such as "12.50"
+decimal.add: "1e3" is not a decimal number such as "12.50"
+decimal.add: "." is not a decimal number such as "12.50"
+decimal.add: "1._5" is not a decimal number such as "12.50"
 decimal.add: expected an int or a decimal number in a string
 decimal.add: expected an int or a decimal number in a string
 decimal.add: expected an int or a decimal number in a string
-decimal.add: expected an int or a decimal number in a string
-decimal.add: expected an int or a decimal number in a string
-decimal.add: expected an int or a decimal number in a string
-decimal.add: expected an int or a decimal number in a string
-decimal.add: expected an int or a decimal number in a string
-bigint.sub: expected an int or a string of digits
-bigint.mul: expected an int or a string of digits
-bigint.div: expected an int or a string of digits
-bigint.mod: expected an int or a string of digits
-bigint.pow: expected an int or a string of digits
-bigint.cmp: expected an int or a string of digits
-bigint.abs: expected an int or a string of digits
-bigint.neg: expected an int or a string of digits
-bigint.to_hex: expected an int or a string of digits
-bigint.to_int: expected an int or a string of digits
-bigint.from_hex: expected a string of hex digits
+bigint.sub: "x" is not a whole number such as "-120"
+bigint.mul: "x" is not a whole number such as "-120"
+bigint.div: "x" is not a whole number such as "-120"
+bigint.mod: "x" is not a whole number such as "-120"
+bigint.pow: "x" is not a whole number such as "-120"
+bigint.cmp: "x" is not a whole number such as "-120"
+bigint.abs: "x" is not a whole number such as "-120"
+bigint.neg: "x" is not a whole number such as "-120"
+bigint.to_hex: "x" is not a whole number such as "-120"
+bigint.to_int: "x" is not a whole number such as "-120"
+bigint.from_hex: "zz" is not a hex number such as "ff"
 bigint.from_hex: expected a string of hex digits
 bigint.from_int: the value must be an int
 bigint.from_int: the value must be an int
@@ -67,20 +67,20 @@ bigint.pow: the exponent must be an int
 bigint.pow: the exponent must be an int
 bigint.to_int: the number does not fit in an int
 bigint.to_int: the number does not fit in an int
-decimal.sub: expected an int or a decimal number in a string
-decimal.mul: expected an int or a decimal number in a string
-decimal.div: expected an int or a decimal number in a string
-decimal.div_scale: expected an int or a decimal number in a string
+decimal.sub: "x" is not a decimal number such as "12.50"
+decimal.mul: "x" is not a decimal number such as "12.50"
+decimal.div: "x" is not a decimal number such as "12.50"
+decimal.div_scale: "x" is not a decimal number such as "12.50"
 decimal.div_scale: scale must be an int
-decimal.round: expected an int or a decimal number in a string
+decimal.round: "x" is not a decimal number such as "12.50"
 decimal.round: scale must be an int
-decimal.cmp: expected an int or a decimal number in a string
-decimal.abs: expected an int or a decimal number in a string
-decimal.neg: expected an int or a decimal number in a string
-decimal.to_float: expected a number or a string with one
-decimal.to_float: expected a number or a string with one
-decimal.to_float: expected a number or a string with one
-decimal.to_float: expected a number or a string with one
+decimal.cmp: "x" is not a decimal number such as "12.50"
+decimal.abs: "x" is not a decimal number such as "12.50"
+decimal.neg: "x" is not a decimal number such as "12.50"
+decimal.to_float: "abc" is not a number
+decimal.to_float: "" is not a number
+decimal.to_float: "0x10" is not a number
+decimal.to_float: "1.5z" is not a number
 decimal.to_float: expected a number or a string with one
 decimal.to_float: expected a number or a string with one
 decimal.div: division by zero

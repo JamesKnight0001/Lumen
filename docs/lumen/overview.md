@@ -30,4 +30,4 @@ The program prints `1 + 2 + ... + 100 = 5050`. For instructions to install the c
 | Call Lumen from C | [Building and calling a Windows library](dlls.md) |
 | Compile a small program without the hosted runtime | [Freestanding kernels and driver images](drivers-and-kernels.md) |
 
-The hosted engines share a parser, import resolver and closure-lifting pass. Core behavior such as 64-bit integer wrapping and insertion order in maps is intended to agree across them. Tests compare standard output from deterministic programs. OS calls, native callbacks and freestanding code have their own execution requirements. [Current limitations](limitations.md)
+The hosted engines share a parser, import resolver and closure-lifting pass. Core behavior such as 64-bit integers, their overflow error and insertion order in maps is intended to agree across them. Tests compare standard output from deterministic programs. OS calls, native callbacks and freestanding code have their own execution requirements. [Current limitations](limitations.md)

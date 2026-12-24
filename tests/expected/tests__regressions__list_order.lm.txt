@@ -1,0 +1,26 @@
+numbers [[true, true, false, false], [false, false, true, true], [false, true, false, true]]
+prefix [[true, true, false, false], [false, true, false, true], [true, true, false, false]]
+mixed numbers [[false, false, true, true], [false, true, false, true]]
+strings [false, false, true, true]
+nested [true, true, false, false]
+equal items without an order [[true, true, false, false], [false, false, true, true]]
+nan [[false, false, false, false], [false, false, false, false], [false, false, false, false]]
+structs [[true, true, false, false], [false, false, true, true], true, true]
+nil and int raises unsupported operands for <: nil and i64
+str and int raises unsupported operands for >=: str and i64
+maps raises unsupported operands for <: map and map
+two maps raises unsupported operands for <: map and map
+plain structs raises unsupported operands for <: Plain and Plain
+list and int raises unsupported operands for <: list and i64
+deep true
+too deep raises cannot compare these values: they contain themselves or are nested more than 200 deep
+rings raises cannot compare these values: they contain themselves or are nested more than 200 deep
+sorted rings raises cannot compare these values: they contain themselves or are nested more than 200 deep
+rings of two sizes raises cannot compare these values: they contain themselves or are nested more than 200 deep
+a ring and itself [false, true]
+[["ada", 36], ["bo", 7], ["tim", 7]]
+[["bo", 7], ["tim", 7], ["ada", 36]]
+["ada", 36] ["tim", 7] [1, 5] [1, nil]
+[[nil, 0], [nil, 1], [nil, 2]]
+[1, "a"] [1, "z"] [2, "b"]
+in a condition

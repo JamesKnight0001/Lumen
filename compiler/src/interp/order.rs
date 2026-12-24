@@ -1,7 +1,9 @@
 //! The order of values for `sort`, `sort_by`, `min`, `max` and heaps. The
 //! native runtime has the same in `num_order` and `sort.c`.
 
-use super::Value;
+use super::content_eq::{self, too_deep, DEPTH};
+use super::{MapHost, Value};
+use crate::ast::BinOp;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -43,12 +45,46 @@ pub(crate) fn plain(a: &Value, b: &Value) -> Option<Ordering> {
 
 const NO_ORDER: &str = "these values have no order: use all numbers, all strings, lists of these, \
                         or structs with `__lt__`";
-const DEPTH: usize = 200;
 
 /// An engine that can call the `__lt__` of a struct.
 pub(crate) trait LessThan {
     /// `a < b` by the `__lt__` of `a`, or None if it has none.
     fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>>;
+    /// `a == b`
+    fn same(&mut self, a: &Value, b: &Value) -> Result<bool, String>;
+}
+
+/// `x op y` for two lists: their first items that are not equal decide, and a
+/// list is smaller than a longer one that starts with it. `lists_ordered` in
+/// `lumen_rt/equality.c` is the same for native programs.
+pub(crate) fn lists<H: MapHost>(
+    host: &mut H,
+    op: BinOp,
+    x: &RefCell<Vec<Value>>,
+    y: &RefCell<Vec<Value>>,
+    depth: usize,
+) -> Result<Value, String> {
+    if depth == DEPTH {
+        return Err(too_deep());
+    }
+    // `__eq__` and `__lt__` may change the lists, so no borrow lasts.
+    for i in 0.. {
+        let pair = (x.borrow().get(i).cloned(), y.borrow().get(i).cloned());
+        let (Some(p), Some(q)) = pair else { break };
+        if !content_eq::equal(host, &p, &q)? {
+            return match (&p, &q) {
+                (Value::List(p), Value::List(q)) => lists(host, op, p, q, depth + 1),
+                _ => host.ordered(op, &p, &q),
+            };
+        }
+    }
+    let order = x.borrow().len().cmp(&y.borrow().len());
+    Ok(Value::Bool(match op {
+        BinOp::Lt => order.is_lt(),
+        BinOp::Le => order.is_le(),
+        BinOp::Gt => order.is_gt(),
+        _ => order.is_ge(),
+    }))
 }
 
 /// The order of two values: numbers, strings, lists item by item, and structs
@@ -64,12 +100,16 @@ fn compare(
             return Ok(Some(Ordering::Equal));
         }
         if depth == DEPTH {
-            return Err("lists are nested too deep to order them".into());
+            return Err(too_deep());
         }
         // `__lt__` may change the lists, so no borrow lasts.
         for i in 0.. {
             let pair = (x.borrow().get(i).cloned(), y.borrow().get(i).cloned());
             let (Some(p), Some(q)) = pair else { break };
+            // Items that are equal need no order, as in `[nil, 1]`.
+            if plain(&p, &q).is_none() && engine.same(&p, &q)? {
+                continue;
+            }
             match compare(&p, &q, engine, depth + 1)? {
                 Some(Ordering::Equal) => {}
                 order => return Ok(order),

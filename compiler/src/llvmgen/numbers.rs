@@ -1,6 +1,7 @@
 //! Unboxed integer and float arithmetic.
 
 use super::*;
+use crate::int_ops::IntOp;
 
 impl LlvmGen {
     // Is e provably a plain i64 (so we can compute it unboxed)? Conservative:
@@ -55,6 +56,7 @@ impl LlvmGen {
                 matches!(&**obj, Expr::Ident(n) if self.info.is_ilist(&ctx.func, n))
                     && self.known_int(index, ctx)
             }
+            Expr::Method { .. } if self.math_is_module(ctx) && crate::types::wrapping_math(e).is_some() => true,
             // `.len()` on a proven list is the list length field: an int with no
             // runtime call or boxing. Removes lumen_len/lumen_from_int from loop
             // conditions like `while i < xs.len()` (O3).
@@ -88,9 +90,7 @@ impl LlvmGen {
                 expr,
             } => {
                 let a = self.eval_int(expr, ctx, out)?;
-                let r = self.vreg();
-                let _ = writeln!(out, "  {r} = sub i64 0, {a}");
-                Ok(r)
+                Ok(self.int_or_raise("ssub", IntOp::Neg, "0", &a, ctx, out))
             }
             Expr::Unary {
                 op: UnOp::BitNot,
@@ -115,11 +115,17 @@ impl LlvmGen {
             {
                 let a = self.eval_int(lhs, ctx, out)?;
                 let b = self.eval_int(rhs, ctx, out)?;
+                let checked = match op {
+                    BinOp::Add | BinOp::AddAssign => Some(("sadd", IntOp::Add)),
+                    BinOp::Sub => Some(("ssub", IntOp::Sub)),
+                    BinOp::Mul => Some(("smul", IntOp::Mul)),
+                    _ => None,
+                };
+                if let Some((inst, what)) = checked {
+                    return Ok(self.int_or_raise(inst, what, &a, &b, ctx, out));
+                }
                 let r = self.vreg();
                 let inst = match op {
-                    BinOp::Add | BinOp::AddAssign => "add",
-                    BinOp::Sub => "sub",
-                    BinOp::Mul => "mul",
                     BinOp::BitAnd => "and",
                     BinOp::BitOr => "or",
                     BinOp::BitXor => "xor",
@@ -161,6 +167,14 @@ impl LlvmGen {
                     && self.known_int(lhs, ctx) =>
             {
                 let a = self.eval_int(lhs, ctx, out)?;
+                // The hardware cannot divide the smallest int by -1.
+                if matches!(&**rhs, Expr::Int(-1)) {
+                    return Ok(if *op == BinOp::Div {
+                        self.int_or_raise("ssub", IntOp::Div, "0", &a, ctx, out)
+                    } else {
+                        "0".to_string()
+                    });
+                }
                 let b = self.eval_int(rhs, ctx, out)?;
                 let r = self.vreg();
                 let inst = if *op == BinOp::Div { "sdiv" } else { "srem" };
@@ -282,6 +296,14 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {boxed} = phi i64 [ {ev}, %{fast} ], [ {bv}, %{slow} ]");
                 Ok(self.unbox_int(&boxed, out))
             }
+            Expr::Method { .. } if self.wrapping_ints(e, ctx).is_some() => {
+                let (inst, a, b) = self.wrapping_ints(e, ctx).unwrap_or(("add", e, e));
+                let a = self.eval_int(a, ctx, out)?;
+                let b = self.eval_int(b, ctx, out)?;
+                let r = self.vreg();
+                let _ = writeln!(out, "  {r} = {inst} i64 {a}, {b}");
+                Ok(r)
+            }
             // O3: `.len()` on a proven list reads the length field directly.
             // Guarded by the same ilist/flist proofs as the index fast paths, so
             // the receiver is known to be a LumenList (layout: len at +16).
@@ -332,6 +354,29 @@ impl LlvmGen {
                 Ok(self.unbox_int(&v, out))
             }
         }
+    }
+
+    /// `a op b`, or the error for a result that does not fit in 64 bits.
+    /// `inst` is the name of the LLVM intrinsic, such as `sadd`.
+    fn int_or_raise(&mut self, inst: &str, op: IntOp, a: &str, b: &str, ctx: &Ctx, out: &mut String) -> String {
+        let f = format!("llvm.{inst}.with.overflow.i64");
+        self.need(&f, &format!("{{ i64, i1 }} @{f}(i64, i64)"));
+        self.need("lumen_int_overflow", "void @lumen_int_overflow(i32, i32) noreturn cold");
+        let [pair, r, over] = [self.vreg(), self.vreg(), self.vreg()];
+        let [bad, good] = [self.label("int_over"), self.label("int_ok")];
+        let _ = writeln!(
+            out,
+            "  {pair} = call {{ i64, i1 }} @{f}(i64 {a}, i64 {b})\n  \
+             {r} = extractvalue {{ i64, i1 }} {pair}, 0\n  \
+             {over} = extractvalue {{ i64, i1 }} {pair}, 1\n  \
+             br i1 {over}, label %{bad}, label %{good}\n\
+             {bad}:\n  \
+             call void @lumen_int_overflow(i32 {}, i32 {})\n  \
+             unreachable\n\
+             {good}:",
+            op as i32, ctx.dbg_line
+        );
+        r
     }
 
     // Unbox a boxed integer (inline 48-bit TAG_INT fast path, OBJ_INT64 slow path).
@@ -521,6 +566,12 @@ impl LlvmGen {
             }
             _ => false,
         }
+    }
+
+    /// `math.wrapping_add(a, b)` and the like, when both operands are known ints.
+    pub(super) fn wrapping_ints<'e>(&self, e: &'e Expr, ctx: &Ctx) -> Option<(&'static str, &'e Expr, &'e Expr)> {
+        crate::types::wrapping_math(e)
+            .filter(|(_, a, b)| self.math_is_module(ctx) && self.known_int(a, ctx) && self.known_int(b, ctx))
     }
 
     /// `math` resolves to the builtin module in this function (the same test

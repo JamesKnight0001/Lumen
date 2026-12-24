@@ -1,6 +1,7 @@
 //! Unboxed integer and float arithmetic.
 
 use super::*;
+use crate::int_ops::IntOp;
 
 impl Codegen {
     pub(super) fn is_kint(&self, e: &Expr, ctx: &FnCtx) -> bool {
@@ -30,6 +31,7 @@ impl Codegen {
             Expr::Call { callee, .. } => {
                 matches!(&**callee, Expr::Ident(n) if self.int_info.int_ret.contains(n))
             }
+            Expr::Method { .. } => !ctx.locals.contains_key("math") && crate::types::wrapping_math(e).is_some(),
             Expr::Index { obj, index } => {
                 matches!(&**obj, Expr::Ident(n)
                     if self.int_info.is_ilist(&ctx.func_name, n))
@@ -37,6 +39,13 @@ impl Codegen {
             }
             _ => false,
         }
+    }
+
+    /// `math.wrapping_add(a, b)` and the like, when both operands are known ints.
+    pub(super) fn wrapping_ints<'e>(&self, e: &'e Expr, ctx: &FnCtx) -> Option<(&'static str, &'e Expr, &'e Expr)> {
+        crate::types::wrapping_math(e).filter(|(_, a, b)| {
+            !ctx.locals.contains_key("math") && self.is_kint(a, ctx) && self.is_kint(b, ctx)
+        })
     }
 
     pub(super) fn simple_rop(&self, e: &Expr, ctx: &FnCtx) -> Option<String> {
@@ -49,6 +58,26 @@ impl Codegen {
                 ctx.locals.get(n).map(|off| format!("[rbp{off}]"))
             }
             _ => None,
+        }
+    }
+
+    /// Jumps to an error if the instruction before it overflowed. The error
+    /// stands at the end of the function, see `overflow_errors`.
+    pub(super) fn raise_on_overflow(&mut self, op: IntOp, line: u32, out: &mut String) {
+        let label = match self.overflows.get(&(op as i32, line)) {
+            Some(label) => label.clone(),
+            None => self.new_label("overflow"),
+        };
+        let _ = writeln!(out, "    jo {label}");
+        self.overflows.insert((op as i32, line), label);
+    }
+
+    pub(super) fn overflow_errors(&mut self, out: &mut String) {
+        for ((op, line), label) in std::mem::take(&mut self.overflows) {
+            let _ = writeln!(
+                out,
+                "{label}:\n    and rsp, -16\n    sub rsp, 32\n    mov ecx, {op}\n    mov edx, {line}\n    call lumen_int_overflow\n    ud2"
+            );
         }
     }
 
@@ -151,12 +180,22 @@ impl Codegen {
                     let _ = writeln!(out, "    mov rax, [rbp{off}]");
                 }
             }
+            Expr::Method { .. } if self.wrapping_ints(e, ctx).is_some() => {
+                let (inst, a, b) = self.wrapping_ints(e, ctx).unwrap_or(("add", e, e));
+                self.eval_raw(a, ctx, out)?;
+                let at = self.temp(ctx);
+                let _ = writeln!(out, "    mov [rbp{at}], rax");
+                self.eval_raw(b, ctx, out)?;
+                let inst = if inst == "mul" { "imul" } else { inst };
+                let _ = writeln!(out, "    mov rcx, rax\n    mov rax, [rbp{at}]\n    {inst} rax, rcx");
+            }
             Expr::Unary {
                 op: UnOp::Neg,
                 expr,
             } if self.is_kint(expr, ctx) => {
                 self.eval_raw(expr, ctx, out)?;
                 out.push_str("    neg rax\n");
+                self.raise_on_overflow(IntOp::Neg, self.cur_line, out);
             }
             Expr::Unary {
                 op: UnOp::BitNot,
@@ -244,12 +283,16 @@ impl Codegen {
                                 out.push_str("    sub rax, rcx\n");
                             } else {
                                 self.const_div(d, out);
+                                if d == -1 {
+                                    self.raise_on_overflow(IntOp::Div, self.cur_line, out);
+                                }
                             }
                             return Ok(());
                         }
                     }
                 }
 
+                let what = IntOp::of(*op).unwrap_or(IntOp::Add);
                 if !matches!(op, BinOp::Div | BinOp::Mod) {
                     if let Some(rhs_op) = self.simple_rop(rhs, ctx) {
                         self.eval_raw(lhs, ctx, out)?;
@@ -278,6 +321,7 @@ impl Codegen {
                                 }
                             }
                         }
+                        self.raise_on_overflow(what, self.cur_line, out);
                         return Ok(());
                     }
 
@@ -299,6 +343,7 @@ impl Codegen {
                             }
                             _ => unreachable!(),
                         }
+                        self.raise_on_overflow(what, self.cur_line, out);
                         return Ok(());
                     }
                 }
@@ -311,15 +356,18 @@ impl Codegen {
                     BinOp::Add | BinOp::AddAssign => {
                         let _ = writeln!(out, "    mov rcx, [rbp{lt}]");
                         out.push_str("    add rax, rcx\n");
+                        self.raise_on_overflow(what, self.cur_line, out);
                     }
                     BinOp::Sub => {
                         out.push_str("    mov rcx, rax\n");
                         let _ = writeln!(out, "    mov rax, [rbp{lt}]");
                         out.push_str("    sub rax, rcx\n");
+                        self.raise_on_overflow(what, self.cur_line, out);
                     }
                     BinOp::Mul => {
                         let _ = writeln!(out, "    mov rcx, [rbp{lt}]");
                         out.push_str("    imul rax, rcx\n");
+                        self.raise_on_overflow(what, self.cur_line, out);
                     }
 
                     BinOp::Div | BinOp::Mod => {
@@ -378,6 +426,7 @@ impl Codegen {
                     for _ in 1..exp {
                         let _ = writeln!(out, "    mov rcx, [rbp{bt}]");
                         out.push_str("    imul rax, rcx\n");
+                        self.raise_on_overflow(IntOp::Pow, self.cur_line, out);
                     }
                 }
             }

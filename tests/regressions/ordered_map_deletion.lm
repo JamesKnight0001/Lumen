@@ -13,8 +13,8 @@ fn main():
     m[nil] = "back"
     m[0] = "zero again"
     print(m.keys())
-    # Iteration snapshots the keys even when deletions compact the order slots.
-    for k in m:
+    # `keys()` is a copy, also when deletions compact the order slots.
+    for k in m.keys():
         print(m.remove(k))
     print(len(m), m.keys(), m.items(), json.stringify(m))
 

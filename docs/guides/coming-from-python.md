@@ -122,8 +122,9 @@ found by identity: only the same list finds it.
 
 ## Integers are 64-bit
 
-Integer arithmetic wraps at 64 bits instead of growing. `/` between two
-integers gives an integer.
+An integer has 64 bits and does not grow: a result that does not fit raises an
+"integer overflow" error. Use the `bigint` module for larger ones. `/` between
+two integers gives an integer.
 
 ```lumen
 print(7 / 2, 7.0 / 2)             # 3 3.5

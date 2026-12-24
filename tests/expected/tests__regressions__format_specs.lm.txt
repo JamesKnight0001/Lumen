@@ -7,7 +7,9 @@
 ab   |ab   |   ab|   42|   4.5|a|-0005|000ab|
 1|  true|  nil|  [1, "é"]|{1: 2}  |
 -0005|00005|+****5|-0003.142|003|0|700|
-NaN|inf|    -inf|inf%|inf|-0.0|9223372036854775807|-1
+NaN|inf|    -inf|inf%|inf|-0.0
+error: format 'd' needs a whole number; use int(x), or .0f to round
+error: format 'x' needs a whole number; use int(x), or .0f to round
 0.3333333333333333148296162562473909929395|2.67|0.12|0.38|2|3.00|3.00
 error: format '.1f' needs a number
 error: format 'd' needs a number

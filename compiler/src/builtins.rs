@@ -12,7 +12,7 @@ mod compute;
 mod concurrency;
 mod containers;
 mod files;
-mod format_spec;
+pub(crate) mod format_spec;
 mod formats;
 mod host_io;
 mod net_memory;
@@ -433,7 +433,22 @@ pub(crate) fn json_escape(s: &[u8], out: &mut Vec<u8>) {
     out.push(b'"');
 }
 
-fn json_write(v: &Value, out: &mut Vec<u8>) {
+/// Lists and maps inside each other that JSON text can hold, read or written.
+pub(crate) const JSON_MAX_DEPTH: usize = 512;
+
+/// The error for a list or map inside `depth` others that JSON cannot hold.
+/// One that contains itself ends here too.
+pub(crate) fn json_check_depth(depth: usize) -> Result<(), String> {
+    if depth < JSON_MAX_DEPTH {
+        return Ok(());
+    }
+    Err(format!("json: the value is nested more than {JSON_MAX_DEPTH} deep, or contains itself"))
+}
+
+fn json_write(v: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), String> {
+    if matches!(v, Value::List(_) | Value::Map(_)) {
+        json_check_depth(depth)?;
+    }
     match v {
         // JSON has no infinity and no NaN.
         Value::Float(x) if !x.is_finite() => out.extend_from_slice(b"null"),
@@ -447,7 +462,7 @@ fn json_write(v: &Value, out: &mut Vec<u8>) {
                 if i > 0 {
                     out.push(b',');
                 }
-                json_write(el, out);
+                json_write(el, depth + 1, out)?;
             }
             out.push(b']');
         }
@@ -460,13 +475,14 @@ fn json_write(v: &Value, out: &mut Vec<u8>) {
 
                 json_escape(json_key(k).as_bytes(), out);
                 out.push(b':');
-                json_write(val, out);
+                json_write(val, depth + 1, out)?;
             }
             out.push(b'}');
         }
 
         _ => out.extend_from_slice(b"null"),
     }
+    Ok(())
 }
 
 pub(crate) fn json_key(k: &Value) -> crate::lstr::LStr {
@@ -485,18 +501,21 @@ pub(crate) fn json_ws(b: &[u8], pos: &mut usize) {
     }
 }
 
-pub(crate) fn json_val(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
-    if depth > 128 {
-        return None;
-    }
+/// The value at `pos`, or None with `pos` where the text goes wrong. `deep`
+/// tells whether it only goes deeper than `JSON_MAX_DEPTH`.
+pub(crate) fn json_val(b: &[u8], pos: &mut usize, depth: usize, deep: &mut bool) -> Option<Value> {
     json_ws(b, pos);
     if *pos >= b.len() {
         return None;
     }
     match b[*pos] {
         b'"' => json_str(b, pos).map(str_val),
-        b'{' => parse_obj(b, pos, depth + 1),
-        b'[' => parse_arr(b, pos, depth + 1),
+        b'{' | b'[' if depth >= JSON_MAX_DEPTH => {
+            *deep = true;
+            None
+        }
+        b'{' => parse_obj(b, pos, depth + 1, deep),
+        b'[' => parse_arr(b, pos, depth + 1, deep),
         b'-' | b'0'..=b'9' => parse_num(b, pos),
         b't' if b[*pos..].starts_with(b"true") => {
             *pos += 4;
@@ -608,7 +627,7 @@ fn parse_num(b: &[u8], pos: &mut usize) -> Option<Value> {
     tok.parse::<f64>().ok().map(Value::Float)
 }
 
-fn parse_arr(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
+fn parse_arr(b: &[u8], pos: &mut usize, depth: usize, deep: &mut bool) -> Option<Value> {
     *pos += 1;
     let items: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = Default::default();
     json_ws(b, pos);
@@ -617,7 +636,7 @@ fn parse_arr(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
         return Some(Value::List(items));
     }
     loop {
-        let el = json_val(b, pos, depth)?;
+        let el = json_val(b, pos, depth, deep)?;
         items.borrow_mut().push(el);
         json_ws(b, pos);
         if *pos >= b.len() {
@@ -637,7 +656,7 @@ fn parse_arr(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
     Some(Value::List(items))
 }
 
-fn parse_obj(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
+fn parse_obj(b: &[u8], pos: &mut usize, depth: usize, deep: &mut bool) -> Option<Value> {
     *pos += 1;
     let mut pairs: Vec<(Value, Value)> = Vec::new();
     json_ws(b, pos);
@@ -656,7 +675,7 @@ fn parse_obj(b: &[u8], pos: &mut usize, depth: usize) -> Option<Value> {
             return None;
         }
         *pos += 1;
-        let val = json_val(b, pos, depth)?;
+        let val = json_val(b, pos, depth, deep)?;
         // lumen_map dedups by key (last wins), matching object semantics.
         pairs.push((Value::text(key), val));
         json_ws(b, pos);

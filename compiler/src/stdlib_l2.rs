@@ -45,7 +45,10 @@ fn map_val(pairs: Vec<(&str, Value)>) -> Value {
 // json.pretty & json.parse_result
 // ============================================================================
 
-fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) {
+fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) -> Result<(), String> {
+    if matches!(v, Value::List(_) | Value::Map(_)) {
+        crate::builtins::json_check_depth(depth)?;
+    }
     let pad = |d: usize, o: &mut Vec<u8>| {
         for _ in 0..(d * indent) {
             o.push(b' ');
@@ -62,7 +65,7 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) 
             let b = items.borrow();
             if b.is_empty() {
                 out.extend_from_slice(b"[]");
-                return;
+                return Ok(());
             }
             out.push(b'[');
             for (i, el) in b.iter().enumerate() {
@@ -73,7 +76,7 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) 
                     out.push(b'\n');
                     pad(depth + 1, out);
                 }
-                json_write_pretty(el, indent, depth + 1, out);
+                json_write_pretty(el, indent, depth + 1, out)?;
             }
             if indent > 0 {
                 out.push(b'\n');
@@ -85,7 +88,7 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) 
             let b = entries.borrow();
             if b.len() == 0 {
                 out.extend_from_slice(b"{}");
-                return;
+                return Ok(());
             }
             out.push(b'{');
             for (i, (k, val)) in b.iter().enumerate() {
@@ -102,7 +105,7 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) 
                 } else {
                     out.push(b':');
                 }
-                json_write_pretty(val, indent, depth + 1, out);
+                json_write_pretty(val, indent, depth + 1, out)?;
             }
             if indent > 0 {
                 out.push(b'\n');
@@ -112,21 +115,22 @@ fn json_write_pretty(v: &Value, indent: usize, depth: usize, out: &mut Vec<u8>) 
         }
         _ => out.extend_from_slice(b"null"),
     }
+    Ok(())
 }
 
 pub(crate) fn json_pretty(a: &[Value]) -> Result<Value, String> {
     let v = arg(a, 0)?;
     let indent = int_of(arg(a, 1)?).clamp(0, 16) as usize;
     let mut out = Vec::new();
-    json_write_pretty(v, indent, 0, &mut out);
+    json_write_pretty(v, indent, 0, &mut out)?;
     Ok(str_val(out))
 }
 
 pub(crate) fn json_parse_result(a: &[Value]) -> Result<Value, String> {
     let s = data_arg(a, 0);
     let bytes = s.as_slice();
-    let mut pos = 0usize;
-    if let Some(v) = json_val(bytes, &mut pos, 0) {
+    let (mut pos, mut deep) = (0usize, false);
+    if let Some(v) = json_val(bytes, &mut pos, 0, &mut deep) {
         json_ws(bytes, &mut pos);
         if pos == bytes.len() {
             return Ok(map_val(vec![("ok", Value::Bool(true)), ("value", v)]));
@@ -139,7 +143,9 @@ pub(crate) fn json_parse_result(a: &[Value]) -> Result<Value, String> {
         .rposition(|&b| b == b'\n')
         .map(|p| prefix.len() - p)
         .unwrap_or(prefix.len() + 1);
-    let err = if pos >= bytes.len() {
+    let err = if deep {
+        format!("line {line}, col {col}: nested more than {} deep", crate::builtins::JSON_MAX_DEPTH)
+    } else if pos >= bytes.len() {
         format!("line {line}, col {col}: unexpected end of JSON")
     } else if matches!(bytes[pos], b' '..=b'~') {
         format!("line {line}, col {col}: unexpected byte '{}'", bytes[pos] as char)
@@ -161,19 +167,23 @@ fn rx_table() -> &'static Mutex<Vec<Option<Regex>>> {
     T.get_or_init(|| Mutex::new(vec![None]))
 }
 
-pub(crate) fn regex_compile_h(pat: &[u8], flags: &str) -> i64 {
-    let Ok(rx) = Regex::compile_with_flags(pat, flags) else {
-        return 0;
-    };
+/// The compiled pattern, or the error that names what is wrong with it.
+pub(crate) fn regex(pat: impl AsRef<[u8]>, flags: &str) -> Result<Regex, String> {
+    let pat = pat.as_ref();
+    Regex::compile_with_flags(pat, flags).map_err(|why| crate::wrong_text::pattern(pat, &why))
+}
+
+pub(crate) fn regex_compile_h(pat: &[u8], flags: &str) -> Result<i64, String> {
+    let rx = regex(pat, flags)?;
     let mut t = rx_table().lock().unwrap();
     for (i, slot) in t.iter_mut().enumerate().skip(1) {
         if slot.is_none() {
             *slot = Some(rx);
-            return i as i64;
+            return Ok(i as i64);
         }
     }
     t.push(Some(rx));
-    (t.len() - 1) as i64
+    Ok((t.len() - 1) as i64)
 }
 
 pub(crate) fn regex_free_h(h: i64) {
@@ -197,11 +207,8 @@ fn caps_to_val(rx: &Regex, txt: &[u8]) -> Value {
     list_val(items)
 }
 
-pub(crate) fn regex_captures(pat: &[u8], txt: &[u8]) -> Value {
-    let Ok(rx) = Regex::compile(pat) else {
-        return list_val(Vec::new());
-    };
-    caps_to_val(&rx, txt)
+pub(crate) fn regex_captures(pat: &[u8], txt: &[u8]) -> Result<Value, String> {
+    Ok(caps_to_val(&regex(pat, "")?, txt))
 }
 
 pub(crate) fn regex_with_h<R>(h: i64, f: impl FnOnce(&Regex) -> R) -> Result<R, String> {
