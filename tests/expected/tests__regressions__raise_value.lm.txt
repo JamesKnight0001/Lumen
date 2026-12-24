@@ -1,4 +1,4 @@
-a.txt 404 struct NotFound(path: "a.txt", code: 404)
+a.txt 404 NotFound NotFound(path: "a.txt", code: 404)
 undo b.txt
 cleanup b.txt
 b.txt 405
@@ -13,7 +13,7 @@ map true
 fn true
 2
 [0.5, 1.5, 2.5, 3.5]
-str index out of range
+str index out of range: 5, but the list has 1 item
 number 0
 number 1
 from a generator 2 end

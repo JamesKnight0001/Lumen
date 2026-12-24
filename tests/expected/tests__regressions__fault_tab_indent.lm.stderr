@@ -1,4 +1,4 @@
-runtime error[E0006]: index out of range
+runtime error[E0006]: index out of range: 9, but the list has 2 items
   --> fault_tab_indent.lm:5:3
      5 | 		return {"日本 → é": xs[i]}
        |   ^
