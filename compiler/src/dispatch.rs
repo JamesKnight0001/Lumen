@@ -174,7 +174,7 @@ impl<'a> Resolver<'a> {
         match name {
             "get" => (1..=2).contains(&nargs),
             "len" => nargs == 0,
-            "push" => true,
+            "push" => nargs == 1,
             "reverse" | "sort" => nargs == 0,
             "insert" => nargs == 2,
             _ => crate::llvmgen::builtin_method_is_public(name, nargs),
@@ -335,6 +335,33 @@ pub fn dyn_builtin(name: &str, nargs: usize) -> Option<&'static str> {
     }
 }
 
+/// With a struct method of the same name, a later builtin does not count:
+/// programs that call their own method keep doing so.
+fn has_builtin(name: &str, nargs: usize, candidates: &[String]) -> bool {
+    Resolver::is_builtin_method(name, nargs) && (candidates.is_empty() || added_method(name, nargs).is_none())
+}
+
+/// `obj` with a check of its type, for a call of method `name` on a value
+/// whose type is not known. `is_dynamic` says that the runtime chooses between
+/// the structs in `candidates`.
+pub fn checked_receiver(
+    methods: &Methods,
+    obj: &Expr,
+    name: &str,
+    nargs: usize,
+    candidates: &[String],
+    is_dynamic: bool,
+) -> Expr {
+    // As in `resolve_unknown`.
+    let is_only = candidates.len() == 1 && !has_builtin(name, nargs, candidates);
+    let structs: Vec<(&str, &FnDef)> = candidates
+        .iter()
+        .filter(|_| is_dynamic || is_only)
+        .filter_map(|s| methods.get(&(s.clone(), name.to_string())).map(|m| (s.as_str(), m)))
+        .collect();
+    crate::arity::receiver(obj, name, nargs, &structs)
+}
+
 /// Resolution when the receiver's static kind is not proven.
 ///
 /// A single user method with no builtin of the same arity is unambiguous. When
@@ -350,11 +377,7 @@ pub fn resolve_unknown(
     nargs: usize,
     candidates: &[String],
 ) -> Result<Option<String>, String> {
-    // With a struct method of the same name, a later builtin does not count:
-    // programs that call their own method keep doing so.
-    let has_builtin = Resolver::is_builtin_method(name, nargs)
-        && (candidates.is_empty() || added_method(name, nargs).is_none());
-    match (candidates.len(), has_builtin) {
+    match (candidates.len(), has_builtin(name, nargs, candidates)) {
         (0, _) => Ok(None),
         (1, false) => Ok(Some(candidates[0].clone())),
         (_, true) => {

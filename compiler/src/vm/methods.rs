@@ -346,6 +346,7 @@ impl Vm {
         if let Value::Struct { ref name, .. } = recv {
             if let Some(fid) = self.prog.method_id(name, mname) {
                 let mdef = self.prog.fn_defs[fid as usize].clone();
+                crate::arity::check_struct_method(name, &mdef, args.len())?;
                 let mut full_args = Vec::with_capacity(1 + args.len());
                 full_args.push(recv);
                 full_args.extend(args);
@@ -372,22 +373,7 @@ impl Vm {
         }
 
         let _ = (values_eq, num_of, LumenMap::default);
-        let kind = match &recv {
-            Value::List(_) => "list",
-            Value::Map(_) => "map",
-            Value::Str(_) => "str",
-            Value::Int(_) => "int",
-            Value::Float(_) => "float",
-            Value::Bool(_) => "bool",
-            Value::Nil => "nil",
-            Value::Func(..) => "function",
-            Value::CBuf(_) => "byte buffer",
-            Value::Struct { .. } => "struct",
-        };
-        match crate::interp::builtin_method_hint(&recv, mname) {
-            Some(h) => Err(format!("no method '{}' on {}; did you mean '{}'?", mname, kind, h)),
-            None => Err(format!("no method '{}' on {}", mname, kind)),
-        }
+        Err(crate::interp::no_method(&recv, mname))
     }
 }
 

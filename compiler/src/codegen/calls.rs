@@ -211,6 +211,9 @@ impl Codegen {
                     "lumen_cb_register_typed"
                 } else { bf.symbol };
 
+                if m == "#types" && name == "receiver" {
+                    return self.gen_receiver(args, ctx, out);
+                }
                 if m == "#types" && self.gen_type_check(args, ctx, out)? {
                     return Ok(());
                 }
@@ -256,11 +259,17 @@ impl Codegen {
             let candidates = if kind.is_none() { r.user_candidates(name) } else { Vec::new() };
             (kind, candidates)
         };
-        if recv_kind.is_none()
+        let is_dynamic = recv_kind.is_none()
             && !candidates.is_empty()
             && args.len() <= crate::dispatch::DYN_MAX_ARGS
-            && self.dyn_eligible(name, args.len(), &candidates)
-        {
+            && self.dyn_eligible(name, args.len(), &candidates);
+        let checked;
+        let mut obj = obj;
+        if recv_kind.is_none() {
+            checked = crate::dispatch::checked_receiver(&self.methods, obj, name, args.len(), &candidates, is_dynamic);
+            obj = &checked;
+        }
+        if is_dynamic {
             return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
         }
         let user_sname = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)

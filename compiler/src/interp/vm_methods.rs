@@ -255,7 +255,7 @@ impl Interp {
     ) -> Result<Option<Value>, String> {
         match recv {
             Value::List(items) => {
-                check_method_arity("list", name, args.len())?;
+                crate::arity::check(Kind::List, name, args.len())?;
                 match name {
                     "len" => Ok(Some(Value::Int(items.borrow().len() as i64))),
                     "push" => {
@@ -346,7 +346,7 @@ impl Interp {
                 }
             }
             Value::Map(entries) => {
-                check_method_arity("map", name, args.len())?;
+                crate::arity::check(Kind::Map, name, args.len())?;
                 match name {
                     "len" => Ok(Some(Value::Int(entries.borrow().len() as i64))),
                     "keys" => Ok(Some(Value::new_list(
@@ -377,7 +377,7 @@ impl Interp {
                 }
             }
             Value::Str(s) => {
-                check_method_arity("string", name, args.len())?;
+                crate::arity::check(Kind::Str, name, args.len())?;
                 string_method(s, name, args)
             }
             _ => Ok(None),

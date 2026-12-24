@@ -5,6 +5,7 @@
 //! compile error. If that is not known before the program runs, `contracts`
 //! adds a check for it.
 use super::contracts::{self, Site};
+use crate::arity;
 use crate::ast::*;
 use crate::builtin_names::{children, parts, Part};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,7 @@ pub fn check_program(prog: &mut Program, hosted: bool, interactive: bool) -> Res
         }
     }
     let mut checker = Checker::new(prog, rebound.names);
+    checker.is_hosted = hosted;
     checker.program(prog, functions);
     if let Some(e) = checker.error {
         return Err(e);
@@ -126,6 +128,8 @@ impl Fit {
 
 struct Signature {
     params: Vec<Type>,
+    /// How many of them have no default.
+    least: usize,
     ret: Type,
 }
 
@@ -206,10 +210,16 @@ struct Checker<'a> {
     found: contracts::Found,
     /// The current function takes no added checks.
     is_low_level: bool,
+    /// The program can use every builtin function.
+    is_hosted: bool,
     /// Above 0 while a loop's body is followed to see what it changes.
     probing: usize,
     line: u32,
     error: Option<String>,
+}
+
+fn least(params: &[Param]) -> usize {
+    params.iter().filter(|p| p.default.is_none()).count()
 }
 
 fn is_low_level(f: &FnDef) -> bool {
@@ -232,6 +242,7 @@ impl<'a> Checker<'a> {
             place: String::new(),
             found: contracts::Found::default(),
             is_low_level: false,
+            is_hosted: true,
             probing: 0,
             line: 0,
             error: None,
@@ -242,12 +253,12 @@ impl<'a> Checker<'a> {
                     // A call of an async function gives a task.
                     let ret = if f.is_async { Type::Unknown } else { f.ret.clone() };
                     let params = f.params.iter().map(|p| p.ty.clone()).collect();
-                    c.fns.insert(f.name.clone(), Signature { params, ret });
+                    c.fns.insert(f.name.clone(), Signature { params, least: least(&f.params), ret });
                 }
                 Item::ExternBlock(b) => {
                     for f in &b.fns {
                         let params = f.params.iter().map(|p| p.ty.clone()).collect();
-                        c.fns.insert(f.name.clone(), Signature { params, ret: f.ret.clone() });
+                        c.fns.insert(f.name.clone(), Signature { params, least: least(&f.params), ret: f.ret.clone() });
                         c.foreign.insert(f.name.clone());
                     }
                 }
@@ -670,7 +681,7 @@ impl<'a> Checker<'a> {
         }
         // Any struct with such a field may be meant.
         let mut owners: Vec<(String, Type)> = Vec::new();
-        for (s, d) in &self.structs {
+        for (s, d) in self.structs.iter().filter(|(_, d)| !contracts::is_c_memory(d)) {
             if let Some(f) = d.fields.iter().find(|f| f.name == name) {
                 if self.fit_types(&f.ty, &have) != Fit::Yes && self.descriptor(&f.ty).is_some() {
                     owners.push((s.clone(), f.ty.clone()));
@@ -831,7 +842,15 @@ impl<'a> Checker<'a> {
             }
             Expr::TypeApp { callee, .. } => self.infer(callee, env),
             Expr::Zeroed => Type::Unknown,
-            Expr::Await(_) | Expr::Index { .. } | Expr::InlineAsm { .. } | Expr::Closure { .. } => {
+            Expr::Index { obj, index } => {
+                self.infer(index, env);
+                match self.infer(obj, env) {
+                    // A struct in C memory: a place, like the pointer itself.
+                    Type::Ptr(to) if matches!(&*to, Type::Named(s) if self.structs.contains_key(s)) => Type::Ptr(to),
+                    _ => Type::Unknown,
+                }
+            }
+            Expr::Await(_) | Expr::InlineAsm { .. } | Expr::Closure { .. } => {
                 self.visit(e, env);
                 Type::Unknown
             }
@@ -896,6 +915,7 @@ impl<'a> Checker<'a> {
             }
             // A module of the standard library.
             if !env.types.contains_key(en) && crate::builtins::is_module(en) {
+                self.count_module(en, name, args.len());
                 args.iter().for_each(|a| drop(self.infer(a, env)));
                 return Type::Unknown;
             }
@@ -910,11 +930,15 @@ impl<'a> Checker<'a> {
                 };
                 let params: Vec<Type> = m.params.iter().filter(|p| p.name != "self").map(|p| own(&p.ty)).collect();
                 let ret = if m.is_async { Type::Unknown } else { own(&m.ret) };
+                if let Err(e) = arity::check_struct_method(s, m, args.len()) {
+                    self.fail(e);
+                }
                 self.arguments(&params, args, env, &|| format!("call to '{s}.{name}'"));
                 return ret;
             }
         }
         let have: Vec<Type> = args.iter().map(|a| self.infer(a, env)).collect();
+        self.count_method(&owner, name, args);
         match &owner {
             Type::Unknown | Type::Dynamic | Type::Optional(_) => {}
             Type::Named(n) if n == "str" => {
@@ -946,6 +970,51 @@ impl<'a> Checker<'a> {
         Type::Unknown
     }
 
+    /// The number of arguments for a method of a builtin type.
+    fn count_method(&mut self, owner: &Type, name: &str, args: &[Expr]) {
+        let kind = match owner {
+            Type::Named(n) | Type::Generic(n, _) => arity::Kind::ALL.into_iter().find(|k| k.name() == n),
+            _ => None,
+        };
+        let is_open = matches!(owner, Type::Unknown | Type::Dynamic | Type::Optional(_));
+        let error = match kind {
+            Some(kind) => arity::check(kind, name, args.len()).err(),
+            // A struct can have the method, or a function in a field.
+            None if is_open && !self.has_member(name) => arity::check_unknown(name, args.len()),
+            None => return,
+        };
+        if let Some(e) = error {
+            return self.fail(e);
+        }
+        if kind != Some(arity::Kind::List) {
+            return;
+        }
+        if let (Some(want), Some(Expr::Lambda { params, .. })) = (arity::callback(name), args.first()) {
+            if params.len() != want {
+                let have = params.len();
+                self.fail(format!("'{name}' calls its function with {want} argument(s), but this one takes {have}"));
+            }
+        }
+    }
+
+    fn has_member(&self, name: &str) -> bool {
+        self.methods.values().flatten().any(|m| m.name == name)
+            || self.structs.values().any(|s| s.fields.iter().any(|f| f.name == name))
+    }
+
+    /// The number of arguments for a function of a module.
+    fn count_module(&mut self, module: &str, name: &str, got: usize) {
+        if self.is_low_level || !self.is_hosted {
+            return;
+        }
+        if let Some(f) = crate::builtins::lookup(module, name) {
+            if !crate::builtins::accepts_arity(module, name, f.arity, got) {
+                let want = usize::from(f.arity);
+                self.fail(arity::mismatch(&format!("function '{module}.{name}'"), (want, want), got));
+            }
+        }
+    }
+
     fn call(&mut self, callee: &Expr, args: &[Expr], env: &mut Env) -> Type {
         let Expr::Ident(name) = callee else {
             self.infer(callee, env);
@@ -961,10 +1030,20 @@ impl<'a> Checker<'a> {
             if let Some(def) = self.structs.get(name).copied() {
                 let types: Vec<Type> = def.fields.iter().map(|f| f.ty.clone()).collect();
                 self.arguments(&types, args, env, &|| format!("constructor '{name}'"));
+                if args.len() > types.len() {
+                    let (have, given) = (types.len(), args.len());
+                    self.fail(format!(
+                        "too many arguments for struct '{name}': it has {have} field(s) but {given} were given"
+                    ));
+                }
                 return Type::Named(name.clone());
             }
             if let Some(f) = self.fns.get(name) {
                 let (params, ret) = (f.params.clone(), f.ret.clone());
+                let count = arity::check_count(&format!("function '{name}'"), (f.least, params.len()), args.len());
+                if let (Err(e), false) = (count, self.foreign.contains(name)) {
+                    self.fail(e);
+                }
                 let is_low_level = self.is_low_level;
                 self.is_low_level |= self.foreign.contains(name);
                 self.arguments(&params, args, env, &|| format!("call to '{name}'"));
@@ -975,6 +1054,11 @@ impl<'a> Checker<'a> {
         args.iter().for_each(|a| drop(self.infer(a, env)));
         if env.types.contains_key(name) {
             return Type::Unknown;
+        }
+        if let (Some(want), false) = (arity::function(name), self.is_low_level || !self.is_hosted) {
+            if let Err(e) = arity::check_count(&format!("function '{name}'"), want, args.len()) {
+                self.fail(e);
+            }
         }
         match name.as_str() {
             "len" | "int" | "ord" => Type::Named("i64".into()),

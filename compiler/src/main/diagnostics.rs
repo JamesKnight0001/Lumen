@@ -237,6 +237,7 @@ pub(super) fn fatal_compile(err: CompileError, src: &str) -> ! {
         // type errors (E0004) without repeating the word in the headline.
         CompileError::Parse(m) => match m.strip_prefix("type error in ") {
             Some(rest) => ("type", rest.to_string()),
+            None if m.contains(" argument(s)") => ("type", m.clone()),
             None => ("parse", m.clone()),
         },
         CompileError::Import(m) => ("import", m.clone()),

@@ -41,6 +41,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "#types",
+        name: "receiver",
+        arity: 4,
+        symbol: "lumen_types_receiver",
+        // Only the native generators write it.
+        eval: |a| Ok(arg(a, 0)?.clone()),
+    },
+    ModuleFn {
+        module: "#types",
         name: "field",
         arity: 4,
         symbol: "lumen_types_field",

@@ -162,3 +162,33 @@ LumenVal lumen_types_field(LumenVal v, LumenVal owner, LumenVal owners, LumenVal
     }
     return v;
 }
+
+/* The receiver `v` of a method call, see `receiver` in compiler/src/arity.rs.
+   The generated code calls this only if the tag of `v` is not in `tags`. */
+LumenVal lumen_types_receiver(LumenVal v, LumenVal tags, LumenVal name, LumenVal refusals) {
+    const char *shown = ((LumenStr *)unbox_ptr(name))->data;
+    const char *kind = is_int(v) ? "int" : is_double(v) ? "float" : lumen_is_bool(v) ? "bool"
+        : "nil; the value is nil (check an optional or a missing return)";
+    char msg[512];
+    if (!is_int(v) && lumen_is_ptr(v)) {
+        int tag = ((LumenObj *)unbox_ptr(v))->kind;
+        const char *owner = tag == OBJ_STRUCT ? ((LumenStruct *)unbox_ptr(v))->name : "";
+        size_t skip = tag == OBJ_STRUCT ? strlen(owner) + 1 : 0;
+        for (const char *line = ((LumenStr *)unbox_ptr(refusals))->data; *line; line = strchr(line, '\n') + 1) {
+            if (line[0] != '0' + tag) continue;
+            if (skip && (strncmp(line + 1, owner, skip - 1) != 0 || line[skip] != ';')) continue;
+            const char *text = line + 1 + skip;
+            snprintf(msg, sizeof msg, "%.*s", (int)(strchr(text, '\n') - text), text);
+            lumen_die(msg);
+        }
+        if (tag == OBJ_STRUCT) {
+            if (strchr(((LumenStr *)unbox_ptr(tags))->data, '?')) return v;
+            snprintf(msg, sizeof msg, "no method '%s' on struct '%s'", shown, lumen_source_name(owner));
+            lumen_die(msg);
+        }
+        kind = tag == OBJ_CBUF ? "byte buffer" : "function";
+    }
+    snprintf(msg, sizeof msg, "no method '%s' on %s", shown, kind);
+    lumen_die(msg);
+    return v;
+}

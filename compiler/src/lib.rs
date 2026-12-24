@@ -5,6 +5,7 @@
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::doc_overindented_list_items)]
 
+pub mod arity;
 pub mod ast;
 pub mod async_lower;
 pub mod bindgen;

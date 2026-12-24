@@ -1,0 +1,72 @@
+# The wrong number of arguments, and a method that a value does not have, are
+# the same error on every engine when the type is known only at run time. The
+# compiler refuses the calls that it knows (compiler/tests/argument_counts.rs).
+struct Box:
+    n: int
+
+impl Box:
+    fn turn(self, by, times = 1):
+        return self.n + by * times
+
+    fn push(self, v):
+        return "box takes " + str(v)
+
+struct Pin:
+    n: int
+
+impl Pin:
+    fn turn(self):
+        return "pin"
+
+fn show(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "error:", e)
+
+fn push(x):
+    return x.push(1)
+
+fn pop(x):
+    return x.pop()
+
+fn pop_or(x):
+    return x.pop("k", 7)
+
+fn upper(x):
+    return x.upper()
+
+fn keys(x):
+    return x.keys()
+
+fn reverse(x):
+    x.reverse()
+    return x
+
+fn size(x):
+    return x.len()
+
+fn turn0(x):
+    return x.turn()
+
+fn turn2(x):
+    return x.turn(3, 2)
+
+fn turn3(x):
+    return x.turn(1, 2, 3)
+
+fn values():
+    return [["str", "ab"], ["list", [1, 2]], ["map", {"k": 5}], ["int", 5], ["float", 1.5], ["bool", true], ["nil", nil], ["function", size], ["box", Box(1)], ["pin", Pin(1)]]
+
+fn main():
+    for name, call in [["push", push], ["pop", pop], ["pop_or", pop_or], ["upper", upper], ["keys", keys], ["reverse", reverse], ["len", size], ["turn/0", turn0], ["turn/2", turn2], ["turn/3", turn3]]:
+        for kind, v in values():
+            show(f"{name} {kind}:", fn() = call(v))
+    let one = fn(a) = a
+    show("lambda:", fn() = one(1, 2))
+    show("function:", fn() = [size][0]())
+    show("builtin:", fn() = [len][0]("a", "b"))
+    let xs = [1]
+    for i in 0..3:
+        push(xs)
+    print(xs)

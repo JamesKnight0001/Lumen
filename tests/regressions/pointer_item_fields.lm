@@ -1,0 +1,27 @@
+# An annotated pointer to C structs: its items have fields to read and to set.
+import mem
+
+repr(C) struct Particle:
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+
+fn step_particles(p: *Particle, n: i64, dt: f64):
+    unsafe:
+        let i = 0
+        while i < n:
+            p[i].x = p[i].x + p[i].vx * dt
+            p[i].y = p[i].y + p[i].vy * dt
+            i = i + 1
+
+fn main():
+    unsafe:
+        let count = 4
+        let buf: *Particle = mem.alloc(count * sizeof(Particle))
+        mem.set(buf, 0, count * sizeof(Particle))
+        buf[0].x = 1.0
+        buf[0].vx = 0.5
+        step_particles(buf, count, 2.0)
+        print(buf[0].x)   # 2.0
+        mem.free(buf)

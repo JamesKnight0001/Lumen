@@ -359,7 +359,7 @@ impl Interp {
                 }
                 let recv = self.eval(obj, env)?;
                 if let Value::List(ref items) = recv {
-                    check_method_arity("list", name, args.len())?;
+                    crate::arity::check(Kind::List, name, args.len())?;
                     match name.as_str() {
                         "len" => return Ok(Value::Int(items.borrow().len() as i64)),
                         "push" => {
@@ -544,7 +544,7 @@ impl Interp {
                     }
                 }
                 if let Value::Map(ref entries) = recv {
-                    check_method_arity("map", name, args.len())?;
+                    crate::arity::check(Kind::Map, name, args.len())?;
                     if map_methods::NAMES.contains(&name.as_str()) {
                         let vals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
                         if let Some(v) = map_methods::call(self, entries, name, &vals)? {
@@ -598,7 +598,7 @@ impl Interp {
                     }
                 }
                 if let Value::Str(ref s) = recv {
-                    check_method_arity("string", name, args.len())?;
+                    crate::arity::check(Kind::Str, name, args.len())?;
                     if is_string_method(name) {
                         let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
                         if let Some(v) = string_method(s, name, &argvals)? {
@@ -609,6 +609,7 @@ impl Interp {
 
                 if let Value::Struct { name: sname, .. } = &recv {
                     if let Some(m) = self.method(sname, name) {
+                        crate::arity::check_struct_method(sname, &m, args.len())?;
                         let mut argvals = vec![recv.clone()];
                         for a in args {
                             argvals.push(self.eval(a, env)?);

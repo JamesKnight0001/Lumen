@@ -1017,7 +1017,7 @@ fn errors_name_a_function_that_reuses_a_builtin_name_as_the_source_does() {
         ("module.lm", &["<fn sum>", "#0 helper.sum", "#1 helper.go"]),
         (
             "arity.lm",
-            &["\nruntime error[E0006]: sum: arity mismatch", "sum: arity mismatch: expected 2, got 1"],
+            &["\nruntime error[E0006]: the function expects 2 argument(s), got 1", "got 1\nruntime"],
         ),
     ];
     for (file, wants) in programs {

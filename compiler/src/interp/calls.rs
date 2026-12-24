@@ -17,12 +17,7 @@ fn check_nogc_arguments(f: &FnDef, args: &[Value]) -> Result<(), String> {
 impl Interp {
     pub(super) fn invoke(&mut self, f: &FnDef, args: Vec<Value>) -> Result<Value, String> {
         if args.len() != f.params.len() {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&f.name),
-                f.params.len(),
-                args.len()
-            ));
+            return Err(crate::arity::wrong_function_call(&f.name, f.params.len(), args.len()));
         }
         check_nogc_arguments(f, &args)?;
         // Bound non-tail recursion so runaway recursion surfaces as a normal
@@ -104,12 +99,7 @@ impl Interp {
     ) -> Result<Value, String> {
         let full_arity = captured.len() + args.len();
         if full_arity != f.params.len() {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&f.name),
-                f.params.len(),
-                full_arity
-            ));
+            return Err(crate::arity::wrong_value_call(f.params.len().saturating_sub(captured.len()), args.len()));
         }
         check_nogc_arguments(f, &args)?;
         // Same recursion bound as invoke (ROB-2); closures never trampoline.

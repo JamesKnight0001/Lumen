@@ -34,4 +34,27 @@ impl Codegen {
         let _ = writeln!(out, "    call lumen_types_check\n{end}:");
         Ok(true)
     }
+    /// `#types.receiver`, see `arity::receiver`: a test of the type inline, and
+    /// the call if none of `tags` is the one.
+    pub(super) fn gen_receiver(&mut self, args: &[Expr], ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
+        let [value, Expr::Str(tags), ..] = args else { return Err("#types.receiver takes 4 arguments".into()) };
+        self.gen_expr(value, ctx, out)?;
+        let (slow, end) = (self.new_label("recv_slow"), self.new_label("recv_end"));
+        let _ = writeln!(out, "    mov rcx, rax\n    shr rcx, 48\n    cmp ecx, 0xFFF8\n    jne {slow}");
+        out.push_str("    mov rcx, rax\n    shl rcx, 16\n    shr rcx, 16\n    mov ecx, dword ptr [rcx]\n");
+        for t in tags.text().chars().filter(char::is_ascii_digit) {
+            let _ = writeln!(out, "    cmp ecx, {t}\n    je {end}");
+        }
+        let _ = writeln!(out, "{slow}:");
+        let mut slots = vec![self.temp(ctx)];
+        let _ = writeln!(out, "    mov [rbp{}], rax", slots[0]);
+        for a in &args[1..] {
+            self.gen_expr(a, ctx, out)?;
+            slots.push(self.temp(ctx));
+            let _ = writeln!(out, "    mov [rbp{}], rax", slots[slots.len() - 1]);
+        }
+        self.win64_call("lumen_types_receiver", &slots, out);
+        let _ = writeln!(out, "{end}:");
+        Ok(())
+    }
 }

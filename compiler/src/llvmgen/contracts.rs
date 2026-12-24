@@ -42,4 +42,30 @@ impl LlvmGen {
         let _ = writeln!(out, "  br label %{end}\n{end}:");
         Ok(Some(v))
     }
+    /// `#types.receiver`, see `arity::receiver`: a test of the type inline, and
+    /// the call if none of `tags` is the one.
+    pub(super) fn gen_receiver(&mut self, args: &[Expr], ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
+        let [value, Expr::Str(tags), rest @ ..] = args else { return Err("#types.receiver takes 4 arguments".into()) };
+        let v = self.gen_expr(value, ctx, out)?;
+        let (slow, end, object) = (self.label("recv_slow"), self.label("recv_end"), self.label("recv_obj"));
+        let (tag, is_object) = (self.vreg(), self.vreg());
+        let _ = writeln!(out, "  {tag} = lshr i64 {v}, 48\n  {is_object} = icmp eq i64 {tag}, 65528");
+        let _ = writeln!(out, "  br i1 {is_object}, label %{object}, label %{slow}\n{object}:");
+        let (address, pointer, kind) = (self.vreg(), self.vreg(), self.vreg());
+        let _ = writeln!(out, "  {address} = and i64 {v}, 281474976710655");
+        let _ = writeln!(out, "  {pointer} = inttoptr i64 {address} to ptr\n  {kind} = load i32, ptr {pointer}");
+        let _ = write!(out, "  switch i32 {kind}, label %{slow} [");
+        for t in tags.text().chars().filter(char::is_ascii_digit) {
+            let _ = write!(out, " i32 {t}, label %{end}");
+        }
+        let _ = writeln!(out, " ]\n{slow}:");
+        let mut sig = format!("i64 {v}");
+        for a in std::iter::once(&args[1]).chain(rest) {
+            let _ = write!(sig, ", i64 {}", self.gen_expr(a, ctx, out)?);
+        }
+        self.need_call("lumen_types_receiver", args.len());
+        let r = self.vreg();
+        let _ = writeln!(out, "  {r} = call i64 @lumen_types_receiver({sig})\n  br label %{end}\n{end}:");
+        Ok(v)
+    }
 }

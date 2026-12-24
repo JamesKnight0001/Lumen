@@ -1317,10 +1317,7 @@ impl Vm {
         let chunk = self.prog.chunks[fn_id].clone();
         let nargs = a.len() + b.len();
         if nargs != chunk.param_count {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&chunk.name), chunk.param_count, nargs
-            ));
+            return Err(crate::arity::wrong_function_call(&chunk.name, chunk.param_count, nargs));
         }
         let n = chunk.num_regs.max(nargs);
         if !self.frames.fits(n) {
@@ -1403,12 +1400,7 @@ impl Vm {
     fn call_fn_id(&mut self, fn_id: usize, args: Vec<Value>) -> Result<Value, String> {
         let chunk = self.prog.chunks[fn_id].clone();
         if args.len() != chunk.param_count {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&chunk.name),
-                chunk.param_count,
-                args.len()
-            ));
+            return Err(crate::arity::wrong_function_call(&chunk.name, chunk.param_count, args.len()));
         }
         self.call_chunk(&chunk, args, Some(fn_id))
     }
@@ -1449,12 +1441,7 @@ impl Vm {
     ) -> Result<Value, String> {
         let expected = def.params.len().saturating_sub(captured.len());
         if args.len() != expected {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&def.name),
-                expected,
-                args.len()
-            ));
+            return Err(crate::arity::wrong_value_call(expected, args.len()));
         }
         let fn_id = self.closure_fn_id(def)?;
         self.call_fn_parts(fn_id, captured, args)
