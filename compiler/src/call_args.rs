@@ -24,7 +24,7 @@ use crate::builtin_names::{children, parts, Part};
 use crate::builtins;
 use crate::CompileError;
 use known::{collect, Binding, Kind, Signature};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const NAMED: &str = "#arg";
 
@@ -91,7 +91,6 @@ pub(crate) fn expand_program(prog: &mut Program, known: &mut Signatures, hosted:
         hosted,
         error: None,
         functions: Vec::new(),
-        structs: prog.iter().filter_map(|i| if let Item::Struct(s) = i { Some(s.name.clone()) } else { None }).collect(),
         adapters: dynamic::Adapters::default(),
     };
     for item in prog.iter_mut() {
@@ -104,8 +103,9 @@ pub(crate) fn expand_program(prog: &mut Program, known: &mut Signatures, hosted:
     let functions = std::mem::take(&mut pass.functions);
     for (owner, method) in adapters {
         let mut structs = prog.iter_mut().filter_map(|i| if let Item::Struct(s) = i { Some(s) } else { None });
-        if let Some(s) = structs.find(|s| s.name == owner && s.trait_name.is_none()) {
-            s.methods.push(method);
+        match structs.find(|s| s.name == owner && s.trait_name.is_none()) {
+            Some(s) => s.methods.push(method),
+            None => prog.push(dynamic::impl_block(owner, method)),
         }
     }
     prog.splice(0..0, functions.into_iter().map(Item::Fn));
@@ -127,8 +127,6 @@ struct Pass<'a> {
     error: Option<String>,
     /// Functions that compute a default value in the scope of its definition.
     functions: Vec<FnDef>,
-    /// The structs of this program.
-    structs: HashSet<String>,
     adapters: dynamic::Adapters,
 }
 
