@@ -104,7 +104,11 @@ fn is_keyword_at(tokens: &[Token], i: usize, starts: bool, block: Block) -> bool
             starts && (*next(1) == Tok::Import || dots && line_has_import(tokens, i))
         }
         Tok::Unsafe => opens_block || starts && ends_with_block(tokens, i + 1),
-        Tok::ErrDefer => opens_block || starts && *next(1) == Tok::LParen && !declares(tokens, "errdefer"),
+        Tok::ErrDefer => {
+            opens_block
+                || starts && matches!(next(1), Tok::If | Tok::For)
+                || starts && *next(1) == Tok::LParen && !declares(tokens, "errdefer")
+        }
         Tok::Trait | Tok::Union => opens_block && *next(2) == Tok::Newline,
         Tok::Match | Tok::Case => {
             let value = matches!(
@@ -125,6 +129,7 @@ fn cannot_follow_a_name(t: &Tok, after: &Tok) -> bool {
         Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::FStr(_) => true,
         Tok::ByteStr(_) | Tok::Utf16Str(_) | Tok::True | Tok::False | Tok::Nil | Tok::SelfKw => true,
         Tok::Fn | Tok::Let | Tok::Struct | Tok::Enum | Tok::Impl | Tok::Const | Tok::Static => true,
+        Tok::Raise | Tok::Return | Tok::Break | Tok::Continue | Tok::Try | Tok::While | Tok::Defer => true,
         other => is_soft(other),
     }
 }
@@ -210,6 +215,7 @@ mod tests {
             ("repr(C, align(16)) union union:\n    a: int\nrepr(1)\n", &["repr", "union"]),
             ("mut mut = 1\nmut += 1\nstatic mut N: int = 0\n", &["mut", "mut"]),
             ("errdefer f()\nerrdefer (x).f()\nerrdefer = 1\n", &["errdefer", "errdefer"]),
+            ("errdefer raise x\nerrdefer:\n    f()\nerrdefer if x: f()\n", &["errdefer"; 3]),
             ("fn errdefer(x): return x\nerrdefer(1)\n", &[]),
             ("trait trait:\n    fn trait(self)\n", &["trait"]),
             ("let x: dynamic = with + do + end + weak\n", &[]),

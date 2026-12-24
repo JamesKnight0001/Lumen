@@ -385,7 +385,7 @@ mod tests {
         let source = "\
 fn main():
   let s = \"\"\"a
-   b  
+   b \x20
 \"\"\"
   r.on(\"x\", fn(a):
       if a: return 1
@@ -403,7 +403,7 @@ fn main():
         let want = "\
 fn main():
     let s = \"\"\"a
-   b  
+   b \x20
 \"\"\"
     r.on(\"x\", fn(a):
         if a: return 1

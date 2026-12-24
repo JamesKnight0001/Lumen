@@ -434,9 +434,10 @@ impl Parser {
                     });
                 }
                 if !has_catch {
+                    let except = matches!(self.peek(), Tok::Ident(w) if w == "except" || w == "rescue");
                     return Err(format!(
                         "{}: expected `catch` or `finally` after this `try`; add `catch e:` and a block below it",
-                        self.place(start)
+                        self.place(if except { self.pos } else { start })
                     ));
                 }
                 return Ok(Stmt::Try {

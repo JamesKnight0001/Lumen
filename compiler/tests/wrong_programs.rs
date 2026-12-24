@@ -315,7 +315,7 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("type X\n", "1:6", "an operator or a `,` is missing before it, or it belongs on a new line"),
     ("type X =\n", "1:9", "expected type, found the end of the line"),
     ("defer:\nprint(1)\n", "2:1", "indent this line"),
-    ("unsafe\n    pass\n", "1:7", "expected `fn`, found the end of the line"),
+    ("unsafe\n    pass\n", "1:7", "a block starts with `unsafe:`"),
     // Characters, arguments and mixtures.
     ("print(“a”)\n", "1:7", "type `\"` instead"),
     ("let x = 2 × 3\n", "1:11", "type `*` instead"),
@@ -393,6 +393,11 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("from math import 1\n", "1:18", "a name starts with a letter or `_`"),
     ("from math import sin cos\n", "1:22", "an operator or a `,` is missing before it, or it belongs on a new line"),
     ("import math as if\n", "1:16", "`if` is a keyword and cannot be used as a name"),
+    ("let d = {\"a\": 1}\nlet e = {**d, \"b\": 2}\n", "2:10", "write `let m = d.copy()`, and `m.update(e)` adds the entries of `e`"),
+    ("let let = 1\n", "1:5", "`let` is a keyword and cannot be used as a name"),
+    ("struct while:\n    x: int\n", "1:8", "`while` is a keyword and cannot be used as a name"),
+    ("fn f():\n    fn inner[T](a: T): return a\n", "2:8", "move it out"),
+    ("try:\n    print(1)\nexcept E as e:\n    print(e)\n", "3:1", "an error is caught with `catch e:`"),
     // Signs and words of other languages.
     ("let x = 1\nif x == 1 && x == 1: print(1)\n", "2:11", "write `and`"),
     ("let x = 1\nif x == 1 || x == 1: print(1)\n", "2:11", "write `or`"),

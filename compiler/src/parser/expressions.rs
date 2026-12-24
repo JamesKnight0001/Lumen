@@ -642,6 +642,12 @@ impl Parser {
                 let mut entries = Vec::new();
                 if !self.check(&Tok::RBrace) {
                     loop {
+                        if self.check(&Tok::StarStar) {
+                            return Err(format!(
+                                "{}: `**` cannot put one map into another here; write `let m = d.copy()`, and `m.update(e)` adds the entries of `e`",
+                                self.place(self.pos)
+                            ));
+                        }
                         let k = self.parse_expr()?;
                         if entries.is_empty() && self.check(&Tok::For) {
                             return Err(self.set_comprehension_error());
