@@ -326,12 +326,9 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
             }
             _ => Err("freestanding subset: invalid assignment target".into()),
         },
-        Stmt::ExprStmt(e @ (Expr::Call { .. } | Expr::Method { .. } | Expr::InlineAsm { .. })) => {
+        Stmt::ExprStmt(e) => {
             gen_expr(e, ctx, out)?;
             Ok(false)
-        }
-        Stmt::ExprStmt(_) => {
-            Err("freestanding subset: only function, hardware-intrinsic, or `asm` calls are allowed as statements".into())
         }
         Stmt::Return(Some(e)) => {
             let v = match ctx.returned_struct {
