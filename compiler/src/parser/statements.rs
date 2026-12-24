@@ -33,19 +33,53 @@ impl Parser {
         Ok(stmts)
     }
 
-    // A `:` body is either a newline+indented block or a single inline statement
-    // on the same line. The inline case still records a SrcLine for diagnostics.
+    /// The body after a `:`: an indented block, or the statements on the rest of
+    /// the line, as in `if x: print(1)`. A statement with a block of its own can
+    /// stand there only after `fn` and `case`.
     pub(super) fn parse_body(&mut self) -> PResult<Vec<Stmt>> {
         if self.check(&Tok::Newline) {
             return self.parse_block();
         }
-        let line = self.line() as u32;
-        let stmt = self.parse_stmt()?;
+        let mut out = Vec::new();
+        loop {
+            out.push(Stmt::SrcLine(self.line() as u32));
+            let stmt = self.parse_stmt()?;
+            out.append(&mut self.mprelude);
+            out.push(stmt);
+            while self.eat(&Tok::Semi) {}
+            if self.starts_new_line() || matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof) {
+                break;
+            }
+        }
         self.skip_newlines();
-        let mut out = vec![Stmt::SrcLine(line)];
-        out.append(&mut self.mprelude);
-        out.push(stmt);
         Ok(out)
+    }
+
+    /// The body after the `:` of `if`, `for`, `try` and the like. On the same
+    /// line it holds simple statements only, so an `else` below it can belong
+    /// to nothing else.
+    fn parse_simple_body(&mut self) -> PResult<Vec<Stmt>> {
+        let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+        let has_block = match self.peek() {
+            Tok::If | Tok::Match | Tok::While | Tok::For | Tok::Try => true,
+            Tok::Unsafe | Tok::Defer | Tok::ErrDefer => next == Some(&Tok::Colon),
+            Tok::Fn => matches!(next, Some(Tok::Ident(_))),
+            Tok::Ident(s) => s == "parallel" && next == Some(&Tok::For),
+            _ => false,
+        };
+        if has_block {
+            return Err(format!(
+                "{}: {} has a block of its own and cannot stand on the line of another `:`; put it on the next line, indented",
+                self.place(self.pos),
+                self.peek()
+            ));
+        }
+        self.parse_body()
+    }
+
+    /// Whether the last token ended a line, so that the next one starts a new one.
+    fn starts_new_line(&self) -> bool {
+        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Newline | Tok::Dedent)
     }
 
     pub(super) fn parse_stmt(&mut self) -> PResult<Stmt> {
@@ -69,7 +103,7 @@ impl Parser {
                     self.expect(&Tok::Assign)?;
                     let rhs = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut then = self.parse_block()?;
+                    let mut then = self.parse_simple_body()?;
                     let tname = format!("#wl{}", self.mtemp);
                     self.mtemp += 1;
                     let subref = Expr::Ident(tname.clone());
@@ -114,7 +148,7 @@ impl Parser {
                 }
                 let cond = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 return Ok(Stmt::While { cond, body });
             }
             Tok::Ident(s)
@@ -130,7 +164,7 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 let Expr::Range { lo, hi } = iter else {
                     return Err(format!(
                         "line {}: parallel for requires a `lo..hi` range",
@@ -173,7 +207,7 @@ impl Parser {
                     self.expect(&Tok::In)?;
                     let iter = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut body = self.parse_block()?;
+                    let mut body = self.parse_simple_body()?;
                     // Bind the loop temp's elements at the top of the body.
                     let t = format!("#d{}", self.mtemp);
                     self.mtemp += 1;
@@ -199,19 +233,19 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 return Ok(Stmt::For { var, iter, body });
             }
             Tok::Unsafe => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 return Ok(Stmt::Unsafe(body));
             }
             Tok::Defer | Tok::ErrDefer => {
                 let is_err = matches!(self.advance(), Tok::ErrDefer);
                 let body = if self.eat(&Tok::Colon) {
-                    self.parse_block()?
+                    self.parse_simple_body()?
                 } else {
                     let line = self.line() as u32;
                     let s = self.parse_stmt()?;
@@ -229,14 +263,14 @@ impl Parser {
             Tok::Try => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 self.skip_newlines();
                 let has_catch = self.check(&Tok::Catch);
                 let (catch_var, catch_body) = if has_catch {
                     self.advance();
                     let cv = self.ident()?;
                     self.expect(&Tok::Colon)?;
-                    let cb = self.parse_block()?;
+                    let cb = self.parse_simple_body()?;
                     self.skip_newlines();
                     (cv, cb)
                 } else {
@@ -249,7 +283,7 @@ impl Parser {
                 {
                     self.advance();
                     self.expect(&Tok::Colon)?;
-                    let fin_body = self.parse_block()?;
+                    let fin_body = self.parse_simple_body()?;
                     let mut try_stmt = Stmt::Try {
                         body,
                         catch_var,
@@ -621,7 +655,7 @@ impl Parser {
             self.expect(&Tok::Assign)?;
             let rhs = self.parse_expr()?;
             self.expect(&Tok::Colon)?;
-            let mut then = self.parse_block()?;
+            let mut then = self.parse_simple_body()?;
             let tname = format!("#il{}", self.mtemp);
             self.mtemp += 1;
             let subref = Expr::Ident(tname.clone());
@@ -665,7 +699,7 @@ impl Parser {
         }
         let cond = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
-        let then = self.parse_block()?;
+        let then = self.parse_simple_body()?;
         let mut elifs = Vec::new();
         let mut els = None;
         loop {
@@ -673,7 +707,7 @@ impl Parser {
             if self.eat(&Tok::Elif) {
                 let c = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let b = self.parse_block()?;
+                let b = self.parse_simple_body()?;
                 elifs.push((c, b));
             } else if self.eat(&Tok::Else) {
                 els = Some(self.parse_else()?);
@@ -695,7 +729,7 @@ impl Parser {
     fn parse_else(&mut self) -> PResult<Vec<Stmt>> {
         if !self.check(&Tok::If) {
             self.expect(&Tok::Colon)?;
-            return self.parse_block();
+            return self.parse_simple_body();
         }
         let line = self.line() as u32;
         let inner = self.parse_if()?;

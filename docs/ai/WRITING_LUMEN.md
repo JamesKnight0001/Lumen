@@ -23,7 +23,7 @@ Save it as `frequencies.lm`. With the current `lumen` on your path, run `lumen r
 | --- | --- |
 | Introduce and update a local | `let count = 0`, then `count += 1`. An existing `mut count = 0` declaration also permits reassignment. |
 | Return one expression | `fn square(n) = n * n` or `let square = fn(n) = n * n`. |
-| Write a block | End the header with `:` and indent the statements. A block-bodied function uses `return value`. Falling through returns `nil`. |
+| Write a block | End the header with `:` and indent the statements, or write one simple statement on the same line. A block-bodied function uses `return value`. Falling through returns `nil`. |
 | Choose a branch | Use `if`, `elif`, `else`. A condition accepts a boolean or `nil`, which is false. Write `if len(items) > 0:` or `if value != nil:`. |
 | Iterate over indices | `for i in 0..len(items):`. The upper bound is exclusive. Iterate directly with `for item in items:` when the index is unnecessary. |
 | Transform a list | `[n * n for n in 1..5]` yields `[1, 4, 9, 16]`. A callback can also be passed directly to `.map(fn(n) = n * n)`. |
