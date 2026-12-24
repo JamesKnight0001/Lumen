@@ -218,6 +218,42 @@ int64_t lumen_iter_next(LumenVal it, int64_t *idx, LumenVal *out) {
     return 0;
 }
 
+/* `sum`, `min`, `max` and `in` go through a value like a `for` loop. The
+   interpreter has the same in src/interp/iterate.rs. */
+static int can_loop(LumenVal v) {
+    int k = obj_kind(v);
+    if (k == OBJ_LIST || k == OBJ_MAP || k == OBJ_STR) return 1;
+    return k == OBJ_STRUCT && lumen_has_ops
+        && (lumen_find_op(v, LUMEN_OP_ITER) || lumen_find_op(v, LUMEN_OP_STEP) || lumen_find_op(v, LUMEN_OP_NEXT));
+}
+
+/* The list of items for the builtin function `name`; a list is itself. */
+static LumenVal items_of(LumenVal v, const char *name) {
+    if (obj_kind(v) == OBJ_LIST) return v;
+    if (!can_loop(v)) {
+        char msg[256];
+        snprintf(msg, sizeof msg,
+                 "%s() needs a list, a generator or another value that a `for` loop goes through, not %.80s",
+                 name, lumen_kind_name(v));
+        lumen_die(msg);
+    }
+    LumenVal from = lumen_iter_start(v), items = lumen_list_new(4), item;
+    int64_t at = 0;
+    while (lumen_iter_next(from, &at, &item)) lumen_list_push(items, item);
+    return items;
+}
+
+/* `target in value` for a struct without `__contains__`; it stops at the first
+   item that is equal. */
+static int loop_contains(LumenVal value, LumenVal target) {
+    if (!can_loop(value)) lumen_die("'in' requires a list, map, string, generator, or __contains__ struct");
+    LumenVal from = lumen_iter_start(value), item;
+    int64_t at = 0;
+    while (lumen_iter_next(from, &at, &item))
+        if (items_eq(item, target, 0)) return 1;
+    return 0;
+}
+
 LumenVal lumen_async_push_spawn(LumenVal fut) {
     if (!async_spawn_q || obj_kind(async_spawn_q) != OBJ_LIST) {
         async_spawn_q = lumen_list_new(4);

@@ -334,6 +334,8 @@ CASES = [
     ("tests/regressions/lib_sqlite_step.lm", "both", None),
     ("tests/regressions/lib_level_and_pattern.lm", "both", None),
     ("tests/regressions/lib_handles_and_sizes.lm", "both", None),
+    ("tests/regressions/loop_changes_in_methods.lm", "both", None),
+    ("tests/regressions/generator_arguments.lm", "both", None),
     ("tests/regressions/list_order.lm", "both", None),
     ("tests/regressions/loop_changes.lm", "both", None),
     ("tests/regressions/json_depth.lm", "both", None),

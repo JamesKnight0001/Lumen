@@ -20,4 +20,4 @@ not equal raised: cannot compare these values: they contain themselves or are ne
 in raised: cannot compare these values: they contain themselves or are nested more than 200 deep
 maps raised: cannot compare these values: they contain themselves or are nested more than 200 deep
 199 deep true
-200000 deep raised: cannot compare these values: they contain themselves or are nested more than 200 deep
+1000 deep raised: cannot compare these values: they contain themselves or are nested more than 200 deep

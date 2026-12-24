@@ -131,7 +131,7 @@ static void sort_any(LumenVal *a, LumenVal *b, size_t n, size_t w) {
     sort_any(a + mid * w, b + mid * w, n - mid, w);
     size_t i = 0, j = mid, out = 0;
     while (i < mid && j < n) {
-        size_t take = value_order(a[i * w], a[j * w], 0) > 0 ? j++ : i++;
+        size_t take = value_order(a[i * w], a[j * w], 0, NULL) > 0 ? j++ : i++;
         for (size_t k = 0; k < w; k++) b[out * w + k] = a[take * w + k];
         out++;
     }

@@ -70,5 +70,8 @@ pub(crate) fn sum(items: &[Value]) -> Result<Value, String> {
     if items.iter().all(|v| matches!(v, Value::Int(_))) {
         return ints.map(|total| Value::Int(total.unwrap_or(0)));
     }
+    if let Some(other) = items.iter().find(|v| !matches!(v, Value::Int(_) | Value::Float(_))) {
+        return Err(format!("sum() needs numbers, not {}", super::kind_name(other)));
+    }
     Ok(Value::Float(items.iter().map(num_of).sum()))
 }

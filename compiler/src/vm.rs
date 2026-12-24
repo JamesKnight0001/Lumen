@@ -5,8 +5,8 @@
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
 use crate::casts::Cast;
-use crate::interp::order;
-use crate::interp::{content_eq, MapHost};
+use crate::interp::{order, sequences};
+use crate::interp::{content_eq, iterate, MapHost};
 use crate::interp::{
     check_range_size, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
 };
@@ -1463,6 +1463,9 @@ impl Vm {
         let answer = match (op, &rv) {
             (BinOp::In | BinOp::NotIn, Value::Map(m)) => Some(self.map_has(m, &lv)?),
             (BinOp::In | BinOp::NotIn, Value::List(items)) => Some(content_eq::contains(self, items, &lv)?),
+            (BinOp::In | BinOp::NotIn, Value::Struct { .. }) => {
+                Some(iterate::contains(self, &rv, &lv)?.ok_or(iterate::NOT_IN)?)
+            }
             (BinOp::Eq | BinOp::Ne, _) => Some(content_eq::equal(self, &lv, &rv)?),
             _ => None,
         };
