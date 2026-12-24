@@ -697,7 +697,7 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<String, String> {
-        self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+        self.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
         self.need("lumen_from_int", "i64 @lumen_from_int(i64)");
         self.need("lumen_range_check", "void @lumen_range_check(i64, i64)");
         self.need("lumen_list_new", "i64 @lumen_list_new(i64)");
@@ -705,9 +705,9 @@ impl LlvmGen {
         let lov = self.gen_expr(lo, ctx, out)?;
         let hiv = self.gen_expr(hi, ctx, out)?;
         let lo_i = self.vreg();
-        let _ = writeln!(out, "  {lo_i} = call i64 @lumen_to_int(i64 {lov})");
+        let _ = writeln!(out, "  {lo_i} = call i64 @lumen_range_bound(i64 {lov})");
         let hi_i = self.vreg();
-        let _ = writeln!(out, "  {hi_i} = call i64 @lumen_to_int(i64 {hiv})");
+        let _ = writeln!(out, "  {hi_i} = call i64 @lumen_range_bound(i64 {hiv})");
         let _ = writeln!(
             out,
             "  call void @lumen_range_check(i64 {lo_i}, i64 {hi_i})"

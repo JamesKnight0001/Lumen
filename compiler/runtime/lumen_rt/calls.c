@@ -572,6 +572,10 @@ static LumenVal list_pop_at(LumenVal lst, LumenVal index) {
     change_end(held, &l->state);
     return item;
 }
+int64_t lumen_insert_index(LumenVal v) {
+    if (!is_int(v)) lumen_die("insert index must be int");
+    return lumen_to_int(v);
+}
 void lumen_list_insert(LumenVal lst, int64_t idx, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     gc_write(l, v);
@@ -642,11 +646,13 @@ LumenVal lumen_abs(LumenVal v) {
         int64_t n = lumen_to_int(v);
         return lumen_from_int(n < 0 ? lumen_i64_sub(0, n, INT_ABS) : n);
     }
-    return lumen_from_double(fabs(as_num(v)));
+    if (!is_double(v)) die_needs("abs", "a number", v);
+    return lumen_from_double(fabs(lumen_to_double(v)));
 }
 
 LumenVal lumen_round(LumenVal v) {
     if (is_int(v)) return v;
+    if (!is_double(v)) die_needs("round", "a number", v);
     // round() returns an int. Saturate inf/-inf to i64_MAX/MIN, NaN to 0;
     // matches interp. No abort (was "round result out of range").
     return lumen_from_int(lumen_double_to_i64_sat(round(as_num(v))));

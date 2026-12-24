@@ -1552,6 +1552,10 @@ impl Vm {
 }
 
 impl MapHost for Vm {
+    fn text_of(&mut self, v: &Value) -> Result<LStr, String> {
+        self.format_val(v, true, 0)
+    }
+
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
         self.try_dunder(recv, name, args)
     }

@@ -20,7 +20,7 @@ pub(crate) mod content_eq;
 pub(crate) mod sequences;
 mod struct_keys;
 pub(crate) use struct_keys::MapHost;
-pub(crate) use operators::{cannot_call, index_error, kind_name, no_fields, not_a_condition, slice_bound_error, unary_error};
+pub(crate) use operators::{cannot_call, index_error, kind_name, no_fields, not_a_condition, range_error, slice_bound_error, unary_error, wrong_argument};
 pub(crate) mod iterate;
 pub(crate) mod order;
 mod string_methods;
@@ -436,7 +436,10 @@ impl fmt::Display for Value {
                     .name
                     .strip_suffix(crate::lift::LIFTED_SUFFIX)
                     .unwrap_or(&def.name);
-                write!(f, "<fn {}>", source_name(name))
+                match source_name(name) {
+                    name if name.starts_with("__lambda_") => write!(f, "<fn>"),
+                    name => write!(f, "<fn {name}>"),
+                }
             }
             Value::Struct { name, fields } => {
                 let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;
@@ -968,7 +971,7 @@ impl Interp {
             [Value::Int(n)] => (0i64, *n, 1i64),
             [Value::Int(a), Value::Int(b)] => (*a, *b, 1i64),
             [Value::Int(a), Value::Int(b), Value::Int(s)] => (*a, *b, *s),
-            _ => return Err("range() takes 1, 2, or 3 ints".into()),
+            _ => return Err(range_error(&argvals.iter().collect::<Vec<_>>())),
         };
         if st == 0 {
             return Err("range(): step must not be zero".into());

@@ -4,6 +4,10 @@ use super::*;
 use crate::int_ops::{arithmetic, IntOp};
 
 impl MapHost for Interp {
+    fn text_of(&mut self, v: &Value) -> Result<LStr, String> {
+        self.format_val(v, true, 0)
+    }
+
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
         self.call_dunder(recv, name, args)
     }
@@ -337,6 +341,34 @@ pub(crate) fn kind_name(v: &Value) -> &str {
     }
 }
 
+/// The error for a builtin that cannot take `args`. `die_needs` in the C
+/// runtime says the same.
+pub(crate) fn wrong_argument(name: &str, args: &[Value]) -> String {
+    let what = match name {
+        "len" => "a string, a list, a map or a struct with `__len__`",
+        "int" | "float" => "a number or a string",
+        "abs" | "round" => "a number",
+        _ => {
+            let kinds: Vec<&str> = args.iter().map(kind_name).collect();
+            return format!("{name}() cannot take these arguments: {}", kinds.join(", "));
+        }
+    };
+    format!("{name}() needs {what}, not {}", args.first().map_or("nil", kind_name))
+}
+
+/// The error for an argument that must be a string. `as_str` in the C runtime
+/// says the same.
+pub(crate) fn not_a_string(v: &Value) -> String {
+    format!("expected a string, got {}", kind_name(v))
+}
+
+/// The error for a range whose bounds or step are not all ints.
+/// `lumen_range_bound` in the C runtime says the same.
+pub(crate) fn range_error(values: &[&Value]) -> String {
+    let wrong = values.iter().find(|v| !matches!(v, Value::Int(_)));
+    format!("a range needs ints, not {}", wrong.map_or("nil", |v| kind_name(v)))
+}
+
 /// The error for `xs[v:]`. `slice_bound` in the C runtime says the same.
 pub(crate) fn slice_bound_error(v: &Value) -> String {
     let hint = if matches!(v, Value::Nil) { "; leave it out for the start or the end, as in `xs[:]`" } else { "" };
@@ -354,6 +386,11 @@ pub(crate) fn no_fields(verb: &str, field: &str, v: &Value) -> String {
         _ => String::new(),
     };
     format!("cannot {verb} field '{field}' on {}{advice}", kind_name(v))
+}
+
+/// The error for `v[key] = x`. `lumen_index_set` in the C runtime says the same.
+pub(super) fn cannot_set_item(v: &Value) -> String {
+    format!("cannot set an item of {}", kind_name(v))
 }
 
 /// The error for `v[key]` on a value without elements. `lumen_index` in the C

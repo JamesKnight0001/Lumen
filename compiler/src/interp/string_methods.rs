@@ -127,7 +127,7 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
     let s = text.as_bytes();
     let sub = |i: usize| match args.get(i) {
         Some(Value::Str(v)) => Ok(v.as_bytes()),
-        _ => Err(format!("{name} arg must be a string")),
+        other => Err(super::operators::not_a_string(other.unwrap_or(&Value::Nil))),
     };
     let int = |i: usize, message: &str| match args.get(i) {
         Some(Value::Int(n)) => Ok(*n),
@@ -231,10 +231,6 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             let sub = sub(0)?;
             Value::Int(if sub.is_empty() { 0 } else { matches(s, sub).count() as i64 })
         }
-        "join" => match args.first() {
-            Some(Value::List(items)) => Value::text(join_values(&items.borrow(), s)),
-            _ => return Err("join arg must be a list".into()),
-        },
         "repeat" => {
             new(sequences::repeat_text(s, int(0, "repeat arg must be an int")?)?)
         }

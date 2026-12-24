@@ -763,19 +763,19 @@ impl LlvmGen {
         let ci = if self.known_int(lo, ctx) {
             self.eval_int(lo, ctx, out)?
         } else {
-            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            self.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
             let lov = self.gen_expr(lo, ctx, out)?;
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {lov})");
+            let _ = writeln!(out, "  {r} = call i64 @lumen_range_bound(i64 {lov})");
             r
         };
         let hiu = if self.known_int(hi, ctx) {
             self.eval_int(hi, ctx, out)?
         } else {
-            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            self.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
             let hiv = self.gen_expr(hi, ctx, out)?;
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {hiv})");
+            let _ = writeln!(out, "  {r} = call i64 @lumen_range_bound(i64 {hiv})");
             r
         };
         // counter + limit in allocas (simple, correct; LLVM promotes to regs)
@@ -861,10 +861,10 @@ impl LlvmGen {
             if this.known_int(e, ctx) {
                 this.eval_int(e, ctx, out)
             } else {
-                this.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                this.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
                 let v = this.gen_expr(e, ctx, out)?;
                 let r = this.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {v})");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_range_bound(i64 {v})");
                 Ok(r)
             }
         };

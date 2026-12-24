@@ -837,10 +837,10 @@ impl Codegen {
         };
 
         self.gen_expr(lo, ctx, out)?;
-        self.emit_unbox_val(out);
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov {counter}, rax");
         self.gen_expr(hi, ctx, out)?;
-        self.emit_unbox_val(out);
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov {limit}, rax");
         let ioff = self.slot(ctx, var);
         let var_raw = ctx.is_raw(var);
@@ -997,13 +997,13 @@ impl Codegen {
         let rawhi = self.temp(ctx);
         let rawst = self.temp(ctx);
         self.gen_expr(lo, ctx, out)?;
-        self.emit_unbox_val(out);
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov [rbp{rawi}], rax");
         self.gen_expr(hi, ctx, out)?;
-        self.emit_unbox_val(out);
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov [rbp{rawhi}], rax");
         self.gen_expr(st, ctx, out)?;
-        self.emit_unbox_val(out);
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov [rbp{rawst}], rax");
         let _ = writeln!(
             out,

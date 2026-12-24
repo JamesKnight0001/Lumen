@@ -112,7 +112,9 @@ void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
         lumen_list_set(obj, lumen_require_int(key, "list index must be int"), val);
         return;
     }
-    lumen_die("cannot index-assign this value");
+    char msg[128];
+    snprintf(msg, sizeof msg, "cannot set an item of %.80s", lumen_kind_name(obj));
+    lumen_die(msg);
 }
 
 #ifndef LUMEN_MAX_RANGE

@@ -159,6 +159,8 @@ impl Interp {
                     (UnOp::Neg, Value::Int(n)) => int_ops::negate(n).map(Value::Int),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+                    // A condition takes `nil` as false.
+                    (UnOp::Not, Value::Nil) => Ok(Value::Bool(true)),
                     (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
                     (op, v) => {
                         let symbol = match op {
@@ -372,11 +374,8 @@ impl Interp {
                             }
                         }
                         "join" => {
-                            let sep = match self.eval(&args[0], env)? {
-                                Value::Str(s) => s,
-                                _ => return Err("join separator must be a string".into()),
-                            };
-                            return Ok(Value::text(join_values(&items.borrow(), sep.as_bytes())));
+                            let sep = self.eval(&args[0], env)?;
+                            return self.joined(&recv, &sep);
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -554,6 +553,9 @@ impl Interp {
                     crate::arity::check(Kind::Str, name, args.len())?;
                     if is_string_method(name) {
                         let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                        if name == "join" {
+                            return self.joined(&argvals[0], &recv);
+                        }
                         if let Some(v) = string_method(s, name, &argvals)? {
                             return Ok(v);
                         }
@@ -855,7 +857,11 @@ impl Interp {
                     let error = super::cannot_call(&val);
                     return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
-                Err(format!("undefined function: {}", crate::imports::source_name(&name)))
+                let name = crate::imports::source_name(&name);
+                if crate::builtin_names::is_builtin_fn(name) {
+                    return Err(super::wrong_argument(name, &argvals));
+                }
+                Err(format!("undefined function: {name}"))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {

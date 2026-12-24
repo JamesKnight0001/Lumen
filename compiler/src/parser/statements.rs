@@ -1093,6 +1093,7 @@ impl Parser {
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
     pub(super) fn parse_match(&mut self) -> PResult<Stmt> {
+        let start = self.pos;
         self.expect(&Tok::Match)?;
         let subj = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
@@ -1314,18 +1315,11 @@ impl Parser {
                         }
                     });
                 }
-                if guard.is_none() {
-                    for (en, vn) in arm_variants {
-                        match &matched_enum {
-                            None => {
-                                matched_enum = Some(en);
-                                covered_variants.insert(vn);
-                            }
-                            Some(prev) if prev == &en => {
-                                covered_variants.insert(vn);
-                            }
-                            Some(_) => mixed_match = true,
-                        }
+                for (en, vn) in arm_variants {
+                    if matched_enum.get_or_insert_with(|| en.clone()) != &en {
+                        mixed_match = true;
+                    } else if guard.is_none() {
+                        covered_variants.insert(vn);
                     }
                 }
                 self.expect(&Tok::Colon)?;
@@ -1479,7 +1473,8 @@ impl Parser {
                         .collect();
                     if !missing.is_empty() {
                         return Err(format!(
-                            "non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            "{}: non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            self.place(start),
                             missing.join(", ")
                         ));
                     }

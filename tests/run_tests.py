@@ -314,6 +314,7 @@ CASES = [
     ("tests/regressions/named_arguments.lm", "both", None),
     ("tests/regressions/methods_of_one_name.lm", "both", None),
     ("tests/regressions/operands_without_meaning.lm", "both", None),
+    ("tests/regressions/wrong_kinds_of_values.lm", "both", None),
     ("tests/regressions/type_parameters_in_brackets.lm", "both", None),
     ("tests/regressions/struct_names_as_functions.lm", "both", None),
     ("tests/regressions/struct_fields_not_given.lm", "both", None),

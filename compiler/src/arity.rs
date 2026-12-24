@@ -53,7 +53,8 @@ pub fn function(name: &str) -> Option<Range> {
         "min" | "max" => (1, ANY),
         "round" | "assert" => (1, 2),
         "print" => (0, ANY),
-        "len" | "str" | "int" | "float" | "ord" | "chr" | "is_digit" | "is_alpha" | "is_space"
+        "int" => (1, 2),
+        "len" | "str" | "float" | "ord" | "chr" | "is_digit" | "is_alpha" | "is_space"
         | "abs" | "sum" | "type" | "drop" | "likely" | "unlikely"
         | "enumerate" | "handle_get" | "handle_release" => (1, 1),
         "zip" => (2, 2),

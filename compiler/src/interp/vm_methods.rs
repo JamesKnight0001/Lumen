@@ -42,7 +42,7 @@ impl Interp {
                 Ok(())
             }
             (Value::List(_), _) => Err("list index must be int".into()),
-            _ => Err("bad index assignment target".into()),
+            (other, _) => Err(super::operators::cannot_set_item(&other)),
         }
     }
 
@@ -261,13 +261,6 @@ impl Interp {
                     "clear" => {
                         items.borrow_mut().clear();
                         Ok(Some(Value::Nil))
-                    }
-                    "join" => {
-                        let sep = match &args[0] {
-                            Value::Str(s) => s.as_bytes(),
-                            _ => return Err("join separator must be a string".into()),
-                        };
-                        Ok(Some(Value::text(join_values(&items.borrow(), sep))))
                     }
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
