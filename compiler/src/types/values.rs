@@ -97,7 +97,7 @@ pub(super) fn is_iexpr(
 pub(super) fn int_arith(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Add
+        BinOp::Add | BinOp::AddAssign
             | BinOp::Sub
             | BinOp::Mul
             | BinOp::Div
@@ -274,6 +274,6 @@ pub fn is_float_math(name: &str, arity: usize) -> bool {
 pub(super) fn float_arith(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
     )
 }

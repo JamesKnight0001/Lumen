@@ -16,6 +16,7 @@ mod expressions;
 mod calls;
 mod operators;
 pub(crate) mod content_eq;
+mod sequences;
 mod struct_keys;
 pub(crate) use struct_keys::MapHost;
 pub(crate) use operators::{kind_name, unary_error};

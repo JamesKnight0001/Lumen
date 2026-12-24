@@ -475,6 +475,9 @@ pub enum UnOp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BinOp {
     Add,
+    /// The addition of `a += b`: it adds the items of a list `b` to the list
+    /// `a` itself, and otherwise is `Add`.
+    AddAssign,
     Sub,
     Mul,
     MatMul,

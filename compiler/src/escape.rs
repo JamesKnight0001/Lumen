@@ -204,7 +204,7 @@ impl Escapes<'_> {
                     && self.mentions(value)
                     && !matches!(value, Expr::Binary { op, .. } if matches!(
                         op,
-                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                         | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                         | BinOp::In | BinOp::NotIn
                     ))
@@ -228,7 +228,7 @@ impl Escapes<'_> {
                         value,
                         Expr::Binary { op, .. } if matches!(
                             op,
-                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                            BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                             | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                             | BinOp::In | BinOp::NotIn
                         )

@@ -687,7 +687,7 @@ impl<'a> FnCompiler<'a> {
 #[inline(always)]
 fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
     let fast = match (op, lv, rv) {
-                        (BinOp::Add, Value::Int(a), Value::Int(b)) => {
+                        (BinOp::Add | BinOp::AddAssign, Value::Int(a), Value::Int(b)) => {
                             Some(Value::Int(a.wrapping_add(*b)))
                         }
                         (BinOp::Sub, Value::Int(a), Value::Int(b)) => {
@@ -702,7 +702,7 @@ fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
                         (BinOp::Le, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a <= b)),
                         (BinOp::Gt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a > b)),
                         (BinOp::Ge, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a >= b)),
-                        (BinOp::Add, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
+                        (BinOp::Add | BinOp::AddAssign, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
                         (BinOp::Sub, Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
                         (BinOp::Mul, Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
                         (BinOp::Lt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a < b)),
@@ -722,7 +722,7 @@ fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
 fn has_int_fast_path(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
     )
 }
 
@@ -735,7 +735,7 @@ fn is_cmp_op(op: BinOp) -> bool {
 #[inline(always)]
 fn int_binop_imm(op: BinOp, a: i64, b: i64) -> Value {
     match op {
-        BinOp::Add => Value::Int(a.wrapping_add(b)),
+        BinOp::Add | BinOp::AddAssign => Value::Int(a.wrapping_add(b)),
         BinOp::Sub => Value::Int(a.wrapping_sub(b)),
         BinOp::Mul => Value::Int(a.wrapping_mul(b)),
         _ => Value::Bool(int_cmp(op, a, b)),
@@ -783,7 +783,7 @@ fn numeric_binop(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
 #[inline]
 fn float_fast(op: BinOp, a: f64, b: f64) -> Option<Value> {
     Some(match op {
-        BinOp::Add => Value::Float(a + b),
+        BinOp::Add | BinOp::AddAssign => Value::Float(a + b),
         BinOp::Sub => Value::Float(a - b),
         BinOp::Mul => Value::Float(a * b),
         BinOp::Div => Value::Float(a / b),

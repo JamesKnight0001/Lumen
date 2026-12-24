@@ -607,7 +607,7 @@ impl LlvmGen {
         };
 
         // Pointer + integer offset arithmetic (advances by sizeof(T)).
-        if matches!(op, BinOp::Add | BinOp::Sub) && lt_guess.is_ptr() && !rt_guess.is_ptr() {
+        if matches!(op, BinOp::Add | BinOp::AddAssign | BinOp::Sub) && lt_guess.is_ptr() && !rt_guess.is_ptr() {
             let (pv, _) = self.ng_expr(lhs, Some(&lt_guess), ctx, out)?;
             let (iv, ity) = self.ng_expr(rhs, Some(&NativeTy::I64), ctx, out)?;
             let i64v = self.ng_coerce(&iv, &ity, &NativeTy::I64, out)?;
@@ -646,7 +646,7 @@ impl LlvmGen {
                 if le.is_float() {
                     let fm = if ctx.fastmath { " fast" } else { "" };
                     let inst = match op {
-                        BinOp::Add => "fadd",
+                        BinOp::Add | BinOp::AddAssign => "fadd",
                         BinOp::Sub => "fsub",
                         BinOp::Mul => "fmul",
                         BinOp::Div => "fdiv",
@@ -656,7 +656,7 @@ impl LlvmGen {
                 } else {
                     let uns = le.is_unsigned();
                     let inst = match op {
-                        BinOp::Add => "add",
+                        BinOp::Add | BinOp::AddAssign => "add",
                         BinOp::Sub => "sub",
                         BinOp::Mul => "mul",
                         BinOp::Div if uns => "udiv",
@@ -731,7 +731,7 @@ impl LlvmGen {
         if work_ty.is_float() {
             let fm = if ctx.fastmath { " fast" } else { "" };
             let inst = match op {
-                BinOp::Add => "fadd",
+                BinOp::Add | BinOp::AddAssign => "fadd",
                 BinOp::Sub => "fsub",
                 BinOp::Mul => "fmul",
                 BinOp::Div => "fdiv",
@@ -744,7 +744,7 @@ impl LlvmGen {
 
         let uns = work_ty.is_unsigned();
         let inst = match op {
-            BinOp::Add => "add",
+            BinOp::Add | BinOp::AddAssign => "add",
             BinOp::Sub => "sub",
             BinOp::Mul => "mul",
             BinOp::Div if uns => "udiv",

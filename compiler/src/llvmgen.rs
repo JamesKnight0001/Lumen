@@ -933,6 +933,7 @@ fn stmt_try(s: &Stmt) -> bool {
 fn runtime_op(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "lumen_add",
+        BinOp::AddAssign => "lumen_add_assign",
         BinOp::Sub => "lumen_sub",
         BinOp::Mul => "lumen_mul",
         BinOp::MatMul => "lumen_matmul",

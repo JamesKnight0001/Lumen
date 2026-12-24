@@ -401,7 +401,7 @@ static _Noreturn void operand_die(LumenVal a, LumenVal b, const char *op) {
     if (strcmp(op, "+") == 0) {
         int xs = strcmp(x, "str") == 0, ys = strcmp(y, "str") == 0;
         if (xs != ys) hint = "; convert with str(x) or use f\"...\"";
-        else if (strcmp(x, "list") == 0 && strcmp(y, "list") == 0) hint = "; a.extend(b) adds the items of b to a";
+        else if (strcmp(x, "list") == 0) hint = "; a.push(b) adds one item to a list";
     }
     char msg[256];
     snprintf(msg, sizeof msg, "unsupported operands for %s: %.80s and %.80s%s", op, x, y, hint);
@@ -418,6 +418,11 @@ static double num_of(LumenVal v, LumenVal a, LumenVal b, const char *op) {
     if (is_int(v)) return (double)lumen_to_int(v);
     operand_die(a, b, op);
 }
+/* sequences.c */
+static int both_lists(LumenVal a, LumenVal b);
+static LumenVal list_join(LumenVal a, LumenVal b);
+static int sequence_repeat(LumenVal a, LumenVal b, LumenVal *out);
+
 static int both_int(LumenVal a, LumenVal b) { return is_int(a) && is_int(b); }
 
 LumenVal lumen_add(LumenVal a, LumenVal b) {
@@ -428,6 +433,7 @@ LumenVal lumen_add(LumenVal a, LumenVal b) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b)) {
         LumenObj *o = unbox_ptr(a);
         if (o->kind == OBJ_STR) return lumen_str_concat(a, b);
+        if (both_lists(a, b)) return list_join(a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b)));
     return lumen_from_double(num_of(a, a, b, "+") + num_of(b, a, b, "+"));
@@ -446,6 +452,8 @@ LumenVal lumen_mul(LumenVal a, LumenVal b) {
         if (fn) return run2(fn, a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b)));
+    LumenVal repeated;
+    if (sequence_repeat(a, b, &repeated)) return repeated;
     return lumen_from_double(num_of(a, a, b, "*") * num_of(b, a, b, "*"));
 }
 LumenVal lumen_matmul(LumenVal a, LumenVal b) {

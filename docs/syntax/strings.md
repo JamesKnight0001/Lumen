@@ -78,7 +78,7 @@ is no number. `x`, `o` and `b` show the 64 bits of a negative number.
 
 ```lumen
 print("ab" + "cd")              # abcd          (concatenation)
-print("ab".repeat(3))           # ababab
+print("ab" * 3)                 # ababab        (the same as "ab".repeat(3))
 print(",".join(["a", "b", "c"])) # a,b,c        (glue a list with this string)
 let parts = "a,b,c".split(",")   # ["a", "b", "c"]
 print(" two  words ".split())   # ["two", "words"]  (at runs of blanks; also words())

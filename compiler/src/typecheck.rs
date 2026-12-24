@@ -1097,7 +1097,7 @@ fn infer_tc_expr(ctx: &TcCtx<'_>, e: &Expr, env: &HashMap<String, Type>) -> Resu
                         Ok(Type::Unknown)
                     }
                 }
-                BinOp::Add => match (&lt, &rt) {
+                BinOp::Add | BinOp::AddAssign => match (&lt, &rt) {
                     (Type::Named(a), Type::Named(b)) if a == "str" && b == "str" => {
                         Ok(Type::Named("str".into()))
                     }

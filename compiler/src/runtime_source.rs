@@ -32,6 +32,7 @@ runtime_parts![
     "maps",
     "equality",
     "lists",
+    "sequences",
     "dispatch",
     "raw_memory",
     "atomics",

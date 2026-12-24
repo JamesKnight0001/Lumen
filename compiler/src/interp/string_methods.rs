@@ -213,18 +213,7 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             _ => return Err("join arg must be a list".into()),
         },
         "repeat" => {
-            let count = int(0, "repeat arg must be an int")?.max(0) as usize;
-            let size = s.len().checked_mul(count).ok_or("repeated string too large")?;
-            // Doubles what is there, so that it takes few copies.
-            let mut out = with_room(size, "repeated string too large")?;
-            if size > 0 {
-                out.extend_from_slice(s);
-            }
-            while out.len() < size {
-                let more = out.len().min(size - out.len());
-                out.extend_from_within(..more);
-            }
-            new(out)
+            new(sequences::repeat_text(s, int(0, "repeat arg must be an int")?)?)
         }
         "ljust" | "rjust" | "center" | "zfill" => {
             let width = int(0, "pad width must be an int")?;
@@ -247,7 +236,7 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
 
 /// An empty string with room for `size` bytes, or the error `message` when
 /// there is not that much memory.
-fn with_room(size: usize, message: &str) -> Result<Vec<u8>, String> {
+pub(super) fn with_room(size: usize, message: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     out.try_reserve_exact(size).map_err(|_| message)?;
     Ok(out)

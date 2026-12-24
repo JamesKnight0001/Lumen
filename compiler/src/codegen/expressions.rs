@@ -399,7 +399,7 @@ impl Codegen {
     ) -> Result<(), String> {
         if matches!(
             op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+            BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
         ) && self.is_kfloat(lhs, ctx)
             && self.is_kfloat(rhs, ctx)
         {
@@ -461,7 +461,7 @@ impl Codegen {
             return Ok(());
         }
         let fast_kind: Option<&str> = match op {
-            BinOp::Add => Some("add"),
+            BinOp::Add | BinOp::AddAssign => Some("add"),
             BinOp::Sub => Some("sub"),
             BinOp::Mul => Some("imul"),
             BinOp::BitAnd => Some("and"),
@@ -529,7 +529,7 @@ impl Codegen {
         let _ = writeln!(out, "    mov rcx, [rbp{lt}]");
 
         let fast: Option<&str> = match op {
-            BinOp::Add => Some("add"),
+            BinOp::Add | BinOp::AddAssign => Some("add"),
             BinOp::Sub => Some("sub"),
             BinOp::Mul => Some("imul"),
             BinOp::BitAnd => Some("and"),

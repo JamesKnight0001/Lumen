@@ -67,7 +67,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.rstrip()` | strip trailing whitespace | `"hi  ".rstrip()` -> `"hi"` |
 | `s.trim()` | strip both ends | `"  hi  ".trim()` -> `"hi"` |
 | `s.split(sep)` | split into a list | `"a,b".split(",")` -> `["a","b"]` |
-| `s.repeat(n)` | concatenate `s` n times | `"ab".repeat(3)` -> `"ababab"` |
+| `s.repeat(n)` | concatenate `s` n times, like `s * n` | `"ab".repeat(3)` -> `"ababab"` |
 | `s.join(list)` | join a list of strings with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
 | `s.capitalize()` | first char up, rest down | `"hELLO".capitalize()` -> `"Hello"` |
 | `s.swapcase()` | invert the case of each letter | `"Hi".swapcase()` -> `"hI"` |
@@ -90,7 +90,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.pop()` | remove + return the last | `xs.pop()` -> last element |
 | `xs.pop(i)` | remove + return the item at `i` | `[5,6,7].pop(0)` -> `5` |
 | `xs.insert(i,v)` | insert at index `i` in place | `xs.insert(0,9)` |
-| `xs.extend(ys)` | append every item of `ys` in place | `xs.extend([4,5])` |
+| `xs.extend(ys)` | append every item of `ys` in place, like `xs += ys` | `xs.extend([4,5])` |
 | `xs.remove(v)` | delete the first item equal to `v`; raises if none | `[1,2,1].remove(1)` -> list is `[2,1]` |
 | `xs.clear()` | remove every item in place | `xs.clear()` -> list is `[]` |
 | `xs.copy()` | new list with the same items (shallow) | `[1,2].copy()` -> `[1,2]` |

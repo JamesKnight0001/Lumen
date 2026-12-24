@@ -1,0 +1,22 @@
+[1, 2, 3, "x"] [1, 2] [] [[1], [2]]
+[1, 2, 3] [1, 2]
+[1, 2, 3, 4, 5] [1, 2, 3, 4, 5]
+10 10 true
+[0, 9] [0, 9]
+[1, 2, 3] true
+1
+3.5 ab [1, 2] 3
+ababab ababab true true éé
+[0, 0, 0] [1, "z", 1, "z"] [] [] []
+[[0, 1], [0, 1]]
+abab [0, 0]
+huge list raised: list too large
+huge list 2 raised: list too large
+huge text raised: repeated string too large
+list and int raised: unsupported operands for +: list and i64; a.push(b) adds one item to a list
+int and list raised: unsupported operands for +: i64 and list
+text and float raised: unsupported operands for *: str and f64
+two lists raised: unsupported operands for *: list and list
+no change raised: unsupported operands for +: str and i64; convert with str(x) or use f"..."
+times one raised: unsupported operands for *: map and i64
+[1, 2] [1, 2]

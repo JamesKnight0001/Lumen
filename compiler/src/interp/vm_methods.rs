@@ -287,9 +287,7 @@ impl Interp {
                         let Value::List(other) = &args[0] else {
                             return Err("list.extend expects a list".into());
                         };
-                        // Copy first: `xs.extend(xs)` borrows the same list.
-                        let more = other.borrow().clone();
-                        items.borrow_mut().extend(more);
+                        sequences::extend(items, other);
                         Ok(Some(Value::Nil))
                     }
                     "clear" => {
