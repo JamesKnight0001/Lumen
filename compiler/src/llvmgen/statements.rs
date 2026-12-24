@@ -1134,7 +1134,11 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<(), String> {
-        let fast_readonly = Self::readonly_list_ident(iter, body).is_some()
+        // An operator method such as `__str__` may change the list that the
+        // loop goes over, and a loop does not show which one runs.
+        let user_code = self.methods.keys().any(|(_, m)| crate::ast::dunder_op_id(m).is_some());
+        let fast_readonly = !user_code
+            && Self::readonly_list_ident(iter, body).is_some()
             && std::env::var("LUMEN_NO_FAST_ITER").is_err();
 
         if fast_readonly {

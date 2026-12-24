@@ -50,6 +50,8 @@ memory is full.
 | `g.next()` | The next item, or `nil` when there is none |
 | `g.done()` | `true` when no item is left. It runs the function to its next `yield` to find out, and keeps that item for `next` |
 | `g.collect()` | A list of all the items that are left |
+| `sum(g)`, `min(g)`, `max(g)` | The same as for that list |
+| `x in g` | Whether an item that is left equals `x`. It takes the items up to that one |
 
 ```lumen
 fn letters():
@@ -146,8 +148,7 @@ This prints `reading 20` and then `stopped: sensor lost`.
 - A function inside another function cannot contain `yield`. Move it out and
   pass what it uses as arguments.
 - An `async fn` cannot contain `yield`.
-- `sum`, `len` and `in` take a list and no generator: `sum(g.collect())`.
-  `sorted` takes both.
+- `len` takes no generator: write `len(g.collect())`.
 
 ```lumen,error
 fn outer(n):

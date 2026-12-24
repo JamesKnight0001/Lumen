@@ -56,7 +56,7 @@ impl Interp {
                     let rv = res?;
                     self.value_truthy(&rv)
                 } else {
-                    Err("'in' requires a list, map, string, or __contains__ struct".into())
+                    iterate::contains(self, s, x)?.ok_or_else(|| iterate::NOT_IN.into())
                 }
             }
             _ => Err("'in' requires a list, map, or string on the right".into()),
@@ -364,7 +364,7 @@ pub(crate) fn cannot_call(v: &Value) -> String {
 
 /// The error for `op` between these values. The C runtime's `operand_die`
 /// words it the same way.
-fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
+pub(super) fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
     let symbol = match op {
         BinOp::Add | BinOp::AddAssign => "+",
 

@@ -969,8 +969,13 @@ impl Vm {
                         Value::store(&mut regs[*dst as usize], Value::Nil);
                         init[*dst as usize] = true;
                         Ok(None)
-                    } else if let ("min" | "max", Some(Value::List(items))) = (&*bname, args.first()) {
-                        let v = vm_try!('op, order::pick(&bname, items, self));
+                    } else if let ("min" | "max" | "sum", [value]) = (&*bname, &args[..]) {
+                        let items = vm_try!('op, iterate::items_of(self, &bname, value));
+                        let v = match &*bname {
+                            "sum" => sequences::sum(&items.borrow()),
+                            _ => order::pick(&bname, &items, self),
+                        };
+                        let v = vm_try!('op, v);
                         Value::store(&mut regs[*dst as usize], v);
                         init[*dst as usize] = true;
                         Ok(None)

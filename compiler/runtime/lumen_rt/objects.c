@@ -683,8 +683,10 @@ static _Noreturn void compare_too_deep(void);
 #define COMPARE_DEPTH 200
 
 /* The order of two values for sort, min, max and heaps: numbers, strings, lists
-   item by item, and structs by their `__lt__`, which may run any code. */
-static int value_order(LumenVal a, LumenVal b, int depth) {
+   item by item, and structs by their `__lt__`, which may run any code. Values
+   without an order raise the error of the operator `op`, or NO_ORDER for sort
+   and heaps, which give NULL. */
+static int value_order(LumenVal a, LumenVal b, int depth, const char *op) {
     if (is_num(a) && is_num(b)) return num_order(a, b);
     if (is_str(a) && is_str(b)) return str_cmp((LumenStr *)unbox_ptr(a), (LumenStr *)unbox_ptr(b));
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && ((LumenObj *)unbox_ptr(a))->kind == OBJ_LIST
@@ -698,7 +700,7 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
             if (!more_x || !more_y) return more_x - more_y;
             /* Items that are equal need no order, as in `[nil, 1]`. */
             if (!(is_num(xi) && is_num(yi)) && !(is_str(xi) && is_str(yi)) && items_eq(xi, yi, 0)) continue;
-            int order = value_order(xi, yi, depth + 1);
+            int order = value_order(xi, yi, depth + 1, op);
             if (order != 0) return order;
         }
     }
@@ -708,6 +710,7 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
         if (less_b && lumen_truthy(run2(less_b, b, a))) return 1;
         if (less_a || less_b) return 0;
     }
+    if (op) operand_die(a, b, op);
     lumen_die(NO_ORDER);
 }
 

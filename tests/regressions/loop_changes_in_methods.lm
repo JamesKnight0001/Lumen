@@ -1,0 +1,45 @@
+# An operator method may change the list that a loop goes over, and the loop
+# sees it, as in Python. Built with LLVM it went over the old items.
+struct P:
+    n: i64
+    log: list
+impl P:
+    fn __str__(self):
+        if len(self.log) < 60:
+            for i in 0..40:
+                self.log.push(i)
+        return "P"
+    fn __add__(self, other):
+        if len(self.log) < 60:
+            for i in 0..40:
+                self.log.push(i)
+        return 1
+    fn __contains__(self, other):
+        if len(self.log) < 60:
+            for i in 0..40:
+                self.log.push(i)
+        return true
+fn main():
+    let xs = [1, 2, 3]
+    let p = P(1, xs)
+    let n = 0
+    for x in xs:
+        n += 1
+        if x < 3:
+            str(p)
+    print(n)
+    let ys = [1, 2, 3]
+    let q = P(1, ys)
+    n = 0
+    for y in ys:
+        n += 1
+        let z = q + y
+    print(n)
+    let zs = [1, 2, 3]
+    let r = P(1, zs)
+    n = 0
+    for z in zs:
+        n += 1
+        let t = z in r
+    print(n)
+main()
