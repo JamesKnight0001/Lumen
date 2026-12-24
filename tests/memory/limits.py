@@ -29,6 +29,7 @@ ANSWERS = {
     "regex": b"false",
     "gzip": b"true",
     "decimal": b"20000000",
+    "garbage": b"300",
 }
 
 

@@ -28,3 +28,10 @@ fn main():
         print(compress.gzip(text).len() < text.len())
     elif name == "decimal":
         print(decimal.add("1".repeat(20000000), "1").len())
+    elif name == "garbage":
+        # Few objects but many bytes: the collector must not wait for the objects.
+        let rounds = 0
+        while rounds < 300:
+            let numbers = [i for i in range(1000000)]
+            rounds += numbers[1]
+        print(rounds)
