@@ -18,7 +18,9 @@ pub(super) fn fatal(msg: &str) -> ! {
 }
 
 pub(super) fn error_code_for(kind: &str, msg: &str) -> &'static str {
-    if kind.starts_with("lex") {
+    if kind == "warning" {
+        "W0001"
+    } else if kind.starts_with("lex") {
         "E0001"
     } else if kind.starts_with("parse") {
         "E0002"
@@ -148,7 +150,9 @@ pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
         );
         return;
     }
-    let tag = if kind.is_empty() {
+    let tag = if kind == "warning" {
+        format!("warning[{code}]")
+    } else if kind.is_empty() {
         format!("error[{code}]")
     } else {
         format!("{kind} error[{code}]")

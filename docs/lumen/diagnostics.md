@@ -31,10 +31,32 @@ The code in brackets names the kind of error. It is the same in `--message-forma
 | `E0004` | Type error | A wrong type, an unknown name or a change to an immutable value |
 | `E0005` | Other compile error | A construct that a check or a backend rejects |
 | `E0006` | Runtime error | A `raise` or a fault that no `catch` handled |
+| `W0001` | Warning | A name that is assigned, never read, and close to another name |
 
 ## Compile and check errors
 
 The CLI identifies lexer, parser, import and code-generation errors. When the diagnostic carries a line number that the CLI can find in the input, it prints the line and a caret at its first non-whitespace character. The caret locates the statement. A toolchain or link failure can instead report the external tool’s error and exit status.
+
+## Warnings
+
+A misspelled name on the left of `=` makes a new variable, so the program runs and gives a wrong result. `lumen check` and `lumen lint` point at it:
+
+```lumen
+fn sum(rows):
+    total = 0
+    for r in rows:
+        totl = total + r
+    return total
+```
+
+```text
+warning[W0001]: 'totl' is assigned but never read; did you mean 'total'? If not, call it '_totl'
+  --> sum.lm:4:9
+     4 |         totl = total + r
+       |         ^^^^
+```
+
+A warning does not change the exit status of `lumen check`. A name that starts with an underscore gets none, and neither does a `let` at the top level, which another file can read.
 
 ## Runtime errors
 

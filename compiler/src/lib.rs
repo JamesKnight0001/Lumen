@@ -18,6 +18,7 @@ pub mod codegen;
 mod compound;
 mod scope;
 mod shadow;
+pub mod unread_names;
 pub mod unset;
 pub mod prelude;
 pub mod private_dir;
