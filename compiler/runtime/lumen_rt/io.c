@@ -531,16 +531,17 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     if (pipe(p_in) != 0) { free(argv); return lumen_from_int(0); }
     if (pipe(p_out) != 0) { close(p_in[0]); close(p_in[1]); free(argv); return lumen_from_int(0); }
     if (pipe(p_err) != 0) { close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]); free(argv); return lumen_from_int(0); }
+    int start[2];
+    if (rt_start_pipe(start) != 0) { close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]); close(p_err[0]); close(p_err[1]); free(argv); return lumen_from_int(0); }
     pid_t pid = fork();
     if (pid == 0) {
         dup2(p_in[0], STDIN_FILENO); dup2(p_out[1], STDOUT_FILENO); dup2(p_err[1], STDERR_FILENO);
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]); close(p_err[0]); close(p_err[1]);
-        execvp(cmd, argv);
-        _exit(127);
+        rt_start_program(cmd, argv, start);
     }
     free(argv);
     close(p_in[0]); close(p_out[1]); close(p_err[1]);
-    if (pid < 0) { close(p_in[1]); close(p_out[0]); close(p_err[0]); return lumen_from_int(0); }
+    if (rt_start_error(pid, start) != 0 || pid < 0) { close(p_in[1]); close(p_out[0]); close(p_err[0]); return lumen_from_int(0); }
 #endif
     lumen_lock_acq(&lumen_l1_lock);
     size_t id = 0;

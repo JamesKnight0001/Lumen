@@ -150,6 +150,34 @@ static void rt_win_spawn(const char *program, const char *cmdline, int64_t *out_
 }
 #endif
 
+#ifndef _WIN32
+/* A started program closes this pipe. One that cannot start sends its errno
+   through it, so that the caller learns of it, as `lumen run` does. */
+static int rt_start_pipe(int start[2]) {
+    if (pipe(start) != 0) return -1;
+    fcntl(start[0], F_SETFD, FD_CLOEXEC);
+    fcntl(start[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+}
+static void rt_start_program(const char *cmd, char **argv, int start[2]) {
+    execvp(cmd, argv);
+    int error = errno;
+    if (write(start[1], &error, sizeof error) < 0) _exit(126);
+    _exit(127);
+}
+/* 0, or the errno of the program that did not start. */
+static int rt_start_error(pid_t pid, int start[2]) {
+    int error = 0;
+    ssize_t n = 0;
+    close(start[1]);
+    if (pid > 0) do n = read(start[0], &error, sizeof error); while (n < 0 && errno == EINTR);
+    close(start[0]);
+    if (n != (ssize_t)sizeof error) return 0;
+    waitpid(pid, NULL, 0);
+    return error;
+}
+#endif
+
 LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     if (!lumen_is_ptr(argsv) || ((LumenObj *)unbox_ptr(argsv))->kind != OBJ_LIST) {
         lumen_die("proc.run: second argument must be list<str>");
@@ -185,16 +213,24 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     int op[2], ep[2];
     if (pipe(op) != 0) { free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
     if (pipe(ep) != 0) { close(op[0]); close(op[1]); free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
+    int start[2];
+    if (rt_start_pipe(start) != 0) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
     pid_t pid = fork();
     if (pid == 0) {
         dup2(op[1], STDOUT_FILENO);
         dup2(ep[1], STDERR_FILENO);
         close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
-        execvp(cmd, argv);
-        _exit(127);
+        rt_start_program(cmd, argv, start);
     }
     free(argv);
     close(op[1]); close(ep[1]);
+    int start_error = rt_start_error(pid, start);
+    if (start_error) {
+        close(op[0]); close(ep[0]);
+        char why[256];
+        int why_len = snprintf(why, sizeof why, "%s (os error %d)", strerror(start_error), start_error);
+        return rt_proc_map(-1, "", 0, why, (size_t)why_len);
+    }
     if (pid < 0) {
         close(op[0]); close(ep[0]);
         return rt_proc_map(-1, "", 0, "fork failed", 11);

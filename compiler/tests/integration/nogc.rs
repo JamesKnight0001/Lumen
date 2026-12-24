@@ -124,7 +124,11 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
         "    print(bench_slice())\n",
     );
     let prog = parse_program(src).unwrap();
-    let ir = lumenc::llvmgen::LlvmGen::new().generate(&prog).unwrap();
+    let mut gen = lumenc::llvmgen::LlvmGen::new();
+    if !cfg!(windows) {
+        gen = gen.with_target(&format!("{}-unknown-linux-gnu", std::env::consts::ARCH));
+    }
+    let ir = gen.generate(&prog).unwrap();
     assert!(ir.contains("<8 x float>"), "expected <8 x float> in IR");
     assert!(ir.contains("llvm.fma.v8f32"), "expected fma.v8f32 in IR");
     assert!(
@@ -156,8 +160,8 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
     } else {
         command.args(["-lpthread", "-ldl"]);
     }
-    let status = command.status().unwrap();
-    assert!(status.success(), "clang link failed");
+    let linked = command.output().unwrap();
+    assert!(linked.status.success(), "clang link failed: {}", String::from_utf8_lossy(&linked.stderr));
     let out = std::process::Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_file(&exe);
     let _ = std::fs::remove_file(&ll);

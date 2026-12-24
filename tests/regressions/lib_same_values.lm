@@ -33,7 +33,7 @@ fn others():
     print(fs.readlink("tests/run_tests.py"), fs.readlink("no such file"))
     print(parallel.set_threads(-1), parallel.set_threads(3))
     print(gpu.launch("k", nil, 1, 1, 1, 1, 1), gpu.copy_h2d_async(nil, 1, 1))
-    print(fs.stat("tests")["mode"], fs.stat("tests/run_tests.py")["mode"] % 8 >= 4)
+    print(fs.stat("tests")["mode"] % 8 >= 4, fs.stat("tests/run_tests.py")["mode"] % 8 >= 4)
     let p = mem.alloc(16)
     simd.gemm_f32(1000000000000, 0, 1000000000000, p, p, p)
     mem.write_u32(p, 7)

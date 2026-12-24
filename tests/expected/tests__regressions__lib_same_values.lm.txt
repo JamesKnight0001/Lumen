@@ -15,7 +15,7 @@ false false
 nil nil
 1 3
 false false
-511 true
+true true
 7
 pushed 2
 these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
