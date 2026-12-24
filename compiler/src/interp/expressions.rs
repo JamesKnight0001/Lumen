@@ -50,7 +50,7 @@ impl Interp {
                     let f = self.funcs.get(n)?.clone();
                     Some(Value::new_func(f, Vec::new()))
                 })
-                .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
+                .ok_or_else(|| crate::imports::undefined("variable", n)),
             Expr::FStr(parts) => {
                 let mut s = LStr::default();
                 for p in parts {
@@ -878,7 +878,7 @@ impl Interp {
                     return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
                 let wrong = argvals.first().and_then(|v| wrong_kind::needs(&name, v));
-                Err(wrong.unwrap_or_else(|| format!("undefined function: {}", crate::imports::source_name(&name))))
+                Err(wrong.unwrap_or_else(|| crate::imports::undefined("function", &name)))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {
