@@ -30,6 +30,12 @@ pub(super) fn fp_to_i64(v: &str, is_f64: bool, ctx: &mut Ctx, out: &mut String) 
     }
 }
 
+fn undefined(name: &str) -> String {
+    let name = crate::imports::source_name(name);
+    let help = crate::other_languages::undefined_help(name, "assign it before you use it");
+    format!("undefined variable '{name}'{help}")
+}
+
 pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<String, String> {
     match e {
         Expr::Int(n) => Ok(n.to_string()),
@@ -76,6 +82,12 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                 let _ = writeln!(out, "  {r} = {op} {llty} {v} to i64");
                 return Ok(r);
             }
+            if !ctx.locals.contains_key(n) {
+                if ctx.fns.contains_key(n) {
+                    return gen_expr(&Expr::AddrOf(Box::new(e.clone())), ctx, out);
+                }
+                return Err(undefined(n));
+            }
             let slot = ctx.slot(n, out);
             let r = ctx.reg();
             let _ = writeln!(out, "  {r} = load i64, ptr {slot}");
@@ -101,6 +113,9 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                         let _ = writeln!(out, "  {r} = load i64, ptr {slot}");
                         return Ok(r);
                     }
+                }
+                if !ctx.locals.contains_key(n) {
+                    return Err(undefined(n));
                 }
                 let slot = ctx.slot(n, out);
                 return Ok(ptr_to_int(&slot, ctx, out));
@@ -768,7 +783,7 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                 "freestanding subset: call to unknown function '{name}' (runtime builtins are unavailable)"
             ))
         }
-        Expr::IfElse { .. } => Err("freestanding subset: expression-form `if` is not supported".into()),
+        Expr::IfElse { .. } => gen_if_else(e, ctx, out),
         _ => Err(
             "freestanding subset: only integer/bool/pointer expressions, repr(C) accesses, intrinsics, calls, and `if`/`while`/`for` are supported"
                 .into(),

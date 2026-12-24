@@ -31,13 +31,18 @@ fn expr(e: &mut Expr) {
         block(body);
     }
     children(e, &mut expr);
-    let Expr::Call { callee, args } = e else { return };
+    let Expr::Call { callee, args } = e else {
+        return;
+    };
     if !matches!(&**callee, Expr::Ident(n) if n == "assert") || args.len() != 2 {
         return;
     }
     let message = args.pop().expect("two arguments");
     let cond = args.pop().expect("two arguments");
-    let shown = Expr::Call { callee: Box::new(Expr::Ident("str".into())), args: vec![message] };
+    let shown = Expr::Call {
+        callee: Box::new(Expr::Ident("str".into())),
+        args: vec![message],
+    };
     let text = Expr::Binary {
         op: BinOp::Add,
         lhs: Box::new(Expr::Str(std::sync::Arc::new("assertion failed: ".into()))),
@@ -48,5 +53,9 @@ fn expr(e: &mut Expr) {
         name: "assertion_failed".into(),
         args: vec![text],
     };
-    *e = Expr::IfElse { cond: Box::new(cond), then: Box::new(Expr::Nil), els: Box::new(fail) };
+    *e = Expr::IfElse {
+        cond: Box::new(cond),
+        then: Box::new(Expr::Nil),
+        els: Box::new(fail),
+    };
 }

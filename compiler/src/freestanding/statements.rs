@@ -210,6 +210,8 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                 (Type::Unknown, Some(ret)) => ret,
                 _ => ty,
             };
+            let own = matches!(ty, Type::Unknown).then(|| ctx.let_type(value));
+            let ty = own.as_ref().unwrap_or(ty);
             require_fs_type(ty, ctx.cabi, &format!("local '{name}'"))?;
             if let Some((sz, align)) = is_aggregate_type(ty, ctx.cabi) {
                 let cty = ctx.cabi.resolve_type(ty)?;

@@ -1,4 +1,4 @@
-push str: error: no method 'push' on str, only on list
+push str: error: no method 'push' on str, only on list; write `s + text`
 push list: nil
 push map: error: no method 'push' on map, only on list
 push int: error: no method 'push' on int
@@ -48,7 +48,7 @@ keys nil: error: no method 'keys' on nil; the value is nil (check an optional or
 keys function: error: no method 'keys' on function
 keys box: error: no method 'keys' on struct 'Box'
 keys pin: error: no method 'keys' on struct 'Pin'
-reverse str: error: no method 'reverse' on str, only on list
+reverse str: error: no method 'reverse' on str, only on list; write `s[::-1]`
 reverse list: [2, 1]
 reverse map: error: no method 'reverse' on map, only on list
 reverse int: error: no method 'reverse' on int

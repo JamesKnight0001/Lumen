@@ -2,17 +2,23 @@
 //! together know about a mistake.
 use crate::ast::{DeclSpan, Program};
 use crate::lexer::{Lexer, LongString, Token};
-use crate::parser::Parser;
+use crate::parser::{Parser, UnknownType};
 use crate::CompileError;
 
-/// Parses `src`, with its lines numbered from `line_base`. With `spans`, also
-/// gives the place of each declared name.
-pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<(Program, Vec<DeclSpan>), CompileError> {
+pub(crate) struct Parsed {
+    pub program: Program,
+    /// The place of each declared name, if asked for.
+    pub names: Vec<DeclSpan>,
+    pub unknown_types: Vec<UnknownType>,
+}
+
+/// Parses `src`, with its lines numbered from `line_base`.
+pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, CompileError> {
     let lexer = || Lexer::new(src).with_line_base(line_base);
     let parse = |tokens: Vec<Token>| {
         let mut parser = if spans { Parser::new_spanned(tokens) } else { Parser::new(tokens) };
         let program = parser.parse_program().map_err(CompileError::Parse)?;
-        Ok((program, parser.take_decls()))
+        Ok(Parsed { program, names: parser.take_decls(), unknown_types: parser.take_unknown_types() })
     };
     let lexed = lexer().scan();
     let result = match (parse(lexed.tokens), lexed.error) {

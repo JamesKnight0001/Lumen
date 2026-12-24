@@ -94,8 +94,11 @@ fn main():
 ```
 
 So is a call of a field that cannot hold a function: `pin.n()` says that `n`
-holds an `int`. If some other type has the method, the error comes when the
-call runs, and names the type of the value: `no method 'upper' on struct 'Pin'`.
+holds an `int`, and `Pin(1).upper()` that a `Pin` has no such method. Where the
+type of the value is not known and some type has the method, the error comes when
+the call runs, with the same text: `no method 'upper' on struct 'Pin'`. For a
+method of another language the error says what to write: `xs.length()` is
+`len(xs)`.
 ### Methods of the same name
 
 Structs can have methods of the same name with other parameters. The value
