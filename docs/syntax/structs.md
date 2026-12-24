@@ -17,13 +17,32 @@ print(v)                     # Vec2(x: 3.0, y: 4.0)
 
 In a named construction such as `Vec2(y: 4.0, x: 3.0)`, you can supply
 fields in any order; their values are evaluated in the order you write them. Omitted fields start as `nil` on a managed struct.
-Duplicate and unknown field names are errors. Printing a struct shows its
+Duplicate and unknown field names are errors. `Vec2(y=4.0, x=3.0)` means the
+same, and names may follow positions, as in `Vec2(3.0, y=4.0)`. Printing a struct shows its
 fields in declaration order.
 
 Field types are checked when the compiler can see them: a constructor
 argument, or an assignment such as `p.x = v` when `p` is known to be a `P`.
 A value whose type is only known at run time is not converted or checked,
 so an `f64` field given the integer `1` holds `1`.
+
+### Fields with a default
+
+`name: type = value` gives a field a value for constructions that leave it out.
+The value is computed anew for each of them, so two structs never share a list.
+The fields after it need a default as well.
+
+```lumen
+struct Job:
+    name: str
+    tries: int = 3
+    log: list = []
+
+let a = Job("build")
+a.log.push("started")
+print(a)                        # Job(name: "build", tries: 3, log: ["started"])
+print(Job("test", tries=1))     # Job(name: "test", tries: 1, log: [])
+```
 
 ## Methods: `impl`
 

@@ -680,6 +680,7 @@ fn make_method(name: &str, extra_params: Vec<Param>, body: Vec<Stmt>) -> FnDef {
         ty: Type::Unknown,
         default: None,
         is_restrict: false,
+        is_rest: false,
     }];
     params.extend(extra_params);
     FnDef {

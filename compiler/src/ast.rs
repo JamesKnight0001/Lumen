@@ -43,6 +43,8 @@ pub struct Param {
     // Default value for an omitted trailing arg (e.g. `fn f(a, b=10)`).
     pub default: Option<Expr>,
     pub is_restrict: bool,
+    /// `*name`: a list of the arguments that no other parameter takes.
+    pub is_rest: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,8 @@ pub struct Field {
     pub is_volatile: bool,
     /// Optional C bitfield width from `@bits(N)` on a `repr(C)` field.
     pub bit_width: Option<u8>,
+    /// `name: T = value`, for a struct that is made without this field.
+    pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,0 +1,36 @@
+3x2cm 3x2mm 4x5cm 3x1cm
+eval 1
+eval 2
+2x1cm
+eval 3
+eval x
+eval 4
+3x4x
+eval 1
+eval 2
+Point(x: 1, y: 2) Point(x: 2, y: 1) Point(x: 5, y: 0) Point(x: 1, y: 3) Point(x: 2, y: 1)
+eval 1
+eval 2
+Point(x: 1, y: 5) Point(x: 3, y: 1) Point(x: 12, y: 10) Point(x: 3, y: 0)
+Circle(r: 6) Circle(r: 8)
+Shape(_tag: "Shape.Box", _0: 2, _1: 1)
+2 6
+11
+10 4 3 Box(size: 3, factor: 3)
+4
+7
+5x2m 1x5cm
+["fig", "pear", "apple"] ["pear", "fig", "apple"]
+["apple", "pear", "fig"] [3, 2, 1]
+["fig", "pear", "apple"]
+["pear", "fig", "apple"]
+apple fig 0 4
+[[1, "pear"], [2, "fig"], [3, "apple"]] [[5, "a"]]
+["a", "b c"] 2.3
+[
+ 1
+]
+a, 1, nil
+no line end.1.5true!
+
+max() of an empty list; give it a `default`

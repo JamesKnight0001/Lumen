@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub fn not_a_struct(name: &str, is_function: bool) -> String {
     let shown = crate::imports::source_name(name);
     if is_function {
-        format!("'{shown}' is a function, so its arguments have no names; pass them in order")
+        format!("'{shown}' is a function, so its arguments are named with `=`, as in `{shown}(name=value)`")
     } else {
         format!("no struct named '{shown}'")
     }

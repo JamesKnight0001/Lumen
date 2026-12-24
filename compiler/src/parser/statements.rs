@@ -197,13 +197,9 @@ impl Parser {
             }
             Tok::For => {
                 self.advance();
-                let var = self.ident()?;
+                let mut names = self.parse_names()?;
                 // `for a, b in xs:` destructures each element into a, b, ...
-                if self.check(&Tok::Comma) {
-                    let mut names = vec![var];
-                    while self.eat(&Tok::Comma) {
-                        names.push(self.ident()?);
-                    }
+                if names.names.len() > 1 {
                     self.expect(&Tok::In)?;
                     let iter = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
@@ -211,14 +207,24 @@ impl Parser {
                     // Bind the loop temp's elements at the top of the body.
                     let t = format!("#d{}", self.mtemp);
                     self.mtemp += 1;
-                    let mut binds = Vec::with_capacity(names.len());
-                    for (i, n) in names.into_iter().enumerate() {
+                    let mut binds = Vec::with_capacity(names.names.len());
+                    let mut parts = t.clone();
+                    if names.rest.is_some() {
+                        parts.push_str("_parts");
+                        binds.push(Stmt::Let {
+                            name: parts.clone(),
+                            mutable: false,
+                            ty: Type::Unknown,
+                            value: names.split(Expr::Ident(t.clone())),
+                        });
+                    }
+                    for (i, n) in names.names.into_iter().enumerate() {
                         binds.push(Stmt::Let {
                             name: n,
                             mutable: false,
                             ty: Type::Unknown,
                             value: Expr::Index {
-                                obj: Box::new(Expr::Ident(t.clone())),
+                                obj: Box::new(Expr::Ident(parts.clone())),
                                 index: Box::new(Expr::Int(i as i64)),
                             },
                         });
@@ -234,6 +240,7 @@ impl Parser {
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
                 let body = self.parse_simple_body()?;
+                let var = names.names.remove(0);
                 return Ok(Stmt::For { var, iter, body });
             }
             Tok::Unsafe => {
@@ -318,27 +325,18 @@ impl Parser {
             }
             Tok::Let | Tok::Mut => {
                 let mutable = matches!(self.advance(), Tok::Mut);
-                let name = self.ident()?;
+                let mut names = self.parse_names()?;
                 // Destructuring: `let a, b, ... = expr` binds each element of a
                 // list/tuple-shaped RHS. Lowered here to a temp + indexed lets
                 // (parser-only, so backends stay byte-identical).
-                if self.check(&Tok::Comma) {
-                    let mut names = vec![name];
-                    while self.eat(&Tok::Comma) {
-                        names.push(self.ident()?);
-                    }
+                if names.names.len() > 1 {
                     self.expect(&Tok::Assign)?;
-                    let line = self.line();
-                    let mut values = self.values_for(names.len(), line)?;
-                    let value = if values.len() == 1 {
-                        values.remove(0)
-                    } else {
-                        Expr::List(values)
-                    };
-                    let stmt = self.lower_destructure(names, value, mutable)?;
+                    let value = self.value_for(&names)?;
+                    let stmt = self.lower_destructure(names.names, value, mutable)?;
                     self.end_stmt()?;
                     return Ok(stmt);
                 }
+                let name = names.names.remove(0);
                 let ty = if self.eat(&Tok::Colon) {
                     self.parse_type()?
                 } else {
@@ -362,7 +360,7 @@ impl Parser {
                 ) {
                     Stmt::Return(None)
                 } else {
-                    Stmt::Return(Some(self.parse_expr()?))
+                    Stmt::Return(Some(self.parse_result()?))
                 }
             }
             Tok::Break => {
@@ -415,7 +413,7 @@ impl Parser {
                 ) {
                     Stmt::Yield(None)
                 } else {
-                    Stmt::Yield(Some(self.parse_expr()?))
+                    Stmt::Yield(Some(self.parse_result()?))
                 }
             }
             _ => {
@@ -893,11 +891,45 @@ impl Parser {
         }
         matches!(
             self.toks.get(idx).map(|t| &t.tok),
-            Some(Tok::Colon | Tok::If | Tok::Comma)
+            Some(Tok::Colon | Tok::If | Tok::Comma | Tok::Pipe)
         )
     }
 
-    // match SUBJ: / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
+    /// The values of `case 1 | 2`: either of them matches.
+    fn parse_alternatives(&mut self, out: &mut Vec<Expr>) -> PResult<()> {
+        fn split(e: Expr, out: &mut Vec<Expr>) {
+            match e {
+                Expr::Binary {
+                    op: BinOp::BitOr,
+                    lhs,
+                    rhs,
+                } => {
+                    split(*lhs, out);
+                    split(*rhs, out);
+                }
+                e => out.push(e),
+            }
+        }
+        let at = self.place(self.pos);
+        let first = out.len();
+        split(self.parse_bp(0)?, out);
+        for value in &out[first..] {
+            match value {
+                Expr::Ident(name) if name == "_" => {
+                    return Err(format!("{at}: `_` matches every value, so it stands alone: `case _:`"));
+                }
+                Expr::Range { .. } => {
+                    return Err(format!(
+                        "{at}: `case` compares with single values; for a range write `case n if n in 1..5:`"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // match SUBJ: / case PAT [| PAT...] / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
     pub(super) fn parse_match(&mut self) -> PResult<Stmt> {
@@ -1022,7 +1054,7 @@ impl Parser {
                     if self.eat(&Tok::LParen) {
                         if multi {
                             return Err(
-                                "cannot destructure enum payload in comma-separated or-pattern"
+                                "cannot destructure enum payload in a pattern with alternatives"
                                     .into(),
                             );
                         }
@@ -1077,10 +1109,10 @@ impl Parser {
                     } else {
                         mixed_match = true;
                     }
-                    if self.eat(&Tok::Comma) {
+                    if self.eat(&Tok::Comma) || self.eat(&Tok::Pipe) {
                         if !destructure.is_empty() {
                             return Err(
-                                "cannot combine payload destructuring with comma-separated patterns"
+                                "cannot combine payload destructuring with alternatives"
                                     .into(),
                             );
                         }
@@ -1155,14 +1187,14 @@ impl Parser {
                     bind = Some(name);
                     self.advance();
                 } else {
-                    alts.push(self.parse_bp(0)?);
+                    self.parse_alternatives(&mut alts)?;
                 }
             } else {
-                alts.push(self.parse_bp(0)?);
+                self.parse_alternatives(&mut alts)?;
             }
             // or-pattern: more comma-separated values (only for value patterns)
             while bind.is_none() && self.eat(&Tok::Comma) {
-                alts.push(self.parse_bp(0)?);
+                self.parse_alternatives(&mut alts)?;
             }
             if bind.is_none() {
                 mixed_match = true;

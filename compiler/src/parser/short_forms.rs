@@ -170,6 +170,18 @@ impl Parser {
             ));
         }
         let values = self.values_for(targets.len(), line)?;
+        let star = targets.iter().find_map(|t| match t {
+            Expr::Deref(name) => match &**name {
+                Expr::Ident(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let (Some(name), 1) = (star, values.len()) {
+            return Err(format!(
+                "line {line}: `*{name}` stores through a pointer here; to collect what is left over in a list, write `let` before the first name"
+            ));
+        }
         let id = self.mtemp;
         self.mtemp += 1;
         let temps: Vec<Expr> = if values.len() == 1 {
@@ -207,10 +219,7 @@ impl Parser {
     /// The values behind the `=` of an assignment to `count` targets: as many,
     /// or a single one that holds them all.
     pub(super) fn values_for(&mut self, count: usize, line: usize) -> PResult<Vec<Expr>> {
-        let mut values = vec![self.parse_expr()?];
-        while self.eat(&Tok::Comma) {
-            values.push(self.parse_expr()?);
-        }
+        let values = self.parse_values()?;
         if values.len() != 1 && values.len() != count {
             return Err(format!(
                 "line {line}: {count} names stand before `=` and {} values behind it",
@@ -237,6 +246,9 @@ impl Parser {
         let (params, is_method) = self.parse_params()?;
         if is_method {
             return refuse("a `self`");
+        }
+        if params.iter().any(|p| p.is_rest) {
+            return refuse("a `*` parameter");
         }
         if params.iter().any(|p| p.default.is_some()) {
             return refuse("default values");

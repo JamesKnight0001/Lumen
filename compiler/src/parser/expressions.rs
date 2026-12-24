@@ -214,16 +214,22 @@ impl Parser {
     }
 
     pub(super) fn lower_pipe(lhs: Expr, rhs: Expr) -> Expr {
+        fn place(args: &mut Vec<Expr>, lhs: Expr) {
+            let slot = args
+                .iter_mut()
+                .map(|a| match crate::call_args::named_value(a) {
+                    Some(_) => crate::call_args::named_value(a).expect("a named argument"),
+                    None => a,
+                })
+                .find(|a| matches!(a, Expr::Ident(s) if s == "_"));
+            match slot {
+                Some(slot) => *slot = lhs,
+                None => args.insert(0, lhs),
+            }
+        }
         match rhs {
             Expr::Call { callee, mut args } => {
-                if let Some(pos) = args
-                    .iter()
-                    .position(|a| matches!(a, Expr::Ident(s) if s == "_"))
-                {
-                    args[pos] = lhs;
-                } else {
-                    args.insert(0, lhs);
-                }
+                place(&mut args, lhs);
                 Expr::Call { callee, args }
             }
             Expr::Method {
@@ -231,14 +237,7 @@ impl Parser {
                 name,
                 mut args,
             } => {
-                if let Some(pos) = args
-                    .iter()
-                    .position(|a| matches!(a, Expr::Ident(s) if s == "_"))
-                {
-                    args[pos] = lhs;
-                } else {
-                    args.insert(0, lhs);
-                }
+                place(&mut args, lhs);
                 Expr::Method { obj, name, args }
             }
             Expr::Field { obj, name } => Expr::Method {
@@ -255,28 +254,78 @@ impl Parser {
 
     /// The arguments of a call after its `(`, and the `)`.
     fn parse_call_args(&mut self) -> PResult<Vec<Expr>> {
+        let open = self.toks[self.pos - 1].line as u32;
         let mut args = Vec::new();
-        if !self.check(&Tok::RParen) {
-            loop {
-                // `end=`: a word of Lumen as the name of an argument.
-                if self.toks.get(self.pos + 1).is_some_and(|t| t.tok == Tok::Assign) {
-                    self.advance();
-                    break;
+        let mut has_names = false;
+        while !self.check(&Tok::RParen) {
+            let at = self.pos;
+            match self.toks.get(at + 1).map(|t| &t.tok) {
+                Some(Tok::Assign) => {
+                    args.push(self.parse_named_arg()?);
+                    has_names = true;
                 }
-                args.push(self.parse_expr()?);
-                if !self.comma_continues(&Tok::RParen) {
-                    break;
+                Some(Tok::Colon) if self.check_ident() => {
+                    return Err(format!(
+                        "{}: after an argument without a name, a name is followed by `=`: write `{}=…`",
+                        self.place(at + 1),
+                        self.ident()?
+                    ));
+                }
+                _ if has_names => {
+                    return Err(format!(
+                        "{}: an argument without a name cannot follow one with a name; put it before them, or name it too",
+                        self.place(at)
+                    ));
+                }
+                _ => {
+                    let value = self.parse_expr()?;
+                    if self.check(&Tok::For) {
+                        return self.parse_comprehension_arg(value, open, args.is_empty());
+                    }
+                    args.push(value);
                 }
             }
-        }
-        if self.check(&Tok::Assign) {
-            return Err(format!(
-                "{}: arguments cannot be named with `=`; pass them in order, or write `name: value` for the fields of a struct",
-                self.place(self.pos)
-            ));
+            if self.check(&Tok::Assign) {
+                return Err(format!(
+                    "{}: only a name can stand before `=` in a call; write `==` to compare",
+                    self.place(self.pos)
+                ));
+            }
+            if !self.comma_continues(&Tok::RParen) {
+                break;
+            }
         }
         self.expect(&Tok::RParen)?;
         Ok(args)
+    }
+
+    /// `name=value` in a call.
+    fn parse_named_arg(&mut self) -> PResult<Expr> {
+        let place = self.place(self.pos);
+        let name = match self.advance() {
+            Tok::Ident(name) => name,
+            other => match crate::lexer::keyword_spelling(&other) {
+                Some(word) => word.to_string(),
+                None => return Err(format!("{place}: only a name can stand before `=` in a call; write `==` to compare")),
+            },
+        };
+        self.expect(&Tok::Assign)?;
+        Ok(crate::call_args::named(&place, name, self.parse_expr()?))
+    }
+
+    /// `sum(x * x for x in xs)`: a comprehension that is the only argument
+    /// needs no brackets.
+    fn parse_comprehension_arg(&mut self, elem: Expr, line: u32, alone: bool) -> PResult<Vec<Expr>> {
+        let place = self.place(self.pos);
+        self.advance();
+        let list = self.list_comprehension(elem, line)?;
+        if !alone || !self.check(&Tok::RParen) {
+            return Err(format!(
+                "{place}: a comprehension beside other arguments needs brackets, as in `f([x for x in xs], y)`"
+            ));
+        }
+        self.advance();
+        Ok(vec![list])
     }
 
     pub(super) fn parse_postfix(&mut self) -> PResult<Expr> {
@@ -323,15 +372,7 @@ impl Parser {
                     if self.check(&Tok::LParen) {
                         self.advance();
                         let mut margs = vec![e, Expr::Str(std::sync::Arc::new(name.into()))];
-                        if !self.check(&Tok::RParen) {
-                            loop {
-                                margs.push(self.parse_expr()?);
-                                if !self.comma_continues(&Tok::RParen) {
-                                    break;
-                                }
-                            }
-                        }
-                        self.expect(&Tok::RParen)?;
+                        margs.append(&mut self.parse_call_args()?);
                         e = Expr::Call {
                             callee: Box::new(Expr::Ident("#opt_method".into())),
                             args: margs,
@@ -354,32 +395,11 @@ impl Parser {
                     }
 
                     if self.check(&Tok::Colon) {
-                        self.advance();
-                        let hi = if self.check(&Tok::RBracket) {
-                            None
-                        } else {
-                            Some(Box::new(self.parse_expr()?))
-                        };
-                        self.expect(&Tok::RBracket)?;
-                        e = Expr::Slice {
-                            obj: Box::new(e),
-                            lo: None,
-                            hi,
-                        };
+                        e = self.parse_slice(e, None)?;
                     } else {
                         let first = self.parse_expr()?;
-                        if self.eat(&Tok::Colon) {
-                            let hi = if self.check(&Tok::RBracket) {
-                                None
-                            } else {
-                                Some(Box::new(self.parse_expr()?))
-                            };
-                            self.expect(&Tok::RBracket)?;
-                            e = Expr::Slice {
-                                obj: Box::new(e),
-                                lo: Some(Box::new(first)),
-                                hi,
-                            };
+                        if self.check(&Tok::Colon) {
+                            e = self.parse_slice(e, Some(first))?;
                         } else if self.eat(&Tok::Comma) {
                             let mut type_args = vec![expr_to_type_syntax(&first)?];
                             if !self.check(&Tok::RBracket) {
@@ -424,7 +444,9 @@ impl Parser {
         if !self.check(&Tok::RParen) {
             loop {
                 let name = self.ident()?;
-                self.expect(&Tok::Colon)?;
+                if !self.eat(&Tok::Assign) {
+                    self.expect(&Tok::Colon)?;
+                }
                 let val = self.parse_expr()?;
                 args.push((name, val));
                 if !self.comma_continues(&Tok::RParen) {
@@ -519,8 +541,20 @@ impl Parser {
                 let mut params = Vec::new();
                 if !self.check(&Tok::RParen) {
                     loop {
+                        if matches!(self.peek(), Tok::Star | Tok::StarStar) {
+                            return Err(format!(
+                                "{}: only a function with a name can have a `*` parameter; write `fn f(*rest):`",
+                                self.place(self.pos)
+                            ));
+                        }
                         params.push(self.ident()?);
-                        if !self.eat(&Tok::Comma) {
+                        if self.check(&Tok::Assign) {
+                            return Err(format!(
+                                "{}: only a function with a name can have default values; write `fn f(x = 1):`",
+                                self.place(self.pos)
+                            ));
+                        }
+                        if !self.comma_continues(&Tok::RParen) {
                             break;
                         }
                     }
@@ -579,7 +613,9 @@ impl Parser {
                 // either way, then branch on what follows.
                 if self.check(&Tok::For) {
                     self.advance();
-                    return self.list_comprehension(first, line);
+                    let list = self.list_comprehension(first, line)?;
+                    self.expect(&Tok::RBracket)?;
+                    return Ok(list);
                 }
                 let mut elems = vec![first];
                 if self.comma_continues(&Tok::RBracket) {

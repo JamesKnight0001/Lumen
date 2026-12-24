@@ -17,7 +17,10 @@ pub(crate) fn embed_files(prog: &mut Program, dir: &Path) -> Result<(), String> 
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => pass.function(f),
-            Item::Struct(s) => s.methods.iter_mut().for_each(|m| pass.function(m)),
+            Item::Struct(s) => {
+                s.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|d| pass.expr(d));
+                s.methods.iter_mut().for_each(|m| pass.function(m));
+            }
             Item::Const { value, .. } | Item::Static { value, .. } => pass.expr(value),
             Item::Stmt(s) => pass.stmt(s),
             _ => {}

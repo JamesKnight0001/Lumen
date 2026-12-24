@@ -22,6 +22,8 @@ pub struct ReplLifter {
     cells: HashSet<String>,
     /// Builtin names that earlier submissions defined.
     pub names: crate::builtin_names::UserNames,
+    /// The parameters of the functions that earlier submissions defined.
+    pub(crate) signatures: crate::call_args::Signatures,
     /// Imports of earlier submissions, with the directory they start from.
     imports: Vec<(ImportDef, std::path::PathBuf)>,
     /// Module variables that are set up already.
@@ -485,6 +487,7 @@ fn dynamic_param(name: String) -> Param {
         ty: Type::Dynamic,
         default: None,
         is_restrict: false,
+        is_rest: false,
     }
 }
 

@@ -92,7 +92,8 @@ match status:
 Patterns:
 
 - **literal** (`case 200:`) matches when the value equals it.
-- **or-pattern** (`case 1, 2, 3:`) matches any of the listed values.
+- **or-pattern** (`case 1 | 2 | 3:` or `case 1, 2, 3:`) matches any of the
+  listed values. `|` does not compute a bitwise or here.
 - **binding** (`case code:`) always matches and binds the value to that name.
 - **wildcard** (`case _:`) always matches and binds nothing.
 - **guard** (`case _ if x > 0:`) adds a bool condition that must also hold.

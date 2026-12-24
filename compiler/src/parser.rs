@@ -10,6 +10,7 @@ mod statements;
 mod expressions;
 mod comprehension;
 mod short_forms;
+mod unpacking;
 mod enums;
 mod fstring;
 use enums::*;
@@ -28,6 +29,8 @@ pub struct Parser {
     // and a counter for the fresh temp names. See plan/match-design.md.
     mprelude: Vec<Stmt>,
     mtemp: usize,
+    /// The other modules of `import a, b`.
+    more_items: Vec<Item>,
     /// Where the last `x in xs` ended, and its operator.
     member_end: Option<(usize, usize)>,
     // enum NAME { variants }: collected during parse, then a post-parse pass
@@ -55,6 +58,7 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
@@ -70,6 +74,7 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
@@ -175,8 +180,12 @@ impl Parser {
         ) {
             Ok(())
         } else {
+            let help = match self.peek() {
+                Tok::Comma => "; several values need brackets, as in `[a, b]`",
+                _ => "",
+            };
             Err(format!(
-                "{}: expected the end of the line, found {}",
+                "{}: expected the end of the line, found {}{help}",
                 self.place(self.pos),
                 self.peek()
             ))
@@ -250,6 +259,7 @@ impl Parser {
                 items.push(Item::Stmt(p));
             }
             items.push(item);
+            items.append(&mut self.more_items);
             self.skip_newlines();
         }
         // Rewrite every NAME.Variant access into its discriminant string.

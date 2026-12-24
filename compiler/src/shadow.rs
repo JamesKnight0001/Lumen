@@ -93,7 +93,7 @@ pub(crate) fn separate_names(prog: &mut Program, options: &Options) {
         values: prog
             .iter()
             .filter_map(|i| match i {
-                Item::Fn(f) if f.params.iter().all(|p| p.default.is_none()) => Some(f.name.clone()),
+                Item::Fn(f) if f.params.iter().all(|p| p.default.is_none() && !p.is_rest) => Some(f.name.clone()),
                 _ => None,
             })
             .collect(),
@@ -129,7 +129,7 @@ fn defines_type(prog: &mut Program) -> bool {
 }
 
 /// Call `f` with every name that a parameter or a statement binds.
-fn for_each_binding(prog: &mut Program, f: &mut dyn FnMut(&str)) {
+pub(crate) fn for_each_binding(prog: &mut Program, f: &mut dyn FnMut(&str)) {
     let mut function = |def: &mut FnDef| {
         def.params.iter().for_each(|p| f(&p.name));
         block_bindings(&mut def.body, f);
@@ -263,7 +263,10 @@ impl Pass {
         for item in prog.iter_mut() {
             match item {
                 Item::Fn(f) => self.function(f),
-                Item::Struct(s) => s.methods.iter_mut().for_each(|m| self.function(m)),
+                Item::Struct(s) => {
+                    s.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|d| self.expr(d));
+                    s.methods.iter_mut().for_each(|m| self.function(m));
+                }
                 _ => {}
             }
         }

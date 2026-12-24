@@ -97,6 +97,17 @@ print(xs[:2])      # [10, 20]   (open start)
 print(xs[:])       # [10, 20, 30, 40, 50]  (a full copy)
 ```
 
+`xs[lo:hi:step]` takes every `step`-th item. A negative step walks backwards,
+so `lo` is the larger bound then. The bounds mean the same as in Python. A step
+of 0 is an error.
+
+```lumen
+let xs = [10, 20, 30, 40, 50]
+print(xs[::2])     # [10, 30, 50]
+print(xs[::-1])    # [50, 40, 30, 20, 10]
+print(xs[3:0:-2])  # [40, 20]
+```
+
 ## List comprehensions
 
 Write `[expression for name in iterable]`. Add `if condition` after the
@@ -120,6 +131,14 @@ print([n for n in 0..10 if n % 2 == 0])   # [0, 2, 4, 6, 8]
 print([c for c in "lumen"])               # ["l", "u", "m", "e", "n"]
 print([key for key in {"a": 1, "b": 2}])  # ["a", "b"]
 print(["even" if n % 2 == 0 else "odd" for n in 0..3])
+```
+
+As the only argument of a call, a comprehension needs no brackets of its own.
+The list is built before the call:
+
+```lumen
+print(sum(n * n for n in 1..4))           # 14
+print(any(n > 2 for n in [1, 2, 3]))      # true
 ```
 
 A comprehension can have several `for` clauses, each with its own `if`. The

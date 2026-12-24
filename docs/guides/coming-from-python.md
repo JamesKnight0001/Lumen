@@ -21,7 +21,9 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `xs.append(v)` | `xs.push(v)` (`append` also works) |
 | `xs[-1]` | `xs[len(xs) - 1]` |
 | `xs.pop()`, `xs.pop(0)` | `xs.pop()`, `xs.pop(0)` |
-| `sorted(xs, key=len)` | `sorted(xs, len)` |
+| `sorted(xs, key=len, reverse=True)` | `sorted(xs, key=len, reverse=true)` |
+| `xs[::-1]`, `a, *rest = xs` | `xs[::-1]`, `let a, *rest = xs` |
+| `print(x, end="")` | `print(x, end="")` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
 | `[a + b for a, b in pairs]` | `[a + b for a, b in pairs]` |
 | `{k: v for k, v in pairs if v}` | `{k: v for k, v in pairs if v > 0}` (the condition is a `bool`) |
@@ -172,13 +174,13 @@ is 3 where Python gives 2.
 
 ## Closures
 
-Nested `fn name():` declarations are not supported. Bind an anonymous function
-with `let`. It can change the variables around it without `nonlocal`.
+A function inside a function can change the variables around it without
+`nonlocal`.
 
 ```lumen
 fn make_counter():
     let n = 0
-    let next = fn():
+    fn next():
         n += 1
         return n
     return next
@@ -190,9 +192,10 @@ print(counter())                  # 2
 
 ## Functions and arguments
 
-Default values work. Pass arguments by position: Lumen has no keyword
-arguments for functions, and no `*args` or `**kwargs`. A default is evaluated
-on every call, so a `[]` default starts empty each time.
+Default values, `name=value` arguments and `*args` work. There is no
+`**kwargs`: take a map. A function that is held in a variable has no parameter
+names, so call it with the arguments in order. A default is evaluated on every
+call, so a `[]` default starts empty each time.
 
 ```lumen
 fn add(item, bag = []):

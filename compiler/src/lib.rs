@@ -12,6 +12,7 @@ pub mod builtin_names;
 pub mod builtins;
 mod c_text;
 pub mod cabi;
+mod call_args;
 mod casts;
 pub mod codegen;
 mod compound;
@@ -477,12 +478,14 @@ pub fn compile_with_target(
         entry: true,
         hosted: target.is_some(),
     };
-    if target.is_some() {
-        prelude::add_import(&mut program, &Default::default());
+    match target {
+        Some(_) => prelude::add_import(&mut program, &Default::default()),
+        None => prelude::refuse(&mut program).map_err(CompileError::Parse)?,
     }
     shadow::separate_names(&mut program, &options);
     imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
+    call_args::expand_program(&mut program, &mut Default::default(), target.is_some())?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
     typecheck::check_program(&program).map_err(CompileError::Parse)?;
@@ -525,6 +528,7 @@ pub fn compile_repl_submission(
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
+    call_args::expand_program(&mut program, &mut lifter.signatures, true)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut lifter.names);
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;

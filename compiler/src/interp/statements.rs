@@ -482,6 +482,7 @@ impl Interp {
                             ty: Type::Dynamic,
                             default: None,
                             is_restrict: false,
+                            is_rest: false,
                         });
                         implicit.push(env.get(name).unwrap_or(global).clone());
                     }

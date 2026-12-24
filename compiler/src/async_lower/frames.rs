@@ -17,12 +17,14 @@ impl Lowerer {
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
             Field {
                 name: "__val".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
         ];
         for v in &frame_vars {
@@ -31,6 +33,7 @@ impl Lowerer {
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             });
         }
 
@@ -180,30 +183,35 @@ impl Lowerer {
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
             Field {
                 name: "__done".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
             Field {
                 name: "__result".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
             Field {
                 name: "__error".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
             Field {
                 name: "__sub".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             },
         ];
         for v in &frame_vars {
@@ -212,6 +220,7 @@ impl Lowerer {
                 ty: Type::Unknown,
                 is_volatile: false,
                 bit_width: None,
+                default: None,
             });
         }
 

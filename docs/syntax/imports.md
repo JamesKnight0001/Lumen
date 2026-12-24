@@ -30,6 +30,10 @@ Run `lumen run main.lm` in that directory.
 | `import pkg.util` | `pkg/util.lm` | `util.format_name("Ada")` if the file defines `format_name` |
 | `from greet import shout` | `greet.lm` | `shout("ready")` |
 
+One line can name several modules, `import math, json as j`, and several names,
+`from greet import shout, greeting`. Names in parentheses may stand on several
+lines.
+
 Built-in modules take the same forms:
 
 ```lumen
@@ -106,6 +110,10 @@ pub fn double(x) = scale(x)   # exported to importers
 When a module marks any declaration with `pub` (or `export`), only `pub`/`export` items are visible to importers; accessing a private symbol from outside raises a compile-time import error. Legacy modules without any `pub` declarations keep all top-level items visible for backward compatibility.
 
 ## Packages, manifests (`lumen.toml`), and tests
+
+The names of the parameters of a `pub fn`, and of the fields of a `pub struct`,
+are part of what a package promises: callers can write `scale(x, factor=2)`.
+Renaming one breaks such callers, so treat it like renaming the function.
 
 Lumen supports both modern multi-file `lumen.toml` + `lumen.lock` packages and single-file `lumen.pkg` dependencies. Create a reusable library package with:
 

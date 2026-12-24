@@ -40,8 +40,8 @@ be at most eight in a native call.
 
 ## Default arguments
 
-A parameter can carry a default with `= expression`. A direct call
-evaluates each omitted default in the caller's scope.
+A parameter can carry a default with `= expression`. Names in it mean what they
+mean where the function is written, not in the caller.
 
 ```lumen
 fn power(base, exp=2):
@@ -55,11 +55,52 @@ fn main():
     print(power(2, 10))  # 1024
 ```
 
-Every parameter after the first default also needs a default. As a value,
+A default is computed for each call that needs it. Every parameter after the
+first default also needs a default. As a value,
 such as in `[1, 2].map(power)`, a function takes only the arguments without a
 default. For a method
 with a computed default and an unknown receiver type, supply the argument
 explicitly if the native compiler cannot resolve the call.
+
+## Named arguments
+
+An argument can name its parameter: `name=value`. Named arguments come after
+the others and in any order. They are evaluated in the order you write them.
+
+```lumen
+fn area(width, height=2, unit="cm"):
+    return f"{width}x{height} {unit}"
+
+print(area(3, unit="mm"))             # 3x2 mm
+print(area(height=5, width=4))        # 4x5 cm
+```
+
+This works for functions, structs, enum variants and methods, for the functions
+of the built-in modules by the names in the [library reference](library.md),
+and for `print(…, sep=, end=, flush=)`, `sorted(…, key=, reverse=)`,
+`xs.sort(key=, reverse=)`, `max` and `min(…, key=, default=)` and
+`enumerate(…, start=)`. A name that the function does not have, or one given
+twice, is an error when the program is compiled. A function value has no
+parameter names, so `let f = area` can only be called with arguments in order.
+
+## Any number of arguments
+
+A parameter `*rest` is a list of the arguments that are left over. Parameters
+after it can only be given by name. `*xs` in the call passes the items of a
+list.
+
+```lumen
+fn total(label, *numbers, unit=""):
+    return f"{label}: {sum(numbers)}{unit}"
+
+print(total("none"))                  # none: 0
+print(total("some", 1, 2, unit="kg")) # some: 3kg
+let weights = [4, 5]
+print(total("list", *weights))        # list: 9
+```
+
+Such a function cannot be used as a value or exported to C. There is no
+`**options`: take a map.
 
 ## Functions are values
 

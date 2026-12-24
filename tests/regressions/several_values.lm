@@ -1,0 +1,124 @@
+# Several values at once, alternatives, defaults of fields, slices with a step.
+import json, math as m
+from math import (
+    floor,
+    ceil,
+)
+
+const LIMIT = 40
+
+fn start():
+    print("start")
+    return [1]
+
+struct Job:
+    name: str
+    tries: int = 3
+    limit: int = LIMIT + 2
+    log: list = start()
+
+struct Pair[T]:
+    a: T
+    b: int = 7
+
+fn bounds(xs):
+    return xs[0], xs[len(xs) - 1]
+
+fn kind(n):
+    match n:
+        case 1 | 2:
+            return "small"
+        case 3 | 4, 5:
+            return "medium"
+        case "a" | "b":
+            return "letter"
+        case x if x == 9 or x == 10:
+            return "big"
+        case _:
+            return "other"
+
+enum Shape:
+    Circle(r)
+    Dot
+    Line
+
+fn name_of(s):
+    match s:
+        case Shape.Dot | Shape.Line:
+            return "thin"
+        case Shape.Circle(r):
+            return f"circle {r}"
+
+fn total(*xs):
+    let t = 0
+    for x in xs:
+        t += x
+    return t
+
+fn tag(name, *parts, sep = "-"):
+    return name + ":" + parts.join(sep)
+
+struct Log:
+    lines: list = []
+
+impl Log:
+    fn add(self, level, *words):
+        self.lines.push(level + " " + words.join(" "))
+
+fn main():
+    print(json.stringify([1]), m.floor(2.5), floor(1.5), ceil(1.5))
+    let lo, hi = bounds([4, 5, 6])
+    print(lo, hi, bounds([1]))
+    print([kind(n) for n in [1, 2, 3, 4, 5, "b", 9, 10, 0]])
+    print(name_of(Shape.Dot), name_of(Shape.Line), name_of(Shape.Circle(2)))
+
+    let LIMIT_HERE = 1
+    print(Job("a"))
+    print(Job("b", 1, 2, []), Job(name: "c", log: [LIMIT_HERE]))
+    let first = Job("d")
+    let second = Job("e")
+    first.log.push(2)
+    print(first.log, second.log)
+    print(Pair[str]("x"), Pair[int](1, 2))
+    print(["p", "q"].map(Job)[1].tries)
+
+    let xs = [0, 1, 2, 3, 4, 5, 6]
+    print(xs[::2], xs[1::2], xs[1:6:2], xs[:5:3], xs[::1])
+    print(xs[::-1], xs[5:1:-1], xs[5:1:-2], xs[-2::-3], xs[:3:-1], xs[2:5:-1], xs[99::-3])
+    print("héllo"[::-1], "abcdef"[1:5:2], [][::2], ""[::-1])
+    for bad in [0, "a", 1.5]:
+        try:
+            print(xs[::bad])
+        catch e:
+            print(e)
+
+    let a, *rest = xs
+    print(a, rest)
+    let *front, z = xs
+    print(front, z)
+    let p, *middle, q = [1, 2]
+    print(p, middle, q)
+    let c, *chars = "xyz"
+    print(c, chars)
+    let one, *more = 1, 2, 3
+    print(one, more)
+    for head, *tail in [[1, 2, 3], [4]]:
+        print(head, tail)
+    print([t for h, *t in [[1, 2], [3, 4, 5]]])
+    try:
+        let u, *v, w = [1]
+        print(u, v, w)
+    catch e:
+        print(e)
+
+    print(total(), total(1), total(1, 2, 3), total(*xs))
+    print(tag("a"), tag("b", "x", "y"), tag("c", "x", "y", sep = "+"), tag("d", sep = "+"))
+    let log = Log()
+    log.add("info")
+    log.add("warn", "a", "b")
+    print(log.lines, Log().lines)
+
+    print(sum(x * x for x in xs), any(x > 5 for x in xs), sorted(-x for x in xs if x > 3))
+    print(",".join(str(x) for x in xs), len(k + v for k, v in [["a", "b"]]))
+
+main()

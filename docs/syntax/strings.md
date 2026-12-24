@@ -128,7 +128,8 @@ be omitted. Bounds clamp to the string length, and negative slice bounds
 count from the end. A single index, `s[i]`, requires `0 <= i < len(s)`.
 A string can hold any bytes. Slice UTF-8 text at character boundaries to get
 readable text: a slice through a multibyte character keeps its bytes, and
-joining the pieces gives the character again.
+joining the pieces gives the character again. With a step, `s[lo:hi:step]`
+takes whole characters of that part, so `s[::-1]` is `s` backwards.
 
 ```lumen
 let s = "hello"
