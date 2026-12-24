@@ -149,8 +149,10 @@ LumenVal lumen_types_check(LumenVal v, LumenVal form, LumenVal place, LumenVal e
     return v;
 }
 
-/* Only the interpreters need it, see src/struct_copies.rs. */
+/* Only the interpreters need these, see src/struct_copies.rs. */
 LumenVal lumen_types_copy(LumenVal v) { return v; }
+LumenVal lumen_types_slice(LumenVal v) { return v; }
+LumenVal lumen_types_copy_array(LumenVal v) { return v; }
 
 /* A field of `owner`, if that is one of the structs in `owners`. */
 LumenVal lumen_types_field(LumenVal v, LumenVal owner, LumenVal owners, LumenVal place) {
