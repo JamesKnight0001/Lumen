@@ -1,6 +1,7 @@
 //! Function and method calls.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 
 impl Codegen {
     pub(super) fn dyn_plans(&self, name: &str, nargs: usize, candidates: &[String]) -> Vec<DynPlan> {
@@ -574,7 +575,7 @@ impl Codegen {
             }
 
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "byte" | "is_digit"
-            | "is_alpha" | "is_space" | "likely" | "unlikely" => {
+            | "is_alpha" | "is_space" | "likely" | "unlikely" | IS_STRUCT => {
                 self.check_arity(&name, args.len(), 1)?;
                 let rt = match name.as_str() {
                     "sum" => "lumen_sum",
@@ -583,6 +584,7 @@ impl Codegen {
                     "abs" => "lumen_abs",
                     "round" => "lumen_round",
                     "type" => "lumen_type",
+                    IS_STRUCT => "lumen_is_struct",
                     "ord" => "lumen_ord",
                     "chr" => "lumen_chr",
                     "byte" => "lumen_byte",
@@ -664,7 +666,8 @@ impl Codegen {
                 out.push_str("    mov rcx, rax\n    call lumen_list_enumerate\n");
                 return Ok(());
             }
-            "zip" => {
+            "zip" | IS_VARIANT => {
+                let rt = if name == "zip" { "lumen_list_zip" } else { "lumen_is_variant" };
                 self.check_arity(&name, args.len(), 2)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 let t0 = self.temp(ctx);
@@ -672,7 +675,7 @@ impl Codegen {
                 self.gen_expr(&args[1], ctx, out)?;
                 let _ = writeln!(
                     out,
-                    "    mov rdx, rax\n    mov rcx, [rbp{t0}]\n    call lumen_list_zip"
+                    "    mov rdx, rax\n    mov rcx, [rbp{t0}]\n    call {rt}"
                 );
                 return Ok(());
             }

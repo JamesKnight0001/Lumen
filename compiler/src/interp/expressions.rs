@@ -1,6 +1,7 @@
 //! Evaluating expressions.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 
 impl Interp {
     pub(crate) fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
@@ -761,20 +762,11 @@ impl Interp {
                         _ => {}
                     },
                     "type" => {
-                        let t = match argvals.first() {
-                            Some(Value::Int(_)) => "i64",
-                            Some(Value::Float(_)) => "f64",
-                            Some(Value::Bool(_)) => "bool",
-                            Some(Value::Str(_)) => "str",
-                            Some(Value::List(_)) => "list",
-                            Some(Value::Map(_)) => "map",
-                            Some(Value::Func(..)) => "fn",
-                            Some(Value::Struct { .. }) => "struct",
-                            Some(Value::CBuf(_)) => "cbuf",
-                            Some(Value::Nil) | None => "nil",
-                        };
-                        return Ok(Value::text(t.to_string()));
+                        let v = argvals.first().unwrap_or(&Value::Nil);
+                        return Ok(Value::text(kind_name(v).to_string()));
                     }
+                    IS_STRUCT => return Ok(Value::Bool(matches!(argvals.first(), Some(Value::Struct { .. })))),
+                    IS_VARIANT => return Ok(Value::Bool(enum_values::is_variant(argvals.first(), argvals.get(1)))),
                     "assert" => {
                         let ok = match argvals.first() {
                             Some(v) => self.value_truthy(v)?,

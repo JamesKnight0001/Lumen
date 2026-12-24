@@ -1,0 +1,37 @@
+Point Shape Shape str
+Res Res.Good(3) Pair Pair(a: 1, b: 2)
+Fault Fault.Lost("a") Oops Oops(why: "x") Cell(item: 4) Cell
+Level.Low Level.High true true
+Shape.Box(1, "q") Shape.Dot Shape.One(nil) Shape.Many(nil, 2, nil)
+[Shape.Box(1, "q"), Shape.Dot] {"k": Shape.One(Shape.Box(1, "q"))} Holder(item: Shape.Box(1, "q"))
+Shape.Box(1, "q") Shape.Dot Shape.Box(1, "q") [Shape.One([Shape.Dot])]
+{"a":null,"b":null} {"Shape.Box(1, \"q\")":1}
+true false false false
+true false true true
+false false false false false false
+true false
+false true
+true true
+true 1 2 false
+[Shape.Dot, Shape.Dot, Shape.One([1])]
+true false
+{Shape.Box(1, "q"): "again", Shape.Dot: "dot", Shape.One([1]): "list"} list false dot 3
+false [Shape.Box(1, "q"), Shape.One([1])]
+500 500 false
+3 true false
+4
+word hi true true 1
+true 1
+box 1 q big box dot other Shape other nil other str other list other Point other Chain
+["dot", "five", "rest", "rest", "rest", "rest", "rest", "big box", "rest", "one", "rest"]
+["box", "five", "rest", "rest", "rest", "rest"]
+1 2 3 4
+red not red
+if let 1
+while let 2
+while let 1
+key
+this match covers the variants of Fault, and the value is not one: add `case _:` for other values
+enum 'Shape' has no field 'sides'; read the payloads of a variant with match
+key not found: Shape.Box(1, "q")
+unsupported operands for +: Shape and i64

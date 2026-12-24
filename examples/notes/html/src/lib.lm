@@ -13,7 +13,7 @@ pub fn escape(text: str) -> str:
     return out.replace("\"", "&quot;").replace("'", "&#39;")
 
 fn show(value):
-    if type(value) == "struct":
+    if type(value) == "Safe":
         return value.markup
     if type(value) == "list":
         return "".join(value.map(show))

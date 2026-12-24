@@ -8,6 +8,7 @@ static int items_eq(LumenVal a, LumenVal b, int depth) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && a != b) {
         int kind = ((LumenObj *)unbox_ptr(a))->kind;
         if (kind == OBJ_LIST || kind == OBJ_MAP) return contents_eq(a, b, depth);
+        if (counts_by_payload(a)) return enums_eq(a, b, depth);
     }
     return keys_eq(a, b);
 }

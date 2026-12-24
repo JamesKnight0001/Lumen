@@ -1,0 +1,22 @@
+pub enum Fault:
+    Lost(str)
+    Late
+
+pub struct Oops:
+    why: str
+
+pub struct Cell[T]:
+    item: T
+
+pub fn lost(name):
+    return Fault.Lost(name)
+
+pub fn cell(n):
+    return Cell[int](n)
+
+pub enum Level:
+    Low
+    High
+
+pub fn low():
+    return Level.Low

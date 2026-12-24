@@ -23,6 +23,7 @@ pub(crate) use struct_keys::MapHost;
 pub(crate) use operators::{cannot_call, index_error, kind_name, not_a_condition, unary_error};
 pub(crate) mod order;
 mod string_methods;
+pub(crate) mod enum_values;
 mod vm_methods;
 pub(crate) mod list_methods;
 pub(crate) mod map_methods;
@@ -420,12 +421,8 @@ impl fmt::Display for Value {
                 write!(f, "<fn {}>", source_name(name))
             }
             Value::Struct { name, fields } => {
-                let fields = fields.borrow();
-                let parts: Vec<String> = fields
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.repr()))
-                    .collect();
-                write!(f, "{}({})", source_name(name), parts.join(", "))
+                let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;
+                write!(f, "{text}")
             }
             Value::CBuf(b) => write!(f, "<cbuf {}>", b.borrow().len()),
         }
@@ -467,12 +464,9 @@ impl Value {
                 LStr::listing("{", &parts, "}")
             }
             Value::Struct { name, fields } => {
-                let fields = fields.borrow();
-                let parts: Vec<LStr> = fields
-                    .iter()
-                    .map(|(k, v)| LStr::entry(k.as_bytes(), &v.repr_depth(depth + 1)))
-                    .collect();
-                LStr::listing(&format!("{}(", source_name(name)), &parts, ")")
+                let show = |v: &Value| Ok::<_, std::convert::Infallible>(v.repr_depth(depth + 1));
+                let Ok(text) = enum_values::struct_text(name, &fields.borrow(), show);
+                text
             }
             other => other.to_string().into(),
         }
@@ -1067,6 +1061,9 @@ pub(crate) fn key_not_found(key: &Value) -> String {
 /// existing field when one is near. Shared by the interpreter and the VM.
 pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &str) -> String {
     let sname = source_name(sname);
+    if fields.first().is_some_and(|(name, _)| **name == *crate::typecheck::ENUM_TAG) {
+        return format!("enum '{sname}' has no field '{fname}'; read the payloads of a variant with match");
+    }
     match closest_name(fname, fields.iter().map(|(k, _)| &**k)) {
         Some(h) => format!("struct '{sname}' has no field '{fname}'; did you mean '{h}'?"),
         None => format!("struct '{sname}' has no field '{fname}'"),
@@ -1117,6 +1114,7 @@ pub(crate) fn closest_name<'a>(name: &str, candidates: impl IntoIterator<Item = 
 
 /// The error for a method that a value other than a struct does not have.
 pub(crate) fn no_method(recv: &Value, name: &str) -> String {
+    let name = source_name(name);
     let kind = match recv {
         Value::List(_) => return crate::arity::no_method(Kind::List, name),
         Value::Map(_) => return crate::arity::no_method(Kind::Map, name),
@@ -1136,6 +1134,7 @@ impl Interp {
     /// "no method" error that names the receiver's type and, when one is
     /// close, the method the program probably meant (LANG-05).
     fn no_method_error(&self, recv: &Value, name: &str) -> String {
+        let name = source_name(name);
         let Value::Struct { name: owner, .. } = recv else {
             return no_method(recv, name);
         };

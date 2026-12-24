@@ -14,7 +14,7 @@ fn __lm_next_item(items):
 
 fn __lm_iterator(items):
     let it = items.__iter__()
-    if type(it) != "struct":
+    if not __lm_is_struct(it):
         raise "for-loop target is not iterable"
     return it
 "##;
@@ -114,7 +114,7 @@ impl Lowerer {
         self.uses_next_item = true;
         let steps = self.fresh("__lm_fst");
         let cell = self.fresh("__lm_fc");
-        out.push(declare(&steps, has_type(&items, "struct")));
+        out.push(declare(&steps, call(crate::builtin_names::IS_STRUCT, ident(&items))));
         out.push(declare(&cell, Expr::Nil));
         out.push(when(
             ident(&steps),

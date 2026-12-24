@@ -17,7 +17,9 @@ print(type(amount), amount / 2)     # f64 3.5
 | string | `"hi"`, `f"x = {x}"` | `"str"` |
 | list | `[1, 2, 3]`, `[]` | `"list"` |
 | map | `{"a": 1}`, `{}` | `"map"` |
-| struct | `Point(x: 1, y: 2)` | `"struct"` |
+| struct | `Point(x: 1, y: 2)` | its name, `"Point"` |
+| variant of an enum with payloads | `Shape.Box(1, 2)`, `Shape.Dot` | the name of the enum, `"Shape"` |
+| variant of an enum without payloads | `Color.Red` | `"str"`: it is a string |
 | function or closure | `fn(x) = x + 1` | `"fn"` |
 | C buffer | `cffi.cbuf(8)` | `"cbuf"` |
 | nil | `nil` | `"nil"` |
@@ -199,7 +201,9 @@ print([1, 2] == [2, 1], [1, 2] in [[1, 2], 3])   # false true
 ```
 
 A struct is compared by its `__eq__` method. Without one, a struct is equal only
-to itself, as are functions and byte buffers. As the key of a map, a list or a
+to itself, as are functions and byte buffers. Two values of an
+[enum with payloads](structs.md#tagged-enums-with-payloads) are equal when they
+are the same variant and their payloads are equal. As the key of a map, a list or a
 map counts by identity: only the same object finds the entry.
 
 ```lumen

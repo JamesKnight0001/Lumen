@@ -217,12 +217,7 @@ impl Interp {
                     };
                 }
                 let snap = fields.borrow().clone();
-                let mut parts = Vec::with_capacity(snap.len());
-                for (k, val) in &snap {
-                    let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(LStr::entry(k.as_bytes(), &vs));
-                }
-                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
+                super::enum_values::struct_text(name, &snap, |v| self.format_val(v, false, depth + 1))
             }
             other => Ok(other.to_string().into()),
         }
@@ -350,7 +345,7 @@ impl Interp {
     }
 }
 
-/// A value's type for an error message: what `type()` says, or a struct's name.
+/// What `type()` says.
 pub(crate) fn kind_name(v: &Value) -> &str {
     match v {
         Value::Int(_) => "i64",

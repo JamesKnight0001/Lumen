@@ -692,16 +692,7 @@ void lumen_assert(LumenVal cond) {
 }
 
 LumenVal lumen_type(LumenVal v) {
-    const char *t;
-    if (is_double(v)) t = "f64";
-    else if (is_int(v)) t = "i64";
-    else if (lumen_is_bool(v)) t = "bool";
-    else if (lumen_is_nil(v)) t = "nil";
-    else if (lumen_is_ptr(v)) {
-        LumenObj *o = unbox_ptr(v);
-        t = o->kind == OBJ_STR ? "str" : o->kind == OBJ_LIST ? "list" : o->kind == OBJ_MAP ? "map" : o->kind == OBJ_FUNC ? "fn" : o->kind == OBJ_CBUF ? "cbuf" : "struct";
-    } else t = "unknown";
-    return lumen_str_new(t);
+    return lumen_str_new(lumen_kind_name(v));
 }
 
 static LumenStr *as_str(LumenVal v) {

@@ -307,9 +307,15 @@ static size_t lumen_edit_distance(const char *a, const char *b) {
     return prev[lb];
 }
 
+static int is_enum_struct(const LumenStruct *s);
 /* Missing-field error worded as the interpreter and VM word it:
    struct 'P' has no field 'y'; did you mean 'x'? */
 static void lumen_die_no_field(LumenStruct *s, const char *fname) {
+    if (is_enum_struct(s)) {
+        char b[256];
+        snprintf(b, sizeof b, "enum '%s' has no field '%s'; read the payloads of a variant with match", lumen_source_name(s->name), fname);
+        lumen_die(b);
+    }
     size_t limit = strlen(fname) <= 4 ? 1 : 2, best_d = (size_t)-1;
     const char *best = NULL;
     for (size_t i = 0; i < s->nfields; i++) {
@@ -387,7 +393,7 @@ static double rt_number(LumenVal v, const char *who) {
     snprintf(message, sizeof message, "%s: expected a number", who);
     lumen_die(message);
 }
-/* A value's type for an error message: what type() says, or a struct's name. */
+/* What type() says. */
 static const char *lumen_kind_name(LumenVal v) {
     if (is_double(v)) return "f64";
     if (is_int(v)) return "i64";
@@ -748,7 +754,10 @@ int lumen_truthy(LumenVal v) {
     }
 }
 
-/* The equality of map keys: lists and maps count by identity. */
+/* The equality of map keys: lists, maps and structs count by identity, enum
+   values by their contents. */
+static int counts_by_payload(LumenVal v);                 /* enum_values.c */
+static int enums_eq(LumenVal a, LumenVal b, int depth);
 static int keys_eq(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
         void *fn = lumen_find_op(a, LUMEN_OP_EQ);
@@ -770,6 +779,7 @@ static int keys_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
+        if (counts_by_payload(a)) return enums_eq(a, b, 0);
         // The same object matched the pointer check above, and distinct
         // objects are unequal. The interpreter's values_eq does the same.
         return 0;

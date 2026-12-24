@@ -1,0 +1,211 @@
+# LANG-95: `type` names a struct or an enum, a variant prints as it is written,
+# and variants compare by their contents.
+import json
+import set
+import enum_values_mod as faults
+
+enum Shape:
+    Dot
+    Box(int, str)
+    Many(any, any, any)
+    One(any)
+
+enum Res[T]:
+    Good(T)
+    Bad(str)
+
+enum Color:
+    Red
+    Green
+
+enum Chain:
+    End
+    Link(any, any)
+
+enum Word:
+    Text(str)
+
+impl Word:
+    fn __eq__(self, other): return self.low() == other.low()
+    fn __hash__(self): return self.low().len()
+    fn __str__(self): return "word " + self.low()
+    fn low(self):
+        match self:
+            case Word.Text(s):
+                return s.lower()
+
+struct Point:
+    x: int
+
+struct Pair[T]:
+    a: T
+    b: T
+
+struct Holder:
+    item: any
+
+struct Same:
+    n: int
+
+impl Same:
+    fn __eq__(self, other): return self.n == other.n
+    fn __hash__(self): return self.n
+
+fn chain(n):
+    let c = Chain.End
+    for i in range(n):
+        c = Chain.Link(i, c)
+    return c
+
+fn kind(v):
+    match v:
+        case Shape.Box(n, _) if n > 5:
+            return "big box"
+        case Shape.Box(n, s):
+            return f"box {n} {s}"
+        case Shape.Dot:
+            return "dot"
+        case _:
+            return "other " + type(v)
+
+# A name with a guard between the variants, and nested patterns
+fn between(v):
+    match v:
+        case Shape.Dot:
+            return "dot"
+        case n if n == 5:
+            return "five"
+        case Shape.Box(n, _) if n > 5:
+            return "big box"
+        case Shape.One(inner):
+            return "one"
+        case _:
+            return "rest"
+
+fn last_guard(v):
+    let said = "nothing"
+    match v:
+        case Shape.Box(_, _):
+            said = "box"
+        case n if n == 5:
+            said = "five"
+        case _:
+            said = "rest"
+    return said
+
+# A case that ends in a match of its own
+fn inside(x, y):
+    match x:
+        case faults.Fault.Lost(_):
+            return 1
+        case faults.Fault.Late:
+            match y:
+                case faults.Fault.Lost(s) if s == "a":
+                    return 2
+                case faults.Fault.Lost(_):
+                    return 3
+                case faults.Fault.Late:
+                    return 4
+
+fn only(v):
+    match v:
+        case Color.Red:
+            return "red"
+        case _:
+            return "not red"
+
+fn good(r):
+    match r:
+        case faults.Fault.Lost(what):
+            return what
+        case faults.Fault.Late:
+            return "late"
+
+fn hidden(v):
+    return v.sides
+
+fn main():
+    # Names
+    print(type(Point(1)), type(Shape.Dot), type(Shape.Box(1, "q")), type(Color.Red))
+    let good_one: Res[int] = Res[int].Good(3)
+    print(type(good_one), good_one, type(Pair[int](1, 2)), Pair[int](1, 2))
+    print(type(faults.lost("a")), faults.lost("a"), type(faults.Oops("x")), faults.Oops("x"), faults.cell(4), type(faults.cell(4)))
+
+    print(faults.low(), faults.Level.High, faults.low() == faults.Level.Low, "Level.Low" == faults.low())
+
+    # Text
+    let box = Shape.Box(1, "q")
+    print(box, Shape.Dot, Shape.One(nil), Shape.Many(nil, 2, nil))
+    print([box, Shape.Dot], {"k": Shape.One(box)}, Holder(box))
+    print(f"{box} {Shape.Dot}", str(box), [Shape.One([Shape.Dot])])
+    print(json.stringify({"a": box, "b": Shape.Dot}), json.stringify({box: 1}))
+
+    # Equality
+    print(box == Shape.Box(1, "q"), box != Shape.Box(1, "q"), box == Shape.Box(1, "z"), box == Shape.Dot)
+    print(Shape.One(nil) == Shape.One(nil), Shape.One(nil) == Shape.Dot, Shape.Dot == Shape.Dot, Shape.One(1) == Shape.One(1.0))
+    print(Shape.Dot == nil, nil == Shape.Dot, Shape.Dot == 3, "Shape.Dot" == Shape.Dot, Shape.Dot == Point(1), Shape.Dot == Chain.End)
+    print(Shape.One([1, {"a": box}]) == Shape.One([1, {"a": Shape.Box(1, "q")}]), Shape.One([1]) == Shape.One([2]))
+    print(Shape.One(Point(1)) == Shape.One(Point(1)), Shape.One(Same(1)) == Shape.One(Same(1)))
+    print([Shape.Dot, box] == [Shape.Dot, Shape.Box(1, "q")], {"a": box} == {"a": Shape.Box(1, "q")})
+    let shapes = [Shape.Dot, box, Shape.Dot, Shape.One([1])]
+    print(Shape.One([1]) in shapes, shapes.index(Shape.Box(1, "q")), shapes.count(Shape.Dot), Shape.One(2) in shapes)
+    shapes.remove(Shape.Box(1, "q"))
+    print(shapes)
+    print(chain(3000) == chain(3000), chain(3000) == chain(2999))
+
+    # Keys of maps and members of sets
+    let names = {box: "box", Shape.Dot: "dot"}
+    names[Shape.Box(1, "q")] = "again"
+    names[Shape.One([1])] = "list"
+    print(names, names[Shape.One([1])], Shape.One([2]) in names, names.get(Shape.Dot), names.len())
+    names.remove(Shape.Dot)
+    print(Shape.Dot in names, names.keys())
+    let many = {}
+    for i in range(500):
+        many[Shape.Many(i, str(i % 7), [i])] = i
+    let hits = 0
+    for i in range(500):
+        if many[Shape.Many(i, str(i % 7), [i])] == i: hits += 1
+    print(many.len(), hits, Shape.Many(1, "2", [1]) in many)
+    let members = set.from_list([box, Shape.Dot, Shape.Box(1, "q"), Shape.One(Same(2)), Shape.One(Same(2))])
+    print(members.len(), set.has(members, Shape.Dot), set.has(members, Shape.One(Same(3))))
+    print(set.union(members, set.from_list([Shape.Dot, Shape.One(1)])).len())
+
+    # An enum with methods of its own
+    print(Word.Text("Hi"), Word.Text("Hi") == Word.Text("hI"), [Word.Text("A")] == [Word.Text("a")], {Word.Text("A"): 1}[Word.Text("a")])
+    print(Shape.One(Word.Text("A")) == Shape.One(Word.Text("a")), {Shape.One(Word.Text("A")): 1}[Shape.One(Word.Text("a"))])
+
+    # Any value can be asked for a variant
+    print(kind(box), kind(Shape.Box(9, "")), kind(Shape.Dot), kind(Shape.One(1)), kind(nil), kind("s"), kind([1]), kind(Point(1)), kind(Chain.End))
+    print([Shape.Dot, 5, nil, "s", [1], {"a": 1}, Point(1), Shape.Box(9, ""), Shape.Box(1, ""), Shape.One(5), Chain.End].map(between))
+    print([Shape.Box(1, ""), 5, 6, nil, Shape.Dot, Point(1)].map(last_guard))
+    print(inside(faults.lost(""), 0), inside(faults.Fault.Late, faults.lost("a")), inside(faults.Fault.Late, faults.lost("b")), inside(faults.Fault.Late, faults.Fault.Late))
+    print(only(Color.Red), only(3))
+    for v in [box, Shape.Dot, 7]:
+        if let Shape.Box(n, _) = v: print("if let", n)
+    let left = [Shape.One(1), Shape.One(2)]
+    while let Shape.One(n) = left.pop():
+        print("while let", n)
+        if left.len() == 0: left.push(nil)
+    print(good(faults.lost("key")))
+    try:
+        good("lost")
+    catch e:
+        print(e)
+    try:
+        hidden(Shape.Dot)
+    catch e:
+        print(e)
+    try:
+        raise faults.Oops("late")
+    catch e:
+        if type(e) == "Oops": print("caught", e.why)
+    try:
+        let missing = {}
+        print(missing[box])
+    catch e:
+        print(e)
+    try:
+        print(box + 1)
+    catch e:
+        print(e)

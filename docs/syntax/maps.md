@@ -4,7 +4,8 @@ A map associates keys with values, like a dictionary. Keys and values can be
 any type, and **insertion order is preserved**. Strings, integers, floats,
 booleans, and `nil` are found by their value. A list or map used as a key is
 found by identity: only the same object finds the entry, although `==` compares
-lists and maps by their contents.
+lists and maps by their contents. A value of an enum with payloads is found by
+its variant and its payloads, a struct as [its methods say](structs.md#struct-keys-in-maps-and-sets).
 
 ```lumen
 let ages = {"ana": 30, "bo": 25}

@@ -22,6 +22,7 @@ runtime_parts![
     "shared",
     "faults",
     "objects",
+    "enum_values",
     "hash",
     "text",
     "exports",
