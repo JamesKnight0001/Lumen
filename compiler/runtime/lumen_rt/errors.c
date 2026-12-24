@@ -201,7 +201,7 @@ typedef struct {
 } LumenSrcScan;
 static void lumen_src_char(LumenSrcScan *s, uint8_t c) {
     s->hash = (s->hash ^ c) * 16777619u;
-    if (c == '\n') { s->line++; return; }
+    if (c == '\n' || c == '\r') { s->line++; return; } /* a CR alone ends a line too */
     if (s->line != s->want) return;
     if (c != ' ' && c != '\t') s->in_text = 1;
     if (!s->in_text) s->indent++;

@@ -21,7 +21,7 @@ pub(super) fn opt_native_block(body: &mut Vec<Stmt>) -> bool {
                     let mut chosen: Option<Vec<Stmt>> = None;
                     let mut rest_elifs = Vec::new();
                     for (ec, eb) in std::mem::take(elifs) {
-                        if chosen.is_none() {
+                        if chosen.is_none() && rest_elifs.is_empty() {
                             if let Expr::Bool(true) = ec {
                                 chosen = Some(eb);
                                 continue;
@@ -35,11 +35,14 @@ pub(super) fn opt_native_block(body: &mut Vec<Stmt>) -> bool {
                         Some(c)
                     } else if !rest_elifs.is_empty() {
                         let (nc, nt) = rest_elifs.remove(0);
-                        *cond = nc;
-                        *then = nt;
-                        *elifs = rest_elifs;
-                        changed = true;
-                        None
+                        let line = crate::ast::elif_line(&nt).0;
+                        let rest = Stmt::If {
+                            cond: nc,
+                            then: nt,
+                            elifs: rest_elifs,
+                            els: els.take(),
+                        };
+                        Some(line.map(Stmt::SrcLine).into_iter().chain([rest]).collect())
                     } else {
                         Some(els.take().unwrap_or_default())
                     }
@@ -178,11 +181,11 @@ pub(super) fn opt_native_expr(e: &mut Expr) -> bool {
 
     if let Expr::Binary { op, lhs, rhs } = e {
         match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::Add, _, Expr::Int(0)) => {
+            (BinOp::Add | BinOp::AddAssign, _, Expr::Int(0)) => {
                 *e = (**lhs).clone();
                 changed = true;
             }
-            (BinOp::Add, Expr::Int(0), _) => {
+            (BinOp::Add | BinOp::AddAssign, Expr::Int(0), _) => {
                 *e = (**rhs).clone();
                 changed = true;
             }
@@ -686,7 +689,7 @@ pub(super) fn try_fold_native(e: &Expr) -> Option<Expr> {
         },
         Expr::Binary { op, lhs, rhs } => match (lhs.as_ref(), rhs.as_ref()) {
             (Expr::Int(a), Expr::Int(b)) => match op {
-                BinOp::Add => Some(Expr::Int(a.wrapping_add(*b))),
+                BinOp::Add | BinOp::AddAssign => Some(Expr::Int(a.wrapping_add(*b))),
                 BinOp::Sub => Some(Expr::Int(a.wrapping_sub(*b))),
                 BinOp::Mul => Some(Expr::Int(a.wrapping_mul(*b))),
                 BinOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => {
@@ -714,7 +717,7 @@ pub(super) fn try_fold_native(e: &Expr) -> Option<Expr> {
                 _ => None,
             },
             (Expr::Float(a), Expr::Float(b)) => match op {
-                BinOp::Add => Some(Expr::Float(a + b)),
+                BinOp::Add | BinOp::AddAssign => Some(Expr::Float(a + b)),
                 BinOp::Sub => Some(Expr::Float(a - b)),
                 BinOp::Mul => Some(Expr::Float(a * b)),
                 BinOp::Div if *b != 0.0 => Some(Expr::Float(a / b)),

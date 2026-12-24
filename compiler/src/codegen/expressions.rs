@@ -57,9 +57,15 @@ impl Codegen {
                     out.push_str("    call lumen_from_int\n");
                 }
             }
-            Expr::ByteStr(_)
-            | Expr::Utf16Str(_)
-            | Expr::Zeroed
+            Expr::ByteStr(bytes) => {
+                let label = self.add_string(bytes);
+                let _ = writeln!(out, "    lea rcx, [rip + {label}]\n    call lumen_from_int");
+            }
+            Expr::Utf16Str(units) => {
+                let label = self.add_utf16(units);
+                let _ = writeln!(out, "    lea rcx, [rip + {label}]\n    call lumen_from_int");
+            }
+            Expr::Zeroed
             | Expr::AddrOf(_)
             | Expr::InlineAsm { .. } => {
                 return Err(self.err(
@@ -89,7 +95,7 @@ impl Codegen {
             Expr::Nil => {
                 let _ = writeln!(out, "    mov rax, {}", 0x7FFB_0000_0000_0000u64);
             }
-            Expr::Str(s) => self.emit_str_lit(&s.text(), out),
+            Expr::Str(s) => self.emit_str_lit(s.as_bytes(), out),
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out)?,
             Expr::Ident(n) => {
                 if ctx.raw_fval(n) && ctx.locals.contains_key(n) {
@@ -371,7 +377,7 @@ impl Codegen {
     ) -> Result<(), String> {
         if matches!(
             op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+            BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
         ) && self.is_kfloat(lhs, ctx)
             && self.is_kfloat(rhs, ctx)
         {
@@ -433,7 +439,7 @@ impl Codegen {
             return Ok(());
         }
         let fast_kind: Option<&str> = match op {
-            BinOp::Add => Some("add"),
+            BinOp::Add | BinOp::AddAssign => Some("add"),
             BinOp::Sub => Some("sub"),
             BinOp::Mul => Some("imul"),
             BinOp::BitAnd => Some("and"),
@@ -501,7 +507,7 @@ impl Codegen {
         let _ = writeln!(out, "    mov rcx, [rbp{lt}]");
 
         let fast: Option<&str> = match op {
-            BinOp::Add => Some("add"),
+            BinOp::Add | BinOp::AddAssign => Some("add"),
             BinOp::Sub => Some("sub"),
             BinOp::Mul => Some("imul"),
             BinOp::BitAnd => Some("and"),

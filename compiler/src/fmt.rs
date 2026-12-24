@@ -1,4 +1,5 @@
 //! AST-validated, comment-preserving source formatter for Lumen (`lumen fmt`).
+use crate::lexer::{Lexer, Tok, Token};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -82,98 +83,87 @@ pub fn format_source(src: &str) -> Result<String, String> {
 }
 
 pub fn format_source_with_config(src: &str, cfg: &FmtConfig) -> Result<String, String> {
-    let norm = src.strip_prefix('\u{FEFF}').unwrap_or(src).replace("\r\n", "\n");
-    let pre_normalized: String = norm
-        .split('\n')
-        .map(|l| expand_leading_tabs(l, cfg.indent_width))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let norm = src.strip_prefix('\u{FEFF}').unwrap_or(src).replace("\r\n", "\n").replace('\r', "\n");
     // Refuse to format syntactically broken code so we never corrupt a file.
-    crate::parse_program(&pre_normalized).map_err(|e| e.to_string())?;
+    crate::parse_program(&norm).map_err(|e| e.to_string())?;
+    let scanned = Lexer::new(&norm).scan();
+    if let Some(error) = scanned.error {
+        return Err(format!("lex error: {error}"));
+    }
+    let all_tokens = scanned.tokens;
+    let mut tokens = all_tokens.iter().peekable();
 
-    let raw_lines: Vec<&str> = pre_normalized.split('\n').collect();
+    let raw_lines: Vec<&str> = norm.split('\n').collect();
+    // Lines that begin inside a string or a comment, and lines that end in a
+    // string, by number.
+    let marks = |spans: &[(usize, usize)], from: usize, to: usize| {
+        let mut marks = vec![false; raw_lines.len() + 2];
+        for (first, last) in spans {
+            marks[first + from..last + to].fill(true);
+        }
+        marks
+    };
+    let starts_in_string = marks(&scanned.string_lines, 1, 1);
+    let ends_in_string = marks(&scanned.string_lines, 0, 0);
+    let starts_in_comment = marks(&scanned.comment_lines, 1, 1);
 
     let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
-    let mut indent_stack: Vec<usize> = vec![0];
-    let mut bracket_stack: Vec<char> = Vec::new();
-    let mut in_block_comment = false;
+    let mut blocks = vec![Block::default()];
+    // The level of the last line that starts with a token, and whether the
+    // statement on it goes on.
+    let mut last_level = 0;
+    let mut goes_on = false;
     let mut blank_run: usize = 0;
     let unit = " ".repeat(cfg.indent_width);
 
-    for raw in raw_lines {
+    for (number, raw) in (1..).zip(&raw_lines) {
         let expanded = expand_leading_tabs(raw, cfg.indent_width);
-        let trimmed_end = expanded.trim_end_matches([' ', '\t']);
+        let trimmed_end = if ends_in_string[number] {
+            expanded.as_str()
+        } else {
+            expanded.trim_end_matches([' ', '\t'])
+        };
+        let trimmed = trimmed_end.trim_start_matches([' ', '\u{c}']);
+        let col = trimmed_end.len() - trimmed.len();
 
-        if in_block_comment {
+        if starts_in_string[number] {
+            let same = if ends_in_string[number] { raw } else { raw.trim_end_matches([' ', '\t']) };
+            out_lines.push(same.to_string());
+        } else if starts_in_comment[number] {
             out_lines.push(trimmed_end.to_string());
-            if trimmed_end.contains("]#") {
-                in_block_comment = false;
-            }
-            blank_run = 0;
-            continue;
-        }
-
-        let trimmed = trimmed_end.trim_start_matches(' ');
-        let col = expanded.len() - trimmed.len();
-
-        if trimmed.is_empty() {
-            let max_blanks = if indent_stack.len() <= 1 && bracket_stack.is_empty() {
-                2
-            } else {
-                1
-            };
-            if blank_run < max_blanks && !out_lines.is_empty() {
+        } else if trimmed.is_empty() {
+            let outside = blocks.len() == 1 && blocks[0].brackets == 0;
+            if blank_run < if outside { 2 } else { 1 } && !out_lines.is_empty() {
                 out_lines.push(String::new());
             }
             blank_run += 1;
             continue;
-        }
-        blank_run = 0;
-
-        if let Some(after) = trimmed.strip_prefix("#[") {
-            let level = comment_level(&indent_stack, col);
-            out_lines.push(format!("{}{trimmed}", unit.repeat(level)));
-            if !after.contains("]#") {
-                in_block_comment = true;
+        } else {
+            while let Some(t) = tokens.next_if(|t| is_layout(&t.tok) && t.line <= number) {
+                goes_on = false;
+                Block::enter(&mut blocks, &t.tok, col, last_level);
             }
-            continue;
-        }
-
-        if trimmed.starts_with('#') {
-            let level = comment_level(&indent_stack, col);
-            out_lines.push(format!("{}{trimmed}", unit.repeat(level)));
-            continue;
-        }
-
-        if !bracket_stack.is_empty() {
-            let base = indent_stack.len().saturating_sub(1);
-            let leading_closes = trimmed
-                .chars()
-                .take_while(|c| matches!(c, ')' | ']' | '}'))
-                .count();
-            let depth_here = bracket_stack.len().saturating_sub(leading_closes);
-            let level = base + if trimmed.starts_with([')', ']', '}']) && depth_here == 0 {
-                0
+            let block = blocks.last().copied().unwrap_or_default();
+            let level = if tokens.peek().is_some_and(|t| t.line == number || ends_in_string[number]) {
+                // A `,` after the block of a function stands like a bracket.
+                let closers = usize::from(trimmed.starts_with(','))
+                    + trimmed.chars().take_while(|c| matches!(c, ')' | ']' | '}')).count();
+                last_level = block.level
+                    + match block.brackets.saturating_sub(closers) {
+                        0 => usize::from(goes_on && closers == 0),
+                        depth => depth,
+                    };
+                last_level
             } else {
-                depth_here.max(1)
+                comment_level(&blocks, col)
             };
             out_lines.push(format!("{}{trimmed}", unit.repeat(level)));
-            in_block_comment = scan_paren_and_block(trimmed, &mut bracket_stack);
-            continue;
         }
-
-        let cur = *indent_stack.last().unwrap_or(&0);
-        if col > cur {
-            indent_stack.push(col);
-        } else if col < cur {
-            while indent_stack.len() > 1 && *indent_stack.last().unwrap() > col {
-                indent_stack.pop();
-            }
+        blank_run = 0;
+        while let Some(t) = tokens.next_if(|t| t.line == number) {
+            goes_on = !is_layout(&t.tok);
+            Block::enter(&mut blocks, &t.tok, col, last_level);
         }
-        let level = indent_stack.len().saturating_sub(1);
-        out_lines.push(format!("{}{trimmed}", unit.repeat(level)));
-
-        in_block_comment = scan_paren_and_block(trimmed, &mut bracket_stack);
     }
 
     while out_lines.last().is_some_and(|l| l.is_empty()) {
@@ -184,9 +174,13 @@ pub fn format_source_with_config(src: &str, cfg: &FmtConfig) -> Result<String, S
         result.push('\n');
     }
 
-    // Sanity check that formatting preserved parseability.
-    crate::parse_program(&result)
-        .map_err(|e| format!("formatter internal error (parse mismatch): {e}"))?;
+    // Formatting must not change what the program means.
+    let formatted = Lexer::new(&result)
+        .tokenize()
+        .map_err(|e| format!("formatter internal error: {e}"))?;
+    if !same_program(&all_tokens, &formatted) {
+        return Err("formatter internal error: the result is another program; the file is unchanged".to_string());
+    }
     Ok(result)
 }
 
@@ -209,67 +203,62 @@ fn expand_leading_tabs(line: &str, indent_width: usize) -> String {
     out
 }
 
-fn comment_level(indent_stack: &[usize], raw_col: usize) -> usize {
-    if raw_col > *indent_stack.last().unwrap_or(&0) {
-        return indent_stack.len();
-    }
-    if let Some(pos) = indent_stack.iter().rposition(|&w| w <= raw_col) {
-        pos
-    } else {
-        indent_stack.len().saturating_sub(1)
+fn comment_level(blocks: &[Block], column: usize) -> usize {
+    match blocks.last() {
+        Some(block) if column > block.column => block.level + 1,
+        _ => blocks.iter().rfind(|b| b.column <= column).map_or(0, |b| b.level),
     }
 }
 
-fn scan_paren_and_block(line: &str, stack: &mut Vec<char>) -> bool {
-    let b = line.as_bytes();
-    let mut i = 0usize;
-    while i < b.len() {
-        if b[i] == b'#' {
-            if i + 1 < b.len() && b[i + 1] == b'[' {
-                i += 2;
-                let mut closed = false;
-                while i + 1 < b.len() {
-                    if b[i] == b']' && b[i + 1] == b'#' {
-                        i += 2;
-                        closed = true;
-                        break;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return true;
-                }
-                continue;
+/// An indented block around the current line.
+#[derive(Clone, Copy, Default)]
+struct Block {
+    /// Its indentation in the source.
+    column: usize,
+    /// Its indentation in the result, in steps.
+    level: usize,
+    /// The brackets that are open in it.
+    brackets: usize,
+}
+
+impl Block {
+    /// Note a token of a line that starts at `column`. `level` is the one of
+    /// the line before it.
+    fn enter(blocks: &mut Vec<Block>, tok: &Tok, column: usize, level: usize) {
+        let Some(block) = blocks.last_mut() else { return };
+        match tok {
+            Tok::Indent => {
+                // Inside brackets the line with the `fn` counts.
+                let around = if block.brackets > 0 { level } else { block.level };
+                blocks.push(Block {
+                    column,
+                    level: around + 1,
+                    brackets: 0,
+                });
             }
-            break;
-        }
-        if b[i] == b'"' || b[i] == b'\'' {
-            let raw = i > 0 && (b[i - 1] == b'r' || b[i - 1] == b'R');
-            let q = b[i];
-            i += 1;
-            while i < b.len() {
-                if !raw && b[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b[i] == q {
-                    i += 1;
-                    break;
-                }
-                i += 1;
+            Tok::Dedent => {
+                blocks.pop();
             }
-            continue;
-        }
-        match b[i] {
-            b'(' | b'[' | b'{' => stack.push(b[i] as char),
-            b')' | b']' | b'}' => {
-                stack.pop();
-            }
+            Tok::LParen | Tok::LBracket | Tok::LBrace => block.brackets += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => block.brackets = block.brackets.saturating_sub(1),
             _ => {}
         }
-        i += 1;
     }
-    false
+}
+
+/// Whether the tokens differ in their places only. A file may lack the end of
+/// its last line.
+fn same_program(a: &[Token], b: &[Token]) -> bool {
+    let relevant = |tokens: &[Token]| -> Vec<Tok> {
+        let next = tokens.iter().skip(1).map(|t| &t.tok).chain([&Tok::Eof]);
+        let ends = |tok: &Tok, next: &Tok| *tok == Tok::Newline && matches!(next, Tok::Dedent | Tok::Eof);
+        tokens.iter().zip(next).filter(|(t, next)| !ends(&t.tok, next)).map(|(t, _)| t.tok.clone()).collect()
+    };
+    relevant(a) == relevant(b)
+}
+
+fn is_layout(tok: &Tok) -> bool {
+    matches!(tok, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Eof)
 }
 
 fn collect_lm_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -390,6 +379,48 @@ pub fn run_fmt(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::format_source;
+
+    #[test]
+    fn functions_in_brackets_strings_and_continued_lines_keep_their_meaning() {
+        let source = "\
+fn main():
+  let s = \"\"\"a
+   b \x20
+\"\"\"
+  r.on(\"x\", fn(a):
+      if a: return 1
+
+      # note
+      return {
+        \"k\": a,
+      }
+  , 2)
+  if s \\
+   and s:
+     xs
+       .map(f)
+";
+        let want = "\
+fn main():
+    let s = \"\"\"a
+   b \x20
+\"\"\"
+    r.on(\"x\", fn(a):
+        if a: return 1
+
+        # note
+        return {
+            \"k\": a,
+        }
+    , 2)
+    if s \\
+        and s:
+        xs
+            .map(f)
+";
+        assert_eq!(super::format_source(source).unwrap(), want);
+        assert_eq!(super::format_source(want).unwrap(), want);
+    }
 
     #[test]
     fn idempotent_and_preserves_comments_and_raw_strings() {

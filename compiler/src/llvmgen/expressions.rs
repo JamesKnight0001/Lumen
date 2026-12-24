@@ -39,7 +39,7 @@ impl LlvmGen {
                 "9221683186994511872".into()
             }),
             Expr::Nil => Ok("9221964661971222528".into()),
-            Expr::Str(s) => Ok(self.emit_str_lit(&s.text(), out)),
+            Expr::Str(s) => Ok(self.emit_str_lit(s.as_bytes(), out)),
             Expr::FStr(parts) => self.gen_fstring(parts, ctx, out),
             Expr::Ident(n) => {
                 if let Some(slot) = ctx.locals.get(n) {

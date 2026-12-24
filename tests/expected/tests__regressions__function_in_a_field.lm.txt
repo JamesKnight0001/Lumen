@@ -1,0 +1,14 @@
+clicked save 1
+clicked x clicked y
+clicked ?
+File menu: ?
+1.5
+[nil, "a", [1.5]]
+[nil] [""]
+42
+from the map
+8 fn
+no arguments 100
+nil -> cannot call value: nil
+wrong count -> __lambda_5.closure: arity mismatch: expected 0, got 1
+no such name -> no method 'on_clik' on struct 'Button'; did you mean 'on_click'?

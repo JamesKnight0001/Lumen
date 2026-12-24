@@ -49,7 +49,7 @@ pub(super) fn shader_expr(e: &Expr, is_metal: bool) -> Result<String, String> {
             let l = shader_expr(lhs, is_metal)?;
             let r = shader_expr(rhs, is_metal)?;
             let sym = match op {
-                BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/",
+                BinOp::Add | BinOp::AddAssign => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/",
                 BinOp::Mod => "%", BinOp::Eq => "==", BinOp::Ne => "!=", BinOp::Lt => "<",
                 BinOp::Le => "<=", BinOp::Gt => ">", BinOp::Ge => ">=", BinOp::And => "&&",
                 BinOp::Or => "||", BinOp::BitAnd => "&", BinOp::BitOr => "|", BinOp::BitXor => "^",

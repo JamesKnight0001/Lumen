@@ -173,28 +173,43 @@ print(1 == 1.0)         # true
 print("Dog" < "dog")    # true   (uppercase 'D' sorts before lowercase 'd')
 ```
 
-`<`, `<=`, `>` and `>=` can stand in a chain. Each value is computed once, and
-none after the first comparison that fails. `==` and `!=` are not part of a
-chain: `a == b == c` compares the result of `a == b` with `c`.
+Comparisons chain as in Python: `a == b == c` holds when `a == b` and `b == c`
+do. Each value is computed once, and none after the first comparison that
+fails. `<`, `<=`, `>` and `>=` chain with each other, and so do `==` and `!=`.
+Parentheses make a result a value of its own, as in `(a == b) == false`. `in`
+does not chain with another comparison, so that needs parentheses too.
 
 ```lumen
 let x = 5
 print(0 < x < 10)                 # true
 print(0 <= x <= 3)                # false
+print(5 == x == 5)                # true
+print((5 == x) == 5)              # false
 ```
 
-Lists, maps, functions, byte buffers, and structs without an `__eq__` method
-compare by identity: `==` is true only when both sides are the same object. Two
-separately built lists with equal items are not `==`. The same rule applies when
-one of these values is a map key or the left side of `in`. Every engine follows
-it.
+Two lists are equal when they have equal items in the same order. Two maps are
+equal when they have the same keys with equal values, in any order. This holds
+for nested lists and maps too, and `!=`, `in` and the list methods `contains`,
+`index`, `count` and `remove` follow the same rule.
+
+```lumen
+print([1, [2, 3]] == [1, [2.0, 3]])              # true
+print({"a": 1, "b": 2} == {"b": 2, "a": 1})      # true
+print([1, 2] == [2, 1], [1, 2] in [[1, 2], 3])   # false true
+```
+
+A struct is compared by its `__eq__` method. Without one, a struct is equal only
+to itself, as are functions and byte buffers. As the key of a map, a list or a
+map counts by identity: only the same object finds the entry.
 
 ```lumen
 let a = [1, 2]
-print(a == a)             # true   (same list)
-print([1, 2] == [1, 2])   # false  (two different lists)
-print(a in [a])           # true
+let m = {a: "found"}
+print(a in m, [1, 2] in m)                       # true false
 ```
+
+Comparing two different values that contain themselves, or that are nested more
+than 200 deep, raises an error.
 
 To compare contents, compare the parts, or give a struct an `__eq__` method.
 
@@ -306,8 +321,8 @@ let clamped = 15 |> clamp(0, _, 10)   # `_` picks the piped slot explicitly
 print(fallback, root, clamped)        # anonymous 2.0 10
 ```
 
-Comparisons group left to right. To test two bounds, write
-`lo <= x and x < hi`. Use `not (a == b)` or `a != b` to negate equality.
+`<`, `<=`, `>` and `>=` bind stronger than `==` and `!=`: `a < b == c` is
+`(a < b) == c`. Use `not (a == b)` or `a != b` to negate equality.
 
 ## Trailing commas are fine
 

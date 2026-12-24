@@ -16,9 +16,11 @@ mod statements;
 mod expressions;
 mod calls;
 mod operators;
+pub(crate) mod content_eq;
+mod sequences;
 mod struct_keys;
 pub(crate) use struct_keys::MapHost;
-pub(crate) use operators::{kind_name, unary_error};
+pub(crate) use operators::{kind_name, not_a_condition, unary_error};
 pub(crate) mod order;
 mod string_methods;
 mod vm_methods;
@@ -482,7 +484,7 @@ impl Value {
             // Strict truthiness: only bool and nil are valid conditions. Numbers,
             // strings, and collections are NOT coerced. The native backend rejects
             // them identically, so do not loosen this.
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(not_a_condition(self)),
         }
     }
 }
@@ -916,22 +918,21 @@ pub(crate) fn slice_bounds(lo: i64, hi: i64, len: usize) -> (usize, usize) {
     }
 }
 
+/// The equality of map keys, where lists, maps and structs count by identity,
+/// like `keys_eq` in the native runtime. `==` is `content_eq::equal`.
 pub(crate) fn values_eq(a: &Value, b: &Value) -> bool {
     use Value::*;
     match (a, b) {
         (Int(x), Int(y)) => x == y,
         (Float(x), Float(y)) => x == y,
         // Int/float coercion matches scalar == and map-key unification AND the
-        // compiled backends' vals_eq (lumen_rt.c), so [1].contains(1.0) is true
+        // compiled backends' keys_eq (lumen_rt.c), so [1].contains(1.0) is true
         // everywhere (LANG-3).
         (Int(x), Float(y)) => *x as f64 == *y,
         (Float(x), Int(y)) => *x == *y as f64,
         (Str(x), Str(y)) => x == y,
         (Bool(x), Bool(y)) => x == y,
         (Nil, Nil) => true,
-        // Reference values compare by identity, like the native runtime's
-        // vals_eq pointer check: `a == a` holds, and two separately built
-        // lists with the same items are different values (LANG-01).
         (List(x), List(y)) => Rc::ptr_eq(x, y),
         (Map(x), Map(y)) => Rc::ptr_eq(x, y),
         (CBuf(x), CBuf(y)) => Rc::ptr_eq(x, y),
@@ -1034,7 +1035,7 @@ pub const MAP_METHODS: &[&str] = &[
 pub const STR_METHODS: &[&str] = &[
     "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
     "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
-    "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines", "chars", "char_count",
+    "isalnum", "isalpha", "isdigit", "islower", "isspace", "isupper", "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines", "chars", "char_count",
 ];
 
 fn edit_distance(a: &str, b: &str) -> usize {

@@ -666,9 +666,14 @@ impl LlvmGen {
         }
         let mut all_term = true;
         let line = ctx.dbg_line;
-        for (i, (c, b)) in branches.iter().enumerate() {
+        for (i, (c, b)) in branches.iter_mut().enumerate() {
             if i > 0 {
-                ctx.dbg_line = line;
+                let (own, body) = crate::ast::elif_line(b);
+                match own {
+                    Some(n) => self.gen_stmt(&Stmt::SrcLine(n), ctx, out, &mut false)?,
+                    None => ctx.dbg_line = line,
+                }
+                *b = body;
                 ctx.local_kinds = base.clone();
                 ctx.var_types = base_types.clone();
             }
@@ -1043,6 +1048,7 @@ impl LlvmGen {
                     | "str"
                     | "ord"
                     | "chr"
+                        | "byte"
                     | "round"
                     | "print"
                     | "assert"

@@ -573,7 +573,7 @@ impl Codegen {
                 return Ok(());
             }
 
-            "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
+            "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "byte" | "is_digit"
             | "is_alpha" | "is_space" | "likely" | "unlikely" => {
                 self.check_arity(&name, args.len(), 1)?;
                 let rt = match name.as_str() {
@@ -585,6 +585,7 @@ impl Codegen {
                     "type" => "lumen_type",
                     "ord" => "lumen_ord",
                     "chr" => "lumen_chr",
+                    "byte" => "lumen_byte",
                     "is_digit" => "lumen_is_digit",
                     "is_alpha" => "lumen_is_alpha",
                     "is_space" => "lumen_is_space",

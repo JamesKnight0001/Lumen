@@ -1,0 +1,70 @@
+//! From source text to a program: the lexer, the parser, and what only both
+//! together know about a mistake.
+use crate::ast::{DeclSpan, Program};
+use crate::lexer::{Lexer, LongString, Token};
+use crate::parser::Parser;
+use crate::CompileError;
+
+/// Parses `src`, with its lines numbered from `line_base`. With `spans`, also
+/// gives the place of each declared name.
+pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<(Program, Vec<DeclSpan>), CompileError> {
+    let lexer = || Lexer::new(src).with_line_base(line_base);
+    let parse = |tokens: Vec<Token>| {
+        let mut parser = if spans { Parser::new_spanned(tokens) } else { Parser::new(tokens) };
+        let program = parser.parse_program().map_err(CompileError::Parse)?;
+        Ok((program, parser.take_decls()))
+    };
+    let lexed = lexer().scan();
+    let result = match (parse(lexed.tokens), lexed.error) {
+        (result, None) => result,
+        // The first of the mistakes counts. What the parser misses behind the
+        // last token is due to the other one.
+        (Err(CompileError::Parse(error)), Some(wrong))
+            if !error.contains("found the end of the file") && place(&error).is_some_and(|p| Some(p) < place(&wrong)) =>
+        {
+            Err(CompileError::Parse(error))
+        }
+        (_, Some(wrong)) if lexed.wrong_brackets => Err(CompileError::Parse(wrong)),
+        (_, Some(wrong)) => Err(CompileError::Lex(wrong)),
+    };
+    result.or_else(|error| {
+        // `f(fn(x):` with an expression on several lines below it.
+        if lexed.has_bracket_blocks {
+            let tokens = lexer().without_bracket_blocks().tokenize();
+            if let Ok(parsed) = tokens.map_err(CompileError::Lex).and_then(parse) {
+                return Ok(parsed);
+            }
+        }
+        Err(blame_long_string(error, &lexed.long_strings))
+    })
+}
+
+/// The line and column that a message starts with.
+fn place(message: &str) -> Option<(usize, usize)> {
+    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok();
+    let rest = message.strip_prefix("line ")?;
+    let col = rest.split_once(", col ").and_then(|(_, col)| digits(col));
+    Some((digits(rest)?, col.unwrap_or(0)))
+}
+
+/// A string that lacks its closing quotation mark ends at the first mark of the
+/// next string, and the error comes there. Point at the string that lacks it.
+fn blame_long_string(error: CompileError, strings: &[LongString]) -> CompileError {
+    let (CompileError::Lex(message) | CompileError::Parse(message)) = &error else {
+        return error;
+    };
+    let Some((mut line, _)) = place(message) else {
+        return error;
+    };
+    let mut found: Option<&LongString> = None;
+    while let Some(string) = strings.iter().find(|s| s.end_line == line) {
+        line = string.line;
+        found = Some(string);
+    }
+    let Some(LongString { quote, line, col, .. }) = found else {
+        return error;
+    };
+    CompileError::Lex(format!(
+        "line {line}, col {col}: this string has no closing `{quote}` on its line; add it, or write `{quote}{quote}{quote}` around a text of several lines"
+    ))
+}

@@ -371,12 +371,6 @@ static int l2b_load_sec(void) {
     lumen_lock_rel(&l2b_tls_lock);
     return ok;
 }
-typedef struct {
-    int active; SOCKET sock; L2SecHandle cred; L2SecHandle ctx; L2StreamSizes sizes;
-    uint8_t *extra; size_t extra_len, extra_cap;
-} L2TlsSlot;
-static L2TlsSlot *l2b_tls[LUMEN_HANDLE_SLOTS]; static size_t l2b_tls_cap = 0;
-
 #define L2_TLS_REQUEST 0x0000811cU
 #define L2_TLS_CUT ((int32_t)0x80090304)   /* the connection ended in the handshake */
 
@@ -438,109 +432,6 @@ static int32_t l2b_schannel_open(SOCKET s, const char *host, int trust_private, 
     return st;
 }
 
-LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
-    if (!l2b_load_sec()) return lumen_from_int(-1);
-    const char *host = lumen_cstr(hv); uint16_t port = (uint16_t)lumen_to_int(pv);
-    SOCKET s = l2b_tcp_connect_any(host, port);
-    if (s == INVALID_SOCKET) return lumen_from_int(-1);
-    L2SecHandle cred = {0, 0}, ctx = {0, 0};
-    L2BBuf inb; l2b_init(&inb);
-    if (l2b_schannel_open(s, host, 0, &cred, &ctx, &inb) != 0) {
-        closesocket(s); rt_scratch_free(inb.p); return lumen_from_int(-1);
-    }
-    L2StreamSizes sizes; memset(&sizes, 0, sizeof sizes);
-    l2b_sec.qry(&ctx, 4, &sizes);
-    lumen_lock_acq(&lumen_slot_tables_lock);
-    size_t idx = 0;
-    for (size_t i = 1; i < l2b_tls_cap; i++) if (!l2b_tls[i]->active) { idx = i; break; }
-    if (!idx) {
-        size_t nc = l2b_tls_cap ? l2b_tls_cap * 2 : 16;
-        if (nc > LUMEN_HANDLE_SLOTS) nc = LUMEN_HANDLE_SLOTS;
-        if (l2b_tls_cap >= nc) lumen_die_unlock(&lumen_slot_tables_lock, "too many open handles");
-        for (size_t j = l2b_tls_cap; j < nc; j++) { l2b_tls[j] = (L2TlsSlot *)calloc(1, sizeof(L2TlsSlot)); if (!l2b_tls[j]) lumen_die_unlock(&lumen_slot_tables_lock, "out of memory"); }
-        idx = l2b_tls_cap ? l2b_tls_cap : 1; l2b_tls_cap = nc;
-    }
-    l2b_tls[idx]->active = 1; l2b_tls[idx]->sock = s; l2b_tls[idx]->cred = cred;
-    l2b_tls[idx]->ctx = ctx; l2b_tls[idx]->sizes = sizes;
-    l2b_tls[idx]->extra = rt_scratch_forget(inb.p); l2b_tls[idx]->extra_len = inb.len; l2b_tls[idx]->extra_cap = inb.cap;
-    lumen_lock_rel(&lumen_slot_tables_lock);
-    return lumen_from_int((int64_t)idx);
-}
-
-LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
-    int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_tls_cap || !l2b_tls[h]->active || !l2b_load_sec()) return lumen_from_int(-1);
-    L2TlsSlot *sl = l2b_tls[h];
-    size_t dn = 0; const uint8_t *d = (const uint8_t *)rt_str_ptr(dv, &dn);
-    size_t maxm = sl->sizes.cbMaximumMessage > 1024 ? sl->sizes.cbMaximumMessage : 1024;
-    size_t off = 0;
-    while (off < dn) {
-        size_t ch = dn - off < maxm ? dn - off : maxm;
-        size_t hsz = sl->sizes.cbHeader, tsz = sl->sizes.cbTrailer;
-        uint8_t *io = (uint8_t *)rt_alloc(hsz + ch + tsz);
-        memcpy(io + hsz, d + off, ch);
-        L2SecBuffer bufs[4] = {
-            {(uint32_t)hsz, 7, io}, {(uint32_t)ch, 1, io + hsz},
-            {(uint32_t)tsz, 6, io + hsz + ch}, {0, 0, NULL}
-        };
-        L2SecBufferDesc desc = {0, 4, bufs};
-        if (l2b_sec.enc(&sl->ctx, 0, &desc, 0) != 0) { free(io); return lumen_from_int(-1); }
-        size_t tot = bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer;
-        int ok = l2b_send_all(sl->sock, io, tot);
-        free(io);
-        if (!ok) return lumen_from_int(-1);
-        off += ch;
-    }
-    return lumen_from_int((int64_t)dn);
-}
-
-LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
-    int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_tls_cap || !l2b_tls[h]->active || !l2b_load_sec()) return lumen_str_new("");
-    L2TlsSlot *sl = l2b_tls[h];
-    int64_t maxb = lumen_to_int(mv); if (maxb < 0) maxb = 0;
-    for (;;) {
-        if (sl->extra_len > 0) {
-            L2SecBuffer bufs[4] = { {(uint32_t)sl->extra_len, 1, sl->extra}, {0,0,NULL}, {0,0,NULL}, {0,0,NULL} };
-            L2SecBufferDesc desc = {0, 4, bufs};
-            int32_t rc = l2b_sec.dec(&sl->ctx, &desc, 0, NULL);
-            if (rc == 0) {
-                L2BBuf out; l2b_init(&out);
-                uint8_t *ne = NULL; size_t nel = 0;
-                for (int i = 0; i < 4; i++) {
-                    if (bufs[i].BufferType == 1 && bufs[i].cbBuffer > 0 && bufs[i].pvBuffer) l2b_mem(&out, bufs[i].pvBuffer, bufs[i].cbBuffer);
-                    else if (bufs[i].BufferType == 5 && bufs[i].cbBuffer > 0 && bufs[i].pvBuffer) {
-                        nel = bufs[i].cbBuffer; ne = (uint8_t *)rt_alloc(nel); memcpy(ne, bufs[i].pvBuffer, nel);
-                    }
-                }
-                free(sl->extra); sl->extra = ne; sl->extra_len = nel; sl->extra_cap = nel;
-                size_t retl = out.len > (size_t)maxb ? (size_t)maxb : out.len;
-                LumenVal v = lumen_str_new_len((const char *)out.p, retl);
-                rt_scratch_free(out.p); return v;
-            }
-            if (rc != (int32_t)0x80090318) { sl->extra_len = 0; return lumen_str_new(""); }
-        }
-        uint8_t tmp[4096]; int r = recv(sl->sock, (char *)tmp, sizeof tmp, 0);
-        if (r <= 0) return lumen_str_new("");
-        if (sl->extra_len + (size_t)r > sl->extra_cap) {
-            while (sl->extra_cap < sl->extra_len + (size_t)r) sl->extra_cap = sl->extra_cap ? sl->extra_cap * 2 : 4096;
-            sl->extra = (uint8_t *)rt_grow(sl->extra, sl->extra_cap);
-        }
-        memcpy(sl->extra + sl->extra_len, tmp, (size_t)r); sl->extra_len += (size_t)r;
-    }
-}
-
-LumenVal lumen_net_tls_close(LumenVal hv) {
-    int64_t h = lumen_to_int(hv);
-    if (h > 0 && (size_t)h < l2b_tls_cap && l2b_tls[h]->active && l2b_load_sec()) {
-        l2b_sec.del_ctx(&l2b_tls[h]->ctx);
-        l2b_sec.free_cred(&l2b_tls[h]->cred);
-        closesocket(l2b_tls[h]->sock);
-        free(l2b_tls[h]->extra);
-        memset(l2b_tls[h], 0, sizeof(L2TlsSlot));
-    }
-    return lumen_nil();
-}
 #else
 /* Runtime-loaded OpenSSL TLS client for POSIX (zero link-time external deps). */
 typedef const void *(*L2SslMethodFn)(void);
@@ -581,9 +472,37 @@ typedef struct {
     L2ErrClearFn err_clear;
 } L2OpenSslApi;
 static L2OpenSslApi l2b_ossl = {0};
-GC_WAITING(int, ossl_connect, (void *ssl), l2b_ossl.ssl_connect(ssl))
-GC_WAITING(int, ossl_read, (void *ssl, void *p, int n), l2b_ossl.ssl_read(ssl, p, n))
-GC_WAITING_ON(int, ossl_write, (void *ssl, const void *p, int n), l2b_ossl.ssl_write(ssl, p, n), p)
+enum { WSS_CONNECT, WSS_READ, WSS_WRITE, WSS_GOODBYE };
+/* One call of OpenSSL. A write to a connection that the peer closed raises
+   SIGPIPE, which would end the program, and each of them can write. */
+static int l2b_ossl_call(void *ssl, int what, void *p, int n) {
+#ifndef SO_NOSIGPIPE
+    sigset_t pipe, before, pending;
+    sigemptyset(&pipe);
+    sigaddset(&pipe, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe, &before);
+    sigemptyset(&pending);
+    sigpending(&pending);
+    int was_pending = sigismember(&pending, SIGPIPE) == 1;
+#endif
+    int done = what == WSS_CONNECT ? l2b_ossl.ssl_connect(ssl)
+        : what == WSS_READ ? l2b_ossl.ssl_read(ssl, p, n)
+        : what == WSS_WRITE ? l2b_ossl.ssl_write(ssl, p, n)
+        : l2b_ossl.ssl_shutdown(ssl);
+#ifndef SO_NOSIGPIPE
+    int error = errno;   /* SSL_get_error reads it */
+    if (!was_pending) {
+        struct timespec now = {0, 0};
+        while (sigtimedwait(&pipe, NULL, &now) < 0 && errno == EINTR) {}
+    }
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    errno = error;
+#endif
+    return done;
+}
+GC_WAITING(int, ossl_connect, (void *ssl), l2b_ossl_call(ssl, WSS_CONNECT, NULL, 0))
+GC_WAITING(int, ossl_read, (void *ssl, void *p, int n), l2b_ossl_call(ssl, WSS_READ, p, n))
+GC_WAITING_ON(int, ossl_write, (void *ssl, const void *p, int n), l2b_ossl_call(ssl, WSS_WRITE, (void *)(uintptr_t)p, n), p)
 /* Under l2b_tls_lock. */
 static int l2b_load_openssl_once(void) {
     if (l2b_ossl.loaded) return l2b_ossl.ssl_new != NULL;
@@ -647,8 +566,6 @@ static int l2b_ossl_prepare(int fd, const char *host, void **out_ctx, void **out
     *out_ctx = ctx; *out_ssl = ssl;
     return 1;
 }
-typedef struct { int active; int sock; void *ctx; void *ssl; } L2PosixTlsSlot;
-static L2PosixTlsSlot *l2b_ptls[LUMEN_HANDLE_SLOTS]; static size_t l2b_ptls_cap = 0;
 static int l2b_posix_tls_open(const char *host, uint16_t port, int64_t timeout_ms, int *out_fd, void **out_ctx, void **out_ssl) {
     if (!l2b_load_openssl()) return 0;
     LumenSock fd = l2b_tcp_connect_any(host, port);
@@ -667,60 +584,5 @@ static int l2b_posix_tls_open(const char *host, uint16_t port, int64_t timeout_m
     }
     *out_fd = fd; *out_ctx = ctx; *out_ssl = ssl;
     return 1;
-}
-LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
-    const char *host = lumen_cstr(hv); uint16_t port = (uint16_t)lumen_to_int(pv);
-    int fd = -1; void *ctx = NULL, *ssl = NULL;
-    if (!l2b_posix_tls_open(host, port, 0, &fd, &ctx, &ssl)) return lumen_from_int(-1);
-    lumen_lock_acq(&lumen_slot_tables_lock);
-    size_t idx = 0;
-    for (size_t i = 1; i < l2b_ptls_cap; i++) if (!l2b_ptls[i]->active) { idx = i; break; }
-    if (!idx) {
-        size_t nc = l2b_ptls_cap ? l2b_ptls_cap * 2 : 16;
-        if (nc > LUMEN_HANDLE_SLOTS) nc = LUMEN_HANDLE_SLOTS;
-        if (l2b_ptls_cap >= nc) lumen_die_unlock(&lumen_slot_tables_lock, "too many open handles");
-        for (size_t j = l2b_ptls_cap; j < nc; j++) { l2b_ptls[j] = (L2PosixTlsSlot *)calloc(1, sizeof(L2PosixTlsSlot)); if (!l2b_ptls[j]) lumen_die_unlock(&lumen_slot_tables_lock, "out of memory"); }
-        idx = l2b_ptls_cap ? l2b_ptls_cap : 1; l2b_ptls_cap = nc;
-    }
-    l2b_ptls[idx]->active = 1; l2b_ptls[idx]->sock = fd; l2b_ptls[idx]->ctx = ctx; l2b_ptls[idx]->ssl = ssl;
-    lumen_lock_rel(&lumen_slot_tables_lock);
-    return lumen_from_int((int64_t)idx);
-}
-LumenVal lumen_net_tls_send(LumenVal hv, LumenVal dv) {
-    int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h]->active || !l2b_load_openssl()) return lumen_from_int(-1);
-    size_t dn = 0; const char *d = rt_str_ptr(dv, &dn);
-    size_t off = 0;
-    while (off < dn) {
-        int ch = (dn - off) > 16384 ? 16384 : (int)(dn - off);
-        int w = gc_ossl_write(l2b_ptls[h]->ssl, d + off, ch);
-        if (w <= 0) return lumen_from_int(-1);
-        off += (size_t)w;
-    }
-    return lumen_from_int((int64_t)dn);
-}
-LumenVal lumen_net_tls_recv(LumenVal hv, LumenVal mv) {
-    int64_t h = lumen_to_int(hv);
-    if (h <= 0 || (size_t)h >= l2b_ptls_cap || !l2b_ptls[h]->active || !l2b_load_openssl()) return lumen_str_new("");
-    int64_t maxb = lumen_to_int(mv);
-    if (maxb <= 0) return lumen_str_new("");
-    if (maxb > 1048576) maxb = 1048576;
-    char *buf = (char *)malloc((size_t)maxb);
-    if (!buf) return lumen_str_new("");
-    int r = gc_ossl_read(l2b_ptls[h]->ssl, buf, (int)maxb);
-    LumenVal v = r > 0 ? lumen_str_new_len(buf, (size_t)r) : lumen_str_new("");
-    free(buf);
-    return v;
-}
-LumenVal lumen_net_tls_close(LumenVal hv) {
-    int64_t h = lumen_to_int(hv);
-    if (h > 0 && (size_t)h < l2b_ptls_cap && l2b_ptls[h]->active) {
-        if (l2b_ossl.ssl_shutdown && l2b_ptls[h]->ssl) l2b_ossl.ssl_shutdown(l2b_ptls[h]->ssl);
-        if (l2b_ossl.ssl_free && l2b_ptls[h]->ssl) l2b_ossl.ssl_free(l2b_ptls[h]->ssl);
-        if (l2b_ossl.ctx_free && l2b_ptls[h]->ctx) l2b_ossl.ctx_free(l2b_ptls[h]->ctx);
-        lumen_sock_close(l2b_ptls[h]->sock);
-        memset(l2b_ptls[h], 0, sizeof(L2PosixTlsSlot));
-    }
-    return lumen_nil();
 }
 #endif

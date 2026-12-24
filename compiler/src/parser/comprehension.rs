@@ -30,11 +30,12 @@
 //! counting loop and no list is built. The names starting with `#` cannot be
 //! written in source, so they cannot meet a name of the program.
 
+use super::unpacking::Names;
 use super::*;
 
 /// What follows the `for` of a comprehension.
 struct Clause {
-    names: Vec<String>,
+    names: Names,
     iter: Expr,
     cond: Option<Expr>,
 }
@@ -48,10 +49,7 @@ enum Entry {
 impl Parser {
     /// `names in iter if cond`, after the `for`.
     fn comprehension_clause(&mut self) -> Result<Clause, String> {
-        let mut names = vec![self.ident()?];
-        while self.eat(&Tok::Comma) {
-            names.push(self.ident()?);
-        }
+        let names = self.parse_names()?;
         self.expect(&Tok::In)?;
         let iter = self.parse_bp(0)?;
         let mut cond = None;
@@ -78,18 +76,17 @@ impl Parser {
         Ok(clauses)
     }
 
-    /// The rest of a list comprehension, from after its `for` to the closing
-    /// bracket. `line` is the line of the opening bracket.
+    /// The rest of a list comprehension, from after its first `for` to before
+    /// the closing bracket. `line` is the line of the opening bracket.
     pub(super) fn list_comprehension(&mut self, elem: Expr, line: u32) -> Result<Expr, String> {
         let mut clauses = self.comprehension_clauses()?;
-        self.expect(&Tok::RBracket)?;
-        if clauses.len() > 1 || clauses[0].names.len() > 1 {
+        if clauses.len() > 1 || clauses[0].names.names.len() > 1 {
             return Ok(self.comprehension_loop(Entry::Item(elem), clauses, line));
         }
         let mut clause = clauses.remove(0);
         Ok(Expr::ListComp {
             elem: Box::new(elem),
-            var: clause.names.remove(0),
+            var: clause.names.names.remove(0),
             iter: Box::new(clause.iter),
             cond: clause.cond.map(Box::new),
         })
@@ -212,17 +209,28 @@ impl Parser {
             ],
             None => entry,
         };
-        if names.len() == 1 {
-            return (names.remove(0), iter, entry);
+        if names.names.len() == 1 {
+            return (names.names.remove(0), iter, entry);
         }
         let mut body = vec![Stmt::SrcLine(line)];
-        for (i, name) in names.into_iter().enumerate() {
+        let mut parts = element.to_string();
+        if names.rest.is_some() {
+            let split = names.split(Expr::Ident(parts.clone()));
+            parts.push_str("_parts");
+            body.push(Stmt::Let {
+                name: parts.clone(),
+                mutable: false,
+                ty: Type::Unknown,
+                value: split,
+            });
+        }
+        for (i, name) in names.names.into_iter().enumerate() {
             body.push(Stmt::Let {
                 name,
                 mutable: false,
                 ty: Type::Unknown,
                 value: Expr::Index {
-                    obj: Box::new(Expr::Ident(element.to_string())),
+                    obj: Box::new(Expr::Ident(parts.clone())),
                     index: Box::new(Expr::Int(i as i64)),
                 },
             });
@@ -234,8 +242,8 @@ impl Parser {
     /// `{x for x in xs}` builds a set in Python. Lumen has no such form.
     pub(super) fn set_comprehension_error(&self) -> String {
         format!(
-            "line {}: Lumen has no set comprehension; write `set.from_list([x for x in xs])`, or `{{key: value for x in xs}}` for a map",
-            self.line()
+            "{}: Lumen has no set comprehension; write `set.from_list([x for x in xs])`, or `{{key: value for x in xs}}` for a map",
+            self.place(self.pos)
         )
     }
 }
@@ -275,7 +283,7 @@ mod tests {
     #[test]
     fn a_set_comprehension_names_what_to_write_instead() {
         let message = error("let s = {x for x in [1]}\n");
-        assert!(message.contains("line 1: Lumen has no set comprehension"), "{message}");
+        assert!(message.contains("line 1, col 12: Lumen has no set comprehension"), "{message}");
         assert!(message.contains("set.from_list([x for x in xs])"), "{message}");
     }
 

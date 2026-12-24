@@ -16,31 +16,32 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 
 | Function | Does | Example -> result |
 |----------|------|------------------|
-| `print(...)` | print values (space-separated) and a newline | `print(1, "x")` -> `1 x` |
+| `print(..., sep=" ", end="\n", flush=false)` | print values with `sep` between them and `end` behind them | `print(1, "x")` -> `1 x` |
 | `len(x)` | byte length of a string, or number of list elements or map entries | `len([1,2,3])` -> `3` |
 | `str(v)` | value -> its string form | `str(3.5)` -> `"3.5"` |
 | `int(v)` | truncate a float toward zero or parse integer text; text must be a whole integer after surrounding whitespace, or it raises | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
 | `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
-| `min(list)`, `min(a, b, ...)` | smallest item, in the order of `sort` | `min([3,1,4])` -> `1` |
-| `max(list)`, `max(a, b, ...)` | largest item, in the order of `sort` | `max(3, 4)` -> `4` |
+| `min(list)`, `min(a, b, ...)` | smallest item, in the order of `sort`; takes `key=` and `default=` as `max` does | `min([3,1,4])` -> `1` |
+| `max(list)`, `max(a, b, ...)` | largest item, in the order of `sort`; `key=f` compares what `f(item)` returns, `default=x` is the result for an empty list | `max(3, 4)` -> `4` |
 | `sum(list)` | sum (int if all ints, else float) | `sum([1,2,3])` -> `6` |
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
 | `type(v)` | runtime type name as a string | `type(3.5)` -> `"f64"` |
 | `assert(cond)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition | `assert(3 > 0)` |
-| `ord(c)` | first byte of a string as a code | `ord("A")` -> `65` |
-| `chr(n)` | create a string from a code (ASCII range is portable) | `chr(65)` -> `"A"` |
+| `ord(c)` | code point of the first character, or the byte of a part of one such as `s[i]` | `ord("€")` -> `8364` |
+| `chr(n)` | the character of a code point | `chr(8364)` -> `"€"` |
+| `byte(n)` | a string of one byte, `n` from 0 to 255 | `len(byte(233))` -> `1` |
 | `is_digit(c)` | test the first byte for an ASCII digit | `is_digit("7")` -> `true` |
 | `is_alpha(c)` | test the first byte for an ASCII letter | `is_alpha("x")` -> `true` |
 | `is_space(c)` | test the first byte for ASCII whitespace | `is_space(" ")` -> `true` |
 | `input(prompt?)` | read a line, strip its newline, and return `nil` at EOF | `input("name? ")` -> `"Ada"` when the user enters Ada |
 | `round(x)` | round to the nearest integer, halves away from zero | `round(3.6)` -> `4` |
 | `round(x, digits)` | round to that many decimals, or to tens and hundreds with `-1` and `-2`; a float stays a float | `round(2.567, 2)` -> `2.57` |
-| `sorted(items)`, `sorted(items, key)` | a new sorted list, by what `key(item)` returns if given | `sorted(["bb","a"], len)` -> `["a","bb"]` |
+| `sorted(items, key=nil, reverse=false)` | a new sorted list, by what `key(item)` returns if given | `sorted(["bb","a"], key=len)` -> `["a","bb"]` |
 | `reversed(items)` | a new list, last item first | `reversed([1,2])` -> `[2,1]` |
 | `any(items)`, `all(items)` | whether one boolean is true, whether none is false | `any([false,true])` -> `true` |
-| `enumerate(xs)` | `[index, value]` pairs for a list | `enumerate(["a","b"])` -> `[[0,"a"],[1,"b"]]` |
+| `enumerate(xs, start=0)` | `[index, value]` pairs for a list | `enumerate(["a","b"])` -> `[[0,"a"],[1,"b"]]` |
 | `zip(a, b)` | pair elements of two lists up to shorter length | `zip([1,2], ["a","b"])` -> `[[1,"a"],[2,"b"]]` |
 | `likely(cond)` / `unlikely(cond)` | branch-prediction hints for `@nogc` native LLVM | `if likely(ok): ...` |
 | `sizeof(T)` | compile-time byte size of a scalar, pointer, `[T; N]`, or `repr(C)` struct | `sizeof(i64)` -> `8` |
@@ -67,10 +68,12 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.rstrip()` | strip trailing whitespace | `"hi  ".rstrip()` -> `"hi"` |
 | `s.trim()` | strip both ends | `"  hi  ".trim()` -> `"hi"` |
 | `s.split(sep)` | split into a list | `"a,b".split(",")` -> `["a","b"]` |
-| `s.repeat(n)` | concatenate `s` n times | `"ab".repeat(3)` -> `"ababab"` |
+| `s.repeat(n)` | concatenate `s` n times, like `s * n` | `"ab".repeat(3)` -> `"ababab"` |
 | `s.join(list)` | join a list of strings with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
 | `s.capitalize()` | first char up, rest down | `"hELLO".capitalize()` -> `"Hello"` |
 | `s.swapcase()` | invert the case of each letter | `"Hi".swapcase()` -> `"hI"` |
+| `s.isalpha()` / `s.isdigit()` / `s.isalnum()` / `s.isspace()` | every byte is an ASCII letter / digit / either / white space; `false` for `""` | `"a1".isalnum()` -> `true` |
+| `s.isupper()` / `s.islower()` | has ASCII letters, and all are upper / lower case | `"A1".isupper()` -> `true` |
 | `s.count(sub)` | non-overlapping occurrences | `"banana".count("a")` -> `3` |
 | `s.rfind(sub)` | byte index of last match, or `-1` | `"hello".rfind("l")` -> `3` |
 | `s.ljust(w)` | pad with spaces to width `w` (left-align) | `"hi".ljust(5)` -> `"hi   "` |
@@ -79,7 +82,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.zfill(w)` | pad with leading zeros to width `w` | `"42".zfill(5)` -> `"00042"` |
 
 f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
-`ord`/`chr` pair, see [strings](strings.md).
+`ord`, `chr` and `byte` functions, see [strings](strings.md).
 
 ## List methods
 
@@ -90,7 +93,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.pop()` | remove + return the last | `xs.pop()` -> last element |
 | `xs.pop(i)` | remove + return the item at `i` | `[5,6,7].pop(0)` -> `5` |
 | `xs.insert(i,v)` | insert at index `i` in place | `xs.insert(0,9)` |
-| `xs.extend(ys)` | append every item of `ys` in place | `xs.extend([4,5])` |
+| `xs.extend(ys)` | append every item of `ys` in place, like `xs += ys` | `xs.extend([4,5])` |
 | `xs.remove(v)` | delete the first item equal to `v`; raises if none | `[1,2,1].remove(1)` -> list is `[2,1]` |
 | `xs.clear()` | remove every item in place | `xs.clear()` -> list is `[]` |
 | `xs.copy()` | new list with the same items (shallow) | `[1,2].copy()` -> `[1,2]` |
@@ -102,7 +105,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.reduce(init, f)` | fold elements left-to-right from `init` | `[1,2,3].reduce(0, fn(a,b) = a + b)` -> `6` |
 | `xs.flat_map(f)` | map and flatten one level of nested lists | `[[1],[2,3]].flat_map(fn(x) = x)` -> `[1,2,3]` |
 | `xs.any(p)` / `xs.all(p)` | true if any / every element matches predicate `p` | `[2,4].all(fn(x) = x % 2 == 0)` -> `true` |
-| `xs.sort_by(key_fn)` | sort in place by what `key_fn(item)` returns; items with equal keys keep their order | `xs.sort_by(fn(x) = -x)` |
+| `xs.sort_by(key_fn)`, `xs.sort(key=key_fn, reverse=true)` | sort in place by what `key_fn(item)` returns; items with equal keys keep their order | `xs.sort_by(fn(x) = -x)` |
 | `xs.chunk(n)` | split list into chunks of size `n` | `[1,2,3,4].chunk(2)` -> `[[1,2],[3,4]]` |
 | `xs.group_by(key_fn)` | group elements into a map keyed by `key_fn(x)` | `xs.group_by(fn(s) = s.len())` |
 | `xs.zip(other)` / `xs.enumerate()` | pair elements or attach indices as `[idx, val]` | `["a","b"].enumerate()` |

@@ -1,0 +1,24 @@
+[""] false false false false false false
+["abc"] true false true false false true
+["ABC"] true false true false true false
+["aBc"] true false true false false false
+["123"] false true true false false false
+["a1"] false false true false false true
+["A1!"] false false false false true false
+[" 	
+"] false false false true false false
+[" a"] false false false false false true
+["é"] false false false false false false
+["x_y"] false false false false false true
+["É a"] false false false false false true
+true
+the method of the struct
+yes
+no
+condition must be a bool, got i64; compare it, as in `x != 0`
+condition must be a bool, got f64; compare it, as in `x != 0`
+condition must be a bool, got str; compare it, as in `len(x) > 0` or `x != nil`
+condition must be a bool, got list; compare it, as in `len(x) > 0` or `x != nil`
+condition must be a bool, got map; compare it, as in `len(x) > 0` or `x != nil`
+condition must be a bool, got Shape; compare it, as in `x != nil`
+condition must be a bool, got fn; compare it, as in `x != nil`

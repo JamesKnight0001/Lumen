@@ -1,0 +1,723 @@
+# Words that the grammar needs in one place only are names everywhere else.
+# Each block uses one of them in every position that takes a name; the end of
+# the file uses them for what the grammar needs them for.
+from math import floor
+
+struct Has_do:
+    do: int
+    other: int = 1
+
+impl Has_do:
+    fn read(self): return self.do
+
+struct Does_do:
+    n: int
+
+impl Does_do:
+    fn do(self, do): return self.n + do
+
+fn do(a, b = 2): return a + b
+
+fn param_do(do, other = 2): return do * other
+
+fn var_do():
+    let xs = [1, 2, 3]
+    do(1)
+    let first = do(2, b=3) + do(1)
+    let do = 1
+    do = do + 1
+    do += 2
+    if do > 3: do -= 1
+    for do in [do, 7]:
+        if do == 7: print("do", do, first)
+    let h = Has_do(do=do)
+    h.do += 1
+    print(h.do, h.read(), Does_do(1).do(2), Does_do(1).do(do=5))
+    print(param_do(do=5), [do * 2 for do in xs if do > 1], xs[do - 2:], {"do": do})
+    let add = fn(do) = do + 1
+    let do, second = [add(do), 5]
+    print(do if second in xs else -do, f"{do} {do + 1}", not do == 2, do in xs)
+    match second:
+        case 1: print("one")
+        case do: print("case", do)
+    try: raise "gone"
+    catch do: print(do)
+
+var_do()
+
+struct Has_from:
+    from: int
+    other: int = 1
+
+impl Has_from:
+    fn read(self): return self.from
+
+struct Does_from:
+    n: int
+
+impl Does_from:
+    fn from(self, from): return self.n + from
+
+fn from(a, b = 2): return a + b
+
+fn param_from(from, other = 2): return from * other
+
+fn var_from():
+    let xs = [1, 2, 3]
+    from(1)
+    let first = from(2, b=3) + from(1)
+    let from = 1
+    from = from + 1
+    from += 2
+    if from > 3: from -= 1
+    for from in [from, 7]:
+        if from == 7: print("from", from, first)
+    let h = Has_from(from=from)
+    h.from += 1
+    print(h.from, h.read(), Does_from(1).from(2), Does_from(1).from(from=5))
+    print(param_from(from=5), [from * 2 for from in xs if from > 1], xs[from - 2:], {"from": from})
+    let add = fn(from) = from + 1
+    let from, second = [add(from), 5]
+    print(from if second in xs else -from, f"{from} {from + 1}", not from == 2, from in xs)
+    match second:
+        case 1: print("one")
+        case from: print("case", from)
+    try: raise "gone"
+    catch from: print(from)
+
+var_from()
+
+struct Has_match:
+    match: int
+    other: int = 1
+
+impl Has_match:
+    fn read(self): return self.match
+
+struct Does_match:
+    n: int
+
+impl Does_match:
+    fn match(self, match): return self.n + match
+
+fn match(a, b = 2): return a + b
+
+fn param_match(match, other = 2): return match * other
+
+fn var_match():
+    let xs = [1, 2, 3]
+    match(1)
+    let first = match(2, b=3) + match(1)
+    let match = 1
+    match = match + 1
+    match += 2
+    if match > 3: match -= 1
+    for match in [match, 7]:
+        if match == 7: print("match", match, first)
+    let h = Has_match(match=match)
+    h.match += 1
+    print(h.match, h.read(), Does_match(1).match(2), Does_match(1).match(match=5))
+    print(param_match(match=5), [match * 2 for match in xs if match > 1], xs[match - 2:], {"match": match})
+    let add = fn(match) = match + 1
+    let match, second = [add(match), 5]
+    print(match if second in xs else -match, f"{match} {match + 1}", not match == 2, match in xs)
+    match second:
+        case 1: print("one")
+        case match: print("case", match)
+    try: raise "gone"
+    catch match: print(match)
+
+var_match()
+
+struct Has_case:
+    case: int
+    other: int = 1
+
+impl Has_case:
+    fn read(self): return self.case
+
+struct Does_case:
+    n: int
+
+impl Does_case:
+    fn case(self, case): return self.n + case
+
+fn case(a, b = 2): return a + b
+
+fn param_case(case, other = 2): return case * other
+
+fn var_case():
+    let xs = [1, 2, 3]
+    case(1)
+    let first = case(2, b=3) + case(1)
+    let case = 1
+    case = case + 1
+    case += 2
+    if case > 3: case -= 1
+    for case in [case, 7]:
+        if case == 7: print("case", case, first)
+    let h = Has_case(case=case)
+    h.case += 1
+    print(h.case, h.read(), Does_case(1).case(2), Does_case(1).case(case=5))
+    print(param_case(case=5), [case * 2 for case in xs if case > 1], xs[case - 2:], {"case": case})
+    let add = fn(case) = case + 1
+    let case, second = [add(case), 5]
+    print(case if second in xs else -case, f"{case} {case + 1}", not case == 2, case in xs)
+    match second:
+        case 1: print("one")
+        case case: print("case", case)
+    try: raise "gone"
+    catch case: print(case)
+
+var_case()
+
+struct Has_export:
+    export: int
+    other: int = 1
+
+impl Has_export:
+    fn read(self): return self.export
+
+struct Does_export:
+    n: int
+
+impl Does_export:
+    fn export(self, export): return self.n + export
+
+fn export(a, b = 2): return a + b
+
+fn param_export(export, other = 2): return export * other
+
+fn var_export():
+    let xs = [1, 2, 3]
+    export(1)
+    let first = export(2, b=3) + export(1)
+    let export = 1
+    export = export + 1
+    export += 2
+    if export > 3: export -= 1
+    for export in [export, 7]:
+        if export == 7: print("export", export, first)
+    let h = Has_export(export=export)
+    h.export += 1
+    print(h.export, h.read(), Does_export(1).export(2), Does_export(1).export(export=5))
+    print(param_export(export=5), [export * 2 for export in xs if export > 1], xs[export - 2:], {"export": export})
+    let add = fn(export) = export + 1
+    let export, second = [add(export), 5]
+    print(export if second in xs else -export, f"{export} {export + 1}", not export == 2, export in xs)
+    match second:
+        case 1: print("one")
+        case export: print("case", export)
+    try: raise "gone"
+    catch export: print(export)
+
+var_export()
+
+struct Has_extern:
+    extern: int
+    other: int = 1
+
+impl Has_extern:
+    fn read(self): return self.extern
+
+struct Does_extern:
+    n: int
+
+impl Does_extern:
+    fn extern(self, extern): return self.n + extern
+
+fn extern(a, b = 2): return a + b
+
+fn param_extern(extern, other = 2): return extern * other
+
+fn var_extern():
+    let xs = [1, 2, 3]
+    extern(1)
+    let first = extern(2, b=3) + extern(1)
+    let extern = 1
+    extern = extern + 1
+    extern += 2
+    if extern > 3: extern -= 1
+    for extern in [extern, 7]:
+        if extern == 7: print("extern", extern, first)
+    let h = Has_extern(extern=extern)
+    h.extern += 1
+    print(h.extern, h.read(), Does_extern(1).extern(2), Does_extern(1).extern(extern=5))
+    print(param_extern(extern=5), [extern * 2 for extern in xs if extern > 1], xs[extern - 2:], {"extern": extern})
+    let add = fn(extern) = extern + 1
+    let extern, second = [add(extern), 5]
+    print(extern if second in xs else -extern, f"{extern} {extern + 1}", not extern == 2, extern in xs)
+    match second:
+        case 1: print("one")
+        case extern: print("case", extern)
+    try: raise "gone"
+    catch extern: print(extern)
+
+var_extern()
+
+struct Has_repr:
+    repr: int
+    other: int = 1
+
+impl Has_repr:
+    fn read(self): return self.repr
+
+struct Does_repr:
+    n: int
+
+impl Does_repr:
+    fn repr(self, repr): return self.n + repr
+
+fn repr(a, b = 2): return a + b
+
+fn param_repr(repr, other = 2): return repr * other
+
+fn var_repr():
+    let xs = [1, 2, 3]
+    repr(1)
+    let first = repr(2, b=3) + repr(1)
+    let repr = 1
+    repr = repr + 1
+    repr += 2
+    if repr > 3: repr -= 1
+    for repr in [repr, 7]:
+        if repr == 7: print("repr", repr, first)
+    let h = Has_repr(repr=repr)
+    h.repr += 1
+    print(h.repr, h.read(), Does_repr(1).repr(2), Does_repr(1).repr(repr=5))
+    print(param_repr(repr=5), [repr * 2 for repr in xs if repr > 1], xs[repr - 2:], {"repr": repr})
+    let add = fn(repr) = repr + 1
+    let repr, second = [add(repr), 5]
+    print(repr if second in xs else -repr, f"{repr} {repr + 1}", not repr == 2, repr in xs)
+    match second:
+        case 1: print("one")
+        case repr: print("case", repr)
+    try: raise "gone"
+    catch repr: print(repr)
+
+var_repr()
+
+struct Has_union:
+    union: int
+    other: int = 1
+
+impl Has_union:
+    fn read(self): return self.union
+
+struct Does_union:
+    n: int
+
+impl Does_union:
+    fn union(self, union): return self.n + union
+
+fn union(a, b = 2): return a + b
+
+fn param_union(union, other = 2): return union * other
+
+fn var_union():
+    let xs = [1, 2, 3]
+    union(1)
+    let first = union(2, b=3) + union(1)
+    let union = 1
+    union = union + 1
+    union += 2
+    if union > 3: union -= 1
+    for union in [union, 7]:
+        if union == 7: print("union", union, first)
+    let h = Has_union(union=union)
+    h.union += 1
+    print(h.union, h.read(), Does_union(1).union(2), Does_union(1).union(union=5))
+    print(param_union(union=5), [union * 2 for union in xs if union > 1], xs[union - 2:], {"union": union})
+    let add = fn(union) = union + 1
+    let union, second = [add(union), 5]
+    print(union if second in xs else -union, f"{union} {union + 1}", not union == 2, union in xs)
+    match second:
+        case 1: print("one")
+        case union: print("case", union)
+    try: raise "gone"
+    catch union: print(union)
+
+var_union()
+
+struct Has_dynamic:
+    dynamic: int
+    other: int = 1
+
+impl Has_dynamic:
+    fn read(self): return self.dynamic
+
+struct Does_dynamic:
+    n: int
+
+impl Does_dynamic:
+    fn dynamic(self, dynamic): return self.n + dynamic
+
+fn dynamic(a, b = 2): return a + b
+
+fn param_dynamic(dynamic, other = 2): return dynamic * other
+
+fn var_dynamic():
+    let xs = [1, 2, 3]
+    dynamic(1)
+    let first = dynamic(2, b=3) + dynamic(1)
+    let dynamic = 1
+    dynamic = dynamic + 1
+    dynamic += 2
+    if dynamic > 3: dynamic -= 1
+    for dynamic in [dynamic, 7]:
+        if dynamic == 7: print("dynamic", dynamic, first)
+    let h = Has_dynamic(dynamic=dynamic)
+    h.dynamic += 1
+    print(h.dynamic, h.read(), Does_dynamic(1).dynamic(2), Does_dynamic(1).dynamic(dynamic=5))
+    print(param_dynamic(dynamic=5), [dynamic * 2 for dynamic in xs if dynamic > 1], xs[dynamic - 2:], {"dynamic": dynamic})
+    let add = fn(dynamic) = dynamic + 1
+    let dynamic, second = [add(dynamic), 5]
+    print(dynamic if second in xs else -dynamic, f"{dynamic} {dynamic + 1}", not dynamic == 2, dynamic in xs)
+    match second:
+        case 1: print("one")
+        case dynamic: print("case", dynamic)
+    try: raise "gone"
+    catch dynamic: print(dynamic)
+
+var_dynamic()
+
+struct Has_weak:
+    weak: int
+    other: int = 1
+
+impl Has_weak:
+    fn read(self): return self.weak
+
+struct Does_weak:
+    n: int
+
+impl Does_weak:
+    fn weak(self, weak): return self.n + weak
+
+fn weak(a, b = 2): return a + b
+
+fn param_weak(weak, other = 2): return weak * other
+
+fn var_weak():
+    let xs = [1, 2, 3]
+    weak(1)
+    let first = weak(2, b=3) + weak(1)
+    let weak = 1
+    weak = weak + 1
+    weak += 2
+    if weak > 3: weak -= 1
+    for weak in [weak, 7]:
+        if weak == 7: print("weak", weak, first)
+    let h = Has_weak(weak=weak)
+    h.weak += 1
+    print(h.weak, h.read(), Does_weak(1).weak(2), Does_weak(1).weak(weak=5))
+    print(param_weak(weak=5), [weak * 2 for weak in xs if weak > 1], xs[weak - 2:], {"weak": weak})
+    let add = fn(weak) = weak + 1
+    let weak, second = [add(weak), 5]
+    print(weak if second in xs else -weak, f"{weak} {weak + 1}", not weak == 2, weak in xs)
+    match second:
+        case 1: print("one")
+        case weak: print("case", weak)
+    try: raise "gone"
+    catch weak: print(weak)
+
+var_weak()
+
+struct Has_unsafe:
+    unsafe: int
+    other: int = 1
+
+impl Has_unsafe:
+    fn read(self): return self.unsafe
+
+struct Does_unsafe:
+    n: int
+
+impl Does_unsafe:
+    fn unsafe(self, unsafe): return self.n + unsafe
+
+fn unsafe(a, b = 2): return a + b
+
+fn param_unsafe(unsafe, other = 2): return unsafe * other
+
+fn var_unsafe():
+    let xs = [1, 2, 3]
+    unsafe(1)
+    let first = unsafe(2, b=3) + unsafe(1)
+    let unsafe = 1
+    unsafe = unsafe + 1
+    unsafe += 2
+    if unsafe > 3: unsafe -= 1
+    for unsafe in [unsafe, 7]:
+        if unsafe == 7: print("unsafe", unsafe, first)
+    let h = Has_unsafe(unsafe=unsafe)
+    h.unsafe += 1
+    print(h.unsafe, h.read(), Does_unsafe(1).unsafe(2), Does_unsafe(1).unsafe(unsafe=5))
+    print(param_unsafe(unsafe=5), [unsafe * 2 for unsafe in xs if unsafe > 1], xs[unsafe - 2:], {"unsafe": unsafe})
+    let add = fn(unsafe) = unsafe + 1
+    let unsafe, second = [add(unsafe), 5]
+    print(unsafe if second in xs else -unsafe, f"{unsafe} {unsafe + 1}", not unsafe == 2, unsafe in xs)
+    match second:
+        case 1: print("one")
+        case unsafe: print("case", unsafe)
+    try: raise "gone"
+    catch unsafe: print(unsafe)
+
+var_unsafe()
+
+struct Has_errdefer:
+    errdefer: int
+    other: int = 1
+
+impl Has_errdefer:
+    fn read(self): return self.errdefer
+
+struct Does_errdefer:
+    n: int
+
+impl Does_errdefer:
+    fn errdefer(self, errdefer): return self.n + errdefer
+
+fn errdefer(a, b = 2): return a + b
+
+fn param_errdefer(errdefer, other = 2): return errdefer * other
+
+fn var_errdefer():
+    let xs = [1, 2, 3]
+    errdefer(1)
+    let first = errdefer(2, b=3) + errdefer(1)
+    let errdefer = 1
+    errdefer = errdefer + 1
+    errdefer += 2
+    if errdefer > 3: errdefer -= 1
+    for errdefer in [errdefer, 7]:
+        if errdefer == 7: print("errdefer", errdefer, first)
+    let h = Has_errdefer(errdefer=errdefer)
+    h.errdefer += 1
+    print(h.errdefer, h.read(), Does_errdefer(1).errdefer(2), Does_errdefer(1).errdefer(errdefer=5))
+    print(param_errdefer(errdefer=5), [errdefer * 2 for errdefer in xs if errdefer > 1], xs[errdefer - 2:], {"errdefer": errdefer})
+    let add = fn(errdefer) = errdefer + 1
+    let errdefer, second = [add(errdefer), 5]
+    print(errdefer if second in xs else -errdefer, f"{errdefer} {errdefer + 1}", not errdefer == 2, errdefer in xs)
+    match second:
+        case 1: print("one")
+        case errdefer: print("case", errdefer)
+    try: raise "gone"
+    catch errdefer: print(errdefer)
+
+var_errdefer()
+
+struct Has_with:
+    with: int
+    other: int = 1
+
+impl Has_with:
+    fn read(self): return self.with
+
+struct Does_with:
+    n: int
+
+impl Does_with:
+    fn with(self, with): return self.n + with
+
+fn with(a, b = 2): return a + b
+
+fn param_with(with, other = 2): return with * other
+
+fn var_with():
+    let xs = [1, 2, 3]
+    with(1)
+    let first = with(2, b=3) + with(1)
+    let with = 1
+    with = with + 1
+    with += 2
+    if with > 3: with -= 1
+    for with in [with, 7]:
+        if with == 7: print("with", with, first)
+    let h = Has_with(with=with)
+    h.with += 1
+    print(h.with, h.read(), Does_with(1).with(2), Does_with(1).with(with=5))
+    print(param_with(with=5), [with * 2 for with in xs if with > 1], xs[with - 2:], {"with": with})
+    let add = fn(with) = with + 1
+    let with, second = [add(with), 5]
+    print(with if second in xs else -with, f"{with} {with + 1}", not with == 2, with in xs)
+    match second:
+        case 1: print("one")
+        case with: print("case", with)
+    try: raise "gone"
+    catch with: print(with)
+
+var_with()
+
+struct Has_trait:
+    trait: int
+    other: int = 1
+
+impl Has_trait:
+    fn read(self): return self.trait
+
+struct Does_trait:
+    n: int
+
+impl Does_trait:
+    fn trait(self, trait): return self.n + trait
+
+fn trait(a, b = 2): return a + b
+
+fn param_trait(trait, other = 2): return trait * other
+
+fn var_trait():
+    let xs = [1, 2, 3]
+    trait(1)
+    let first = trait(2, b=3) + trait(1)
+    let trait = 1
+    trait = trait + 1
+    trait += 2
+    if trait > 3: trait -= 1
+    for trait in [trait, 7]:
+        if trait == 7: print("trait", trait, first)
+    let h = Has_trait(trait=trait)
+    h.trait += 1
+    print(h.trait, h.read(), Does_trait(1).trait(2), Does_trait(1).trait(trait=5))
+    print(param_trait(trait=5), [trait * 2 for trait in xs if trait > 1], xs[trait - 2:], {"trait": trait})
+    let add = fn(trait) = trait + 1
+    let trait, second = [add(trait), 5]
+    print(trait if second in xs else -trait, f"{trait} {trait + 1}", not trait == 2, trait in xs)
+    match second:
+        case 1: print("one")
+        case trait: print("case", trait)
+    try: raise "gone"
+    catch trait: print(trait)
+
+var_trait()
+
+struct Has_mut:
+    mut: int
+    other: int = 1
+
+impl Has_mut:
+    fn read(self): return self.mut
+
+struct Does_mut:
+    n: int
+
+impl Does_mut:
+    fn mut(self, mut): return self.n + mut
+
+fn mut(a, b = 2): return a + b
+
+fn param_mut(mut, other = 2): return mut * other
+
+fn var_mut():
+    let xs = [1, 2, 3]
+    mut(1)
+    let first = mut(2, b=3) + mut(1)
+    let mut = 1
+    mut = mut + 1
+    mut += 2
+    if mut > 3: mut -= 1
+    for mut in [mut, 7]:
+        if mut == 7: print("mut", mut, first)
+    let h = Has_mut(mut=mut)
+    h.mut += 1
+    print(h.mut, h.read(), Does_mut(1).mut(2), Does_mut(1).mut(mut=5))
+    print(param_mut(mut=5), [mut * 2 for mut in xs if mut > 1], xs[mut - 2:], {"mut": mut})
+    let add = fn(mut) = mut + 1
+    let mut, second = [add(mut), 5]
+    print(mut if second in xs else -mut, f"{mut} {mut + 1}", not mut == 2, mut in xs)
+    match second:
+        case 1: print("one")
+        case mut: print("case", mut)
+    try: raise "gone"
+    catch mut: print(mut)
+
+var_mut()
+
+struct Has_end:
+    end: int
+    other: int = 1
+
+impl Has_end:
+    fn read(self): return self.end
+
+struct Does_end:
+    n: int
+
+impl Does_end:
+    fn end(self, end): return self.n + end
+
+fn end(a, b = 2): return a + b
+
+fn param_end(end, other = 2): return end * other
+
+fn var_end():
+    let xs = [1, 2, 3]
+    end(1)
+    let first = end(2, b=3) + end(1)
+    let end = 1
+    end = end + 1
+    end += 2
+    if end > 3: end -= 1
+    for end in [end, 7]:
+        if end == 7: print("end", end, first)
+    let h = Has_end(end=end)
+    h.end += 1
+    print(h.end, h.read(), Does_end(1).end(2), Does_end(1).end(end=5))
+    print(param_end(end=5), [end * 2 for end in xs if end > 1], xs[end - 2:], {"end": end})
+    let add = fn(end) = end + 1
+    let end, second = [add(end), 5]
+    print(end if second in xs else -end, f"{end} {end + 1}", not end == 2, end in xs)
+    match second:
+        case 1: print("one")
+        case end: print("case", end)
+    try: raise "gone"
+    catch end: print(end)
+
+var_end()
+
+trait Area:
+    fn area(self)
+
+struct Square:
+    side: int
+
+impl Area for Square:
+    fn area(self): return self.side * self.side
+
+repr(C) struct Pair:
+    a: i32
+    b: i32
+
+repr(C) union Bits:
+    i: u32
+    f: f32
+
+export fn exported(x: int) -> int:
+    return x + 1
+
+fn cleanup(fail):
+    errdefer print("errdefer")
+    errdefer:
+        print("errdefer block")
+    if fail: raise "failed"
+    return "fine"
+
+fn kind(x):
+    match (x):
+        case 1 | 2: return "small"
+        case n if n > 100: return "big"
+        case _: return "other"
+
+mut total = 0
+for x in [1, 5, 500]:
+    total += 1
+    print(kind(x))
+print(total, Square(3).area(), exported(1), floor(2.5))
+unsafe:
+    print("unsafe")
+unsafe: print("on one line")
+print(cleanup(false))
+try: cleanup(true)
+catch e: print(e)
+let any_value: dynamic = 5
+print(any_value)

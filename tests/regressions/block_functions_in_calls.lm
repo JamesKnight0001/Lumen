@@ -1,0 +1,111 @@
+# A `fn` with an indented body in call arguments, lists and maps (LANG-92,
+# decision 0020).
+fn twice(a, f, b):
+    print(a, b)
+    f(1)
+    f(2)
+
+twice("first", fn(x):
+    let y = x * 10
+    print("got", y)
+, "last")
+
+twice("in", fn(x):
+    if x == 1:
+        print("one")
+    else:
+        print("not one")
+    print("end")
+    , "line")
+
+twice(
+    "own lines",
+    fn(x):
+        for i in 0..x:
+            print("i", i)
+
+        # a comment at the end of the body
+    ,
+    "after",
+)
+
+let handlers = {
+    "add": fn(a, b):
+        let c = a + b
+        return c,
+    "sub": fn(a, b):
+        return a - b
+    ,
+    "neg": fn(a) = -a,
+}
+print(handlers["add"](1, 2), handlers["sub"](1, 2), handlers["neg"](5))
+
+let steps = [
+    fn(x):
+        let y = x + 1
+        return y,
+    fn(x): return x * 2,
+    fn(x) = x - 3]
+let v = 5
+for step in steps:
+    v = step(v)
+print(v)
+
+# One expression is the value of the function, on the next line as well.
+print([1, 2, 3].map(fn(x):
+    x * x))
+print([1, 2, 3, 4].filter(fn(x):
+    # only the even ones
+    x % 2 == 0
+))
+
+# Functions in functions.
+fn apply(f) = f()
+let result = apply(fn():
+    let inner = apply(fn():
+        let deep = apply(fn():
+            return 1)
+        return deep + 1)
+    return inner + 1)
+print(result)
+
+fn outer():
+    let total = 0
+    let count = fn(x): total += x
+    [1, 2, 3].map(count)
+    let seen = []
+    twice("nested", fn(x):
+        let label = f"x{x}"
+        seen.push(label)
+        try: raise label
+        catch e: seen.push("caught " + e)
+    , "call")
+    print(total, seen)
+    let safe = apply(fn():
+        try:
+            return apply(fn(): raise "no")
+        catch e:
+            return "caught " + e)
+    print(safe)
+outer()
+
+fn route(method, path, handler, extra = nil):
+    return [method, path, handler("req"), extra]
+
+print(route("GET",
+            "/x", fn(req):
+    let body = req + "!"
+    return body
+))
+print(route("GET", "/y", fn(req):
+    return [req,
+            1,
+      2]
+, 7) if true else nil)
+print(apply(fn():
+    match 2:
+        case 1: return "one"
+        case 2:
+            return "two"
+    return "none"
+).upper())

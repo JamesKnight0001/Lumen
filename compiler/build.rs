@@ -14,7 +14,43 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// A number that is the same for the same compiler sources, so that an editor
+/// can tell two compilers with one version number apart (`lumen version --build`).
+fn build_id(dir: &Path) -> String {
+    fn collect(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, files);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for part in ["src", "runtime", "stdlib"] {
+        println!("cargo:rerun-if-changed={part}");
+        let mut files = Vec::new();
+        collect(&dir.join(part), &mut files);
+        let name = |f: &Path| f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        files.sort_by_key(|f| name(f));
+        for file in files {
+            let text = fs::read(&file).unwrap_or_default();
+            // Git can change the line ends of a checkout.
+            let bytes = text.iter().filter(|b| **b != b'\r');
+            for b in name(&file).as_bytes().iter().chain(&[0]).chain(bytes).chain(&[0]) {
+                hash = (hash ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+    }
+    format!("{hash:016x}")
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let sources = env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
+    println!("cargo:rustc-env=LUMEN_BUILD={}", build_id(Path::new(&sources)));
+
     // Only Windows executables carry icon resources.
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {

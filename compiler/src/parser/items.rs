@@ -2,11 +2,44 @@
 
 use super::*;
 
+/// The attributes that mean something. Another one would do nothing without a
+/// word, as a decorator of Python.
+const ATTRIBUTES: &[&str] = &[
+    "align",
+    "bench",
+    "bits",
+    "cold",
+    "export",
+    "extern",
+    "fastmath",
+    "global_allocator",
+    "global_free",
+    "gpu",
+    "gpu_device",
+    "ignore",
+    "inline",
+    "interrupt",
+    "kernel",
+    "naked",
+    "no_mangle",
+    "nogc",
+    "panic_handler",
+    "section",
+    "should_panic",
+    "test",
+];
+
 impl Parser {
     pub(super) fn parse_attrs(&mut self) -> PResult<Vec<Attr>> {
         let mut attrs = Vec::new();
         while self.eat(&Tok::At) {
+            let at = self.place(self.pos.saturating_sub(1));
             let name = self.ident()?;
+            if !ATTRIBUTES.contains(&name.as_str()) {
+                return Err(format!(
+                    "{at}: Lumen has no attribute `@{name}`; delete it, and to wrap a function in another one write `let g = {name}(f)`"
+                ));
+            }
             let arg = if self.eat(&Tok::LParen) {
                 let a = match self.advance() {
                     Tok::Str(s) => s,
@@ -14,8 +47,8 @@ impl Parser {
                     Tok::Int(n) => n.to_string(),
                     other => {
                         return Err(format!(
-                            "line {}: expected attribute argument, found {}",
-                            self.line(),
+                            "{}: expected attribute argument, found {}",
+                            self.place(self.pos),
                             other
                         ))
                     }
@@ -125,8 +158,8 @@ impl Parser {
             )
         {
             return Err(format!(
-                "line {}: attribute '@{}' cannot be applied to {}",
-                self.line(),
+                "{}: attribute '@{}' cannot be applied to {}",
+                self.place(self.pos),
                 attrs[0].name,
                 self.peek()
             ));
@@ -171,8 +204,8 @@ impl Parser {
                     Expr::Zeroed
                 } else {
                     return Err(format!(
-                        "line {}: static declaration requires '= initializer' (or '@extern')",
-                        self.line()
+                        "{}: static declaration requires '= initializer' (or '@extern')",
+                        self.place(name_idx)
                     ));
                 };
                 self.end_stmt()?;
@@ -219,8 +252,8 @@ impl Parser {
                                 Tok::Str(s) => abi = Some(s),
                                 other => {
                                     return Err(format!(
-                                        "line {}: expected ABI string after extern, found {}",
-                                        self.line(),
+                                        "{}: expected ABI string after extern, found {}",
+                                        self.place(self.pos),
                                         other
                                     ))
                                 }
@@ -294,8 +327,8 @@ impl Parser {
                 let tag = self.ident()?;
                 if tag != "C" {
                     return Err(format!(
-                        "line {}: unsupported repr '{tag}' (only repr(C), repr(C, packed), and repr(C, align(N)) are defined)",
-                        self.line()
+                        "{}: unsupported repr '{tag}' (only repr(C), repr(C, packed), and repr(C, align(N)) are defined)",
+                        self.place(self.pos)
                     ));
                 }
                 let mut packed = false;
@@ -312,8 +345,8 @@ impl Parser {
                             }
                             other => {
                                 return Err(format!(
-                                    "line {}: align(N) requires a positive power-of-two integer, found {}",
-                                    self.line(),
+                                    "{}: align(N) requires a positive power-of-two integer, found {}",
+                                    self.place(self.pos),
                                     other
                                 ))
                             }
@@ -321,8 +354,8 @@ impl Parser {
                         self.expect(&Tok::RParen)?;
                     } else {
                         return Err(format!(
-                            "line {}: unsupported repr(C, {modifier}) (expected `packed` or `align(N)`)",
-                            self.line()
+                            "{}: unsupported repr(C, {modifier}) (expected `packed` or `align(N)`)",
+                            self.place(self.pos)
                         ));
                     }
                 }
@@ -338,7 +371,13 @@ impl Parser {
             Tok::Union => Ok(Item::Struct(
                 self.parse_struct(is_pub, true, false, None, true, attrs)?,
             )),
-            Tok::Import | Tok::From => Ok(Item::Import(self.parse_import(is_pub)?)),
+            Tok::Import | Tok::From => {
+                let mut imports = self.parse_import(is_pub)?;
+                self.end_stmt()?;
+                let first = imports.remove(0);
+                self.more_items.extend(imports.into_iter().map(Item::Import));
+                Ok(Item::Import(first))
+            }
             Tok::Trait => Ok(Item::Trait(self.parse_trait(is_pub)?)),
             Tok::Impl => self.parse_impl(),
             _ => Ok(Item::Stmt(self.parse_stmt()?)),
@@ -371,6 +410,7 @@ impl Parser {
 
     pub(super) fn parse_type_primary(&mut self) -> PResult<Type> {
         match self.advance() {
+            Tok::Ident(word) if word == "dynamic" => Ok(Type::Dynamic),
             Tok::Ident(mut s) => {
                 while self.eat(&Tok::Dot) {
                     let seg = self.ident()?;
@@ -418,8 +458,8 @@ impl Parser {
                     Tok::Int(n) => {
                         if n < 0 {
                             return Err(format!(
-                                "line {}: array length must be >= 0",
-                                self.line()
+                                "{}: array length must be >= 0",
+                                self.place(self.pos)
                             ));
                         }
                         crate::ast::ArrayLen::Lit(n as usize)
@@ -427,8 +467,8 @@ impl Parser {
                     Tok::Ident(c) => crate::ast::ArrayLen::Const(c),
                     other => {
                         return Err(format!(
-                            "line {}: expected integer or const identifier for array length, found {}",
-                            self.line(),
+                            "{}: expected integer or const identifier for array length, found {}",
+                            self.place(self.pos),
                             other
                         ));
                     }
@@ -481,7 +521,6 @@ impl Parser {
                     Ok(first)
                 }
             }
-            Tok::Dynamic => Ok(Type::Dynamic),
             Tok::Nil => Ok(Type::Nil),
             Tok::SelfKw => Ok(Type::Named("Self".into())),
             other => Err(format!(
@@ -522,6 +561,7 @@ impl Parser {
                     ty,
                     default: None,
                     is_restrict,
+                    is_rest: false,
                 });
                 if !self.comma_continues(&Tok::RParen) {
                     break;
@@ -539,6 +579,9 @@ impl Parser {
         if !self.check(&Tok::RParen) {
             loop {
                 if self.check(&Tok::SelfKw) {
+                    if is_method {
+                        return Err(self.declared_twice(self.pos, "parameter", "self"));
+                    }
                     self.advance();
                     is_method = true;
                     let ty = if self.eat(&Tok::Colon) {
@@ -551,9 +594,14 @@ impl Parser {
                         ty,
                         default: None,
                         is_restrict: false,
+                        is_rest: false,
                     });
                 } else {
+                    let is_rest = self.at_rest_param(&params)?;
                     let (name, nidx) = self.ident_idx()?;
+                    if name != "_" && params.iter().any(|p: &Param| p.name == name) {
+                        return Err(self.declared_twice(nidx, "parameter", &name));
+                    }
                     let parent = self.cur_parent.clone();
                     self.rec(&name, DeclKind::Param, nidx, parent);
                     let mut is_restrict = false;
@@ -568,16 +616,37 @@ impl Parser {
                     };
                     // Optional default value: `name = expr`. Makes the arg
                     // omittable at call sites (defaults pad trailing args).
-                    let default = if self.eat(&Tok::Assign) {
+                    let default = if self.check(&Tok::Assign) {
+                        if is_rest {
+                            return Err(format!(
+                                "{}: `*{name}` has no default; it is an empty list when nothing is left for it",
+                                self.place(self.pos)
+                            ));
+                        }
+                        self.advance();
                         Some(self.parse_expr()?)
                     } else {
                         None
+                    };
+                    let earlier = params.iter().rev().find(|p| p.default.is_some());
+                    if let (None, false, Some(earlier)) = (&default, is_rest || params.iter().any(|p| p.is_rest), earlier) {
+                        return Err(format!(
+                            "{}: `{name}` needs a default too: a parameter without a default cannot follow one with a default, as `{}` is; or move it before it",
+                            self.place(nidx),
+                            earlier.name
+                        ));
+                    }
+                    let ty = if is_rest && ty != Type::Unknown {
+                        Type::Generic("list".into(), vec![ty])
+                    } else {
+                        ty
                     };
                     params.push(Param {
                         name,
                         ty,
                         default,
                         is_restrict,
+                        is_rest,
                     });
                 }
                 if !self.comma_continues(&Tok::RParen) {
@@ -587,6 +656,38 @@ impl Parser {
         }
         self.expect(&Tok::RParen)?;
         Ok((params, is_method))
+    }
+
+    /// The error for the name at token `at`, which stands there already.
+    pub(super) fn declared_twice(&self, at: usize, what: &str, name: &str) -> String {
+        format!(
+            "{}: {what} {name} declared twice; give one of them another name",
+            self.place(at)
+        )
+    }
+
+    /// Eats the `*` of a parameter `*rest`.
+    fn at_rest_param(&mut self, before: &[Param]) -> PResult<bool> {
+        if self.check(&Tok::StarStar) {
+            return Err(format!(
+                "{}: Lumen has no `**` parameters; take a map, as in `fn f(options)`, and call `f({{\"key\": 1}})`",
+                self.place(self.pos)
+            ));
+        }
+        if !self.check(&Tok::Star) {
+            return Ok(false);
+        }
+        if before.iter().any(|p| p.is_rest) {
+            return Err(format!("{}: a function can have one `*` parameter", self.place(self.pos)));
+        }
+        if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen)) {
+            return Err(format!(
+                "{}: a `*` needs a name, as in `*rest`; without one, delete it: every argument can be passed by its name",
+                self.place(self.pos)
+            ));
+        }
+        self.advance();
+        Ok(true)
     }
 
     pub(super) fn parse_type_params(&mut self) -> PResult<Vec<TypeParam>> {
@@ -612,7 +713,7 @@ impl Parser {
         }
         self.expect(&Tok::RBracket)?;
         if tparams.is_empty() {
-            return Err(format!("line {}: empty type parameter list `[]`", self.line()));
+            return Err(format!("{}: empty type parameter list `[]`", self.place(self.pos)));
         }
         Ok(tparams)
     }
@@ -663,7 +764,7 @@ impl Parser {
             vec![Stmt::Return(Some(e))]
         } else {
             self.expect(&Tok::Colon)?;
-            self.parse_body()?
+            self.function_body()?
         };
         Ok(FnDef {
             name,
@@ -699,10 +800,15 @@ impl Parser {
         }
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
+        if attrs.is_empty() {
+            if self.structs.contains(&name) {
+                return Err(self.declared_twice(nidx, "struct", &name));
+            }
+            self.structs.push(name.clone());
+        }
         let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
         let mut fields = Vec::new();
         while !self.check(&Tok::Dedent) {
             let mut bit_width: Option<u8> = None;
@@ -716,21 +822,21 @@ impl Parser {
                         .filter(|&w: &u8| w <= 64)
                         .ok_or_else(|| {
                             format!(
-                                "line {}: `@bits(N)` requires an integer width 0..=64",
-                                self.line()
+                                "{}: `@bits(N)` requires an integer width 0..=64",
+                                self.place(self.pos)
                             )
                         })?;
                     if !repr_c {
                         return Err(format!(
-                            "line {}: `@bits` fields require a repr(C) struct",
-                            self.line()
+                            "{}: `@bits` fields require a repr(C) struct",
+                            self.place(self.pos)
                         ));
                     }
                     bit_width = Some(w);
                 } else {
                     return Err(format!(
-                        "line {}: unknown field attribute '@{}'",
-                        self.line(),
+                        "{}: unknown field attribute '@{}'",
+                        self.place(self.pos),
                         a.name
                     ));
                 }
@@ -743,8 +849,8 @@ impl Parser {
             if is_volatile {
                 if !repr_c {
                     return Err(format!(
-                        "line {}: `volatile` fields require a repr(C) struct",
-                        self.line()
+                        "{}: `volatile` fields require a repr(C) struct",
+                        self.place(self.pos)
                     ));
                 }
                 self.advance();
@@ -770,31 +876,52 @@ impl Parser {
                             .filter(|&w: &u8| w <= 64)
                             .ok_or_else(|| {
                                 format!(
-                                    "line {}: `@bits(N)` requires an integer width 0..=64",
-                                    self.line()
+                                    "{}: `@bits(N)` requires an integer width 0..=64",
+                                    self.place(self.pos)
                                 )
                             })?;
                         if !repr_c {
                             return Err(format!(
-                                "line {}: `@bits` fields require a repr(C) struct",
-                                self.line()
+                                "{}: `@bits` fields require a repr(C) struct",
+                                self.place(self.pos)
                             ));
                         }
                         bit_width = Some(w);
                     } else {
                         return Err(format!(
-                            "line {}: unknown field attribute '@{}'",
-                            self.line(),
+                            "{}: unknown field attribute '@{}'",
+                            self.place(self.pos),
                             a.name
                         ));
                     }
                 }
+            }
+            let default = if self.check(&Tok::Assign) {
+                if is_union {
+                    return Err(format!("{}: a field of a union cannot have a default", self.place(self.pos)));
+                }
+                self.advance();
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            let earlier = fields.iter().rev().find(|f: &&Field| f.default.is_some());
+            if let (None, Some(earlier)) = (&default, earlier) {
+                return Err(format!(
+                    "{}: field `{fname}` needs a default too, because `{}` before it has one; or move it up",
+                    self.place(fidx),
+                    earlier.name
+                ));
+            }
+            if fields.iter().any(|f| f.name == fname) {
+                return Err(self.declared_twice(fidx, "field", &fname));
             }
             fields.push(Field {
                 name: fname,
                 ty,
                 is_volatile,
                 bit_width,
+                default,
             });
             self.skip_newlines();
         }
@@ -823,15 +950,17 @@ impl Parser {
         self.rec(&name, DeclKind::Struct, nidx, None);
         let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
         let mut variant_infos: Vec<EnumVariantInfo> = Vec::new();
         let mut variants: Vec<EnumVariant> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             let v = self.ident()?;
             if !seen.insert(v.clone()) {
-                return Err(format!("duplicate enum variant {name}.{v}"));
+                return Err(format!(
+                    "{}: duplicate enum variant {name}.{v}; give one of them another name",
+                    self.place(self.pos - 1)
+                ));
             }
             let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {
@@ -848,6 +977,7 @@ impl Parser {
                             ty: fty,
                             is_volatile: false,
                             bit_width: None,
+                            default: None,
                         });
                         if !self.comma_continues(&Tok::RParen) {
                             break;
@@ -874,7 +1004,7 @@ impl Parser {
             has_payload,
         };
         if self.enums.insert(name.clone(), info).is_some() {
-            return Err(format!("enum {name} declared twice"));
+            return Err(self.declared_twice(nidx, "enum", &name));
         }
         Ok(Some(Item::Enum(EnumDef {
             name,
@@ -890,8 +1020,7 @@ impl Parser {
         self.rec(&name, DeclKind::Struct, tidx, None);
         let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
         let prev = self.cur_parent.take();
         if self.decls.is_some() {
             self.cur_parent = Some(name.clone());
@@ -922,7 +1051,7 @@ impl Parser {
                 self.end_stmt()?;
                 Some(vec![Stmt::Return(Some(e))])
             } else if self.eat(&Tok::Colon) {
-                Some(self.parse_body()?)
+                Some(self.function_body()?)
             } else {
                 self.end_stmt()?;
                 None
@@ -973,8 +1102,7 @@ impl Parser {
         // Record the impl target as a Struct reference site (methods link to it).
         self.rec(&target, DeclKind::Struct, tidx, None);
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
         let prev = self.cur_parent.take();
         if self.decls.is_some() {
             self.cur_parent = Some(target.clone());
@@ -1018,8 +1146,8 @@ impl Parser {
             Tok::Str(s) => s,
             other => {
                 return Err(format!(
-                    "line {}: expected ABI string, found {}",
-                    self.line(),
+                    "{}: expected ABI string, found {}",
+                    self.place(self.pos),
                     other
                 ))
             }
@@ -1029,8 +1157,8 @@ impl Parser {
                 Tok::Str(s) => s,
                 other => {
                     return Err(format!(
-                        "line {}: expected library string, found {}",
-                        self.line(),
+                        "{}: expected library string, found {}",
+                        self.place(self.pos),
                         other
                     ))
                 }
@@ -1039,8 +1167,7 @@ impl Parser {
             String::new()
         };
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
         let mut fns = Vec::new();
         let mut statics = Vec::new();
         while !self.check(&Tok::Dedent) {
@@ -1092,7 +1219,7 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_import(&mut self, is_pub: bool) -> PResult<ImportDef> {
+    pub(super) fn parse_import(&mut self, is_pub: bool) -> PResult<Vec<ImportDef>> {
         let line = self.line();
         if self.eat(&Tok::From) {
             let level = self.leading_dots();
@@ -1108,6 +1235,7 @@ impl Parser {
             if self.eat(&Tok::Star) {
                 wildcard = true;
             } else {
+                let brackets = self.eat(&Tok::LParen);
                 loop {
                     let (nm, idx) = self.ident_idx()?;
                     self.rec(&nm, DeclKind::Import, idx, Some(module.clone()));
@@ -1116,12 +1244,16 @@ impl Parser {
                         name_aliases.push((nm.clone(), alias));
                     }
                     names.push(nm);
-                    if !self.eat(&Tok::Comma) {
+                    let goes_on = if brackets { self.comma_continues(&Tok::RParen) } else { self.eat(&Tok::Comma) };
+                    if !goes_on {
                         break;
                     }
                 }
+                if brackets {
+                    self.expect(&Tok::RParen)?;
+                }
             }
-            Ok(ImportDef {
+            Ok(vec![ImportDef {
                 module,
                 alias: None,
                 names,
@@ -1130,31 +1262,33 @@ impl Parser {
                 level,
                 is_pub,
                 line,
-            })
+            }])
         } else {
             self.expect(&Tok::Import)?;
-            let level = self.leading_dots();
-            let midx = self.pos;
-            let module = self.dotted_module()?;
-            // Anchor the span to the first segment's token (clean single-token
-            // span); dotted tails aren't separately navigable.
-            let seg = module.split('.').next().unwrap_or(&module).to_string();
-            self.rec(&seg, DeclKind::Import, midx, None);
-            let alias = if self.eat(&Tok::As) {
-                Some(self.ident()?)
-            } else {
-                None
-            };
-            Ok(ImportDef {
-                module,
-                alias,
-                names: Vec::new(),
-                name_aliases: Vec::new(),
-                wildcard: false,
-                level,
-                is_pub,
-                line,
-            })
+            let mut imports = Vec::new();
+            loop {
+                let level = self.leading_dots();
+                let midx = self.pos;
+                let module = self.dotted_module()?;
+                // Anchor the span to the first segment's token (clean single-token
+                // span); dotted tails aren't separately navigable.
+                let seg = module.split('.').next().unwrap_or(&module).to_string();
+                self.rec(&seg, DeclKind::Import, midx, None);
+                let alias = if self.eat(&Tok::As) { Some(self.ident()?) } else { None };
+                imports.push(ImportDef {
+                    module,
+                    alias,
+                    names: Vec::new(),
+                    name_aliases: Vec::new(),
+                    wildcard: false,
+                    level,
+                    is_pub,
+                    line,
+                });
+                if !self.eat(&Tok::Comma) {
+                    return Ok(imports);
+                }
+            }
         }
     }
 

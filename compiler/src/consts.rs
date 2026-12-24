@@ -436,7 +436,7 @@ fn eval_expr(
             cast_const(v, ty)
         }
         _ => Err(
-            "the value is not known at compile time; use `static`, or a function that makes the value"
+            "the value is not known at compile time; write `let` instead of `const`"
                 .into(),
         ),
     }
@@ -447,7 +447,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
     let wrap = |n: i64| n;
     let max_shift = 64i64;
     match (op, lhs, rhs) {
-        (BinOp::Add, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
+        (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
         (BinOp::Sub, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_sub(b)))),
         (BinOp::Mul, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_mul(b)))),
         (BinOp::Pow, Int(a), Int(b)) => {
@@ -528,7 +528,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
                 Ok(Int(wrap(a >> (b as u32))))
             }
         }
-        (BinOp::Add, Float(a), Float(b)) => Ok(Float(a + b)),
+        (BinOp::Add | BinOp::AddAssign, Float(a), Float(b)) => Ok(Float(a + b)),
         (BinOp::Sub, Float(a), Float(b)) => Ok(Float(a - b)),
         (BinOp::Mul, Float(a), Float(b)) => Ok(Float(a * b)),
         (BinOp::Pow, Float(a), Float(b)) => Ok(Float(a.powf(b))),
@@ -537,7 +537,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
         (BinOp::Mod, Float(a), Float(b)) => Ok(Float(a % b)),
         (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b), full64),
         (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64), full64),
-        (BinOp::Add, Str(a), Str(b)) => Ok(Str(Arc::new(a.concat(&b)))),
+        (BinOp::Add | BinOp::AddAssign, Str(a), Str(b)) => Ok(Str(Arc::new(a.concat(&b)))),
 
         (BinOp::Lt, Int(a), Int(b)) => Ok(Bool(a < b)),
         (BinOp::Le, Int(a), Int(b)) => Ok(Bool(a <= b)),

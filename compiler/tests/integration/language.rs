@@ -512,9 +512,12 @@ fn words_of_other_languages_name_the_lumen_form() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // The words stay free for names, and other mistakes get no such help.
+    std::fs::write(dir.join("a.lm"), "let this = 1\nlet var = this\nprint(var)\nlet x = 1 2\n").unwrap();
+    let (_, err) = lumen(&["check", "a.lm"]);
+    assert!(err.contains("expected") && !err.contains("is not a word of Lumen"), "{err}");
     std::fs::write(dir.join("a.lm"), "let this = 1\nlet var = this\nprint(var)\nlet x = [1\n").unwrap();
     let (_, err) = lumen(&["check", "a.lm"]);
-    assert!(err.contains("expected") && !err.contains("; "), "{err}");
+    assert!(err.contains("this `[` is never closed; add the missing `]`") && err.contains("a.lm:4:9"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

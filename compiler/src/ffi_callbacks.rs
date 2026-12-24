@@ -1252,6 +1252,7 @@ mod tests {
                 ty: crate::ast::Type::Unknown,
                 default: None,
                 is_restrict: false,
+                is_rest: false,
             })
             .collect();
         Value::Func(std::rc::Rc::new(def), captures)

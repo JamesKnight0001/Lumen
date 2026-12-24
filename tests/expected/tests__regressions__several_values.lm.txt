@@ -1,0 +1,36 @@
+[1] 2.0 1.0 2.0
+4 6 [1, 1]
+["small", "small", "medium", "medium", "medium", "letter", "big", "big", "other"]
+thin thin circle 2
+start
+Job(name: "a", tries: 3, limit: 42, log: [1])
+Job(name: "b", tries: 1, limit: 2, log: []) Job(name: "c", tries: 3, limit: 42, log: [1])
+start
+start
+[1, 2] [1]
+Pair__str(a: "x", b: 7) Pair__int(a: 1, b: 2)
+start
+start
+3
+[0, 2, 4, 6] [1, 3, 5] [1, 3, 5] [0, 3] [0, 1, 2, 3, 4, 5, 6]
+[6, 5, 4, 3, 2, 1, 0] [5, 4, 3, 2] [5, 3] [5, 2] [6, 5, 4] [] [6, 3, 0]
+olléh bd [] 
+the step of a slice cannot be 0
+the step of a slice must be an integer
+the step of a slice must be an integer
+0 [1, 2, 3, 4, 5, 6]
+[0, 1, 2, 3, 4, 5] 6
+1 [] 2
+x ["y", "z"]
+1 [2, 3]
+1 [2, 3]
+4 []
+[[2], [4, 5]]
+at least 2 values are needed for these names, and there are 1
+0 1 6 21
+a: b:x-y c:x+y d:
+["info ", "warn a b"] []
+91 true [-6, -5, -4]
+0,1,2,3,4,5,6 1
+[1, [], 2] [5, [6, 7], 2] [5, [6], 9] [1, [], 3]
+[1, [], 3] [1, [2], 3]

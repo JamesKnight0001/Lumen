@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// Why nothing can be stored in `e`, or `None` for a name, a field, an element
+/// or what a pointer points at.
+fn not_a_place(e: &Expr) -> Option<&'static str> {
+    Some(match e {
+        Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => return None,
+        Expr::List(_) => "write the names before `=` without brackets, as in `a, b = b, a`",
+        Expr::Slice { .. } => "a slice cannot be assigned to; assign the elements one by one, or build a new list",
+        Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n) if n == "#opt_field") => {
+            "nothing can be stored through `?.`; test the value with `!= nil` first and write `.`"
+        }
+        Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n) if n == "__slice") => {
+            "a slice cannot be assigned to; assign the elements one by one, or build a new list"
+        }
+        Expr::Call { .. } | Expr::Method { .. } | Expr::NamedCall { .. } => {
+            "the result of a call cannot be assigned to; write `==` to compare"
+        }
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::FStr(_) | Expr::Bool(_) | Expr::Nil => {
+            "a value cannot be assigned to; the name stands before `=`, as in `x = 1`, and `==` compares"
+        }
+        Expr::SelfExpr => "`self` cannot be assigned to; assign its fields, as in `self.x = 1`",
+        _ => "only a name, a field or an element can stand before `=`; write `==` to compare",
+    })
+}
+
 impl Parser {
     /// True if the file seems to give `name` to a value or a function: it
     /// follows `fn`, `let`, `mut`, `for`, `import`, `(` or `,`.
@@ -14,9 +38,97 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
+    /// The start of the block after a `:` that ends its line.
+    pub(super) fn open_block(&mut self) -> PResult<()> {
+        let colon = self.pos.saturating_sub(1);
         self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        if self.eat(&Tok::Indent) {
+            return Ok(());
+        }
+        Err(match self.peek() {
+            Tok::Eof | Tok::Dedent => format!(
+                "{}: expected an indented block after this `:`, found {}; `pass` is a block that does nothing",
+                self.place(colon),
+                self.peek()
+            ),
+            found => format!(
+                "{}: expected an indented block after the `:` on line {}, found {found}; indent this line",
+                self.place(self.pos),
+                crate::srcmap::decode(self.toks[colon].line).1
+            ),
+        })
+    }
+
+    /// The body of a function.
+    pub(super) fn function_body(&mut self) -> PResult<Vec<Stmt>> {
+        let around = (self.in_fn, self.in_loop);
+        (self.in_fn, self.in_loop) = (true, false);
+        let body = self.parse_body();
+        (self.in_fn, self.in_loop) = around;
+        body
+    }
+
+    /// The body of a loop.
+    fn loop_body(&mut self) -> PResult<Vec<Stmt>> {
+        let around = std::mem::replace(&mut self.in_loop, true);
+        let body = self.parse_simple_body();
+        self.in_loop = around;
+        body
+    }
+
+    /// The error for `break`, `continue`, `return` or `yield` where nothing
+    /// can be left.
+    fn check_jump(&self, word: &str, allowed: bool, of: &str) -> PResult<()> {
+        if allowed {
+            return Ok(());
+        }
+        let help = match of {
+            "loop" => "it belongs into the block of a `for` or `while`",
+            _ => "it belongs into the body of a `fn`",
+        };
+        Err(format!("{}: {word} outside {of}; {help}", self.place(self.pos)))
+    }
+
+    /// The error for a statement that cannot start here.
+    fn check_start(&self) -> PResult<()> {
+        let word = match self.peek() {
+            Tok::Indent => {
+                return Err(format!(
+                    "{}: this line is indented more than the lines around it, but no `:` above it starts a block; indent it like them",
+                    self.place(self.pos)
+                ))
+            }
+            Tok::Else => "else",
+            Tok::Elif => "elif",
+            Tok::Catch => "catch",
+            Tok::Case => "case",
+            Tok::Ident(s)
+                if s == "finally" && self.toks.get(self.pos + 1).is_some_and(|t| t.tok == Tok::Colon) =>
+            {
+                "finally"
+            }
+            _ => return Ok(()),
+        };
+        // The statement above it that is indented the same.
+        let start = self.toks[self.pos].start;
+        let above = (0..self.pos).rev().find(|&i| {
+            let first = i == 0 || matches!(self.toks[i - 1].tok, Tok::Newline | Tok::Indent | Tok::Dedent);
+            first && self.toks[i].start == start && !matches!(self.toks[i].tok, Tok::Newline | Tok::Indent | Tok::Dedent)
+        });
+        let above = above.map(|i| &self.toks[i].tok);
+        let help = match (word, above) {
+            ("else", Some(Tok::For | Tok::While)) => {
+                "a loop has no `else` in Lumen; set a variable before `break` and test it after the loop"
+            }
+            ("else" | "elif", _) => "it needs an `if` above it that is indented the same",
+            ("case", _) => "it needs a `match x:` above it, and is indented more than that line",
+            _ => "it needs a `try:` above it that is indented the same",
+        };
+        Err(format!("{}: `{word}` has nothing to belong to; {help}", self.place(self.pos)))
+    }
+
+    pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
+        self.open_block()?;
         let mut stmts = Vec::new();
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             self.skip_newlines();
@@ -33,25 +145,60 @@ impl Parser {
         Ok(stmts)
     }
 
-    // A `:` body is either a newline+indented block or a single inline statement
-    // on the same line. The inline case still records a SrcLine for diagnostics.
+    /// The body after a `:`: an indented block, or the statements on the rest of
+    /// the line, as in `if x: print(1)`. A statement with a block of its own can
+    /// stand there only after `fn` and `case`.
     pub(super) fn parse_body(&mut self) -> PResult<Vec<Stmt>> {
         if self.check(&Tok::Newline) {
             return self.parse_block();
         }
-        let line = self.line() as u32;
-        let stmt = self.parse_stmt()?;
+        let mut out = Vec::new();
+        loop {
+            out.push(Stmt::SrcLine(self.line() as u32));
+            let stmt = self.parse_stmt()?;
+            out.append(&mut self.mprelude);
+            out.push(stmt);
+            while self.eat(&Tok::Semi) {}
+            if self.starts_new_line() || matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof) {
+                break;
+            }
+        }
         self.skip_newlines();
-        let mut out = vec![Stmt::SrcLine(line)];
-        out.append(&mut self.mprelude);
-        out.push(stmt);
         Ok(out)
+    }
+
+    /// The body after the `:` of `if`, `for`, `try` and the like. On the same
+    /// line it holds simple statements only, so an `else` below it can belong
+    /// to nothing else.
+    fn parse_simple_body(&mut self) -> PResult<Vec<Stmt>> {
+        let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+        let has_block = match self.peek() {
+            Tok::If | Tok::Match | Tok::While | Tok::For | Tok::Try => true,
+            Tok::Unsafe | Tok::Defer | Tok::ErrDefer => next == Some(&Tok::Colon),
+            Tok::Fn => matches!(next, Some(Tok::Ident(_))),
+            Tok::Ident(s) => s == "parallel" && next == Some(&Tok::For),
+            _ => false,
+        };
+        if has_block {
+            return Err(format!(
+                "{}: {} has a block of its own and cannot stand on the line of another `:`; put it on the next line, indented",
+                self.place(self.pos),
+                self.peek()
+            ));
+        }
+        self.parse_body()
+    }
+
+    /// Whether the last token ended a line, so that the next one starts a new one.
+    fn starts_new_line(&self) -> bool {
+        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Newline | Tok::Dedent)
     }
 
     pub(super) fn parse_stmt(&mut self) -> PResult<Stmt> {
         // Compound statements own their block (and its Dedent), so they're
         // self-terminating and return early. Leaf statements build `stmt` and
         // fall through to a shared end-of-line check that rejects trailing junk.
+        self.check_start()?;
         let stmt = match self.peek() {
             Tok::Fn if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
                 return self.nested_fn();
@@ -69,7 +216,7 @@ impl Parser {
                     self.expect(&Tok::Assign)?;
                     let rhs = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut then = self.parse_block()?;
+                    let mut then = self.loop_body()?;
                     let tname = format!("#wl{}", self.mtemp);
                     self.mtemp += 1;
                     let subref = Expr::Ident(tname.clone());
@@ -114,7 +261,7 @@ impl Parser {
                 }
                 let cond = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.loop_body()?;
                 return Ok(Stmt::While { cond, body });
             }
             Tok::Ident(s)
@@ -130,11 +277,11 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.loop_body()?;
                 let Expr::Range { lo, hi } = iter else {
                     return Err(format!(
-                        "line {}: parallel for requires a `lo..hi` range",
-                        self.line()
+                        "{}: parallel for requires a `lo..hi` range",
+                        self.place(self.pos)
                     ));
                 };
                 let lo_nm = format!("#plo{}", self.mtemp);
@@ -163,28 +310,34 @@ impl Parser {
             }
             Tok::For => {
                 self.advance();
-                let var = self.ident()?;
+                let mut names = self.parse_names()?;
                 // `for a, b in xs:` destructures each element into a, b, ...
-                if self.check(&Tok::Comma) {
-                    let mut names = vec![var];
-                    while self.eat(&Tok::Comma) {
-                        names.push(self.ident()?);
-                    }
+                if names.names.len() > 1 {
                     self.expect(&Tok::In)?;
                     let iter = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut body = self.parse_block()?;
+                    let mut body = self.loop_body()?;
                     // Bind the loop temp's elements at the top of the body.
                     let t = format!("#d{}", self.mtemp);
                     self.mtemp += 1;
-                    let mut binds = Vec::with_capacity(names.len());
-                    for (i, n) in names.into_iter().enumerate() {
+                    let mut binds = Vec::with_capacity(names.names.len());
+                    let mut parts = t.clone();
+                    if names.rest.is_some() {
+                        parts.push_str("_parts");
+                        binds.push(Stmt::Let {
+                            name: parts.clone(),
+                            mutable: false,
+                            ty: Type::Unknown,
+                            value: names.split(Expr::Ident(t.clone())),
+                        });
+                    }
+                    for (i, n) in names.names.into_iter().enumerate() {
                         binds.push(Stmt::Let {
                             name: n,
                             mutable: false,
                             ty: Type::Unknown,
                             value: Expr::Index {
-                                obj: Box::new(Expr::Ident(t.clone())),
+                                obj: Box::new(Expr::Ident(parts.clone())),
                                 index: Box::new(Expr::Int(i as i64)),
                             },
                         });
@@ -199,19 +352,20 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.loop_body()?;
+                let var = names.names.remove(0);
                 return Ok(Stmt::For { var, iter, body });
             }
             Tok::Unsafe => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 return Ok(Stmt::Unsafe(body));
             }
             Tok::Defer | Tok::ErrDefer => {
                 let is_err = matches!(self.advance(), Tok::ErrDefer);
                 let body = if self.eat(&Tok::Colon) {
-                    self.parse_block()?
+                    self.parse_simple_body()?
                 } else {
                     let line = self.line() as u32;
                     let s = self.parse_stmt()?;
@@ -227,16 +381,17 @@ impl Parser {
                 });
             }
             Tok::Try => {
+                let start = self.pos;
                 self.advance();
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 self.skip_newlines();
                 let has_catch = self.check(&Tok::Catch);
                 let (catch_var, catch_body) = if has_catch {
                     self.advance();
                     let cv = self.ident()?;
                     self.expect(&Tok::Colon)?;
-                    let cb = self.parse_block()?;
+                    let cb = self.parse_simple_body()?;
                     self.skip_newlines();
                     (cv, cb)
                 } else {
@@ -244,12 +399,17 @@ impl Parser {
                     self.mtemp += 1;
                     (ev.clone(), vec![Stmt::Raise(Expr::Ident(ev))])
                 };
+                let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+                if matches!(self.peek(), Tok::Ident(s) if s == "finally") && next == Some(&Tok::Newline) {
+                    self.advance();
+                    self.expect(&Tok::Colon)?;
+                }
                 if matches!(self.peek(), Tok::Ident(s) if s == "finally")
                     && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Colon))
                 {
                     self.advance();
                     self.expect(&Tok::Colon)?;
-                    let fin_body = self.parse_block()?;
+                    let fin_body = self.parse_simple_body()?;
                     let mut try_stmt = Stmt::Try {
                         body,
                         catch_var,
@@ -274,7 +434,11 @@ impl Parser {
                     });
                 }
                 if !has_catch {
-                    return Err(format!("line {}: expected `catch` or `finally` after `try`", self.line()));
+                    let except = matches!(self.peek(), Tok::Ident(w) if w == "except" || w == "rescue");
+                    return Err(format!(
+                        "{}: expected `catch` or `finally` after this `try`; add `catch e:` and a block below it",
+                        self.place(if except { self.pos } else { start })
+                    ));
                 }
                 return Ok(Stmt::Try {
                     body,
@@ -284,27 +448,18 @@ impl Parser {
             }
             Tok::Let | Tok::Mut => {
                 let mutable = matches!(self.advance(), Tok::Mut);
-                let name = self.ident()?;
+                let mut names = self.parse_names()?;
                 // Destructuring: `let a, b, ... = expr` binds each element of a
                 // list/tuple-shaped RHS. Lowered here to a temp + indexed lets
                 // (parser-only, so backends stay byte-identical).
-                if self.check(&Tok::Comma) {
-                    let mut names = vec![name];
-                    while self.eat(&Tok::Comma) {
-                        names.push(self.ident()?);
-                    }
+                if names.names.len() > 1 {
                     self.expect(&Tok::Assign)?;
-                    let line = self.line();
-                    let mut values = self.values_for(names.len(), line)?;
-                    let value = if values.len() == 1 {
-                        values.remove(0)
-                    } else {
-                        Expr::List(values)
-                    };
-                    let stmt = self.lower_destructure(names, value, mutable)?;
+                    let value = self.value_for(&names)?;
+                    let stmt = self.lower_destructure(names.names, value, mutable)?;
                     self.end_stmt()?;
                     return Ok(stmt);
                 }
+                let name = names.names.remove(0);
                 let ty = if self.eat(&Tok::Colon) {
                     self.parse_type()?
                 } else {
@@ -321,6 +476,7 @@ impl Parser {
                 }
             }
             Tok::Return => {
+                self.check_jump("return", self.in_fn, "function")?;
                 self.advance();
                 if matches!(
                     self.peek(),
@@ -328,14 +484,16 @@ impl Parser {
                 ) {
                     Stmt::Return(None)
                 } else {
-                    Stmt::Return(Some(self.parse_expr()?))
+                    Stmt::Return(Some(self.parse_result()?))
                 }
             }
             Tok::Break => {
+                self.check_jump("break", self.in_loop, "loop")?;
                 self.advance();
                 Stmt::Break
             }
             Tok::Continue => {
+                self.check_jump("continue", self.in_loop, "loop")?;
                 self.advance();
                 Stmt::Continue
             }
@@ -374,6 +532,7 @@ impl Parser {
                         Some(Tok::LParen | Tok::LBracket)
                     ) && self.declares_name("yield")) =>
             {
+                self.check_jump("yield", self.in_fn, "function")?;
                 self.advance();
                 if matches!(
                     self.peek(),
@@ -381,120 +540,31 @@ impl Parser {
                 ) {
                     Stmt::Yield(None)
                 } else {
-                    Stmt::Yield(Some(self.parse_expr()?))
+                    Stmt::Yield(Some(self.parse_result()?))
                 }
             }
             _ => {
+                let start = self.pos;
+                if let [first, second, ..] = &self.toks[start..] {
+                    if first.tok == Tok::Minus && second.tok == Tok::Minus && first.col == second.start {
+                        return Err(format!(
+                            "{}: `--` is not an operator of Lumen; write `i -= 1`; a comment starts with `#`",
+                            self.place(start)
+                        ));
+                    }
+                }
                 let e = self.parse_expr()?;
+                let block_follows = self.toks[start..self.pos].iter().any(|t| t.tok == Tok::Newline);
+                if matches!(e, Expr::Lambda { .. }) && block_follows && !self.in_fn {
+                    return Err(format!(
+                        "{}: this function has no name, so nothing can call it; write `fn f(x):`",
+                        self.place(start)
+                    ));
+                }
                 if self.check(&Tok::Comma) && self.assigns_on_this_line() {
-                    self.assign_several(e)?
-                } else if self.eat(&Tok::Assign) {
-                    let value = self.parse_expr()?;
-                    match e {
-                        Expr::Deref(inner) => Stmt::DerefAssign {
-                            ptr: *inner,
-                            value,
-                        },
-                        target => Stmt::Assign { target, value },
-                    }
-                } else if let Some(op) = self.compound_op() {
-                    let rhs = self.parse_expr()?;
-                    fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
-                        if matches!(
-                            expr,
-                            Expr::Ident(_)
-                                | Expr::SelfExpr
-                                | Expr::Int(_)
-                                | Expr::Float(_)
-                                | Expr::Str(_)
-                                | Expr::Bool(_)
-                                | Expr::Nil
-                        ) {
-                            return expr;
-                        }
-                        let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
-                        p.mtemp += 1;
-                        p.mprelude.push(Stmt::Let {
-                            name: tmp.clone(),
-                            mutable: false,
-                            ty: Type::Unknown,
-                            value: expr,
-                        });
-                        Expr::Ident(tmp)
-                    }
-                    // Bind non-trivial subexpressions once while preserving syntactic
-                    // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
-                    fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
-                        match expr {
-                            Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
-                            Expr::Field { obj, name } => Expr::Field {
-                                obj: Box::new(bind_place(p, *obj)),
-                                name,
-                            },
-                            Expr::Index { obj, index } => Expr::Index {
-                                obj: Box::new(bind_place(p, *obj)),
-                                index: Box::new(bind_tmp(p, *index)),
-                            },
-                            other => bind_tmp(p, other),
-                        }
-                    }
-                    use crate::compound::{marker, runs_code};
-                    if matches!(e, Expr::Index { .. } | Expr::Field { .. })
-                        && (runs_code(&rhs) || runs_code(&e))
-                    {
-                        self.mprelude.push(marker());
-                    }
-                    match e {
-                        Expr::Deref(inner) => {
-                            let ptr = bind_place(self, *inner);
-                            let read_expr = Expr::Deref(Box::new(ptr.clone()));
-                            Stmt::DerefAssign {
-                                ptr,
-                                value: Expr::Binary {
-                                    op,
-                                    lhs: Box::new(read_expr),
-                                    rhs: Box::new(rhs),
-                                },
-                            }
-                        }
-                        Expr::Index { obj, index } => {
-                            let o = bind_place(self, *obj);
-                            let idx = bind_tmp(self, *index);
-                            let target = Expr::Index {
-                                obj: Box::new(o),
-                                index: Box::new(idx),
-                            };
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                        Expr::Field { obj, name } => {
-                            let o = bind_place(self, *obj);
-                            let target = Expr::Field {
-                                obj: Box::new(o),
-                                name,
-                            };
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                        target => {
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                    }
+                    self.assign_several(e, start)?
                 } else {
-                    Stmt::ExprStmt(e)
+                    self.parse_assignment(e, start)?
                 }
             }
         };
@@ -503,9 +573,135 @@ impl Parser {
         Ok(stmt)
     }
 
+    /// The rest of a statement that starts with the expression `e`: a store
+    /// into it, or nothing. `start` is its first token.
+    pub(super) fn parse_assignment(&mut self, e: Expr, start: usize) -> PResult<Stmt> {
+        let changes = |t: &Tok| *t == Tok::Assign || Self::compound_sign(t).is_some();
+        if changes(self.peek()) {
+            if let Some(problem) = not_a_place(&e) {
+                return Err(format!("{}: {problem}", self.place(start)));
+            }
+        }
+        Ok(if self.eat(&Tok::Assign) {
+            let value = self.parse_expr()?;
+            match e {
+                Expr::Deref(inner) => Stmt::DerefAssign {
+                    ptr: *inner,
+                    value,
+                },
+                target => Stmt::Assign { target, value },
+            }
+        } else if let Some(op) = self.compound_op() {
+            let rhs = self.parse_expr()?;
+            fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
+                if matches!(
+                    expr,
+                    Expr::Ident(_)
+                        | Expr::SelfExpr
+                        | Expr::Int(_)
+                        | Expr::Float(_)
+                        | Expr::Str(_)
+                        | Expr::Bool(_)
+                        | Expr::Nil
+                ) {
+                    return expr;
+                }
+                let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
+                p.mtemp += 1;
+                p.mprelude.push(Stmt::Let {
+                    name: tmp.clone(),
+                    mutable: false,
+                    ty: Type::Unknown,
+                    value: expr,
+                });
+                Expr::Ident(tmp)
+            }
+            // Bind non-trivial subexpressions once while preserving syntactic
+            // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
+            fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
+                match expr {
+                    Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
+                    Expr::Field { obj, name } => Expr::Field {
+                        obj: Box::new(bind_place(p, *obj)),
+                        name,
+                    },
+                    Expr::Index { obj, index } => Expr::Index {
+                        obj: Box::new(bind_place(p, *obj)),
+                        index: Box::new(bind_tmp(p, *index)),
+                    },
+                    other => bind_tmp(p, other),
+                }
+            }
+            use crate::compound::{marker, runs_code};
+            if matches!(e, Expr::Index { .. } | Expr::Field { .. })
+                && (runs_code(&rhs) || runs_code(&e))
+            {
+                self.mprelude.push(marker());
+            }
+            match e {
+                Expr::Deref(inner) => {
+                    let ptr = bind_place(self, *inner);
+                    let read_expr = Expr::Deref(Box::new(ptr.clone()));
+                    Stmt::DerefAssign {
+                        ptr,
+                        value: Expr::Binary {
+                            op,
+                            lhs: Box::new(read_expr),
+                            rhs: Box::new(rhs),
+                        },
+                    }
+                }
+                Expr::Index { obj, index } => {
+                    let o = bind_place(self, *obj);
+                    let idx = bind_tmp(self, *index);
+                    let target = Expr::Index {
+                        obj: Box::new(o),
+                        index: Box::new(idx),
+                    };
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+                Expr::Field { obj, name } => {
+                    let o = bind_place(self, *obj);
+                    let target = Expr::Field {
+                        obj: Box::new(o),
+                        name,
+                    };
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+                target => {
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+            }
+        } else {
+            Stmt::ExprStmt(e)
+        })
+    }
+
     pub(super) fn compound_op(&mut self) -> Option<BinOp> {
-        let op = match self.peek() {
-            Tok::PlusEq => BinOp::Add,
+        let op = Self::compound_sign(self.peek())?;
+        self.advance();
+        Some(op)
+    }
+
+    /// The operator of `+=` and the like.
+    fn compound_sign(sign: &Tok) -> Option<BinOp> {
+        Some(match sign {
+            Tok::PlusEq => BinOp::AddAssign,
             Tok::MinusEq => BinOp::Sub,
             Tok::StarEq => BinOp::Mul,
             Tok::SlashEq => BinOp::Div,
@@ -520,9 +716,7 @@ impl Parser {
             Tok::ShlEq => BinOp::Shl,
             Tok::ShrEq => BinOp::Shr,
             _ => return None,
-        };
-        self.advance();
-        Some(op)
+        })
     }
 
     pub(super) fn parse_enum_pat_head(&mut self) -> PResult<(Expr, Option<String>, String, Vec<String>)> {
@@ -621,7 +815,7 @@ impl Parser {
             self.expect(&Tok::Assign)?;
             let rhs = self.parse_expr()?;
             self.expect(&Tok::Colon)?;
-            let mut then = self.parse_block()?;
+            let mut then = self.parse_simple_body()?;
             let tname = format!("#il{}", self.mtemp);
             self.mtemp += 1;
             let subref = Expr::Ident(tname.clone());
@@ -665,15 +859,17 @@ impl Parser {
         }
         let cond = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
-        let then = self.parse_block()?;
+        let then = self.parse_simple_body()?;
         let mut elifs = Vec::new();
         let mut els = None;
         loop {
             self.skip_newlines();
+            let line = self.line() as u32;
             if self.eat(&Tok::Elif) {
                 let c = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let b = self.parse_block()?;
+                let mut b = self.parse_simple_body()?;
+                b.insert(0, Stmt::SrcLine(line));
                 elifs.push((c, b));
             } else if self.eat(&Tok::Else) {
                 els = Some(self.parse_else()?);
@@ -695,7 +891,7 @@ impl Parser {
     fn parse_else(&mut self) -> PResult<Vec<Stmt>> {
         if !self.check(&Tok::If) {
             self.expect(&Tok::Colon)?;
-            return self.parse_block();
+            return self.parse_simple_body();
         }
         let line = self.line() as u32;
         let inner = self.parse_if()?;
@@ -851,19 +1047,52 @@ impl Parser {
         }
         matches!(
             self.toks.get(idx).map(|t| &t.tok),
-            Some(Tok::Colon | Tok::If | Tok::Comma)
+            Some(Tok::Colon | Tok::If | Tok::Comma | Tok::Pipe)
         )
     }
 
-    // match SUBJ: / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
+    /// The values of `case 1 | 2`: either of them matches.
+    fn parse_alternatives(&mut self, out: &mut Vec<Expr>) -> PResult<()> {
+        fn split(e: Expr, out: &mut Vec<Expr>) {
+            match e {
+                Expr::Binary {
+                    op: BinOp::BitOr,
+                    lhs,
+                    rhs,
+                } => {
+                    split(*lhs, out);
+                    split(*rhs, out);
+                }
+                e => out.push(e),
+            }
+        }
+        let at = self.place(self.pos);
+        let first = out.len();
+        split(self.parse_bp(0)?, out);
+        for value in &out[first..] {
+            match value {
+                Expr::Ident(name) if name == "_" => {
+                    return Err(format!("{at}: `_` matches every value, so it stands alone: `case _:`"));
+                }
+                Expr::Range { .. } => {
+                    return Err(format!(
+                        "{at}: `case` compares with single values; for a range write `case n if n in 1..5:`"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // match SUBJ: / case PAT [| PAT...] / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
     pub(super) fn parse_match(&mut self) -> PResult<Stmt> {
         self.expect(&Tok::Match)?;
         let subj = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
 
         // Bind SUBJ to a fresh temp unless it is already trivial to re-read.
         // The binding is held locally and pushed to mprelude only at the very
@@ -906,10 +1135,21 @@ impl Parser {
             if self.check(&Tok::Dedent) || self.check(&Tok::Eof) {
                 break;
             }
-            self.expect(&Tok::Case)?;
-            if seen_default {
-                return Err("a case after `_`/binding is unreachable".into());
+            let line = self.line() as u32;
+            if !self.check(&Tok::Case) {
+                return Err(format!(
+                    "{}: expected `case`, found {}; each branch of a `match` starts with it, as in `case 1:`",
+                    self.place(self.pos),
+                    self.peek()
+                ));
             }
+            if seen_default {
+                return Err(format!(
+                    "{}: a case after `_`/binding is unreachable; a name matches every value, so move this case up",
+                    self.place(self.pos)
+                ));
+            }
+            self.advance();
 
             // Check whether this case starts with an enum variant pattern (`Enum.Variant...`
             // or `[mod.]Enum[T...].Variant[(...)]`).
@@ -980,7 +1220,7 @@ impl Parser {
                     if self.eat(&Tok::LParen) {
                         if multi {
                             return Err(
-                                "cannot destructure enum payload in comma-separated or-pattern"
+                                "cannot destructure enum payload in a pattern with alternatives"
                                     .into(),
                             );
                         }
@@ -1035,10 +1275,10 @@ impl Parser {
                     } else {
                         mixed_match = true;
                     }
-                    if self.eat(&Tok::Comma) {
+                    if self.eat(&Tok::Comma) || self.eat(&Tok::Pipe) {
                         if !destructure.is_empty() {
                             return Err(
-                                "cannot combine payload destructuring with comma-separated patterns"
+                                "cannot combine payload destructuring with alternatives"
                                     .into(),
                             );
                         }
@@ -1090,6 +1330,7 @@ impl Parser {
                     }
                 }
                 arms.push(MatchArm {
+                    line,
                     cond: Some(combined),
                     binding: None,
                     destructure,
@@ -1113,14 +1354,14 @@ impl Parser {
                     bind = Some(name);
                     self.advance();
                 } else {
-                    alts.push(self.parse_bp(0)?);
+                    self.parse_alternatives(&mut alts)?;
                 }
             } else {
-                alts.push(self.parse_bp(0)?);
+                self.parse_alternatives(&mut alts)?;
             }
             // or-pattern: more comma-separated values (only for value patterns)
             while bind.is_none() && self.eat(&Tok::Comma) {
-                alts.push(self.parse_bp(0)?);
+                self.parse_alternatives(&mut alts)?;
             }
             if bind.is_none() {
                 mixed_match = true;
@@ -1145,6 +1386,7 @@ impl Parser {
                         seen_default = true;
                     }
                     arms.push(MatchArm {
+                    line,
                         cond: guard.take(),
                         binding,
                         destructure: Vec::new(),
@@ -1167,6 +1409,7 @@ impl Parser {
                         seen_default = true;
                     }
                     arms.push(MatchArm {
+                    line,
                         cond: None,
                         binding,
                         destructure: Vec::new(),
@@ -1186,6 +1429,7 @@ impl Parser {
                     };
                 }
                 arms.push(MatchArm {
+                    line,
                     cond: Some(cond),
                     binding: None,
                     destructure: Vec::new(),
@@ -1215,6 +1459,7 @@ impl Parser {
             }
         }
 
+        let first_line = arms.first().map(|arm| Stmt::SrcLine(arm.line));
         let has_binding_guard = arms
             .iter()
             .any(|arm| arm.guard.is_some() && (arm.binding.is_some() || !arm.destructure.is_empty()));
@@ -1254,7 +1499,10 @@ impl Parser {
                 let first = arms.remove(0);
                 let elifs: Vec<(Expr, Vec<Stmt>)> = arms
                     .into_iter()
-                    .map(|arm| (arm.cond.expect("non-default match arm"), arm.body))
+                    .map(|mut arm| {
+                        arm.body.insert(0, Stmt::SrcLine(arm.line));
+                        (arm.cond.expect("non-default match arm"), arm.body)
+                    })
                     .collect();
                 Stmt::If {
                     cond: first.cond.expect("non-default match arm"),
@@ -1270,6 +1518,8 @@ impl Parser {
         if let Some(sl) = subj_let {
             self.mprelude.push(sl);
         }
+        // An error in the first `case` names its line, not the one of `match`.
+        self.mprelude.extend(first_line);
         Ok(stmt)
     }
 }

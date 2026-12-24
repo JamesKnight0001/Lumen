@@ -2,7 +2,17 @@
 
 use super::*;
 
-pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
+fn literal(text: String) -> FStrPart {
+    if crate::raw_bytes::has_bytes(&text) {
+        FStrPart::Expr(Expr::Str(std::sync::Arc::new(crate::raw_bytes::value(&text))))
+    } else {
+        FStrPart::Lit(text)
+    }
+}
+
+/// `holes` has the line and column of each `{...}` that stands in `s` itself.
+pub(super) fn parse_fstring(s: &str, line: usize, holes: &[(usize, usize)]) -> PResult<Vec<FStrPart>> {
+    let mut holes = holes.iter();
     let mut parts = Vec::new();
     let mut lit = String::new();
     let bytes: Vec<char> = s.chars().collect();
@@ -17,7 +27,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
             }
 
             if !lit.is_empty() {
-                parts.push(FStrPart::Lit(std::mem::take(&mut lit)));
+                parts.push(literal(std::mem::take(&mut lit)));
             }
 
             // Find the matching `}` while skipping nested string literals
@@ -25,22 +35,29 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
             // `f"{ "}" }"` is text, not the end of the interpolation (LB-13).
             let start = i + 1;
             let end = find_fstring_expr_end(&bytes, start).ok_or_else(|| {
-                format!("line {line}: unterminated '{{' in f-string")
+                format!("line {line}: this `{{` of the f-string is never closed; add the missing `}}`, or write `{{{{` for a brace in the text")
             })?;
+            let hole = holes.next();
+            let place = hole.map_or(format!("line {line}"), |(line, col)| format!("line {line}, col {col}"));
             let raw_interp: String = bytes[start..end].iter().collect();
             let raw_trimmed = raw_interp.trim();
             if raw_trimmed.is_empty() {
-                return Err(format!("line {line}: empty expression in f-string"));
+                return Err(format!("{place}: `{{}}` in an f-string holds nothing; write a value in it, or `{{{{}}}}` for braces in the text"));
             }
             i = end + 1;
 
             let (expr_src, spec_opt) = split_fstring_format(&raw_interp);
             let expr_src = expr_src.trim();
             if expr_src.is_empty() {
-                return Err(format!("line {line}: empty expression in f-string"));
+                return Err(format!("{place}: `{{}}` in an f-string holds nothing; write a value in it, or `{{{{}}}}` for braces in the text"));
             }
 
-            match crate::lexer::Lexer::new(expr_src)
+            let mut lexer = crate::lexer::Lexer::new(expr_src);
+            if let Some((line, col)) = hole {
+                let blanks = raw_interp.len() - raw_interp.trim_start().len();
+                lexer = lexer.starting_at(*line, col + blanks);
+            }
+            match lexer
                 .tokenize()
                 .and_then(|t| Parser::new(t).parse_top())
             {
@@ -61,12 +78,15 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
                     if let Some(value) = ["!r", "!s", "!a"].iter().find_map(|c| expr_src.strip_suffix(c)) {
                         let conversion = &expr_src[value.len()..];
                         return Err(format!(
-                            "line {line}: `{conversion}` is not supported; write {{str({value})}}"
+                            "{place}: `{conversion}` is not supported; write {{str({value})}}"
                         ));
                     }
-                    return Err(format!(
-                        "line {line}: invalid expression in f-string {{{expr_src}}}: {reason}"
-                    ))
+                    let reason = reason.replace("the end of the file", "the end of the `{...}`");
+                    let (at, what) = match reason.split_once(": ") {
+                        Some((at, what)) if hole.is_some() && at.starts_with("line ") => (at, what),
+                        _ => (place.as_str(), reason.as_str()),
+                    };
+                    return Err(format!("{at}: invalid expression in f-string {{{expr_src}}}: {what}"));
                 }
             }
         } else if c == '}' && i + 1 < bytes.len() && bytes[i + 1] == '}' {
@@ -78,7 +98,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
         }
     }
     if !lit.is_empty() {
-        parts.push(FStrPart::Lit(lit));
+        parts.push(literal(lit));
     }
     Ok(parts)
 }
@@ -87,7 +107,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
 /// what it evaluates to, so `{x:.{digits}f}` works.
 fn spec_expr(spec: &str, line: usize) -> PResult<Expr> {
     if spec.contains('{') {
-        Ok(Expr::FStr(parse_fstring(spec, line)?))
+        Ok(Expr::FStr(parse_fstring(spec, line, &[])?))
     } else {
         Ok(Expr::Str(std::sync::Arc::new(spec.to_string().into())))
     }

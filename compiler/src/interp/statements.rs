@@ -161,6 +161,10 @@ impl Interp {
                         return self.exec_block(then, env);
                     }
                     for (c, body) in elifs {
+                        let (line, body) = crate::ast::elif_line(body);
+                        if let Some(line) = line {
+                            self.exec_stmt(&Stmt::SrcLine(line), env)?;
+                        }
                         let cv = self.eval(c, env)?;
                         if self.value_truthy(&cv)? {
                             return self.exec_block(body, env);

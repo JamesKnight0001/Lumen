@@ -397,6 +397,7 @@ mod tests {
             ty: Type::Named(ty.into()),
             default: None,
             is_restrict: false,
+            is_rest: false,
         }
     }
 

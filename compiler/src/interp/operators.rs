@@ -28,16 +28,16 @@ impl Interp {
                         _ => Err("__bool__ must return bool".into()),
                     }
                 } else {
-                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                    Err(not_a_condition(v))
                 }
             }
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(not_a_condition(v)),
         }
     }
 
     pub(super) fn value_in(&mut self, x: &Value, container: &Value) -> Result<bool, String> {
         match container {
-            Value::List(items) => Ok(items.borrow().iter().any(|e| values_eq(e, x))),
+            Value::List(items) => content_eq::contains(self, items, x),
             Value::Map(entries) => self.map_has(entries, x),
             Value::Str(hay) => match x {
                 Value::Str(needle) => Ok(crate::lstr::find_bytes(hay.as_bytes(), needle.as_bytes(), 0).is_some()),
@@ -78,7 +78,7 @@ impl Interp {
         r: &Value,
     ) -> Option<Result<Value, String>> {
         match op {
-            BinOp::Add => self.call_dunder(l.clone(), "__add__", vec![r.clone()]),
+            BinOp::Add | BinOp::AddAssign => self.call_dunder(l.clone(), "__add__", vec![r.clone()]),
             BinOp::Sub => self.call_dunder(l.clone(), "__sub__", vec![r.clone()]),
             BinOp::Mul => self.call_dunder(l.clone(), "__mul__", vec![r.clone()]),
             BinOp::Div => self.call_dunder(l.clone(), "__div__", vec![r.clone()]),
@@ -234,7 +234,7 @@ impl Interp {
             // Integer arithmetic wraps to 48 bits (wrap48 after a 64-bit wrapping op).
             // 48 bits is the NaN-box payload width, so every result must round-trip
             // through it identically on the native side. Never use checked/native +.
-            (BinOp::Add, Int(a), Int(b)) => Int(a.wrapping_add(b)),
+            (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Int(a.wrapping_add(b)),
             (BinOp::Sub, Int(a), Int(b)) => Int(a.wrapping_sub(b)),
             (BinOp::Mul, Int(a), Int(b)) => Int(a.wrapping_mul(b)),
             (BinOp::MatMul, _, _) => {
@@ -284,7 +284,7 @@ impl Interp {
                 }
                 Int(a.wrapping_rem(b))
             }
-            (BinOp::Add, Float(a), Float(b)) => Float(a + b),
+            (BinOp::Add | BinOp::AddAssign, Float(a), Float(b)) => Float(a + b),
             (BinOp::Sub, Float(a), Float(b)) => Float(a - b),
             (BinOp::Mul, Float(a), Float(b)) => Float(a * b),
             (BinOp::Pow, Float(a), Float(b)) => Float(a.powf(b)),
@@ -294,9 +294,18 @@ impl Interp {
 
             (op, Int(a), Float(b)) if !needs_ints(op) => return self.binop(op, Float(a as f64), Float(b)),
             (op, Float(a), Int(b)) if !needs_ints(op) => return self.binop(op, Float(a), Float(b as f64)),
-            (BinOp::Add, Str(a), Str(b)) => Str(Rc::new(a.concat(&b))),
-            (BinOp::Eq, a, b) => Bool(values_eq(&a, &b)),
-            (BinOp::Ne, a, b) => Bool(!values_eq(&a, &b)),
+            (BinOp::Add | BinOp::AddAssign, Str(a), Str(b)) => Str(Rc::new(a.concat(&b))),
+            (BinOp::Add, List(a), List(b)) => sequences::join(&a, &b)?,
+            (BinOp::AddAssign, List(a), List(b)) => {
+                sequences::extend(&a, &b);
+                List(a)
+            }
+            (BinOp::Mul, List(a), Int(n)) | (BinOp::Mul, Int(n), List(a)) => sequences::repeat_list(&a, n)?,
+            (BinOp::Mul, Str(s), Int(n)) | (BinOp::Mul, Int(n), Str(s)) => {
+                Value::text(sequences::repeat_text(s.as_bytes(), n)?)
+            }
+            (BinOp::Eq, a, b) => Bool(content_eq::equal(self, &a, &b)?),
+            (BinOp::Ne, a, b) => Bool(!content_eq::equal(self, &a, &b)?),
 
             (BinOp::In, x, c) => Bool(self.value_in(&x, &c)?),
             (BinOp::NotIn, x, c) => Bool(!self.value_in(&x, &c)?),
@@ -367,7 +376,8 @@ pub(super) fn cannot_index(v: &Value) -> String {
 /// words it the same way.
 fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
     let symbol = match op {
-        BinOp::Add => "+",
+        BinOp::Add | BinOp::AddAssign => "+",
+
         BinOp::Sub => "-",
         BinOp::Mul => "*",
         BinOp::MatMul => "@",
@@ -393,10 +403,10 @@ fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
         BinOp::NotIn => "not in",
     };
     let hint = match (op, a, b) {
-        (BinOp::Add, Value::List(_), Value::List(_)) => "; a.extend(b) adds the items of b to a",
-        (BinOp::Add, Value::Str(_), _) | (BinOp::Add, _, Value::Str(_)) => {
+                (BinOp::Add | BinOp::AddAssign, Value::Str(_), _) | (BinOp::Add | BinOp::AddAssign, _, Value::Str(_)) => {
             "; convert with str(x) or use f\"...\""
         }
+        (BinOp::Add | BinOp::AddAssign, Value::List(_), _) => "; a.push(b) adds one item to a list",
         _ => "",
     };
     format!("unsupported operands for {symbol}: {} and {}{hint}", kind_name(a), kind_name(b))
@@ -407,10 +417,22 @@ fn needs_ints(op: BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
 }
 
+/// The error for a condition that is neither a bool nor nil. The runtime has
+/// the same text in `lumen_truthy`.
+pub(crate) fn not_a_condition(v: &Value) -> String {
+    let kind = kind_name(v);
+    let test = match v {
+        Value::Int(_) | Value::Float(_) => "`x != 0`",
+        Value::Str(_) | Value::List(_) | Value::Map(_) => "`len(x) > 0` or `x != nil`",
+        _ => "`x != nil`",
+    };
+    format!("condition must be a bool, got {kind}; compare it, as in {test}")
+}
+
 /// The error for a unary operator on this value.
 pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
     if symbol == "not" {
-        return "condition must be a bool (Lumen has strict truthiness)".into();
+        return not_a_condition(v);
     }
     format!("unsupported operand for {symbol}: {}", kind_name(v))
 }

@@ -1,0 +1,89 @@
+# `name=value` in calls of functions, structs, enums, methods and builtins.
+import json
+import named_arguments_helper as helper
+from named_arguments_helper import scaled
+
+const BASE = 10
+
+fn area(width, height = 2, unit = "cm"):
+    return f"{width}x{height}{unit}"
+
+fn show(x):
+    print("eval", x)
+    return x
+
+struct Point:
+    x: int
+    y: int = 0
+
+impl Point:
+    fn moved(self, dx = 0, dy = 0):
+        return Point(self.x + dx, self.y + dy)
+    fn scale(self, by, offset = BASE):
+        return Point(x=self.x * by + offset, y=self.y * by + offset)
+
+struct Circle:
+    r: int
+
+impl Circle:
+    fn scale(self, by, *more):
+        return Circle(self.r * by + len(more))
+
+enum Shape:
+    Box(w, h)
+
+fn first[T](a: T, b: T, swap = false) -> T:
+    return b if swap else a
+
+fn offset(x, by = BASE):
+    return x + by
+
+fn call_with_local():
+    # The default means the constant, not this variable.
+    let BASE = 1
+    return offset(BASE)
+
+async fn later(a, b = 1):
+    return a - b
+
+fn main():
+    print(area(3), area(3, unit="mm"), area(height=5, width=4), area(3, height=1))
+    print(area(height=show(1), width=show(2)))
+    print(area(show(3), unit=str(show("x")), height=show(4)))
+    print(Point(1, y=2), Point(y=1, x=2), Point(x=5), Point(x: 1, y: 3), Point(y=show(1), x=show(2)))
+    let p = Point(1)
+    print(p.moved(dy=5), p.moved(dy=show(1), dx=show(2)), p.scale(2), p.scale(offset=0, by=3))
+    print(Circle(2).scale(3), Circle(2).scale(3, 1, 1))
+    print(Shape.Box(h=1, w=2))
+    print(first(1, 2, swap=true), first[int](b=5, a=6))
+    print(call_with_local())
+    print(helper.scaled(2, factor=5), scaled(factor=4, x=1), scaled(1), helper.Box(size=3))
+    let local = fn(a, b) = a - b
+    print(local(b=1, a=5))
+    fn nested(low: int, high):
+        return high - low
+    print(nested(high=9, low=2))
+    print(5 |> area(unit="m"), 5 |> area(1, height=_))
+
+    let words = ["pear", "fig", "apple"]
+    print(sorted(words, key=fn(w) = len(w)), sorted(words, reverse=true))
+    print(sorted(words, key=len, reverse=true), sorted([3, 1, 2], reverse=true))
+    words.sort(key=fn(w) = len(w))
+    print(words)
+    words.sort(reverse=true)
+    print(words)
+    print(max(words, key=len), min(words, key=fn(w) = len(w)), max([], default=0), min(4, -9, key=abs))
+    print([[i, w] for i, w in enumerate(words, start=1)], enumerate(["a"], 5))
+    print("a b c".split(" ", maxsplit=1), round(2.345, ndigits=1))
+    print(json.pretty([1], indent=1))
+    print("a", 1, nil, sep=", ")
+    print("no line end", end="")
+    print(".", 1.5, true, sep="", end="!\n", flush=true)
+    print(end="")
+    print(sep="-")
+    try:
+        print(max([], key=len))
+    catch e:
+        print(e)
+
+main()

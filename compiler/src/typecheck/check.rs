@@ -894,13 +894,20 @@ impl<'a> Checker<'a> {
                 Type::Optional(inner) if self.fit_types(inner, r) == Fit::Yes => (**inner).clone(),
                 _ => Type::Unknown,
             },
-            BinOp::Add if matches!((l, r), (Type::Named(a), Type::Named(b)) if a == "str" && b == "str") => l.clone(),
+            BinOp::Add | BinOp::AddAssign if matches!((l, r), (Type::Named(a), Type::Named(b)) if a == "str" && b == "str") => l.clone(),
             // `2 ** -1` is a float.
             BinOp::Pow if ints => match rhs {
                 Expr::Int(_) => int,
                 _ => Type::Unknown,
             },
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::FloorDiv | BinOp::Mod | BinOp::Pow => {
+            BinOp::Add
+            | BinOp::AddAssign
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::FloorDiv
+            | BinOp::Mod
+            | BinOp::Pow => {
                 match numbers {
                     true if ints => int,
                     true => Type::Named("f64".into()),

@@ -8,6 +8,7 @@ const NAMES: &[&str] = &[
     "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
     "zfill", "words", "chars", "char_count", "splitlines", "rsplit", "partition", "rpartition",
+    "isalnum", "isalpha", "isdigit", "islower", "isspace", "isupper",
 ];
 
 pub(crate) fn is_string_method(name: &str) -> bool {
@@ -191,6 +192,14 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             }
             new(out)
         }
+        // As in Python for ASCII text: false for "", and a letter outside ASCII
+        // is no letter here, as for `upper`.
+        "isalnum" => Value::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_alphanumeric)),
+        "isalpha" => Value::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_alphabetic)),
+        "isdigit" => Value::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_digit)),
+        "isspace" => Value::Bool(!s.is_empty() && s.iter().all(is_space)),
+        "islower" => Value::Bool(s.iter().any(u8::is_ascii_lowercase) && !s.iter().any(u8::is_ascii_uppercase)),
+        "isupper" => Value::Bool(s.iter().any(u8::is_ascii_uppercase) && !s.iter().any(u8::is_ascii_lowercase)),
         "swapcase" => {
             let swap = |b: &u8| if b.is_ascii_uppercase() { b.to_ascii_lowercase() } else { b.to_ascii_uppercase() };
             new(s.iter().map(swap).collect())
@@ -213,18 +222,7 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             _ => return Err("join arg must be a list".into()),
         },
         "repeat" => {
-            let count = int(0, "repeat arg must be an int")?.max(0) as usize;
-            let size = s.len().checked_mul(count).ok_or("repeated string too large")?;
-            // Doubles what is there, so that it takes few copies.
-            let mut out = with_room(size, "repeated string too large")?;
-            if size > 0 {
-                out.extend_from_slice(s);
-            }
-            while out.len() < size {
-                let more = out.len().min(size - out.len());
-                out.extend_from_within(..more);
-            }
-            new(out)
+            new(sequences::repeat_text(s, int(0, "repeat arg must be an int")?)?)
         }
         "ljust" | "rjust" | "center" | "zfill" => {
             let width = int(0, "pad width must be an int")?;
@@ -247,8 +245,32 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
 
 /// An empty string with room for `size` bytes, or the error `message` when
 /// there is not that much memory.
-fn with_room(size: usize, message: &str) -> Result<Vec<u8>, String> {
+pub(super) fn with_room(size: usize, message: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     out.try_reserve_exact(size).map_err(|_| message)?;
     Ok(out)
+}
+
+/// `ord(s)`, `chr(n)` and `byte(n)`. `ord` gives the code point of the first
+/// character. A string that starts with another byte, such as `s[i]` inside a
+/// character, gives that byte.
+pub(crate) fn code(name: &str, arg: Option<&Value>) -> Result<Value, String> {
+    match (name, arg) {
+        ("ord", Some(Value::Str(s))) => {
+            let first = s.pieces().into_iter().next();
+            let c = first.as_ref().and_then(|p| p.as_utf8()).and_then(|p| p.chars().next());
+            let byte = || s.as_bytes().first().copied().map_or(0, i64::from);
+            Ok(Value::Int(c.map_or_else(byte, |c| c as i64)))
+        }
+        ("chr", Some(Value::Int(n))) => match u32::try_from(*n).ok().and_then(char::from_u32) {
+            Some(c) => Ok(Value::text(c.to_string())),
+            None => Err(format!("chr({n}): not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF")),
+        },
+        ("byte", Some(Value::Int(n))) => match u8::try_from(*n) {
+            Ok(b) => Ok(Value::text(vec![b])),
+            Err(_) => Err(format!("byte({n}): give 0 to 255, or use chr(n) for a character")),
+        },
+        ("ord", _) => Err("ord() takes a string".into()),
+        _ => Err(format!("{name}() takes an int")),
+    }
 }

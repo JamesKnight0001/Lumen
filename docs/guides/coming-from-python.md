@@ -6,8 +6,11 @@ much as you expect. This page covers what differs.
 When you write a word from Python out of habit, the error names Lumen's:
 
 ```text
-parse error[E0002]: line 1: expected the end of the line, found `f`; a function starts with `fn`: `fn f(x):`
+parse error[E0002]: line 1: `def` is not a word of Lumen; a function starts with `fn`: `fn f(x):`
 ```
+
+Most of these words are free, so a program can use `class` or `lambda` as a
+name of its own.
 
 ## Common idioms
 
@@ -20,8 +23,11 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `for i in range(n):` | `for i in 0..n:` |
 | `xs.append(v)` | `xs.push(v)` (`append` also works) |
 | `xs[-1]` | `xs[len(xs) - 1]` |
+| `a + b`, `a += b`, `[0] * 3`, `"ab" * 3` | the same: `+` makes a new list, `+=` extends `a` |
 | `xs.pop()`, `xs.pop(0)` | `xs.pop()`, `xs.pop(0)` |
-| `sorted(xs, key=len)` | `sorted(xs, len)` |
+| `sorted(xs, key=len, reverse=True)` | `sorted(xs, key=len, reverse=true)` |
+| `xs[::-1]`, `a, *rest = xs` | `xs[::-1]`, `let a, *rest = xs` |
+| `print(x, end="")` | `print(x, end="")` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
 | `[a + b for a, b in pairs]` | `[a + b for a, b in pairs]` |
 | `{k: v for k, v in pairs if v}` | `{k: v for k, v in pairs if v > 0}` (the condition is a `bool`) |
@@ -30,6 +36,10 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `sep.join(xs)` | `sep.join(xs)` |
 | `try:` / `except Exception as e:` | `try:` / `catch e:` |
 | `raise ValueError("x")` | `raise "x"` |
+| `global n` in a function | `static mut n: int = 0` outside it ([variables](../syntax/variables.md)) |
+| `if __name__ == "__main__": main()` | `fn main():`, which runs only in the file that is started |
+| `@cache` above `def f(x):` | `let g = cache(f)`; Lumen has no decorators |
+| `match x:` with `case 1 \| 2:`, `case _:` | the same |
 | `class P:` with `__init__` | `struct P:` and `impl P:` |
 | `import json` / `json.loads(s)` | `import json` / `json.parse(s)` |
 | `open(p).read()` | `os.read(p)`, `nil` if it cannot be read |
@@ -43,13 +53,12 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `s.split(sep, 1)`, `s.rsplit(sep, 1)` | `s.split(sep, 1)`, `s.rsplit(sep, 1)` |
 | `head, _, tail = s.partition(sep)` | `let head, found, tail = s.partition(sep)` (also `rpartition`) |
 | `len(s)`, `list(s)` for characters | `s.char_count()`, `s.chars()` (`len(s)` counts bytes) |
-| `chr(8364)`, `ord("€")` | `encoding.from_codepoint(8364)`, `encoding.codepoint("€")` |
+| `chr(8364)`, `ord("€")`, `bytes([n])` | `chr(8364)`, `ord("€")`, `byte(n)` |
 | `d.pop(k)`, `d.pop(k, None)` | `d.pop(k)`, `d.pop(k, nil)` |
 | `yield x`, `list(gen())`, `next(g, None)` | `yield x`, `gen().collect()`, `g.next()` ([generators](../syntax/generators.md)) |
 | `asyncio.run(main())`, `asyncio.gather(a, b)` | `async fn main()`, `async.gather([a, b])` ([async](../syntax/async.md)) |
 | `d.setdefault(k, [])`, `d.update(e)` | `d.setdefault(k, [])`, `d.update(e)` |
 | `d.copy()`, `d.clear()` | `d.copy()`, `d.clear()` |
-| `print(x, end="")` | `io.print(str(x))` |
 | `sys.stderr.write(s)` | `io.eprint(s)` |
 | `json.dumps(x, indent=2)` | `json.pretty(x, 2)` ([differences](../syntax/stdlib.md#the-json-module-import-json)) |
 | `t.strftime(f)`, `datetime.strptime(s, f)` | `datetime.format(t, f)`, `datetime.parse(s, f)` (UTC seconds, English names) |
@@ -95,27 +104,21 @@ if name == nil:
     print("no name")
 ```
 
-## Containers compare by identity
+## Containers compare by content
 
-`==` on two lists or two maps asks whether they are the same object. Compare
-the elements when you need value equality. Structs behave the same way.
+`==` on two lists or two maps compares their contents, also nested, and so do
+`!=`, `in`, `index`, `count` and `remove`. A struct without an `__eq__` method is
+equal only to itself, as in Python. There is no `is`.
 
 ```lumen
 let a = [1, 2]
 let b = [1, 2]
-let c = a
-print(a == b, a == c)             # false true
-
-fn same(x, y):
-    if len(x) != len(y):
-        return false
-    for i in 0..len(x):
-        if x[i] != y[i]:
-            return false
-    return true
-
-print(same(a, b))                 # true
+print(a == b, {"k": a} == {"k": b})   # true true
+print([1, 2] in [a, 3])               # true
 ```
+
+A list or map can be a key of a Lumen map, which Python refuses. Such a key is
+found by identity: only the same list finds it.
 
 ## Integers are 64-bit
 
@@ -141,31 +144,20 @@ A float prints without an exponent: `str(1e16)` is `10000000000000000.0`. Use
 ## Strings are bytes
 
 `len`, indexing and slicing count UTF-8 bytes, so an index can land inside a
-character. A `for` loop visits characters under `lumen run`, and single bytes
-in a built executable. Code that must do the same in both reads bytes with
-`s[i]`. A byte from 128 to 191 continues a character:
+character. A `for` loop visits characters, as in Python:
 
 ```lumen
-fn count_chars(s):
-    let n = 0
-    for i in 0..len(s):
-        let b = ord(s[i])
-        if b < 128 or b >= 192:
-            n += 1
-    return n
-
-print(count_chars("café"))        # 4
+let s = "café"
+print(len(s), s.char_count(), [c for c in s])   # 5 4 ["c", "a", "f", "é"]
+print(ord("é"), chr(233), ord(s[3]))            # 233 é 195
 ```
 
-`ord` gives the first byte, not the code point, and `chr` is portable only
-below 128. The width of a [format spec](../syntax/strings.md#format-specs)
-does count characters.
+`"\xe9"` is one byte, not the character `é`: write `"é"`, `"\u{e9}"` or `chr(233)`.
+The width of a [format spec](../syntax/strings.md#format-specs) counts characters.
 
-## No chained comparisons, no `%` formatting
+## No `%` formatting
 
 ```lumen
-let x = 5
-print(0 < x and x < 10)           # true
 print(f"{3.14159:.2f}|{42:>5}")   # 3.14|   42
 ```
 
@@ -174,13 +166,13 @@ is 3 where Python gives 2.
 
 ## Closures
 
-Nested `fn name():` declarations are not supported. Bind an anonymous function
-with `let`. It can change the variables around it without `nonlocal`.
+A function inside a function can change the variables around it without
+`nonlocal`.
 
 ```lumen
 fn make_counter():
     let n = 0
-    let next = fn():
+    fn next():
         n += 1
         return n
     return next
@@ -192,9 +184,10 @@ print(counter())                  # 2
 
 ## Functions and arguments
 
-Default values work. Pass arguments by position: Lumen has no keyword
-arguments for functions, and no `*args` or `**kwargs`. A default is evaluated
-on every call, so a `[]` default starts empty each time.
+Default values, `name=value` arguments and `*args` work. There is no
+`**kwargs`: take a map. A function that is held in a variable has no parameter
+names, so call it with the arguments in order. A default is evaluated on every
+call, so a `[]` default starts empty each time.
 
 ```lumen
 fn add(item, bag = []):

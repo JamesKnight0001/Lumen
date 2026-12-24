@@ -74,25 +74,25 @@ fn zero(n):
     return m
 
 fn case_binary():
-    print(id([1]) * 2)   # here
+    print(id([1]) / 2)   # here
 
 fn case_binary_rhs():
-    print(2 * id([1]))   # here
+    print(2 / id([1]))   # here
 
 fn case_two_calls():
     print(id(1) - id("a"))   # here
 
 fn case_let():
-    let q = id([1]) * 2   # here
+    let q = id([1]) / 2   # here
     print(q)
 
 fn case_assign():
     mut q = 0
-    q = slow([1]) * 2   # here
+    q = slow([1]) / 2   # here
     print(q)
 
 fn case_return():
-    return slow([1]) * 2   # here
+    return slow([1]) / 2   # here
 
 fn case_index():
     print(id([1])[5])   # here
@@ -105,47 +105,47 @@ fn case_field():
     print(id(5).a)   # here
 
 fn case_method():
-    print(S(a: [1]).get() * 2)   # here
+    print(S(a: [1]).get() / 2)   # here
 
 fn case_closure():
     let g = fn(x) = id(x)
-    print(g([1]) * 2)   # here
+    print(g([1]) / 2)   # here
 
 fn case_cast():
     print(id([1]) as i64)   # here
 
 fn case_condition():
-    if id([1]) * 2 == 3:   # here
+    if id([1]) / 2 == 3:   # here
         print(1)
 
 fn case_while_again():
     mut n = 0
-    while [1, 1, "a"][n] * 1 == 1:   # here
+    while [1, 1, "a"][n] / 1 == 1:   # here
         n = n + 1
         print(n)
 
 fn case_while_call():
     mut n = 0
-    while id([1, 1, "a"][n]) * 1 == 1:   # here
+    while id([1, 1, "a"][n]) / 1 == 1:   # here
         n = n + 1
 
 fn case_for_body_then():
     for i in 0..2:
         let z = id(i)
-    print(id([1]) * 2)   # here
+    print(id([1]) / 2)   # here
 
 fn case_for_iter():
-    for i in id(5) * [1]:   # here
+    for i in id(5) / [1]:   # here
         print(i)
 
 fn case_callback_inside():
-    print([3, 1, 2].map(id) * 2)   # here
+    print([3, 1, 2].map(id) / 2)   # here
 
 fn case_fstring():
-    print(f"{id([1]) * 2}")   # here
+    print(f"{id([1]) / 2}")   # here
 
 fn case_nested_call_arg():
-    print(id(id([1]) * 2))   # here
+    print(id(id([1]) / 2))   # here
 
 fn case_raise_after_call():
     raise id("boom")   # here
@@ -153,23 +153,23 @@ fn case_raise_after_call():
 fn case_arity_of_a_value():
     let g = id
     let k = slow(g)
-    print(g(id(1)) * [2])   # here
+    print(g(id(1)) / [2])   # here
 
 fn case_after_try():
     try:
         raise "x"
     catch e:
         let t = id(e)
-    print(id([1]) * 2)   # here
+    print(id([1]) / 2)   # here
 
 fn case_in_catch():
     try:
         raise "x"
     catch e:
-        print(id([1]) * 2)   # here
+        print(id([1]) / 2)   # here
 
 fn case_try_inside_call():
-    print(tr([1]) * 2)   # here
+    print(tr([1]) / 2)   # here
 
 fn case_typed_ints():
     let a = twice(4)
@@ -188,13 +188,13 @@ fn case_float_list():
     print(xs[zero(1) + 9])   # here
 
 fn case_comp():
-    print([id([x]) * 2 for x in 0..2])   # here
+    print([id([x]) / 2 for x in 0..2])   # here
 
 fn case_and():
-    print(id(true) and id([1]) * 2 == 1)   # here
+    print(id(true) and id([1]) / 2 == 1)   # here
 
 fn case_ternary():
-    print(id([1]) * 2 if id(true) else 0)   # here
+    print(id([1]) / 2 if id(true) else 0)   # here
 
 fn case_aug():
     mut q = [1]
@@ -217,37 +217,37 @@ fn case_len_after_call():
 fn case_defer():
     defer:
         print(id(1))
-    print(id([1]) * 2)   # here
+    print(id([1]) / 2)   # here
 
 fn case_operator():
-    print((V(n: 1) + V(n: 2)).n * [1])   # here
+    print((V(n: 1) + V(n: 2)).n / [1])   # here
 
 fn case_operator_value():
-    print((V(n: 1) + V(n: 2)) * 3)   # here
+    print((V(n: 1) + V(n: 2)) / 3)   # here
 
 fn case_operator_index():
-    print(V(n: 1)["k"] * [1])   # here
+    print(V(n: 1)["k"] / [1])   # here
 
 fn case_operator_len():
-    print(len(V(n: 1)) * [1])   # here
+    print(len(V(n: 1)) / [1])   # here
 
 fn case_operator_str():
-    print(str(V(n: 1)) * [1])   # here
+    print(str(V(n: 1)) / [1])   # here
 
 fn case_operator_eq():
-    print([V(n: 1) == V(n: 1)] * 2)   # here
+    print([V(n: 1) == V(n: 1)] / 2)   # here
 
 fn case_operator_neg():
-    print((-V(n: 1)).n * [1])   # here
+    print((-V(n: 1)).n / [1])   # here
 
 fn case_operator_call():
     let v = V(n: 1)
-    print(v(5) * [1])   # here
+    print(v(5) / [1])   # here
 
 fn case_capture():
     let c = [1]
     let g = fn(x) = id(c)
-    print(g(1) * 2)   # here
+    print(g(1) / 2)   # here
 
 fn case_sort_by():
     let xs = [3, 1]
@@ -256,15 +256,40 @@ fn case_sort_by():
 fn case_iterate():
     for x in Count(i: 0):
         let t = id(x)
-    print(id([1]) * 2)   # here
+    print(id([1]) / 2)   # here
 
 fn case_method_unknown():
     let s = id(S(a: [1]))
-    print(s.get() * 2)   # here
+    print(s.get() / 2)   # here
 
 fn case_interpolated():
     let v = V(n: 1)
-    print(f"{v}" * [1])   # here
+    print(f"{v}" / [1])   # here
+
+fn case_elif():
+    if id(1) == 2:
+        return 0
+    elif id(2) == 3:
+        return 0
+    elif [1][id(5)] == 1:  # here
+        return 0
+
+fn case_guard():
+    match id(7):
+        case 1:
+            return 0
+        case n if [1][id(n)] == 1:  # here
+            return 0
+        case _:
+            return 1
+
+fn case_first_guard():
+    match id(7):
+
+        case n if [1][id(n)] == 1:  # here
+            return 0
+        case _:
+            return 1
 
 let cases = [
     case_binary,
@@ -318,6 +343,9 @@ let cases = [
     case_iterate,
     case_method_unknown,
     case_interpolated,
+    case_elif,
+    case_guard,
+    case_first_guard,
 ]
 let wanted = os.user_args()
 if len(wanted) == 0:

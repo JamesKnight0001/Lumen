@@ -449,7 +449,7 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
             } {
                 if matches!(
                     op,
-                    BinOp::Add
+                    BinOp::Add | BinOp::AddAssign
                         | BinOp::Sub
                         | BinOp::Mul
                         | BinOp::Div
@@ -502,9 +502,9 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                     let fty = if target_f64 { "double" } else { "float" };
                     let r = ctx.reg();
                     return match op {
-                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                             let opn = match op {
-                                BinOp::Add => "fadd",
+                                BinOp::Add | BinOp::AddAssign => "fadd",
                                 BinOp::Sub => "fsub",
                                 BinOp::Mul => "fmul",
                                 _ => "fdiv",
@@ -537,9 +537,9 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
             let b = gen_expr(rhs, ctx, out)?;
             let r = ctx.reg();
             match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul => {
                     let opn = match op {
-                        BinOp::Add => "add",
+                        BinOp::Add | BinOp::AddAssign => "add",
                         BinOp::Sub => "sub",
                         _ => "mul",
                     };

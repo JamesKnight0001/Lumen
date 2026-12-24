@@ -20,7 +20,9 @@
 #include "lumen_rt/strings.c"       /* string methods */
 #include "lumen_rt/format.c"        /* format specs of f-strings */
 #include "lumen_rt/maps.c"          /* the hash map */
+#include "lumen_rt/equality.c"      /* `==` of lists and maps */
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
+#include "lumen_rt/sequences.c"     /* `+`, `+=` and `*` of lists and strings */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
 #include "lumen_rt/contracts.c"     /* values that a type annotation refuses */
 #include "lumen_rt/raw_memory.c"    /* the mem module */
@@ -49,6 +51,7 @@
 #include "lumen_rt/certificates.c"  /* certificate checks on Windows */
 #include "lumen_rt/net.c"           /* net extras */
 #include "lumen_rt/ws_tls.c"        /* encrypted web sockets */
+#include "lumen_rt/net_tls.c"       /* net.tls_* */
 #include "lumen_rt/web.c"           /* url, http servers and web sockets */
 #include "lumen_rt/sqlite.c"        /* sqlite */
 #include "lumen_rt/tensor_nd.c"     /* tensors of any number of dimensions */

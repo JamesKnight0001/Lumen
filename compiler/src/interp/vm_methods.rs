@@ -119,14 +119,7 @@ impl Interp {
                 ))),
                 _ => Ok(None),
             },
-            "ord" => match argvals.first() {
-                Some(Value::Str(s)) => Ok(Some(Value::Int(s.as_bytes().first().copied().unwrap_or(0) as i64))),
-                _ => Ok(None),
-            },
-            "chr" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::text(((*n as u8) as char).to_string()))),
-                _ => Ok(None),
-            },
+            "ord" | "chr" | "byte" => string_methods::code(name, argvals.first()).map(Some),
             "is_digit" => match argvals.first() {
                 Some(Value::Str(s)) => Ok(Some(Value::Bool(
                     s.as_bytes().first().copied().is_some_and(|b| b.is_ascii_digit()),
@@ -282,50 +275,17 @@ impl Interp {
                         b.insert(idx, args[1].clone());
                         Ok(Some(Value::Nil))
                     }
-                    "contains" => {
-                        let found = items.borrow().iter().any(|v| values_eq(v, &args[0]));
-                        Ok(Some(Value::Bool(found)))
-                    }
-                    "index" => {
-                        let idx = items
-                            .borrow()
-                            .iter()
-                            .position(|v| values_eq(v, &args[0]))
-                            .map(|p| p as i64)
-                            .unwrap_or(-1);
-                        Ok(Some(Value::Int(idx)))
-                    }
                     "copy" => Ok(Some(crate::builtins::list_val(items.borrow().clone()))),
                     "extend" => {
                         let Value::List(other) = &args[0] else {
                             return Err("list.extend expects a list".into());
                         };
-                        // Copy first: `xs.extend(xs)` borrows the same list.
-                        let more = other.borrow().clone();
-                        items.borrow_mut().extend(more);
+                        sequences::extend(items, other);
                         Ok(Some(Value::Nil))
                     }
                     "clear" => {
                         items.borrow_mut().clear();
                         Ok(Some(Value::Nil))
-                    }
-                    "remove" => {
-                        let pos = items.borrow().iter().position(|v| values_eq(v, &args[0]));
-                        match pos {
-                            Some(p) => {
-                                items.borrow_mut().remove(p);
-                                Ok(Some(Value::Nil))
-                            }
-                            None => Err("list.remove: value not in list".into()),
-                        }
-                    }
-                    "count" => {
-                        let n = items
-                            .borrow()
-                            .iter()
-                            .filter(|v| values_eq(v, &args[0]))
-                            .count() as i64;
-                        Ok(Some(Value::Int(n)))
                     }
                     "join" => {
                         let sep = match &args[0] {

@@ -20,7 +20,9 @@ fn classify(n):
 print(classify(-2))        # negative
 ```
 
-Four spaces per level is the convention.
+Four spaces per level is the convention. Tabs work too, and a tab stands for
+four spaces where a file has both. A line that mixes them so that its depth
+depends on the width of a tab is an error.
 
 ## Ending a statement
 
@@ -28,14 +30,29 @@ Write one statement per line. Inside parentheses, brackets, or braces, an
 expression can continue on the next line. A semicolon (`;`) can separate
 simple statements on one line.
 
-Use LF line endings for files with blank lines inside indented blocks.
-With CRLF, a completely empty line in a block can end the block early.
-An indented comment line also works as a separator in a CRLF file.
-
 ```lumen
 let x = 10; let y = 20
 print(x + y)               # 30
 ```
+
+Outside brackets a statement goes on in the next line after a `\` at the end of
+a line, and when the next line starts with `.name`, `?.name` or `|>`. Blank
+lines and comments can stand anywhere, at any indentation.
+
+```lumen
+let total = 1 + \
+    2
+let words = " b a "
+    .strip()
+    # a comment does not end the chain
+    .split(" ")
+print(total, words)        # 3 ["b", "a"]
+```
+
+Lines may end with LF, CR LF or CR, and the last one needs no end. Characters
+that only look like Lumen's, such as `“` from a web page or a no-break space,
+are an error that names the character and what to type instead. They are fine
+in strings and comments.
 
 ## Comments start with `#`
 

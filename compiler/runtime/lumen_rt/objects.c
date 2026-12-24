@@ -401,7 +401,7 @@ static _Noreturn void operand_die(LumenVal a, LumenVal b, const char *op) {
     if (strcmp(op, "+") == 0) {
         int xs = strcmp(x, "str") == 0, ys = strcmp(y, "str") == 0;
         if (xs != ys) hint = "; convert with str(x) or use f\"...\"";
-        else if (strcmp(x, "list") == 0 && strcmp(y, "list") == 0) hint = "; a.extend(b) adds the items of b to a";
+        else if (strcmp(x, "list") == 0) hint = "; a.push(b) adds one item to a list";
     }
     char msg[256];
     snprintf(msg, sizeof msg, "unsupported operands for %s: %.80s and %.80s%s", op, x, y, hint);
@@ -418,6 +418,11 @@ static double num_of(LumenVal v, LumenVal a, LumenVal b, const char *op) {
     if (is_int(v)) return (double)lumen_to_int(v);
     operand_die(a, b, op);
 }
+/* sequences.c */
+static int both_lists(LumenVal a, LumenVal b);
+static LumenVal list_join(LumenVal a, LumenVal b);
+static int sequence_repeat(LumenVal a, LumenVal b, LumenVal *out);
+
 static int both_int(LumenVal a, LumenVal b) { return is_int(a) && is_int(b); }
 
 LumenVal lumen_add(LumenVal a, LumenVal b) {
@@ -428,6 +433,7 @@ LumenVal lumen_add(LumenVal a, LumenVal b) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b)) {
         LumenObj *o = unbox_ptr(a);
         if (o->kind == OBJ_STR) return lumen_str_concat(a, b);
+        if (both_lists(a, b)) return list_join(a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b)));
     return lumen_from_double(num_of(a, a, b, "+") + num_of(b, a, b, "+"));
@@ -446,6 +452,8 @@ LumenVal lumen_mul(LumenVal a, LumenVal b) {
         if (fn) return run2(fn, a, b);
     }
     if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b)));
+    LumenVal repeated;
+    if (sequence_repeat(a, b, &repeated)) return repeated;
     return lumen_from_double(num_of(a, a, b, "*") * num_of(b, a, b, "*"));
 }
 LumenVal lumen_matmul(LumenVal a, LumenVal b) {
@@ -719,10 +727,19 @@ int lumen_truthy(LumenVal v) {
             return (int)(rv & 1);
         }
     }
-    lumen_die("condition must be a bool (Lumen has strict truthiness)");
+    {
+        LumenObj *o = lumen_is_ptr(v) ? unbox_ptr(v) : NULL;
+        int number = is_double(v) || is_int(v);
+        int sized = o && (o->kind == OBJ_STR || o->kind == OBJ_LIST || o->kind == OBJ_MAP);
+        char msg[200];
+        snprintf(msg, sizeof msg, "condition must be a bool, got %.80s; compare it, as in %s", lumen_kind_name(v),
+                 number ? "`x != 0`" : sized ? "`len(x) > 0` or `x != nil`" : "`x != nil`");
+        lumen_die(msg);
+    }
 }
 
-static int vals_eq(LumenVal a, LumenVal b) {
+/* The equality of map keys: lists and maps count by identity. */
+static int keys_eq(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
         void *fn = lumen_find_op(a, LUMEN_OP_EQ);
         if (fn) return lumen_truthy(run2(fn, a, b));
@@ -743,12 +760,21 @@ static int vals_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
-        // Lists, maps, structs, functions, and buffers compare by identity:
-        // the same object matched the pointer check above, and distinct
+        // The same object matched the pointer check above, and distinct
         // objects are unequal. The interpreter's values_eq does the same.
         return 0;
     }
     return 0;
+}
+
+static int contents_eq(LumenVal a, LumenVal b, int depth); /* equality.c */
+/* What `==` says: lists and maps are equal when their contents are. */
+static int vals_eq(LumenVal a, LumenVal b) {
+    if (lumen_is_ptr(a) && lumen_is_ptr(b) && a != b) {
+        int kind = ((LumenObj *)unbox_ptr(a))->kind;
+        if (kind == OBJ_LIST || kind == OBJ_MAP) return contents_eq(a, b, 0);
+    }
+    return keys_eq(a, b);
 }
 LumenVal lumen_eq(LumenVal a, LumenVal b) { return lumen_bool(vals_eq(a, b)); }
 LumenVal lumen_ne(LumenVal a, LumenVal b) {

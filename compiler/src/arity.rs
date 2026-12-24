@@ -81,7 +81,7 @@ pub fn method(kind: Kind, name: &str) -> Option<Range> {
         (Kind::Map, "get" | "pop") => (1, 2),
         (Kind::Map, "setdefault") => (2, 2),
         (Kind::Str, "upper" | "lower" | "trim" | "strip" | "lstrip" | "rstrip" | "capitalize") => (0, 0),
-        (Kind::Str, "swapcase" | "title" | "words" | "splitlines" | "chars" | "char_count") => (0, 0),
+        (Kind::Str, "swapcase" | "title" | "words" | "splitlines" | "chars" | "char_count" | "isalnum" | "isalpha" | "isdigit" | "islower" | "isspace" | "isupper") => (0, 0),
         (Kind::Str, "find") => (1, 2),
         (Kind::Str, "split" | "rsplit") => (0, 2),
         (Kind::Str, "starts_with" | "startswith" | "ends_with" | "endswith") => (1, 1),

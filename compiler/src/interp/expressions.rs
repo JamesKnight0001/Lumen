@@ -25,8 +25,9 @@ impl Interp {
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
             Expr::Str(s) => Ok(Value::text(s.as_ref().clone())),
-            Expr::ByteStr(b) => Ok(Value::text(b)),
-            Expr::Utf16Str(_) | Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
+            Expr::ByteStr(b) => Ok(Value::Int(crate::byte_pointers::address_of_bytes(b))),
+            Expr::Utf16Str(units) => Ok(Value::Int(crate::byte_pointers::address(units, 2))),
+            Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
                 Err("this low-level construct requires native compilation (`lumen build`)".into())
             }
             Expr::Cast { expr, ty } => {
@@ -394,29 +395,11 @@ impl Interp {
                             b.insert(idx, v);
                             return Ok(Value::Nil);
                         }
-                        "contains" => {
+                        "contains" | "index" | "count" | "remove" => {
                             let target = self.eval(&args[0], env)?;
-                            let found = items.borrow().iter().any(|v| values_eq(v, &target));
-                            return Ok(Value::Bool(found));
-                        }
-                        "index" => {
-                            let target = self.eval(&args[0], env)?;
-                            let idx = items
-                                .borrow()
-                                .iter()
-                                .position(|v| values_eq(v, &target))
-                                .map(|p| p as i64)
-                                .unwrap_or(-1);
-                            return Ok(Value::Int(idx));
-                        }
-                        "count" => {
-                            let target = self.eval(&args[0], env)?;
-                            let n = items
-                                .borrow()
-                                .iter()
-                                .filter(|v| values_eq(v, &target))
-                                .count() as i64;
-                            return Ok(Value::Int(n));
+                            if let Some(v) = content_eq::list_method(self, items, name, &target)? {
+                                return Ok(v);
+                            }
                         }
                         "join" => {
                             let sep = match self.eval(&args[0], env)? {
@@ -531,7 +514,7 @@ impl Interp {
                         "enumerate" => {
                             return Ok(Self::list_enumerate(&items.borrow()));
                         }
-                        "copy" | "extend" | "clear" | "remove" => {
+                        "copy" | "extend" | "clear" => {
                             let mut vals = Vec::with_capacity(args.len());
                             for a in args {
                                 vals.push(self.eval(a, env)?);
@@ -717,20 +700,7 @@ impl Interp {
                         _ => {}
                     },
 
-                    "ord" => {
-                        if let Some(Value::Str(s)) = argvals.first() {
-                            let b = s.as_bytes().first().copied().unwrap_or(0);
-                            return Ok(Value::Int(b as i64));
-                        }
-                    }
-
-                    "chr" => {
-                        if let Some(Value::Int(n)) = argvals.first() {
-                            let c = (*n as u8) as char;
-                            return Ok(Value::text(c.to_string()));
-                        }
-                    }
-
+                    "ord" | "chr" | "byte" => return string_methods::code(&name, argvals.first()),
                     "is_digit" => {
                         if let Some(Value::Str(s)) = argvals.first() {
                             let d = s.as_bytes().first().copied()

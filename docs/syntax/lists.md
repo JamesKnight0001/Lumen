@@ -34,6 +34,21 @@ is faster with [`deque`](library.md#deque).
 `list.remove: value not in list` when no item matches. `xs.extend(xs)`
 doubles the list, because it reads the length before appending.
 
+`a + b` joins two lists into a new one. `a += b` adds the items of `b` to the
+list `a` itself, like `a.extend(b)`, so every other name of that list sees them.
+`xs * n` is a new list with the items `n` times, and an empty one for a count
+below 1. A repeated inner list is the same list each time: write
+`[[0] * 3 for _ in 0..2]` for rows that change on their own.
+
+```lumen
+let a = [1, 2]
+let b = a
+print(a + [3], a)     # [1, 2, 3] [1, 2]
+a += [4]
+print(b)              # [1, 2, 4]
+print([0] * 3)        # [0, 0, 0]
+```
+
 Lists are shared by reference: `let ys = xs` makes `ys` a second name for the
 same list. `xs.copy()` returns a new list with the same items (a shallow copy:
 nested lists and maps are still shared).
@@ -97,6 +112,17 @@ print(xs[:2])      # [10, 20]   (open start)
 print(xs[:])       # [10, 20, 30, 40, 50]  (a full copy)
 ```
 
+`xs[lo:hi:step]` takes every `step`-th item. A negative step walks backwards,
+so `lo` is the larger bound then. The bounds mean the same as in Python. A step
+of 0 is an error.
+
+```lumen
+let xs = [10, 20, 30, 40, 50]
+print(xs[::2])     # [10, 30, 50]
+print(xs[::-1])    # [50, 40, 30, 20, 10]
+print(xs[3:0:-2])  # [40, 20]
+```
+
 ## List comprehensions
 
 Write `[expression for name in iterable]`. Add `if condition` after the
@@ -120,6 +146,14 @@ print([n for n in 0..10 if n % 2 == 0])   # [0, 2, 4, 6, 8]
 print([c for c in "lumen"])               # ["l", "u", "m", "e", "n"]
 print([key for key in {"a": 1, "b": 2}])  # ["a", "b"]
 print(["even" if n % 2 == 0 else "odd" for n in 0..3])
+```
+
+As the only argument of a call, a comprehension needs no brackets of its own.
+The list is built before the call:
+
+```lumen
+print(sum(n * n for n in 1..4))           # 14
+print(any(n > 2 for n in [1, 2, 3]))      # true
 ```
 
 A comprehension can have several `for` clauses, each with its own `if`. The

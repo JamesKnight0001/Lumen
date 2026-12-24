@@ -1,0 +1,81 @@
+# `a + b` joins two lists into a new one, `a += b` adds to the list itself, and
+# `*` with a count repeats a list or a string.
+struct Bag:
+    items: list
+
+struct Vec:
+    x: int
+
+impl Vec:
+    fn __add__(self, other): return Vec(x: self.x + other.x)
+
+fn grow(xs):
+    xs += [9]
+    return xs
+
+fn total(values, start):
+    let sum = start
+    for v in values:
+        sum += v
+    return sum
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raised:", e)
+
+fn main():
+    let a = [1, 2]
+    let b = a
+    print(a + [3, "x"], a, [] + [], [[1]] + [[2]])
+    a = a + [3]
+    print(a, b)                    # b is still the old list
+    let c = a
+    a += [4, 5]
+    print(a, c)                    # the same list
+    a += a
+    print(len(a), len(c), a == c)
+    let mine = [0]
+    print(grow(mine), mine)
+    let bag = Bag(items: [1])
+    let same = bag.items
+    bag.items += [2]
+    let m = {"k": same}
+    m["k"] += [3]
+    print(same, bag.items == m["k"])
+    let first = a + b
+    let second = a + b
+    first.push("only here")
+    print(len(first) - len(second))
+
+    # `+=` of everything else is `+`.
+    print(total([1, 2.5], 0), total(["a", "b"], ""), total([[1], [2]], []), total([Vec(x: 1)], Vec(x: 2)).x)
+
+    print("ab" * 3, 3 * "ab", "-" * 0 == "", "-" * -5 == "", "é" * 2)
+    print([0] * 3, 2 * [1, "z"], [1] * 0, [1] * -1, [] * 1000000000000)
+    let rows = [[0]] * 2
+    rows[0].push(1)
+    print(rows)                    # both items are the same list, as in Python
+    let n = 2
+    let text = "ab"
+    text *= n
+    let zeros = [0]
+    zeros *= n
+    print(text, zeros)
+
+    attempt("huge list", fn() = [0] * 4611686018427387904)
+    attempt("huge list 2", fn() = [0, 1] * 4000000000000000)
+    attempt("huge text", fn() = "ab" * 9223372036854775807)
+    attempt("list and int", fn() = [1] + 2)
+    attempt("int and list", fn() = 1 + [2])
+    attempt("text and float", fn() = "ab" * 2.0)
+    attempt("two lists", fn() = [1] * [2])
+    attempt("no change", fn() = "a" + 0)
+    attempt("times one", fn() = {} * 1)
+
+main()
+let top = [1]
+let alias = top
+top += [2]
+print(top, alias)
