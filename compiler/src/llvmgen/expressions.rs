@@ -1,6 +1,8 @@
 //! Expressions, comprehensions, structs and closures.
 
 use super::*;
+use crate::cabi::DataModel;
+use crate::casts::Cast;
 
 impl LlvmGen {
     // ---- expressions: every result is an i64 ssa value ----
@@ -421,79 +423,7 @@ impl LlvmGen {
             Expr::Cast { expr, ty } => {
                 let v = self.gen_expr(expr, ctx, out)?;
                 let Some(what) = crate::casts::refusal(ty) else { return Ok(v) };
-                if let Some(float) = crate::casts::float_type(ty) {
-                    let f = if float == "f32" { "f64" } else { float };
-                    let mut d = self.checked(&format!("lumen_cast_{f}"), "double", &v, &what, out);
-                    if float == "f32" {
-                        let (single, wide) = (self.vreg(), self.vreg());
-                        let _ = writeln!(out, "  {single} = fptrunc double {d} to float");
-                        let _ = writeln!(out, "  {wide} = fpext float {single} to double");
-                        d = wide;
-                    }
-                    return Ok(self.box_float(&d, out));
-                }
-                match ty {
-                    Type::Named(tn) if tn == "bool" => {
-                        let t = self.checked("lumen_cast_bool", "i32", &v, &what, out);
-                        let c = self.vreg();
-                        let _ = writeln!(out, "  {c} = icmp ne i32 {t}, 0");
-                        Ok(self.box_bool(&c, out))
-                    }
-                    Type::Ptr(_) | Type::FnPtr { .. } => {
-                        let raw = self.checked("lumen_ffi_argint_of", "i64", &v, &what, out);
-                        Ok(self.box_int(&raw, out))
-                    }
-                    Type::Named(tn) => {
-                        let raw = self.checked("lumen_ffi_argint_of", "i64", &v, &what, out);
-                        let out_i = match tn.as_str() {
-                            "i8" => {
-                                let t = self.vreg();
-                                let x = self.vreg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {raw} to i8");
-                                let _ = writeln!(out, "  {x} = sext i8 {t} to i64");
-                                x
-                            }
-                            "u8" => {
-                                let t = self.vreg();
-                                let x = self.vreg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {raw} to i8");
-                                let _ = writeln!(out, "  {x} = zext i8 {t} to i64");
-                                x
-                            }
-                            "i16" => {
-                                let t = self.vreg();
-                                let x = self.vreg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {raw} to i16");
-                                let _ = writeln!(out, "  {x} = sext i16 {t} to i64");
-                                x
-                            }
-                            "u16" => {
-                                let t = self.vreg();
-                                let x = self.vreg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {raw} to i16");
-                                let _ = writeln!(out, "  {x} = zext i16 {t} to i64");
-                                x
-                            }
-                            "i32" => {
-                                let t = self.vreg();
-                                let x = self.vreg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {raw} to i32");
-                                let _ = writeln!(out, "  {x} = sext i32 {t} to i64");
-                                x
-                            }
-                            "u32" => {
-                                let t = self.vreg();
-                                let x = self.vreg();
-                                let _ = writeln!(out, "  {t} = trunc i64 {raw} to i32");
-                                let _ = writeln!(out, "  {x} = zext i32 {t} to i64");
-                                x
-                            }
-                            _ => raw,
-                        };
-                        Ok(self.box_int(&out_i, out))
-                    }
-                    _ => Ok(v),
-                }
+                Ok(self.gen_cast(&v, Cast::to(ty, self.data_model()), &what, out))
             }
             Expr::InlineAsm { .. } => {
                 Err("inline asm(...) requires `@nogc` or `--kind freestanding`".into())
@@ -1002,5 +932,49 @@ impl LlvmGen {
         let r = self.vreg();
         let _ = writeln!(out, "  {r} = load i64, ptr {cslot}");
         Ok(r)
+    }
+
+    /// The widths of C types on the target.
+    pub(super) fn data_model(&self) -> DataModel {
+        if self.target_triple.contains("linux") || self.target_triple.contains("darwin") {
+            DataModel::Lp64
+        } else {
+            DataModel::Llp64
+        }
+    }
+
+    /// `v as T` for a managed value, with `lumen_cast_*` of the runtime.
+    fn gen_cast(&mut self, v: &str, to: Cast, what: &str, out: &mut String) -> String {
+        let (f, ty) = match to {
+            Cast::Same => return v.to_string(),
+            Cast::Int { .. } => ("lumen_cast_int", "i64"),
+            Cast::Address => ("lumen_cast_address", "i64"),
+            Cast::Bool => ("lumen_cast_bool", "i32"),
+            Cast::F64 | Cast::F32 => ("lumen_cast_f64", "double"),
+            Cast::F16 => ("lumen_cast_f16", "double"),
+            Cast::Bf16 => ("lumen_cast_bf16", "double"),
+        };
+        let raw = self.checked(f, ty, v, what, out);
+        match to {
+            Cast::Int { bits, signed } if bits < 64 => {
+                let (cut, x) = (self.vreg(), self.vreg());
+                let _ = writeln!(out, "  {cut} = trunc i64 {raw} to i{bits}");
+                let _ = writeln!(out, "  {x} = {} i{bits} {cut} to i64", if signed { "sext" } else { "zext" });
+                self.box_int(&x, out)
+            }
+            Cast::Int { .. } | Cast::Address => self.box_int(&raw, out),
+            Cast::Bool => {
+                let c = self.vreg();
+                let _ = writeln!(out, "  {c} = icmp ne i32 {raw}, 0");
+                self.box_bool(&c, out)
+            }
+            Cast::F32 => {
+                let (single, wide) = (self.vreg(), self.vreg());
+                let _ = writeln!(out, "  {single} = fptrunc double {raw} to float");
+                let _ = writeln!(out, "  {wide} = fpext float {single} to double");
+                self.box_float(&wide, out)
+            }
+            _ => self.box_float(&raw, out),
+        }
     }
 }

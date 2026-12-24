@@ -681,6 +681,14 @@ impl LlvmGen {
                 if m == "atomic" {
                     return self.gen_atomic_call(name, args, ctx, out);
                 }
+                if m == "#types" && name == "receiver" {
+                    return self.gen_receiver(args, ctx, out);
+                }
+                if m == "#types" {
+                    if let Some(value) = self.gen_type_check(args, ctx, out)? {
+                        return Ok(value);
+                    }
+                }
                 let mut argvals = Vec::new();
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
@@ -712,11 +720,17 @@ impl LlvmGen {
         // P3-02 Stage B: an unproven receiver with user candidates dispatches on
         // the runtime value's type tag (struct name vs builtin). The static path
         // below stays untouched for proven receivers.
-        if recv_kind.is_none()
+        let is_dynamic = recv_kind.is_none()
             && !candidates.is_empty()
             && args.len() <= crate::dispatch::DYN_MAX_ARGS
-            && self.dyn_eligible(name, args.len(), &candidates)
-        {
+            && self.dyn_eligible(name, args.len(), &candidates);
+        let checked;
+        let mut obj = obj;
+        if recv_kind.is_none() {
+            checked = crate::dispatch::checked_receiver(&self.methods, obj, name, args.len(), &candidates, is_dynamic);
+            obj = &checked;
+        }
+        if is_dynamic {
             return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
         }
         let user_sname = match &recv_kind {

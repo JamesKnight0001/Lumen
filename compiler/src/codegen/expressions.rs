@@ -1,6 +1,8 @@
 //! Expressions and structs.
 
 use super::*;
+use crate::cabi::DataModel;
+use crate::casts::Cast;
 
 impl Codegen {
     pub(super) fn is_bool(e: &Expr) -> bool {
@@ -72,42 +74,9 @@ impl Codegen {
             }
             Expr::Cast { expr, ty } => {
                 self.gen_expr(expr, ctx, out)?;
-                let Some(what) = crate::casts::refusal(ty) else { return Ok(()) };
-                let what = self.add_string(&what);
-                let _ = write!(out, "    mov rcx, rax\n    lea rdx, [rip + {what}]\n");
-                if let Some(float) = crate::casts::float_type(ty) {
-                    let (f, round) = match float {
-                        "f32" => ("f64", "    cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n"),
-                        _ => (float, ""),
-                    };
-                    let _ = write!(out, "    call lumen_cast_{f}\n{round}    call lumen_from_double\n");
-                    return Ok(());
-                }
-                match ty {
-                    Type::Named(tn) if tn == "bool" => {
-                        out.push_str(
-                            "    call lumen_cast_bool\n    test eax, eax\n    setne cl\n    movzx rcx, cl\n    call lumen_bool\n",
-                        );
-                    }
-                    Type::Ptr(_) | Type::FnPtr { .. } => {
-                        out.push_str(
-                            "    call lumen_ffi_argint_of\n    mov rcx, rax\n    call lumen_from_int\n",
-                        );
-                    }
-                    Type::Named(tn) => {
-                        out.push_str("    call lumen_ffi_argint_of\n");
-                        match tn.as_str() {
-                            "i8" => out.push_str("    movsx rcx, al\n"),
-                            "u8" => out.push_str("    movzx rcx, al\n"),
-                            "i16" => out.push_str("    movsx rcx, ax\n"),
-                            "u16" => out.push_str("    movzx rcx, ax\n"),
-                            "i32" => out.push_str("    movsxd rcx, eax\n"),
-                            "u32" => out.push_str("    mov ecx, eax\n"),
-                            _ => out.push_str("    mov rcx, rax\n"),
-                        }
-                        out.push_str("    call lumen_from_int\n");
-                    }
-                    _ => {}
+                if let Some(what) = crate::casts::refusal(ty) {
+                    let what = self.add_string(&what);
+                    gen_cast(Cast::to(ty, DataModel::Llp64), &what, out);
                 }
             }
             Expr::Float(x) => {
@@ -719,4 +688,26 @@ impl Codegen {
         let _ = writeln!(out, "    mov rax, [rbp{soff}]");
         Ok(())
     }
+}
+
+/// `v as T` for the managed value in rax, with `lumen_cast_*` of the runtime.
+/// `what` is the label of the text that begins the error.
+fn gen_cast(to: Cast, what: &str, out: &mut String) {
+    let (f, then) = match to {
+        Cast::Same => return,
+        Cast::Int { bits: 8, signed: true } => ("int", "movsx rcx, al\n    call lumen_from_int"),
+        Cast::Int { bits: 8, signed: false } => ("int", "movzx ecx, al\n    call lumen_from_int"),
+        Cast::Int { bits: 16, signed: true } => ("int", "movsx rcx, ax\n    call lumen_from_int"),
+        Cast::Int { bits: 16, signed: false } => ("int", "movzx ecx, ax\n    call lumen_from_int"),
+        Cast::Int { bits: 32, signed: true } => ("int", "movsxd rcx, eax\n    call lumen_from_int"),
+        Cast::Int { bits: 32, signed: false } => ("int", "mov ecx, eax\n    call lumen_from_int"),
+        Cast::Int { .. } => ("int", "mov rcx, rax\n    call lumen_from_int"),
+        Cast::Address => ("address", "mov rcx, rax\n    call lumen_from_int"),
+        Cast::F64 => ("f64", "call lumen_from_double"),
+        Cast::F32 => ("f64", "cvtsd2ss xmm0, xmm0\n    cvtss2sd xmm0, xmm0\n    call lumen_from_double"),
+        Cast::F16 => ("f16", "call lumen_from_double"),
+        Cast::Bf16 => ("bf16", "call lumen_from_double"),
+        Cast::Bool => ("bool", "mov ecx, eax\n    call lumen_bool"),
+    };
+    let _ = writeln!(out, "    mov rcx, rax\n    lea rdx, [rip + {what}]\n    call lumen_cast_{f}\n    {then}");
 }

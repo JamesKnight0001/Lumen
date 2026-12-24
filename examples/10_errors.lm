@@ -31,6 +31,6 @@ fn main():
     try:
         raise 404
     catch e:
-        print("code " + e)            # code 404
+        print(f"code {e}")            # code 404: `e` is the raised int
 
     print("done")  # always reached - errors

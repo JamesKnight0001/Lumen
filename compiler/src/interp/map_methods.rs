@@ -15,7 +15,7 @@ pub(crate) fn call<H: MapHost>(
     if !NAMES.contains(&name) {
         return Ok(None);
     }
-    check_method_arity("map", name, args.len())?;
+    crate::arity::check(Kind::Map, name, args.len())?;
     // Keys can have an `__eq__`, so nothing stays borrowed over `map_set`.
     let pairs = |m: &Rc<RefCell<LumenMap>>| -> Vec<(Value, Value)> {
         m.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()

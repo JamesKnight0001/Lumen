@@ -38,6 +38,28 @@ native call through a function value accepts up to four explicit arguments.
 For a closure, the total of captured bindings and explicit arguments can
 be at most eight in a native call.
 
+A call with the wrong number of arguments is an error on every engine, for a
+function, a method and a builtin. The compiler reports it if it knows what is
+called. Otherwise the program raises when it reaches the call. It also raises
+for a method that the value does not have:
+
+```lumen
+fn add_twice(items, x):
+    items.push(x)
+    items.push(x)
+
+# xs.push(1, 2) does not compile: method 'push' on list expects 1 argument(s), got 2
+try:
+    add_twice("text", 1)
+catch e:
+    print(e)          # no method 'push' on str, only on list
+let one = fn(a) = a
+try:
+    one(1, 2)
+catch e:
+    print(e)          # the function expects 1 argument(s), got 2
+```
+
 ## Default arguments
 
 A parameter can carry a default with `= expression`. Names in it mean what they

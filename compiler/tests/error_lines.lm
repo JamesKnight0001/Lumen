@@ -251,7 +251,7 @@ fn case_capture():
 
 fn case_sort_by():
     let xs = [3, 1]
-    print([xs.sort_by(fn(a, b) = id(a) - b)] / 2)   # here
+    print([xs.sort_by(fn(a) = id(a) - "b")] * 2)   # here
 
 fn case_iterate():
     for x in Count(i: 0):

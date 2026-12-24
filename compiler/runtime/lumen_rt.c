@@ -16,6 +16,7 @@
 #include "lumen_rt/exports.c"       /* exported functions, environment and files */
 #include "lumen_rt/sockets.c"       /* TCP and UDP */
 #include "lumen_rt/calls.c"         /* calls between Lumen and native code */
+#include "lumen_rt/casts.c"         /* `v as T` */
 #include "lumen_rt/strings.c"       /* string methods */
 #include "lumen_rt/format.c"        /* format specs of f-strings */
 #include "lumen_rt/maps.c"          /* the hash map */
@@ -23,6 +24,7 @@
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
 #include "lumen_rt/sequences.c"     /* `+`, `+=` and `*` of lists and strings */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
+#include "lumen_rt/contracts.c"     /* values that a type annotation refuses */
 #include "lumen_rt/raw_memory.c"    /* the mem module */
 #include "lumen_rt/atomics.c"       /* atomics and threads */
 #include "lumen_rt/parallel.c"      /* the fork-join worker pool */

@@ -572,6 +572,20 @@ pub(super) fn rewrite_stmt_to_frame(s: &Stmt, fields: &mut HashSet<String>, map_
                 .map(|st| rewrite_stmt_to_frame(st, fields, map_self))
                 .collect(),
         ),
+        // Only a `try` inside a synchronous `for` is still a statement here.
+        Stmt::Try { body, catch_var, catch_body } => {
+            let body = body.iter().map(|st| rewrite_stmt_to_frame(st, fields, map_self)).collect();
+            let mut handler_fields = fields.clone();
+            handler_fields.remove(catch_var);
+            Stmt::Try {
+                body,
+                catch_var: catch_var.clone(),
+                catch_body: catch_body
+                    .iter()
+                    .map(|st| rewrite_stmt_to_frame(st, &mut handler_fields, map_self))
+                    .collect(),
+            }
+        }
         other => other.clone(),
     }
 }

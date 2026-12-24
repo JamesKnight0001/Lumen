@@ -1,0 +1,14 @@
+# The error names the line of the call, not that of the function.
+struct Order:
+    count: int
+impl Order:
+    fn add(self, more: int):
+        self.count += more
+
+fn restock(order, amounts):
+    for a in amounts:
+        order.add(a)
+    return order.count
+
+print(restock(Order(1), [2, 3]))
+print(restock(Order(1), [2, "3"]))

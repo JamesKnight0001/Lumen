@@ -1,6 +1,7 @@
 //! Compiling expressions to bytecode.
 
 use super::*;
+use crate::cabi::DataModel;
 
 impl<'a> FnCompiler<'a> {
     pub(super) fn compile_expr(&mut self, expr: &Expr) -> Result<u16, String> {
@@ -125,7 +126,10 @@ impl<'a> FnCompiler<'a> {
                 self.emit(Op::Cast {
                     dst,
                     src,
-                    ty: Box::new(ty.clone()),
+                    to: Box::new((
+                        Cast::to(ty, DataModel::host_default()),
+                        crate::casts::refusal(ty).unwrap_or_default(),
+                    )),
                 });
                 Ok(dst)
             }

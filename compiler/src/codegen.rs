@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 mod analysis;
+mod contracts;
 mod memory;
 mod exports;
 mod statements;

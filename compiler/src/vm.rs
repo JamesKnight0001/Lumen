@@ -4,6 +4,7 @@
 //! register-based bytecode chunks and executes them reusing `Interp`'s `Value`,
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
+use crate::casts::Cast;
 use crate::interp::order;
 use crate::interp::{content_eq, MapHost};
 use crate::interp::{
@@ -115,7 +116,7 @@ enum Op {
     Not { dst: u16, src: u16 },
     BitNot { dst: u16, src: u16 },
     // Boxed: `Type` is 56 bytes and would make every op 64 bytes.
-    Cast { dst: u16, src: u16, ty: Box<Type> },
+    Cast { dst: u16, src: u16, to: Box<(Cast, String)> },
     /// The type and refusal of a number parameter of a `@nogc` function.
     CheckParameter { src: u16, check: Box<(Type, String)> },
 
@@ -1092,7 +1093,7 @@ pub struct Vm {
     call_stack: Vec<Rc<str>>,
     error_line: u32,
     error_trace: Vec<String>,
-    raised: crate::lstr::Raised,
+    raised: crate::raised::Raised,
     frames: FrameStack,
 }
 
@@ -1240,7 +1241,7 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
 /// An error whose `defer` or `errdefer` cleanup is running.
 struct CaughtError {
     /// The value in the catch register; its identity finds the entry.
-    msg: Rc<LStr>,
+    value: Value,
     line: u32,
     trace: Vec<String>,
 }
@@ -1315,10 +1316,7 @@ impl Vm {
         let chunk = self.prog.chunks[fn_id].clone();
         let nargs = a.len() + b.len();
         if nargs != chunk.param_count {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&chunk.name), chunk.param_count, nargs
-            ));
+            return Err(crate::arity::wrong_function_call(&chunk.name, chunk.param_count, nargs));
         }
         let n = chunk.num_regs.max(nargs);
         if !self.frames.fits(n) {
@@ -1401,12 +1399,7 @@ impl Vm {
     fn call_fn_id(&mut self, fn_id: usize, args: Vec<Value>) -> Result<Value, String> {
         let chunk = self.prog.chunks[fn_id].clone();
         if args.len() != chunk.param_count {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&chunk.name),
-                chunk.param_count,
-                args.len()
-            ));
+            return Err(crate::arity::wrong_function_call(&chunk.name, chunk.param_count, args.len()));
         }
         self.call_chunk(&chunk, args, Some(fn_id))
     }
@@ -1447,12 +1440,7 @@ impl Vm {
     ) -> Result<Value, String> {
         let expected = def.params.len().saturating_sub(captured.len());
         if args.len() != expected {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&def.name),
-                expected,
-                args.len()
-            ));
+            return Err(crate::arity::wrong_value_call(expected, args.len()));
         }
         let fn_id = self.closure_fn_id(def)?;
         self.call_fn_parts(fn_id, captured, args)

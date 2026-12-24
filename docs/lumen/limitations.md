@@ -4,8 +4,6 @@
 
 A hosted Lumen integer carries a full signed 64-bit integer value (`-9223372036854775808` to `9223372036854775807`): values inside the 48-bit inline NaN-box range (`-140737488355328` to `140737488355327`) stay unallocated immediates and larger values promote transparently via `OBJ_INT64`. A `repr(C)` struct or byte buffer can also store eight-byte C integers directly. [Numeric values](../syntax/values.md)
 
-Some casts differ between `lumen run` and a compiled program. `lumen run` keeps the whole number of `300.7 as u8` (300) and the precision of `2.9 as f32`, and leaves `true as i64`, `nil as i64` and text unchanged. A compiled program cuts, rounds and converts them (44, 2.9000000953674316, 1, 0, an address), and reports an error for a bool, `nil` or text as `f64` and for a float outside 64 bits as an integer. Use `int(v)` and `float(v)`, or mask with `&`, where the value can be one of these. Which rule becomes the common one is open in decision 0030.
-
 A raw pointer refers to memory owned by the caller, the OS, or an explicit allocator. Its declared type controls layout and access width. Mark raw operations with `unsafe:` to make these assumptions visible. A hosted C export that accepts or returns raw pointers requires `unsafe fn`. The caller supplies a valid allocation and keeps it alive while the pointer is used. [Systems and memory](../syntax/systems-and-memory.md)
 
 ## Module visibility and namespaces

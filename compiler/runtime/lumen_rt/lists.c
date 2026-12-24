@@ -355,12 +355,19 @@ static LumenVal call_dispatch(void *code, int n, LumenVal *a) {
     return lumen_nil();
 }
 
+/* The text of `wrong_value_call` in compiler/src/arity.rs. */
+static void wrong_value_call(int64_t want, int got) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "the function expects %lld argument(s), got %d", (long long)want, got);
+    lumen_die(msg);
+}
+
 static LumenVal call_closure(LumenVal f, LumenVal *args, int argc) {
     if (lumen_has_ops && obj_kind(f) == OBJ_STRUCT) {
         LumenOpTable *t = lumen_find_op_table(f);
         if (t && t->ops[LUMEN_OP_CALL]) {
             if (argc < 0 || argc != t->call_arity) {
-                lumen_die("callable struct arity mismatch");
+                wrong_value_call(t->call_arity, argc);
             }
             if (argc > 15) lumen_die("callable struct with too many arguments (max 15)");
             LumenVal buf[16];
@@ -373,7 +380,7 @@ static LumenVal call_closure(LumenVal f, LumenVal *args, int argc) {
     // `arity` stores user-call arguments; captures are prepended only for the
     // generated machine entry point and are not part of the source arity.
     if (argc < 0 || fn->ncap < 0 || fn->arity < 0 || argc != fn->arity) {
-        lumen_die("closure call arity mismatch");
+        wrong_value_call(fn->arity, argc);
     }
     /* Compare in 64-bit first so a huge (ncap+argc) cannot be folded by an
        optimizer operating on a signed-int UB overflow before the bound fires. */

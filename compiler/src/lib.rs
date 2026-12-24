@@ -5,6 +5,7 @@
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::doc_overindented_list_items)]
 
+pub mod arity;
 pub mod ast;
 pub mod async_lower;
 pub mod bindgen;
@@ -73,6 +74,7 @@ mod byte_pointers;
 mod raw_bytes;
 pub mod refs;
 pub mod regex_engine;
+pub mod raised;
 pub mod runtime_source;
 pub mod sha256;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -516,8 +518,8 @@ pub fn compile_with_target(
     call_args::expand_program(&mut program, &mut Default::default(), target.is_some())?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
-    typecheck::check_program(&program).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut Default::default());
+    typecheck::check_program(&mut program, target.is_some(), false).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
@@ -541,8 +543,7 @@ pub fn compile_with_target(
     Ok(program)
 }
 
-/// Compile a single interactive REPL submission through the full front end
-/// (without global `typecheck::check_program`, which doesn't see prior REPL vars).
+/// Compile a single interactive REPL submission through the full front end.
 pub fn compile_repl_submission(
     src: &str,
     base_dir: &Path,
@@ -560,6 +561,7 @@ pub fn compile_repl_submission(
     call_args::expand_program(&mut program, &mut lifter.signatures, true)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut lifter.names);
+    typecheck::check_program(&mut program, true, true).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;

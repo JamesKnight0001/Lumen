@@ -224,7 +224,7 @@ impl Vm {
                         }
                     }
                 }
-                Op::Cast { dst, src, ty } => match crate::casts::cast(&regs[*src as usize], ty) {
+                Op::Cast { dst, src, to } => match to.0.apply(&regs[*src as usize], &to.1) {
                     Ok(out) => {
                         Value::store(&mut regs[*dst as usize], out);
                         init[*dst as usize] = true;
@@ -1175,15 +1175,14 @@ impl Vm {
                 Op::Raise(r) => {
                     let v = regs[*r as usize].clone();
                     let msg = vm_try!('op, self.format_val(&v, true, 0));
-                    Err(self.raised.raise(msg))
+                    Err(self.raised.raise(v, msg))
                 }
                 Op::Reraise(r) => {
-                    let Value::Str(msg) = regs[*r as usize].clone() else {
-                        break 'op Err("internal: cleanup without an error".into());
-                    };
+                    let v = regs[*r as usize].clone();
+                    let msg = vm_try!('op, self.format_val(&v, true, 0));
                     // A cleanup that raised an error of its own never got
                     // here; what it left lies above this error.
-                    if let Some(i) = cleanups.iter().rposition(|c| Rc::ptr_eq(&c.msg, &msg)) {
+                    if let Some(i) = cleanups.iter().rposition(|c| crate::raised::is_same(&c.value, &v)) {
                         let caught = cleanups.swap_remove(i);
                         cleanups.truncate(i);
                         self.current_line = caught.line;
@@ -1191,7 +1190,7 @@ impl Vm {
                         self.error_trace = caught.trace;
                         reraised = true;
                     }
-                    Err(self.raised.raise(LStr::clone(&msg)))
+                    Err(self.raised.raise(v, msg))
                 }
                 Op::Return(r) => Ok(Some(regs[*r as usize].clone())),
             }
@@ -1217,7 +1216,7 @@ impl Vm {
                     if let Some((catch_reg, catch_pc, cleanup)) = handlers.pop() {
                         let mut trace = std::mem::take(&mut self.error_trace);
                         let line = std::mem::take(&mut self.error_line);
-                        let msg = Rc::new(self.raised.catch(err_msg));
+                        let value = self.raised.catch(err_msg);
                         if cleanup {
                             // Raised in this frame: no callee recorded it.
                             let here = trace.is_empty();
@@ -1231,12 +1230,12 @@ impl Vm {
                                 cleanups.remove(0);
                             }
                             cleanups.push(CaughtError {
-                                msg: msg.clone(),
+                                value: value.clone(),
                                 line: if here { self.current_line } else { line },
                                 trace,
                             });
                         }
-                        Value::store(&mut regs[catch_reg as usize], Value::Str(msg));
+                        Value::store(&mut regs[catch_reg as usize], value);
                         init[catch_reg as usize] = true;
                         pc = catch_pc;
                     } else {

@@ -1,0 +1,16 @@
+# A `try` in a `for` of an async function sees the variables of the function.
+import async
+
+async fn total(rows):
+    await async.sleep_ms(1)
+    let sum = 0
+    let failed = 0
+    for r in rows:
+        try:
+            sum += 10 / r
+        catch e:
+            failed += 1
+    return [sum, failed]
+
+async fn main():
+    print(await total([1, 0, 5]))

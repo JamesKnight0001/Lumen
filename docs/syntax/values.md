@@ -103,28 +103,40 @@ wrapping or become an error is open in decision 0002.
 
 ### Casts with `as`
 
-`value as u8` cuts an integer to the width and sign of a machine type, as
-C does. `n as f64` makes a float. A list, map, function or struct has no
-number, so casting one to a number, `bool` or pointer is an error. A cast to
-any other type, such as a struct or `list`, leaves the value as it is.
+The type after `as` decides the result, on every engine:
+
+- An integer type (`u8`, `i32`, `int`, `c_int`) cuts the number to its width
+  and sign, as C does. A float loses its fraction first. A float outside the
+  range of 64 bits is an error.
+- A float type rounds to its precision: `f32`, `f16` and `bf16` keep fewer
+  digits than `f64`.
+- For a number, `true` is 1, and `false` and `nil` are 0.
+- `as bool` takes a bool, or `nil` as `false`. For a number, write `n != 0`.
+- `as ptr` gives the address of a buffer or of the text of a string.
+- Text, a list, a map, a function or a struct is not a number, so casting one
+  to a number is an error.
+- Any other type, such as a struct or `list`, leaves the value as it is.
 
 ```lumen
 print(300 as u8)      # 44
 print(200 as i8)      # -56
 print((-1) as u32)    # 4294967295
+print(300.7 as u8)    # 44
 print(2 as f64)       # 2.0
-let word = [1, 2]
+print(2.9 as f32)     # 2.9000000953674316
+print(true as int)    # 1
+let word = "12"
 try:
-    print(word as u8)
+    print(word as int)
 catch e:
-    print(e)          # cast to u8 expected a number, got list
+    print(e)          # cast to int expected a number, got str; use int(s) to read a number
 ```
 
 `as` binds before a minus sign, so `-1 as u32` is `-(1 as u32)`.
 
-Use `int(v)` and `float(v)` to convert ordinary values, including text. They
-give the same result everywhere, while some casts of floats and bools
-[depend on how the program runs](../lumen/limitations.md#hosted-integers-and-raw-memory).
+Use `int(v)` and `float(v)` to convert ordinary values, including text. In
+`@nogc` and freestanding code, a float that does not fit gives an unspecified
+number, because that code cannot raise an error.
 
 ## Booleans and nil
 
@@ -203,8 +215,29 @@ To compare contents, compare the parts, or give a struct an `__eq__` method.
 
 ## Type annotations and `any`
 
-Annotations are optional. Write `T?` for a value that may be `nil`, and `any`
-(or `dynamic`) for a value of any type:
+Annotations are optional, and each one is a promise. A value that does not fit
+is an error, in a parameter, a return value, a variable or a field. The
+compiler finds what it can before the program starts. Anything else is checked
+when the value gets there:
+
+```lumen
+fn double(n: int) -> int:
+    return n * 2
+
+let inputs = [4, "four"]
+print(double(inputs[0]))      # 8
+try:
+    print(double(inputs[1]))
+catch e:
+    print(e)   # type error in call to 'double': expected 'int', found 'str'
+```
+
+An `int` fits where a `float` is expected, and stays an int. A machine type such
+as `u8` takes any int here; see [statics](variables.md#shared-state-static) and
+[casts](#casts-with-as) for where a value wraps.
+
+Write `T?` for a value that may be `nil`, and `any` (or `dynamic`) for a value of
+any type:
 
 ```lumen
 struct Node:
@@ -215,9 +248,8 @@ fn describe(x: any) -> str:
     return f"{x}"
 ```
 
-`list[T]` names a list's element type. A list literal or a list built with
-`push` has the plain type `list`, and it is accepted where `list[T]` is
-expected when `T` is a struct or another non-numeric type:
+`list[T]` and `map[K, V]` name the types of the items, and `(A, B)` those of a
+list with a fixed length. A list or map fits when its items fit:
 
 ```lumen
 struct Body:
@@ -233,8 +265,13 @@ fn main():
     print(total([Body(1.0), Body(2.5)]))   # 3.5
 ```
 
-Numeric element types (`list[int]`, `list[f64]`) stay strict: native builds may
-store such elements unboxed, so pass a value already typed that way.
+```lumen
+let sizes: map[str, list[int]] = {"small": [1, 2], "none": []}
+print(sizes)                               # {"small": [1, 2], "none": []}
+```
+
+Only the check looks at the items. A later `push` of another type is not an
+error until the list reaches the next annotation that names its items.
 
 ## Membership: `in` / `not in`
 

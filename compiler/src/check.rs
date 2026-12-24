@@ -113,6 +113,7 @@ pub fn kind_and_message(err: &CompileError) -> (&'static str, &str) {
         // type errors (E0004) without repeating the word in the headline.
         CompileError::Parse(m) => match m.strip_prefix("type error in ") {
             Some(rest) => ("type", rest),
+            None if m.contains(" argument(s)") => ("type", m),
             None => ("parse", m),
         },
         CompileError::Import(m) => ("import", m),

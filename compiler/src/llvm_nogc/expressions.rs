@@ -128,18 +128,15 @@ impl LlvmGen {
                 }
             }
             _ if from.is_float() && to.is_int() => {
-                let op = if to.is_unsigned() { "fptoui" } else { "fptosi" };
-                if matches!(from, NativeTy::F16 | NativeTy::Bf16) {
+                let v = if matches!(from, NativeTy::F16 | NativeTy::Bf16) {
                     let f = self.vreg();
-                    let r = self.vreg();
                     let _ = writeln!(out, "  {f} = fpext {} {v} to float", from.llty());
-                    let _ = writeln!(out, "  {r} = {op} float {f} to {}", to.llty());
-                    Ok(r)
+                    f
                 } else {
-                    let r = self.vreg();
-                    let _ = writeln!(out, "  {r} = {op} {} {v} to {}", from.llty(), to.llty());
-                    Ok(r)
-                }
+                    v.to_string()
+                };
+                let from = if matches!(from, NativeTy::F64) { "double" } else { "float" };
+                Ok(self.ng_whole(&v, from, to, out))
             }
             _ => Err(format!(
                 "@nogc: cannot convert {:?} to {:?}",
@@ -1295,5 +1292,34 @@ impl LlvmGen {
             eval_args.push((cv, pt));
         }
         Ok(self.ng_finish_abi_call(&fn_val, None, abi, ret_ty, eval_args, out))
+    }
+
+    /// A float without its fraction, cut to the width of `to` as `casts.rs`
+    /// says. This code cannot raise: a number that does not fit gives an
+    /// unspecified one, and `freeze` keeps that from being undefined behavior.
+    /// The narrowest conversion that is exact lets LLVM use SIMD.
+    fn ng_whole(&mut self, v: &str, from: &str, to: &NativeTy, out: &mut String) -> String {
+        let bits = to.bit_width();
+        let width = if bits < 32 || (bits == 32 && !to.is_unsigned()) { 32 } else { bits.max(64) };
+        let mut convert = |g: &mut Self, op: &str| {
+            let (raw, r) = (g.vreg(), g.vreg());
+            let _ = writeln!(out, "  {raw} = {op} {from} {v} to i{width}");
+            let _ = writeln!(out, "  {r} = freeze i{width} {raw}");
+            r
+        };
+        let mut r = convert(self, "fptosi");
+        if to.is_unsigned() && bits >= 64 {
+            let large = convert(self, "fptoui");
+            let (negative, either) = (self.vreg(), self.vreg());
+            let _ = writeln!(out, "  {negative} = fcmp olt {from} {v}, 0.0");
+            let _ = writeln!(out, "  {either} = select i1 {negative}, i{width} {r}, i{width} {large}");
+            r = either;
+        }
+        if bits < width {
+            let cut = self.vreg();
+            let _ = writeln!(out, "  {cut} = trunc i{width} {r} to {}", to.llty());
+            r = cut;
+        }
+        r
     }
 }
