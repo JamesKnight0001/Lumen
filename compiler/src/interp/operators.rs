@@ -372,6 +372,12 @@ pub(super) fn cannot_index(v: &Value) -> String {
     format!("cannot index {}", kind_name(v))
 }
 
+/// The error for a call of a value that is no function. `as_func` in the C
+/// runtime says the same.
+pub(crate) fn cannot_call(v: &Value) -> String {
+    format!("cannot call {}: it is no function", kind_name(v))
+}
+
 /// The error for `op` between these values. The C runtime's `operand_die`
 /// words it the same way.
 fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {

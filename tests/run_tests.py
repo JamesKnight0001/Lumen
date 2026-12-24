@@ -212,6 +212,7 @@ CASES = [
     ("tests/regressions/c_argument_widths.lm", "both", None),  # a number that loses bits is refused
     ("tests/regressions/argument_counts.lm", "both", None),  # a wrong count or receiver raises the same text
     ("tests/regressions/method_of_another_type.lm", "both", None),
+    ("tests/regressions/call_of_no_function.lm", "both", None),
     ("tests/regressions/pointer_item_fields.lm", "both", None),
     ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value
     ("tests/regressions/async_try_in_for.lm", "both", None),

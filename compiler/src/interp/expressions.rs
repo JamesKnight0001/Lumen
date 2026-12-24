@@ -623,10 +623,8 @@ impl Interp {
                         if let Value::Func(def, captured) = callee_val {
                             return self.invoke_cap(&def, argvals, &captured);
                         }
-                        if let Some(res) = self.call_dunder(callee_val, "__call__", argvals) {
-                            return res;
-                        }
-                        return Err("attempted to call a non-function value".into());
+                        let error = super::cannot_call(&callee_val);
+                        return self.call_dunder(callee_val, "__call__", argvals).unwrap_or(Err(error));
                     }
                 };
                 let mut argvals = Vec::new();
@@ -888,9 +886,8 @@ impl Interp {
                     if let Value::Func(def, captured) = val {
                         return self.invoke_cap(&def, argvals, &captured);
                     }
-                    if let Some(res) = self.call_dunder(val, "__call__", argvals.clone()) {
-                        return res;
-                    }
+                    let error = super::cannot_call(&val);
+                    return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
 
                 if let Some(f) = self.funcs.get(&name).cloned() {
@@ -902,9 +899,8 @@ impl Interp {
                     if let Value::Func(def, captured) = val {
                         return self.invoke_cap(&def, argvals, &captured);
                     }
-                    if let Some(res) = self.call_dunder(val, "__call__", argvals.clone()) {
-                        return res;
-                    }
+                    let error = super::cannot_call(&val);
+                    return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
                 Err(format!("undefined function: {}", crate::imports::source_name(&name)))
             }
