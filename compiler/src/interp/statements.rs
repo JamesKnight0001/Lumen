@@ -96,7 +96,7 @@ impl Interp {
                                 let mut b = items.borrow_mut();
                                 let idx = idx as usize;
                                 if idx >= b.len() {
-                                    return Err("index out of range".into());
+                                    return Err(index_error(idx as i64, b.len(), "list"));
                                 }
                                 b[idx] = v;
                             }

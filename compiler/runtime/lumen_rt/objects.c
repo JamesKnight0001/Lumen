@@ -91,23 +91,33 @@ void lumen_list_push(LumenVal lst, LumenVal v) {
     l->items[l->len] = v;
     l->len = next_len;
 }
+__attribute__((noinline, cold)) static void index_fail(int64_t i, size_t len, const char *of, const char *what) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "index out of range: %lld, but the %s has %zu %s%s", (long long)i, of, len, what,
+             len == 1 ? "" : "s");
+    lumen_die(msg);
+}
 LumenVal lumen_list_get(LumenVal lst, int64_t i) {
     LumenList *l = unbox_ptr(lst);
     LumenVal v;
-    if (i < 0 || !list_at(l, (size_t)i, &v)) lumen_die("index out of range");
+    if (i < 0 || !list_at(l, (size_t)i, &v)) index_fail(i, l->len, "list", "item");
     return v;
 }
 static __attribute__((noinline)) void list_set_shared(LumenList *l, int64_t i, LumenVal v) {
     gc_share(v);
     LumenLock *held = change_begin(l, &l->state);
-    if (i < 0 || (size_t)i >= l->len) change_fail(held, &l->state, "index out of range");
+    if (i < 0 || (size_t)i >= l->len) {
+        size_t len = l->len;
+        change_end(held, &l->state);
+        index_fail(i, len, "list", "item");
+    }
     __atomic_store_n(&l->items[i], v, __ATOMIC_RELAXED);
     change_end(held, &l->state);
 }
 void lumen_list_set(LumenVal lst, int64_t i, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     if (is_shared(l)) { list_set_shared(l, i, v); return; }
-    if (i < 0 || (size_t)i >= l->len) { lumen_die("index out of range"); }
+    if (i < 0 || (size_t)i >= l->len) { index_fail(i, l->len, "list", "item"); }
     l->items[i] = v;
 }
 enum {

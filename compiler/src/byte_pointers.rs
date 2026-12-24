@@ -26,16 +26,16 @@ pub(crate) fn address_of_bytes(bytes: &[u8]) -> i64 {
     address(&bytes.iter().map(|b| u16::from(*b)).collect::<Vec<_>>(), 1)
 }
 
-pub(crate) const USED_AS_TEXT: &str = "b\"...\" is a pointer to bytes, not text; drop the `b` for text";
+pub(crate) const USED_AS_TEXT: &str = "b\"...\" and u\"...\" are pointers to memory, not text; drop the `b` or `u` for text";
 
 fn is_bytes(e: &Expr) -> bool {
-    matches!(e, Expr::ByteStr(_))
+    matches!(e, Expr::ByteStr(_) | Expr::Utf16Str(_))
 }
 
 /// Whether `e` uses a `b"..."` in it as text. `is_builtin` says whether a callee
 /// is a builtin function.
 pub(crate) fn used_as_text(e: &Expr, is_builtin: impl Fn(&Expr) -> bool) -> bool {
-    let is_text = |e: &Expr| matches!(e, Expr::Str(_) | Expr::FStr(_) | Expr::ByteStr(_));
+    let is_text = |e: &Expr| matches!(e, Expr::Str(_) | Expr::FStr(_) | Expr::ByteStr(_) | Expr::Utf16Str(_));
     match e {
         Expr::Method { obj, .. } | Expr::Slice { obj, .. } => is_bytes(obj),
         Expr::Call { callee, args } => {
@@ -67,6 +67,7 @@ mod tests {
         };
         for body in [
             "print(b\"ab\")",
+            "print(u\"ab\")",
             "return len(b\"ab\")",
             "return b\"ab\" + \"c\"",
             "return \"ab\" == b\"ab\"",
@@ -77,7 +78,7 @@ mod tests {
             "return f\"{b\"ab\"}\"",
         ] {
             let error = check(body).unwrap_err();
-            assert!(error.contains("drop the `b`") && error.contains("line 2"), "{body}: {error}");
+            assert!(error.contains("drop the `b` or `u`") && error.contains("line 2"), "{body}: {error}");
         }
         for body in ["return p == b\"ab\"", "return type(b\"ab\")", "let q = b\"ab\"\n    return f(q)", "return b\"ab\" + 1"] {
             assert_eq!(check(body), Ok(()), "{body}");

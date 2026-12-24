@@ -84,7 +84,7 @@ static LumenVal index_get_other(LumenVal obj, LumenVal key, int k) {
     if (k == OBJ_STR) {
         LumenStr *s = (LumenStr *)unbox_ptr(obj);
         int64_t i = lumen_require_int(key, "string index must be int");
-        if (i < 0 || (size_t)i >= s->len) { lumen_die("index out of range"); }
+        if (i < 0 || (size_t)i >= s->len) { index_fail(i, s->len, "string", "byte"); }
         char c = s->data[i];
         return lumen_str_new_len(&c, 1);
     }

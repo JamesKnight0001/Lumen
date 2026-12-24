@@ -417,6 +417,13 @@ fn needs_ints(op: BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
 }
 
+/// The error for an index that is not in a list or string. The runtime has the
+/// same text in `index_fail`.
+pub(crate) fn index_error(index: i64, len: usize, of: &str) -> String {
+    let (what, one) = if of == "string" { ("byte", len == 1) } else { ("item", len == 1) };
+    format!("index out of range: {index}, but the {of} has {len} {what}{}", if one { "" } else { "s" })
+}
+
 /// The error for a condition that is neither a bool nor nil. The runtime has
 /// the same text in `lumen_truthy`.
 pub(crate) fn not_a_condition(v: &Value) -> String {

@@ -66,7 +66,7 @@ static const struct {
     int prefix;
     const char *help;
 } lumen_hints[] = {
-    {"index out of range", 0, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
+    {"index out of range: ", 1, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
     {"key not found: ", 1, "m.get(key, default) returns the default for a missing key; m.has(key) tests for one"},
     {"division by zero", 0, "check that the divisor is not 0 before dividing"},
 };

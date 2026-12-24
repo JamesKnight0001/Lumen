@@ -5,16 +5,15 @@ use super::*;
 impl Interp {
     pub(crate) fn vm_index(o: Value, i: Value) -> Result<Value, String> {
         match (o, i) {
-            (Value::List(items), Value::Int(idx)) => items
-                .borrow()
-                .get(idx as usize)
-                .cloned()
-                .ok_or_else(|| "index out of range".into()),
+            (Value::List(items), Value::Int(idx)) => {
+                let items = items.borrow();
+                items.get(idx as usize).cloned().ok_or_else(|| index_error(idx, items.len(), "list"))
+            }
             (Value::Str(s), Value::Int(idx)) => s
                 .as_bytes()
                 .get(idx as usize)
                 .map(|&byte| Value::byte(byte))
-                .ok_or_else(|| "index out of range".into()),
+                .ok_or_else(|| index_error(idx, s.as_bytes().len(), "string")),
             (Value::Map(entries), key) => entries
                 .borrow()
                 .get(&key)
@@ -31,7 +30,7 @@ impl Interp {
                 let mut b = items.borrow_mut();
                 let u = idx as usize;
                 if u >= b.len() {
-                    return Err("index out of range".into());
+                    return Err(index_error(idx, b.len(), "list"));
                 }
                 b[u] = val;
                 Ok(())

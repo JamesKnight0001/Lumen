@@ -108,11 +108,11 @@ fn get(xs, i):
     return y
 
 fn main():
-    print(get([1, 2, 3], 5))      # error: index out of range
+    print(get([1, 2, 3], 5))      # error: index out of range: 5, but the list has 3 items
 ```
 
 ```text
-runtime error[E0006]: index out of range
+runtime error[E0006]: index out of range: 5, but the list has 3 items
   --> main.lm:2:5
      2 |     let y = xs[i]
        |     ^

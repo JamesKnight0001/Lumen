@@ -211,19 +211,14 @@ impl Interp {
                 match (o, i) {
                     (Value::List(items), Value::Int(idx)) => {
                         let b = items.borrow();
-                        let idx = idx as usize;
-                        b.get(idx)
-                            .cloned()
-                            .ok_or_else(|| "index out of range".into())
+                        b.get(idx as usize).cloned().ok_or_else(|| index_error(idx, b.len(), "list"))
                     }
                     (Value::Str(s), Value::Int(idx)) => {
                         let b = s.as_bytes();
                         let i = idx as usize;
                         b.get(i)
-                            .map(|&byte| {
-                                Value::byte(byte)
-                            })
-                            .ok_or_else(|| "index out of range".into())
+                            .map(|&byte| Value::byte(byte))
+                            .ok_or_else(|| index_error(idx, b.len(), "string"))
                     }
                     (Value::Map(entries), key) => self
                         .map_get(&entries, &key)?
