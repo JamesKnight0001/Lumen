@@ -181,8 +181,28 @@ impl Pass<'_> {
         self.scopes.pop();
     }
 
+    /// Where a block binds a name once, to a function, the name means that
+    /// function in the rest of the block, whatever other branches bind it to.
     fn block(&mut self, block: &mut [Stmt]) {
-        block.iter_mut().for_each(|s| self.stmt(s));
+        let mut here = HashMap::new();
+        collect(block, &mut here);
+        let mut outside = Vec::new();
+        for s in block {
+            if let Stmt::Let { name, .. } = s {
+                let known = here.remove(name).filter(|b| b.function.is_some() || b.literal.is_some());
+                if let (Some(binding), Some(scope)) = (known, self.scopes.last_mut()) {
+                    outside.push((name.clone(), scope.insert(name.clone(), binding)));
+                }
+            }
+            self.stmt(s);
+        }
+        let Some(scope) = self.scopes.last_mut() else { return };
+        for (name, binding) in outside.into_iter().rev() {
+            match binding {
+                Some(binding) => scope.insert(name, binding),
+                None => scope.remove(&name),
+            };
+        }
     }
 
     fn stmt(&mut self, s: &mut Stmt) {
