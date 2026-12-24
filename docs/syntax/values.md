@@ -171,18 +171,29 @@ print(0 < x < 10)                 # true
 print(0 <= x <= 3)                # false
 ```
 
-Lists, maps, functions, byte buffers, and structs without an `__eq__` method
-compare by identity: `==` is true only when both sides are the same object. Two
-separately built lists with equal items are not `==`. The same rule applies when
-one of these values is a map key or the left side of `in`. Every engine follows
-it.
+Two lists are equal when they have equal items in the same order. Two maps are
+equal when they have the same keys with equal values, in any order. This holds
+for nested lists and maps too, and `!=`, `in` and the list methods `contains`,
+`index`, `count` and `remove` follow the same rule.
+
+```lumen
+print([1, [2, 3]] == [1, [2.0, 3]])              # true
+print({"a": 1, "b": 2} == {"b": 2, "a": 1})      # true
+print([1, 2] == [2, 1], [1, 2] in [[1, 2], 3])   # false true
+```
+
+A struct is compared by its `__eq__` method. Without one, a struct is equal only
+to itself, as are functions and byte buffers. As the key of a map, a list or a
+map counts by identity: only the same object finds the entry.
 
 ```lumen
 let a = [1, 2]
-print(a == a)             # true   (same list)
-print([1, 2] == [1, 2])   # false  (two different lists)
-print(a in [a])           # true
+let m = {a: "found"}
+print(a in m, [1, 2] in m)                       # true false
 ```
+
+Comparing two different values that contain themselves, or that are nested more
+than 200 deep, raises an error.
 
 To compare contents, compare the parts, or give a struct an `__eq__` method.
 

@@ -335,6 +335,11 @@ impl Vm {
             }
         }
 
+        if let (Value::List(items), [target]) = (&recv, args.as_slice()) {
+            if let Some(v) = content_eq::list_method(self, items, mname, target)? {
+                return Ok(v);
+            }
+        }
         if let (Value::List(items), "sort", []) = (&recv, mname, args.as_slice()) {
             order::sort(items, self)?;
             return Ok(Value::Nil);

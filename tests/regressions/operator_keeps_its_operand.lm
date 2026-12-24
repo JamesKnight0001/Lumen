@@ -1,0 +1,44 @@
+# An operator method that keeps its operand: the list lives on after the
+# function that made it.
+struct Keep:
+    kept: any
+
+impl Keep:
+    fn __eq__(self, other):
+        self.kept = other
+        return true
+    fn __add__(self, other):
+        self.kept = other
+        return self
+
+fn a(k):
+    let xs = [1, 2, 3]
+    return k == xs
+
+fn b(k):
+    let ys = [4, 5, 6]
+    let t = k + ys
+    return 1
+
+fn waste():
+    let zs = [7, 8, 9, 10]
+    zs.push(1)
+    return len(zs)
+
+fn c(k):
+    let xs = [k]
+    let q = [1, 2]
+    let r = xs == [q]
+    return r
+
+fn main():
+    let k = Keep(kept: nil)
+    a(k)
+    waste()
+    print(k.kept)
+    b(k)
+    waste()
+    print(k.kept)
+    c(k)
+    waste()
+    print(k.kept)

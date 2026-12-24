@@ -722,7 +722,8 @@ int lumen_truthy(LumenVal v) {
     lumen_die("condition must be a bool (Lumen has strict truthiness)");
 }
 
-static int vals_eq(LumenVal a, LumenVal b) {
+/* The equality of map keys: lists and maps count by identity. */
+static int keys_eq(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
         void *fn = lumen_find_op(a, LUMEN_OP_EQ);
         if (fn) return lumen_truthy(run2(fn, a, b));
@@ -743,12 +744,21 @@ static int vals_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
-        // Lists, maps, structs, functions, and buffers compare by identity:
-        // the same object matched the pointer check above, and distinct
+        // The same object matched the pointer check above, and distinct
         // objects are unequal. The interpreter's values_eq does the same.
         return 0;
     }
     return 0;
+}
+
+static int contents_eq(LumenVal a, LumenVal b, int depth); /* equality.c */
+/* What `==` says: lists and maps are equal when their contents are. */
+static int vals_eq(LumenVal a, LumenVal b) {
+    if (lumen_is_ptr(a) && lumen_is_ptr(b) && a != b) {
+        int kind = ((LumenObj *)unbox_ptr(a))->kind;
+        if (kind == OBJ_LIST || kind == OBJ_MAP) return contents_eq(a, b, 0);
+    }
+    return keys_eq(a, b);
 }
 LumenVal lumen_eq(LumenVal a, LumenVal b) { return lumen_bool(vals_eq(a, b)); }
 LumenVal lumen_ne(LumenVal a, LumenVal b) {

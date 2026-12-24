@@ -37,7 +37,7 @@ impl Interp {
 
     pub(super) fn value_in(&mut self, x: &Value, container: &Value) -> Result<bool, String> {
         match container {
-            Value::List(items) => Ok(items.borrow().iter().any(|e| values_eq(e, x))),
+            Value::List(items) => content_eq::contains(self, items, x),
             Value::Map(entries) => self.map_has(entries, x),
             Value::Str(hay) => match x {
                 Value::Str(needle) => Ok(crate::lstr::find_bytes(hay.as_bytes(), needle.as_bytes(), 0).is_some()),
@@ -295,8 +295,8 @@ impl Interp {
             (op, Int(a), Float(b)) if !needs_ints(op) => return self.binop(op, Float(a as f64), Float(b)),
             (op, Float(a), Int(b)) if !needs_ints(op) => return self.binop(op, Float(a), Float(b as f64)),
             (BinOp::Add, Str(a), Str(b)) => Str(Rc::new(a.concat(&b))),
-            (BinOp::Eq, a, b) => Bool(values_eq(&a, &b)),
-            (BinOp::Ne, a, b) => Bool(!values_eq(&a, &b)),
+            (BinOp::Eq, a, b) => Bool(content_eq::equal(self, &a, &b)?),
+            (BinOp::Ne, a, b) => Bool(!content_eq::equal(self, &a, &b)?),
 
             (BinOp::In, x, c) => Bool(self.value_in(&x, &c)?),
             (BinOp::NotIn, x, c) => Bool(!self.value_in(&x, &c)?),

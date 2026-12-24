@@ -394,29 +394,11 @@ impl Interp {
                             b.insert(idx, v);
                             return Ok(Value::Nil);
                         }
-                        "contains" => {
+                        "contains" | "index" | "count" | "remove" => {
                             let target = self.eval(&args[0], env)?;
-                            let found = items.borrow().iter().any(|v| values_eq(v, &target));
-                            return Ok(Value::Bool(found));
-                        }
-                        "index" => {
-                            let target = self.eval(&args[0], env)?;
-                            let idx = items
-                                .borrow()
-                                .iter()
-                                .position(|v| values_eq(v, &target))
-                                .map(|p| p as i64)
-                                .unwrap_or(-1);
-                            return Ok(Value::Int(idx));
-                        }
-                        "count" => {
-                            let target = self.eval(&args[0], env)?;
-                            let n = items
-                                .borrow()
-                                .iter()
-                                .filter(|v| values_eq(v, &target))
-                                .count() as i64;
-                            return Ok(Value::Int(n));
+                            if let Some(v) = content_eq::list_method(self, items, name, &target)? {
+                                return Ok(v);
+                            }
                         }
                         "join" => {
                             let sep = match self.eval(&args[0], env)? {
@@ -531,7 +513,7 @@ impl Interp {
                         "enumerate" => {
                             return Ok(Self::list_enumerate(&items.borrow()));
                         }
-                        "copy" | "extend" | "clear" | "remove" => {
+                        "copy" | "extend" | "clear" => {
                             let mut vals = Vec::with_capacity(args.len());
                             for a in args {
                                 vals.push(self.eval(a, env)?);

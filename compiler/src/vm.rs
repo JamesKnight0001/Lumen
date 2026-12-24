@@ -5,7 +5,7 @@
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
 use crate::interp::order;
-use crate::interp::MapHost;
+use crate::interp::{content_eq, MapHost};
 use crate::interp::{
     check_range_size, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
 };
@@ -1478,11 +1478,14 @@ impl Vm {
         if let Some(res) = self.try_binary_dunder(op, &lv, &rv) {
             return res;
         }
-        if matches!(op, BinOp::In | BinOp::NotIn) {
-            if let Value::Map(ref m) = rv {
-                let has = self.map_has(m, &lv)?;
-                return Ok(Value::Bool(if op == BinOp::In { has } else { !has }));
-            }
+        let answer = match (op, &rv) {
+            (BinOp::In | BinOp::NotIn, Value::Map(m)) => Some(self.map_has(m, &lv)?),
+            (BinOp::In | BinOp::NotIn, Value::List(items)) => Some(content_eq::contains(self, items, &lv)?),
+            (BinOp::Eq | BinOp::Ne, _) => Some(content_eq::equal(self, &lv, &rv)?),
+            _ => None,
+        };
+        if let Some(yes) = answer {
+            return Ok(Value::Bool(yes == matches!(op, BinOp::In | BinOp::Eq)));
         }
         self.helper_interp.binop(op, lv, rv)
     }

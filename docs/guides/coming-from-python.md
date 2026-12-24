@@ -95,27 +95,21 @@ if name == nil:
     print("no name")
 ```
 
-## Containers compare by identity
+## Containers compare by content
 
-`==` on two lists or two maps asks whether they are the same object. Compare
-the elements when you need value equality. Structs behave the same way.
+`==` on two lists or two maps compares their contents, also nested, and so do
+`!=`, `in`, `index`, `count` and `remove`. A struct without an `__eq__` method is
+equal only to itself, as in Python. There is no `is`.
 
 ```lumen
 let a = [1, 2]
 let b = [1, 2]
-let c = a
-print(a == b, a == c)             # false true
-
-fn same(x, y):
-    if len(x) != len(y):
-        return false
-    for i in 0..len(x):
-        if x[i] != y[i]:
-            return false
-    return true
-
-print(same(a, b))                 # true
+print(a == b, {"k": a} == {"k": b})   # true true
+print([1, 2] in [a, 3])               # true
 ```
+
+A list or map can be a key of a Lumen map, which Python refuses. Such a key is
+found by identity: only the same list finds it.
 
 ## Integers are 64-bit
 

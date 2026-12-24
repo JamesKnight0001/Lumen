@@ -1,4 +1,4 @@
-# Reference equality, identity map keys, method aliases, inlined map/filter,
+# Equality by content, identity map keys, method aliases, inlined map/filter,
 # cached string literals and `any` annotations must agree on every engine.
 struct Node:
     value: int

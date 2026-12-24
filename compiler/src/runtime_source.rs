@@ -30,6 +30,7 @@ runtime_parts![
     "strings",
     "format",
     "maps",
+    "equality",
     "lists",
     "dispatch",
     "raw_memory",

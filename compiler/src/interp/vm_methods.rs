@@ -282,19 +282,6 @@ impl Interp {
                         b.insert(idx, args[1].clone());
                         Ok(Some(Value::Nil))
                     }
-                    "contains" => {
-                        let found = items.borrow().iter().any(|v| values_eq(v, &args[0]));
-                        Ok(Some(Value::Bool(found)))
-                    }
-                    "index" => {
-                        let idx = items
-                            .borrow()
-                            .iter()
-                            .position(|v| values_eq(v, &args[0]))
-                            .map(|p| p as i64)
-                            .unwrap_or(-1);
-                        Ok(Some(Value::Int(idx)))
-                    }
                     "copy" => Ok(Some(crate::builtins::list_val(items.borrow().clone()))),
                     "extend" => {
                         let Value::List(other) = &args[0] else {
@@ -308,24 +295,6 @@ impl Interp {
                     "clear" => {
                         items.borrow_mut().clear();
                         Ok(Some(Value::Nil))
-                    }
-                    "remove" => {
-                        let pos = items.borrow().iter().position(|v| values_eq(v, &args[0]));
-                        match pos {
-                            Some(p) => {
-                                items.borrow_mut().remove(p);
-                                Ok(Some(Value::Nil))
-                            }
-                            None => Err("list.remove: value not in list".into()),
-                        }
-                    }
-                    "count" => {
-                        let n = items
-                            .borrow()
-                            .iter()
-                            .filter(|v| values_eq(v, &args[0]))
-                            .count() as i64;
-                        Ok(Some(Value::Int(n)))
                     }
                     "join" => {
                         let sep = match &args[0] {
