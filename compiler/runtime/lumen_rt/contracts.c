@@ -1,0 +1,164 @@
+
+/* ---- type annotations ---------------------------------------------------
+   Checks of values that the compiler could not compare with their annotation.
+   src/typecheck/contracts.rs describes the short form of a type and does the
+   same for the interpreters. */
+
+/* The rest of `form` after its first type. */
+static const char *type_form_skip(const char *form) {
+    switch (*form++) {
+    case 'L': case '?': return type_form_skip(form);
+    case 'M': return type_form_skip(type_form_skip(form));
+    case 'T':
+        while (*form != ')') form = type_form_skip(form);
+        return form + 1;
+    case 'S':
+        while (*form != ';') form++;
+        return form + 1;
+    default: return form;
+    }
+}
+
+/* What did not fit: its description, and where in the value it is. */
+typedef struct {
+    char what[96];
+    char path[256];
+} LumenMisfit;
+
+static const char *type_shown(LumenVal v) {
+    if (is_double(v)) return "float";
+    if (is_int(v)) return "int";
+    if (lumen_is_bool(v)) return "bool";
+    if (lumen_is_nil(v)) return "nil";
+    if (!lumen_is_ptr(v)) return "unknown";
+    switch (((LumenObj *)unbox_ptr(v))->kind) {
+    case OBJ_STR: return "str";
+    case OBJ_LIST: return "list";
+    case OBJ_MAP: return "map";
+    case OBJ_FUNC: return "fn";
+    case OBJ_STRUCT: return lumen_source_name(((LumenStruct *)unbox_ptr(v))->name);
+    default: return "cbuf";
+    }
+}
+
+/* Put `step` in front of the path. */
+static int misfit_at(LumenMisfit *out, const char *step) {
+    char inner[sizeof out->path];
+    memcpy(inner, out->path, sizeof inner);
+    snprintf(out->path, sizeof out->path, "%.120s%.130s", step, inner);
+    return 0;
+}
+
+static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
+    int kind = lumen_is_ptr(v) ? ((LumenObj *)unbox_ptr(v))->kind : -1;
+    int fits = 0;
+    char step[128];
+    switch (*form++) {
+    case '*': return 1;
+    case '?': return lumen_is_nil(v) || type_fits(v, form, out);
+    case 'n': fits = lumen_is_nil(v); break;
+    case 'i': fits = is_int(v); break;
+    case 'f': fits = is_double(v) || is_int(v); break;
+    case 'b': fits = lumen_is_bool(v); break;
+    case 's': fits = kind == OBJ_STR; break;
+    case 'l': fits = kind == OBJ_LIST; break;
+    case 'm': fits = kind == OBJ_MAP; break;
+    case 'S':
+        if (kind == OBJ_STRUCT) {
+            const char *name = ((LumenStruct *)unbox_ptr(v))->name;
+            size_t len = strlen(name);
+            fits = strncmp(name, form, len) == 0 && form[len] == ';';
+        }
+        break;
+    case 'L':
+        if (kind != OBJ_LIST) break;
+        for (size_t i = 0; i < ((LumenList *)unbox_ptr(v))->len; i++) {
+            if (type_fits(((LumenList *)unbox_ptr(v))->items[i], form, out)) continue;
+            snprintf(step, sizeof step, "[%zu]", i);
+            return misfit_at(out, step);
+        }
+        return 1;
+    case 'T': {
+        if (kind != OBJ_LIST) break;
+        LumenList *l = unbox_ptr(v);
+        size_t i = 0;
+        for (; i < l->len && *form != ')'; i++, form = type_form_skip(form)) {
+            if (type_fits(l->items[i], form, out)) continue;
+            snprintf(step, sizeof step, "[%zu]", i);
+            return misfit_at(out, step);
+        }
+        if (i == l->len && *form == ')') return 1;
+        snprintf(out->what, sizeof out->what, "%zu values", l->len);
+        out->path[0] = 0;
+        return 0;
+    }
+    case 'M': {
+        if (kind != OBJ_MAP) break;
+        LumenMap *m = unbox_ptr(v);
+        const char *values = type_form_skip(form);
+        for (size_t i = 0; i < m->used; i++) {
+            LumenVal key = m->entries[i].key;
+            if (key == MAP_VACANT_KEY) continue;
+            if (!type_fits(key, form, out)) {
+                size_t len = strlen(out->what);
+                snprintf(out->what + len, sizeof out->what - len, " as a key");
+                out->path[0] = 0;
+                return 0;
+            }
+            if (type_fits(m->entries[i].val, values, out)) continue;
+            LumenVal shown = lumen_to_str(key);
+            int is_str = lumen_is_ptr(key) && ((LumenObj *)unbox_ptr(key))->kind == OBJ_STR;
+            const char *quote = is_str ? "\"" : "";
+            snprintf(step, sizeof step, "[%s%.100s%s]", quote, lumen_cstr(shown), quote);
+            return misfit_at(out, step);
+        }
+        return 1;
+    }
+    }
+    if (fits) return 1;
+    snprintf(out->what, sizeof out->what, "'%.80s'", type_shown(v));
+    out->path[0] = 0;
+    return 0;
+}
+
+static void type_misfit(const LumenMisfit *found, const char *place, const char *expected, size_t expected_len) {
+    char msg[1024];
+    int len = snprintf(msg, sizeof msg, "type error in %.300s: expected '%.*s', found %s%s%s", place,
+                       (int)(expected_len < 200 ? expected_len : 200), expected, found->what,
+                       found->path[0] ? " at " : "", found->path);
+    if (!found->path[0] && strcmp(found->what, "'nil'") == 0)
+        snprintf(msg + len, sizeof msg - (size_t)len, "; write `%.*s?` for a value that may be nil",
+                 (int)(expected_len < 200 ? expected_len : 200), expected);
+    lumen_die(msg);
+}
+
+LumenVal lumen_types_check(LumenVal v, LumenVal form, LumenVal place, LumenVal expected) {
+    LumenMisfit found;
+    const char *want = ((LumenStr *)unbox_ptr(form))->data;
+    if ((*want == 'i' && is_int(v)) || type_fits(v, want, &found)) return v;
+    LumenStr *shown = unbox_ptr(expected);
+    type_misfit(&found, ((LumenStr *)unbox_ptr(place))->data, shown->data, shown->len);
+    return v;
+}
+
+/* A field of `owner`, if that is one of the structs in `owners`. */
+LumenVal lumen_types_field(LumenVal v, LumenVal owner, LumenVal owners, LumenVal place) {
+    if (!lumen_is_ptr(owner) || ((LumenObj *)unbox_ptr(owner))->kind != OBJ_STRUCT) return v;
+    const char *name = ((LumenStruct *)unbox_ptr(owner))->name;
+    size_t len = strlen(name);
+    const char *rest = ((LumenStr *)unbox_ptr(owners))->data;
+    while (*rest) {
+        int is_owner = strncmp(rest, name, len) == 0 && rest[len] == ';';
+        const char *form = strchr(rest, ';') + 1;
+        const char *shown = type_form_skip(form) + 1;
+        const char *end = strchr(shown, ';');
+        if (is_owner) {
+            LumenMisfit found;
+            if (!type_fits(v, form, &found))
+                type_misfit(&found, ((LumenStr *)unbox_ptr(place))->data, shown, (size_t)(end - shown));
+            return v;
+        }
+        rest = end + 1;
+    }
+    return v;
+}

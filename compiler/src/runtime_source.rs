@@ -32,6 +32,7 @@ runtime_parts![
     "maps",
     "lists",
     "dispatch",
+    "contracts",
     "raw_memory",
     "atomics",
     "parallel",

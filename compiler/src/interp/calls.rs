@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// A `@nogc` function refuses a value that has no number for a number.
+fn check_nogc_arguments(f: &FnDef, args: &[Value]) -> Result<(), String> {
+    if f.has_attr("nogc") {
+        for (i, (p, a)) in f.params.iter().zip(args).enumerate() {
+            if let Some(what) = crate::casts::parameter_refusal(&f.name, i, p) {
+                crate::casts::check_parameter(a, &p.ty, &what)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Interp {
     pub(super) fn invoke(&mut self, f: &FnDef, args: Vec<Value>) -> Result<Value, String> {
         if args.len() != f.params.len() {
@@ -12,13 +24,7 @@ impl Interp {
                 args.len()
             ));
         }
-        if f.has_attr("nogc") {
-            for (i, (p, a)) in f.params.iter().zip(&args).enumerate() {
-                if let Some(what) = crate::casts::parameter_refusal(&f.name, i, p) {
-                    crate::casts::check_parameter(a, &p.ty, &what)?;
-                }
-            }
-        }
+        check_nogc_arguments(f, &args)?;
         // Bound non-tail recursion so runaway recursion surfaces as a normal
         // catchable error instead of aborting the process with a stack
         // overflow (ROB-2). Self tail-calls trampoline below and do NOT grow
@@ -105,6 +111,7 @@ impl Interp {
                 full_arity
             ));
         }
+        check_nogc_arguments(f, &args)?;
         // Same recursion bound as invoke (ROB-2); closures never trampoline.
         if self.call_depth >= INTERP_CALL_DEPTH_LIMIT {
             return Err(format!(

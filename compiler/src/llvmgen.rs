@@ -15,6 +15,7 @@ use crate::exports::{
 use std::collections::HashMap;
 use std::fmt::Write;
 
+mod contracts;
 mod exports;
 mod memory;
 mod statements;

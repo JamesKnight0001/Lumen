@@ -21,6 +21,7 @@
 #include "lumen_rt/maps.c"          /* the hash map */
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
+#include "lumen_rt/contracts.c"     /* values that a type annotation refuses */
 #include "lumen_rt/raw_memory.c"    /* the mem module */
 #include "lumen_rt/atomics.c"       /* atomics and threads */
 #include "lumen_rt/parallel.c"      /* the fork-join worker pool */

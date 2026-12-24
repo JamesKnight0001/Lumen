@@ -680,6 +680,11 @@ impl LlvmGen {
                 if m == "atomic" {
                     return self.gen_atomic_call(name, args, ctx, out);
                 }
+                if m == "#types" {
+                    if let Some(value) = self.gen_type_check(args, ctx, out)? {
+                        return Ok(value);
+                    }
+                }
                 let mut argvals = Vec::new();
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);

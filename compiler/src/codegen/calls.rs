@@ -211,6 +211,9 @@ impl Codegen {
                     "lumen_cb_register_typed"
                 } else { bf.symbol };
 
+                if m == "#types" && self.gen_type_check(args, ctx, out)? {
+                    return Ok(());
+                }
                 let mut slots = Vec::with_capacity(args.len());
                 for a in args {
                     self.gen_expr(a, ctx, out)?;

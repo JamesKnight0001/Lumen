@@ -1,0 +1,94 @@
+[1] [] {} {"a": [1, 2], "b": []} [[1, 2.5], []] [1, "one"] nil [1, nil]
+3 0 1 ["a"] [] 1 1.5
+2 3
+argument error: type error in call to 'total': expected 'list[int]', found 'int'
+return 1
+let 1
+assign 1
+field 1
+store 1
+known 1
+float 0
+optional error: type error in call to 'maybe_text': expected 'str?', found 'int'
+argument error: type error in call to 'total': expected 'list[int]', found 'float'
+return error: type error in return from 'as_int': expected 'int', found 'float'
+let error: type error in 'n' in bind: expected 'int', found 'float'
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'float'
+field error: type error in constructor 'Point': expected 'int', found 'float'
+store error: type error in assignment to 'x' in store: expected 'int', found 'float'
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'float'
+float 0.75
+optional error: type error in call to 'maybe_text': expected 'str?', found 'float'
+argument error: type error in call to 'total': expected 'list[int]', found 'str'
+return error: type error in return from 'as_int': expected 'int', found 'str'
+let error: type error in 'n' in bind: expected 'int', found 'str'
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'str'
+field error: type error in constructor 'Point': expected 'int', found 'str'
+store error: type error in assignment to 'x' in store: expected 'int', found 'str'
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'str'
+float error: type error in call to 'half': expected 'float', found 'str'
+optional 1
+argument error: type error in call to 'total': expected 'list[int]', found 'nil'; write `list[int]?` for a value that may be nil
+return error: type error in return from 'as_int': expected 'int', found 'nil'; write `int?` for a value that may be nil
+let error: type error in 'n' in bind: expected 'int', found 'nil'; write `int?` for a value that may be nil
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'nil'; write `int?` for a value that may be nil
+field error: type error in constructor 'Point': expected 'int', found 'nil'; write `int?` for a value that may be nil
+store error: type error in assignment to 'x' in store: expected 'int', found 'nil'; write `int?` for a value that may be nil
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'nil'; write `int?` for a value that may be nil
+float error: type error in call to 'half': expected 'float', found 'nil'; write `float?` for a value that may be nil
+optional 0
+argument error: type error in call to 'total': expected 'list[int]', found 'bool'
+return error: type error in return from 'as_int': expected 'int', found 'bool'
+let error: type error in 'n' in bind: expected 'int', found 'bool'
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'bool'
+field error: type error in constructor 'Point': expected 'int', found 'bool'
+store error: type error in assignment to 'x' in store: expected 'int', found 'bool'
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'bool'
+float error: type error in call to 'half': expected 'float', found 'bool'
+optional error: type error in call to 'maybe_text': expected 'str?', found 'bool'
+argument 1
+return error: type error in return from 'as_int': expected 'int', found 'list'
+let error: type error in 'n' in bind: expected 'int', found 'list'
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'list'
+field error: type error in constructor 'Point': expected 'int', found 'list'
+store error: type error in assignment to 'x' in store: expected 'int', found 'list'
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'list'
+float error: type error in call to 'half': expected 'float', found 'list'
+optional error: type error in call to 'maybe_text': expected 'str?', found 'list'
+argument error: type error in call to 'total': expected 'list[int]', found 'map'
+return error: type error in return from 'as_int': expected 'int', found 'map'
+let error: type error in 'n' in bind: expected 'int', found 'map'
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'map'
+field error: type error in constructor 'Point': expected 'int', found 'map'
+store error: type error in assignment to 'x' in store: expected 'int', found 'map'
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'map'
+float error: type error in call to 'half': expected 'float', found 'map'
+optional error: type error in call to 'maybe_text': expected 'str?', found 'map'
+argument error: type error in call to 'total': expected 'list[int]', found 'Point'
+return error: type error in return from 'as_int': expected 'int', found 'Point'
+let error: type error in 'n' in bind: expected 'int', found 'Point'
+assign error: type error in assignment to 'n' in assign: expected 'int', found 'Point'
+field error: type error in constructor 'Point': expected 'int', found 'Point'
+store error: type error in assignment to 'x' in store: expected 'int', found 'Point'
+known error: type error in assignment to 'Point.x' in store_known: expected 'int', found 'Point'
+float error: type error in call to 'half': expected 'float', found 'Point'
+optional error: type error in call to 'maybe_text': expected 'str?', found 'Point'
+list error: type error in return from 'as_names': expected 'list[str]', found 'int' at [1]
+list ["a", "b"]
+map error: type error in return from 'deep': expected 'map[str, list[int]]', found 'str' at ["b"][1]
+map error: type error in return from 'deep': expected 'map[str, list[int]]', found 'int' as a key
+map {"a": [1]}
+end 1
+end error: type error in return from 'no_result': expected 'int', found 'nil'; write `int?` for a value that may be nil
+struct error: type error in call to 'store_known': expected 'Point', found 'int'
+enum ["ok", "ok"]
+enum error: type error in call to 'paint': expected 'Color', found 'int'
+enum error: type error in call to 'size': expected 'Size', found 'str'
+value 8
+value error: type error in 'n' of 'double': expected 'int', found 'str'
+[2, 4]
+value error: type error in 'n' of 'double': expected 'int', found 'str'
+method 3
+method error: type error in 'k' of 'Meter.add': expected 'int', found 'str'
+operator 3
+operator error: type error in 'o' of 'Meter.__add__': expected 'Meter', found 'int'

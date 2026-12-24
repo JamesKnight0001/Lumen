@@ -188,8 +188,29 @@ To compare contents, compare the parts, or give a struct an `__eq__` method.
 
 ## Type annotations and `any`
 
-Annotations are optional. Write `T?` for a value that may be `nil`, and `any`
-(or `dynamic`) for a value of any type:
+Annotations are optional, and each one is a promise. A value that does not fit
+is an error, in a parameter, a return value, a variable or a field. The
+compiler finds what it can before the program starts. Anything else is checked
+when the value gets there:
+
+```lumen
+fn double(n: int) -> int:
+    return n * 2
+
+let inputs = [4, "four"]
+print(double(inputs[0]))      # 8
+try:
+    print(double(inputs[1]))
+catch e:
+    print(e)   # type error in call to 'double': expected 'int', found 'str'
+```
+
+An `int` fits where a `float` is expected, and stays an int. A machine type such
+as `u8` takes any int here; see [statics](variables.md#shared-state-static) and
+[casts](#casts-with-as) for where a value wraps.
+
+Write `T?` for a value that may be `nil`, and `any` (or `dynamic`) for a value of
+any type:
 
 ```lumen
 struct Node:
@@ -200,9 +221,8 @@ fn describe(x: any) -> str:
     return f"{x}"
 ```
 
-`list[T]` names a list's element type. A list literal or a list built with
-`push` has the plain type `list`, and it is accepted where `list[T]` is
-expected when `T` is a struct or another non-numeric type:
+`list[T]` and `map[K, V]` name the types of the items, and `(A, B)` those of a
+list with a fixed length. A list or map fits when its items fit:
 
 ```lumen
 struct Body:
@@ -218,8 +238,13 @@ fn main():
     print(total([Body(1.0), Body(2.5)]))   # 3.5
 ```
 
-Numeric element types (`list[int]`, `list[f64]`) stay strict: native builds may
-store such elements unboxed, so pass a value already typed that way.
+```lumen
+let sizes: map[str, list[int]] = {"small": [1, 2], "none": []}
+print(sizes)                               # {"small": [1, 2], "none": []}
+```
+
+Only the check looks at the items. A later `push` of another type is not an
+error until the list reaches the next annotation that names its items.
 
 ## Membership: `in` / `not in`
 
