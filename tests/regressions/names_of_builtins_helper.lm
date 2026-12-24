@@ -5,3 +5,7 @@ impl Box:
 pub fn count(xs): return len(xs)
 pub fn kind(v): return type(v)
 pub fn box(xs): return Box(xs)
+# The variables of a module use the built-in functions too.
+let sizes = [len(xs) for xs in [[1, 2], [3]]]
+let kinds = [1, "a"].map(type)
+pub fn own(): return [sizes, kinds]

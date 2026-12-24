@@ -35,8 +35,11 @@ pub(crate) fn expand_program(
         }
     }
     for item in prog.iter_mut() {
-        if let Item::Stmt(s) = item {
-            pass.stmt(s);
+        match item {
+            Item::Stmt(s) => pass.stmt(s),
+            // A variable of a module.
+            Item::Static { value, .. } => pass.expr(value),
+            _ => {}
         }
     }
     pass.error.map_or(Ok(()), |m| Err(CompileError::Parse(m)))
