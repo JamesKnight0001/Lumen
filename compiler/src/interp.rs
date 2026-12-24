@@ -220,6 +220,23 @@ impl LumenMap {
         keys
     }
 
+    /// The next key of a loop over the map. `state` starts at 0 and holds the
+    /// slot to go on from below a count that grows with each added or removed
+    /// key. `lumen_iter_next` keeps the same state.
+    pub(crate) fn next_key(&self, state: &mut i64) -> Result<Option<Value>, String> {
+        let changes = (2 * self.entries.len() - self.len) as u32;
+        let slot = *state as u32 as usize;
+        if slot > 0 && changes != (*state >> 32) as u32 {
+            return Err("the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile".into());
+        }
+        let rest = self.entries.get(slot..).unwrap_or_default();
+        Ok(rest.iter().enumerate().find_map(|(i, entry)| {
+            let (key, _) = entry.as_ref()?;
+            *state = (i64::from(changes) << 32) | (slot + i + 1) as i64;
+            Some(key.clone())
+        }))
+    }
+
     pub(crate) fn values(&self) -> Vec<Value> {
         let mut values = Vec::with_capacity(self.len);
         values.extend(self.iter().map(|(_, v)| v.clone()));

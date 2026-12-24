@@ -5,6 +5,8 @@ typedef struct {
     int nframes;
     void *frames[LUMEN_TRACE_FRAMES];
 } LumenErrOrigin;
+/* The line of the last error that a `try` caught. */
+static LUMEN_TLS uint32_t lumen_caught_line;
 /* Origin of the error in lumen_err_buf, when a cleanup try caught it. */
 static LUMEN_TLS LumenErrOrigin lumen_err_origin;
 /* Errors whose cleanup is running, newest overwriting oldest. The message
@@ -274,6 +276,7 @@ static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
 
         snprintf(lumen_err_buf, sizeof(lumen_err_buf), "%s", msg);
         lumen_try_depth--;
+        lumen_caught_line = origin ? origin->line : lumen_line();
         if (lumen_try_cleanup[lumen_try_depth]) {
             if (origin) {
                 lumen_err_origin = *origin;

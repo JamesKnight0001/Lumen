@@ -46,6 +46,23 @@ pub(super) const TABLE: &[ModuleFn] = &[
         },
     },
     ModuleFn {
+        module: "#async",
+        name: "error_line",
+        arity: 0,
+        symbol: "lumen_async_error_line",
+        eval: |_| Ok(Value::Int(i64::from(crate::task_errors::caught_line()))),
+    },
+    ModuleFn {
+        module: "#async",
+        name: "report_error",
+        arity: 2,
+        symbol: "lumen_async_report_error",
+        eval: |a| {
+            crate::task_errors::report(arg(a, 0)?, int_of(arg(a, 1)?));
+            Ok(Value::Nil)
+        },
+    },
+    ModuleFn {
         module: "math",
         name: "sqrt",
         arity: 1,

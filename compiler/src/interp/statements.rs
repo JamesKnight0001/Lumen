@@ -222,6 +222,7 @@ impl Interp {
                 let res = match self.exec_block(body, env) {
                     Ok(flow) => Ok(flow),
                     Err(msg) => {
+                        crate::task_errors::caught_at(self.current_line);
                         // The error ends here; a later one has its own frames.
                         let mut trace = std::mem::take(&mut self.error_trace);
                         if let Some((Stmt::Raise(_), cleanup)) = catch_body
@@ -279,13 +280,13 @@ impl Interp {
         env: &mut HashMap<String, Value>,
         step: LoopStep<'_>,
     ) -> Result<Flow, String> {
-        let items: Box<dyn Iterator<Item = Value>> = match iter {
+        let items: Box<dyn Iterator<Item = Result<Value, String>>> = match iter {
             Expr::Range { lo, hi } => {
                 let lo = self.eval(lo, env)?;
                 let hi = self.eval(hi, env)?;
                 match (lo, hi) {
                     (Value::Int(a), Value::Int(b)) => {
-                        Box::new((a..b).map(Value::Int))
+                        Box::new((a..b).map(|i| Ok(Value::Int(i))))
                     }
                     _ => return Err("range bounds must be ints".into()),
                 }
@@ -323,7 +324,7 @@ impl Interp {
                     let cur = next?;
                     if (step > 0 && cur < hi) || (step < 0 && cur > hi) {
                         next = cur.checked_add(step);
-                        Some(Value::Int(cur))
+                        Some(Ok(Value::Int(cur)))
                     } else {
                         None
                     }
@@ -388,18 +389,27 @@ impl Interp {
                     }
                     return Err("for-loop target is not iterable".into());
                 }
-                let list_items = match val {
-                    Value::List(items) => items.borrow().clone(),
-                    Value::Map(entries) => entries.borrow().keys(),
-                    Value::Str(s) => s.pieces().into_iter().map(Value::text).collect(),
+                match val {
+                    // By index, so the loop sees what its body changes.
+                    Value::List(items) => {
+                        let mut i = 0;
+                        Box::new(std::iter::from_fn(move || {
+                            i += 1;
+                            items.borrow().get(i - 1).cloned().map(Ok)
+                        }))
+                    }
+                    Value::Map(map) => {
+                        let mut state = 0;
+                        Box::new(std::iter::from_fn(move || map.borrow().next_key(&mut state).transpose()))
+                    }
+                    Value::Str(s) => Box::new(s.pieces().into_iter().map(|c| Ok(Value::text(c)))),
                     _ => return Err("for-loop target is not iterable".into()),
-                };
-                Box::new(list_items.into_iter())
+                }
             }
         };
         for item in items {
             self.cur_types.remove(var);
-            store_var(env, var, item);
+            store_var(env, var, item?);
             match step(self, env)? {
                 Flow::Break => break,
                 Flow::Continue | Flow::Normal => {}

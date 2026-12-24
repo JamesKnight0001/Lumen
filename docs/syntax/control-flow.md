@@ -53,9 +53,19 @@ for key in {"a": 1, "b": 2}:
 A direct range in a `for` header uses a counter. When stored as a value,
 a range produces a list of up to 16,777,216 elements.
 
-A `for` loop takes a snapshot of a list's elements or a map's keys when it
-starts. Adding or removing entries during the loop affects the collection
-immediately. The loop still visits the original sequence.
+A `for` loop over a list goes by index, as in Python: it also visits elements
+that its body adds, and removing one moves the next into its place. A map must
+keep its size during a loop over it. Adding or removing a key raises an error
+at the next step, while changing the value of a key is fine. Loop over a copy
+to add or remove meanwhile: `xs.copy()`, or `m.keys()` for a map.
+
+```lumen
+let ages = {"ada": 36, "tim": 7, "zoe": 9}
+for name in ages.keys():
+    if ages[name] < 18:
+        ages.remove(name)
+print(ages)                   # {"ada": 36}
+```
 
 ## `match` / `case`
 

@@ -19,6 +19,15 @@ fn __lm_iterator(items):
     return it
 "##;
 
+/// Raises when the map of a loop has another size than at the start, as other
+/// loops do (`LumenMap::next_key`).
+const STEADY: &str = r##"
+fn __lm_steady(map, size):
+    if len(map) != size:
+        raise "the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile"
+    return true
+"##;
+
 fn ident(name: &str) -> Expr {
     Expr::Ident(name.into())
 }
@@ -100,8 +109,25 @@ impl Lowerer {
             name: "keys".into(),
             args: Vec::new(),
         };
-        out.push(when(has_type(&items, "map"), vec![assign(&items, keys)], None));
-        let in_list = binary(BinOp::Lt, ident(&at), call("len", ident(&items)));
+        let map = self.fresh("__lm_fm");
+        let size = self.fresh("__lm_fn");
+        out.push(declare(&map, Expr::Nil));
+        out.push(declare(&size, Expr::Int(0)));
+        out.push(when(
+            has_type(&items, "map"),
+            vec![assign(&map, ident(&items)), assign(&size, call("len", ident(&map))), assign(&items, keys)],
+            None,
+        ));
+        self.uses_steady = true;
+        let mut steady = call("__lm_steady", ident(&map));
+        if let Expr::Call { args, .. } = &mut steady {
+            args.push(ident(&size));
+        }
+        let in_list = binary(
+            BinOp::And,
+            binary(BinOp::Or, binary(BinOp::Eq, ident(&map), Expr::Nil), steady),
+            binary(BinOp::Lt, ident(&at), call("len", ident(&items))),
+        );
 
         if !self.has_iterators {
             let mut body = vec![declare(var, index(&items, ident(&at))), advance(&at)];
@@ -151,6 +177,10 @@ impl Lowerer {
     /// Adds the functions that the loops call, and an `__iter__` to structs
     /// that are their own iterator, so that every struct has one.
     pub(super) fn add_loop_functions(&mut self, prog: &mut Program) {
+        if self.uses_steady {
+            self.extra_items
+                .extend(crate::parse_program(STEADY).expect("the loop functions parse"));
+        }
         if !self.uses_next_item {
             return;
         }

@@ -14,6 +14,7 @@
 #include "lumen_rt/objects.c"       /* string building, structs and maps of fields */
 #include "lumen_rt/hash.c"          /* hashes of map keys */
 #include "lumen_rt/text.c"          /* printing and parsing numbers */
+#include "lumen_rt/task_errors.c"   /* errors of tasks that nobody awaited */
 #include "lumen_rt/exports.c"       /* exported functions, environment and files */
 #include "lumen_rt/sockets.c"       /* TCP and UDP */
 #include "lumen_rt/calls.c"         /* calls between Lumen and native code */

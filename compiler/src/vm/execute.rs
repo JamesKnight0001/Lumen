@@ -482,20 +482,16 @@ impl Vm {
                         Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
                         Ok(None)
                     } else {
-                        let items: Result<Vec<Value>, String> = match &raw {
-                            Value::List(items) => Ok(items.borrow().clone()),
-                            Value::Map(m) => Ok(m.borrow().keys()),
-                            Value::Str(s) => Ok(s.pieces().into_iter().map(Value::text).collect()),
-                            _ => Err("for-loop target is not iterable".into()),
+                        // The value itself, not a copy: the loop sees what
+                        // its body changes; see `LumenMap::next_key`.
+                        let target = match raw {
+                            Value::List(_) | Value::Map(_) => raw,
+                            Value::Str(s) => Value::new_list(s.pieces().into_iter().map(Value::text).collect()),
+                            _ => break 'op Err("for-loop target is not iterable".into()),
                         };
-                        match items {
-                            Ok(v) => {
-                                Value::store(&mut regs[*vec_reg as usize], Value::new_list(v));
-                                Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
-                                Ok(None)
-                            }
-                            Err(e) => Err(e),
-                        }
+                        Value::store(&mut regs[*vec_reg as usize], target);
+                        Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
+                        Ok(None)
                     }
                 }
                 Op::IterNext {
@@ -538,18 +534,25 @@ impl Vm {
                             Err("for-loop target is not iterable".into())
                         }
                     } else {
-                        let idx = match regs[*idx_reg as usize] {
+                        let mut idx = match regs[*idx_reg as usize] {
                             Value::Int(n) => n as usize,
                             _ => unreachable!(),
                         };
                         let next_item = match &regs[*vec_reg as usize] {
                             Value::List(v) => v.borrow().get(idx).cloned(),
+                            Value::Map(m) => {
+                                let mut state = idx as i64;
+                                let key = vm_try!('op, m.borrow().next_key(&mut state));
+                                // Below, the index moves on by one.
+                                idx = state.wrapping_sub(1) as usize;
+                                key
+                            }
                             _ => None,
                         };
                         if let Some(item) = next_item {
                             Value::store(&mut regs[*var_reg as usize], item);
                             init[*var_reg as usize] = true;
-                            Value::store(&mut regs[*idx_reg as usize], Value::Int((idx + 1) as i64));
+                            Value::store(&mut regs[*idx_reg as usize], Value::Int(idx.wrapping_add(1) as i64));
                         } else {
                             pc = *jump_end;
                         }
@@ -1230,6 +1233,7 @@ impl Vm {
                     if let Some((catch_reg, catch_pc, cleanup)) = handlers.pop() {
                         let mut trace = std::mem::take(&mut self.error_trace);
                         let line = std::mem::take(&mut self.error_line);
+                        crate::task_errors::caught_at(if trace.is_empty() { self.current_line } else { line });
                         let msg = Rc::new(self.raised.catch(err_msg));
                         if cleanup {
                             // Raised in this frame: no callee recorded it.

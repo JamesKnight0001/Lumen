@@ -33,6 +33,7 @@ struct Lowerer {
     /// A loop can go through a struct: a generator or one with `__next__`.
     has_iterators: bool,
     uses_next_item: bool,
+    uses_steady: bool,
     /// The program has an `async fn main`.
     has_async_main: bool,
     /// The `static mut` names, which any function that runs can change.
@@ -47,6 +48,7 @@ impl Lowerer {
             uses_async: false,
             has_iterators: false,
             uses_next_item: false,
+            uses_steady: false,
             has_async_main: false,
             mutable_statics: HashSet::new(),
         }

@@ -25,6 +25,7 @@ runtime_parts![
     "objects",
     "hash",
     "text",
+    "task_errors",
     "exports",
     "sockets",
     "calls",
