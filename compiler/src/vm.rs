@@ -4,6 +4,7 @@
 //! register-based bytecode chunks and executes them reusing `Interp`'s `Value`,
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
+use crate::casts::Cast;
 use crate::interp::order;
 use crate::interp::MapHost;
 use crate::interp::{
@@ -115,7 +116,7 @@ enum Op {
     Not { dst: u16, src: u16 },
     BitNot { dst: u16, src: u16 },
     // Boxed: `Type` is 56 bytes and would make every op 64 bytes.
-    Cast { dst: u16, src: u16, ty: Box<Type> },
+    Cast { dst: u16, src: u16, to: Box<(Cast, String)> },
     /// The type and refusal of a number parameter of a `@nogc` function.
     CheckParameter { src: u16, check: Box<(Type, String)> },
 

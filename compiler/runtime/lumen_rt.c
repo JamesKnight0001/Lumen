@@ -16,6 +16,7 @@
 #include "lumen_rt/exports.c"       /* exported functions, environment and files */
 #include "lumen_rt/sockets.c"       /* TCP and UDP */
 #include "lumen_rt/calls.c"         /* calls between Lumen and native code */
+#include "lumen_rt/casts.c"         /* `v as T` */
 #include "lumen_rt/strings.c"       /* string methods */
 #include "lumen_rt/format.c"        /* format specs of f-strings */
 #include "lumen_rt/maps.c"          /* the hash map */

@@ -209,6 +209,8 @@ CASES = [
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
+    ("tests/regressions/cast_rules.lm", "both", None),  # `v as T` has one rule on every engine
+    ("tests/regressions/cast_rules_nogc.lm", "both_llvm", None),
     ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
     ("tests/regressions/cipher_buffers.lm", "both", None),  # a caught error releases each copy of a key once
     ("tests/regressions/container_handles.lm", "both", None),  # wrong and freed handles of deque, heap and buffers

@@ -224,7 +224,7 @@ impl Vm {
                         }
                     }
                 }
-                Op::Cast { dst, src, ty } => match crate::casts::cast(&regs[*src as usize], ty) {
+                Op::Cast { dst, src, to } => match to.0.apply(&regs[*src as usize], &to.1) {
                     Ok(out) => {
                         Value::store(&mut regs[*dst as usize], out);
                         init[*dst as usize] = true;

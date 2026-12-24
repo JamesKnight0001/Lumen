@@ -103,28 +103,40 @@ wrapping or become an error is open in decision 0002.
 
 ### Casts with `as`
 
-`value as u8` cuts an integer to the width and sign of a machine type, as
-C does. `n as f64` makes a float. A list, map, function or struct has no
-number, so casting one to a number, `bool` or pointer is an error. A cast to
-any other type, such as a struct or `list`, leaves the value as it is.
+The type after `as` decides the result, on every engine:
+
+- An integer type (`u8`, `i32`, `int`, `c_int`) cuts the number to its width
+  and sign, as C does. A float loses its fraction first. A float outside the
+  range of 64 bits is an error.
+- A float type rounds to its precision: `f32`, `f16` and `bf16` keep fewer
+  digits than `f64`.
+- For a number, `true` is 1, and `false` and `nil` are 0.
+- `as bool` takes a bool, or `nil` as `false`. For a number, write `n != 0`.
+- `as ptr` gives the address of a buffer or of the text of a string.
+- Text, a list, a map, a function or a struct is not a number, so casting one
+  to a number is an error.
+- Any other type, such as a struct or `list`, leaves the value as it is.
 
 ```lumen
 print(300 as u8)      # 44
 print(200 as i8)      # -56
 print((-1) as u32)    # 4294967295
+print(300.7 as u8)    # 44
 print(2 as f64)       # 2.0
-let word = [1, 2]
+print(2.9 as f32)     # 2.9000000953674316
+print(true as int)    # 1
+let word = "12"
 try:
-    print(word as u8)
+    print(word as int)
 catch e:
-    print(e)          # cast to u8 expected a number, got list
+    print(e)          # cast to int expected a number, got str; use int(s) to read a number
 ```
 
 `as` binds before a minus sign, so `-1 as u32` is `-(1 as u32)`.
 
-Use `int(v)` and `float(v)` to convert ordinary values, including text. They
-give the same result everywhere, while some casts of floats and bools
-[depend on how the program runs](../lumen/limitations.md#hosted-integers-and-raw-memory).
+Use `int(v)` and `float(v)` to convert ordinary values, including text. In
+`@nogc` and freestanding code, a float that does not fit gives an unspecified
+number, because that code cannot raise an error.
 
 ## Booleans and nil
 

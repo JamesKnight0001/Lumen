@@ -1,0 +1,57 @@
+# `v as T` has one rule on every engine: the type decides (decision 0030).
+fn show(name, f):
+    try:
+        print(name, f())
+    catch e:
+        print(name, "error:", e)
+
+fn row(name, v):
+    show(name + " u8", fn() = v as u8)
+    show(name + " i8", fn() = v as i8)
+    show(name + " u16", fn() = v as u16)
+    show(name + " i16", fn() = v as i16)
+    show(name + " u32", fn() = v as u32)
+    show(name + " i32", fn() = v as i32)
+    show(name + " i64", fn() = v as i64)
+    show(name + " int", fn() = v as int)
+    show(name + " u64", fn() = v as u64)
+    show(name + " usize", fn() = v as usize)
+    show(name + " size_t", fn() = v as size_t)
+    show(name + " c_int", fn() = v as c_int)
+    show(name + " c_uchar", fn() = v as c_uchar)
+    show(name + " f64", fn() = v as f64)
+    show(name + " float", fn() = v as float)
+    show(name + " f32", fn() = v as f32)
+    show(name + " f16", fn() = v as f16)
+    show(name + " bf16", fn() = v as bf16)
+    show(name + " c_float", fn() = v as c_float)
+    show(name + " bool", fn() = v as bool)
+
+row("300", 300)
+row("-1", -1)
+row("300.7", 300.7)
+row("-1.9", -1.9)
+row("3e9", 3000000000.0)
+row("1e19", 1e19)
+row("nan", 0.0 * (1e308 * 10.0))
+row("true", true)
+row("nil", nil)
+row("text", "12")
+row("list", [1])
+row("fn", fn(x) = x)
+
+const A = 300 as u8
+const B = 300.7 as c_uchar
+const C = 2.9 as f32
+const D = true as i64
+const E = (-1) as u32
+const F = nil as i32
+const G = 70000.0 as i16
+print("constants", A, B, C, D, E, F, G)
+
+static mut small: u8 = 0
+small = 300
+print("static", small)
+
+print("address", "abc" as ptr != 0, nil as ptr)
+print("same", 5 as str, "x" as str, [1] as list[int])

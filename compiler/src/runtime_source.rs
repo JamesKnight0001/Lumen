@@ -27,6 +27,7 @@ runtime_parts![
     "exports",
     "sockets",
     "calls",
+    "casts",
     "strings",
     "format",
     "maps",
