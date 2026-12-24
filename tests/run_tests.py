@@ -277,6 +277,7 @@ CASES = [
     ("tests/regressions/struct_keys_without_hash.lm", "both", None),
     ("tests/regressions/struct_sets.lm", "both", None),
     ("tests/regressions/python_forms.lm", "both", None),
+    ("tests/regressions/comparison_chains.lm", "both", None),
     ("tests/regressions/one_line_blocks.lm", "both", None),
     ("tests/regressions/continued_lines.lm", "both", None),
     ("tests/regressions/block_functions_in_calls.lm", "both", None),

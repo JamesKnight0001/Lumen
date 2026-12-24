@@ -161,11 +161,9 @@ print(count_chars("café"))        # 4
 below 128. The width of a [format spec](../syntax/strings.md#format-specs)
 does count characters.
 
-## No chained comparisons, no `%` formatting
+## No `%` formatting
 
 ```lumen
-let x = 5
-print(0 < x and x < 10)           # true
 print(f"{3.14159:.2f}|{42:>5}")   # 3.14|   42
 ```
 

@@ -1,0 +1,24 @@
+# A chain of comparisons holds when each neighbouring pair does. Each operand
+# is evaluated once, and none after the first pair that fails.
+fn show(x):
+    print("eval", x)
+    return x
+
+fn main():
+    print(5 == 5 == 5, 1 == 1 == 2, 1 != 2 != 1, 1 != 1 != 2, 1 == 1 != 2)
+    print(1 < 2 < 3, 1 < 3 < 2, 3 > 2 >= 2 > 1, 1 <= 1 < 1)
+    print(show(1) == show(2) == show(3))
+    print(show(4) == show(4) == show(4) != show(5))
+    print(show(1) < show(3) < show(2) < show(9))
+    # Parentheses keep each result a value of its own.
+    print((5 == 5) == 5, (5 == 5) == true, true == (5 == 5), (1 < 2) == true)
+    # `==` binds weaker than `<`.
+    print(1 < 2 == true, true == 1 < 2, true == 1 < 2 == true)
+    print("a" == "a" == "a", "a" < "b" < "c", 1 == 1.0 == 1)
+    let xs = [1, 2]
+    print((1 in xs) == true, true == (3 in xs), 1 in xs and 2 in xs, not 3 in xs)
+    if xs[0] == 1 == xs[1] - 1:
+        print("all one")
+    print([x for x in 0..10 if 2 < x < 6 == true])
+
+main()

@@ -133,6 +133,7 @@ impl Parser {
             if lbp < min_bp {
                 break;
             }
+            let at = self.pos;
             self.advance();
             // `a && b` would be `a & (&b)`.
             let (first, second) = (&self.toks[self.pos - 1], &self.toks[self.pos]);
@@ -173,13 +174,6 @@ impl Parser {
 
             if matches!(op, Tok::Not) {
                 self.expect(&Tok::In)?;
-                let rhs = self.parse_bp(rbp)?;
-                lhs = Expr::Binary {
-                    op: BinOp::NotIn,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                };
-                continue;
             }
             if matches!(op, Tok::PipeGt) {
                 let rhs = self.parse_bp(rbp)?;
@@ -187,8 +181,8 @@ impl Parser {
                 continue;
             }
             let rhs = self.parse_bp(rbp)?;
-            if let (Some(first), Some(_)) = (short_forms::ordering(&op), short_forms::ordering(self.peek())) {
-                lhs = self.comparison_chain(lhs, first, rhs)?;
+            if short_forms::compares(&op) {
+                lhs = self.comparison_from(lhs, &op, at, rhs)?;
                 continue;
             }
             let bop = match op {
@@ -206,15 +200,8 @@ impl Parser {
                 Tok::Amp => BinOp::BitAnd,
                 Tok::Shl => BinOp::Shl,
                 Tok::Shr => BinOp::Shr,
-                Tok::EqEq => BinOp::Eq,
-                Tok::NotEq => BinOp::Ne,
-                Tok::Lt => BinOp::Lt,
-                Tok::LtEq => BinOp::Le,
-                Tok::Gt => BinOp::Gt,
-                Tok::GtEq => BinOp::Ge,
                 Tok::And => BinOp::And,
                 Tok::Or => BinOp::Or,
-                Tok::In => BinOp::In,
                 _ => unreachable!(),
             };
             lhs = Expr::Binary {

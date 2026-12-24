@@ -28,6 +28,8 @@ pub struct Parser {
     // and a counter for the fresh temp names. See plan/match-design.md.
     mprelude: Vec<Stmt>,
     mtemp: usize,
+    /// Where the last `x in xs` ended, and its operator.
+    member_end: Option<(usize, usize)>,
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
     enums: EnumMap,
@@ -53,6 +55,7 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
         }
@@ -67,6 +70,7 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
         }

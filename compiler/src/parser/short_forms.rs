@@ -7,16 +7,24 @@
 
 use super::*;
 
-/// The operators that can stand in a chain such as `lo <= x < hi`. `==` and
-/// `!=` are not among them: `a == b == c` compares the result of `a == b`.
-pub(super) fn ordering(tok: &Tok) -> Option<BinOp> {
+/// The operators that can stand in a chain: `lo <= x < hi` or `a == b == c`.
+fn comparison(tok: &Tok) -> Option<BinOp> {
     Some(match tok {
         Tok::Lt => BinOp::Lt,
         Tok::LtEq => BinOp::Le,
         Tok::Gt => BinOp::Gt,
         Tok::GtEq => BinOp::Ge,
+        Tok::EqEq => BinOp::Eq,
+        Tok::NotEq => BinOp::Ne,
         _ => return None,
     })
+}
+
+/// The operator of `next` if it goes on with a chain that has `op` in it.
+/// `a < b == c` is `(a < b) == c`, because `==` binds weaker than `<`.
+fn next_link(op: BinOp, next: &Tok) -> Option<BinOp> {
+    let equality = |op| matches!(op, BinOp::Eq | BinOp::Ne);
+    comparison(next).filter(|next| equality(*next) == equality(op))
 }
 
 /// Whether evaluating `e` twice is the same as once. A read through a pointer
@@ -48,16 +56,49 @@ fn bind(name: String, ty: Type, value: Expr) -> Stmt {
     }
 }
 
+/// Whether `tok` compares, `in` and the `not` of `not in` included.
+pub(super) fn compares(tok: &Tok) -> bool {
+    comparison(tok).is_some() || matches!(tok, Tok::In | Tok::Not)
+}
+
 impl Parser {
+    /// `lhs op rhs` with the rest of its chain. The comparison `op` stands at
+    /// `at`, and `rhs` has been read.
+    pub(super) fn comparison_from(&mut self, lhs: Expr, op: &Tok, at: usize, rhs: Expr) -> PResult<Expr> {
+        // Python reads `x in xs == y` as `x in xs and xs == y`, which few expect.
+        let is_in = matches!(op, Tok::In | Tok::Not);
+        let other = match self.member_end {
+            Some((end, inner)) if end == self.pos => Some(inner),
+            _ if compares(self.peek()) && (is_in || matches!(self.peek(), Tok::In | Tok::Not)) => Some(self.pos),
+            _ => None,
+        };
+        if let Some(other) = other {
+            return Err(format!(
+                "{}: `in` does not chain with another comparison; put one of them in parentheses, as in `(x in xs) == y`",
+                self.place(at.max(other))
+            ));
+        }
+        if is_in {
+            self.member_end = Some((self.pos, at));
+            let op = if *op == Tok::In { BinOp::In } else { BinOp::NotIn };
+            return Ok(compare(op, lhs, rhs));
+        }
+        let op = comparison(op).expect("a comparison");
+        if next_link(op, self.peek()).is_some() {
+            return self.comparison_chain(lhs, op, rhs);
+        }
+        Ok(compare(op, lhs, rhs))
+    }
+
     /// The rest of `first op second op third …`, from the second operator on.
     /// Each operand is evaluated once, from left to right, and only as long as
     /// the comparisons hold.
-    pub(super) fn comparison_chain(&mut self, first: Expr, op: BinOp, second: Expr) -> PResult<Expr> {
+    fn comparison_chain(&mut self, first: Expr, op: BinOp, second: Expr) -> PResult<Expr> {
         let line = self.line();
         let mut rest = vec![(op, second)];
-        while let Some(op) = ordering(self.peek()) {
-            self.advance();
-            rest.push((op, self.parse_bp(12)?));
+        while let Some(op) = next_link(op, self.peek()) {
+            let (_, rbp) = Self::infix_bp(&self.advance()).expect("a comparison has a binding power");
+            rest.push((op, self.parse_bp(rbp)?));
         }
         let is_await = |e: &Expr| matches!(e, Expr::Await(_));
         for i in 0..rest.len() - 1 {
