@@ -1,0 +1,11 @@
+# int(text, base), as in Python.
+fn main():
+    print(int("ff", 16), int("0xFF", 16), int(" -0b101 ", 2), int("0o17", 8), int("zz", 36), int("+7f", base=16))
+    print(int("1_000", 10), int("-8000000000000000", 16), int("7fffffffffffffff", 16))
+    for text, base in [("fg", 16), ("", 16), ("0x", 16), ("8", 8), ("1__0", 10), ("_1", 10), ("1_", 10), ("ffffffffffffffff", 16), ("1", 1), ("1", 37), (5, 10)]:
+        try: print(int(text, base))
+        catch e: print(e)
+    try: print(int("0xff"))
+    catch e: print(e)
+
+main()

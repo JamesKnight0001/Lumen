@@ -1,5 +1,6 @@
-# A method that another type has is an error of the running program, with one
-# text on every engine, also where a build knows the type of the value.
+# A method that another type has is an error of the running program where the
+# type of the value is not known, with one text on every engine. Where it is
+# known, the program does not compile (compiler/tests/unknown_methods.rs).
 struct Pin:
     n: int
 
@@ -20,27 +21,25 @@ fn give(v):
     return v
 
 fn main():
-    let xs = [1]
-    let box = Box(1)
-    let n = 5
+    let xs = give([1])
+    let box = give(Box(1))
     attempt("list", fn() = xs.upper())
-    attempt("str", fn() = "a".push(1))
-    attempt("map", fn() = {"a": 1}.upper())
-    attempt("int", fn() = n.upper())
+    attempt("list", fn() = xs.find("a"))
+    attempt("str", fn() = give("a").push(1))
+    attempt("map", fn() = give({"a": 1}).insert(0, 1))
+    attempt("int", fn() = give(5).upper())
+    attempt("float", fn() = give(5.5).upper())
+    attempt("bool", fn() = give(true).upper())
+    attempt("nil", fn() = give(nil).upper())
     attempt("struct", fn() = box.upper())
     attempt("struct", fn() = box.turn())
     attempt("list", fn() = xs.turn())
-    attempt("list", fn() = give(xs).turn())
     try:
-        print([2].turn())
+        print(give([2]).turn())
     catch e:
         print(e)
     try:
-        print(Box(2).turn())
-    catch e:
-        print(e)
-    try:
-        print("text".turn())
+        print(give("text").turn())
     catch e:
         print(e)
     print(Pin(1).turn(), give(Pin(2)).turn())

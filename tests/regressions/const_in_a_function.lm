@@ -1,0 +1,32 @@
+# `const` in a function: any value, one assignment.
+const TOP = 5
+
+fn area(w: int, h: int) -> int:
+    const total: int = w * h
+    const names = ["a", "b"]
+    for i in 0..2:
+        const twice = i * 2
+        print(twice, names[i])
+    names.push("c")             # the list may change, the variable not
+    match total:
+        case TOP: print("five")
+        case _: print(len(names))
+    return total
+
+fn shadows():
+    const n = 1
+    let other = fn(n):
+        n += 1
+        return n
+
+    fn inner():
+        let n = 5
+        n += 1
+        return n
+    return n + other(1) + inner()
+
+fn main():
+    print(area(2, 3), area(5, 1), shadows())
+    if true: const x = 4; print(x)
+
+main()

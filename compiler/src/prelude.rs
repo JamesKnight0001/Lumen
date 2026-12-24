@@ -18,11 +18,11 @@ pub const MODULE: &str = "<prelude>";
 
 const NAMES: &[&str] = &[
     "sorted", "reversed", "any", "all", "__print", "__sort", "__max", "__min", "__enumerate", "__slice", "__unpack",
-    "__kind",
+    "__kind", "__int",
 ];
 
 /// Builtins that have a function of the prelude for some of their calls.
-const EXTENDED: &[&str] = &["print", "max", "min", "enumerate"];
+const EXTENDED: &[&str] = &["print", "max", "min", "enumerate", "int"];
 
 /// Add the import to a file. `known` holds names from elsewhere, such as
 /// earlier lines of the REPL.
@@ -108,6 +108,7 @@ pub(crate) fn refuse(prog: &mut Program) -> Result<(), String> {
         Some(&"__slice") => "a slice with a step",
         Some(&"__unpack") => "a name with a `*`",
         Some(&"__print") => "`print` with `sep`, `end` or `flush`",
+        Some(&"__int") => "`int` with a base",
         Some(_) => "this call with a named argument",
         None => return Ok(()),
     };
@@ -197,6 +198,11 @@ fn extend(builtin: &str, name: &mut String, args: &mut Vec<Expr>) {
     match builtin {
         "enumerate" => {
             if args.len() < 2 && !has_names(args) {
+                return;
+            }
+        }
+        "int" => {
+            if args.len() < 2 {
                 return;
             }
         }

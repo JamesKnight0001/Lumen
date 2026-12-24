@@ -292,6 +292,14 @@ print(sizes)                               # {"small": [1, 2], "none": []}
 Only the check looks at the items. A later `push` of another type is not an
 error until the list reaches the next annotation that names its items.
 
+A name that is no type is an error, also in a function that is never called. For
+the types of other languages it says what to write:
+
+```lumen,error
+fn count(words: List[string]) -> Dict[string, int]:   # unknown type 'List'; write `list[str]`
+    return {}
+```
+
 ## Membership: `in` / `not in`
 
 `in` checks list elements, substrings, or map keys. Its result is a boolean.

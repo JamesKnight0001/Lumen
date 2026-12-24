@@ -1834,16 +1834,19 @@ fn interp_virtual_protect(_p: usize, _sz: i64, _prot: i64) -> bool {
     false
 }
 
-/// Error for a call to a function the module does not have, with the closest
-/// existing name when one is near.
+/// The error for a function that the module does not have.
 pub fn unknown_module_fn(module: &str, name: &str) -> String {
-    let hint = module_index()
-        .get(module)
-        .and_then(|fns| crate::interp::closest_name(name, fns.keys().copied()));
-    match hint {
-        Some(h) => format!("{module}: no function '{name}'; did you mean '{h}'?"),
-        None => format!("{module}: no function '{name}'"),
+    let hint = function_hint(module, name, function_names(module));
+    format!("module '{module}' has no function '{name}'{hint}")
+}
+
+/// What to write for `module.name`, or "": what has the job of a function of
+/// another language, or the most similar of the names in `known`.
+pub(crate) fn function_hint<'a>(module: &str, name: &str, known: impl Iterator<Item = &'a str>) -> String {
+    if let Some(fix) = crate::other_languages::function(module, name) {
+        return format!("; {fix}");
     }
+    crate::interp::closest_name(name, known).map_or(String::new(), |c| format!("; did you mean '{c}'?"))
 }
 
 /// What `os.user_args()` returns under `lumen run`: the words after the
@@ -1892,11 +1895,6 @@ pub fn lookup(module: &str, name: &str) -> Option<&'static ModuleFn> {
 /// The names of a module's functions, in no order.
 pub(crate) fn function_names(module: &str) -> impl Iterator<Item = &'static str> {
     module_index().get(module).into_iter().flat_map(|fns| fns.keys().copied())
-}
-
-/// The function of `module` with a name most like `name`.
-pub(crate) fn closest_function(module: &str, name: &str) -> Option<&'static str> {
-    crate::interp::closest_name(name, function_names(module))
 }
 
 pub fn accepts_arity(module: &str, name: &str, declared: u8, actual: usize) -> bool {

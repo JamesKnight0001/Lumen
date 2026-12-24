@@ -30,6 +30,13 @@ EXPRESSIONS = {
         (POST, "sum(<L>)"), (POST, "min(<i>, <i>)"), (POST, "max(<i>, 3)"), (POST, "abs(<i>)"), (POST, "int(<f>)"),
         (POST, '<s17>.find("a")'), (POST, "[<i>, <i>][1]"), (POST, '{"k": <i>}["k"]'), (POST, "P(<i>, 2).norm()"),
         (POST, "area(<E>)"), (POST, "ident(<i>)"), (POST, "(fn(q) = <i:q>)(<i>)"),
+        (POST, "add(b=<i>, a=<i>)"), (POST, "power(<i>, exp=2)"), (POST, "total(<i>, <i>, <i>)"), (POST, "total(*<L>)"),
+        (POST, "sum(<i:q> for q in <L1>)"), (POST, "ord(<s17>[0:1] + \"z\")"), (POST, "LIMIT"), (POST, "W().n"),
+        (POST, "W(<i>).n"), (POST, "W(call=<C>).call(<i>)"), (POST, "(V(<i>) + V(<i>)).v"), (POST, "V(<i>)[<i>]"),
+        (POST, "first((<i>, <s>))"), (POST, "(<i>, <s>)[0]"), (POST, "maybe_p(<b>)?.x ?? <i17>"), (POST, "len(<M>)"),
+        (POST, "<L17>.reduce(fn(a, b) = a + b, <i>)"), (POST, "int(\"12\")"), (POST, "(<f>) as int"), (POST, "larger[int](<i>, <i>)"),
+        (POST, "V(<i>).double()"), (POST, "len(<L17>[::2])"), (ATOM, "(\n    <i>\n    + 1\n)"),
+        (POST, "add(\n    <i>,\n    <i>,\n)"), (POST, "math.wrapping_mul(<i>, <i>)"),
     ],
     "f": [
         (ATOM, "x"), (ATOM, "1.5"), (ATOM, "2e-1"), (ADD, "<f13> + <f14>"), (ADD, "<f13> - <i14>"), (MUL, "<f14> * <f15>"),
@@ -42,6 +49,9 @@ EXPRESSIONS = {
         (CMP, "<i8> not in <L8>"), (CMP, '"a" in <M8>'), (CMP, "<s8> in <s8>"), (CMP, "<f8> <= <f8>"),
         (POST, '<s17>.starts_with("a")'), (TERNARY, "<b1> if <b1> else <b>"), (EQ, "maybe(<b>) == nil"),
         (EQ, "<P7>.x == <i7>"), (POST, "<L17>.contains(<i>)"),
+        (CMP, "0 < <i8> <= <i8>"), (EQ, "<L7> == <L7>"), (EQ, "<M7> != <M7>"), (CMP, "<L8> < <L8>"), (POST, "<s17>.isalpha()"),
+        (POST, "any([<b:q> for q in <L1>])"), (POST, "all(<b:q> for q in <L1>)"), (EQ, "<E7> == <E7>"),
+        (EQ, "type(<P>) == \"P\""), (CMP, "V(<i>) < V(<i>)"),
     ],
     "s": [
         (ATOM, "s"), (ATOM, '"ab"'), (ATOM, "'cd'"), (ATOM, 'r"a\\b"'), (ATOM, '"t\\tq\\"# {"'), (ATOM, '"""tri "q" """'),
@@ -49,6 +59,9 @@ EXPRESSIONS = {
         (POST, "<s17>[:<i>]"), (POST, '"-".join(<S>)'), (POST, "chr(65 + abs(<i>) % 20)"), (POST, '"xy".repeat(2)'),
         (ATOM, 'f"{<i>}:{<s>}"'), (ATOM, 'f"{<f>:.2f}|{<i>:>5}|{{}}"'), (ATOM, "f'{<b>} {<L>}'"),
         (TERNARY, "<s1> if <b1> else <s>"), (POST, "type(<i>)"),
+        (ATOM, "f\"{n=} { <M>}\""), (MUL, "\"ab\" * 3"), (ATOM, "\"\\x41\\u00e9\""),
+        (POST, "<s17>[::-1]"), (POST, "<s17>.replace(<s>, \"_\")"), (POST, "str(<E>)"), (POST, "str(<L>)"), (POST, "json.stringify(<L>)"),
+        (POST, "V(<i>).name()"), (ATOM, "\"é😀ş\""), (ATOM, "f\"{<s>:<8}|{<i>:04}|{<i>:x}\""),
     ],
     "L": [
         (ATOM, "xs"), (ATOM, "[]"), (ATOM, "[<i>, <i>]"), (ATOM, "[<i>, <i>,]"), (ATOM, "[<i:q> for q in <L1>]"),
@@ -56,17 +69,21 @@ EXPRESSIONS = {
         (POST, "<L17>.map(<C>)"), (POST, "<L17>.filter(fn(q) = <b:q>)"), (POST, "<L17>[1:]"), (POST, "<L17>[:<i>]"),
         (POST, "<L17>[-2:]"), (POST, "<L17>.copy()"), (POST, "sorted(<L>)"), (POST, "count(abs(<i>) % 4).collect()"),
         (TERNARY, "<L1> if <b1> else <L>"), (POST, "<M17>.values()"), (POST, "ident(<L>)"),
+        (ADD, "<L13> + <L14>"), (MUL, "[<i>] * 3"), (POST, "<L17>[::-1]"), (POST, "<L17>[0:4:2]"), (POST, "sorted(<L>, reverse=true)"),
+        (POST, "sorted(<L>, key=fn(q) = -q)"), (POST, "[(<i>, 1), (0, <i>)].map(fn(t) = t[0])"), (ATOM, "[\n    <i>,\n    <i>,\n]"),
+        (ATOM, "[a + b for a, b in [(1, 2), (3, <i>)]]"), (POST, "reversed(<L>)"),
+        (POST, "rest(<i>, <i>, <i>)"),
     ],
     "S": [
         (ATOM, '["a", <s>]'), (POST, '"p,q".split(",")'), (POST, "<M17>.keys()"), (ATOM, "[str(q) for q in <L1>]"),
         (ATOM, "[c for c in <s1>]"),
     ],
     "M": [
-        (ATOM, "m"), (ATOM, '{"a": <i>, "b": <i>}'), (ATOM, '{"a": <i>}'), (ATOM, "{str(q): <i:q> for q in <L1>}"),
+        (ATOM, "m"), (ATOM, '{"a": <i>, "b": <i>}'), (ATOM, '{"a": <i>}'), (ATOM, "{str(q): <i:q> for q in <L1>}"), (ATOM, '{\n    "a": <i>,\n    "b": <i>,\n}'), (ATOM, "{a: b for a, b in <M1>.items()}"),
         (POST, "<M17>.copy()"), (TERNARY, "<M1> if <b1> else <M>"),
     ],
-    "P": [(ATOM, "p"), (POST, "P(<i>, <i>)"), (POST, "P(x: <i>, y: <i>)"), (POST, "<P17>.shifted(<i>)")],
-    "C": [(ATOM, "add1"), (ATOM, "f"), (TERNARY, "fn(q) = <i:q>"), (POST, "adder(<i>)"), (TERNARY, "<C1> if <b1> else <C>")],
+    "P": [(ATOM, "p"), (POST, "P(<i>, <i>)"), (POST, "P(x: <i>, y: <i>)"), (POST, "P(y=<i>, x=<i>)"), (POST, "<P17>.shifted(<i>)")],
+    "C": [(ATOM, "add1"), (ATOM, "f"), (TERNARY, "fn(q) = <i:q>"), (POST, "adder(<i>)"), (POST, "W(call=<C>).call"), (POST, "twice(<C>)"), (TERNARY, "<C1> if <b1> else <C>")],
     "E": [(POST, "Shape.Dot"), (POST, "Shape.Box(<i>, <i>)"), (TERNARY, "<E1> if <b1> else <E>")],
 }
 
@@ -82,6 +99,19 @@ STATEMENTS = [
     ("", ["xs.push(<i>)"]), ("", ["xs[0] = <i>"]), ("", ["xs[0] += <i>"]), ("", ['m["a"] = <i>']), ("", ['m["a"] += <i>']),
     ("", ["p.x = <i>"]), ("", ["p.y -= <i>"]), ("", ["pass"]), ("", ["assert(<b1> or true)"]), ("", ["add(<i>, <i>)"]),
     ("", ["let $a = 1; print($a)"]),
+    ("", ["let $a, $b = <i>, <i>", "$a, $b = $b, $a", "print($a, $b)"]), ("", ["let $a, *$b = <L> + [1]", "print($a, $b)"]),
+    ("", ["n, k = k, <i>"]), ("", ["xs[0], xs[1] = xs[1], <i>"]), ("", ["let $a: list[int] = <L>", "print($a)"]),
+    ("", ["let $a: int? = <i>", "print($a ?? 0)"]), ("", ["const $a = 3", "print($a)"]), ("", ["let $a: map[str, int] = <M>", "print($a)"]),
+    ("", ["if <b>: n += 1"]), ("", ["if <b>: n += 1", "else: k += 1"]), ("", ["for $a in <L>: n += 1"]),
+    ("", ["if <b>:", "    BLOCK", "else if <b>:", "    BLOCK"]),
+    ("", ["match <i>:", "    case LIMIT: print(1)", "    case 1 | 2: print(2)", "    case $a: print($a)"]),
+    ("", ["try: print(<i>)", "catch $a: print($a)"]), ("", ["try:", "    raise Fault(<i>)", "catch $a:", "    print(type($a), $a.code)"]),
+    ("", ["assert(<b1> or true, <s>)"]), ("", ["for $a, $b in zip(<L>, <S>):", "    BLOCK loop", "    print($a, $b)"]),
+    ("", ["for $a in range(3, -1, -1):", "    BLOCK loop"]),
+    ("", ["for $a, $b in [(1, <i>)]:", "    print($a, $b)"]),
+    ("", ["print(sorted((<M>).items()))"]), ("", ["print(", "    <i>,", "    <s>,", ")"]),
+    ("", ["let $a = [fn():", "    BLOCK returns", "    return <i>", "][0]", "print($a())"]),
+    ("", ["print(apply(fn(q):", "    BLOCK returns", "    return <i:q>", ", <i>))"]),
     ("", ["if <b>:", "    BLOCK"]),
     ("", ["if <b>:", "    BLOCK", "else:", "    BLOCK"]),
     ("", ["if <b>:", "    BLOCK", "elif <b>:", "    BLOCK", "elif <b>:", "    BLOCK", "else:", "    BLOCK"]),
@@ -116,7 +146,10 @@ STATEMENTS = [
 ]
 
 HEADER = """import async
+import json
 import math
+
+const LIMIT = 7
 
 struct P:
     x: int
@@ -136,6 +169,37 @@ fn area(e):
         case Shape.Dot: return 0
         case Shape.Box(w, h): return w + h
 
+struct W:
+    n: int = 3
+    call: any = nil
+
+struct Fault:
+    code: int
+
+trait Named:
+    fn name(self) -> str: return "named"
+
+struct V:
+    v: int
+
+impl Named for V:
+    fn double(self) = self.v * 2
+
+impl V:
+    fn __add__(self, other): return V(self.v + other.v)
+    fn __lt__(self, other): return self.v < other.v
+    fn __getitem__(self, i): return self.v * 10 + i
+
+fn larger[T](a: T, b: T) -> T: return a if a > b else b
+fn total(*all):
+    let t = 0
+    for one in all: t += one
+    return t
+fn rest(a, *more): return more
+fn first(t): return t[0]
+fn maybe_p(yes): return P(1, 2) if yes else nil
+fn twice(g): return fn(a) = g(g(a))
+fn apply(g, a): return g(a)
 fn add(a, b): return a + b
 fn add1(a) = a + 1
 fn ident(a): return a

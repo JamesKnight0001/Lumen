@@ -25,6 +25,18 @@ fn trim(s: &[u8], start: bool, end: bool) -> &[u8] {
     &s[from..to]
 }
 
+/// `s` without the characters of `set` at its ends.
+fn trim_of<'a>(mut s: &'a [u8], set: &LStr, start: bool, end: bool) -> &'a [u8] {
+    let set = set.pieces();
+    while let Some(c) = set.iter().find(|c| start && s.starts_with(c.as_bytes())) {
+        s = &s[c.len()..];
+    }
+    while let Some(c) = set.iter().find(|c| end && s.ends_with(c.as_bytes())) {
+        s = &s[..s.len() - c.len()];
+    }
+    s
+}
+
 /// Where each occurrence of `sub`, which is not empty, starts. They do not overlap.
 fn matches<'a>(s: &'a [u8], sub: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let mut from = 0;
@@ -120,9 +132,11 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
         "len" => Value::Int(s.len() as i64),
         "upper" => new(s.to_ascii_uppercase()),
         "lower" => new(s.to_ascii_lowercase()),
-        "trim" => new(trim(s, true, true).to_vec()),
-        "lstrip" => new(trim(s, true, false).to_vec()),
-        "rstrip" => new(trim(s, false, true).to_vec()),
+        "trim" | "lstrip" | "rstrip" => {
+            let (start, end) = (name != "rstrip", name != "lstrip");
+            let kept = if args.is_empty() { trim(s, start, end) } else { trim_of(s, &LStr::from(sub(0)?.to_vec()), start, end) };
+            new(kept.to_vec())
+        }
         "starts_with" => Value::Bool(s.starts_with(sub(0)?)),
         "ends_with" => Value::Bool(s.ends_with(sub(0)?)),
         "contains" => {

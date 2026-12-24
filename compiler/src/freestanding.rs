@@ -12,7 +12,7 @@
 //! `static [mut]`, `extern` FFI (with `dllimport` for `.sys`), volatile MMIO, `mem.*`, `io.*`,
 //! `cpu.*`, `atomic.*`, and inline `asm(...)`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::{ArrayLen, BinOp, Expr, ExternFn, FnDef, Item, Program, Stmt, Type, UnOp};
@@ -20,7 +20,9 @@ use crate::debug_info::{DebugInfo, DebugType, DebugVar};
 use crate::cabi::{self, CLayout, CType, ResolvedCAccess};
 
 mod boot;
+mod statics;
 mod types;
+mod value_types;
 mod struct_abi;
 mod memory;
 mod memory_routines;
@@ -29,7 +31,9 @@ mod statements;
 mod values;
 mod expressions;
 pub use boot::*;
+use statics::{bytes_global, Statics};
 use types::*;
+use value_types::*;
 use struct_abi::*;
 use memory::*;
 use memory_routines::*;
@@ -189,17 +193,24 @@ pub fn generate_ir_with_entry(
 
     let mut globals = String::new();
     let mut statics_map: HashMap<String, (String, Type)> = HashMap::new();
+    let symbol = |st: &FsStatic| {
+        let plain = st.is_pub || st.attrs.iter().any(|a| a.name == "extern" || a.name == "no_mangle");
+        if plain { st.name.to_string() } else { format!("fs_stat_{}", sanitize(st.name)) }
+    };
+    let mut statics = Statics {
+        cabi: &cabi,
+        symbols: collected.statics.iter().map(|st| (st.name.to_string(), symbol(st))).collect(),
+        fns: &collected.fns,
+        globals: String::new(),
+        str_count: 0,
+        taken: BTreeSet::new(),
+    };
     for st in &collected.statics {
         let (name, ty, init_expr, mutable, attrs, is_pub) =
             (st.name, st.ty, st.init, st.mutable, &st.attrs, st.is_pub);
         require_fs_type(ty, &cabi, &format!("static '{name}'"))?;
         let is_ext = attrs.iter().any(|a| a.name == "extern");
-        let is_nomangle = is_pub || is_ext || attrs.iter().any(|a| a.name == "no_mangle");
-        let sym = if is_nomangle {
-            name.to_string()
-        } else {
-            format!("fs_stat_{}", sanitize(name))
-        };
+        let sym = symbol(st);
         let sec = attrs
             .iter()
             .find(|a| a.name == "section")
@@ -207,7 +218,7 @@ pub fn generate_ir_with_entry(
             .map(|s| format!(", section \"{s}\""))
             .unwrap_or_default();
         let zero_init = Expr::Zeroed;
-        let (llty, align, init) = fs_static_init(&cabi, ty, init_expr.unwrap_or(&zero_init), name)?;
+        let (llty, align, init) = statics.init(ty, init_expr.unwrap_or(&zero_init), name)?;
         if is_ext {
             let kind = if mutable { "global" } else { "constant" };
             let _ = writeln!(globals, "@{sym} = external {kind} {llty}, align {align}{sec}");
@@ -223,10 +234,11 @@ pub fn generate_ir_with_entry(
         statics_map.insert(name.to_string(), (sym, ty.clone()));
     }
 
+    globals.push_str(&statics.globals);
     let mut decls = String::new();
     let mut declared = HashSet::new();
-    let mut c_wrappers_needed: HashSet<String> = HashSet::new();
-    let mut str_count = 0usize;
+    let mut c_wrappers_needed = statics.taken;
+    let mut str_count = statics.str_count;
     let mut bodies = String::new();
 
     for f in collected.fns.values() {
@@ -532,7 +544,7 @@ struct Ctx<'a> {
     declared: &'a mut HashSet<String>,
     globals: &'a mut String,
     str_count: &'a mut usize,
-    c_wrappers_needed: &'a mut HashSet<String>,
+    c_wrappers_needed: &'a mut BTreeSet<String>,
     tmp: usize,
     label: usize,
     /// Size and alignment of the struct that the current function returns. Its
@@ -571,19 +583,7 @@ impl<'a> Ctx<'a> {
     fn add_bytes_global(&mut self, bytes: &[u8]) -> String {
         let g = format!("@.fs_bstr{}", *self.str_count);
         *self.str_count += 1;
-        let mut enc = String::with_capacity(bytes.len() * 3);
-        for &b in bytes {
-            if (0x20..=0x7e).contains(&b) && b != b'\\' && b != b'"' {
-                enc.push(b as char);
-            } else {
-                let _ = write!(enc, "\\{b:02X}");
-            }
-        }
-        let n = bytes.len() + 1;
-        let _ = writeln!(
-            self.globals,
-            "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\\00\", align 1"
-        );
+        self.globals.push_str(&bytes_global(&g, bytes));
         g
     }
 
@@ -623,101 +623,12 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_unsigned_expr(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Ident(n) => matches!(
-                self.var_types.get(n),
-                Some(Type::Named(t)) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "usize" | "ptr")
-            ) || matches!(
-                self.var_types.get(n),
-                Some(Type::Ptr(_) | Type::FnPtr { .. })
-            ),
-            Expr::Cast { ty, .. } => matches!(
-                ty,
-                Type::Named(t) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "usize" | "ptr")
-            ) || matches!(ty, Type::Ptr(_) | Type::FnPtr { .. }),
-            Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => {
-                cabi::resolve_access(e, self.cabi, &self.var_types)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|a| {
-                        matches!(
-                            a.ty,
-                            CType::U8 | CType::U16 | CType::U32 | CType::U64 | CType::Ptr(_) | CType::FnPtr
-                        )
-                    })
-            }
-            Expr::Unary { op: UnOp::Neg | UnOp::BitNot, expr } => self.is_unsigned_expr(expr),
-            Expr::Binary { op: BinOp::Shl | BinOp::Shr, lhs, .. } => self.is_unsigned_expr(lhs),
-            Expr::Binary {
-                op:
-                    BinOp::Add | BinOp::AddAssign
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Mod
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor,
-                lhs,
-                rhs,
-            } => self.is_unsigned_expr(lhs) || self.is_unsigned_expr(rhs),
-            Expr::Call { callee, .. } => {
-                let Expr::Ident(name) = &**callee else { return false };
-                let ret = self
-                    .fns
-                    .get(name)
-                    .map(|f| &f.ret)
-                    .or_else(|| self.externs.get(name).map(|(ef, _, _)| &ef.ret));
-                matches!(
-                    ret,
-                    Some(Type::Named(t)) if matches!(t.as_str(), "u8" | "u16" | "u32" | "u64" | "usize" | "ptr")
-                ) || matches!(ret, Some(Type::Ptr(_) | Type::FnPtr { .. }))
-            }
-            _ => false,
-        }
+        self.value_type(e).is_some_and(|t| is_unsigned(&t))
     }
 
-    /// Returns `Some(true)` for f64/float, `Some(false)` for f32, or `None` for integer/ptr.
+    /// `Some(true)` for f64, `Some(false)` for f32, `None` for every other type.
     fn float_kind(&self, e: &Expr) -> Option<bool> {
-        match e {
-            Expr::Float(_) => Some(true),
-            Expr::Ident(n) => match self.var_types.get(n) {
-                Some(Type::Named(t)) if t == "f32" => Some(false),
-                Some(Type::Named(t)) if matches!(t.as_str(), "f64" | "float") => Some(true),
-                _ => None,
-            },
-            Expr::Cast { ty, .. } => match ty {
-                Type::Named(t) if t == "f32" => Some(false),
-                Type::Named(t) if matches!(t.as_str(), "f64" | "float") => Some(true),
-                _ => None,
-            },
-            Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => {
-                cabi::resolve_access(e, self.cabi, &self.var_types)
-                    .ok()
-                    .flatten()
-                    .and_then(|a| match a.ty {
-                        CType::F32 => Some(false),
-                        CType::F64 => Some(true),
-                        _ => None,
-                    })
-            }
-            Expr::Unary { expr, .. } => self.float_kind(expr),
-            Expr::Binary { lhs, rhs, .. } => self.float_kind(lhs).or_else(|| self.float_kind(rhs)),
-            Expr::Call { callee, .. } => {
-                let Expr::Ident(name) = &**callee else { return None; };
-                let ret = self
-                    .fns
-                    .get(name)
-                    .map(|f| &f.ret)
-                    .or_else(|| self.externs.get(name).map(|(ef, _, _)| &ef.ret));
-                match ret {
-                    Some(Type::Named(t)) if t == "f32" => Some(false),
-                    Some(Type::Named(t)) if matches!(t.as_str(), "f64" | "float") => Some(true),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+        float_type(&self.value_type(e)?)
     }
 }
 

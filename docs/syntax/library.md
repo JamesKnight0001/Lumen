@@ -2,6 +2,10 @@
 
 Every function of every module, by module. `import` a module before you use it. [The standard library](stdlib.md) explains the modules with longer examples, and lists the global functions and the methods of strings, lists and maps.
 
+A name that the module does not have is an error before the program runs. For the
+name of another language the error says what to write: `json.loads` is
+`json.parse`, `fs.mkdir` is `fs.mkdir_all`, and `import random` is `import rand`.
+
 `lumen doc json.pretty` prints one row of this page in the terminal, and `lumen doc json` a whole module.
 
 In these tables, *bytes* means a list of numbers from 0 to 255 as a result. As an argument it can also be a string. `path` is always text. "Raises" means an error that `catch` receives.

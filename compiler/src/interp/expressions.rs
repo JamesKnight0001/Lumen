@@ -281,7 +281,7 @@ impl Interp {
                             .map(|(_, v)| v.clone())
                             .ok_or_else(|| no_field_error(&sname, &fs, name))
                     }
-                    other => Err(format!("cannot read field '{}' on {}", name, other)),
+                    other => Err(crate::interp::no_fields("read", name, &other)),
                 }
             }
             Expr::Method { obj, name, args } => {

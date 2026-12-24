@@ -136,6 +136,16 @@ const PAGE_SIZE: i64 = 0x1000
 const MASK: i64 = PAGE_SIZE - 1
 ```
 
+In a function, `const` makes a variable that nothing assigns to again. Its value may be any expression:
+
+```lumen
+fn area(w, h):
+    const total = w * h
+    return total            # `total = 0` here is an error
+
+print(area(3, 4))           # 12
+```
+
 ## Destructuring
 
 `let` can bind several names at once from a list, in order. A function can

@@ -129,6 +129,7 @@ impl Parser {
 
     pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
         self.open_block()?;
+        let consts = self.local_consts.len();
         let mut stmts = Vec::new();
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             self.skip_newlines();
@@ -142,6 +143,7 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
+        self.close_consts(consts, &stmts)?;
         Ok(stmts)
     }
 
@@ -152,6 +154,7 @@ impl Parser {
         if self.check(&Tok::Newline) {
             return self.parse_block();
         }
+        let consts = self.local_consts.len();
         let mut out = Vec::new();
         loop {
             out.push(Stmt::SrcLine(self.line() as u32));
@@ -164,6 +167,7 @@ impl Parser {
             }
         }
         self.skip_newlines();
+        self.close_consts(consts, &out)?;
         Ok(out)
     }
 
@@ -447,6 +451,7 @@ impl Parser {
                     catch_body,
                 });
             }
+            Tok::Const => self.parse_local_const()?,
             Tok::Let | Tok::Mut => {
                 let mutable = matches!(self.advance(), Tok::Mut);
                 let mut names = self.parse_names()?;
@@ -1157,6 +1162,7 @@ impl Parser {
             if is_enum_pat {
                 let mut conds: Vec<Expr> = Vec::new();
                 let mut destructure: Vec<(String, Expr)> = Vec::new();
+                let mut payload_values: Vec<Expr> = Vec::new();
                 let mut arm_variants: Vec<(String, String)> = Vec::new();
                 let mut multi = false;
                 loop {
@@ -1227,12 +1233,15 @@ impl Parser {
                         let mut bnames = Vec::new();
                         if !self.check(&Tok::RParen) {
                             loop {
-                                let name = self.ident()?;
-                                if self.is_constant(&name) {
-                                    return Err(format!(
-                                        "`{name}` is a constant, and a name here takes the value; write a small name and compare, as in `case {vn}(x) if x == {name}:`"
-                                    ));
-                                }
+                                let name = if self.at_payload_value() {
+                                    let name = format!("__lm_payload{}", bnames.len());
+                                    let mut values = Vec::new();
+                                    self.parse_alternatives(&mut values)?;
+                                    payload_values.push(eq_chain(&Expr::Ident(name.clone()), &values));
+                                    name
+                                } else {
+                                    self.ident()?
+                                };
                                 bnames.push(name);
                                 if !self.comma_continues(&Tok::RParen) {
                                     break;
@@ -1293,23 +1302,24 @@ impl Parser {
                     }
                     break;
                 }
-                let guard = if self.eat(&Tok::If) {
+                let mut guard = if self.eat(&Tok::If) {
                     Some(self.parse_bp(0)?)
                 } else {
                     None
                 };
-                if guard.is_none() {
-                    for (en, vn) in arm_variants {
-                        match &matched_enum {
-                            None => {
-                                matched_enum = Some(en);
-                                covered_variants.insert(vn);
-                            }
-                            Some(prev) if prev == &en => {
-                                covered_variants.insert(vn);
-                            }
-                            Some(_) => mixed_match = true,
+                for value in payload_values.into_iter().rev() {
+                    guard = Some(match guard {
+                        None => value,
+                        Some(rest) => {
+                            Expr::Binary { op: BinOp::And, lhs: Box::new(value), rhs: Box::new(rest) }
                         }
+                    });
+                }
+                for (en, vn) in arm_variants {
+                    if matched_enum.get_or_insert_with(|| en.clone()) != &en {
+                        mixed_match = true;
+                    } else if guard.is_none() {
+                        covered_variants.insert(vn);
                     }
                 }
                 self.expect(&Tok::Colon)?;

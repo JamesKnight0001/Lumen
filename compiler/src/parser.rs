@@ -6,6 +6,7 @@ use crate::ast::*;
 use crate::lexer::{Tok, Token};
 
 mod items;
+mod local_consts;
 mod statements;
 mod expressions;
 mod comprehension;
@@ -13,6 +14,9 @@ mod short_forms;
 mod unpacking;
 mod mistakes;
 mod enums;
+mod foreign_types;
+mod type_names;
+pub use type_names::UnknownType;
 mod fstring;
 use enums::*;
 use fstring::*;
@@ -42,11 +46,17 @@ pub struct Parser {
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
     enums: EnumMap,
+    /// The constants of the open blocks of functions.
+    local_consts: Vec<String>,
     // Current parse_bp recursion depth. Recursive-descent parsing without a
     // bound lets a pathological source file (e.g. 200k open parens) overflow
     // the native stack and abort the process with no diagnostic. The guard
     // turns that into an ordinary parse error (ROB-1).
     depth: usize,
+    /// The names of types (positions in `toks`) and of type parameters.
+    type_names: Vec<usize>,
+    type_params: Vec<String>,
+    unknown_types: Vec<UnknownType>,
 }
 
 // Deep enough for any hand-written or machine-generated expression
@@ -70,11 +80,20 @@ impl Parser {
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
+            local_consts: Vec::new(),
             depth: 0,
+            type_names: Vec::new(),
+            type_params: Vec::new(),
+            unknown_types: Vec::new(),
         }
     }
 
     // Enable span collection (tooling). Returns collected decls after parsing.
+    /// After parsing. In an interactive session, an earlier line can have them.
+    pub fn take_unknown_types(&mut self) -> Vec<UnknownType> {
+        std::mem::take(&mut self.unknown_types)
+    }
+
     pub fn new_spanned(toks: Vec<Token>) -> Self {
         Parser {
             toks,
@@ -89,7 +108,11 @@ impl Parser {
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
+            local_consts: Vec::new(),
             depth: 0,
+            type_names: Vec::new(),
+            type_params: Vec::new(),
+            unknown_types: Vec::new(),
         }
     }
 
@@ -279,6 +302,7 @@ impl Parser {
                 return Err(e);
             }
         }
+        self.check_type_names(&items)?;
         Ok(items)
     }
 

@@ -1,0 +1,75 @@
+# `map[K, V]` and `list[T]` wherever a type stands, also in a program with
+# generic functions. Wrong values are found as with other annotations.
+struct Stock:
+    items: map[str, int]
+    history: list[map[str, list[int]]]
+    note: map[int, str]?
+
+impl Stock:
+    fn count(self, name: str) -> int:
+        return self.items.get(name, 0)
+
+type Prices = map[str, float]
+
+struct Named[T]:
+    values: map[str, T]
+
+fn first[T](xs: list[T]) -> T:
+    return xs[0]
+
+fn swap[K, V](m: map[K, V]) -> map[V, K]:
+    let out: map[V, K] = {}
+    for k in m:
+        out[m[k]] = k
+    return out
+
+fn total(prices: Prices, names: list[str]) -> float:
+    let sum = 0.0
+    for name in names:
+        sum += prices[name]
+    return sum
+
+fn count(words: list[str]) -> map[str, int]:
+    let z: map[str, int] = {}
+    for w in words:
+        z[w] = z.get(w, 0) + 1
+    return z
+
+fn give(v):
+    return v
+
+fn attempt(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "->", e)
+
+fn take(m: map[str, int]) -> int:
+    return len(m)
+
+fn nested(m: list[map[str, list[int]]]) -> int:
+    return m[0]["a"][0]
+
+fn maybe(m: map[str, int]?) -> str:
+    return "nothing" if m == nil else "a map"
+
+fn wrong() -> map[str, int]:
+    return give([1])
+
+print(count(["a", "b", "a"]), total({"x": 1.5, "y": 2.0}, ["x", "y"]))
+let s = Stock({"nut": 3}, [{"nut": [1, 2]}], nil)
+print(s.count("nut"), s.count("bolt"), s.history[0]["nut"])
+let numbers: list[int] = [4, 5]
+let one: map[str, int] = {"a": 1}
+print(first(numbers), swap(one), first[str](["x"]), Named[int]({"k": 2}).values["k"])
+print(maybe(nil), maybe({}), nested([{"a": [7]}]))
+let m: map = {"any": [1, "two"]}
+print(m)
+attempt("list for map", fn() = take(give([1])))
+attempt("nil", fn() = take(give(nil)))
+attempt("key", fn() = take(give({1: 1})))
+attempt("value", fn() = take(give({"a": "b"})))
+attempt("deep", fn() = nested(give([{"a": ["b"]}])))
+attempt("optional", fn() = maybe(give({"a": 1.5})))
+attempt("result", fn() = wrong())
+attempt("field", fn() = Stock(give({"a": "b"}), [], nil))

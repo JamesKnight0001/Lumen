@@ -213,6 +213,7 @@ CASES = [
     ("tests/regressions/argument_counts.lm", "both", None),  # a wrong count or receiver raises the same text
     ("tests/regressions/method_of_another_type.lm", "both", None),
     ("tests/regressions/call_of_no_function.lm", "both", None),
+    ("tests/regressions/variables_named_like_modules.lm", "both", None),
     ("tests/regressions/pointer_item_fields.lm", "both", None),
     ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value
     ("tests/regressions/async_try_in_for.lm", "both", None),
@@ -234,6 +235,11 @@ CASES = [
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/nogc_builtin_names.lm", "both_llvm", None),  # `@nogc fn ord` is not the builtin
     ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
+    ("tests/regressions/async_return_in_for.lm", "both", None),  # return and defer in a loop that never waits
+    ("tests/regressions/const_in_a_function.lm", "both", None),
+    ("tests/regressions/variant_payload_values.lm", "both", None),
+    ("tests/regressions/int_with_base.lm", "both", None),
+    ("tests/regressions/strip_characters.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
@@ -288,6 +294,7 @@ CASES = [
     ("tests/regressions/type_annotations.lm", "both", None),  # what fits, and what is found when it runs
     ("tests/regressions/fault_annotation.lm", "error_exact", None),
     ("tests/regressions/assert_message.lm", "both", None),
+    ("tests/regressions/map_types.lm", "both", None),
     ("tests/regressions/fault_assert_message.lm", "error_exact", None),
     ("tests/regressions/scope_modules/main.lm", "both", None),  # each file has its own top level
     ("tests/regressions/format_specs.lm", "both", None),
