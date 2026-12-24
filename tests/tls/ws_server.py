@@ -78,10 +78,12 @@ def listen() -> tuple[int, list[socket.socket]]:
 class Server:
     """Serves until the block ends. `faults` has what clients did wrong.
     Without a certificate it answers as a server without TLS does, or with
-    `plain_websocket` it speaks `ws://`."""
+    `plain_websocket` it speaks `ws://`. `tls` is the oldest version it takes."""
 
-    def __init__(self, certificate: str | None, plain_websocket: bool = False):
+    def __init__(self, certificate: str | None, plain_websocket: bool = False,
+                 tls: ssl.TLSVersion = ssl.TLSVersion.TLSv1_2):
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = tls
         self.plain = certificate is None
         self.plain_websocket = plain_websocket
         if certificate:

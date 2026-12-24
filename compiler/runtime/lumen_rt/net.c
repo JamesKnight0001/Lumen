@@ -330,6 +330,12 @@ typedef struct {
     dwMinimumCipherStrength, dwMaximumCipherStrength, dwSessionLifespan,
     dwFlags, dwCredFormat;
 } L2SchannelCred;
+/* SCH_CREDENTIALS, which Windows 10 1809 and later take. */
+typedef struct {
+    uint32_t dwVersion, dwCredFormat, cCreds; const void *paCred; void *hRootStore;
+    uint32_t cMappers; const void *aphMappers;
+    uint32_t dwSessionLifespan, dwFlags, cTlsParameters; void *pTlsParameters;
+} L2SchCredentials;
 typedef struct { uint32_t cbHeader, cbTrailer, cbMaximumMessage, cBuffers, cbBlockSize; } L2StreamSizes;
 typedef int32_t (WINAPI *L2_AcqCredA)(const char*,const char*,uint32_t,const void*,const void*,const void*,const void*,L2SecHandle*,L2TimeStamp*);
 typedef int32_t (WINAPI *L2_InitSecA)(const L2SecHandle*,const L2SecHandle*,const char*,uint32_t,uint32_t,uint32_t,L2SecBufferDesc*,uint32_t,L2SecHandle*,L2SecBufferDesc*,uint32_t*,L2TimeStamp*);
@@ -385,38 +391,58 @@ static int32_t l2b_schannel_check(const L2SecHandle *ctx, void *authorities, con
     return st;
 }
 
+/* One step of a handshake with the bytes of the peer at p + *at, of which it
+   leaves what it did not use. Returns 0 at the end, 0x00090312 when another
+   step has to follow, 0x80090318 when the message is not complete, or the
+   error. */
+static int32_t l2b_schannel_step(SOCKET s, const char *host, L2SecHandle *cred, L2SecHandle *ctx, int first,
+                                 uint8_t *p, size_t *at, size_t *len) {
+    L2SecBuffer ins[2] = { {(uint32_t)*len, 2, *len ? p + *at : NULL}, {0, 0, NULL} };
+    L2SecBufferDesc ind = {0, 2, ins};
+    L2SecBuffer outb = {0, 2, NULL};
+    L2SecBufferDesc outd = {0, 1, &outb};
+    L2TimeStamp until = {0, 0};
+    uint32_t attrs = 0;
+    int32_t st = l2b_sec.init(cred, first ? NULL : ctx, host, L2_TLS_REQUEST, 0, 0, first ? NULL : &ind, 0, ctx, &outd, &attrs, &until);
+    if (outb.pvBuffer) {
+        int sent = !outb.cbBuffer || l2b_send_all(s, (const uint8_t *)outb.pvBuffer, outb.cbBuffer);
+        l2b_sec.free_buf(outb.pvBuffer);
+        if (!sent) return L2_TLS_CUT;
+    }
+    if (st != (int32_t)0x80090318) {
+        size_t rest = ins[1].BufferType == 5 && ins[1].cbBuffer <= *len ? ins[1].cbBuffer : 0;
+        *at += *len - rest;
+        *len = rest;
+    }
+    return st;
+}
+
 /* Makes the connected `s` a TLS connection to `host`, whose certificate is
    checked. Returns 0 or the error; `cred` and `ctx` are only in use after a 0.
    What the server sent after the handshake is in `inb`. */
 static int32_t l2b_schannel_open(SOCKET s, const char *host, int trust_private, L2SecHandle *cred, L2SecHandle *ctx, L2BBuf *inb) {
+    static const char package[] = "Microsoft Unified Security Protocol Provider";
     void *authorities = trust_private ? l2b_private_authorities() : NULL;
-    L2SchannelCred cfg; memset(&cfg, 0, sizeof cfg);
     /* Schannel checks the certificate, unless the program has to (0x8). */
-    cfg.dwVersion = 4; cfg.dwFlags = 0x10U | 0x80U | (authorities ? 0x8U : 0);
+    uint32_t flags = 0x10U | 0x80U | (authorities ? 0x8U : 0);
     L2TimeStamp ts = {0, 0};
-    int32_t st = l2b_sec.acq(NULL, "Microsoft Unified Security Protocol Provider", 2, NULL, &cfg, NULL, NULL, cred, &ts);
+    /* Only the newer structure allows TLS 1.3; an older Windows refuses it. */
+    L2SchCredentials newer; memset(&newer, 0, sizeof newer);
+    newer.dwVersion = 5; newer.dwFlags = flags;
+    int32_t st = l2b_sec.acq(NULL, package, 2, NULL, &newer, NULL, NULL, cred, &ts);
+    if (st != 0) {
+        L2SchannelCred older; memset(&older, 0, sizeof older);
+        older.dwVersion = 4; older.dwFlags = flags;
+        st = l2b_sec.acq(NULL, package, 2, NULL, &older, NULL, NULL, cred, &ts);
+    }
     int has_cred = st == 0, has_ctx = 0;
     while (has_cred) {
-        L2SecBuffer ins[2] = { {(uint32_t)inb->len, 2, inb->len ? inb->p : NULL}, {0, 0, NULL} };
-        L2SecBufferDesc ind = {0, 2, ins};
-        L2SecBuffer outb = {0, 2, NULL};
-        L2SecBufferDesc outd = {0, 1, &outb};
-        uint32_t attrs = 0;
-        st = l2b_sec.init(cred, has_ctx ? ctx : NULL, host, L2_TLS_REQUEST, 0, 0, has_ctx ? &ind : NULL, 0, ctx, &outd, &attrs, &ts);
+        size_t used = 0;
+        st = l2b_schannel_step(s, host, cred, ctx, !has_ctx, inb->p, &used, &inb->len);
         has_ctx = 1;
-        if (outb.cbBuffer > 0 && outb.pvBuffer) {
-            int sent = l2b_send_all(s, (const uint8_t *)outb.pvBuffer, outb.cbBuffer);
-            l2b_sec.free_buf(outb.pvBuffer);
-            if (!sent) { st = L2_TLS_CUT; break; }
-        }
-        if (st != (int32_t)0x80090318) {
-            if (ins[1].BufferType == 5 && ins[1].cbBuffer > 0 && ins[1].cbBuffer <= inb->len) {
-                size_t rem = ins[1].cbBuffer;
-                memmove(inb->p, inb->p + (inb->len - rem), rem); inb->len = rem;
-            } else { inb->len = 0; }
-            if (st != 0x00090312) break;
-            if (inb->len > 0) continue;
-        }
+        if (used && inb->len) memmove(inb->p, inb->p + used, inb->len);
+        if (st != (int32_t)0x80090318 && st != 0x00090312) break;
+        if (st == 0x00090312 && inb->len > 0) continue;
         uint8_t tmp[4096]; int r = recv(s, (char *)tmp, sizeof tmp, 0);
         if (r <= 0) { st = L2_TLS_CUT; break; }
         l2b_mem(inb, tmp, (size_t)r);

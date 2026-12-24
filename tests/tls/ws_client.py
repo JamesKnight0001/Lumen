@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import ssl
 import sys
 import tempfile
 from pathlib import Path
@@ -117,6 +118,7 @@ def main() -> int:
     report = Report()
     with tempfile.TemporaryDirectory(prefix="lumen_wss_", ignore_cleanup_errors=True) as folder, \
             Server(str(CERTIFICATES / "good.pem")) as good, \
+            Server(str(CERTIFICATES / "good.pem"), tls=ssl.TLSVersion.TLSv1_3) as newest, \
             Server(str(CERTIFICATES / "other_host.pem")) as other_host, \
             Server(str(CERTIFICATES / "expired.pem")) as expired, \
             Server(str(CERTIFICATES / "client_only.pem")) as client_only, \
@@ -129,7 +131,7 @@ def main() -> int:
 
         def ask(name: str, command: list[str], want: str, *arguments: str, trust: str | None, env) -> None:
             report.check(name, run(command, *arguments, trust=trust, env=env), want)
-            faults = "\n".join(good.seen() + plain.seen())
+            faults = "\n".join(good.seen() + newest.seen() + plain.seen())
             if faults:
                 report.check(f"{name}: what the server saw", faults, "")
 
@@ -141,12 +143,15 @@ def main() -> int:
                 run_with = commands(engine, folder, env)
                 client, title = run_with["client"], f"{engine}, optimizer {optimizer}"
                 ask(f"{title}: talk", client, TALK, "talk", address(good), trust=AUTHORITY, env=env)
+                ask(f"{title}: talk over TLS 1.3", client, TALK, "talk", address(newest), trust=AUTHORITY, env=env)
                 # The same without TLS, where the server is not told the name.
                 for host in ("localhost", "[::1]") if len(plain.listeners) == 2 else ("localhost",):
                     ask(f"{title}: ws://{host}", client, TALK.replace("name text localhost", "name text None"), "talk",
                         address(plain, host), trust=None, env=env)
                 if "threads" in run_with:
                     ask(f"{title}: threads", run_with["threads"], THREADS, address(good), trust=AUTHORITY, env=env)
+                    ask(f"{title}: threads over TLS 1.3", run_with["threads"], THREADS, address(newest),
+                        trust=AUTHORITY, env=env)
                 # Only the authority of the good certificate is trusted here.
                 ask(f"{title}: certificates", client,
                     "connected true\n" + WRONG_NAME + EXPIRED + UNTRUSTED + PURPOSE + NO_TLS,

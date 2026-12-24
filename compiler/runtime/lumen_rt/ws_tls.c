@@ -93,6 +93,30 @@ static GC_WAITS int l2b_wss_send(L2WsTls *t, const uint8_t *d, size_t n) {
     return ok;
 }
 
+/* Reads more of the peer into t->in. Returns 0 at the end. */
+static int l2b_wss_fill(L2WsTls *t) {
+    if (t->rest_len) memmove(t->in, t->in + t->rest_at, t->rest_len);
+    t->rest_at = 0;
+    int got = t->rest_len < t->in_cap
+        ? (int)recv(t->sock, (char *)t->in + t->rest_len, t->in_cap - t->rest_len, 0) : 0;
+    if (got > 0) t->rest_len += (size_t)got;
+    return got > 0;
+}
+
+/* TLS 1.3 sends new keys and tickets after the handshake. Schannel wants them
+   in a handshake step, whose answer may not mix with a message that is sent. */
+static void l2b_wss_after_handshake(L2WsTls *t) {
+    for (;;) {
+        lumen_lock_acq(&t->sending);
+        int32_t st = l2b_schannel_step(t->sock, NULL, &t->cred, &t->ctx, 0, t->in, &t->rest_at, &t->rest_len);
+        lumen_lock_rel(&t->sending);
+        if (st == 0) return;
+        int more = st == (int32_t)0x80090318 || st == 0x00090312;
+        if (more && st == 0x00090312 && t->rest_len) continue;
+        if (!more || !l2b_wss_fill(t)) { t->ended = 1; return; }
+    }
+}
+
 /* Decrypts the first record in t->in. Returns 0 if it is not complete. */
 static int l2b_wss_decrypt(L2WsTls *t) {
     size_t end = t->rest_at + t->rest_len;
@@ -101,7 +125,7 @@ static int l2b_wss_decrypt(L2WsTls *t) {
     int32_t result = t->rest_len ? l2b_sec.dec(&t->ctx, &desc, 0, NULL) : (int32_t)0x80090318;
     if (result == (int32_t)0x80090318) return 0;
     t->rest_len = 0;
-    if (result != 0) { t->ended = 1; return 1; }   /* the peer said goodbye, or the record is wrong */
+    if (result != 0 && result != 0x00090321) { t->ended = 1; return 1; }   /* the peer said goodbye, or the record is wrong */
     for (int i = 0; i < 4; i++) {
         if (parts[i].BufferType == 1) {
             t->plain_at = (size_t)((uint8_t *)parts[i].pvBuffer - t->in);
@@ -109,6 +133,7 @@ static int l2b_wss_decrypt(L2WsTls *t) {
         } else if (parts[i].BufferType == 5) t->rest_len = parts[i].cbBuffer;
     }
     t->rest_at = end - t->rest_len;
+    if (result) l2b_wss_after_handshake(t);
     return 1;
 }
 
@@ -119,12 +144,7 @@ static GC_WAITS size_t l2b_wss_recv(L2WsTls *t, uint8_t *out, size_t n) {
     lumen_lock_acq(&t->receiving);
     while (!t->plain_len && !t->ended) {
         if (l2b_wss_decrypt(t)) continue;
-        if (t->rest_len) memmove(t->in, t->in + t->rest_at, t->rest_len);
-        t->rest_at = 0;
-        int got = t->rest_len < t->in_cap
-            ? (int)recv(t->sock, (char *)t->in + t->rest_len, t->in_cap - t->rest_len, 0) : 0;
-        if (got > 0) t->rest_len += (size_t)got;
-        else t->ended = 1;
+        if (!l2b_wss_fill(t)) t->ended = 1;
     }
     if (n > t->plain_len) n = t->plain_len;
     if (n) memcpy(out, t->in + t->plain_at, n);
