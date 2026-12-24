@@ -27,6 +27,9 @@ box 1 q big box dot other Shape other nil other str other list other Point other
 ["box", "five", "rest", "rest", "rest", "rest"]
 1 2 3 4
 red not red
+if let 1
+while let 2
+while let 1
 key
 this match covers the variants of Fault, and the value is not one: add `case _:` for other values
 enum 'Shape' has no field 'sides'; read the payloads of a variant with match

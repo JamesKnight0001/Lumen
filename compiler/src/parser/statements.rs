@@ -685,11 +685,10 @@ impl Parser {
                 callee: Box::new(Expr::Ident("#enum_is".into())),
                 args: vec![subref, target, Expr::Str(std::sync::Arc::new(vn.into()))],
             };
-            let mut els = None;
+            // One pattern does not claim to cover the enum, so there is an `else`
+            // for the check of a `match`.
             self.skip_newlines();
-            if self.eat(&Tok::Else) {
-                els = Some(self.parse_else()?);
-            }
+            let els = Some(if self.eat(&Tok::Else) { self.parse_else()? } else { Vec::new() });
             self.mprelude.push(Stmt::Let {
                 name: tname,
                 mutable: false,

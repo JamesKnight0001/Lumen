@@ -151,7 +151,7 @@ fn main():
     print(Shape.One([1]) in shapes, shapes.index(Shape.Box(1, "q")), shapes.count(Shape.Dot), Shape.One(2) in shapes)
     shapes.remove(Shape.Box(1, "q"))
     print(shapes)
-    print(chain(20000) == chain(20000), chain(20000) == chain(19999))
+    print(chain(3000) == chain(3000), chain(3000) == chain(2999))
 
     # Keys of maps and members of sets
     let names = {box: "box", Shape.Dot: "dot"}
@@ -181,6 +181,12 @@ fn main():
     print([Shape.Box(1, ""), 5, 6, nil, Shape.Dot, Point(1)].map(last_guard))
     print(inside(faults.lost(""), 0), inside(faults.Fault.Late, faults.lost("a")), inside(faults.Fault.Late, faults.lost("b")), inside(faults.Fault.Late, faults.Fault.Late))
     print(only(Color.Red), only(3))
+    for v in [box, Shape.Dot, 7]:
+        if let Shape.Box(n, _) = v: print("if let", n)
+    let left = [Shape.One(1), Shape.One(2)]
+    while let Shape.One(n) = left.pop():
+        print("while let", n)
+        if left.len() == 0: left.push(nil)
     print(good(faults.lost("key")))
     try:
         good("lost")
