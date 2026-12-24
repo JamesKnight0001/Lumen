@@ -46,7 +46,9 @@ LEFT_OUT = {
 METHODS = {
     "[3, 1, 2]": {"push": 1, "pop": 1, "insert": 2, "index": 1, "count": 1, "contains": 1, "sort": 0, "join": 1,
                   "map": 1, "filter": 1, "reduce": 2, "flat_map": 1, "any": 1, "all": 1, "sort_by": 1, "chunk": 1,
-                  "group_by": 1, "zip": 1, "repeat": 1, "extend": 1, "remove": 1},
+                  "group_by": 1, "zip": 1, "extend": 1, "remove": 1},
+    # A list has no `repeat`, which is a compile error where the type is known.
+    "hidden([3, 1, 2])": {"repeat": 1},
     '"a-b"': {"ljust": 1, "rjust": 1, "center": 1, "zfill": 1, "contains": 1, "count": 1, "find": 1, "rfind": 1,
               "replace": 2, "starts_with": 1, "ends_with": 1, "split": 1, "join": 1, "repeat": 1, "rsplit": 2,
               "partition": 1, "rpartition": 1},
@@ -97,7 +99,7 @@ def program(module, calls):
         for n, call in enumerate(calls[part:part + CHUNK], part):
             lines += [f"    if {n} >= first:", f'        io.eprintln("#{n}")', "        try:",
                       f"            let r = {call}", "        catch e:", "            let r = e"]
-    lines += ["fn main():", "    let first = int(os.user_args()[0])",
+    lines += ["fn hidden(v):", "    return v", "fn main():", "    let first = int(os.user_args()[0])",
               f"    let V = [{', '.join(VALUES)}]"] + [f"    part_{part}(V, first)" for part in parts]
     lines.append('    io.eprintln("#done")')
     return "\n".join(lines) + "\n"
