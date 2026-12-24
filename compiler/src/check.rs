@@ -113,7 +113,12 @@ pub fn kind_and_message(err: &CompileError) -> (&'static str, &str) {
         // type errors (E0004) without repeating the word in the headline.
         CompileError::Parse(m) => match m.strip_prefix("type error in ") {
             Some(rest) => ("type", rest),
-            None if m.contains(" argument(s)") => ("type", m),
+            None if [" argument(s)", "no method '", "no type has a method '", "and is no function"]
+                .iter()
+                .any(|text| m.contains(text)) =>
+            {
+                ("type", m)
+            }
             None => ("parse", m),
         },
         CompileError::Import(m) => ("import", m),
@@ -183,7 +188,9 @@ pub fn display_path(p: &str) -> String {
 }
 
 pub fn error_code_for(kind: &str, msg: &str) -> &'static str {
-    if kind.starts_with("lex") {
+    if kind == "warning" {
+        "W0001"
+    } else if kind.starts_with("lex") {
         "E0001"
     } else if kind.starts_with("parse") {
         "E0002"

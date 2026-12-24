@@ -327,7 +327,11 @@ typedef LumenVal (*Fn15)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, Lumen
 typedef LumenVal (*Fn16)(LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal, LumenVal);
 
 static LumenFunc *as_func(LumenVal f) {
-    if (obj_kind(f) != OBJ_FUNC) { lumen_die("call of non-function value"); }
+    if (obj_kind(f) != OBJ_FUNC) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "cannot call %.80s: it is no function", lumen_kind_name(f));
+        lumen_die(msg);
+    }
     return (LumenFunc *)unbox_ptr(f);
 }
 

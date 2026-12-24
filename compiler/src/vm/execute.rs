@@ -878,7 +878,7 @@ impl Vm {
                             if let Some(res) = self.try_dunder(other.clone(), "__call__", args) {
                                 res
                             } else {
-                                Err(format!("cannot call value: {}", other))
+                                Err(crate::interp::cannot_call(&other))
                             }
                         }
                     };

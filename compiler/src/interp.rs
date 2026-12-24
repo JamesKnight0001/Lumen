@@ -20,7 +20,7 @@ pub(crate) mod content_eq;
 mod sequences;
 mod struct_keys;
 pub(crate) use struct_keys::MapHost;
-pub(crate) use operators::{index_error, kind_name, not_a_condition, unary_error};
+pub(crate) use operators::{cannot_call, index_error, kind_name, not_a_condition, unary_error};
 pub(crate) mod order;
 mod string_methods;
 mod vm_methods;

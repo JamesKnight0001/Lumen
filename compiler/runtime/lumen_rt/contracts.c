@@ -192,3 +192,6 @@ LumenVal lumen_types_receiver(LumenVal v, LumenVal tags, LumenVal name, LumenVal
     lumen_die(msg);
     return v;
 }
+
+// `assert(cond, message)` with a false condition. text has the message in it.
+LumenVal lumen_types_assertion_failed(LumenVal text) { return lumen_raise(text); }

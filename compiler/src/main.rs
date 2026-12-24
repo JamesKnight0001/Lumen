@@ -713,6 +713,9 @@ fn main() {
             if let Err((kind, e)) = lumenc::check::check_backends(&prog) {
                 fatal_pretty(kind, &e, &src);
             }
+            for w in lumenc::unread_names::of_source(&src) {
+                print_pretty("warning", &format!("{} (line {})", w.message, w.line), &src);
+            }
             println!("{file}: OK (parses and compiles)");
         }
         "emit" => {

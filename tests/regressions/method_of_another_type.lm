@@ -1,0 +1,46 @@
+# A method that another type has is an error of the running program, with one
+# text on every engine, also where a build knows the type of the value.
+struct Pin:
+    n: int
+
+impl Pin:
+    fn turn(self):
+        return self.n + 1
+
+struct Box:
+    n: int
+
+fn attempt(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "error:", e)
+
+fn give(v):
+    return v
+
+fn main():
+    let xs = [1]
+    let box = Box(1)
+    let n = 5
+    attempt("list", fn() = xs.upper())
+    attempt("str", fn() = "a".push(1))
+    attempt("map", fn() = {"a": 1}.upper())
+    attempt("int", fn() = n.upper())
+    attempt("struct", fn() = box.upper())
+    attempt("struct", fn() = box.turn())
+    attempt("list", fn() = xs.turn())
+    attempt("list", fn() = give(xs).turn())
+    try:
+        print([2].turn())
+    catch e:
+        print(e)
+    try:
+        print(Box(2).turn())
+    catch e:
+        print(e)
+    try:
+        print("text".turn())
+    catch e:
+        print(e)
+    print(Pin(1).turn(), give(Pin(2)).turn())

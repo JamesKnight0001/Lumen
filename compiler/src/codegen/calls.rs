@@ -256,6 +256,7 @@ impl Codegen {
         let (recv_kind, candidates) = {
             let r = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns);
             let kind = r.infer(obj, &ctx.local_kinds);
+            let kind = crate::dispatch::kind_with_method(&self.methods, kind, name);
             let candidates = if kind.is_none() { r.user_candidates(name) } else { Vec::new() };
             (kind, candidates)
         };

@@ -151,7 +151,7 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 
 | Command | Output |
 |---|---|
-| `lumen check file.lm` | Runs both hosted code generators without writing an artifact. With `--kind freestanding`, checks the selected freestanding target instead. |
+| `lumen check file.lm` | Runs both hosted code generators without writing an artifact, and [warns](diagnostics.md#warnings) of names that look misspelled. With `--kind freestanding`, checks the selected freestanding target instead. |
 | `lumen emit file.lm --backend llvm` | Prints hosted LLVM IR (`--kind cdylib` adds the exported C functions, `--kind freestanding --target ...` prints freestanding LLVM IR). |
 | `lumen tokens file.lm` | Prints lexical tokens for the file. |
 | `lumen ast file.lm` | Prints the processed program, after front-end passes such as import resolution and closure lifting. |
@@ -161,7 +161,7 @@ A line ending in `:` starts a multiline submission. Enter a blank line to evalua
 | `lumen test [path] [--filter name] [--ignored] [--all-backends] [--format text\|json\|junit]` | Discovers `@test` functions (`@ignore`, `@should_panic`, `assert_eq`) and runs them in parallel; `--jobs N` sets the worker count. Each file starts with no objects left by an earlier file, so `gc.live()` checks do not depend on file order. |
 | `lumen bench [path]` | Runs `@bench` microbenchmarks with warmup, iteration counts, and `ns/iter` stats. |
 | `lumen cov <file.lm> [--format text\|json]` | Measures executed source line coverage in the interpreter. |
-| `lumen lint [path] [--format text\|json]` | Runs static lint checks (unused locals, unmutated `mut`, shadowing, missing export types). |
+| `lumen lint [path] [--format text\|json]` | Runs static lint checks (unused locals, names that look misspelled, unmutated `mut`, shadowing, missing export types). |
 | `lumen watch <file.lm> [-- cmd]` | Watches `.lm` files and re-runs `check`, `test`, or a command on save. |
 | `lumen clean` | Removes cached `.lumen_cache` and temporary build artifacts. |
 | `lumen bindgen <hdr.h> [-o out.lm] [--lib <n>] [--prefix <p>]` | Generates Lumen `repr(C)` structs, constants, and `extern "C"` declarations from a C header. |

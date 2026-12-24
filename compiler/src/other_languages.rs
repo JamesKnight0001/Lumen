@@ -34,7 +34,7 @@ fn keyword(word: &str) -> Option<&'static str> {
         "new" => "a struct is made with its name alone: `P(1, 2)`",
         "namespace" | "module" | "package" => "a file is a module; other files `import` it by its name",
         "include" | "require" | "use" => "write `import name`, or `from name import f`",
-        "assert" => "write `assert(x == 1)`",
+        "assert" => "write `assert(x == 1, \"message\")`",
         "print" | "echo" | "puts" => "write `print(x)`",
         "yield" => "write `yield x`; a generator passes on another one with `for x in xs: yield x`",
         "goto" => "leave a loop with `break`, or a function with `return`",

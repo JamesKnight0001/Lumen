@@ -209,7 +209,10 @@ CASES = [
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
+    ("tests/regressions/c_argument_widths.lm", "both", None),  # a number that loses bits is refused
     ("tests/regressions/argument_counts.lm", "both", None),  # a wrong count or receiver raises the same text
+    ("tests/regressions/method_of_another_type.lm", "both", None),
+    ("tests/regressions/call_of_no_function.lm", "both", None),
     ("tests/regressions/pointer_item_fields.lm", "both", None),
     ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value
     ("tests/regressions/async_try_in_for.lm", "both", None),
@@ -283,6 +286,8 @@ CASES = [
     ("tests/regressions/scope_unset.lm", "both", None),
     ("tests/regressions/type_annotations.lm", "both", None),  # what fits, and what is found when it runs
     ("tests/regressions/fault_annotation.lm", "error_exact", None),
+    ("tests/regressions/assert_message.lm", "both", None),
+    ("tests/regressions/fault_assert_message.lm", "error_exact", None),
     ("tests/regressions/scope_modules/main.lm", "both", None),  # each file has its own top level
     ("tests/regressions/format_specs.lm", "both", None),
     ("tests/regressions/round_digits.lm", "both", None),

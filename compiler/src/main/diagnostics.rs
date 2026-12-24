@@ -33,7 +33,9 @@ pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
         );
         return;
     }
-    let tag = if kind.is_empty() {
+    let tag = if kind == "warning" {
+        format!("warning[{code}]")
+    } else if kind.is_empty() {
         format!("error[{code}]")
     } else {
         format!("{kind} error[{code}]")

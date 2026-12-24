@@ -1,0 +1,22 @@
+# A call of a value that is no function, with one text on every engine.
+fn attempt(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "->", e)
+fn apply(f, x):
+    return f(x)
+struct S:
+    n: int
+let xs = [1, 2]
+for bad in [nil, 5, 1.5, "a", [1], {"a": 1}, S(1), true]:
+    attempt("var", fn() = bad())
+    attempt("var1", fn() = bad(1))
+    attempt("apply", fn() = apply(bad, 1))
+    attempt("map", fn() = xs.map(bad))
+    attempt("sort_by", fn() = xs.sort_by(bad))
+    attempt("item", fn() = [bad][0](1))
+let g = fn(a, b) = a
+attempt("count", fn() = g(1))
+attempt("count", fn() = apply(g, 1))
+attempt("count", fn() = xs.map(g))

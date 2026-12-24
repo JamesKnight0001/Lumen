@@ -9,6 +9,5 @@ File menu: ?
 from the map
 8 fn
 no arguments 100
-nil -> cannot call value: nil
-wrong count -> __lambda_5.closure: arity mismatch: expected 0, got 1
-no such name -> no method 'on_clik' on struct 'Button'; did you mean 'on_click'?
+nil -> cannot call nil: it is no function
+wrong count -> the function expects 0 argument(s), got 1

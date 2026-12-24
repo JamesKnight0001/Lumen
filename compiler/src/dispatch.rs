@@ -347,6 +347,22 @@ fn has_builtin(name: &str, nargs: usize, candidates: &[String]) -> bool {
     Resolver::is_builtin_method(name, nargs) && (candidates.is_empty() || added_method(name, nargs).is_none())
 }
 
+/// `kind` if that type has the method. Otherwise `None`, as for a value whose
+/// type is not known: the running program then names the type in its error.
+pub fn kind_with_method(methods: &Methods, kind: Option<RecvKind>, name: &str) -> Option<RecvKind> {
+    use crate::arity::{method, Kind};
+    let is_builtin = |k| method(k, name).is_some();
+    let has = match kind.as_ref()? {
+        RecvKind::Struct(s) => methods.contains_key(&(s.clone(), name.to_string())),
+        // An internal name is in no table.
+        _ if !Kind::ALL.into_iter().any(is_builtin) => methods.candidates(name).is_empty(),
+        RecvKind::List => is_builtin(Kind::List),
+        RecvKind::Map => is_builtin(Kind::Map),
+        RecvKind::Str => is_builtin(Kind::Str),
+    };
+    kind.filter(|_| has)
+}
+
 /// `obj` with a check of its type, for a call of method `name` on a value
 /// whose type is not known. `is_dynamic` says that the runtime chooses between
 /// the structs in `candidates`.

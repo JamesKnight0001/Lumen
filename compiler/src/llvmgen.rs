@@ -119,13 +119,7 @@ pub struct LlvmGen {
 // deliberately conservative: only literals, constructors, self, annotated
 // fields/params, and locals copied from those are treated as known. Anything
 // else is Unknown and must resolve without guessing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RecvKind {
-    Struct(String),
-    List,
-    Map,
-    Str,
-}
+use crate::dispatch::RecvKind;
 
 // A local variable lives in an alloca; we load/store its i64 by name.
 struct Ctx {

@@ -12,8 +12,11 @@ use std::collections::{HashMap, HashSet};
 
 /// Check `prog` and add the checks that have to wait until it runs. `hosted`
 /// programs have a runtime that can do those. In an `interactive` session, a
-/// later line may call any function.
+/// later line may call any function, and give a type a method.
 pub fn check_program(prog: &mut Program, hosted: bool, interactive: bool) -> Result<(), String> {
+    if hosted {
+        crate::assertions::expand_messages(prog);
+    }
     let mut rebound = Rebound::default();
     for item in prog.iter_mut() {
         if let Item::Stmt(s) = item {
@@ -30,6 +33,7 @@ pub fn check_program(prog: &mut Program, hosted: bool, interactive: bool) -> Res
     }
     let mut checker = Checker::new(prog, rebound.names);
     checker.is_hosted = hosted;
+    checker.is_interactive = interactive;
     checker.program(prog, functions);
     if let Some(e) = checker.error {
         return Err(e);
@@ -212,6 +216,7 @@ struct Checker<'a> {
     is_low_level: bool,
     /// The program can use every builtin function.
     is_hosted: bool,
+    is_interactive: bool,
     /// Above 0 while a loop's body is followed to see what it changes.
     probing: usize,
     line: u32,
@@ -243,6 +248,7 @@ impl<'a> Checker<'a> {
             found: contracts::Found::default(),
             is_low_level: false,
             is_hosted: true,
+            is_interactive: false,
             probing: 0,
             line: 0,
             error: None,
@@ -708,6 +714,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A C function takes some values that the annotation does not name, such
+    /// as nil or a buffer for a word.
+    fn foreign_arguments(&mut self, name: &str, params: &[Type], args: &[Expr], env: &mut Env) {
+        for (i, a) in args.iter().enumerate() {
+            let ty = self.infer(a, env);
+            if let Some(want) = params.get(i).filter(|p| !crate::ffi_descriptor::accepts_type(p, &ty)) {
+                self.fits(want, a, env, &|| format!("call to '{name}'"));
+            }
+        }
+    }
+
     /// Visit `e` and return the type of its value, as far as it is known.
     fn infer(&mut self, e: &Expr, env: &mut Env) -> Type {
         let named = |n: &str| Type::Named(n.to_string());
@@ -983,11 +1000,13 @@ impl<'a> Checker<'a> {
             Type::Named(n) | Type::Generic(n, _) => arity::Kind::ALL.into_iter().find(|k| k.name() == n),
             _ => None,
         };
+        if let Some(e) = self.missing_method(owner, kind, name) {
+            return self.fail(e);
+        }
         let is_open = matches!(owner, Type::Unknown | Type::Dynamic | Type::Optional(_));
         let error = match kind {
             Some(kind) => arity::check(kind, name, args.len()).err(),
-            // A struct can have the method, or a function in a field.
-            None if is_open && !self.has_member(name) => arity::check_unknown(name, args.len()),
+            None if is_open && !self.has_method(name) => arity::check_unknown(name, args.len()),
             None => return,
         };
         if let Some(e) = error {
@@ -1004,9 +1023,75 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn has_member(&self, name: &str) -> bool {
-        self.methods.values().flatten().any(|m| m.name == name)
-            || self.structs.values().any(|s| s.fields.iter().any(|f| f.name == name))
+    /// A struct has the method, or a function in a field of that name.
+    fn has_method(&self, name: &str) -> bool {
+        crate::async_lower::GENERATOR_METHODS.contains(&name)
+            || self.methods.values().flatten().any(|m| m.name == name)
+            || self.fields(name).any(|(_, ty)| !self.is_no_function(ty))
+    }
+
+    /// The structs with a field of that name.
+    fn fields<'s>(&'s self, name: &'s str) -> impl Iterator<Item = (&'s str, &'s Type)> {
+        let field = move |s: &&'s StructDef| s.fields.iter().find(|f| f.name == name).map(|f| (s.name.as_str(), &f.ty));
+        self.structs.values().copied().filter_map(move |s| field(&s))
+    }
+
+    /// Whether no value of this type can be called.
+    fn is_no_function(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Optional(inner) => self.is_no_function(inner),
+            Type::Named(n) => {
+                is_int_name(n)
+                    || is_float_name(n)
+                    || matches!(n.as_str(), "bool" | "str" | "list" | "map")
+                    || self.structs.contains_key(n)
+                    || self.enums.contains_key(n)
+            }
+            Type::Generic(n, _) => matches!(n.as_str(), "list" | "map") || self.structs.contains_key(n),
+            Type::Slice(_) | Type::Array(..) | Type::Tuple(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The error for a method name that nothing in the program and no builtin
+    /// type has. One that some type has is a matter of the running program.
+    fn missing_method(&self, owner: &Type, kind: Option<arity::Kind>, name: &str) -> Option<String> {
+        let is_builtin = arity::Kind::ALL.into_iter().any(|k| arity::method(k, name).is_some());
+        let is_checked = self.is_hosted && !self.is_interactive && !self.is_low_level && !name.starts_with('#');
+        if !is_checked || is_builtin || self.has_method(name) {
+            return None;
+        }
+        if let Some(kind) = kind {
+            return Some(arity::no_method(kind, name));
+        }
+        let own = match owner {
+            Type::Named(n) | Type::Generic(n, _) if self.structs.contains_key(n) => Some(n.as_str()),
+            _ => None,
+        };
+        // The same struct every time, of several.
+        let field = self.fields(name).filter(|(s, _)| own.map_or(true, |o| o == *s)).min_by_key(|(s, _)| *s);
+        if let Some((s, ty)) = field {
+            let ty = match fmt_ty(ty) {
+                n if n.starts_with(['i', 'e', 'a', 'o']) => format!("an {n}"),
+                n => format!("a {n}"),
+            };
+            return Some(format!("field '{name}' of struct '{s}' holds {ty} and is no function; read it without ()"));
+        }
+        let what = match own {
+            Some(s) => format!("no method '{name}' on struct '{s}'"),
+            None => format!("no type has a method '{name}'"),
+        };
+        let functions = self.structs.values().flat_map(|s| &s.fields).filter(|f| !self.is_no_function(&f.ty));
+        let known = functions.map(|f| f.name.as_str());
+        let known = known.chain(self.methods.values().flatten().map(|m| m.name.as_str()));
+        let known = known.chain(crate::interp::STR_METHODS.iter().copied());
+        let known = known.chain(crate::interp::LIST_METHODS.iter().chain(crate::interp::MAP_METHODS).copied());
+        let own_known = own.and_then(|s| self.methods.get(s)).into_iter().flatten().map(|m| m.name.as_str());
+        let close = match own {
+            Some(_) => crate::interp::closest_name(name, own_known),
+            None => crate::interp::closest_name(name, known),
+        };
+        Some(close.map_or(what.clone(), |c| format!("{what}; did you mean '{c}'?")))
     }
 
     /// The number of arguments for a function of a module.
@@ -1053,7 +1138,11 @@ impl<'a> Checker<'a> {
                 }
                 let is_low_level = self.is_low_level;
                 self.is_low_level |= self.foreign.contains(name);
-                self.arguments(&params, args, env, &|| format!("call to '{name}'"));
+                if self.foreign.contains(name) && !is_low_level {
+                    self.foreign_arguments(name, &params, args, env);
+                } else {
+                    self.arguments(&params, args, env, &|| format!("call to '{name}'"));
+                }
                 self.is_low_level = is_low_level;
                 return ret;
             }

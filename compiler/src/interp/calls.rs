@@ -167,14 +167,10 @@ impl Interp {
                     self.invoke_cap(&def, args, &captured)
                 }
             }
-            s @ Value::Struct { .. } => {
-                if let Some(res) = self.call_dunder(s, "__call__", args) {
-                    res
-                } else {
-                    Err("expected a function value".into())
-                }
+            other => {
+                let error = super::cannot_call(&other);
+                self.call_dunder(other, "__call__", args).unwrap_or(Err(error))
             }
-            _ => Err("expected a function value".into()),
         }
     }
 
