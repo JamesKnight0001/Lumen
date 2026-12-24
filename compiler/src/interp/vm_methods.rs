@@ -224,6 +224,7 @@ impl Interp {
         match recv {
             Value::List(items) => {
                 crate::arity::check(Kind::List, name, args.len())?;
+                crate::arity::check_types(Kind::List, name, args, |_| true)?;
                 match name {
                     "len" => Ok(Some(Value::Int(items.borrow().len() as i64))),
                     "push" => {
@@ -239,10 +240,8 @@ impl Interp {
                     }
                     "pop" => list_methods::pop(items, args.first()).map(Some),
                     "insert" => {
-                        let idx = match args[0] {
-                            Value::Int(n) => n as usize,
-                            _ => return Err("insert index must be int".into()),
-                        };
+                        let Value::Int(idx) = args[0] else { unreachable!("checked above") };
+                        let idx = idx as usize;
                         let mut b = items.borrow_mut();
                         if idx > b.len() {
                             return Err("insert index out of range".into());
@@ -253,7 +252,7 @@ impl Interp {
                     "copy" => Ok(Some(crate::builtins::list_val(items.borrow().clone()))),
                     "extend" => {
                         let Value::List(other) = &args[0] else {
-                            return Err("list.extend expects a list".into());
+                            unreachable!("checked above")
                         };
                         sequences::extend(items, other);
                         Ok(Some(Value::Nil))
@@ -265,7 +264,7 @@ impl Interp {
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
                         let Value::List(other) = &args[0] else {
-                            return Err("zip() arg must be list".into());
+                            unreachable!("checked above")
                         };
                         Ok(Some(Self::list_zip(&items.borrow(), &other.borrow())))
                     }

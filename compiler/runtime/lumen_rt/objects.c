@@ -399,6 +399,23 @@ static _Noreturn void die_needs(const char *name, const char *what, LumenVal v) 
     else snprintf(msg, sizeof msg, "this needs %s, not %.80s", what, lumen_kind_name(v));
     lumen_die(msg);
 }
+static int obj_kind(LumenVal v); /* strings.c */
+
+/* The error for an argument of a method that has a wrong type. `wrong_type` in
+   compiler/src/arity.rs says the same. */
+static _Noreturn void die_argument(const char *method, const char *takes, LumenVal v) {
+    char msg[192];
+    snprintf(msg, sizeof msg, "%s() takes %s, got %.80s", method, takes, lumen_kind_name(v));
+    lumen_die(msg);
+}
+static LumenStr *str_arg(LumenVal v, const char *method) {
+    if (obj_kind(v) != OBJ_STR) die_argument(method, "a string", v);
+    return unbox_ptr(v);
+}
+static int64_t int_arg(LumenVal v, const char *method) {
+    if (!is_int(v)) die_argument(method, "an int", v);
+    return lumen_to_int(v);
+}
 /* A number for a library function, which the error names. */
 static double rt_number(LumenVal v, const char *who) {
     if (is_double(v)) return lumen_to_double(v);

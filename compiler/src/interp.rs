@@ -19,7 +19,7 @@ mod operators;
 pub(crate) mod content_eq;
 pub(crate) mod sequences;
 mod struct_keys;
-pub(crate) use struct_keys::{set_needs_engine, MapHost};
+pub(crate) use struct_keys::{can_call, set_needs_engine, MapHost};
 pub(crate) use operators::{cannot_call, index_error, kind_name, no_fields, not_a_condition, range_error, slice_bound_error, unary_error, wrong_argument};
 pub(crate) mod iterate;
 pub(crate) mod order;

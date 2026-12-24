@@ -11,7 +11,6 @@
 //! No borrow of the map is held while they run, and `version` tells a search
 //! that its slots are stale.
 
-use super::operators::{kind_name, not_a_string};
 use crate::lstr::LStr;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -154,12 +153,13 @@ pub(crate) trait MapHost: Sized {
     /// What `str(v)` gives.
     fn text_of(&mut self, v: &Value) -> Result<LStr, String>;
 
-    /// `list.join(sep)`: the texts of the items with `sep` between them.
+    /// `list.join(sep)`: the texts of the items with `sep` between them. The
+    /// caller has checked the types.
     fn joined(&mut self, list: &Value, sep: &Value) -> Result<Value, String> {
         let Value::List(items) = list else {
-            return Err(format!("join() needs a list, not {}", kind_name(list)));
+            return Err("join() takes a list".into());
         };
-        let Value::Str(sep) = sep else { return Err(not_a_string(sep)) };
+        let Value::Str(sep) = sep else { return Err("join() takes a string".into()) };
         // `__str__` may change the list, so no borrow lasts.
         let items = items.borrow().clone();
         let mut out = Vec::new();
@@ -359,6 +359,11 @@ pub(crate) trait MapHost: Sized {
         }
         self.map_set(groups, key, Value::new_list(vec![item]))
     }
+}
+
+/// Whether `v` can be called as a function.
+pub(crate) fn can_call(host: &mut impl MapHost, v: &Value) -> bool {
+    matches!(v, Value::Func(..)) || host.has_key_method(v, "__call__")
 }
 
 /// Whether an engine must search for this key.

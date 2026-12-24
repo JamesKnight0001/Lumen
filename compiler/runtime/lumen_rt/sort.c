@@ -218,6 +218,7 @@ static int list_sort_by_once(LumenVal lv, LumenVal f) {
     return done;
 }
 LumenVal lumen_list_sort_by(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "sort_by");
     for (int tries = 0; !list_sort_by_once(lv, f); tries++)
         if (tries == SORT_TRIES) lumen_die(SORT_CHANGED);
     return lumen_nil();

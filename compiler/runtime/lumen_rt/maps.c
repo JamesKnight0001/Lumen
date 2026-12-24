@@ -517,7 +517,7 @@ static LumenVal lumen_map_copy(LumenVal mv) {
 /* One step for other threads, unless keys can run code of the program. */
 LumenVal lumen_map_update(LumenVal mv, LumenVal ov) {
     LumenMap *m = map_only(mv, "update() requires a map");
-    (void)map_only(ov, "map.update expects a map");
+    if (obj_kind(ov) != OBJ_MAP) die_argument("update", "a map", ov);
     if (mv == ov) return lumen_nil();
     LumenMap *s = map_steady(ov);
     size_t cursor = 0;

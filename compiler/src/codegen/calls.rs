@@ -425,6 +425,9 @@ impl Codegen {
             "ends_with" => Some("lumen_str_ends_with"),
             "find" => Some("lumen_str_find"),
             "trim" => Some("lumen_str_trim_of"),
+            "strip" => Some("lumen_str_strip_of"),
+            "startswith" => Some("lumen_str_startswith"),
+            "endswith" => Some("lumen_str_endswith"),
             "lstrip" => Some("lumen_str_lstrip_of"),
             "rstrip" => Some("lumen_str_rstrip_of"),
             "rfind" => Some("lumen_str_rfind"),
@@ -447,7 +450,7 @@ impl Codegen {
             "sort_by" => Some("lumen_list_sort_by"),
             "chunk" => Some("lumen_list_chunk"),
             "group_by" => Some("lumen_list_group_by"),
-            "zip" => Some("lumen_list_zip"),
+            "zip" => Some("lumen_list_zip_with"),
             "extend" => Some("lumen_list_extend"),
             _ => None,
         };
