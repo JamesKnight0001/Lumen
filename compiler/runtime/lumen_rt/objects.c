@@ -99,7 +99,7 @@ __attribute__((noinline, cold)) static void index_fail(int64_t i, size_t len, co
 }
 LumenVal lumen_list_get(LumenVal lst, int64_t i) {
     LumenList *l = unbox_ptr(lst);
-    LumenVal v;
+    LumenVal v = 0;
     if (i < 0 || !list_at(l, (size_t)i, &v)) index_fail(i, l->len, "list", "item");
     return v;
 }
