@@ -307,7 +307,8 @@ pub(crate) mod unix {
                 revents: 0,
             })
             .collect();
-        if pfds.is_empty() {
+        // Without a socket, poll() would only wait.
+        if pfds.iter().all(|p| p.fd < 0) {
             return list_val(Vec::new());
         }
         let tmo = if timeout_ms < 0 {

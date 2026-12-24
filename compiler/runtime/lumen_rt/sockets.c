@@ -238,12 +238,13 @@ LumenVal lumen_net_poll(LumenVal sock, LumenVal ms) {
     if (FD_ISSET(s, &wr)) mask |= 2;
     return lumen_from_int(mask);
 #else
+    if (s < 0) return lumen_from_int(-1);   /* poll() would wait without a socket */
     struct pollfd pfd;
     pfd.fd = s;
     pfd.events = POLLIN | POLLOUT;
     pfd.revents = 0;
     int r = poll(&pfd, 1, t < 0 ? -1 : (t > INT_MAX ? INT_MAX : (int)t));
-    if (r < 0) return lumen_from_int(-1);
+    if (r < 0 || (pfd.revents & POLLNVAL)) return lumen_from_int(-1);
     int64_t mask = 0;
     if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) mask |= 1;
     if (pfd.revents & POLLOUT) mask |= 2;

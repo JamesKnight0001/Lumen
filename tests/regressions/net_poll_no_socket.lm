@@ -1,0 +1,11 @@
+# A wait for something that is no socket ends at once, also without a time
+# limit. On Linux it never ended.
+import net
+
+fn main():
+    print(net.poll(-1, -1))
+    print(net.poll_many([-1, -1], -1))
+    print(net.poll_many([], -1))
+    let server = net.listen("127.0.0.1", 0)
+    net.close(server)
+    print(net.poll(server, 1000))

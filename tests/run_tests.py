@@ -133,6 +133,7 @@ CASES = [
     ("tests/regressions/bigint_large.lm", "both", None),  # long products, checked against identities
     ("tests/regressions/parallel_worker_errors.lm", "both", None),  # a try catches what a worker raises
     ("tests/regressions/callback_error_in_try.lm", "both", None),
+    ("tests/regressions/net_poll_no_socket.lm", "both", None),  # a wait without a socket ends
     ("tests/regressions/generators_take_generators.lm", "both", None),  # loops with yield or await take one item at a time
     ("tests/regressions/string_python_methods.lm", "both", None),
     ("tests/regressions/text_characters.lm",  "both", None),

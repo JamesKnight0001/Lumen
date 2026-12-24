@@ -380,6 +380,7 @@ pub(crate) mod sys {
     pub const POLLOUT: i16 = 0x0004;
     pub const POLLERR: i16 = 0x0008;
     pub const POLLHUP: i16 = 0x0010;
+    pub const POLLNVAL: i16 = 0x0020;
 
     #[repr(C)]
     pub struct SockAddrIn {
@@ -586,6 +587,9 @@ pub(crate) mod sys {
     }
 
     pub unsafe fn poll_one(s: Socket, ms: i64) -> i64 {
+        if s < 0 {
+            return -1; // poll() would wait without a socket
+        }
         let mut pfd = PollFd {
             fd: s,
             events: POLLIN | POLLOUT,
@@ -593,7 +597,7 @@ pub(crate) mod sys {
         };
         let tmo = if ms < 0 { -1 } else { ms.min(i32::MAX as i64) as c_int };
         let r = poll(&mut pfd, 1, tmo);
-        if r < 0 {
+        if r < 0 || pfd.revents & POLLNVAL != 0 {
             return -1;
         }
         let mut mask = 0i64;

@@ -24,8 +24,9 @@ from limits import ExtendedLimits, compiler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "tensors.lm")
-ENGINES = ("interp", "vm", "llvm", "asm")
 IS_WINDOWS = os.name == "nt"
+# The ASM backend builds programs for Windows only.
+ENGINES = ("interp", "vm", "llvm", "asm") if IS_WINDOWS else ("interp", "vm", "llvm")
 ELEMENTS = 1 << 24
 OLD_LIMIT = 1 << 28  # elements, for every type
 QUICK = 10  # seconds for an answer that must not need the memory it refuses

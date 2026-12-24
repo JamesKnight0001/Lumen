@@ -293,10 +293,13 @@ LumenVal lumen_net_poll_many(LumenVal fv, LumenVal tv) {
 #else
     struct pollfd *pfds = (struct pollfd *)calloc(fl->len, sizeof(struct pollfd));
     if (!pfds) return out;
+    int sockets = 0;
     for (size_t i = 0; i < fl->len; i++) {
         pfds[i].fd = (int)lumen_to_int(fl->items[i]);
         pfds[i].events = POLLIN;
+        sockets += pfds[i].fd >= 0;
     }
+    if (!sockets) { free(pfds); return out; }   /* poll() would only wait */
     int r = poll(pfds, (nfds_t)fl->len, ms < 0 ? -1 : (ms > INT_MAX ? INT_MAX : (int)ms));
     if (r > 0) {
         for (size_t i = 0; i < fl->len; i++) {
