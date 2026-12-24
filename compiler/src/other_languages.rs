@@ -23,7 +23,7 @@ fn keyword(word: &str) -> Option<&'static str> {
         "throw" => "an error is raised with `raise`",
         "del" | "delete" => "`m.remove(key)` removes a key from a map, and `xs.pop(i)` an item from a list",
         "with" | "using" => "write `defer f.close()` after opening `f`",
-        "is" => "compare with `==` or `!=`",
+        "is" => "compare with `==` or `!=`, and use `match` to ask for a variant of an enum",
         "elseif" | "elsif" | "elif" => "write `elif`",
         "switch" | "when" | "select" => "write `match x:`, with a `case` for each value",
         "foreach" => "write `for x in xs:`",

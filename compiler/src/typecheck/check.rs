@@ -573,7 +573,10 @@ impl<'a> Checker<'a> {
                 env.bind(name, ty, false);
             }
             Stmt::Let { name, ty, value, .. } => {
-                let place = self.inside(format!("'{name}'"));
+                let place = match name.as_str() {
+                    crate::parser::lambda_types::RESULT => "what a function without a name returns".into(),
+                    _ => self.inside(format!("'{name}'")),
+                };
                 self.fits(ty, value, env, &|| place.clone());
                 env.bind(name, ty.clone(), true);
             }

@@ -15,6 +15,8 @@ mod unpacking;
 mod mistakes;
 mod enums;
 mod foreign_types;
+pub(crate) mod lambda_types;
+mod top_consts;
 mod type_names;
 pub use type_names::UnknownType;
 mod fstring;
@@ -303,6 +305,7 @@ impl Parser {
             }
         }
         self.check_type_names(&items)?;
+        top_consts::close(&mut items)?;
         Ok(items)
     }
 

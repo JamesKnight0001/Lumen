@@ -489,6 +489,12 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
             | Item::TypeAlias { .. }
             | Item::Stmt(Stmt::SrcLine(_))
             | Item::Import(_) => {}
+            Item::Stmt(Stmt::Let { name, .. }) => {
+                return Err(format!(
+                    "a freestanding program has no top-level variable '{name}'; write `static {name}: i64 = 0` \
+                     with its type, or `static mut` if it changes"
+                ));
+            }
             Item::Stmt(_) => {
                 return Err(
                     "freestanding build does not support top-level statements; put code in `entry`, `kmain`, `efi_main`, or `DriverEntry`"

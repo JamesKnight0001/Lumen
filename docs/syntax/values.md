@@ -289,8 +289,9 @@ let sizes: map[str, list[int]] = {"small": [1, 2], "none": []}
 print(sizes)                               # {"small": [1, 2], "none": []}
 ```
 
-Only the check looks at the items. A later `push` of another type is not an
-error until the list reaches the next annotation that names its items.
+A check looks at the first 8 items, so a call with a long list is as fast as
+one with a short list. An item of another type that comes later, or that a
+`push` adds, is an error where the program uses it.
 
 A name that is no type is an error, also in a function that is never called. For
 the types of other languages it says what to write:

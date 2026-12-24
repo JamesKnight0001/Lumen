@@ -205,8 +205,10 @@ Other files are not affected; they import your `max` by name if they want it. In
 
 Write `fn(params) = expression` for an anonymous function that returns its
 expression. The older inline spelling `fn(params): expression` returns the same
-value. Anonymous parameters are plain names. Use a colon and an indented block for multiple statements. A block
-returns `nil` when execution reaches its end.
+value. Use a colon and an indented block for multiple statements. A block
+returns `nil` when execution reaches its end. Types are written as in a
+function with a name: `fn(x: int) -> str = f"{x}"`. Defaults and `*rest` need
+a name.
 
 ```lumen
 let double = fn(x) = x * 2

@@ -189,7 +189,8 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("let x = 1.2.3\n", "1:13", "a name starts with a letter or `_`"),
     ("let x = 99999999999999999999\n", "1:9", "write it as a float, as in `1e20`"),
     ("let x = 0xZZ\n", "1:9", "this hex number has a digit that does not belong in it"),
-    ("let f = fn(x: int) = x\n", "1:13", "only a function with a name can have types, as in `fn f(x: int) = x +"),
+    ("let f = fn(x: Int) = x\n", "1:15", "unknown type 'Int'; write `int`"),
+    ("let f = fn(x: int) -> str = 5\nprint(f(1))\n", "1:23", "what a function without a name returns: expected 'str', found 'i64'"),
     ("let f = fn(self) = x\n", "1:12", "`self` is a keyword and cannot be used as a name"),
     ("let x = * 2\n", "1:9", "a value is missing before it"),
     ("let x = 1 * / 2\n", "1:13", "a value is missing before it"),
@@ -471,6 +472,8 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("import math\nprint(math.PI)\n", "2:7", "write `math.pi`"),
     ("import toml\ntoml.loads(\"\")\n", "2:1", "write `toml.parse(...)`"),
     ("from regex import findall\n", "1:6", "write `regex.find_all(...)`"),
+    ("pub static A = 1\n", "1:14", "a `static` has a type and a value, as in `pub static n: int = 0`"),
+    ("const A = [1]\nfn f():\n    A = [2]\nf()\n", "3:5", "cannot assign to const 'A'; write `let A = ...` if it changes"),
     ("import random\n", "1:8", "Lumen has `rand` for this"),
     // Methods of other languages.
     ("let v = \"abc\"\nv.size()\n", "2:3", "write `len(x)`"),

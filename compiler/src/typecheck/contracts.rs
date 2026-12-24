@@ -304,19 +304,34 @@ fn skip(form: &str) -> &str {
     }
 }
 
-/// What does not fit `form`, and where in `v` it is.
-fn misfit(v: &Value, form: &str) -> Option<(String, String)> {
+/// How many items of lists and maps one check looks at, so that a call with a
+/// long list takes no longer than one with a short list. `CHECKED_ITEMS` in
+/// contracts.c is the same.
+const CHECKED_ITEMS: usize = 8;
+
+/// What does not fit `form`, and where in `v` it is. `left` counts the items
+/// that the check may still look at.
+fn misfit(v: &Value, form: &str, left: &mut usize) -> Option<(String, String)> {
     let rest = &form[1..];
     let at = |place: String, inner: Option<(String, String)>| inner.map(|(what, path)| (what, place + &path));
     let fits = match (form.as_bytes()[0], v) {
         (b'*', _) | (b'?' | b'n', Value::Nil) => true,
-        (b'?', v) => return misfit(v, rest),
+        (b'?', v) => return misfit(v, rest, left),
         (b'i', Value::Int(_)) | (b'f', Value::Float(_) | Value::Int(_)) => true,
         (b's', Value::Str(_)) | (b'b', Value::Bool(_)) => true,
         (b'l', Value::List(_)) | (b'm', Value::Map(_)) => true,
         (b'S', Value::Struct { name, .. }) => rest.split(';').next() == Some(&**name),
         (b'L', Value::List(items)) => {
-            return items.borrow().iter().enumerate().find_map(|(i, x)| at(format!("[{i}]"), misfit(x, rest)));
+            for (i, x) in items.borrow().iter().enumerate() {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+                if let Some(found) = at(format!("[{i}]"), misfit(x, rest, left)) {
+                    return Some(found);
+                }
+            }
+            return None;
         }
         (b'T', Value::List(items)) => {
             let (items, mut want) = (items.borrow(), rest);
@@ -324,7 +339,7 @@ fn misfit(v: &Value, form: &str) -> Option<(String, String)> {
                 if want.starts_with(')') {
                     break;
                 }
-                if let Some(found) = at(format!("[{i}]"), misfit(x, want)) {
+                if let Some(found) = at(format!("[{i}]"), misfit(x, want, left)) {
                     return Some(found);
                 }
                 want = skip(want);
@@ -340,16 +355,23 @@ fn misfit(v: &Value, form: &str) -> Option<(String, String)> {
         (b'M', Value::Map(entries)) => {
             let values = skip(rest);
             let entries = entries.borrow();
-            return entries.iter().find_map(|(k, x)| {
-                if let Some((what, _)) = misfit(k, rest) {
+            for (k, x) in entries.iter() {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+                if let Some((what, _)) = misfit(k, rest, left) {
                     return Some((format!("{what} as a key"), String::new()));
                 }
                 let key = match k {
                     Value::Str(s) => format!("[\"{s}\"]"),
                     k => format!("[{k}]"),
                 };
-                at(key, misfit(x, values))
-            });
+                if let Some(found) = at(key, misfit(x, values, left)) {
+                    return Some(found);
+                }
+            }
+            return None;
         }
         _ => false,
     };
@@ -373,7 +395,7 @@ fn type_name(v: &Value) -> String {
 
 /// `#types.check(value, want, place, expected)`.
 pub(crate) fn check(v: &Value, want: &str, place: &dyn Fn() -> String, expected: &dyn Fn() -> String) -> Result<Value, String> {
-    match misfit(v, want) {
+    match misfit(v, want, &mut { CHECKED_ITEMS }) {
         None => Ok(v.clone()),
         Some((found, path)) => {
             let at = if path.is_empty() { String::new() } else { format!(" at {path}") };

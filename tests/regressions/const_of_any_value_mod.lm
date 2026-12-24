@@ -1,0 +1,8 @@
+pub const LIST = [1, 2]
+pub const BOTH = [LIST, LIST]
+pub const TOTAL = sum(LIST) + double(3)
+pub fn get(): return LIST
+fn double(n): return n * 2
+pub static COUNT: int = LIST.len() + 1
+pub static HALF: f32 = 1.0 / COUNT
+pub static mut BYTE: u8 = 200 + COUNT

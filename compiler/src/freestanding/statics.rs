@@ -69,7 +69,13 @@ impl Statics<'_> {
                     let (t, _, v) = self.init(&elem, item, name)?;
                     parts.push((t, v));
                 }
-                let (t, v) = packed(&parts);
+                let (t, v) = match parts.split_first() {
+                    Some(((t, _), rest)) if rest.iter().all(|(other, _)| other == t) => {
+                        let values: Vec<String> = parts.iter().map(|(t, v)| format!("{t} {v}")).collect();
+                        (format!("[{n} x {t}]"), format!("[{}]", values.join(", ")))
+                    }
+                    _ => packed(&parts),
+                };
                 Ok((t, align, v))
             }
             (CType::Struct(sname), Expr::Call { .. } | Expr::NamedCall { .. }) => {

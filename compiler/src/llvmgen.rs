@@ -108,6 +108,8 @@ pub struct LlvmGen {
     /// `static` items whose type is not a machine type: a NaN-boxed slot
     /// (name -> symbol), registered as a GC root and set at startup.
     pub(crate) value_statics: Vec<(String, String)>,
+    /// Statics of a machine type whose first value the program computes.
+    pub(crate) late_statics: Vec<String>,
     pub(crate) extern_abis: HashMap<String, String>,
     /// Library named by each extern's block, for error messages.
     extern_libs: HashMap<String, String>,
@@ -208,6 +210,7 @@ impl LlvmGen {
             cabi: crate::cabi::CLayout::default(),
             statics: HashMap::new(),
             value_statics: Vec::new(),
+            late_statics: Vec::new(),
             extern_abis: HashMap::new(),
             extern_libs: HashMap::new(),
             gpu_arch: "sm_75".into(),
@@ -621,7 +624,7 @@ impl LlvmGen {
                 // Value statics are set, in source order, before the other
                 // top-level statements.
                 Item::Static { name, value, .. }
-                    if self.value_static_sym(name).is_some() =>
+                    if self.value_static_sym(name).is_some() || self.late_statics.contains(name) =>
                 {
                     top.push(Stmt::Assign { target: Expr::Ident(name.clone()), value: value.clone() });
                 }
