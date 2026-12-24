@@ -1024,7 +1024,7 @@ impl Parser {
     }
 
     /// The values of `case 1 | 2`: either of them matches.
-    fn parse_alternatives(&mut self, out: &mut Vec<Expr>) -> PResult<()> {
+    pub(super) fn parse_alternatives(&mut self, out: &mut Vec<Expr>) -> PResult<()> {
         fn split(e: Expr, out: &mut Vec<Expr>) {
             match e {
                 Expr::Binary {
@@ -1322,6 +1322,26 @@ impl Parser {
                     guard,
                     body,
                 });
+                continue;
+            }
+
+            if let Some(pattern) = self.list_pattern(&subref)? {
+                let mut guard = if self.eat(&Tok::If) { Some(self.parse_bp(0)?) } else { None };
+                self.expect(&Tok::Colon)?;
+                let mut body = self.parse_body()?;
+                let mut destructure = pattern.names;
+                if guard.is_none() || destructure.is_empty() {
+                    let bind = |(name, value)| Stmt::Let { name, mutable: false, ty: Type::Unknown, value };
+                    body.splice(0..0, destructure.drain(..).map(bind));
+                }
+                let mut conds = pattern.conds;
+                if destructure.is_empty() {
+                    conds.extend(guard.take());
+                }
+                let all = |lhs, rhs| Expr::Binary { op: BinOp::And, lhs: Box::new(lhs), rhs: Box::new(rhs) };
+                let cond = conds.into_iter().reduce(all);
+                mixed_match = true;
+                arms.push(MatchArm { line, guarded: false, cond, binding: None, destructure, guard, body });
                 continue;
             }
 

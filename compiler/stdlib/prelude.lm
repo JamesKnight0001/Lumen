@@ -124,6 +124,11 @@ pub fn __slice(items, lo, hi, step, given):
         i += gap
     return out.join("") if text else out
 
+# Whether a list pattern with `count` items fits `x`. `more`: it has a `*`.
+pub fn __is_list(x, count, more):
+    if type(x) != "list": return false
+    return len(x) == count or more and len(x) > count
+
 # The values of `let a, *rest, b = items`: `before` names stand before the one
 # with the `*` and `after` behind it.
 pub fn __unpack(items, before, after):

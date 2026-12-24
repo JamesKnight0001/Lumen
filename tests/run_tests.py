@@ -246,6 +246,7 @@ CASES = [
     ("tests/regressions/math_constants.lm", "both", None),
     ("tests/regressions/names_in_parentheses.lm", "both", None),
     ("tests/regressions/peer_addresses_and_sha1.lm", "both", None),
+    ("tests/regressions/list_patterns.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)

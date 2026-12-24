@@ -24,6 +24,8 @@ tests/*
 !tests/check_targets.py
 !tests/check_c_warnings.py
 !tests/run_tests.py
+!tests/run_programs.py
+!tests/programs/
 !tests/phase0_runtime_safety.c
 !tests/alloc_accounting.c
 !tests/scratch_unwind.c
