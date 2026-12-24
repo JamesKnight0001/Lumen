@@ -50,6 +50,28 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "#types",
+        name: "copy",
+        arity: 1,
+        symbol: "lumen_types_copy",
+        eval: |a| Ok(crate::struct_copies::copy(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "slice",
+        arity: 1,
+        symbol: "lumen_types_copy",
+        // Writes to a slice reach the array, which the lists here cannot do.
+        eval: |_| Err("a slice in a `@nogc` function needs a native program, use `lumen build`".into()),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "copy_array",
+        arity: 1,
+        symbol: "lumen_types_copy",
+        eval: |a| Ok(crate::struct_copies::field(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "#types",
         name: "assertion_failed",
         arity: 1,
         symbol: "lumen_types_assertion_failed",

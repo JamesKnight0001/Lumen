@@ -21,7 +21,7 @@ impl Pass<'_> {
         let first = args.iter().find(|a| name_of(a).is_some()).cloned();
         let result = self
             .places(args, sig)
-            .and_then(|(places, count)| self.finish(e, sig, places, count));
+            .and_then(|(places, count)| self.finish(e, sig, places, count, first.is_some()));
         if let Err(message) = result {
             if message.starts_with("line ") {
                 self.fail(message);
@@ -101,9 +101,10 @@ impl Pass<'_> {
         sig: &Signature,
         mut places: Vec<Option<Written>>,
         count: usize,
+        named: bool,
     ) -> Result<(), String> {
         if sig.kind == Kind::Struct {
-            return self.finish_struct(e, sig, places, count);
+            return self.finish_struct(e, sig, places, count, named);
         }
         let last = if sig.rest().is_some() {
             places.len()
@@ -135,6 +136,7 @@ impl Pass<'_> {
         sig: &Signature,
         mut places: Vec<Option<Written>>,
         count: usize,
+        named: bool,
     ) -> Result<(), String> {
         let Expr::Call { callee, args } = e else { return Ok(()) };
         let given = places.iter().flatten().count();
@@ -146,9 +148,10 @@ impl Pass<'_> {
         if places.iter().zip(&sig.params).any(|(place, p)| place.is_none() && !p.optional) {
             return Err(structs::missing_fields(sig, &places, given));
         }
-        let filled = places.iter().take_while(|p| p.is_some()).count();
-        let in_order = ascending(places.iter().flatten());
-        if in_order && places[filled..].iter().all(|p| p.is_none()) {
+        // With a field left out the names stay: low-level code takes a struct in
+        // order only with all its fields.
+        let whole = !named || places.iter().all(|p| p.is_some());
+        if whole && ascending(places.iter().flatten()) {
             *args = places.into_iter().flatten().map(|(_, value)| value).collect();
             return Ok(());
         }

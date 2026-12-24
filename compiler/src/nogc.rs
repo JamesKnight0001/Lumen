@@ -134,13 +134,7 @@ fn check_stmt(
             if matches!(ty, Type::FnPtr { .. }) {
                 local_fn_ptrs.insert(name.clone());
             }
-            if let (Type::Array(_, _), Expr::List(items)) = (ty, value) {
-                for item in items {
-                    check_expr(who, item, env, local_fn_ptrs)?;
-                }
-                return Ok(());
-            }
-            check_expr(who, value, env, local_fn_ptrs)
+            check_value(who, value, matches!(ty, Type::Array(_, _)), env, local_fn_ptrs)
         }
         Stmt::Assign { target, value } => {
             check_expr(who, target, env, local_fn_ptrs)?;
@@ -188,6 +182,23 @@ fn check_stmt(
         Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => Err(format!(
             "@nogc fn '{who}': `try`/`catch`/`raise`/`yield` is not allowed in @nogc code"
         )),
+    }
+}
+
+/// A list that fills an array of fixed length, in a variable or in a field of
+/// a new struct, needs no memory of its own.
+fn check_value(
+    who: &str,
+    e: &Expr,
+    fills_array: bool,
+    env: &NogcEnv<'_>,
+    local_fn_ptrs: &HashSet<String>,
+) -> Result<(), String> {
+    match e {
+        Expr::List(items) if fills_array => {
+            items.iter().try_for_each(|item| check_value(who, item, true, env, local_fn_ptrs))
+        }
+        _ => check_expr(who, e, env, local_fn_ptrs),
     }
 }
 
@@ -261,8 +272,9 @@ fn check_expr(
             check_expr(who, index, env, local_fn_ptrs)
         }
         Expr::Call { callee, args } => {
+            let makes = matches!(&**callee, Expr::Ident(n) if env.repr_c_structs.contains(n));
             for a in args {
-                check_expr(who, a, env, local_fn_ptrs)?;
+                check_value(who, a, makes, env, local_fn_ptrs)?;
             }
             match &**callee {
                 Expr::Ident(n) => {
@@ -288,7 +300,7 @@ fn check_expr(
         }
         Expr::NamedCall { callee, args } => {
             for (_, a) in args {
-                check_expr(who, a, env, local_fn_ptrs)?;
+                check_value(who, a, true, env, local_fn_ptrs)?;
             }
             match &**callee {
                 Expr::Ident(n) if env.repr_c_structs.contains(n) => Ok(()),

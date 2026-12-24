@@ -659,11 +659,13 @@ impl Interp {
         // `static` items become interpreter globals, initialised in source
         // order before the top-level statements run.
         let mut statics: Vec<(String, Expr)> = Vec::new();
+        let c_structs = crate::struct_copies::names(prog);
 
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
+                    let f = crate::struct_copies::for_interpreters(f, &c_structs);
+                    self.funcs.insert(f.name.clone(), Rc::new(f));
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
@@ -750,10 +752,12 @@ impl Interp {
     pub fn register_decls(&mut self, prog: &Program) -> Vec<Stmt> {
         let mut stmts = Vec::new();
         let mut statics: Vec<(String, Expr)> = Vec::new();
+        let c_structs = crate::struct_copies::names(prog);
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
+                    let f = crate::struct_copies::for_interpreters(f, &c_structs);
+                    self.funcs.insert(f.name.clone(), Rc::new(f));
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
