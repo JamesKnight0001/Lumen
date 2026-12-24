@@ -628,7 +628,7 @@ Threads of the system, in native programs. The interpreter and the VM have none:
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `thread.spawn(function, arg)` | Starts `function(arg)` on a new thread and returns a handle. | |
+| `thread.spawn(function, arg)` | Starts `function(arg)` on a new thread and returns a handle. Leave `arg` out for a function without parameters. | |
 | `thread.join(handle)` | Waits for the thread and returns what the function returned. The handle is then used up. | |
 | `thread.detach(handle)` | Lets the thread run on its own and releases the handle. Do not join it afterwards. | |
 | `thread.cpu_count()` | The number of processors. | |

@@ -86,6 +86,7 @@ fn fix(tokens: &[Token], at: usize, error: &str) -> Option<String> {
             Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Colon => Some(format!("a value is missing before this {found}")),
             Tok::If => Some("a choice between two values is written `a if x else b`".into()),
             Tok::For => Some("a list is built with `[x * 2 for x in xs]`".into()),
+            Tok::Match => Some("`match` is a statement and has no value; `return` or assign in each `case`".into()),
             t if crate::lexer::keyword_spelling(t).is_some() => Some(format!("{found} is a keyword and is no value")),
             _ => Some("a value is missing before it".into()),
         };

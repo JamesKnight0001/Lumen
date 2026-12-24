@@ -2,6 +2,22 @@
 
 use super::*;
 
+impl super::Parser {
+    /// Whether `case name:` compares with a constant, and does not bind a new
+    /// name: `name` is a `const` of this file or is written in capitals, as
+    /// constants of other files are.
+    pub(super) fn is_constant(&self, name: &str) -> bool {
+        let is_upper = name.len() > 1
+            && name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        is_upper
+            || self
+                .toks
+                .windows(2)
+                .any(|t| t[0].tok == Tok::Const && matches!(&t[1].tok, Tok::Ident(n) if n == name))
+    }
+}
+
 pub(super) fn expr_to_type_syntax(e: &Expr) -> PResult<Type> {
     match e {
         Expr::Ident(s) => Ok(Type::Named(s.clone())),
