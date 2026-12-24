@@ -52,6 +52,7 @@ runtime_parts![
     "tensor_memory",
     "tensor",
     "big_mul",
+    "big_div",
     "collections",
     "decimal",
     "sort",

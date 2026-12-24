@@ -3,7 +3,7 @@
 //! so a million digits take a fraction of a second. `lumen_rt/big_mul.c` has
 //! the same steps.
 
-const LIMB: u32 = 1_000_000_000;
+pub(super) const LIMB: u32 = 1_000_000_000;
 const LIMB_DIGITS: usize = 9;
 /// Limbs from which splitting pays.
 const SPLIT: usize = 40;
@@ -97,7 +97,7 @@ fn mul_any(out: &mut [u32], a: &[u32], b: &[u32]) {
     }
 }
 
-fn limbs(digits: &[u8]) -> Vec<u32> {
+pub(super) fn limbs(digits: &[u8]) -> Vec<u32> {
     digits
         .rchunks(LIMB_DIGITS)
         .map(|c| c.iter().fold(0, |v, &d| v * 10 + u32::from(d)))
@@ -110,16 +110,23 @@ pub(super) fn l1_mag_mul(a: &[u8], b: &[u8]) -> Vec<u8> {
     let (x, y) = (limbs(a), limbs(b));
     let mut z = vec![0; x.len() + y.len()];
     mul_any(&mut z, &x, &y);
-    let mut out = Vec::with_capacity(z.len() * LIMB_DIGITS);
-    for &limb in z.iter().rev() {
+    digits(&z)
+}
+
+/// The digits of a number, without leading zeros.
+pub(super) fn digits(limbs: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(limbs.len() * LIMB_DIGITS);
+    for &limb in limbs.iter().rev() {
         let mut unit = LIMB / 10;
         while unit > 0 {
             out.push((limb / unit % 10) as u8);
             unit /= 10;
         }
     }
-    let zeros = out.iter().position(|&d| d != 0).unwrap_or(out.len() - 1);
-    out.drain(..zeros);
+    match out.iter().position(|&d| d != 0) {
+        Some(zeros) => out.drain(..zeros),
+        None => return vec![0],
+    };
     out
 }
 

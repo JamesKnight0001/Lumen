@@ -1,5 +1,6 @@
 //! Big integers and decimals for the interpreter and VM, digit for digit as the C
 //! runtime computes them.
+use super::big_div::{from_hex_digits, l1_mag_divmod, to_hex_digits};
 use super::big_mul::l1_mag_mul;
 
 pub(super) fn l1_mag_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
@@ -26,9 +27,8 @@ pub(super) fn l1_mag_add(a: &[u8], b: &[u8]) -> Vec<u8> {
         carry = s / 10;
     }
     out.reverse();
-    while out.len() > 1 && out[0] == 0 {
-        out.remove(0);
-    }
+    let zeros = out.iter().take_while(|&&d| d == 0).count().min(out.len() - 1);
+    out.drain(..zeros);
     out
 }
 pub(super) fn l1_mag_sub(a: &[u8], b: &[u8]) -> Vec<u8> {
@@ -53,38 +53,9 @@ pub(super) fn l1_mag_sub(a: &[u8], b: &[u8]) -> Vec<u8> {
         out.push(d as u8);
     }
     out.reverse();
-    while out.len() > 1 && out[0] == 0 {
-        out.remove(0);
-    }
+    let zeros = out.iter().take_while(|&&d| d == 0).count().min(out.len() - 1);
+    out.drain(..zeros);
     out
-}
-pub(super) fn l1_mag_divmod(a: &[u8], b: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
-    if b == [0] {
-        return Err("bigint: division by zero".into());
-    }
-    let mut rem = Vec::new();
-    let mut q = Vec::with_capacity(a.len());
-    for &d in a {
-        if rem == [0] {
-            rem.clear();
-        }
-        rem.push(d);
-        let mut digit = 0u8;
-        while l1_mag_cmp(&rem, b) != std::cmp::Ordering::Less {
-            rem = l1_mag_sub(&rem, b);
-            digit += 1;
-        }
-        if !q.is_empty() || digit > 0 {
-            q.push(digit);
-        }
-    }
-    if q.is_empty() {
-        q.push(0);
-    }
-    if rem.is_empty() {
-        rem.push(0);
-    }
-    Ok((q, rem))
 }
 pub(super) fn l1_big_parse(s: &str) -> (i32, Vec<u8>) {
     let t = s.trim();
@@ -209,41 +180,12 @@ pub(super) fn l1_big_from_hex(s: &str) -> String {
         .strip_prefix("0x")
         .or_else(|| rest.strip_prefix("0X"))
         .unwrap_or(rest);
-    let mut acc = vec![0u8];
-    for c in hex.bytes() {
-        let Some(d) = (c as char).to_digit(16) else {
-            continue;
-        };
-        acc = l1_mag_mul(&acc, &[1, 6]);
-        let dd = if d >= 10 {
-            vec![1, (d - 10) as u8]
-        } else {
-            vec![d as u8]
-        };
-        acc = l1_mag_add(&acc, &dd);
-    }
-    l1_big_fmt(sign, &acc)
+    l1_big_fmt(sign, &from_hex_digits(hex))
 }
 pub(super) fn l1_big_to_hex(a: &str) -> String {
-    let (sa, mut cur) = l1_big_parse(a);
-    if cur == [0] {
-        return "0".into();
-    }
-    let mut hx = Vec::new();
-    while cur != [0] {
-        let (q, r) = l1_mag_divmod(&cur, &[1, 6]).unwrap();
-        let rv = r.iter().fold(0usize, |acc, &d| acc * 10 + d as usize);
-        hx.push(b"0123456789abcdef"[rv & 15] as char);
-        cur = q;
-    }
-    hx.reverse();
-    let mut out = if sa < 0 {
-        "-".to_string()
-    } else {
-        String::new()
-    };
-    out.extend(hx);
-    out
+    let (sign, digits) = l1_big_parse(a);
+    let hex = to_hex_digits(&digits);
+    if sign < 0 && hex != "0" { format!("-{hex}") } else { hex }
 }
 
 pub(super) fn l1_dec_parse(s: &str) -> (i32, Vec<u8>, usize) {

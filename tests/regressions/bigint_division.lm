@@ -1,0 +1,33 @@
+# Division, and the change to and from hex digits, take nine digits at a time
+# with `lumen run` and in a build. Quotient * divisor + rest is the number.
+import bigint
+import decimal
+
+fn check(a, b):
+    let q = bigint.div(a, b)
+    let r = bigint.mod(a, b)
+    assert(bigint.add(bigint.mul(q, b), r) == a, "quotient * divisor + rest")
+    let size = bigint.abs(b)
+    assert(bigint.cmp(bigint.abs(r), size) < 0, "the rest is smaller")
+    return q
+
+print(check("7", "2"), check("-7", "2"), check("7", "-2"), check("5", "100"), check("0", "3"))
+print(check("1000000000000000000", "1000000000"), check("999999999999999999", "999999999"))
+print(check("1000000000000000000000000000", "999999999999999999"))
+# The first guess of a digit is too large here.
+print(check("999999999999999999999999999999999999", "100000000000000000999999999"))
+print(check("500000000000000000000000000000000000", "500000000000000000000000001"))
+
+let long = "7" + "1234567890" * 1200
+let half = "9" + "9876543210" * 600
+print(len(check(long, half)), check(long, long), check(half, long), len(check(long, "8")))
+
+let hex = bigint.to_hex(long)
+print(len(hex), bigint.from_hex(hex) == long)
+print(bigint.to_hex("0"), bigint.to_hex("-255"), bigint.to_hex("4294967296"), bigint.to_hex("1000000000000"))
+print(bigint.from_hex("0"), bigint.from_hex(" -0xF_f "), bigint.from_hex("100000000"), bigint.from_hex("ffffffffffffffffffffffff"))
+print(decimal.div_scale("1", "7", 60))
+try:
+    print(bigint.div("1", "0"))
+catch e:
+    print(e)

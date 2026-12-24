@@ -41,6 +41,7 @@
 #include "lumen_rt/tensor_memory.c" /* the limit and the buffers of tensors */
 #include "lumen_rt/tensor.c"        /* tensor and dynamic libraries */
 #include "lumen_rt/big_mul.c"       /* multiplication of big integers */
+#include "lumen_rt/big_div.c"       /* division of big integers, hex digits */
 #include "lumen_rt/collections.c"   /* set, deque, heap and byte buffers */
 #include "lumen_rt/decimal.c"       /* decimal numbers */
 #include "lumen_rt/sort.c"          /* sort and sort_by */
