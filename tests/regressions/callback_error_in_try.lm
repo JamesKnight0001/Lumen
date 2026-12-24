@@ -1,0 +1,26 @@
+# An error in a C callback stays there; the `try` around the call still works.
+import cffi
+
+extern "C":
+    fn qsort(base: ptr, count: u64, size: u64, compare: ptr)
+
+fn failing(a, b):
+    raise "callback failed"
+
+fn sort_and_fail():
+    let cells = cffi.cbuf(32)
+    let compare = cffi.callback(failing)
+    try:
+        qsort(cells, 4, 8, compare)
+        print("pending:", cffi.callback_error())
+        raise "second"
+    catch e:
+        print("inner:", e)
+    cffi.callback_free(compare)
+
+try:
+    sort_and_fail()
+    raise "third"
+catch e:
+    print("outer:", e)
+print("end")

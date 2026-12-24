@@ -1,0 +1,51 @@
+# A `try` around parallel.for_range catches the error of any worker.
+import parallel
+
+fn check(lo, hi, bad):
+    for i in lo..hi:
+        if bad.contains(i):
+            raise f"bad item {i}"
+
+fn attempt(n, bad):
+    try:
+        parallel.for_range(0, n, check, bad)
+        return "fine"
+    catch e:
+        return e
+
+# The first, the last, one in the middle, and none.
+print(attempt(1000, [0]))
+print(attempt(1000, [999]))
+print(attempt(1000, [500]))
+print(attempt(1000, []))
+# Of several errors the first counts.
+print(attempt(1000, [999, 400, 3, 700]))
+print(attempt(1, [0]))
+
+# The workers go on after an error, again and again.
+mut caught = 0
+for round in 0..300:
+    if attempt(64, [round % 80]) != "fine":
+        caught = caught + 1
+print(caught)
+
+fn cleaned():
+    defer:
+        print("cleanup")
+    parallel.for_range(0, 100, check, [77])
+
+try:
+    cleaned()
+catch e:
+    print("after cleanup:", e)
+
+fn index(lo, hi, xs):
+    for i in lo..hi:
+        xs[i] = xs[i] + 1
+
+let xs = [0, 0, 0, 0]
+try:
+    parallel.for_range(0, 4, index, xs)
+    parallel.for_range(4, 40, index, xs)
+catch e:
+    print(xs, e)

@@ -16,12 +16,37 @@ typedef struct {
     void (*fn)(int64_t, int64_t, void *);
     void *ctx;
     int32_t busy;
+    /* The caller has a `try`: the error of the lowest part waits here until
+       all parts are done, because they use the memory of the caller. Without
+       a `try` an error ends the program at once. */
+    int32_t catching;
+    int32_t failed_part;     /* LUMEN_PAR_MAX: none */
+    char err_msg[sizeof lumen_err_buf];
+    LumenErrOrigin err_origin;
 } LumenParPool;
 
 static LumenParPool lumen_par = {
     LUMEN_LOCK_INIT, LUMEN_COND_INIT, LUMEN_COND_INIT,
-    0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0
+    0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, LUMEN_PAR_MAX, {0}, {0}
 };
+
+static void par_run_part(void (*fn)(int64_t, int64_t, void *), int64_t lo, int64_t hi, void *ctx,
+                         int32_t part) {
+    LumenJmp *guard = lumen_try_push_cleanup();
+    if (lumen_setjmp(guard) != 0) {
+        lumen_try_unwind_arena();
+        lumen_lock_acq(&lumen_par.mu);
+        if (part < lumen_par.failed_part) {
+            lumen_par.failed_part = part;
+            memcpy(lumen_par.err_msg, lumen_err_buf, sizeof lumen_par.err_msg);
+            lumen_par.err_origin = lumen_err_origin;
+        }
+        lumen_lock_rel(&lumen_par.mu);
+        return;
+    }
+    fn(lo, hi, ctx);
+    lumen_try_pop();
+}
 
 #ifdef _WIN32
 static unsigned __stdcall lumen_par_worker(void *param) {
@@ -49,9 +74,13 @@ static void *lumen_par_worker(void *param) {
         int64_t hi = lumen_par.start + (total * (wid + 1)) / nthr;
         void (*fn)(int64_t, int64_t, void *) = lumen_par.fn;
         void *ctx = lumen_par.ctx;
+        int32_t catching = lumen_par.catching;
         lumen_lock_rel(&lumen_par.mu);
 
-        if (lo < hi && fn) fn(lo, hi, ctx);
+        if (lo < hi && fn) {
+            if (catching) par_run_part(fn, lo, hi, ctx, wid);
+            else fn(lo, hi, ctx);
+        }
 
         lumen_lock_acq(&lumen_par.mu);
         lumen_par.remaining--;
@@ -124,19 +153,32 @@ void lumen_raw_parallel_for(int64_t start, int64_t end, void *fn_ptr, void *ctx_
     lumen_par.ctx = ctx_ptr;
     lumen_par.active_threads = nthr;
     lumen_par.remaining = nthr - 1;
+    int32_t catching = lumen_try_depth > 0;
+    lumen_par.catching = catching;
+    lumen_par.failed_part = LUMEN_PAR_MAX;
     lumen_par.job_seq++;
     lumen_cond_broadcast(&lumen_par.cv_work);
     lumen_lock_rel(&lumen_par.mu);
 
     int64_t c0_hi = start + total / nthr;
-    fn(start, c0_hi, ctx_ptr);
+    if (catching) par_run_part(fn, start, c0_hi, ctx_ptr, 0);
+    else fn(start, c0_hi, ctx_ptr);
 
     lumen_lock_acq(&lumen_par.mu);
     while (lumen_par.remaining > 0) {
         lumen_cond_wait_gc(&lumen_par.cv_done, &lumen_par.mu);
     }
     lumen_par.busy = 0;
+    if (lumen_par.failed_part == LUMEN_PAR_MAX) {
+        lumen_lock_rel(&lumen_par.mu);
+        return;
+    }
+    /* The next job may start as soon as the lock is free. */
+    char msg[sizeof lumen_par.err_msg];
+    memcpy(msg, lumen_par.err_msg, sizeof msg);
+    LumenErrOrigin origin = lumen_par.err_origin;
     lumen_lock_rel(&lumen_par.mu);
+    lumen_die_from(msg, &origin);
 }
 
 LumenVal lumen_parallel_num_threads(void) {

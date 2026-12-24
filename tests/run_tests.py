@@ -129,6 +129,10 @@ CASES = [
     ("tests/regressions/main_once.lm",       "both", None),
     ("tests/regressions/method_dispatch.lm", "both", None),
     ("tests/regressions/map_python_methods.lm", "both", None),
+    ("tests/regressions/list_pop_at.lm", "both", None),
+    ("tests/regressions/bigint_large.lm", "both", None),  # long products, checked against identities
+    ("tests/regressions/parallel_worker_errors.lm", "both", None),  # a try catches what a worker raises
+    ("tests/regressions/callback_error_in_try.lm", "both", None),
     ("tests/regressions/string_python_methods.lm", "both", None),
     ("tests/regressions/text_characters.lm",  "both", None),
     ("tests/regressions/io_print.lm",         "both", None),

@@ -1,0 +1,10 @@
+bad item 0
+bad item 999
+bad item 500
+fine
+bad item 3
+bad item 0
+252
+cleanup
+after cleanup: bad item 77
+[1, 1, 1, 1] index out of range

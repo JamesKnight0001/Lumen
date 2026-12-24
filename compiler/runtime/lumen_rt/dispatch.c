@@ -95,7 +95,6 @@ static int64_t cb_dispatch(
     LumenJmp *guard = lumen_try_push();
     if (lumen_setjmp(guard) != 0) {
         lumen_try_unwind_arena();
-        lumen_try_pop();
         if (!lumen_callback_err_pending) {
             snprintf(lumen_callback_err_buf, sizeof(lumen_callback_err_buf), "%s", lumen_err_buf);
             lumen_callback_err_pending = 1;
@@ -236,7 +235,6 @@ static double cb_dispatch_f64(
     LumenJmp *guard = lumen_try_push();
     if (lumen_setjmp(guard) != 0) {
         lumen_try_unwind_arena();
-        lumen_try_pop();
         if (!lumen_callback_err_pending) {
             snprintf(lumen_callback_err_buf, sizeof lumen_callback_err_buf, "%s", lumen_err_buf);
             lumen_callback_err_pending = 1;

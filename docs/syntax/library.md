@@ -620,7 +620,7 @@ A pool of threads that splits a range of ints, in native programs. `parallel for
 | --- | --- | --- |
 | `parallel.num_threads()` | The number of threads of the pool. | |
 | `parallel.set_threads(n)` | Sets the number of threads, from 1 to 64, and returns it. | |
-| `parallel.for_range(start, end, worker, context)` | Calls `worker(lo, hi, context)`, or `worker(lo, hi)`, for parts that cover `start` to `end - 1`, and waits for all of them. | |
+| `parallel.for_range(start, end, worker, context)` | Calls `worker(lo, hi, context)`, or `worker(lo, hi)`, for parts that cover `start` to `end - 1`, and waits for all of them. If workers raise errors, a `try` around the call catches the error of the first part, after all parts are done. Without a `try` the error ends the program at once. | |
 
 ## sync
 
