@@ -51,6 +51,41 @@ pub(super) fn is_builtin(name: &str) -> bool {
     !builtin_kinds(name).is_empty()
 }
 
+/// A number for `forms`, the same in every run (FNV-1a).
+fn number_of(forms: &[Form]) -> u64 {
+    let mut n: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut add = |bytes: &[u8]| bytes.iter().for_each(|b| n = (n ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    for form in forms {
+        match form {
+            Form::Plain => add(b"."),
+            Form::Spread => add(b"*"),
+            Form::Named(name) => {
+                add(name.as_bytes());
+                add(b"=");
+            }
+        }
+    }
+    n
+}
+
+/// An `impl` block for a struct of an earlier input of the REPL.
+pub(super) fn impl_block(owner: String, method: FnDef) -> Item {
+    Item::Struct(StructDef {
+        name: owner,
+        type_params: Vec::new(),
+        trait_name: None,
+        target_type_args: Vec::new(),
+        fields: Vec::new(),
+        methods: vec![method],
+        is_pub: false,
+        repr_c: false,
+        packed: false,
+        align: None,
+        is_union: false,
+        attrs: Vec::new(),
+    })
+}
+
 impl Pass<'_> {
     /// `e` is a call of a method of `candidates`, on a receiver of any type.
     pub(super) fn dynamic(&mut self, e: &mut Expr, candidates: &[(String, Signature)]) -> Result<(), String> {
@@ -172,14 +207,12 @@ impl Pass<'_> {
         if let Some(name) = self.adapters.names.get(&key) {
             return Ok(name.clone());
         }
-        // `demangle_message` turns it into `method` in errors.
-        let name = format!("__lm_m0{}__{method}", self.adapters.names.len() + 1);
+        // The name follows from the form, so that every input of the REPL gives
+        // a form the same name. `demangle_message` turns it into `method`.
+        let name = format!("__lm_m0{}__{method}", number_of(forms));
         let mut methods = Vec::new();
         let mut errors = Vec::new();
         for (owner, sig) in targets {
-            if !self.structs.contains(owner) {
-                return Err(format!("`{}` is of an earlier input", known::shown(owner)));
-            }
             let params: Vec<String> = (0..forms.len()).map(|i| format!("#given_{i}")).collect();
             let given = params.iter().zip(forms).zip(args).map(|((param, form), arg)| {
                 let value = Expr::Ident(param.clone());

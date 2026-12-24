@@ -58,7 +58,7 @@ fn main():
     try:
         load("a.txt")
     catch e:
-        if type(e) == "struct":
+        if type(e) == "NotFound":
             print(e.code)             # 404
             print(f"error: {e}")      # error: a.txt was not found
         else:

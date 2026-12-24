@@ -75,3 +75,20 @@ print(add(1), Shop(5).total([10, 20]))
 if true:
     fn local(a, b=add(1)): return a + b
     print(local(1), local(1, b=1))
+
+# Two branches with a function of the same name.
+fn price(kind, n):
+    if kind == "day":
+        fn cost(n, each=3, *more): return n * each + sum(more)
+        return [cost(n), cost(n, 1, 5, 6), cost(n, each=2)]
+    elif kind == "night":
+        let base = 100
+        fn cost(n, extra=base): return n + extra
+        return [cost(n), cost(extra=1, n=n)]
+    else:
+        fn cost(n): return n
+        return [cost(n)]
+print(price("day", 2), price("night", 2), price("other", 2))
+for i in 0..2:
+    fn step(k, by=i * 10): return k + by
+    print(step(1), step(1, by=5))
