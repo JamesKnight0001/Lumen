@@ -144,6 +144,8 @@ pub(crate) trait MapHost {
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>>;
     fn has_key_method(&mut self, recv: &Value, name: &str) -> bool;
     fn key_truthy(&mut self, v: &Value) -> Result<bool, String>;
+    /// `a op b` for `<`, `<=`, `>` and `>=`, with the methods of structs.
+    fn ordered(&mut self, op: crate::ast::BinOp, a: &Value, b: &Value) -> Result<Value, String>;
 
     fn key_hash(&mut self, key: &Value) -> Result<Option<i64>, String> {
         match self.key_method(key.clone(), "__hash__", Vec::new()) {

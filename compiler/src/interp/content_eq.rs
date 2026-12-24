@@ -12,7 +12,12 @@ use std::rc::Rc;
 use super::{values_eq, LumenMap, MapHost, Value};
 
 /// The nesting at which a comparison stops, the same as for ordering lists.
-const DEPTH: usize = 200;
+pub(super) const DEPTH: usize = 200;
+
+/// The error for lists or maps nested deeper than `DEPTH`.
+pub(super) fn too_deep() -> String {
+    format!("cannot compare these values: they contain themselves or are nested more than {DEPTH} deep")
+}
 
 /// The answer that needs no user code and no walk through the contents.
 fn quick(a: &Value, b: &Value) -> Option<bool> {
@@ -47,10 +52,7 @@ fn equal_at<H: MapHost>(host: &mut H, a: &Value, b: &Value, depth: usize) -> Res
         };
     }
     if depth == DEPTH {
-        return Err(format!(
-            "cannot compare these values: they contain themselves or are nested more than {} deep",
-            DEPTH
-        ));
+        return Err(too_deep());
     }
     match (a, b) {
         (Value::List(x), Value::List(y)) => lists_equal(host, x, y, depth + 1),

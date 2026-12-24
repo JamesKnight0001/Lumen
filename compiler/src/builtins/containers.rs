@@ -81,6 +81,10 @@ pub(super) fn l1_heap_op<R>(id: i64, f: impl FnOnce(&mut Vec<Value>) -> R) -> Re
 pub(super) fn without_operators(name: &str, args: &[Value]) -> Result<Value, String> {
     struct NoOperators;
     impl order::LessThan for NoOperators {
+        fn same(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+            Ok(crate::interp::values_eq(a, b))
+        }
+
         fn less(&mut self, _: &Value, _: &Value) -> Option<Result<bool, String>> {
             None
         }

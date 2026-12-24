@@ -49,6 +49,23 @@ print(b)              # [1, 2, 4]
 print([0] * 3)        # [0, 0, 0]
 ```
 
+`==` compares lists by their contents. `<`, `<=`, `>` and `>=` compare them item
+by item, as in Python: the first items that are not equal decide, and a list is
+smaller than a longer one that starts with it. `sort`, `min` and `max` use the
+same order, so a list of pairs sorts by its first items and then by the second.
+Items without an order, such as a number and a string, raise
+`unsupported operands for <: i64 and str`. Maps have no order.
+
+```lumen
+print([1, 2] < [1, 3], [1] < [1, 0])   # true true
+let ages = {"tim": 7, "ada": 36, "bo": 7}
+let pairs = ages.items()
+pairs.sort()
+print(pairs)          # [["ada", 36], ["bo", 7], ["tim", 7]]
+pairs.sort_by(fn(e) = [e[1], e[0]])
+print(pairs)          # [["bo", 7], ["tim", 7], ["ada", 36]]
+```
+
 Lists are shared by reference: `let ys = xs` makes `ys` a second name for the
 same list. `xs.copy()` returns a new list with the same items (a shallow copy:
 nested lists and maps are still shared).

@@ -645,6 +645,8 @@ static int num_cmp_op(LumenVal a, LumenVal b, const char *op) {
         return x < y ? -1 : (x > y ? 1 : 0);
     }
     double x = op ? num_of(a, a, b, op) : as_num(a), y = op ? num_of(b, a, b, op) : as_num(b);
+    /* Every comparison with NaN is false. */
+    if (x != x || y != y) return op && op[0] == '<' ? 1 : -1;
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 int lumen_truthy(LumenVal v);
@@ -652,7 +654,11 @@ int lumen_truthy(LumenVal v);
 #define NO_ORDER                                                                    \
     "these values have no order: use all numbers, all strings, lists of these, or " \
     "structs with `__lt__`"
-#define ORDER_DEPTH 200
+/* In equality.c. */
+static int items_eq(LumenVal a, LumenVal b, int depth);
+static int lists_ordered(LumenVal a, LumenVal b, char op, int or_equal);
+static _Noreturn void compare_too_deep(void);
+#define COMPARE_DEPTH 200
 
 /* The order of two values for sort, min, max and heaps: numbers, strings, lists
    item by item, and structs by their `__lt__`, which may run any code. */
@@ -662,12 +668,14 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && ((LumenObj *)unbox_ptr(a))->kind == OBJ_LIST
         && ((LumenObj *)unbox_ptr(b))->kind == OBJ_LIST) {
         if (a == b) return 0;
-        if (depth == ORDER_DEPTH) lumen_die("lists are nested too deep to order them");
+        if (depth == COMPARE_DEPTH) compare_too_deep();
         LumenList *x = (LumenList *)unbox_ptr(a), *y = (LumenList *)unbox_ptr(b);
         LumenVal xi, yi;
         for (size_t i = 0; ; i++) {
             int more_x = list_at(x, i, &xi), more_y = list_at(y, i, &yi);
             if (!more_x || !more_y) return more_x - more_y;
+            /* Items that are equal need no order, as in `[nil, 1]`. */
+            if (!(is_num(xi) && is_num(yi)) && !(is_str(xi) && is_str(yi)) && items_eq(xi, yi, 0)) continue;
             int order = value_order(xi, yi, depth + 1);
             if (order != 0) return order;
         }
@@ -686,6 +694,7 @@ LumenVal lumen_lt(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_LT);
         if (fn) return lumen_bool(lumen_truthy(run2(fn, a, b)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '<', 0));
     return lumen_bool(num_cmp_op(a, b, "<") < 0);
 }
 LumenVal lumen_le(LumenVal a, LumenVal b) {
@@ -695,6 +704,7 @@ LumenVal lumen_le(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(!lumen_truthy(run2(lt_fn, b, a)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '<', 1));
     return lumen_bool(num_cmp_op(a, b, "<=") <= 0);
 }
 LumenVal lumen_gt(LumenVal a, LumenVal b) {
@@ -704,6 +714,7 @@ LumenVal lumen_gt(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(lumen_truthy(run2(lt_fn, b, a)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '>', 0));
     return lumen_bool(num_cmp_op(a, b, ">") > 0);
 }
 LumenVal lumen_ge(LumenVal a, LumenVal b) {
@@ -713,6 +724,7 @@ LumenVal lumen_ge(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(a, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(!lumen_truthy(run2(lt_fn, a, b)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '>', 1));
     return lumen_bool(num_cmp_op(a, b, ">=") >= 0);
 }
 

@@ -15,6 +15,13 @@ impl MapHost for Interp {
     fn key_truthy(&mut self, v: &Value) -> Result<bool, String> {
         self.value_truthy(v)
     }
+
+    fn ordered(&mut self, op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
+        match self.try_binary_dunder(op, a, b) {
+            Some(result) => result,
+            None => self.binop(op, a.clone(), b.clone()),
+        }
+    }
 }
 
 impl Interp {
@@ -275,6 +282,9 @@ impl Interp {
 
             (BinOp::In, x, c) => Bool(self.value_in(&x, &c)?),
             (BinOp::NotIn, x, c) => Bool(!self.value_in(&x, &c)?),
+            (op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), List(a), List(b)) => {
+                order::lists(self, op, &a, &b, 0)?
+            }
             (BinOp::Lt, Int(a), Int(b)) => Bool(a < b),
             (BinOp::Le, Int(a), Int(b)) => Bool(a <= b),
             (BinOp::Gt, Int(a), Int(b)) => Bool(a > b),
@@ -392,6 +402,10 @@ pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
 }
 
 impl order::LessThan for Interp {
+    fn same(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        content_eq::equal(self, a, b)
+    }
+
     fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>> {
         let result = self.call_dunder(a.clone(), "__lt__", vec![b.clone()])?;
         Some(result.and_then(|v| self.value_truthy(&v)))

@@ -397,6 +397,10 @@ impl Vm {
 }
 
 impl order::LessThan for Vm {
+    fn same(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        content_eq::equal(self, a, b)
+    }
+
     fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>> {
         let result = self.try_dunder(a.clone(), "__lt__", vec![b.clone()])?;
         Some(result.and_then(|v| self.value_truthy(&v)))

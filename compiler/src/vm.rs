@@ -1461,6 +1461,9 @@ impl Vm {
         if let Some(res) = self.try_binary_dunder(op, &lv, &rv) {
             return res;
         }
+        if let (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Value::List(a), Value::List(b)) = (op, &lv, &rv) {
+            return order::lists(self, op, a, b, 0);
+        }
         let answer = match (op, &rv) {
             (BinOp::In | BinOp::NotIn, Value::Map(m)) => Some(self.map_has(m, &lv)?),
             (BinOp::In | BinOp::NotIn, Value::List(items)) => Some(content_eq::contains(self, items, &lv)?),
@@ -1565,6 +1568,10 @@ impl MapHost for Vm {
 
     fn key_truthy(&mut self, v: &Value) -> Result<bool, String> {
         self.value_truthy(v)
+    }
+
+    fn ordered(&mut self, op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
+        self.binop_generic(op, a, b)
     }
 }
 

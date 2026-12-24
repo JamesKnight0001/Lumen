@@ -1,8 +1,11 @@
 /* Equality of lists and maps by their contents. The interpreter and the VM have
    the same rules in `interp/content_eq.rs`. */
 
-/* The nesting at which a comparison stops, the same as for ordering lists. */
-#define EQUAL_DEPTH 200
+/* The nesting at which a comparison stops is COMPARE_DEPTH, for `==` and for
+   ordering lists. */
+static _Noreturn void compare_too_deep(void) {
+    lumen_die("cannot compare these values: they contain themselves or are nested more than 200 deep");
+}
 
 static int items_eq(LumenVal a, LumenVal b, int depth) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && a != b) {
@@ -24,8 +27,7 @@ static int contents_eq(LumenVal a, LumenVal b, int depth) {
         LumenMap *x = (LumenMap *)oa, *y = (LumenMap *)ob;
         if (__atomic_load_n(&x->len, __ATOMIC_ACQUIRE) != __atomic_load_n(&y->len, __ATOMIC_ACQUIRE)) return 0;
     }
-    if (depth == EQUAL_DEPTH)
-        lumen_die("cannot compare these values: they contain themselves or are nested more than 200 deep");
+    if (depth == COMPARE_DEPTH) compare_too_deep();
     if (oa->kind == OBJ_LIST) {
         LumenVal p, q;
         for (size_t i = 0; ; i++) {
@@ -42,4 +44,30 @@ static int contents_eq(LumenVal a, LumenVal b, int depth) {
         if (!map_read((LumenMap *)ob, entry->key, &other) || !items_eq(value, other, depth + 1)) return 0;
     }
     return 1;
+}
+
+/* `a < b` or `a > b` for two lists, or with `or_equal` `a <= b` or `a >= b`:
+   their first items that are not equal decide, and a list is smaller than a
+   longer one that starts with it. `order::lists` is the same for `lumen run`. */
+static int lists_ordered(LumenVal a, LumenVal b, char op, int or_equal) {
+    for (int depth = 0; depth < COMPARE_DEPTH; depth++) {
+        LumenList *x = (LumenList *)unbox_ptr(a), *y = (LumenList *)unbox_ptr(b);
+        LumenVal p, q;
+        for (size_t i = 0; ; i++) {
+            int more_x = list_at(x, i, &p), more_y = list_at(y, i, &q);
+            if (!more_x || !more_y) {
+                if (more_x == more_y) return or_equal;
+                return op == '<' ? more_y : more_x;
+            }
+            if (!items_eq(p, q, 0)) break;
+        }
+        if (!both_lists(p, q)) {
+            LumenVal answer = op == '<' ? (or_equal ? lumen_le(p, q) : lumen_lt(p, q))
+                                        : (or_equal ? lumen_ge(p, q) : lumen_gt(p, q));
+            return (int)(answer & 1);
+        }
+        a = p;
+        b = q;
+    }
+    compare_too_deep();
 }
