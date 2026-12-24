@@ -47,6 +47,7 @@
 #include "lumen_rt/certificates.c"  /* certificate checks on Windows */
 #include "lumen_rt/net.c"           /* net extras */
 #include "lumen_rt/ws_tls.c"        /* encrypted web sockets */
+#include "lumen_rt/net_tls.c"       /* net.tls_* */
 #include "lumen_rt/web.c"           /* url, http servers and web sockets */
 #include "lumen_rt/sqlite.c"        /* sqlite */
 #include "lumen_rt/tensor_nd.c"     /* tensors of any number of dimensions */

@@ -85,16 +85,17 @@ class Report:
                 break
 
 
-def commands(engine: str, folder: str, env: dict[str, str]) -> dict[str, list[str]]:
+def commands(engine: str, folder: str, env: dict[str, str],
+             client: str = "client", threads: str = "threads") -> dict[str, list[str]]:
     """How to run each program on `engine`."""
     lumen = str(lumen_bin())
     if engine in ("vm", "interp"):
-        return {"client": [lumen, "run", f"--{engine}", str(HERE / "client.lm")]}   # no threads
+        return {"client": [lumen, "run", f"--{engine}", str(HERE / f"{client}.lm")]}   # no threads
     programs = {}
-    for name in ("client", "threads"):
-        programs[name] = [os.path.join(folder, f"{name}-{engine}{EXE}")]
+    for role, name in (("client", client), ("threads", threads)):
+        programs[role] = [os.path.join(folder, f"{name}-{engine}{EXE}")]
         code, out, err = run_limited([lumen, "build", "--backend", engine, str(HERE / f"{name}.lm"), "-o",
-                                      programs[name][0]], timeout=600, env=env)
+                                      programs[role][0]], timeout=600, env=env)
         if code != 0:
             sys.exit(f"FAIL {engine}: {name}.lm does not build\n{(out + err)[-2000:]}")
     return programs

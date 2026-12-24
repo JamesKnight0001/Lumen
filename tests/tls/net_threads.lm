@@ -1,0 +1,35 @@
+import net
+import os
+import thread
+import time
+
+# One thread waits in net.tls_recv while another sends on the same connection,
+# and a connection is closed while a thread waits on it.
+
+fn receive(job):
+    let c = job[0]
+    let count = job[1]
+    let got = 0
+    while got < count:
+        let part = net.tls_recv(c, 1000)
+        if len(part) == 0:
+            return -1
+        got += len(part)
+    return got
+
+fn wait_for_end(c):
+    return len(net.tls_recv(c, 10))
+
+fn main():
+    let port = int(os.user_args()[1])
+    let c = net.tls_connect("localhost", port)
+    net.tls_send(c, "echo\n")
+    let reader = thread.spawn(receive, [c, 400000])
+    time.sleep(100)
+    for i in range(200):
+        net.tls_send(c, "y".repeat(2000))
+    print("received", thread.join(reader))
+    let waiter = thread.spawn(wait_for_end, c)
+    time.sleep(200)
+    net.tls_close(c)
+    print("woken", thread.join(waiter))

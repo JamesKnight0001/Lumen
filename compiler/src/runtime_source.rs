@@ -58,6 +58,7 @@ runtime_parts![
     "certificates",
     "net",
     "ws_tls",
+    "net_tls",
     "web",
     "sqlite",
     "tensor_nd",

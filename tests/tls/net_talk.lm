@@ -1,0 +1,60 @@
+import net
+import os
+
+# net.tls_* against the server of net_client.py. "send N" asks for N bytes,
+# "bye" makes the server close the connection.
+
+fn read_all(c, most):
+    let parts = []
+    let longest = 0
+    while true:
+        let part = net.tls_recv(c, most)
+        if len(part) == 0:
+            break
+        if len(part) > longest:
+            longest = len(part)
+        parts.push(part)
+    print("longest", longest)
+    return "".join(parts)
+
+fn check(text, count):
+    let wrong = 0
+    for i in range(count):
+        if ord(text[i]) != 97 + i % 26:
+            wrong += 1
+    print("bytes", len(text), "wrong", wrong)
+
+fn main():
+    let args = os.user_args()
+    let port = int(args[1])
+    if args[0] == "refused":
+        print(net.tls_connect("localhost", port))
+        return
+    let c = net.tls_connect("localhost", port)
+    print("open", c > 0)
+    print(net.tls_send(c, "send 10000\n"))
+    print("none", len(net.tls_recv(c, 0)))
+    check(read_all(c, 100), 10000)
+    print("after the end", len(net.tls_recv(c, 10)))
+    net.tls_close(c)
+    print("closed", net.tls_send(c, "x"), len(net.tls_recv(c, 10)))
+
+    let big = net.tls_connect("localhost", port)
+    net.tls_send(big, "send 3000000\n")
+    print("big", len(read_all(big, 7000)))
+    net.tls_close(big)
+
+    # The other side is gone: an error, and not the end of the program.
+    let gone = net.tls_connect("localhost", port)
+    net.tls_send(gone, "bye\n")
+    print("bye", len(net.tls_recv(gone, 10)))
+    let failed = false
+    for i in range(200):
+        if net.tls_send(gone, "x".repeat(20000)) == -1:
+            failed = true
+            break
+    print("send fails", failed)
+    net.tls_close(gone)
+
+    print(net.tls_send(-1, "x"), net.tls_send(99, "x"), len(net.tls_recv(-5, 10)))
+    print("done")

@@ -92,6 +92,8 @@ pub(crate) mod win;
 mod certificates;
 #[cfg(any(windows, unix))]
 mod ws_tls;
+#[cfg(any(windows, unix))]
+mod net_tls;
 
 #[cfg(unix)]
 pub(crate) mod unix {
@@ -590,13 +592,6 @@ pub(crate) mod unix {
         Ok((t.len() - 1) as i64)
     }
 
-    pub fn tls_connect(host: &str, port: u16) -> i64 {
-        let Some(sock) = tcp_connect_any(host, port) else {
-            return -1;
-        };
-        tls_open_fd(sock, host).unwrap_or(-1)
-    }
-
     pub fn tls_send(h: i64, data: &[u8]) -> i64 {
         let Some(api) = ssl_api() else {
             return -1;
@@ -636,19 +631,6 @@ pub(crate) mod unix {
             )
         };
         n as isize
-    }
-
-    pub fn tls_recv(h: i64, max_bytes: usize) -> Vec<u8> {
-        if max_bytes == 0 {
-            return Vec::new();
-        }
-        let mut buf = vec![0u8; max_bytes.min(65536)];
-        let n = tls_recv_bytes(h, &mut buf);
-        if n <= 0 {
-            return Vec::new();
-        }
-        buf.truncate(n as usize);
-        buf
     }
 
     pub fn tls_close(h: i64) {
@@ -832,25 +814,25 @@ pub(crate) fn net_poll_many(fds_v: &Value, timeout_ms: i64) -> Value {
 
 pub(crate) fn net_tls_connect(host: &str, port: i64) -> i64 {
     #[cfg(any(windows, unix))]
-    { os_net::tls_connect(host, port as u16) }
+    { net_tls::connect(host, port) }
     #[cfg(not(any(windows, unix)))]
     { let _ = (host, port); -1 }
 }
 pub(crate) fn net_tls_send(h: i64, data: &[u8]) -> i64 {
     #[cfg(any(windows, unix))]
-    { os_net::tls_send(h, data) }
+    { net_tls::send(h, data) }
     #[cfg(not(any(windows, unix)))]
     { let _ = (h, data); -1 }
 }
 pub(crate) fn net_tls_recv(h: i64, max_bytes: i64) -> Vec<u8> {
     #[cfg(any(windows, unix))]
-    { os_net::tls_recv(h, max_bytes.max(0) as usize) }
+    { net_tls::recv(h, max_bytes) }
     #[cfg(not(any(windows, unix)))]
     { let _ = (h, max_bytes); Vec::new() }
 }
 pub(crate) fn net_tls_close(h: i64) {
     #[cfg(any(windows, unix))]
-    { os_net::tls_close(h); }
+    { net_tls::close(h); }
     #[cfg(not(any(windows, unix)))]
     { let _ = h; }
 }
@@ -1324,7 +1306,7 @@ pub(crate) fn http_server_close(listener: i64) {
 struct WsConn {
     sock: os_net::Socket,
     /// The encryption of a `wss://` connection, which owns `sock` then.
-    tls: Option<Arc<Mutex<ws_tls::WsTls>>>,
+    tls: Option<Arc<Mutex<ws_tls::TlsStream>>>,
     is_client: bool,
 }
 
@@ -1400,7 +1382,7 @@ pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
             "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
         if secure {
-            let mut tls = ws_tls::WsTls::open(sock, &host)?;
+            let mut tls = ws_tls::TlsStream::open(sock, &host)?;
             if !tls.send(req.as_bytes()) || !tls.accepted(&expected_acc) {
                 return Ok(-1);
             }

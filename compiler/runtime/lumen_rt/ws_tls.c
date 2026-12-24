@@ -1,10 +1,10 @@
 
-/* ---- TLS under a WebSocket (wss://) ---------------------------------------
+/* ---- TLS under a WebSocket (wss://) and net.tls_* -------------------------
    One thread may wait for a message while others send, and a thread may close
    the connection meanwhile. So sending and receiving have a lock each, and
-   web.c counts who uses a connection: the last one calls l2b_wss_free. */
+   web.c and net_tls.c count who uses a connection: the last one calls l2b_wss_free. */
 typedef struct {
-    int users;                 /* guarded by l2b_ws_lock */
+    int users;                 /* guarded by l2b_ws_lock or l2b_net_tls_lock */
     int ended;                 /* nothing more can be received */
     LumenLock sending, receiving;
     LumenSock sock;
@@ -50,10 +50,10 @@ static int l2b_wss_why(int32_t error) {
     uint32_t family = (uint32_t)error & 0xFFFFFF00U;
     return family == 0x800B0100U || family == 0x80092000U ? WSS_REFUSED : WSS_NO_TLS;
 }
-static int l2b_wss_start(L2WsTls *t, const char *host) {
+static int l2b_wss_start(L2WsTls *t, const char *host, int trust_private) {
     if (!l2b_load_sec()) return WSS_NO_TLS;
     L2BBuf rest; l2b_init(&rest);
-    int32_t error = l2b_schannel_open(t->sock, host, 1, &t->cred, &t->ctx, &rest);
+    int32_t error = l2b_schannel_open(t->sock, host, trust_private, &t->cred, &t->ctx, &rest);
     if (error) { rt_scratch_free(rest.p); return l2b_wss_why(error); }
     int why = WSS_NO_TLS;
     if (l2b_sec.qry(&t->ctx, 4 /* sizes */, &t->sizes) == 0) {
@@ -155,36 +155,14 @@ static void l2b_wss_stop(L2WsTls *t) {
     free(t->out);
 }
 #else
-enum { WSS_CONNECT, WSS_READ, WSS_WRITE, WSS_GOODBYE };
-
 /* One call of OpenSSL, which does not wait because the socket does not. `next`
-   is what to wait for before the same call again, or 0. A write to a closed
-   connection raises SIGPIPE, which would end the program. */
+   is what to wait for before the same call again, or 0. */
 static int l2b_wss_step(L2WsTls *t, int what, void *p, int n, short *next) {
     lumen_lock_acq(&t->using);
-#ifndef SO_NOSIGPIPE
-    sigset_t pipe, before, pending;
-    sigemptyset(&pipe);
-    sigaddset(&pipe, SIGPIPE);
-    pthread_sigmask(SIG_BLOCK, &pipe, &before);
-    sigemptyset(&pending);
-    sigpending(&pending);
-    int was_pending = sigismember(&pending, SIGPIPE) == 1;
-#endif
     l2b_ossl.err_clear();
-    int done = what == WSS_CONNECT ? l2b_ossl.ssl_connect(t->ssl)
-        : what == WSS_READ ? l2b_ossl.ssl_read(t->ssl, p, n)
-        : what == WSS_WRITE ? l2b_ossl.ssl_write(t->ssl, p, n)
-        : l2b_ossl.ssl_shutdown(t->ssl);
+    int done = l2b_ossl_call(t->ssl, what, p, n);
     int error = done > 0 ? 0 : l2b_ossl.ssl_get_error(t->ssl, done);
     *next = error == 2 /* SSL_ERROR_WANT_READ */ ? POLLIN : error == 3 /* SSL_ERROR_WANT_WRITE */ ? POLLOUT : 0;
-#ifndef SO_NOSIGPIPE
-    if (!was_pending) {
-        struct timespec now = {0, 0};
-        while (sigtimedwait(&pipe, NULL, &now) < 0 && errno == EINTR) {}
-    }
-    pthread_sigmask(SIG_SETMASK, &before, NULL);
-#endif
     lumen_lock_rel(&t->using);
     return done;
 }
@@ -205,7 +183,8 @@ static GC_WAITS int l2b_wss_connect(L2WsTls *t) {
     gc_wait_end();
     return ok;
 }
-static int l2b_wss_start(L2WsTls *t, const char *host) {
+static int l2b_wss_start(L2WsTls *t, const char *host, int trust_private) {
+    (void)trust_private;   /* OpenSSL itself trusts the file of SSL_CERT_FILE */
     if (!l2b_load_openssl()) return WSS_NO_LIBRARY;
     /* Without one of these the certificate would not be checked. */
     if (!l2b_ossl.ctx_default_paths || !l2b_ossl.ctx_set_verify || !l2b_ossl.ssl_set1_host || !l2b_ossl.ssl_ctrl
@@ -272,23 +251,28 @@ static void l2b_wss_free(L2WsTls *t) {
     free(t);
 }
 
-/* TLS over the connected `sock` with the checked server `host`. It takes the
-   socket: it closes it and raises an error if the server cannot be trusted. */
-static L2WsTls *l2b_wss_open(LumenSock sock, const char *host) {
+/* TLS over the connected `sock` with the checked server `host`, or NULL and the
+   reason. It takes the socket. `trust_private` is for l2b_schannel_open. */
+static L2WsTls *l2b_wss_new(LumenSock sock, const char *host, int trust_private, int *why) {
     L2WsTls *t = (L2WsTls *)calloc(1, sizeof *t);
-    int why = WSS_NO_TLS;
+    *why = WSS_NO_TLS;
     if (t) {
         t->users = 1;
         t->sock = sock;
         lumen_lock_init(&t->sending);
         lumen_lock_init(&t->receiving);
-        why = l2b_wss_start(t, host);
+        *why = l2b_wss_start(t, host, trust_private);
+        if (*why == WSS_OK) return t;
     }
-    if (why) {
-        free(t);
-        lumen_sock_close(sock);
-        l2b_wss_fail(why, host);
-    }
+    free(t);
+    lumen_sock_close(sock);
+    return NULL;
+}
+/* The same for a WebSocket: it raises an error if the server cannot be trusted. */
+static L2WsTls *l2b_wss_open(LumenSock sock, const char *host) {
+    int why;
+    L2WsTls *t = l2b_wss_new(sock, host, 1, &why);
+    if (!t) l2b_wss_fail(why, host);
     return t;
 }
 
