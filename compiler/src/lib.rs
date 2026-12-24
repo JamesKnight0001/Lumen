@@ -13,6 +13,7 @@ pub mod builtins;
 mod c_text;
 pub mod cabi;
 mod call_args;
+pub mod check;
 mod casts;
 pub mod codegen;
 mod compound;
@@ -88,6 +89,10 @@ pub mod win_icon;
 
 use std::path::Path;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Differs between compilers with other sources, also with the same version.
+pub const BUILD: &str = env!("LUMEN_BUILD");
+
 #[derive(Debug, Clone)]
 pub enum CompileError {
     Lex(String),
@@ -125,6 +130,11 @@ pub mod srcmap {
     static ENTRY: Mutex<String> = Mutex::new(String::new());
     /// Module id (the `<id>` of `__lm_m<id>__`) to the name importers use.
     static MODULES: Mutex<BTreeMap<usize, String>> = Mutex::new(BTreeMap::new());
+
+    /// Start a new compilation in a process that runs many.
+    pub fn forget_files() {
+        FILES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 
     /// Id (from 1) for `path`, registering it on first use.
     pub fn register(path: &str) -> u32 {
@@ -301,7 +311,7 @@ pub mod srcmap {
             .and_then(crate::stdlib_lm::source);
         match embedded {
             Some(text) => Some(text.to_string()),
-            None => std::fs::read_to_string(path).ok(),
+            None => crate::file_lookup::read_source(std::path::Path::new(path)).ok(),
         }
     }
 

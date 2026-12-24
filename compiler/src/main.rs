@@ -234,8 +234,7 @@ fn vm_fallback_notice(reason: &str) -> String {
     )
 }
 
-/// Room for the deepest nesting that the compiler accepts.
-const COMPILER_STACK: usize = 512 * 1024 * 1024;
+use lumenc::check::COMPILER_STACK;
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
@@ -281,7 +280,10 @@ fn main() {
         "watch" => return cli_tools::run_watch(&args[2..]),
         "clean" => return cli_tools::run_clean(),
         "version" | "--version" | "-V" => {
-            println!("Lumen {}", env!("CARGO_PKG_VERSION"));
+            println!("Lumen {}", lumenc::VERSION);
+            if args.iter().any(|a| a == "--build") {
+                println!("build {}", lumenc::BUILD);
+            }
             return;
         }
         "help" | "--help" | "-h" => return print_usage(),
@@ -706,30 +708,10 @@ fn main() {
                 println!("{file}: OK (parses and compiles)");
                 return;
             }
-            // Validate every lowerer that `build` could use. Previously `check`
-            // ran only the asm backend, so an LLVM-only rejection was invisible
-            // (P3-13). Both backends now support FFI equally.
-            // They only read the program, so they run side by side.
-            let (asm, llvm) = std::thread::scope(|scope| {
-                let asm = std::thread::Builder::new()
-                    .stack_size(COMPILER_STACK)
-                    .spawn_scoped(scope, || codegen::Codegen::new().generate(&prog).err());
-                let llvm = lumenc::llvmgen::LlvmGen::new().generate(&prog).err();
-                let asm = match asm.map(|t| t.join()) {
-                    Ok(Ok(e)) => e,
-                    Ok(Err(panic)) => std::panic::resume_unwind(panic),
-                    // No room for another thread.
-                    Err(_) => codegen::Codegen::new().generate(&prog).err(),
-                };
-                (asm, llvm)
-            });
-            if let Some(e) = asm {
-                if !e.contains("require the LLVM backend") && !e.contains("requires the LLVM backend") {
-                    fatal_pretty("compile (asm backend)", &e, &src);
-                }
-            }
-            if let Some(e) = llvm {
-                fatal_pretty("compile (llvm backend)", &e, &src);
+            // Every lowerer that `build` could use, also those that this
+            // machine does not use by default (P3-13).
+            if let Err((kind, e)) = lumenc::check::check_backends(&prog) {
+                fatal_pretty(kind, &e, &src);
             }
             println!("{file}: OK (parses and compiles)");
         }
@@ -1008,6 +990,7 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }

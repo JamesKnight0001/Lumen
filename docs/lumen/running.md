@@ -10,6 +10,8 @@ lumen version
 lumen doctor
 ```
 
+`lumen version --build` also prints a number that is the same for the same compiler sources. The editor uses it to tell you when the installed `lumen` is not the compiler that finds the errors in the editor.
+
 To build the compiler from a source checkout, run these commands at the repository root with Rust and Cargo installed. This uses the new binary directly, even if a different version of `lumen` is on `PATH`.
 
 ```powershell

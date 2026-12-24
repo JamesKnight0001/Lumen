@@ -699,7 +699,7 @@ impl<'a> Resolver<'a> {
             if self.visited.insert(key.clone()) {
                 let src = match embedded {
                     Some(text) => text.to_string(),
-                    None => std::fs::read_to_string(&canonical_path).map_err(|e| {
+                    None => crate::file_lookup::read_source(&canonical_path).map_err(|e| {
                         crate::CompileError::Import(format!(
                             "cannot read module '{}' ({}): {}",
                             module,
