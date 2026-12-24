@@ -8,7 +8,7 @@ Job(name: "b", tries: 1, limit: 2, log: []) Job(name: "c", tries: 3, limit: 42, 
 start
 start
 [1, 2] [1]
-Pair__str(a: "x", b: 7) Pair__int(a: 1, b: 2)
+Pair(a: "x", b: 7) Pair(a: 1, b: 2)
 start
 start
 3

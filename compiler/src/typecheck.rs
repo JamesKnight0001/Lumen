@@ -4,7 +4,7 @@
 //! 1. `expand_type_aliases` (after `imports::resolve_program`, before `mono`)
 //! 2. `mono::monomorphize_program` + `dedupe_fns`
 //! 3. `check_program` (gradual static checks on annotated bindings, params, returns, consts)
-//! 4. `lower_enums` (lowers unit enums -> strings, tagged enums -> backing structs + `__eq__`)
+//! 4. `lower_enums` (lowers unit enums -> strings, tagged enums -> backing structs)
 
 use crate::ast::*;
 use std::collections::{HashMap, HashSet};
@@ -1388,10 +1388,34 @@ pub fn lower_enums(prog: &mut Program) -> Result<(), String> {
     Ok(())
 }
 
+/// The first field of the struct behind a value of an enum with payloads. It
+/// holds `variant_tag`. A program cannot write a name with `#`, so it cannot
+/// read the field, and the engines tell such a value by it when they print,
+/// compare and hash (`interp/enum_values.rs`, `lumen_rt/enum_values.c`).
+pub(crate) const ENUM_TAG: &str = "#tag";
+
+/// The field with payload `i` of a variant.
+pub(crate) fn payload_field(i: usize) -> String {
+    format!("#{i}")
+}
+
+/// A variant of an enum without payloads: the string `Color.Red`, also for an
+/// enum from another module.
+fn unit_value(en: &str, variant: &str) -> Expr {
+    let name = crate::imports::source_name(en);
+    Expr::Str(std::sync::Arc::new(format!("{name}.{variant}").into()))
+}
+
+/// `Shape.Box/2`: the variant and how many payloads it has. The struct has
+/// room for the longest variant, so the value must know which fields count.
+fn variant_tag(en: &str, v: &EnumVariant) -> Expr {
+    Expr::Str(std::sync::Arc::new(format!("{en}.{}/{}", v.name, v.fields.len()).into()))
+}
+
 fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
     let mut fields = Vec::with_capacity(1 + max_arity);
     fields.push(Field {
-        name: "_tag".into(),
+        name: ENUM_TAG.into(),
         ty: Type::Named("str".into()),
         is_volatile: false,
         bit_width: None,
@@ -1399,124 +1423,20 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
     });
     for i in 0..max_arity {
         fields.push(Field {
-            name: format!("_{i}"),
+            name: payload_field(i),
             ty: Type::Dynamic,
             is_volatile: false,
             bit_width: None,
             default: None,
         });
     }
-    let mut eq_body = vec![
-        Stmt::If {
-            cond: Expr::Binary {
-                op: BinOp::Ne,
-                lhs: Box::new(Expr::Call {
-                    callee: Box::new(Expr::Ident("type".into())),
-                    args: vec![Expr::Ident("other".into())],
-                }),
-                rhs: Box::new(Expr::Str(std::sync::Arc::new("struct".into()))),
-            },
-            then: vec![Stmt::Return(Some(Expr::Bool(false)))],
-            elifs: Vec::new(),
-            els: None,
-        },
-        Stmt::Let {
-            name: "#enum_eq_ok".into(),
-            mutable: true,
-            ty: Type::Unknown,
-            value: Expr::Bool(false),
-        },
-    ];
-    let mut try_body = vec![Stmt::If {
-        cond: Expr::Binary {
-            op: BinOp::Eq,
-            lhs: Box::new(Expr::Field {
-                obj: Box::new(Expr::SelfExpr),
-                name: "_tag".into(),
-            }),
-            rhs: Box::new(Expr::Field {
-                obj: Box::new(Expr::Ident("other".into())),
-                name: "_tag".into(),
-            }),
-        },
-        then: {
-            let mut inner = Vec::new();
-            let mut cur_then = vec![Stmt::Assign {
-                target: Expr::Ident("#enum_eq_ok".into()),
-                value: Expr::Bool(true),
-            }];
-            for i in (0..max_arity).rev() {
-                let fname = format!("_{i}");
-                cur_then = vec![Stmt::If {
-                    cond: Expr::Binary {
-                        op: BinOp::Eq,
-                        lhs: Box::new(Expr::Field {
-                            obj: Box::new(Expr::SelfExpr),
-                            name: fname.clone(),
-                        }),
-                        rhs: Box::new(Expr::Field {
-                            obj: Box::new(Expr::Ident("other".into())),
-                            name: fname,
-                        }),
-                    },
-                    then: cur_then,
-                    elifs: Vec::new(),
-                    els: None,
-                }];
-            }
-            inner.extend(cur_then);
-            inner
-        },
-        elifs: Vec::new(),
-        els: None,
-    }];
-    eq_body.push(Stmt::Try {
-        body: std::mem::take(&mut try_body),
-        catch_var: "#enum_eq_err".into(),
-        catch_body: vec![Stmt::Assign {
-            target: Expr::Ident("#enum_eq_ok".into()),
-            value: Expr::Bool(false),
-        }],
-    });
-    eq_body.push(Stmt::Return(Some(Expr::Ident("#enum_eq_ok".into()))));
-    let eq_fn = FnDef {
-        name: "__eq__".into(),
-        type_params: Vec::new(),
-        params: vec![
-            Param {
-                name: "self".into(),
-                ty: Type::Named("Self".into()),
-                default: None,
-                is_restrict: false,
-                is_rest: false,
-            },
-            Param {
-                name: "other".into(),
-                ty: Type::Dynamic,
-                default: None,
-                is_restrict: false,
-                is_rest: false,
-            },
-        ],
-        ret: Type::Named("bool".into()),
-        body: eq_body,
-        exported: false,
-        is_pub: ed.is_pub,
-        is_method: true,
-        is_unsafe: false,
-        fallible: false,
-        attrs: Vec::new(),
-        abi: None,
-        is_async: false,
-        line: 0,
-    };
     StructDef {
         name: ed.name.clone(),
         type_params: Vec::new(),
         trait_name: None,
         target_type_args: Vec::new(),
         fields,
-        methods: vec![eq_fn],
+        methods: Vec::new(),
         is_pub: ed.is_pub,
         repr_c: false,
         packed: false,
@@ -1577,10 +1497,7 @@ fn collect_match_chain(
     let mut c_mixed = false;
     collect_enum_is_variants(cond, &mut c_pairs, &mut c_mixed);
     // Check if `then` is a guarded arm emitted by `lower_match_chain` (`let ...; if guard { ... } else { next }`).
-    let is_guarded_arm = then
-        .last()
-        .is_some_and(|s| matches!(s, Stmt::If { els: Some(eb), .. } if eb.len() == 1 && has_enum_is_stmt(&eb[0])));
-    if !is_guarded_arm {
+    if !is_guarded_arm(then, els) {
         pairs.extend(c_pairs);
         *mixed |= c_mixed;
     } else if let Some(Stmt::If { els: Some(eb), .. }) = then.last() {
@@ -1595,6 +1512,21 @@ fn collect_match_chain(
         } else {
             *saw_default = true;
         }
+    }
+}
+
+/// Whether `then` is the body of a case with a guard: it ends in
+/// `if guard: ... else: <the cases after it>`, and the same cases are in `els`.
+/// A body that ends in a `match` of its own looks alike, but its cases differ.
+fn is_guarded_arm(then: &[Stmt], els: &Option<Vec<Stmt>>) -> bool {
+    let (Some(Stmt::If { els: Some(inner), .. }), Some(outer)) = (then.last(), els) else {
+        return false;
+    };
+    match (&inner[..], &outer[..]) {
+        ([next @ Stmt::If { cond: a, .. }], [Stmt::If { cond: b, .. }]) => {
+            has_enum_is_stmt(next) && format!("{a:?}") == format!("{b:?}")
+        }
+        _ => false,
     }
 }
 
@@ -1613,20 +1545,21 @@ fn has_enum_is_stmt(s: &Stmt) -> bool {
     }
 }
 
+/// The enum with payloads whose variants the match covers without a default.
 fn check_match_exhaustiveness(
     stmt: &Stmt,
     enums: &HashMap<String, LoweredEnumInfo>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut pairs = Vec::new();
     let mut mixed = false;
     let mut saw_default = false;
     collect_match_chain(stmt, &mut pairs, &mut mixed, &mut saw_default);
     if saw_default || mixed || pairs.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let first_en = &pairs[0].0;
     if pairs.iter().any(|(en, _)| en != first_en) {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(info) = enums.get(first_en) {
         let covered: HashSet<&str> = pairs.iter().map(|(_, vn)| vn.as_str()).collect();
@@ -1644,8 +1577,34 @@ fn check_match_exhaustiveness(
                 missing.join(", ")
             ));
         }
+        if info.has_payload {
+            return Ok(Some(first_en.clone()));
+        }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Such a match does nothing for a value that is not of the enum, which would
+/// hide the mistake.
+fn refuse_other_values(stmt: &mut Stmt, en: String) {
+    let Stmt::If { cond, then, els, .. } = stmt else { return };
+    if matches!(cond, Expr::Bool(true)) && els.is_none() {
+        return refuse_other_values(&mut then[0], en);
+    }
+    if is_guarded_arm(then, els) {
+        if let Some(Stmt::If { els: Some(next), .. }) = then.last_mut() {
+            refuse_other_values(&mut next[0], en.clone());
+        }
+    }
+    match els {
+        Some(next) if next.len() == 1 && has_enum_is_stmt(&next[0]) => refuse_other_values(&mut next[0], en),
+        Some(_) => {}
+        None => {
+            let name = crate::imports::source_name(&en);
+            let text = format!("this match covers the variants of {name}, and the value is not one: add `case _:` for other values");
+            *els = Some(vec![Stmt::Raise(Expr::Str(std::sync::Arc::new(text.into())))]);
+        }
+    }
 }
 
 fn lower_item_enums(it: &mut Item, enums: &HashMap<String, LoweredEnumInfo>) -> Result<(), String> {
@@ -1700,7 +1659,9 @@ fn lower_stmt_enums(
     check_exhaust: bool,
 ) -> Result<(), String> {
     if check_exhaust && has_enum_is_stmt(s) {
-        check_match_exhaustiveness(s, enums)?;
+        if let Some(covered) = check_match_exhaustiveness(s, enums)? {
+            refuse_other_values(s, covered);
+        }
     }
     let is_chain_root = has_enum_is_stmt(s);
     match s {
@@ -1728,8 +1689,7 @@ fn lower_stmt_enums(
             if is_wrapped_chain {
                 lower_stmt_enums(&mut then[0], enums, false)?;
             } else {
-                let is_guarded_arm = is_chain_root
-                    && then.last().is_some_and(|st| matches!(st, Stmt::If { els: Some(eb), .. } if eb.len() == 1 && has_enum_is_stmt(&eb[0])));
+                let is_guarded_arm = is_chain_root && is_guarded_arm(then, els);
                 let tlen = then.len();
                 for (idx, st) in then.iter_mut().enumerate() {
                     if is_guarded_arm && idx + 1 == tlen {
@@ -1802,24 +1762,19 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
             let info = enums
                 .get(en)
                 .ok_or_else(|| format!("unknown enum '{en}'"))?;
-            if !info.def.variants.iter().any(|v| **vn == *v.name) {
+            let Some(v) = info.def.variants.iter().find(|v| **vn == *v.name) else {
                 return Err(format!("{en} has no variant {vn}"));
-            }
-            let tag_str = Expr::Str(std::sync::Arc::new(format!("{en}.{vn}").into()));
+            };
             *e = if info.has_payload {
-                Expr::Binary {
-                    op: BinOp::Eq,
-                    lhs: Box::new(Expr::Field {
-                        obj: Box::new(subj),
-                        name: "_tag".into(),
-                    }),
-                    rhs: Box::new(tag_str),
+                Expr::Call {
+                    callee: Box::new(Expr::Ident(crate::builtin_names::IS_VARIANT.into())),
+                    args: vec![subj, variant_tag(en, v)],
                 }
             } else {
                 Expr::Binary {
                     op: BinOp::Eq,
                     lhs: Box::new(subj),
-                    rhs: Box::new(tag_str),
+                    rhs: Box::new(unit_value(en, &v.name)),
                 }
             };
             return Ok(());
@@ -1849,7 +1804,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into())));
+                full_args.push(variant_tag(en, v));
                 full_args.append(args);
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
@@ -1873,7 +1828,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     .find(|v| v.name == *name)
                     .ok_or_else(|| format!("{en} has no variant {name}"))?;
                 if !info.has_payload {
-                    *e = Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into()));
+                    *e = unit_value(en, name);
                     return Ok(());
                 }
                 if !v.fields.is_empty() {
@@ -1883,7 +1838,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into())));
+                full_args.push(variant_tag(en, v));
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
                 }

@@ -1,6 +1,7 @@
 //! Function and method calls.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 
 impl LlvmGen {
     pub(super) fn gen_call(
@@ -114,17 +115,18 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call i64 @lumen_list_enumerate(i64 {v})");
                 return Ok(r);
             }
-            "zip" => {
+            "zip" | IS_VARIANT => {
                 self.check_arity(&name, args.len(), 2)?;
-                self.need_call("lumen_list_zip", 2);
+                let sym = if name == "zip" { "lumen_list_zip" } else { "lumen_is_variant" };
+                self.need_call(sym, 2);
                 let a = self.gen_expr(&args[0], ctx, out)?;
                 let b = self.gen_expr(&args[1], ctx, out)?;
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_list_zip(i64 {a}, i64 {b})");
+                let _ = writeln!(out, "  {r} = call i64 @{sym}(i64 {a}, i64 {b})");
                 return Ok(r);
             }
             "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "byte" | "is_digit"
-            | "is_alpha" | "is_space" | "likely" | "unlikely" => {
+            | "is_alpha" | "is_space" | "likely" | "unlikely" | IS_STRUCT => {
                 self.check_arity(&name, args.len(), 1)?;
                 let sym = match name.as_str() {
                     "sum" => "lumen_sum",
@@ -133,6 +135,7 @@ impl LlvmGen {
                     "abs" => "lumen_abs",
                     "round" => "lumen_round",
                     "type" => "lumen_type",
+                    IS_STRUCT => "lumen_is_struct",
                     "ord" => "lumen_ord",
                     "chr" => "lumen_chr",
                     "byte" => "lumen_byte",

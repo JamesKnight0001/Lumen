@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::{LumenMap, Value};
+use super::{enum_values, LumenMap, Value};
 
 /// How often a search starts again because a method changed the map.
 const MAX_RESTARTS: u32 = 1000;
@@ -21,7 +21,8 @@ const MAX_RESTARTS: u32 = 1000;
 /// Where a stored struct key is listed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tag {
-    /// Has `__eq__`; `__hash__` gave this value.
+    /// Has `__eq__`; `__hash__` gave this value. Or a value of an enum with
+    /// payloads, with the hash of its contents.
     Hashed(i64),
     /// Has `__eq__` but no `__hash__`: all such keys share one bucket.
     Unhashed,
@@ -139,7 +140,7 @@ impl LumenMap {
 
 /// An engine that can run the methods of a map key. The map operations of the
 /// language are here, so that both engines share them.
-pub(crate) trait MapHost {
+pub(crate) trait MapHost: Sized {
     /// Calls a method of a struct; `None` when it has no such method.
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>>;
     fn has_key_method(&mut self, recv: &Value, name: &str) -> bool;
@@ -155,6 +156,20 @@ pub(crate) trait MapHost {
         }
     }
 
+    /// Where a key is listed whose `__hash__` gave `hash`.
+    fn key_tag(&mut self, key: &Value, hash: Option<i64>) -> Result<StructTag, String> {
+        Ok(StructTag(if self.has_key_method(key, "__eq__") {
+            hash.map_or(Tag::Unhashed, Tag::Hashed)
+        } else if enum_values::is_enum_value(key) {
+            Tag::Hashed(match hash {
+                Some(hash) => hash,
+                None => enum_values::hash(self, key)?,
+            })
+        } else {
+            Tag::Identity(address(key))
+        }))
+    }
+
     /// The slot of a struct key, and the tag to file it under if it is new.
     fn find_struct_key(
         &mut self,
@@ -162,11 +177,7 @@ pub(crate) trait MapHost {
         key: &Value,
     ) -> Result<(Option<usize>, StructTag), String> {
         let hash = self.key_hash(key)?;
-        let own = if self.has_key_method(key, "__eq__") {
-            hash.map_or(Tag::Unhashed, Tag::Hashed)
-        } else {
-            Tag::Identity(address(key))
-        };
+        let StructTag(own) = self.key_tag(key, hash)?;
         // A key without __eq__ can still equal a stored key that has one.
         let probe = match own {
             Tag::Identity(_) => hash.map_or(own, Tag::Hashed),
@@ -182,11 +193,8 @@ pub(crate) trait MapHost {
             restarts += 1;
             let pending = m.borrow().pending_key();
             if let Some((slot, stored)) = pending {
-                let tag = if self.has_key_method(&stored, "__eq__") {
-                    self.key_hash(&stored)?.map_or(Tag::Unhashed, Tag::Hashed)
-                } else {
-                    Tag::Identity(address(&stored))
-                };
+                let hash = self.key_hash(&stored)?;
+                let StructTag(tag) = self.key_tag(&stored, hash)?;
                 let mut map = m.borrow_mut();
                 let still_there = matches!(map.key_at(slot), Some(k) if address(k) == address(&stored));
                 if still_there {
@@ -200,13 +208,7 @@ pub(crate) trait MapHost {
             let candidates = m.borrow().candidates(probe, key);
             for (slot, stored, identical) in candidates {
                 let equal = identical || {
-                    match self.key_method(stored, "__eq__", vec![key.clone()]) {
-                        Some(result) => {
-                            let answer = result?;
-                            self.key_truthy(&answer)?
-                        }
-                        None => false,
-                    }
+                    super::content_eq::equal(self, &stored, key)?
                 };
                 if m.borrow().struct_version() != version {
                     continue 'search;

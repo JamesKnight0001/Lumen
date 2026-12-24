@@ -454,12 +454,19 @@ fn mangle_ty_part(t: &Type) -> String {
     }
 }
 
+/// Functions keep a plain name, which tools see as a symbol. The name of a type
+/// must also lead back to the source, since `type` and `print` show it.
+fn instance_fn_name(base: &str, args: &[Type]) -> String {
+    let parts: Vec<String> = args.iter().map(mangle_ty_part).collect();
+    [&[base.to_string()], &parts[..]].concat().join("__")
+}
+
 fn mangle_name(base: &str, args: &[Type]) -> String {
     if args.is_empty() {
         return base.to_string();
     }
     let parts: Vec<String> = args.iter().map(mangle_ty_part).collect();
-    format!("{base}__{}", parts.join("__"))
+    crate::imports::instance_name(base, &parts)
 }
 
 impl MonoCtx {
@@ -732,7 +739,7 @@ impl MonoCtx {
             .get(&(sname.to_string(), mname.to_string()))
             .ok_or_else(|| format!("unknown generic method '{sname}.{mname}'"))?
             .clone();
-        let mangled = mangle_name(mname, &args);
+        let mangled = instance_fn_name(mname, &args);
         if self
             .inst_methods
             .contains_key(&(sname.to_string(), mangled.clone()))
@@ -777,7 +784,7 @@ impl MonoCtx {
             .get(name)
             .ok_or_else(|| format!("unknown generic function '{name}'"))?
             .clone();
-        let mangled = mangle_name(name, &args);
+        let mangled = instance_fn_name(name, &args);
         if self.inst_fns.contains_key(&mangled) {
             return Ok(mangled);
         }

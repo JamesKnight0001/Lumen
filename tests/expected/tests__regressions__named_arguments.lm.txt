@@ -13,7 +13,7 @@ eval 1
 eval 2
 Point(x: 1, y: 5) Point(x: 3, y: 1) Point(x: 12, y: 10) Point(x: 3, y: 0)
 Circle(r: 6) Circle(r: 8)
-Shape(_tag: "Shape.Box", _0: 2, _1: 1)
+Shape.Box(2, 1)
 2 6
 11
 10 4 3 Box(size: 3, factor: 3)

@@ -22,6 +22,13 @@ use std::collections::HashSet;
 const FN_PREFIX: &str = "__lm_m0__";
 const VAR_PREFIX: &str = "__lm_m00__";
 
+/// `__lm_is_struct(v)`: whether `v` is a struct or a value of an enum with
+/// payloads. Only the compiler writes these names.
+pub(crate) const IS_STRUCT: &str = "__lm_is_struct";
+/// `__lm_is_variant(v, tag)`: whether `v` is a value of an enum with payloads
+/// that has this tag. A `match` on any value may ask.
+pub(crate) const IS_VARIANT: &str = "__lm_is_variant";
+
 /// Every name the engines resolve to a builtin function in `name(args)`.
 pub(crate) fn is_builtin_fn(name: &str) -> bool {
     matches!(
@@ -49,6 +56,8 @@ pub(crate) fn is_builtin_fn(name: &str) -> bool {
             | "exit"
             | "assert"
             | "type"
+            | IS_STRUCT
+            | IS_VARIANT
             | "range"
             | "enumerate"
             | "zip"

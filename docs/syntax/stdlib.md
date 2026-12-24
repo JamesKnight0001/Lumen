@@ -27,7 +27,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `sum(list)` | sum (int if all ints, else float) | `sum([1,2,3])` -> `6` |
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
-| `type(v)` | runtime type name as a string | `type(3.5)` -> `"f64"` |
+| `type(v)` | runtime type name as a string; for a struct its name | `type(3.5)` -> `"f64"` |
 | `assert(cond)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition | `assert(3 > 0)` |
 | `ord(c)` | code point of the first character, or the byte of a part of one such as `s[i]` | `ord("€")` -> `8364` |
 | `chr(n)` | the character of a code point | `chr(8364)` -> `"€"` |
@@ -281,8 +281,8 @@ let data = json.parse("{\"ok\":true,\"n\":3}")   # nil if invalid
 print(data["n"])                                  # 3
 ```
 
-`json.stringify(v)` (lists->arrays, maps->objects, `nil`->`null`, functions/structs
-->`null`, and so are `inf` and `nan`, which JSON cannot write) and `json.parse(s)` (objects->maps, arrays->lists, or `nil` if invalid).
+`json.stringify(v)` (lists->arrays, maps->objects, `nil`->`null`, functions, structs and
+values of an enum with payloads->`null`, and so are `inf` and `nan`, which JSON cannot write) and `json.parse(s)` (objects->maps, arrays->lists, or `nil` if invalid).
 An integer that does not fit in 64 bits becomes a float. Lists and objects can
 be 128 deep.
 

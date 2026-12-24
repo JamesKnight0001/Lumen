@@ -218,6 +218,13 @@ fn callable(ty: &Type, value: Option<&Expr>) -> Option<bool> {
     }
 }
 
+/// What a variable must hold to have the method that a call names.
+enum Holds {
+    /// Anything but nil.
+    Value,
+    Struct,
+}
+
 /// Internal names have the shape `imports::demangle_message` removes. Nested
 /// scopes get distinct names.
 fn internal(depth: usize, name: &str) -> String {
@@ -649,8 +656,8 @@ impl Pass {
                     || (name == "get" && args.len() == 2);
                 // The kind a variable must not, or must, hold.
                 let test = match (of_values, self.methods.contains(name)) {
-                    (true, _) => Some((BinOp::Ne, "nil")),
-                    (_, true) => Some((BinOp::Eq, "struct")),
+                    (true, _) => Some(Holds::Value),
+                    (_, true) => Some(Holds::Struct),
                     _ => None,
                 };
                 self.module_call(&module, test, e);
@@ -696,7 +703,7 @@ impl Pass {
     /// Resolve `module.f(...)`: a method of the variable `module` once that is
     /// bound, else the module's function. `test` is what the variable's type
     /// must pass for it to have such a method, if any value does.
-    fn module_call(&mut self, module: &str, test: Option<(BinOp, &str)>, e: &mut Expr) {
+    fn module_call(&mut self, module: &str, test: Option<Holds>, e: &mut Expr) {
         let Some(depth) = self.lookup(module) else {
             return;
         };
@@ -708,7 +715,7 @@ impl Pass {
             **obj = Expr::Ident(self.use_variable(depth, module, Init::Nothing));
             return;
         }
-        let Some((op, kind)) = test else {
+        let Some(test) = test else {
             return;
         };
         if !(self.dynamic && self.type_is_builtin) {
@@ -722,13 +729,19 @@ impl Pass {
         }
         let module_call = std::mem::replace(e, Expr::Nil);
         *e = Expr::IfElse {
-            cond: Box::new(Expr::Binary {
-                op,
-                lhs: Box::new(Expr::Call {
-                    callee: Box::new(Expr::Ident("type".to_string())),
+            cond: Box::new(match test {
+                Holds::Value => Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs: Box::new(Expr::Call {
+                        callee: Box::new(Expr::Ident("type".to_string())),
+                        args: vec![var],
+                    }),
+                    rhs: Box::new(Expr::Str(std::sync::Arc::new("nil".to_string().into()))),
+                },
+                Holds::Struct => Expr::Call {
+                    callee: Box::new(Expr::Ident(crate::builtin_names::IS_STRUCT.into())),
                     args: vec![var],
-                }),
-                rhs: Box::new(Expr::Str(std::sync::Arc::new(kind.to_string().into()))),
+                },
             }),
             then: Box::new(method_call),
             els: Box::new(module_call),
@@ -771,7 +784,10 @@ impl Pass {
                     callable = Expr::Binary {
                         op: BinOp::Or,
                         lhs: Box::new(callable),
-                        rhs: Box::new(is_a("struct")),
+                        rhs: Box::new(Expr::Call {
+                            callee: Box::new(Expr::Ident(crate::builtin_names::IS_STRUCT.into())),
+                            args: vec![var.clone()],
+                        }),
                     };
                 }
                 let choose = |then: Expr, els: Expr| Expr::IfElse {

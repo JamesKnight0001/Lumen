@@ -117,7 +117,7 @@ impl Parser {
                                     ty: Type::Unknown,
                                     value: Expr::Field {
                                         obj: Box::new(subref.clone()),
-                                        name: format!("_{idx}"),
+                                        name: crate::typecheck::payload_field(idx),
                                     },
                                 },
                             );
@@ -675,7 +675,7 @@ impl Parser {
                             ty: Type::Unknown,
                             value: Expr::Field {
                                 obj: Box::new(subref.clone()),
-                                name: format!("_{idx}"),
+                                name: crate::typecheck::payload_field(idx),
                             },
                         },
                     );
@@ -1083,7 +1083,7 @@ impl Parser {
                                     bn,
                                     Expr::Field {
                                         obj: Box::new(subref.clone()),
-                                        name: format!("_{idx}"),
+                                        name: crate::typecheck::payload_field(idx),
                                     },
                                 ));
                             }

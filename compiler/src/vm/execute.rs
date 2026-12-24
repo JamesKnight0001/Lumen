@@ -1105,7 +1105,7 @@ impl Vm {
                                 let m = &self.prog.names[*module_name as usize];
                                 let f = if m == "parallel"
                                     || (m == "heap" && self.prog.defines("__lt__"))
-                                    || (m == "set" && self.prog.defines("__eq__"))
+                                    || (m == "set" && self.prog.has_searched_keys())
                                 {
                                     None
                                 } else {

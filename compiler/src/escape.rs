@@ -13,6 +13,7 @@
 //! Safe positions: method receiver `x.m(..)`, index/field read or assign target,
 //! `len/print/str/..` arg, `for _ in x`, and plain reads in arithmetic/conditions.
 
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 use crate::ast::{BinOp, Expr, FStrPart, Item, Program, Stmt};
 use std::collections::HashSet;
 
@@ -49,7 +50,7 @@ fn safe_method(name: &str) -> bool {
 fn safe_builtin(name: &str) -> bool {
     matches!(
         name,
-        "len" | "print" | "println" | "str" | "type" | "drop" | "repr"
+        "len" | "print" | "println" | "str" | "type" | "drop" | "repr" | IS_STRUCT | IS_VARIANT
     )
 }
 

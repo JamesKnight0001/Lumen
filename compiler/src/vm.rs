@@ -291,6 +291,12 @@ impl CompiledProgram {
         self.methods.values().any(|m| m.contains_key(mname))
     }
 
+    /// Whether a struct key can equal another one.
+    fn has_searched_keys(&self) -> bool {
+        self.defines("__eq__")
+            || self.structs.iter().any(|s| s.fields.first().is_some_and(|f| f.name == crate::typecheck::ENUM_TAG))
+    }
+
     fn method_id(&self, sname: &str, mname: &str) -> Option<u32> {
         self.methods.get(sname)?.get(mname).copied()
     }
@@ -1559,12 +1565,7 @@ impl Vm {
                     };
                 }
                 let snap = fields.borrow().clone();
-                let mut parts = Vec::with_capacity(snap.len());
-                for (k, val) in &snap {
-                    let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(LStr::entry(k.as_bytes(), &vs));
-                }
-                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
+                crate::interp::enum_values::struct_text(name, &snap, |v| self.format_val(v, false, depth + 1))
             }
             other => Ok(other.to_string().into()),
         }
