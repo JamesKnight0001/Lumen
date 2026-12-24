@@ -59,7 +59,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         module: "#types",
         name: "slice",
         arity: 1,
-        symbol: "lumen_types_copy",
+        symbol: "lumen_types_slice",
         // Writes to a slice reach the array, which the lists here cannot do.
         eval: |_| Err("a slice in a `@nogc` function needs a native program, use `lumen build`".into()),
     },
@@ -67,7 +67,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         module: "#types",
         name: "copy_array",
         arity: 1,
-        symbol: "lumen_types_copy",
+        symbol: "lumen_types_copy_array",
         eval: |a| Ok(crate::struct_copies::field(arg(a, 0)?)),
     },
     ModuleFn {
@@ -226,6 +226,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 0,
         symbol: "lumen_math_inf",
         eval: |_| Ok(Value::Float(f64::INFINITY)),
+    },
+    ModuleFn {
+        module: "math",
+        name: "nan",
+        arity: 0,
+        symbol: "lumen_math_nan",
+        eval: |_| Ok(Value::Float(f64::NAN)),
     },
     ModuleFn {
         module: "math",
@@ -474,7 +481,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let k = match arg(a, 0)? {
                 Value::Int(n) => *n,
-                v => as_f(v)? as i64,
+                v => match as_f(v)? {
+                    x if x.fract() == 0.0 => x as i64,
+                    _ => return Err("math.factorial needs a whole number".into()),
+                },
             };
             if k < 0 {
                 return Ok(Value::Int(0));

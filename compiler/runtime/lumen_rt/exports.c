@@ -64,6 +64,7 @@ LumenVal lumen_math_pi(void){ return lumen_from_double(3.14159265358979311600); 
 LumenVal lumen_math_e(void){ return lumen_from_double(2.71828182845904509080); }
 LumenVal lumen_math_tau(void){ return lumen_from_double(6.28318530717958623200); }
 LumenVal lumen_math_inf(void){ return lumen_from_double(1.0/0.0); }
+LumenVal lumen_math_nan(void){ return lumen_from_double((double)NAN); }
 
 static int64_t lumen_num_to_i64(LumenVal v, const char *what) {
     if (is_int(v)) return lumen_to_int(v);
@@ -96,7 +97,13 @@ LumenVal lumen_math_lcm(LumenVal a, LumenVal b){
 }
 
 LumenVal lumen_math_factorial(LumenVal n){
-    int64_t k = lumen_num_to_i64(n, "factorial number out of range");
+    int64_t k;
+    if (is_int(n)) k = lumen_to_int(n);
+    else {
+        double x = rt_number(n, "math.factorial");
+        if (!isfinite(x) || x != floor(x)) lumen_die("math.factorial needs a whole number");
+        k = x < -9e18 ? -1 : x > 9e18 ? INT64_MAX : (int64_t)x;
+    }
     if (k < 0) return lumen_from_int(0);
     if (k > 20) {
         char msg[120];

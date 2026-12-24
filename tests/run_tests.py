@@ -254,6 +254,7 @@ CASES = [
     ("tests/regressions/cube_root.lm", "both", None),  # the nearest float, whatever the C library rounds to
     ("tests/regressions/nogc_cube_root.lm", "both_llvm", None),  # and the same in @nogc code
     ("tests/regressions/low_level_struct_copies.lm", "both_llvm", None),
+    ("tests/regressions/math_of_large_numbers.lm", "both_llvm", None),
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
     ("tests/regressions/calls_inside_casts.lm", "both", None),  # they count when a parameter gets a machine type
     ("tests/regressions/casts_to_float.lm", "both", None),

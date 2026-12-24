@@ -167,9 +167,9 @@ print(math.pow(2.0, 10.0))  # 1024.0
 | Rounding and sign | `floor`, `ceil`, `round`, `trunc`, `sign`, `abs` |
 | Other arithmetic | `min(x,y)`, `max(x,y)`, `hypot(x,y)`, `fmod(x,y)`, `copysign(x,y)`, `deg(x)`, `rad(x)` |
 | Predicates | `isnan`, `isinf`, `isfinite` |
-| Integer results | `gcd(a,b)`, `lcm(a,b)`, `factorial(n)` (zero for negative `n`; an error above 20, where the result no longer fits in an int) |
+| Integer results | `gcd(a,b)`, `lcm(a,b)`, `factorial(n)` (zero for negative `n`; an error for a fraction, and above 20, where the result no longer fits in an int) |
 
-`math.pi`, `math.e`, `math.tau` and `math.inf` are numbers. The parentheses in
+`math.pi`, `math.e`, `math.tau`, `math.inf` and `math.nan` are numbers. The parentheses in
 `math.pi()` may be left out.
 
 ## The `os` module (`import os`)

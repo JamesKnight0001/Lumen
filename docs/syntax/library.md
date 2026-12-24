@@ -176,7 +176,7 @@ Messages go to the error output, as `[INFO] text`.
 
 ## math
 
-Arguments are ints or floats. Every result is a float, also for whole numbers, except `gcd`, `lcm` and `factorial`. Angles are in radians. A result that no number can express is `NaN` or `inf`, not an error. A value that is not a number raises.
+Arguments are ints or floats. Every result is a float, also for whole numbers, except `gcd`, `lcm` and `factorial`. Angles are in radians. A result that no number can express is `NaN` or `inf`, not an error. A value that is not a number raises. The last digit of a result can differ between Windows and Linux.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -184,6 +184,7 @@ Arguments are ints or floats. Every result is a float, also for whole numbers, e
 | `math.e()` | The number e. | `math.e()` -> `2.718281828459045` |
 | `math.tau()` | Two times pi. | `math.tau()` -> `6.283185307179586` |
 | `math.inf()` | Positive infinity. | `-math.inf()` -> `-inf` |
+| `math.nan()` | The value that is not a number. It equals nothing, not even itself. | `math.isnan(math.nan())` -> `true` |
 | `math.abs(x)` | The value without its sign. | `math.abs(-3)` -> `3.0` |
 | `math.sign(x)` | `1.0`, `-1.0`, or `0.0` for zero and `NaN`. | `math.sign(-4)` -> `-1.0` |
 | `math.copysign(x, y)` | `x` with the sign of `y`. | `math.copysign(3, -0.0)` -> `-3.0` |
@@ -280,7 +281,7 @@ Text work on paths; nothing here reads the disk except `abs`, which asks for the
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `path.join(a, b, ...)` | Two or more parts as one normalized path. If `b` is absolute, the result is `b`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
+| `path.join(a, b)` | Two or more parts as one normalized path. If `b` is absolute, the result is `b`.  More parts may follow: `path.join(a, b, c)`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
 | `path.dirname(path)` | The part before the last separator, or `""`. | `path.dirname("a/b/c.txt")` -> `a/b` |
 | `path.basename(path)` | The last part of the path. | `path.basename("a/b/c.txt")` -> `c.txt` |
 | `path.stem(path)` | The last part without its extension. | `path.stem("a/b.tar.gz")` -> `b.tar` |

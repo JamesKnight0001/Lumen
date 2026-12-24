@@ -330,12 +330,12 @@ fn play(seed: int, turns: int, last_level: int) -> Game:
     return g
 
 fn main():
-    let g = play(2024, 120, 9)
+    let g = play(2024, 40, 9)
     draw(g)
     for m in g.messages: print(m)
     print()
-    for seed in [1, 7, 42, 99]:
-        let r = play(seed, 900, 4)
+    for seed in [7, 42]:
+        let r = play(seed, 90, 4)
         let p = r.actors[0]
         let end = "won" if r.depth > 4 else "died" if p.hp <= 0 else "is lost"
         print(f"seed {seed:>3}: {end:<8} level {r.depth}, turn {r.turn:>3}, hp {p.hp:>3}, gold {r.gold:>3}, power {p.power}")

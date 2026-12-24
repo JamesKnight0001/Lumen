@@ -1,0 +1,29 @@
+# Large arguments need the whole of pi. The expected values are from Python.
+import math
+
+fn show(name, x): print(f"{name:<14} {x:.13g}")
+
+@nogc
+fn low_level(x: f64) -> f64: return math.sin(x) + math.cos(x)
+
+show("sin(3.142)", math.sin(3.141592653589793))
+show("sin(1e15)", math.sin(1000000000000000.0))
+show("sin(1e300)", math.sin(1.0e300))
+show("sin(1.235e+17)", math.sin(1.2345678901234568e+17))
+show("cos(1.571)", math.cos(1.5707963267948966))
+show("cos(1e22)", math.cos(1.0e22))
+show("cos(1e06)", math.cos(1000000.0))
+show("tan(3.142)", math.tan(3.141592653589793))
+show("tan(1e10)", math.tan(10000000000.0))
+show("exp(8.927)", math.exp(8.926521988914864))
+show("exp(-13.77)", math.exp(-13.769088961378667))
+show("log(1e300)", math.log(1.0e300))
+show("sinh(3.5)", math.sinh(3.5))
+show("tanh(0.3)", math.tanh(0.3))
+show("2.5**-17.25", math.pow(2.5, -17.25))
+show("", 2.5 ** -17.25)
+show("1**1e+09", math.pow(1.0000001, 1000000000.0))
+show("", 1.0000001 ** 1000000000.0)
+show("19.9**19.9", math.pow(19.9, 19.9))
+show("", 19.9 ** 19.9)
+show("low level", low_level(1.0e22))
