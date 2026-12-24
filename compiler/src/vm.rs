@@ -888,6 +888,8 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
                     });
                 }
             }
+            // It has no value until the top level assigns one.
+            Item::Static { attrs, .. } if crate::scope::is_top_level_copy(attrs) => {}
             // A `static` is a VM global that functions read and assign by
             // name; it is set before the other top-level statements run.
             Item::Static { name, value, ty, .. } => {

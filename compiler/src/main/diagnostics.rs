@@ -31,6 +31,7 @@ pub(super) fn error_code_for(kind: &str, msg: &str) -> &'static str {
         || msg.contains("immutable")
         || msg.contains("mismatch")
         || msg.contains("undefined")
+        || msg.contains("has no value")
         || msg.contains("unknown")
         || msg.contains("no struct named")
     {
@@ -90,7 +91,7 @@ fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, 
                 t.start > 0 && matches!(&t.tok, Tok::Ident(n) if n == name) && !(member && msg.contains("undefined"))
             });
             let (_, first) = places.next()?;
-            if !msg.contains("undefined") && places.next().is_some() {
+            if !msg.contains("undefined") && !msg.contains("has no value") && places.next().is_some() {
                 return None;
             }
             (first.start + indent, first.col + indent)
@@ -239,6 +240,7 @@ pub(super) fn fatal_compile(err: CompileError, src: &str) -> ! {
             None => ("parse", m.clone()),
         },
         CompileError::Import(m) => ("import", m.clone()),
+        CompileError::Name(m) => ("compile", m.clone()),
     };
     fatal_pretty(kind, &msg, src);
 }

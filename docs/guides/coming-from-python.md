@@ -219,8 +219,23 @@ struct Job:
 print(Job("build", nil).log_file)    # nil
 ```
 
+As in Python, a function reads top-level variables, and an assignment in a
+function makes a local variable. There is no `global` keyword: declare a value
+that functions change as `static mut`.
+
+```lumen
+let greeting = "hi"
+static mut calls: int = 0
+
+fn greet(name):
+    calls += 1
+    return f"{greeting}, {name}"
+
+print(greet("Ann"), calls)     # hi, Ann 1
+```
+
 A top-level `const` holds a value that is known when the program is compiled,
-such as a number. For a list, write a function that returns it.
+such as a number.
 
 ```lumen
 struct Dog:

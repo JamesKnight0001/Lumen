@@ -1,0 +1,98 @@
+# A named function reads the variables of the top level and sees their current
+# value, also when they change after the function is defined.
+let limit = 3
+name = "Ann"
+let seen = []
+let counts = {}
+
+fn show(label):
+    print(label, limit, name, len(seen))
+
+fn note(word):
+    seen.push(word)
+    counts[word] = counts.get(word, 0) + 1
+
+show("start")
+limit = 4
+limit += 1
+name = name + "a"
+note("a")
+note("b")
+note("a")
+show("later")
+print(seen, counts)
+
+# A variable of a loop, and one that a loop changes.
+fn square():
+    return i * i
+
+fn progress():
+    return f"{total}/{limit}"
+
+let total = 0
+for i in 0..4:
+    total += square()
+    print(i, progress())
+print("after", i, square(), total)
+
+while total > 10:
+    total -= 3
+print(progress())
+
+# A caught error, a list of functions, and a value that a lambda changes.
+fn last_error():
+    return str(problem)
+
+try:
+    raise "bad"
+catch problem:
+    print(last_error())
+print(last_error())
+
+let handlers = {"twice": fn(x) = x * 2}
+fn handle(kind, x):
+    let h = handlers[kind]
+    return h(x)
+print(handle("twice", 21))
+
+let clicks = 0
+let click = fn():
+    clicks += 1
+fn click_count() = clicks
+click()
+click()
+print(click_count(), clicks)
+
+# Methods, comprehensions, recursion and functions inside functions.
+struct Shop:
+    items: list
+
+impl Shop:
+    fn total(self):
+        return sum([prices[x] for x in self.items]) * rate
+
+let prices = {"pen": 2, "ink": 5}
+let rate = 10
+print(Shop(["pen", "ink", "pen"]).total())
+rate = 1
+print(Shop(["ink"]).total())
+
+fn outer():
+    let own = 1
+    let inner = fn(x):
+        own += x
+        return own + rate
+    inner(5)
+    return inner(5)
+print(outer())
+
+# A function that a variable holds can be called by name.
+let shout = fn(s) = s.upper()
+fn greet(who):
+    return shout("hi " + who)
+print(greet("bo"))
+shout = fn(s) = s + "!"
+print(greet("bo"))
+
+fn main():
+    print("main", limit, rate, total)

@@ -502,7 +502,6 @@ pub struct Interp {
     globals: Rc<RefCell<HashMap<String, Value>>>,
     // Narrow `static` globals (name -> machine type) that stores wrap to.
     static_narrow: HashMap<String, &'static str>,
-    closure_free_names: HashMap<String, Vec<String>>,
 
     current_line: u32,
     cabi: crate::cabi::CLayout,
@@ -572,7 +571,6 @@ impl Interp {
             externs: HashMap::new(),
             globals: Rc::new(RefCell::new(HashMap::new())),
             static_narrow: HashMap::new(),
-            closure_free_names: HashMap::new(),
             current_line: 0,
             cabi: crate::cabi::CLayout::default(),
             cur_types: HashMap::new(),
@@ -599,7 +597,6 @@ impl Interp {
             externs: self.externs.clone(),
             globals: Rc::clone(&self.globals),
             static_narrow: self.static_narrow.clone(),
-            closure_free_names: self.closure_free_names.clone(),
             current_line: self.current_line,
             cabi: self.cabi.clone(),
             cur_types: self.cur_types.clone(),
@@ -637,7 +634,6 @@ impl Interp {
     pub fn run(&mut self, prog: &Program) -> Result<(), String> {
         #[cfg(any(windows, unix))]
         let _engine_guard = crate::ffi_callbacks::enter_engine();
-        self.closure_free_names.clear();
         self.error_trace.clear();
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.cur_types.clear();
@@ -687,6 +683,8 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
+                // It has no value until the top level assigns one.
+                Item::Static { attrs, .. } if crate::scope::is_top_level_copy(attrs) => {}
                 Item::Static { name, value, ty, .. } => {
                     if let Some(t) = static_narrow_type(ty) {
                         self.static_narrow.insert(name.clone(), t);
@@ -737,9 +735,7 @@ impl Interp {
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    if self.funcs.insert(f.name.clone(), Rc::new(f.clone())).is_some() {
-                        self.closure_free_names.clear();
-                    }
+                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {

@@ -22,7 +22,7 @@ Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. O
 | Dynamic `cffi` loading and raw calls | Generational library/symbol tokens; stale handles rejected; `call_raw` takes an integer/pointer list and rejects float values | Same | Native runtime API | Native runtime API |
 | `cffi.last_error`, UTF-16 buffers, typed cbuf helpers | Supported | Supported | Existing runtime surface where provided | Existing runtime surface where provided |
 | OS threads (`thread.spawn`) | `lumen run` builds and runs the program natively | `lumen run` builds and runs the program natively | Yes | Yes |
-| `static` declarations (module-level state) | Yes | Yes | Yes | No: use `--backend llvm` |
+| `static` declarations (module-level state) | Yes | Yes | Yes | Yes, except C pointers, arrays and linker attributes |
 | `&x`, `zeroed()`, inline `asm(...)` | Requires a native build | Requires a native build | Yes | No: use `--backend llvm` |
 | Byte strings `b"..."`, see below | Read as a text string | Read as a text string | A `*u8` pointer | No: use `--backend llvm` |
 | Native callback pointers from cffi.callback | Tested on Windows and Linux. Any mix of integer, boolean, and pointer words (up to 8), with integer, boolean, pointer, or void result | Same implementation | Existing native runtime callback pool | Existing native runtime callback pool |

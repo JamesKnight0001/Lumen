@@ -336,6 +336,9 @@ impl Codegen {
             }
             Expr::Binary { op, lhs, rhs } => self.gen_binary(*op, lhs, rhs, ctx, out)?,
             Expr::Method { obj, name, args } => {
+                if self.gen_static(obj, name, args, ctx, out)? {
+                    return Ok(());
+                }
                 self.gen_method(obj, name, args, ctx, out)?;
                 self.line_after(e, ctx, out);
             }

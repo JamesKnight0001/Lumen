@@ -1,0 +1,8 @@
+import days
+import other
+let names = 3
+fn mine():
+    result = names + 1
+    return result
+print(days.day(1), days.head(), days.add("Wed"), days.day(2), days.own(), days.head())
+print(other.label(), mine(), names)

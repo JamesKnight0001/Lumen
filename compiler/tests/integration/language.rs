@@ -89,7 +89,7 @@ fn inline_source_returns_both_closure_expressions() {
 }
 
 #[test]
-fn interpreter_closures_snapshot_established_implicit_globals() {
+fn closures_made_in_functions_read_the_current_top_level_value() {
     let source = concat!(
         "fn build() = fn(): value\n",
         "fn nested() = fn(): fn(): value\n",
@@ -106,7 +106,7 @@ fn interpreter_closures_snapshot_established_implicit_globals() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "1 2 1");
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "2 2 2");
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn repl_closures_preserve_names_and_captures_between_submissions() {
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(
-        stdout.lines().any(|line| line.ends_with("lumen> 1 2")),
+        stdout.lines().any(|line| line.ends_with("lumen> 2 2")),
         "{stdout}"
     );
     assert!(

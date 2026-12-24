@@ -20,7 +20,7 @@ impl Interp {
                 for c in captures {
                     caps.push(self.eval(c, env)?);
                 }
-                Ok(self.function_value(def, caps, env))
+                Ok(Value::new_func(def, caps))
             }
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
@@ -45,7 +45,7 @@ impl Interp {
                 .or_else(|| self.globals.borrow().get(n).cloned())
                 .or_else(|| {
                     let f = self.funcs.get(n)?.clone();
-                    Some(self.function_value(f, Vec::new(), env))
+                    Some(Value::new_func(f, Vec::new()))
                 })
                 .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
             Expr::FStr(parts) => {

@@ -12,9 +12,7 @@ A raw pointer refers to memory owned by the caller, the OS, or an explicit alloc
 
 Modules using contextual `pub` (`pub fn`, `pub struct`, `pub const`, `pub static`) are scoped to their module prefix so independent packages cannot collide, and private symbols cannot be called from outside. Legacy modules with no `pub` declarations keep all top-level items visible for backward compatibility. See [Imports and modules](../syntax/imports.md).
 
-## Variables and map keys across engines
-
-Use `let` to declare new names. A bare assignment to an undeclared name creates a global in the interpreter and a slot in the current function in native builds. This affects which functions can see the name. [Variables](../syntax/variables.md)
+## Map keys across engines
 
 Integers, whole-valued float aliases, strings, booleans and `nil` compare by value and make portable map keys. Lists, maps, functions, byte buffers and structs without an `__eq__` method compare by identity in every engine: `a == a` is true, and two separately built lists with the same items are different keys. Use a scalar ID when two equal collections need to find the same entry. [Maps](../syntax/maps.md)
 
