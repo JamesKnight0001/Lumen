@@ -1,0 +1,44 @@
+   |    A     |    B     |    C     |    D     |    E     
+  1|item      |price     |count     |total     |share     
+  2|apple     |       0.5|        12|         6|  0.246914
+  3|pear, ripe|      0.75|         8|         6|  0.246914
+  4|cheese    |       4.2|       1.5|       6.3|  0.259259
+  5|bread     |         3|         2|         6|  0.246914
+  6|sum       |          |      23.5|      24.3|         1
+=(D5/$D$6)
+computed again: 8
+   |    A     |    B     |    C     |    D     |    E     
+  1|item      |price     |count     |total     |share     
+  2|apple     |       0.5|        24|        12|   0.39604
+  3|pear, ripe|      0.75|         8|         6|   0.19802
+  4|cheese    |       4.2|       1.5|       6.3|  0.207921
+  5|bread     |         3|         2|         6|   0.19802
+  6|sum       |          |      35.5|      30.3|         1
+=1+2*3^2                     19
+=-2^2                        4
+=(1+2)*3%                    0.09
+=10-4-3                      3
+="a"&1&"b"                   a1b
+=1/0                         #DIV/0!
+=IFERROR(1/0,"none")         none
+=A1+1                        #VALUE!
+=IF(B2<1,"cheap","dear")     cheap
+=AVG(B2:B5)                  2.1125
+=MAX(B2:D5)-MIN(B2:D5)       23.5
+=COUNT(A1:E6)                19
+=UPPER(A2)&LEN(A3)           APPLE10
+=1.50=3/2                    TRUE
+="b">"a"                     TRUE
+=SUM(Z1:Z9)                  0
+=ROUND(2/3,2)                0.67
+=1+                          #ERROR! the formula ends too early
+=FOO(1)                      #ERROR! unknown name FOO
+=1 2                         #ERROR! something is left over
+=(1                          #ERROR! expected )
+="open                       #ERROR! a text has no end
+=1#2                         #ERROR! unexpected #
+=5e-1*4                      2
+["11", "10", "5"]
+["#CYCLE!", "#CYCLE!", "#CYCLE!"]
+["15", "14", "7"]
+=((T$2+$B5)+T5) [27, 11] ZZ AAA

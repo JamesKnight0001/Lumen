@@ -280,7 +280,7 @@ Text work on paths; nothing here reads the disk except `abs`, which asks for the
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `path.join(a, b)` | The two parts as one normalized path. If `b` is absolute, the result is `b`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
+| `path.join(a, b, ...)` | Two or more parts as one normalized path. If `b` is absolute, the result is `b`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
 | `path.dirname(path)` | The part before the last separator, or `""`. | `path.dirname("a/b/c.txt")` -> `a/b` |
 | `path.basename(path)` | The last part of the path. | `path.basename("a/b/c.txt")` -> `c.txt` |
 | `path.stem(path)` | The last part without its extension. | `path.stem("a/b.tar.gz")` -> `b.tar` |

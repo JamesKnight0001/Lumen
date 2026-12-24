@@ -1,0 +1,8 @@
+let 1 assign 1 param 1
+into 1 out 1 store 8
+nested 1 return 1
+choose 1
+picked 100
+elements 167
+hosted caller 100 1
+arrays 1 loop 203

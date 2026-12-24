@@ -1,0 +1,40 @@
+# `case [..]` compares values and constants, and gives the other items names.
+const STOP = "stop"
+
+fn run(x):
+    match x:
+        case []: return "empty"
+        case [STOP]: return "stopped"
+        case ["go", place]: return f"go {place}"
+        case ["add", a, b] if a + b > 10: return f"big {a + b}"
+        case ["add", a, b]: return f"add {a + b}"
+        case ["say", first, *more]: return f"say {first} {more}"
+        case [*most, "end"]: return f"end {most}"
+        case [[a, b], (c, _)]: return f"nested {a} {b} {c}"
+        case [1 | 2, x]: return f"one or two, {x}"
+        case (-1, 2.5, nil, true): return "values"
+        case [_, _, _, _, _]: return "five"
+        case [only]: return f"only {only}"
+        case other: return f"other {other}"
+
+for x in [[], ["stop"], ["go", 1], ["add", 5, 6], ["add", 1, 2], ["say", 1], ["say", 1, 2, 3], [7, 8, "end"],
+          [[1, 2], [3, 4]], [2, "b"], [3, "b"], [-1, 2.5, nil, true], [1, 2, 3, 4, 5], ["x"], "go", 5, nil, {}, ["go"]]:
+    print(run(x))
+
+# The subject is computed once, and the names of a case may hide others.
+static mut CALLS: int = 0
+fn next():
+    CALLS += 1
+    return ["n", CALLS]
+
+fn main():
+    match next():
+        case ["m", n]: print("m", n)
+        case ["n", n]: print("n", n, CALLS)
+    let place = "here"
+    match ["at", place]:
+        case ["at", "there"]: print("there")
+        case ["at", place] if place == "nowhere": print("nowhere")
+        case ["at", spot]: print(spot, place)
+
+main()

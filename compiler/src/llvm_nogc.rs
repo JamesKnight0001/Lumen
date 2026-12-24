@@ -227,6 +227,15 @@ impl NativeTy {
         matches!(self, NativeTy::Vec(_, _))
     }
 
+    /// The type for a `getelementptr` from one element to the next.
+    pub(crate) fn stride(&self, cabi: &CLayout) -> String {
+        if self.is_aggregate() {
+            format!("[{} x i8]", self.elem_size(cabi))
+        } else {
+            self.llty().to_string()
+        }
+    }
+
     pub(crate) fn elem_size(&self, cabi: &CLayout) -> usize {
         match self {
             NativeTy::Void => 0,

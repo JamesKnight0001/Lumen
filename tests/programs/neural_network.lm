@@ -1,0 +1,346 @@
+# A small neural network library with automatic differentiation, and three
+# things that it learns: XOR, a circle and a sum of waves. In the style of a
+# Python developer who knows micrograd.
+
+import fs
+import json
+import math
+
+# A value in the graph of a calculation, with the gradient of the result.
+struct Value:
+    data: float
+    grad: float
+    parents: list
+    back: any
+
+fn constant(x) -> Value: return Value(float(x), 0.0, [], nil)
+
+fn lift(x):
+    return x if type(x) == "Value" else constant(x)
+
+impl Value:
+    fn __add__(self, other):
+        let b = lift(other)
+        let out = Value(self.data + b.data, 0.0, [self, b], nil)
+        out.back = fn():
+            self.grad += out.grad
+            b.grad += out.grad
+        return out
+
+    fn __mul__(self, other):
+        let b = lift(other)
+        let out = Value(self.data * b.data, 0.0, [self, b], nil)
+        out.back = fn():
+            self.grad += b.data * out.grad
+            b.grad += self.data * out.grad
+        return out
+
+    fn __neg__(self): return self * -1.0
+    fn __sub__(self, other): return self + -lift(other)
+
+    fn power(self, n):
+        let out = Value(self.data ** n, 0.0, [self], nil)
+        out.back = fn():
+            self.grad += n * self.data ** (n - 1) * out.grad
+        return out
+
+    fn tanh(self):
+        let t = math.tanh(self.data)
+        let out = Value(t, 0.0, [self], nil)
+        out.back = fn():
+            self.grad += (1.0 - t * t) * out.grad
+        return out
+
+    fn relu(self):
+        let out = Value(max(self.data, 0.0), 0.0, [self], nil)
+        out.back = fn():
+            if out.data > 0.0:
+                self.grad += out.grad
+        return out
+
+    # Goes through the graph from the result back to the inputs.
+    fn backward(self):
+        let order = []
+        let stack = [[self, 0]]
+        let visited = [self]
+        self.grad = -1.0
+        while len(stack) > 0:
+            let top = stack[len(stack) - 1]
+            let node, next = top
+            if next < len(node.parents):
+                top[1] += 1
+                let p = node.parents[next]
+                if p.grad != -1.0:
+                    p.grad = -1.0
+                    stack.push([p, 0])
+            else:
+                order.push(node)
+                stack.pop()
+        for v in order:
+            v.grad = 0.0
+        self.grad = 1.0
+        for v in reversed(order):
+            if v.back != nil:
+                v.back()
+
+# A generator of random numbers that is the same everywhere.
+struct Random:
+    state: int
+
+impl Random:
+    fn next(self) -> float:
+        self.state = (self.state * 1103515245 + 12345) % 2147483648
+        return float(self.state) / 2147483648.0
+
+    fn between(self, low, high) -> float:
+        return low + (high - low) * self.next()
+
+struct Neuron:
+    weights: list
+    bias: Value
+    activation: str
+
+impl Neuron:
+    fn __call__(self, inputs):
+        let total = self.bias
+        for w, x in zip(self.weights, inputs):
+            total = total + w * x
+        match self.activation:
+            case "tanh": return total.tanh()
+            case "relu": return total.relu()
+            case "linear": return total
+            case other: raise f"unknown activation {other}"
+
+struct Network:
+    layers: list
+
+fn network(sizes: list, activation: str, random) -> Network:
+    let layers = []
+    for i in range(len(sizes) - 1):
+        let last = i == len(sizes) - 2
+        layers.push([
+            Neuron(
+                weights=[constant(random.between(-1.0, 1.0)) for _ in range(sizes[i])],
+                bias=constant(0.0),
+                activation="linear" if last else activation,
+            )
+            for _ in range(sizes[i + 1])
+        ])
+    return Network(layers)
+
+impl Network:
+    fn __call__(self, inputs):
+        let values = [lift(x) for x in inputs]
+        for layer in self.layers:
+            values = [neuron(values) for neuron in layer]
+        return values[0]
+
+    fn parameters(self):
+        let out = []
+        for layer in self.layers:
+            for neuron in layer:
+                out.extend(neuron.weights)
+                out.push(neuron.bias)
+        return out
+
+struct Adam:
+    parameters: list
+    rate: float
+    first: list
+    second: list
+    steps: int
+
+fn adam(parameters, rate=0.05):
+    let zeros = [0.0] * len(parameters)
+    return Adam(parameters, rate, zeros, zeros.copy(), 0)
+
+impl Adam:
+    fn step(self):
+        self.steps += 1
+        for i, p in enumerate(self.parameters):
+            self.first[i] = 0.9 * self.first[i] + 0.1 * p.grad
+            self.second[i] = 0.999 * self.second[i] + 0.001 * p.grad ** 2
+            let m = self.first[i] / (1.0 - 0.9 ** self.steps)
+            let v = self.second[i] / (1.0 - 0.999 ** self.steps)
+            p.data -= self.rate * m / (math.sqrt(v) + 1e-8)
+
+fn train(net, samples, rounds, rate):
+    let optimizer = adam(net.parameters(), rate=rate)
+    let first = nil
+    let last = 0.0
+    for _ in range(rounds):
+        let loss = constant(0.0)
+        for inputs, want in samples:
+            loss = loss + (net(inputs) - want).power(2)
+        loss = loss * (1.0 / len(samples))
+        loss.backward()
+        optimizer.step()
+        last = loss.data
+        if first == nil: first = last
+    return first, last
+
+# The gradient by the rule, against the gradient by a small change.
+fn check_gradients():
+    let random = Random(7)
+    let net = network([2, 3, 1], "tanh", random)
+    let f = fn() = (net([0.5, -0.25]) - 0.3).power(2)
+    f().backward()
+    let worst = 0.0
+    for p in net.parameters():
+        let slope = p.grad
+        let old = p.data
+        p.data = old + 1e-5
+        let up = f().data
+        p.data = old - 1e-5
+        let down = f().data
+        p.data = old
+        worst = max(worst, abs(slope - (up - down) / 2e-5))
+    return worst
+
+fn accuracy(net, samples):
+    let good = 0
+    for inputs, want in samples:
+        if (net(inputs).data > 0.0) == (want > 0.0):
+            good += 1
+    return f"{100.0 * good / len(samples):.0f} %"
+
+# --- telling digits apart: several outputs, softmax and cross entropy
+
+const DIGITS = {
+    0: [".###.", "#...#", "#...#", "#...#", ".###."],
+    1: ["..#..", ".##..", "..#..", "..#..", ".###."],
+    2: ["####.", "....#", ".###.", "#....", "#####"],
+    3: ["####.", "....#", ".###.", "....#", "####."],
+    4: ["#..#.", "#..#.", "#####", "...#.", "...#."],
+}
+
+struct Classifier:
+    network: Network
+    labels: list
+
+impl Value:
+    fn exp(self):
+        let e = math.exp(self.data)
+        let out = Value(e, 0.0, [self], nil)
+        out.back = fn():
+            self.grad += e * out.grad
+        return out
+
+    fn log(self):
+        let out = Value(math.log(self.data), 0.0, [self], nil)
+        out.back = fn():
+            self.grad += out.grad / self.data
+        return out
+
+fn total(values: list) -> Value:
+    let out = constant(0.0)
+    for v in values: out = out + v
+    return out
+
+fn pixels(rows: list[str]) -> list[float]:
+    return [1.0 if c == "#" else 0.0 for row in rows for c in row]
+
+fn flip(image: list[float], at: int) -> list[float]:
+    let out = image.copy()
+    out[at] = 1.0 - out[at]
+    return out
+
+impl Classifier:
+    fn scores(self, image) -> list[Value]:
+        let values = [lift(x) for x in image]
+        for layer in self.network.layers: values = [neuron(values) for neuron in layer]
+        return values
+
+    fn chances(self, image) -> list[Value]:
+        let scores = self.scores(image)
+        # The largest score becomes 0, so that no power is too large.
+        let top = max([s.data for s in scores])
+        let powers = [(s - top).exp() for s in scores]
+        let sum = total(powers)
+        return [p * sum.power(-1) for p in powers]
+
+    fn guess(self, image) -> (int, float):
+        let best, chance = nil, -1.0
+        for label, c in zip(self.labels, self.chances(image)):
+            if c.data > chance: best, chance = label, c.data
+        return best, chance
+
+    fn learn(self, samples, rounds: int, rate: float) -> list[float]:
+        let optimizer = adam(self.network.parameters(), rate=rate)
+        let losses = []
+        for _ in range(rounds):
+            let parts = [-self.chances(image)[self.labels.index(label)].log() for image, label in samples]
+            let loss = total(parts) * (1.0 / len(parts))
+            loss.backward()
+            optimizer.step()
+            losses.append(loss.data)
+        return losses
+
+    # The numbers of the model, without the graph.
+    fn save(self, file: str):
+        let layers = [
+            [{"weights": [w.data for w in n.weights], "bias": n.bias.data, "activation": n.activation} for n in layer]
+            for layer in self.network.layers
+        ]
+        fs.write_text(file, json.stringify({"labels": self.labels, "layers": layers}))
+
+fn load(file: str) -> Classifier:
+    let saved = json.parse(fs.read_text(file))
+    let neuron = fn(n: map) = Neuron([constant(w) for w in n["weights"]], constant(n["bias"]), n["activation"])
+    return Classifier(Network([[neuron(n) for n in layer] for layer in saved["layers"]]), saved["labels"])
+
+fn check_digits():
+    let samples = [(pixels(rows), label) for label, rows in DIGITS.items()]
+    let model = Classifier(network([25, 6, len(DIGITS)], "tanh", Random(3)), DIGITS.keys())
+    let losses = model.learn(samples, 60, 0.05)
+    print(f"digits: loss falls {losses[0] > 1.0}, {losses[len(losses) - 1] < 0.1}")
+    print("  read:", [model.guess(image)[0] for image, _ in samples])
+    let chances = [c.data for c in model.chances(samples[0][0])]
+    print("  chances add up to 1:", abs(sum(chances) - 1.0) < 1e-9)
+
+    # One wrong pixel at a time.
+    let right, tried = 0, 0
+    for image, label in samples:
+        for at in range(0, 25, 3):
+            tried += 1
+            if model.guess(flip(image, at))[0] == label: right += 1
+    print(f"  with a wrong pixel: {right > tried * 3 / 4}")
+
+    let file = "digits_test.json"
+    model.save(file)
+    let again = load(file)
+    fs.remove(file)
+    let same = [again.guess(image) for image, _ in samples] == [model.guess(image) for image, _ in samples]
+    print("  loaded model is the same:", same)
+
+fn main():
+    print("gradients are right:", check_gradients() < 1e-6)
+
+    let xor = [([0.0, 0.0], -1.0), ([0.0, 1.0], 1.0), ([1.0, 0.0], 1.0), ([1.0, 1.0], -1.0)]
+    let random = Random(42)
+    let net = network([2, 4, 1], "tanh", random)
+    print("parameters:", len(net.parameters()))
+    let before, after = train(net, xor, 150, 0.05)
+    print(f"xor: better {after < before / 100}, {accuracy(net, xor)}")
+    for inputs, want in xor:
+        print(f"  {inputs} -> {net(inputs).data:+.1f} (want {want:+.0f})")
+
+    let circle = []
+    for _ in range(40):
+        let x = random.between(-1.0, 1.0)
+        let y = random.between(-1.0, 1.0)
+        circle.push(([x, y], 1.0 if x * x + y * y < 0.5 else -1.0))
+    let net2 = network([2, 8, 1], "relu", random)
+    before, after = train(net2, circle, 80, 0.05)
+    print(f"circle: better {after < before / 2}, {accuracy(net2, circle)}")
+
+    let wave = [([x / 5.0], math.sin(x / 5.0) * 0.8) for x in range(-10, 11)]
+    let net3 = network([1, 6, 1], "tanh", random)
+    before, after = train(net3, wave, 120, 0.05)
+    print(f"wave: better {after < before / 10}, error below 0.02: {after < 0.02}")
+    for x in [-2.0, -1.0, 0.0, 1.0, 2.0]:
+        let bar = round((net3([x]).data + 1.0) * 10.0)
+        print(f"  {x:>5.1f} |{" " * bar}o")
+    check_digits()
+
+main()

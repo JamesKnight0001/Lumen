@@ -87,6 +87,7 @@ pub mod small_alloc;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
+mod struct_copies;
 #[cfg(all(windows, target_env = "gnu"))]
 mod system_math;
 mod task_errors;

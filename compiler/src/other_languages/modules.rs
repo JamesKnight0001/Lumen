@@ -163,7 +163,7 @@ const FUNCTIONS: &[(&str, &str, &str)] = &[
         "shuffle",
         "go through the places from the last and swap `xs[i]` with `xs[rand.int(0, i)]`",
     ),
-    ("regex", "sub gsub", "replace_all"),
+    ("regex", "sub gsub", "write `regex.replace_all(pattern, text, with)`"),
     (
         "regex",
         "findall finditer matchAll match_all scan",

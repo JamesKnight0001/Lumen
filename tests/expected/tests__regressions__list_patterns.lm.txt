@@ -1,0 +1,21 @@
+empty
+stopped
+go 1
+big 11
+add 3
+say 1 []
+say 1 [2, 3]
+end [7, 8]
+nested 1 2 3
+one or two, b
+other [3, "b"]
+values
+five
+only x
+other go
+other 5
+other nil
+other {}
+only go
+n 1 1
+here here

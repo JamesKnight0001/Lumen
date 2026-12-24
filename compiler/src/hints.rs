@@ -14,6 +14,11 @@ struct Hint {
 
 static HINTS: &[Hint] = &[
     Hint {
+        text: "index out of range: -",
+        prefix: true,
+        help: "an index does not count from the end; the last item is xs[len(xs) - 1]",
+    },
+    Hint {
         text: "index out of range: ",
         prefix: true,
         help: "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first",

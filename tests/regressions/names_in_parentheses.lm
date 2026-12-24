@@ -7,7 +7,7 @@ e += 10
 print(c, d, e, f)
 for i, (a, b) in enumerate(xs): print(i, a, b)
 print([a + b for (a, b) in xs], [i + a for i, (a, b) in enumerate(xs)])
-print({k: [x, y] for k, (x, y) in {"p": (1, 2)}}, [a * b for (a, b) in xs if a > 1])
+print({k: [x, y] for k, (x, y) in {"p": (1, 2)}.items()}, [a * b for (a, b) in xs if a > 1])
 let ((g, h), *rest), (k, *more) = [[[1, 2], 3, 4], "xyz"]
 print(g, h, rest, k, more)
 

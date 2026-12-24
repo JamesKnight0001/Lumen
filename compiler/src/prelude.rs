@@ -18,7 +18,7 @@ pub const MODULE: &str = "<prelude>";
 
 const NAMES: &[&str] = &[
     "sorted", "reversed", "any", "all", "__print", "__sort", "__max", "__min", "__enumerate", "__slice", "__unpack",
-    "__kind", "__int",
+    "__kind", "__int", "__is_list",
 ];
 
 /// Builtins that have a function of the prelude for some of their calls.
@@ -107,6 +107,7 @@ pub(crate) fn refuse(prog: &mut Program) -> Result<(), String> {
     let what = match NAMES.iter().find(|n| n.starts_with("__") && pass.used.contains(**n)) {
         Some(&"__slice") => "a slice with a step",
         Some(&"__unpack") => "a name with a `*`",
+        Some(&"__is_list") => "a list pattern",
         Some(&"__print") => "`print` with `sep`, `end` or `flush`",
         Some(&"__int") => "`int` with a base",
         Some(_) => "this call with a named argument",

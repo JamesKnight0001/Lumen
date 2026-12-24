@@ -481,6 +481,18 @@ impl Pass<'_> {
                     args.push(Expr::Nil);
                     return;
                 }
+                if owner == "path" && name == "join" && args.len() > 2 && !names {
+                    // `path.join(a, b, c)` is `path.join(path.join(a, b), c)`.
+                    let (obj, name) = (obj.clone(), name.clone());
+                    let mut parts = std::mem::take(args).into_iter();
+                    let first = parts.next().unwrap_or(Expr::Nil);
+                    *e = parts.fold(first, |all, part| Expr::Method {
+                        obj: obj.clone(),
+                        name: name.clone(),
+                        args: vec![all, part],
+                    });
+                    return;
+                }
                 if names && builtins::is_module(owner) {
                     match known::module_function(owner, name) {
                         Some(sig) => self.place_args(e, &sig),

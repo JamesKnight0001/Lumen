@@ -149,6 +149,9 @@ LumenVal lumen_types_check(LumenVal v, LumenVal form, LumenVal place, LumenVal e
     return v;
 }
 
+/* Only the interpreters need it, see src/struct_copies.rs. */
+LumenVal lumen_types_copy(LumenVal v) { return v; }
+
 /* A field of `owner`, if that is one of the structs in `owners`. */
 LumenVal lumen_types_field(LumenVal v, LumenVal owner, LumenVal owners, LumenVal place) {
     if (!lumen_is_ptr(owner) || ((LumenObj *)unbox_ptr(owner))->kind != OBJ_STRUCT) return v;

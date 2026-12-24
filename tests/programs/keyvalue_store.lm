@@ -1,0 +1,390 @@
+# A key-value store that survives a crash: a log written first, a sorted table
+# in memory, sorted files on disk with an index and a filter, and compaction.
+# In the style of a Rust or Go developer: explicit bytes, checksums, small
+# structs, and a test that cuts the log at every byte.
+
+import bytes
+import crypto
+import fs
+import rand
+
+const PUT = 1
+const DELETE = 2
+const TABLE_MAGIC = 0x53535431
+const MEMTABLE_LIMIT = 40
+const INDEX_EVERY = 8
+const FILTER_BITS = 1024
+
+struct StoreError:
+    message: str
+
+# --- bytes
+
+struct Writer:
+    out: list[int]
+
+impl Writer:
+    fn u8(self, v: int): self.out.push(v & 0xFF)
+    fn u32(self, v: int):
+        for shift in range(0, 32, 8): self.out.push(v >> shift & 0xFF)
+    fn text(self, s: str):
+        self.u32(len(s))
+        self.out.extend(bytes.from_str(s))
+
+struct Reader:
+    data: list[int]
+    at: int = 0
+
+impl Reader:
+    fn left(self) -> int: return len(self.data) - self.at
+    fn u8(self) -> int:
+        if self.left() < 1: raise StoreError("cut short")
+        self.at += 1
+        return self.data[self.at - 1]
+    fn u32(self) -> int:
+        let v = 0
+        for shift in [0, 8, 16, 24]: v |= self.u8() << shift
+        return v
+    fn text(self) -> str:
+        let n = self.u32()
+        if self.left() < n: raise StoreError("cut short")
+        self.at += n
+        return bytes.to_str(self.data[self.at - n:self.at])
+
+fn fnv(data: list[int]) -> int:
+    let h = 0x811C9DC5
+    for b in data: h = (h ^ b) * 0x01000193 & 0xFFFFFFFF
+    return h
+
+# --- a balanced tree for the table in memory (a treap)
+
+struct Node:
+    key: str
+    value: str?
+    weight: int
+    left: Node? = nil
+    right: Node? = nil
+
+struct Tree:
+    root: Node? = nil
+    size: int = 0
+    seed: int = 12345
+
+fn turn_right(n: Node) -> Node:
+    let l = n.left
+    n.left, l.right = l.right, n
+    return l
+
+fn turn_left(n: Node) -> Node:
+    let r = n.right
+    n.right, r.left = r.left, n
+    return r
+
+impl Tree:
+    fn set(self, key: str, value: str?):
+        self.root = self.insert(self.root, key, value)
+
+    fn insert(self, n: Node?, key: str, value: str?) -> Node:
+        if n == nil:
+            self.seed = self.seed * 48271 % 0x7FFFFFFF
+            self.size += 1
+            return Node(key, value, self.seed)
+        if key == n.key:
+            n.value = value
+        elif key < n.key:
+            n.left = self.insert(n.left, key, value)
+            if n.left.weight > n.weight: return turn_right(n)
+        else:
+            n.right = self.insert(n.right, key, value)
+            if n.right.weight > n.weight: return turn_left(n)
+        return n
+
+    fn find(self, key: str) -> Node?:
+        let n = self.root
+        while n != nil and n.key != key:
+            n = n.left if key < n.key else n.right
+        return n
+
+    fn walk(self):
+        let stack = []
+        let n = self.root
+        while n != nil or len(stack) > 0:
+            while n != nil:
+                stack.push(n)
+                n = n.left
+            n = stack.pop()
+            yield n.key, n.value
+            n = n.right
+
+    fn depth(self) -> int:
+        fn go(n): return 0 if n == nil else 1 + max(go(n.left), go(n.right))
+        return go(self.root)
+
+# --- sorted files
+
+struct Table:
+    path: str
+    data: list[int]
+    index: list[(str, int)]
+    filter: list[int]
+    count: int
+
+fn filter_places(key: str) -> list[int]:
+    let h = fnv(bytes.from_str(key))
+    return [(h + i * (h >> 16 | 1)) % FILTER_BITS for i in 0..3]
+
+fn write_table(path: str, entries):
+    let w = Writer([])
+    w.u32(TABLE_MAGIC)
+    let index = Writer([])
+    let filter = [0] * (FILTER_BITS / 32)
+    let count, marks = 0, 0
+    for key, value in entries:
+        if count % INDEX_EVERY == 0:
+            index.text(key)
+            index.u32(len(w.out))
+            marks += 1
+        w.text(key)
+        w.u8(PUT if value != nil else DELETE)
+        w.text(value ?? "")
+        for p in filter_places(key): filter[p / 32] |= 1 << p % 32
+        count += 1
+    let index_at = len(w.out)
+    w.out.extend(index.out)
+    for word in filter: w.u32(word)
+    w.u32(index_at)
+    w.u32(marks)
+    w.u32(count)
+    w.u32(fnv(w.out))
+    # First under another name, so a crash leaves no half file.
+    fs.write_bytes(path + ".new", w.out)
+    fs.rename(path + ".new", path)
+
+fn open_table(path: str) -> Table:
+    let data = fs.read_bytes(path)
+    let size = len(data)
+    if size < 20: raise StoreError(f"{path} is too short")
+    if fnv(data[:size - 4]) != Reader(data, size - 4).u32(): raise StoreError(f"{path} is damaged")
+    if Reader(data).u32() != TABLE_MAGIC: raise StoreError(f"{path} is no table")
+    let end = Reader(data, size - 16)
+    let index_at, marks, count = end.u32(), end.u32(), end.u32()
+    let r = Reader(data, index_at)
+    let index = []
+    for _ in 0..marks:
+        let key = r.text()
+        index.push((key, r.u32()))
+    return Table(path, data, index, [r.u32() for _ in 0..FILTER_BITS / 32], count)
+
+impl Table:
+    fn may_have(self, key: str) -> bool:
+        return all([self.filter[p / 32] >> p % 32 & 1 == 1 for p in filter_places(key)])
+
+    # (found, value)
+    fn find(self, key: str) -> (bool, str?):
+        if not self.may_have(key): return false, nil
+        let low, high = 0, len(self.index)
+        while low < high:
+            let mid = (low + high) / 2
+            if self.index[mid][0] <= key: low = mid + 1
+            else: high = mid
+        if low == 0: return false, nil
+        let r = Reader(self.data, self.index[low - 1][1])
+        for _ in 0..INDEX_EVERY:
+            if low == len(self.index) and r.at >= self.end(): break
+            let k = r.text()
+            let kind = r.u8()
+            let v = r.text()
+            if k == key: return true, (v if kind == PUT else nil)
+            if k > key: break
+        return false, nil
+
+    fn end(self) -> int: return Reader(self.data, len(self.data) - 16).u32()
+
+    fn walk(self):
+        let r = Reader(self.data, 4)
+        for _ in 0..self.count:
+            let k = r.text()
+            let kind = r.u8()
+            let v = r.text()
+            yield k, (v if kind == PUT else nil)
+
+# The newest value of each key from several sorted sources, newest first.
+fn merge(sources: list):
+    let heads = []
+    for s in sources:
+        let items = [e for e in s]
+        heads.push({"items": items, "at": 0})
+    while true:
+        let least = nil
+        for h in heads:
+            if h["at"] < len(h["items"]):
+                let key = h["items"][h["at"]][0]
+                if least == nil or key < least: least = key
+        if least == nil: return
+        let taken = false
+        for h in heads:
+            if h["at"] < len(h["items"]) and h["items"][h["at"]][0] == least:
+                if not taken: yield h["items"][h["at"]]
+                taken = true
+                h["at"] += 1
+
+# --- the store
+
+struct Store:
+    folder: str
+    memory: Tree
+    tables: list[Table]           # newest first
+    next_table: int = 1
+    log: list[int] = []
+    recovered: int = 0
+
+fn open_store(folder: str) -> Store:
+    fs.mkdir_all(folder)
+    let s = Store(folder, Tree(), [])
+    let names = [n for n in fs.list(folder) if n.ends_with(".table")]
+    for name in sorted(names, reverse=true):
+        s.tables.push(open_table(f"{folder}/{name}"))
+        s.next_table = max(s.next_table, int(name.split(".")[0]) + 1)
+    let path = f"{folder}/log"
+    if fs.exists(path):
+        let good = 0
+        let r = Reader(fs.read_bytes(path))
+        while r.left() > 0:
+            try:
+                let size = r.u32()
+                let sum = r.u32()
+                if r.left() < size: raise StoreError("cut short")
+                let body = r.data[r.at:r.at + size]
+                if fnv(body) != sum: raise StoreError("damaged")
+                let e = Reader(body)
+                let kind = e.u8()
+                let key = e.text()
+                s.memory.set(key, e.text() if kind == PUT else nil)
+                r.at += size
+                good = r.at
+                s.recovered += 1
+            catch e:
+                if type(e) != "StoreError": raise e
+                break
+        s.log = r.data[:good]
+        fs.write_bytes(path, s.log)
+    return s
+
+impl Store:
+    fn write_log(self, kind: int, key: str, value: str):
+        let body = Writer([])
+        body.u8(kind)
+        body.text(key)
+        body.text(value)
+        let head = Writer([])
+        head.u32(len(body.out))
+        head.u32(fnv(body.out))
+        self.log.extend(head.out + body.out)
+        fs.write_bytes(f"{self.folder}/log", self.log)
+
+    fn put(self, key: str, value: str):
+        self.write_log(PUT, key, value)
+        self.memory.set(key, value)
+        if self.memory.size >= MEMTABLE_LIMIT: self.flush()
+
+    fn delete(self, key: str):
+        self.write_log(DELETE, key, "")
+        self.memory.set(key, nil)
+
+    fn get(self, key: str) -> str?:
+        let n = self.memory.find(key)
+        if n != nil: return n.value
+        for t in self.tables:
+            let found, value = t.find(key)
+            if found: return value
+        return nil
+
+    fn flush(self):
+        if self.memory.size == 0: return
+        let path = f"{self.folder}/{self.next_table:06}.table"
+        write_table(path, self.memory.walk())
+        self.tables.insert(0, open_table(path))
+        self.next_table += 1
+        self.memory = Tree()
+        self.log = []
+        fs.write_bytes(f"{self.folder}/log", [])
+        if len(self.tables) > 4: self.compact()
+
+    fn compact(self):
+        let old = self.tables
+        let path = f"{self.folder}/{self.next_table:06}.table"
+        write_table(path, [e for e in merge([t.walk() for t in old]) if e[1] != nil])
+        self.next_table += 1
+        self.tables = [open_table(path)]
+        for t in old: fs.remove(t.path)
+
+    fn scan(self, from: str, to: str) -> list[(str, str)]:
+        let out = []
+        for key, value in merge([self.memory.walk()] + [t.walk() for t in self.tables]):
+            if key >= to: break
+            if key >= from and value != nil: out.push((key, value))
+        return out
+
+fn main():
+    let folder = "keyvalue_store_test"
+    if fs.exists(folder): fs.remove_all(folder)
+    let store = open_store(folder)
+    let model = {}                        # what the store must hold
+    rand.seed(7)
+    let compactions = 0
+    for i in 0..1200:
+        let key = f"key{rand.int(0, 150):03}"
+        match rand.int(0, 9):
+            case 0 | 1:
+                store.delete(key)
+                if key in model: model.remove(key)
+            case 2:
+                assert(store.get(key) == model.get(key), f"{key} is {store.get(key)}, not {model.get(key)}")
+            case _:
+                let before = len(store.tables)
+                let value = f"value {i} " + "x" * rand.int(0, 5)
+                store.put(key, value)
+                model[key] = value
+                if len(store.tables) < before: compactions += 1
+        if i % 300 == 299:                # close and open again
+            store = open_store(folder)
+            for k, v in model.items(): assert(store.get(k) == v, f"{k} is lost")
+    let all = store.scan("", "z")
+    assert(all == sorted(model.items()), "the scan differs")
+    print("keys:", len(all), "is right; compactions > 3:", compactions > 3, "tables <= 4:", len(store.tables) <= 4)
+    print("range:", len(store.scan("key010", "key020")) == len([k for k in model.keys() if "key010" <= k < "key020"]))
+
+    let deep = Tree()
+    for i in 0..2000: deep.set(f"{i:05}", "v")
+    print("balanced:", deep.depth() < 40, [k for k, _ in deep.walk()] == [f"{i:05}" for i in 0..2000])
+
+    # A crash can cut the log at any byte.
+    let small = "keyvalue_store_crash"
+    if fs.exists(small): fs.remove_all(small)
+    let s = open_store(small)
+    let ends = [0]
+    for i in 0..5:
+        s.put(f"k{i}", "çok " * i)
+        ends.push(len(s.log))
+    let log = s.log.copy()
+    let checked = 0
+    for cut in 0..=len(log):
+        fs.write_bytes(f"{small}/log", log[:cut])
+        let again = open_store(small)
+        let want = len([e for e in ends if e <= cut]) - 1
+        assert(again.recovered == want, f"cut at {cut}: {again.recovered} entries, not {want}")
+        for i in 0..5: assert(again.get(f"k{i}") == ("çok " * i if i < want else nil), f"cut at {cut}: k{i}")
+        checked += 1
+    print("cuts checked:", checked == len(log) + 1)
+
+    # Damage in a table is found.
+    let table = store.tables[0]
+    let bad = table.data.copy()
+    bad[len(bad) / 2] ^= 1
+    fs.write_bytes(table.path, bad)
+    try: open_store(folder)
+    catch e: print(e.message.split("/")[1].split(" ", 1)[1])
+    fs.remove_all(folder)
+    fs.remove_all(small)
+
+main()

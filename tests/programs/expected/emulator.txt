@@ -1,0 +1,9 @@
+runtime error[E0006]: AsmError(line: 3, message: "LDX does not take `#0`")
+  --> C:/Users/irene/AppData/Local/Temp/claude/s/421222852324/scratchpad/ws/Lumen/tests/programs/emulator.lm:103:9
+   103 |         raise AsmError(self.line, message)
+       |         ^
+stack trace:
+  #0 fail
+  #1 pass_over
+  #2 assemble
+  #3 main

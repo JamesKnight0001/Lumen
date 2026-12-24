@@ -16,6 +16,7 @@ mod mistakes;
 mod enums;
 mod foreign_types;
 pub(crate) mod lambda_types;
+mod list_patterns;
 mod top_consts;
 mod type_names;
 pub use type_names::UnknownType;

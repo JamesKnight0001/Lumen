@@ -1,0 +1,329 @@
+# A ray tracer, as a Rust developer writes one: small structs with methods and
+# operators, traits for shapes and materials, results for errors, a tree of
+# boxes to find hits fast, and threads that share the work. The picture is
+# checked against laws of light, and its hash against a known value.
+import crypto
+import math
+import thread
+
+struct Vec3:
+    x: float
+    y: float
+    z: float
+
+impl Vec3:
+    fn __add__(self, o: Vec3) -> Vec3: return Vec3(self.x + o.x, self.y + o.y, self.z + o.z)
+    fn __sub__(self, o: Vec3) -> Vec3: return Vec3(self.x - o.x, self.y - o.y, self.z - o.z)
+    fn __mul__(self, k: float) -> Vec3: return Vec3(self.x * k, self.y * k, self.z * k)
+    fn __neg__(self) -> Vec3: return Vec3(-self.x, -self.y, -self.z)
+    fn dot(self, o: Vec3) -> float: return self.x * o.x + self.y * o.y + self.z * o.z
+    fn cross(self, o: Vec3) -> Vec3:
+        return Vec3(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+    fn length(self) -> float: return math.sqrt(self.dot(self))
+    fn unit(self) -> Vec3: return self * (1.0 / self.length())
+    fn tint(self, o: Vec3) -> Vec3: return Vec3(self.x * o.x, self.y * o.y, self.z * o.z)
+    fn reflect(self, n: Vec3) -> Vec3: return self - n * (2.0 * self.dot(n))
+    fn axis(self, i: int) -> float: return self.x if i == 0 else self.y if i == 1 else self.z
+
+const BLACK = Vec3(0.0, 0.0, 0.0)
+const WHITE = Vec3(1.0, 1.0, 1.0)
+const EPSILON = 1e-6
+
+# A small generator of its own, so that each row is the same on every thread.
+struct Random:
+    state: int
+
+impl Random:
+    fn next(self) -> float:
+        let s = self.state
+        s ^= s << 13 & 0xFFFFFFFF
+        s ^= s >> 17
+        s ^= s << 5 & 0xFFFFFFFF
+        self.state = s
+        return s as float / 4294967296.0
+
+    fn in_sphere(self) -> Vec3:
+        while true:
+            let v = Vec3(self.next(), self.next(), self.next()) * 2.0 - WHITE
+            if v.dot(v) < 1.0: return v
+
+struct Ray:
+    from: Vec3
+    dir: Vec3
+
+impl Ray:
+    fn at(self, t: float) -> Vec3: return self.from + self.dir * t
+
+enum Material:
+    Matte(color: Vec3)
+    Metal(color: Vec3, rough: float)
+    Glass(index: float)
+    Light(color: Vec3)
+    Checker(a: Vec3, b: Vec3, size: float)
+
+struct Hit:
+    t: float
+    point: Vec3
+    normal: Vec3                  # against the ray
+    outside: bool
+    material: Material
+
+struct Bounds:
+    low: Vec3
+    high: Vec3
+
+impl Bounds:
+    fn join(self, o: Bounds) -> Bounds:
+        return Bounds(
+            Vec3(min(self.low.x, o.low.x), min(self.low.y, o.low.y), min(self.low.z, o.low.z)),
+            Vec3(max(self.high.x, o.high.x), max(self.high.y, o.high.y), max(self.high.z, o.high.z)),
+        )
+
+    fn is_hit(self, r: Ray, most: float) -> bool:
+        let near, far = EPSILON, most
+        for i in 0..3:
+            let from, dir = r.from.axis(i), r.dir.axis(i)
+            if abs(dir) < 1e-12:
+                if from < self.low.axis(i) or from > self.high.axis(i): return false
+                continue
+            let a = (self.low.axis(i) - from) / dir
+            let b = (self.high.axis(i) - from) / dir
+            near = max(near, min(a, b))
+            far = min(far, max(a, b))
+            if near > far: return false
+        return true
+
+trait Shape:
+    fn hit(self, r: Ray, most: float) -> Hit?
+    fn bounds(self) -> Bounds
+
+fn new_hit(r: Ray, t: float, out: Vec3, material: Material) -> Hit:
+    let outside = r.dir.dot(out) < 0.0
+    return Hit(t, r.at(t), out if outside else -out, outside, material)
+
+struct Sphere:
+    center: Vec3
+    radius: float
+    material: Material
+
+impl Shape for Sphere:
+    fn hit(self, r: Ray, most: float) -> Hit?:
+        let oc = r.from - self.center
+        let a = r.dir.dot(r.dir)
+        let half = oc.dot(r.dir)
+        let disc = half * half - a * (oc.dot(oc) - self.radius * self.radius)
+        if disc < 0.0: return nil
+        let root = math.sqrt(disc)
+        for t in [(-half - root) / a, (-half + root) / a]:
+            if EPSILON < t < most:
+                return new_hit(r, t, (r.at(t) - self.center) * (1.0 / self.radius), self.material)
+        return nil
+
+    fn bounds(self) -> Bounds:
+        let r = Vec3(self.radius, self.radius, self.radius)
+        return Bounds(self.center - r, self.center + r)
+
+struct Triangle:
+    a: Vec3
+    b: Vec3
+    c: Vec3
+    material: Material
+
+impl Shape for Triangle:
+    fn hit(self, r: Ray, most: float) -> Hit?:
+        let e1, e2 = self.b - self.a, self.c - self.a
+        let p = r.dir.cross(e2)
+        let det = e1.dot(p)
+        if abs(det) < 1e-12: return nil
+        let s = r.from - self.a
+        let u = s.dot(p) / det
+        let q = s.cross(e1)
+        let v = r.dir.dot(q) / det
+        let t = e2.dot(q) / det
+        if u < 0.0 or v < 0.0 or u + v > 1.0 or not (EPSILON < t < most): return nil
+        return new_hit(r, t, e1.cross(e2).unit(), self.material)
+
+    fn bounds(self) -> Bounds:
+        let of = fn(p: Vec3) = Bounds(p, p)
+        return of(self.a).join(of(self.b)).join(of(self.c))
+
+# A tree of boxes. Its leaves are shapes, and it is a shape itself.
+struct Tree:
+    box: Bounds
+    left: any
+    right: any
+
+impl Shape for Tree:
+    fn hit(self, r: Ray, most: float) -> Hit?:
+        if not self.box.is_hit(r, most): return nil
+        let first = self.left.hit(r, most)
+        let second = self.right.hit(r, first.t if first != nil else most)
+        return second ?? first
+
+    fn bounds(self) -> Bounds: return self.box
+
+fn build(shapes: list) -> any:
+    if len(shapes) == 1: return shapes[0]
+    let box = shapes[0].bounds()
+    for s in shapes[1:]: box = box.join(s.bounds())
+    let size = box.high - box.low
+    let axis = 0 if size.x >= size.y and size.x >= size.z else 1 if size.y >= size.z else 2
+    let middle = fn(s): return s.bounds().low.axis(axis) + s.bounds().high.axis(axis)
+    let ordered = sorted(shapes, key=middle)
+    let half = len(ordered) / 2
+    return Tree(box, build(ordered[:half]), build(ordered[half:]))
+
+# --- light
+
+# Fresnel, after Schlick.
+fn mirror_share(cos: float, ratio: float) -> float:
+    let r0 = ((1.0 - ratio) / (1.0 + ratio)) ** 2
+    return r0 + (1.0 - r0) * (1.0 - cos) ** 5
+
+fn refract(dir: Vec3, normal: Vec3, ratio: float) -> Vec3?:
+    let cos = min(-dir.dot(normal), 1.0)
+    let sin2 = ratio * ratio * (1.0 - cos * cos)
+    if sin2 > 1.0: return nil                       # total reflection
+    return dir * ratio + normal * (ratio * cos - math.sqrt(1.0 - sin2))
+
+fn sky(dir: Vec3) -> Vec3:
+    let t = 0.5 * (dir.unit().y + 1.0)
+    return WHITE * (1.0 - t) + Vec3(0.5, 0.7, 1.0) * t
+
+fn trace(world, r: Ray, depth: int, random: Random) -> Vec3:
+    if depth == 0: return BLACK
+    let h = world.hit(r, math.inf)
+    if h == nil: return sky(r.dir)
+    let next = fn(dir: Vec3, tint: Vec3) = trace(world, Ray(h.point, dir), depth - 1, random).tint(tint)
+    match h.material:
+        case Material.Light(color): return color
+        case Material.Matte(color): return next(scatter(h.normal, random), color)
+        case Material.Checker(a, b, size):
+            let cell = math.floor(h.point.x / size) + math.floor(h.point.z / size)
+            return next(scatter(h.normal, random), a if cell % 2 == 0 else b)
+        case Material.Metal(color, rough):
+            let dir = r.dir.unit().reflect(h.normal) + random.in_sphere() * rough
+            return next(dir, color) if dir.dot(h.normal) > 0.0 else BLACK
+        case Material.Glass(index):
+            let ratio = 1.0 / index if h.outside else index
+            let dir = r.dir.unit()
+            let through = refract(dir, h.normal, ratio)
+            let cos = min(-dir.dot(h.normal), 1.0)
+            if through == nil or mirror_share(cos, ratio) > random.next(): return next(dir.reflect(h.normal), WHITE)
+            return next(through, WHITE)
+
+fn scatter(normal: Vec3, random: Random) -> Vec3:
+    let d = normal + random.in_sphere().unit()
+    return normal if d.length() < 1e-8 else d
+
+# --- the camera
+
+struct Camera:
+    from: Vec3
+    corner: Vec3
+    across: Vec3
+    down: Vec3
+    width: int
+    height: int
+
+fn look(from: Vec3, to: Vec3, angle: float, width: int, height: int) -> Camera:
+    let back = (from - to).unit()
+    let right = Vec3(0.0, 1.0, 0.0).cross(back).unit()
+    let up = back.cross(right)
+    let h = 2.0 * math.tan(angle * math.pi / 360.0)
+    let across = right * (h * width / height)
+    let down = up * -h
+    return Camera(from, -back - across * 0.5 - down * 0.5, across, down, width, height)
+
+impl Camera:
+    fn ray(self, x: float, y: float) -> Ray:
+        return Ray(self.from, self.corner + self.across * (x / self.width) + self.down * (y / self.height))
+
+    fn row(self, world, y: int, samples: int) -> list[int]:
+        let random = Random(y * 7919 + 12345)
+        let out = []
+        for x in 0..self.width:
+            let sum = BLACK
+            for _ in 0..samples:
+                sum += trace(world, self.ray(x + random.next(), y + random.next()), 8, random)
+            for c in [sum.x, sum.y, sum.z]:
+                out.push(min(255, int(math.sqrt(c / samples) * 256.0)))
+        return out
+
+fn scene() -> list:
+    let shapes: list = [
+        Sphere(Vec3(0.0, -1000.0, 0.0), 1000.0, Material.Checker(Vec3(0.2, 0.3, 0.1), Vec3(0.9, 0.9, 0.9), 1.0)),
+        Sphere(Vec3(0.0, 1.0, 0.0), 1.0, Material.Glass(1.5)),
+        Sphere(Vec3(-2.5, 1.0, 0.5), 1.0, Material.Matte(Vec3(0.7, 0.2, 0.1))),
+        Sphere(Vec3(2.5, 1.0, 0.0), 1.0, Material.Metal(Vec3(0.7, 0.6, 0.5), 0.05)),
+        Sphere(Vec3(0.0, 4.0, -3.0), 0.8, Material.Light(Vec3(4.0, 4.0, 3.0))),
+    ]
+    let random = Random(99)
+    for i in 0..24:
+        let angle = i * math.pi / 12.0
+        let at = Vec3(4.5 * math.cos(angle), 0.25, 4.5 * math.sin(angle))
+        let color = Vec3(random.next(), random.next(), random.next())
+        shapes.push(Sphere(at, 0.25, Material.Matte(color) if i % 2 == 0 else Material.Metal(color, 0.3)))
+    let top = Vec3(0.0, 3.2, 1.0)
+    let corners = [Vec3(-0.6, 2.3, 0.6), Vec3(0.6, 2.3, 0.6), Vec3(0.0, 2.3, 1.6)]
+    for i in 0..3: shapes.push(Triangle(corners[i], corners[(i + 1) % 3], top, Material.Matte(Vec3(0.9, 0.7, 0.1))))
+    return shapes
+
+fn render_rows(job) -> list:
+    let world = build(scene())
+    let camera = look(Vec3(3.0, 3.0, 9.0), Vec3(0.0, 1.2, 0.0), 40.0, job["width"], job["height"])
+    return [camera.row(world, y, job["samples"]) for y in range(job["from"], job["height"], job["step"])]
+
+fn close_to(a: float, b: float) -> bool: return abs(a - b) < 1e-9
+
+fn check_laws():
+    let n = Vec3(0.0, 1.0, 0.0)
+    let dir = Vec3(1.0, -1.0, 0.0).unit()
+    let mirrored = dir.reflect(n)
+    print("mirror:", close_to(mirrored.x, dir.x), close_to(mirrored.y, -dir.y))
+    let bent = refract(dir, n, 1.0 / 1.5)
+    # Snell: the sines are in the ratio of the indexes.
+    print("snell:", close_to(bent.x, dir.x / 1.5), close_to(bent.length(), 1.0))
+    print("total reflection:", refract(Vec3(1.0, -0.2, 0.0).unit(), n, 1.5))
+    print("no bend:", refract(dir, n, 1.0) != nil, close_to(refract(dir, n, 1.0).y, dir.y))
+
+    # The tree finds the same hits as a search through all shapes.
+    let shapes = scene()
+    let tree = build(shapes)
+    let random = Random(5)
+    let hits, wrong = 0, 0
+    for _ in 0..3000:
+        let r = Ray(random.in_sphere() * 6.0 + Vec3(0.0, 6.5, 0.0), random.in_sphere())
+        let best = nil
+        for s in shapes:
+            let h = s.hit(r, best.t if best != nil else math.inf)
+            if h != nil: best = h
+        let found = tree.hit(r, math.inf)
+        if best != nil: hits += 1
+        if (best == nil) != (found == nil) or best != nil and best.t != found.t: wrong += 1
+    print("hits:", hits > 1000, "wrong:", wrong)
+
+    let ball = Sphere(BLACK, 2.0, Material.Glass(1.5))
+    let inside = ball.hit(Ray(BLACK, Vec3(0.0, 0.0, 3.0)), math.inf)
+    print("inside:", inside.t, inside.outside, inside.normal)
+    print("behind:", ball.hit(Ray(Vec3(0.0, 0.0, 5.0), Vec3(0.0, 0.0, 1.0)), math.inf))
+
+fn shade(sum: int) -> str: return " .:-=+*#%@"[min(sum / 77, 9)]
+
+fn main():
+    check_laws()
+    let width, height, workers = 48, 27, 3
+    let jobs = [{"from": i, "step": workers, "width": width, "height": height, "samples": 4} for i in 0..workers]
+    let handles = [thread.spawn(render_rows, job) for job in jobs]
+    let parts = [thread.join(h) for h in handles]
+    let rows = [parts[y % workers][y / workers] for y in 0..height]
+    let alone = render_rows({"from": 0, "step": 9, "width": width, "height": height, "samples": 4})
+    print("one thread draws the same:", [rows[y] for y in range(0, height, 9)] == alone)
+    for y in range(0, height, 2):
+        print("".join([shade(rows[y][3 * x] + rows[y][3 * x + 1] + rows[y][3 * x + 2]) for x in 0..width]).rstrip())
+    let data = [ord(c) for c in f"P6\n{width} {height}\n255\n"]
+    for row in rows: data.extend(row)
+    print(len(data), crypto.sha256(data)[:16])
+
+main()
+

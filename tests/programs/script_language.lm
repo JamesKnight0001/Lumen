@@ -1,0 +1,594 @@
+# A small script language: lexer, parser and evaluator, as a Python developer
+# would write them. Programs in it are strings at the end of the file.
+
+enum Kind:
+    Number
+    Text
+    Name
+    Keyword
+    Symbol
+    End
+
+struct Token:
+    kind: str
+    text: str
+    line: int
+    column: int
+
+struct SyntaxProblem:
+    message: str
+    line: int
+    column: int
+
+let KEYWORDS = ["let", "fn", "if", "else", "while", "return", "true", "false", "nil", "and", "or", "not", "for", "in"]
+let TWO = ["==", "!=", "<=", ">=", "+=", "-="]
+
+fn is_digit(c): return c >= "0" and c <= "9"
+fn is_letter(c): return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+
+struct Lexer:
+    source: str
+    at: int
+    line: int
+    start: int
+    tokens: list
+
+impl Lexer:
+    fn peek(self, ahead=0):
+        let i = self.at + ahead
+        if i >= len(self.source):
+            return ""
+        return self.source[i]
+
+    fn add(self, kind, text, column):
+        self.tokens.push(Token(kind, text, self.line, column))
+
+    fn run(self):
+        while self.at < len(self.source):
+            let c = self.peek()
+            let column = self.at - self.start + 1
+            if c == "\n":
+                self.at += 1
+                self.line += 1
+                self.start = self.at
+            elif c == " " or c == "\t" or c == "\r":
+                self.at += 1
+            elif c == "#":
+                while self.peek() != "" and self.peek() != "\n":
+                    self.at += 1
+            elif is_digit(c):
+                let begin = self.at
+                let dots = 0
+                while is_digit(self.peek()) or (self.peek() == "." and is_digit(self.peek(1))):
+                    if self.peek() == ".":
+                        dots += 1
+                    self.at += 1
+                if dots > 1:
+                    raise SyntaxProblem(f"too many points in {self.source[begin:self.at]}", self.line, column)
+                self.add(Kind.Number, self.source[begin:self.at], column)
+            elif is_letter(c):
+                let begin = self.at
+                while is_letter(self.peek()) or is_digit(self.peek()):
+                    self.at += 1
+                let word = self.source[begin:self.at]
+                self.add(Kind.Keyword if word in KEYWORDS else Kind.Name, word, column)
+            elif c == "\"":
+                self.string(column)
+            elif c + self.peek(1) in TWO:
+                self.add(Kind.Symbol, c + self.peek(1), column)
+                self.at += 2
+            elif c in "+-*/%<>=(){}[],;:.":
+                self.add(Kind.Symbol, c, column)
+                self.at += 1
+            else:
+                raise SyntaxProblem(f"unexpected character {c}", self.line, column)
+        self.add(Kind.End, "end of the program", self.at - self.start + 1)
+        return self.tokens
+
+    fn string(self, column):
+        let parts = []
+        self.at += 1
+        while self.peek() != "\"":
+            let c = self.peek()
+            if c == "" or c == "\n":
+                raise SyntaxProblem("this string has no end", self.line, column)
+            if c == "\\":
+                self.at += 1
+                let escapes = {"n": "\n", "t": "\t", "\"": "\"", "\\": "\\"}
+                if self.peek() not in escapes:
+                    raise SyntaxProblem(f"unknown escape \\{self.peek()}", self.line, column)
+                parts.push(escapes[self.peek()])
+            else:
+                parts.push(c)
+            self.at += 1
+        self.at += 1
+        self.add(Kind.Text, "".join(parts), column)
+
+enum Node:
+    Literal(value: any)
+    Variable(name: str, line: int)
+    ListOf(items: list)
+    MapOf(pairs: list)
+    Unary(op: str, value: any)
+    Binary(op: str, left: any, right: any, line: int)
+    Logic(op: str, left: any, right: any)
+    Call(target: any, args: list, line: int)
+    Index(target: any, key: any, line: int)
+    Function(name: str, params: list, body: list)
+    Let(name: str, value: any)
+    Assign(target: any, value: any, line: int)
+    If(test: any, yes: list, no: list)
+    While(test: any, body: list)
+    ForIn(name: str, items: any, body: list)
+    Return(value: any)
+    Expression(value: any)
+
+let LEVELS = [["==", "!="], ["<", "<=", ">", ">="], ["+", "-"], ["*", "/", "%"]]
+
+struct Parser:
+    tokens: list
+    at: int
+
+impl Parser:
+    fn current(self): return self.tokens[self.at]
+
+    fn fail(self, message):
+        let t = self.current()
+        raise SyntaxProblem(message, t.line, t.column)
+
+    fn accept(self, text) -> bool:
+        let t = self.current()
+        if (t.kind == Kind.Symbol or t.kind == Kind.Keyword) and t.text == text:
+            self.at += 1
+            return true
+        return false
+
+    fn expect(self, text):
+        if not self.accept(text):
+            self.fail(f"expected '{text}', found '{self.current().text}'")
+
+    fn name(self):
+        let t = self.current()
+        if t.kind != Kind.Name:
+            self.fail(f"expected a name, found '{t.text}'")
+        self.at += 1
+        return t.text
+
+    fn program(self):
+        let out = []
+        while self.current().kind != Kind.End:
+            out.push(self.statement())
+        return out
+
+    fn block(self):
+        self.expect("{")
+        let out = []
+        while not self.accept("}"):
+            if self.current().kind == Kind.End:
+                self.fail("a block has no '}'")
+            out.push(self.statement())
+        return out
+
+    fn params(self):
+        let names = []
+        self.expect("(")
+        while not self.accept(")"):
+            if names.len() > 0:
+                self.expect(",")
+            names.push(self.name())
+        return names
+
+    fn statement(self):
+        if self.accept("let"):
+            let name = self.name()
+            self.expect("=")
+            let value = self.expression()
+            self.expect(";")
+            return Node.Let(name, value)
+        if self.current().text == "fn" and self.tokens[self.at + 1].kind == Kind.Name:
+            self.at += 1
+            let name = self.name()
+            let params = self.params()
+            return Node.Let(name, Node.Function(name, params, self.block()))
+        if self.accept("if"):
+            return self.condition()
+        if self.accept("while"):
+            let test = self.expression()
+            return Node.While(test, self.block())
+        if self.accept("for"):
+            let name = self.name()
+            self.expect("in")
+            let items = self.expression()
+            return Node.ForIn(name, items, self.block())
+        if self.accept("return"):
+            let value = Node.Literal(nil)
+            if self.current().text != ";":
+                value = self.expression()
+            self.expect(";")
+            return Node.Return(value)
+        let line = self.current().line
+        let left = self.expression()
+        for op in ["=", "+=", "-="]:
+            if self.accept(op):
+                match left:
+                    case Node.Variable(_, _): pass
+                    case Node.Index(_, _, _): pass
+                    case _: self.fail("cannot assign to this")
+                let right = self.expression()
+                self.expect(";")
+                if op != "=":
+                    right = Node.Binary(op[0], left, right, line)
+                return Node.Assign(left, right, line)
+        self.expect(";")
+        return Node.Expression(left)
+
+    fn condition(self):
+        let test = self.expression()
+        let yes = self.block()
+        let no = []
+        if self.accept("else"):
+            if self.accept("if"):
+                no = [self.condition()]
+            else:
+                no = self.block()
+        return Node.If(test, yes, no)
+
+    fn expression(self):
+        let left = self.conjunction()
+        while self.accept("or"):
+            left = Node.Logic("or", left, self.conjunction())
+        return left
+
+    fn conjunction(self):
+        let left = self.negation()
+        while self.accept("and"):
+            left = Node.Logic("and", left, self.negation())
+        return left
+
+    fn negation(self):
+        if self.accept("not"):
+            return Node.Unary("not", self.negation())
+        return self.binary(0)
+
+    fn binary(self, level):
+        if level == len(LEVELS):
+            return self.unary()
+        let left = self.binary(level + 1)
+        while self.current().kind == Kind.Symbol and self.current().text in LEVELS[level]:
+            let op = self.current()
+            self.at += 1
+            left = Node.Binary(op.text, left, self.binary(level + 1), op.line)
+        return left
+
+    fn unary(self):
+        if self.accept("-"):
+            return Node.Unary("-", self.unary())
+        return self.postfix()
+
+    fn postfix(self):
+        let value = self.primary()
+        while true:
+            let line = self.current().line
+            if self.accept("("):
+                value = Node.Call(value, self.items(")"), line)
+            elif self.accept("["):
+                let key = self.expression()
+                self.expect("]")
+                value = Node.Index(value, key, line)
+            else:
+                return value
+
+    fn items(self, close):
+        let out = []
+        while not self.accept(close):
+            if len(out) > 0:
+                self.expect(",")
+                if self.accept(close):
+                    break
+            out.push(self.expression())
+        return out
+
+    fn primary(self):
+        let t = self.current()
+        self.at += 1
+        match t.kind:
+            case Kind.Number:
+                return Node.Literal(float(t.text) if "." in t.text else int(t.text))
+            case Kind.Text:
+                return Node.Literal(t.text)
+            case Kind.Name:
+                return Node.Variable(t.text, t.line)
+            case _:
+                pass
+        match t.text:
+            case "true": return Node.Literal(true)
+            case "false": return Node.Literal(false)
+            case "nil": return Node.Literal(nil)
+            case "(":
+                let inner = self.expression()
+                self.expect(")")
+                return inner
+            case "[": return Node.ListOf(self.items("]"))
+            case "{":
+                let pairs = []
+                while not self.accept("}"):
+                    if len(pairs) > 0:
+                        self.expect(",")
+                    let key = self.expression()
+                    self.expect(":")
+                    pairs.push([key, self.expression()])
+                return Node.MapOf(pairs)
+            case "fn":
+                let params = self.params()
+                return Node.Function("anonymous", params, self.block())
+            case _:
+                self.at -= 1
+                self.fail(f"expected a value, found '{t.text}'")
+
+struct Scope:
+    names: map
+    parent: any
+
+impl Scope:
+    fn find(self, name):
+        let scope = self
+        while scope != nil:
+            if name in scope.names:
+                return scope
+            scope = scope.parent
+        return nil
+
+struct Closure:
+    name: str
+    params: list
+    body: list
+    scope: any
+
+struct Native:
+    name: str
+    arity: int
+    run: any
+
+struct RuntimeProblem:
+    message: str
+    line: int
+
+fn truthy(v): return v != nil and v != false
+
+fn show(v):
+    match type(v):
+        case "Closure": return f"<fn {v.name}>"
+        case "Native": return f"<native {v.name}>"
+        case "list": return "[" + ", ".join([show(x) for x in v]) + "]"
+        case "map": return "{" + ", ".join([show(k) + ": " + show(x) for k, x in v.items()]) + "}"
+        case _: return str(v)
+
+struct Machine:
+    globals: any
+    output: list
+    returning: bool
+    result: any
+    steps: int
+    depth: int
+
+impl Machine:
+    fn fail(self, message, line):
+        raise RuntimeProblem(message, line)
+
+    fn block(self, body, scope):
+        for s in body:
+            self.execute(s, scope)
+            if self.returning:
+                return
+
+    fn execute(self, node, scope):
+        self.steps += 1
+        match node:
+            case Node.Let(name, value):
+                scope.names[name] = self.value(value, scope)
+            case Node.Expression(value):
+                self.value(value, scope)
+            case Node.Assign(target, value, line):
+                self.assign(target, self.value(value, scope), scope, line)
+            case Node.If(test, yes, no):
+                self.block(yes if truthy(self.value(test, scope)) else no, Scope({}, scope))
+            case Node.While(test, body):
+                while not self.returning and truthy(self.value(test, scope)):
+                    self.block(body, Scope({}, scope))
+            case Node.ForIn(name, items, body):
+                for item in self.value(items, scope):
+                    self.block(body, Scope({name: item}, scope))
+                    if self.returning:
+                        break
+            case Node.Return(value):
+                self.result = self.value(value, scope)
+                self.returning = true
+            case _:
+                self.fail("not a statement", 0)
+
+    fn assign(self, target, value, scope, line):
+        match target:
+            case Node.Variable(name, _):
+                let owner = scope.find(name)
+                if owner == nil:
+                    self.fail(f"{name} is not defined", line)
+                owner.names[name] = value
+            case Node.Index(inner, key, _):
+                let holder = self.value(inner, scope)
+                holder[self.value(key, scope)] = value
+            case _:
+                self.fail("cannot assign", line)
+
+    fn value(self, node, scope):
+        match node:
+            case Node.Literal(v):
+                return v
+            case Node.Variable(name, line):
+                let owner = scope.find(name)
+                if owner == nil:
+                    self.fail(f"{name} is not defined", line)
+                return owner.names[name]
+            case Node.ListOf(items):
+                return [self.value(x, scope) for x in items]
+            case Node.MapOf(pairs):
+                let out = {}
+                for key, item in pairs:
+                    out[self.value(key, scope)] = self.value(item, scope)
+                return out
+            case Node.Unary(op, inner):
+                let v = self.value(inner, scope)
+                return not truthy(v) if op == "not" else -v
+            case Node.Logic(op, left, right):
+                let v = self.value(left, scope)
+                if op == "or":
+                    return v if truthy(v) else self.value(right, scope)
+                return self.value(right, scope) if truthy(v) else v
+            case Node.Binary(op, left, right, line):
+                return self.binary(op, self.value(left, scope), self.value(right, scope), line)
+            case Node.Index(target, key, line):
+                let holder = self.value(target, scope)
+                let k = self.value(key, scope)
+                try:
+                    return holder[k]
+                catch e:
+                    self.fail(str(e), line)
+            case Node.Function(name, params, body):
+                return Closure(name, params, body, scope)
+            case Node.Call(target, args, line):
+                let f = self.value(target, scope)
+                return self.call(f, [self.value(a, scope) for a in args], line)
+            case _:
+                self.fail("not an expression", 0)
+
+    fn binary(self, op, a, b, line):
+        if op == "==": return a == b
+        if op == "!=": return a != b
+        if op == "+" and (type(a) == "str" or type(b) == "str"):
+            return show(a) + show(b)
+        if type(a) != "i64" and type(a) != "f64" and not (type(a) == "str" and type(b) == "str"):
+            self.fail(f"cannot use {op} with {type(a)}", line)
+        match op:
+            case "+": return a + b
+            case "-": return a - b
+            case "*": return a * b
+            case "/":
+                if b == 0:
+                    self.fail("division by zero", line)
+                return a / b
+            case "%": return a % b
+            case "<": return a < b
+            case "<=": return a <= b
+            case ">": return a > b
+            case ">=": return a >= b
+            case _: self.fail(f"unknown operator {op}", line)
+
+    fn call(self, f, args, line):
+        if type(f) == "Native":
+            if len(args) != f.arity:
+                self.fail(f"{f.name} takes {f.arity} arguments, got {len(args)}", line)
+            return f.run(self, args)
+        if type(f) != "Closure":
+            self.fail(f"{show(f)} is not a function", line)
+        if len(args) != len(f.params):
+            self.fail(f"{f.name} takes {len(f.params)} arguments, got {len(args)}", line)
+        if self.depth > 100:
+            self.fail("too many calls inside each other", line)
+        let scope = Scope({}, f.scope)
+        for i, name in f.params.enumerate():
+            scope.names[name] = args[i]
+        self.depth += 1
+        self.block(f.body, scope)
+        self.depth -= 1
+        let result = self.result if self.returning else nil
+        self.returning = false
+        self.result = nil
+        return result
+
+fn native_print(machine, args):
+    machine.output.push(show(args[0]))
+    return nil
+
+fn native_push(_, args):
+    args[0].push(args[1])
+    return args[0]
+
+fn run_script(source):
+    let machine = Machine(Scope({}, nil), [], false, nil, 0, 0)
+    let natives = [
+        Native("print", 1, native_print),
+        Native("push", 2, native_push),
+        Native("len", 1, fn(_, a) = len(a[0])),
+        Native("range", 1, fn(_, a) = [i for i in 0..a[0]]),
+        Native("keys", 1, fn(_, a) = a[0].keys()),
+    ]
+    for n in natives:
+        machine.globals.names[n.name] = n
+    try:
+        let tokens = Lexer(source, 0, 1, 0, []).run()
+        machine.block(Parser(tokens, 0).program(), machine.globals)
+    catch e:
+        match type(e):
+            case "SyntaxProblem": machine.output.push(f"syntax error at {e.line}:{e.column}: {e.message}")
+            case "RuntimeProblem": machine.output.push(f"error in line {e.line}: {e.message}")
+            case _: machine.output.push(f"internal error: {e}")
+    return machine
+
+let PROGRAMS = [
+    ["arithmetic", "print(1 + 2 * 3 - 4 / 2); print((1 + 2) * 3); print(-7 % 4); print(1.5 * 2);"],
+    ["closures", """
+fn counter() {
+    let n = 0;
+    return fn() { n += 1; return n; };
+}
+let a = counter(); let b = counter();
+a(); a();
+print(a() + b() * 10);   # 3 + 10
+"""],
+    ["fibonacci", """
+fn fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+let out = [];
+for i in range(15) { push(out, fib(i)); }
+print(out);
+"""],
+    ["maps", """
+let ages = {"ana": 31, "bo": 25};
+ages["cy"] = 40;
+ages["bo"] += 1;
+let total = 0;
+for k in keys(ages) { total += ages[k]; }
+print(ages); print(total);
+"""],
+    ["primes", """
+let n = 2; let found = [];
+while len(found) < 12 {
+    let prime = true;
+    for p in found { if n % p == 0 { prime = false; } }
+    if prime { push(found, n); } else { }
+    n += 1;
+}
+print(found);
+"""],
+    ["chain", """
+fn size(n) { if n < 10 { return "small"; } else if n < 100 { return "medium"; } else { return "large"; } }
+print(size(5) + " " + size(50) + " " + size(500));
+print(not (1 == 2) and "yes" or "no"); print([1, [2, {"a": nil}]]);
+"""],
+    ["missing", "let x = 1;\nprint(x + y);"],
+    ["zero", "print(1);\n\nprint(1 / 0);"],
+    ["not closed", "fn f( { }"],
+    ["string", "let s = \"abc;\n"],
+    ["character", "let a = 1;\n  let b = a ? 2;"],
+    ["arity", "fn f(a) { return a; }\nf(1, 2);"],
+    ["deep", "fn f(n) { return f(n + 1); }\nf(0);"],
+    ["index", "let xs = [1];\nprint(xs[5]);"],
+    ["target", "1 = 2;"],
+]
+
+fn main():
+    for name, source in PROGRAMS:
+        let machine = run_script(source)
+        print(f"{name}:")
+        for line in machine.output:
+            print("   ", line)
+    let machine = run_script("let t = 0; for i in range(3000) { if i % 3 == 0 { t += i; } } print(t);")
+    print(machine.output, machine.steps)

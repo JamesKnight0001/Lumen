@@ -1,0 +1,19 @@
+gradients are right: true
+parameters: 17
+xor: better true, 100 %
+  [0.0, 0.0] -> -1.0 (want -1)
+  [0.0, 1.0] -> +1.0 (want +1)
+  [1.0, 0.0] -> +1.0 (want +1)
+  [1.0, 1.0] -> -1.0 (want -1)
+circle: better true, 92 %
+wave: better true, error below 0.02: true
+   -2.0 |  o
+   -1.0 |   o
+    0.0 |          o
+    1.0 |                 o
+    2.0 |                  o
+digits: loss falls true, true
+  read: [0, 1, 2, 3, 4]
+  chances add up to 1: true
+  with a wrong pixel: true
+  loaded model is the same: true

@@ -1,0 +1,473 @@
+# A small kernel for a 32-bit PC: a serial console, a screen, a page allocator,
+# a heap with coalescing, a scheduler of state machines, a clock from the timer
+# chip, a scan of the PCI bus and a shell. In the style of a C developer:
+# structs with a fixed layout, pointers, bit masks and tables of functions.
+#
+# Build with --kind freestanding --target i686-unknown-none. The shell reads
+# its commands from the serial port and `halt` ends with the number of errors.
+import core
+
+const COM1 = 0x3F8
+const VGA = 0xB8000
+const COLUMNS = 80
+const ROWS = 25
+
+const PIT_COMMAND = 0x43
+const PIT_CHANNEL0 = 0x40
+const PIT_HZ = 1193182
+
+const PAGE = 4096
+const POOL_PAGES = 64
+const HEAP_PAGES = 16
+const HEAP_MAGIC = 0x4B4E4C31
+
+const MAX_TASKS = 4
+const LINE_SIZE = 80
+
+const TASK_FREE = 0
+const TASK_READY = 1
+const TASK_WAITING = 2
+const TASK_DONE = 3
+
+# --- types
+
+repr(C) struct Cell:
+    volatile v: u16             # a character of the screen and its colour
+
+repr(C) struct Block:
+    magic: u32
+    size: u32                   # of the memory after the header
+    free: u32
+    prev_size: u32              # of the block before, 0 for the first
+
+repr(C) struct Task:
+    state: i64
+    step: fn(i64) -> i64
+    wake_at: i64
+    counter: i64
+    total: i64
+
+repr(C) struct Command:
+    name: *u8
+    help: *u8
+    run: fn(*u8, i64) -> i64
+
+static mut POOL: [u8; 266240] = zeroed()     # 64 pages and one to align
+static mut PAGE_MAP: [u32; 2] = zeroed()
+static mut HEAP_START: i64 = 0
+static mut LINE: [u8; LINE_SIZE] = zeroed()
+static mut TASKS: [Task; MAX_TASKS] = zeroed()
+static mut ROW: i64 = 0
+static mut COLUMN: i64 = 0
+static mut TICKS: i64 = 0
+static mut LAST_COUNT: i64 = 0
+static mut ERRORS: i64 = 0
+static mut RUNNING: bool = true
+
+# --- console
+
+unsafe fn serial_init():
+    io.out8(COM1 + 1, 0)
+    io.out8(COM1 + 3, 0x80)
+    io.out8(COM1, 1)
+    io.out8(COM1 + 1, 0)
+    io.out8(COM1 + 3, 3)
+    io.out8(COM1 + 2, 0xC7)
+
+unsafe fn serial_put(c: i64):
+    while io.in8(COM1 + 5) & 0x20 == 0: cpu.pause()
+    io.out8(COM1, c)
+
+unsafe fn serial_get() -> i64:
+    while io.in8(COM1 + 5) & 1 == 0:
+        clock_poll()
+        run_tasks()
+    return io.in8(COM1)
+
+unsafe fn scroll():
+    let screen: *Cell = VGA
+    for i in 0..COLUMNS * (ROWS - 1): screen[i].v = screen[i + COLUMNS].v
+    for i in COLUMNS * (ROWS - 1)..COLUMNS * ROWS: screen[i].v = 0x0720
+    ROW = ROWS - 1
+
+unsafe fn put(c: i64):
+    serial_put(c)
+    if c == 10:
+        COLUMN = 0
+        ROW += 1
+    elif c >= 32:
+        let screen: *Cell = VGA
+        screen[ROW * COLUMNS + COLUMN].v = (0x0F00 | c) as u16
+        COLUMN += 1
+    if COLUMN == COLUMNS:
+        COLUMN = 0
+        ROW += 1
+    if ROW == ROWS: scroll()
+
+fn print_text(s: *u8):
+    unsafe:
+        let i = 0
+        while s[i] != 0:
+            put(s[i])
+            i += 1
+
+fn print_number(n: i64, digits: i64 = 0):
+    let t: core.Text = core.text(&LINE_OUT[0], 40)
+    if digits > 0: t.hex(n as u64, digits)
+    else: t.int(n)
+    unsafe:
+        for i in 0..t.written(): put(LINE_OUT[i])
+
+static mut LINE_OUT: [u8; 40] = zeroed()
+
+fn line(name: *u8, value: i64, digits: i64 = 0):
+    print_text(name)
+    print_text(b": ")
+    print_number(value, digits)
+    print_text(b"\n")
+
+fn check(ok: bool, what: *u8):
+    if ok: return
+    unsafe: ERRORS += 1
+    print_text(b"FAILED: ")
+    print_text(what)
+    print_text(b"\n")
+
+# --- pages: one bit for each
+
+fn pool_start() -> i64:
+    unsafe:
+        let raw = (&POOL[0]) as i64
+        return (raw + PAGE - 1) & ~(PAGE - 1)
+
+fn page_alloc(count: i64) -> i64:
+    unsafe:
+        let run = 0
+        for i in 0..POOL_PAGES:
+            if (PAGE_MAP[i / 32] >> (i % 32)) & 1 == 0: run += 1
+            else: run = 0
+            if run == count:
+                let first = i - count + 1
+                for k in first..i + 1: PAGE_MAP[k / 32] |= (1 << (k % 32)) as u32
+                return pool_start() + first * PAGE
+    return 0
+
+fn page_free(address: i64, count: i64):
+    let first = (address - pool_start()) / PAGE
+    unsafe:
+        for k in first..first + count: PAGE_MAP[k / 32] &= ~((1 << (k % 32)) as u32)
+
+fn pages_used() -> i64:
+    let n = 0
+    unsafe:
+        for i in 0..POOL_PAGES: n += (PAGE_MAP[i / 32] >> (i % 32)) & 1
+    return n
+
+# --- heap: blocks in a row, each knows the size of its neighbours
+
+fn heap_end() -> i64:
+    unsafe: return HEAP_START + HEAP_PAGES * PAGE
+
+fn block_after(b: *Block) -> *Block:
+    unsafe: return ((b as i64) + sizeof(Block) + b.size) as *Block
+
+fn heap_init():
+    unsafe:
+        HEAP_START = page_alloc(HEAP_PAGES)
+        let b = HEAP_START as *Block
+        b.magic = HEAP_MAGIC
+        b.size = (HEAP_PAGES * PAGE - sizeof(Block)) as u32
+        b.free = 1
+        b.prev_size = 0
+
+fn split_block(b: *Block, size: i64):
+    unsafe:
+        if b.size < size + sizeof(Block) + 16: return
+        let rest = b.size - size - sizeof(Block)
+        b.size = size as u32
+        let next = block_after(b)
+        *next = Block(HEAP_MAGIC as u32, rest as u32, 1, size as u32)
+        let after = block_after(next)
+        if (after as i64) < heap_end(): after.prev_size = rest as u32
+
+fn kmalloc(want: i64) -> *u8:
+    let size = (want + 15) & ~15
+    unsafe:
+        let b = HEAP_START as *Block
+        while (b as i64) < heap_end():
+            if b.magic != HEAP_MAGIC:
+                check(false, b"the heap is damaged")
+                return nil
+            if b.free == 1 and b.size >= size:
+                split_block(b, size)
+                b.free = 0
+                return ((b as i64) + sizeof(Block)) as *u8
+            b = block_after(b)
+    return nil
+
+fn join_with_next(b: *Block):
+    unsafe:
+        let next = block_after(b)
+        if (next as i64) >= heap_end() or next.free == 0: return
+        b.size += next.size + sizeof(Block) as u32
+        next.magic = 0
+        let after = block_after(b)
+        if (after as i64) < heap_end(): after.prev_size = b.size
+
+fn kfree(p: *u8):
+    if p == nil: return
+    unsafe:
+        let b = ((p as i64) - sizeof(Block)) as *Block
+        check(b.magic == HEAP_MAGIC and b.free == 0, b"free of a wrong pointer")
+        b.free = 1
+        join_with_next(b)
+        if b.prev_size != 0:
+            let before = ((b as i64) - b.prev_size - sizeof(Block)) as *Block
+            if before.free == 1: join_with_next(before)
+
+fn heap_blocks() -> i64:
+    let n = 0
+    unsafe:
+        let b = HEAP_START as *Block
+        while (b as i64) < heap_end():
+            n += 1
+            b = block_after(b)
+    return n
+
+fn heap_test() -> i64:
+    let seed = 1
+    let pointers: [*u8; 32] = zeroed()
+    let sizes: [i64; 32] = zeroed()
+    unsafe:
+        for round in 0..3000:
+            seed = (seed * 48271) % 2147483647
+            let i = seed % 32
+            if pointers[i] != nil:
+                # Each block still holds its own pattern.
+                for k in 0..sizes[i]:
+                    if pointers[i][k] != ((i * 7 + k) & 0xFF):
+                        check(false, b"a block has changed")
+                        break
+                kfree(pointers[i])
+                pointers[i] = nil
+            else:
+                let size = 1 + (seed >> 8) % 700
+                let p = kmalloc(size)
+                if p == nil: continue
+                for k in 0..size: p[k] = ((i * 7 + k) & 0xFF) as u8
+                pointers[i] = p
+                sizes[i] = size
+        for i in 0..32: kfree(pointers[i])
+    check(heap_blocks() == 1, b"the heap did not join its blocks")
+    return heap_blocks()
+
+# --- clock and tasks
+
+unsafe fn clock_init():
+    io.out8(PIT_COMMAND, 0x34)
+    io.out8(PIT_CHANNEL0, 0)
+    io.out8(PIT_CHANNEL0, 0)
+
+unsafe fn clock_poll():
+    io.out8(PIT_COMMAND, 0)
+    let count = io.in8(PIT_CHANNEL0)
+    count |= io.in8(PIT_CHANNEL0) << 8
+    TICKS += (LAST_COUNT - count) & 0xFFFF
+    LAST_COUNT = count
+
+fn milliseconds() -> i64:
+    unsafe: return TICKS * 1000 / PIT_HZ
+
+fn spawn(step: fn(i64) -> i64) -> i64:
+    unsafe:
+        for i in 0..MAX_TASKS:
+            if TASKS[i].state == TASK_FREE or TASKS[i].state == TASK_DONE:
+                TASKS[i] = Task(TASK_READY, step, 0, 0, 0)
+                return i
+    return -1
+
+# A step gives the time to wait in milliseconds, or -1 at its end.
+fn run_tasks():
+    unsafe:
+        for i in 0..MAX_TASKS:
+            let t = &TASKS[i]
+            if t.state == TASK_WAITING and milliseconds() >= t.wake_at: t.state = TASK_READY
+            if t.state != TASK_READY: continue
+            let step = t.step
+            let wait = step(i)
+            t.counter += 1
+            if wait < 0:
+                t.state = TASK_DONE
+            else:
+                t.state = TASK_WAITING
+                t.wake_at = milliseconds() + wait
+
+fn count_to_five(me: i64) -> i64:
+    unsafe:
+        TASKS[me].total += TASKS[me].counter
+        return -1 if TASKS[me].counter == 5 else 2
+
+fn sum_primes(me: i64) -> i64:
+    unsafe:
+        let n = TASKS[me].counter + 2
+        let prime = true
+        let d = 2
+        while d * d <= n:
+            if n % d == 0: prime = false
+            d += 1
+        if prime: TASKS[me].total += n
+        return -1 if n == 100 else 0
+
+fn all_done() -> bool:
+    unsafe:
+        for i in 0..MAX_TASKS:
+            if TASKS[i].state == TASK_READY or TASKS[i].state == TASK_WAITING: return false
+    return true
+
+# --- PCI
+
+unsafe fn pci_read(bus: i64, slot: i64, function: i64, offset: i64) -> i64:
+    io.out32(0xCF8, 0x80000000 | (bus << 16) | (slot << 11) | (function << 8) | (offset & 0xFC))
+    return io.in32(0xCFC) & 0xFFFFFFFF
+
+fn class_name(class: i64) -> *u8:
+    match class:
+        case 1: return b"storage"
+        case 2: return b"network"
+        case 3: return b"display"
+        case 6: return b"bridge"
+        case _: return b"other"
+
+# --- commands
+
+fn command_mem(args: *u8, n: i64) -> i64:
+    line(b"pages used", pages_used())
+    let a = page_alloc(3)
+    let b = page_alloc(2)
+    check(b - a == 3 * PAGE, b"pages in a row")
+    page_free(a, 3)
+    let c = page_alloc(1)
+    check(c == a, b"the first free page")
+    page_free(c, 1)
+    page_free(b, 2)
+    line(b"pages used", pages_used())
+    line(b"heap blocks after the test", heap_test())
+    return 0
+
+fn command_tasks(args: *u8, n: i64) -> i64:
+    let a = spawn(&count_to_five)
+    let b = spawn(&sum_primes)
+    let start = milliseconds()
+    while not all_done():
+        unsafe: clock_poll()
+        run_tasks()
+        check(milliseconds() - start < 5000, b"the tasks hang")
+        if milliseconds() - start >= 5000: break
+    unsafe:
+        line(b"count", TASKS[a].total)
+        line(b"sum of primes below 100", TASKS[b].total)
+    check(milliseconds() - start >= 10, b"the clock runs")
+    return 0
+
+fn command_pci(args: *u8, n: i64) -> i64:
+    unsafe:
+        for slot in 0..32:
+            let id = pci_read(0, slot, 0, 0)
+            if id == 0xFFFFFFFF: continue
+            print_number(slot)
+            print_text(b" ")
+            print_number(id & 0xFFFF, 4)
+            print_text(b":")
+            print_number(id >> 16, 4)
+            print_text(b" ")
+            print_text(class_name(pci_read(0, slot, 0, 8) >> 24))
+            print_text(b"\n")
+    return 0
+
+fn command_sum(args: *u8, n: i64) -> i64:
+    let total = 0
+    let at = 0
+    unsafe:
+        while at < n:
+            let end = at
+            while end < n and args[end] != 32: end += 1
+            let value: i64 = 0
+            if end > at:
+                if not core.parse_int(&args[at], end - at, &value):
+                    print_text(b"not a number\n")
+                    return 1
+                total += value
+            at = end + 1
+    line(b"sum", total)
+    return 0
+
+fn command_screen(args: *u8, n: i64) -> i64:
+    # What the serial port got is on the screen too.
+    unsafe:
+        let screen: *Cell = VGA
+        let shown = 0
+        for i in 0..COLUMNS * ROWS:
+            if (screen[i].v & 0xFF) > 32: shown += 1
+        check(shown > 100, b"the screen is empty")
+        print_text(b"screen ok\n")
+    return 0
+
+fn command_halt(args: *u8, n: i64) -> i64:
+    unsafe: RUNNING = false
+    return 0
+
+static COMMANDS: [Command; 6] = [
+    Command(b"mem", b"test the memory", &command_mem),
+    Command(b"tasks", b"run two tasks", &command_tasks),
+    Command(b"pci", b"list the devices", &command_pci),
+    Command(b"sum", b"add numbers", &command_sum),
+    Command(b"screen", b"look at the screen", &command_screen),
+    Command(b"halt", b"stop", &command_halt),
+]
+
+fn read_line() -> i64:
+    let n = 0
+    unsafe:
+        while true:
+            let c = serial_get()
+            if c == 13: continue
+            if c == 10: return n
+            if c == 8:
+                if n > 0: n -= 1
+            elif n < LINE_SIZE - 1:
+                LINE[n] = c as u8
+                n += 1
+
+fn run_line(n: i64):
+    unsafe:
+        let word = 0
+        while word < n and LINE[word] != 32: word += 1
+        if word == 0: return
+        for i in 0..6:
+            let c = &COMMANDS[i]
+            if core.is_text(&LINE[0], word, c.name):
+                let run = c.run
+                if run(&LINE[word], n - word) != 0: ERRORS += 1
+                return
+        if core.is_text(&LINE[0], word, b"help"):
+            for i in 0..6:
+                print_text(COMMANDS[i].name)
+                print_text(b" - ")
+                print_text(COMMANDS[i].help)
+                print_text(b"\n")
+            return
+        print_text(b"unknown command\n")
+
+fn entry() -> i64:
+    unsafe:
+        serial_init()
+        clock_init()
+        scroll()
+        ROW = 0
+        heap_init()
+        print_text(b"kernel ready\n")
+        while RUNNING:
+            print_text(b"> ")
+            run_line(read_line())
+        line(b"errors", ERRORS)
+        return ERRORS
