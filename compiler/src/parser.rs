@@ -11,6 +11,7 @@ mod expressions;
 mod comprehension;
 mod short_forms;
 mod unpacking;
+mod mistakes;
 mod enums;
 mod fstring;
 use enums::*;
@@ -29,6 +30,11 @@ pub struct Parser {
     // and a counter for the fresh temp names. See plan/match-design.md.
     mprelude: Vec<Stmt>,
     mtemp: usize,
+    /// Whether `return`, or `break` and `continue`, can stand here.
+    in_fn: bool,
+    in_loop: bool,
+    /// The structs without attributes; `@cfg` can choose one of several.
+    structs: Vec<String>,
     /// The other modules of `import a, b`.
     more_items: Vec<Item>,
     /// Where the last `x in xs` ended, and its operator.
@@ -58,6 +64,9 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            in_fn: false,
+            in_loop: false,
+            structs: Vec::new(),
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
@@ -74,6 +83,9 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            in_fn: false,
+            in_loop: false,
+            structs: Vec::new(),
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
@@ -182,6 +194,7 @@ impl Parser {
         } else {
             let help = match self.peek() {
                 Tok::Comma => "; several values need brackets, as in `[a, b]`",
+                Tok::Else => "; it starts a line of its own below its `if`, and a value is chosen with `a if x else b`",
                 _ => "",
             };
             Err(format!(
@@ -193,13 +206,7 @@ impl Parser {
     }
 
     pub fn parse_program(&mut self) -> PResult<Program> {
-        self.parse_items().map_err(|error| {
-            let help = crate::other_languages::syntax_help(&self.toks, self.pos);
-            match help.filter(|_| error.contains(": expected ")) {
-                Some(help) => format!("{error}; {help}"),
-                None => error,
-            }
-        })
+        self.parse_items().map_err(|error| mistakes::explain(&self.toks, self.pos, error))
     }
 
     fn parse_items(&mut self) -> PResult<Program> {

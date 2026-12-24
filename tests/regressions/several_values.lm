@@ -122,3 +122,9 @@ fn main():
     print(",".join(str(x) for x in xs), len(k + v for k, v in [["a", "b"]]))
 
 main()
+
+# A parameter behind `*rest` is passed by its name, with a default or without.
+fn around(a = 1, *rest, b = 2): return [a, rest, b]
+fn needs(a = 1, *rest, b): return [a, rest, b]
+print(around(), around(5, 6, 7), around(5, 6, b=9), around(b=3))
+print(needs(b=3), needs(1, 2, b=3))

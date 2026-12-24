@@ -155,7 +155,7 @@ impl Parser {
     /// The rest of `a, b = x, y`, from the first comma on. All values are
     /// computed before the first is stored. One value is taken apart, as in
     /// `let a, b = pair`.
-    pub(super) fn assign_several(&mut self, first: Expr) -> PResult<Stmt> {
+    pub(super) fn assign_several(&mut self, first: Expr, start: usize) -> PResult<Stmt> {
         let line = self.line();
         let mut targets = vec![first];
         while self.eat(&Tok::Comma) {
@@ -166,7 +166,8 @@ impl Parser {
             !matches!(t, Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_))
         }) {
             return Err(format!(
-                "line {line}: only names, fields and elements can stand before `=`, as in `a, b = b, a`"
+                "{}: only names, fields and elements can stand before `=`, as in `a, b = b, a`",
+                self.place(start)
             ));
         }
         let values = self.values_for(targets.len(), line)?;
@@ -274,7 +275,7 @@ impl Parser {
             vec![Stmt::Return(Some(value))]
         } else {
             self.expect(&Tok::Colon)?;
-            self.parse_body()?
+            self.function_body()?
         };
         validate_control_block(&written, true, false)?;
         typed.extend(written);

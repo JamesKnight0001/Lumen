@@ -6,8 +6,11 @@ much as you expect. This page covers what differs.
 When you write a word from Python out of habit, the error names Lumen's:
 
 ```text
-parse error[E0002]: line 1: expected the end of the line, found `f`; a function starts with `fn`: `fn f(x):`
+parse error[E0002]: line 1: `def` is not a word of Lumen; a function starts with `fn`: `fn f(x):`
 ```
+
+Most of these words are free, so a program can use `class` or `lambda` as a
+name of its own.
 
 ## Common idioms
 
@@ -32,6 +35,10 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `sep.join(xs)` | `sep.join(xs)` |
 | `try:` / `except Exception as e:` | `try:` / `catch e:` |
 | `raise ValueError("x")` | `raise "x"` |
+| `global n` in a function | `static mut n: int = 0` outside it ([variables](../syntax/variables.md)) |
+| `if __name__ == "__main__": main()` | `fn main():`, which runs only in the file that is started |
+| `@cache` above `def f(x):` | `let g = cache(f)`; Lumen has no decorators |
+| `match x:` with `case 1 \| 2:`, `case _:` | the same |
 | `class P:` with `__init__` | `struct P:` and `impl P:` |
 | `import json` / `json.loads(s)` | `import json` / `json.parse(s)` |
 | `open(p).read()` | `os.read(p)`, `nil` if it cannot be read |
@@ -51,7 +58,6 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `asyncio.run(main())`, `asyncio.gather(a, b)` | `async fn main()`, `async.gather([a, b])` ([async](../syntax/async.md)) |
 | `d.setdefault(k, [])`, `d.update(e)` | `d.setdefault(k, [])`, `d.update(e)` |
 | `d.copy()`, `d.clear()` | `d.copy()`, `d.clear()` |
-| `print(x, end="")` | `io.print(str(x))` |
 | `sys.stderr.write(s)` | `io.eprint(s)` |
 | `json.dumps(x, indent=2)` | `json.pretty(x, 2)` ([differences](../syntax/stdlib.md#the-json-module-import-json)) |
 | `t.strftime(f)`, `datetime.strptime(s, f)` | `datetime.format(t, f)`, `datetime.parse(s, f)` (UTC seconds, English names) |
