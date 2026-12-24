@@ -476,7 +476,9 @@ pub(crate) mod unix {
     impl TlsSession {
         /// Makes the connected `sock` a TLS connection to `host`, whose
         /// certificate is checked. The socket stays with the caller after an error.
-        pub(super) fn open(sock: Socket, host: &str) -> Result<TlsSession, TlsError> {
+        /// OpenSSL itself trusts the file of `SSL_CERT_FILE`, so `_private` is
+        /// for Windows only.
+        pub(super) fn open(sock: Socket, host: &str, _private: bool) -> Result<TlsSession, TlsError> {
             let api = ssl_api().ok_or(TlsError::NoLibrary)?;
             let chost = CString::new(host).map_err(|_| TlsError::Setup("invalid host"))?;
             // Without these two the name would not be sent or checked.
