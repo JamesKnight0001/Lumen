@@ -51,6 +51,11 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `asm(template, ...)` | emit inline assembly in `@nogc` or freestanding functions | `asm("pause")` |
 | `drop(x)` | compatibility hint / cleanup for a managed value | `drop([1, 2])` |
 
+`sum`, `min` and `max` also take what a `for` loop goes through: a
+[generator](generators.md), a struct with `__iter__` or `__next__`, a map (its
+keys) or a string. Items without an order, such as a number and a string, raise
+`unsupported operands for <: str and i64`.
+
 ## String methods
 
 | Method | Does | Example -> result |

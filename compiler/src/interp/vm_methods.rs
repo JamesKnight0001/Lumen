@@ -204,10 +204,6 @@ impl Interp {
                 Ok(Some(Value::Nil))
             }
             "drop" => Ok(Some(Value::Nil)),
-            "sum" => match argvals.first() {
-                Some(Value::List(items)) => sequences::sum(&items.borrow()).map(Some),
-                _ => Ok(None),
-            },
             "range" => Ok(Some(Self::eval_range_list(argvals)?)),
             "enumerate" => {
                 if argvals.len() != 1 {

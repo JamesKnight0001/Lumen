@@ -563,14 +563,17 @@ static int obj_kind(LumenVal v) {
 }
 
 LumenVal lumen_map_has(LumenVal mv, LumenVal key);
+static int loop_contains(LumenVal value, LumenVal target);
 LumenVal lumen_contains(LumenVal recv, LumenVal needle) {
     if (obj_kind(recv) == OBJ_LIST) return lumen_list_contains(recv, needle);
     if (obj_kind(recv) == OBJ_MAP) return lumen_map_has(recv, needle);
     if (obj_kind(recv) == OBJ_STRUCT) {
         void *fn = lumen_find_op(recv, LUMEN_OP_CONTAINS);
         if (fn) return lumen_bool(lumen_truthy(run2(fn, recv, needle)));
-        lumen_die("'in' requires a list, map, string, or __contains__ struct");
+        return lumen_bool(loop_contains(recv, needle));
     }
+    if (obj_kind(recv) != OBJ_STR) lumen_die("'in' requires a list, map, or string on the right");
+    if (obj_kind(needle) != OBJ_STR) lumen_die("'in' on a string requires a string on the left");
     return lumen_str_contains(recv, needle);
 }
 

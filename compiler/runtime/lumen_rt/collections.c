@@ -322,7 +322,7 @@ static inline int item_order(LumenVal a, LumenVal b) {
         int64_t x = lumen_to_int(a), y = lumen_to_int(b);
         return x < y ? -1 : x > y;
     }
-    return value_order(a, b, 0);
+    return value_order(a, b, 0, NULL);
 }
 /* push and pop find the way of an item first and move items after that, so a
    comparison that fails leaves the heap as it was. */

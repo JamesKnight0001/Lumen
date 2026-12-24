@@ -1,0 +1,88 @@
+# `sum`, `min`, `max` and `in` take what a `for` loop goes through: a
+# generator, an iterator of your own, a map (its keys) and a string.
+import math
+
+fn squares(n):
+    for i in 0..n:
+        yield i * i
+
+fn naturals():
+    let n = 0
+    while true:
+        yield n
+        n += 1
+
+fn failing():
+    yield 1
+    assert(false)
+    yield 2
+
+fn texts(n):
+    for i in 0..n:
+        yield f"item {n - i}"
+
+struct Down:
+    n: i64
+impl Down:
+    fn __iter__(self):
+        return self
+    fn __next__(self):
+        if self.n == 0:
+            return nil
+        self.n -= 1
+        return self.n
+
+struct Shelf:
+    books: list
+impl Shelf:
+    fn __iter__(self):
+        return self.books
+
+struct Point:
+    x: i64
+
+struct Near:
+    x: i64
+impl Near:
+    fn __eq__(self, other):
+        return math.abs(self.x - other.x) < 2
+
+fn id(v):
+    return v
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raises", e)
+
+async fn total(n):
+    return sum(squares(n))
+
+fn main():
+    attempt("sum", fn() = [sum(squares(4)), sum(squares(0))])
+    attempt("min, max", fn() = [min(squares(4)), max(squares(4)), min(texts(200)), max(texts(200))])
+    attempt("in", fn() = [9 in squares(4), 8 in squares(4), 8 not in squares(4), 9.0 in squares(4)])
+    attempt("in an endless one", fn() = 1000 in naturals())
+    let g = naturals()
+    print(3 in g, 5 in g, 4 in squares(3))
+    attempt("own iterator", fn() = [sum(Down(4)), min(Down(4)), max(Down(4)), 2 in Down(4), 9 in Down(4)])
+    attempt("iter gives a list", fn() = [sum(Shelf([1, 2])), max(Shelf([1, 2])), 2 in Shelf([1, 2])])
+    attempt("map", fn() = [sum({1: 5, 2: 6}), min({3: 1, 2: 6}), max({3: 1, 2: 6})])
+    attempt("string", fn() = [min("bca"), max("bca")])
+    attempt("equality of items", fn() = [Near(5) in Shelf([Near(1), Near(6)]), Near(5) in Shelf([Near(1)])])
+
+    attempt("empty", fn() = min(squares(0)))
+    attempt("error inside", fn() = sum(failing()))
+    attempt("found before the error", fn() = 1 in failing())
+    attempt("sum of text", fn() = sum(texts(2)))
+    attempt("sum of a list with text", fn() = sum([1, "a"]))
+    attempt("sum of an int", fn() = sum(id(5)))
+    attempt("max of a struct", fn() = max(id(Point(5))))
+    attempt("in a struct", fn() = 1 in id(Point(5)))
+    attempt("in an int", fn() = 1 in id(5))
+    attempt("text in", fn() = id(1) in id("abc"))
+    attempt("no order", fn() = max(Point(1), Point(2)))
+    attempt("maps without an order", fn() = min([{"a": 1}, {"a": 2}]))
+    print(await total(5))
+main()
