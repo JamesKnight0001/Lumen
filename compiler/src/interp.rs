@@ -1029,16 +1029,18 @@ impl Interp {
     }
 }
 
-const LIST_METHODS: &[&str] = &[
+/// The methods of lists, maps and strings. The language server compares its
+/// own tables with these three.
+pub const LIST_METHODS: &[&str] = &[
     "all", "any", "chunk", "clear", "contains", "copy", "count", "enumerate", "extend", "filter",
     "flat_map", "group_by", "index", "insert", "join", "len", "map", "pop", "push", "reduce",
     "remove", "reverse", "sort", "sort_by", "zip",
 ];
-const MAP_METHODS: &[&str] = &[
+pub const MAP_METHODS: &[&str] = &[
     "clear", "contains", "copy", "get", "has", "items", "keys", "len", "pop", "remove", "setdefault", "update",
     "values",
 ];
-const STR_METHODS: &[&str] = &[
+pub const STR_METHODS: &[&str] = &[
     "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
     "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
     "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines", "chars", "char_count",
