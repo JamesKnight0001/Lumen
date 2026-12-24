@@ -88,12 +88,6 @@ impl Parser {
                         | Tok::LParen
                         | Tok::LBracket
                         | Tok::LBrace
-                        | Tok::Minus
-                        | Tok::Not
-                        | Tok::Tilde
-                        | Tok::Amp
-                        | Tok::Star
-                        | Tok::StarStar
                 )
             );
         let mut lhs = if is_await {

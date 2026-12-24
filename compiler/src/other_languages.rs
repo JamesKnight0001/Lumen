@@ -81,6 +81,7 @@ pub fn undefined_name(word: &str) -> Option<&'static str> {
         "String" | "toString" | "to_string" | "strconv" => "write `str(x)`",
         "parseInt" | "atoi" | "stoi" | "Integer" => "write `int(x)`",
         "parseFloat" | "atof" => "write `float(x)`",
+        "repr" => "write `str(x)` for the text of a value",
         "Math" => "write `import math`, then `math.floor(x)`",
         "JSON" => "write `import json`, then `json.parse(text)` or `json.stringify(x)`",
         "System" | "std" | "stdout" => "`print(x)` writes a line, and `import os` gives files, arguments and the environment",

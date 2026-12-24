@@ -428,7 +428,7 @@ fn eval_expr(
             }
         }
         _ => Err(
-            "the value is not known at compile time; use `static`, or a function that makes the value"
+            "the value is not known at compile time; write `let` instead of `const`"
                 .into(),
         ),
     }

@@ -283,6 +283,7 @@ CASES = [
     ("tests/regressions/block_functions_in_calls.lm", "both", None),
     ("tests/regressions/several_values.lm", "both", None),
     ("tests/regressions/named_arguments.lm", "both", None),
+    ("tests/regressions/words_as_names.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),

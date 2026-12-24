@@ -124,9 +124,6 @@ fn words(tokens: &[Token], i: usize) -> Option<Found> {
     let before = i.checked_sub(1).map(|b| &tokens[b].tok);
     let word = match &tokens.get(i)?.tok {
         Tok::Ident(word) => word.as_str(),
-        Tok::With => "with",
-        Tok::Do => "do",
-        Tok::End => "end",
         Tok::Else if starts_statement(tokens, i) => {
             let is_case = |t: &Token| t.tok == Tok::Case || t.tok == Tok::Match;
             let head = tokens[..i].iter().rev().find(|t| {
@@ -135,7 +132,6 @@ fn words(tokens: &[Token], i: usize) -> Option<Found> {
             });
             return head.filter(|t| is_case(t)).map(|_| (i, "the last branch of a `match` is `case _:`".into()));
         }
-        Tok::Repr if next == Some(&Tok::LParen) => return Some((i, "write `str(x)` for the text of a value".into())),
         Tok::Fn => {
             // `const fn`, `public static fn`
             return match before {

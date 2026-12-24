@@ -135,6 +135,7 @@ fn fix(tokens: &[Token], at: usize, error: &str) -> Option<String> {
     }
     if expected("`fn`") && *found != Tok::Fn {
         return Some(match error_block(tokens, line) {
+            _ if *head == Tok::Unsafe && is_layout(found) => "a block starts with `unsafe:`".into(),
             Some(Tok::Impl) => "`impl` holds methods only; a field stands in the `struct`".into(),
             Some(Tok::Trait) => "a trait holds methods only, as in `fn area(self)`".into(),
             _ => return None,

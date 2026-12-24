@@ -410,6 +410,7 @@ impl Parser {
 
     pub(super) fn parse_type_primary(&mut self) -> PResult<Type> {
         match self.advance() {
+            Tok::Ident(word) if word == "dynamic" => Ok(Type::Dynamic),
             Tok::Ident(mut s) => {
                 while self.eat(&Tok::Dot) {
                     let seg = self.ident()?;
@@ -520,7 +521,6 @@ impl Parser {
                     Ok(first)
                 }
             }
-            Tok::Dynamic => Ok(Type::Dynamic),
             Tok::Nil => Ok(Type::Nil),
             Tok::SelfKw => Ok(Type::Named("Self".into())),
             other => Err(format!(

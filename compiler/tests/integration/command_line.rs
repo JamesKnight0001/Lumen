@@ -869,7 +869,7 @@ if windows:
 fn lumen_test_names_the_imported_file_and_line() {
     let dir = temp_dir().join("test_names_import");
     std::fs::create_dir_all(dir.join("tests")).unwrap();
-    std::fs::write(dir.join("tests/broken.lm"), "\n\nlet end = 1\n").unwrap();
+    std::fs::write(dir.join("tests/broken.lm"), "\n\nlet while = 1\n").unwrap();
     std::fs::write(
         dir.join("tests/first_test.lm"),
         "import broken\n\n@test\nfn passes():\n    assert(true)\n",
@@ -882,7 +882,7 @@ fn lumen_test_names_the_imported_file_and_line() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(text.contains("tests/broken.lm line 3, col 5: `end` is a keyword"), "{text}");
+    assert!(text.contains("tests/broken.lm line 3, col 5: `while` is a keyword"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
