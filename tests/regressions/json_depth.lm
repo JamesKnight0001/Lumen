@@ -1,0 +1,49 @@
+# JSON text holds 512 lists and maps inside each other, read or written. A
+# deeper value raises, and so does one that contains itself.
+import json
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raises", e)
+
+fn lists(n):
+    let v = []
+    for i in 1..n:
+        v = [v]
+    return v
+
+fn maps(n):
+    let v = {}
+    for i in 1..n:
+        v = {"a": v}
+    return v
+
+fn text(n):
+    return "[".repeat(n) + "]".repeat(n)
+
+fn main():
+    attempt("512 lists", fn() = json.stringify(lists(512)) == text(512))
+    attempt("513 lists", fn() = json.stringify(lists(513)))
+    attempt("512 maps", fn() = json.stringify(maps(512)).len())
+    attempt("513 maps", fn() = json.stringify(maps(513)))
+    attempt("pretty 512", fn() = json.pretty(lists(512), 0) == text(512))
+    attempt("pretty 513", fn() = json.pretty(lists(513), 2))
+    attempt("pretty 513 maps", fn() = json.pretty(maps(513), 2))
+
+    let ring = [1]
+    ring.push({"back": ring})
+    attempt("a ring", fn() = json.stringify(ring))
+    attempt("a pretty ring", fn() = json.pretty(ring, 2))
+    # Twice the same value is no ring.
+    let twice = [1]
+    attempt("twice", fn() = json.stringify([twice, twice]))
+
+    attempt("parse 512", fn() = json.stringify(json.parse(text(512))) == text(512))
+    attempt("parse 513", fn() = json.parse(text(513)))
+    attempt("parse result 512", fn() = json.parse_result(text(512))["ok"])
+    attempt("parse result 513", fn() = json.parse_result("\n" + text(513)))
+    attempt("parse result 513 maps", fn() = json.parse_result("{\"a\":".repeat(513) + "1" + "}".repeat(513)))
+    attempt("parse result wrong", fn() = json.parse_result("[1 [2]]"))
+main()

@@ -442,6 +442,14 @@ fn number_text(text: &str, point: bool, radix: u32) -> Option<String> {
     (digits > 0).then_some(out)
 }
 
+/// The error for argument `i`, which is a text without a number or no text.
+fn no_number(a: &[Value], i: usize, who: &str, number: &str, expected: &str) -> String {
+    match a.get(i) {
+        Some(Value::Str(s)) => format!("{who}: {} is not {number}", crate::wrong_text::shown(s.as_bytes())),
+        _ => format!("{who}: expected {expected}"),
+    }
+}
+
 /// An argument of `bigint.*`: an int, or a whole number in a string.
 pub(super) fn big_arg(a: &[Value], i: usize, who: &str) -> Result<String, String> {
     let found = match arg(a, i)? {
@@ -449,7 +457,7 @@ pub(super) fn big_arg(a: &[Value], i: usize, who: &str) -> Result<String, String
         Value::Str(s) => number_text(&s.text(), false, 10),
         _ => None,
     };
-    found.ok_or_else(|| format!("{who}: expected an int or a string of digits"))
+    found.ok_or_else(|| no_number(a, i, who, "a whole number such as \"-120\"", "an int or a string of digits"))
 }
 
 /// An argument of `decimal.*`: an int, or a decimal number in a string.
@@ -459,7 +467,7 @@ pub(super) fn dec_arg(a: &[Value], i: usize, who: &str) -> Result<String, String
         Value::Str(s) => number_text(&s.text(), true, 10),
         _ => None,
     };
-    found.ok_or_else(|| format!("{who}: expected an int or a decimal number in a string"))
+    found.ok_or_else(|| no_number(a, i, who, "a decimal number such as \"12.50\"", "an int or a decimal number in a string"))
 }
 
 pub(super) fn hex_arg(a: &[Value], i: usize) -> Result<String, String> {
@@ -467,7 +475,7 @@ pub(super) fn hex_arg(a: &[Value], i: usize) -> Result<String, String> {
         Value::Str(s) => number_text(&s.text(), false, 16),
         _ => None,
     };
-    found.ok_or_else(|| "bigint.from_hex: expected a string of hex digits".into())
+    found.ok_or_else(|| no_number(a, i, "bigint.from_hex", "a hex number such as \"ff\"", "a string of hex digits"))
 }
 
 /// `decimal.to_float` also takes a float and the text of one.
@@ -482,5 +490,5 @@ pub(super) fn dec_to_float(v: &Value) -> Result<f64, String> {
             .ok(),
         _ => None,
     };
-    found.ok_or_else(|| "decimal.to_float: expected a number or a string with one".into())
+    found.ok_or_else(|| no_number(std::slice::from_ref(v), 0, "decimal.to_float", "a number", "a number or a string with one"))
 }

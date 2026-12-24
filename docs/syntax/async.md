@@ -112,8 +112,20 @@ async fn main():
         print("failed:", e)
 ```
 
-This prints `failed: no answer`. The error of a spawned task that nobody awaits
-is lost.
+This prints `failed: no answer`.
+
+The error of a spawned task that nobody awaits goes to stderr, one line for
+each, and the program goes on with the same exit code:
+
+```text
+error in a task that nobody awaited at server.lm:12: division by zero
+```
+
+The line comes when a second has passed and nobody has awaited the task, so it
+also appears while a server waits for connections. A program that ends sooner
+prints it then. `await` the task in a `try` to handle the error instead. After
+`gather` has raised an error, the errors of its other tasks count as not
+awaited too.
 
 ## Sockets
 

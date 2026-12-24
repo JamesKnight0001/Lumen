@@ -93,6 +93,7 @@ impl Codegen {
                             let replacement = format!("{restore}{ret_seq}");
                             out = out.replace(ret_seq, &replacement);
                         }
+                        self.overflow_errors(&mut out);
                         out.push_str("    .seh_endproc\n");
                         mir_body = Some(out);
                     }
@@ -262,6 +263,7 @@ impl Codegen {
             let replacement = format!("{restore}{ret_seq}");
             out = out.replace(ret_seq, &replacement);
         }
+        self.overflow_errors(&mut out);
         out.push_str("    .seh_endproc\n");
         Ok(out)
     }
@@ -1022,7 +1024,8 @@ impl Codegen {
         ctx.loop_stack.pop();
         let _ = writeln!(out, "{cont}:");
         let _ = writeln!(out, "    mov rax, [rbp{rawi}]");
-        let _ = writeln!(out, "    add rax, [rbp{rawst}]");
+        // A step past the largest int ends the loop.
+        let _ = writeln!(out, "    add rax, [rbp{rawst}]\n    jo {end}");
         let _ = writeln!(out, "    mov [rbp{rawi}], rax\n    jmp {top}\n{end}:");
         Ok(())
     }

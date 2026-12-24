@@ -1,0 +1,25 @@
+added [1, 2, 3, 11, 12]
+removed [[1, 3, 5], [2, 4, 6]]
+replaced [1, 2, 200]
+other name [1, 2, 1, 2, 1]
+in a function [12, 4]
+new list [[1, 2], [7, 8, 9]]
+cleared 1
+comprehension [true, true, true, true, true, true]
+generator [1, 2, 4, 4]
+key added raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+key removed raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+last key removed raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+values changed {"a": 10, "b": 20}
+removed and left {"b": 2}
+over a copy {"a2": 1, "b2": 1}
+pairs {"a": 1, "b": 2, "a2": 1, "b2": 2}
+map comprehension raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+nested ["aa", "ab", "ba", "bb"]
+numbers [400, 229500]
+empty 0
+emptied raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+generator over a map ["a", "b"]
+generator that removes raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+async loop ["a", "b"]
+async loop that removes raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile

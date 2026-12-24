@@ -245,7 +245,7 @@ impl<'a> Parser<'a> {
 
     fn parse_escape_atom(&mut self) -> Result<Inst, String> {
         if self.pos >= self.pat.len() {
-            return Err("regex: trailing backslash".into());
+            return Err("trailing backslash".into());
         }
         let esc = self.pat[self.pos];
         self.pos += 1;
@@ -287,10 +287,10 @@ impl<'a> Parser<'a> {
         if !matches!(esc, b'p' | b'P') || rest.first() != Some(&b'{') {
             return Ok(None);
         }
-        let end = rest.iter().position(|b| *b == b'}').ok_or("regex: unclosed \\p{...}")?;
+        let end = rest.iter().position(|b| *b == b'}').ok_or("unclosed \\p{...}")?;
         let mut mask = category_mask(&rest[1..end]);
         if mask == 0 {
-            return Err("regex: \\p{..} takes a general category such as L, Lu or Nd".into());
+            return Err("\\p{..} takes a general category such as L, Lu or Nd".into());
         }
         if self.flags.icase && mask & 7 != 0 {
             mask |= 7; // Lu, Ll and Lt
@@ -326,7 +326,7 @@ impl<'a> Parser<'a> {
             if self.pat[self.pos] == b'\\' {
                 self.pos += 1;
                 if self.pos >= self.pat.len() {
-                    return Err("regex: trailing backslash in class".into());
+                    return Err("trailing backslash in class".into());
                 }
                 let esc = self.pat[self.pos];
                 self.pos += 1;
@@ -350,7 +350,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     let end = self.class_char()?;
                     if end < c {
-                        return Err("regex: reversed character range".into());
+                        return Err("reversed character range".into());
                     }
                     for b in c..=end {
                         bitmap_set_case(&mut bm, b, ic);
@@ -369,7 +369,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 let end = self.class_char()?;
                 if end < c {
-                    return Err("regex: reversed character range".into());
+                    return Err("reversed character range".into());
                 }
                 for b in c..=end {
                     bitmap_set_case(&mut bm, b, ic);
@@ -378,17 +378,17 @@ impl<'a> Parser<'a> {
                 bitmap_set_case(&mut bm, c, ic);
             }
         }
-        Err("regex: unclosed character class `[`".into())
+        Err("unclosed character class `[`".into())
     }
 
     fn class_char(&mut self) -> Result<u8, String> {
         if self.pos >= self.pat.len() {
-            return Err("regex: unclosed character class".into());
+            return Err("unclosed character class `[`".into());
         }
         if self.pat[self.pos] == b'\\' {
             self.pos += 1;
             if self.pos >= self.pat.len() {
-                return Err("regex: trailing backslash".into());
+                return Err("trailing backslash".into());
             }
             let esc = self.pat[self.pos];
             self.pos += 1;
@@ -429,7 +429,7 @@ impl<'a> Parser<'a> {
                     any_flag = true;
                 }
                 if !any_flag {
-                    return Err("regex: unsupported group syntax `(?...)`".into());
+                    return Err("unsupported group syntax `(?...)`".into());
                 }
                 if self.pos < self.pat.len() && self.pat[self.pos] == b')' {
                     self.pos += 1;
@@ -443,12 +443,12 @@ impl<'a> Parser<'a> {
                     let inner = self.parse_alt()?;
                     self.flags = saved;
                     if self.pos >= self.pat.len() || self.pat[self.pos] != b')' {
-                        return Err("regex: unclosed `(`".into());
+                        return Err("unclosed `(`".into());
                     }
                     self.pos += 1;
                     return Ok(Some(inner));
                 }
-                return Err("regex: unsupported inline flag group".into());
+                return Err("unsupported inline flag group".into());
             }
         } else if self.next_cap < MAX_CAPS {
             let slot = self.next_cap;
@@ -458,7 +458,7 @@ impl<'a> Parser<'a> {
 
         let inner = self.parse_alt()?;
         if self.pos >= self.pat.len() || self.pat[self.pos] != b')' {
-            return Err("regex: unclosed `(`".into());
+            return Err("unclosed `(`".into());
         }
         self.pos += 1;
 
@@ -480,14 +480,14 @@ impl<'a> Parser<'a> {
 
     fn parse_atom(&mut self) -> Result<Option<(Frag, usize)>, String> {
         if self.prog.len() > MAX_PROGRAM {
-            return Err("regex: the pattern is too large".into());
+            return Err("the pattern is too large".into());
         }
         if self.pos >= self.pat.len() {
             return Ok(None);
         }
         match self.pat[self.pos] {
             b'|' | b')' => Ok(None),
-            b'*' | b'+' | b'?' | b'{' => Err("regex: quantifier has nothing to repeat".into()),
+            b'*' | b'+' | b'?' | b'{' => Err("quantifier has nothing to repeat".into()),
             b'(' => {
                 let saved_pos = self.pos;
                 self.pos += 1;
@@ -548,7 +548,7 @@ impl<'a> Parser<'a> {
         let after = (self.pos, self.next_cap);
         self.pos = atom_pat_pos;
         self.next_cap = first_cap;
-        let (frag, _) = self.parse_atom()?.ok_or("regex: internal repeat error")?;
+        let (frag, _) = self.parse_atom()?.ok_or("internal repeat error")?;
         (self.pos, self.next_cap) = after;
         Ok(frag)
     }
@@ -575,7 +575,7 @@ impl<'a> Parser<'a> {
             Some(d) => Some(decimal(&self.pat[d])),
         };
         if max.unwrap_or(min) < min || max.unwrap_or(min) > MAX_REPEAT {
-            return Err(format!("regex: a repeat goes from the smaller to the larger number, up to {MAX_REPEAT}"));
+            return Err(format!("a repeat goes from the smaller to the larger number, up to {MAX_REPEAT}"));
         }
         self.pos = end + 1;
         Ok(Some((min, max)))
@@ -806,7 +806,7 @@ impl Regex {
         let j_start = p.emit(Inst::Jmp(usize::MAX));
         let root = p.parse_alt()?;
         if p.pos != p.pat.len() {
-            return Err("regex: unexpected trailing `)`".into());
+            return Err("unexpected trailing `)`".into());
         }
         p.prog[j_start] = Inst::Jmp(root.start);
         let s_close = p.emit(Inst::Save(1));

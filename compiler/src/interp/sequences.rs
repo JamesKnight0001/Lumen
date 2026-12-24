@@ -3,6 +3,7 @@
 
 use super::string_methods::with_room;
 use super::*;
+use crate::int_ops::{arithmetic, IntOp};
 
 const LIST_TOO_LARGE: &str = "list too large";
 const TEXT_TOO_LARGE: &str = "repeated string too large";
@@ -58,4 +59,16 @@ pub(super) fn repeat_text(s: &[u8], n: i64) -> Result<Vec<u8>, String> {
         out.extend_from_within(..more);
     }
     Ok(out)
+}
+
+/// `sum(items)`.
+pub(crate) fn sum(items: &[Value]) -> Result<Value, String> {
+    let ints = items.iter().try_fold(Some(0), |total: Option<i64>, v| match (total, v) {
+        (Some(total), Value::Int(n)) => arithmetic(IntOp::Sum, total, *n).map(Some),
+        _ => Ok(None),
+    });
+    if items.iter().all(|v| matches!(v, Value::Int(_))) {
+        return ints.map(|total| Value::Int(total.unwrap_or(0)));
+    }
+    Ok(Value::Float(items.iter().map(num_of).sum()))
 }

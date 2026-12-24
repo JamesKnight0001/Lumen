@@ -1,4 +1,5 @@
 //! Builtin table: formatting, math, os, rand, time, json and cffi.
+use crate::int_ops;
 use super::*;
 use crate::typecheck::contracts;
 
@@ -80,6 +81,23 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |_| {
             let items = ASYNC_SPAWNS.with(|q| std::mem::take(&mut *q.borrow_mut()));
             Ok(Value::new_list(items))
+        },
+    },
+    ModuleFn {
+        module: "#async",
+        name: "error_line",
+        arity: 0,
+        symbol: "lumen_async_error_line",
+        eval: |_| Ok(Value::Int(i64::from(crate::task_errors::caught_line()))),
+    },
+    ModuleFn {
+        module: "#async",
+        name: "report_error",
+        arity: 2,
+        symbol: "lumen_async_report_error",
+        eval: |a| {
+            crate::task_errors::report(arg(a, 0)?, int_of(arg(a, 1)?));
+            Ok(Value::Nil)
         },
     },
     ModuleFn {
@@ -398,8 +416,33 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 g = h;
                 h = t;
             }
-            Ok(Value::Int(((ux / g).wrapping_mul(uy)) as i64))
+            (ux / g)
+                .checked_mul(uy)
+                .and_then(|r| i64::try_from(r).ok())
+                .map(Value::Int)
+                .ok_or_else(|| int_ops::IntOp::Lcm.overflow())
         },
+    },
+    ModuleFn {
+        module: "math",
+        name: "wrapping_add",
+        arity: 2,
+        symbol: "lumen_math_wrapping_add",
+        eval: |a| int_ops::wrapping("math.wrapping_add", a, i64::wrapping_add),
+    },
+    ModuleFn {
+        module: "math",
+        name: "wrapping_sub",
+        arity: 2,
+        symbol: "lumen_math_wrapping_sub",
+        eval: |a| int_ops::wrapping("math.wrapping_sub", a, i64::wrapping_sub),
+    },
+    ModuleFn {
+        module: "math",
+        name: "wrapping_mul",
+        arity: 2,
+        symbol: "lumen_math_wrapping_mul",
+        eval: |a| int_ops::wrapping("math.wrapping_mul", a, i64::wrapping_mul),
     },
     ModuleFn {
         module: "math",
@@ -838,7 +881,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_json_stringify",
         eval: |a| {
             let mut out = Vec::new();
-            json_write(a.first().unwrap_or(&Value::Nil), &mut out);
+            json_write(a.first().unwrap_or(&Value::Nil), 0, &mut out)?;
             Ok(str_val(out))
         },
     },
@@ -851,7 +894,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let s = data_arg(a, 0);
             let bytes = s.as_slice();
             let mut pos = 0usize;
-            match json_val(bytes, &mut pos, 0) {
+            match json_val(bytes, &mut pos, 0, &mut false) {
                 Some(v) => {
                     json_ws(bytes, &mut pos);
                     if pos == bytes.len() {

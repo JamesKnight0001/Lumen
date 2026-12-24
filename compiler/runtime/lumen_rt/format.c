@@ -12,6 +12,7 @@ typedef struct {
     char align, sign, group, kind;
     int prefix, has_precision;
     size_t width, precision;
+    const char *unknown; /* what is left behind a wrong or missing type, or NULL */
 } FmtSpec;
 
 static int fmt_is_align(const char *s, size_t len, size_t i) {
@@ -28,7 +29,7 @@ static size_t fmt_number(const char *s, size_t len, size_t *i) {
 }
 
 static FmtSpec fmt_parse(const char *s, size_t len) {
-    FmtSpec f = {" ", 1, 0, '-', 0, 0, 0, 0, 0, 0};
+    FmtSpec f = {" ", 1, 0, '-', 0, 0, 0, 0, 0, 0, NULL};
     size_t i = 0, first = len > 0;
     int own_fill = 0;
     while (first < len && ((unsigned char)s[first] & 0xC0) == 0x80) first++;
@@ -51,12 +52,13 @@ static FmtSpec fmt_parse(const char *s, size_t len) {
     }
     f.width = fmt_number(s, len, &i);
     if (i < len && (s[i] == ',' || s[i] == '_')) f.group = s[i++];
-    if (i < len && s[i] == '.') {
+    if (i + 1 < len && s[i] == '.' && s[i + 1] >= '0' && s[i + 1] <= '9') {
         i++;
         f.has_precision = 1;
         f.precision = fmt_number(s, len, &i);
     }
     if (i < len) f.kind = s[i];
+    if (i < len && (i + 1 < len || !strchr("dboxXeEfFgG%s", s[i]))) f.unknown = s + i;
     return f;
 }
 
@@ -192,7 +194,12 @@ static char *fmt_fill(char *p, const FmtSpec *f, size_t count) {
 LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
     LumenStr *text = (LumenStr *)unbox_ptr(spec_v);
     FmtSpec f = fmt_parse(text->data, text->len);
-    char message[160];
+    char message[256];
+    if (f.unknown) {
+        snprintf(message, sizeof message, "format '%.60s': '%.60s' is not a type; use one of d b o x X e E f F g G %% s",
+                 text->data, f.unknown);
+        lumen_die(message);
+    }
     if (f.width > FMT_MAX_WIDTH) {
         snprintf(message, sizeof message, "format '%.60s': the width can be at most %zu", text->data, FMT_MAX_WIDTH);
         lumen_die(message);
@@ -201,6 +208,10 @@ LumenVal lumen_fmt_spec(LumenVal val, LumenVal spec_v) {
     int is_number = is_int(val) || is_double(val);
     if (needs_number && !is_number && val != lumen_true() && val != lumen_false()) {
         snprintf(message, sizeof message, "format '%.60s' needs a number", text->data);
+        lumen_die(message);
+    }
+    if (is_double(val) && (fmt_class(f.kind) == FMT_DECIMAL || fmt_class(f.kind) == FMT_BITS)) {
+        snprintf(message, sizeof message, "format '%.60s' needs a whole number; use int(x), or .0f to round", text->data);
         lumen_die(message);
     }
 

@@ -592,7 +592,7 @@ LumenVal lumen_sum(LumenVal lst) {
     for (size_t i = 0; i < l->len; i++) if (!is_int(l->items[i])) { all_int = 0; break; }
     if (all_int) {
         int64_t s = 0;
-        for (size_t i = 0; i < l->len; i++) s = lumen_i64_add(s, lumen_to_int(l->items[i]));
+        for (size_t i = 0; i < l->len; i++) s = lumen_i64_add(s, lumen_to_int(l->items[i]), INT_SUM);
         return lumen_from_int(s);
     }
     double s = 0;
@@ -626,7 +626,7 @@ LumenVal lumen_max(LumenVal lst) {
 LumenVal lumen_abs(LumenVal v) {
     if (is_int(v)) {
         int64_t n = lumen_to_int(v);
-        return lumen_from_int(n < 0 ? lumen_i64_neg(n) : n);
+        return lumen_from_int(n < 0 ? lumen_i64_sub(0, n, INT_ABS) : n);
     }
     return lumen_from_double(fabs(as_num(v)));
 }

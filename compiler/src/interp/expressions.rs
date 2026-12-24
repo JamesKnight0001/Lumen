@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
+use crate::int_ops;
 
 impl Interp {
     pub(crate) fn eval(&mut self, e: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
@@ -155,7 +156,7 @@ impl Interp {
                     return Ok(Value::Bool(!self.value_truthy(&v)?));
                 }
                 match (op, v) {
-                    (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(n.wrapping_neg())),
+                    (UnOp::Neg, Value::Int(n)) => int_ops::negate(n).map(Value::Int),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
@@ -678,7 +679,7 @@ impl Interp {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Int(
-                                s.text().trim().parse().map_err(|_| "int() parse error")?,
+                                crate::wrong_text::int(s)?,
                             ))
                         }
                         _ => {}
@@ -688,7 +689,7 @@ impl Interp {
                         Some(Value::Float(x)) => return Ok(Value::Float(*x)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Float(
-                                s.text().trim().parse().map_err(|_| "float() parse error")?,
+                                crate::wrong_text::float(s)?,
                             ))
                         }
                         _ => {}
@@ -737,7 +738,7 @@ impl Interp {
                         return Ok(Value::text(trimmed));
                     }
                     "abs" => match argvals.first() {
-                        Some(Value::Int(n)) => return Ok(Value::Int(n.wrapping_abs())),
+                        Some(Value::Int(n)) => return int_ops::absolute(*n).map(Value::Int),
                         Some(Value::Float(x)) => return Ok(Value::Float(x.abs())),
                         _ => {}
                     },
@@ -788,17 +789,7 @@ impl Interp {
                     }
                     "sum" => {
                         if let Some(Value::List(items)) = argvals.first() {
-                            let items = items.borrow();
-                            let all_int = items.iter().all(|v| matches!(v, Value::Int(_)));
-                            if all_int {
-                                let s = items.iter().fold(0i64, |sum, v| {
-                                    let n = if let Value::Int(n) = v { *n } else { 0 };
-                                    sum.wrapping_add(n)
-                                });
-                                return Ok(Value::Int(s));
-                            }
-                            let s: f64 = items.iter().map(num_of).sum();
-                            return Ok(Value::Float(s));
+                            return sequences::sum(&items.borrow());
                         }
                     }
                     "range" => {

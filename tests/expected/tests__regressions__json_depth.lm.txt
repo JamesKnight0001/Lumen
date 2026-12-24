@@ -1,0 +1,16 @@
+512 lists true
+513 lists raises json: the value is nested more than 512 deep, or contains itself
+512 maps 3068
+513 maps raises json: the value is nested more than 512 deep, or contains itself
+pretty 512 true
+pretty 513 raises json: the value is nested more than 512 deep, or contains itself
+pretty 513 maps raises json: the value is nested more than 512 deep, or contains itself
+a ring raises json: the value is nested more than 512 deep, or contains itself
+a pretty ring raises json: the value is nested more than 512 deep, or contains itself
+twice [[1],[1]]
+parse 512 true
+parse 513 nil
+parse result 512 true
+parse result 513 {"ok": false, "error": "line 2, col 513: nested more than 512 deep"}
+parse result 513 maps {"ok": false, "error": "line 1, col 2561: nested more than 512 deep"}
+parse result wrong {"ok": false, "error": "line 1, col 4: unexpected byte '['"}

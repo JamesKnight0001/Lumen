@@ -826,9 +826,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_is_match",
         eval: |a| {
-            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
-                return Ok(Value::Bool(false));
-            };
+            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
             Ok(Value::Bool(re.is_match(&data_arg(a, 1))))
         },
     },
@@ -838,9 +836,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find",
         eval: |a| {
-            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
-                return Ok(Value::Nil);
-            };
+            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
             let txt = data_arg(a, 1);
             Ok(match re.find_span(&txt) {
                 Some((s, e)) => str_val(&txt[s..e]),
@@ -854,9 +850,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find_all",
         eval: |a| {
-            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
-                return Ok(list_val(Vec::new()));
-            };
+            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
             let txt = data_arg(a, 1);
             Ok(list_val(
                 re.find_all(&txt)
@@ -873,9 +867,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_replace",
         eval: |a| {
             let txt = data_arg(a, 1);
-            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
-                return Ok(str_val(txt));
-            };
+            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
             Ok(str_val(re.replace(&txt, &data_arg(a, 2))))
         },
     },
@@ -886,9 +878,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_replace_all",
         eval: |a| {
             let txt = data_arg(a, 1);
-            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
-                return Ok(str_val(txt));
-            };
+            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
             Ok(str_val(re.replace_all(&txt, &data_arg(a, 2))))
         },
     },
@@ -899,9 +889,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_split",
         eval: |a| {
             let txt = data_arg(a, 1);
-            let Ok(re) = crate::regex_engine::Regex::compile(data_arg(a, 0)) else {
-                return Ok(list_val(vec![str_val(txt)]));
-            };
+            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
             Ok(list_val(
                 re.split(&txt)
                     .into_iter()

@@ -1,12 +1,14 @@
 # Integers are signed 64-bit on every engine: values past 2**47 stay exact,
-# arithmetic wraps at the i64 bounds, bitwise operators use all 64 bits and
+# math.wrapping_* wrap at the i64 bounds, bitwise operators use all 64 bits and
 # int() of a huge float saturates. Docs: syntax/values.md.
+import math
+
 fn main():
     let big = 140737488355327
     print(big + 1)
     print(big * 4)
-    print(9223372036854775807 + 1)
-    print(-9223372036854775807 - 2)
+    print(math.wrapping_add(9223372036854775807, 1))
+    print(math.wrapping_sub(-9223372036854775807, 2))
     print((big + 1) & 0xFFFFFFFFFFFF)
     print(1 << 50)
     print(1 << 63)

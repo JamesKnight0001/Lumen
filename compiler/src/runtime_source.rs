@@ -17,6 +17,7 @@ macro_rules! runtime_parts {
 runtime_parts![
     "values",
     "errors",
+    "int_overflow",
     "gc",
     "changes",
     "shared",
@@ -25,6 +26,7 @@ runtime_parts![
     "enum_values",
     "hash",
     "text",
+    "task_errors",
     "exports",
     "sockets",
     "calls",
