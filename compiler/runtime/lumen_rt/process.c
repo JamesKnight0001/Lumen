@@ -478,9 +478,11 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
             const char *vs = rt_str_ptr(ent->val, &vn);
             size_t need = hlen_str + kn + vn + 8;
             if (need > hcap) { while (hcap < need) hcap *= 2; hdrs = (char *)rt_grow(hdrs, hcap); }
-            if (kn) memcpy(hdrs + hlen_str, ks, kn); hlen_str += kn;
+            if (kn) memcpy(hdrs + hlen_str, ks, kn);
+            hlen_str += kn;
             hdrs[hlen_str++] = ':'; hdrs[hlen_str++] = ' ';
-            if (vn) memcpy(hdrs + hlen_str, vs, vn); hlen_str += vn;
+            if (vn) memcpy(hdrs + hlen_str, vs, vn);
+            hlen_str += vn;
             hdrs[hlen_str++] = '\r'; hdrs[hlen_str++] = '\n';
         }
     }

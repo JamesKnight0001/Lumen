@@ -214,17 +214,6 @@ static void arena_track(void *o) {
     arena_objs[arena_objs_len++] = o;
 }
 
-// Is p inside any live arena chunk? Used to (a) skip arena objects in the heap
-// sweep/release and (b) route in-place growth to the arena.
-static int arena_in(void *p) {
-    uintptr_t addr = (uintptr_t)p;
-    for (ArenaChunk *c = arena_head; c; c = c->next) {
-        uintptr_t base = (uintptr_t)c->base;
-        if (addr >= base && addr - base < c->used) return 1;
-    }
-    return 0;
-}
-
 // Save the arena position on function entry. Returns a frame depth token.
 int64_t lumen_arena_mark(void) {
     if (!arena_enabled || arena_depth >= 4095) return -1;

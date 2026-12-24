@@ -665,7 +665,7 @@ LumenVal lumen_tensor_nd_matmul(LumenVal av, LumenVal bv) {
     size_t *ib = (size_t *)rt_alloc((bn ? bn : 1) * sizeof(size_t));
     l2c_bcast_pair(bsh, bnd, ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, ia, ib);
     L2CDType dt = l2c_promote(ta->dtype, tb->dtype);
-    double *data = (double *)calloc((bn * m * n ? bn * m * n : 1), sizeof(double));
+    double *data = (double *)calloc((bn * m * n != 0 ? bn * m * n : 1), sizeof(double));
     if (!data) lumen_die("tensor.nd_matmul: out of memory");
     for (size_t bi = 0; bi < bn; bi++) {
         size_t aoff = ia[bi] * m * k, boff = ib[bi] * k * n, ooff = bi * m * n;

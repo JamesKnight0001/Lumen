@@ -32,7 +32,7 @@ def main() -> int:
             continue
         done = subprocess.run(["cargo", "check", "--manifest-path", str(MANIFEST), "--target", target, "--all-targets"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if done.returncode:
+        if done.returncode or "\nwarning: " in "\n" + done.stderr:
             failed += 1
             print(f"FAIL {target}\n{done.stderr[-3000:]}")
         else:

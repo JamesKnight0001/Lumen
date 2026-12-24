@@ -508,6 +508,7 @@ LumenVal lumen_crypto_aes_gcm_encrypt(LumenVal kv, LumenVal nv, LumenVal pv, Lum
     uint8_t z[16] = {0}, h[16], j0[16] = {0}; l2_aes_encrypt_block(rk, nr, z, h);
     memcpy(j0, nonce, 12); j0[15] = 1;
     uint8_t *out = (uint8_t *)rt_alloc(pl + 16);
+    memset(out + pl, 0, 16);
     for (size_t off = 0, ctr = 2; off < pl; off += 16, ctr++) {
         uint8_t cb[16], ks[16]; memcpy(cb, j0, 12); l2_w32be(cb + 12, (uint32_t)ctr);
         l2_aes_encrypt_block(rk, nr, cb, ks);

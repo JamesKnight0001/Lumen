@@ -139,13 +139,15 @@ LumenVal lumen_url_query_build(LumenVal mv) {
         if (lumen_is_ptr(e->val) && obj_kind(e->val) == OBJ_LIST) {
             LumenList *xl = list_steady(e->val);
             for (size_t i = 0; i < xl->len; i++) {
-                if (!first) jb_putc(&b, '&'); first = 0;
+                if (!first) jb_putc(&b, '&');
+                first = 0;
                 LumenVal ev = lumen_http_url_encode(lumen_to_str(xl->items[i]));
                 size_t evn = 0; const char *evs = rt_str_ptr(ev, &evn);
                 jb_put_mem(&b, eks, ekn); jb_putc(&b, '='); jb_put_mem(&b, evs, evn);
             }
         } else {
-            if (!first) jb_putc(&b, '&'); first = 0;
+            if (!first) jb_putc(&b, '&');
+            first = 0;
             LumenVal ev = lumen_http_url_encode(lumen_to_str(e->val));
             size_t evn = 0; const char *evs = rt_str_ptr(ev, &evn);
             jb_put_mem(&b, eks, ekn); jb_putc(&b, '='); jb_put_mem(&b, evs, evn);

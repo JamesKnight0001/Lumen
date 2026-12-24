@@ -398,10 +398,6 @@ static void jb_putstr_len(JBuf *b, const char *s, size_t n) {
     jb_putc(b, '"');
 }
 
-static void jb_putstr(JBuf *b, const char *s) {
-    jb_putstr_len(b, s, strlen(s));
-}
-
 static void json_write(JBuf *b, LumenVal v, int depth) {
     // JSON has no truncation marker; a value nested past this bound is not
     // representable in any practical document. Fail cleanly instead of

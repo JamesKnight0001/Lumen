@@ -394,10 +394,6 @@ static int lumen_i64_to_int(int64_t n, const char *what) {
     return (int)n;
 }
 
-static int lumen_double_to_int(double d, const char *what) {
-    return lumen_i64_to_int(lumen_double_to_i64(d, what), what);
-}
-
 /* The blocks of all threads. A counter that every thread changes at every
    allocation would make them wait for each other, so a thread counts for
    itself (count_begin) and adds its numbers here when it collects, waits or

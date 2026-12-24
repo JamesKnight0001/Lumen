@@ -139,8 +139,8 @@ LumenVal lumen_datetime_parts(LumenVal sv) {
 }
 LumenVal lumen_datetime_from_parts(LumenVal yv, LumenVal mov, LumenVal dav, LumenVal hv, LumenVal miv, LumenVal sv) {
     int64_t y = lumen_to_int(yv), mo = lumen_to_int(mov), da = lumen_to_int(dav);
-    if (mo < 1) mo = 1; if (mo > 12) mo = 12;
-    if (da < 1) da = 1; if (da > 31) da = 31;
+    mo = mo < 1 ? 1 : mo > 12 ? 12 : mo;
+    da = da < 1 ? 1 : da > 31 ? 31 : da;
     int64_t at = 0, hours = 0, minutes = 0;
     if (y > INT64_C(100000000000) || y < -INT64_C(100000000000)
         || __builtin_mul_overflow(lumen_to_int(hv), 3600, &hours)

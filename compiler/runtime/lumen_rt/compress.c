@@ -10,6 +10,7 @@ static void l2b_init(L2BBuf *b) {
     rt_scratch_add(b->p);
 }
 static void l2b_grow(L2BBuf *b, size_t add) {
+    if (add > SIZE_MAX / 4 || b->len > SIZE_MAX / 4) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
     if (b->len + add > b->cap) {
         while (b->cap < b->len + add) b->cap *= 2;
         uint8_t *q = (uint8_t *)realloc(b->p, b->cap);

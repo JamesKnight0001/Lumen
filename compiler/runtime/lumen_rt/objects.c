@@ -595,7 +595,6 @@ LumenVal lumen_shr(LumenVal a, LumenVal b) {
 }
 
 static int num_cmp_op(LumenVal a, LumenVal b, const char *op);
-static int num_cmp(LumenVal a, LumenVal b) { return num_cmp_op(a, b, NULL); }
 static int is_str(LumenVal v) {
     return lumen_is_ptr(v) && ((LumenObj *)unbox_ptr(v))->kind == OBJ_STR;
 }
