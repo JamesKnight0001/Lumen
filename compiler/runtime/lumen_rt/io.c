@@ -11,7 +11,7 @@ static void lumen_sig_handler(int sig) {
 }
 
 LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
-    const char *p = rt_text_arg(pv), *m = rt_text_arg(mv);
+    const char *p = rt_text_arg(pv), *m = is_str(mv) ? rt_text_arg(mv) : "";
     /* `r`, `w` or `a`, then `+` and `b` or `t`. Every mode opens the file as
        bytes, so `b` and `t` change nothing. */
     const char *rest = m && *m && strchr("rwa", *m) ? m + 1 : NULL;
@@ -573,16 +573,18 @@ static LumenSpawnSlot *sp_get(LumenVal hv) {
 }
 LumenVal lumen_proc_write_stdin(LumenVal hv, LumenVal dv) {
     lumen_require_int(hv, "proc: invalid handle");
-    size_t n = 0; const char *p = rt_str_ptr(dv, &n);
+    size_t n = 0;
+    uint8_t *p = rt_extract_bytes(dv, &n, "proc.write_stdin");
     LumenSpawnSlot *s = sp_get(hv);
-    if (!n) return lumen_from_int(0);
+    int64_t written = 0;
 #ifdef _WIN32
-    if (!s->in_w) return lumen_from_int(0);
-    DWORD wr = 0; WriteFile(s->in_w, p, (DWORD)n, &wr, NULL); return lumen_from_int((int64_t)wr);
+    DWORD wr = 0;
+    if (n && s->in_w && WriteFile(s->in_w, p, (DWORD)n, &wr, NULL)) written = (int64_t)wr;
 #else
-    if (s->in_w < 0) return lumen_from_int(0);
-    ssize_t wr = write(s->in_w, p, n); return lumen_from_int(wr < 0 ? 0 : (int64_t)wr);
+    if (n && s->in_w >= 0) written = (int64_t)write(s->in_w, p, n);
 #endif
+    rt_scratch_free(p);
+    return lumen_from_int(written < 0 ? 0 : written);
 }
 LumenVal lumen_proc_close_stdin(LumenVal hv) {
     LumenSpawnSlot *s = sp_get(hv);

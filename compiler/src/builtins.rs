@@ -115,6 +115,11 @@ pub(crate) fn str_arg(args: &[Value], i: usize) -> Result<String, String> {
     text_of(arg(args, i)?)
 }
 
+/// Whether an argument that may be left out as `nil` is there.
+pub(crate) fn is_given(args: &[Value], i: usize) -> bool {
+    !matches!(args.get(i), None | Some(Value::Nil))
+}
+
 pub(crate) fn data_arg(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
     match arg(args, i)? {
         Value::Str(s) => Ok(s.as_bytes().to_vec()),

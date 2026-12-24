@@ -706,10 +706,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_datetime_format",
         eval: |a| {
-            Ok(chars_val(crate::stdlib_l2::dt_format(
-                int_of(arg(a, 0)?),
-                &byte_chars_arg(a, 1)?,
-            )))
+            let format = if is_given(a, 1) { byte_chars_arg(a, 1)? } else { String::new() };
+            Ok(chars_val(crate::stdlib_l2::dt_format(int_of(arg(a, 0)?), &format)))
         },
     },
     ModuleFn {
@@ -774,9 +772,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_tgamma",
         eval: |a| {
-            Ok(Value::Float(crate::stdlib_l2::math_tgamma(as_f(arg(
-                a, 0,
-            )?)?)))
+            Ok(Value::Float(crate::stdlib_l2::math_tgamma(math_arg(a, 0, "math.tgamma")?)))
         },
     },
     ModuleFn {

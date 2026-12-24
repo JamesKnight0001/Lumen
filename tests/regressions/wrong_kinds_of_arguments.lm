@@ -1,7 +1,9 @@
 # A builtin or library function that gets a value of the wrong kind raises the
 # same error under `lumen run` and in a build. It never takes the value for 0
 # or for an empty string.
+import datetime
 import fs
+import http
 import io
 import math
 import os
@@ -84,3 +86,16 @@ attempt("proc.output", fn() = proc.output("nowhere", 5))
 attempt("url.query_build", fn() = url.query_build({"a": 1, "b": [2, "x y"]}))
 attempt("math.factorial", fn() = math.factorial("a"))
 attempt("time.format", fn() = time.format(nil))
+
+# A program takes bytes as well as text.
+let sorter = proc.spawn("sort", [])
+print(proc.write_stdin(sorter, [98, 101, 101, 32, 50, 10]), proc.write_stdin(sorter, "ant 1\n"))
+proc.close_stdin(sorter)
+print(proc.read_stdout(sorter, 100).replace("\r", "").split("\n"))
+print(proc.wait(sorter))
+
+# nil leaves out what a call can do without.
+attempt("datetime.format", fn() = datetime.format(0, nil))
+attempt("http.request", fn() = http.request("GET", "nowhere", nil, nil))
+attempt("http.post", fn() = http.post("nowhere", nil, nil))
+attempt("http.request a number", fn() = http.request("GET", "nowhere", nil, 5))

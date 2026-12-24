@@ -39,6 +39,13 @@ static const char *rt_str_ptr(LumenVal v, size_t *out_len) {
     return s->data ? s->data : "";
 }
 
+/* The same for an argument that may be left out as nil. */
+static const char *rt_opt_str_ptr(LumenVal v, size_t *out_len) {
+    if (!lumen_is_nil(v)) return rt_str_ptr(v, out_len);
+    *out_len = 0;
+    return "";
+}
+
 /* ---- path.* ------------------------------------------------------------- */
 
 static int rt_is_alpha(char c) {

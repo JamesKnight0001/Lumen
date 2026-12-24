@@ -621,7 +621,7 @@ LumenVal lumen_http_request(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv) 
     size_t bn = 0;
     const char *method = rt_text_arg(mv);
     const char *url = rt_text_arg(uv);
-    const char *body = rt_str_ptr(bv, &bn);
+    const char *body = rt_opt_str_ptr(bv, &bn);
 #ifdef _WIN32
     return rt_winhttp_request(method, url, hv, body, bn);
 #else
@@ -635,7 +635,7 @@ LumenVal lumen_http_get(LumenVal uv) {
 
 LumenVal lumen_http_post(LumenVal uv, LumenVal bv, LumenVal ctv) {
     size_t ctn = 0;
-    rt_str_ptr(ctv, &ctn);
+    rt_opt_str_ptr(ctv, &ctn);
     LumenVal hm = lumen_nil();
     if (ctn > 0) {
         hm = lumen_map_new();

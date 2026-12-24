@@ -59,3 +59,10 @@ proc.output raises proc.output: second argument must be list<str>
 url.query_build gives a=1&b=2&b=x%20y
 math.factorial raises math.factorial: expected a number
 time.format raises time.format: expected a number
+6 6
+["ant 1", "bee 2", ""]
+0
+datetime.format gives 1970-01-01T00:00:00Z
+http.request gives nil
+http.post gives nil
+http.request a number raises expected a string, got i64

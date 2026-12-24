@@ -10,7 +10,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_io_open",
         eval: |a| {
             let path = str_arg(a, 0)?;
-            let mode = io_mode(&str_arg(a, 1)?)?;
+            let mode = io_mode(&str_arg(a, 1).unwrap_or_default())?;
             Ok(Value::Int(l1_io_open(&path, &mode)))
         },
     },

@@ -313,7 +313,7 @@ typedef struct {
     uint64_t gen;
 } LumenBarrier;
 LumenVal lumen_sync_barrier_new(LumenVal cv) {
-    int64_t c = lumen_require_int(cv, "sync.barrier_new: count must be int");
+    int64_t c = lumen_require_int(cv, "sync.barrier_new: count must be an int");
     if (c < 1) c = 1;
     LumenBarrier *b = (LumenBarrier *)calloc(1, sizeof(LumenBarrier));
     if (!b) lumen_die("sync.barrier_new: out of memory");
@@ -400,7 +400,7 @@ static void gc_mark_thread_and_channel_roots(GcWalk *w) {
 }
 
 LumenVal lumen_sync_channel_new(LumenVal capv) {
-    int64_t c = lumen_require_int(capv, "sync.channel_new: cap must be int");
+    int64_t c = lumen_require_int(capv, "sync.channel_new: cap must be an int");
     if (c < 1) c = 1;
     if (c > 1 << 24) lumen_die("sync.channel_new: the capacity must be at most 16777216");
     LumenChannel *ch = (LumenChannel *)calloc(1, sizeof(LumenChannel));

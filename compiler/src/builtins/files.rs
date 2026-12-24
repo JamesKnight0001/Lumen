@@ -1046,8 +1046,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_http_post",
         eval: |a| {
             let url = str_arg(a, 0)?;
-            let body = data_arg(a, 1)?;
-            let ctype = str_arg(a, 2)?;
+            let body = if is_given(a, 1) { data_arg(a, 1)? } else { Vec::new() };
+            let ctype = if is_given(a, 2) { str_arg(a, 2)? } else { String::new() };
             let hdrs = if ctype.is_empty() {
                 Vec::new()
             } else {
@@ -1072,7 +1072,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 Value::Nil => Vec::new(),
                 _ => return Err("http.request: headers must be a map or nil".into()),
             };
-            let body = data_arg(a, 3)?;
+            let body = if is_given(a, 3) { data_arg(a, 3)? } else { Vec::new() };
             match crate::http::request(&method, &url, &hdrs, &body) {
                 Ok(resp) => Ok(http_result_map(resp)),
                 Err(_) => Ok(Value::Nil),

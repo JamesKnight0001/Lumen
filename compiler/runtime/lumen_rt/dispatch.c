@@ -308,7 +308,7 @@ LumenVal lumen_cb_register_f64(LumenVal fn) {
 }
 
 LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
-    int64_t iv = lumen_require_int(ptr_val, "cffi.callback_free: pointer must be int");
+    int64_t iv = lumen_require_int(ptr_val, "cffi.callback_free: pointer must be an int");
     void *target = (void *)(uintptr_t)iv;
     lumen_lock_acq(&lumen_cb_lock);
     for (int i = 0; i < LUMEN_CB_POOL; i++) {
@@ -325,7 +325,7 @@ LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
 }
 
 LumenVal lumen_cffi_callback_stats(LumenVal ptr_val) {
-    int64_t iv = lumen_require_int(ptr_val, "callback_stats: pointer must be int");
+    int64_t iv = lumen_require_int(ptr_val, "callback_stats: pointer must be an int");
     void *target = (void *)(uintptr_t)iv;
     int found = 0, active = 0;
     lumen_lock_acq(&lumen_cb_lock);
