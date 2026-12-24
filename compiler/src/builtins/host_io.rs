@@ -405,20 +405,17 @@ pub(super) fn l1_fs_chmod(path: &str, mode: i64) -> bool {
         std::fs::set_permissions(path, p).is_ok()
     }
 }
+/// A new empty file with a random name, which only this user can open.
 pub(super) fn l1_fs_mkstemp(prefix: &str) -> Value {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let td = std::env::temp_dir();
-    let pid = std::process::id();
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).read(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     for _ in 0..64 {
-        let s = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = td.join(format!("{prefix}{s}_{pid}.tmp"));
-        if std::fs::OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&p)
-            .is_ok()
-        {
+        let Ok(name) = crate::private_dir::random_name() else { break };
+        let p = td.join(format!("{prefix}{name}.tmp"));
+        if options.open(&p).is_ok() {
             return str_val(p.to_string_lossy().into_owned());
         }
     }

@@ -18,6 +18,7 @@ mod compound;
 mod shadow;
 pub mod unset;
 pub mod prelude;
+pub mod private_dir;
 pub mod other_languages;
 mod fn_values;
 pub mod consts;

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::{BinOp, Expr, FnDef, Item, Program, Stmt, Type, UnOp};
 use crate::cabi::CLayout;
@@ -43,7 +42,6 @@ impl GpuBackend {
     }
 }
 
-static GPU_TMP_SEQ: AtomicUsize = AtomicUsize::new(1);
 
 pub fn has_gpu_kernels(prog: &Program) -> bool {
     prog.iter()
@@ -156,11 +154,11 @@ pub fn compile_program_to_ptx(prog: &Program, gpu_arch: &str) -> Result<Option<S
             .to_string()
     })?;
 
-    let seq = GPU_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let dir = std::env::temp_dir();
-    let ll_path = dir.join(format!("lumen_gpu_{pid}_{seq}.ll"));
-    let ptx_path = dir.join(format!("lumen_gpu_{pid}_{seq}.ptx"));
+    // Deleted at the end of the function, with both files.
+    let dir = crate::private_dir::PrivateDir::new("lumen-gpu")
+        .map_err(|e| format!("cannot create a temporary directory: {e}"))?;
+    let ll_path = dir.path().join("kernels.ll");
+    let ptx_path = dir.path().join("kernels.ptx");
     std::fs::write(&ll_path, &ir).map_err(|e| format!("failed to write gpu IR: {e}"))?;
 
     let march = if gpu_arch.is_empty() { "sm_75" } else { gpu_arch };
@@ -188,9 +186,7 @@ pub fn compile_program_to_ptx(prog: &Program, gpu_arch: &str) -> Result<Option<S
     let out = cmd
         .output()
         .map_err(|e| format!("failed to invoke clang for nvptx64: {e}"))?;
-    let _ = std::fs::remove_file(&ll_path);
     if !out.status.success() {
-        let _ = std::fs::remove_file(&ptx_path);
         return Err(format!(
             "@gpu PTX compilation failed for {march}:\n{}",
             String::from_utf8_lossy(&out.stderr)
@@ -198,7 +194,6 @@ pub fn compile_program_to_ptx(prog: &Program, gpu_arch: &str) -> Result<Option<S
     }
     let ptx = std::fs::read_to_string(&ptx_path)
         .map_err(|e| format!("failed to read compiled PTX: {e}"))?;
-    let _ = std::fs::remove_file(&ptx_path);
     Ok(Some(ptx))
 }
 

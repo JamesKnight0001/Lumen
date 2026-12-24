@@ -350,15 +350,14 @@ LumenVal lumen_fs_mkstemp(LumenVal prefv) {
                   (isalpha((unsigned char)pref[0]) && pref[1] == ':'));
     LumenVal td = is_abs ? lumen_nil() : lumen_fs_temp_dir();
     const char *tdir = is_abs ? NULL : lumen_cstr(td);
-    static uint64_t tmp_seq = 0;
     for (int attempt = 0; attempt < 64; attempt++) {
-        uint64_t seq = ++tmp_seq;
+        /* Random, so that no other user can guess the name. */
+        uint64_t name;
         char path[1024];
-        if (is_abs) {
-            snprintf(path, sizeof(path), "%s%llu_%d.tmp", pref, (unsigned long long)seq, (int)getpid());
-        } else {
-            snprintf(path, sizeof(path), "%s/%s%llu_%d.tmp", tdir ? tdir : ".", pref, (unsigned long long)seq, (int)getpid());
-        }
+        if (!rt_csprng((uint8_t *)&name, sizeof name)) break;
+        int len = snprintf(path, sizeof path, "%s%s%s%016" PRIx64 ".tmp",
+                           is_abs ? "" : tdir ? tdir : ".", is_abs ? "" : "/", pref, name);
+        if (len < 0 || (size_t)len >= sizeof path) break;
 #ifdef _WIN32
         int fd = lumen_win_open(path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
         if (fd >= 0) { _close(fd); return lumen_str_new(path); }

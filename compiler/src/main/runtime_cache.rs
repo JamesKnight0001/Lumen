@@ -2,27 +2,29 @@
 
 use super::*;
 
-pub(super) fn rt_cache_dir() -> std::path::PathBuf {
+/// A folder that belongs to the user. Without one there is no cache: anyone could
+/// put an object into a folder of the shared temporary folder.
+pub(super) fn rt_cache_dir() -> Result<std::path::PathBuf, String> {
     if let Ok(v) = std::env::var("LOCALAPPDATA") {
         if !v.trim().is_empty() {
-            return std::path::PathBuf::from(v).join("Lumen").join("cache").join("rt");
+            return Ok(std::path::PathBuf::from(v).join("Lumen").join("cache").join("rt"));
         }
     }
     if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
         if !v.trim().is_empty() {
-            return std::path::PathBuf::from(v).join("lumen").join("cache").join("rt");
+            return Ok(std::path::PathBuf::from(v).join("lumen").join("cache").join("rt"));
         }
     }
     if let Ok(v) = std::env::var("HOME") {
         if !v.trim().is_empty() {
-            return std::path::PathBuf::from(v)
+            return Ok(std::path::PathBuf::from(v)
                 .join(".cache")
                 .join("lumen")
                 .join("cache")
-                .join("rt");
+                .join("rt"));
         }
     }
-    std::env::temp_dir().join("lumen_rt_cache")
+    Err("the user has no folder for a cache".into())
 }
 
 // Publish a freshly built cache file without ever replacing an existing one.
@@ -70,7 +72,7 @@ pub(super) fn cached_gcc_runtime(
     key_buf.extend_from_slice(if debug { b"|g=1" } else { b"|g=0" });
     key_buf.extend_from_slice(if native { b"|native=1" } else { b"|native=0" });
     let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&key_buf));
-    let dir = rt_cache_dir();
+    let dir = rt_cache_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create rt cache dir: {e}"))?;
     let target = dir.join(format!("lumen_rt_gcc-{}.o", &hex[..16]));
     if target.is_file() {
@@ -146,7 +148,7 @@ pub(super) fn cached_runtime_artifact(
     key_buf.extend_from_slice(b"|sections=1");
 
     let hex = lumenc::sha256::to_hex(&lumenc::sha256::digest(&key_buf));
-    let dir = rt_cache_dir();
+    let dir = rt_cache_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create rt cache dir: {e}"))?;
     let ext = if want_lto { "bc" } else { "o" };
     let target = dir.join(format!("lumen_rt-{}.{ext}", &hex[..16]));

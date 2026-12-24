@@ -184,13 +184,14 @@ struct FileTestOutcome {
 
 fn run_native_harness(
     prog: &ast::Program,
-    tmp_dir: &Path,
     use_llvm: bool,
     rt_src: &str,
 ) -> Result<(), String> {
     let mut prog = prog.clone();
     lumenc::unset::check_program(&mut prog, lumenc::unset::Scope::All);
-    let _ = std::fs::create_dir_all(tmp_dir);
+    let private = lumenc::private_dir::PrivateDir::new("lumen-test")
+        .map_err(|e| format!("cannot create a temporary directory: {e}"))?;
+    let tmp_dir = private.path();
     let rt_path = tmp_dir.join("runner_rt.c");
     std::fs::write(&rt_path, rt_src).map_err(|e| format!("write rt: {e}"))?;
     let exe_name = if cfg!(windows) {
@@ -470,13 +471,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 lumenc::cycles::release_unreachable();
                             }
                             if err_msg.is_none() && all_backends && lumenc::llvm::find_clang().is_some() {
-                                let tdir = std::env::temp_dir().join(format!(
-                                    "lumen-test-llvm-{}-{}",
-                                    std::process::id(),
-                                    idx
-                                ));
-                                let r = run_native_harness(&prog, &tdir, true, rt_src);
-                                let _ = std::fs::remove_dir_all(&tdir);
+                                let r = run_native_harness(&prog, true, rt_src);
                                 match r {
                                     Ok(()) => backends_ok.push("llvm".into()),
                                     Err(e) => err_msg = Some(format!("llvm: {e}")),
@@ -487,13 +482,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 && cfg!(windows)
                                 && lumenc::toolchain::find_cc().is_some()
                             {
-                                let tdir = std::env::temp_dir().join(format!(
-                                    "lumen-test-asm-{}-{}",
-                                    std::process::id(),
-                                    idx
-                                ));
-                                let r = run_native_harness(&prog, &tdir, false, rt_src);
-                                let _ = std::fs::remove_dir_all(&tdir);
+                                let r = run_native_harness(&prog, false, rt_src);
                                 match r {
                                     Ok(()) => backends_ok.push("asm".into()),
                                     Err(ref e)
