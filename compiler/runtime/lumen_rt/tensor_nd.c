@@ -351,6 +351,7 @@ LumenVal lumen_tensor_nd_transpose(LumenVal hv, LumenVal av) {
     l2c_strides(t->shape, nd, ist);
     for (size_t k = 0; k < nd; k++) {
         if (axes[k] >= nd) lumen_die("tensor.nd_transpose: invalid axis");
+        for (size_t i = 0; i < k; i++) if (axes[i] == axes[k]) lumen_die("tensor.nd_transpose: invalid axes permutation");
         osh[k] = t->shape[axes[k]]; steps[k] = ist[axes[k]];
     }
     l2c_strides(osh, nd, ost);
@@ -664,8 +665,10 @@ LumenVal lumen_tensor_nd_backward(LumenVal hv) {
         L2CNdTensor *node = &l2c_tab[topo[ti - 1]];
         if (!node->has_grad || !node->grad || node->op == OP_LEAF) continue;
         const double *dout = node->grad;
+        /* The operands; one that the program freed has no elements to read. */
         L2CNdTensor *ta = &l2c_tab[node->p0], *tb = &l2c_tab[node->p1];
         int two = node->op == OP_ADD || node->op == OP_SUB || node->op == OP_MUL || node->op == OP_DIV || node->op == OP_MATMUL;
+        if (!ta->active || (two && !tb->active)) continue;
         if (two && node->op != OP_MATMUL) {
             double *ga = l2c_gradient(ta->numel), *gb = l2c_gradient(tb->numel);
             if (node->numel) {
