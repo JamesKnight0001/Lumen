@@ -7,13 +7,10 @@ typedef struct {
     float *data;
 } LumenTensor;
 
-#define RT_TENSOR_MAX ((size_t)1 << 28)
-
 /* The number of elements of a tensor, or an error when it is too large. */
 static size_t rt_tensor_len(size_t rows, size_t cols, const char *who) {
-    if (rows > RT_TENSOR_MAX || cols > RT_TENSOR_MAX || (cols && rows > RT_TENSOR_MAX / cols))
-        rt_handle_die(who, "a tensor has at most 268435456 elements");
-    return rows * cols;
+    size_t shape[2] = { rows, cols };
+    return rt_tensor_count(shape, 2, sizeof(float), who);
 }
 
 static double rt_tensor_number(LumenVal v, const char *who) {
@@ -21,18 +18,17 @@ static double rt_tensor_number(LumenVal v, const char *who) {
     return lumen_export_f64(v);
 }
 
-static LumenTensor *rt_alloc_tensor(size_t rows, size_t cols) {
-    LumenTensor *t = (LumenTensor *)malloc(sizeof(LumenTensor));
-    if (!t) lumen_die("tensor: out of memory");
-    size_t n = rt_tensor_len(rows, cols, "tensor");
+static LumenTensor *rt_alloc_tensor(size_t rows, size_t cols, const char *who) {
+    size_t n = rt_tensor_len(rows, cols, who);
     size_t bytes = (n ? n : 1) * sizeof(float);
 #ifdef _WIN32
-    t->data = (float *)_aligned_malloc(bytes, 32);
+    float *data = (float *)_aligned_malloc(bytes, 32);
 #else
-    size_t ab = (bytes + 31U) & ~(size_t)31U;
-    t->data = (float *)aligned_alloc(32, ab);
+    float *data = (float *)aligned_alloc(32, (bytes + 31U) & ~(size_t)31U);
 #endif
-    if (!t->data) lumen_die("tensor: aligned alloc failed");
+    if (!data) rt_tensor_no_memory(bytes, who);
+    LumenTensor *t = (LumenTensor *)rt_alloc(sizeof(LumenTensor));
+    t->data = data;
     t->rows = rows;
     t->cols = cols;
     rt_handle_add(t, RT_TENSOR);
@@ -48,8 +44,7 @@ static LumenTensor *rt_req_tensor(LumenVal tv, const char *who) {
 LumenVal lumen_tensor_zeros(LumenVal rv, LumenVal cv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
-    rt_tensor_len((size_t)r, (size_t)c, "tensor.zeros");
-    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c, "tensor.zeros");
     memset(t->data, 0, t->rows * t->cols * sizeof(float));
     return lumen_from_int((int64_t)(uintptr_t)t);
 }
@@ -57,8 +52,7 @@ LumenVal lumen_tensor_zeros(LumenVal rv, LumenVal cv) {
 LumenVal lumen_tensor_ones(LumenVal rv, LumenVal cv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
-    rt_tensor_len((size_t)r, (size_t)c, "tensor.ones");
-    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c, "tensor.ones");
     size_t n = t->rows * t->cols;
     for (size_t i = 0; i < n; i++) t->data[i] = 1.0f;
     return lumen_from_int((int64_t)(uintptr_t)t);
@@ -68,8 +62,7 @@ LumenVal lumen_tensor_full(LumenVal rv, LumenVal cv, LumenVal vv) {
     int64_t r = lumen_to_int(rv); if (r < 0) r = 0;
     int64_t c = lumen_to_int(cv); if (c < 0) c = 0;
     float f = (float)rt_tensor_number(vv, "tensor.full");
-    rt_tensor_len((size_t)r, (size_t)c, "tensor.full");
-    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c, "tensor.full");
     size_t n = t->rows * t->cols;
     for (size_t i = 0; i < n; i++) t->data[i] = f;
     return lumen_from_int((int64_t)(uintptr_t)t);
@@ -82,7 +75,7 @@ LumenVal lumen_tensor_from_list(LumenVal rv, LumenVal cv, LumenVal lv) {
     LumenList *lst = list_steady(lv);
     size_t n = rt_tensor_len((size_t)r, (size_t)c, "tensor.from_list");
     if (lst->len != n) lumen_die("tensor.from_list: element count mismatch");
-    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c);
+    LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c, "tensor.from_list");
     for (size_t i = 0; i < n; i++) t->data[i] = (float)rt_tensor_number(lst->items[i], "tensor.from_list");
     return lumen_from_int((int64_t)(uintptr_t)t);
 }
@@ -140,7 +133,7 @@ LumenVal lumen_tensor_set(LumenVal tv, LumenVal rv, LumenVal cv, LumenVal vv) {
 LumenVal lumen_tensor_add(LumenVal av, LumenVal bv) {
     LumenTensor *a = rt_req_tensor(av, "tensor.add"), *b = rt_req_tensor(bv, "tensor.add");
     if (a->rows != b->rows || a->cols != b->cols) lumen_die("tensor.add: shape mismatch");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.add");
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] + b->data[i];
     return lumen_from_int((int64_t)(uintptr_t)o);
@@ -149,7 +142,7 @@ LumenVal lumen_tensor_add(LumenVal av, LumenVal bv) {
 LumenVal lumen_tensor_sub(LumenVal av, LumenVal bv) {
     LumenTensor *a = rt_req_tensor(av, "tensor.sub"), *b = rt_req_tensor(bv, "tensor.sub");
     if (a->rows != b->rows || a->cols != b->cols) lumen_die("tensor.sub: shape mismatch");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.sub");
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] - b->data[i];
     return lumen_from_int((int64_t)(uintptr_t)o);
@@ -158,7 +151,7 @@ LumenVal lumen_tensor_sub(LumenVal av, LumenVal bv) {
 LumenVal lumen_tensor_mul(LumenVal av, LumenVal bv) {
     LumenTensor *a = rt_req_tensor(av, "tensor.mul"), *b = rt_req_tensor(bv, "tensor.mul");
     if (a->rows != b->rows || a->cols != b->cols) lumen_die("tensor.mul: shape mismatch");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.mul");
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] * b->data[i];
     return lumen_from_int((int64_t)(uintptr_t)o);
@@ -167,7 +160,7 @@ LumenVal lumen_tensor_mul(LumenVal av, LumenVal bv) {
 LumenVal lumen_tensor_scale(LumenVal av, LumenVal sv) {
     LumenTensor *a = rt_req_tensor(av, "tensor.scale");
     float s = (float)rt_tensor_number(sv, "tensor.scale");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.scale");
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = a->data[i] * s;
     return lumen_from_int((int64_t)(uintptr_t)o);
@@ -177,7 +170,7 @@ LumenVal lumen_tensor_matmul(LumenVal av, LumenVal bv) {
     LumenTensor *a = rt_req_tensor(av, "tensor.matmul"), *b = rt_req_tensor(bv, "tensor.matmul");
     if (a->cols != b->rows) lumen_die("tensor.matmul: shape mismatch");
     size_t m = a->rows, k = a->cols, n = b->cols;
-    LumenTensor *c = rt_alloc_tensor(m, n);
+    LumenTensor *c = rt_alloc_tensor(m, n, "tensor.matmul");
     memset(c->data, 0, m * n * sizeof(float));
     for (size_t i = 0; i < m; i++) {
         float *ci = c->data + i * n;
@@ -202,7 +195,7 @@ LumenVal lumen_tensor_matmul(LumenVal av, LumenVal bv) {
 
 LumenVal lumen_tensor_transpose(LumenVal av) {
     LumenTensor *a = rt_req_tensor(av, "tensor.transpose");
-    LumenTensor *o = rt_alloc_tensor(a->cols, a->rows);
+    LumenTensor *o = rt_alloc_tensor(a->cols, a->rows, "tensor.transpose");
     for (size_t i = 0; i < a->rows; i++) {
         for (size_t j = 0; j < a->cols; j++) o->data[j * a->rows + i] = a->data[i * a->cols + j];
     }
@@ -211,7 +204,7 @@ LumenVal lumen_tensor_transpose(LumenVal av) {
 
 LumenVal lumen_tensor_relu(LumenVal av) {
     LumenTensor *a = rt_req_tensor(av, "tensor.relu");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.relu");
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = (a->data[i] > 0.0f) ? a->data[i] : 0.0f;
     return lumen_from_int((int64_t)(uintptr_t)o);
@@ -219,7 +212,7 @@ LumenVal lumen_tensor_relu(LumenVal av) {
 
 LumenVal lumen_tensor_sigmoid(LumenVal av) {
     LumenTensor *a = rt_req_tensor(av, "tensor.sigmoid");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.sigmoid");
     size_t n = a->rows * a->cols;
     for (size_t i = 0; i < n; i++) o->data[i] = 1.0f / (1.0f + expf(-a->data[i]));
     return lumen_from_int((int64_t)(uintptr_t)o);
@@ -227,7 +220,7 @@ LumenVal lumen_tensor_sigmoid(LumenVal av) {
 
 LumenVal lumen_tensor_softmax(LumenVal av) {
     LumenTensor *a = rt_req_tensor(av, "tensor.softmax");
-    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols);
+    LumenTensor *o = rt_alloc_tensor(a->rows, a->cols, "tensor.softmax");
     for (size_t r = 0; r < a->rows; r++) {
         const float *row = a->data + r * a->cols;
         float *orow = o->data + r * a->cols;

@@ -1,5 +1,6 @@
 //! Builtin table: gpu and tensor.
 use super::*;
+use crate::tensor_memory::{collect, zeros};
 
 /// There is no GPU here, but a wrong type raises as it does natively.
 fn gpu_ints(args: &[Value], who: &str, positions: &[usize]) -> Result<(), String> {
@@ -409,7 +410,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let r = int_of(arg(a, 0)?).max(0) as usize;
             let c = int_of(arg(a, 1)?).max(0) as usize;
             let n = tensor_len(r, c, "tensor.zeros")?;
-            alloc_tensor(r, c, vec![0.0f32; n])
+            alloc_tensor(r, c, zeros(n, "tensor.zeros")?)
         },
     },
     ModuleFn {
@@ -421,7 +422,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let r = int_of(arg(a, 0)?).max(0) as usize;
             let c = int_of(arg(a, 1)?).max(0) as usize;
             let n = tensor_len(r, c, "tensor.ones")?;
-            alloc_tensor(r, c, vec![1.0f32; n])
+            alloc_tensor(r, c, collect(n, std::iter::repeat(1.0), "tensor.ones")?)
         },
     },
     ModuleFn {
@@ -434,7 +435,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
             let c = int_of(arg(a, 1)?).max(0) as usize;
             let v = tensor_number(arg(a, 2)?, "tensor.full")?;
             let n = tensor_len(r, c, "tensor.full")?;
-            alloc_tensor(r, c, vec![v; n])
+            alloc_tensor(r, c, collect(n, std::iter::repeat(v), "tensor.full")?)
         },
     },
     ModuleFn {
@@ -457,10 +458,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
                     b.len()
                 ));
             }
-            let data = b
-                .iter()
-                .map(|v| tensor_number(v, "tensor.from_list"))
-                .collect::<Result<Vec<f32>, _>>()?;
+            let mut data = crate::tensor_memory::buffer(n, "tensor.from_list")?;
+            for v in b.iter() {
+                data.push(tensor_number(v, "tensor.from_list")?);
+            }
             alloc_tensor(r, c, data)
         },
     },
@@ -572,7 +573,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 if x.rows != y.rows || x.cols != y.cols {
                     return Err("tensor.add: shape mismatch".into());
                 }
-                let data: Vec<f32> = x.data.iter().zip(&y.data).map(|(&u, &v)| u + v).collect();
+                let sums = x.data.iter().zip(&y.data).map(|(&u, &v)| u + v);
+                let data = collect(x.data.len(), sums, "tensor.add")?;
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -587,7 +589,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 if x.rows != y.rows || x.cols != y.cols {
                     return Err("tensor.sub: shape mismatch".into());
                 }
-                let data: Vec<f32> = x.data.iter().zip(&y.data).map(|(&u, &v)| u - v).collect();
+                let differences = x.data.iter().zip(&y.data).map(|(&u, &v)| u - v);
+                let data = collect(x.data.len(), differences, "tensor.sub")?;
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -602,7 +605,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 if x.rows != y.rows || x.cols != y.cols {
                     return Err("tensor.mul: shape mismatch".into());
                 }
-                let data: Vec<f32> = x.data.iter().zip(&y.data).map(|(&u, &v)| u * v).collect();
+                let products = x.data.iter().zip(&y.data).map(|(&u, &v)| u * v);
+                let data = collect(x.data.len(), products, "tensor.mul")?;
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -615,7 +619,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let s = tensor_number(arg(a, 1)?, "tensor.scale")?;
             with_tensor(arg(a, 0)?, "tensor.scale", |x| {
-                let data: Vec<f32> = x.data.iter().map(|&u| u * s).collect();
+                let data = collect(x.data.len(), x.data.iter().map(|&u| u * s), "tensor.scale")?;
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -634,7 +638,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                     ));
                 }
                 let (m, k, n) = (x.rows, x.cols, y.cols);
-                let mut out = vec![0.0f32; tensor_len(m, n, "tensor.matmul")?];
+                let mut out = zeros::<f32>(tensor_len(m, n, "tensor.matmul")?, "tensor.matmul")?;
                 for i in 0..m {
                     for p in 0..k {
                         let aip = x.data[i * k + p];
@@ -654,7 +658,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_tensor_transpose",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.transpose", |x| {
-                let mut out = vec![0.0f32; x.rows * x.cols];
+                let mut out = zeros::<f32>(x.data.len(), "tensor.transpose")?;
                 for i in 0..x.rows {
                     for j in 0..x.cols {
                         out[j * x.rows + i] = x.data[i * x.cols + j];
@@ -671,11 +675,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_tensor_relu",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.relu", |x| {
-                let data: Vec<f32> = x
-                    .data
-                    .iter()
-                    .map(|&u| if u > 0.0 { u } else { 0.0 })
-                    .collect();
+                let positive = x.data.iter().map(|&u| if u > 0.0 { u } else { 0.0 });
+                let data = collect(x.data.len(), positive, "tensor.relu")?;
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -687,11 +688,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_tensor_sigmoid",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.sigmoid", |x| {
-                let data: Vec<f32> = x
-                    .data
-                    .iter()
-                    .map(|&u| 1.0f32 / (1.0f32 + (-u).exp()))
-                    .collect();
+                let values = x.data.iter().map(|&u| 1.0f32 / (1.0f32 + (-u).exp()));
+                let data = collect(x.data.len(), values, "tensor.sigmoid")?;
                 alloc_tensor(x.rows, x.cols, data)
             })
         },
@@ -703,7 +701,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_tensor_softmax",
         eval: |a| {
             with_tensor(arg(a, 0)?, "tensor.softmax", |x| {
-                let mut out = vec![0.0f32; x.data.len()];
+                let mut out = zeros::<f32>(x.data.len(), "tensor.softmax")?;
                 for r in 0..x.rows {
                     let row = &x.data[r * x.cols..(r + 1) * x.cols];
                     let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);

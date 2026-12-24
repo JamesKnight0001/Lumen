@@ -42,6 +42,7 @@ runtime_parts![
     "unicode",
     "regex",
     "process",
+    "tensor_memory",
     "tensor",
     "big_mul",
     "collections",
@@ -59,6 +60,7 @@ runtime_parts![
     "ws_tls",
     "web",
     "sqlite",
+    "tensor_nd",
 ];
 
 #[cfg(test)]

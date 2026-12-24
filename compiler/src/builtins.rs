@@ -1046,15 +1046,10 @@ fn live_tensors() -> &'static std::sync::Mutex<std::collections::HashSet<usize>>
     SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
-/// The largest number of elements of a tensor, in `tensor.c` too.
-pub(crate) const TENSOR_MAX: usize = 1 << 28;
-
 /// The number of elements of a tensor, or an error when it is too large.
 /// Each call that makes a tensor asks before it allocates.
 fn tensor_len(rows: usize, cols: usize, who: &str) -> Result<usize, String> {
-    rows.checked_mul(cols)
-        .filter(|&n| rows <= TENSOR_MAX && cols <= TENSOR_MAX && n <= TENSOR_MAX)
-        .ok_or_else(|| format!("{who}: a tensor has at most {TENSOR_MAX} elements"))
+    crate::tensor_memory::count(&[rows, cols], std::mem::size_of::<f32>(), who)
 }
 
 fn tensor_number(v: &Value, who: &str) -> Result<f32, String> {

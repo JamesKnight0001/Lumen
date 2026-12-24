@@ -3,7 +3,16 @@
 
 use crate::builtins::{arg, as_f, int_of, list_val, str_arg, str_val};
 use crate::interp::Value;
-use std::sync::{Mutex, OnceLock};
+use crate::tensor_memory;
+use std::sync::{Arc, Mutex, OnceLock};
+
+mod matmul;
+mod store;
+mod walk;
+
+use matmul::Product;
+use store::{doubles, gradient, Store};
+use walk::Walk;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DType {
@@ -125,7 +134,7 @@ pub fn f16_to_f64(h: u16) -> f64 {
     } else if exp == 31 {
         sign | 0x7f80_0000 | (mant << 13)
     } else {
-        sign | (((exp as u32) - 15 + 127) << 23) | (mant << 13)
+        sign | (((exp as u32) + 127 - 15) << 23) | (mant << 13)
     };
     f32::from_bits(bits) as f64
 }
@@ -168,10 +177,17 @@ enum TapeOp {
 struct NdTensor {
     shape: Vec<usize>,
     dtype: DType,
-    data: Vec<f64>,
+    data: Arc<Store>,
     requires_grad: bool,
-    grad: Option<Vec<f64>>,
+    grad: Option<Arc<Vec<f64>>>,
     op: TapeOp,
+}
+
+impl NdTensor {
+    /// A tensor without a gradient that no other one was used for.
+    fn leaf(shape: Vec<usize>, dtype: DType, data: Store) -> Self {
+        NdTensor { shape, dtype, data: Arc::new(data), requires_grad: false, grad: None, op: TapeOp::Leaf }
+    }
 }
 
 fn table() -> &'static Mutex<Vec<Option<NdTensor>>> {
@@ -206,26 +222,19 @@ fn parse_shape(v: &Value, who: &str) -> Result<Vec<usize>, String> {
         }
         out.push(d as usize);
     }
-    let max = crate::builtins::TENSOR_MAX;
-    let numel = out.iter().try_fold(1usize, |p, &d| p.checked_mul(d.min(max + 1)));
-    let empty = out.contains(&0);
-    if out.iter().any(|&d| d > max) || (!empty && numel.map_or(true, |n| n > max)) {
-        return Err(format!("tensor.nd: a tensor has at most {max} elements"));
-    }
     Ok(out)
 }
 
-fn shape_numel(shape: &[usize]) -> usize {
-    if shape.contains(&0) {
-        return 0;
-    }
-    shape.iter().copied().product::<usize>()
+/// The number of elements of a new tensor, or an error when it is too large.
+fn new_numel(shape: &[usize], width: usize) -> Result<usize, String> {
+    tensor_memory::count(shape, width, "tensor.nd")
 }
 
 fn strides_for(shape: &[usize]) -> Vec<usize> {
     let mut st = vec![1usize; shape.len()];
     for i in (0..shape.len().saturating_sub(1)).rev() {
-        st[i] = st[i + 1] * shape[i + 1];
+        // An empty tensor uses no stride, so one that does not fit is harmless.
+        st[i] = st[i + 1].wrapping_mul(shape[i + 1]);
     }
     st
 }
@@ -244,46 +253,6 @@ fn broadcast_shape(a: &[usize], b: &[usize], who: &str) -> Result<Vec<usize>, St
     Ok(out)
 }
 
-fn bcast_indices(
-    out_shape: &[usize],
-    a_shape: &[usize],
-    b_shape: &[usize],
-) -> Vec<(usize, usize)> {
-    let nd = out_shape.len();
-    let n = shape_numel(out_shape);
-    let mut pa = vec![1usize; nd];
-    let mut pb = vec![1usize; nd];
-    for k in 0..nd {
-        if k + a_shape.len() >= nd {
-            pa[k] = a_shape[k + a_shape.len() - nd];
-        }
-        if k + b_shape.len() >= nd {
-            pb[k] = b_shape[k + b_shape.len() - nd];
-        }
-    }
-    let sa = strides_for(&pa);
-    let sb = strides_for(&pb);
-    let so = strides_for(out_shape);
-    let mut pairs = Vec::with_capacity(n);
-    for flat in 0..n {
-        let mut rem = flat;
-        let mut ia = 0usize;
-        let mut ib = 0usize;
-        for k in 0..nd {
-            let coord = rem.checked_div(so[k]).unwrap_or(0);
-            rem = rem.checked_rem(so[k]).unwrap_or(0);
-            if pa[k] > 1 {
-                ia += coord * sa[k];
-            }
-            if pb[k] > 1 {
-                ib += coord * sb[k];
-            }
-        }
-        pairs.push((ia, ib));
-    }
-    pairs
-}
-
 // ============================================================================
 // Public constructors & metadata
 // ============================================================================
@@ -291,31 +260,16 @@ fn bcast_indices(
 pub(crate) fn nd_zeros(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_zeros")?;
     let dtype = DType::parse(&str_arg(a, 1))?;
-    let n = shape_numel(&shape);
-    let h = alloc_tensor(NdTensor {
-        shape,
-        dtype,
-        data: vec![0.0; n],
-        requires_grad: false,
-        grad: None,
-        op: TapeOp::Leaf,
-    });
+    let n = new_numel(&shape, Store::width(dtype))?;
+    let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::zeros(dtype, n)?));
     Ok(Value::Int(h))
 }
 
 pub(crate) fn nd_ones(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_ones")?;
     let dtype = DType::parse(&str_arg(a, 1))?;
-    let n = shape_numel(&shape);
-    let one = dtype.quantize(1.0);
-    let h = alloc_tensor(NdTensor {
-        shape,
-        dtype,
-        data: vec![one; n],
-        requires_grad: false,
-        grad: None,
-        op: TapeOp::Leaf,
-    });
+    let n = new_numel(&shape, Store::width(dtype))?;
+    let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::collect(dtype, n, std::iter::repeat(1.0))?));
     Ok(Value::Int(h))
 }
 
@@ -325,7 +279,7 @@ pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
     let Value::List(vs) = arg(a, 2)? else {
         return Err("tensor.nd_from_list: arg 3 must be list of numbers".into());
     };
-    let n = shape_numel(&shape);
+    let n = new_numel(&shape, Store::width(dtype))?;
     let vb = vs.borrow();
     if vb.len() != n {
         return Err(format!(
@@ -333,18 +287,11 @@ pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
             vb.len()
         ));
     }
-    let mut data = Vec::with_capacity(n);
     for v in vb.iter() {
-        data.push(dtype.quantize(as_f(v)?));
+        as_f(v)?;
     }
-    let h = alloc_tensor(NdTensor {
-        shape,
-        dtype,
-        data,
-        requires_grad: false,
-        grad: None,
-        op: TapeOp::Leaf,
-    });
+    let data = Store::collect(dtype, n, vb.iter().map(|v| as_f(v).unwrap_or_default()))?;
+    let h = alloc_tensor(NdTensor::leaf(shape, dtype, data));
     Ok(Value::Int(h))
 }
 
@@ -371,11 +318,9 @@ pub(crate) fn nd_numel(h: i64) -> Result<Value, String> {
 pub(crate) fn nd_to_list(h: i64) -> Result<Value, String> {
     let tb = table().lock().unwrap();
     let t = get_tensor(&tb, h, "tensor.nd_to_list")?;
-    if t.dtype.is_int() {
-        Ok(list_val(t.data.iter().map(|&x| Value::Int(x as i64)).collect()))
-    } else {
-        Ok(list_val(t.data.iter().map(|&x| Value::Float(x)).collect()))
-    }
+    let whole = t.dtype.is_int();
+    let value = |x: f64| if whole { Value::Int(x as i64) } else { Value::Float(x) };
+    Ok(list_val((0..t.data.len()).map(|i| value(t.data.get(i))).collect()))
 }
 pub(crate) fn nd_free(h: i64) -> Value {
     let mut tb = table().lock().unwrap();
@@ -396,7 +341,7 @@ pub(crate) fn nd_reshape(a: &[Value]) -> Result<Value, String> {
         let tb = table().lock().unwrap();
         get_tensor(&tb, h, "tensor.nd_reshape")?
     };
-    if shape_numel(&new_shape) != t.data.len() {
+    if new_numel(&new_shape, t.data.element_width())? != t.data.len() {
         return Err("tensor.nd_reshape: numel mismatch".into());
     }
     let out_h = alloc_tensor(NdTensor {
@@ -436,9 +381,7 @@ pub(crate) fn nd_transpose(a: &[Value]) -> Result<Value, String> {
     let out_shape: Vec<usize> = axes.iter().map(|&ax| t.shape[ax]).collect();
     let in_st = strides_for(&t.shape);
     let out_st = strides_for(&out_shape);
-    let n = t.data.len();
-    let mut out_data = vec![0.0; n];
-    for (flat, slot) in out_data.iter_mut().enumerate() {
+    let out_data = t.data.pick(t.data.len(), (0..t.data.len()).map(|flat| {
         let mut rem = flat;
         let mut in_idx = 0usize;
         for (k, &ax) in axes.iter().enumerate() {
@@ -446,12 +389,12 @@ pub(crate) fn nd_transpose(a: &[Value]) -> Result<Value, String> {
             rem = rem.checked_rem(out_st[k]).unwrap_or(0);
             in_idx += coord * in_st[ax];
         }
-        *slot = t.data[in_idx];
-    }
+        in_idx
+    }))?;
     let out_h = alloc_tensor(NdTensor {
         shape: out_shape,
         dtype: t.dtype,
-        data: out_data,
+        data: Arc::new(out_data),
         requires_grad: t.requires_grad,
         grad: None,
         op: if t.requires_grad { TapeOp::Transpose(h, axes) } else { TapeOp::Leaf },
@@ -479,9 +422,8 @@ pub(crate) fn nd_slice(a: &[Value]) -> Result<Value, String> {
     out_shape[dim] = e - s;
     let in_st = strides_for(&t.shape);
     let out_st = strides_for(&out_shape);
-    let n = shape_numel(&out_shape);
-    let mut out_data = vec![0.0; n];
-    for (flat, slot) in out_data.iter_mut().enumerate() {
+    let n = new_numel(&out_shape, t.data.element_width())?;
+    let out_data = t.data.pick(n, (0..n).map(|flat| {
         let mut rem = flat;
         let mut in_idx = 0usize;
         for k in 0..out_shape.len() {
@@ -492,12 +434,12 @@ pub(crate) fn nd_slice(a: &[Value]) -> Result<Value, String> {
             }
             in_idx += coord * in_st[k];
         }
-        *slot = t.data[in_idx];
-    }
+        in_idx
+    }))?;
     let out_h = alloc_tensor(NdTensor {
         shape: out_shape,
         dtype: t.dtype,
-        data: out_data,
+        data: Arc::new(out_data),
         requires_grad: t.requires_grad,
         grad: None,
         op: if t.requires_grad { TapeOp::Slice(h, dim, s) } else { TapeOp::Leaf },
@@ -512,7 +454,7 @@ pub(crate) fn nd_cast(a: &[Value]) -> Result<Value, String> {
         let tb = table().lock().unwrap();
         get_tensor(&tb, h, "tensor.nd_cast")?
     };
-    let data: Vec<f64> = t.data.iter().map(|&v| dtype.quantize(v)).collect();
+    let data = Arc::new(t.data.map(dtype, |v| v)?);
     let rg = t.requires_grad && !dtype.is_int();
     let out_h = alloc_tensor(NdTensor {
         shape: t.shape,
@@ -541,19 +483,14 @@ pub(crate) fn nd_binop(op_code: u8, a: &[Value]) -> Result<Value, String> {
     };
     let out_shape = broadcast_shape(&ta.shape, &tb_t.shape, "tensor.nd_binop")?;
     let dtype = DType::promote(ta.dtype, tb_t.dtype);
-    let pairs = bcast_indices(&out_shape, &ta.shape, &tb_t.shape);
-    let mut out_data = Vec::with_capacity(pairs.len());
-    for (ia, ib) in pairs {
-        let x = ta.data[ia];
-        let y = tb_t.data[ib];
-        let r = match op_code {
-            0 => x + y,
-            1 => x - y,
-            2 => x * y,
-            _ => x / y,
-        };
-        out_data.push(dtype.quantize(r));
-    }
+    let n = new_numel(&out_shape, Store::width(dtype))?;
+    let runs = Walk::new(&out_shape, &ta.shape, &tb_t.shape);
+    let out_data = match op_code {
+        0 => Store::combine(dtype, n, runs, &ta.data, &tb_t.data, |x, y| x + y),
+        1 => Store::combine(dtype, n, runs, &ta.data, &tb_t.data, |x, y| x - y),
+        2 => Store::combine(dtype, n, runs, &ta.data, &tb_t.data, |x, y| x * y),
+        _ => Store::combine(dtype, n, runs, &ta.data, &tb_t.data, |x, y| x / y),
+    }?;
     let rg = ta.requires_grad || tb_t.requires_grad;
     let op = if rg {
         match op_code {
@@ -568,7 +505,7 @@ pub(crate) fn nd_binop(op_code: u8, a: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(alloc_tensor(NdTensor {
         shape: out_shape,
         dtype,
-        data: out_data,
+        data: Arc::new(out_data),
         requires_grad: rg,
         grad: None,
         op,
@@ -581,26 +518,11 @@ pub(crate) fn nd_unary(op_code: u8, h: i64) -> Result<Value, String> {
         get_tensor(&tb, h, "tensor.nd_unary")?
     };
     let dtype = if t.dtype.is_int() && op_code <= 1 { DType::F64 } else { t.dtype };
-    let data: Vec<f64> = match op_code {
-        0 => t.data.iter().map(|&x| dtype.quantize(x.exp())).collect(),
-        1 => t.data.iter().map(|&x| dtype.quantize(x.ln())).collect(),
-        2 => t.data.iter().map(|&x| if x > 0.0 { dtype.quantize(x) } else { 0.0 }).collect(),
-        _ => {
-            // softmax along last dimension
-            let last = *t.shape.last().unwrap_or(&1).max(&1);
-            let mut out = vec![0.0; t.data.len()];
-            if last > 0 {
-                for (row_i, chunk) in t.data.chunks_exact(last).enumerate() {
-                    let m = chunk.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let exps: Vec<f64> = chunk.iter().map(|&x| (x - m).exp()).collect();
-                    let s: f64 = exps.iter().sum();
-                    for (j, &e) in exps.iter().enumerate() {
-                        out[row_i * last + j] = dtype.quantize(e / s);
-                    }
-                }
-            }
-            out
-        }
+    let data = match op_code {
+        0 => t.data.map(dtype, f64::exp)?,
+        1 => t.data.map(dtype, f64::ln)?,
+        2 => t.data.map(dtype, |x| if x > 0.0 { x } else { 0.0 })?,
+        _ => t.data.softmax(dtype, *t.shape.last().unwrap_or(&1).max(&1))?,
     };
     let rg = t.requires_grad;
     let op = if rg {
@@ -616,7 +538,7 @@ pub(crate) fn nd_unary(op_code: u8, h: i64) -> Result<Value, String> {
     Ok(Value::Int(alloc_tensor(NdTensor {
         shape: t.shape,
         dtype,
-        data,
+        data: Arc::new(data),
         requires_grad: rg,
         grad: None,
         op,
@@ -628,8 +550,8 @@ pub(crate) fn nd_reduce(is_mean: bool, h: i64) -> Result<Value, String> {
         let tb = table().lock().unwrap();
         get_tensor(&tb, h, "tensor.nd_reduce")?
     };
-    let s: f64 = t.data.iter().sum();
-    let v = if is_mean && !t.data.is_empty() {
+    let s = t.data.sum();
+    let v = if is_mean && t.data.len() > 0 {
         s / (t.data.len() as f64)
     } else {
         s
@@ -639,7 +561,7 @@ pub(crate) fn nd_reduce(is_mean: bool, h: i64) -> Result<Value, String> {
     Ok(Value::Int(alloc_tensor(NdTensor {
         shape: Vec::new(),
         dtype,
-        data: vec![dtype.quantize(v)],
+        data: Arc::new(Store::collect(dtype, 1, std::iter::once(v))?),
         requires_grad: rg,
         grad: None,
         op: if rg {
@@ -673,43 +595,24 @@ pub(crate) fn nd_matmul(a: &[Value]) -> Result<Value, String> {
     let ba_shape = &ta.shape[..ta.shape.len() - 2];
     let bb_shape = &tb_t.shape[..tb_t.shape.len() - 2];
     let batch_shape = broadcast_shape(ba_shape, bb_shape, "tensor.nd_matmul")?;
-    let pairs = if batch_shape.is_empty() {
-        vec![(0usize, 0usize)]
-    } else {
-        bcast_indices(&batch_shape, ba_shape, bb_shape)
-    };
     let dtype = DType::promote(ta.dtype, tb_t.dtype);
     let mut out_shape = batch_shape;
     out_shape.push(m);
     out_shape.push(n);
-    let mut out_data = vec![0.0; pairs.len() * m * n];
-    for (bi, (ba, bb)) in pairs.iter().enumerate() {
-        let aoff = ba * m * k;
-        let boff = bb * k * n;
-        let ooff = bi * m * n;
-        // i-p-j order: the inner loop walks a row of B and a row of the
-        // output contiguously (cache-friendly, vectorizable) instead of a
-        // column of B. Each output element still sums its products in
-        // ascending p, so results are bit-identical to the i-j-p order.
-        for i in 0..m {
-            let row = &mut out_data[ooff + i * n..ooff + (i + 1) * n];
-            for p in 0..k {
-                let a = ta.data[aoff + i * k + p];
-                let brow = &tb_t.data[boff + p * n..boff + (p + 1) * n];
-                for (o, b) in row.iter_mut().zip(brow) {
-                    *o += a * b;
-                }
-            }
-            for o in row.iter_mut() {
-                *o = dtype.quantize(*o);
-            }
+    let numel = new_numel(&out_shape, Store::width(dtype))?;
+    let mut out_data = Store::zeros(dtype, numel)?;
+    if numel > 0 {
+        let runs = Walk::new(&out_shape[..out_shape.len() - 2], ba_shape, bb_shape);
+        for (i, (ba, bb)) in runs.flat_map(|run| run.pairs()).enumerate() {
+            let at = Product { a: ba * m * k, b: bb * k * n, out: i * m * n, m, k, n };
+            matmul::multiply(dtype, &ta.data, &tb_t.data, &mut out_data, at);
         }
     }
     let rg = ta.requires_grad || tb_t.requires_grad;
     Ok(Value::Int(alloc_tensor(NdTensor {
         shape: out_shape,
         dtype,
-        data: out_data,
+        data: Arc::new(out_data),
         requires_grad: rg,
         grad: None,
         op: if rg { TapeOp::Matmul(ah, bh) } else { TapeOp::Leaf },
@@ -755,26 +658,31 @@ pub(crate) fn nd_grad(h: i64) -> Result<Value, String> {
         return Ok(Value::Nil);
     };
     let gd = if dtype.is_int() { DType::F64 } else { dtype };
-    Ok(Value::Int(alloc_tensor(NdTensor {
-        shape,
-        dtype: gd,
-        data: grad_data,
-        requires_grad: false,
-        grad: None,
-        op: TapeOp::Leaf,
-    })))
+    let data = Store::F64(doubles(grad_data.len(), grad_data.iter().copied())?);
+    Ok(Value::Int(alloc_tensor(NdTensor::leaf(shape, gd, data))))
 }
 
-fn add_grad(tb: &mut [Option<NdTensor>], h: i64, delta: &[f64]) {
-    if let Some(Some(t)) = tb.get_mut(h as usize) {
-        if !t.requires_grad {
-            return;
-        }
-        let g = t.grad.get_or_insert_with(|| vec![0.0; t.data.len()]);
-        for (dst, &d) in g.iter_mut().zip(delta) {
+fn add_grad(tb: &mut [Option<NdTensor>], h: i64, delta: &[f64]) -> Result<(), String> {
+    let Some(Some(t)) = tb.get_mut(h as usize) else { return Ok(()) };
+    if !t.requires_grad {
+        return Ok(());
+    }
+    if t.grad.is_none() {
+        t.grad = Some(Arc::new(gradient(t.data.len())?));
+    }
+    // Only the tensor being visited is shared, and it is no operand of itself.
+    if let Some(g) = t.grad.as_mut() {
+        for (dst, &d) in Arc::make_mut(g).iter_mut().zip(delta) {
             *dst += d;
         }
     }
+    Ok(())
+}
+
+/// The shape and the elements of an operand, unless the program freed it.
+fn operand(tb: &[Option<NdTensor>], h: i64) -> Option<(Vec<usize>, Arc<Store>)> {
+    let t = tb.get(h as usize)?.as_ref()?;
+    Some((t.shape.clone(), t.data.clone()))
 }
 
 pub(crate) fn nd_backward(loss_h: i64) -> Result<Value, String> {
@@ -813,123 +721,97 @@ pub(crate) fn nd_backward(loss_h: i64) -> Result<Value, String> {
     }
 
     let loss = get_tensor(&tb, loss_h, "tensor.nd_backward")?;
-    let loss_len = loss.data.len();
+    let ones = doubles(loss.data.len(), std::iter::repeat(1.0))?;
     if let Some(Some(slot)) = tb.get_mut(loss_h as usize) {
-        slot.grad = Some(vec![1.0; loss_len]);
+        slot.grad = Some(Arc::new(ones));
     }
     dfs(&tb, loss_h, &mut visited, &mut topo);
 
     for &node_h in topo.iter().rev() {
         let Some(Some(node)) = tb.get(node_h as usize).cloned() else { continue };
         let Some(dout) = node.grad.clone() else { continue };
+        let n = node.data.len();
+        let y = |i: usize| node.data.get(i);
         match &node.op {
             TapeOp::Leaf => {}
             TapeOp::Add(ah, bh) | TapeOp::Sub(ah, bh) | TapeOp::Mul(ah, bh) | TapeOp::Div(ah, bh) => {
-                let (Some(Some(ta)), Some(Some(tb_t))) = (tb.get(*ah as usize).cloned(), tb.get(*bh as usize).cloned()) else { continue };
-                let pairs = bcast_indices(&node.shape, &ta.shape, &tb_t.shape);
-                let mut ga = vec![0.0; ta.data.len()];
-                let mut gb = vec![0.0; tb_t.data.len()];
-                for (i, (ia, ib)) in pairs.into_iter().enumerate() {
-                    let dy = dout[i];
+                let (Some((sa, a)), Some((sb, b))) = (operand(&tb, *ah), operand(&tb, *bh)) else { continue };
+                let mut ga = gradient(a.len())?;
+                let mut gb = gradient(b.len())?;
+                let pairs = Walk::new(&node.shape, &sa, &sb).flat_map(|run| run.pairs());
+                for ((ia, ib), &dy) in pairs.zip(dout.iter()) {
                     match node.op {
                         TapeOp::Add(_, _) => { ga[ia] += dy; gb[ib] += dy; }
                         TapeOp::Sub(_, _) => { ga[ia] += dy; gb[ib] -= dy; }
-                        TapeOp::Mul(_, _) => { ga[ia] += dy * tb_t.data[ib]; gb[ib] += dy * ta.data[ia]; }
+                        TapeOp::Mul(_, _) => { ga[ia] += dy * b.get(ib); gb[ib] += dy * a.get(ia); }
                         _ => {
-                            let y = tb_t.data[ib];
+                            let y = b.get(ib);
                             ga[ia] += dy / y;
-                            gb[ib] -= dy * ta.data[ia] / (y * y);
+                            gb[ib] -= dy * a.get(ia) / (y * y);
                         }
                     }
                 }
-                add_grad(&mut tb, *ah, &ga);
-                add_grad(&mut tb, *bh, &gb);
+                add_grad(&mut tb, *ah, &ga)?;
+                add_grad(&mut tb, *bh, &gb)?;
             }
             TapeOp::Exp(xh) => {
-                let d: Vec<f64> = dout.iter().zip(&node.data).map(|(&dy, &y)| dy * y).collect();
-                add_grad(&mut tb, *xh, &d);
+                let d = doubles(n, dout.iter().enumerate().map(|(i, &dy)| dy * y(i)))?;
+                add_grad(&mut tb, *xh, &d)?;
             }
             TapeOp::Log(xh) => {
-                let Some(Some(tx)) = tb.get(*xh as usize).cloned() else { continue };
-                let d: Vec<f64> = dout.iter().zip(&tx.data).map(|(&dy, &x)| dy / x).collect();
-                add_grad(&mut tb, *xh, &d);
+                let Some((_, x)) = operand(&tb, *xh) else { continue };
+                let d = doubles(n, dout.iter().enumerate().map(|(i, &dy)| dy / x.get(i)))?;
+                add_grad(&mut tb, *xh, &d)?;
             }
             TapeOp::Relu(xh) => {
-                let Some(Some(tx)) = tb.get(*xh as usize).cloned() else { continue };
-                let d: Vec<f64> = dout.iter().zip(&tx.data).map(|(&dy, &x)| if x > 0.0 { dy } else { 0.0 }).collect();
-                add_grad(&mut tb, *xh, &d);
+                let Some((_, x)) = operand(&tb, *xh) else { continue };
+                let d = doubles(n, dout.iter().enumerate().map(|(i, &dy)| if x.get(i) > 0.0 { dy } else { 0.0 }))?;
+                add_grad(&mut tb, *xh, &d)?;
             }
             TapeOp::Softmax(xh) => {
                 let last = *node.shape.last().unwrap_or(&1).max(&1);
-                let mut d = vec![0.0; node.data.len()];
-                if last > 0 {
-                    for (ri, (yc, dc)) in node.data.chunks_exact(last).zip(dout.chunks_exact(last)).enumerate() {
-                        let dot: f64 = yc.iter().zip(dc).map(|(&y, &dy)| y * dy).sum();
-                        for j in 0..last {
-                            d[ri * last + j] = yc[j] * (dc[j] - dot);
-                        }
+                let mut d = gradient(n)?;
+                for (row, (d, dy)) in d.chunks_exact_mut(last).zip(dout.chunks_exact(last)).enumerate() {
+                    let dot: f64 = dy.iter().enumerate().map(|(j, &dy)| y(row * last + j) * dy).sum();
+                    for (j, (d, &dy)) in d.iter_mut().zip(dy).enumerate() {
+                        *d = y(row * last + j) * (dy - dot);
                     }
                 }
-                add_grad(&mut tb, *xh, &d);
+                add_grad(&mut tb, *xh, &d)?;
             }
             TapeOp::Sum(xh) | TapeOp::Mean(xh) => {
-                let Some(Some(tx)) = tb.get(*xh as usize).cloned() else { continue };
-                let scale = if matches!(node.op, TapeOp::Mean(_)) && !tx.data.is_empty() {
-                    dout[0] / (tx.data.len() as f64)
+                let Some((_, x)) = operand(&tb, *xh) else { continue };
+                let scale = if matches!(node.op, TapeOp::Mean(_)) && x.len() > 0 {
+                    dout[0] / (x.len() as f64)
                 } else {
                     dout[0]
                 };
-                add_grad(&mut tb, *xh, &vec![scale; tx.data.len()]);
+                add_grad(&mut tb, *xh, &doubles(x.len(), std::iter::repeat(scale))?)?;
             }
             TapeOp::Matmul(ah, bh) => {
-                let (Some(Some(ta)), Some(Some(tb_t))) = (tb.get(*ah as usize).cloned(), tb.get(*bh as usize).cloned()) else { continue };
-                let m = ta.shape[ta.shape.len() - 2];
-                let k = ta.shape[ta.shape.len() - 1];
-                let n = tb_t.shape[tb_t.shape.len() - 1];
-                let ba_shape = &ta.shape[..ta.shape.len() - 2];
-                let bb_shape = &tb_t.shape[..tb_t.shape.len() - 2];
-                let batch_shape = &node.shape[..node.shape.len() - 2];
-                let pairs = if batch_shape.is_empty() {
-                    vec![(0usize, 0usize)]
-                } else {
-                    bcast_indices(batch_shape, ba_shape, bb_shape)
-                };
-                let mut ga = vec![0.0; ta.data.len()];
-                let mut gb = vec![0.0; tb_t.data.len()];
-                for (bi, (ba, bb)) in pairs.into_iter().enumerate() {
-                    let aoff = ba * m * k;
-                    let boff = bb * k * n;
-                    let ooff = bi * m * n;
-                    for i in 0..m {
-                        for p in 0..k {
-                            let mut s = 0.0;
-                            for j in 0..n {
-                                s += dout[ooff + i * n + j] * tb_t.data[boff + p * n + j];
-                            }
-                            ga[aoff + i * k + p] += s;
-                        }
-                    }
-                    for p in 0..k {
-                        for j in 0..n {
-                            let mut s = 0.0;
-                            for i in 0..m {
-                                s += ta.data[aoff + i * k + p] * dout[ooff + i * n + j];
-                            }
-                            gb[boff + p * n + j] += s;
-                        }
+                let (Some((sa, a)), Some((sb, b))) = (operand(&tb, *ah), operand(&tb, *bh)) else { continue };
+                let (batch_a, batch_b) = (&sa[..sa.len() - 2], &sb[..sb.len() - 2]);
+                let (m, k, cols) = (sa[sa.len() - 2], sa[sa.len() - 1], sb[sb.len() - 1]);
+                let mut ga = gradient(a.len())?;
+                let mut gb = gradient(b.len())?;
+                if n > 0 {
+                    let runs = Walk::new(&node.shape[..node.shape.len() - 2], batch_a, batch_b);
+                    for (i, (ba, bb)) in runs.flat_map(|run| run.pairs()).enumerate() {
+                        let at = Product { a: ba * m * k, b: bb * k * cols, out: i * m * cols, m, k, n: cols };
+                        matmul::add_gradients(&a, &b, &dout, at, &mut ga, &mut gb);
                     }
                 }
-                add_grad(&mut tb, *ah, &ga);
-                add_grad(&mut tb, *bh, &gb);
+                add_grad(&mut tb, *ah, &ga)?;
+                add_grad(&mut tb, *bh, &gb)?;
             }
             TapeOp::Reshape(xh) | TapeOp::Cast(xh) => {
-                add_grad(&mut tb, *xh, &dout);
+                add_grad(&mut tb, *xh, &dout)?;
             }
             TapeOp::Transpose(xh, axes) => {
-                let Some(Some(tx)) = tb.get(*xh as usize).cloned() else { continue };
-                let in_st = strides_for(&tx.shape);
+                let Some((shape, x)) = operand(&tb, *xh) else { continue };
+                let in_st = strides_for(&shape);
                 let out_st = strides_for(&node.shape);
-                let mut gx = vec![0.0; tx.data.len()];
+                let mut gx = gradient(x.len())?;
                 for (flat, &dy) in dout.iter().enumerate() {
                     let mut rem = flat;
                     let mut in_idx = 0usize;
@@ -940,13 +822,13 @@ pub(crate) fn nd_backward(loss_h: i64) -> Result<Value, String> {
                     }
                     gx[in_idx] += dy;
                 }
-                add_grad(&mut tb, *xh, &gx);
+                add_grad(&mut tb, *xh, &gx)?;
             }
             TapeOp::Slice(xh, dim, start) => {
-                let Some(Some(tx)) = tb.get(*xh as usize).cloned() else { continue };
-                let in_st = strides_for(&tx.shape);
+                let Some((shape, x)) = operand(&tb, *xh) else { continue };
+                let in_st = strides_for(&shape);
                 let out_st = strides_for(&node.shape);
-                let mut gx = vec![0.0; tx.data.len()];
+                let mut gx = gradient(x.len())?;
                 for (flat, &dy) in dout.iter().enumerate() {
                     let mut rem = flat;
                     let mut in_idx = 0usize;
@@ -960,7 +842,7 @@ pub(crate) fn nd_backward(loss_h: i64) -> Result<Value, String> {
                     }
                     gx[in_idx] += dy;
                 }
-                add_grad(&mut tb, *xh, &gx);
+                add_grad(&mut tb, *xh, &gx)?;
             }
         }
     }

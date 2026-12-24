@@ -73,6 +73,7 @@ pub mod small_alloc;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
+mod tensor_memory;
 pub mod tensor_nd;
 pub mod toolchain;
 pub mod typecheck;

@@ -1,0 +1,126 @@
+# The values of N-D tensors in f32, f64 and mixed operations: every element has
+# the precision of its type, however the runtime stores it.
+import tensor
+
+fn show(name, t):
+    print(name, tensor.nd_dtype(t), tensor.nd_shape(t), tensor.nd_to_list(t))
+
+# exp and log differ in the last bit between C libraries, and sums of products
+# between processors that fuse the two and others.
+fn show_near(name, t):
+    let near = []
+    for value in tensor.nd_to_list(t):
+        near.append(f"{value:.12f}")
+    print(name, tensor.nd_dtype(t), tensor.nd_shape(t), near)
+
+fn raises(name, f):
+    try:
+        f()
+        print(f"{name}: no error")
+    catch e:
+        print(f"{name}: raises")
+
+fn pairs():
+    let values = [0.1, -2.5, 1e-40, 3e38, 16777217.0, -0.0]
+    let others = [0.7, 3.3, 1e-3, 2.0, 1.0, 5.0]
+    for left in ["f32", "f64", "i32", "f16", "bf16"]:
+        for right in ["f32", "f64"]:
+            let small = [1.1, -2.5, 3.7, 40.3, 5.0, -0.0]
+            let a = tensor.nd_from_list([2, 3], left, values if left[0] == "f" and left != "f16" else small)
+            let b = tensor.nd_from_list([2, 3], right, others)
+            show(f"{left} + {right}", tensor.nd_add(a, b))
+            show(f"{left} - {right}", tensor.nd_sub(a, b))
+            show(f"{left} * {right}", tensor.nd_mul(a, b))
+            show(f"{left} / {right}", tensor.nd_div(a, b))
+            show(f"{right} / {left}", tensor.nd_div(b, tensor.nd_add(a, a)))
+
+fn broadcasts():
+    let cube = []
+    for i in range(24):
+        cube.append(float(i) / 7.0)
+    for dtype in ["f32", "f64"]:
+        let a = tensor.nd_from_list([2, 3, 4], dtype, cube)
+        show("row", tensor.nd_add(a, tensor.nd_from_list([4], dtype, [0.1, 0.2, 0.3, 0.4])))
+        show("column", tensor.nd_sub(a, tensor.nd_from_list([3, 1], dtype, [0.1, 0.2, 0.3])))
+        show("matrix", tensor.nd_mul(tensor.nd_from_list([2, 1, 1], "f32", [0.1, 0.2]), a))
+        show("both", tensor.nd_div(tensor.nd_from_list([2, 1], dtype, [0.1, 0.2]), tensor.nd_from_list([1, 3], "f32", [0.3, 0.6, 0.9])))
+        show("scalar", tensor.nd_add(a, tensor.nd_sum(a)))
+        show("two scalars", tensor.nd_add(tensor.nd_sum(a), tensor.nd_mean(a)))
+        show("middle", tensor.nd_add(tensor.nd_from_list([2, 1, 2], dtype, [0.1, 0.2, 0.3, 0.4]), tensor.nd_from_list([1, 3, 1], dtype, [1.0, 2.0, 3.0])))
+        show("none", tensor.nd_add(tensor.nd_zeros([0, 3], dtype), tensor.nd_ones([1, 3], dtype)))
+        show("transposed", tensor.nd_transpose(a, [2, 0, 1]))
+        show("reversed", tensor.nd_transpose(a, []))
+        show("sliced", tensor.nd_slice(a, 1, 1, 3))
+        show("reshaped", tensor.nd_reshape(a, [4, 6]))
+        for to in ["f32", "f64", "f16", "bf16", "i32", "i64"]:
+            show("cast", tensor.nd_cast(a, to))
+    raises("shapes that do not fit", fn() = tensor.nd_add(tensor.nd_ones([2], "f32"), tensor.nd_ones([3], "f32")))
+    raises("reshape to another size", fn() = tensor.nd_reshape(tensor.nd_ones([2], "f32"), [3]))
+
+fn functions():
+    for dtype in ["f32", "f64", "f16", "i32"]:
+        let a = tensor.nd_from_list([2, 3], dtype, [0.1, -1.7, 2.3, 4.9, 0.6, 7.7])
+        show_near("exp", tensor.nd_exp(a))
+        show("relu", tensor.nd_relu(a))
+        show_near("softmax", tensor.nd_softmax(a))
+        show("sum", tensor.nd_sum(a))
+        show("mean", tensor.nd_mean(a))
+        show_near("log", tensor.nd_log(tensor.nd_from_list([2], dtype, [1.3, 9.9])))
+
+fn products():
+    let left = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.2, 1.3]
+    for first in ["f32", "f64", "i32"]:
+        for second in ["f32", "f64", "f16"]:
+            let a = tensor.nd_from_list([2, 2, 3], first, left)
+            let b = tensor.nd_from_list([3, 4], second, left)
+            show_near(f"{first} @ {second}", tensor.nd_matmul(a, b))
+    # Wide enough for several blocks of columns and for the worker pool.
+    let wide = []
+    for i in range(3 * 2500):
+        wide.append(float(i % 97) / 8.0)
+    for dtype in ["f32", "f64"]:
+        let b = tensor.nd_from_list([3, 2500], dtype, wide)
+        let c = tensor.nd_matmul(tensor.nd_transpose(b, [1, 0]), b)
+        show("wide", tensor.nd_sum(c))
+        show("part", tensor.nd_slice(tensor.nd_slice(c, 0, 1999, 2001), 1, 2046, 2050))
+
+# A gradient has the type of its tensor and the precision of the computation.
+fn gradients():
+    for dtype in ["f32", "f64"]:
+        let x = tensor.nd_from_list([2, 3], dtype, [0.1, -0.2, 0.3, 0.4, 0.5, -0.6])
+        let w = tensor.nd_set_requires_grad(tensor.nd_from_list([3, 2], dtype, [0.7, 0.8, 0.9, 1.1, 1.2, 1.3]), true)
+        let bias = tensor.nd_set_requires_grad(tensor.nd_from_list([2], dtype, [0.05, 0.15]), true)
+        let y = tensor.nd_softmax(tensor.nd_relu(tensor.nd_add(tensor.nd_matmul(x, w), bias)))
+        let z = tensor.nd_slice(tensor.nd_transpose(tensor.nd_log(y), [1, 0]), 0, 0, 1)
+        let q = tensor.nd_div(tensor.nd_mul(tensor.nd_reshape(z, [2]), bias), tensor.nd_exp(bias))
+        let loss = tensor.nd_mean(tensor.nd_cast(tensor.nd_sub(q, bias), "f64"))
+        tensor.nd_backward(loss)
+        show_near("loss", loss)
+        let g = tensor.nd_grad(w)
+        show_near("w", g)
+        show_near("w reshaped", tensor.nd_reshape(g, [6]))
+        show_near("w transposed", tensor.nd_transpose(g, [1, 0]))
+        show_near("w sliced", tensor.nd_slice(g, 0, 1, 3))
+        show_near("w cast", tensor.nd_cast(g, "f32"))
+        show_near("w added", tensor.nd_add(g, tensor.nd_zeros([1], dtype)))
+        show_near("w summed", tensor.nd_sum(g))
+        show_near("w product", tensor.nd_matmul(x, g))
+        show_near("w exp", tensor.nd_exp(g))
+        show_near("w relu", tensor.nd_relu(g))
+        show_near("w softmax", tensor.nd_softmax(g))
+        show_near("bias", tensor.nd_grad(bias))
+        # A second pass adds to the gradients.
+        tensor.nd_backward(tensor.nd_mean(tensor.nd_mul(w, w)))
+        show_near("w twice", tensor.nd_grad(w))
+        tensor.nd_zero_grad(w)
+        print(tensor.nd_grad(w) == nil)
+        let v = tensor.nd_set_requires_grad(tensor.nd_from_list([3], dtype, [0.1, 0.2, 0.3]), true)
+        tensor.nd_backward(tensor.nd_mean(tensor.nd_mul(v, v)))
+        show_near("thirds", tensor.nd_grad(v))
+
+fn main():
+    pairs()
+    broadcasts()
+    functions()
+    products()
+    gradients()

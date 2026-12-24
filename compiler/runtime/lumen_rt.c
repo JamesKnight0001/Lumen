@@ -31,6 +31,7 @@
 #include "lumen_rt/unicode.c"       /* the category of every code point */
 #include "lumen_rt/regex.c"         /* the linear-time regex engine */
 #include "lumen_rt/process.c"       /* proc and http */
+#include "lumen_rt/tensor_memory.c" /* the limit and the buffers of tensors */
 #include "lumen_rt/tensor.c"        /* tensor and dynamic libraries */
 #include "lumen_rt/big_mul.c"       /* multiplication of big integers */
 #include "lumen_rt/collections.c"   /* set, deque, heap and byte buffers */
@@ -47,4 +48,5 @@
 #include "lumen_rt/net.c"           /* net extras */
 #include "lumen_rt/ws_tls.c"        /* encrypted web sockets */
 #include "lumen_rt/web.c"           /* url, http servers and web sockets */
-#include "lumen_rt/sqlite.c"        /* sqlite and the last tensor kernels */
+#include "lumen_rt/sqlite.c"        /* sqlite */
+#include "lumen_rt/tensor_nd.c"     /* tensors of any number of dimensions */
