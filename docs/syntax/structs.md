@@ -17,7 +17,8 @@ print(v)                     # Vec2(x: 3.0, y: 4.0)
 
 In a named construction such as `Vec2(y: 4.0, x: 3.0)`, you can supply
 fields in any order; their values are evaluated in the order you write them. Omitted fields start as `nil` on a managed struct.
-Duplicate and unknown field names are errors. Printing a struct shows its
+Duplicate and unknown field names are errors. `Vec2(y=4.0, x=3.0)` means the
+same, and names may follow positions, as in `Vec2(3.0, y=4.0)`. Printing a struct shows its
 fields in declaration order.
 
 Field types are checked when the compiler can see them: a constructor
@@ -25,10 +26,29 @@ argument, or an assignment such as `p.x = v` when `p` is known to be a `P`.
 A value whose type is only known at run time is not converted or checked,
 so an `f64` field given the integer `1` holds `1`.
 
+### Fields with a default
+
+`name: type = value` gives a field a value for constructions that leave it out.
+The value is computed anew for each of them, so two structs never share a list.
+The fields after it need a default as well.
+
+```lumen
+struct Job:
+    name: str
+    tries: int = 3
+    log: list = []
+
+let a = Job("build")
+a.log.push("started")
+print(a)                        # Job(name: "build", tries: 3, log: ["started"])
+print(Job("test", tries=1))     # Job(name: "test", tries: 1, log: [])
+```
+
 ## Methods: `impl`
 
 Behavior goes in an `impl` block. Methods take `self` as the first parameter
-and use dot syntax. A method can return a new struct, which makes fluent,
+and use dot syntax. A field that holds a function is
+called the same way, `button.on_click(event)`. A method can return a new struct, which makes fluent,
 value-style APIs natural:
 
 ```lumen
@@ -55,9 +75,57 @@ fn main():
 The `-> f64` on `length` is an optional return-type annotation. Leave it off (as
 `scaled` does) and the method behaves the same.
 
+A method name that no struct and no builtin type has is an error before the
+program runs, also in a function that is never called:
+
+```lumen,error
+struct Pin:
+    n: int
+
+impl Pin:
+    fn turn(self):
+        return self.n + 1
+
+fn step(pin):
+    return pin.trun()      # error: no type has a method 'trun'; did you mean 'turn'?
+
+fn main():
+    print(step(Pin(1)))
+```
+
+So is a call of a field that cannot hold a function: `pin.n()` says that `n`
+holds an `int`. If some other type has the method, the error comes when the
+call runs, and names the type of the value: `no method 'upper' on struct 'Pin'`.
+### Methods of the same name
+
+Structs can have methods of the same name with other parameters. The value
+before the `.` decides which one runs, also when only the running program knows
+its type:
+
+```lumen
+struct Client:
+    name: str
+struct Member:
+    nick: str
+impl Client:
+    fn send(self, *lines): return f"{self.name}: {len(lines)} lines"
+impl Member:
+    fn send(self, text, loud=false): return text + "!" if loud else text
+
+for who in [Client("c"), Member("m")]:
+    print(who.send("hello"))              # c: 1 lines, then hello
+    try: print(who.send("hello", loud=true))
+    catch e: print(e)                     # `send` has no parameter `loud`; ...
+```
+
+Arguments that fit none of the structs are an error before the program runs.
+
 ## How structs relate to the rest
 
-- `type(v)` on a managed struct value returns `"struct"`.
+- `type(v)` gives the name of the struct as its source file has it: `"Point"`,
+  also for a struct from another module. For an instance of a generic struct it
+  is the name without the types: `"Pair"` for `Pair[int](1, 2)`. `print` shows the
+  same name. A `catch e` can tell errors apart by it.
 - Managed structs are allocated automatically. The interpreter uses
   reference counting and the native runtime uses a garbage collector.
   See [how memory works](../lumen/memory.md).
@@ -89,9 +157,9 @@ fn main():
     print(c, type(c))       # Color.Blue str
 ```
 
-The parser checks variant names in the file that declares the enum and
-represents each as a qualified string, such as `"Color.Blue"`. Writing
-`Color.Pink` in that file gives a compile error.
+A variant of an enum without payloads is a string, such as `"Color.Blue"`, so
+`type` gives `"str"`. The parser checks variant names in the file that declares
+the enum. Writing `Color.Pink` in that file gives a compile error.
 
 ### Tagged enums with payloads
 
@@ -113,6 +181,55 @@ fn apply(act: Activation, x: f64) -> f64:
         case Activation.Scale(_):
             return 0.0
 ```
+
+`type` gives the name of the enum, for every variant. A value prints as it is
+written. `==` compares the variant and the payloads, as it compares lists, and
+`in`, `index`, `count` and `remove` ask the same question. As the key of a map or
+the member of a set, a value is found by its variant and its payloads too.
+
+```lumen
+enum Shape:
+    Dot
+    Box(int, str)
+    Group(any)
+
+let shapes = [Shape.Dot, Shape.Box(1, "q")]
+print(shapes, type(shapes[0]))                 # [Shape.Dot, Shape.Box(1, "q")] Shape
+print(Shape.Box(1, "q") == shapes[1])          # true
+print(shapes.index(Shape.Box(1, "q")))         # 1
+print(Shape.Group([Shape.Dot]) == Shape.Group([Shape.Dot]))   # true
+
+let sizes = {Shape.Box(1, "q"): "small"}
+print(sizes[Shape.Box(1, "q")])                # small
+```
+
+The payloads have no field names: read them with `match`. A payload that `==`
+compares by identity, such as a struct without `__eq__`, counts by identity here
+too. An `impl` block for the enum can define `__eq__`, `__hash__` and `__str__`
+and replace these rules. `json.stringify` writes `null` for such a value, as for a
+struct: build a map in a `match` to choose its JSON.
+
+A `match` can ask any value for a variant, for example the value of a `catch`:
+
+```lumen
+enum Failure:
+    Missing(str)
+    Denied
+
+fn explain(e):
+    match e:
+        case Failure.Missing(path):
+            return f"no {path}"
+        case Failure.Denied:
+            return "not allowed"
+        case _:
+            return f"other: {e}"
+
+print(explain(Failure.Missing("a.txt")), explain("boom"))   # no a.txt other: boom
+```
+
+Without `case _:`, a `match` that covers every variant raises an error for a value
+that is not of the enum.
 
 ## Operator overloading
 

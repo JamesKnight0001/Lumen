@@ -6,8 +6,11 @@ much as you expect. This page covers what differs.
 When you write a word from Python out of habit, the error names Lumen's:
 
 ```text
-parse error[E0002]: line 1: expected the end of the line, found `f`; a function starts with `fn`: `fn f(x):`
+parse error[E0002]: line 1: `def` is not a word of Lumen; a function starts with `fn`: `fn f(x):`
 ```
+
+Most of these words are free, so a program can use `class` or `lambda` as a
+name of its own.
 
 ## Common idioms
 
@@ -22,7 +25,9 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `xs[-1]` | `xs[len(xs) - 1]` |
 | `a + b`, `a += b`, `[0] * 3`, `"ab" * 3` | the same: `+` makes a new list, `+=` extends `a` |
 | `xs.pop()`, `xs.pop(0)` | `xs.pop()`, `xs.pop(0)` |
-| `sorted(xs, key=len)` | `sorted(xs, len)` |
+| `sorted(xs, key=len, reverse=True)` | `sorted(xs, key=len, reverse=true)` |
+| `xs[::-1]`, `a, *rest = xs` | `xs[::-1]`, `let a, *rest = xs` |
+| `print(x, end="")` | `print(x, end="")` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
 | `[a + b for a, b in pairs]` | `[a + b for a, b in pairs]` |
 | `{k: v for k, v in pairs if v}` | `{k: v for k, v in pairs if v > 0}` (the condition is a `bool`) |
@@ -31,6 +36,10 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `sep.join(xs)` | `sep.join(xs)` |
 | `try:` / `except Exception as e:` | `try:` / `catch e:` |
 | `raise ValueError("x")` | `raise "x"` |
+| `global n` in a function | `static mut n: int = 0` outside it ([variables](../syntax/variables.md)) |
+| `if __name__ == "__main__": main()` | `fn main():`, which runs only in the file that is started |
+| `@cache` above `def f(x):` | `let g = cache(f)`; Lumen has no decorators |
+| `match x:` with `case 1 \| 2:`, `case _:` | the same |
 | `class P:` with `__init__` | `struct P:` and `impl P:` |
 | `import json` / `json.loads(s)` | `import json` / `json.parse(s)` |
 | `open(p).read()` | `os.read(p)`, `nil` if it cannot be read |
@@ -50,7 +59,6 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `asyncio.run(main())`, `asyncio.gather(a, b)` | `async fn main()`, `async.gather([a, b])` ([async](../syntax/async.md)) |
 | `d.setdefault(k, [])`, `d.update(e)` | `d.setdefault(k, [])`, `d.update(e)` |
 | `d.copy()`, `d.clear()` | `d.copy()`, `d.clear()` |
-| `print(x, end="")` | `io.print(str(x))` |
 | `sys.stderr.write(s)` | `io.eprint(s)` |
 | `json.dumps(x, indent=2)` | `json.pretty(x, 2)` ([differences](../syntax/stdlib.md#the-json-module-import-json)) |
 | `t.strftime(f)`, `datetime.strptime(s, f)` | `datetime.format(t, f)`, `datetime.parse(s, f)` (UTC seconds, English names) |
@@ -148,11 +156,9 @@ print(ord("é"), chr(233), ord(s[3]))            # 233 é 195
 `"\xe9"` is one byte, not the character `é`: write `"é"`, `"\u{e9}"` or `chr(233)`.
 The width of a [format spec](../syntax/strings.md#format-specs) counts characters.
 
-## No chained comparisons, no `%` formatting
+## No `%` formatting
 
 ```lumen
-let x = 5
-print(0 < x and x < 10)           # true
 print(f"{3.14159:.2f}|{42:>5}")   # 3.14|   42
 ```
 
@@ -161,13 +167,13 @@ is 3 where Python gives 2.
 
 ## Closures
 
-Nested `fn name():` declarations are not supported. Bind an anonymous function
-with `let`. It can change the variables around it without `nonlocal`.
+A function inside a function can change the variables around it without
+`nonlocal`.
 
 ```lumen
 fn make_counter():
     let n = 0
-    let next = fn():
+    fn next():
         n += 1
         return n
     return next
@@ -179,9 +185,10 @@ print(counter())                  # 2
 
 ## Functions and arguments
 
-Default values work. Pass arguments by position: Lumen has no keyword
-arguments for functions, and no `*args` or `**kwargs`. A default is evaluated
-on every call, so a `[]` default starts empty each time.
+Default values, `name=value` arguments and `*args` work. There is no
+`**kwargs`: take a map. A function that is held in a variable has no parameter
+names, so call it with the arguments in order. A default is evaluated on every
+call, so a `[]` default starts empty each time.
 
 ```lumen
 fn add(item, bag = []):
@@ -206,8 +213,23 @@ struct Job:
 print(Job("build", nil).log_file)    # nil
 ```
 
+As in Python, a function reads top-level variables, and an assignment in a
+function makes a local variable. There is no `global` keyword: declare a value
+that functions change as `static mut`.
+
+```lumen
+let greeting = "hi"
+static mut calls: int = 0
+
+fn greet(name):
+    calls += 1
+    return f"{greeting}, {name}"
+
+print(greet("Ann"), calls)     # hi, Ann 1
+```
+
 A top-level `const` holds a value that is known when the program is compiled,
-such as a number. For a list, write a function that returns it.
+such as a number.
 
 ```lumen
 struct Dog:

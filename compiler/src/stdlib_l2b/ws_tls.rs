@@ -1,9 +1,9 @@
-//! TLS under a WebSocket (`wss://`). `runtime/lumen_rt/ws_tls.c` does the same
+//! TLS under a WebSocket (`wss://`) and `net.tls_*`. `runtime/lumen_rt/ws_tls.c` does the same
 //! for native programs, with the same messages.
 
 use super::os_net::{closesocket, Socket, TlsSession};
 
-enum Refusal {
+pub(super) enum Refusal {
     #[cfg_attr(windows, allow(dead_code))]
     NoLibrary,
     NoTls,
@@ -64,7 +64,7 @@ fn refusal(error: super::unix::TlsError) -> Refusal {
     }
 }
 
-pub(super) struct WsTls {
+pub(super) struct TlsStream {
     /// Only `drop` takes it.
     session: Option<TlsSession>,
     /// What arrived and was not asked for yet, from `at` on.
@@ -73,39 +73,52 @@ pub(super) struct WsTls {
     ended: bool,
 }
 
-impl WsTls {
+impl TlsStream {
     /// TLS over the connected `sock` with the checked server `host`. It takes
-    /// the socket and closes it if the server cannot be trusted.
-    pub(super) fn open(sock: Socket, host: &str) -> Result<WsTls, String> {
-        match TlsSession::open(sock, host, true) {
-            Ok(session) => Ok(WsTls { session: Some(session), plain: Vec::new(), at: 0, ended: false }),
+    /// the socket and closes it if the server cannot be trusted. `private` is
+    /// for `TlsSession::open`.
+    pub(super) fn over(sock: Socket, host: &str, private: bool) -> Result<TlsStream, Refusal> {
+        match TlsSession::open(sock, host, private) {
+            Ok(session) => Ok(TlsStream { session: Some(session), plain: Vec::new(), at: 0, ended: false }),
             Err(error) => {
                 unsafe { closesocket(sock) };
-                Err(refusal(error).text(host))
+                Err(refusal(error))
             }
         }
+    }
+
+    /// The same for a WebSocket. The error says why the server cannot be trusted.
+    pub(super) fn open(sock: Socket, host: &str) -> Result<TlsStream, String> {
+        TlsStream::over(sock, host, true).map_err(|refusal| refusal.text(host))
     }
 
     pub(super) fn send(&mut self, data: &[u8]) -> bool {
         self.session.as_mut().is_some_and(|s| s.send(data))
     }
 
+    /// Waits for up to `most` bytes. None at the end of the connection.
+    pub(super) fn recv_some(&mut self, most: usize) -> Vec<u8> {
+        // A record may be empty, which is not the end.
+        while most > 0 && self.at == self.plain.len() && !self.ended {
+            let record = self.session.as_mut().and_then(TlsSession::recv_record);
+            self.ended = record.is_none();
+            self.plain = record.unwrap_or_default();
+            self.at = 0;
+        }
+        let end = self.plain.len().min(self.at.saturating_add(most));
+        let some = self.plain[self.at..end].to_vec();
+        self.at = end;
+        some
+    }
+
     pub(super) fn recv_exact(&mut self, need: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         while out.len() < need {
-            if self.at == self.plain.len() {
-                if self.ended {
-                    return None;
-                }
-                self.plain = self.session.as_mut()?.recv_record().unwrap_or_else(|| {
-                    self.ended = true;
-                    Vec::new()
-                });
-                self.at = 0;
+            let some = self.recv_some(need - out.len());
+            if some.is_empty() {
+                return None;
             }
-            let take = (need - out.len()).min(self.plain.len() - self.at);
-            out.extend_from_slice(&self.plain[self.at..self.at + take]);
-            self.at += take;
+            out.extend(some);
         }
         Some(out)
     }
@@ -130,7 +143,7 @@ impl WsTls {
     }
 }
 
-impl Drop for WsTls {
+impl Drop for TlsStream {
     fn drop(&mut self) {
         if let Some(mut session) = self.session.take() {
             if !self.ended {

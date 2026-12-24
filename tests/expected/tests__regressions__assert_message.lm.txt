@@ -1,0 +1,14 @@
+0
+assertion failed: message number 1
+assertion failed: message number 2
+assertion failed
+assertion failed: 42
+assertion failed: [1, "two"]
+assertion failed: nil
+assertion failed: Pair(a: 1, b: 2)
+assertion failed: 
+assertion failed: long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long 
+2 5
+assertion failed: 7 is odd
+assertion failed: 5 mine
+loop: assertion failed: 3 is odd

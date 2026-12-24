@@ -96,7 +96,7 @@ impl Interp {
                                 let mut b = items.borrow_mut();
                                 let idx = idx as usize;
                                 if idx >= b.len() {
-                                    return Err("index out of range".into());
+                                    return Err(index_error(idx as i64, b.len(), "list"));
                                 }
                                 b[idx] = v;
                             }
@@ -161,6 +161,10 @@ impl Interp {
                         return self.exec_block(then, env);
                     }
                     for (c, body) in elifs {
+                        let (line, body) = crate::ast::elif_line(body);
+                        if let Some(line) = line {
+                            self.exec_stmt(&Stmt::SrcLine(line), env)?;
+                        }
                         let cv = self.eval(c, env)?;
                         if self.value_truthy(&cv)? {
                             return self.exec_block(body, env);
@@ -211,7 +215,7 @@ impl Interp {
             Stmt::Raise(e) => {
                 let v = self.eval(e, env)?;
                 let message = self.format_val(&v, true, 0)?;
-                Err(self.raised.raise(message))
+                Err(self.raised.raise(v, message))
             }
             Stmt::Try {
                 body,
@@ -248,7 +252,7 @@ impl Interp {
                         }
                         self.cur_types = before_types.clone();
                         self.cur_types.remove(catch_var);
-                        store_var(env, catch_var, Value::text(self.raised.catch(msg)));
+                        store_var(env, catch_var, self.raised.catch(msg));
                         self.exec_block(catch_body, env)
                     }
                 };
@@ -447,63 +451,5 @@ impl Interp {
                 }
             }
         }
-    }
-
-    pub(super) fn function_value(
-        &mut self,
-        mut def: Rc<FnDef>,
-        mut values: Vec<Value>,
-        env: &HashMap<String, Value>,
-    ) -> Value {
-        // Bare assignments can establish interpreter globals after a factory
-        // was defined. Take their values when that factory creates a closure.
-        if !self.globals.borrow().is_empty() && def.name.ends_with(crate::lift::LIFTED_SUFFIX) {
-            let names = self
-                .closure_free_names
-                .entry(def.name.clone())
-                .or_insert_with(|| {
-                    let mut free = Vec::new();
-                    let mut pending = vec![def.as_ref()];
-                    let mut seen = std::collections::HashSet::new();
-                    while let Some(f) = pending.pop() {
-                        if seen.insert(&f.name) {
-                            for n in crate::lift::lifted_free_names(f) {
-                                if let Some(inner) = self
-                                    .funcs
-                                    .get(&n)
-                                    .filter(|_| n.ends_with(crate::lift::LIFTED_SUFFIX))
-                                {
-                                    pending.push(inner.as_ref());
-                                } else if !free.contains(&n) {
-                                    free.push(n);
-                                }
-                            }
-                        }
-                    }
-                    free
-                });
-            let mut params = Vec::new();
-            let mut implicit = Vec::new();
-            for name in names {
-                let global = self.globals.borrow().get(name).cloned();
-                if let Some(global) = global.as_ref() {
-                    if !self.funcs.contains_key(name) {
-                        params.push(Param {
-                            name: name.clone(),
-                            ty: Type::Dynamic,
-                            default: None,
-                            is_restrict: false,
-                        });
-                        implicit.push(env.get(name).unwrap_or(global).clone());
-                    }
-                }
-            }
-            if !params.is_empty() {
-                Rc::make_mut(&mut def).params.splice(0..0, params);
-                implicit.append(&mut values);
-                values = implicit;
-            }
-        }
-        Value::new_func(def, values)
     }
 }

@@ -1,0 +1,7 @@
+# An assertion with a message that nobody catches.
+fn withdraw(balance, amount):
+    assert(amount <= balance, f"cannot take {amount} from {balance}")
+    return balance - amount
+
+print(withdraw(10, 4))
+print(withdraw(10, 40))

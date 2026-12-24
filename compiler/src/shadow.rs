@@ -3,7 +3,8 @@
 //! The rule is the tree interpreter's. A name means the variable once it is
 //! bound. A call reaches the function while the variable does not hold
 //! something callable, so `total(ys)` after the line above still calls it. A
-//! function does not see top-level variables, so there it means the function.
+//! function can run before or after a top-level variable is bound, so there the
+//! variable may or may not hold a value of its own.
 //!
 //! The compiled engines look a call up by name and would settle on the variable
 //! or the function for a whole scope. This pass gives such a variable an
@@ -93,7 +94,7 @@ pub(crate) fn separate_names(prog: &mut Program, options: &Options) {
         values: prog
             .iter()
             .filter_map(|i| match i {
-                Item::Fn(f) if f.params.iter().all(|p| p.default.is_none()) => Some(f.name.clone()),
+                Item::Fn(f) if f.params.iter().all(|p| p.default.is_none() && !p.is_rest) => Some(f.name.clone()),
                 _ => None,
             })
             .collect(),
@@ -129,7 +130,7 @@ fn defines_type(prog: &mut Program) -> bool {
 }
 
 /// Call `f` with every name that a parameter or a statement binds.
-fn for_each_binding(prog: &mut Program, f: &mut dyn FnMut(&str)) {
+pub(crate) fn for_each_binding(prog: &mut Program, f: &mut dyn FnMut(&str)) {
     let mut function = |def: &mut FnDef| {
         def.params.iter().for_each(|p| f(&p.name));
         block_bindings(&mut def.body, f);
@@ -217,6 +218,13 @@ fn callable(ty: &Type, value: Option<&Expr>) -> Option<bool> {
     }
 }
 
+/// What a variable must hold to have the method that a call names.
+enum Holds {
+    /// Anything but nil.
+    Value,
+    Struct,
+}
+
 /// Internal names have the shape `imports::demangle_message` removes. Nested
 /// scopes get distinct names.
 fn internal(depth: usize, name: &str) -> String {
@@ -258,17 +266,26 @@ impl Pass {
             }
             top.retain(|n, _| !fixed.contains(n));
         }
+        for v in top.values_mut() {
+            v.state = State::Maybe;
+        }
         self.frames.push(top);
         self.in_function = true;
         for item in prog.iter_mut() {
             match item {
                 Item::Fn(f) => self.function(f),
-                Item::Struct(s) => s.methods.iter_mut().for_each(|m| self.function(m)),
+                Item::Struct(s) => {
+                    s.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|d| self.expr(d));
+                    s.methods.iter_mut().for_each(|m| self.function(m));
+                }
                 _ => {}
             }
         }
         self.in_function = false;
         self.dynamic = self.hosted;
+        for v in self.here().values_mut() {
+            v.state = State::Unbound;
+        }
         for item in prog.iter_mut() {
             if let Item::Stmt(s) = item {
                 self.stmt(s);
@@ -360,7 +377,9 @@ impl Pass {
             .collect();
         for (name, callable, assigned) in found {
             if assigned && !lets.contains(&name) && !frame.contains_key(&name) {
-                let outer = self.visible().any(|d| self.frames[d].contains_key(&name));
+                // A function cannot assign to a top-level variable.
+                let mut outer = usize::from(self.in_function)..self.frames.len();
+                let outer = outer.any(|d| self.frames[d].contains_key(&name));
                 if outer || self.imported.contains(&name) {
                     continue;
                 }
@@ -461,16 +480,19 @@ impl Pass {
 
     /// The scopes whose variables the current code can use.
     fn visible(&self) -> std::ops::Range<usize> {
-        usize::from(self.in_function)..self.frames.len()
+        usize::from(self.in_function && !self.dynamic)..self.frames.len()
     }
 
     /// The scope whose variable `name` means here; none means the function.
     fn lookup(&self, name: &str) -> Option<usize> {
-        self.visible().rev().find(|&depth| {
+        let depth = self.visible().rev().find(|&depth| {
             self.frames[depth]
                 .get(name)
                 .is_some_and(|v| v.state != State::Unbound)
-        })
+        })?;
+        // A function's own variable hides a top-level one from the start.
+        let own = depth == 0 && self.in_function && self.frames[1..].iter().any(|f| f.contains_key(name));
+        (!own).then_some(depth)
     }
 
     /// Use the variable at `depth`. If it may not be bound on every path, it
@@ -634,8 +656,8 @@ impl Pass {
                     || (name == "get" && args.len() == 2);
                 // The kind a variable must not, or must, hold.
                 let test = match (of_values, self.methods.contains(name)) {
-                    (true, _) => Some((BinOp::Ne, "nil")),
-                    (_, true) => Some((BinOp::Eq, "struct")),
+                    (true, _) => Some(Holds::Value),
+                    (_, true) => Some(Holds::Struct),
                     _ => None,
                 };
                 self.module_call(&module, test, e);
@@ -681,7 +703,7 @@ impl Pass {
     /// Resolve `module.f(...)`: a method of the variable `module` once that is
     /// bound, else the module's function. `test` is what the variable's type
     /// must pass for it to have such a method, if any value does.
-    fn module_call(&mut self, module: &str, test: Option<(BinOp, &str)>, e: &mut Expr) {
+    fn module_call(&mut self, module: &str, test: Option<Holds>, e: &mut Expr) {
         let Some(depth) = self.lookup(module) else {
             return;
         };
@@ -693,7 +715,7 @@ impl Pass {
             **obj = Expr::Ident(self.use_variable(depth, module, Init::Nothing));
             return;
         }
-        let Some((op, kind)) = test else {
+        let Some(test) = test else {
             return;
         };
         if !(self.dynamic && self.type_is_builtin) {
@@ -707,13 +729,19 @@ impl Pass {
         }
         let module_call = std::mem::replace(e, Expr::Nil);
         *e = Expr::IfElse {
-            cond: Box::new(Expr::Binary {
-                op,
-                lhs: Box::new(Expr::Call {
-                    callee: Box::new(Expr::Ident("type".to_string())),
+            cond: Box::new(match test {
+                Holds::Value => Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs: Box::new(Expr::Call {
+                        callee: Box::new(Expr::Ident("type".to_string())),
+                        args: vec![var],
+                    }),
+                    rhs: Box::new(Expr::Str(std::sync::Arc::new("nil".to_string().into()))),
+                },
+                Holds::Struct => Expr::Call {
+                    callee: Box::new(Expr::Ident(crate::builtin_names::IS_STRUCT.into())),
                     args: vec![var],
-                }),
-                rhs: Box::new(Expr::Str(std::sync::Arc::new(kind.to_string().into()))),
+                },
             }),
             then: Box::new(method_call),
             els: Box::new(module_call),
@@ -756,7 +784,10 @@ impl Pass {
                     callable = Expr::Binary {
                         op: BinOp::Or,
                         lhs: Box::new(callable),
-                        rhs: Box::new(is_a("struct")),
+                        rhs: Box::new(Expr::Call {
+                            callee: Box::new(Expr::Ident(crate::builtin_names::IS_STRUCT.into())),
+                            args: vec![var.clone()],
+                        }),
                     };
                 }
                 let choose = |then: Expr, els: Expr| Expr::IfElse {

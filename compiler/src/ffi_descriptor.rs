@@ -1,4 +1,9 @@
-//! Shared validation for interpreter and VM C calls.
+//! The rule for the arguments of a C function, for every engine: a number that
+//! loses bits is refused, one that only changes its sign at the same width is
+//! not, and an address, a buffer or `nil` can go wherever C has a word. The
+//! interpreter and the VM check with `ExternDescriptor`, native code with the
+//! runtime function that `argument_converter` names, and the compiler with
+//! `accepts_type`.
 //!
 //! This descriptor is deliberately platform-neutral. The platform trampoline
 //! only receives the normalized scalar and pointer words produced here.
@@ -78,6 +83,22 @@ impl FfiType {
         }
     }
 
+    /// The word of an argument that `validate_call` accepts, as C extends one
+    /// of this type: 200 is -56 for an `i8`, and -1 is 255 for a `u8`.
+    pub fn argument_word(&self, word: i64) -> i64 {
+        match *self {
+            Self::Integer { bits, signed } if bits < 64 => {
+                let shift = 64 - bits;
+                if signed {
+                    (word << shift) >> shift
+                } else {
+                    ((word as u64) << shift >> shift) as i64
+                }
+            }
+            _ => word,
+        }
+    }
+
     /// Normalize the declared integer width before constructing a Lumen value.
     /// Hosted Lumen already boxes full-width signed integers (`OBJ_INT64`).
     /// Unsigned words above i64::MAX need a pointer or byte buffer instead.
@@ -124,6 +145,36 @@ pub fn argument_text(library: &str, function: &ExternFn, index: usize) -> String
                 .map_or("a C value", kind_name),
         ),
         None => expected(&name, index, "...", VARIADIC),
+    }
+}
+
+/// The runtime function that checks and converts a word argument in native
+/// code: `lumen_ffi_<this>_of` in `runtime/lumen_rt/calls.c`.
+pub fn argument_converter(ty: &Type) -> &'static str {
+    match FfiType::from_type(ty) {
+        Ok(FfiType::Bool) => "argbool",
+        Ok(FfiType::Integer { bits: 8, .. }) => "argi8",
+        Ok(FfiType::Integer { bits: 16, .. }) => "argi16",
+        Ok(FfiType::Integer { bits: 32, .. }) => "argi32",
+        Ok(FfiType::Pointer | FfiType::CString { .. }) => "argptr",
+        _ => "argi64",
+    }
+}
+
+/// Whether a value of type `actual` can be an argument for a parameter of type
+/// `param`. The width of a number is known only at run time.
+pub fn accepts_type(param: &Type, actual: &Type) -> bool {
+    let is_int = matches!(FfiType::from_type(actual), Ok(FfiType::Integer { .. }));
+    let is = |names: &[&str]| matches!(actual, Type::Named(n) if names.contains(&n.as_str()));
+    let is_address = is_int
+        || is(&["ptr", "cbuf"])
+        || matches!(actual, Type::Nil | Type::Ptr(_) | Type::FnPtr { .. });
+    match FfiType::from_type(param) {
+        _ if matches!(actual, Type::Unknown | Type::Dynamic) => true,
+        Ok(FfiType::Integer { bits: 64, .. }) => is_address || is(&["bool"]),
+        Ok(FfiType::Integer { .. } | FfiType::Bool) => is_int || is(&["bool"]),
+        Ok(FfiType::Pointer | FfiType::CString { .. }) => is_address || is(&["str"]),
+        _ => false,
     }
 }
 
@@ -236,25 +287,33 @@ impl ExternDescriptor {
         index: usize,
     ) -> Result<(), String> {
         let param = &self.function.params[index];
-        let ok = match kind {
-            FfiType::Void => false,
-            FfiType::Bool => matches!(value, Value::Bool(_)) || matches!(value, Value::Int(0 | 1)),
-            FfiType::Integer { bits, signed } => {
-                let Some(n) = integer_value(value) else {
-                    return Err(self.argument_error(index, &param.name, kind_name(kind), value));
-                };
-                integer_fits(n, *bits, *signed)
+        let got = match (kind, value) {
+            (FfiType::Bool, Value::Bool(_) | Value::Int(0 | 1)) => return Ok(()),
+            (FfiType::Bool, Value::Int(n)) => format!("{n}; compare it, as in x != 0"),
+            (FfiType::Bool, Value::Float(_)) => "f64; compare it, as in x != 0".into(),
+            (FfiType::Integer { .. }, Value::Bool(_)) => return Ok(()),
+            (FfiType::Integer { bits, .. }, Value::Int(n)) => {
+                if integer_fits(*n, *bits) {
+                    return Ok(());
+                }
+                let mask = (1u64 << bits) - 1;
+                format!("{n}; for its low {bits} bits, write n & {mask:#x}")
             }
-            FfiType::Float { .. } => {
-                matches!(value, Value::Float(_) | Value::Int(_) | Value::Bool(_))
+            (FfiType::Integer { bits: 64, .. }, Value::CBuf(_) | Value::Nil) => return Ok(()),
+            (FfiType::Integer { .. }, Value::Float(_) | Value::Str(_)) => {
+                format!(
+                    "{}; convert it with int(x)",
+                    crate::interp::kind_name(value)
+                )
             }
-            FfiType::Pointer => matches!(value, Value::Int(_) | Value::CBuf(_) | Value::Nil),
-            FfiType::CString { nullable } => match value {
-                Value::Str(s) => !s.as_bytes().contains(&0),
-                Value::Nil => *nullable,
-                _ => false,
-            },
-            FfiType::Struct(name) => {
+            (FfiType::Float { .. }, Value::Float(_) | Value::Int(_) | Value::Bool(_)) => {
+                return Ok(())
+            }
+            (
+                FfiType::Pointer | FfiType::CString { .. },
+                Value::Int(_) | Value::CBuf(_) | Value::Nil | Value::Str(_),
+            ) => return Ok(()),
+            (FfiType::Struct(name), _) => {
                 let Some(desc) = cabi.get(name) else {
                     return Err(format!(
                         "FFI: {} parameter '{}' uses undeclared repr(C) type '{name}'",
@@ -268,95 +327,52 @@ impl ExternDescriptor {
                     ));
                 }
                 match value {
-                    Value::Struct { name: actual, .. } => **actual == *name,
-                    Value::CBuf(_) | Value::Int(_) => true,
-                    _ => false,
+                    Value::Struct { name: actual, .. } if **actual == *name => return Ok(()),
+                    Value::CBuf(_) | Value::Int(_) => return Ok(()),
+                    _ => crate::interp::kind_name(value).to_string(),
                 }
             }
+            _ => crate::interp::kind_name(value).to_string(),
         };
-        if ok {
-            return Ok(());
-        }
-        if matches!(kind, FfiType::CString { .. })
-            && matches!(value, Value::Str(s) if s.as_bytes().contains(&0))
-        {
-            return Err(format!(
-                "FFI: {} parameter '{}' contains an interior NUL",
-                self.name, param.name
-            ));
-        }
-        if let FfiType::Integer { bits, signed } = kind {
-            if let Some(n) = integer_value(value) {
-                return Err(format!(
-                    "FFI: {} parameter '{}' value {n} is outside {}{} range",
-                    self.name,
-                    param.name,
-                    if *signed { "i" } else { "u" },
-                    bits
-                ));
-            }
-        }
-        Err(self.argument_error(index, &param.name, kind_name(kind), value))
+        Err(format!(
+            "{}, got {got}",
+            expected(&self.name, index, &param.name, kind_name(kind))
+        ))
     }
 
     fn validate_variadic_value(&self, value: &Value, index: usize) -> Result<(), String> {
         match value {
-            Value::Str(s) if s.as_bytes().contains(&0) => Err(format!(
-                "FFI: {} argument {} ('...') contains an interior NUL",
-                self.name,
-                index + 1
-            )),
             Value::Int(_)
             | Value::Bool(_)
             | Value::Float(_)
             | Value::Str(_)
             | Value::CBuf(_)
             | Value::Nil => Ok(()),
-            _ => Err(self.argument_error(index, "...", VARIADIC, value)),
+            _ => Err(format!(
+                "{}, got {}",
+                expected(&self.name, index, "...", VARIADIC),
+                crate::interp::kind_name(value)
+            )),
         }
     }
-
-    fn argument_error(&self, index: usize, param: &str, kind: &str, value: &Value) -> String {
-        format!(
-            "{}, got {}",
-            expected(&self.name, index, param, kind),
-            crate::interp::kind_name(value)
-        )
-    }
 }
 
-fn integer_value(value: &Value) -> Option<i64> {
-    match value {
-        Value::Int(n) => Some(*n),
-        Value::Bool(b) => Some(i64::from(*b)),
-        _ => None,
-    }
-}
-
-fn integer_fits(n: i64, bits: u8, signed: bool) -> bool {
-    // Hosted Lumen carries a signed i64, with OBJ_INT64 promotion in native
-    // code. Negative integers cannot stand in for unsigned numeric arguments;
-    // callers use ptr or a cbuf for arbitrary 64-bit words.
-    if bits >= 64 {
-        return signed || n >= 0;
-    }
-    if signed {
-        let bound = 1i128 << (bits - 1);
-        (n as i128) >= -bound && (n as i128) < bound
-    } else {
-        n >= 0 && (n as u64) < (1u64 << bits)
-    }
+/// Whether `n` keeps its bits in an integer of this width, signed or not.
+fn integer_fits(n: i64, bits: u8) -> bool {
+    bits >= 64 || (n >= -(1i64 << (bits - 1)) && n < (1i64 << bits))
 }
 
 fn kind_name(kind: &FfiType) -> &'static str {
     match kind {
         FfiType::Void => "void",
         FfiType::Bool => "a bool",
-        FfiType::Integer { .. } => "an integer",
+        FfiType::Integer { bits: 8, .. } => "an integer from -128 to 255",
+        FfiType::Integer { bits: 16, .. } => "an integer from -32768 to 65535",
+        FfiType::Integer { bits: 32, .. } => "an integer from -2147483648 to 4294967295",
+        FfiType::Integer { .. } => "an integer, address, cbuf, or nil",
         FfiType::Float { .. } => "a number",
-        FfiType::Pointer => "a pointer, cbuf, or nil",
-        FfiType::CString { nullable: false } => "a NUL-free string",
-        FfiType::CString { nullable: true } => "a NUL-free string or nil",
+        FfiType::Pointer => "a pointer, cbuf, str, or nil",
+        FfiType::CString { .. } => "a str, cbuf, address, or nil",
         FfiType::Struct(_) => "a matching repr(C) value, cbuf, or pointer",
     }
 }
@@ -381,6 +397,7 @@ mod tests {
             ty: Type::Named(ty.into()),
             default: None,
             is_restrict: false,
+            is_rest: false,
         }
     }
 
@@ -412,10 +429,17 @@ mod tests {
     fn integer_widths_are_checked_before_native_entry() {
         let fun = function("f", vec![param("n", "i8")], Type::Nil);
         let desc = ExternDescriptor::new("fixture", "C", &fun).unwrap();
-        assert!(integer_fits(127, 8, true));
-        assert!(!integer_fits(128, 8, true));
-        assert!(integer_fits(255, 8, false));
-        assert!(!integer_fits(-1, 8, false));
+        assert!(integer_fits(255, 8) && integer_fits(-128, 8));
+        assert!(!integer_fits(256, 8) && !integer_fits(-129, 8));
+        assert!(integer_fits(u32::MAX as i64, 32) && !integer_fits(1 << 32, 32));
+        assert!(integer_fits(i64::MIN, 64));
+        let cabi = CLayout::default();
+        assert!(desc.validate_call(&cabi, &[Value::Int(255)]).is_ok());
+        assert_eq!(
+            desc.validate_call(&cabi, &[Value::Int(300)]).unwrap_err(),
+            "FFI: fixture!f argument 1 ('n') expected an integer from -128 to 255, got 300; \
+             for its low 8 bits, write n & 0xff"
+        );
         assert!(matches!(
             desc.params[0],
             FfiType::Integer {
@@ -442,11 +466,7 @@ mod tests {
         let check = |args: &[Value]| variadic.validate_call(&cabi, args);
         assert!(check(&[Value::Int(1), Value::Float(2.5), Value::Nil]).is_ok());
         assert!(check(&[]).unwrap_err().contains("at least 1"));
-        assert!(
-            check(&[Value::Int(1), Value::Str(std::rc::Rc::new("a\0b".into()))])
-                .unwrap_err()
-                .contains("argument 2 ('...') contains an interior NUL")
-        );
+        assert!(check(&[Value::Int(1), Value::Str(std::rc::Rc::new("a\0b".into()))]).is_ok());
     }
 
     #[test]
@@ -492,7 +512,9 @@ mod tests {
             .normalize_integer_return(-1)
             .unwrap_err()
             .contains("outside Lumen's signed 64-bit range"));
-        assert!(!integer_fits(-1, 64, false));
-        assert!(integer_fits(i64::MAX, 64, false));
+        assert!(integer_fits(-1, 64) && integer_fits(i64::MAX, 64));
+        assert_eq!(signed_byte.argument_word(200), -56);
+        assert_eq!(unsigned_byte.argument_word(-1), 255);
+        assert_eq!(unsigned.argument_word(-1), -1);
     }
 }

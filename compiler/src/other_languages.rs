@@ -1,46 +1,99 @@
-//! Words and signs of Python, C and JavaScript, and what Lumen writes instead.
+//! Words and signs of Python, C, Rust and JavaScript, and what Lumen writes
+//! instead.
 //!
-//! They only add to an error that is reported anyway: a program may use most
+//! They only change an error that is reported anyway: a program may use most
 //! of these words as names.
-use crate::lexer::{Tok, Token};
+mod syntax;
+
+pub(crate) use syntax::{explain, token_of};
 
 /// What to write for a word that starts or joins a statement.
 fn keyword(word: &str) -> Option<&'static str> {
     Some(match word {
-        "def" | "func" | "function" | "fun" => "a function starts with `fn`: `fn f(x):`",
-        "class" => "write `struct P:` for the fields and `impl P:` for the methods",
+        "def" | "func" | "function" | "fun" | "proc" | "sub" | "defun" => "a function starts with `fn`: `fn f(x):`",
+        "class" | "interface" | "protocol" | "record" => {
+            "write `struct P:` for the fields and `impl P:` for the methods; what several structs share is a `trait`"
+        }
         "lambda" => "a function without a name is `fn(x) = x + 1`",
-        "except" => "an error is caught with `catch e:`",
+        "except" | "rescue" => "an error is caught with `catch e:`",
         "throw" => "an error is raised with `raise`",
-        "del" => "`m.remove(key)` removes a key from a map",
+        "del" | "delete" => "`m.remove(key)` removes a key from a map, and `xs.pop(i)` an item from a list",
         "with" | "using" => "write `defer f.close()` after opening `f`",
         "is" => "compare with `==` or `!=`",
-        "elseif" | "elsif" => "write `elif`",
-        "switch" => "write `match x:`",
+        "elseif" | "elsif" | "elif" => "write `elif`",
+        "switch" | "when" | "select" => "write `match x:`, with a `case` for each value",
         "foreach" => "write `for x in xs:`",
-        "var" | "auto" | "int" | "float" | "double" | "char" | "bool" | "string" | "void" => {
-            "a variable starts with `let`: `let x = 1`"
-        }
-        "global" | "nonlocal" => "a `fn` value changes the variables around it as they are, and `static` is for shared ones",
-        "print" => "write `print(x)`",
+        "loop" | "repeat" | "forever" => "write `while true:`, and leave it with `break`",
+        "until" => "write `while not (…):`",
+        "unless" => "write `if not (…):`",
+        "var" | "val" | "auto" | "local" | "my" => "a variable starts with `let`: `let x = 1`",
+        "global" => "a variable that functions change is declared outside them with `static mut x: int = 0`",
+        "nonlocal" => "a function inside another one can change its variables without a word before them",
+        "public" => "write `pub`, as in `pub fn f(x):`",
+        "private" | "protected" | "internal" => "without `pub` a name is private to its file",
+        "new" => "a struct is made with its name alone: `P(1, 2)`",
+        "namespace" | "module" | "package" => "a file is a module; other files `import` it by its name",
+        "include" | "require" | "use" => "write `import name`, or `from name import f`",
+        "assert" => "write `assert(x == 1, \"message\")`",
+        "print" | "echo" | "puts" => "write `print(x)`",
+        "yield" => "write `yield x`; a generator passes on another one with `for x in xs: yield x`",
+        "goto" => "leave a loop with `break`, or a function with `return`",
         _ => return None,
     })
+}
+
+/// Types of C, which stand before a name there.
+pub(crate) fn is_type(word: &str) -> bool {
+    matches!(
+        word,
+        "int" | "float" | "double" | "char" | "bool" | "string" | "str" | "void" | "long" | "short" | "unsigned"
+            | "signed" | "size_t" | "uint" | "byte" | "String" | "i32" | "i64" | "u8" | "u32" | "u64" | "f32" | "f64"
+    )
 }
 
 /// What to write for a name that is not defined.
 pub fn undefined_name(word: &str) -> Option<&'static str> {
     Some(match word {
-        "None" | "null" | "NULL" | "nullptr" | "undefined" => "write `nil`",
-        "True" => "write `true`",
-        "False" => "write `false`",
+        "None" | "null" | "NULL" | "nullptr" | "undefined" | "Null" | "none" => "write `nil`",
+        "True" | "TRUE" => "write `true`",
+        "False" | "FALSE" => "write `false`",
         "pass" => "`pass` is a statement of its own; write `nil` for no value",
         "this" => "a method names its object: `fn area(self):`",
-        "isinstance" | "typeof" => "`type(x)` gives the name of a type, such as \"i64\" or \"str\"",
+        "super" => "a struct has no parent; put the other struct in a field and call its method",
+        "isinstance" | "typeof" | "instanceof" => "`type(x)` gives the name of a type, such as \"i64\" or \"str\"",
         "list" => "`[]` is a list, and `xs.copy()` copies one",
         "dict" => "`{}` is a map",
+        "tuple" => "a list holds several values: `[a, b]`",
+        "map" => "write `xs.map(f)`, or `[f(x) for x in xs]`",
+        "filter" => "write `xs.filter(f)`, or `[x for x in xs if f(x)]`",
+        "reduce" => "write `xs.reduce(start, f)`",
+        "pow" => "write `a ** b`",
+        "divmod" => "write `a // b` and `a % b`",
+        "hex" => "write f\"{x:x}\"",
+        "bin" => "write f\"{x:b}\"",
         "open" => "`os.read(path)` and `os.write(path, text)` read and write a whole file",
-        "printf" | "println" | "echo" => "write `print(x)`",
+        "printf" | "println" | "echo" | "console" | "puts" | "fmt" | "cout" => "write `print(x)`",
+        "sizeof" => "write `sizeof(T)` with a type",
+        "strlen" | "length" | "size" | "count" => "`len(x)` gives the length",
         "__name__" => "write `main()`: the statements outside functions run only in the file that is started",
+        "bool" => "a comparison gives a boolean, as in `x != 0`",
+        "set" => "`import set`, then `set.from_list(xs)` makes a set",
+        "String" | "toString" | "to_string" | "strconv" => "write `str(x)`",
+        "parseInt" | "atoi" | "stoi" | "Integer" => "write `int(x)`",
+        "parseFloat" | "atof" => "write `float(x)`",
+        "repr" => "write `str(x)` for the text of a value",
+        "Math" => "write `import math`, then `math.floor(x)`",
+        "JSON" => "write `import json`, then `json.parse(text)` or `json.stringify(x)`",
+        "System" | "std" | "stdout" => "`print(x)` writes a line, and `import os` gives files, arguments and the environment",
+        "sys" => "`import os` gives `os.user_args()` and `os.exit(code)`",
+        "hasattr" | "getattr" | "setattr" => "a struct has the same fields in every value; a map holds changing names: `\"a\" in m`",
+        "format" => "write f\"{x:.2f}\"",
+        "exit" | "quit" => "`import os`, then `os.exit(0)` ends the program",
+        "id" => "`==` compares values",
+        "next" | "iter" => "write `for x in xs:`",
+        "Exception" | "ValueError" | "TypeError" | "RuntimeError" | "KeyError" | "IndexError" | "Error" => {
+            "any value can be raised: `raise \"what is wrong\"`"
+        }
         _ => return keyword(word),
     })
 }
@@ -51,56 +104,4 @@ pub fn undefined_help(word: &str, otherwise: &str) -> String {
         Some(help) => format!("; {help}"),
         None => format!(" - {otherwise}"),
     }
-}
-
-/// What to write when the parser stopped at `tokens[at]`, or just behind it.
-pub fn syntax_help(tokens: &[Token], at: usize) -> Option<&'static str> {
-    // Behind the end of a line stands the next one, which is not to blame.
-    let ends_line = |i: usize| tokens.get(i).is_some_and(|t| t.tok == Tok::Newline);
-    let at = if at > 0 && ends_line(at - 1) { at - 1 } else { at };
-    let tok = |i: Option<usize>| i.and_then(|i| tokens.get(i)).map(|t| &t.tok);
-    let (here, before, first) = (tok(Some(at)), tok(at.checked_sub(1)), tok(at.checked_sub(2)));
-    let twice = |sign: Tok| {
-        let next_to = |a: usize, b: usize| {
-            tokens.get(b).is_some_and(|t| t.tok == sign)
-                && tokens[a].tok == sign
-                && tokens[a].line == tokens[b].line
-                && tokens[a].col == tokens[b].start
-        };
-        at >= 1 && (next_to(at - 1, at) || at >= 2 && next_to(at - 2, at - 1))
-    };
-    match (before, here) {
-        (Some(Tok::For), Some(Tok::LParen)) | (Some(Tok::LParen), _) if first == Some(&Tok::For) || before == Some(&Tok::For) => {
-            return Some("write `for i in 0..n:`")
-        }
-        (Some(Tok::Colon), _) if first == Some(&Tok::Catch) => return Some("write `catch e:`"),
-        _ => {}
-    }
-    if before == Some(&Tok::SlashSlash) {
-        return Some("a comment starts with `#`");
-    }
-    if here == Some(&Tok::LBrace) {
-        return Some("a block starts with `:` and is indented, without braces");
-    }
-    if here == Some(&Tok::FatArrow) {
-        return Some("a function without a name is `fn(x) = x + 1`");
-    }
-    if twice(Tok::Plus) {
-        return Some("write `i += 1`");
-    }
-    if twice(Tok::Minus) {
-        return Some("write `i -= 1`");
-    }
-    if twice(Tok::Pipe) {
-        return Some("write `or`");
-    }
-    if twice(Tok::Amp) {
-        return Some("write `and`");
-    }
-    [before, here].into_iter().flatten().find_map(|t| match t {
-        Tok::Ident(word) => keyword(word),
-        Tok::With => keyword("with"),
-        Tok::Repr => Some("write `str(x)` for the text of a value"),
-        _ => None,
-    })
 }

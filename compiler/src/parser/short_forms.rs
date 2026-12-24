@@ -7,16 +7,24 @@
 
 use super::*;
 
-/// The operators that can stand in a chain such as `lo <= x < hi`. `==` and
-/// `!=` are not among them: `a == b == c` compares the result of `a == b`.
-pub(super) fn ordering(tok: &Tok) -> Option<BinOp> {
+/// The operators that can stand in a chain: `lo <= x < hi` or `a == b == c`.
+fn comparison(tok: &Tok) -> Option<BinOp> {
     Some(match tok {
         Tok::Lt => BinOp::Lt,
         Tok::LtEq => BinOp::Le,
         Tok::Gt => BinOp::Gt,
         Tok::GtEq => BinOp::Ge,
+        Tok::EqEq => BinOp::Eq,
+        Tok::NotEq => BinOp::Ne,
         _ => return None,
     })
+}
+
+/// The operator of `next` if it goes on with a chain that has `op` in it.
+/// `a < b == c` is `(a < b) == c`, because `==` binds weaker than `<`.
+fn next_link(op: BinOp, next: &Tok) -> Option<BinOp> {
+    let equality = |op| matches!(op, BinOp::Eq | BinOp::Ne);
+    comparison(next).filter(|next| equality(*next) == equality(op))
 }
 
 /// Whether evaluating `e` twice is the same as once. A read through a pointer
@@ -48,16 +56,49 @@ fn bind(name: String, ty: Type, value: Expr) -> Stmt {
     }
 }
 
+/// Whether `tok` compares, `in` and the `not` of `not in` included.
+pub(super) fn compares(tok: &Tok) -> bool {
+    comparison(tok).is_some() || matches!(tok, Tok::In | Tok::Not)
+}
+
 impl Parser {
+    /// `lhs op rhs` with the rest of its chain. The comparison `op` stands at
+    /// `at`, and `rhs` has been read.
+    pub(super) fn comparison_from(&mut self, lhs: Expr, op: &Tok, at: usize, rhs: Expr) -> PResult<Expr> {
+        // Python reads `x in xs == y` as `x in xs and xs == y`, which few expect.
+        let is_in = matches!(op, Tok::In | Tok::Not);
+        let other = match self.member_end {
+            Some((end, inner)) if end == self.pos => Some(inner),
+            _ if compares(self.peek()) && (is_in || matches!(self.peek(), Tok::In | Tok::Not)) => Some(self.pos),
+            _ => None,
+        };
+        if let Some(other) = other {
+            return Err(format!(
+                "{}: `in` does not chain with another comparison; put one of them in parentheses, as in `(x in xs) == y`",
+                self.place(at.max(other))
+            ));
+        }
+        if is_in {
+            self.member_end = Some((self.pos, at));
+            let op = if *op == Tok::In { BinOp::In } else { BinOp::NotIn };
+            return Ok(compare(op, lhs, rhs));
+        }
+        let op = comparison(op).expect("a comparison");
+        if next_link(op, self.peek()).is_some() {
+            return self.comparison_chain(lhs, op, rhs);
+        }
+        Ok(compare(op, lhs, rhs))
+    }
+
     /// The rest of `first op second op third …`, from the second operator on.
     /// Each operand is evaluated once, from left to right, and only as long as
     /// the comparisons hold.
-    pub(super) fn comparison_chain(&mut self, first: Expr, op: BinOp, second: Expr) -> PResult<Expr> {
+    fn comparison_chain(&mut self, first: Expr, op: BinOp, second: Expr) -> PResult<Expr> {
         let line = self.line();
         let mut rest = vec![(op, second)];
-        while let Some(op) = ordering(self.peek()) {
-            self.advance();
-            rest.push((op, self.parse_bp(12)?));
+        while let Some(op) = next_link(op, self.peek()) {
+            let (_, rbp) = Self::infix_bp(&self.advance()).expect("a comparison has a binding power");
+            rest.push((op, self.parse_bp(rbp)?));
         }
         let is_await = |e: &Expr| matches!(e, Expr::Await(_));
         for i in 0..rest.len() - 1 {
@@ -114,7 +155,7 @@ impl Parser {
     /// The rest of `a, b = x, y`, from the first comma on. All values are
     /// computed before the first is stored. One value is taken apart, as in
     /// `let a, b = pair`.
-    pub(super) fn assign_several(&mut self, first: Expr) -> PResult<Stmt> {
+    pub(super) fn assign_several(&mut self, first: Expr, start: usize) -> PResult<Stmt> {
         let line = self.line();
         let mut targets = vec![first];
         while self.eat(&Tok::Comma) {
@@ -125,10 +166,23 @@ impl Parser {
             !matches!(t, Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_))
         }) {
             return Err(format!(
-                "line {line}: only names, fields and elements can stand before `=`, as in `a, b = b, a`"
+                "{}: only names, fields and elements can stand before `=`, as in `a, b = b, a`",
+                self.place(start)
             ));
         }
         let values = self.values_for(targets.len(), line)?;
+        let star = targets.iter().find_map(|t| match t {
+            Expr::Deref(name) => match &**name {
+                Expr::Ident(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let (Some(name), 1) = (star, values.len()) {
+            return Err(format!(
+                "line {line}: `*{name}` stores through a pointer here; to collect what is left over in a list, write `let` before the first name"
+            ));
+        }
         let id = self.mtemp;
         self.mtemp += 1;
         let temps: Vec<Expr> = if values.len() == 1 {
@@ -166,10 +220,7 @@ impl Parser {
     /// The values behind the `=` of an assignment to `count` targets: as many,
     /// or a single one that holds them all.
     pub(super) fn values_for(&mut self, count: usize, line: usize) -> PResult<Vec<Expr>> {
-        let mut values = vec![self.parse_expr()?];
-        while self.eat(&Tok::Comma) {
-            values.push(self.parse_expr()?);
-        }
+        let values = self.parse_values()?;
         if values.len() != 1 && values.len() != count {
             return Err(format!(
                 "line {line}: {count} names stand before `=` and {} values behind it",
@@ -180,7 +231,10 @@ impl Parser {
     }
 
     /// `fn f(a, b): …` inside a function is `let f = fn(a, b): …`. A parameter
-    /// with a type becomes a `let` of that type at the start of the body.
+    /// with a type becomes a `let` of that type at the start of the body. A
+    /// default value goes into a variable before `f`, where call_args.rs finds
+    /// it: `f#default_b`, which holds a literal, or a function that gives the
+    /// value.
     pub(super) fn nested_fn(&mut self) -> PResult<Stmt> {
         self.expect(&Tok::Fn)?;
         let at = self.place(self.pos);
@@ -197,20 +251,27 @@ impl Parser {
         if is_method {
             return refuse("a `self`");
         }
-        if params.iter().any(|p| p.default.is_some()) {
-            return refuse("default values");
-        }
         if self.eat(&Tok::Arrow) {
             self.parse_type()?;
         }
         let mut names = Vec::new();
         let mut typed = Vec::new();
+        let mut defaults = Vec::new();
         for p in params {
-            if p.ty == Type::Unknown {
+            if let Some(value) = p.default {
+                let value = match value {
+                    Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => value,
+                    value => Expr::Lambda { params: Vec::new(), body: vec![Stmt::Return(Some(value))] },
+                };
+                let holder = crate::call_args::default_holder(&name, &p.name);
+                defaults.push(bind(holder, Type::Unknown, value));
+            }
+            if p.ty == Type::Unknown && !p.is_rest {
                 names.push(p.name);
                 continue;
             }
-            let raw = format!("#arg{}_{}", self.mtemp, p.name);
+            let kind = if p.is_rest { "rest" } else { "arg" };
+            let raw = format!("#{kind}{}_{}", self.mtemp, p.name);
             typed.push(bind(p.name, p.ty, Expr::Ident(raw.clone())));
             names.push(raw);
         }
@@ -221,7 +282,7 @@ impl Parser {
             vec![Stmt::Return(Some(value))]
         } else {
             self.expect(&Tok::Colon)?;
-            self.parse_body()?
+            self.function_body()?
         };
         validate_control_block(&written, true, false)?;
         typed.extend(written);
@@ -229,6 +290,7 @@ impl Parser {
             params: names,
             body: typed,
         };
+        self.mprelude.append(&mut defaults);
         Ok(bind(name, Type::Unknown, function))
     }
 
@@ -255,7 +317,6 @@ mod tests {
             ("let a, b, c = 1, 2\n", "3 names stand before `=` and 2 values behind it"),
             ("a, 1 = 1, 2\n", "only names, fields and elements"),
             ("a, b\n", "expected the end of the line, found `,`"),
-            ("fn f():\n    fn g(a = 1): a\n", "cannot have default values"),
             ("fn f():\n    fn g[T](a: T): a\n", "cannot have type parameters"),
             ("fn f():\n    fn g(self): 1\n", "cannot have a `self`"),
             ("fn f():\n    while true:\n        fn g():\n            break\n", "break outside loop"),

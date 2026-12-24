@@ -197,9 +197,17 @@ fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
                 if strip_srclines_changed(then) {
                     changed = true;
                 }
-                for (_, b) in elifs.iter_mut() {
+                for (cond, b) in elifs.iter_mut() {
+                    // The line of the condition stands in front of the block.
+                    let line = crate::ast::elif_line(b).0.filter(|_| may_fault(cond));
+                    if line.is_some() {
+                        b.remove(0);
+                    }
                     if strip_srclines_changed(b) {
                         changed = true;
+                    }
+                    if let Some(line) = line {
+                        b.insert(0, Stmt::SrcLine(line));
                     }
                 }
                 if let Some(b) = els {

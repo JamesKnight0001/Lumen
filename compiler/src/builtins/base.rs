@@ -1,6 +1,15 @@
 //! Builtin table: formatting, math, os, rand, time, json and cffi.
 use crate::int_ops;
 use super::*;
+use crate::typecheck::contracts;
+
+/// A type in the short form of `contracts`, which the compiler wrote.
+fn form_arg(args: &[Value], i: usize) -> &str {
+    match args.get(i) {
+        Some(Value::Str(s)) => s.as_utf8().unwrap_or("*"),
+        _ => "*",
+    }
+}
 
 pub(super) const TABLE: &[ModuleFn] = &[
     ModuleFn {
@@ -23,6 +32,35 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_vars_unset",
         eval: |a| Err(format!("undefined variable: {}", str_arg(a, 0))),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "check",
+        arity: 4,
+        symbol: "lumen_types_check",
+        eval: |a| contracts::check(arg(a, 0)?, form_arg(a, 1), &|| str_arg(a, 2), &|| str_arg(a, 3)),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "receiver",
+        arity: 4,
+        symbol: "lumen_types_receiver",
+        // Only the native generators write it.
+        eval: |a| Ok(arg(a, 0)?.clone()),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "assertion_failed",
+        arity: 1,
+        symbol: "lumen_types_assertion_failed",
+        eval: |a| Err(str_arg(a, 0)),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "field",
+        arity: 4,
+        symbol: "lumen_types_field",
+        eval: |a| contracts::check_field(arg(a, 0)?, arg(a, 1)?, form_arg(a, 2), &|| str_arg(a, 3)),
     },
     ModuleFn {
         module: "#async",

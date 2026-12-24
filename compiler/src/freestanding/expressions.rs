@@ -159,9 +159,11 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                         let iv = if let Some(is_f64) = src_fp {
                             let fp = i64_to_fp(&v, is_f64, ctx, out);
                             let ft = if is_f64 { "double" } else { "float" };
-                            let op = if tn.starts_with('u') { "fptoui" } else { "fptosi" };
-                            let i = ctx.reg();
-                            let _ = writeln!(out, "  {i} = {op} {ft} {fp} to i64");
+                            // `freeze`: a number that does not fit gives an
+                            // unspecified one, not undefined behavior.
+                            let op = if matches!(tn.as_str(), "u64" | "usize") { "fptoui" } else { "fptosi" };
+                            let (raw, i) = (ctx.reg(), ctx.reg());
+                            let _ = writeln!(out, "  {raw} = {op} {ft} {fp} to i64\n  {i} = freeze i64 {raw}");
                             i
                         } else {
                             v

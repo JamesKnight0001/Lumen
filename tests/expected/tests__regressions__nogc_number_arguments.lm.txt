@@ -1,6 +1,8 @@
-list error: twice argument 1 ('n') expected a number, got list
-map error: half argument 1 ('x') expected a number, got map
-text error: half argument 1 ('x') expected a number, got str
-function error: byte argument 1 ('n') expected a number, got fn
+list error: type error in call to 'twice': expected 'i64', found 'list'
+map error: type error in call to 'half': expected 'f64', found 'map'
+text error: type error in call to 'half': expected 'f64', found 'str'
+function error: type error in call to 'byte': expected 'u8', found 'fn'
+list value error: twice argument 1 ('n') expected a number, got list
+text value error: half argument 1 ('x') expected a number, got str
 i64 42
 f64 2.5

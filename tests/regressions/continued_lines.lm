@@ -1,0 +1,66 @@
+# Statements over several lines: a `\`, a line that starts with `.name`, `?.`
+# or `|>`, and brackets. Comments and blank lines count nowhere (LANG-92).
+let sum = 1 + \
+    2 + \
+  3
+print(sum)
+
+let words = " b a c "
+    .strip()
+    # a comment in the chain
+
+    .split(" ")   # and one behind a call
+  # one at another depth
+    .map(fn(w) = w + "!")
+print(words)
+
+fn double(x) = x * 2
+fn add(x, y) = x + y
+
+let piped = 3
+    |> double()
+    |> add(1)
+print(piped)
+
+struct Node:
+    value: int
+    next: any
+
+fn chain(n):
+    let v = n
+        ?.next
+        ?.value
+    return v
+print(chain(Node(1, Node(2, nil))), chain(nil))
+
+if sum == 6 \
+    and piped == 7:
+    print("both")
+            # deeper than the block
+# at the margin
+
+    print("still in the block")
+
+let table = {
+    "a": [1,
+  2,
+
+      # a comment in brackets
+            3],
+        "b": [],
+}
+print(len(table["a"]), table["b"])
+
+#[ a comment
+   of two lines ]# print("behind it")
+if true:
+    #[ inside ]# print("in the block")
+    print("next") #[ behind ]#
+#[ one ]# #[ two ]#
+let text = "a \
+b"
+print(len(text) > 3)
+for x in [
+    1,
+    2,
+]: print(x)

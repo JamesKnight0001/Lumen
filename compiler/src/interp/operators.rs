@@ -36,10 +36,10 @@ impl Interp {
                         _ => Err("__bool__ must return bool".into()),
                     }
                 } else {
-                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                    Err(not_a_condition(v))
                 }
             }
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(not_a_condition(v)),
         }
     }
 
@@ -225,12 +225,7 @@ impl Interp {
                     };
                 }
                 let snap = fields.borrow().clone();
-                let mut parts = Vec::with_capacity(snap.len());
-                for (k, val) in &snap {
-                    let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(LStr::entry(k.as_bytes(), &vs));
-                }
-                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
+                super::enum_values::struct_text(name, &snap, |v| self.format_val(v, false, depth + 1))
             }
             other => Ok(other.to_string().into()),
         }
@@ -326,7 +321,7 @@ impl Interp {
     }
 }
 
-/// A value's type for an error message: what `type()` says, or a struct's name.
+/// What `type()` says.
 pub(crate) fn kind_name(v: &Value) -> &str {
     match v {
         Value::Int(_) => "i64",
@@ -346,6 +341,12 @@ pub(crate) fn kind_name(v: &Value) -> &str {
 /// runtime says the same.
 pub(super) fn cannot_index(v: &Value) -> String {
     format!("cannot index {}", kind_name(v))
+}
+
+/// The error for a call of a value that is no function. `as_func` in the C
+/// runtime says the same.
+pub(crate) fn cannot_call(v: &Value) -> String {
+    format!("cannot call {}: it is no function", kind_name(v))
 }
 
 /// The error for `op` between these values. The C runtime's `operand_die`
@@ -393,10 +394,29 @@ fn needs_ints(op: BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
 }
 
+/// The error for an index that is not in a list or string. The runtime has the
+/// same text in `index_fail`.
+pub(crate) fn index_error(index: i64, len: usize, of: &str) -> String {
+    let (what, one) = if of == "string" { ("byte", len == 1) } else { ("item", len == 1) };
+    format!("index out of range: {index}, but the {of} has {len} {what}{}", if one { "" } else { "s" })
+}
+
+/// The error for a condition that is neither a bool nor nil. The runtime has
+/// the same text in `lumen_truthy`.
+pub(crate) fn not_a_condition(v: &Value) -> String {
+    let kind = kind_name(v);
+    let test = match v {
+        Value::Int(_) | Value::Float(_) => "`x != 0`",
+        Value::Str(_) | Value::List(_) | Value::Map(_) => "`len(x) > 0` or `x != nil`",
+        _ => "`x != nil`",
+    };
+    format!("condition must be a bool, got {kind}; compare it, as in {test}")
+}
+
 /// The error for a unary operator on this value.
 pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
     if symbol == "not" {
-        return "condition must be a bool (Lumen has strict truthiness)".into();
+        return not_a_condition(v);
     }
     format!("unsupported operand for {symbol}: {}", kind_name(v))
 }

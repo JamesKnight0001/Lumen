@@ -21,7 +21,7 @@ pub(super) fn opt_native_block(body: &mut Vec<Stmt>) -> bool {
                     let mut chosen: Option<Vec<Stmt>> = None;
                     let mut rest_elifs = Vec::new();
                     for (ec, eb) in std::mem::take(elifs) {
-                        if chosen.is_none() {
+                        if chosen.is_none() && rest_elifs.is_empty() {
                             if let Expr::Bool(true) = ec {
                                 chosen = Some(eb);
                                 continue;
@@ -35,11 +35,14 @@ pub(super) fn opt_native_block(body: &mut Vec<Stmt>) -> bool {
                         Some(c)
                     } else if !rest_elifs.is_empty() {
                         let (nc, nt) = rest_elifs.remove(0);
-                        *cond = nc;
-                        *then = nt;
-                        *elifs = rest_elifs;
-                        changed = true;
-                        None
+                        let line = crate::ast::elif_line(&nt).0;
+                        let rest = Stmt::If {
+                            cond: nc,
+                            then: nt,
+                            elifs: rest_elifs,
+                            els: els.take(),
+                        };
+                        Some(line.map(Stmt::SrcLine).into_iter().chain([rest]).collect())
                     } else {
                         Some(els.take().unwrap_or_default())
                     }

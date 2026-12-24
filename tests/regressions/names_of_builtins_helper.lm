@@ -1,0 +1,7 @@
+struct Box:
+    items: list
+impl Box:
+    fn size(self): return len(self.items)
+pub fn count(xs): return len(xs)
+pub fn kind(v): return type(v)
+pub fn box(xs): return Box(xs)

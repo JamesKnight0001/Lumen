@@ -111,7 +111,7 @@ impl Codegen {
                         arg_kind.push(0);
                     }
                     _ => {
-                        out.push_str(&checked("argint"));
+                        out.push_str(&checked(crate::ffi_descriptor::argument_converter(&p.ty)));
                         arg_kind.push(0);
                     }
                 }

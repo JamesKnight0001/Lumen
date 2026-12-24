@@ -436,6 +436,33 @@ LumenVal lumen_str_capitalize(LumenVal v) {
     return r;
 }
 
+// The ASCII classes of the characters of a string, one bit for each.
+enum { CH_LOWER = 1, CH_UPPER = 2, CH_DIGIT = 4, CH_SPACE = 8, CH_OTHER = 16 };
+
+static int str_classes(LumenVal v) {
+    LumenStr *s = as_str(v);
+    int seen = 0;
+    for (size_t i = 0; i < s->len; i++) {
+        unsigned char b = (unsigned char)s->data[i];
+        seen |= b >= 'a' && b <= 'z' ? CH_LOWER : b >= 'A' && b <= 'Z' ? CH_UPPER : b >= '0' && b <= '9' ? CH_DIGIT
+            : is_wsch(s->data[i]) ? CH_SPACE : CH_OTHER;
+    }
+    return seen;
+}
+
+// Some character, and none outside the classes `allowed` (Python str.isalpha).
+static LumenVal only_classes(LumenVal v, int allowed) {
+    int seen = str_classes(v);
+    return lumen_bool(seen != 0 && (seen & ~allowed) == 0);
+}
+
+LumenVal lumen_str_isalnum(LumenVal v) { return only_classes(v, CH_LOWER | CH_UPPER | CH_DIGIT); }
+LumenVal lumen_str_isalpha(LumenVal v) { return only_classes(v, CH_LOWER | CH_UPPER); }
+LumenVal lumen_str_isdigit(LumenVal v) { return only_classes(v, CH_DIGIT); }
+LumenVal lumen_str_isspace(LumenVal v) { return only_classes(v, CH_SPACE); }
+LumenVal lumen_str_islower(LumenVal v) { return lumen_bool((str_classes(v) & (CH_LOWER | CH_UPPER)) == CH_LOWER); }
+LumenVal lumen_str_isupper(LumenVal v) { return lumen_bool((str_classes(v) & (CH_LOWER | CH_UPPER)) == CH_UPPER); }
+
 // Swap the case of every ASCII letter.
 LumenVal lumen_str_swapcase(LumenVal v) {
     LumenStr *s = as_str(v);

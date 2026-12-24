@@ -416,12 +416,22 @@ typedef struct {
 } LumenStruct;
 
 /* The name a struct has in its source file: `name` without the prefix
-   `__lm_m<id>__` that keeps the names of different modules apart. */
+   `__lm_m<id>__` that keeps the names of different modules apart, and without
+   the types of an instance of a generic one (`Pair__lm_g2__int__str`). Such a
+   name is valid until the fourth next call on this thread. */
 static const char *lumen_source_name(const char *name) {
-    if (strncmp(name, "__lm_m", 6) != 0) return name;
-    const char *p = name + 6;
-    while (*p >= '0' && *p <= '9') p++;
-    return p[0] == '_' && p[1] == '_' ? p + 2 : name;
+    if (strncmp(name, "__lm_m", 6) == 0) {
+        const char *p = name + 6;
+        while (*p >= '0' && *p <= '9') p++;
+        if (p[0] == '_' && p[1] == '_') name = p + 2;
+    }
+    const char *types = strstr(name, "__lm_g");
+    if (!types) return name;
+    static __thread char names[4][128];
+    static __thread unsigned next;
+    char *out = names[next++ % 4];
+    snprintf(out, sizeof names[0], "%.*s", (int)(types - name), name);
+    return out;
 }
 
 typedef struct {

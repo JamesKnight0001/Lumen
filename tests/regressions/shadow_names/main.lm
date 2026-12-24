@@ -109,13 +109,14 @@ fn callable_struct():
     print(small(3))
 callable_struct()
 
-# At the top level. Functions do not see top-level variables.
+# At the top level. A function that calls the name means the function, as the
+# top level does, and one that reads it gets the variable.
 fn call_it():
     return foo(3)
 fn read_it():
     return foo
 let foo = foo(5)
-print(foo, foo(2), call_it(), read_it()(3))
+print(foo, foo(2), call_it(), read_it())
 let small = fn(x) = x * 7
 print(small(2))
 let area = area(6)

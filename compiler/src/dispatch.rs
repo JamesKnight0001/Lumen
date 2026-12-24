@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub fn not_a_struct(name: &str, is_function: bool) -> String {
     let shown = crate::imports::source_name(name);
     if is_function {
-        format!("'{shown}' is a function, so its arguments have no names; pass them in order")
+        format!("'{shown}' is a function, so its arguments are named with `=`, as in `{shown}(name=value)`")
     } else {
         format!("no struct named '{shown}'")
     }
@@ -174,7 +174,7 @@ impl<'a> Resolver<'a> {
         match name {
             "get" => (1..=2).contains(&nargs),
             "len" => nargs == 0,
-            "push" => true,
+            "push" => nargs == 1,
             "reverse" | "sort" => nargs == 0,
             "insert" => nargs == 2,
             _ => crate::llvmgen::builtin_method_is_public(name, nargs),
@@ -224,6 +224,12 @@ pub const ADDED_METHODS: &[(&str, usize, &str)] = &[
     ("rsplit", 2, "lumen_str_rsplit_max"),
     ("partition", 1, "lumen_str_partition"),
     ("rpartition", 1, "lumen_str_rpartition"),
+    ("isalnum", 0, "lumen_str_isalnum"),
+    ("isalpha", 0, "lumen_str_isalpha"),
+    ("isdigit", 0, "lumen_str_isdigit"),
+    ("islower", 0, "lumen_str_islower"),
+    ("isspace", 0, "lumen_str_isspace"),
+    ("isupper", 0, "lumen_str_isupper"),
 ];
 
 pub fn added_method(name: &str, nargs: usize) -> Option<&'static str> {
@@ -335,6 +341,49 @@ pub fn dyn_builtin(name: &str, nargs: usize) -> Option<&'static str> {
     }
 }
 
+/// With a struct method of the same name, a later builtin does not count:
+/// programs that call their own method keep doing so.
+fn has_builtin(name: &str, nargs: usize, candidates: &[String]) -> bool {
+    Resolver::is_builtin_method(name, nargs) && (candidates.is_empty() || added_method(name, nargs).is_none())
+}
+
+/// `kind` if that type has the method. Otherwise `None`, as for a value whose
+/// type is not known: the running program then names the type in its error.
+pub fn kind_with_method(methods: &Methods, kind: Option<RecvKind>, name: &str) -> Option<RecvKind> {
+    use crate::arity::{method, Kind};
+    let is_builtin = |k| method(k, name).is_some();
+    let has = match kind.as_ref()? {
+        RecvKind::Struct(s) => methods.contains_key(&(s.clone(), name.to_string())),
+        // An internal name is in no table.
+        _ if !Kind::ALL.into_iter().any(is_builtin) => methods.candidates(name).is_empty(),
+        RecvKind::List => is_builtin(Kind::List),
+        RecvKind::Map => is_builtin(Kind::Map),
+        RecvKind::Str => is_builtin(Kind::Str),
+    };
+    kind.filter(|_| has)
+}
+
+/// `obj` with a check of its type, for a call of method `name` on a value
+/// whose type is not known. `is_dynamic` says that the runtime chooses between
+/// the structs in `candidates`.
+pub fn checked_receiver(
+    methods: &Methods,
+    obj: &Expr,
+    name: &str,
+    nargs: usize,
+    candidates: &[String],
+    is_dynamic: bool,
+) -> Expr {
+    // As in `resolve_unknown`.
+    let is_only = candidates.len() == 1 && !has_builtin(name, nargs, candidates);
+    let structs: Vec<(&str, &FnDef)> = candidates
+        .iter()
+        .filter(|_| is_dynamic || is_only)
+        .filter_map(|s| methods.get(&(s.clone(), name.to_string())).map(|m| (s.as_str(), m)))
+        .collect();
+    crate::arity::receiver(obj, name, nargs, &structs)
+}
+
 /// Resolution when the receiver's static kind is not proven.
 ///
 /// A single user method with no builtin of the same arity is unambiguous. When
@@ -350,11 +399,7 @@ pub fn resolve_unknown(
     nargs: usize,
     candidates: &[String],
 ) -> Result<Option<String>, String> {
-    // With a struct method of the same name, a later builtin does not count:
-    // programs that call their own method keep doing so.
-    let has_builtin = Resolver::is_builtin_method(name, nargs)
-        && (candidates.is_empty() || added_method(name, nargs).is_none());
-    match (candidates.len(), has_builtin) {
+    match (candidates.len(), has_builtin(name, nargs, candidates)) {
         (0, _) => Ok(None),
         (1, false) => Ok(Some(candidates[0].clone())),
         (_, true) => {

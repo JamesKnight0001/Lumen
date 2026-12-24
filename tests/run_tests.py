@@ -43,7 +43,7 @@ EXPECTED_DIR = os.path.join(HERE, "expected")
 #   mode "both"       -> run interpreter AND native; require interp == native AND
 #                        both == the golden expected output (tests/expected/*.txt)
 #   mode "both_llvm"  -> "both" without the hosted assembly backend, for programs
-#                        using constructs it does not support (`static`)
+#                        using constructs it does not support
 #   mode "native"     -> both native backends == the golden, for programs that
 #                        `lumen run` does not run in process (`thread.spawn`)
 #   mode "native_llvm"-> "native" without the hosted assembly backend
@@ -155,7 +155,7 @@ CASES = [
     ("tests/regressions/yield_brackets.lm",  "both", None),
     ("tests/regressions/yield_as_name.lm",   "both", None),
     ("tests/regressions/await_order_left_to_right.lm", "both", None),
-    ("tests/regressions/await_order_static.lm", "both_llvm", None),
+    ("tests/regressions/await_order_static.lm", "both", None),
     ("tests/regressions/list_fastpath.lm",   "both", None),
     ("tests/regressions/gc_churn.lm",        "both", None),
     # Pass-3 regressions (P3-01..P3-11). Each failed on the pre-fix tree.
@@ -203,12 +203,21 @@ CASES = [
     ("tests/regressions/reference_equality_aliases.lm", "both", None),
     ("tests/regressions/gc_loop_list_lifetime.lm", "both", None),
     ("tests/regressions/vm_try_catch_errors.lm", "both", None),
-    ("tests/regressions/static_globals.lm", "both_llvm", None),
+    ("tests/regressions/static_globals.lm", "both", None),
     ("tests/regressions/print_args_then_output.lm", "both", None),
     ("tests/regressions/vm_catchable_loop_errors.lm", "both", None),
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
+    ("tests/regressions/c_argument_widths.lm", "both", None),  # a number that loses bits is refused
+    ("tests/regressions/argument_counts.lm", "both", None),  # a wrong count or receiver raises the same text
+    ("tests/regressions/method_of_another_type.lm", "both", None),
+    ("tests/regressions/call_of_no_function.lm", "both", None),
+    ("tests/regressions/pointer_item_fields.lm", "both", None),
+    ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value
+    ("tests/regressions/async_try_in_for.lm", "both", None),
+    ("tests/regressions/cast_rules.lm", "both", None),  # `v as T` has one rule on every engine
+    ("tests/regressions/cast_rules_nogc.lm", "both_llvm", None),
     ("tests/regressions/casts_refuse_objects.lm", "both", None),  # a list has no number for a cast or a C field
     ("tests/regressions/cipher_buffers.lm", "both", None),  # a caught error releases each copy of a key once
     ("tests/regressions/container_handles.lm", "both", None),  # wrong and freed handles of deque, heap and buffers
@@ -218,11 +227,15 @@ CASES = [
     ("tests/regressions/thread_objects.lm", "native", None),  # objects that go from one thread to another
     ("tests/regressions/thread_memory.lm", "native", None),  # shared objects are freed, also at the end of a thread
     ("tests/regressions/thread_waits.lm", "native", None),  # a collection while other threads wait
-    ("tests/regressions/thread_statics.lm", "native_llvm", None),  # threads that write a static
+    ("tests/regressions/thread_statics.lm", "native", None),  # threads that write a static
     ("tests/regressions/ws_unreachable.lm", "both", None),
     ("tests/regressions/struct_key_methods.lm", "both", None),  # keys whose methods change the map, raise or have no hash
     ("tests/regressions/thread_races.lm", "native", None),  # threads that change one list, map or set
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
+    ("tests/regressions/nogc_builtin_names.lm", "both_llvm", None),  # `@nogc fn ord` is not the builtin
+    ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
+    ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
+    ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
     ("tests/regressions/sync_handles.lm", "both", None),  # each lock and channel: made, used, freed, refused
     ("tests/regressions/cube_root.lm", "both", None),  # the nearest float, whatever the C library rounds to
     ("tests/regressions/nogc_cube_root.lm", "both_llvm", None),  # and the same in @nogc code
@@ -256,7 +269,7 @@ CASES = [
     ("tests/regressions/operand_types_in_errors.lm", "both", None),
     ("tests/regressions/durable_files.lm", "both", None),
     ("tests/regressions/string_bytes.lm", "both", None),
-    ("tests/regressions/functions_in_statics.lm", "both_llvm", None),
+    ("tests/regressions/functions_in_statics.lm", "both", None),
     ("tests/regressions/http_incomplete_requests.lm", "both", None),
     ("tests/regressions/http_chunked_requests.lm", "both", None),
     ("tests/regressions/file_locks.lm", "both", None),
@@ -268,15 +281,36 @@ CASES = [
     ("tests/regressions/unpack_limits.lm", "both", None),
     ("tests/regressions/builtin_values.lm", "both", None),
     ("tests/regressions/unset_variables.lm", "both", None),
+    ("tests/regressions/scope_reads.lm", "both", None),  # functions read top-level variables
+    ("tests/regressions/scope_locals.lm", "both", None),  # an assignment in a function is local
+    ("tests/regressions/scope_unset.lm", "both", None),
+    ("tests/regressions/type_annotations.lm", "both", None),  # what fits, and what is found when it runs
+    ("tests/regressions/fault_annotation.lm", "error_exact", None),
+    ("tests/regressions/assert_message.lm", "both", None),
+    ("tests/regressions/fault_assert_message.lm", "error_exact", None),
+    ("tests/regressions/scope_modules/main.lm", "both", None),  # each file has its own top level
     ("tests/regressions/format_specs.lm", "both", None),
     ("tests/regressions/round_digits.lm", "both", None),
     ("tests/regressions/sorted_any_all.lm", "both", None),
     ("tests/regressions/sort_order.lm", "both", None),
+    ("tests/regressions/enum_values.lm", "both", None),
+    ("tests/regressions/enum_value_uncaught.lm", "error_exact", None),
     ("tests/regressions/sort_lists_and_structs.lm", "both", None),
     ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash
     ("tests/regressions/struct_keys_without_hash.lm", "both", None),
     ("tests/regressions/struct_sets.lm", "both", None),
     ("tests/regressions/python_forms.lm", "both", None),
+    ("tests/regressions/comparison_chains.lm", "both", None),
+    ("tests/regressions/one_line_blocks.lm", "both", None),
+    ("tests/regressions/continued_lines.lm", "both", None),
+    ("tests/regressions/block_functions_in_calls.lm", "both", None),
+    ("tests/regressions/several_values.lm", "both", None),
+    ("tests/regressions/named_arguments.lm", "both", None),
+    ("tests/regressions/methods_of_one_name.lm", "both", None),
+    ("tests/regressions/defaults_inside_await.lm", "both", None),
+    ("tests/regressions/names_of_builtins_stay_apart.lm", "both", None),
+    ("tests/regressions/words_as_names.lm", "both", None),
+    ("tests/regressions/nested_function_defaults.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),
@@ -284,7 +318,7 @@ CASES = [
     ("tests/regressions/assignment_order.lm", "both", None),
     ("tests/regressions/assignment_order_faults.lm", "both", None),
     ("tests/regressions/assignment_order_pointer.lm", "both", None),
-    ("tests/regressions/assignment_order_static.lm", "both_llvm", None),
+    ("tests/regressions/assignment_order_static.lm", "both", None),
     ("tests/regressions/lib_factorial_range.lm", "both", None),
     ("tests/regressions/lib_io_modes.lm", "both", None),
     ("tests/regressions/lib_url_query.lm", "both", None),

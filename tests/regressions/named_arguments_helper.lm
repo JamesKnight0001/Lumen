@@ -1,0 +1,11 @@
+const FACTOR = 3
+
+pub struct Box:
+    size: int
+    factor: int = FACTOR
+
+fn half(x):
+    return x // 2
+
+pub fn scaled(x, factor = half(FACTOR * 2)):
+    return x * factor

@@ -4,10 +4,15 @@
 //! 1. `expand_type_aliases` (after `imports::resolve_program`, before `mono`)
 //! 2. `mono::monomorphize_program` + `dedupe_fns`
 //! 3. `check_program` (gradual static checks on annotated bindings, params, returns, consts)
-//! 4. `lower_enums` (lowers unit enums -> strings, tagged enums -> backing structs + `__eq__`)
+//! 4. `lower_enums` (lowers unit enums -> strings, tagged enums -> backing structs)
 
 use crate::ast::*;
 use std::collections::{HashMap, HashSet};
+
+mod check;
+pub(crate) mod contracts;
+
+pub use check::check_program;
 
 struct AliasDef {
     type_params: Vec<TypeParam>,
@@ -463,867 +468,6 @@ fn expand_expr_aliases(e: &mut Expr, aliases: &HashMap<String, AliasDef>) -> Res
 }
 
 // ---------------------------------------------------------------------------
-// 2. Gradual static type checker
-// ---------------------------------------------------------------------------
-
-struct TcCtx<'a> {
-    fns: HashMap<String, (Vec<Type>, Type)>,
-    structs: HashMap<String, &'a StructDef>,
-    enums: HashMap<String, &'a EnumDef>,
-    consts: HashSet<String>,
-    globals: HashMap<String, Type>,
-}
-
-fn is_int_name(n: &str) -> bool {
-    matches!(
-        n,
-        "int"
-            | "i8"
-            | "u8"
-            | "i16"
-            | "u16"
-            | "i32"
-            | "u32"
-            | "i64"
-            | "u64"
-            | "i128"
-            | "u128"
-            | "isize"
-            | "usize"
-            // C-width aliases for extern declarations (docs/lumen/ffi.md).
-            | "c_char"
-            | "c_schar"
-            | "c_uchar"
-            | "c_short"
-            | "c_ushort"
-            | "c_int"
-            | "c_uint"
-            | "c_long"
-            | "c_ulong"
-            | "size_t"
-            | "ssize_t"
-            | "c_size_t"
-            | "c_ssize_t"
-    )
-}
-
-fn is_float_name(n: &str) -> bool {
-    matches!(n, "float" | "f16" | "bf16" | "f32" | "f64" | "c_float" | "c_double")
-}
-
-fn is_ptr_name(n: &str) -> bool {
-    matches!(n, "ptr" | "usize" | "u64" | "i64" | "int")
-}
-
-fn fmt_ty(ty: &Type) -> String {
-    match ty {
-        Type::Named(s) => s.clone(),
-        Type::Generic(n, args) => {
-            let ps: Vec<String> = args.iter().map(fmt_ty).collect();
-            format!("{n}[{}]", ps.join(", "))
-        }
-        Type::Ptr(t) => format!("*{}", fmt_ty(t)),
-        Type::Array(t, ArrayLen::Lit(n)) => format!("[{}; {n}]", fmt_ty(t)),
-        Type::Array(t, ArrayLen::Const(c)) => format!("[{}; {c}]", fmt_ty(t)),
-        Type::Slice(t) => format!("[]{}", fmt_ty(t)),
-        Type::Optional(t) => format!("{}?", fmt_ty(t)),
-        Type::Tuple(elems) => {
-            let ps: Vec<String> = elems.iter().map(fmt_ty).collect();
-            format!("({})", ps.join(", "))
-        }
-        Type::FnPtr { .. } => "fn(...)".into(),
-        Type::Dynamic => "dynamic".into(),
-        Type::Nil => "nil".into(),
-        Type::Unknown => "unknown".into(),
-    }
-}
-
-fn types_compatible(expected: &Type, actual: &Type) -> bool {
-    if matches!(
-        expected,
-        Type::Unknown | Type::Dynamic
-    ) || matches!(actual, Type::Unknown | Type::Dynamic)
-    {
-        return true;
-    }
-    match (expected, actual) {
-        // A DLL `handle` is an opaque token for any managed value: an export
-        // declared `-> handle` returns a struct, list or map, and the runtime
-        // registers it (docs/lumen/dlls.md).
-        (Type::Named(e), _) if e == "handle" => true,
-        (Type::Optional(inner), Type::Nil) => {
-            let _ = inner;
-            true
-        }
-        (Type::Optional(e_inner), Type::Optional(a_inner)) => types_compatible(e_inner, a_inner),
-        (Type::Optional(e_inner), a) => types_compatible(e_inner, a),
-        (Type::Nil, Type::Nil) => true,
-        // NULL is a valid pointer, including "no callback".
-        (Type::Ptr(_) | Type::FnPtr { .. }, Type::Nil) => true,
-        (Type::Ptr(_), Type::Ptr(_)) => true,
-        (Type::Ptr(_), Type::Named(n)) | (Type::Named(n), Type::Ptr(_)) if is_ptr_name(n) => true,
-        (Type::Named(e), Type::Nil) => e == "ptr",
-        (Type::Named(e), Type::Named(a)) => {
-            if e == a {
-                return true;
-            }
-            if is_int_name(e) && is_int_name(a) {
-                return true;
-            }
-            // Addresses from `cffi.addr`, `cffi.callback` and C calls are
-            // integers, and C APIs such as Win32 `AppendMenuW` take handles in
-            // integer slots. The runtime passes both as machine words
-            // (`lumen_ffi_argint`), so `ptr` and integer types interconvert.
-            if (e == "ptr" && is_int_name(a)) || (is_int_name(e) && a == "ptr") {
-                return true;
-            }
-            if is_float_name(e) && (is_float_name(a) || is_int_name(a)) {
-                return true;
-            }
-            false
-        }
-        (Type::Named(e), Type::FnPtr { .. }) if e == "ptr" => true,
-        (Type::FnPtr { .. }, Type::Named(a)) if a == "ptr" || is_int_name(a) => true,
-        (Type::FnPtr { .. }, Type::FnPtr { .. }) => true,
-        // `&function` has no element type.
-        (Type::FnPtr { .. }, Type::Ptr(p)) if matches!(**p, Type::Unknown) => true,
-        (Type::Array(e, _), Type::Array(a, _))
-        | (Type::Slice(e), Type::Slice(a))
-        | (Type::Slice(e), Type::Array(a, _))
-        | (Type::Array(e, _), Type::Slice(a)) => types_compatible(e, a),
-        (Type::Slice(_), Type::Named(a)) | (Type::Array(_, _), Type::Named(a)) if a == "list" => {
-            true
-        }
-        (Type::Named(e), Type::Slice(_)) | (Type::Named(e), Type::Array(_, _)) if e == "list" => {
-            true
-        }
-        (Type::Tuple(es), Type::Tuple(as_)) => {
-            es.len() == as_.len()
-                && es
-                    .iter()
-                    .zip(as_.iter())
-                    .all(|(e, a)| types_compatible(e, a))
-        }
-        (Type::Tuple(_), Type::Named(a)) | (Type::Named(a), Type::Tuple(_)) if a == "list" => true,
-        // An untyped `list` (a literal, or one built by `push`) passes where
-        // `list[T]` is expected, and back, when `T` is a struct or another
-        // non-numeric type: element types there document intent and every
-        // engine stores the elements boxed. Numeric element types stay
-        // strict, because native code may keep `list[f64]` elements raw.
-        (Type::Generic(g, args), Type::Named(a)) | (Type::Named(a), Type::Generic(g, args))
-            if g == "list" && a == "list" =>
-        {
-            args.iter().all(|t| !matches!(t, Type::Named(n) if is_int_name(n) || is_float_name(n)))
-        }
-        _ => expected == actual,
-    }
-}
-
-pub fn check_program(prog: &Program) -> Result<(), String> {
-    let mut ctx = TcCtx {
-        fns: HashMap::new(),
-        structs: HashMap::new(),
-        enums: HashMap::new(),
-        consts: HashSet::new(),
-        globals: HashMap::new(),
-    };
-
-    for item in prog {
-        match item {
-            Item::Fn(f) => {
-                ctx.fns.insert(
-                    f.name.clone(),
-                    (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone()),
-                );
-            }
-            Item::ExternBlock(eb) => {
-                for ef in &eb.fns {
-                    ctx.fns.insert(
-                        ef.name.clone(),
-                        (
-                            ef.params.iter().map(|p| p.ty.clone()).collect(),
-                            ef.ret.clone(),
-                        ),
-                    );
-                }
-            }
-            Item::Struct(s) => {
-                if !s.fields.is_empty() {
-                    ctx.structs.insert(s.name.clone(), s);
-                }
-            }
-            Item::Enum(e) => {
-                ctx.enums.insert(e.name.clone(), e);
-            }
-            Item::Const { name, ty, .. } => {
-                ctx.consts.insert(name.clone());
-                ctx.globals.insert(name.clone(), ty.clone());
-            }
-            Item::Static { name, ty, mutable, .. } => {
-                if !mutable {
-                    ctx.consts.insert(name.clone());
-                }
-                ctx.globals.insert(name.clone(), ty.clone());
-            }
-            _ => {}
-        }
-    }
-
-    let mut top_env = ctx.globals.clone();
-    let mut top_explicit: HashSet<String> = ctx
-        .globals
-        .iter()
-        .filter(|(_, ty)| !matches!(ty, Type::Unknown))
-        .map(|(k, _)| k.clone())
-        .collect();
-    let mut top_shadowed = HashSet::new();
-
-    for item in prog {
-        match item {
-            Item::Fn(f) => {
-                let mut env = ctx.globals.clone();
-                let mut explicit = top_explicit.clone();
-                let mut shadowed = HashSet::new();
-                for p in &f.params {
-                    env.insert(p.name.clone(), p.ty.clone());
-                    if !matches!(p.ty, Type::Unknown) {
-                        explicit.insert(p.name.clone());
-                    } else {
-                        explicit.remove(&p.name);
-                    }
-                    shadowed.insert(p.name.clone());
-                }
-                check_block(
-                    &ctx,
-                    &f.body,
-                    &mut env,
-                    &mut explicit,
-                    &mut shadowed,
-                    Some(&f.ret),
-                    &f.name,
-                )?;
-            }
-            Item::Struct(s) => {
-                for m in &s.methods {
-                    let mut env = ctx.globals.clone();
-                    let mut explicit = top_explicit.clone();
-                    let mut shadowed = HashSet::new();
-                    for p in &m.params {
-                        let pty = if p.name == "self"
-                            && matches!(p.ty, Type::Named(ref n) if n == "Self")
-                        {
-                            Type::Named(s.name.clone())
-                        } else {
-                            p.ty.clone()
-                        };
-                        env.insert(p.name.clone(), pty.clone());
-                        if !matches!(pty, Type::Unknown) {
-                            explicit.insert(p.name.clone());
-                        } else {
-                            explicit.remove(&p.name);
-                        }
-                        shadowed.insert(p.name.clone());
-                    }
-                    let mret = if matches!(m.ret, Type::Named(ref n) if n == "Self") {
-                        Type::Named(s.name.clone())
-                    } else {
-                        m.ret.clone()
-                    };
-                    check_block(
-                        &ctx,
-                        &m.body,
-                        &mut env,
-                        &mut explicit,
-                        &mut shadowed,
-                        Some(&mret),
-                        &format!("{}.{}", s.name, m.name),
-                    )?;
-                }
-            }
-            Item::Const { name, ty, value, .. } | Item::Static { name, ty, value, .. } => {
-                check_expr_assign_compatibility(&ctx, ty, value, &top_env, name)?;
-            }
-            Item::Stmt(s) => {
-                check_stmt(
-                    &ctx,
-                    s,
-                    &mut top_env,
-                    &mut top_explicit,
-                    &mut top_shadowed,
-                    None,
-                    "<top>",
-                )?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn check_expr_assign_compatibility(
-    ctx: &TcCtx<'_>,
-    expected: &Type,
-    expr: &Expr,
-    env: &HashMap<String, Type>,
-    where_ctx: &str,
-) -> Result<(), String> {
-    if matches!(expected, Type::Unknown | Type::Dynamic) {
-        return Ok(());
-    }
-    if let (Type::Tuple(elem_tys), Expr::List(xs)) = (expected, expr) {
-        if elem_tys.len() != xs.len() {
-            return Err(format!(
-                "type error in {where_ctx}: tuple expects {} element(s), got {}",
-                elem_tys.len(),
-                xs.len()
-            ));
-        }
-        for (et, item) in elem_tys.iter().zip(xs.iter()) {
-            check_expr_assign_compatibility(ctx, et, item, env, where_ctx)?;
-        }
-        return Ok(());
-    }
-    if let (Type::Slice(elem_ty) | Type::Array(elem_ty, _), Expr::List(xs)) = (expected, expr) {
-        for item in xs {
-            check_expr_assign_compatibility(ctx, elem_ty, item, env, where_ctx)?;
-        }
-        return Ok(());
-    }
-    let actual = infer_tc_expr(ctx, expr, env)?;
-    if !types_compatible(expected, &actual) {
-        let (expected, actual) = (fmt_ty(expected), fmt_ty(&actual));
-        let help = if actual == "nil" {
-            format!("; write `{expected}?` for a value that may be nil")
-        } else {
-            String::new()
-        };
-        return Err(format!(
-            "type error in {where_ctx}: expected '{expected}', found '{actual}'{help}"
-        ));
-    }
-    Ok(())
-}
-
-fn check_block(
-    ctx: &TcCtx<'_>,
-    body: &[Stmt],
-    env: &mut HashMap<String, Type>,
-    explicit: &mut HashSet<String>,
-    shadowed: &mut HashSet<String>,
-    ret_ty: Option<&Type>,
-    fn_name: &str,
-) -> Result<(), String> {
-    // The line of the statement being checked, from the parser's SrcLine
-    // markers (srcmap-encoded, so an imported module's line names its file).
-    let mut line = None;
-    for s in body {
-        if let Stmt::SrcLine(n) = s {
-            line = Some(*n);
-        }
-        check_stmt(ctx, s, env, explicit, shadowed, ret_ty, fn_name)
-            .map_err(|e| locate_type_error(e, line))?;
-    }
-    Ok(())
-}
-
-/// Give a type error the line of the statement that caused it (innermost
-/// block wins: an error that already ends in a location is left alone), and
-/// show imported functions by the name the user wrote, not the internal
-/// module prefix.
-fn locate_type_error(msg: String, line: Option<u32>) -> String {
-    let msg = crate::imports::demangle_message(&msg);
-    let located = msg.ends_with(')') && msg.contains(" (line ");
-    match line {
-        Some(n) if !located => format!("{msg} (line {n})"),
-        _ => msg,
-    }
-}
-
-fn check_stmt(
-    ctx: &TcCtx<'_>,
-    s: &Stmt,
-    env: &mut HashMap<String, Type>,
-    explicit: &mut HashSet<String>,
-    shadowed: &mut HashSet<String>,
-    ret_ty: Option<&Type>,
-    fn_name: &str,
-) -> Result<(), String> {
-    match s {
-        Stmt::Let {
-            name, ty, value, ..
-        } => {
-            infer_tc_expr(ctx, value, env)?;
-            check_expr_assign_compatibility(ctx, ty, value, env, &format!("'{name}' in {fn_name}"))?;
-            if matches!(ty, Type::Unknown) {
-                explicit.remove(name);
-                let eff = infer_tc_expr(ctx, value, env)?;
-                env.insert(name.clone(), eff);
-            } else {
-                explicit.insert(name.clone());
-                env.insert(name.clone(), ty.clone());
-            }
-            shadowed.insert(name.clone());
-        }
-        Stmt::Assign { target, value } => {
-            if let Expr::Ident(name) = target {
-                if ctx.consts.contains(name) && !shadowed.contains(name) {
-                    return Err(format!("cannot assign to const '{name}'"));
-                }
-                if explicit.contains(name) {
-                    if let Some(expected) = env.get(name) {
-                        check_expr_assign_compatibility(
-                            ctx,
-                            expected,
-                            value,
-                            env,
-                            &format!("assignment to '{name}' in {fn_name}"),
-                        )?;
-                        return Ok(());
-                    }
-                } else {
-                    // Unannotated dynamic local reassigned: drop prior inferred narrowing.
-                    infer_tc_expr(ctx, value, env)?;
-                    env.insert(name.clone(), Type::Unknown);
-                    return Ok(());
-                }
-            }
-            // `p.x = v` on a value of known struct type: check `v` against
-            // the field's declared type, as the constructor already does.
-            if let Expr::Field { obj, name: fname } = target {
-                if let Type::Named(sname) = infer_tc_expr(ctx, obj, env)? {
-                    if let Some(sd) = ctx.structs.get(&sname) {
-                        if let Some(fd) = sd.fields.iter().find(|f| &f.name == fname) {
-                            check_expr_assign_compatibility(
-                                ctx,
-                                &fd.ty,
-                                value,
-                                env,
-                                &format!("assignment to '{sname}.{fname}' in {fn_name}"),
-                            )?;
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-            infer_tc_expr(ctx, target, env)?;
-            infer_tc_expr(ctx, value, env)?;
-        }
-        Stmt::DerefAssign { ptr, value } => {
-            infer_tc_expr(ctx, ptr, env)?;
-            infer_tc_expr(ctx, value, env)?;
-        }
-        Stmt::ExprStmt(e) | Stmt::Raise(e) => {
-            infer_tc_expr(ctx, e, env)?;
-        }
-        Stmt::Return(Some(e)) => {
-            infer_tc_expr(ctx, e, env)?;
-            if let Some(rt) = ret_ty {
-                if !matches!(rt, Type::Unknown) {
-                    check_expr_assign_compatibility(
-                        ctx,
-                        rt,
-                        e,
-                        env,
-                        &format!("return from '{fn_name}'"),
-                    )?;
-                }
-            }
-        }
-        Stmt::Return(None) => {
-            if let Some(rt) = ret_ty {
-                // A bare `return` ends a `-> void` function (common in
-                // freestanding interrupt handlers and early exits).
-                let is_void = matches!(rt, Type::Named(n) if n == "void");
-                if !matches!(rt, Type::Unknown | Type::Dynamic | Type::Nil)
-                    && !matches!(rt, Type::Optional(_))
-                    && !is_void
-                {
-                    return Err(format!(
-                        "type error in return from '{fn_name}': expected '{}', found 'nil'",
-                        fmt_ty(rt)
-                    ));
-                }
-            }
-        }
-        Stmt::If {
-            cond,
-            then,
-            elifs,
-            els,
-        } => {
-            infer_tc_expr(ctx, cond, env)?;
-            let mut b_env = env.clone();
-            let mut b_exp = explicit.clone();
-            let mut b_shad = shadowed.clone();
-            check_block(ctx, then, &mut b_env, &mut b_exp, &mut b_shad, ret_ty, fn_name)?;
-            for (c, b) in elifs {
-                infer_tc_expr(ctx, c, env)?;
-                let mut e_env = env.clone();
-                let mut e_exp = explicit.clone();
-                let mut e_shad = shadowed.clone();
-                check_block(ctx, b, &mut e_env, &mut e_exp, &mut e_shad, ret_ty, fn_name)?;
-            }
-            if let Some(b) = els {
-                let mut el_env = env.clone();
-                let mut el_exp = explicit.clone();
-                let mut el_shad = shadowed.clone();
-                check_block(ctx, b, &mut el_env, &mut el_exp, &mut el_shad, ret_ty, fn_name)?;
-            }
-        }
-        Stmt::While { cond, body } => {
-            infer_tc_expr(ctx, cond, env)?;
-            let mut w_env = env.clone();
-            let mut w_exp = explicit.clone();
-            let mut w_shad = shadowed.clone();
-            check_block(ctx, body, &mut w_env, &mut w_exp, &mut w_shad, ret_ty, fn_name)?;
-        }
-        Stmt::For { var, iter, body } => {
-            infer_tc_expr(ctx, iter, env)?;
-            // `for i in lo..hi` over two i64 bounds yields i64 values; any
-            // other iterable leaves the variable unchecked.
-            let i64_ty = Type::Named("i64".into());
-            let var_ty = match iter {
-                Expr::Range { lo, hi }
-                    if infer_tc_expr(ctx, lo, env)? == i64_ty
-                        && infer_tc_expr(ctx, hi, env)? == i64_ty =>
-                {
-                    i64_ty
-                }
-                _ => Type::Unknown,
-            };
-            let mut f_env = env.clone();
-            f_env.insert(var.clone(), var_ty);
-            let mut f_exp = explicit.clone();
-            f_exp.remove(var);
-            let mut f_shad = shadowed.clone();
-            f_shad.insert(var.clone());
-            check_block(ctx, body, &mut f_env, &mut f_exp, &mut f_shad, ret_ty, fn_name)?;
-        }
-        Stmt::Try {
-            body,
-            catch_var,
-            catch_body,
-        } => {
-            let mut t_env = env.clone();
-            let mut t_exp = explicit.clone();
-            let mut t_shad = shadowed.clone();
-            check_block(ctx, body, &mut t_env, &mut t_exp, &mut t_shad, ret_ty, fn_name)?;
-            let mut c_env = env.clone();
-            c_env.insert(catch_var.clone(), Type::Unknown);
-            let mut c_exp = explicit.clone();
-            c_exp.remove(catch_var);
-            let mut c_shad = shadowed.clone();
-            c_shad.insert(catch_var.clone());
-            check_block(ctx, catch_body, &mut c_env, &mut c_exp, &mut c_shad, ret_ty, fn_name)?;
-        }
-        Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
-            check_block(ctx, b, env, explicit, shadowed, ret_ty, fn_name)?;
-        }
-        Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) | Stmt::Yield(None) => {}
-        Stmt::Yield(Some(e)) => {
-            infer_tc_expr(ctx, e, env)?;
-        }
-    }
-    Ok(())
-}
-
-fn infer_tc_expr(ctx: &TcCtx<'_>, e: &Expr, env: &HashMap<String, Type>) -> Result<Type, String> {
-    match e {
-        Expr::Int(_) => Ok(Type::Named("i64".into())),
-        Expr::Float(_) => Ok(Type::Named("f64".into())),
-        Expr::Str(_) | Expr::FStr(_) => Ok(Type::Named("str".into())),
-        Expr::Bool(_) => Ok(Type::Named("bool".into())),
-        Expr::Nil => Ok(Type::Nil),
-        Expr::Zeroed => Ok(Type::Unknown),
-        Expr::ByteStr(_) | Expr::Utf16Str(_) => Ok(Type::Ptr(Box::new(Type::Named("u8".into())))),
-        Expr::Ident(name) => Ok(env.get(name).cloned().unwrap_or(Type::Unknown)),
-        Expr::SelfExpr => Ok(env.get("self").cloned().unwrap_or(Type::Unknown)),
-        Expr::Cast { expr, ty } => {
-            infer_tc_expr(ctx, expr, env)?;
-            Ok(ty.clone())
-        }
-        Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => {
-            Ok(Type::Named("i64".into()))
-        }
-        Expr::Unary { op, expr } => {
-            let t = infer_tc_expr(ctx, expr, env)?;
-            match op {
-                UnOp::Not => Ok(Type::Named("bool".into())),
-                UnOp::Neg | UnOp::BitNot => Ok(t),
-            }
-        }
-        Expr::Await(inner) => {
-            infer_tc_expr(ctx, inner, env)?;
-            Ok(Type::Unknown)
-        }
-        Expr::Deref(ptr) => {
-            let t = infer_tc_expr(ctx, ptr, env)?;
-            match t {
-                Type::Ptr(inner) => Ok(*inner),
-                _ => Ok(Type::Unknown),
-            }
-        }
-        Expr::AddrOf(inner) => {
-            let t = infer_tc_expr(ctx, inner, env)?;
-            if matches!(t, Type::Unknown) {
-                Ok(Type::Ptr(Box::new(Type::Unknown)))
-            } else {
-                Ok(Type::Ptr(Box::new(t)))
-            }
-        }
-        Expr::Binary { op, lhs, rhs } => {
-            let lt = infer_tc_expr(ctx, lhs, env)?;
-            let rt = infer_tc_expr(ctx, rhs, env)?;
-            match op {
-                BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge
-                | BinOp::And
-                | BinOp::Or
-                | BinOp::In
-                | BinOp::NotIn => Ok(Type::Named("bool".into())),
-                BinOp::MatMul => Ok(Type::Unknown),
-                BinOp::Coalesce => {
-                    if let Type::Optional(inner) = lt {
-                        if types_compatible(&inner, &rt) {
-                            Ok(*inner)
-                        } else {
-                            Ok(Type::Unknown)
-                        }
-                    } else {
-                        Ok(Type::Unknown)
-                    }
-                }
-                BinOp::Add | BinOp::AddAssign => match (&lt, &rt) {
-                    (Type::Named(a), Type::Named(b)) if a == "str" && b == "str" => {
-                        Ok(Type::Named("str".into()))
-                    }
-                    (Type::Named(a), Type::Named(b)) if is_int_name(a) && is_int_name(b) => {
-                        Ok(Type::Named("i64".into()))
-                    }
-                    (Type::Named(a), Type::Named(b))
-                        if (is_float_name(a) || is_int_name(a))
-                            && (is_float_name(b) || is_int_name(b))
-                            && (is_float_name(a) || is_float_name(b)) =>
-                    {
-                        Ok(Type::Named("f64".into()))
-                    }
-                    _ => Ok(Type::Unknown),
-                },
-                BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::FloorDiv | BinOp::Mod | BinOp::Pow => match (&lt, &rt) {
-                    (Type::Named(a), Type::Named(b)) if is_int_name(a) && is_int_name(b) => {
-                        Ok(Type::Named("i64".into()))
-                    }
-                    (Type::Named(a), Type::Named(b))
-                        if (is_float_name(a) || is_int_name(a))
-                            && (is_float_name(b) || is_int_name(b))
-                            && (is_float_name(a) || is_float_name(b)) =>
-                    {
-                        Ok(Type::Named("f64".into()))
-                    }
-                    _ => Ok(Type::Unknown),
-                },
-                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
-                    Ok(Type::Named("i64".into()))
-                }
-            }
-        }
-        Expr::Field { obj, name } => {
-            if let Expr::Ident(en) = obj.as_ref() {
-                if ctx.enums.contains_key(en) {
-                    return Ok(Type::Named(en.clone()));
-                }
-            }
-            let ot = infer_tc_expr(ctx, obj, env)?;
-            if let Type::Named(sn) = ot {
-                if let Some(sd) = ctx.structs.get(&sn) {
-                    if let Some(f) = sd.fields.iter().find(|f| &f.name == name) {
-                        return Ok(f.ty.clone());
-                    }
-                }
-            }
-            Ok(Type::Unknown)
-        }
-        Expr::Method { obj, name, args } => {
-            if let Expr::Ident(en) = obj.as_ref() {
-                if let Some(ed) = ctx.enums.get(en) {
-                    let v = ed
-                        .variants
-                        .iter()
-                        .find(|v| &v.name == name)
-                        .ok_or_else(|| format!("{en} has no variant {name}"))?;
-                    if v.fields.len() != args.len() {
-                        return Err(format!(
-                            "{en}.{name} expects {} payload argument(s), got {}",
-                            v.fields.len(),
-                            args.len()
-                        ));
-                    }
-                    for (field, arg) in v.fields.iter().zip(args.iter()) {
-                        check_expr_assign_compatibility(
-                            ctx,
-                            &field.ty,
-                            arg,
-                            env,
-                            &format!("{en}.{name}"),
-                        )?;
-                    }
-                    return Ok(Type::Named(en.clone()));
-                }
-            }
-            infer_tc_expr(ctx, obj, env)?;
-            for a in args {
-                infer_tc_expr(ctx, a, env)?;
-            }
-            Ok(Type::Unknown)
-        }
-        Expr::Call { callee, args } => {
-            if matches!(callee.as_ref(), Expr::Ident(s) if s == "#enum_is") {
-                if let Some(subj) = args.first() {
-                    infer_tc_expr(ctx, subj, env)?;
-                }
-                return Ok(Type::Named("bool".into()));
-            }
-            if let Expr::Ident(cname) = callee.as_ref() {
-                if let Some(sd) = ctx.structs.get(cname) {
-                    for (f, a) in sd.fields.iter().zip(args.iter()) {
-                        check_expr_assign_compatibility(
-                            ctx,
-                            &f.ty,
-                            a,
-                            env,
-                            &format!("constructor '{cname}'"),
-                        )?;
-                    }
-                    return Ok(Type::Named(cname.clone()));
-                }
-                if let Some((ptys, rty)) = ctx.fns.get(cname) {
-                    for (idx, a) in args.iter().enumerate() {
-                        if let Some(pt) = ptys.get(idx) {
-                            check_expr_assign_compatibility(
-                                ctx,
-                                pt,
-                                a,
-                                env,
-                                &format!("call to '{cname}'"),
-                            )?;
-                        } else {
-                            infer_tc_expr(ctx, a, env)?;
-                        }
-                    }
-                    return Ok(rty.clone());
-                }
-            }
-            infer_tc_expr(ctx, callee, env)?;
-            for a in args {
-                infer_tc_expr(ctx, a, env)?;
-            }
-            Ok(Type::Unknown)
-        }
-        Expr::NamedCall { callee, args } => {
-            if let Expr::Ident(cname) = callee.as_ref() {
-                if let Some(sd) = ctx.structs.get(cname) {
-                    for (fname, a) in args {
-                        if let Some(f) = sd.fields.iter().find(|f| &f.name == fname) {
-                            check_expr_assign_compatibility(
-                                ctx,
-                                &f.ty,
-                                a,
-                                env,
-                                &format!("{cname}.{fname}"),
-                            )?;
-                        } else {
-                            infer_tc_expr(ctx, a, env)?;
-                        }
-                    }
-                    return Ok(Type::Named(cname.clone()));
-                }
-            }
-            infer_tc_expr(ctx, callee, env)?;
-            for (_, a) in args {
-                infer_tc_expr(ctx, a, env)?;
-            }
-            Ok(Type::Unknown)
-        }
-        Expr::List(xs) => {
-            for x in xs {
-                infer_tc_expr(ctx, x, env)?;
-            }
-            Ok(Type::Named("list".into()))
-        }
-        Expr::Map(kvs) => {
-            for (k, v) in kvs {
-                infer_tc_expr(ctx, k, env)?;
-                infer_tc_expr(ctx, v, env)?;
-            }
-            Ok(Type::Named("map".into()))
-        }
-        Expr::IfElse { cond, then, els } => {
-            infer_tc_expr(ctx, cond, env)?;
-            let tt = infer_tc_expr(ctx, then, env)?;
-            let et = infer_tc_expr(ctx, els, env)?;
-            if tt == et {
-                Ok(tt)
-            } else {
-                Ok(Type::Unknown)
-            }
-        }
-        Expr::Index { obj, index } => {
-            infer_tc_expr(ctx, obj, env)?;
-            infer_tc_expr(ctx, index, env)?;
-            Ok(Type::Unknown)
-        }
-        Expr::Slice { obj, lo, hi } => {
-            let ot = infer_tc_expr(ctx, obj, env)?;
-            if let Some(l) = lo {
-                infer_tc_expr(ctx, l, env)?;
-            }
-            if let Some(h) = hi {
-                infer_tc_expr(ctx, h, env)?;
-            }
-            match ot {
-                Type::Named(ref s) if s == "str" => Ok(Type::Named("str".into())),
-                Type::Named(ref s) if s == "list" => Ok(Type::Named("list".into())),
-                Type::Slice(el) | Type::Array(el, _) => Ok(Type::Slice(el)),
-                _ => Ok(Type::Unknown),
-            }
-        }
-        Expr::ListComp {
-            elem, iter, cond, ..
-        } => {
-            infer_tc_expr(ctx, iter, env)?;
-            infer_tc_expr(ctx, elem, env)?;
-            if let Some(c) = cond {
-                infer_tc_expr(ctx, c, env)?;
-            }
-            Ok(Type::Named("list".into()))
-        }
-        Expr::InlineAsm { inputs, .. } => {
-            for a in inputs {
-                infer_tc_expr(ctx, a, env)?;
-            }
-            Ok(Type::Unknown)
-        }
-        Expr::Lambda { .. } => Ok(Type::Unknown),
-        Expr::Closure { captures, .. } => {
-            for c in captures {
-                infer_tc_expr(ctx, c, env)?;
-            }
-            Ok(Type::Unknown)
-        }
-        Expr::Range { lo, hi } => {
-            infer_tc_expr(ctx, lo, env)?;
-            infer_tc_expr(ctx, hi, env)?;
-            Ok(Type::Unknown)
-        }
-        Expr::TypeApp { callee, .. } => infer_tc_expr(ctx, callee, env),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // 3. Enum lowering (post-imports, post-mono, post-typecheck)
 // ---------------------------------------------------------------------------
 
@@ -1388,131 +532,55 @@ pub fn lower_enums(prog: &mut Program) -> Result<(), String> {
     Ok(())
 }
 
+/// The first field of the struct behind a value of an enum with payloads. It
+/// holds `variant_tag`. A program cannot write a name with `#`, so it cannot
+/// read the field, and the engines tell such a value by it when they print,
+/// compare and hash (`interp/enum_values.rs`, `lumen_rt/enum_values.c`).
+pub(crate) const ENUM_TAG: &str = "#tag";
+
+/// The field with payload `i` of a variant.
+pub(crate) fn payload_field(i: usize) -> String {
+    format!("#{i}")
+}
+
+/// A variant of an enum without payloads: the string `Color.Red`, also for an
+/// enum from another module.
+fn unit_value(en: &str, variant: &str) -> Expr {
+    let name = crate::imports::source_name(en);
+    Expr::Str(std::sync::Arc::new(format!("{name}.{variant}").into()))
+}
+
+/// `Shape.Box/2`: the variant and how many payloads it has. The struct has
+/// room for the longest variant, so the value must know which fields count.
+fn variant_tag(en: &str, v: &EnumVariant) -> Expr {
+    Expr::Str(std::sync::Arc::new(format!("{en}.{}/{}", v.name, v.fields.len()).into()))
+}
+
 fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
     let mut fields = Vec::with_capacity(1 + max_arity);
     fields.push(Field {
-        name: "_tag".into(),
+        name: ENUM_TAG.into(),
         ty: Type::Named("str".into()),
         is_volatile: false,
         bit_width: None,
+        default: None,
     });
     for i in 0..max_arity {
         fields.push(Field {
-            name: format!("_{i}"),
+            name: payload_field(i),
             ty: Type::Dynamic,
             is_volatile: false,
             bit_width: None,
+            default: None,
         });
     }
-    let mut eq_body = vec![
-        Stmt::If {
-            cond: Expr::Binary {
-                op: BinOp::Ne,
-                lhs: Box::new(Expr::Call {
-                    callee: Box::new(Expr::Ident("type".into())),
-                    args: vec![Expr::Ident("other".into())],
-                }),
-                rhs: Box::new(Expr::Str(std::sync::Arc::new("struct".into()))),
-            },
-            then: vec![Stmt::Return(Some(Expr::Bool(false)))],
-            elifs: Vec::new(),
-            els: None,
-        },
-        Stmt::Let {
-            name: "#enum_eq_ok".into(),
-            mutable: true,
-            ty: Type::Unknown,
-            value: Expr::Bool(false),
-        },
-    ];
-    let mut try_body = vec![Stmt::If {
-        cond: Expr::Binary {
-            op: BinOp::Eq,
-            lhs: Box::new(Expr::Field {
-                obj: Box::new(Expr::SelfExpr),
-                name: "_tag".into(),
-            }),
-            rhs: Box::new(Expr::Field {
-                obj: Box::new(Expr::Ident("other".into())),
-                name: "_tag".into(),
-            }),
-        },
-        then: {
-            let mut inner = Vec::new();
-            let mut cur_then = vec![Stmt::Assign {
-                target: Expr::Ident("#enum_eq_ok".into()),
-                value: Expr::Bool(true),
-            }];
-            for i in (0..max_arity).rev() {
-                let fname = format!("_{i}");
-                cur_then = vec![Stmt::If {
-                    cond: Expr::Binary {
-                        op: BinOp::Eq,
-                        lhs: Box::new(Expr::Field {
-                            obj: Box::new(Expr::SelfExpr),
-                            name: fname.clone(),
-                        }),
-                        rhs: Box::new(Expr::Field {
-                            obj: Box::new(Expr::Ident("other".into())),
-                            name: fname,
-                        }),
-                    },
-                    then: cur_then,
-                    elifs: Vec::new(),
-                    els: None,
-                }];
-            }
-            inner.extend(cur_then);
-            inner
-        },
-        elifs: Vec::new(),
-        els: None,
-    }];
-    eq_body.push(Stmt::Try {
-        body: std::mem::take(&mut try_body),
-        catch_var: "#enum_eq_err".into(),
-        catch_body: vec![Stmt::Assign {
-            target: Expr::Ident("#enum_eq_ok".into()),
-            value: Expr::Bool(false),
-        }],
-    });
-    eq_body.push(Stmt::Return(Some(Expr::Ident("#enum_eq_ok".into()))));
-    let eq_fn = FnDef {
-        name: "__eq__".into(),
-        type_params: Vec::new(),
-        params: vec![
-            Param {
-                name: "self".into(),
-                ty: Type::Named("Self".into()),
-                default: None,
-                is_restrict: false,
-            },
-            Param {
-                name: "other".into(),
-                ty: Type::Dynamic,
-                default: None,
-                is_restrict: false,
-            },
-        ],
-        ret: Type::Named("bool".into()),
-        body: eq_body,
-        exported: false,
-        is_pub: ed.is_pub,
-        is_method: true,
-        is_unsafe: false,
-        fallible: false,
-        attrs: Vec::new(),
-        abi: None,
-        is_async: false,
-        line: 0,
-    };
     StructDef {
         name: ed.name.clone(),
         type_params: Vec::new(),
         trait_name: None,
         target_type_args: Vec::new(),
         fields,
-        methods: vec![eq_fn],
+        methods: Vec::new(),
         is_pub: ed.is_pub,
         repr_c: false,
         packed: false,
@@ -1573,10 +641,7 @@ fn collect_match_chain(
     let mut c_mixed = false;
     collect_enum_is_variants(cond, &mut c_pairs, &mut c_mixed);
     // Check if `then` is a guarded arm emitted by `lower_match_chain` (`let ...; if guard { ... } else { next }`).
-    let is_guarded_arm = then
-        .last()
-        .is_some_and(|s| matches!(s, Stmt::If { els: Some(eb), .. } if eb.len() == 1 && has_enum_is_stmt(&eb[0])));
-    if !is_guarded_arm {
+    if !is_guarded_arm(then, els) {
         pairs.extend(c_pairs);
         *mixed |= c_mixed;
     } else if let Some(Stmt::If { els: Some(eb), .. }) = then.last() {
@@ -1591,6 +656,21 @@ fn collect_match_chain(
         } else {
             *saw_default = true;
         }
+    }
+}
+
+/// Whether `then` is the body of a case with a guard: it ends in
+/// `if guard: ... else: <the cases after it>`, and the same cases are in `els`.
+/// A body that ends in a `match` of its own looks alike, but its cases differ.
+fn is_guarded_arm(then: &[Stmt], els: &Option<Vec<Stmt>>) -> bool {
+    let (Some(Stmt::If { els: Some(inner), .. }), Some(outer)) = (then.last(), els) else {
+        return false;
+    };
+    match (&inner[..], &outer[..]) {
+        ([next @ Stmt::If { cond: a, .. }], [Stmt::If { cond: b, .. }]) => {
+            has_enum_is_stmt(next) && format!("{a:?}") == format!("{b:?}")
+        }
+        _ => false,
     }
 }
 
@@ -1609,20 +689,21 @@ fn has_enum_is_stmt(s: &Stmt) -> bool {
     }
 }
 
+/// The enum with payloads whose variants the match covers without a default.
 fn check_match_exhaustiveness(
     stmt: &Stmt,
     enums: &HashMap<String, LoweredEnumInfo>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut pairs = Vec::new();
     let mut mixed = false;
     let mut saw_default = false;
     collect_match_chain(stmt, &mut pairs, &mut mixed, &mut saw_default);
     if saw_default || mixed || pairs.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let first_en = &pairs[0].0;
     if pairs.iter().any(|(en, _)| en != first_en) {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(info) = enums.get(first_en) {
         let covered: HashSet<&str> = pairs.iter().map(|(_, vn)| vn.as_str()).collect();
@@ -1640,8 +721,34 @@ fn check_match_exhaustiveness(
                 missing.join(", ")
             ));
         }
+        if info.has_payload {
+            return Ok(Some(first_en.clone()));
+        }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Such a match does nothing for a value that is not of the enum, which would
+/// hide the mistake.
+fn refuse_other_values(stmt: &mut Stmt, en: String) {
+    let Stmt::If { cond, then, els, .. } = stmt else { return };
+    if matches!(cond, Expr::Bool(true)) && els.is_none() {
+        return refuse_other_values(&mut then[0], en);
+    }
+    if is_guarded_arm(then, els) {
+        if let Some(Stmt::If { els: Some(next), .. }) = then.last_mut() {
+            refuse_other_values(&mut next[0], en.clone());
+        }
+    }
+    match els {
+        Some(next) if next.len() == 1 && has_enum_is_stmt(&next[0]) => refuse_other_values(&mut next[0], en),
+        Some(_) => {}
+        None => {
+            let name = crate::imports::source_name(&en);
+            let text = format!("this match covers the variants of {name}, and the value is not one: add `case _:` for other values");
+            *els = Some(vec![Stmt::Raise(Expr::Str(std::sync::Arc::new(text.into())))]);
+        }
+    }
 }
 
 fn lower_item_enums(it: &mut Item, enums: &HashMap<String, LoweredEnumInfo>) -> Result<(), String> {
@@ -1696,7 +803,9 @@ fn lower_stmt_enums(
     check_exhaust: bool,
 ) -> Result<(), String> {
     if check_exhaust && has_enum_is_stmt(s) {
-        check_match_exhaustiveness(s, enums)?;
+        if let Some(covered) = check_match_exhaustiveness(s, enums)? {
+            refuse_other_values(s, covered);
+        }
     }
     let is_chain_root = has_enum_is_stmt(s);
     match s {
@@ -1724,8 +833,7 @@ fn lower_stmt_enums(
             if is_wrapped_chain {
                 lower_stmt_enums(&mut then[0], enums, false)?;
             } else {
-                let is_guarded_arm = is_chain_root
-                    && then.last().is_some_and(|st| matches!(st, Stmt::If { els: Some(eb), .. } if eb.len() == 1 && has_enum_is_stmt(&eb[0])));
+                let is_guarded_arm = is_chain_root && is_guarded_arm(then, els);
                 let tlen = then.len();
                 for (idx, st) in then.iter_mut().enumerate() {
                     if is_guarded_arm && idx + 1 == tlen {
@@ -1798,24 +906,19 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
             let info = enums
                 .get(en)
                 .ok_or_else(|| format!("unknown enum '{en}'"))?;
-            if !info.def.variants.iter().any(|v| **vn == *v.name) {
+            let Some(v) = info.def.variants.iter().find(|v| **vn == *v.name) else {
                 return Err(format!("{en} has no variant {vn}"));
-            }
-            let tag_str = Expr::Str(std::sync::Arc::new(format!("{en}.{vn}").into()));
+            };
             *e = if info.has_payload {
-                Expr::Binary {
-                    op: BinOp::Eq,
-                    lhs: Box::new(Expr::Field {
-                        obj: Box::new(subj),
-                        name: "_tag".into(),
-                    }),
-                    rhs: Box::new(tag_str),
+                Expr::Call {
+                    callee: Box::new(Expr::Ident(crate::builtin_names::IS_VARIANT.into())),
+                    args: vec![subj, variant_tag(en, v)],
                 }
             } else {
                 Expr::Binary {
                     op: BinOp::Eq,
                     lhs: Box::new(subj),
-                    rhs: Box::new(tag_str),
+                    rhs: Box::new(unit_value(en, &v.name)),
                 }
             };
             return Ok(());
@@ -1845,7 +948,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into())));
+                full_args.push(variant_tag(en, v));
                 full_args.append(args);
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
@@ -1869,7 +972,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     .find(|v| v.name == *name)
                     .ok_or_else(|| format!("{en} has no variant {name}"))?;
                 if !info.has_payload {
-                    *e = Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into()));
+                    *e = unit_value(en, name);
                     return Ok(());
                 }
                 if !v.fields.is_empty() {
@@ -1879,7 +982,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     ));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
-                full_args.push(Expr::Str(std::sync::Arc::new(format!("{en}.{name}").into())));
+                full_args.push(variant_tag(en, v));
                 while full_args.len() < 1 + info.max_arity {
                     full_args.push(Expr::Nil);
                 }

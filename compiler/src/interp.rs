@@ -4,6 +4,7 @@
 //! and the tail-call trampoline all have to stay byte-identical across both.
 
 use crate::imports::source_name;
+use crate::arity::Kind;
 use crate::ast::*;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -19,10 +20,11 @@ pub(crate) mod content_eq;
 pub(crate) mod sequences;
 mod struct_keys;
 pub(crate) use struct_keys::MapHost;
-pub(crate) use operators::{kind_name, unary_error};
+pub(crate) use operators::{cannot_call, index_error, kind_name, not_a_condition, unary_error};
 pub(crate) mod iterate;
 pub(crate) mod order;
 mod string_methods;
+pub(crate) mod enum_values;
 mod vm_methods;
 pub(crate) mod list_methods;
 pub(crate) mod map_methods;
@@ -437,12 +439,8 @@ impl fmt::Display for Value {
                 write!(f, "<fn {}>", source_name(name))
             }
             Value::Struct { name, fields } => {
-                let fields = fields.borrow();
-                let parts: Vec<String> = fields
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.repr()))
-                    .collect();
-                write!(f, "{}({})", source_name(name), parts.join(", "))
+                let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;
+                write!(f, "{text}")
             }
             Value::CBuf(b) => write!(f, "<cbuf {}>", b.borrow().len()),
         }
@@ -484,12 +482,9 @@ impl Value {
                 LStr::listing("{", &parts, "}")
             }
             Value::Struct { name, fields } => {
-                let fields = fields.borrow();
-                let parts: Vec<LStr> = fields
-                    .iter()
-                    .map(|(k, v)| LStr::entry(k.as_bytes(), &v.repr_depth(depth + 1)))
-                    .collect();
-                LStr::listing(&format!("{}(", source_name(name)), &parts, ")")
+                let show = |v: &Value| Ok::<_, std::convert::Infallible>(v.repr_depth(depth + 1));
+                let Ok(text) = enum_values::struct_text(name, &fields.borrow(), show);
+                text
             }
             other => other.to_string().into(),
         }
@@ -501,7 +496,7 @@ impl Value {
             // Strict truthiness: only bool and nil are valid conditions. Numbers,
             // strings, and collections are NOT coerced. The native backend rejects
             // them identically, so do not loosen this.
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(not_a_condition(self)),
         }
     }
 }
@@ -522,7 +517,6 @@ pub struct Interp {
     globals: Rc<RefCell<HashMap<String, Value>>>,
     // Narrow `static` globals (name -> machine type) that stores wrap to.
     static_narrow: HashMap<String, &'static str>,
-    closure_free_names: HashMap<String, Vec<String>>,
 
     current_line: u32,
     cabi: crate::cabi::CLayout,
@@ -544,7 +538,7 @@ pub struct Interp {
     // boundary. Frames are popped during unwinding, so this must be recorded
     // at the point of failure, not after `run` returns.
     error_trace: Vec<String>,
-    raised: crate::lstr::Raised,
+    raised: crate::raised::Raised,
     covered_lines: Option<std::collections::HashSet<u32>>,
 }
 
@@ -592,7 +586,6 @@ impl Interp {
             externs: HashMap::new(),
             globals: Rc::new(RefCell::new(HashMap::new())),
             static_narrow: HashMap::new(),
-            closure_free_names: HashMap::new(),
             current_line: 0,
             cabi: crate::cabi::CLayout::default(),
             cur_types: HashMap::new(),
@@ -619,7 +612,6 @@ impl Interp {
             externs: self.externs.clone(),
             globals: Rc::clone(&self.globals),
             static_narrow: self.static_narrow.clone(),
-            closure_free_names: self.closure_free_names.clone(),
             current_line: self.current_line,
             cabi: self.cabi.clone(),
             cur_types: self.cur_types.clone(),
@@ -657,7 +649,6 @@ impl Interp {
     pub fn run(&mut self, prog: &Program) -> Result<(), String> {
         #[cfg(any(windows, unix))]
         let _engine_guard = crate::ffi_callbacks::enter_engine();
-        self.closure_free_names.clear();
         self.error_trace.clear();
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.cur_types.clear();
@@ -707,6 +698,8 @@ impl Interp {
                             .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
+                // It has no value until the top level assigns one.
+                Item::Static { attrs, .. } if crate::scope::is_top_level_copy(attrs) => {}
                 Item::Static { name, value, ty, .. } => {
                     if let Some(t) = static_narrow_type(ty) {
                         self.static_narrow.insert(name.clone(), t);
@@ -757,9 +750,7 @@ impl Interp {
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    if self.funcs.insert(f.name.clone(), Rc::new(f.clone())).is_some() {
-                        self.closure_free_names.clear();
-                    }
+                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
@@ -971,12 +962,6 @@ pub(crate) fn num_of(v: &Value) -> f64 {
     }
 }
 
-enum MethodArity {
-    Exact(usize),
-    Between(usize, usize),
-    AtLeast(usize),
-}
-
 impl Interp {
     pub(crate) fn eval_range_list(argvals: &[Value]) -> Result<Value, String> {
         let (lo, hi, st) = match argvals {
@@ -1057,7 +1042,7 @@ pub const MAP_METHODS: &[&str] = &[
 pub const STR_METHODS: &[&str] = &[
     "capitalize", "center", "contains", "count", "ends_with", "find", "join", "len", "ljust",
     "lower", "lstrip", "repeat", "replace", "rfind", "rjust", "rstrip", "split", "starts_with",
-    "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines", "chars", "char_count",
+    "isalnum", "isalpha", "isdigit", "islower", "isspace", "isupper", "swapcase", "title", "trim", "upper", "words", "zfill", "partition", "rpartition", "rsplit", "splitlines", "chars", "char_count",
 ];
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -1089,6 +1074,9 @@ pub(crate) fn key_not_found(key: &Value) -> String {
 /// existing field when one is near. Shared by the interpreter and the VM.
 pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &str) -> String {
     let sname = source_name(sname);
+    if fields.first().is_some_and(|(name, _)| **name == *crate::typecheck::ENUM_TAG) {
+        return format!("enum '{sname}' has no field '{fname}'; read the payloads of a variant with match");
+    }
     match closest_name(fname, fields.iter().map(|(k, _)| &**k)) {
         Some(h) => format!("struct '{sname}' has no field '{fname}'; did you mean '{h}'?"),
         None => format!("struct '{sname}' has no field '{fname}'"),
@@ -1137,44 +1125,36 @@ pub(crate) fn closest_name<'a>(name: &str, candidates: impl IntoIterator<Item = 
         .map(|(_, c)| c)
 }
 
-/// Hint for a misspelled built-in list, map or string method.
-pub(crate) fn builtin_method_hint(recv: &Value, name: &str) -> Option<&'static str> {
-    let known: &[&'static str] = match recv {
-        Value::List(_) => LIST_METHODS,
-        Value::Map(_) => MAP_METHODS,
-        Value::Str(_) => STR_METHODS,
-        _ => return None,
+/// The error for a method that a value other than a struct does not have.
+pub(crate) fn no_method(recv: &Value, name: &str) -> String {
+    let name = source_name(name);
+    let kind = match recv {
+        Value::List(_) => return crate::arity::no_method(Kind::List, name),
+        Value::Map(_) => return crate::arity::no_method(Kind::Map, name),
+        Value::Str(_) => return crate::arity::no_method(Kind::Str, name),
+        Value::Nil => "nil; the value is nil (check an optional or a missing return)",
+        Value::Int(_) => "int",
+        Value::Float(_) => "float",
+        Value::Bool(_) => "bool",
+        Value::Func(..) => "function",
+        Value::CBuf(_) => "byte buffer",
+        Value::Struct { .. } => "struct",
     };
-    closest_name(name, known.iter().copied())
+    format!("no method '{name}' on {kind}")
 }
 
 impl Interp {
     /// "no method" error that names the receiver's type and, when one is
     /// close, the method the program probably meant (LANG-05).
     fn no_method_error(&self, recv: &Value, name: &str) -> String {
-        let (kind, known): (String, Vec<&str>) = match recv {
-            Value::List(_) => ("list".into(), LIST_METHODS.to_vec()),
-            Value::Map(_) => ("map".into(), MAP_METHODS.to_vec()),
-            Value::Str(_) => ("str".into(), STR_METHODS.to_vec()),
-            Value::Struct { name: sname, .. } => (
-                format!("struct '{}'", source_name(sname)),
-                self.methods
-                    .get(&**sname)
-                    .map(|m| m.keys().map(|k| k.as_str()).collect())
-                    .unwrap_or_default(),
-            ),
-            Value::Int(_) => ("int".into(), Vec::new()),
-            Value::Float(_) => ("float".into(), Vec::new()),
-            Value::Bool(_) => ("bool".into(), Vec::new()),
-            Value::Nil => ("nil".into(), Vec::new()),
-            Value::Func(..) => ("function".into(), Vec::new()),
-            Value::CBuf(_) => ("byte buffer".into(), Vec::new()),
+        let name = source_name(name);
+        let Value::Struct { name: owner, .. } = recv else {
+            return no_method(recv, name);
         };
-        let mut msg = format!("no method '{}' on {}", name, kind);
-        if let Some(hint) = closest_name(name, known.iter().copied()) {
+        let mut msg = format!("no method '{}' on struct '{}'", name, source_name(owner));
+        let known = self.methods.get(&**owner);
+        if let Some(hint) = known.and_then(|m| closest_name(name, m.keys().map(|k| k.as_str()))) {
             msg.push_str(&format!("; did you mean '{}'?", hint));
-        } else if matches!(recv, Value::Nil) {
-            msg.push_str("; the value is nil (check an optional or a missing return)");
         }
         msg
     }
@@ -1195,62 +1175,6 @@ pub(crate) fn join_values(items: &[Value], sep: &[u8]) -> LStr {
         v.write_to(&mut out);
     }
     out.into()
-}
-
-pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {
-    let expected = match receiver {
-        "list" => match name {
-            "len" | "reverse" | "sort" | "enumerate" | "copy" | "clear" => Some(MethodArity::Exact(0)),
-            "pop" => Some(MethodArity::Between(0, 1)),
-            "push" => Some(MethodArity::AtLeast(0)),
-            "insert" | "reduce" => Some(MethodArity::Exact(2)),
-            "contains" | "index" | "count" | "join" | "map" | "filter" | "flat_map" | "any"
-            | "all" | "sort_by" | "chunk" | "group_by" | "zip" | "extend" | "remove" => Some(MethodArity::Exact(1)),
-            _ => None,
-        },
-        "map" => match name {
-            "len" | "keys" | "values" | "items" => Some(MethodArity::Exact(0)),
-            "has" | "contains" | "remove" | "update" => Some(MethodArity::Exact(1)),
-            "clear" | "copy" => Some(MethodArity::Exact(0)),
-            "pop" => Some(MethodArity::Between(1, 2)),
-            "setdefault" => Some(MethodArity::Exact(2)),
-            "get" => Some(MethodArity::Between(1, 2)),
-            _ => None,
-        },
-        "string" => match name {
-            "len" | "upper" | "lower" | "trim" | "lstrip" | "rstrip" | "capitalize"
-            | "swapcase" | "title" | "words" | "splitlines" | "chars" | "char_count" => Some(MethodArity::Exact(0)),
-            "find" => Some(MethodArity::Between(1, 2)),
-            "split" | "rsplit" => Some(MethodArity::Between(1, 2)),
-            "starts_with" | "ends_with" | "contains" | "count" | "rfind" | "partition" | "rpartition"
-            | "ljust" | "rjust" | "center" | "zfill" | "join" | "repeat" => {
-                Some(MethodArity::Exact(1))
-            }
-            "replace" => Some(MethodArity::Exact(2)),
-            _ => None,
-        },
-        _ => None,
-    };
-
-    let valid = match expected {
-        None => true,
-        Some(MethodArity::Exact(n)) => got == n,
-        Some(MethodArity::Between(lo, hi)) => (lo..=hi).contains(&got),
-        Some(MethodArity::AtLeast(n)) => got >= n,
-    };
-    if valid {
-        return Ok(());
-    }
-
-    let expected = match expected {
-        Some(MethodArity::Exact(n)) => format!("{n}"),
-        Some(MethodArity::Between(lo, hi)) => format!("{lo} or {hi}"),
-        Some(MethodArity::AtLeast(n)) => format!("at least {n}"),
-        None => unreachable!("invalid method arity was already accepted"),
-    };
-    Err(format!(
-        "method '{name}' on {receiver} expects {expected} argument(s), got {got}"
-    ))
 }
 
 #[cfg(test)]
@@ -1340,13 +1264,13 @@ mod tests {
     #[test]
     fn function_and_closure_calls_validate_arity() {
         let direct = crate::compile(
-            "fn f(x):\n    return x\nfn main():\n    f(1, 2)\n",
+            "fn f(x):\n    return x\nfn call(g):\n    g(1, 2)\nfn main():\n    call(f)\n",
             std::path::Path::new("."),
             false,
         )
         .unwrap();
         let err = Interp::new().run(&direct).unwrap_err();
-        assert!(err.contains("arity"), "unexpected error: {err}");
+        assert!(err.contains("the function expects 1 argument(s), got"), "unexpected error: {err}");
 
         let closure = crate::compile(
             "fn main():\n    let f = fn(x): x\n    f(1, 2)\n",
@@ -1355,7 +1279,7 @@ mod tests {
         )
         .unwrap();
         let err = Interp::new().run(&closure).unwrap_err();
-        assert!(err.contains("arity"), "unexpected error: {err}");
+        assert!(err.contains("the function expects 1 argument(s), got"), "unexpected error: {err}");
     }
 
     #[test]
@@ -1370,32 +1294,40 @@ mod tests {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Interp::new().run(&program)));
         assert!(result.is_ok(), "closure arity failure must not panic");
         let err = result.unwrap().unwrap_err();
-        assert!(err.contains("arity"), "unexpected error: {err}");
+        assert!(err.contains("the function expects 1 argument(s), got"), "unexpected error: {err}");
     }
 
     #[test]
     fn receiver_methods_reject_invalid_arity_without_panicking() {
+        // A struct with these methods, so that only the run can tell.
+        let methods = "struct Other:\n    n: int\nimpl Other:\n    fn insert(self):\n        pass\n    \
+                       fn contains(self):\n        pass\n    fn len(self, a):\n        pass\n    \
+                       fn get(self, a = 0, b = 0, c = 0):\n        pass\n    fn starts_with(self):\n        \
+                       pass\n    fn replace(self, a, b = 0, c = 0):\n        pass\n    fn ljust(self):\n        pass\n";
         let cases = [
-            "fn main():\n    let xs = []\n    xs.insert()\n",
-            "fn main():\n    let xs = []\n    xs.contains()\n",
-            "fn main():\n    let xs = []\n    xs.len(1)\n",
-            "fn main():\n    let m = {}\n    m.get()\n",
-            "fn main():\n    let m = {}\n    m.get(1, 2, 3)\n",
-            "fn main():\n    let s = \"\"\n    s.starts_with()\n",
-            "fn main():\n    let s = \"\"\n    s.replace(\"\")\n",
-            "fn main():\n    let s = \"\"\n    s.replace(\"\", \"\", \"\")\n",
-            "fn main():\n    let s = \"\"\n    s.ljust()\n",
+            ("xs.insert()", "[]"),
+            ("xs.contains()", "[]"),
+            ("xs.len(1)", "[]"),
+            ("m.get()", "{}"),
+            ("m.get(1, 2, 3)", "{}"),
+            ("s.starts_with()", "\"\""),
+            ("s.replace(\"\")", "\"\""),
+            ("s.replace(\"\", \"\", \"\")", "\"\""),
+            ("s.ljust()", "\"\""),
         ];
-        for src in cases {
-            let program = crate::compile(src, std::path::Path::new("."), false).unwrap();
+        for (call, value) in cases {
+            let receiver = call.split('.').next().unwrap();
+            let src = format!(
+                "{methods}fn call({receiver}):\n    {call}\nfn main():\n    let all = [1]\n    \
+                 all.push({value})\n    call(all[1])\n"
+            );
+            let program = crate::compile(&src, std::path::Path::new("."), false).unwrap();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Interp::new().run(&program)
             }));
             assert!(result.is_ok(), "invalid method arity must not panic: {src}");
-            assert!(
-                result.unwrap().is_err(),
-                "invalid method arity must fail: {src}"
-            );
+            let err = result.unwrap().unwrap_err();
+            assert!(err.contains("argument(s), got"), "{call}: {err}");
         }
     }
 }

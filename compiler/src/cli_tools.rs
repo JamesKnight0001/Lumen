@@ -1077,6 +1077,12 @@ pub fn lint_source(file: &str, src: &str) -> Result<Vec<LintWarning>, String> {
             _ => {}
         }
     }
+    warnings.extend(lumenc::unread_names::of_program(&prog).into_iter().map(|w| LintWarning {
+        code: "L0006",
+        file: file.to_string(),
+        line: w.line,
+        message: w.message,
+    }));
     Ok(warnings)
 }
 

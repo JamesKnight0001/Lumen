@@ -10,6 +10,8 @@ mod statements;
 mod expressions;
 mod comprehension;
 mod short_forms;
+mod unpacking;
+mod mistakes;
 mod enums;
 mod fstring;
 use enums::*;
@@ -28,6 +30,15 @@ pub struct Parser {
     // and a counter for the fresh temp names. See plan/match-design.md.
     mprelude: Vec<Stmt>,
     mtemp: usize,
+    /// Whether `return`, or `break` and `continue`, can stand here.
+    in_fn: bool,
+    in_loop: bool,
+    /// The structs without attributes; `@cfg` can choose one of several.
+    structs: Vec<String>,
+    /// The other modules of `import a, b`.
+    more_items: Vec<Item>,
+    /// Where the last `x in xs` ended, and its operator.
+    member_end: Option<(usize, usize)>,
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
     enums: EnumMap,
@@ -53,6 +64,11 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            in_fn: false,
+            in_loop: false,
+            structs: Vec::new(),
+            more_items: Vec::new(),
+            member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
         }
@@ -67,6 +83,11 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            in_fn: false,
+            in_loop: false,
+            structs: Vec::new(),
+            more_items: Vec::new(),
+            member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
         }
@@ -171,8 +192,13 @@ impl Parser {
         ) {
             Ok(())
         } else {
+            let help = match self.peek() {
+                Tok::Comma => "; several values need brackets, as in `[a, b]`",
+                Tok::Else => "; it starts a line of its own below its `if`, and a value is chosen with `a if x else b`",
+                _ => "",
+            };
             Err(format!(
-                "{}: expected the end of the line, found {}",
+                "{}: expected the end of the line, found {}{help}",
                 self.place(self.pos),
                 self.peek()
             ))
@@ -180,13 +206,7 @@ impl Parser {
     }
 
     pub fn parse_program(&mut self) -> PResult<Program> {
-        self.parse_items().map_err(|error| {
-            let help = crate::other_languages::syntax_help(&self.toks, self.pos);
-            match help.filter(|_| error.contains(": expected ")) {
-                Some(help) => format!("{error}; {help}"),
-                None => error,
-            }
-        })
+        self.parse_items().map_err(|error| mistakes::explain(&self.toks, self.pos, error))
     }
 
     fn parse_items(&mut self) -> PResult<Program> {
@@ -246,6 +266,7 @@ impl Parser {
                 items.push(Item::Stmt(p));
             }
             items.push(item);
+            items.append(&mut self.more_items);
             self.skip_newlines();
         }
         // Rewrite every NAME.Variant access into its discriminant string.
@@ -299,6 +320,9 @@ impl Parser {
 }
 
 struct MatchArm {
+    line: u32,
+    /// The guard is a part of `cond`.
+    guarded: bool,
     cond: Option<Expr>,
     binding: Option<String>,
     destructure: Vec<(String, Expr)>,
@@ -322,7 +346,9 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             els,
         }],
         (Some(cond), Some(guard)) => {
-            let mut inner = Vec::new();
+            // The line of the guard. It stands here and not in front of the `if`,
+            // where `typecheck` would take the rest of the chain for a default.
+            let mut inner = vec![Stmt::SrcLine(arm.line)];
             for (bn, val) in &arm.destructure {
                 inner.push(Stmt::Let {
                     name: bn.clone(),
@@ -345,7 +371,7 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             }]
         }
         (None, Some(guard)) => {
-            let mut out = Vec::new();
+            let mut out = vec![Stmt::SrcLine(arm.line)];
             if let Some(name) = &arm.binding {
                 out.push(Stmt::Let {
                     name: name.clone(),
@@ -463,7 +489,16 @@ fn inject_finally_stmt(s: &mut Stmt, fin: &[Stmt], tmp: &mut usize) {
 impl Parser {
     fn parse_top(&mut self) -> PResult<Expr> {
         self.skip_newlines();
-        self.parse_expr()
+        let value = self.parse_expr()?;
+        self.skip_newlines();
+        if !self.check(&Tok::Eof) {
+            return Err(format!(
+                "{}: expected the end of the file, found {}; an operator is missing before it",
+                self.place(self.pos),
+                self.peek()
+            ));
+        }
+        Ok(value)
     }
 }
 
@@ -603,24 +638,9 @@ mod tests {
         // Parser is public and must also remain panic-free for an incomplete
         // caller-provided token stream without a trailing Eof token.
         let toks = vec![
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::Ident("f".into()),
-                line: 1,
-                col: 1,
-                start: 1,
-            },
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::LParen,
-                line: 1,
-                col: 2,
-                start: 2,
-            },
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::Ident("x".into()),
-                line: 1,
-                col: 3,
-                start: 3,
-            },
+            crate::lexer::Token::without_text(crate::lexer::Tok::Ident("f".into()), 1),
+            crate::lexer::Token::without_text(crate::lexer::Tok::LParen, 1),
+            crate::lexer::Token::without_text(crate::lexer::Tok::Ident("x".into()), 1),
         ];
         let result = std::panic::catch_unwind(|| Parser::new(toks).parse_program());
         assert!(result.is_ok(), "truncated token stream must not panic");

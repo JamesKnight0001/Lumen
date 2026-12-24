@@ -347,11 +347,6 @@ pub struct TlsSession {
     extra: Vec<u8>,
 }
 
-fn tls_table() -> &'static Mutex<Vec<Option<TlsSession>>> {
-    static T: OnceLock<Mutex<Vec<Option<TlsSession>>>> = OnceLock::new();
-    T.get_or_init(|| Mutex::new(vec![None]))
-}
-
 const SEC_E_INCOMPLETE_MESSAGE: i32 = 0x80090318u32 as i32;
 const TLS_REQUEST: u32 = 0x0000_811c;
 /// The connection ended in the handshake.
@@ -599,43 +594,5 @@ fn handshake(
             return Err(TLS_CUT);
         }
         in_buf.extend_from_slice(&tmp[..n as usize]);
-    }
-}
-
-pub fn tls_connect(host: &str, port: u16) -> i64 {
-    let Some(sock) = tcp_connect_any(host, port) else { return -1 };
-    let Ok(sess) = TlsSession::open(sock, host, false) else {
-        unsafe { closesocket(sock); }
-        return -1;
-    };
-    let mut t = tls_table().lock().unwrap();
-    for (i, slot) in t.iter_mut().enumerate().skip(1) {
-        if slot.is_none() {
-            *slot = Some(sess);
-            return i as i64;
-        }
-    }
-    t.push(Some(sess));
-    (t.len() - 1) as i64
-}
-
-pub fn tls_send(h: i64, data: &[u8]) -> i64 {
-    let mut t = tls_table().lock().unwrap();
-    let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else { return -1 };
-    if sess.send(data) { data.len() as i64 } else { -1 }
-}
-
-pub fn tls_recv(h: i64, max_bytes: usize) -> Vec<u8> {
-    let mut t = tls_table().lock().unwrap();
-    let Some(sess) = t.get_mut(h as usize).and_then(|s| s.as_mut()) else { return Vec::new() };
-    let mut out = sess.recv_record().unwrap_or_default();
-    out.truncate(max_bytes);
-    out
-}
-
-pub fn tls_close(h: i64) {
-    let mut t = tls_table().lock().unwrap();
-    if let Some(sess) = t.get_mut(h as usize).and_then(|slot| slot.take()) {
-        sess.close();
     }
 }

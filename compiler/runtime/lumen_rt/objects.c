@@ -91,23 +91,33 @@ void lumen_list_push(LumenVal lst, LumenVal v) {
     l->items[l->len] = v;
     l->len = next_len;
 }
+__attribute__((noinline, cold)) static void index_fail(int64_t i, size_t len, const char *of, const char *what) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "index out of range: %lld, but the %s has %zu %s%s", (long long)i, of, len, what,
+             len == 1 ? "" : "s");
+    lumen_die(msg);
+}
 LumenVal lumen_list_get(LumenVal lst, int64_t i) {
     LumenList *l = unbox_ptr(lst);
     LumenVal v;
-    if (i < 0 || !list_at(l, (size_t)i, &v)) lumen_die("index out of range");
+    if (i < 0 || !list_at(l, (size_t)i, &v)) index_fail(i, l->len, "list", "item");
     return v;
 }
 static __attribute__((noinline)) void list_set_shared(LumenList *l, int64_t i, LumenVal v) {
     gc_share(v);
     LumenLock *held = change_begin(l, &l->state);
-    if (i < 0 || (size_t)i >= l->len) change_fail(held, &l->state, "index out of range");
+    if (i < 0 || (size_t)i >= l->len) {
+        size_t len = l->len;
+        change_end(held, &l->state);
+        index_fail(i, len, "list", "item");
+    }
     __atomic_store_n(&l->items[i], v, __ATOMIC_RELAXED);
     change_end(held, &l->state);
 }
 void lumen_list_set(LumenVal lst, int64_t i, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     if (is_shared(l)) { list_set_shared(l, i, v); return; }
-    if (i < 0 || (size_t)i >= l->len) { lumen_die("index out of range"); }
+    if (i < 0 || (size_t)i >= l->len) { index_fail(i, l->len, "list", "item"); }
     l->items[i] = v;
 }
 enum {
@@ -297,9 +307,15 @@ static size_t lumen_edit_distance(const char *a, const char *b) {
     return prev[lb];
 }
 
+static int is_enum_struct(const LumenStruct *s);
 /* Missing-field error worded as the interpreter and VM word it:
    struct 'P' has no field 'y'; did you mean 'x'? */
 static void lumen_die_no_field(LumenStruct *s, const char *fname) {
+    if (is_enum_struct(s)) {
+        char b[256];
+        snprintf(b, sizeof b, "enum '%s' has no field '%s'; read the payloads of a variant with match", lumen_source_name(s->name), fname);
+        lumen_die(b);
+    }
     size_t limit = strlen(fname) <= 4 ? 1 : 2, best_d = (size_t)-1;
     const char *best = NULL;
     for (size_t i = 0; i < s->nfields; i++) {
@@ -377,7 +393,7 @@ static double rt_number(LumenVal v, const char *who) {
     snprintf(message, sizeof message, "%s: expected a number", who);
     lumen_die(message);
 }
-/* A value's type for an error message: what type() says, or a struct's name. */
+/* What type() says. */
 static const char *lumen_kind_name(LumenVal v) {
     if (is_double(v)) return "f64";
     if (is_int(v)) return "i64";
@@ -742,10 +758,21 @@ int lumen_truthy(LumenVal v) {
             return (int)(rv & 1);
         }
     }
-    lumen_die("condition must be a bool (Lumen has strict truthiness)");
+    {
+        LumenObj *o = lumen_is_ptr(v) ? unbox_ptr(v) : NULL;
+        int number = is_double(v) || is_int(v);
+        int sized = o && (o->kind == OBJ_STR || o->kind == OBJ_LIST || o->kind == OBJ_MAP);
+        char msg[200];
+        snprintf(msg, sizeof msg, "condition must be a bool, got %.80s; compare it, as in %s", lumen_kind_name(v),
+                 number ? "`x != 0`" : sized ? "`len(x) > 0` or `x != nil`" : "`x != nil`");
+        lumen_die(msg);
+    }
 }
 
-/* The equality of map keys: lists and maps count by identity. */
+/* The equality of map keys: lists, maps and structs count by identity, enum
+   values by their contents. */
+static int counts_by_payload(LumenVal v);                 /* enum_values.c */
+static int enums_eq(LumenVal a, LumenVal b, int depth);
 static int keys_eq(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
         void *fn = lumen_find_op(a, LUMEN_OP_EQ);
@@ -767,6 +794,7 @@ static int keys_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
+        if (counts_by_payload(a)) return enums_eq(a, b, 0);
         // The same object matched the pointer check above, and distinct
         // objects are unequal. The interpreter's values_eq does the same.
         return 0;

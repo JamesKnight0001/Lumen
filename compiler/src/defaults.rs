@@ -3,6 +3,7 @@
 //! merged and before desugar, so both backends see fully-applied calls - no
 //! codegen/interp changes, no runtime cost, output stays byte-identical.
 use crate::ast::*;
+use crate::builtin_names::children;
 use std::collections::HashMap;
 
 // fn name -> its param defaults (None = required, Some = has a default expr).
@@ -13,6 +14,9 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
     for item in prog.iter() {
         match item {
             Item::Fn(f) => {
+                if f.params.iter().any(|p| p.is_rest) {
+                    continue; // call_args.rs has put its arguments in order
+                }
                 let ds: Vec<Option<Expr>> = f.params.iter().map(|p| p.default.clone()).collect();
                 validate(&f.name, &ds)?;
                 if ds.iter().any(|d| d.is_some()) {
@@ -23,7 +27,7 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
             // defaults pass cannot know the receiver type). Validate the shape
             // here so a bad signature fails before codegen.
             Item::Struct(s) => {
-                for m in &s.methods {
+                for m in s.methods.iter().filter(|m| !m.params.iter().any(|p| p.is_rest)) {
                     let ds: Vec<Option<Expr>> =
                         m.params.iter().map(|p| p.default.clone()).collect();
                     validate(&format!("{}.{}", s.name, m.name), &ds)?;
@@ -344,7 +348,7 @@ impl ValueRefs {
                     }
                 }
             }
-            _ => {}
+            _ => children(e, &mut |c| self.walk_expr(c, defs)),
         }
     }
 }

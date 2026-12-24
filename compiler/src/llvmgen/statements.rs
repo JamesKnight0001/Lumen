@@ -612,18 +612,12 @@ impl LlvmGen {
             }
             Stmt::Raise(e) => {
                 let v = self.gen_expr(e, ctx, out)?;
-                // mirror asm: stringify the raised value before raising, so
-                // `raise 404` becomes the message "404" (lumen_cstr only reads
-                // OBJ_STR; a raw int would yield an empty message otherwise).
-                self.need("lumen_to_str", "i64 @lumen_to_str(i64)");
                 self.need("lumen_raise", "i64 @lumen_raise(i64)");
                 self.need("lumen_reraise", "i64 @lumen_reraise(i64)");
                 let reraise = crate::desugar::is_cleanup_reraise(e);
                 let raise = if reraise { "lumen_reraise" } else { "lumen_raise" };
-                let s = self.vreg();
-                let _ = writeln!(out, "  {s} = call i64 @lumen_to_str(i64 {v})");
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @{raise}(i64 {s})");
+                let _ = writeln!(out, "  {r} = call i64 @{raise}(i64 {v})");
             }
             Stmt::Try {
                 body,
@@ -672,9 +666,14 @@ impl LlvmGen {
         }
         let mut all_term = true;
         let line = ctx.dbg_line;
-        for (i, (c, b)) in branches.iter().enumerate() {
+        for (i, (c, b)) in branches.iter_mut().enumerate() {
             if i > 0 {
-                ctx.dbg_line = line;
+                let (own, body) = crate::ast::elif_line(b);
+                match own {
+                    Some(n) => self.gen_stmt(&Stmt::SrcLine(n), ctx, out, &mut false)?,
+                    None => ctx.dbg_line = line,
+                }
+                *b = body;
                 ctx.local_kinds = base.clone();
                 ctx.var_types = base_types.clone();
             }
@@ -1374,9 +1373,9 @@ impl LlvmGen {
         // locals live in allocas (and we reload on every read), so values stay
         // valid after the longjmp lands in the catch block.
         let (push, caught) = if crate::desugar::is_cleanup_var(catch_var) {
-            ("lumen_try_push_cleanup", "lumen_cleanup_msg")
+            ("lumen_try_push_cleanup", "lumen_caught_cleanup")
         } else {
-            ("lumen_try_push", "lumen_caught_msg")
+            ("lumen_try_push", "lumen_caught")
         };
         self.need(push, &format!("ptr @{push}()"));
         self.need("lumen_try_pop", "void @lumen_try_pop()");

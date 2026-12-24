@@ -1,0 +1,116 @@
+# Several structs have a method of one name with other parameters. When the type
+# of the receiver is only known at run time, the call follows the receiver.
+
+struct Client:
+    name: str
+    sent: list
+
+struct Member:
+    nick: str
+
+struct Stack:
+    items: list
+
+trait Greeter:
+    fn name_of(self)
+    fn greet(self, word="hi", mark="!"): return word + " " + self.name_of() + mark
+
+struct Cat:
+    name: str
+
+struct Guest:
+    name: str
+
+impl Greeter for Cat:
+    fn name_of(self): return self.name
+
+impl Guest:
+    fn greet(self, *words, end="."): return self.name + " " + str(words) + end
+
+impl Client:
+    fn send(self, *lines, sep="|"):
+        self.sent.push(len(lines))
+        return self.name + ": " + sep.join([str(l) for l in lines])
+    async fn deliver(self, *lines):
+        return self.name + " got " + str(len(lines))
+    fn each(self, *items):
+        for x in items: yield x
+
+impl Member:
+    fn send(self, text, loud=false):
+        return self.nick + " <- " + str(text) + ("!" if loud else "")
+    async fn deliver(self, text):
+        return self.nick + " got " + str(text)
+    fn each(self, n, step=1):
+        for i in 0..n: yield i * step
+
+impl Stack:
+    fn push(self, *items):
+        for x in items: self.items.push(x)
+        return self
+    fn sort(self, key=nil): return "stack sorted"
+    fn count(self, what, twice=false): return "stack count"
+
+fn say(log, value):
+    log.push(value)
+    return value
+
+fn first(log, value):
+    log.push("receiver")
+    return value
+
+fn calls():
+    let all = [Client("c", []), Member("m")]
+    # One argument, and the packed form of the other struct.
+    for x in all: print(x.send("one"))
+    for x in all: print(x.send(5))
+    # A named argument that only one of them has.
+    for x in all:
+        try: print(x.send("a", sep="+"))
+        catch e: print("wrong:", e)
+        try: print(x.send("a", loud=true))
+        catch e: print("wrong:", e)
+        try: print(x.send("a", "b", "c"))
+        catch e: print("wrong:", e)
+        try: print(x.send())
+        catch e: print("wrong:", e)
+    # Receiver and arguments are evaluated once, in order.
+    let log = []
+    for x in all: print(first(log, x).send(say(log, 1)), log)
+    # A list, a map and a string keep their own methods.
+    for box in [Stack([]), [0]]:
+        box.push(7)
+        box.push([8, 9])
+        print(box.items if len(log) == 0 else str(box))
+    for box in [Stack([]), [3, 1, 2]]:
+        print(box.count(1))
+        let key = fn(v) = 0 - v
+        print(box.sort(key=key), box)
+    # A list spread into `*lines`.
+    let lines = [1, 2]
+    for x in all:
+        try: print(x.send(*lines))
+        catch e: print("wrong:", e)
+    # No such method.
+    for x in [5, nil, "s", [1], {"a": 1}]:
+        try: print(x.send("a"))
+        catch e: print("no method")
+    # Generators, and a method that a trait gives.
+    for x in all: print([v for v in x.each(3)])
+    for x in [Cat("Tom"), Guest("Ann")]: print(x.greet(), x.greet("yo"))
+
+# A variable with the name of a builtin changes nothing.
+fn add_to(type, value):
+    type.push(value)
+    return type
+
+async fn talk():
+    for x in [Client("c", []), Member("m")]:
+        print(await x.deliver("text"))
+        let text = await x.deliver(await x.deliver(1))
+        print(text)
+
+async fn main():
+    calls()
+    print(add_to(Stack([]), 4), add_to([3], 4))
+    await talk()

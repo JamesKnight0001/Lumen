@@ -1,0 +1,47 @@
+# A number that loses bits on its way to C is refused, on every engine. One
+# that only changes its sign at the same width is not: flags and handles do
+# that. An address, a buffer and nil can go to any parameter of one word.
+import cffi
+
+extern "C":
+    fn isupper(c: u8) -> i32
+    fn isdigit(c: i16) -> i32
+    fn labs(n: i32) -> i32
+    fn toupper(c: u32) -> i32
+    fn llabs(n: u64) -> i64
+    fn isalpha(c: bool) -> i32
+    fn strlen(text: str) -> u64
+    fn memcmp(a: ptr, b: ptr, n: u64) -> i32
+    fn strtol(text: str, stop: i64, base: i32) -> i32
+
+fn attempt(what, call):
+    try:
+        print(what, call())
+    catch e:
+        print(what, "error:", e)
+
+fn main():
+    let buffer = cffi.cbuf(8)
+    for v in [65, 321, -1, -191, -129, 65.0, true, nil, buffer]:
+        attempt("u8", fn() = isupper(v) != 0)
+    for v in [53, 65535, 65589, -32769, 53.5]:
+        attempt("i16", fn() = isdigit(v) != 0)
+    for v in [-7, 2147483647, 4294967291, 1 << 40, -2147483649, 2.9, "7", nil]:
+        attempt("i32", fn() = labs(v))
+    for v in [97, -1, 4294967296, buffer]:
+        attempt("u32", fn() = toupper(v))
+    for v in [-5, 5, 2.0, nil, "5"]:
+        attempt("u64", fn() = llabs(v))
+    attempt("u64", fn() = llabs(give(buffer)) == cffi.addr(buffer))
+    for v in [true, false, 0, 1, 2, 1.0, nil]:
+        attempt("bool", fn() = isalpha(v))
+    for v in ["four", "nul\0inside", buffer, cffi.addr(buffer), 1.5, true]:
+        attempt("str", fn() = strlen(v))
+    for v in [buffer, cffi.addr(buffer), "\0\0\0\0", 0.0, false]:
+        attempt("ptr", fn() = memcmp(v, buffer, 4))
+    # The compiler knows these types, and has the same rule.
+    print(memcmp("\0\0", buffer, 2), strlen(buffer), strlen(cffi.addr(buffer)))
+    print(strtol("12", nil, 10), strtol("13", buffer, 10), labs(true))
+
+fn give(v):
+    return v

@@ -1,0 +1,7 @@
+error: undefined variable: value
+5
+15
+error: undefined variable: list_of_names
+1 2
+not read
+error: undefined variable: never

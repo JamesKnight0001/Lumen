@@ -10,7 +10,9 @@ use crate::ast::{
     ArrayLen, BinOp, Expr, FStrPart, FnDef, Item, Program, Stmt, Type, UnOp,
 };
 use std::collections::{HashMap, HashSet};
+use crate::interp::Value;
 use crate::lstr::LStr;
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -20,6 +22,25 @@ enum ConstVal {
     Bool(bool),
     Str(Arc<LStr>),
     Nil,
+}
+
+/// `v as ty` for a constant, with the rules of a cast at run time.
+fn cast_const(v: ConstVal, ty: &Type) -> Result<ConstVal, String> {
+    let value = match &v {
+        ConstVal::Int(n) => Value::Int(*n),
+        ConstVal::Float(x) => Value::Float(*x),
+        ConstVal::Bool(b) => Value::Bool(*b),
+        ConstVal::Nil => Value::Nil,
+        // The address of a text is known only when the program runs.
+        ConstVal::Str(_) if crate::casts::is_address(ty) => return Ok(v),
+        ConstVal::Str(s) => Value::Str(Rc::new(LStr::clone(s))),
+    };
+    Ok(match crate::casts::cast(&value, ty)? {
+        Value::Int(n) => ConstVal::Int(n),
+        Value::Float(x) => ConstVal::Float(x),
+        Value::Bool(b) => ConstVal::Bool(b),
+        _ => v,
+    })
 }
 
 impl ConstVal {
@@ -414,23 +435,10 @@ fn eval_expr(
         Expr::Cast { expr, ty } => {
             let sub64 = full64 || matches!(ty, Type::Named(t) if t == "u64");
             let v = eval_expr(expr, raw, resolved, visiting, program, ptr_size, sub64)?;
-            match (v, ty) {
-                (ConstVal::Int(n), Type::Named(t)) if t == "u64" => Ok(ConstVal::Int(n)),
-                (ConstVal::Int(n), Type::Named(t)) if t == "i64" || t == "int" => {
-                    Ok(ConstVal::Int(wrap(n)))
-                }
-                (ConstVal::Int(n), Type::Named(t)) if t == "u32" => {
-                    Ok(ConstVal::Int((n as u32) as i64))
-                }
-                (ConstVal::Int(n), Type::Named(t)) if t == "i32" => {
-                    Ok(ConstVal::Int((n as i32) as i64))
-                }
-                (ConstVal::Int(n), Type::Ptr(_)) => Ok(ConstVal::Int(n)),
-                (v, _) => Ok(v),
-            }
+            cast_const(v, ty)
         }
         _ => Err(
-            "the value is not known at compile time; use `static`, or a function that makes the value"
+            "the value is not known at compile time; write `let` instead of `const`"
                 .into(),
         ),
     }

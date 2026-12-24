@@ -8,6 +8,7 @@ const NAMES: &[&str] = &[
     "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
     "zfill", "words", "chars", "char_count", "splitlines", "rsplit", "partition", "rpartition",
+    "isalnum", "isalpha", "isdigit", "islower", "isspace", "isupper",
 ];
 
 pub(crate) fn is_string_method(name: &str) -> bool {
@@ -191,6 +192,14 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             }
             new(out)
         }
+        // As in Python for ASCII text: false for "", and a letter outside ASCII
+        // is no letter here, as for `upper`.
+        "isalnum" => Value::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_alphanumeric)),
+        "isalpha" => Value::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_alphabetic)),
+        "isdigit" => Value::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_digit)),
+        "isspace" => Value::Bool(!s.is_empty() && s.iter().all(is_space)),
+        "islower" => Value::Bool(s.iter().any(u8::is_ascii_lowercase) && !s.iter().any(u8::is_ascii_uppercase)),
+        "isupper" => Value::Bool(s.iter().any(u8::is_ascii_uppercase) && !s.iter().any(u8::is_ascii_lowercase)),
         "swapcase" => {
             let swap = |b: &u8| if b.is_ascii_uppercase() { b.to_ascii_lowercase() } else { b.to_ascii_uppercase() };
             new(s.iter().map(swap).collect())

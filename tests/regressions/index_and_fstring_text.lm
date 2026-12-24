@@ -1,0 +1,24 @@
+# An index error names the index and the length, and `{n=}` in an f-string
+# writes the text of the expression too.
+fn fails(call):
+    try: print(call())
+    catch e: print(e)
+
+let xs = [1, 2, 3]
+let i = 5
+fails(fn() = xs[i])
+fails(fn() = xs[-1])
+fails(fn() = [][0])
+fails(fn() = [7][1])
+fails(fn() = "abc"[3])
+fails(fn() = "a"[-1])
+fn put(k):
+    let ys = [1, 2]
+    ys[k] = 1
+    return ys
+fails(fn() = put(1))
+fails(fn() = put(2))
+fn typed(ys: list[int], k: int) -> int: return ys[k]
+fails(fn() = typed([1], 1))
+let m = {"a": "text"}
+print(f"{i=} {i = } {xs[0] + 1=} {m["a"]=} {i==5} {i=:>4}|")

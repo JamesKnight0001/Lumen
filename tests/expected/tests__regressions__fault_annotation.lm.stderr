@@ -1,0 +1,7 @@
+runtime error[E0006]: type error in 'more' of 'Order.add': expected 'int', found 'str'
+  --> fault_annotation.lm:10:9
+    10 |         order.add(a)
+       |         ^
+stack trace:
+  #0 add
+  #1 restock

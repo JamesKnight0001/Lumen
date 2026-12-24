@@ -1,0 +1,52 @@
+# A function that is stored in a field is called like a method.
+struct Button:
+    name: str
+    on_click: any
+    clicks: int
+
+struct Menu:
+    title: str
+
+impl Menu:
+    fn on_click(self, what): return f"{self.title} menu: {what}"
+
+struct Node:
+    data: float
+    back: any
+    get: any
+
+impl Button:
+    fn click(self):
+        self.clicks += 1
+        return self.on_click(self.name)
+
+let b = Button("save", fn(name) = f"clicked {name}", 0)
+print(b.click(), b.clicks)
+print(b.on_click("x"), (b.on_click)("y"))
+for x in [b, Menu("File")]:
+    print(x.on_click("?"))
+
+# With different numbers of arguments, and the name of a builtin method.
+let n = Node(1.5, nil, fn(k) = k * 2)
+n.back = fn() = n.data
+print(n.back())
+n.back = fn(a, b, c) = [a, b, c]
+print(n.back(nil, "a", [n.data]))
+n.back = fn(a) = [a]
+print(n.back(nil), n.back(""))
+for thing in [n, {21: "from the map"}]:
+    print(thing.get(21))
+let f = n.get
+print(f(4), type(n.get))
+b.on_click = fn():
+    b.clicks = 100
+    return "no arguments"
+print(b.on_click(), b.clicks)
+
+fn fails(what, call):
+    try: print(what, call())
+    catch e: print(what, "->", e)
+
+n.back = nil
+fails("nil", fn() = n.back())
+fails("wrong count", fn() = b.on_click(1))

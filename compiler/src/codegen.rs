@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 mod analysis;
+mod contracts;
 mod memory;
 mod exports;
 mod statements;
+mod statics;
 mod expressions;
 mod numbers;
 mod calls;
@@ -57,6 +59,8 @@ pub struct Codegen {
     cur_line: u32,
 
     cabi: crate::cabi::CLayout,
+    /// Names of the statics, see `statics.rs`.
+    statics: Vec<String>,
 }
 
 struct FnCtx {
@@ -143,6 +147,7 @@ impl Codegen {
             mir_sigs: crate::mir::SigMap::default(),
             cur_line: 0,
             cabi: crate::cabi::CLayout::default(),
+            statics: Vec::new(),
         }
     }
 
@@ -357,9 +362,6 @@ impl Codegen {
                 Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") => {
                     return Err("@nogc/@gpu requires the LLVM backend".into());
                 }
-                Item::Static { .. } => {
-                    return Err("static declarations require the LLVM backend".into());
-                }
                 Item::Struct(s) if s.methods.iter().any(|m| m.has_attr("nogc")) => {
                     return Err("@nogc methods require the LLVM backend".into());
                 }
@@ -393,6 +395,8 @@ impl Codegen {
         prog: &Program,
         exports: Option<&ExportPlan>,
     ) -> Result<String, String> {
+        let lowered = statics::lower(prog, &mut self.statics)?;
+        let prog = lowered.as_ref().unwrap_or(prog);
         let is_lib = exports.is_some();
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.int_info = crate::types::analyze(prog);
@@ -611,9 +615,10 @@ impl Codegen {
         out.push_str(&self.field_tables);
         out.push_str(&self.rodata);
         out.push_str(&self.dyn_tables);
-        if !self.lit_data.is_empty() {
+        if !self.lit_data.is_empty() || !self.statics.is_empty() {
             out.push_str("\n    .data\n");
             out.push_str(&self.lit_data);
+            out.push_str(&self.static_words());
         }
         Ok(peephole(&out))
     }

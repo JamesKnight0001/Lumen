@@ -215,8 +215,8 @@ impl Vm {
                     Value::Func(d, c) => vm.call_func_value(d, c, cb_args),
                     Value::Struct { .. } => vm
                         .try_dunder(cb.clone(), "__call__", cb_args)
-                        .ok_or_else(|| format!("list.{}: callback must be fn, got {}", mname, cb))?,
-                    other => Err(format!("list.{}: callback must be fn, got {}", mname, other)),
+                        .ok_or_else(|| crate::interp::cannot_call(cb))?,
+                    other => Err(crate::interp::cannot_call(other)),
                 }
             };
             if matches!(
@@ -351,6 +351,7 @@ impl Vm {
         if let Value::Struct { ref name, .. } = recv {
             if let Some(fid) = self.prog.method_id(name, mname) {
                 let mdef = self.prog.fn_defs[fid as usize].clone();
+                crate::arity::check_struct_method(name, &mdef, args.len())?;
                 let mut full_args = Vec::with_capacity(1 + args.len());
                 full_args.push(recv);
                 full_args.extend(args);
@@ -366,6 +367,7 @@ impl Vm {
                 }
                 return self.call_fn_id(fid as usize, full_args);
             }
+            let mname = crate::imports::source_name(mname);
             let mut msg = format!("no method '{}' on struct '{}'", mname, crate::imports::source_name(name));
             let known = self.prog.methods.get(&**name);
             if let Some(hint) = known.and_then(|m| {
@@ -377,22 +379,7 @@ impl Vm {
         }
 
         let _ = (values_eq, num_of, LumenMap::default);
-        let kind = match &recv {
-            Value::List(_) => "list",
-            Value::Map(_) => "map",
-            Value::Str(_) => "str",
-            Value::Int(_) => "int",
-            Value::Float(_) => "float",
-            Value::Bool(_) => "bool",
-            Value::Nil => "nil",
-            Value::Func(..) => "function",
-            Value::CBuf(_) => "byte buffer",
-            Value::Struct { .. } => "struct",
-        };
-        match crate::interp::builtin_method_hint(&recv, mname) {
-            Some(h) => Err(format!("no method '{}' on {}; did you mean '{}'?", mname, kind, h)),
-            None => Err(format!("no method '{}' on {}", mname, kind)),
-        }
+        Err(crate::interp::no_method(&recv, mname))
     }
 }
 

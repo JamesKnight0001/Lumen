@@ -15,6 +15,7 @@ use crate::exports::{
 use std::collections::HashMap;
 use std::fmt::Write;
 
+mod contracts;
 mod exports;
 mod memory;
 mod recursion;
@@ -119,13 +120,7 @@ pub struct LlvmGen {
 // deliberately conservative: only literals, constructors, self, annotated
 // fields/params, and locals copied from those are treated as known. Anything
 // else is Unknown and must resolve without guessing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RecvKind {
-    Struct(String),
-    List,
-    Map,
-    Str,
-}
+use crate::dispatch::RecvKind;
 
 // A local variable lives in an alloca; we load/store its i64 by name.
 struct Ctx {
@@ -552,11 +547,7 @@ impl LlvmGen {
     ) -> Result<String, String> {
         let is_lib = exports.is_some();
         let ptr_size = if self.target_triple.starts_with("wasm32") { 4 } else { 8 };
-        let data_model = if self.target_triple.contains("linux") || self.target_triple.contains("darwin") {
-            crate::cabi::DataModel::Lp64
-        } else {
-            crate::cabi::DataModel::Llp64
-        };
+        let data_model = self.data_model();
         self.cabi = crate::cabi::CLayout::from_program_full(
             prog,
             &HashMap::new(),

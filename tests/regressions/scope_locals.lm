@@ -1,0 +1,75 @@
+# An assignment in a function makes a variable of that function, on every
+# engine, also when the top level or another function uses the same name.
+let y = "top"
+count = 7
+
+fn first():
+    y = 1
+    count = 2
+    return y + count
+
+fn second():
+    y = 10
+    for k in 0..3:
+        y += k
+    return y
+
+fn branches(flag):
+    if flag:
+        found = "yes"
+    else:
+        found = "no"
+    return found
+
+fn loops(n):
+    for i in 0..n:
+        if i > 0:
+            print("before", last)
+        last = i
+    return last
+
+fn kept(n):
+    for i in 0..n:
+        if i > 0:
+            print("kept", x)
+        let x = i * 2
+    return x
+
+fn param(y):
+    y = y + 1
+    return y
+
+print(first(), second(), first(), y, count)
+print(branches(true), branches(false))
+print(loops(3), kept(3))
+print(param(4), y)
+
+# A lambda changes the variable of the function around it. Its own names stay
+# its own.
+fn counter():
+    n = 0
+    let step = fn():
+        n += 1
+        extra = n * 100
+        return extra
+    step()
+    return [step(), n]
+print(counter())
+
+let set = fn():
+    y = "changed"
+    fresh = 5
+    return fresh
+print(set(), y)
+
+fn recurse():
+    fact = fn(n) = 1 if n < 2 else n * fact(n - 1)
+    return fact(5)
+print(recurse())
+
+# A lambda at the top level may use a name that gets its value further down.
+let late = fn() = later + 1
+later = 41
+print(late())
+later = 1
+print(late())

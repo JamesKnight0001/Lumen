@@ -8,16 +8,28 @@ fn error_of(source: &str) -> String {
 }
 
 #[test]
-fn a_keyword_argument_that_is_a_word_of_lumen_gets_the_same_message() {
-    for source in ["print(\"a\", end=\"\")\n", "print(open(\"f\", with=1))\n"] {
-        let error = error_of(source);
-        assert!(error.contains("arguments cannot be named with `=`"), "{error}");
+fn a_named_argument_may_be_a_word_of_lumen() {
+    for (source, wanted) in [
+        ("print(\"a\", with=1)\n", "`print` has no parameter `with`; it has `sep`, `end`, `flush`"),
+        ("fn f(a): return a\nprint(f(for=1))\n", "`f` has no parameter `for`; it has `a`"),
+    ] {
+        let error = match lumenc::compile(source, std::path::Path::new("."), false) {
+            Ok(_) => panic!("compiled: {source}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(wanted), "{error}");
     }
 }
 
 #[test]
 fn repr_and_conversions_in_f_strings_name_str() {
-    let error = error_of("print(repr(1))\n");
+    // `repr` is a free name, so the error comes after parsing.
+    let file = std::env::temp_dir().join(format!("lumen_repr_{}.lm", std::process::id()));
+    std::fs::write(&file, "print(repr(1))\n").unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let out = std::process::Command::new(lumen).arg("check").arg(&file).output().unwrap();
+    let _ = std::fs::remove_file(&file);
+    let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("write `str(x)`"), "{error}");
     let error = error_of("let x = 1\nprint(f\"{x!r}\")\n");
     assert!(error.contains("`!r` is not supported; write {str(x)}"), "{error}");

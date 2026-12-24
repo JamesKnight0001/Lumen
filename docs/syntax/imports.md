@@ -30,6 +30,10 @@ Run `lumen run main.lm` in that directory.
 | `import pkg.util` | `pkg/util.lm` | `util.format_name("Ada")` if the file defines `format_name` |
 | `from greet import shout` | `greet.lm` | `shout("ready")` |
 
+One line can name several modules, `import math, json as j`, and several names,
+`from greet import shout, greeting`. Names in parentheses may stand on several
+lines.
+
 Built-in modules take the same forms:
 
 ```lumen
@@ -41,8 +45,10 @@ print(parse("[1, 2]").len())  # 2
 print(write({"a": 1}))       # {"a":1}
 ```
 
-An unqualified import of a built-in module name takes
-precedence over a file of that name. See [the standard library](stdlib.md).
+A file or package of the program that has the name of a
+[standard module](stdlib.md) hides that module: with a `math.lm` next to
+`main.lm`, `import math` in `main.lm` loads the file. Inside `math.lm` itself,
+`import math` is the standard module.
 
 A leading dot makes the path relative to the importing file. One dot
 starts in that file's directory, and each additional dot goes up one
@@ -70,9 +76,24 @@ its declarations enter the shared namespace. Otherwise Lumen loads
 ## Imported declarations and startup
 
 Imports contribute named functions, structs and their methods, top-level
-constants, and `extern` declarations. Imported top-level statements,
-including `let` bindings and calls, are skipped. Each imported file is
-loaded once by resolved path, even when multiple modules import it.
+constants, and `extern` declarations. Imported top-level statements, such as
+calls and `print`, are skipped. Each imported file is loaded once by resolved
+path, even when multiple modules import it.
+
+A function of an imported file can read the file's own top-level variables. The
+value of such a variable must come from one `let`, because no other statement of
+the file runs:
+
+```lumen
+# days.lm
+let names = ["Mon", "Tue", "Wed"]
+
+fn day(i):
+    return names[i]
+```
+
+These variables are private to the file. To share a value, use `pub const`,
+`pub static` or a function.
 
 Keep `main` in the entry file. An imported `fn main()` also enters the
 combined program and can become its automatic entry point when the entry
@@ -106,6 +127,10 @@ pub fn double(x) = scale(x)   # exported to importers
 When a module marks any declaration with `pub` (or `export`), only `pub`/`export` items are visible to importers; accessing a private symbol from outside raises a compile-time import error. Legacy modules without any `pub` declarations keep all top-level items visible for backward compatibility.
 
 ## Packages, manifests (`lumen.toml`), and tests
+
+The names of the parameters of a `pub fn`, and of the fields of a `pub struct`,
+are part of what a package promises: callers can write `scale(x, factor=2)`.
+Renaming one breaks such callers, so treat it like renaming the function.
 
 Lumen supports both modern multi-file `lumen.toml` + `lumen.lock` packages and single-file `lumen.pkg` dependencies. Create a reusable library package with:
 

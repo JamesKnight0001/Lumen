@@ -43,6 +43,8 @@ pub struct Param {
     // Default value for an omitted trailing arg (e.g. `fn f(a, b=10)`).
     pub default: Option<Expr>,
     pub is_restrict: bool,
+    /// `*name`: a list of the arguments that no other parameter takes.
+    pub is_rest: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,8 @@ pub struct Field {
     pub is_volatile: bool,
     /// Optional C bitfield width from `@bits(N)` on a `repr(C)` field.
     pub bit_width: Option<u8>,
+    /// `name: T = value`, for a struct that is made without this field.
+    pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +283,17 @@ pub enum Stmt {
     Yield(Option<Expr>),
 
     SrcLine(u32),
+}
+
+/// The line of the condition of an `elif`, and the statements to run. The
+/// parser puts that line in front of the block, because an `If` has no place
+/// for it: an error in the condition must not name the line of the `if`.
+pub fn elif_line(body: &[Stmt]) -> (Option<u32>, &[Stmt]) {
+    match body {
+        [Stmt::SrcLine(line), rest @ ..] if matches!(rest, [Stmt::SrcLine(_), ..]) => (Some(*line), rest),
+        [Stmt::SrcLine(line), ..] => (Some(*line), body),
+        _ => (None, body),
+    }
 }
 
 #[derive(Debug, Clone)]

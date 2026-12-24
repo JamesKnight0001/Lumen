@@ -1,6 +1,7 @@
 //! Evaluating expressions.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 use crate::int_ops;
 
 impl Interp {
@@ -21,7 +22,7 @@ impl Interp {
                 for c in captures {
                     caps.push(self.eval(c, env)?);
                 }
-                Ok(self.function_value(def, caps, env))
+                Ok(Value::new_func(def, caps))
             }
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
@@ -47,7 +48,7 @@ impl Interp {
                 .or_else(|| self.globals.borrow().get(n).cloned())
                 .or_else(|| {
                     let f = self.funcs.get(n)?.clone();
-                    Some(self.function_value(f, Vec::new(), env))
+                    Some(Value::new_func(f, Vec::new()))
                 })
                 .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
             Expr::FStr(parts) => {
@@ -212,19 +213,14 @@ impl Interp {
                 match (o, i) {
                     (Value::List(items), Value::Int(idx)) => {
                         let b = items.borrow();
-                        let idx = idx as usize;
-                        b.get(idx)
-                            .cloned()
-                            .ok_or_else(|| "index out of range".into())
+                        b.get(idx as usize).cloned().ok_or_else(|| index_error(idx, b.len(), "list"))
                     }
                     (Value::Str(s), Value::Int(idx)) => {
                         let b = s.as_bytes();
                         let i = idx as usize;
                         b.get(i)
-                            .map(|&byte| {
-                                Value::byte(byte)
-                            })
-                            .ok_or_else(|| "index out of range".into())
+                            .map(|&byte| Value::byte(byte))
+                            .ok_or_else(|| index_error(idx, b.len(), "string"))
                     }
                     (Value::Map(entries), key) => self
                         .map_get(&entries, &key)?
@@ -361,7 +357,7 @@ impl Interp {
                 }
                 let recv = self.eval(obj, env)?;
                 if let Value::List(ref items) = recv {
-                    check_method_arity("list", name, args.len())?;
+                    crate::arity::check(Kind::List, name, args.len())?;
                     match name.as_str() {
                         "len" => return Ok(Value::Int(items.borrow().len() as i64)),
                         "push" => {
@@ -528,7 +524,7 @@ impl Interp {
                     }
                 }
                 if let Value::Map(ref entries) = recv {
-                    check_method_arity("map", name, args.len())?;
+                    crate::arity::check(Kind::Map, name, args.len())?;
                     if map_methods::NAMES.contains(&name.as_str()) {
                         let vals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
                         if let Some(v) = map_methods::call(self, entries, name, &vals)? {
@@ -582,7 +578,7 @@ impl Interp {
                     }
                 }
                 if let Value::Str(ref s) = recv {
-                    check_method_arity("string", name, args.len())?;
+                    crate::arity::check(Kind::Str, name, args.len())?;
                     if is_string_method(name) {
                         let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
                         if let Some(v) = string_method(s, name, &argvals)? {
@@ -593,6 +589,7 @@ impl Interp {
 
                 if let Value::Struct { name: sname, .. } = &recv {
                     if let Some(m) = self.method(sname, name) {
+                        crate::arity::check_struct_method(sname, &m, args.len())?;
                         let mut argvals = vec![recv.clone()];
                         for a in args {
                             argvals.push(self.eval(a, env)?);
@@ -623,10 +620,8 @@ impl Interp {
                         if let Value::Func(def, captured) = callee_val {
                             return self.invoke_cap(&def, argvals, &captured);
                         }
-                        if let Some(res) = self.call_dunder(callee_val, "__call__", argvals) {
-                            return res;
-                        }
-                        return Err("attempted to call a non-function value".into());
+                        let error = super::cannot_call(&callee_val);
+                        return self.call_dunder(callee_val, "__call__", argvals).unwrap_or(Err(error));
                     }
                 };
                 let mut argvals = Vec::new();
@@ -768,20 +763,11 @@ impl Interp {
                         _ => {}
                     },
                     "type" => {
-                        let t = match argvals.first() {
-                            Some(Value::Int(_)) => "i64",
-                            Some(Value::Float(_)) => "f64",
-                            Some(Value::Bool(_)) => "bool",
-                            Some(Value::Str(_)) => "str",
-                            Some(Value::List(_)) => "list",
-                            Some(Value::Map(_)) => "map",
-                            Some(Value::Func(..)) => "fn",
-                            Some(Value::Struct { .. }) => "struct",
-                            Some(Value::CBuf(_)) => "cbuf",
-                            Some(Value::Nil) | None => "nil",
-                        };
-                        return Ok(Value::text(t.to_string()));
+                        let v = argvals.first().unwrap_or(&Value::Nil);
+                        return Ok(Value::text(kind_name(v).to_string()));
                     }
+                    IS_STRUCT => return Ok(Value::Bool(matches!(argvals.first(), Some(Value::Struct { .. })))),
+                    IS_VARIANT => return Ok(Value::Bool(enum_values::is_variant(argvals.first(), argvals.get(1)))),
                     "assert" => {
                         let ok = match argvals.first() {
                             Some(v) => self.value_truthy(v)?,
@@ -880,9 +866,8 @@ impl Interp {
                     if let Value::Func(def, captured) = val {
                         return self.invoke_cap(&def, argvals, &captured);
                     }
-                    if let Some(res) = self.call_dunder(val, "__call__", argvals.clone()) {
-                        return res;
-                    }
+                    let error = super::cannot_call(&val);
+                    return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
 
                 if let Some(f) = self.funcs.get(&name).cloned() {
@@ -894,9 +879,8 @@ impl Interp {
                     if let Value::Func(def, captured) = val {
                         return self.invoke_cap(&def, argvals, &captured);
                     }
-                    if let Some(res) = self.call_dunder(val, "__call__", argvals.clone()) {
-                        return res;
-                    }
+                    let error = super::cannot_call(&val);
+                    return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
                 Err(format!("undefined function: {}", crate::imports::source_name(&name)))
             }

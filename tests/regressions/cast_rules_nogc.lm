@@ -1,0 +1,19 @@
+# A cast of a float in `@nogc` code cuts to the width, like managed code.
+@nogc
+fn to_u8(x: f64) -> int:
+    return (x as u8) as int
+
+@nogc
+fn to_i8(x: f64) -> int:
+    return (x as i8) as int
+
+@nogc
+fn to_u32(x: f64) -> int:
+    return (x as u32) as int
+
+@nogc
+fn to_i32(x: f32) -> int:
+    return (x as i32) as int
+
+print(to_u8(300.7), to_u8(-1.9), to_i8(200.0))
+print(to_u32(-1.0), to_u32(5000000000.0), to_i32(-7.5))

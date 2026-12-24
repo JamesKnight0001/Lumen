@@ -1,0 +1,104 @@
+push str: error: no method 'push' on str, only on list
+push list: nil
+push map: error: no method 'push' on map, only on list
+push int: error: no method 'push' on int
+push float: error: no method 'push' on float
+push bool: error: no method 'push' on bool
+push nil: error: no method 'push' on nil; the value is nil (check an optional or a missing return)
+push function: error: no method 'push' on function
+push box: box takes 1
+push pin: error: no method 'push' on struct 'Pin'
+pop str: error: no method 'pop' on str, only on list and map
+pop list: 2
+pop map: error: method 'pop' on map expects 1 or 2 argument(s), got 0
+pop int: error: no method 'pop' on int
+pop float: error: no method 'pop' on float
+pop bool: error: no method 'pop' on bool
+pop nil: error: no method 'pop' on nil; the value is nil (check an optional or a missing return)
+pop function: error: no method 'pop' on function
+pop box: error: no method 'pop' on struct 'Box'
+pop pin: error: no method 'pop' on struct 'Pin'
+pop_or str: error: no method 'pop' on str, only on list and map
+pop_or list: error: method 'pop' on list expects 0 or 1 argument(s), got 2
+pop_or map: 5
+pop_or int: error: no method 'pop' on int
+pop_or float: error: no method 'pop' on float
+pop_or bool: error: no method 'pop' on bool
+pop_or nil: error: no method 'pop' on nil; the value is nil (check an optional or a missing return)
+pop_or function: error: no method 'pop' on function
+pop_or box: error: no method 'pop' on struct 'Box'
+pop_or pin: error: no method 'pop' on struct 'Pin'
+upper str: AB
+upper list: error: no method 'upper' on list, only on str
+upper map: error: no method 'upper' on map, only on str
+upper int: error: no method 'upper' on int
+upper float: error: no method 'upper' on float
+upper bool: error: no method 'upper' on bool
+upper nil: error: no method 'upper' on nil; the value is nil (check an optional or a missing return)
+upper function: error: no method 'upper' on function
+upper box: error: no method 'upper' on struct 'Box'
+upper pin: error: no method 'upper' on struct 'Pin'
+keys str: error: no method 'keys' on str, only on map
+keys list: error: no method 'keys' on list, only on map
+keys map: ["k"]
+keys int: error: no method 'keys' on int
+keys float: error: no method 'keys' on float
+keys bool: error: no method 'keys' on bool
+keys nil: error: no method 'keys' on nil; the value is nil (check an optional or a missing return)
+keys function: error: no method 'keys' on function
+keys box: error: no method 'keys' on struct 'Box'
+keys pin: error: no method 'keys' on struct 'Pin'
+reverse str: error: no method 'reverse' on str, only on list
+reverse list: [2, 1]
+reverse map: error: no method 'reverse' on map, only on list
+reverse int: error: no method 'reverse' on int
+reverse float: error: no method 'reverse' on float
+reverse bool: error: no method 'reverse' on bool
+reverse nil: error: no method 'reverse' on nil; the value is nil (check an optional or a missing return)
+reverse function: error: no method 'reverse' on function
+reverse box: error: no method 'reverse' on struct 'Box'
+reverse pin: error: no method 'reverse' on struct 'Pin'
+len str: 2
+len list: 2
+len map: 1
+len int: error: no method 'len' on int
+len float: error: no method 'len' on float
+len bool: error: no method 'len' on bool
+len nil: error: no method 'len' on nil; the value is nil (check an optional or a missing return)
+len function: error: no method 'len' on function
+len box: error: no method 'len' on struct 'Box'
+len pin: error: no method 'len' on struct 'Pin'
+turn/0 str: error: no method 'turn' on str
+turn/0 list: error: no method 'turn' on list
+turn/0 map: error: no method 'turn' on map
+turn/0 int: error: no method 'turn' on int
+turn/0 float: error: no method 'turn' on float
+turn/0 bool: error: no method 'turn' on bool
+turn/0 nil: error: no method 'turn' on nil; the value is nil (check an optional or a missing return)
+turn/0 function: error: no method 'turn' on function
+turn/0 box: error: method 'turn' on struct 'Box' expects 1 or 2 argument(s), got 0
+turn/0 pin: pin
+turn/2 str: error: no method 'turn' on str
+turn/2 list: error: no method 'turn' on list
+turn/2 map: error: no method 'turn' on map
+turn/2 int: error: no method 'turn' on int
+turn/2 float: error: no method 'turn' on float
+turn/2 bool: error: no method 'turn' on bool
+turn/2 nil: error: no method 'turn' on nil; the value is nil (check an optional or a missing return)
+turn/2 function: error: no method 'turn' on function
+turn/2 box: 7
+turn/2 pin: error: method 'turn' on struct 'Pin' expects 0 argument(s), got 2
+turn/3 str: error: no method 'turn' on str
+turn/3 list: error: no method 'turn' on list
+turn/3 map: error: no method 'turn' on map
+turn/3 int: error: no method 'turn' on int
+turn/3 float: error: no method 'turn' on float
+turn/3 bool: error: no method 'turn' on bool
+turn/3 nil: error: no method 'turn' on nil; the value is nil (check an optional or a missing return)
+turn/3 function: error: no method 'turn' on function
+turn/3 box: error: method 'turn' on struct 'Box' expects 1 or 2 argument(s), got 3
+turn/3 pin: error: method 'turn' on struct 'Pin' expects 0 argument(s), got 3
+lambda: error: the function expects 1 argument(s), got 2
+function: error: the function expects 1 argument(s), got 0
+builtin: error: the function expects 1 argument(s), got 2
+[1, 1, 1, 1]

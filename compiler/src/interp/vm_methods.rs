@@ -1,21 +1,21 @@
 //! Builtins and collection methods shared with the VM.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 use crate::int_ops;
 
 impl Interp {
     pub(crate) fn vm_index(o: Value, i: Value) -> Result<Value, String> {
         match (o, i) {
-            (Value::List(items), Value::Int(idx)) => items
-                .borrow()
-                .get(idx as usize)
-                .cloned()
-                .ok_or_else(|| "index out of range".into()),
+            (Value::List(items), Value::Int(idx)) => {
+                let items = items.borrow();
+                items.get(idx as usize).cloned().ok_or_else(|| index_error(idx, items.len(), "list"))
+            }
             (Value::Str(s), Value::Int(idx)) => s
                 .as_bytes()
                 .get(idx as usize)
                 .map(|&byte| Value::byte(byte))
-                .ok_or_else(|| "index out of range".into()),
+                .ok_or_else(|| index_error(idx, s.as_bytes().len(), "string")),
             (Value::Map(entries), key) => entries
                 .borrow()
                 .get(&key)
@@ -32,7 +32,7 @@ impl Interp {
                 let mut b = items.borrow_mut();
                 let u = idx as usize;
                 if u >= b.len() {
-                    return Err("index out of range".into());
+                    return Err(index_error(idx, b.len(), "list"));
                 }
                 b[u] = val;
                 Ok(())
@@ -179,20 +179,11 @@ impl Interp {
                 _ => Ok(None),
             },
             "type" => {
-                let t = match argvals.first() {
-                    Some(Value::Int(_)) => "i64",
-                    Some(Value::Float(_)) => "f64",
-                    Some(Value::Bool(_)) => "bool",
-                    Some(Value::Str(_)) => "str",
-                    Some(Value::List(_)) => "list",
-                    Some(Value::Map(_)) => "map",
-                    Some(Value::Func(..)) => "fn",
-                    Some(Value::Struct { .. }) => "struct",
-                    Some(Value::CBuf(_)) => "cbuf",
-                    Some(Value::Nil) | None => "nil",
-                };
-                Ok(Some(Value::text(t.to_string())))
+                let v = argvals.first().unwrap_or(&Value::Nil);
+                Ok(Some(Value::text(kind_name(v).to_string())))
             }
+            IS_STRUCT => Ok(Some(Value::Bool(matches!(argvals.first(), Some(Value::Struct { .. }))))),
+            IS_VARIANT => Ok(Some(Value::Bool(enum_values::is_variant(argvals.first(), argvals.get(1))))),
             "assert" => {
                 let ok = match argvals.first() {
                     Some(v) => v.truthy()?,
@@ -234,7 +225,7 @@ impl Interp {
     ) -> Result<Option<Value>, String> {
         match recv {
             Value::List(items) => {
-                check_method_arity("list", name, args.len())?;
+                crate::arity::check(Kind::List, name, args.len())?;
                 match name {
                     "len" => Ok(Some(Value::Int(items.borrow().len() as i64))),
                     "push" => {
@@ -292,7 +283,7 @@ impl Interp {
                 }
             }
             Value::Map(entries) => {
-                check_method_arity("map", name, args.len())?;
+                crate::arity::check(Kind::Map, name, args.len())?;
                 match name {
                     "len" => Ok(Some(Value::Int(entries.borrow().len() as i64))),
                     "keys" => Ok(Some(Value::new_list(
@@ -323,7 +314,7 @@ impl Interp {
                 }
             }
             Value::Str(s) => {
-                check_method_arity("string", name, args.len())?;
+                crate::arity::check(Kind::Str, name, args.len())?;
                 string_method(s, name, args)
             }
             _ => Ok(None),

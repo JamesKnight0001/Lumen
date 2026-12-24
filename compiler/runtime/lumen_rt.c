@@ -12,12 +12,14 @@
 #include "lumen_rt/shared.c"        /* objects that several threads can reach */
 #include "lumen_rt/faults.c"        /* memory faults, DLL entry and program start */
 #include "lumen_rt/objects.c"       /* string building, structs and maps of fields */
+#include "lumen_rt/enum_values.c"   /* values of enums with payloads */
 #include "lumen_rt/hash.c"          /* hashes of map keys */
 #include "lumen_rt/text.c"          /* printing and parsing numbers */
 #include "lumen_rt/task_errors.c"   /* errors of tasks that nobody awaited */
 #include "lumen_rt/exports.c"       /* exported functions, environment and files */
 #include "lumen_rt/sockets.c"       /* TCP and UDP */
 #include "lumen_rt/calls.c"         /* calls between Lumen and native code */
+#include "lumen_rt/casts.c"         /* `v as T` */
 #include "lumen_rt/strings.c"       /* string methods */
 #include "lumen_rt/format.c"        /* format specs of f-strings */
 #include "lumen_rt/maps.c"          /* the hash map */
@@ -25,6 +27,7 @@
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
 #include "lumen_rt/sequences.c"     /* `+`, `+=` and `*` of lists and strings */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
+#include "lumen_rt/contracts.c"     /* values that a type annotation refuses */
 #include "lumen_rt/raw_memory.c"    /* the mem module */
 #include "lumen_rt/atomics.c"       /* atomics and threads */
 #include "lumen_rt/parallel.c"      /* the fork-join worker pool */
@@ -51,6 +54,7 @@
 #include "lumen_rt/certificates.c"  /* certificate checks on Windows */
 #include "lumen_rt/net.c"           /* net extras */
 #include "lumen_rt/ws_tls.c"        /* encrypted web sockets */
+#include "lumen_rt/net_tls.c"       /* net.tls_* */
 #include "lumen_rt/web.c"           /* url, http servers and web sockets */
 #include "lumen_rt/sqlite.c"        /* sqlite */
 #include "lumen_rt/tensor_nd.c"     /* tensors of any number of dimensions */

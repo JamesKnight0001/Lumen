@@ -83,30 +83,65 @@ static void ffi_refuse(const char *what, LumenVal v) {
     lumen_die(msg);
 }
 
+/* The word arguments of an extern call. The rule and the texts are those of
+   ExternDescriptor::validate_call in ffi_descriptor.rs. */
+static void ffi_refuse_with(const char *what, LumenVal v, const char *fix) {
+    char msg[512];
+    if (is_int(v)) snprintf(msg, sizeof msg, "%s, got %lld%s", what, (long long)lumen_to_int(v), fix);
+    else snprintf(msg, sizeof msg, "%s, got %s%s", what, lumen_kind_name(v), fix);
+    lumen_die(msg);
+}
+
+static int64_t ffi_not_an_int(LumenVal v, const char *what) {
+    int is_text = lumen_is_ptr(v) && ((LumenObj *)unbox_ptr(v))->kind == OBJ_STR;
+    ffi_refuse_with(what, v, is_double(v) || is_text ? "; convert it with int(x)" : "");
+    return 0;
+}
+
+/* An integer that keeps its bits in this width, signed or not. */
+static int64_t ffi_narrow(LumenVal v, const char *what, int bits) {
+    if (lumen_is_bool(v)) return v & 1;
+    if (!is_int(v)) return ffi_not_an_int(v, what);
+    int64_t n = lumen_to_int(v);
+    if (n < -((int64_t)1 << (bits - 1)) || n >= (int64_t)1 << bits) {
+        char fix[80];
+        snprintf(fix, sizeof fix, "; for its low %d bits, write n & 0x%llx", bits,
+                 (1ull << bits) - 1);
+        ffi_refuse_with(what, v, fix);
+    }
+    return n;
+}
+
+int64_t lumen_ffi_argi8_of(LumenVal v, const char *what) { return ffi_narrow(v, what, 8); }
+int64_t lumen_ffi_argi16_of(LumenVal v, const char *what) { return ffi_narrow(v, what, 16); }
+int64_t lumen_ffi_argi32_of(LumenVal v, const char *what) { return ffi_narrow(v, what, 32); }
+
+int64_t lumen_ffi_argbool_of(LumenVal v, const char *what) {
+    if (lumen_is_bool(v)) return v & 1;
+    if (is_int(v) && (uint64_t)lumen_to_int(v) < 2) return lumen_to_int(v);
+    ffi_refuse_with(what, v, is_int(v) || is_double(v) ? "; compare it, as in x != 0" : "");
+    return 0;
+}
+
+/* A word: an integer, or an address as a number. */
+int64_t lumen_ffi_argi64_of(LumenVal v, const char *what) {
+    if (is_int(v)) return lumen_to_int(v);
+    if (lumen_is_bool(v)) return v & 1;
+    if (lumen_is_nil(v)) return 0;
+    if (lumen_is_ptr(v) && ((LumenObj *)unbox_ptr(v))->kind == OBJ_CBUF) return lumen_ffi_argint(v);
+    return ffi_not_an_int(v, what);
+}
+
+/* An address: that of a buffer or a text, a number, or nil for NULL. */
+int64_t lumen_ffi_argptr_of(LumenVal v, const char *what) {
+    if (lumen_is_bool(v) || is_double(v) || ffi_is_object(v)) ffi_refuse(what, v);
+    return lumen_ffi_argint(v);
+}
+
 int64_t lumen_ffi_argint_of(LumenVal v, const char *what) {
     if (is_int(v)) return lumen_to_int(v);
     if (ffi_is_object(v)) ffi_refuse(what, v);
     return lumen_ffi_argint(v);
-}
-
-// `v as f64`, `v as f16`, `v as bf16` and `v as bool`.
-double lumen_cast_f64(LumenVal v, const char *what) {
-    if (is_double(v)) return lumen_to_double(v);
-    if (!is_int(v)) ffi_refuse(what, v);
-    return (double)lumen_to_int(v);
-}
-
-double lumen_cast_f16(LumenVal v, const char *what) {
-    return lumen_raw_f16_to_f32(lumen_raw_f32_to_f16((float)lumen_cast_f64(v, what)));
-}
-
-double lumen_cast_bf16(LumenVal v, const char *what) {
-    return lumen_raw_bf16_to_f32(lumen_raw_f32_to_bf16((float)lumen_cast_f64(v, what)));
-}
-
-int32_t lumen_cast_bool(LumenVal v, const char *what) {
-    if (ffi_is_object(v)) ffi_refuse(what, v);
-    return lumen_truthy(v);
 }
 
 int64_t lumen_ffi_argdouble_of(LumenVal v, const char *what) {
@@ -671,16 +706,7 @@ void lumen_assert(LumenVal cond) {
 }
 
 LumenVal lumen_type(LumenVal v) {
-    const char *t;
-    if (is_double(v)) t = "f64";
-    else if (is_int(v)) t = "i64";
-    else if (lumen_is_bool(v)) t = "bool";
-    else if (lumen_is_nil(v)) t = "nil";
-    else if (lumen_is_ptr(v)) {
-        LumenObj *o = unbox_ptr(v);
-        t = o->kind == OBJ_STR ? "str" : o->kind == OBJ_LIST ? "list" : o->kind == OBJ_MAP ? "map" : o->kind == OBJ_FUNC ? "fn" : o->kind == OBJ_CBUF ? "cbuf" : "struct";
-    } else t = "unknown";
-    return lumen_str_new(t);
+    return lumen_str_new(lumen_kind_name(v));
 }
 
 static LumenStr *as_str(LumenVal v) {

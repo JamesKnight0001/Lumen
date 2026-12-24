@@ -22,6 +22,8 @@ pub struct ReplLifter {
     cells: HashSet<String>,
     /// Builtin names that earlier submissions defined.
     pub names: crate::builtin_names::UserNames,
+    /// The parameters of the functions that earlier submissions defined.
+    pub(crate) signatures: crate::call_args::Signatures,
     /// Imports of earlier submissions, with the directory they start from.
     imports: Vec<(ImportDef, std::path::PathBuf)>,
     /// Module variables that are set up already.
@@ -485,6 +487,7 @@ fn dynamic_param(name: String) -> Param {
         ty: Type::Dynamic,
         default: None,
         is_restrict: false,
+        is_rest: false,
     }
 }
 
@@ -914,13 +917,6 @@ fn lambda_free_vars(params: &[String], body: &[Stmt]) -> Vec<String> {
     let mut free = Vec::new();
     fv_block(body, &mut bound, &mut free);
     free
-}
-
-pub(crate) fn lifted_free_names(f: &FnDef) -> Vec<String> {
-    let mut bound = f.params.iter().map(|p| p.name.clone()).collect();
-    let mut names = Vec::new();
-    fv_block(&f.body, &mut bound, &mut names);
-    names
 }
 
 fn free_vars(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {

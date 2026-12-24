@@ -105,6 +105,8 @@ struct Resolver<'a> {
     emitted: Vec<Item>,
     target: Option<HostedTarget>,
     files: Files,
+    /// The canonical path of the program, empty if it is no file.
+    entry: PathBuf,
 }
 
 /// Give an import error its source line, unless it has one already or `line`
@@ -252,17 +254,31 @@ fn resolve_pkg_submod(files: &Files, pkg_dir: &Path, rest: &[&str]) -> Option<Pa
     None
 }
 
+/// The file that has the import: its folder and its canonical path.
+#[derive(Clone, Copy)]
+struct Importer<'a> {
+    dir: &'a Path,
+    file: &'a Path,
+}
+
 fn mod_path(
     files: &Files,
-    base_dir: &Path,
+    importer: Importer<'_>,
     root: &Path,
     project: Option<&(PathBuf, Manifest)>,
     module: &str,
     level: u8,
     target: Option<HostedTarget>,
 ) -> Result<(PathBuf, String), crate::CompileError> {
+    let Importer { dir: base_dir, file: own } = importer;
     let segs: Vec<&str> = module.split('.').filter(|s| !s.is_empty()).collect();
     let access = segs.last().copied().unwrap_or(module).to_string();
+
+    // A stdlib module written in Lumen sees the other stdlib modules, and not a
+    // file of the program that has the name of one.
+    if level == 0 && own.starts_with(crate::stdlib_lm::VIRTUAL_DIR) {
+        return Ok((Path::new(crate::stdlib_lm::VIRTUAL_DIR).join(format!("{module}.lm")), access));
+    }
 
     // The common desktop ui import resolves to the backend selected for the
     // native output target.
@@ -305,15 +321,18 @@ fn mod_path(
         p
     };
 
+    // `import json` in a file json.lm means the standard module.
+    let is_own = |p: &Path| files.canonicalize(p).is_ok_and(|p| p == own);
+
     // 1. Sibling file in importing directory
     let sib = candidate(base_dir);
-    if files.is_file(&sib) {
+    if files.is_file(&sib) && !is_own(&sib) {
         return Ok((sib, access));
     }
 
     // 2. Entry root directory
     let from_root = candidate(root);
-    if files.is_file(&from_root) {
+    if files.is_file(&from_root) && !is_own(&from_root) {
         return Ok((from_root, access));
     }
 
@@ -332,7 +351,7 @@ fn mod_path(
         }
         // `src/<segs>.lm` inside the project
         let from_src = candidate(&proj_dir.join("src"));
-        if files.is_file(&from_src) {
+        if files.is_file(&from_src) && !is_own(&from_src) {
             return Ok((from_src, access));
         }
         // Path dependencies declared in `lumen.toml`
@@ -370,7 +389,14 @@ fn mod_path(
         }
     }
 
-    Ok((sib, access))
+    if is_own(&sib) && !crate::builtins::is_module(module) && crate::stdlib_lm::source(module).is_none() {
+        return Err(crate::CompileError::Import(format!(
+            "this file is the module '{module}'; it can use its own names without an import"
+        )));
+    }
+    // Not the file itself, for a standard module.
+    let missing = if is_own(&sib) { Path::new(crate::stdlib_lm::VIRTUAL_DIR).join(format!("{module}.lm")) } else { sib };
+    Ok((missing, access))
 }
 
 fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
@@ -438,11 +464,18 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
         }
     }
 
-    let public_names = if has_explicit_pub {
+    let mut public_names = if has_explicit_pub {
         explicitly_pub
     } else {
         defined.clone()
     };
+    for item in prog {
+        if let Item::Static { name, attrs, .. } = item {
+            if crate::scope::is_module_variable(attrs) {
+                public_names.remove(name);
+            }
+        }
+    }
 
     ModuleInfo {
         prefix,
@@ -479,6 +512,7 @@ pub fn resolve_program_for_target(
         emitted: Vec::new(),
         target,
         files: Files::default(),
+        entry: PathBuf::from(crate::srcmap::entry_path()),
     };
 
     let entry_bindings = resolver.collect_for_file(entry_program, base_dir, None)?;
@@ -512,6 +546,8 @@ impl<'a> Resolver<'a> {
         own_key: Option<&str>,
         line: &mut usize,
     ) -> Result<FileBindings, crate::CompileError> {
+        let own = own_key.map_or_else(|| self.entry.clone(), PathBuf::from);
+        let importer = Importer { dir: base_dir, file: &own };
         let mut bindings = FileBindings::default();
         if let Some(k) = own_key {
             if let Some(info) = self.modules.get(k) {
@@ -553,7 +589,7 @@ impl<'a> Resolver<'a> {
             if imp.level == 0
                 && (self.is_builtin)(module)
                 && !matches!(
-                    mod_path(&self.files, base_dir, self.root, self.project.as_ref(), module, 0, self.target),
+                    mod_path(&self.files, importer, self.root, self.project.as_ref(), module, 0, self.target),
                     Ok((ref p, _)) if self.files.is_file(p)
                 )
             {
@@ -585,7 +621,7 @@ impl<'a> Resolver<'a> {
             if !module.is_empty() && !imp.names.is_empty() {
                 let (parent_path, _) = mod_path(
                     &self.files,
-                    base_dir,
+                    importer,
                     self.root,
                     self.project.as_ref(),
                     module,
@@ -616,7 +652,7 @@ impl<'a> Resolver<'a> {
 
             let (path, access) = mod_path(
                 &self.files,
-                base_dir,
+                importer,
                 self.root,
                 self.project.as_ref(),
                 module,
@@ -663,7 +699,7 @@ impl<'a> Resolver<'a> {
             if self.visited.insert(key.clone()) {
                 let src = match embedded {
                     Some(text) => text.to_string(),
-                    None => std::fs::read_to_string(&canonical_path).map_err(|e| {
+                    None => crate::file_lookup::read_source(&canonical_path).map_err(|e| {
                         crate::CompileError::Import(format!(
                             "cannot read module '{}' ({}): {}",
                             module,
@@ -684,6 +720,9 @@ impl<'a> Resolver<'a> {
                     crate::prelude::add_import(&mut sub, &HashSet::new());
                 }
                 crate::shadow::separate_names(&mut sub, &options);
+                if self.target.is_some() {
+                    crate::scope::module_variables(&mut sub)?;
+                }
                 let id = self.next_id;
                 self.next_id += 1;
                 crate::srcmap::set_module_name(id, &module_name);
@@ -830,6 +869,22 @@ impl<'a> Resolver<'a> {
 
     /// Report `alias.sym(...)` when neither that module nor the bare name that
     /// `resolve_qualified` falls back to can supply the function.
+    /// The end of an error about the module `alias`, if it is a file of the
+    /// program that has the name of a standard module.
+    fn hides_standard_module(&self, bindings: &FileBindings, alias: &str) -> String {
+        let file = bindings.aliases.get(alias).map(PathBuf::from).unwrap_or_default();
+        let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+        if file.starts_with(crate::stdlib_lm::VIRTUAL_DIR)
+            || !(crate::builtins::is_module(name) || crate::stdlib_lm::source(name).is_some())
+        {
+            return String::new();
+        }
+        format!(
+            "; this '{name}' is the file {}, which hides the standard module: rename the file to use both",
+            crate::srcmap::display_path(&file.to_string_lossy())
+        )
+    }
+
     fn check_defined(
         &self,
         bindings: &FileBindings,
@@ -864,7 +919,8 @@ impl<'a> Resolver<'a> {
             None => String::new(),
         };
         Err(crate::CompileError::Import(format!(
-            "module '{alias}' has no function '{sym}'{hint}"
+            "module '{alias}' has no function '{sym}'{hint}{}",
+            self.hides_standard_module(bindings, alias)
         )))
     }
 
@@ -955,6 +1011,9 @@ impl<'a> Resolver<'a> {
                     }
                     for field in s.fields.iter_mut() {
                         self.rewrite_type(bindings, &mut field.ty);
+                        if let Some(default) = &mut field.default {
+                            self.rewrite_expr(bindings, &mut vec![HashSet::new()], default)?;
+                        }
                     }
                     for m in s.methods.iter_mut() {
                         let mut scopes: Vec<HashSet<String>> = vec![HashSet::new()];
@@ -1592,21 +1651,80 @@ mod tests {
     }
 }
 
-/// The name the source gives a function: `name` without its internal module
-/// prefix, if it has one.
+/// The name the source gives a function or a type: `name` without its internal
+/// module prefix and without the types of an instance of a generic one.
+/// `lumen_source_name` in the C runtime does the same.
 pub fn source_name(name: &str) -> &str {
-    let Some(after) = name.strip_prefix("__lm_m") else {
-        return name;
+    let name = match name.strip_prefix("__lm_m") {
+        Some(after) => after
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .strip_prefix("__")
+            .unwrap_or(name),
+        None => name,
     };
-    after
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .strip_prefix("__")
-        .unwrap_or(name)
+    name.split_once(INSTANCE).map_or(name, |(generic, _)| generic)
+}
+
+/// Stands between a generic name and the types of an instance, with the number
+/// of types: `Pair[int, str]` is `Pair__lm_g2__int__str`.
+const INSTANCE: &str = "__lm_g";
+
+pub(crate) fn instance_name(generic: &str, types: &[String]) -> String {
+    format!("{generic}{INSTANCE}{}__{}", types.len(), types.join("__"))
+}
+
+/// The number of types and the text after them, if `text` starts with the mark
+/// of an instance.
+fn instance_mark(text: &str) -> Option<(usize, &str)> {
+    let after = text.strip_prefix(INSTANCE)?;
+    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+    Some((after[..digits].parse().ok()?, after[digits..].strip_prefix("__")?))
+}
+
+/// Writes `count` types of an instance as the source has them, and returns
+/// what follows them.
+fn write_types<'a>(mut rest: &'a str, count: usize, out: &mut String) -> &'a str {
+    out.push('[');
+    for i in 0..count {
+        if i > 0 {
+            out.push_str(", ");
+            rest = rest.strip_prefix("__").unwrap_or(rest);
+        }
+        let word = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        let end = rest[1.min(word)..word].find("__").map_or(word, |at| at + 1);
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+        if let Some((inner, after)) = instance_mark(rest) {
+            rest = write_types(after, inner, out);
+        }
+    }
+    out.push(']');
+    rest
 }
 
 /// `msg` with every internal module prefix (`__lm_m<id>__`) removed, so a
-/// diagnostic names `bad` rather than `__lm_m2__bad`.
+/// diagnostic names `bad` rather than `__lm_m2__bad`, and with instances of
+/// generic names as the source has them: `Pair[int, str]`.
 pub fn demangle_message(msg: &str) -> String {
+    let msg = without_module_prefixes(msg);
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = &msg[..];
+    while let Some(at) = rest.find(INSTANCE) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match instance_mark(rest) {
+            Some((count, after)) => rest = write_types(after, count, &mut out),
+            None => {
+                out.push_str(INSTANCE);
+                rest = &rest[INSTANCE.len()..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn without_module_prefixes(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
     while let Some(i) = rest.find("__lm_m") {
@@ -1636,5 +1754,14 @@ mod demangle_tests {
             super::demangle_message("__lm_mx__ __lm_m3_y"),
             "__lm_mx__ __lm_m3_y"
         );
+    }
+
+    #[test]
+    fn instances_of_generic_names_read_as_in_the_source() {
+        let inner = super::instance_name("Box", &["int".into()]);
+        let name = super::instance_name("__lm_m2__Pair", &[inner, "str".into()]);
+        assert_eq!(super::source_name(&name), "Pair");
+        assert_eq!(super::demangle_message(&format!("'{name}' has no x")), "'Pair[Box[int], str]' has no x");
+        assert_eq!(super::demangle_message("a__lm_g b"), "a__lm_g b");
     }
 }
