@@ -969,6 +969,12 @@ impl Vm {
                         Value::store(&mut regs[*dst as usize], Value::Nil);
                         init[*dst as usize] = true;
                         Ok(None)
+                    } else if matches!(&*bname, "min" | "max") && args.len() > 1 {
+                        let items = Rc::new(RefCell::new(args.to_vec()));
+                        let v = vm_try!('op, order::pick(&bname, &items, self));
+                        Value::store(&mut regs[*dst as usize], v);
+                        init[*dst as usize] = true;
+                        Ok(None)
                     } else if let ("min" | "max" | "sum", [value]) = (&*bname, &args[..]) {
                         let items = vm_try!('op, iterate::items_of(self, &bname, value));
                         let v = match &*bname {

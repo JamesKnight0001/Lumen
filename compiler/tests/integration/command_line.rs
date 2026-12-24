@@ -599,7 +599,7 @@ fn repl_keeps_imports_for_later_lines() {
 fn builtins_that_cannot_be_values_say_what_to_write() {
     let cases = [
         ("let f = max", "pass a function that calls it, such as `fn(x) = max(x)`"),
-        ("let f = math.pi", "`math.pi` is a function: write `math.pi()` for its value"),
+        ("let f = time.now", "`time.now` is a function: write `time.now()` for its value"),
         ("let f = math.sqroot", "module 'math' has no function 'sqroot'; did you mean 'sqrt'?"),
         ("print(type(1) == int)", "write `type(x) == \"i64\"`"),
         ("from math import sqroot", "module 'math' has no function 'sqroot'; did you mean 'sqrt'?"),

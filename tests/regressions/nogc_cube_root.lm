@@ -18,3 +18,12 @@ fn main():
     print("wrong", wrong)
     for x in [27.0, 2.0, 0.001, -10.5, 1.7e308, 5e-324, 0.0]:
         print(wide(x) == math.cbrt(x))
+
+# The constants of `math`, and `min` and `max` of two numbers.
+@nogc
+fn turn(x: f64) -> f64: return x * math.pi
+
+@nogc
+fn clamp(x: i64, low: i64, high: i64) -> i64: return max(low, min(x, high))
+
+print(turn(2.0), clamp(9, 1, 5), clamp(-3, 1, 5))

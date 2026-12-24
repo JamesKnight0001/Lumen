@@ -243,6 +243,7 @@ CASES = [
     ("tests/regressions/typed_long_lists.lm", "both", None),
     ("tests/regressions/const_of_any_value.lm", "both", None),
     ("tests/regressions/typed_lambdas.lm", "both", None),
+    ("tests/regressions/math_constants.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
