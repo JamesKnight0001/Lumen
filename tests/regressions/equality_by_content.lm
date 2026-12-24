@@ -48,7 +48,7 @@ ps.remove(Point(x: 1, y: 2))
 print(len(ps))
 print({Point(x: 0, y: 1): "a"} == {Point(x: 0, y: 1): "a"})
 
-# As a key, a list or a map still counts by identity.
+# As a key, a list or a map counts by its contents too.
 let key = [1]
 let m = {key: "v"}
 print(key in m, [1] in m, m == {key: "v"}, m == {[1]: "v"})
