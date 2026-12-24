@@ -144,7 +144,7 @@ fn executables_do_not_hold_the_absolute_path_of_a_source() {
         }
 
         // The short path still finds the source from the folder above it.
-        let head = "runtime error[E0006]: index out of range\n  --> src/helper.lm:2:5\n";
+        let head = "runtime error[E0006]: index out of range: 7, but the list has 1 item\n  --> src/helper.lm:2:5\n";
         let source = "     2 |     return xs[i]\n       |     ^\n";
         let away = report(Command::new(&exe).current_dir(&elsewhere));
         assert!(away.starts_with(&format!("{head}  = help: ")), "{backend}: {away}");

@@ -1,0 +1,39 @@
+# `case NAME:` compares when NAME is a constant, and binds a new name if not.
+const PAWN = 1
+const KNIGHT = 2
+const KING = 6
+const limit = 10
+let ESCAPE = "\x1b"
+
+enum Shape:
+    Circle(r: int)
+    Dot
+
+fn piece(n) -> str:
+    match n:
+        case PAWN: return "pawn"
+        case KNIGHT | KING: return "jumps or rules"
+        case limit: return "the limit"
+        case other: return f"piece {other}"
+
+fn guarded(n, strict: bool) -> str:
+    match n:
+        case PAWN if strict: return "strict pawn"
+        case PAWN, KNIGHT: return "small"
+        case X: return f"X is {X}"
+
+fn shape(s) -> str:
+    match s:
+        case Shape.Circle(r) if r == limit: return "the limit"
+        case Shape.Circle(r): return f"circle {r}"
+        case Shape.Dot: return "dot"
+
+fn main():
+    for n in [1, 2, 6, 10, 7]:
+        print(n, piece(n), "/", guarded(n, true), "/", guarded(n, false))
+    print(shape(Shape.Circle(10)), shape(Shape.Circle(3)), shape(Shape.Dot))
+    match "\x1b":
+        case ESCAPE: print("escape")
+        case _: print("a key")
+
+main()

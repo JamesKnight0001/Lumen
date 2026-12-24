@@ -104,13 +104,30 @@ Patterns:
 - **literal** (`case 200:`) matches when the value equals it.
 - **or-pattern** (`case 1 | 2 | 3:` or `case 1, 2, 3:`) matches any of the
   listed values. `|` does not compute a bitwise or here.
-- **binding** (`case code:`) always matches and binds the value to that name.
+- **constant** (`case MAX_SIZE:`) matches when the value equals the constant. A
+  name is a constant here if it is a `const` of the file or is written in
+  capitals.
+- **binding** (`case code:`) with any other name always matches and binds the
+  value to that name.
 - **wildcard** (`case _:`) always matches and binds nothing.
 - **guard** (`case _ if x > 0:`) adds a bool condition that must also hold.
 
 An unguarded binding or wildcard matches every value and must come last.
 A guarded binding such as `case code if code >= 500:` makes `code` available
 inside the guard. A false guard continues with the next case.
+
+```lumen
+const PLUS = 43
+const MINUS = 45
+
+fn sign(c):
+    match c:
+        case PLUS: return 1
+        case MINUS: return -1
+        case other: return f"no sign: {other}"
+
+print(sign(45), sign(9))      # -1 no sign: 9
+```
 
 ```lumen
 let x = 6

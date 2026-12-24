@@ -7,4 +7,4 @@ bad item 0
 252
 cleanup
 after cleanup: bad item 77
-[1, 1, 1, 1] index out of range
+[1, 1, 1, 1] index out of range: 4, but the list has 4 items

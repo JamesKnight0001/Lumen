@@ -439,6 +439,11 @@ impl Pass<'_> {
                     }
                     return;
                 }
+                if owner == "thread" && name == "spawn" && args.len() == 1 && !names {
+                    // A function without parameters needs no argument.
+                    args.push(Expr::Nil);
+                    return;
+                }
                 if names && builtins::is_module(owner) {
                     match known::module_function(owner, name) {
                         Some(sig) => self.place_args(e, &sig),
