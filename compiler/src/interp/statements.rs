@@ -104,13 +104,10 @@ impl Interp {
                                 self.map_set(&entries, key, v)?;
                             }
                             (s @ Value::Struct { .. }, key) => {
-                                if let Some(res) = self.call_dunder(s, "__setitem__", vec![key, v]) {
-                                    res?;
-                                } else {
-                                    return Err("bad index assignment".into());
-                                }
+                                let error = super::operators::cannot_set_item(&s);
+                                self.call_dunder(s, "__setitem__", vec![key, v]).unwrap_or(Err(error))?;
                             }
-                            _ => return Err("bad index assignment".into()),
+                            (o, i) => Self::vm_set_index(o, i, v)?,
                         }
                     }
                     _ => return Err("invalid assignment target".into()),
@@ -292,7 +289,7 @@ impl Interp {
                     (Value::Int(a), Value::Int(b)) => {
                         Box::new((a..b).map(|i| Ok(Value::Int(i))))
                     }
-                    (a, b) => return Err(wrong_kind::range_needs_ints(&[&a, &b])),
+                    (lo, hi) => return Err(super::range_error(&[&lo, &hi])),
                 }
             }
             Expr::Call { callee, args }
@@ -303,20 +300,20 @@ impl Interp {
                 let (lo, hi, step) = if args.len() == 1 {
                     match a0 {
                         Value::Int(n) => (0i64, n, 1i64),
-                        a => return Err(wrong_kind::range_needs_ints(&[&a])),
+                        n => return Err(super::range_error(&[&n])),
                     }
                 } else if args.len() == 2 {
                     let a1 = self.eval(&args[1], env)?;
                     match (a0, a1) {
                         (Value::Int(a), Value::Int(b)) => (a, b, 1i64),
-                        (a, b) => return Err(wrong_kind::range_needs_ints(&[&a, &b])),
+                        (a, b) => return Err(super::range_error(&[&a, &b])),
                     }
                 } else {
                     let a1 = self.eval(&args[1], env)?;
                     let a2 = self.eval(&args[2], env)?;
                     match (a0, a1, a2) {
                         (Value::Int(a), Value::Int(b), Value::Int(s)) => (a, b, s),
-                        (a, b, s) => return Err(wrong_kind::range_needs_ints(&[&a, &b, &s])),
+                        (a, b, s) => return Err(super::range_error(&[&a, &b, &s])),
                     }
                 };
                 if step == 0 {
@@ -433,7 +430,7 @@ impl Interp {
                 let lo = self.eval(lo, env)?;
                 let hi = self.eval(hi, env)?;
                 let (Value::Int(a), Value::Int(b)) = (&lo, &hi) else {
-                    return Err(wrong_kind::range_needs_ints(&[&lo, &hi]));
+                    return Err(super::range_error(&[&lo, &hi]));
                 };
                 check_range_size(*a, *b)?;
                 Ok((*a..*b).map(Value::Int).collect())

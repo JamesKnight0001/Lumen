@@ -1,0 +1,30 @@
+# `min` and `max` of values that have no order, and slice bounds that are no
+# numbers, are errors on every engine.
+fn show(f):
+    try: print(f())
+    catch e: print("error:", e)
+
+fn nothing(): return nil
+
+let xs = [1, 2, 3, 4]
+show(fn() = min([], 3))
+show(fn() = max("b", 2))
+show(fn() = min([1, nil]))
+show(fn() = max([[1], [2, "x"], 5]))
+show(fn() = min([]))
+show(fn() = min([], default=0))
+show(fn() = min(2, 1.5))
+show(fn() = max([1, 2], [1, 3]))
+
+show(fn() = xs[nil:nil])
+show(fn() = xs[1:nothing()])
+show(fn() = xs["1":])
+show(fn() = "text"[:2.0])
+show(fn() = xs[nil:3:2])
+show(fn() = xs[0:"4":-1])
+show(fn() = xs[::nothing()])
+show(fn() = xs[::0])
+show(fn() = [xs[:], xs[1:], xs[:-1], xs[::-1], xs[3:0:-2], xs[-3::2], xs[:99]])
+show(fn() = ["text"[:], "text"[1:], "text"[::-1]])
+show(fn() = 5[1:2])
+show(fn() = 5[::2])

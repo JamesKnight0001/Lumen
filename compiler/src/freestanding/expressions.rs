@@ -32,7 +32,7 @@ pub(super) fn fp_to_i64(v: &str, is_f64: bool, ctx: &mut Ctx, out: &mut String) 
 
 fn undefined(name: &str) -> String {
     let name = crate::imports::source_name(name);
-    let help = crate::other_languages::undefined_help(name, "assign it before you use it");
+    let help = crate::other_languages::undefined_help(name, "assign it before you use it; a top-level value is a `static` with a type");
     format!("undefined variable '{name}'{help}")
 }
 

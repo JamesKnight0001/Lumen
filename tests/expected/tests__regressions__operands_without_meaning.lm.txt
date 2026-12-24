@@ -1,0 +1,20 @@
+error: unsupported operands for <: i64 and list
+error: unsupported operands for <: i64 and str
+error: unsupported operands for <: nil and i64
+error: unsupported operands for <: i64 and list
+error: min() of an empty list
+0
+1.5
+[1, 3]
+error: a slice bound must be an int, got nil; leave it out for the start or the end, as in `xs[:]`
+error: a slice bound must be an int, got nil; leave it out for the start or the end, as in `xs[:]`
+error: a slice bound must be an int, got str
+error: a slice bound must be an int, got f64
+error: a slice bound must be an int, got nil; leave it out for the start or the end, as in `xs[:]`
+error: a slice bound must be an int, got str
+error: the step of a slice must be an int, got nil
+error: the step of a slice cannot be 0
+[[1, 2, 3, 4], [2, 3, 4], [1, 2, 3], [4, 3, 2, 1], [4, 2], [2, 4], [1, 2, 3, 4]]
+["text", "ext", "txet"]
+error: can only slice a list or string
+error: can only slice a list or string

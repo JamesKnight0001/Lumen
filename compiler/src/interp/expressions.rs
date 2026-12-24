@@ -159,6 +159,8 @@ impl Interp {
                     (UnOp::Neg, Value::Int(n)) => int_ops::negate(n).map(Value::Int),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+                    // A condition takes `nil` as false.
+                    (UnOp::Not, Value::Nil) => Ok(Value::Bool(true)),
                     (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
                     (op, v) => {
                         let symbol = match op {
@@ -236,37 +238,10 @@ impl Interp {
             }
             Expr::Slice { obj, lo, hi } => {
                 let o = self.eval(obj, env)?;
-
-                let lo = match lo {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                let hi = match hi {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                match o {
-                    Value::List(items) => {
-                        let b = items.borrow();
-                        let len = b.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::new_list(b[a..z].to_vec()))
-                    }
-
-                    Value::Str(s) => {
-                        let bytes = s.as_bytes();
-                        let len = bytes.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::text(&bytes[a..z]))
-                    }
-                    _ => Err("can only slice a list or string".into()),
-                }
+                let mut bound = |e: &Option<Box<Expr>>| e.as_ref().map(|e| self.eval(e, env)).transpose();
+                let lo = bound(lo)?;
+                let hi = bound(hi)?;
+                Self::vm_slice(o, lo, hi)
             }
             Expr::Field { obj, name } => {
                 if let Some(acc) = self.c_access(e, env)? {
@@ -380,7 +355,7 @@ impl Interp {
                             return list_methods::pop(items, index.as_ref());
                         }
                         "insert" => {
-                            let idx = wrong_kind::int(Some(&self.eval(&args[0], env)?))? as usize;
+                            let idx = wrong_kind::int(Some(&self.eval(&args[0], env)?)).map_err(|_| "insert index must be int")? as usize;
                             let v = self.eval(&args[1], env)?;
                             let mut b = items.borrow_mut();
                             if idx > b.len() {
@@ -397,7 +372,7 @@ impl Interp {
                         }
                         "join" => {
                             let sep = self.eval(&args[0], env)?;
-                            return wrong_kind::join(&items.borrow(), wrong_kind::text(Some(&sep))?);
+                            return self.joined(&recv, &sep);
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -498,7 +473,7 @@ impl Interp {
                         "zip" => {
                             let other = match self.eval(&args[0], env)? {
                                 Value::List(o) => o,
-                                other => return Err(wrong_kind::needs("zip", &other).unwrap_or_default()),
+                                other => return Err(super::wrong_argument("zip", &[other])),
                             };
                             return Ok(Self::list_zip(&items.borrow(), &other.borrow()));
                         }
@@ -575,6 +550,9 @@ impl Interp {
                     crate::arity::check(Kind::Str, name, args.len())?;
                     if is_string_method(name) {
                         let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                        if name == "join" {
+                            return self.joined(&argvals[0], &recv);
+                        }
                         if let Some(v) = string_method(s, name, &argvals)? {
                             return Ok(v);
                         }
@@ -796,7 +774,7 @@ impl Interp {
                             return Err("enumerate() expects 1 argument".into());
                         }
                         let Value::List(items) = &argvals[0] else {
-                            return Err(wrong_kind::needs(&name, &argvals[0]).unwrap_or_default());
+                            return Err(super::wrong_argument(&name, &argvals));
                         };
                         return Ok(Self::list_enumerate(&items.borrow()));
                     }
@@ -805,8 +783,7 @@ impl Interp {
                             return Err("zip() expects 2 arguments".into());
                         }
                         let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                            let wrong = argvals.iter().find(|v| !matches!(v, Value::List(_)));
-                            return Err(wrong.and_then(|v| wrong_kind::needs(&name, v)).unwrap_or_default());
+                            return Err(super::wrong_argument(&name, &argvals));
                         };
                         return Ok(Self::list_zip(&a.borrow(), &b.borrow()));
                     }
@@ -877,8 +854,11 @@ impl Interp {
                     let error = super::cannot_call(&val);
                     return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
-                let wrong = argvals.first().and_then(|v| wrong_kind::needs(&name, v));
-                Err(wrong.unwrap_or_else(|| crate::imports::undefined("function", &name)))
+                let name = crate::imports::source_name(&name);
+                if crate::builtin_names::is_builtin_fn(name) {
+                    return Err(super::wrong_argument(name, &argvals));
+                }
+                Err(crate::imports::undefined("function", name))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {

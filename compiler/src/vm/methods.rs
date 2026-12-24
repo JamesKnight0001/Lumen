@@ -333,6 +333,11 @@ impl Vm {
                 return Ok(v);
             }
         }
+        match (&recv, mname, args.as_slice()) {
+            (Value::List(_), "join", [sep]) => return self.joined(&recv, sep),
+            (Value::Str(_), "join", [list]) => return self.joined(list, &recv),
+            _ => {}
+        }
         if let (Value::List(items), "sort", []) = (&recv, mname, args.as_slice()) {
             order::sort(items, self)?;
             return Ok(Value::Nil);

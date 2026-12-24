@@ -136,6 +136,15 @@ const PAGE_SIZE: i64 = 0x1000
 const MASK: i64 = PAGE_SIZE - 1
 ```
 
+The value may also need the running program, such as a list, a map or a call.
+Such a constant gets its value when the program reaches the line, and cannot
+be the size of an array:
+
+```lumen
+const COLORS = ["red", "green"]
+print("red" in COLORS)      # true
+```
+
 In a function, `const` makes a variable that nothing assigns to again. Its value may be any expression:
 
 ```lumen

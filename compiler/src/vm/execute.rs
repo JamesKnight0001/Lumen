@@ -193,7 +193,7 @@ impl Vm {
                             init[*dst as usize] = true;
                             Ok(None)
                         }
-                        Value::Struct { .. } => {
+                        Value::Struct { .. } | Value::Nil => {
                             let truth = vm_try!('op, self.value_truthy(&v));
                             Value::store(&mut regs[*dst as usize], Value::Bool(!truth));
                             init[*dst as usize] = true;
@@ -365,7 +365,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    (a, b) => Err(wrong_kind::range_needs_ints(&[a, b])),
+                    (lo, hi) => Err(crate::interp::range_error(&[lo, hi])),
                 },
                 Op::ForRangeStep {
                     var_reg,
@@ -421,7 +421,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    (a, b, s) => Err(wrong_kind::range_needs_ints(&[a, b, s])),
+                    (lo, hi, st) => Err(crate::interp::range_error(&[lo, hi, st])),
                 },
                 Op::ForRangeStepNext {
                     var_reg,
@@ -592,7 +592,7 @@ impl Vm {
                                 Ok(None)
                             }
                         }
-                        (a, b) => Err(wrong_kind::range_needs_ints(&[a, b])),
+                        (lo, hi) => Err(crate::interp::range_error(&[lo, hi])),
                     }
                 }
                 Op::FormatStr { dst, parts } => {
@@ -940,7 +940,7 @@ impl Vm {
                                 _ => Err("__len__ must return int".into()),
                             }
                         } else {
-                            Err(wrong_kind::needs("len", args.first().unwrap_or(&Value::Nil)).unwrap_or_default())
+                            Err(crate::interp::wrong_argument("len", &args))
                         }
                     } else if bname == "likely" || bname == "unlikely" {
                         let first = args.first().ok_or_else(|| format!("{}(): invalid arguments", bname));
@@ -980,10 +980,7 @@ impl Vm {
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
-                            Ok(None) => Err(args
-                                .first()
-                                .and_then(|v| wrong_kind::needs(&bname, v))
-                                .unwrap_or_else(|| format!("{bname}(): invalid arguments"))),
+                            Ok(None) => Err(crate::interp::wrong_argument(&bname, &args)),
                             Err(e) => Err(e),
                         }
                     }

@@ -230,10 +230,6 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             let sub = sub(0)?;
             Value::Int(if sub.is_empty() { 0 } else { matches(s, sub).count() as i64 })
         }
-        "join" => match args.first() {
-            Some(Value::List(items)) => wrong_kind::join(&items.borrow(), s)?,
-            other => return Err(wrong_kind::needs(name, other.unwrap_or(&Value::Nil)).unwrap_or_default()),
-        },
         "repeat" => {
             new(sequences::repeat_text(s, int(0)?)?)
         }

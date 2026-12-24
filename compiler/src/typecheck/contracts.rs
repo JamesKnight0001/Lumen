@@ -17,6 +17,7 @@
 //! | `*` | anything |
 use super::check::{fmt_ty, is_float_name, is_int_name};
 use crate::ast::*;
+use crate::compound::is_compound;
 use crate::builtin_names::{children, parts, Part};
 use crate::interp::Value;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,15 @@ pub(super) struct Found {
     pub(super) open_ends: HashMap<Function, Type>,
     /// Any function may get a wrong value.
     pub(super) all_functions: bool,
+}
+
+/// The arguments of the check of a stored field: the value, the struct, the
+/// structs that have the field, and the place for the error.
+pub(crate) fn field_check(value: &mut Expr) -> Option<&mut Vec<Expr>> {
+    match value {
+        Expr::Method { obj, name, args } if name == "field" && matches!(&**obj, Expr::Ident(m) if m == "#types") => Some(args),
+        _ => None,
+    }
 }
 
 impl Found {
@@ -219,11 +229,9 @@ impl Insert<'_> {
 
     /// `obj.name = value`. Statements that must come first go to `out`.
     fn store(&mut self, obj: &mut Expr, value: &mut Expr, out: &mut Vec<Stmt>) {
-        let Expr::Method { obj: module, name: check, args } = value else { return };
-        if check != "field" || !matches!(&**module, Expr::Ident(m) if m == "#types") {
-            return;
-        }
-        if !matches!(obj, Expr::Ident(_) | Expr::SelfExpr) {
+        let Some(args) = field_check(value) else { return };
+        // `obj.name += value` finds its struct first, see compound.rs.
+        if !is_compound(out) && !matches!(obj, Expr::Ident(_) | Expr::SelfExpr) {
             // The value comes first, then the struct, once.
             let names = [format!("#value{}", self.count), format!("#struct{}", self.count)];
             self.count += 1;
@@ -304,19 +312,34 @@ fn skip(form: &str) -> &str {
     }
 }
 
-/// What does not fit `form`, and where in `v` it is.
-fn misfit(v: &Value, form: &str) -> Option<(String, String)> {
+/// How many items of lists and maps one check looks at, so that a call with a
+/// long list takes no longer than one with a short list. `CHECKED_ITEMS` in
+/// contracts.c is the same.
+const CHECKED_ITEMS: usize = 8;
+
+/// What does not fit `form`, and where in `v` it is. `left` counts the items
+/// that the check may still look at.
+fn misfit(v: &Value, form: &str, left: &mut usize) -> Option<(String, String)> {
     let rest = &form[1..];
     let at = |place: String, inner: Option<(String, String)>| inner.map(|(what, path)| (what, place + &path));
     let fits = match (form.as_bytes()[0], v) {
         (b'*', _) | (b'?' | b'n', Value::Nil) => true,
-        (b'?', v) => return misfit(v, rest),
+        (b'?', v) => return misfit(v, rest, left),
         (b'i', Value::Int(_)) | (b'f', Value::Float(_) | Value::Int(_)) => true,
         (b's', Value::Str(_)) | (b'b', Value::Bool(_)) => true,
         (b'l', Value::List(_)) | (b'm', Value::Map(_)) => true,
         (b'S', Value::Struct { name, .. }) => rest.split(';').next() == Some(&**name),
         (b'L', Value::List(items)) => {
-            return items.borrow().iter().enumerate().find_map(|(i, x)| at(format!("[{i}]"), misfit(x, rest)));
+            for (i, x) in items.borrow().iter().enumerate() {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+                if let Some(found) = at(format!("[{i}]"), misfit(x, rest, left)) {
+                    return Some(found);
+                }
+            }
+            return None;
         }
         (b'T', Value::List(items)) => {
             let (items, mut want) = (items.borrow(), rest);
@@ -324,7 +347,7 @@ fn misfit(v: &Value, form: &str) -> Option<(String, String)> {
                 if want.starts_with(')') {
                     break;
                 }
-                if let Some(found) = at(format!("[{i}]"), misfit(x, want)) {
+                if let Some(found) = at(format!("[{i}]"), misfit(x, want, left)) {
                     return Some(found);
                 }
                 want = skip(want);
@@ -340,16 +363,23 @@ fn misfit(v: &Value, form: &str) -> Option<(String, String)> {
         (b'M', Value::Map(entries)) => {
             let values = skip(rest);
             let entries = entries.borrow();
-            return entries.iter().find_map(|(k, x)| {
-                if let Some((what, _)) = misfit(k, rest) {
+            for (k, x) in entries.iter() {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+                if let Some((what, _)) = misfit(k, rest, left) {
                     return Some((format!("{what} as a key"), String::new()));
                 }
                 let key = match k {
                     Value::Str(s) => format!("[\"{s}\"]"),
                     k => format!("[{k}]"),
                 };
-                at(key, misfit(x, values))
-            });
+                if let Some(found) = at(key, misfit(x, values, left)) {
+                    return Some(found);
+                }
+            }
+            return None;
         }
         _ => false,
     };
@@ -373,7 +403,7 @@ fn type_name(v: &Value) -> String {
 
 /// `#types.check(value, want, place, expected)`.
 pub(crate) fn check(v: &Value, want: &str, place: &dyn Fn() -> String, expected: &dyn Fn() -> String) -> Result<Value, String> {
-    match misfit(v, want) {
+    match misfit(v, want, &mut { CHECKED_ITEMS }) {
         None => Ok(v.clone()),
         Some((found, path)) => {
             let at = if path.is_empty() { String::new() } else { format!(" at {path}") };

@@ -6,7 +6,7 @@
 use crate::ast::*;
 use crate::casts::Cast;
 use crate::interp::{order, sequences};
-use crate::interp::{content_eq, iterate, wrong_kind, MapHost};
+use crate::interp::{content_eq, iterate, MapHost};
 use crate::interp::{
     check_range_size, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
 };
@@ -1552,6 +1552,10 @@ impl Vm {
 }
 
 impl MapHost for Vm {
+    fn text_of(&mut self, v: &Value) -> Result<LStr, String> {
+        self.format_val(v, true, 0)
+    }
+
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
         self.try_dunder(recv, name, args)
     }

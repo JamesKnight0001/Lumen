@@ -3,7 +3,11 @@
 //! Each module is compiled into the binary. A top-level `import <name>`
 //! with no `<name>.lm` on the search path loads the embedded source, so a
 //! project's own file of the same name still wins, as it does over native
-//! modules. Diagnostics name the module `<stdlib>/<name>.lm`.
+//! modules. Compile-time diagnostics name the module `<stdlib>/<name>.lm`.
+//! An error at run time names the line of the program that called it.
+
+use crate::ast::*;
+use crate::builtin_names::{children, parts, Part};
 
 /// Directory shown for embedded modules in diagnostics and traces.
 pub const VIRTUAL_DIR: &str = "<stdlib>";
@@ -18,6 +22,44 @@ static MODULES: &[(&str, &str)] = &[
 /// The embedded source of module `name`, if the stdlib has one.
 pub fn source(name: &str) -> Option<&'static str> {
     MODULES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// Take the lines out of the embedded modules. The engines report an error at
+/// the last line that ran and go back to the line of a call after it, so an
+/// error in a function without lines is at the line that called it.
+pub(crate) fn hide_lines(prog: &mut Program) {
+    for item in prog.iter_mut() {
+        match item {
+            Item::Fn(f) => hide_in_block(&mut f.body),
+            Item::Struct(s) => s.methods.iter_mut().for_each(|m| hide_in_block(&mut m.body)),
+            _ => {}
+        }
+    }
+}
+
+fn hide_in_block(block: &mut Vec<Stmt>) {
+    block.retain(|s| !matches!(s, Stmt::SrcLine(n) if is_embedded(*n)));
+    for s in block {
+        for part in parts(s) {
+            match part {
+                Part::Block(b) => hide_in_block(b),
+                Part::Expr(e) => hide_in_expr(e),
+            }
+        }
+    }
+}
+
+fn hide_in_expr(e: &mut Expr) {
+    if let Expr::Lambda { body, .. } = e {
+        hide_in_block(body);
+    }
+    children(e, &mut hide_in_expr);
+}
+
+/// Whether the encoded `line` is of an embedded module.
+fn is_embedded(line: u32) -> bool {
+    let (file, _) = crate::srcmap::decode(line as usize);
+    file.is_some_and(|f| f.starts_with(VIRTUAL_DIR))
 }
 
 /// Names of every embedded module that a program can import.

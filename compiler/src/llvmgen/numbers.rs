@@ -374,7 +374,7 @@ impl LlvmGen {
              call void @lumen_int_overflow(i32 {}, i32 {})\n  \
              unreachable\n\
              {good}:",
-            op as i32, ctx.dbg_line
+            op as i32, ctx.error_line()
         );
         r
     }

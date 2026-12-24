@@ -539,6 +539,7 @@ impl Parser {
             Tok::Fn => {
                 self.expect(&Tok::LParen)?;
                 let mut params = Vec::new();
+                let mut typed = Vec::new();
                 if !self.check(&Tok::RParen) {
                     loop {
                         if matches!(self.peek(), Tok::Star | Tok::StarStar) {
@@ -550,6 +551,9 @@ impl Parser {
                         let name = self.ident()?;
                         if name != "_" && params.contains(&name) {
                             return Err(self.declared_twice(self.pos - 1, "parameter", &name));
+                        }
+                        if self.eat(&Tok::Colon) {
+                            typed.push((name.clone(), self.parse_type()?));
                         }
                         params.push(name);
                         if self.check(&Tok::Assign) {
@@ -564,6 +568,7 @@ impl Parser {
                     }
                 }
                 self.expect(&Tok::RParen)?;
+                let result = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
                 let expression_body = self.eat(&Tok::Assign);
                 if !expression_body && !self.eat(&Tok::Colon) {
                     return Err(format!(
@@ -573,7 +578,7 @@ impl Parser {
                 }
                 // The statement around the function may have bindings waiting.
                 let waiting = std::mem::take(&mut self.mprelude);
-                let body = if expression_body {
+                let mut body = if expression_body {
                     vec![Stmt::Return(Some(self.parse_expr()?))]
                 } else {
                     let around = (self.in_fn, self.in_loop);
@@ -584,6 +589,7 @@ impl Parser {
                 };
                 self.mprelude = waiting;
                 validate_control_block(&body, true, false)?;
+                lambda_types::add(&mut body, typed, result);
                 Ok(Expr::Lambda { params, body })
             }
             Tok::LParen => {

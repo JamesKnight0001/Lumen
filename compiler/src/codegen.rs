@@ -71,6 +71,8 @@ struct FnCtx {
     loop_stack: Vec<(String, String, usize)>,
     /// The end of the current statement, see lines.rs.
     last_expr: *const Expr,
+    /// Where a function without lines keeps the line of its caller.
+    caller_line: Option<i32>,
     try_depth: usize,
     struct_hint: Option<String>,
     func_name: String,

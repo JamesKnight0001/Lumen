@@ -94,9 +94,6 @@ fn fix(tokens: &[Token], at: usize, error: &str) -> Option<String> {
     if expected("`)`") && *found == Tok::For {
         return Some("a list is built with square brackets, as in `[x * 2 for x in xs]`".into());
     }
-    if expected("`)`") && *found == Tok::Colon && before_params(tokens, at) {
-        return Some("only a function with a name can have types, as in `fn f(x: int) = x + 1`".into());
-    }
     if expected("`else`") {
         return Some("a choice needs both values, as in `a if x else b`".into());
     }
@@ -117,6 +114,9 @@ fn fix(tokens: &[Token], at: usize, error: &str) -> Option<String> {
         return match (head, found) {
             (Tok::Struct, Tok::LParen) => {
                 Some("a struct has no parent; put the other struct in a field, or share methods with a `trait`".into())
+            }
+            (Tok::Ident(_), _) if tokens[..at].iter().rev().take(3).any(|t| t.tok == Tok::Static) => {
+                Some("a `static` has a type and a value, as in `pub static n: int = 0`".into())
             }
             (Tok::Static, _) => Some("a `static` has a type and a value, as in `static mut n: int = 0`".into()),
             (Tok::Catch, Tok::As) => Some("a `catch` takes every error; write `catch e:` and test `e` in the block".into()),
@@ -195,12 +195,6 @@ fn fix(tokens: &[Token], at: usize, error: &str) -> Option<String> {
         };
     }
     None
-}
-
-/// Whether `at` follows the first name in the parentheses of a `fn (`.
-fn before_params(tokens: &[Token], at: usize) -> bool {
-    let open = tokens[..at].iter().rposition(|t| t.tok == Tok::LParen);
-    open.and_then(|i| i.checked_sub(1)).is_some_and(|i| tokens[i].tok == Tok::Fn)
 }
 
 /// The first token of the line of `at`.

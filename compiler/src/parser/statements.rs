@@ -795,19 +795,19 @@ impl Parser {
             }
             self.expect(&Tok::RParen)?;
             if let Some((ref en, ref vinfo)) = local_vinfo {
-                if bnames.len() != vinfo.arity {
+                if bnames.len() != vinfo.fields.len() {
                     return Err(format!(
                         "{en}.{vn} expects {} payload field(s), got {}",
-                        vinfo.arity,
+                        vinfo.fields.len(),
                         bnames.len()
                     ));
                 }
             }
         } else if let Some((ref en, ref vinfo)) = local_vinfo {
-            if vinfo.arity > 0 {
+            if !vinfo.fields.is_empty() {
                 return Err(format!(
                     "{en}.{vn} requires {} payload binding(s)",
-                    vinfo.arity
+                    vinfo.fields.len()
                 ));
             }
         }
@@ -1094,6 +1094,7 @@ impl Parser {
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
     pub(super) fn parse_match(&mut self) -> PResult<Stmt> {
+        let start = self.pos;
         self.expect(&Tok::Match)?;
         let subj = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
@@ -1250,10 +1251,10 @@ impl Parser {
                         }
                         self.expect(&Tok::RParen)?;
                         if let Some((ref en, ref vinfo)) = local_vinfo {
-                            if bnames.len() != vinfo.arity {
+                            if bnames.len() != vinfo.fields.len() {
                                 return Err(format!(
                                     "{en}.{vn} expects {} payload field(s), got {}",
-                                    vinfo.arity,
+                                    vinfo.fields.len(),
                                     bnames.len()
                                 ));
                             }
@@ -1270,10 +1271,10 @@ impl Parser {
                             }
                         }
                     } else if let Some((ref en, ref vinfo)) = local_vinfo {
-                        if vinfo.arity > 0 {
+                        if !vinfo.fields.is_empty() {
                             return Err(format!(
                                 "{en}.{vn} requires {} payload binding(s)",
-                                vinfo.arity
+                                vinfo.fields.len()
                             ));
                         }
                     }
@@ -1473,7 +1474,8 @@ impl Parser {
                         .collect();
                     if !missing.is_empty() {
                         return Err(format!(
-                            "non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            "{}: non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            self.place(start),
                             missing.join(", ")
                         ));
                     }

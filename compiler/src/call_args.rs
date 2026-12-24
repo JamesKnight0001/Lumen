@@ -15,12 +15,13 @@
 
 mod bind;
 mod dynamic;
+mod structs;
 mod known;
 
 pub(crate) use known::{default_holder, Signatures};
 
 use crate::ast::*;
-use crate::builtin_names::{children, parts, Part};
+use crate::builtin_names::{children, parts, Part, IS_VARIANT};
 use crate::builtins;
 use crate::CompileError;
 use known::{collect, Binding, Kind, Signature};
@@ -70,7 +71,8 @@ pub(crate) fn name_of(e: &Expr) -> Option<String> {
 /// Resolve the arguments of every call. `known` holds the functions of earlier
 /// submissions of the REPL and gets those of this one.
 pub(crate) fn expand_program(prog: &mut Program, known: &mut Signatures, hosted: bool) -> Result<(), CompileError> {
-    known.add_program(prog).map_err(CompileError::Parse)?;
+    structs::take_statics(prog, known);
+    known.add_program(prog, hosted).map_err(CompileError::Parse)?;
     let mut top = HashMap::new();
     for item in prog.iter_mut() {
         match item {
@@ -277,6 +279,10 @@ impl Pass<'_> {
                 self.line = line;
                 self.scopes.pop();
             }
+            // The second argument names a variant.
+            Expr::Call { callee, args } if matches!(&**callee, Expr::Ident(n) if n == IS_VARIANT || n == "#enum_is") => {
+                self.args(&mut args[..1]);
+            }
             // The callee is not a value here.
             Expr::Call { callee, args } => {
                 if self.callee_name(callee).is_none() {
@@ -292,18 +298,29 @@ impl Pass<'_> {
                 args.iter_mut().for_each(|(_, a)| self.expr(a));
                 self.named_call(e);
             }
-            // `Point.origin()` names the struct, not a value.
-            Expr::Field { obj, .. } if matches!(**obj, Expr::Ident(_)) => {}
+            // `Shape.Dot` names the enum, not a value.
+            Expr::Field { obj, .. } if matches!(**obj, Expr::Ident(_)) || self.type_name(obj).is_some() => {
+                self.member_value(e);
+            }
+            Expr::Index { .. } | Expr::TypeApp { .. } if self.type_name(e).is_some() => self.struct_value(e),
+            Expr::Binary { op: BinOp::Eq | BinOp::Ne, lhs, rhs } => {
+                if let Some(message) = self.not_comparable(lhs).or_else(|| self.not_comparable(rhs)) {
+                    self.fail(message);
+                }
+                self.expr(lhs);
+                self.expr(rhs);
+            }
             Expr::Method { obj, args, .. } => {
-                if !matches!(**obj, Expr::Ident(_)) {
+                if !matches!(**obj, Expr::Ident(_)) && self.type_name(obj).is_none() {
                     self.expr(obj);
                 }
                 self.args(args);
                 self.method(e);
             }
             Expr::Ident(name) => {
-                if let Some(value) = self.as_value(&name.clone()) {
-                    *e = value;
+                match self.as_value(&name.clone()) {
+                    Some(value) => *e = value,
+                    None => self.struct_value(e),
                 }
             }
             _ => children(e, &mut |c| self.expr(c)),
@@ -334,14 +351,13 @@ impl Pass<'_> {
             ));
             return None;
         }
-        let fills = matches!(sig.kind, Kind::Struct | Kind::Local);
+        let fills = sig.kind == Kind::Local;
         if !fills || sig.params.iter().all(|p| p.default.is_none()) {
             return None;
         }
-        // `rows.map(Point)` gives the fields without a default. Other passes do
-        // the same for a function at the top level.
+        // Other passes do the same for a function at the top level.
         let params: Vec<String> = (0..sig.params.iter().filter(|p| p.default.is_none()).count())
-            .map(|i| format!("#field{i}"))
+            .map(|i| format!("#value{i}"))
             .collect();
         let mut call = Expr::Call {
             callee: Box::new(Expr::Ident(name.to_string())),
@@ -373,6 +389,7 @@ impl Pass<'_> {
         if name == NAMED {
             return;
         }
+        self.enum_alone(name);
         let names = has_names(args);
         if name == "#opt_method" {
             if names {
@@ -449,14 +466,16 @@ impl Pass<'_> {
     fn method(&mut self, e: &mut Expr) {
         let Expr::Method { obj, name, args } = e else { return };
         let names = has_names(args);
+        if let Some(owner) = self.type_name(obj) {
+            match self.known.variant(owner, name) {
+                Some(sig) if names => self.place_args(e, &sig),
+                Some(_) => {}
+                None => self.static_call(e),
+            }
+            return;
+        }
         if let Expr::Ident(owner) = &**obj {
             if self.binding(owner).is_none() {
-                if let Some(sig) = self.known.variant(owner, name) {
-                    if names {
-                        self.place_args(e, &sig);
-                    }
-                    return;
-                }
                 if owner == "thread" && name == "spawn" && args.len() == 1 && !names {
                     // A function without parameters needs no argument.
                     args.push(Expr::Nil);
@@ -475,6 +494,14 @@ impl Pass<'_> {
             }
         }
         let candidates = self.known.methods.get(name.as_str());
+        if candidates.is_none() && !dynamic::is_builtin(name) {
+            if let Some((owner, _)) = self.known.statics.keys().filter(|(_, f)| f == name).min() {
+                let what = known::shown(owner);
+                let message = format!("`{name}` has no `self`, so it is a function of `{what}` itself; write `{what}.{name}(…)`");
+                self.fail(message);
+                return;
+            }
+        }
         if !names && !candidates.is_some_and(|c| c.iter().any(|(_, s)| s.rest().is_some())) {
             return;
         }

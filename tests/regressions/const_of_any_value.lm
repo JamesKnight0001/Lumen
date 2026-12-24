@@ -1,0 +1,26 @@
+# A `const` at the top level may have any value. Nothing assigns to it again.
+import const_of_any_value_mod
+from const_of_any_value_mod import LIST, TOTAL
+
+const COLORS = ["red", "green"]
+const TABLE: map[str, list] = {"colors": COLORS, "numbers": [N, N * 2]}
+const N = 4
+const SIZE = len(COLORS)
+const MORE = const_of_any_value_mod.LIST + [3]
+
+struct Shape:
+    color: str = COLORS[1]
+
+fn known(c): return c in COLORS
+
+fn has_its_own():
+    let COLORS = 5
+    return COLORS
+
+print(known("red"), known("blue"), TABLE, SIZE + N, Shape())
+print(LIST, TOTAL, const_of_any_value_mod.get(), const_of_any_value_mod.BOTH, MORE, has_its_own())
+match 2:
+    case SIZE: print("two")
+    case _: print("another")
+const_of_any_value_mod.BYTE += 100
+print(const_of_any_value_mod.COUNT, const_of_any_value_mod.HALF, const_of_any_value_mod.BYTE)

@@ -51,6 +51,8 @@ fn gen_float_as(value: &Expr, wanted: Option<bool>, ctx: &mut Ctx, out: &mut Str
     Ok(fp_to_i64(&r, is_f64, ctx, out))
 }
 
+type Generate<'a> = dyn Fn(&mut Ctx, &mut String) -> Result<String, String> + 'a;
+
 /// `then if cond else els`. Only the chosen side runs.
 fn gen_choice(
     cond: &Expr,
@@ -60,7 +62,7 @@ fn gen_choice(
     ctx: &mut Ctx,
     out: &mut String,
 ) -> Result<String, String> {
-    let sides: [&dyn Fn(&mut Ctx, &mut String) -> Result<String, String>; 2] = [
+    let sides: [&Generate; 2] = [
         &|ctx, out| gen_float_as(then, kind, ctx, out),
         &|ctx, out| gen_float_as(els, kind, ctx, out),
     ];
@@ -70,7 +72,7 @@ fn gen_choice(
 /// The 64 bits of the side that `cond` chooses.
 fn choose(
     cond: &Expr,
-    sides: [&dyn Fn(&mut Ctx, &mut String) -> Result<String, String>; 2],
+    sides: [&Generate; 2],
     ctx: &mut Ctx,
     out: &mut String,
 ) -> Result<String, String> {

@@ -142,8 +142,11 @@ static __attribute__((noinline)) LumenList *list_copy_shared(const LumenList *l)
     copy->state = at;
     return copy;
 }
+static _Noreturn void die_needs(const char *name, const char *what, LumenVal v);
+
 /* For a function that goes through a list: the list, or a copy of a shared one. */
 static inline LumenList *list_steady(LumenVal v) {
+    if (!lumen_is_ptr(v) || ((LumenObj *)unbox_ptr(v))->kind != OBJ_LIST) die_needs(NULL, "a list", v);
     LumenList *l = (LumenList *)unbox_ptr(v);
     return is_shared(l) ? list_copy_shared(l) : l;
 }
@@ -163,6 +166,7 @@ static __attribute__((noinline)) LumenMap *map_copy_shared(const LumenMap *m) {
 }
 /* The same for a map. The copy has no index: it is only for map_next_entry. */
 static inline LumenMap *map_steady(LumenVal v) {
+    if (!lumen_is_ptr(v) || ((LumenObj *)unbox_ptr(v))->kind != OBJ_MAP) die_needs(NULL, "a map", v);
     LumenMap *m = (LumenMap *)unbox_ptr(v);
     return is_shared(m) ? map_copy_shared(m) : m;
 }

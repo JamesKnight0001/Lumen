@@ -30,13 +30,13 @@ impl super::Parser {
 }
 
 /// Whether a function with this body has a variable `name` of its own.
-fn makes(name: &str, body: &[Stmt]) -> bool {
+pub(super) fn makes(name: &str, body: &[Stmt]) -> bool {
     body.iter().any(|s| matches!(s, Stmt::Let { name: n, .. } if n == name))
 }
 
 /// Whether a statement of `block` assigns to the variable `name` from outside.
 /// `line` is then the line of that statement.
-fn assigns(name: &str, block: &[Stmt], line: &mut u32) -> bool {
+pub(super) fn assigns(name: &str, block: &[Stmt], line: &mut u32) -> bool {
     for s in block {
         let found = match s {
             Stmt::SrcLine(n) => {

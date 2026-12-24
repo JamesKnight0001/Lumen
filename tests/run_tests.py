@@ -240,6 +240,9 @@ CASES = [
     ("tests/regressions/variant_payload_values.lm", "both", None),
     ("tests/regressions/int_with_base.lm", "both", None),
     ("tests/regressions/strip_characters.lm", "both", None),
+    ("tests/regressions/typed_long_lists.lm", "both", None),
+    ("tests/regressions/const_of_any_value.lm", "both", None),
+    ("tests/regressions/typed_lambdas.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
@@ -315,8 +318,15 @@ CASES = [
     ("tests/regressions/several_values.lm", "both", None),
     ("tests/regressions/named_arguments.lm", "both", None),
     ("tests/regressions/methods_of_one_name.lm", "both", None),
+    ("tests/regressions/operands_without_meaning.lm", "both", None),
+    ("tests/regressions/wrong_kinds_of_values.lm", "both", None),
+    ("tests/regressions/type_parameters_in_brackets.lm", "both", None),
+    ("tests/regressions/struct_names_as_functions.lm", "both", None),
+    ("tests/regressions/struct_fields_not_given.lm", "both", None),
+    ("tests/regressions/compound_with_checked_fields.lm", "both", None),
     ("tests/regressions/defaults_inside_await.lm", "both", None),
     ("tests/regressions/names_of_builtins_stay_apart.lm", "both", None),
+    ("tests/regressions/module_variables_use_every_form.lm", "both", None),
     ("tests/regressions/words_as_names.lm", "both", None),
     ("tests/regressions/nested_function_defaults.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),

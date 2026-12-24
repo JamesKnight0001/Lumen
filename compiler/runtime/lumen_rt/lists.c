@@ -112,7 +112,9 @@ void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
         lumen_list_set(obj, lumen_require_int(key, "list index must be int"), val);
         return;
     }
-    lumen_die("cannot index-assign this value");
+    char msg[128];
+    snprintf(msg, sizeof msg, "cannot set an item of %.80s", lumen_kind_name(obj));
+    lumen_die(msg);
 }
 
 #ifndef LUMEN_MAX_RANGE
@@ -231,7 +233,7 @@ static int can_loop(LumenVal v) {
 static LumenVal items_of(LumenVal v, const char *name) {
     if (obj_kind(v) == OBJ_LIST) return v;
     if (!can_loop(v))
-        needs_die(name, "a list, a generator or another value that a `for` loop goes through", v);
+        die_needs(name, "a list, a generator or another value that a `for` loop goes through", v);
     LumenVal from = lumen_iter_start(v), items = lumen_list_new(4), item;
     int64_t at = 0;
     while (lumen_iter_next(from, &at, &item)) lumen_list_push(items, item);
@@ -278,6 +280,17 @@ static void slice_bounds(int64_t lo, int64_t hi, int64_t len, int64_t *pa, int64
     *pz = z;
 }
 
+static int64_t slice_bound(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[256];
+    const char *hint = lumen_is_nil(v) ? "; leave it out for the start or the end, as in `xs[:]`" : "";
+    snprintf(msg, sizeof msg, "a slice bound must be an int, got %.80s%s", lumen_kind_name(v), hint);
+    lumen_die(msg);
+    return 0;
+}
+
+/* `obj[lo:hi]`. For a bound that is absent, the compiler gives 0 or a number
+   larger than every length. */
 LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     int kind = obj_kind(obj);
     int64_t len = 0;
@@ -286,8 +299,8 @@ LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     else if (kind == OBJ_STR) len = (int64_t)((LumenStr *)unbox_ptr(obj))->len;
     else { lumen_die("can only slice a list or string"); return lumen_nil(); }
 
-    int64_t lo = lumen_is_nil(lov) ? 0 : lumen_require_int(lov, "slice bounds must be integers");
-    int64_t hi = lumen_is_nil(hiv) ? len : lumen_require_int(hiv, "slice bounds must be integers");
+    int64_t lo = slice_bound(lov);
+    int64_t hi = slice_bound(hiv);
     int64_t a, z;
     slice_bounds(lo, hi, len, &a, &z);
 

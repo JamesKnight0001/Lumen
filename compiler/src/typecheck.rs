@@ -892,6 +892,11 @@ fn lower_stmt_enums(
     Ok(())
 }
 
+fn variant_arguments(owner: &str, v: &EnumVariant, given: usize) -> String {
+    let fields: Vec<&str> = v.fields.iter().map(|f| f.name.as_str()).collect();
+    crate::variants::wrong_count(owner, &v.name, &fields, given)
+}
+
 fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> Result<(), String> {
     if let Expr::Call { callee, args } = e {
         if matches!(callee.as_ref(), Expr::Ident(s) if s == "#enum_is") && args.len() == 3 {
@@ -941,11 +946,7 @@ fn lower_expr_enums(e: &mut Expr, enums: &HashMap<String, LoweredEnumInfo>) -> R
                     return Err(format!("enum variant {en}.{name} takes no payload arguments"));
                 }
                 if args.len() != v.fields.len() {
-                    return Err(format!(
-                        "{en}.{name} expects {} payload argument(s), got {}",
-                        v.fields.len(),
-                        args.len()
-                    ));
+                    return Err(variant_arguments(en, v, args.len()));
                 }
                 let mut full_args = Vec::with_capacity(1 + info.max_arity);
                 full_args.push(variant_tag(en, v));

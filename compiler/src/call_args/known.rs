@@ -27,6 +27,8 @@ pub(super) struct Slot {
     pub rest: bool,
     /// The program does not know this name, so no error shows it.
     pub hidden: bool,
+    /// A field that a call may leave out: it is nil, or 0 in C memory.
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +69,7 @@ impl Signature {
             default: p.default.clone(),
             rest: p.is_rest,
             hidden: helper && (p.name.starts_with('_') || ["items", "values"].contains(&shown(&p.name))),
+            optional: false,
         };
         Signature {
             name: name.to_string(),
@@ -83,6 +86,7 @@ impl Signature {
             default: None,
             rest: false,
             hidden: false,
+            optional: false,
         });
         Signature {
             params: params.collect(),
@@ -105,8 +109,7 @@ impl Signature {
     }
 
     pub fn needs_binding(&self, count: usize) -> bool {
-        self.rest().is_some()
-            || self.kind == Kind::Struct && self.params.iter().skip(count).any(|p| p.default.is_some())
+        self.rest().is_some() || self.kind == Kind::Struct && count < self.params.len()
     }
 
     /// Whether arguments go to the same places in both.
@@ -124,7 +127,11 @@ pub struct Signatures {
     pub(super) functions: HashMap<String, Signature>,
     /// The structs with a method of a name, and its parameters without `self`.
     pub(super) methods: HashMap<String, Vec<(String, Signature)>>,
+    /// The functions of an `impl` block that have no `self`, by struct and name.
+    pub(super) statics: HashMap<(String, String), String>,
     variants: HashMap<(String, String), Signature>,
+    /// The names of the variants of an enum, as declared.
+    pub(super) enums: HashMap<String, Vec<String>>,
     /// The methods that a trait only names.
     abstract_methods: HashMap<(String, String), Signature>,
     /// The structs that implement a trait.
@@ -132,7 +139,7 @@ pub struct Signatures {
 }
 
 impl Signatures {
-    pub(super) fn add_program(&mut self, prog: &Program) -> Result<(), String> {
+    pub(super) fn add_program(&mut self, prog: &Program, hosted: bool) -> Result<(), String> {
         for item in prog {
             match item {
                 Item::Fn(f) => {
@@ -141,7 +148,7 @@ impl Signatures {
                     sig.attrs = f.attrs.iter().filter(|a| a.name == "nogc").cloned().collect();
                     self.functions.insert(f.name.clone(), sig);
                 }
-                Item::Struct(s) => self.add_struct(s)?,
+                Item::Struct(s) => self.add_struct(s, hosted)?,
                 Item::Trait(t) => {
                     for m in &t.methods {
                         if m.params.iter().any(|p| p.is_rest) {
@@ -160,6 +167,11 @@ impl Signatures {
                     }
                 }
                 Item::Enum(e) => {
+                    self.enums.insert(e.name.clone(), e.variants.iter().map(|v| v.name.clone()).collect());
+                    // An `impl` block before it.
+                    if self.functions.get(&e.name).is_some_and(|s| s.kind == Kind::Struct) {
+                        self.functions.remove(&e.name);
+                    }
                     for v in &e.variants {
                         let sig = Signature::of_names(&v.name, v.fields.iter().map(|f| &f.name));
                         self.variants.insert((e.name.clone(), v.name.clone()), sig);
@@ -178,9 +190,15 @@ impl Signatures {
         Ok(())
     }
 
-    fn add_struct(&mut self, s: &StructDef) -> Result<(), String> {
+    /// Whether `name` is a struct or an enum.
+    pub(super) fn is_type(&self, name: &str) -> bool {
+        self.enums.contains_key(name) || self.functions.get(name).is_some_and(|s| s.kind == Kind::Struct)
+    }
+
+    fn add_struct(&mut self, s: &StructDef, hosted: bool) -> Result<(), String> {
         // An `impl` block is a struct without fields of the same name.
-        if !s.fields.is_empty() || !self.functions.contains_key(&s.name) {
+        let of_enum = self.enums.contains_key(&s.name);
+        if !of_enum && (!s.fields.is_empty() || !self.functions.contains_key(&s.name)) {
             let mut sig = Signature::of(&s.name, &[]);
             sig.kind = Kind::Struct;
             sig.params = s
@@ -191,6 +209,7 @@ impl Signatures {
                     default: f.default.clone(),
                     rest: false,
                     hidden: false,
+                    optional: s.is_union || s.repr_c && !hosted || matches!(f.ty, Type::Optional(_) | Type::Dynamic | Type::Nil),
                 })
                 .collect();
             self.functions.insert(s.name.clone(), sig);

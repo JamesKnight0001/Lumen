@@ -30,6 +30,7 @@ impl Codegen {
                         stack_size: 0,
                         loop_stack: Vec::new(),
             last_expr: std::ptr::null(),
+            caller_line: None,
                         try_depth: 0,
                         struct_hint: None,
                         func_name: f.name.clone(),
@@ -110,6 +111,7 @@ impl Codegen {
             stack_size: 0,
             loop_stack: Vec::new(),
             last_expr: std::ptr::null(),
+            caller_line: None,
             try_depth: 0,
             struct_hint,
             func_name: f.name.clone(),
@@ -230,6 +232,13 @@ impl Codegen {
         } else {
             0
         };
+        if self.cur_line == 0 {
+            // The line of the caller, for `store_line`.
+            let slot = self.temp(&mut ctx);
+            body.push_str("    mov r11, [rip + lumen_line_slot]\n    mov r11d, gs:[r11]\n");
+            let _ = writeln!(body, "    mov [rbp{slot}], r11");
+            ctx.caller_line = Some(slot);
+        }
         for s in &f.body[body_start..] {
             self.gen_stmt(s, &mut ctx, &mut body)?;
         }
@@ -303,9 +312,16 @@ impl Codegen {
         Some(reg)
     }
 
-    /// Notes the line that an error reports from here on.
-    fn store_line(&self, out: &mut String) {
-        Self::store_line_number(self.cur_line, out);
+    /// Notes the line that an error reports from here on. In a function
+    /// without lines, that is the line of its caller.
+    fn store_line(&self, ctx: &FnCtx, out: &mut String) {
+        match ctx.caller_line {
+            Some(slot) if self.cur_line == 0 => {
+                let _ = writeln!(out, "    mov r11, [rbp{slot}]\n    push rax\n    mov rax, [rip + lumen_line_slot]");
+                out.push_str("    mov gs:[rax], r11d\n    pop rax\n");
+            }
+            _ => Self::store_line_number(self.cur_line, out),
+        }
     }
 
     /// See `lumen_line_slot` in the runtime (values.c). It uses only r11.
@@ -320,7 +336,7 @@ impl Codegen {
         if !std::ptr::eq(e, ctx.last_expr)
             && crate::lines::calls_program(e, &self.fns, &self.methods, is_variable)
         {
-            self.store_line(out);
+            self.store_line(ctx, out);
         }
     }
 
@@ -625,7 +641,7 @@ impl Codegen {
                 let end = self.new_label("wend");
                 let _ = writeln!(out, "{top}:");
                 if !crate::lines::is_plain_condition(cond) {
-                    self.store_line(out);
+                    self.store_line(ctx, out);
                 }
                 self.cond_false(cond, ctx, out, &end)?;
                 self.poll_cond(body, out);
@@ -771,7 +787,7 @@ impl Codegen {
             }
             Stmt::SrcLine(n) => {
                 self.cur_line = *n;
-                self.store_line(out);
+                self.store_line(ctx, out);
             }
             Stmt::Yield(_) => return Err(self.err("internal: unlowered yield in codegen")),
         }
@@ -799,17 +815,6 @@ impl Codegen {
         Ok(())
     }
 
-    /// A bound or the step of a range, as a machine integer in rax.
-    fn gen_range_int(&mut self, e: &Expr, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
-        self.gen_expr(e, ctx, out)?;
-        if matches!(e, Expr::Int(_)) {
-            self.emit_unbox_val(out);
-        } else {
-            out.push_str("    mov rcx, rax\n    call lumen_range_int\n");
-        }
-        Ok(())
-    }
-
     pub(super) fn gen_range(
         &mut self,
         var: &str,
@@ -831,9 +836,11 @@ impl Codegen {
             }
         };
 
-        self.gen_range_int(lo, ctx, out)?;
+        self.gen_expr(lo, ctx, out)?;
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov {counter}, rax");
-        self.gen_range_int(hi, ctx, out)?;
+        self.gen_expr(hi, ctx, out)?;
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov {limit}, rax");
         let ioff = self.slot(ctx, var);
         let var_raw = ctx.is_raw(var);
@@ -989,11 +996,14 @@ impl Codegen {
         let rawi = self.temp(ctx);
         let rawhi = self.temp(ctx);
         let rawst = self.temp(ctx);
-        self.gen_range_int(lo, ctx, out)?;
+        self.gen_expr(lo, ctx, out)?;
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov [rbp{rawi}], rax");
-        self.gen_range_int(hi, ctx, out)?;
+        self.gen_expr(hi, ctx, out)?;
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov [rbp{rawhi}], rax");
-        self.gen_range_int(st, ctx, out)?;
+        self.gen_expr(st, ctx, out)?;
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let _ = writeln!(out, "    mov [rbp{rawst}], rax");
         let _ = writeln!(
             out,

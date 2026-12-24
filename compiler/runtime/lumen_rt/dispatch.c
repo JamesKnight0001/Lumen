@@ -551,19 +551,19 @@ LumenVal lumen_cffi_callback_error_clear(void) {
 }
 
 LumenVal lumen_is_digit(LumenVal v) {
-    if (!is_str(v)) needs_die("is_digit", "a string", v);
+    if (!is_str(v)) die_needs("is_digit", "a string", v);
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;
     return lumen_bool(c >= '0' && c <= '9');
 }
 LumenVal lumen_is_alpha(LumenVal v) {
-    if (!is_str(v)) needs_die("is_alpha", "a string", v);
+    if (!is_str(v)) die_needs("is_alpha", "a string", v);
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;
     return lumen_bool((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
 }
 LumenVal lumen_is_space(LumenVal v) {
-    if (!is_str(v)) needs_die("is_space", "a string", v);
+    if (!is_str(v)) die_needs("is_space", "a string", v);
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;
     return lumen_bool(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v');

@@ -1,0 +1,7 @@
+8 1 nil [2, 3] minus small
+type error in 'x': expected 'int', found 'str'
+type error in what a function without a name returns: expected 'str', found 'int'
+a
+type error in 'p': expected 'P', found 'str'
+nil
+8

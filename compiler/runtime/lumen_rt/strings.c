@@ -557,6 +557,16 @@ LumenVal lumen_str_zfill(LumenVal v, LumenVal wv) {
 LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
     LumenStr *sep = as_str(sepv);
     LumenList *l = list_steady(lst);
+    /* Other values join as `str` shows them. `__str__` may collect garbage. */
+    volatile LumenVal texts = 0, from = box_ptr(l);
+    for (size_t i = 0; i < l->len; i++) {
+        if (obj_kind(l->items[i]) == OBJ_STR) continue;
+        texts = lumen_list_new((int64_t)l->len);
+        for (i = 0; i < l->len; i++) lumen_list_push(texts, lumen_to_str(l->items[i]));
+        l = unbox_ptr(texts);
+        break;
+    }
+    (void)from;
     size_t total = 0;
     for (size_t i = 0; i < l->len; i++) {
         LumenVal item = l->items[i];
@@ -638,9 +648,12 @@ LumenVal lumen_not_in(LumenVal x, LumenVal container) {
 }
 
 LumenVal lumen_join(LumenVal recv, LumenVal arg) {
-    if (obj_kind(recv) == OBJ_LIST) return lumen_str_join(arg, recv);
-    if (obj_kind(arg) == OBJ_LIST) return lumen_str_join(recv, arg);
-    needs_die("join", "a list of strings", arg);
+    if (obj_kind(recv) == OBJ_STR && obj_kind(arg) == OBJ_LIST)
+        return lumen_str_join(recv, arg);
+    if (obj_kind(recv) == OBJ_LIST && obj_kind(arg) == OBJ_STR)
+        return lumen_str_join(arg, recv);
+    if (obj_kind(recv) == OBJ_LIST) as_str(arg);
+    die_needs("join", "a list", arg);
 }
 
 LumenVal lumen_map_new(void) {

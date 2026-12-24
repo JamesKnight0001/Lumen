@@ -580,7 +580,7 @@ impl LlvmGen {
                     // A static of a hosted type (list, map, str, a plain
                     // struct, ...) holds a Lumen value in a boxed slot.
                     let machine = NativeTy::from_ast(ty, &self.cabi);
-                    if machine.is_err()
+                    if (machine.is_err() || *ty == Type::Unknown)
                         && !matches!(ty, Type::Ptr(_) | Type::Array(..) | Type::FnPtr { .. })
                         && !attrs.iter().any(|a| a.name == "extern" || a.name == "section")
                     {
@@ -606,13 +606,24 @@ impl LlvmGen {
                     } else {
                         let is_external =
                             *is_pub || attrs.iter().any(|a| a.name == "no_mangle" || a.name == "export");
-                        let linkage = match (is_external, *mutable) {
+                        // A number that the program computes is set before
+                        // the top-level statements, see `late_statics`.
+                        let first = match self.static_const_init(name, &nty, value) {
+                            Err(_) if !nty.is_aggregate() && !nty.is_ptr() => {
+                                self.late_statics.push(name.clone());
+                                let zero = if nty.is_float() { Expr::Float(0.0) } else { Expr::Int(0) };
+                                self.static_const_init(name, &nty, &zero)
+                            }
+                            init => init,
+                        };
+                        let (llty, init) = first?;
+                        let is_variable = *mutable || self.late_statics.contains(name);
+                        let linkage = match (is_external, is_variable) {
                             (true, true) => "global",
                             (true, false) => "constant",
                             (false, true) => "internal global",
                             (false, false) => "internal constant",
                         };
-                        let (llty, init) = self.static_const_init(name, &nty, value)?;
                         let _ = writeln!(
                             self.globals,
                             "@{sym} = {linkage} {llty} {init}, align {align}{sec}"

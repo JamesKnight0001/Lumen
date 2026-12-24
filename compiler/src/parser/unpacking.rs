@@ -123,9 +123,9 @@ impl Parser {
                 hi: hi.map(Box::new),
             },
             Some(step) => {
-                let bounds = [lo, hi].map(|b| b.unwrap_or(Expr::Nil));
-                let [lo, hi] = bounds;
-                helper("__slice", vec![obj, lo, hi, step])
+                let given = Expr::List(vec![Expr::Bool(lo.is_some()), Expr::Bool(hi.is_some())]);
+                let [lo, hi] = [lo, hi].map(|b| b.unwrap_or(Expr::Int(0)));
+                helper("__slice", vec![obj, lo, hi, step, given])
             }
         })
     }

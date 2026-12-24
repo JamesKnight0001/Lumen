@@ -1,0 +1,26 @@
+# A call with a typed list takes as long for a long list as for a short one.
+fn item(d: list[int], i: int) -> int: return d[i]
+fn value(m: map[int, str], k: int) -> str: return m[k]
+fn first(rows: list[list[int]]) -> int: return rows[0][0]
+
+fn main():
+    let long = [i for i in 0..40000]
+    let names = {i: f"n{i}" for i in 0..20000}
+    let rows = [long, long]
+    let sum = 0
+    for i in 0..40000: sum += item(long, i) + first(rows)
+    for i in 0..20000: sum += len(value(names, i))
+    print(sum)
+
+    # The first items are checked, and a later one where it is used.
+    let mixed: list = [i for i in 0..20]
+    mixed[7] = "seven"
+    try: print(item(mixed, 0))
+    catch e: print(e)
+    mixed[7] = 7
+    mixed[8] = "eight"
+    print(item(mixed, 0))
+    try: print(item(mixed, 8))
+    catch e: print(e)
+
+main()

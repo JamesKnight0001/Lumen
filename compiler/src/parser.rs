@@ -15,6 +15,8 @@ mod unpacking;
 mod mistakes;
 mod enums;
 mod foreign_types;
+pub(crate) mod lambda_types;
+mod top_consts;
 mod type_names;
 pub use type_names::UnknownType;
 mod fstring;
@@ -294,6 +296,13 @@ impl Parser {
         }
         // Rewrite every NAME.Variant access into its discriminant string.
         if !self.enums.is_empty() {
+            for item in &items {
+                if let Item::Struct(s) = item {
+                    if let Some(info) = self.enums.get_mut(&s.name) {
+                        info.functions.extend(s.methods.iter().map(|m| m.name.clone()));
+                    }
+                }
+            }
             let mut err: Option<String> = None;
             for item in items.iter_mut() {
                 rewrite_enum_item(item, &self.enums, &mut err);
@@ -303,6 +312,7 @@ impl Parser {
             }
         }
         self.check_type_names(&items)?;
+        top_consts::close(&mut items)?;
         Ok(items)
     }
 

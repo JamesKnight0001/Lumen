@@ -1211,14 +1211,15 @@ fn a_local_module_shadows_the_stdlib_module_of_the_same_name() {
 }
 
 #[test]
-fn errors_inside_a_stdlib_module_name_its_virtual_file() {
+fn errors_inside_a_stdlib_module_name_the_line_that_called_it() {
     let d = diagnostic_json(
         "stdlib-error",
         &[("main.lm", "import csv\nprint(csv.parse(\"a\", \"ab\"))\n")],
         &["run"],
         "main.lm",
     );
-    assert!(d.contains(r#""file":"<stdlib>/csv.lm""#), "{d}");
+    assert!(!d.contains("<stdlib>"), "{d}");
+    assert!(d.contains(r#""line":2"#), "{d}");
     assert!(d.contains("delimiter must be one character"), "{d}");
 }
 
