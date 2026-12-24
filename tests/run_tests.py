@@ -234,6 +234,8 @@ CASES = [
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/nogc_builtin_names.lm", "both_llvm", None),  # `@nogc fn ord` is not the builtin
     ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
+    ("tests/regressions/async_return_in_for.lm", "both", None),  # return and defer in a loop that never waits
+    ("tests/regressions/const_in_a_function.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)

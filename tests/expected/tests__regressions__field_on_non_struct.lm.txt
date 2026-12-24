@@ -1,12 +1,13 @@
-cannot read field 'a' on {"a": 1}
-cannot set field 'a' on {"a": 1}
-cannot read field 'a' on [1, 2]
-cannot set field 'a' on [1, 2]
-cannot read field 'a' on s
-cannot set field 'a' on s
-cannot read field 'a' on 3
-cannot set field 'a' on 3
+cannot read field 'a' on map; write `["a"]`
+cannot set field 'a' on map; write `["a"]`
+cannot read field 'a' on list
+cannot set field 'a' on list
+cannot read field 'a' on str
+cannot set field 'a' on str
+cannot read field 'a' on i64
+cannot set field 'a' on i64
 cannot read field 'a' on nil
 cannot set field 'a' on nil
+cannot read field 'message' on str; the value is the text itself
 11 2
 14 3

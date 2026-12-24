@@ -85,7 +85,7 @@ impl Interp {
                                 return Err(no_field_error(&sname, &fs, name));
                             }
                         } else {
-                            return Err(format!("cannot set field '{}' on {}", name, o));
+                            return Err(crate::interp::no_fields("set", name, &o));
                         }
                     }
                     Expr::Index { obj, index } => {

@@ -333,10 +333,16 @@ static void lumen_die_no_field(LumenStruct *s, const char *fname) {
 }
 /* `.field` on a value that is not a struct: worded as the interpreter and
    VM word it. Reading the value as a struct would follow garbage. */
+static const char *lumen_kind_name(LumenVal v);
 static void lumen_die_not_struct(const char *verb, LumenVal sv, const char *fname) {
-    char msg[200];
-    const char *r = lumen_cstr(lumen_to_str(sv));
-    snprintf(msg, sizeof msg, "cannot %s field '%s' on %.120s", verb, fname, r);
+    char msg[400];
+    char advice[160] = "";
+    const char *kind = lumen_kind_name(sv);
+    if (!strcmp(kind, "map")) snprintf(advice, sizeof advice, "; write `[\"%.120s\"]`", fname);
+    else if (!strcmp(kind, "str") && !strcmp(verb, "read") &&
+             (!strcmp(fname, "message") || !strcmp(fname, "msg") || !strcmp(fname, "args")))
+        snprintf(advice, sizeof advice, "; the value is the text itself");
+    snprintf(msg, sizeof msg, "cannot %s field '%.120s' on %s%s", verb, fname, kind, advice);
     lumen_die(msg);
 }
 static inline LumenStruct *lumen_as_struct(const char *verb, LumenVal sv, const char *fname) {

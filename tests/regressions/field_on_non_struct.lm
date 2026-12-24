@@ -26,6 +26,11 @@ fn main():
             put(v)
         catch e:
             print(e)
+    try:
+        raise "a text"
+    catch e:
+        try: print(e.message)
+        catch e2: print(e2)
     let a = A(1, 2)
     let b = B(3, 4)
     for s in [a, b]:
