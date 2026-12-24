@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag to attach the binaries to (e.g. 0.89.0)'
+        description: 'Release tag to attach the binaries to (e.g. 0.90.0)'
         required: true
         type: string
-        default: '0.89.0'
+        default: '0.90.0'
 
 jobs:
   build-linux:
@@ -93,14 +93,18 @@ jobs:
           path: dist/lumen.exe
           if-no-files-found: error
 
-  # A new release starts as a draft: lumenlance.exe is built outside this
-  # repository and is added before the release is published.
+  # lumenlance.exe is built outside this repository. The branch
+  # release-files/<tag> brings it here and is deleted afterwards. Without that
+  # branch the release stays a draft, for the file to be added by hand.
   publish:
     needs: [build-linux, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
       - name: Download built binaries
         uses: actions/download-artifact@v8
         with:
@@ -119,13 +123,19 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$GITHUB_REF_NAME"
           else
-            TAG="${INPUT_TAG:-0.89.0}"
+            TAG="${INPUT_TAG:-0.90.0}"
           fi
+          NOTES=".github/releases/$TAG.md"
+          [ -f "$NOTES" ] || { NOTES="$RUNNER_TEMP/notes.md"; echo "Lumen $TAG" > "$NOTES"; }
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --draft --title "Lumen - V$TAG" --notes "Lumen $TAG"
+            gh release create "$TAG" --draft --verify-tag --title "Lumen - V$TAG" --notes-file "$NOTES"
+
+          if git fetch --depth 1 origin "refs/heads/release-files/$TAG"; then
+            git show FETCH_HEAD:lumenlance.exe > dist/lumenlance.exe
+          fi
 
           FILES=()
-          for f in dist/lumen.exe dist/lumen-linux-x86_64 dist/lumen-linux-x86_64.sha256 dist/lumen-linux-aarch64 dist/lumen-linux-aarch64.sha256; do
+          for f in dist/lumen.exe dist/lumenlance.exe dist/lumen-linux-x86_64 dist/lumen-linux-x86_64.sha256 dist/lumen-linux-aarch64 dist/lumen-linux-aarch64.sha256; do
             [ -f "$f" ] && FILES+=("$f")
           done
           [ "${#FILES[@]}" -gt 0 ] || { echo "No artifacts found to upload" >&2; exit 1; }
@@ -145,7 +155,7 @@ jobs:
                       fname = parts[1].lstrip("*")
                       entries[fname] = parts[0].lower()
 
-          for name in ("lumen.exe", "lumen-linux-x86_64", "lumen-linux-aarch64"):
+          for name in ("lumen.exe", "lumenlance.exe", "lumen-linux-x86_64", "lumen-linux-aarch64"):
               p = dist / name
               if p.exists():
                   entries[name] = hashlib.sha256(p.read_bytes()).hexdigest().lower()
@@ -154,3 +164,8 @@ jobs:
           sums_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
           PY
           gh release upload "$TAG" dist/SHA256SUMS --clobber
+
+          if [ -f dist/lumenlance.exe ]; then
+            gh release edit "$TAG" --draft=false
+            gh api -X DELETE "repos/$GH_REPO/git/refs/heads/release-files/$TAG"
+          fi
