@@ -99,11 +99,12 @@ pub(super) fn build_freestanding(prog: &ast::Program, file: &str, src: &str, arg
         }
         ccmd.args(["-c", "-o", &obj_path, &ir_path]);
         let mut result = ccmd.output();
-        // Older clang releases know the UEFI target in the backend only and
-        // reject its data layout. The Windows target makes the same COFF
+        // Older clang releases reject the data layout of the UEFI target, or do
+        // not know the target for this processor. The Windows target makes the same COFF
         // object there; the linker sets the EFI subsystem.
         if let Ok(o) = &result {
-            if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("data layout") {
+            let said = String::from_utf8_lossy(&o.stderr);
+            if !o.status.success() && (said.contains("data layout") || said.contains("unknown target triple")) {
                 if let Some(arch) = target.strip_suffix("-unknown-uefi") {
                     ccmd.arg(format!("--target={arch}-unknown-windows-gnu"));
                     result = ccmd.output();

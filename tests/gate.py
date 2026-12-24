@@ -121,7 +121,7 @@ def suites():
                                 "-p", "test_gate.py"], level="fast", counter=count_unittest,
               needs=[os.path.join(HERE, "test_gate.py")],
               why="the gate's own failure and skip contract (TEST-07)"),
-        Suite("cargo-test", ["cargo", "test", "--manifest-path", MANIFEST], level="fast",
+        Suite("cargo-test", ["cargo", "test", "--no-fail-fast", "--manifest-path", MANIFEST], level="fast",
               counter=count_cargo, timeout=2400),
         Suite("differential", py("run_tests.py"), level="fast", counter=count_runner, env=lumen_env,
               needs=[os.path.join(HERE, "run_tests.py")],
@@ -161,6 +161,9 @@ def suites():
         Suite("check-targets", py("check_targets.py"), level="full", counter=count_pass_lines,
               needs=[os.path.join(HERE, "check_targets.py")],
               why="the compiler type-checks for the other hosts, whose code this build leaves out (TEST-18)"),
+        Suite("c-warnings", py("check_c_warnings.py"), level="full", counter=count_pass_lines,
+              needs=[os.path.join(HERE, "check_c_warnings.py")],
+              why="the C runtime compiles without a warning; `lumen build` would not show one"),
         Suite("stress-sweep", py("run_tests.py"), level="full", counter=count_runner,
               env={**lumen_env, "LUMEN_GC_STRESS": "1", "LUMEN_CYCLE_STRESS": "1"},
               needs=[os.path.join(HERE, "run_tests.py")], timeout=3600,
@@ -304,7 +307,7 @@ def run_cmd(cmd, cwd, env, timeout, log_path):
     """Run cmd, tee output to log_path. Returns (exit code or None on timeout, output)."""
     if cmd and cmd[0] == "__c_harness__":
         src, exe, libs = cmd[1], cmd[2], cmd[3:]
-        rc, out = run_cmd(["gcc", "-O2", src, "-o", exe] + libs, cwd, env, timeout, log_path)
+        rc, out = run_cmd(["gcc", "-O2"] + ([] if IS_WIN else ["-D_GNU_SOURCE"]) + [src, "-o", exe] + libs, cwd, env, timeout, log_path)
         if rc != 0:
             return rc, out
         rc2, out2 = run_cmd([exe], cwd, env, timeout, log_path + ".run")

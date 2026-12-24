@@ -194,8 +194,12 @@ def with_gdb(program, at):
         area, add = (":".join(map(str, at[name])) for name in ("area", "add"))
         commands = ["set breakpoint pending off", f"break {area}", "run", "bt", "info args", "next", "info locals",
                     "delete", f"break {add}", "continue", "bt 1", "delete", "continue"]
-        done = subprocess.run(["gdb", "-batch", "-nx"] + [a for c in commands for a in ("-ex", c)] + [program],
-                              capture_output=True, text=True, timeout=120)
+        # From a file: the gdb of a hosted Windows runner is a script that takes
+        # an argument apart at its spaces.
+        script = f"{program}.gdb"
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("\n".join(commands) + "\n")
+        done = subprocess.run(["gdb", "-batch", "-nx", "-x", script, program], capture_output=True, text=True, timeout=120)
         text = done.stdout
         for wanted in (rf"area \(w=7, h=10\) at .*{area}", rf"total \(.*\) at .*main.lm:{at['call'][1]}",
                        "result = 70", rf"total \(.*\) at .*{add}", re.escape(OUTPUT)):

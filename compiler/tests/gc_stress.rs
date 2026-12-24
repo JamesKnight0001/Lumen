@@ -32,7 +32,7 @@ fn stress_mode_collects_after_every_allocation() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("p.lm"), PROGRAM).unwrap();
-    for backend in ["llvm", "asm"] {
+    for &backend in if cfg!(windows) { &["llvm", "asm"][..] } else { &["llvm"] } {
         let exe = dir.join(format!("{backend}.exe"));
         let built = Command::new(env!("CARGO_BIN_EXE_lumen"))
             .args(["build", "--backend", backend, "p.lm", "-o"])

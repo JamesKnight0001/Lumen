@@ -58,10 +58,10 @@ fn new_dir(name: &str, program: &str) -> PathBuf {
     dir
 }
 
-/// Native programs of both backends, with the optimizer on and off.
+/// Native programs of the backends of this system, with the optimizer on and off.
 fn native_programs(dir: &Path) -> Vec<(String, Vec<String>)> {
     let mut programs = Vec::new();
-    for backend in ["llvm", "asm"] {
+    for &backend in if cfg!(windows) { &["llvm", "asm"][..] } else { &["llvm"] } {
         for optimize in [true, false] {
             let name = format!("{backend}{}.exe", if optimize { "" } else { "_plain" });
             let mut build = Command::new(LUMEN);

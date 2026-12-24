@@ -292,7 +292,7 @@ fn exported_repr_c_struct_parameters_arrive_by_value_from_c() {
         return;
     }
     let lumen = env!("CARGO_BIN_EXE_lumen");
-    for backend in ["llvm", "asm"] {
+    for &backend in if cfg!(windows) { &["llvm", "asm"][..] } else { &["llvm"] } {
         let dir = temp_dir().join(format!("lumen_byval_export_{backend}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

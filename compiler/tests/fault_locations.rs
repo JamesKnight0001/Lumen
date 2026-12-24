@@ -125,6 +125,9 @@ fn errors_from_code_generation_name_their_line() {
             &["build", "--backend", "llvm", "main.lm"],
             &["build", "--backend", "asm", "main.lm"],
         ] {
+            if args.contains(&"asm") && !cfg!(windows) {
+                continue;
+            }
             let out = lumen(&dir, args, true);
             let err = stderr(&out);
             assert!(!out.status.success(), "{args:?}");
