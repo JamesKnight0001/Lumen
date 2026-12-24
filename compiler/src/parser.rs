@@ -603,24 +603,9 @@ mod tests {
         // Parser is public and must also remain panic-free for an incomplete
         // caller-provided token stream without a trailing Eof token.
         let toks = vec![
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::Ident("f".into()),
-                line: 1,
-                col: 1,
-                start: 1,
-            },
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::LParen,
-                line: 1,
-                col: 2,
-                start: 2,
-            },
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::Ident("x".into()),
-                line: 1,
-                col: 3,
-                start: 3,
-            },
+            crate::lexer::Token::without_text(crate::lexer::Tok::Ident("f".into()), 1),
+            crate::lexer::Token::without_text(crate::lexer::Tok::LParen, 1),
+            crate::lexer::Token::without_text(crate::lexer::Tok::Ident("x".into()), 1),
         ];
         let result = std::panic::catch_unwind(|| Parser::new(toks).parse_program());
         assert!(result.is_ok(), "truncated token stream must not panic");

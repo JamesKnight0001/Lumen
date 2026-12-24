@@ -422,119 +422,127 @@ impl Parser {
                 let e = self.parse_expr()?;
                 if self.check(&Tok::Comma) && self.assigns_on_this_line() {
                     self.assign_several(e)?
-                } else if self.eat(&Tok::Assign) {
-                    let value = self.parse_expr()?;
-                    match e {
-                        Expr::Deref(inner) => Stmt::DerefAssign {
-                            ptr: *inner,
-                            value,
-                        },
-                        target => Stmt::Assign { target, value },
-                    }
-                } else if let Some(op) = self.compound_op() {
-                    let rhs = self.parse_expr()?;
-                    fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
-                        if matches!(
-                            expr,
-                            Expr::Ident(_)
-                                | Expr::SelfExpr
-                                | Expr::Int(_)
-                                | Expr::Float(_)
-                                | Expr::Str(_)
-                                | Expr::Bool(_)
-                                | Expr::Nil
-                        ) {
-                            return expr;
-                        }
-                        let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
-                        p.mtemp += 1;
-                        p.mprelude.push(Stmt::Let {
-                            name: tmp.clone(),
-                            mutable: false,
-                            ty: Type::Unknown,
-                            value: expr,
-                        });
-                        Expr::Ident(tmp)
-                    }
-                    // Bind non-trivial subexpressions once while preserving syntactic
-                    // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
-                    fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
-                        match expr {
-                            Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
-                            Expr::Field { obj, name } => Expr::Field {
-                                obj: Box::new(bind_place(p, *obj)),
-                                name,
-                            },
-                            Expr::Index { obj, index } => Expr::Index {
-                                obj: Box::new(bind_place(p, *obj)),
-                                index: Box::new(bind_tmp(p, *index)),
-                            },
-                            other => bind_tmp(p, other),
-                        }
-                    }
-                    use crate::compound::{marker, runs_code};
-                    if matches!(e, Expr::Index { .. } | Expr::Field { .. })
-                        && (runs_code(&rhs) || runs_code(&e))
-                    {
-                        self.mprelude.push(marker());
-                    }
-                    match e {
-                        Expr::Deref(inner) => {
-                            let ptr = bind_place(self, *inner);
-                            let read_expr = Expr::Deref(Box::new(ptr.clone()));
-                            Stmt::DerefAssign {
-                                ptr,
-                                value: Expr::Binary {
-                                    op,
-                                    lhs: Box::new(read_expr),
-                                    rhs: Box::new(rhs),
-                                },
-                            }
-                        }
-                        Expr::Index { obj, index } => {
-                            let o = bind_place(self, *obj);
-                            let idx = bind_tmp(self, *index);
-                            let target = Expr::Index {
-                                obj: Box::new(o),
-                                index: Box::new(idx),
-                            };
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                        Expr::Field { obj, name } => {
-                            let o = bind_place(self, *obj);
-                            let target = Expr::Field {
-                                obj: Box::new(o),
-                                name,
-                            };
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                        target => {
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                    }
                 } else {
-                    Stmt::ExprStmt(e)
+                    self.parse_assignment(e)?
                 }
             }
         };
         // Leaf statement must end the line; trailing tokens are an error.
         self.end_stmt()?;
         Ok(stmt)
+    }
+
+    /// The rest of a statement that starts with the expression `e`: a store
+    /// into it, or nothing.
+    pub(super) fn parse_assignment(&mut self, e: Expr) -> PResult<Stmt> {
+        Ok(if self.eat(&Tok::Assign) {
+            let value = self.parse_expr()?;
+            match e {
+                Expr::Deref(inner) => Stmt::DerefAssign {
+                    ptr: *inner,
+                    value,
+                },
+                target => Stmt::Assign { target, value },
+            }
+        } else if let Some(op) = self.compound_op() {
+            let rhs = self.parse_expr()?;
+            fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
+                if matches!(
+                    expr,
+                    Expr::Ident(_)
+                        | Expr::SelfExpr
+                        | Expr::Int(_)
+                        | Expr::Float(_)
+                        | Expr::Str(_)
+                        | Expr::Bool(_)
+                        | Expr::Nil
+                ) {
+                    return expr;
+                }
+                let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
+                p.mtemp += 1;
+                p.mprelude.push(Stmt::Let {
+                    name: tmp.clone(),
+                    mutable: false,
+                    ty: Type::Unknown,
+                    value: expr,
+                });
+                Expr::Ident(tmp)
+            }
+            // Bind non-trivial subexpressions once while preserving syntactic
+            // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
+            fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
+                match expr {
+                    Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
+                    Expr::Field { obj, name } => Expr::Field {
+                        obj: Box::new(bind_place(p, *obj)),
+                        name,
+                    },
+                    Expr::Index { obj, index } => Expr::Index {
+                        obj: Box::new(bind_place(p, *obj)),
+                        index: Box::new(bind_tmp(p, *index)),
+                    },
+                    other => bind_tmp(p, other),
+                }
+            }
+            use crate::compound::{marker, runs_code};
+            if matches!(e, Expr::Index { .. } | Expr::Field { .. })
+                && (runs_code(&rhs) || runs_code(&e))
+            {
+                self.mprelude.push(marker());
+            }
+            match e {
+                Expr::Deref(inner) => {
+                    let ptr = bind_place(self, *inner);
+                    let read_expr = Expr::Deref(Box::new(ptr.clone()));
+                    Stmt::DerefAssign {
+                        ptr,
+                        value: Expr::Binary {
+                            op,
+                            lhs: Box::new(read_expr),
+                            rhs: Box::new(rhs),
+                        },
+                    }
+                }
+                Expr::Index { obj, index } => {
+                    let o = bind_place(self, *obj);
+                    let idx = bind_tmp(self, *index);
+                    let target = Expr::Index {
+                        obj: Box::new(o),
+                        index: Box::new(idx),
+                    };
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+                Expr::Field { obj, name } => {
+                    let o = bind_place(self, *obj);
+                    let target = Expr::Field {
+                        obj: Box::new(o),
+                        name,
+                    };
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+                target => {
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+            }
+        } else {
+            Stmt::ExprStmt(e)
+        })
     }
 
     pub(super) fn compound_op(&mut self) -> Option<BinOp> {

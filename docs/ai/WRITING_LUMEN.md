@@ -36,7 +36,7 @@ A legacy inline closure written `fn(n): n * n` returns that expression. For new 
 
 ## Behaviors that affect generated code
 
-- Emit UTF-8 source with LF line endings when generating files. The current lexer can treat an empty CRLF line inside an indented block as a dedent and report an unexpected indent on the next statement. [Layout rules](../syntax/basics.md)
+- Emit UTF-8 source. Outside strings and comments, use ASCII quotation marks, spaces and operators only. [Layout rules](../syntax/basics.md)
 - Declare new names with `let`. An assignment to an undeclared name can have different scope in the interpreter and native code. Initialize a result before branching if it will be used after the branch. [Variable scope](../syntax/variables.md)
 - Hosted integers have 64 signed bits, and arithmetic wraps. With two integers, `7 / 2` produces `3`. Use a float operand when you need a fractional result. [Numbers and operators](../syntax/values.md)
 - Maps iterate in insertion order. Overwriting a key keeps its position, and deleting then reinserting it appends it. An integer and an equal whole-valued float address the same key. Use scalar keys when the program must agree across engines. [Maps and key identity](../syntax/maps.md)

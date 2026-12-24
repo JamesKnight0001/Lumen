@@ -1,0 +1,13 @@
+6
+["b!", "a!", "c!"]
+7
+2 nil
+both
+still in the block
+3 []
+behind it
+in the block
+next
+true
+1
+2

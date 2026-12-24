@@ -62,6 +62,7 @@ pub mod mono;
 pub mod net;
 pub mod nogc;
 pub mod opt;
+mod parse;
 pub mod parser;
 pub mod pkg;
 pub mod refs;
@@ -309,13 +310,21 @@ pub mod srcmap {
             .chain(files())
             .map(|path| {
                 let text = source_text(&path).unwrap_or_default();
-                let columns = text
-                    .lines()
+                let columns = lines(&text)
                     .map(|l| u8::try_from(statement_column(l)).unwrap_or(0))
                     .collect();
                 NativeFile { path: stored_path(&path), columns, hash: text_hash(&text) }
             })
             .collect()
+    }
+
+    /// The lines of a source text, which end as the lexer sees it: with LF,
+    /// CR LF, or a CR alone.
+    pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+        text.split_inclusive('\n').flat_map(|part| {
+            let line = part.strip_suffix('\n').map_or(part, |l| l.strip_suffix('\r').unwrap_or(l));
+            line.split('\r')
+        })
     }
 
     /// 32-bit FNV-1a of a source text, with CRLF counted as LF. A native
@@ -405,6 +414,13 @@ pub mod srcmap {
         }
 
         #[test]
+        fn lines_end_with_lf_or_cr() {
+            let lines = |text| super::lines(text).collect::<Vec<_>>();
+            assert_eq!(lines("a\nb\r\nc\rd"), ["a", "b", "c", "d"]);
+            assert_eq!(lines("a\n\n"), ["a", ""]);
+        }
+
+        #[test]
         fn statement_columns_point_at_the_first_character() {
             assert_eq!(super::statement_column("    let y = 1"), 5);
             assert_eq!(super::statement_column("print(1)"), 1);
@@ -414,33 +430,16 @@ pub mod srcmap {
 
 /// Parse an imported module whose lines are numbered from `line_base`.
 pub fn parse_program_at(src: &str, line_base: usize) -> Result<ast::Program, CompileError> {
-    let toks = lexer::Lexer::new(src)
-        .with_line_base(line_base)
-        .tokenize()
-        .map_err(CompileError::Lex)?;
-    parser::Parser::new(toks)
-        .parse_program()
-        .map_err(CompileError::Parse)
+    parse::parse(src, line_base, false).map(|(program, _)| program)
 }
 
 pub fn parse_program(src: &str) -> Result<ast::Program, CompileError> {
-    let toks = lexer::Lexer::new(src)
-        .tokenize()
-        .map_err(CompileError::Lex)?;
-    parser::Parser::new(toks)
-        .parse_program()
-        .map_err(CompileError::Parse)
+    parse_program_at(src, 0)
 }
 
-// Parse + collect declaration name spans (tooling/LSP). Separate entry so the
-// normal compile path stays byte-for-byte unchanged. Returns (program, decls).
+// Parse + collect declaration name spans (tooling/LSP). Returns (program, decls).
 pub fn parse_spanned(src: &str) -> Result<(ast::Program, Vec<ast::DeclSpan>), CompileError> {
-    let toks = lexer::Lexer::new(src)
-        .tokenize()
-        .map_err(CompileError::Lex)?;
-    let mut p = parser::Parser::new_spanned(toks);
-    let prog = p.parse_program().map_err(CompileError::Parse)?;
-    Ok((prog, p.take_decls()))
+    parse::parse(src, 0, true)
 }
 
 pub fn compile(src: &str, base_dir: &Path, optimize: bool) -> Result<ast::Program, CompileError> {

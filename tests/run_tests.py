@@ -278,6 +278,8 @@ CASES = [
     ("tests/regressions/struct_sets.lm", "both", None),
     ("tests/regressions/python_forms.lm", "both", None),
     ("tests/regressions/one_line_blocks.lm", "both", None),
+    ("tests/regressions/continued_lines.lm", "both", None),
+    ("tests/regressions/block_functions_in_calls.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
     ("tests/regressions/index_type_errors.lm", "both", None),
     ("tests/regressions/read_after_write.lm", "both", None),

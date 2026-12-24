@@ -450,13 +450,14 @@ impl Parser {
     }
 
     pub(super) fn parse_primary(&mut self) -> PResult<Expr> {
+        let at = self.pos;
         match self.advance() {
             Tok::Int(n) => Ok(Expr::Int(n)),
             Tok::Float(f) => Ok(Expr::Float(f)),
             Tok::Str(s) => Ok(Expr::Str(std::sync::Arc::new(s.into()))),
             Tok::ByteStr(b) => Ok(Expr::ByteStr(b)),
             Tok::Utf16Str(u) => Ok(Expr::Utf16Str(u)),
-            Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.line())?)),
+            Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.toks[at].line, &self.toks[at].holes)?)),
             Tok::True => Ok(Expr::Bool(true)),
             Tok::False => Ok(Expr::Bool(false)),
             Tok::Nil => Ok(Expr::Nil),
@@ -541,44 +542,18 @@ impl Parser {
                 let expression_body = self.eat(&Tok::Assign);
                 if !expression_body && !self.eat(&Tok::Colon) {
                     return Err(format!(
-                        "line {}: expected '=' or ':' after closure parameters",
-                        self.line()
+                        "{}: a function without a name goes on with `:` or `=` after its parameters, as in `fn(x) = x + 1`",
+                        self.place(self.pos)
                     ));
                 }
-                let body = if !expression_body && self.check(&Tok::Newline) {
-                    let body = self.parse_block()?;
-                    // parse_block consumes the Newline that ended its last
-                    // statement and the block's Dedent, so the enclosing
-                    // statement would otherwise see the next statement's first
-                    // token and fail `end_stmt` (P3-05). Re-create the boundary
-                    // as a synthetic Newline.
-                    if !matches!(
-                        self.peek(),
-                        Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof
-                    ) {
-                        self.toks.insert(
-                            self.pos,
-                            Token {
-                                tok: Tok::Newline,
-                                line: self.line(),
-                                col: 0,
-                                start: 0,
-                            },
-                        );
-                    }
-                    body
-                } else if !expression_body && self.check(&Tok::Return) {
-                    // Inside parentheses the lexer suppresses Newline/Indent, so
-                    // there is no block to parse. Point at the real fix instead
-                    // of reporting `unexpected Return in expression`.
-                    return Err(format!(
-                        "line {}: a block-bodied closure cannot appear inside parentheses; bind it to a variable first",
-                        self.line()
-                    ));
+                // The statement around the function may have bindings waiting.
+                let waiting = std::mem::take(&mut self.mprelude);
+                let body = if expression_body {
+                    vec![Stmt::Return(Some(self.parse_expr()?))]
                 } else {
-                    let ex = self.parse_expr()?;
-                    vec![Stmt::Return(Some(ex))]
+                    self.parse_lambda_body()?
                 };
+                self.mprelude = waiting;
                 validate_control_block(&body, true, false)?;
                 Ok(Expr::Lambda { params, body })
             }
@@ -659,6 +634,62 @@ impl Parser {
                 self.place_of(&other),
                 other
             )),
+        }
+    }
+
+    /// The body of a function without a name, after its `:`.
+    fn parse_lambda_body(&mut self) -> PResult<Vec<Stmt>> {
+        if !self.check(&Tok::Newline) {
+            return self.parse_lambda_line();
+        }
+        let mut body = self.parse_block()?;
+        if matches!(self.peek(), Tok::Comma | Tok::RParen | Tok::RBracket | Tok::RBrace) {
+            // Inside brackets. A body of one expression gives its value there,
+            // on the next line as on the same one.
+            if let [Stmt::SrcLine(_), Stmt::ExprStmt(_)] = body[..] {
+                if let Some(Stmt::ExprStmt(value)) = body.pop() {
+                    body.push(Stmt::Return(Some(value)));
+                }
+            }
+        } else if !matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof) {
+            // parse_block took the end of the last line and the block's Dedent,
+            // so the enclosing statement would see the first token of the next
+            // one and fail `end_stmt` (P3-05). Put the boundary back.
+            self.toks.insert(self.pos, Token::without_text(Tok::Newline, self.line()));
+        }
+        Ok(body)
+    }
+
+    /// `fn(x): x + 1`, and one statement in its place: `fn(x): return x + 1`,
+    /// `fn(x): raise x`, `fn(x): count += x`.
+    fn parse_lambda_line(&mut self) -> PResult<Vec<Stmt>> {
+        let line = self.line() as u32;
+        match self.peek() {
+            Tok::Return => {
+                self.advance();
+                let ends = matches!(
+                    self.peek(),
+                    Tok::Newline | Tok::Semi | Tok::Dedent | Tok::Eof | Tok::Comma | Tok::RParen | Tok::RBracket | Tok::RBrace
+                );
+                let value = if ends { None } else { Some(self.parse_expr()?) };
+                Ok(vec![Stmt::Return(value)])
+            }
+            Tok::Raise => {
+                self.advance();
+                Ok(vec![Stmt::SrcLine(line), Stmt::Raise(self.parse_expr()?)])
+            }
+            _ => {
+                let first = self.parse_expr()?;
+                match self.parse_assignment(first)? {
+                    Stmt::ExprStmt(value) => Ok(vec![Stmt::Return(Some(value))]),
+                    store => {
+                        let mut body = vec![Stmt::SrcLine(line)];
+                        body.append(&mut self.mprelude);
+                        body.push(store);
+                        Ok(body)
+                    }
+                }
+            }
         }
     }
 }

@@ -169,13 +169,39 @@ fn main():
     print(d())     # 1   (each counter keeps its own independent count)
 ```
 
-Pass an expression-bodied closure directly to `list.map` or `list.filter`. For
-a multi-statement callback, bind the indented block to a name first.
+Pass a closure directly to `list.map` or `list.filter`.
 
 ```lumen
 let evens = [1, 2, 3, 4, 5, 6].filter(fn(v) = v % 2 == 0)   # [2, 4, 6]
 let squares = [1, 2, 3, 4].map(fn(v) = v * v)               # [1, 4, 9, 16]
 ```
+
+### A block inside a call
+
+A function with an indented block can stand in the arguments of a call, in a
+list and in a map. The block is indented more than the line with its `fn`. It
+ends where the bracket around it closes, at a line that starts with `,`, or at
+a line that is indented less than the block.
+
+```lumen
+fn route(path, handler, label):
+    print(label, path, handler("ann"))
+
+route("/hello", fn(name):
+    if name == "":
+        return "nobody"
+    return "hello " + name
+, "GET")                          # GET /hello hello ann
+
+print([3, 4].map(fn(x):
+    let y = x * x
+    return y + 1))                # [10, 17]
+```
+
+The next argument stands on a line of its own, because `return a, b` returns
+both values. A block of one expression gives its value, as `fn(x): x + 1` does
+on one line. On one line the body can also be one `return`, `raise` or
+assignment: `fn(x): total += x`.
 
 ### A function inside a function
 

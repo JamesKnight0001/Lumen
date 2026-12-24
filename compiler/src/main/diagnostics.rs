@@ -131,7 +131,7 @@ pub(super) fn print_pretty(kind: &str, msg: &str, src: &str) {
     if let Some(c) = col_no {
         headline = headline.replacen(&format!(", col {c}:"), ":", 1);
     }
-    let text = line_no.and_then(|n| src.lines().nth(n.checked_sub(1)?));
+    let text = line_no.and_then(|n| lumenc::srcmap::lines(src).nth(n.checked_sub(1)?));
     let span = text.and_then(|t| error_span(t, col_no, msg));
     let code = error_code_for(kind, msg);
     if MESSAGE_FORMAT_JSON.load(Ordering::Relaxed) {
@@ -199,7 +199,7 @@ pub(super) fn print_runtime_location(line: u32, src: &str) {
         Some(file) => lumenc::srcmap::source_text(file),
         None => Some(src.to_string()),
     };
-    match text.as_deref().and_then(|t| t.lines().nth(line.saturating_sub(1))) {
+    match text.as_deref().and_then(|t| lumenc::srcmap::lines(t).nth(line.saturating_sub(1))) {
         Some(text) => {
             let col = lumenc::srcmap::statement_column(text);
             eprintln!("  --> {path}:{line}:{col}");
