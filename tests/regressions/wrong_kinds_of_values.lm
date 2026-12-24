@@ -1,0 +1,89 @@
+# LANG-97: a value of a wrong kind is an error that can be caught, with the same
+# text on every engine. Compiled code took some of them for something else:
+# `"a" + v` read any object as text, and `range(nil)` was empty.
+struct P:
+    x: int
+
+fn kinds(): return [nil, true, 2.5, "x", [1], {"k": 1}, P(1), 9223372036854775807]
+
+fn test(name, f):
+    let said = []
+    for v in kinds():
+        try: said.push(str(f(v)))
+        catch e: said.push("! " + e)
+    print(name)
+    let last = ""
+    for text in said:
+        if text != last: print("   ", text)
+        last = text
+
+fn add_text(v): return "a" + v
+fn add_to(v):
+    let s = "a"
+    s += v
+    return s
+fn count_to(v):
+    let n = 0
+    for i in range(v):
+        n += 1
+        if n == 9: return "many"
+    return n
+fn count_from(v):
+    let n = 0
+    for i in 0..v:
+        n += 1
+        if n == 9: return "many"
+    return n
+fn stepped(v):
+    let out = []
+    for i in range(0, 4, v): out.push(i)
+    return out
+fn insert_at(v):
+    let xs = [1, 2]
+    xs.insert(v, 5)
+    return xs
+fn set_at(v):
+    let xs = [1, 2]
+    xs[v] = 5
+    return xs
+fn set_in(v):
+    v[0] = 5
+    return v
+
+fn main():
+    test("len", fn(v) = len(v))
+    test("int", fn(v) = int(v))
+    test("float", fn(v) = float(v))
+    test("abs", fn(v) = abs(v))
+    test("round", fn(v) = round(v))
+    test("sum", fn(v) = sum(v))
+    test("add", add_text)
+    test("add to", add_to)
+    test("range", count_to)
+    test("0..v", count_from)
+    test("step", stepped)
+    test("list of a range", fn(v) = range(1, v) if v != 9223372036854775807 else "too long")
+    test("insert", insert_at)
+    test("set at", set_at)
+    test("set in", set_in)
+    test("split", fn(v) = "a,b".split(v))
+    test("join", fn(v) = ["a"].join(v))
+    test("join a list", fn(v) = ",".join(v))
+    test("zip", fn(v) = zip(v, [1]))
+    test("not", fn(v) = not v)
+    print(str(fn(x) = x))
+main()
+
+# `join` joins the texts of all values.
+struct Tag:
+    n: int
+impl Tag:
+    fn __str__(self): return f"<{self.n}>"
+fn glue(a, b): return a.join(b)
+print([1, 2.5, nil, true].join(","), ["a", 1, [2, "b"], {"k": "v"}, P(1), Tag(2)].join("-"))
+print(glue([Tag(1), Tag(2)], ", "), glue(";", [1, "x"]), glue([], ","), glue([7], ","))
+let big = 0
+for i in range(9223372036854775807):
+    big += 1
+    if big == 3: break
+print(big)

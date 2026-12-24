@@ -91,8 +91,13 @@ pub fn desugar_program(prog: &mut Program) -> Result<(), crate::CompileError> {
             // Top-level statements share one kind environment, so a top-level
             // `let xs = [...]` is visible to the next top-level statement.
             Item::Stmt(s) => desugar_stmt(s, &mut n, &mut top_kinds),
+            // A variable of a module.
+            Item::Static { name, value, .. } => {
+                desugar_expr(value, &mut n, &mut top_kinds);
+                let kind = infer_kind(value, &top_kinds);
+                update_kind(&mut top_kinds, name, kind);
+            }
             Item::Const { .. }
-            | Item::Static { .. }
             | Item::ExternBlock(_)
             | Item::Trait(_)
             | Item::Enum(_)

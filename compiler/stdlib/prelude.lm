@@ -94,19 +94,22 @@ pub fn __enumerate(items, start = 0):
         i += 1
     return out
 
-# `items[lo:hi:step]`. A string gives whole characters.
-pub fn __slice(items, lo, hi, step):
+# `items[lo:hi:step]`. `given` tells whether the program gave `lo` and `hi`. A
+# string gives whole characters.
+pub fn __slice(items, lo, hi, step, given):
+    # The same errors as for a slice without a step.
+    items[lo:hi]
     if type(step) != "i64":
-        raise "the step of a slice must be an integer"
+        raise "the step of a slice must be an int, got " + type(step)
     if step == 0:
         raise "the step of a slice cannot be 0"
     let n = len(items)
     let part = nil
     if step > 0:
-        part = items[(0 if lo == nil else lo):(n if hi == nil else hi)]
+        part = items[(lo if given[0] else 0):(hi if given[1] else n)]
     else:
-        let first = n - 1 if lo == nil else lo + n if lo < 0 else lo
-        let stop = -1 if hi == nil else hi + n if hi < 0 else hi
+        let first = n - 1 if not given[0] else lo + n if lo < 0 else lo
+        let stop = -1 if not given[1] else hi + n if hi < 0 else hi
         first = min(first, n - 1)
         stop = max(stop, -1)
         part = items[(stop + 1):(first + 1)] if first > stop else items[0:0]

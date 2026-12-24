@@ -16,7 +16,9 @@ print(v)                     # Vec2(x: 3.0, y: 4.0)
 ## Constructing and reading
 
 In a named construction such as `Vec2(y: 4.0, x: 3.0)`, you can supply
-fields in any order; their values are evaluated in the order you write them. Omitted fields start as `nil` on a managed struct.
+fields in any order; their values are evaluated in the order you write them. A field must be given, unless it has a
+default value or a type that includes `nil`: `T?` or `any`. Such a field starts
+as `nil`. (In freestanding code, the fields of a `repr(C)` struct start as 0.)
 Duplicate and unknown field names are errors. `Vec2(y=4.0, x=3.0)` means the
 same, and names may follow positions, as in `Vec2(3.0, y=4.0)`. Printing a struct shows its
 fields in declaration order.
@@ -43,6 +45,25 @@ a.log.push("started")
 print(a)                        # Job(name: "build", tries: 3, log: ["started"])
 print(Job("test", tries=1))     # Job(name: "test", tries: 1, log: [])
 ```
+
+### The name of a struct as a function
+
+The name of a struct is also a function that makes a value. As a value, it
+takes the fields without a default. The variant of an enum that holds values
+works the same way.
+
+```lumen
+struct Item:
+    name: str
+    count: int = 1
+
+print(["pen", "cup"].map(Item))
+# [Item(name: "pen", count: 1), Item(name: "cup", count: 1)]
+let make = Item
+print(make("ink"))              # Item(name: "ink", count: 1)
+```
+
+For a generic struct, give the types: `xs.map(Box[int])`.
 
 ## Methods: `impl`
 
@@ -99,6 +120,28 @@ type of the value is not known and some type has the method, the error comes whe
 the call runs, with the same text: `no method 'upper' on struct 'Pin'`. For a
 method of another language the error says what to write: `xs.length()` is
 `len(xs)`.
+
+### Functions of a type
+
+A function in an `impl` block without `self` belongs to the type itself. Call
+it with the name of the struct or enum:
+
+```lumen
+struct Color:
+    r: int
+    g: int
+    b: int
+
+impl Color:
+    fn gray(v): return Color(v, v, v)
+    fn sum(self): return self.r + self.g + self.b
+
+print(Color.gray(10).sum())     # 30
+print([1, 2].map(Color.gray).len())    # 2
+```
+
+There is no special name for a constructor: `Color(1, 2, 3)` makes a value.
+
 ### Methods of the same name
 
 Structs can have methods of the same name with other parameters. The value

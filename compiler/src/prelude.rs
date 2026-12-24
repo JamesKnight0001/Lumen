@@ -202,7 +202,7 @@ fn extend(builtin: &str, name: &mut String, args: &mut Vec<Expr>) {
             }
         }
         "int" => {
-            if args.len() < 2 {
+            if args.len() != 2 {
                 return;
             }
         }

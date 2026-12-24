@@ -61,13 +61,24 @@ pub(super) fn expr_to_type_syntax(e: &Expr) -> PResult<Type> {
 #[derive(Clone)]
 pub(super) struct EnumVariantInfo {
     pub(super) name: String,
-    pub(super) arity: usize,
+    pub(super) fields: Vec<String>,
 }
 
 #[derive(Clone)]
 pub(super) struct EnumInfo {
     pub(super) variants: Vec<EnumVariantInfo>,
-    pub(super) has_payload: bool,
+    /// The names in the `impl` blocks of the enum.
+    pub(super) functions: Vec<String>,
+}
+
+impl EnumInfo {
+    fn unknown(&self, owner: &str, name: &str) -> Option<String> {
+        if self.functions.iter().any(|f| f == name) {
+            return None;
+        }
+        let names: Vec<&str> = self.variants.iter().map(|v| v.name.as_str()).collect();
+        Some(crate::variants::unknown(owner, name, &names))
+    }
 }
 
 pub(super) type EnumMap = std::collections::HashMap<String, EnumInfo>;
@@ -189,24 +200,16 @@ pub(super) fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<
                 for a in args.iter_mut() {
                     rewrite_enum_expr(a, enums, err);
                 }
-                if let Some(vinfo) = info.variants.iter().find(|v| v.name == *name) {
-                    if !info.has_payload {
-                        if !args.is_empty() && err.is_none() {
-                            *err = Some(format!("enum variant {en}.{name} takes no payload arguments"));
-                        }
-                        return;
+                let problem = match info.variants.iter().find(|v| v.name == *name) {
+                    Some(v) if args.len() != v.fields.len() => {
+                        let fields: Vec<&str> = v.fields.iter().map(String::as_str).collect();
+                        Some(crate::variants::wrong_count(en, name, &fields, args.len()))
                     }
-                    if args.len() != vinfo.arity && err.is_none() {
-                        *err = Some(format!(
-                            "{en}.{name} expects {} payload argument(s), got {}",
-                            vinfo.arity,
-                            args.len()
-                        ));
-                    }
-                    return;
-                }
+                    Some(_) => None,
+                    None => info.unknown(en, name),
+                };
                 if err.is_none() {
-                    *err = Some(format!("{en} has no variant {name}"));
+                    *err = problem;
                 }
                 return;
             }
@@ -227,17 +230,12 @@ pub(super) fn rewrite_enum_expr(e: &mut Expr, enums: &EnumMap, err: &mut Option<
         };
         if let Some(en) = base_en {
             if let Some(info) = enums.get(en) {
-                if let Some(vinfo) = info.variants.iter().find(|v| v.name == *name) {
-                    if info.has_payload && vinfo.arity > 0 && err.is_none() {
-                        *err = Some(format!(
-                            "{en}.{name} requires {} payload argument(s)",
-                            vinfo.arity
-                        ));
-                    }
+                // A variant with values is a function of them, see call_args/structs.rs.
+                if info.variants.iter().any(|v| v.name == *name) {
                     return;
                 }
                 if err.is_none() {
-                    *err = Some(format!("{en} has no variant {name}"));
+                    *err = info.unknown(en, name);
                 }
                 return;
             }

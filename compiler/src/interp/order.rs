@@ -234,7 +234,7 @@ pub(crate) fn pick(
     let wanted = if name == "min" { Ordering::Less } else { Ordering::Greater };
     let nan = |v: &Value| matches!(v, Value::Float(x) if x.is_nan());
     let first = items.borrow().first().cloned();
-    let mut best = first.ok_or_else(|| format!("{name}() of empty list"))?;
+    let mut best = first.ok_or_else(|| format!("{name}() of an empty list"))?;
     for i in 1.. {
         // `__lt__` may change the list, so no borrow lasts.
         let Some(item) = items.borrow().get(i).cloned() else { break };

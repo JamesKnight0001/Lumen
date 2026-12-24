@@ -1,0 +1,20 @@
+# LANG-97: in a generic function, `Box[T](v)` and `Reply[T].Good(v)` take the
+# type of the call.
+struct Box[T]:
+    v: T
+
+enum Reply[T]:
+    Good(v: T)
+    Bad
+
+fn of[T](v: T): return Box[T](v)
+fn nested[T](v: T): return Box[Box[T]](Box[T](v))
+fn all[T](xs, first: T): return xs.map(Box[T])
+fn both[T](v: T): return [Reply[T].Bad, Reply[T].Good(v)]
+fn at[T](xs, i, v: T): return [xs[i], v]
+
+fn main():
+    print(of("s"), of(3), nested(1))
+    print(all([1, 2], 1), both(2), both("b"))
+    print(at([1, 2], 1, "x"))
+main()

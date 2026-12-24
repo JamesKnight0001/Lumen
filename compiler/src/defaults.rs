@@ -61,8 +61,9 @@ pub fn expand_program(prog: &mut Program) -> Result<(), crate::CompileError> {
                 }
             }
             Item::Stmt(s) => value_refs.walk_stmt(s, &defs),
+            // A variable of a module.
+            Item::Static { value, .. } => value_refs.walk_expr(value, &defs),
             Item::Const { .. }
-            | Item::Static { .. }
             | Item::ExternBlock(_)
             | Item::Trait(_)
             | Item::Enum(_)

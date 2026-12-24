@@ -72,6 +72,7 @@ pub mod nogc;
 pub mod opt;
 mod parse;
 pub mod parser;
+mod variants;
 pub mod pkg;
 mod byte_pointers;
 mod raw_bytes;
@@ -536,6 +537,7 @@ pub fn compile_with_target(
     };
     compound::expand_program(&mut program, mode);
     desugar::desugar_program(&mut program)?;
+    stdlib_lm::hide_lines(&mut program);
     async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
     unset::refuse_in_low_level(&program, target.is_none()).map_err(CompileError::Parse)?;
@@ -547,6 +549,21 @@ pub fn compile_with_target(
 
 /// Compile a single interactive REPL submission through the full front end.
 pub fn compile_repl_submission(
+    src: &str,
+    base_dir: &Path,
+    extra_globals: std::collections::HashSet<String>,
+    lifter: &mut lift::ReplLifter,
+) -> Result<ast::Program, CompileError> {
+    // An input with an error defines nothing.
+    let known = (lifter.signatures.clone(), lifter.names.clone());
+    let program = compile_submission(src, base_dir, extra_globals, lifter);
+    if program.is_err() {
+        (lifter.signatures, lifter.names) = known;
+    }
+    program
+}
+
+fn compile_submission(
     src: &str,
     base_dir: &Path,
     extra_globals: std::collections::HashSet<String>,
@@ -571,6 +588,7 @@ pub fn compile_repl_submission(
     defaults::expand_program(&mut program)?;
     compound::expand_program(&mut program, compound::Mode::Repl);
     desugar::desugar_program(&mut program)?;
+    stdlib_lm::hide_lines(&mut program);
     async_lower::lower_program(&mut program)?;
     lifter.lift_submission(&mut program, extra_globals);
     lifter.keep_imports(&mut submission, base_dir);

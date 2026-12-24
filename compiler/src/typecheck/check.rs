@@ -937,8 +937,7 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 };
                 if v.fields.len() != args.len() {
-                    let (want, have) = (v.fields.len(), args.len());
-                    self.fail(format!("{en}.{name} expects {want} payload argument(s), got {have}"));
+                    self.fail(super::variant_arguments(en, v, args.len()));
                 }
                 let types: Vec<Type> = v.fields.iter().map(|f| f.ty.clone()).collect();
                 self.arguments(&types, args, env, &|| format!("{en}.{name}"));

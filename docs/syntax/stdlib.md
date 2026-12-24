@@ -76,7 +76,7 @@ keys) or a string. Items without an order, such as a number and a string, raise
 | `s.trim()` | strip both ends | `"  hi  ".trim()` -> `"hi"` |
 | `s.split(sep)` | split into a list | `"a,b".split(",")` -> `["a","b"]` |
 | `s.repeat(n)` | concatenate `s` n times, like `s * n` | `"ab".repeat(3)` -> `"ababab"` |
-| `s.join(list)` | join a list of strings with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
+| `s.join(list)` | join the items as text, with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
 | `s.capitalize()` | first char up, rest down | `"hELLO".capitalize()` -> `"Hello"` |
 | `s.swapcase()` | invert the case of each letter | `"Hi".swapcase()` -> `"hI"` |
 | `s.isalpha()` / `s.isdigit()` / `s.isalnum()` / `s.isspace()` | every byte is an ASCII letter / digit / either / white space; `false` for `""` | `"a1".isalnum()` -> `true` |
@@ -117,7 +117,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.group_by(key_fn)` | group elements into a map keyed by `key_fn(x)` | `xs.group_by(fn(s) = s.len())` |
 | `xs.zip(other)` / `xs.enumerate()` | pair elements or attach indices as `[idx, val]` | `["a","b"].enumerate()` |
 | `xs.repeat(n)` | repeat list contents `n` times | `[1,2].repeat(2)` -> `[1,2,1,2]` |
-| `xs.join(sep)` | join string elements | `["a","b"].join("-")` -> `"a-b"` |
+| `xs.join(sep)` | join the items as text | `["a","b"].join("-")` -> `"a-b"` |
 | `xs.sort()` | sort in place: numbers (NaN last), strings by byte order, lists item by item, structs by `__lt__`; items without a common order are an error and leave the list as it was | `xs.sort()` |
 | `xs.reverse()` | reverse in place | `xs.reverse()` |
 | `xs[i]` / `xs[lo:hi]` | index / slice | `[10,20][1]` -> `20` |

@@ -377,7 +377,7 @@ impl Codegen {
                 let nt = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{nt}], rax");
                 self.load_val(b, "rax", ra, vslot, pslot, ctx, out);
-                if let Some(line) = mir.fault_lines.get(&dst) {
+                if let Some(line) = mir.fault_lines.get(&dst).filter(|line| **line != 0) {
                     Self::store_line_number(*line, out);
                 }
                 let nz = self.new_label("mdivnz");

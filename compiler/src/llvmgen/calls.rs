@@ -855,14 +855,14 @@ impl LlvmGen {
                 "lumen_list_insert",
                 "void @lumen_list_insert(i64, i64, i64)",
             );
-            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            self.need("lumen_insert_index", "i64 @lumen_insert_index(i64)");
             let recv = self.gen_expr(obj, ctx, out)?;
             let recvslot = self.vreg();
             let _ = writeln!(out, "  {recvslot} = alloca i64");
             let _ = writeln!(out, "  store i64 {recv}, ptr {recvslot}");
             let idx_boxed = self.gen_expr(&args[0], ctx, out)?;
             let idx = self.vreg();
-            let _ = writeln!(out, "  {idx} = call i64 @lumen_to_int(i64 {idx_boxed})");
+            let _ = writeln!(out, "  {idx} = call i64 @lumen_insert_index(i64 {idx_boxed})");
             let value = self.gen_expr(&args[1], ctx, out)?;
             let current = self.vreg();
             let _ = writeln!(out, "  {current} = load i64, ptr {recvslot}");

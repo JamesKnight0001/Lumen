@@ -1,0 +1,14 @@
+struct Cell:
+    v: int
+    tag: str = "c"
+
+impl Cell:
+    fn of(v): return Cell(v, "of")
+    fn low(self): return self.v
+
+enum Token:
+    End
+    Num(n: int)
+
+fn cells(xs): return xs.map(Cell)
+fn tokens(xs): return xs.map(Token.Num)

@@ -200,13 +200,21 @@ LumenVal lumen_decimal_to_float(LumenVal av) {
 }
 
 /* ---- 3-arg range + list combinators -------------------------------------- */
+/* A bound or the step of a range. `range_error` in interp/operators.rs says
+   the same. */
+int64_t lumen_range_bound(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[128];
+    snprintf(msg, sizeof msg, "a range needs ints, not %.80s", lumen_kind_name(v));
+    lumen_die(msg);
+}
 void lumen_range_step_check(int64_t st) {
     if (st == 0) lumen_die("range(): step must not be zero");
 }
 LumenVal lumen_range_step(LumenVal lov, LumenVal hiv, LumenVal stv) {
-    int64_t lo = lumen_require_int(lov, "range: lo must be int");
-    int64_t hi = lumen_require_int(hiv, "range: hi must be int");
-    int64_t st = lumen_require_int(stv, "range: step must be int");
+    int64_t lo = lumen_range_bound(lov);
+    int64_t hi = lumen_range_bound(hiv);
+    int64_t st = lumen_range_bound(stv);
     if (st == 0) lumen_die("range(): step must not be zero");
     uint64_t span = 0;
     if (st > 0 && lo < hi) span = ((uint64_t)hi - (uint64_t)lo - 1) / (uint64_t)st + 1;
@@ -301,8 +309,8 @@ LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
     return mp;
 }
 LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
-    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arg 1 must be list");
-    if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) lumen_die("zip() arg 2 must be list");
+    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arguments must be lists");
+    if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) lumen_die("zip() arguments must be lists");
     LumenList *a = list_steady(av), *b = list_steady(bv);
     size_t n = a->len < b->len ? a->len : b->len;
     LumenVal out = lumen_list_new((int64_t)n);

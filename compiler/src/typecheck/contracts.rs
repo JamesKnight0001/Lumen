@@ -17,6 +17,7 @@
 //! | `*` | anything |
 use super::check::{fmt_ty, is_float_name, is_int_name};
 use crate::ast::*;
+use crate::compound::is_compound;
 use crate::builtin_names::{children, parts, Part};
 use crate::interp::Value;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,15 @@ pub(super) struct Found {
     pub(super) open_ends: HashMap<Function, Type>,
     /// Any function may get a wrong value.
     pub(super) all_functions: bool,
+}
+
+/// The arguments of the check of a stored field: the value, the struct, the
+/// structs that have the field, and the place for the error.
+pub(crate) fn field_check(value: &mut Expr) -> Option<&mut Vec<Expr>> {
+    match value {
+        Expr::Method { obj, name, args } if name == "field" && matches!(&**obj, Expr::Ident(m) if m == "#types") => Some(args),
+        _ => None,
+    }
 }
 
 impl Found {
@@ -219,11 +229,9 @@ impl Insert<'_> {
 
     /// `obj.name = value`. Statements that must come first go to `out`.
     fn store(&mut self, obj: &mut Expr, value: &mut Expr, out: &mut Vec<Stmt>) {
-        let Expr::Method { obj: module, name: check, args } = value else { return };
-        if check != "field" || !matches!(&**module, Expr::Ident(m) if m == "#types") {
-            return;
-        }
-        if !matches!(obj, Expr::Ident(_) | Expr::SelfExpr) {
+        let Some(args) = field_check(value) else { return };
+        // `obj.name += value` finds its struct first, see compound.rs.
+        if !is_compound(out) && !matches!(obj, Expr::Ident(_) | Expr::SelfExpr) {
             // The value comes first, then the struct, once.
             let names = [format!("#value{}", self.count), format!("#struct{}", self.count)];
             self.count += 1;
