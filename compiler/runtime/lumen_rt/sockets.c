@@ -274,6 +274,31 @@ LumenVal lumen_net_local_port(LumenVal sock) {
     return lumen_from_int(-1);
 }
 
+/* {"host": .., "port": ..} of the other side, or nil without one. */
+LumenVal lumen_net_peer_addr(LumenVal sock) {
+    struct sockaddr_storage ss;
+    socklen_t len = (socklen_t)sizeof ss;
+    char host[INET6_ADDRSTRLEN];
+    const void *ip;
+    uint16_t port;
+    memset(&ss, 0, sizeof ss);
+    if (getpeername((LumenSock)lumen_to_int(sock), (struct sockaddr *)&ss, &len) != 0) return lumen_nil();
+    if (ss.ss_family == AF_INET) {
+        ip = &((struct sockaddr_in *)&ss)->sin_addr;
+        port = ((struct sockaddr_in *)&ss)->sin_port;
+    } else if (ss.ss_family == AF_INET6) {
+        ip = &((struct sockaddr_in6 *)&ss)->sin6_addr;
+        port = ((struct sockaddr_in6 *)&ss)->sin6_port;
+    } else {
+        return lumen_nil();
+    }
+    if (!inet_ntop(ss.ss_family, ip, host, sizeof host)) return lumen_nil();
+    LumenVal out = lumen_map_new();
+    lumen_map_set(out, lumen_str_new("host"), lumen_str_new(host));
+    lumen_map_set(out, lumen_str_new("port"), lumen_from_int((int64_t)ntohs(port)));
+    return out;
+}
+
 LumenVal lumen_net_errno(void) { return lumen_from_int(lumen_sock_errno()); }
 
 static LUMEN_TLS uint64_t lumen_rng_state = 0x9E3779B97F4A7C15ull;

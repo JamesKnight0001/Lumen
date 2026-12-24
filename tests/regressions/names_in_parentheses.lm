@@ -1,0 +1,21 @@
+# Names in parentheses take the items of a list inside a list.
+let xs = [(1, 2), (3, 4)]
+for (a, b) in xs: print(a, b)
+let (c, d) = xs[0]
+let (e, f) = c, d
+e += 10
+print(c, d, e, f)
+for i, (a, b) in enumerate(xs): print(i, a, b)
+print([a + b for (a, b) in xs], [i + a for i, (a, b) in enumerate(xs)])
+print({k: [x, y] for k, (x, y) in {"p": (1, 2)}}, [a * b for (a, b) in xs if a > 1])
+let ((g, h), *rest), (k, *more) = [[[1, 2], 3, 4], "xyz"]
+print(g, h, rest, k, more)
+
+fn sums(rows):
+    let out = []
+    for (name, (low, high)), n in rows: out.push(f"{name} {low + high + n}")
+    return out
+print(sums([[["a", [1, 2]], 3], [["b", [4, 5]], 6]]))
+try:
+    for (a, b) in [[1]]: print(a, b)
+catch err: print(err)

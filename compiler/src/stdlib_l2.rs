@@ -456,6 +456,10 @@ pub(crate) fn uuid_is_valid(s: &str) -> bool {
 pub(crate) fn crypto_blake3_hex(data: &[u8]) -> String {
     bytes_to_hex_str(&blake3_digest(data))
 }
+pub(crate) fn crypto_sha1_hex(data: &[u8]) -> String {
+    bytes_to_hex_str(&sha1_digest(data))
+}
+
 pub(crate) fn crypto_sha512_hex(data: &[u8]) -> String {
     bytes_to_hex_str(&sha512_digest(data))
 }

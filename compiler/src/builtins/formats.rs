@@ -396,6 +396,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "crypto",
+        name: "sha1",
+        arity: 1,
+        symbol: "lumen_crypto_sha1",
+        eval: |a| Ok(str_val(crate::stdlib_l2::crypto_sha1_hex(&val_bytes(arg(a, 0)?, "crypto.sha1")?))),
+    },
+    ModuleFn {
+        module: "crypto",
         name: "sha512",
         arity: 1,
         symbol: "lumen_crypto_sha512",

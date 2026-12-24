@@ -204,6 +204,15 @@ for name, *scores in [["ann", 3, 4], ["bo"]]:
     print(name, scores)       # ann [3, 4], then bo []
 ```
 
+Parentheses around names take a list inside the list:
+
+```lumen
+for i, (name, score) in enumerate([("ann", 3), ("bo", 5)]):
+    print(i, name, score)     # 0 ann 3, then 1 bo 5
+let (x, y), z = [[1, 2], 3]
+print(x + y + z)              # 6
+```
+
 With a single value on the right side, Lumen evaluates it once, then reads indices `0`, `1`, and so
 on, one per name. Extra elements are ignored. If an index is missing,
 destructuring raises an out-of-range error.

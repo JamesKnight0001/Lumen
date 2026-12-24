@@ -325,27 +325,7 @@ impl Parser {
                     let t = format!("#d{}", self.mtemp);
                     self.mtemp += 1;
                     let mut binds = Vec::with_capacity(names.names.len());
-                    let mut parts = t.clone();
-                    if names.rest.is_some() {
-                        parts.push_str("_parts");
-                        binds.push(Stmt::Let {
-                            name: parts.clone(),
-                            mutable: false,
-                            ty: Type::Unknown,
-                            value: names.split(Expr::Ident(t.clone())),
-                        });
-                    }
-                    for (i, n) in names.names.into_iter().enumerate() {
-                        binds.push(Stmt::Let {
-                            name: n,
-                            mutable: false,
-                            ty: Type::Unknown,
-                            value: Expr::Index {
-                                obj: Box::new(Expr::Ident(parts.clone())),
-                                index: Box::new(Expr::Int(i as i64)),
-                            },
-                        });
-                    }
+                    names.bind_all(t.clone(), false, &mut binds);
                     binds.append(&mut body);
                     return Ok(Stmt::For {
                         var: t,
@@ -460,7 +440,7 @@ impl Parser {
                 if names.names.len() > 1 {
                     self.expect(&Tok::Assign)?;
                     let value = self.value_for(&names)?;
-                    let stmt = self.lower_destructure(names.names, value, mutable)?;
+                    let stmt = self.lower_destructure(names, value, mutable)?;
                     self.end_stmt()?;
                     return Ok(stmt);
                 }
@@ -910,7 +890,7 @@ impl Parser {
     // the enclosing block emits them first); the last binding is returned.
     pub(super) fn lower_destructure(
         &mut self,
-        names: Vec<String>,
+        names: super::unpacking::Names,
         value: Expr,
         mutable: bool,
     ) -> PResult<Stmt> {
@@ -922,23 +902,11 @@ impl Parser {
             ty: Type::Unknown,
             value,
         });
-        let n = names.len();
-        for (i, name) in names.into_iter().enumerate() {
-            let bind = Stmt::Let {
-                name,
-                mutable,
-                ty: Type::Unknown,
-                value: Expr::Index {
-                    obj: Box::new(Expr::Ident(t.clone())),
-                    index: Box::new(Expr::Int(i as i64)),
-                },
-            };
-            if i + 1 == n {
-                return Ok(bind);
-            }
-            self.mprelude.push(bind);
-        }
-        unreachable!("destructure always has at least one name")
+        let mut binds = Vec::with_capacity(names.names.len());
+        names.bind(&t, mutable, &mut binds);
+        let last = binds.pop().expect("a destructuring has a name");
+        self.mprelude.append(&mut binds);
+        Ok(last)
     }
 
     pub(super) fn peek_is_enum_pat(&self) -> bool {

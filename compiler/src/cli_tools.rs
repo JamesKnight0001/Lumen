@@ -186,6 +186,7 @@ fn run_native_harness(
     prog: &ast::Program,
     use_llvm: bool,
     rt_src: &str,
+    file: &str,
 ) -> Result<(), String> {
     let mut prog = prog.clone();
     lumenc::unset::check_program(&mut prog, lumenc::unset::Scope::All);
@@ -245,6 +246,8 @@ fn run_native_harness(
         } else {
             cmd.args(["-rdynamic", "-lm", "-lpthread", "-ldl"]);
         }
+        crate::apply_native_manifest_args(&mut cmd, file);
+        crate::apply_extlibs(&mut cmd, &prog);
         let out = cmd.output().map_err(|e| format!("spawn clang: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -278,6 +281,8 @@ fn run_native_harness(
         if cfg!(windows) {
             cmd.arg("-lws2_32");
         }
+        crate::apply_native_manifest_args(&mut cmd, file);
+        crate::apply_extlibs(&mut cmd, &prog);
         let out = cmd.output().map_err(|e| format!("spawn gcc: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -471,7 +476,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 lumenc::cycles::release_unreachable();
                             }
                             if err_msg.is_none() && all_backends && lumenc::llvm::find_clang().is_some() {
-                                let r = run_native_harness(&prog, true, rt_src);
+                                let r = run_native_harness(&prog, true, rt_src, &file_path.to_string_lossy());
                                 match r {
                                     Ok(()) => backends_ok.push("llvm".into()),
                                     Err(e) => err_msg = Some(format!("llvm: {e}")),
@@ -482,7 +487,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 && cfg!(windows)
                                 && lumenc::toolchain::find_cc().is_some()
                             {
-                                let r = run_native_harness(&prog, false, rt_src);
+                                let r = run_native_harness(&prog, false, rt_src, &file_path.to_string_lossy());
                                 match r {
                                     Ok(()) => backends_ok.push("asm".into()),
                                     Err(ref e)

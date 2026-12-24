@@ -91,6 +91,7 @@ Digests are text in hexadecimal. Keys, messages and other results are bytes. The
 | Function | What it does | Example |
 | --- | --- | --- |
 | `crypto.sha256(bytes)` | The SHA-256 digest. | `crypto.sha256("abc")[:16]` -> `ba7816bf8f01cfea` |
+| `crypto.sha1(bytes)` | The SHA-1 digest, for protocols that ask for it such as WebSocket. It is not safe for signatures or passwords. | `crypto.sha1("abc")[:16]` -> `a9993e364706816a` |
 | `crypto.sha512(bytes)` | The SHA-512 digest. | `crypto.sha512("abc")[:16]` -> `ddaf35a193617aba` |
 | `crypto.blake3(bytes)` | The BLAKE3 digest, with 32 bytes. | `crypto.blake3("abc")[:16]` -> `6437b3ac38465133` |
 | `crypto.hmac_sha256(key, message)` | A code that proves who wrote the message and that it did not change. | `crypto.hmac_sha256("key", "message")[:16]` -> `6e9ef29b75fffc5b` |
@@ -470,6 +471,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.resolve(host)` | The first IPv4 address of a name as text, or `nil`. | |
 | `net.dns_lookup(host)` | All IPv4 and IPv6 addresses of a name as a list, empty if it is not found. | |
 | `net.local_port(socket)` | The port the socket is bound to, or `-1`. | |
+| `net.peer_addr(socket)` | A map with the `host` and `port` of the other side of a connection, or `nil`. | |
 | `net.errno()` | The error code of the last socket call that failed, as the system numbers it. | |
 | `net.tcp_listen6(host, port)` | A TCP server socket for IPv6, or `-1`. | |
 | `net.tcp_connect6(host, port)` | A TCP connection over IPv6, or `-1`. | |
