@@ -18,6 +18,20 @@ impl super::Parser {
     }
 }
 
+impl super::Parser {
+    /// Whether the payload pattern here is a value to compare with, as in
+    /// `case Token.Sign("("):`, and not the name of a new variable.
+    pub(super) fn at_payload_value(&self) -> bool {
+        match self.peek() {
+            Tok::Ident(name) => {
+                self.is_constant(name) || self.toks.get(self.pos + 1).is_some_and(|t| t.tok == Tok::Dot)
+            }
+            Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::True | Tok::False | Tok::Nil | Tok::Minus => true,
+            _ => false,
+        }
+    }
+}
+
 pub(super) fn expr_to_type_syntax(e: &Expr) -> PResult<Type> {
     match e {
         Expr::Ident(s) => Ok(Type::Named(s.clone())),

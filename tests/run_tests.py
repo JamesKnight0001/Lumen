@@ -236,6 +236,9 @@ CASES = [
     ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
     ("tests/regressions/async_return_in_for.lm", "both", None),  # return and defer in a loop that never waits
     ("tests/regressions/const_in_a_function.lm", "both", None),
+    ("tests/regressions/variant_payload_values.lm", "both", None),
+    ("tests/regressions/int_with_base.lm", "both", None),
+    ("tests/regressions/strip_characters.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)

@@ -706,7 +706,7 @@ impl Vm {
                                 .map(|i| fs[i].1.clone())
                                 .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                         }
-                        other => Err(crate::interp::no_fields("read", fname, &other)),
+                        other => Err(crate::interp::no_fields("read", fname, other)),
                     };
                     match found {
                         Ok(val) => {
@@ -734,7 +734,7 @@ impl Vm {
                                     .map(|i| fs[i].1.clone())
                                     .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                             }
-                            other => Err(crate::interp::no_fields("read", fname, &other)),
+                            other => Err(crate::interp::no_fields("read", fname, other)),
                         };
                         match found {
                             Ok(val) => {
@@ -767,7 +767,7 @@ impl Vm {
                                     Err(crate::interp::no_field_error(name, &b, fname))
                                 }
                             }
-                            other => Err(crate::interp::no_fields("set", fname, &other)),
+                            other => Err(crate::interp::no_fields("set", fname, other)),
                         }
                     }
                 }
@@ -808,7 +808,7 @@ impl Vm {
                                 Err(crate::interp::no_field_error(name, &b, fname))
                             }
                         }
-                        other => Err(crate::interp::no_fields("set", fname, &other)),
+                        other => Err(crate::interp::no_fields("set", fname, other)),
                     }
                 }
                 Op::CallDirect {

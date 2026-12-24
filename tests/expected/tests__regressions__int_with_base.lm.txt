@@ -1,0 +1,14 @@
+255 255 -5 15 1295 127
+1000 -9223372036854775808 9223372036854775807
+int("fg", 16): not a whole number in base 16
+int("", 16): not a whole number in base 16
+int("0x", 16): not a whole number in base 16
+int("8", 8): not a whole number in base 8
+int("1__0", 10): not a whole number in base 10
+int("_1", 10): not a whole number in base 10
+int("1_", 10): not a whole number in base 10
+int("ffffffffffffffff", 16): the number does not fit in 64 bits; use bigint
+the base of int() must be from 2 to 36
+the base of int() must be from 2 to 36
+int() with a base takes text, got i64
+int("0xff"): not a whole number; int(s, 16) reads hex

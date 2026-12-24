@@ -80,7 +80,8 @@ pub fn method(kind: Kind, name: &str) -> Option<Range> {
         (Kind::Map, "has" | "update") => (1, 1),
         (Kind::Map, "get" | "pop") => (1, 2),
         (Kind::Map, "setdefault") => (2, 2),
-        (Kind::Str, "upper" | "lower" | "trim" | "strip" | "lstrip" | "rstrip" | "capitalize") => (0, 0),
+        (Kind::Str, "trim" | "strip" | "lstrip" | "rstrip") => (0, 1),
+        (Kind::Str, "upper" | "lower" | "capitalize") => (0, 0),
         (Kind::Str, "swapcase" | "title" | "words" | "splitlines" | "chars" | "char_count" | "isalnum" | "isalpha" | "isdigit" | "islower" | "isspace" | "isupper") => (0, 0),
         (Kind::Str, "find") => (1, 2),
         (Kind::Str, "split" | "rsplit") => (0, 2),
@@ -130,6 +131,7 @@ pub fn check_count(what: &str, want: Range, got: usize) -> Result<(), String> {
 /// The error for a call of the function `name` of the program.
 pub fn wrong_function_call(name: &str, want: usize, got: usize) -> String {
     let name = crate::imports::source_name(name);
+    let name = name.strip_prefix("__").unwrap_or(name);
     mismatch(&format!("function '{name}'"), (want, want), got)
 }
 

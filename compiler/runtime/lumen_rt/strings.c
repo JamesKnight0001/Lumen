@@ -347,6 +347,28 @@ LumenVal lumen_str_rstrip(LumenVal v) {
     return r;
 }
 
+/* The size of the character of `set` that `s` starts (or ends) with, or 0. */
+static size_t str_edge_char(const char *s, size_t len, const LumenStr *set, int at_end) {
+    for (size_t i = 0, n; i < set->len; i += n) {
+        n = utf8_char_len((const unsigned char *)set->data + i, set->len - i);
+        if (!n) n = 1;
+        if (n <= len && !memcmp(at_end ? s + len - n : s, set->data + i, n)) return n;
+    }
+    return 0;
+}
+/* `s.strip(chars)`: `trim_of` in string_methods.rs does the same. */
+static LumenVal str_trim_of(LumenVal v, LumenVal setv, int start, int end) {
+    LumenStr *s = as_str(v);
+    LumenStr *set = as_str(setv);
+    size_t a = 0, b = s->len, n;
+    while (start && (n = str_edge_char(s->data + a, b - a, set, 0))) a += n;
+    while (end && (n = str_edge_char(s->data + a, b - a, set, 1))) b -= n;
+    return lumen_str_new_len(s->data + a, b - a);
+}
+LumenVal lumen_str_trim_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 1); }
+LumenVal lumen_str_lstrip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 0); }
+LumenVal lumen_str_rstrip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 0, 1); }
+
 LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
     LumenStr *s = as_str(v);
     LumenStr *o = as_str(oldv);

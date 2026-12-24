@@ -1161,6 +1161,7 @@ impl Parser {
             if is_enum_pat {
                 let mut conds: Vec<Expr> = Vec::new();
                 let mut destructure: Vec<(String, Expr)> = Vec::new();
+                let mut payload_values: Vec<Expr> = Vec::new();
                 let mut arm_variants: Vec<(String, String)> = Vec::new();
                 let mut multi = false;
                 loop {
@@ -1231,12 +1232,15 @@ impl Parser {
                         let mut bnames = Vec::new();
                         if !self.check(&Tok::RParen) {
                             loop {
-                                let name = self.ident()?;
-                                if self.is_constant(&name) {
-                                    return Err(format!(
-                                        "`{name}` is a constant, and a name here takes the value; write a small name and compare, as in `case {vn}(x) if x == {name}:`"
-                                    ));
-                                }
+                                let name = if self.at_payload_value() {
+                                    let name = format!("__lm_payload{}", bnames.len());
+                                    let mut values = Vec::new();
+                                    self.parse_alternatives(&mut values)?;
+                                    payload_values.push(eq_chain(&Expr::Ident(name.clone()), &values));
+                                    name
+                                } else {
+                                    self.ident()?
+                                };
                                 bnames.push(name);
                                 if !self.comma_continues(&Tok::RParen) {
                                     break;
@@ -1297,11 +1301,19 @@ impl Parser {
                     }
                     break;
                 }
-                let guard = if self.eat(&Tok::If) {
+                let mut guard = if self.eat(&Tok::If) {
                     Some(self.parse_bp(0)?)
                 } else {
                     None
                 };
+                for value in payload_values.into_iter().rev() {
+                    guard = Some(match guard {
+                        None => value,
+                        Some(rest) => {
+                            Expr::Binary { op: BinOp::And, lhs: Box::new(value), rhs: Box::new(rest) }
+                        }
+                    });
+                }
                 if guard.is_none() {
                     for (en, vn) in arm_variants {
                         match &matched_enum {
