@@ -399,6 +399,23 @@ static _Noreturn void die_needs(const char *name, const char *what, LumenVal v) 
     else snprintf(msg, sizeof msg, "this needs %s, not %.80s", what, lumen_kind_name(v));
     lumen_die(msg);
 }
+static int obj_kind(LumenVal v); /* strings.c */
+
+/* The error for an argument of a method that has a wrong type. `wrong_type` in
+   compiler/src/arity.rs says the same. */
+static _Noreturn void die_argument(const char *method, const char *takes, LumenVal v) {
+    char msg[192];
+    snprintf(msg, sizeof msg, "%s() takes %s, got %.80s", method, takes, lumen_kind_name(v));
+    lumen_die(msg);
+}
+static LumenStr *str_arg(LumenVal v, const char *method) {
+    if (obj_kind(v) != OBJ_STR) die_argument(method, "a string", v);
+    return unbox_ptr(v);
+}
+static int64_t int_arg(LumenVal v, const char *method) {
+    if (!is_int(v)) die_argument(method, "an int", v);
+    return lumen_to_int(v);
+}
 /* A number for a library function, which the error names. */
 static double rt_number(LumenVal v, const char *who) {
     if (is_double(v)) return lumen_to_double(v);
@@ -783,8 +800,8 @@ int lumen_truthy(LumenVal v) {
     }
 }
 
-/* The equality of map keys: lists, maps and structs count by identity, enum
-   values by their contents. */
+/* The equality of map keys, and of values that are not two lists or maps. */
+static int contents_eq(LumenVal a, LumenVal b, int depth); /* equality.c */
 static int counts_by_payload(LumenVal v);                 /* enum_values.c */
 static int enums_eq(LumenVal a, LumenVal b, int depth);
 static int keys_eq(LumenVal a, LumenVal b) {
@@ -808,6 +825,7 @@ static int keys_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
+        if (oa->kind == OBJ_LIST || oa->kind == OBJ_MAP) return contents_eq(a, b, 0);
         if (counts_by_payload(a)) return enums_eq(a, b, 0);
         // The same object matched the pointer check above, and distinct
         // objects are unequal. The interpreter's values_eq does the same.
@@ -816,7 +834,6 @@ static int keys_eq(LumenVal a, LumenVal b) {
     return 0;
 }
 
-static int contents_eq(LumenVal a, LumenVal b, int depth); /* equality.c */
 /* What `==` says: lists and maps are equal when their contents are. */
 static int vals_eq(LumenVal a, LumenVal b) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && a != b) {

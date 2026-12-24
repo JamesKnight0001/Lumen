@@ -37,6 +37,7 @@ runtime_parts![
     "maps",
     "equality",
     "lists",
+    "container_keys",
     "sequences",
     "dispatch",
     "contracts",

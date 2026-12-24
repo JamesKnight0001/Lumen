@@ -46,27 +46,50 @@ static int counts_by_payload(LumenVal v) {
 /* A comparison of this map key can run code of the program, or read other
    lists and maps. */
 static int key_runs_code(LumenVal key) {
-    return obj_kind(key) == OBJ_STRUCT && (is_enum_struct(unbox_ptr(key)) || lumen_find_op(key, LUMEN_OP_EQ));
+    int kind = obj_kind(key);
+    if (kind == OBJ_STR) return 0;
+    if (kind == OBJ_STRUCT) return is_enum_struct(unbox_ptr(key)) || lumen_find_op(key, LUMEN_OP_EQ);
+    return kind == OBJ_LIST || kind == OBJ_MAP;
 }
 
-/* Equal values have equal hashes. Lists and maps in a payload compare by their
-   contents, which can change, so they only count as a list or a map. A hash
-   looks a few levels deep, so that a long chain costs little. */
-#define ENUM_HASH_DEPTH 4
+/* Whether the contents of this map key count: a list, a map or an enum value. */
+static int counts_by_contents(LumenVal key) {
+    int kind = obj_kind(key);
+    return kind == OBJ_LIST || kind == OBJ_MAP || (counts_by_payload(key) && !lumen_find_op(key, LUMEN_OP_HASH));
+}
+
+/* Equal values have equal hashes. The hash looks a few levels deep, so that a
+   long chain or a list that contains itself costs little. */
+#define CONTENT_HASH_DEPTH 4
 static inline size_t val_hash(LumenVal v);
-static uint64_t enum_hash(LumenVal v, int depth) {
-    LumenStruct *s = unbox_ptr(v);
-    uint64_t h = 0;
-    for (size_t i = 0, n = enum_payloads(s); i <= n; i++) {
-        LumenVal part = s->field_vals[i];
-        int kind = obj_kind(part);
-        uint64_t own;
-        if (kind == OBJ_LIST || kind == OBJ_MAP) own = (uint64_t)kind;
-        else if (counts_by_payload(part) && !lumen_find_op(part, LUMEN_OP_HASH))
-            own = depth < ENUM_HASH_DEPTH ? enum_hash(part, depth + 1) : 0;
-        else own = val_hash(part);
-        h = (h ^ own) * UINT64_C(0x9E3779B97F4A7C15);
-        h ^= h >> 32;
+
+static uint64_t hash_mix(uint64_t h, uint64_t part) {
+    h = (h ^ part) * UINT64_C(0x9E3779B97F4A7C15);
+    return h ^ h >> 32;
+}
+
+/* Not inline: it would slow down the hash of a text, which has the same caller. */
+static __attribute__((noinline)) uint64_t content_hash(LumenVal v, int depth) {
+    if (!counts_by_contents(v)) return val_hash(v);
+    int kind = obj_kind(v);
+    uint64_t h = (uint64_t)kind;
+    if (depth == CONTENT_HASH_DEPTH) return h;
+    if (kind == OBJ_LIST) {
+        LumenList *l = unbox_ptr(v);
+        LumenVal item;
+        for (size_t i = 0; list_at(l, i, &item); i++) h = hash_mix(h, content_hash(item, depth + 1));
+    } else if (kind == OBJ_MAP) {
+        /* The order of the keys does not count. */
+        LumenMap *m = map_steady(v);
+        size_t cursor = 0;
+        const LumenMapEntry *entry;
+        while ((entry = map_next_entry(m, &cursor))) {
+            LumenVal value = entry->val;
+            h += hash_mix(content_hash(entry->key, depth + 1), content_hash(value, depth + 1));
+        }
+    } else {
+        LumenStruct *s = unbox_ptr(v);
+        for (size_t i = 0, n = enum_payloads(s); i <= n; i++) h = hash_mix(h, content_hash(s->field_vals[i], depth + 1));
     }
     return h;
 }

@@ -117,8 +117,8 @@ print(a == b, {"k": a} == {"k": b})   # true true
 print([1, 2] in [a, 3])               # true
 ```
 
-A list or map can be a key of a Lumen map, which Python refuses. Such a key is
-found by identity: only the same list finds it.
+A tuple works as a key of a map, as in Python. A list or a map works too, which
+Python refuses: the map [stores a copy of it](../syntax/maps.md#lists-and-maps-as-keys).
 
 ## Integers are 64-bit
 

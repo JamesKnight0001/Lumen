@@ -240,6 +240,7 @@ static LumenList *l1_snapshot_list(LumenVal lv, const char *who, LumenVal *snap_
     return s;
 }
 LumenVal lumen_list_reduce(LumenVal lv, LumenVal init, LumenVal f) {
+    function_arg(lv, f, "reduce");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "reduce() on non-list", (LumenVal *)&snap_keep);
     LumenVal acc = init;
@@ -248,6 +249,7 @@ LumenVal lumen_list_reduce(LumenVal lv, LumenVal init, LumenVal f) {
     return acc;
 }
 LumenVal lumen_list_flat_map(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "flat_map");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "flat_map() on non-list", (LumenVal *)&snap_keep);
     LumenVal out = lumen_list_new(0);
@@ -264,6 +266,7 @@ LumenVal lumen_list_flat_map(LumenVal lv, LumenVal f) {
     return out;
 }
 LumenVal lumen_list_any(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "any");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "any() on non-list", (LumenVal *)&snap_keep);
     for (size_t i = 0; i < s->len; i++) {
@@ -273,6 +276,7 @@ LumenVal lumen_list_any(LumenVal lv, LumenVal f) {
     return lumen_false();
 }
 LumenVal lumen_list_all(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "all");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "all() on non-list", (LumenVal *)&snap_keep);
     for (size_t i = 0; i < s->len; i++) {
@@ -283,7 +287,7 @@ LumenVal lumen_list_all(LumenVal lv, LumenVal f) {
 }
 LumenVal lumen_list_chunk(LumenVal lv, LumenVal nv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("chunk() on non-list");
-    int64_t sz = lumen_require_int(nv, "chunk: size must be int");
+    int64_t sz = int_arg(nv, "chunk");
     if (sz <= 0) lumen_die("chunk(): size must be > 0");
     LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new(0);
@@ -296,6 +300,7 @@ LumenVal lumen_list_chunk(LumenVal lv, LumenVal nv) {
     return out;
 }
 LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "group_by");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "group_by() on non-list", (LumenVal *)&snap_keep);
     LumenVal mp = lumen_map_new();
@@ -307,6 +312,12 @@ LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
     }
     (void)snap_keep;
     return mp;
+}
+LumenVal lumen_list_zip(LumenVal av, LumenVal bv);
+/* The method `xs.zip(ys)`. The function `zip` has a text of its own. */
+LumenVal lumen_list_zip_with(LumenVal xs, LumenVal ys) {
+    if (obj_kind(ys) != OBJ_LIST) die_argument("zip", "a list", ys);
+    return lumen_list_zip(xs, ys);
 }
 LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
     if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arguments must be lists");

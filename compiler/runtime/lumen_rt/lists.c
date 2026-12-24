@@ -16,7 +16,8 @@ LumenVal lumen_list_copy(LumenVal lv) {
 }
 LumenVal lumen_list_extend(LumenVal lv, LumenVal ov) {
     LumenList *l = lumen_require_list(lv, "extend() requires a list");
-    LumenList *o = lumen_require_list(ov, "list.extend expects a list");
+    if (obj_kind(ov) != OBJ_LIST) die_argument("extend", "a list", ov);
+    LumenList *o = unbox_ptr(ov);
     if (is_shared(l)) {
         o = list_steady(ov);
         for (size_t i = 0; i < o->len; i++) gc_share(o->items[i]);
@@ -186,7 +187,7 @@ static int map_next_key(LumenVal v, int64_t *state, LumenVal *key) {
         lumen_die("the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile");
     const LumenMapEntry *entry = map_next_entry(m, &slot);
     if (!entry) return 0;
-    *key = entry->key;
+    *key = key_copy(entry->key);
     *state = (int64_t)((uint64_t)changes << 32 | slot);
     return 1;
 }
@@ -485,7 +486,16 @@ LumenVal lumen_call4(LumenVal f, LumenVal a, LumenVal b, LumenVal c, LumenVal d)
 // list.map(f) / list.filter(f) as real runtime methods (P3-03). The receiver is
 // snapshotted into a GC-visible list so a callback that mutates the original
 // list cannot change the sequence and cannot free elements mid-iteration.
+/* `f` is the argument of method `method` of `list`, which calls it for each item. */
+static void function_arg(LumenVal list, LumenVal f, const char *method) {
+    int kind = obj_kind(f);
+    if (kind == OBJ_FUNC || (kind == OBJ_STRUCT && lumen_find_op(f, LUMEN_OP_CALL))) return;
+    if (obj_kind(list) == OBJ_LIST && !((LumenList *)unbox_ptr(list))->len) return;
+    die_argument(method, "a function", f);
+}
+
 LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "map");
     if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
         lumen_die("map() on non-list");
     LumenList *l = list_steady(lv);
@@ -506,6 +516,7 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
 }
 
 LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "filter");
     if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
         lumen_die("filter() on non-list");
     LumenList *l = list_steady(lv);
@@ -609,7 +620,7 @@ LumenVal lumen_builtin_reverse(LumenVal v) { lumen_list_reverse(v); return lumen
 void lumen_list_sort(LumenVal lst);
 LumenVal lumen_builtin_sort(LumenVal v) { lumen_list_sort(v); return lumen_nil(); }
 LumenVal lumen_builtin_insert(LumenVal v, LumenVal idx, LumenVal x) {
-    lumen_list_insert(v, lumen_to_int(idx), x); return lumen_nil();
+    lumen_list_insert(v, int_arg(idx, "insert"), x); return lumen_nil();
 }
 
 LumenVal lumen_dyn0(LumenVal recv, const LumenDynTable *t, LumenVal (*fallback)(LumenVal)) {

@@ -10,7 +10,7 @@ pub(crate) fn pop(items: &RefCell<Vec<Value>>, index: Option<&Value>) -> Result<
     let at = match index {
         None => items.len().wrapping_sub(1),
         Some(Value::Int(i)) => usize::try_from(*i).unwrap_or(usize::MAX),
-        Some(_) => return Err("list.pop: the index must be an integer".into()),
+        Some(_) => unreachable!("`arity::check_types` has checked it"),
     };
     if items.is_empty() {
         return Err("pop from empty list".into());

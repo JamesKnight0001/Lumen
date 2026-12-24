@@ -16,6 +16,7 @@ pub(crate) fn call<H: MapHost>(
         return Ok(None);
     }
     crate::arity::check(Kind::Map, name, args.len())?;
+    crate::arity::check_types(Kind::Map, name, args, |_| true)?;
     // Keys can have an `__eq__`, so nothing stays borrowed over `map_set`.
     let pairs = |m: &Rc<RefCell<LumenMap>>| -> Vec<(Value, Value)> {
         m.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -45,7 +46,7 @@ pub(crate) fn call<H: MapHost>(
         },
         "update" => {
             let Value::Map(other) = &args[0] else {
-                return Err("map.update expects a map".into());
+                unreachable!("`arity::check_types` has checked it")
             };
             if !Rc::ptr_eq(map, other) {
                 for (k, v) in pairs(other) {

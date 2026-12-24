@@ -1132,7 +1132,6 @@ impl Vm {
                                 let m = &self.prog.names[*module_name as usize];
                                 let f = if m == "parallel"
                                     || (m == "heap" && self.prog.defines("__lt__"))
-                                    || (m == "set" && self.prog.has_searched_keys())
                                 {
                                     None
                                 } else {
@@ -1142,7 +1141,10 @@ impl Vm {
                                 f
                             }
                         };
-                        if let Some(spec) = spec {
+                        let engine = |f: &&crate::builtins::ModuleFn| {
+                            f.module == "set" && crate::interp::set_needs_engine(&regs[s..s + n])
+                        };
+                        if let Some(spec) = spec.filter(|f| !engine(f)) {
                             let module_name = &self.prog.names[*module_name as usize];
                             let method_name = &self.prog.names[*method as usize];
                             if crate::builtins::accepts_arity(module_name, method_name, spec.arity, n) {

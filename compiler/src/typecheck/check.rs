@@ -975,7 +975,7 @@ impl<'a> Checker<'a> {
                 return match name {
                     "upper" | "lower" | "trim" | "replace" | "join" | "strip" => owner,
                     "len" | "find" => Type::Named("i64".into()),
-                    "starts_with" | "ends_with" | "contains" => Type::Named("bool".into()),
+                    "starts_with" | "ends_with" | "startswith" | "endswith" | "contains" => Type::Named("bool".into()),
                     "split" => Type::Named("list".into()),
                     _ => Type::Unknown,
                 }

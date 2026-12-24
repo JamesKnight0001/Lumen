@@ -311,6 +311,9 @@ CASES = [
     ("tests/regressions/sorted_any_all.lm", "both", None),
     ("tests/regressions/sort_order.lm", "both", None),
     ("tests/regressions/enum_values.lm", "both", None),
+    ("tests/regressions/container_keys.lm", "both", None),
+    ("tests/regressions/container_key_threads.lm", "native", None),
+    ("tests/regressions/method_argument_errors.lm", "both", None),
     ("tests/regressions/enum_value_uncaught.lm", "error_exact", None),
     ("tests/regressions/sort_lists_and_structs.lm", "both", None),
     ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash
