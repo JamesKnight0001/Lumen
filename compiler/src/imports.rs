@@ -9,6 +9,7 @@
 
 use crate::ast::{Expr, FStrPart, ImportDef, Item, Program, Stmt, Type};
 use crate::file_lookup::Files;
+use crate::parser::UnknownType;
 use crate::hosted_target::HostedTarget;
 use crate::manifest::{DepSpec, Manifest};
 use std::collections::{HashMap, HashSet};
@@ -492,7 +493,7 @@ pub fn resolve_program(
     base_dir: &Path,
     is_builtin: &dyn Fn(&str) -> bool,
 ) -> Result<(), crate::CompileError> {
-    resolve_program_for_target(entry_program, base_dir, is_builtin, HostedTarget::host())
+    resolve_program_for_target(entry_program, base_dir, is_builtin, HostedTarget::host(), &[])
 }
 
 pub fn resolve_program_for_target(
@@ -500,6 +501,7 @@ pub fn resolve_program_for_target(
     base_dir: &Path,
     is_builtin: &dyn Fn(&str) -> bool,
     target: Option<HostedTarget>,
+    unknown_types: &[UnknownType],
 ) -> Result<(), crate::CompileError> {
     let project = Manifest::find_upwards(base_dir);
     let mut resolver = Resolver {
@@ -516,6 +518,7 @@ pub fn resolve_program_for_target(
     };
 
     let entry_bindings = resolver.collect_for_file(entry_program, base_dir, None)?;
+    resolver.check_types(&entry_bindings, unknown_types)?;
     resolver.rewrite_slice(&entry_bindings, entry_program)?;
 
     if !resolver.emitted.is_empty() {
@@ -709,7 +712,8 @@ impl<'a> Resolver<'a> {
                     })?,
                 };
                 let file_id = crate::srcmap::register(&canonical_path.to_string_lossy());
-                let mut sub = crate::parse_program_at(&src, crate::srcmap::line_base(file_id))?;
+                let parsed = crate::parse::parse(&src, crate::srcmap::line_base(file_id), false)?;
+                let mut sub = parsed.program;
                 let dir = canonical_path.parent().unwrap_or(Path::new("."));
                 crate::embed::embed_files(&mut sub, dir).map_err(crate::CompileError::Import)?;
                 let options = crate::shadow::Options {
@@ -741,6 +745,7 @@ impl<'a> Resolver<'a> {
 
                 let mut sub_items = sub;
                 sub_items.retain(|it| !matches!(it, Item::Import(_) | Item::Stmt(_)));
+                self.check_types(&sub_bindings, &parsed.unknown_types)?;
                 self.rewrite_slice(&sub_bindings, &mut sub_items)?;
                 self.emitted.extend(sub_items);
             }
@@ -825,6 +830,32 @@ impl<'a> Resolver<'a> {
 
         bindings.own = own_defs;
         Ok(bindings)
+    }
+
+    /// The first of the types that no import of the file has is an error.
+    fn check_types(&self, bindings: &FileBindings, unknown: &[UnknownType]) -> Result<(), crate::CompileError> {
+        for ty in unknown {
+            let Some((alias, name)) = ty.name.split_once('.') else {
+                match self.resolve_bare(bindings, &ty.name) {
+                    Some(_) => continue,
+                    None => return Err(crate::CompileError::Parse(ty.error(&ty.hint))),
+                }
+            };
+            let module = bindings.aliases.get(alias).and_then(|key| self.modules.get(key));
+            let hint = match module {
+                Some(m) if m.public_names.contains(name) => continue,
+                Some(m) if m.resolve_symbol(name).is_some() => {
+                    format!("; module '{alias}' has a private '{name}': write `pub` before it there")
+                }
+                // A name that the module itself imports.
+                Some(_) if self.resolve_bare(bindings, name).is_some() => continue,
+                Some(m) => crate::interp::closest_name(name, m.public_names.iter().map(String::as_str))
+                    .map_or(String::new(), |c| format!("; did you mean '{alias}.{c}'?")),
+                None => String::new(),
+            };
+            return Err(crate::CompileError::Parse(ty.error(&hint)));
+        }
+        Ok(())
     }
 
     fn resolve_bare(&self, bindings: &FileBindings, name: &str) -> Option<String> {
