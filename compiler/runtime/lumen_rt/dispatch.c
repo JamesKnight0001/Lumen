@@ -10,7 +10,7 @@ static int dyn_find_name(LumenVal recv, const LumenDynTable *t) {
         if (strcmp(s->name, t->names[i]) == 0) return i;
     }
     char b[256];
-    snprintf(b, sizeof b, "no method '%s' on struct '%s'", t->method, lumen_source_name(s->name));
+    snprintf(b, sizeof b, "no method '%s' on struct '%s'", lumen_source_name(t->method), lumen_source_name(s->name));
     lumen_die(b);
     return -1;
 }

@@ -361,6 +361,7 @@ impl Vm {
                 }
                 return self.call_fn_id(fid as usize, full_args);
             }
+            let mname = crate::imports::source_name(mname);
             let mut msg = format!("no method '{}' on struct '{}'", mname, crate::imports::source_name(name));
             let known = self.prog.methods.get(&**name);
             if let Some(hint) = known.and_then(|m| {
@@ -384,6 +385,7 @@ impl Vm {
             Value::CBuf(_) => "byte buffer",
             Value::Struct { .. } => "struct",
         };
+        let mname = crate::imports::source_name(mname);
         match crate::interp::builtin_method_hint(&recv, mname) {
             Some(h) => Err(format!("no method '{}' on {}; did you mean '{}'?", mname, kind, h)),
             None => Err(format!("no method '{}' on {}", mname, kind)),

@@ -1138,6 +1138,7 @@ impl Interp {
     /// "no method" error that names the receiver's type and, when one is
     /// close, the method the program probably meant (LANG-05).
     fn no_method_error(&self, recv: &Value, name: &str) -> String {
+        let name = source_name(name);
         let (kind, known): (String, Vec<&str>) = match recv {
             Value::List(_) => ("list".into(), LIST_METHODS.to_vec()),
             Value::Map(_) => ("map".into(), MAP_METHODS.to_vec()),

@@ -18,6 +18,7 @@ pub const MODULE: &str = "<prelude>";
 
 const NAMES: &[&str] = &[
     "sorted", "reversed", "any", "all", "__print", "__sort", "__max", "__min", "__enumerate", "__slice", "__unpack",
+    "__kind",
 ];
 
 /// Builtins that have a function of the prelude for some of their calls.
@@ -42,7 +43,11 @@ pub(crate) fn add_import(prog: &mut Program, known: &HashSet<String>) {
         first_helper: None,
     };
     pass.program(prog);
-    let used = pass.used;
+    let mut used = pass.used;
+    // Calls on a receiver of any type ask for its type.
+    if own.contains("type") {
+        used.insert("__kind");
+    }
     if used.is_empty() {
         return;
     }
