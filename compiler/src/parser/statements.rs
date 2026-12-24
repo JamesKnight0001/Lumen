@@ -203,6 +203,7 @@ impl Parser {
             Tok::Fn if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
                 return self.nested_fn();
             }
+            Tok::Ident(_) if self.is_async_fn_at(self.pos) => return self.nested_fn(),
             Tok::Ident(_) if self.at_pass() => {
                 self.advance();
                 Stmt::ExprStmt(Expr::Nil)

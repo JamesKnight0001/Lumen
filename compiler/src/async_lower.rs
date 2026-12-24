@@ -86,7 +86,7 @@ fn line_of(body: &[Stmt]) -> String {
         .unwrap_or_default()
 }
 
-fn stmt_list_has_yield(stmts: &[Stmt]) -> bool {
+pub(crate) fn stmt_list_has_yield(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_has_yield)
 }
 
@@ -264,9 +264,12 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
                 if f.is_async {
                     if stmt_list_has_yield(&f.body) {
                         return Err(format!(
-                            "{}async fn '{}' cannot contain 'yield' (async generators are not supported)",
+                            "{}async fn{} cannot contain 'yield' (async generators are not supported)",
                             line_of(&f.body),
-                            f.name
+                            match f.name.ends_with(crate::lift::LIFTED_SUFFIX) {
+                                true => String::new(),
+                                false => format!(" '{}'", f.name),
+                            }
                         ));
                     }
                     if f.name == "main" {

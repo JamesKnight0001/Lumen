@@ -740,6 +740,10 @@ pub(super) fn rewrite_expr_to_frame(e: &Expr, fields: &HashSet<String>, map_self
                     .collect(),
             }
         }
+        Expr::Closure { fn_name, captures } => Expr::Closure {
+            fn_name: fn_name.clone(),
+            captures: captures.iter().map(|c| rewrite_expr_to_frame(c, fields, map_self)).collect(),
+        },
         _ => e.clone(),
     }
 }
