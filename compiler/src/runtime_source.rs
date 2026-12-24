@@ -43,6 +43,7 @@ runtime_parts![
     "regex",
     "process",
     "tensor",
+    "big_mul",
     "collections",
     "decimal",
     "sort",

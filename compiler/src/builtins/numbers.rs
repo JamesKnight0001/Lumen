@@ -1,5 +1,7 @@
 //! Big integers and decimals for the interpreter and VM, digit for digit as the C
 //! runtime computes them.
+use super::big_mul::l1_mag_mul;
+
 pub(super) fn l1_mag_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
@@ -55,23 +57,6 @@ pub(super) fn l1_mag_sub(a: &[u8], b: &[u8]) -> Vec<u8> {
         out.remove(0);
     }
     out
-}
-pub(super) fn l1_mag_mul(a: &[u8], b: &[u8]) -> Vec<u8> {
-    if a == [0] || b == [0] {
-        return vec![0];
-    }
-    let mut acc = vec![0u32; a.len() + b.len()];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            acc[i + j + 1] += (a[i] as u32) * (b[j] as u32);
-        }
-    }
-    for i in (1..acc.len()).rev() {
-        acc[i - 1] += acc[i] / 10;
-        acc[i] %= 10;
-    }
-    let z = acc.iter().position(|&d| d != 0).unwrap_or(acc.len() - 1);
-    acc[z..].iter().map(|&d| d as u8).collect()
 }
 pub(super) fn l1_mag_divmod(a: &[u8], b: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     if b == [0] {

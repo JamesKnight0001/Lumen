@@ -526,26 +526,6 @@ static char *rt_mag_sub(const char *a, size_t la, const char *b, size_t lb, size
     *out_len = len;
     return res;
 }
-static char *rt_mag_mul(const char *a, size_t la, const char *b, size_t lb, size_t *out_len) {
-    if ((la == 1 && a[0] == '0') || (lb == 1 && b[0] == '0')) {
-        *out_len = 1; char *z = (char *)malloc(2); z[0] = '0'; z[1] = '\0'; return z;
-    }
-    size_t tot = la + lb;
-    int *acc = (int *)rt_alloc_zero(tot, sizeof(int));
-    for (size_t i = la; i-- > 0;) {
-        for (size_t j = lb; j-- > 0;) acc[i + j + 1] += (a[i] - '0') * (b[j] - '0');
-    }
-    for (size_t i = tot; i-- > 1;) { acc[i - 1] += acc[i] / 10; acc[i] %= 10; }
-    size_t z = 0;
-    while (z + 1 < tot && acc[z] == 0) z++;
-    size_t len = tot - z;
-    char *res = (char *)rt_alloc(len + 1);
-    for (size_t i = 0; i < len; i++) res[i] = (char)('0' + acc[z + i]);
-    res[len] = '\0';
-    free(acc);
-    *out_len = len;
-    return res;
-}
 static void rt_mag_divmod(const char *a, size_t la, const char *b, size_t lb, char **q_out, size_t *ql_out, char **r_out, size_t *rl_out) {
     if (lb == 1 && b[0] == '0') lumen_die("bigint: division by zero");
     char *rem = (char *)rt_alloc_zero(la + 2, 1); size_t rlen = 0;

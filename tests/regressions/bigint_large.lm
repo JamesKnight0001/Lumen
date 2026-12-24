@@ -1,0 +1,24 @@
+# Products of long numbers, whose halves are multiplied separately.
+import bigint
+
+let p = bigint.pow("2", 1000000)
+print(p.len(), p[0:12], p[p.len() - 12:p.len()])
+let q = bigint.pow("-3", 100001)
+print(q.len(), q[0:12], q[q.len() - 12:q.len()])
+
+# (10^n - 1)^2 is n-1 nines, an 8, n-1 zeros and a 1.
+for n in [1, 8, 9, 10, 359, 360, 361, 5000]:
+    let nines = "9".repeat(n)
+    print(n, bigint.mul(nines, nines) == "9".repeat(n - 1) + "8" + "0".repeat(n - 1) + "1")
+
+# (a + b)(a - b) = a*a - b*b, for lengths that differ much.
+fn check(a, b):
+    let left = bigint.mul(bigint.add(a, b), bigint.sub(a, b))
+    let right = bigint.sub(bigint.mul(a, a), bigint.mul(b, b))
+    return left == right and bigint.mul(a, b) == bigint.mul(b, a)
+
+for x in [40, 700, 2100, 9001]:
+    for y in [1, 399, 4000]:
+        print(x, y, check(bigint.pow("7", x), bigint.neg(bigint.pow("13", y))))
+print(bigint.mul("0", p), bigint.mul("-000", "5"), bigint.mul("-12", "0012"))
+print(bigint.div(bigint.pow("6", 300), bigint.pow("3", 300)) == bigint.pow("2", 300))
