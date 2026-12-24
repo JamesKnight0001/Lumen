@@ -1,0 +1,22 @@
+capture of 1241 bytes
+  1 ARP who has 10.0.0.1? tell 10.0.0.5
+  2 UDP 10.0.0.5:40000 > 10.0.0.1:53 DNS #7 ask example.com
+  3 UDP 10.0.0.1:53 > 10.0.0.5:40000 DNS #7 ask example.com example.com = 93.184.216.34
+  4 TCP 10.0.0.5:50000 > 93.184.216.34:80 SYN seq 1000
+  5 TCP 93.184.216.34:80 > 10.0.0.5:50000 SYN|ACK seq 4294967295
+  6 TCP 10.0.0.5:50000 > 93.184.216.34:80 ACK seq 1001
+  7 TCP 10.0.0.5:50000 > 93.184.216.34:80 PSH|ACK seq 1001 GET /index.html HTTP/1.1
+  8 TCP 93.184.216.34:80 > 10.0.0.5:50000 PSH|ACK seq 0 HTTP/1.1 200 OK
+  9 TCP 10.0.0.5:50000 > 93.184.216.34:80 FIN|ACK seq 1050
+ 10 TCP 93.184.216.34:80 > 10.0.0.5:50000 FIN|ACK seq 41
+ 11 ICMP 10.0.0.5 > 10.0.0.1 request ttl 64
+ 12 TCP 10.0.0.9:22 > 10.0.0.5:51000 RST seq 5
+ 13 UDP 10.0.0.5:1234 > 10.0.0.255:5678 3 bytes
+ 14 broken: wrong IP checksum
+ 15 broken: packet is cut short
+ 16 02:00:00:00:00:ab > 02:00:00:00:00:01 type 0x86dd
+ 17 broken: DNS name goes round in circles
+
+10.0.0.5:50000 93.184.216.34:80: 7 packets, 87 bytes, closed /index.html
+10.0.0.5:51000 10.0.0.9:22: 1 packets, 0 bytes, reset 
+arp 1, icmp 1, other 1, tcp 8, udp 4 broken 3

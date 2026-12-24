@@ -1,0 +1,44 @@
+open: version_control_test is no repository
+init: done
+init again: there is a repository already
+save nothing: nothing has changed
+status: [["changed", "notes.txt"], ["added", "src/deep/a.lm"]]
+--- notes.txt
++++ notes.txt
+@@ -1,3 +1,4 @@
+ one
+-two
++TWO
+ three
++four
+--- nothing
++++ src/deep/a.lm
+@@ -1,0 +1,1 @@
++print(1)
+switch with changes: save the changes first
+files on main: ["notes.txt", "poem.txt", "src/deep/a.lm"]
+merge: []
+files after the merge: ["new.txt", "poem.txt", "src/deep/a.lm"]
+roses are red
+violets are violet
+sugar is sweet
+and so are you
+
+- unknown
+  5 Merge feature (merge of 2)
+  4 Longer
+  3 Author
+  3 Violets
+  2 Second
+  1 First
+merge again: feature is merged already
+conflicts: ["poem.txt: 1 conflict"]
+<<<<<<< ours
+roses are white
+=======
+roses are pink
+>>>>>>> theirs
+sugar is sweet
+fast forward: [] roses are many 9
+read a damaged file: the object 2b2e80ae8c166dcbee29 is damaged
+read a wrong kind: 6660225fe7e0cb45e7c5 is a commit, not a tree

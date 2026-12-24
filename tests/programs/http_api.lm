@@ -1,0 +1,327 @@
+# A JSON API for a small library, and the client that tests it over real
+# connections. In the style of a Python developer who knows Flask: routes with
+# parameters, middleware, validation, pagination, tokens and error pages.
+
+import http
+import json
+import net
+import thread
+import time
+import crypto
+
+struct HttpError:
+    status: int
+    message: str
+    details: any = nil
+
+struct Request:
+    method: str
+    path: str
+    query: map[str, str]
+    headers: map
+    body: str
+    params: map[str, str]
+    user: any = nil
+
+struct Response:
+    status: int
+    body: any
+    headers: map = {}
+
+struct Route:
+    method: str
+    parts: list[str]
+    handler: any
+    needs_login: bool
+
+struct App:
+    routes: list[Route]
+    middleware: list
+    log: list[str]
+
+fn json_response(value, status=200, headers={}):
+    let all = {"Content-Type": "application/json"}
+    for k, v in headers.items():
+        all[k] = v
+    return Response(status, json.stringify(value), all)
+
+fn parse_query(text: str) -> map[str, str]:
+    let out = {}
+    if text == "":
+        return out
+    for pair in text.split("&"):
+        if "=" in pair:
+            let key, value = pair.split("=", 1)
+            out[http.url_decode(key)] = http.url_decode(value)
+        else:
+            out[http.url_decode(pair)] = ""
+    return out
+
+impl App:
+    fn route(self, method, pattern, handler, needs_login=false):
+        self.routes.push(Route(method, pattern.split("/")[1:], handler, needs_login))
+
+    fn get(self, pattern, handler): self.route("GET", pattern, handler)
+    fn post(self, pattern, handler): self.route("POST", pattern, handler, needs_login=true)
+    fn put(self, pattern, handler): self.route("PUT", pattern, handler, needs_login=true)
+    fn delete(self, pattern, handler): self.route("DELETE", pattern, handler, needs_login=true)
+
+    # The route for a path, with the values of its `<name>` parts.
+    fn find(self, method, path):
+        let parts = path.split("/")[1:]
+        let other_methods = []
+        for route in self.routes:
+            if len(route.parts) != len(parts):
+                continue
+            let params = {}
+            let matches = true
+            for want, got in zip(route.parts, parts):
+                if want.starts_with("<") and want.ends_with(">"):
+                    params[want[1:-1]] = http.url_decode(got)
+                elif want != got:
+                    matches = false
+                    break
+            if not matches:
+                continue
+            if route.method == method:
+                return route, params
+            other_methods.push(route.method)
+        if len(other_methods) > 0:
+            raise HttpError(405, "method not allowed", {"allowed": sorted(other_methods)})
+        raise HttpError(404, f"nothing at {path}")
+
+    fn handle(self, raw):
+        let path, query = raw["path"], ""
+        if "?" in path:
+            path, query = path.split("?", 1)
+        let request = Request(raw["method"], path, parse_query(query), raw["headers"], raw["body"], {})
+        let response = nil
+        try:
+            for step in self.middleware:
+                step(request)
+            let route, params = self.find(request.method, path)
+            request.params = params
+            if route.needs_login and request.user == nil:
+                raise HttpError(401, "log in first")
+            let result = route.handler(request)
+            response = result if type(result) == "Response" else json_response(result)
+        catch e:
+            if type(e) == "HttpError":
+                let body = {"error": e.message}
+                if e.details != nil:
+                    body["details"] = e.details
+                response = json_response(body, status=e.status)
+            else:
+                response = json_response({"error": "internal error", "what": str(e)}, status=500)
+        self.log.push(f"{request.method} {path} {response.status}")
+        return response
+
+    fn serve(self, server):
+        while true:
+            let raw = http.server_accept(server)
+            if raw == nil:
+                continue
+            # Several requests can come on one connection.
+            while raw != nil:
+                let response = self.handle(raw)
+                let headers = response.headers.copy()
+                let keep = raw["headers"].get("connection", "") == "keep-alive"
+                if keep:
+                    headers["Connection"] = "keep-alive"
+                http.server_respond(raw["conn"], response.status, headers, response.body)
+                if raw["path"] == "/stop":
+                    return
+                raw = http.server_next(raw["conn"]) if keep else nil
+
+# --- the data
+
+struct Store:
+    books: map
+    next_id: int
+    tokens: map
+
+fn json_body(request):
+    try:
+        let value = json.parse(request.body)
+        if type(value) != "map":
+            raise "not an object"
+        return value
+    catch e:
+        raise HttpError(400, "the body is no JSON object")
+
+let RULES = {
+    "title": "str", "author": "str", "year": "i64", "tags": "list",
+}
+
+fn check_book(value, partial=false):
+    let problems = {}
+    for name, kind in RULES.items():
+        if name not in value:
+            if not partial and name != "tags":
+                problems[name] = "is missing"
+        elif type(value[name]) != kind:
+            problems[name] = f"must be {kind}, not {type(value[name])}"
+    for name in value.keys():
+        if name not in RULES:
+            problems[name] = "is unknown"
+    if "year" in value and "year" not in problems and not (1400 <= value["year"] <= 2100):
+        problems["year"] = "must be between 1400 and 2100"
+    if len(problems) > 0:
+        raise HttpError(422, "the book is not valid", problems)
+
+fn make_app(store: Store) -> App:
+    let app = App([], [], [])
+
+    fn authenticate(request):
+        let header = request.headers.get("authorization", "")
+        if header.starts_with("Bearer "):
+            let token = header[len("Bearer "):]
+            request.user = store.tokens.get(token)
+            if request.user == nil:
+                raise HttpError(401, "unknown token")
+
+    fn list_books(request):
+        let page = int(request.query.get("page", "1"))
+        let size = min(int(request.query.get("size", "3")), 50)
+        let found = [b for b in store.books.values()]
+        if "author" in request.query:
+            found = [b for b in found if request.query["author"].lower() in b["author"].lower()]
+        if "tag" in request.query:
+            found = found.filter(fn(b) = request.query["tag"] in b["tags"])
+        let order = request.query.get("sort", "id")
+        found = sorted(found, key=fn(b) = b[order], reverse="desc" in request.query)
+        let start = (page - 1) * size
+        return {"total": len(found), "page": page, "books": found[start:start + size]}
+
+    fn one(request):
+        let id = request.params["id"]
+        if not id.isdigit() or int(id) not in store.books:
+            raise HttpError(404, f"no book {id}")
+        return store.books[int(id)]
+
+    fn add_book(request):
+        let value = json_body(request)
+        check_book(value)
+        let id = store.next_id
+        store.next_id += 1
+        let book = {"id": id, "title": value["title"], "author": value["author"], "year": value["year"]}
+        book["tags"] = value.get("tags", [])
+        book["added_by"] = request.user
+        store.books[id] = book
+        return json_response(book, status=201, headers={"Location": f"/books/{id}"})
+
+    fn change_book(request):
+        let book = one(request)
+        let value = json_body(request)
+        check_book(value, partial=true)
+        book.update(value)
+        return book
+
+    fn remove_book(request):
+        store.books.remove(one(request)["id"])
+        return Response(204, "")
+
+    fn login(request):
+        let value = json_body(request)
+        let digest = crypto.sha256(value.get("password", ""))
+        if digest != crypto.sha256("open sesame"):
+            raise HttpError(403, "wrong password")
+        let token = crypto.sha256(f"{value["name"]}:{digest}")[:16]
+        store.tokens[token] = value["name"]
+        return {"token": token}
+
+    app.middleware.push(authenticate)
+    app.get("/books", list_books)
+    app.get("/books/<id>", one)
+    app.post("/books", add_book)
+    app.put("/books/<id>", change_book)
+    app.delete("/books/<id>", remove_book)
+    app.route("POST", "/login", login)
+    app.get("/authors/<name>/books/<id>", fn(r) = r.params)
+    app.get("/crash", fn(r) = [][len(r.path)])
+    app.get("/stop", fn(r) = "bye")
+    return app
+
+# --- the client
+
+struct Client:
+    base: str
+    token: str = ""
+
+impl Client:
+    fn send(self, method, path, value=nil):
+        let headers = {"Content-Type": "application/json"}
+        if self.token != "":
+            headers["Authorization"] = "Bearer " + self.token
+        let body = "" if value == nil else (value if type(value) == "str" else json.stringify(value))
+        let answer = http.request_ex(method, self.base + path, headers, body, 5000)
+        if not answer["ok"] and answer["status"] == 0:
+            raise f"no answer: {answer}"
+        let text = answer["body"]
+        return answer["status"], (json.parse(text) if text != "" else nil)
+
+    fn show(self, method, path, value=nil):
+        let status, body = self.send(method, path, value)
+        print(f"{method} {path} -> {status} {json.stringify(body)}")
+        return body
+
+fn main():
+    let server = http.server_listen("127.0.0.1", 0)
+    assert(server >= 0, "cannot listen")
+    let store = Store({}, 1, {})
+    let app = make_app(store)
+    let worker = thread.spawn(fn() = app.serve(server))
+    let api = Client(f"http://127.0.0.1:{net.local_port(server)}")
+
+    api.show("GET", "/books")
+    api.show("POST", "/books", {"title": "Emma"})
+    api.show("POST", "/login", {"name": "ana", "password": "guess"})
+    api.token = api.send("POST", "/login", {"name": "ana", "password": "open sesame"})[1]["token"]
+
+    let books = [
+        ("Emma", "Jane Austen", 1815, ["novel"]),
+        ("Persuasion", "Jane Austen", 1817, ["novel", "sea"]),
+        ("Moby Dick", "Herman Melville", 1851, ["sea"]),
+        ("Die Verwandlung", "Franz Kafka", 1915, []),
+        ("Çalıkuşu", "Reşat Nuri Güntekin", 1922, ["novel"]),
+    ]
+    for title, author, year, tags in books:
+        let status, book = api.send("POST", "/books", {"title": title, "author": author, "year": year, "tags": tags})
+        assert(status == 201, f"{status} {book}")
+
+    api.show("GET", "/books?size=2&page=2")
+    api.show("GET", "/books?author=austen&sort=year&desc")
+    api.show("GET", "/books?tag=sea&sort=title")
+    api.show("GET", "/books/5")
+    api.show("PUT", "/books/1", {"year": 1816, "tags": ["novel", "classic"]})
+    api.show("DELETE", "/books/2")
+    api.show("GET", "/books/2")
+    api.show("GET", "/authors/Jane%20Austen/books/7%2F8")
+
+    api.show("POST", "/books", {"title": 7, "year": 3000, "colour": "red"})
+    api.show("POST", "/books", "{not json")
+    api.show("POST", "/books", "[1, 2]")
+    api.show("DELETE", "/books")
+    api.show("GET", "/nowhere")
+    api.show("GET", "/crash")
+    api.show("GET", "/books?page=x")
+    api.token = "stolen"
+    api.show("GET", "/books/1")
+    api.token = ""
+
+    # Four clients at the same time.
+    let readers = [thread.spawn(fn():
+        let good = 0
+        for i in range(10):
+            let status, body = api.send("GET", f"/books/{i % 2 * 2 + 1}")
+            if status == 200 and body["id"] == i % 2 * 2 + 1: good += 1
+        return good
+    ) for _ in range(4)]
+    print("good answers:", [thread.join(r) for r in readers])
+
+    api.show("GET", "/stop")
+    thread.join(worker)
+    http.server_close(server)
+    print("requests:", len(app.log), "failed:", len([l for l in app.log if l[len(l) - 3:] >= "400"]))
+
+main()

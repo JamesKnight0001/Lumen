@@ -1,0 +1,21 @@
+kernel ready
+> mem - test the memory
+tasks - run two tasks
+pci - list the devices
+sum - add numbers
+screen - look at the screen
+halt - stop
+> pages used: 16
+pages used: 16
+heap blocks after the test: 1
+> count: 15
+sum of primes below 100: 1060
+> 0 8086:1237 bridge
+1 8086:7000 bridge
+2 1234:1111 display
+3 8086:100e network
+> sum: 1007
+> not a number
+> unknown command
+> screen ok
+> errors: 1

@@ -1,0 +1,22 @@
+GET /books -> 200 {"total":0,"page":1,"books":[]}
+POST /books -> 401 {"error":"log in first"}
+POST /login -> 403 {"error":"wrong password"}
+GET /books?size=2&page=2 -> 200 {"total":5,"page":2,"books":[{"id":3,"title":"Moby Dick","author":"Herman Melville","year":1851,"tags":["sea"],"added_by":"ana"},{"id":4,"title":"Die Verwandlung","author":"Franz Kafka","year":1915,"tags":[],"added_by":"ana"}]}
+GET /books?author=austen&sort=year&desc -> 200 {"total":2,"page":1,"books":[{"id":2,"title":"Persuasion","author":"Jane Austen","year":1817,"tags":["novel","sea"],"added_by":"ana"},{"id":1,"title":"Emma","author":"Jane Austen","year":1815,"tags":["novel"],"added_by":"ana"}]}
+GET /books?tag=sea&sort=title -> 200 {"total":2,"page":1,"books":[{"id":3,"title":"Moby Dick","author":"Herman Melville","year":1851,"tags":["sea"],"added_by":"ana"},{"id":2,"title":"Persuasion","author":"Jane Austen","year":1817,"tags":["novel","sea"],"added_by":"ana"}]}
+GET /books/5 -> 200 {"id":5,"title":"Çalıkuşu","author":"Reşat Nuri Güntekin","year":1922,"tags":["novel"],"added_by":"ana"}
+PUT /books/1 -> 200 {"id":1,"title":"Emma","author":"Jane Austen","year":1816,"tags":["novel","classic"],"added_by":"ana"}
+DELETE /books/2 -> 204 null
+GET /books/2 -> 404 {"error":"no book 2"}
+GET /authors/Jane%20Austen/books/7%2F8 -> 200 {"name":"Jane Austen","id":"7/8"}
+POST /books -> 422 {"error":"the book is not valid","details":{"title":"must be str, not i64","author":"is missing","colour":"is unknown","year":"must be between 1400 and 2100"}}
+POST /books -> 400 {"error":"the body is no JSON object"}
+POST /books -> 400 {"error":"the body is no JSON object"}
+DELETE /books -> 405 {"error":"method not allowed","details":{"allowed":["GET","POST"]}}
+GET /nowhere -> 404 {"error":"nothing at /nowhere"}
+GET /crash -> 500 {"error":"internal error","what":"index out of range: 6, but the list has 0 items"}
+GET /books?page=x -> 500 {"error":"internal error","what":"int(\"x\"): not a whole number"}
+GET /books/1 -> 401 {"error":"unknown token"}
+good answers: [10, 10, 10, 10]
+GET /stop -> 200 "bye"
+requests: 66 failed: 11

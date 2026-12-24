@@ -1,0 +1,70 @@
+pages: 2 ["code-sample.html", "hello.html", "index.html", "search.json"]
+--- index.html: closed
+<html><head><title>Notes &lt;2026&gt;</title></head>
+<body>
+<p>1. <a href="code-sample.html">Code</a></p>
+<p>2. <a href="hello.html">Hello &amp; welcome</a></p>
+<p>LUMEN (2): Code, Hello &amp; welcome.</p>
+<p>NEWS (1): Hello &amp; welcome.</p>
+</body></html>
+--- hello.html: closed
+<html><head><title>Notes &lt;2026&gt;</title></head>
+<body>
+<h1>Hello &amp; welcome</h1>
+<p>2026-01-05, 37 words, about news, lumen</p>
+<ul>
+<li><a href="#a-list">A list</a></li>
+</ul>
+<p>The <em>first</em> page, with <strong>bold <em>and nested</em> text</strong>, <code>a &lt; b</code> and a <a href="https://example.org/?a=1&amp;b=2">link</a>.</p>
+<h2 id="a-list">A list</h2>
+<ul>
+<li>one</li>
+<li>two goes on</li>
+<li>three *stars*</li>
+</ul>
+<ol>
+<li>first</li>
+<li>second</li>
+</ol>
+<blockquote>
+<p>A quote of two lines</p>
+</blockquote>
+<p>This is the first page.</p>
+</body></html>
+--- code-sample.html: closed
+<html><head><title>Notes &lt;2026&gt;</title></head>
+<body>
+<h1>Code</h1>
+<p>2026-02-10, 42 words, about lumen</p>
+<ul>
+<li><a href="#setup">Setup</a></li>
+<li><a href="#setup-2">Setup</a></li>
+</ul>
+<h2 id="setup">Setup</h2>
+<p>Text <img src="cat.png" alt="a cat"> here.</p>
+<pre><code class="language-lumen">if a &lt; b and c &gt; d:
+    print(&quot;# no heading&quot;)
+</code></pre>
+<h2 id="setup-2">Setup</h2>
+<hr>
+<table>
+<tr><th>Name</th><th>Size</th></tr>
+<tr><td><code>a</code></td><td>1</td></tr>
+<tr><td>b</td><td><strong>2</strong></td></tr>
+</table>
+<a href="hello.html">Older</a>
+</body></html>
+search: ["hello.html"] nil 21
+again: 2 []
+changed: 2 ["hello.html", "index.html"]
+no header: x.md: a page starts with '---'
+no end: x.md: the header has no end
+no date: x.md: the header has no 'date'
+no value: x.md:3: expected 'name: value'
+open code: a code block has no end: ```
+{{ a.b }}: no value for 'a.b'
+{% for x in %}: template line 1: unknown tag 'for x in'
+{% if a %}: template line 2: the tag has no {% end %}
+{{ a: template line 1: a tag has no end
+{{ a | nope }}: no filter 'nope'
+{% include b %}: no template 'b'
